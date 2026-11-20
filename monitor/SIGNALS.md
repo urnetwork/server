@@ -27297,7 +27297,7 @@ failure attribution remains unknown without a final-query outcome boundary.
 `[family]dial tag=doh observable=v1 path=<host|caller|tun|unknown>
 attempted_family=<4|6|unknown> result=<finite-result>
 resolver_owner=<host|caller|tun|unknown> resolver_scope=<address|forward|oneshot|unknown>
-resolver_outcome=<pending|answer|authoritative_empty|stale|failed|canceled|timeout|unknown>`.
+resolver_outcome=<pending|answer|authoritative_empty|stale|failed|canceled|timeout|capped|unknown>`.
 The attempted family comes from the literal dial input even when no socket was
 created. A hostname remains unknown; policy, record type, and another successful
 socket do not substitute for this evidence. Only the owning `Tun` marks a path as
@@ -27331,6 +27331,12 @@ call. The complete cache result includes configured fallbacks and stale serving.
 An empty authoritative answer is not a resolver transport failure. Counter
 snapshots are observation records, not a repeated new error when an old failure
 total remains nonzero; the monitor must not turn them into `novel` alerts.
+Connect commit `47b59975` appends `capped=...` after `timeout`. Every counter
+is an unsigned 64-bit integer. Older v1 snapshots end at `timeout` and leave
+the capped count unknown. A `capped` increment counts an unanswered resolver
+call that reached the owner's fan-out cap while the caller's context was still
+live. A detached dial can report `resolver_outcome=capped` for that call. Its
+own `result` determines how the monitor classifies the dial.
 Finite `result=refused` dials retain the existing `connection-refused` threshold,
 and `result=error` retains the unknown-error novelty safety net. Cancellation and
 unsupported-family observations must not be miscounted as dial timeouts.
