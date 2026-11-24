@@ -11946,6 +11946,16 @@ var migrations = []any{
 	// before it reads the new body as 91 days and deletes less, so it applies
 	// before or after the deploy.
 	newSqlMigration(contractCloseReportEvidenceWindowGuardSql),
+
+	// Pro (Founder) (network_founder_schema.go, model/network_founder_model.go;
+	// owner, 2026-11-24): the table, created only when absent, which no
+	// running release reads or writes; then the cutoff, which fills it once
+	// with the networks paying for Pro and those in a free trial when it runs.
+	// Its run time is the cutoff, the moment the new hosted proxy limits go
+	// live, so the api and taskworker that read the table deploy right after
+	// it. It reads only the supporter renewals open at that time.
+	newSqlMigration(networkFounderSchemaSql),
+	newSqlMigration(NetworkFounderCutoffSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

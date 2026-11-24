@@ -1113,6 +1113,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// (owner, 2026-11-23), versioned by its position
 	[]snMainnetMigrationContract{migrationCurrentSuffix(contractCloseEvidenceWindowGuardMigrationVersion, "close evidence custody with retention at its own window",
 		contractCloseEvidenceWindowArtifactQuery)},
+	// the Pro (Founder) table, then its cutoff, each versioned by its position
+	[]snMainnetMigrationContract{networkFounderMigrationContract},
+	[]snMainnetMigrationContract{networkFounderCutoffMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
