@@ -12,9 +12,11 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The hosted proxy limits (owner, 2026-11-05). Every network has two:
-//   - a cap on its active hosted proxies: free 5, Pro 1000, or its Embed plan
-//     row's limit when it has one (bringyourctl network client-limit);
+// The hosted proxy limits (owner, 2026-11-05; Pro lowered to 20 with Pro
+// (Founder), 2026-11-24). Every network has two:
+//   - a cap on its active hosted proxies: free 5, Pro 20, Pro (Founder) the
+//     cap it kept at the cutoff, 1000 (network_founder_model.go), or its Embed
+//     plan row's limit when it has one (bringyourctl network client-limit);
 //   - a rate on its hosted proxy creates: free 5, Pro 20 a minute, counted in
 //     one redis key per network and minute.
 //
@@ -37,10 +39,20 @@ import (
 // extension release creates 1; lower free once it is out. The free tier's
 // pro.yml concurrent_clients (2) is the dark device limit and is not used here.
 //
+// Pro is 20 for networks that became Pro after the Founder cutoff (owner,
+// 2026-11-24). The networks paying for Pro at the cutoff, and those in a trial
+// then once it converts, keep the 1000 of that day as Pro (Founder); their row
+// holds the cap. Lowering the cap removes nothing: a network over it keeps
+// every proxy working and is refused a new one until it holds fewer.
+//
+// Team (sidecar DESIGN.md §20) is not built: 20 per active seat, pooled per
+// network, decided here beside Pro once the tier lookup and the seat count
+// exist (network_founder_model.go).
+//
 // Variables only so tests can change them; 0 or less means no limit.
 var (
 	freeProxyClientLimit = 5
-	proProxyClientLimit  = 1000
+	proProxyClientLimit  = 20
 
 	freeProxyClientCreatesPerMinute = 5
 	proProxyClientCreatesPerMinute  = 20
@@ -48,12 +60,18 @@ var (
 
 // proxyClientLimitFor is the most active hosted proxies a network may hold: its
 // Embed plan row's limit when it has one (networkClientLimitOverride),
-// otherwise its plan's cap.
-func proxyClientLimitFor(isPro bool, overrideLimit int, override bool) int {
+// otherwise its plan's cap. A Pro network that holds Pro (Founder) passes the
+// cap it kept as founderLimit (0 when it holds none), and gets it, or the Pro
+// cap when that is higher. With no Pro cap (0 or less, a test's lift) a Founder
+// has none either.
+func proxyClientLimitFor(isPro bool, founderLimit int, overrideLimit int, override bool) int {
 	if override {
 		return overrideLimit
 	}
 	if isPro {
+		if 0 < founderLimit && 0 < proProxyClientLimit {
+			return max(founderLimit, proProxyClientLimit)
+		}
 		return proProxyClientLimit
 	}
 	return freeProxyClientLimit

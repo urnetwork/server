@@ -338,6 +338,97 @@ func loadProNetworkWithConn(ctx context.Context, conn server.PgCanQuery, network
 	return
 }
 
+// ----- the entitlement at a given time, uncached -----
+//
+// The Founder sweep (network_founder_model.go) decides each network at its own
+// clock: whether it is Pro, when its last Pro ended, and when it was Pro again
+// after a gap. These read the same Pro balances as loadProNetworkWithConn, on
+// the caller's connection or tx, and never touch either cache tier.
+
+// Whether the network holds the Pro entitlement at `at`.
+func isProNetworkAtWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, at time.Time) (pro bool) {
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1
+				FROM transfer_balance
+				WHERE
+					network_id = $1 AND
+					pro = true AND
+					start_time <= $2 AND
+					$2 < end_time
+			)
+		`,
+		networkId,
+		at,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&pro))
+		}
+	})
+	return
+}
+
+// The end of the network's last Pro before `at`: the latest end of a Pro
+// balance that ended at or before `at`. ok is false when it held none.
+func lastProEndWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, at time.Time) (endTime time.Time, ok bool) {
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT MAX(end_time)
+			FROM transfer_balance
+			WHERE
+				network_id = $1 AND
+				pro = true AND
+				end_time <= $2
+		`,
+		networkId,
+		at,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var maxEndTime *time.Time
+			server.Raise(result.Scan(&maxEndTime))
+			if maxEndTime != nil {
+				endTime, ok = *maxEndTime, true
+			}
+		}
+	})
+	return
+}
+
+// When the network was Pro again after `after`: the earliest start of a Pro
+// balance whose window runs past `after`. A balance written back over the gap
+// starts at or before `after`, so the gap reads as none. ok is false when no
+// Pro balance runs past `after`.
+func proReturnTimeWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, after time.Time) (startTime time.Time, ok bool) {
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT MIN(start_time)
+			FROM transfer_balance
+			WHERE
+				network_id = $1 AND
+				pro = true AND
+				$2 < end_time
+		`,
+		networkId,
+		after,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var minStartTime *time.Time
+			server.Raise(result.Scan(&minStartTime))
+			if minStartTime != nil {
+				startTime, ok = *minStartTime, true
+			}
+		}
+	})
+	return
+}
+
 // The redis entry for the network, ok false on a miss, an error or a value in
 // another format.
 func getProNetworkCached(ctx context.Context, networkId server.Id) (entitlement proEntitlement, ok bool) {

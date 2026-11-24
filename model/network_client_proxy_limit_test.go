@@ -211,12 +211,22 @@ func TestAuthNetworkClientProxyCapFollowsTheEmbedRow(t *testing.T) {
 	})
 }
 
-// Pure: the plan caps, and the Embed row wins over either plan.
+// Pure: the plan caps (owner, 2026-11-24: new Pro 20; Pro (Founder) keeps the
+// 1000 of the cutoff), and the Embed row wins over every plan. Before Pro
+// (Founder) every Pro network got 1000.
 func TestProxyClientLimitFor(t *testing.T) {
-	connect.AssertEqual(t, proxyClientLimitFor(false, 0, false), 5)
-	connect.AssertEqual(t, proxyClientLimitFor(true, 0, false), 1000)
-	connect.AssertEqual(t, proxyClientLimitFor(false, 1, true), 1)
-	connect.AssertEqual(t, proxyClientLimitFor(true, 1, true), 1)
+	connect.AssertEqual(t, proxyClientLimitFor(false, 0, 0, false), 5)
+	connect.AssertEqual(t, proxyClientLimitFor(true, 0, 0, false), 20)
+	connect.AssertEqual(t, proxyClientLimitFor(true, 1000, 0, false), 1000)
+	// a Founder's cap needs Pro
+	connect.AssertEqual(t, proxyClientLimitFor(false, 1000, 0, false), 5)
+	// a Founder never gets less than new Pro
+	connect.AssertEqual(t, proxyClientLimitFor(true, 10, 0, false), 20)
+	connect.AssertEqual(t, proxyClientLimitFor(false, 0, 1, true), 1)
+	connect.AssertEqual(t, proxyClientLimitFor(true, 1000, 1, true), 1)
+	// lifted caps stay lifted for a Founder
+	defer Testing_SetProxyClientLimits(0, 0)()
+	connect.AssertEqual(t, proxyClientLimitFor(true, 1000, 0, false), 0)
 }
 
 // Pure: the minute block, the key, and the rate's decision (free 5, Pro 20 a
