@@ -664,6 +664,7 @@ func stripeDunningProcessInvoice(
 				AmountDue:        invoice.AmountDue,
 				Currency:         invoice.Currency,
 				NextAttemptTime:  invoice.nextAttemptTime(),
+				Founder:          model.HasNetworkFounderInTx(ctx, tx, recorded.NetworkId),
 			},
 		})
 	}, server.TxReadCommitted)

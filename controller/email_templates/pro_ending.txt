@@ -3,7 +3,7 @@
 before UR Pro paid in {{.AssetName}} stops. Payments in {{.AssetName}}
 don't renew by themselves.{{end}}
 {{define "content"}}
-Your UR Pro year, paid in {{.AssetName}}, ended on {{.TermEndDate}}.
+Your {{.PlanName}} year, paid in {{.AssetName}}, ended on {{.TermEndDate}}.
 Payments in {{.AssetName}} don't renew on their own, so Pro keeps
 working until {{.EndDate}} while you renew.
 

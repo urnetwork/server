@@ -292,6 +292,27 @@ var salesPaymentNotifierFactory = newSalesWebhookNotifier
 // Tests replace it.
 var salesPaymentNoticeNetworkName = getSalesPaymentNoticeNetworkName
 
+// salesPaymentNoticeFounder reads whether the network holds Pro (Founder),
+// false when it cannot. Tests replace it.
+var salesPaymentNoticeFounder = getSalesPaymentNoticeFounder
+
+func getSalesPaymentNoticeFounder(ctx context.Context, networkId server.Id) (founder bool) {
+	server.HandleError(func() {
+		founder = IsNetworkFounder(ctx, networkId, IsProNetwork(ctx, networkId))
+	})
+	return
+}
+
+// Testing_SetSalesPaymentNoticeFounder replaces the Founder read and returns a
+// function that restores it.
+func Testing_SetSalesPaymentNoticeFounder(founder func(ctx context.Context, networkId server.Id) bool) func() {
+	previous := salesPaymentNoticeFounder
+	salesPaymentNoticeFounder = founder
+	return func() {
+		salesPaymentNoticeFounder = previous
+	}
+}
+
 func getSalesPaymentNoticeNetworkName(ctx context.Context, networkId server.Id) (networkName string) {
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
@@ -331,6 +352,15 @@ func deliverSalesPaymentNotice(notice *SalesPaymentNotice) string {
 		nameCtx, nameCancel := context.WithTimeout(context.Background(), salesPaymentNoticeNameTimeout)
 		networkName = salesPaymentNoticeNetworkName(nameCtx, *notice.NetworkId)
 		nameCancel()
+	}
+	// a Pro payment of a network that holds Pro (Founder) names it, read after
+	// the payment committed (network_founder_model.go)
+	if notice.NetworkId != nil && isSalesProItem(notice.Item) {
+		founderCtx, founderCancel := context.WithTimeout(context.Background(), salesPaymentNoticeNameTimeout)
+		if salesPaymentNoticeFounder(founderCtx, *notice.NetworkId) {
+			notice.Item = SalesFounderItem(notice.Item)
+		}
+		founderCancel()
 	}
 
 	notifyCtx, notifyCancel := context.WithTimeout(context.Background(), salesPaymentNoticeNotifyTimeout)
@@ -425,12 +455,32 @@ func SalesFreeTrialAmount(until time.Time) string {
 func SalesProItem(plan string) string {
 	switch plan {
 	case PlanMonthly:
-		return "Pro monthly"
+		return PlanLabelPro + " monthly"
 	case PlanYearly:
-		return "Pro yearly"
+		return PlanLabelPro + " yearly"
 	default:
-		return "Pro"
+		return PlanLabelPro
 	}
+}
+
+// Whether item is a name SalesProItem gives.
+func isSalesProItem(item string) bool {
+	for _, plan := range []string{PlanMonthly, PlanYearly, ""} {
+		if item == SalesProItem(plan) {
+			return true
+		}
+	}
+	return false
+}
+
+// SalesFounderItem names a Pro purchase of a network that holds Pro (Founder):
+// "Pro monthly" reads "Pro (Founder) monthly". Any other item is returned as
+// it is.
+func SalesFounderItem(item string) string {
+	if !isSalesProItem(item) {
+		return item
+	}
+	return PlanLabelProFounder + strings.TrimPrefix(item, PlanLabelPro)
 }
 
 // SalesDataItem names a data purchase by its size, in binary units.

@@ -297,11 +297,27 @@ type SubscriptionEndedTemplate struct {
 	// never Pro. Added after the notice was first sent: a notice written
 	// before it reads as UR Pro, as it did then.
 	DataOnly bool
+	// the network is a Founder (model.HasNetworkFounderInTx), so the plan
+	// reads UR Pro (Founder). A notice written before it reads as UR Pro.
+	Founder bool `json:",omitempty"`
 	BaseTemplate
 }
 
 func (self *SubscriptionEndedTemplate) Name() string {
 	return "subscription_ended"
+}
+
+func (self *SubscriptionEndedTemplate) PlanName() string {
+	return emailPlanName(self.Founder)
+}
+
+// emailPlanName names the Pro plan in an email: "UR Pro", or "UR Pro
+// (Founder)" for a Founder (model/network_founder_model.go).
+func emailPlanName(founder bool) string {
+	if founder {
+		return "UR " + model.PlanLabelProFounder
+	}
+	return "UR " + model.PlanLabelPro
 }
 
 // The notice that a UR Pro renewal billed through Stripe did not go through
@@ -328,11 +344,18 @@ type SubscriptionPaymentFailedTemplate struct {
 	Currency  string
 	// Stripe's next automatic attempt; nil when it will not retry again
 	NextAttemptTime *time.Time
+	// the network is a Founder (model.HasNetworkFounderInTx), so the plan
+	// reads UR Pro (Founder). A notice written before it reads as UR Pro.
+	Founder bool `json:",omitempty"`
 	BaseTemplate
 }
 
 func (self *SubscriptionPaymentFailedTemplate) Name() string {
 	return "subscription_payment_failed"
+}
+
+func (self *SubscriptionPaymentFailedTemplate) PlanName() string {
+	return emailPlanName(self.Founder)
 }
 
 // The page where the customer updates the payment method: ur.io's Manage
