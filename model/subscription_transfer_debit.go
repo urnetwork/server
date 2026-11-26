@@ -81,11 +81,6 @@ func transferDebitOwnedTx(ctx context.Context, balanceId server.Id, reserve time
 	return server.TryOwnedTx(ctx, keys, callback, options...)
 }
 
-// The age of a shard's oldest journal row in one applied state, 0 for none. It
-// reads transfer_debit_journal_shard_create_time oldest first and filters the
-// state, since no index keys applied: marking a row applied stays HOT.
-const transferDebitOldestAgeSql = `SELECT COALESCE((SELECT GREATEST(0,EXTRACT(epoch FROM (clock_timestamp() AT TIME ZONE 'UTC'-create_time)))::double precision FROM transfer_debit_journal WHERE shard=$1 AND applied=$2 ORDER BY create_time LIMIT 1),0)`
-
 func transferDebitShard(balanceId server.Id) int { return int(balanceId[15]) % TransferDebitShardCount }
 
 var transferDebitResults = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -154,14 +149,11 @@ func FlushTransferDebits(ctx context.Context, shard int, after *server.Id, maxBa
 	defer cancel()
 	server.HandleError(func() {
 		server.Db(bounded, func(conn server.PgConn) {
-			for _, state := range []struct {
-				name    string
-				applied bool
-			}{{"pending", false}, {"redis_release", true}} {
-				var age float64
-				server.Raise(conn.QueryRow(bounded, transferDebitOldestAgeSql, shard, state.applied).Scan(&age))
-				transferDebitOldestAge.WithLabelValues(label, state.name).Set(age)
-			}
+			// each state's oldest row, 0 for none, read from the shard's bound
+			// (subscription_transfer_debit_age.go)
+			ages := readTransferDebitOldestAges(bounded, conn, shard)
+			transferDebitOldestAge.WithLabelValues(label, "pending").Set(ages.pending.age)
+			transferDebitOldestAge.WithLabelValues(label, "redis_release").Set(ages.applied.age)
 			transferDebitSampleTime.WithLabelValues(label).SetToCurrentTime()
 		})
 		var err error
