@@ -49,8 +49,9 @@
 // backend status it needs cost tens of milliseconds on Main.
 //
 // A bound is never established when the observation cannot see a writer's
-// transaction start: a lock held by a prepared transaction, or a backend the
-// role may not see (pg_read_all_stats), which reads as no bound. Bounds belong
+// transaction start: a lock held by a prepared transaction, a backend the role
+// may not see (pg_read_all_stats), or one with track_activities off, which
+// reads as no transaction start. Bounds belong
 // to one database: its name, its server's start and the journal's oid key them,
 // and any change reads from the start again.
 //
@@ -80,12 +81,16 @@ const transferDebitAgeDatabaseSql = `SELECT current_database()::text,pg_postmast
 // transaction start of each backend that holds RowExclusiveLock on the journal
 // or one of its partitions, and whether every such transaction start is known.
 // A holder that is not a backend now ended its transaction, or began it, after
-// the lock read. A lock read inside this statement starts after its
-// statement_timestamp(). pg_partition_tree lists nothing for a plain table, so
-// the journal itself is named too.
+// the lock read, and a visible backend with no transaction start began it after
+// the status read; a lock read and a status read inside this statement start
+// after its statement_timestamp(). A prepared transaction (no pid), a backend
+// this role may not see, and a backend that tracks no activity
+// (track_activities off), whose transaction start reads as none, are unknown.
+// pg_partition_tree lists nothing for a plain table, so the journal itself is
+// named too.
 const transferDebitAgeWritersSql = `SELECT
 	(LEAST(statement_timestamp(),min(pg_stat_get_backend_xact_start(backend.id))) AT TIME ZONE 'UTC'),
-	NOT COALESCE(bool_or(holder.pid IS NULL OR pg_stat_get_backend_activity(backend.id)='<insufficient privilege>'),false)
+	NOT COALESCE(bool_or(holder.pid IS NULL OR pg_stat_get_backend_activity(backend.id) IN ('<insufficient privilege>','<command string not enabled>')),false)
 	FROM (SELECT DISTINCT lock.pid FROM pg_locks AS lock
 		WHERE lock.locktype='relation' AND lock.mode='RowExclusiveLock' AND lock.granted
 		AND lock.database=(SELECT oid FROM pg_database WHERE datname=current_database())
