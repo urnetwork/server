@@ -82,7 +82,7 @@ and runtime decoding belong to [env.go](../env.go) and [ip.go](../ip.go).
 | Subscriber operator catalog | `version: 1`, `policy: identified-subscriber-default`, reviewed operator identities, public ASNs, use, sources, country context, pinned origin sources, and the optional visibility floor, country policy, RPKI and address-risk sources. |
 | RIS origin snapshots | Observed prefix-to-origin mappings with the number of RIS peers that see each pair. These establish routing evidence and its visibility, not subscriber use, customer location, or market rank. |
 | RPKI payload snapshots | Validated ROA payloads from an rpki-client/Cloudflare JSON export or a routinator/RIPE NCC CSV export. They corroborate origin authorization; they never establish use or risk. |
-| Address-level risk lists | Reviewed one-category snapshots: the official Tor exit-address export, RFC 8805 geofeeds published by relay/VPN operators, or plain address lists. Each applies only to the exact addresses it names. |
+| Address-level risk lists | Reviewed one-category snapshots: the official Tor exit-address export, RFC 8805 geofeeds published by relay/VPN operators (Apple iCloud Private Relay, Cloudflare WARP), the Spamhaus DROP lists, or plain address lists. Each applies only to the exact addresses or networks it names. |
 | RIR whois assignment dumps | RIPE inetnum/inet6num split files, APNIC inetnum/inet6num and the AFRINIC database. The most-specific hosting-named assignment withholds an inferred approval at its own boundary. LACNIC's dump carries no names; in ARIN space the registration builder reads the same names from the bulk data (network name and direct owner name). |
 | Operator-published cloud prefixes | AWS EC2 `ip-ranges.json`, Google Cloud `cloud.json`, the AzureCloud service tag, Oracle `public_ip_ranges.json`, and the DigitalOcean, Linode and Vultr geofeeds. Prefix-scope hosting evidence that excludes Quality without network risk. |
 | VPN operator server lists | Mullvad, NordVPN, Private Internet Access and Windscribe publish their servers' addresses. Exact-address `vpn` findings with independent risk. |
@@ -349,7 +349,13 @@ counted rather than failing the source.
 Address-level findings are applied last, on top of whatever record covers the
 address. They add independent network risk with the list's reviewed category,
 exclude subscriber use at that address, and leave the surrounding prefix
-unchanged. Lists never expand to a prefix, operator or ASN. The VPN operators'
+unchanged. Lists never expand to a prefix, operator or ASN. The relay
+geofeeds (Apple iCloud Private Relay and Cloudflare WARP egress, `vpn`) and
+the Spamhaus DROP lists (networks hijacked or leased by spam and cyber-crime
+operations, `hijacked`) name networks rather than single addresses, and apply
+at exactly those networks. Each DROP list ends with a metadata object whose
+record count must equal the networks read, so a truncated download is
+refused. The VPN operators'
 own server lists named 10,861 addresses on 2026-10-04, and 26 of them sat in
 space the identified-ISP inference approved: NordVPN servers inside Versatel
 and BT, Windscribe servers inside LG U+ and SK Broadband.
@@ -1455,10 +1461,13 @@ The steps are: refresh GeoLite2; download and validate ARIN; build the
 registration database; and, when a reviewed operator catalog is supplied with
 `--subscriber-catalog`, pin fresh evidence from that catalog, audit it, run the
 augmentation on the registration base and validate the finished database
-against RIPE Atlas. Pinning always includes the routing, RPKI, Tor, NRO and
-CAIDA snapshots and, under update, the registry assignment dumps, cloud prefix
-publications, VPN server lists and label sources; `--relay-geofeeds` adds the
-Apple and Cloudflare egress geofeeds after their `vpn` category is reviewed.
+against RIPE Atlas. Pinning always includes the routing, RPKI, NRO and CAIDA
+snapshots and the address-level lists: the Tor exit list, the Apple iCloud
+Private Relay and Cloudflare WARP egress geofeeds (category `vpn`) and the
+Spamhaus DROP and DROPv6 lists (category `hijacked`). Under update it also
+includes the registry assignment dumps, cloud prefix publications, VPN server
+lists and label sources. The relay feeds needed an opt-in flag until the
+owner's decision of 2026-11-28 made them default; there is no switch.
 The catalog's operators, visibility floor and country policy are carried
 forward; its old source stanzas are replaced by the fresh ones.
 
@@ -1501,7 +1510,7 @@ identities, visibility floor and country policy in subsequent full releases;
 update acquires fresh evidence instead of reusing the seed's old snapshots.
 The seed alone is not an offline augmentation bundle. Generic `arindbctl
 update` still supports an explicit registration-only invocation without
-`--subscriber-catalog`. `ARIN_RELAY_GEOFEEDS=1` adds the relay geofeeds.
+`--subscriber-catalog`.
 The runner moves `mmdb/` and `arindb/` into the versioned config resources,
 leaves `subscriber-evidence/` in `$BUILD_OUT/ip-databases`, and puts the update
 summary, including unavailable sources and the Atlas estimate, in the release
@@ -1516,12 +1525,12 @@ output partitions, so the release host needs that memory free.
 
 | Command | Output |
 | --- | --- |
-| `update --geoip-config … --credentials … --rules … [--subscriber-catalog …] [--relay-geofeeds] --output …` | The release bundle described above |
+| `update --geoip-config … --credentials … --rules … [--subscriber-catalog …] --output …` | The release bundle described above |
 | `refresh --geoip-config … --credentials … --rules … --output …` | One atomic bundle containing refreshed `mmdb/` and registration `arindb/`; no subscriber stage |
 | `geolite2 refresh --geoip-config … --output …` | Validated GeoLite resources and manifest |
 | `arin refresh --credentials … --output …` | Acquired and validated ARIN XML |
 | `build --source … --geolite2 … --rules … --output …` | Registration MMDB and manifest, using local inputs |
-| `refresh-subscriber-evidence [--rules existing-catalog.yml] [--registry-assignments] [--hosting-prefixes] [--vpn-servers] [--label-sources] [--relay-geofeeds] --output …` | Strict evidence pinning: every requested source must succeed. Writes `sources/` and a complete `catalog.yml`, or an `evidence.yml` fragment without `--rules` |
+| `refresh-subscriber-evidence [--rules existing-catalog.yml] [--registry-assignments] [--hosting-prefixes] [--vpn-servers] [--label-sources] --output …` | Strict evidence pinning: every requested source must succeed. Writes `sources/` and a complete `catalog.yml`, or an `evidence.yml` fragment without `--rules` |
 | `audit-subscriber-catalog --rules … --geolite2 … --output …` | `catalog-audit.json` and manifest, described below |
 | `augment-subscribers --source … --rules … [--geolite2 …] --output …` | Globally augmented MMDB and manifest, using a registration MMDB, operator catalog and pinned evidence; `--geolite2` is required by, and only by, the reviewed-country policy |
 | `validate-database --source arin.mmdb --atlas-probes … --output …` | `validation.json` and manifest, described below |

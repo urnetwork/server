@@ -227,8 +227,8 @@ func loadSubscriberOriginCatalog(path string) (subscriberOriginCatalog, error) {
 		if err := validateSubscriberEvidenceSource(source.countryEvidenceSource, seen); err != nil {
 			return catalog, err
 		}
-		if !slices.Contains(addressRiskFormats, source.Format) || !subscriberOriginNetworkUseRisk(source.Category) || strings.TrimSpace(source.Reason) == "" {
-			return catalog, errors.New("address risk source requires a supported list format, a virtual ISP, proxy, VPN or Tor category and a reason")
+		if !slices.Contains(addressRiskFormats, source.Format) || !slices.Contains(addressRiskCategories, source.Category) || strings.TrimSpace(source.Reason) == "" {
+			return catalog, errors.New("address risk source requires a supported list format, a virtual ISP, proxy, VPN, Tor or hijacked category and a reason")
 		}
 	}
 	for _, source := range catalog.RpkiSources {
