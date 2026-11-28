@@ -119,9 +119,9 @@ var blockerUpdateOrigin = &blockerUpdateOriginCache{
 	download:   downloadBlockerUpdate,
 }
 
-// Answers `GET /blocker/update`: the newest verified copy
-// of the signed list, 304 when it is not newer than the caller's `version`
-// or its `If-None-Match` names it, and 404 while there is none.
+// Answers `GET /blocker/update`: the newest verified copy of the signed list,
+// 304 when it is not newer than the caller's `version` or its `If-None-Match`
+// names it, and 404 while there is none.
 func ServeBlockerUpdate(w http.ResponseWriter, r *http.Request) {
 	outcome := blockerUpdateOrigin.serve(w, r, server.NowUtc())
 	blockerUpdateOriginResponsesCounter.WithLabelValues(outcome).Inc()
@@ -221,8 +221,8 @@ func blockerUpdateEtagMatches(header string, etag string) bool {
 	return false
 }
 
-// Reads the release asset, following GitHub's redirect
-// to its download host, and never reads past maxBytes.
+// Reads the release asset, following GitHub's redirect to its download host,
+// and never reads past maxBytes.
 func downloadBlockerUpdate(ctx context.Context, sourceUrl string, maxBytes int) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceUrl, nil)
 	if err != nil {
