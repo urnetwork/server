@@ -827,6 +827,18 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 			if err != nil {
 				return err
 			}
+			// A most-specific ARIN registration named for hosting
+			// (arinRegistrationNameKind) withholds the inference across this
+			// cell, as another registry's hosting-named object does at its
+			// own boundary.
+			if data["subscriber_evidence_kind"] == mmdbtype.String("isp_inferred") && record[registrationNameKindKey] == mmdbtype.String("hosting") {
+				data, err = augmentSubscriberRecord(record, withholdSubscriberOrigin(evidence, "registry-hosting-assignment"))
+				if err != nil {
+					return err
+				}
+				name, _ := record[registrationHostingNameKey].(mmdbtype.String)
+				data["registry_assignment_netname"], data["registry_assignment_source"] = name, mmdbtype.String(arinRegistryAssignmentSource)
+			}
 			prefix := origin.Prefix()
 			if prefix.Bits() < original.Prefix().Bits() {
 				prefix = original.Prefix()

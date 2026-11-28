@@ -83,7 +83,7 @@ and runtime decoding belong to [env.go](../env.go) and [ip.go](../ip.go).
 | RIS origin snapshots | Observed prefix-to-origin mappings with the number of RIS peers that see each pair. These establish routing evidence and its visibility, not subscriber use, customer location, or market rank. |
 | RPKI payload snapshots | Validated ROA payloads from an rpki-client/Cloudflare JSON export or a routinator/RIPE NCC CSV export. They corroborate origin authorization; they never establish use or risk. |
 | Address-level risk lists | Reviewed one-category snapshots: the official Tor exit-address export, RFC 8805 geofeeds published by relay/VPN operators, or plain address lists. Each applies only to the exact addresses it names. |
-| RIR whois assignment dumps | RIPE inetnum/inet6num split files, APNIC inetnum/inet6num and the AFRINIC database. The most-specific hosting-named assignment withholds an inferred approval at its own boundary. LACNIC's dump carries no names; ARIN bulk data feeds the registration builder instead. |
+| RIR whois assignment dumps | RIPE inetnum/inet6num split files, APNIC inetnum/inet6num and the AFRINIC database. The most-specific hosting-named assignment withholds an inferred approval at its own boundary. LACNIC's dump carries no names; in ARIN space the registration builder reads the same names from the bulk data (network name and direct owner name). |
 | Operator-published cloud prefixes | AWS EC2 `ip-ranges.json`, Google Cloud `cloud.json`, the AzureCloud service tag, Oracle `public_ip_ranges.json`, and the DigitalOcean, Linode and Vultr geofeeds. Prefix-scope hosting evidence that excludes Quality without network risk. |
 | VPN operator server lists | Mullvad, NordVPN, Private Internet Access and Windscribe publish their servers' addresses. Exact-address `vpn` findings with independent risk. |
 | NRO delegated statistics and CAIDA AS2Org | Per-registry holder ids and WHOIS organizations for every ASN. The audit uses them to find sibling ASNs of a reviewed operator; the build never reads them. |
@@ -229,6 +229,7 @@ alias behavior; native IPv6 remains supported.
 | Subscriber-only route whose origin is RPKI-invalid | Withheld: identity recorded, base state preserved |
 | Inferred approval whose GeoLite country is outside every identified operator's reviewed countries | Withheld at that geography's boundary, under `origin_country_policy` |
 | Inferred approval inside a most-specific RIR assignment named for hosting | Withheld at the assignment's boundary as `registry-hosting-assignment` |
+| Inferred approval whose most-specific direct ARIN registration is named for hosting | Withheld across that registration as `registry-hosting-assignment`, source `arin` |
 | Prefix in an operator-published cloud list | Excluded at that prefix; a direct reviewed subscriber approval there becomes ambiguous |
 | Address named by a reviewed Tor, proxy, VPN or virtual-ISP list | Excluded at that exact address and independent network risk added |
 
@@ -302,6 +303,25 @@ object nested inside a hosting-named one so that its children override it. A
 keyword is evidence, not proof, so the rule withholds rather than excludes,
 records `registry_assignment_netname` and `registry_assignment_source`, and
 leaves direct approvals, exclusions and risk unchanged.
+
+ARIN space has no dump of named objects, but its bulk Whois names every
+network, and each network has a direct owner: the organization or, for a
+simple reassignment, the customer. Access ISPs register hosting, colocation
+and server customers as reassignments, so the registration builder reads the
+most-specific direct ARIN registration's network name and owner name together
+under the same token rules (a hosting token and no access token). A hosting
+finding is recorded on the registration record as `registration_name_kind:
+hosting` with `registration_hosting_name` (the network name, at most 64
+characters) and `registration_hosting_name_source` (`network` or `owner`). The
+owner's name is never stored, because a reassignment customer can be a private
+person; the owner handle already identifies the registration. Referral and
+registry records are not read: they describe another registry, not a use. A
+child registration replaces its parent's facts, so a pool reassigned inside a
+block named for hosting keeps its own name. The augmentation withholds an
+inferred approval on such a record as `registry-hosting-assignment` with
+`registry_assignment_source: arin`; reviewed registration decisions,
+exclusions and risk are unchanged. The registration manifest counts
+`registration_hosting_named_allocations` and `_partitions`.
 
 Operator-published cloud prefixes are applied after the origin stage. Unknown
 records and inferred approvals inside them become excluded with
@@ -3058,8 +3078,9 @@ or subsequent reassignment; the visibility, validity, geography, registry,
 cloud and address-level discriminators narrow that gap without closing it.
 Address lists expire with their snapshots and Tor exits churn within hours, so
 a pinned list is evidence about the update's day, not the present. Registry
-keywords cover RIPE, APNIC and AFRINIC assignments only, and ARIN reassignment
-names are not yet read. The Atlas estimate inherits Atlas's biases and its
+keywords cover RIPE, APNIC and AFRINIC objects and ARIN network and owner
+names; LACNIC space and the NIR customer assignments that APNIC's dump omits
+(JPNIC, KRNIC, CNNIC, TWNIC, VNNIC, IDNIC, IRINN) have no names to read. The Atlas estimate inherits Atlas's biases and its
 self-reported tags, and a best-effort update that lost a negative source is
 less conservative than one that did not; its manifest says which. Narrow contrary evidence must be added when found.
 Country/admin1 research and ranks may be incomplete even when an operator is
