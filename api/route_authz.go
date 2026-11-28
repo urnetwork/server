@@ -74,6 +74,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /status":                                   routeAccessPublic,
 	"GET /clock":                                    routeAccessPublic,
 	"GET /health":                                   routeAccessPublic,
+	"GET /blocker/update":                           routeAccessPublic, // a signed public file, the same for every caller
 	"GET /competition/healthz":                      routeAccessPublic,
 	"GET /competition/readyz":                       routeAccessPublic,
 	"GET /competition/info":                         routeAccessPublic,
