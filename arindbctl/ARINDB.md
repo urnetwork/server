@@ -277,8 +277,9 @@ outside its reviewed countries is a misidentified catalog entry.
 RIR assignment objects are the only free evidence below the ASN, and they
 matter most for incumbents that sell both access and hosting under one ASN.
 An object is hosting-named when its netname or descr carries DATACENTER,
-VPS, HOSTING or CLOUD, or DEDICATED/DEDI together with SERVER/SERVERS
-(also with trailing digits, as in VPS2)
+VPS, HOSTING, CLOUD, COLO, COLOCATION or DATACENTRE, DATA followed by
+CENTER(S) or CENTRE(S) in one value, or DEDICATED/DEDI together with
+SERVER/SERVERS (also with trailing digits, as in VPS2)
 and no access-technology token such as ADSL, FTTH, DOCSIS, PPPOE, BNG or CGNAT.
 DEDICATED or DEDI alone is neutral: official assignments also use those words
 for dedicated Internet access, leased lines, Wi-Fi, VSAT and customer IPs.
@@ -297,7 +298,16 @@ time. A reviewed sample of hosting-named objects inside eyeball origins was
 hosting in 42 of 45 cases (TDC, Belgacom, Versatel and Bezeqint hosting
 ranges, dedicated servers, VPS blocks), and independent research found RIPE
 registry keywords agree with RIPE Atlas probe tags at Cohen's kappa 0.90 where
-they are decisive. The most-specific object decides, so a DSL pool registered
+they are decisive. The colocation and datacentre words were added on
+2026-11-28 on that same inside-eyeball evidence: of random samples of 45
+objects inside eyeball origins, 41 COLO, 45 COLOCATION and 45 DATACENTRE
+objects were colocation, datacentre or server space, and the DATA CENTER
+samples were datacentre sites or businesses housed in them. Their shares
+under hosting origins (0.75, 0.66, 0.35, 0.30) fall short of the first
+screen's 0.85 because access ISPs sell colocation themselves; the extension
+withholds 8,480 more objects, about 206,000 approved IPv4 addresses on the
+2026-11-22 database, and no RIPE Atlas residential probe network. The
+most-specific object decides, so a DSL pool registered
 inside a block named for hosting is not withheld; the builder keeps every
 object nested inside a hosting-named one so that its children override it. A
 keyword is evidence, not proof, so the rule withholds rather than excludes,

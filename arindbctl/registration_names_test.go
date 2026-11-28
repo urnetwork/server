@@ -18,6 +18,10 @@ func TestArinRegistrationNameKindReadsNetworkAndOwnerNames(t *testing.T) {
 		{"ISP-DATACENTER-2", "Synthetic Access Communications", "hosting", "network"},
 		{"LVLT-VPS3", "Synthetic Carrier", "hosting", "network"},
 		{"BIZ-BLOCK-4", "Example Dedicated Servers Inc", "hosting", "owner"},
+		// ARIN names are hyphenated, so DATA CENTER is two words there.
+		{"DATA-CENTER-1", "Synthetic Carrier", "hosting", "network"},
+		{"CUST-BLOCK-7", "Example Data Centers LLC", "hosting", "owner"},
+		{"LVLT-COLO-4", "Synthetic Carrier", "hosting", "network"},
 		// An access token in either name cancels the hosting token.
 		{"CLOUD-DSL-POOL", "Synthetic Carrier", "other", ""},
 		{"CUST-BLOCK-5", "Example Hosting LLC FTTH", "other", ""},
