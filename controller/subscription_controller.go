@@ -380,6 +380,12 @@ const (
 	PurchaseErrorCodeNetworkNotFound = "network_not_found"
 	// too many attempts from this address; it may try again in a minute
 	PurchaseErrorCodeRateLimited = "rate_limited"
+	// too many card attempts, for longer than a minute: a burst of declined
+	// cards held the buyer's network or address for a day, or a daily cap on
+	// card purchase starts has no room (free trials by network and by
+	// address, card purchases by address). The message names the wait
+	// (subscription_stripe_purchase_limit.go)
+	PurchaseErrorCodeTooManyAttempts = "too_many_attempts"
 	// the payment could not be started (Stripe or the database failed); a
 	// retry may work
 	PurchaseErrorCodeStartFailed = "start_failed"
