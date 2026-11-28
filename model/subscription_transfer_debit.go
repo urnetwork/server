@@ -16,69 +16,122 @@ import (
 	"github.com/urnetwork/server"
 )
 
-const transferDebitBatchSize = 512
 const TransferDebitShardCount = 16
 
-// A balance with a full batch flushes again in the same page, up to this many
-// batches, while the page has at least transferDebitRepeatMargin left. One
-// very large payer's grant then releases its reservations at the rate it
-// admits them instead of one batch per task claim; the cap and the margin keep
-// the page's later balances and its deadline intact.
-const transferDebitBatchesPerBalance = 16
-const transferDebitRepeatMargin = 5 * time.Second
+// The debit flush's tunables. defaultTransferDebitFlushSettings is the one
+// source of their values; a test replaces them through a private context
+// seam (transferDebitFlushSettingsKey), which production contexts never carry.
+type transferDebitFlushSettings struct {
+	// The whole budget of one page: its oldest-age samples, its key reads and
+	// its visits. The task's MaxTime (settlement_chain_cadence.go) is above it.
+	PageTimeout time.Duration
+	// The journal rows one batch applies, releases in Redis and deletes.
+	BatchSize int
+	// The batches one visit of a balance flushes at most. A balance with a full
+	// batch flushes again in the same visit, under the visit's one admission of
+	// its owner, so one very large payer's grant releases its reservations at
+	// the rate it admits them instead of one batch per traversal; the cap and
+	// BatchMargin keep the page's later balances and its deadline intact.
+	BatchesPerVisit int
+	// The page time one batch needs for its apply, its Redis release and its
+	// cleanup. A page starts another balance, and a visit another batch, only
+	// while the page keeps this much, and a visit's wait for its owner leaves
+	// it. A page that went on into balances with less failed one of them at its
+	// deadline, mid-admission or mid-release, and ended with it (2026-11-28).
+	BatchMargin time.Duration
+	// The longest a visit waits in its balance owner's lock queue
+	// (server.QueuedOwnedRun), within what the page keeps past BatchMargin.
+	OwnerWait time.Duration
+	// The bound of one batch's Redis release, within the page's.
+	RedisReleaseTimeout time.Duration
+}
+
+func defaultTransferDebitFlushSettings() *transferDebitFlushSettings {
+	return &transferDebitFlushSettings{
+		PageTimeout:         15 * time.Second,
+		BatchSize:           512,
+		BatchesPerVisit:     16,
+		BatchMargin:         5 * time.Second,
+		OwnerWait:           5 * time.Second,
+		RedisReleaseTimeout: time.Second,
+	}
+}
+
+// A private test seam replaces the settings. Production contexts carry none.
+type transferDebitFlushSettingsKey struct{}
+
+func transferDebitFlushSettingsOf(ctx context.Context) *transferDebitFlushSettings {
+	if settings, ok := ctx.Value(transferDebitFlushSettingsKey{}).(*transferDebitFlushSettings); ok {
+		return settings
+	}
+	return defaultTransferDebitFlushSettings()
+}
 
 // The page may start another batch: it is live and, when it has a deadline,
-// at least the margin remains.
-func transferDebitPageHasTime(bounded context.Context) bool {
+// at least the batch margin remains.
+func transferDebitPageHasTime(bounded context.Context, settings *transferDebitFlushSettings) bool {
 	if bounded.Err() != nil {
 		return false
 	}
 	deadline, ok := bounded.Deadline()
-	return !ok || transferDebitRepeatMargin <= time.Until(deadline)
+	return !ok || settings.BatchMargin <= time.Until(deadline)
 }
 
 var errTransferDebitPageDeadline = errors.New("transfer debit page deadline")
 
-// A flush that finds its grant's owner held waits for it in the owner's lock
-// queue (server.QueuedOwnedTx) instead of skipping the grant at once. A
-// deadline close holds the owner for a whole turn, and its turns can follow
-// each other with no gap, so a flush that only probed found the owner held on
-// every pass and its grant's debits and reservations stayed pending for hours
-// (2026-11-25). Queued, the flush is admitted when the current turn releases
-// the owner, ahead of the next turn. It waits at most this long, for the
-// apply and again for the cleanup, and only while the page keeps its reserve
-// for the work after the wait; then it skips the grant as before.
-const transferDebitOwnerWait = 5 * time.Second
-
-// After a queued apply the page still needs time for the apply's statements,
-// the Redis release and the cleanup; after a queued cleanup, for its delete.
-const transferDebitApplyWaitReserve = transferDebitRepeatMargin
-const transferDebitCleanupWaitReserve = time.Second
-
-// A private test seam replaces transferDebitOwnerWait. Production contexts
-// carry none.
-type transferDebitOwnerWaitKey struct{}
-
-// The bounded wait for a held owner at now: at most transferDebitOwnerWait,
-// and none once the page has no more than reserve left.
-func transferDebitOwnerWaitAt(ctx context.Context, reserve time.Duration, now time.Time) time.Duration {
-	wait := transferDebitOwnerWait
-	if override, ok := ctx.Value(transferDebitOwnerWaitKey{}).(time.Duration); ok {
-		wait = override
-	}
+// A visit that finds its grant's owner held waits for it in the owner's lock
+// queue instead of skipping the grant at once. A deadline close holds the
+// owner for a whole turn, and its turns can follow each other with no gap, so
+// a flush that only probed found the owner held on every pass and its grant's
+// debits and reservations stayed pending for hours (2026-11-25). Queued, the
+// visit is admitted when the current turn releases the owner, ahead of the
+// next turn, and keeps the owner for all of its batches (server.QueuedOwnedRun).
+// A flush that admitted the owner again for each batch's apply and for its
+// cleanup waited behind two turns per batch: on 2026-11-28 a Pro grant's
+// visits drained a few batches each while it admitted more, and its oldest
+// debit aged a second per second. The wait is at most OwnerWait, and none
+// once the page has no more than BatchMargin left; a visit still refused
+// skips the grant as before.
+func transferDebitOwnerWaitAt(ctx context.Context, settings *transferDebitFlushSettings, now time.Time) time.Duration {
+	wait := settings.OwnerWait
 	if deadline, ok := ctx.Deadline(); ok {
-		wait = min(wait, deadline.Sub(now)-reserve)
+		wait = min(wait, deadline.Sub(now)-settings.BatchMargin)
 	}
 	return max(0, wait)
 }
 
-// A queued admission when the bound allows a wait; otherwise one probe.
-func transferDebitOwnedTx(ctx context.Context, balanceId server.Id, reserve time.Duration, callback func(server.PgTx), options ...any) bool {
-	keys := transferBalanceOwnershipKeys([]server.Id{balanceId})
-	if wait := transferDebitOwnerWaitAt(ctx, reserve, time.Now()); 0 < wait {
-		return server.QueuedOwnedTx(ctx, keys[0], wait, callback, options...)
+// The admitted owner of one visit (ownTransferDebitBalance), which every batch
+// of the visit's balance runs its transactions on.
+type transferDebitVisitKey struct{}
+
+type transferDebitVisit struct {
+	balanceId server.Id
+	run       *server.PgOwnedRun
+}
+
+// Runs visit under one admission of the balance's owner, queued for a bounded
+// time and then held until visit returns, so owners whose turns follow each
+// other with no gap make the visit wait for one turn, not for two per batch.
+// visit's context carries the admitted owner to flushTransferDebitBalance.
+// False means the owner stayed held and visit did not run. The wait holds no
+// row or key, and the visit's transactions take the owner before the grant
+// row, as every owner does, so a waiting visit cannot join a deadlock.
+func ownTransferDebitBalance(ctx context.Context, balanceId server.Id, visit func(context.Context)) (admitted bool, returnErr error) {
+	settings := transferDebitFlushSettingsOf(ctx)
+	var phase server.DbPhaseObservation
+	server.HandleError(func() {
+		key := transferBalanceOwnershipKeys([]server.Id{balanceId})[0]
+		admitted = server.QueuedOwnedRun(ctx, key, transferDebitOwnerWaitAt(ctx, settings, time.Now()), func(run *server.PgOwnedRun) {
+			visit(context.WithValue(ctx, transferDebitVisitKey{}, &transferDebitVisit{balanceId: balanceId, run: run}))
+		}, &phase)
+	}, func(err error) {
+		returnErr = err
+		transferDebitFlushPhaseErrors.WithLabelValues(transferDebitFlushFailurePhase("apply", phase.Phase())).Inc()
+	})
+	if !admitted && returnErr == nil {
+		transferDebitResults.WithLabelValues("busy").Inc()
 	}
-	return server.TryOwnedTx(ctx, keys, callback, options...)
+	return
 }
 
 // The age of a shard's oldest journal row in one applied state, 0 for none. It
@@ -131,8 +184,13 @@ type transferDebit struct {
 // Operations belong to one bounded traversal. The public worker supplies the
 // real indexed lookup and durable financial owner; no shared mutable hooks exist.
 type transferDebitPageOperations struct {
-	nextBalance  func(context.Context, int, *server.Id) *server.Id
+	nextBalance func(context.Context, int, *server.Id) *server.Id
+	// One batch of a balance (flushTransferDebitBalance).
 	flushBalance func(context.Context, server.Id) (int, int, bool, error)
+	// Runs one visit's batches under one admission of the balance's owner
+	// (ownTransferDebitBalance); false when the owner stayed held. Nil runs a
+	// visit's batches without one, as scripted traversals do.
+	ownBalance func(context.Context, server.Id, func(context.Context)) (bool, error)
 }
 
 // Advance by balance key rather than repeatedly retrying one busy oldest grant.
@@ -150,7 +208,7 @@ func FlushTransferDebits(ctx context.Context, shard int, after *server.Id, maxBa
 			transferDebitCompleteTime.WithLabelValues(label).SetToCurrentTime()
 		}
 	}()
-	bounded, cancel := context.WithTimeoutCause(ctx, 15*time.Second, errTransferDebitPageDeadline)
+	bounded, cancel := context.WithTimeoutCause(ctx, transferDebitFlushSettingsOf(ctx).PageTimeout, errTransferDebitPageDeadline)
 	defer cancel()
 	server.HandleError(func() {
 		server.Db(bounded, func(conn server.PgConn) {
@@ -166,7 +224,7 @@ func FlushTransferDebits(ctx context.Context, shard int, after *server.Id, maxBa
 		})
 		var err error
 		result, err = flushTransferDebitPage(ctx, bounded, shard, after, maxBalances, transferDebitPageOperations{
-			nextBalance: nextTransferDebitBalance, flushBalance: flushTransferDebitBalance,
+			nextBalance: nextTransferDebitBalance, flushBalance: flushTransferDebitBalance, ownBalance: ownTransferDebitBalance,
 		})
 		server.Raise(err)
 	}, func(err error) { returnErr = err })
@@ -202,15 +260,28 @@ func nextTransferDebitBalance(ctx context.Context, shard int, after *server.Id) 
 // fair-cursor policy; the durable journal remains the accounting replay fence.
 func flushTransferDebitPage(ctx, bounded context.Context, shard int, after *server.Id, maxBalances int,
 	operations transferDebitPageOperations) (result TransferDebitFlushResult, returnErr error) {
+	settings := transferDebitFlushSettingsOf(bounded)
 	pageExpiredAfterProgress := func() bool {
 		return result.LastBalanceId != nil && bounded.Err() != nil &&
 			context.Cause(bounded) == errTransferDebitPageDeadline && ctx.Err() == nil
 	}
+	// After a balance, a page whose own deadline keeps less than one batch's
+	// margin starts no other: a balance started then met the page's deadline
+	// in its admission or its Redis release and failed (2026-11-28, after a
+	// hot grant's visit used most of a page), which ended the page, delayed
+	// its successor and left that balance for the next traversal.
+	pageSpentAfterProgress := func() bool {
+		if pageExpiredAfterProgress() {
+			return true
+		}
+		deadline, ok := bounded.Deadline()
+		return result.LastBalanceId != nil && bounded.Err() == nil && ok && time.Until(deadline) < settings.BatchMargin
+	}
 	server.HandleError(func() {
 		for range maxBalances {
-			// The previous balance finished. An already-expired checkout
-			// cannot visit another key; hand the cursor back to the task.
-			if pageExpiredAfterProgress() {
+			// The previous balance finished. A page that cannot finish another
+			// batch visits no other key; hand the cursor back to the task.
+			if pageSpentAfterProgress() {
 				result.More = true
 				return
 			}
@@ -219,21 +290,33 @@ func flushTransferDebitPage(ctx, bounded context.Context, shard int, after *serv
 				result.LastBalanceId = nil
 				return
 			}
-			applied, released, busy, err := operations.flushBalance(bounded, *next)
-			// Repeat only after a full, released, uncontended batch.
-			last := released
-			for batches := 1; err == nil && !busy && last == transferDebitBatchSize &&
-				batches < transferDebitBatchesPerBalance && transferDebitPageHasTime(bounded); batches++ {
-				var batchApplied int
-				batchApplied, last, busy, err = operations.flushBalance(bounded, *next)
-				applied += batchApplied
-				released += last
+			var applied, released, last int
+			var busy bool
+			var err error
+			visit := func(visitCtx context.Context) {
+				// Repeat only after a full, released, uncontended batch.
+				for batches := 0; batches == 0 || err == nil && !busy && last == settings.BatchSize &&
+					batches < settings.BatchesPerVisit && transferDebitPageHasTime(bounded, settings); batches++ {
+					var batchApplied int
+					batchApplied, last, busy, err = operations.flushBalance(visitCtx, *next)
+					applied += batchApplied
+					released += last
+				}
+			}
+			if operations.ownBalance == nil {
+				visit(bounded)
+			} else if admitted, ownErr := operations.ownBalance(bounded, *next, visit); ownErr != nil {
+				if err == nil {
+					err = ownErr
+				}
+			} else if !admitted {
+				busy = true
 			}
 			if err != nil {
 				result.Failed++
 				transferDebitResults.WithLabelValues("error").Inc()
 			}
-			if last == transferDebitBatchSize {
+			if last == settings.BatchSize {
 				result.More = true
 			}
 			result.Balances++
@@ -297,21 +380,42 @@ func transferDebitFlushFailurePhase(operation string, phase server.DbOperationPh
 	}
 }
 
-// Admit common same-backend ownership before shared grant SQL, waiting in its
-// queue for a bounded time; an owner still held leaves the journal for the
-// next fair traversal. The wait holds no row or key, and both admitted
-// transactions take the owner before the grant row, as every owner does, so a
-// waiting flush cannot join a deadlock. SKIP LOCKED keeps the compatibility
-// guard against older writers that lack that ownership.
-// No Redis I/O occurs while PostgreSQL rows are locked. An ambiguous SQL commit
-// is safe: a retry observes applied=true before attempting another debit.
+// One batch of a balance: the apply, the Redis release and the cleanup, all
+// under one admission of the balance's owner. Inside a visit of the balance
+// (ownTransferDebitBalance) the batch runs on the visit's admitted owner;
+// alone it admits the owner itself, as a visit of one batch. An owner still
+// held after the bounded wait leaves the journal for the next fair traversal.
 func flushTransferDebitBalance(ctx context.Context, balanceId server.Id) (appliedCount, releasedCount int, busy bool, returnErr error) {
+	if visit, ok := ctx.Value(transferDebitVisitKey{}).(*transferDebitVisit); ok && visit.balanceId == balanceId {
+		return flushTransferDebitBatch(ctx, visit.run, balanceId)
+	}
+	admitted, err := ownTransferDebitBalance(ctx, balanceId, func(visitCtx context.Context) {
+		appliedCount, releasedCount, busy, returnErr = flushTransferDebitBalance(visitCtx, balanceId)
+	})
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if !admitted {
+		return 0, 0, true, nil
+	}
+	return
+}
+
+// One batch on the balance owner's admitted run. Owning the run, the batch
+// never waits between its apply and its cleanup, and no other owner of the
+// grant runs between them. SKIP LOCKED keeps the compatibility guard against
+// older writers that lack that ownership. No Redis I/O occurs while
+// PostgreSQL rows are locked: the run's session holds only the owner during
+// the release. An ambiguous SQL commit is safe: a retry observes applied=true
+// before attempting another debit.
+func flushTransferDebitBatch(ctx context.Context, run *server.PgOwnedRun, balanceId server.Id) (appliedCount, releasedCount int, busy bool, returnErr error) {
+	settings := transferDebitFlushSettingsOf(ctx)
 	var records []transferDebit
 	committed := false
 	operation := "apply"
 	var phase server.DbPhaseObservation
 	server.HandleError(func() {
-		admitted := transferDebitOwnedTx(ctx, balanceId, transferDebitApplyWaitReserve, func(tx server.PgTx) {
+		run.Tx(ctx, func(tx server.PgTx) {
 			records = nil
 			appliedCount = 0
 			busy = false
@@ -330,7 +434,7 @@ func flushTransferDebitBalance(ctx context.Context, balanceId server.Id) (applie
 				return
 			}
 			rows, err = tx.Query(ctx, `SELECT contract_id,debit_byte_count,applied FROM transfer_debit_journal
-       WHERE balance_id=$1 ORDER BY contract_id LIMIT $2 FOR UPDATE SKIP LOCKED`, balanceId, transferDebitBatchSize)
+       WHERE balance_id=$1 ORDER BY contract_id LIMIT $2 FOR UPDATE SKIP LOCKED`, balanceId, settings.BatchSize)
 			var amount ByteCount
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
@@ -368,12 +472,9 @@ func flushTransferDebitBalance(ctx context.Context, balanceId server.Id) (applie
        FROM unnest($2::uuid[],$3::bigint[]) AS entry(contract_id,amount)
        WHERE escrow.balance_id=$1 AND escrow.contract_id=entry.contract_id AND escrow.redis_reserved AND NOT escrow.settled`, balanceId, ids, amounts))
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_debit_journal SET applied=true WHERE balance_id=$1 AND contract_id=ANY($2) AND NOT applied`, balanceId, ids))
-		}, server.TxReadCommitted, server.OptNoRetry(), &phase)
+		}, server.TxReadCommitted, &phase)
 		operation = ""
-		committed = admitted
-		if !admitted {
-			busy = true
-		}
+		committed = true
 		if busy {
 			transferDebitResults.WithLabelValues("busy").Inc()
 			return
@@ -384,7 +485,7 @@ func flushTransferDebitBalance(ctx context.Context, balanceId server.Id) (applie
 		transferDebitResults.WithLabelValues("committed").Inc()
 		// A partially executed Redis pipeline is replayable. Keep ALL applied rows
 		// until every release was acknowledged; the applied flag prevents re-debit.
-		bounded, cancel := context.WithTimeout(ctx, time.Second)
+		bounded, cancel := context.WithTimeout(ctx, settings.RedisReleaseTimeout)
 		defer cancel()
 		// no preflight PING, as for redisContractReservation, and outside a transaction
 		operation = "redis_release"
@@ -403,21 +504,17 @@ func flushTransferDebitBalance(ctx context.Context, balanceId server.Id) (applie
 		for _, record := range records {
 			ids = append(ids, record.contractId)
 		}
-		// Another admitted pass may hold these applied rows after Redis release.
-		// An owner still held after the bounded wait refuses cleanup SQL; the
-		// retained journal makes the later release/deletion replay safe without
-		// another financial debit.
+		// The run still holds the owner, so no other admitted pass holds these
+		// applied rows. A failed cleanup leaves them applied; the retained
+		// journal makes the later release/deletion replay safe without another
+		// financial debit.
 		operation = "cleanup"
 		phase = server.DbPhaseObservation{}
 		var deletedCount int
-		if !transferDebitOwnedTx(ctx, balanceId, transferDebitCleanupWaitReserve, func(tx server.PgTx) {
+		run.Tx(ctx, func(tx server.PgTx) {
 			tag := server.RaisePgResult(tx.Exec(ctx, `DELETE FROM transfer_debit_journal WHERE balance_id=$1 AND contract_id=ANY($2) AND applied`, balanceId, ids))
 			deletedCount = int(tag.RowsAffected())
-		}, server.TxReadCommitted, server.OptNoRetry(), &phase) {
-			busy = true
-			transferDebitResults.WithLabelValues("busy").Inc()
-			return
-		}
+		}, server.TxReadCommitted, &phase)
 		releasedCount = deletedCount
 		operation = ""
 		transferDebitResults.WithLabelValues("released").Inc()
