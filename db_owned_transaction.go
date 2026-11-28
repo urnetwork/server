@@ -168,7 +168,8 @@ type PgOwnedRun struct {
 // transaction's callback runs: read committed when the options say so, never
 // retried, the session's backend proven before the callback, and the run's
 // key owned by the transaction (TxOwnsKeys). Its options carry its own phase
-// observation. The key stays held after it ends.
+// observation. The key stays held after it ends, so, unlike an owned
+// transaction's, its post-commit publications run while the key is held.
 func (self *PgOwnedRun) Tx(ctx context.Context, callback func(PgTx), options ...any) {
 	dbPhaseObservation(options).enter(DbOperationOwnershipConfiguration)
 	checkPostgresAllowed(ctx)
