@@ -6766,9 +6766,11 @@ func FindProviders2(
 			}
 		}
 		if spec.BestAvailable {
-			homeLocationId, ok := countryCodeLocationIds()["us"]
+			// the US, until the caller's country is known: its own country
+			// may take the US's place (network_client_location_best_available.go)
+			usLocationId, ok := countryCodeLocationIds()["us"]
 			if ok {
-				locationIds[homeLocationId] = true
+				locationIds[usLocationId] = true
 			}
 		}
 	}
@@ -6835,12 +6837,22 @@ func FindProviders2(
 		}
 		observation.targetKind = findProviders2TargetKind(findProviders2, countryLocations, targetDirectory)
 
+		// a best-available spec reads the caller's own country in place of
+		// the US, which fills what it leaves
+		// (network_client_location_best_available.go)
+		bestAvailable := newFindProviders2BestAvailable(findProviders2.Specs, ipInfo.CountryCode, countryLocations, bestAvailableUsCountries)
+		locationIds = bestAvailable.firstLocationIds(locationIds)
+		// the borrowed providers of the caller's country, for the answer's
+		// metrics after a US fill
+		homeBorrowedCount := 0
+
 		// The request's own targets first. While every target read was
 		// published without an admitted provider, a city or region target is
 		// answered from its region, then its country
 		// (network_client_location_fallback.go). Each level is one more
 		// attempt under every filter of the request, and match is its level,
-		// "" for the request's own targets.
+		// "" for the request's own targets. A best-available request's US
+		// fill is one more level, after the levels of its own targets.
 		var fallback *findProviders2LocationFallback
 		match := LocationType("")
 		for {
@@ -6993,7 +7005,9 @@ func FindProviders2(
 				providers = slices.DeleteFunc(providers, func(provider *FindProvidersProvider) bool {
 					return hardExcludedClientIds[provider.ClientId] || offlineSelections[provider.ClientId] || incapableClientIds[provider.ClientId]
 				})
-				observation.explicitReturned = len(providers) - len(clientIds) - len(borrowedClientIds)
+				// the discovered providers of a best-available request's
+				// caller's country are no named ones either
+				observation.explicitReturned = len(providers) - len(clientIds) - len(borrowedClientIds) - bestAvailable.homeAnswered(providers)
 			}
 			readQuality := func(ids []server.Id, strict bool) error {
 				if len(ids) == 0 {
@@ -7507,10 +7521,16 @@ func FindProviders2(
 			observation.targetCountry = findProviders2TargetCountry(findProviders2, countryLocations, directory)
 			observation.enter("select")
 
+			// a best-available US fill ranks after every provider of the
+			// caller's country, borrowed ones and demerits included
+			fillTierOffset := bestAvailable.tierOffset(requestSettings.BackfillTierOffset)
+
 			// output in order of `clientIds`
 			for _, clientId := range clientIds {
 				clientScore := clientScores[clientId]
-				providers = append(providers, findProvidersProviderFromClientScore(clientScore, rankMode, directory, match))
+				provider := findProvidersProviderFromClientScore(clientScore, rankMode, directory, match)
+				provider.Tier += fillTierOffset
+				providers = append(providers, provider)
 			}
 
 			// Fill the requested bucket, then the other native bucket, then the
@@ -7522,7 +7542,7 @@ func FindProviders2(
 				}
 				borrow := func(clientScore *ClientScore, mode RankMode, tier int, online bool) {
 					provider := findProvidersProviderFromClientScore(clientScore, mode, directory, match)
-					provider.Tier = tier
+					provider.Tier = tier + fillTierOffset
 					providers = append(providers, provider)
 					borrowedClientIds = append(borrowedClientIds, clientScore.ClientId)
 					borrowedModernClientIds[clientScore.ClientId] = clientScore.Modern
@@ -7604,7 +7624,9 @@ func FindProviders2(
 					// Healthy native sources are exhausted before online fallback.
 					// An unavailable source instead uses degraded fallback, keeping
 					// its explicit unknown diagnosis without blocking connectivity.
-					if 0 < remainingCount() {
+					// A best-available request's caller's country lends no Online
+					// provider: the US fill draws the rest first.
+					if 0 < remainingCount() && !bestAvailable.homeLevel() {
 						answeredClientScores := map[server.Id]*ClientScore{}
 						for _, clientId := range clientIds {
 							answeredClientScores[clientId] = clientScores[clientId]
@@ -7687,31 +7709,59 @@ func FindProviders2(
 					continue
 				}
 			}
+
+			// each provider the level answered, by band and modern flag
+			recordAnsweredModern := func() {
+				for _, clientId := range clientIds {
+					recordFindProviders2AnsweredModern(rankMode, "native", clientScores[clientId] != nil && clientScores[clientId].Modern)
+				}
+				for _, clientId := range borrowedClientIds {
+					band := "borrowed"
+					if onlineBorrowedClientIds[clientId] {
+						band = "online"
+					}
+					recordFindProviders2AnsweredModern(rankMode, band, borrowedModernClientIds[clientId])
+				}
+			}
+
+			// Best available's US fill: the caller's own country answered
+			// fewer discovered providers than count, so the US draws only the
+			// rest, as one more level that keeps every provider this one
+			// answered and redraws none of them. The level's answer is counted
+			// before its scores are left behind.
+			if bestAvailable.homeFirst() {
+				if fillLocationIds, ok := bestAvailable.fill(append(slices.Clone(clientIds), borrowedClientIds...), count); ok {
+					if fallback != nil {
+						fallback.record(observation.targetKind, match, 0 < len(clientIds)+len(borrowedClientIds))
+						fallback = nil
+					}
+					recordAnsweredModern()
+					homeBorrowedCount = len(borrowedClientIds)
+					count -= len(clientIds) + len(borrowedClientIds)
+					locationIds, locationGroupIds, match = fillLocationIds, map[server.Id]bool{}, ""
+					specClientIds = nil
+					continue
+				}
+			}
 			if fallback != nil {
 				fallback.record(observation.targetKind, match, 0 < len(clientIds)+len(borrowedClientIds))
 			}
 
-			// the answer's metrics, once for the attempt that answered
+			// the answer's metrics, once for the attempt that answered, with
+			// the caller's country a best-available US fill followed
+			homeAnsweredCount := bestAvailable.homeAnswered(providers)
 			if _, ok := backfillRankMode(rankMode); (ok || rankMode == RankModeOnline) && !findProviders2.ForceMinimum {
 				// The online bucket holds every online provider: it borrows none.
-				findProviders2BackfillProviders.WithLabelValues(rankMode).Observe(float64(len(borrowedClientIds)))
-				findProviders2AnsweredProviders.WithLabelValues(rankMode).Add(float64(len(clientIds) + len(borrowedClientIds)))
+				findProviders2BackfillProviders.WithLabelValues(rankMode).Observe(float64(homeBorrowedCount + len(borrowedClientIds)))
+				findProviders2AnsweredProviders.WithLabelValues(rankMode).Add(float64(homeAnsweredCount + len(clientIds) + len(borrowedClientIds)))
 			}
 			chosenClientIds := append(slices.Clone(clientIds), borrowedClientIds...)
 			if len(providers) == 0 {
 				observation.drawable = drawPools.hasSurvivor(hardExcludedClientIds, offlineClientIds, incapableClientIds, qualityExcludedClientIds)
 			}
-			observation.discoveryReturned = len(chosenClientIds)
-			for _, clientId := range clientIds {
-				recordFindProviders2AnsweredModern(rankMode, "native", clientScores[clientId] != nil && clientScores[clientId].Modern)
-			}
-			for _, clientId := range borrowedClientIds {
-				band := "borrowed"
-				if onlineBorrowedClientIds[clientId] {
-					band = "online"
-				}
-				recordFindProviders2AnsweredModern(rankMode, band, borrowedModernClientIds[clientId])
-			}
+			observation.discoveryReturned = homeAnsweredCount + len(chosenClientIds)
+			recordAnsweredModern()
+			bestAvailable.record(providers)
 			if modernPriorityIncomplete {
 				findProviders2ModernPriorityIncomplete.WithLabelValues(findProviders2MetricRankMode(rankMode)).Inc()
 			}
