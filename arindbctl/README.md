@@ -146,7 +146,8 @@ catalog at `main/arindb-subscribers/catalog.yml`; update carries its reviewed
 identities and policy forward while pinning fresh evidence. Its historical
 source references are not a replacement for that refresh. The standalone
 `update` command still supports registration-only builds without the catalog
-flag. `ARIN_RELAY_GEOFEEDS=1` adds the relay geofeeds. Both
+flag. The Apple Private Relay and Cloudflare WARP egress geofeeds and the
+Spamhaus DROP lists are always pinned as address-level risk. Both
 resources are installed under the same `WARP_VERSION`, then committed and
 pushed together as scoped config changes. Missing inputs stop that release
 refresh. Ordinary local service builds can still use their existing caches.

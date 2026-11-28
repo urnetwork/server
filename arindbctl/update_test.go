@@ -164,7 +164,7 @@ func TestUpdateRefreshesEveryDataSetBestEffort(t *testing.T) {
 			t.Fatalf("unavailable sources %v lack %s", unavailable, want)
 		}
 	}
-	for _, pinned := range []string{"aws-ec2", "ris-ipv4", "tor-exit-addresses", "mullvad-relays", "ripe-inetnum", "caida-as2org"} {
+	for _, pinned := range []string{"aws-ec2", "ris-ipv4", "tor-exit-addresses", "apple-private-relay", "cloudflare-warp", "spamhaus-drop-v4", "spamhaus-drop-v6", "mullvad-relays", "ripe-inetnum", "caida-as2org"} {
 		if slices.Contains(unavailable, pinned) {
 			t.Fatalf("available source %s reported unavailable", pinned)
 		}
@@ -183,6 +183,22 @@ func TestUpdateRefreshesEveryDataSetBestEffort(t *testing.T) {
 	} {
 		if record := lookupSubscriberRecord(t, db, tc.address); record["quality_state"] != mmdbtype.String(tc.state) {
 			t.Fatalf("%s: %+v", tc.address, record)
+		}
+	}
+	// The relay egress and DROP lists apply without any flag (owner,
+	// 2026-11-28): each named address is excluded with independent risk.
+	for _, tc := range []struct{ address, source, category string }{
+		{"203.0.113.40", "apple-private-relay", "vpn"}, {"203.0.113.70", "cloudflare-warp", "vpn"},
+		{"203.0.113.100", "spamhaus-drop-v4", "hijacked"}, {"2001:db8:ffff::1", "spamhaus-drop-v6", "hijacked"},
+	} {
+		record := lookupSubscriberRecord(t, db, tc.address)
+		ids, _ := record["address_risk_source_ids"].(mmdbtype.Slice)
+		evidence, _ := record["network_risk_evidence"].(mmdbtype.Slice)
+		if record["risk"] != mmdbtype.Bool(true) || record["quality_state"] != mmdbtype.String("excluded") || !slices.Contains(ids, mmdbtype.DataType(mmdbtype.String(tc.source))) || len(evidence) == 0 {
+			t.Fatalf("%s is not %s risk: %+v", tc.address, tc.source, record)
+		}
+		if last, _ := evidence[len(evidence)-1].(mmdbtype.Map); last["category"] != mmdbtype.String(tc.category) {
+			t.Fatalf("%s risk category: %+v", tc.address, evidence)
 		}
 	}
 	var validation struct {
