@@ -86,6 +86,8 @@ type nginxFront interface {
 	H3ApiHandler(interfaceName string) http.Handler
 	AcquireQuicConnection(interfaceName string, addr netip.Addr, nameClass nginx.NameClass) (release func(), ok bool)
 	ConfigureServer(httpServer *http.Server)
+	// counts a completed handshake by what it did with ECH
+	ObserveEchHandshake(transport string, state tls.ConnectionState)
 	BeginDrain()
 	Close() error
 }

@@ -13,6 +13,11 @@ package connect
 // nginx/tls_ticket.go). Without the file, or with enabled false, each block
 // keeps Go's per-process keys (LBALT.md D6c). A file that sets enabled with
 // secrets the front can't use fails the start, as a certificate does.
+//
+// The vault's ech/ech.yml, when it is there, gives the front's ECH keys and
+// the public names whose certificates sit beside it (nginx/ech.go,
+// connect/ECH.md). Without it the front serves no ECH; with one it can't
+// use, the start fails.
 
 import (
 	"bytes"
@@ -21,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -75,7 +81,31 @@ func newFrontServerFromEnv() (*frontServer, error) {
 		glog.Infof("[front]session ticket keys shared from %d secrets of the vault's %s\n", len(sessionTicketSecrets), frontSessionTicketsResource)
 	}
 	settings.Front.Tls.SessionTicketSecrets = sessionTicketSecrets
+	echKeySet, err := loadFrontEchKeySet(env)
+	if err != nil {
+		return nil, err
+	}
+	if echKeySet != nil {
+		keyCount, retryKeyCount := echKeySet.KeyCounts()
+		glog.Infof("[front]ech: %d keys, %d advertised, for public names %s\n", keyCount, retryKeyCount, strings.Join(echKeySet.PublicNames(), ", "))
+	}
+	settings.Front.Tls.Ech = echKeySet
 	return newFrontServer(load, settings)
+}
+
+// The front's ECH keys from the vault's ech/ech.yml and their public names'
+// certificates, beside it or in the vault's tls/ tree for env (nginx/ech.go,
+// connect/ECH.md), or nil without the file, which serves no ECH. A file the
+// front can't use fails connect's start, as a missing certificate does.
+func loadFrontEchKeySet(env string) (*nginx.EchKeySet, error) {
+	keyFilePath, err := server.Vault.ResourcePath(nginx.EchKeyFileResource)
+	if errors.Is(err, server.ErrResourceNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", nginx.EchKeyFileResource, err)
+	}
+	return nginx.LoadEchKeySet(keyFilePath, server.Vault.ResourcePath, server.VaultHomeRoot(), env)
 }
 
 // The vault resource that turns the shared session ticket keys on
