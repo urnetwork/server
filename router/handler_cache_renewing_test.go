@@ -296,7 +296,9 @@ func TestHandlerCacheRenewingInitialFailureDoesNotStartFill(t *testing.T) {
 // The owner budget, not the caller, bounds a fill. A caller that cancels or
 // whose own deadline passes stops waiting at once, while its fill keeps the
 // lease to the end of the budget, leaves the failure fence and joins its
-// renewal; a miss after the fence recovers.
+// renewal. The fill ran its whole budget, so the fence lasts
+// renewingHandlerCacheBudgetFenceTtl: a miss inside it answers unavailable
+// without a fill, and a miss after it recovers.
 func TestHandlerCacheRenewingCancellationAndBudgetLeaveExpiringFence(t *testing.T) {
 	for _, control := range []struct {
 		name          string
@@ -352,6 +354,17 @@ func TestHandlerCacheRenewingCancellationAndBudgetLeaveExpiringFence(t *testing.
 				if before != after {
 					t.Fatal("renewal goroutine survived the joined fill")
 				}
+				early := 0
+				value, err = cacheJsonWithRenewingFill(context.Background(), store, "bounded", 30*time.Second, 2*time.Minute,
+					func(context.Context) (*handlerCacheTestResult, error) {
+						early++
+						return &handlerCacheTestResult{Message: "early"}, nil
+					})
+				var unavailable *handlerCacheUnavailableError
+				if value != nil || !errors.As(err, &unavailable) || early != 0 {
+					t.Fatalf("miss 31s after the budget = (%v,%v) with %d fills, want unavailable without a fill", value, err, early)
+				}
+				time.Sleep(renewingHandlerCacheBudgetFenceTtl(30*time.Second, 2*time.Minute) - 30*time.Second)
 				value, err = cacheJsonWithRenewingFill(context.Background(), store, "bounded", 30*time.Second, 2*time.Minute,
 					func(context.Context) (*handlerCacheTestResult, error) {
 						return &handlerCacheTestResult{Message: "recovered"}, nil
@@ -778,6 +791,143 @@ func TestRenewingHandlerCacheValueTtl(t *testing.T) {
 		}
 		if got := renewingHandlerCacheValueTtl(test.ttl, test.budget, test.fill); test.ttl < got && handlerCacheLastGoodTtl-test.budget < got {
 			t.Errorf("ttl=%v budget=%v fill=%v: lifetime %v leaves a refresh less than its budget inside the last good value", test.ttl, test.budget, test.fill, got)
+		}
+	}
+}
+
+// One once-a-minute poll of a provider list, patient for 30 s as the lb is.
+func renewingCacheTestPoll(
+	store handlerCacheRenewingStore,
+	key string,
+	fill func(context.Context) (*handlerCacheTestResult, error),
+) (*handlerCacheTestResult, error, time.Duration) {
+	return renewingCacheTestCall(store, key, 30*time.Second, fill)
+}
+
+// The root cause of the provider list's database reads running back to back
+// on Main (2026-11-26..28): the largest networks' lists ran past their
+// 2-minute budget on every fill, so none published, and the short failure
+// fence let the next once-a-minute poll start the next fill, about 24 fills an
+// hour, each holding the list's reads to the budget. A fill that runs its
+// whole budget now fences its key for renewingHandlerCacheBudgetFenceTtl, 5
+// minutes for the provider list: every poll inside the fence answers at once
+// without a fill, 503 while the key has no last good list and the last good
+// list once it has one, and the first poll after the fence fills again. The
+// control: a fill that ends with its own error before its budget keeps the
+// short fence, and the next poll fills.
+func TestHandlerCacheRenewingBudgetEndedFillFencesItsKey(t *testing.T) {
+	prior := handlerCacheValueTtlJitter
+	defer func() { handlerCacheValueTtlJitter = prior }()
+	handlerCacheValueTtlJitter = func(time.Duration) time.Duration { return 0 }
+	budgetFence := renewingHandlerCacheBudgetFenceTtl(30*time.Second, 2*time.Minute)
+	if budgetFence != handlerCacheRenewingValueTtlLimit {
+		t.Fatalf("the provider list's budget fence is %v, want %v", budgetFence, handlerCacheRenewingValueTtlLimit)
+	}
+	var unavailable *handlerCacheUnavailableError
+
+	t.Run("no-last-good", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// joins a fill still running when an assertion ends the test early
+			defer time.Sleep(10 * time.Minute)
+			store := newRenewingCacheTestStore()
+			const key = "provider-list-over-budget"
+			var fills atomic.Int64
+			overBudget := renewingCacheTestFillTaking(&fills, 3*time.Minute, "never")
+			start := time.Now()
+			value, err, elapsed := renewingCacheTestPoll(store, key, overBudget)
+			if value != nil || !errors.Is(err, context.DeadlineExceeded) || elapsed != 30*time.Second {
+				t.Fatalf("first poll = (%v,%v) after %v, want its 30s patience to pass", value, err, elapsed)
+			}
+			// the fill ran out its budget at 2 minutes
+			for at := 2*time.Minute + 15*time.Second; at < 2*time.Minute+budgetFence; at += time.Minute {
+				time.Sleep(at - time.Since(start))
+				value, err, elapsed := renewingCacheTestPoll(store, key, overBudget)
+				if value != nil || !errors.As(err, &unavailable) || elapsed != 0 || fills.Load() != 1 {
+					t.Fatalf("poll %v after the first, inside the budget fence = (%v,%v) after %v, fills=%d; want 503 at once and the one fill", at, value, err, elapsed, fills.Load())
+				}
+			}
+			time.Sleep(2*time.Minute + budgetFence + time.Second - time.Since(start))
+			value, err, elapsed = renewingCacheTestPoll(store, key, renewingCacheTestFillTaking(&fills, time.Second, "recovered"))
+			if err != nil || value == nil || value.Message != "recovered" || elapsed != time.Second || fills.Load() != 2 {
+				t.Fatalf("poll after the budget fence = (%v,%v) after %v, fills=%d; want a new fill", value, err, elapsed, fills.Load())
+			}
+		})
+	})
+
+	t.Run("last-good", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			defer time.Sleep(10 * time.Minute)
+			store := newRenewingCacheTestStore()
+			const key = "provider-list-refresh-over-budget"
+			var fills atomic.Int64
+			value, err, _ := renewingCacheTestPoll(store, key, renewingCacheTestFillTaking(&fills, time.Second, "first"))
+			if err != nil || value == nil || value.Message != "first" {
+				t.Fatalf("first list = (%v,%v)", value, err)
+			}
+			// past the first list's 30 s lifetime, a refresh runs out its budget
+			time.Sleep(31 * time.Second)
+			start := time.Now()
+			overBudget := renewingCacheTestFillTaking(&fills, 3*time.Minute, "never")
+			value, err, elapsed := renewingCacheTestPoll(store, key, overBudget)
+			if err != nil || value == nil || value.Message != "first" || elapsed != handlerCacheFillWaitLimit || fills.Load() != 2 {
+				t.Fatalf("refresh poll = (%v,%v) after %v, fills=%d; want the last good list at the wait limit", value, err, elapsed, fills.Load())
+			}
+			for at := 2*time.Minute + 15*time.Second; at < 2*time.Minute+budgetFence; at += time.Minute {
+				time.Sleep(at - time.Since(start))
+				value, err, elapsed := renewingCacheTestPoll(store, key, overBudget)
+				if err != nil || value == nil || value.Message != "first" || elapsed != 0 || fills.Load() != 2 {
+					t.Fatalf("poll %v after the refresh, inside the budget fence = (%v,%v) after %v, fills=%d; want the last good list at once and no fill", at, value, err, elapsed, fills.Load())
+				}
+			}
+			time.Sleep(2*time.Minute + budgetFence + time.Second - time.Since(start))
+			value, err, elapsed = renewingCacheTestPoll(store, key, renewingCacheTestFillTaking(&fills, time.Second, "refreshed"))
+			if err != nil || value == nil || value.Message != "refreshed" || elapsed != time.Second || fills.Load() != 3 {
+				t.Fatalf("poll after the budget fence = (%v,%v) after %v, fills=%d; want a new fill", value, err, elapsed, fills.Load())
+			}
+		})
+	})
+
+	t.Run("own-error-control", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			store := newRenewingCacheTestStore()
+			const key = "provider-list-own-error"
+			var fills atomic.Int64
+			fillErr := errors.New("synthetic fill error")
+			value, err, elapsed := renewingCacheTestPoll(store, key, func(context.Context) (*handlerCacheTestResult, error) {
+				fills.Add(1)
+				time.Sleep(10 * time.Second)
+				return nil, fillErr
+			})
+			if value != nil || !errors.Is(err, fillErr) || elapsed != 10*time.Second {
+				t.Fatalf("failing fill = (%v,%v) after %v", value, err, elapsed)
+			}
+			time.Sleep(30 * time.Second)
+			value, err, _ = renewingCacheTestPoll(store, key, renewingCacheTestFillTaking(&fills, time.Second, "recovered"))
+			if err != nil || value == nil || value.Message != "recovered" || fills.Load() != 2 {
+				t.Fatalf("poll 30s after a fill's own error = (%v,%v), fills=%d; want a new fill past the short fence", value, err, fills.Load())
+			}
+		})
+	})
+}
+
+// A fill that ran its whole budget fences its key as long as its value would
+// have lived, and never shorter than the short failure fence.
+func TestRenewingHandlerCacheBudgetFenceTtl(t *testing.T) {
+	for _, test := range []struct {
+		ttl, budget, want time.Duration
+	}{
+		{30 * time.Second, 2 * time.Minute, handlerCacheRenewingValueTtlLimit},
+		{3 * time.Second, time.Second, 4 * time.Second},
+		{2 * time.Second, 2 * time.Second, 8 * time.Second},
+		{30 * time.Second, 12 * time.Minute, handlerCacheLastGoodTtl - 12*time.Minute},
+		{10 * time.Minute, 2 * time.Minute, 10 * time.Minute},
+	} {
+		got := renewingHandlerCacheBudgetFenceTtl(test.ttl, test.budget)
+		if got != test.want {
+			t.Errorf("ttl=%v budget=%v: budget fence %v, want %v", test.ttl, test.budget, got, test.want)
+		}
+		if got < handlerCacheFailureFenceTtl(test.ttl) {
+			t.Errorf("ttl=%v budget=%v: budget fence %v is shorter than the failure fence %v", test.ttl, test.budget, got, handlerCacheFailureFenceTtl(test.ttl))
 		}
 	}
 }
