@@ -104,6 +104,7 @@ var actionDisplayNames = map[string]string{
 	AccountActionStripeTrialStart:                "starting a free trial",
 	AccountActionStripeTrialStartAddress:         "starting a free trial from your network address",
 	AccountActionStripePurchaseStartAddress:      "starting a card purchase from your network address",
+	AccountActionWalletDisconnectCodeSend:        "sending payout wallet disconnect codes",
 }
 
 // The display name of an action, "this action" for one that has none.

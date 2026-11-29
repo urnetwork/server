@@ -129,8 +129,14 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/auth/apple/callback", handlers.AuthAppleOAuthCallback),
 		router.NewRoute("GET", "/auth/apple/callback", handlers.AuthAppleOAuthCallback),
 		router.NewRoute("GET", "/auth/google/callback", handlers.AuthGoogleOAuthCallback),
+		router.NewRoute("GET", "/auth/microsoft/start", handlers.AuthMicrosoftOAuthStart),
+		router.NewRoute("GET", "/auth/microsoft/callback", handlers.AuthMicrosoftOAuthCallback),
 		router.NewRoute("POST", "/auth/add-auth", handlers.AuthAdd),
 		router.NewRoute("POST", "/auth/remove-auth", handlers.AuthRemove),
+		router.NewRoute("GET", "/auth/email-change", handlers.AuthEmailChangeStatus),
+		router.NewRoute("POST", "/auth/email-change", handlers.AuthEmailChange),
+		router.NewRoute("POST", "/auth/email-change/confirm", handlers.AuthEmailChangeConfirm),
+		router.NewRoute("POST", "/auth/email-change/cancel", handlers.AuthEmailChangeCancel),
 		router.NewRoute("POST", "/auth/regenerate-seedphrase", handlers.AuthRegenerateSeedphrase),
 		router.NewRoute("POST", "/auth/generate-seedphrase", handlers.AuthGenerateSeedphrase),
 		router.NewRoute("POST", "/network/auth-client", handlers.AuthNetworkClient),
@@ -406,6 +412,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sn/wallet/hotkey-delegation/history", handlers.SnHotkeyNetworkDelegationHistory),
 		router.NewRoute("GET", "/sn/wallet", handlers.SnGetWallet),
 		router.NewRoute("POST", "/sn/wallet/validate", handlers.SnValidateWallet),
+		router.NewRoute("POST", "/sn/wallet/disconnect-code", handlers.SnWalletDisconnectCode),
+		router.NewRoute("POST", "/sn/wallet/disconnect", handlers.SnWalletDisconnect),
 		router.NewRoute("GET", "/sn/head", handlers.SnHead),
 		// the SN Top board (LEADERTOP.md §7): public with optional auth, and
 		// the caller's detail
