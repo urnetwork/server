@@ -82,7 +82,7 @@ and runtime decoding belong to [env.go](../env.go) and [ip.go](../ip.go).
 | Subscriber operator catalog | `version: 1`, `policy: identified-subscriber-default`, reviewed operator identities, public ASNs, use, sources, country context, pinned origin sources, and the optional visibility floor, country policy, RPKI and address-risk sources. |
 | RIS origin snapshots | Observed prefix-to-origin mappings with the number of RIS peers that see each pair. These establish routing evidence and its visibility, not subscriber use, customer location, or market rank. |
 | RPKI payload snapshots | Validated ROA payloads from an rpki-client/Cloudflare JSON export or a routinator/RIPE NCC CSV export. They corroborate origin authorization; they never establish use or risk. |
-| Address-level risk lists | Reviewed one-category snapshots: the official Tor exit-address export, RFC 8805 geofeeds published by relay/VPN operators (Apple iCloud Private Relay, Cloudflare WARP), the Spamhaus DROP lists, or plain address lists. Each applies only to the exact addresses or networks it names. |
+| Address-level risk lists | Reviewed one-category snapshots: the official Tor exit-address export, RFC 8805 geofeeds published by relay/VPN operators (Apple iCloud Private Relay, Cloudflare WARP), the Spamhaus DROP lists (readable, not pinned since 2026-11-29), or plain address lists. Each applies only to the exact addresses or networks it names. |
 | RIR whois assignment dumps | RIPE inetnum/inet6num split files, APNIC inetnum/inet6num and the AFRINIC database. The most-specific hosting-named assignment withholds an inferred approval at its own boundary. LACNIC's dump carries no names; in ARIN space the registration builder reads the same names from the bulk data (network name and direct owner name). |
 | Operator-published cloud prefixes | AWS EC2 `ip-ranges.json`, Google Cloud `cloud.json`, the AzureCloud service tag, Oracle `public_ip_ranges.json`, and the DigitalOcean, Linode and Vultr geofeeds. Prefix-scope hosting evidence that excludes Quality without network risk. |
 | VPN operator server lists | Mullvad, NordVPN, Private Internet Access and Windscribe publish their servers' addresses. Exact-address `vpn` findings with independent risk. |
@@ -355,7 +355,21 @@ the Spamhaus DROP lists (networks hijacked or leased by spam and cyber-crime
 operations, `hijacked`) name networks rather than single addresses, and apply
 at exactly those networks. Each DROP list ends with a metadata object whose
 record count must equal the networks read, so a truncated download is
-refused. The VPN operators'
+refused.
+
+The DROP lists were pinned by every update from 2026-11-28 and are not pinned
+since 2026-11-29. The first release with them (Main, 2026-11-29) marked a
+leased hosting range as risk, and a large share of live providers connect
+from it. That space was already non-Quality, so Quality lost nothing. But
+risk removes a provider from every bucket, and against the paired old
+database that release removed 0.40 of Online and 0.30 of Speed supply and
+emptied a country. The canary pages on such a loss but cannot undo it,
+because risk always comes from the latest database. Only a corrected release
+or a restored database repairs it. The reader and the `hijacked` category
+remain, so a catalog that names DROP still validates. Whether DROP returns,
+as risk or as non-Quality evidence, and with what notice to the affected
+providers, is the owner's decision. Measure it against live supply first, not
+only address space. The VPN operators'
 own server lists named 10,861 addresses on 2026-10-04, and 26 of them sat in
 space the identified-ISP inference approved: NordVPN servers inside Versatel
 and BT, Windscribe servers inside LG U+ and SK Broadband.
@@ -1462,9 +1476,10 @@ registration database; and, when a reviewed operator catalog is supplied with
 `--subscriber-catalog`, pin fresh evidence from that catalog, audit it, run the
 augmentation on the registration base and validate the finished database
 against RIPE Atlas. Pinning always includes the routing, RPKI, NRO and CAIDA
-snapshots and the address-level lists: the Tor exit list, the Apple iCloud
-Private Relay and Cloudflare WARP egress geofeeds (category `vpn`) and the
-Spamhaus DROP and DROPv6 lists (category `hijacked`). Under update it also
+snapshots and the address-level lists: the Tor exit list and the Apple iCloud
+Private Relay and Cloudflare WARP egress geofeeds (category `vpn`). The
+Spamhaus DROP lists are not pinned since 2026-11-29 (see "Global
+subscriber-origin augmentation"). Under update it also
 includes the registry assignment dumps, cloud prefix publications, VPN server
 lists and label sources. The relay feeds needed an opt-in flag until the
 owner's decision of 2026-11-28 made them default; there is no switch.
