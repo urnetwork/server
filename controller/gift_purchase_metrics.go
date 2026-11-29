@@ -59,6 +59,9 @@ var giftPurchaseRefusalCodes = []string{
 	PurchaseErrorCodeInvalidRequest,
 	PurchaseErrorCodeInvalidEmail,
 	PurchaseErrorCodeRateLimited,
+	// a card checkout's network or address held after a burst of declined
+	// cards (subscription_stripe_card_hold.go)
+	PurchaseErrorCodeTooManyAttempts,
 	PurchaseErrorCodeStartFailed,
 	PurchaseErrorCodeCheckoutUnavailable,
 	PurchaseErrorCodeAssetUnavailable,

@@ -96,17 +96,18 @@ func newStripePurchaseLimitTestNetwork(t testing.TB, ctx context.Context, name s
 // A network starts at most ten card purchases an hour: the eleventh Checkout
 // session is refused as rate_limited before anything reaches Stripe, the
 // payment sheet shares the budget, and another network is not held back.
-// Before, every request made a session.
+// Before, every request made a session. The monthly plan: a free trial, the
+// yearly plan's, is capped at 3 a day (subscription_stripe_card_hold_db_test.go).
 func TestStripeCheckoutRefusesANetworkPastItsPurchaseStarts(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestHasAuthMethod(t, true)
 		api := newStripePurchaseLimitTestApi(t)
-		clientSession := newStripePurchaseLimitTestNetwork(t, ctx, "purchaselimit")
+		clientSession := newStripeCardHoldTestNetwork(t, ctx, "purchaselimit", "198.51.100.150:40001")
 
 		checkout := func(clientSession *session.ClientSession) *StripeCreateCheckoutSessionResult {
 			result, err := StripeCreateCheckoutSession(&StripeCreateCheckoutSessionArgs{
-				ItemId:               StripeItemProYearly,
+				ItemId:               StripeItemProMonthly,
 				UiMode:               StripeUiModeEmbedded,
 				RedirectOnCompletion: "never",
 			}, clientSession)
@@ -132,7 +133,7 @@ func TestStripeCheckoutRefusesANetworkPastItsPurchaseStarts(t *testing.T) {
 			t.Fatalf("a refused purchase start made a session: %d sessions", created)
 		}
 
-		sheet, err := StripePaymentSheet(&StripePaymentSheetArgs{Plan: model.PlanYearly}, clientSession)
+		sheet, err := StripePaymentSheet(&StripePaymentSheetArgs{Plan: model.PlanMonthly}, clientSession)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +141,7 @@ func TestStripeCheckoutRefusesANetworkPastItsPurchaseStarts(t *testing.T) {
 			t.Fatalf("the payment sheet shares the network's purchase starts, got %+v", sheet)
 		}
 
-		otherSession := newStripePurchaseLimitTestNetwork(t, ctx, "purchaselimitother")
+		otherSession := newStripeCardHoldTestNetwork(t, ctx, "purchaselimitother", "198.51.100.150:40002")
 		if result := checkout(otherSession); result.Error != nil {
 			t.Fatalf("another network's purchase was refused: %+v", result.Error)
 		}
