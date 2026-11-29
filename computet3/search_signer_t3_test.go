@@ -187,8 +187,12 @@ func TestSearchSignerOnT3(t *testing.T) {
 		defer world.base.Close()
 		facilitator := computetest.NewFakeEvmKey("searchsigner t3", "facilitator")
 		stranger := computetest.NewFakeEvmKey("searchsigner t3", "stranger")
-		facilitatorAddress := facilitator.Address()
-		t3.mustExec(`INSERT INTO search_signer_facilitator (address, add_time) VALUES ($1, now())`, facilitatorAddress[:])
+		if err := world.signer.AddFacilitator(t3.ctx, sidecar.WebSearchAddress(facilitator.Address())); err != nil {
+			t.Fatal(err)
+		}
+		if err := world.signer.AddFacilitator(t3.ctx, sidecar.WebSearchAddress(facilitator.Address())); err != nil {
+			t.Fatalf("a facilitator added twice: %v", err)
+		}
 		if result := world.settle(); result.BlockCount != 1 {
 			t.Fatalf("the first pass started the cursor at %+v", result)
 		}
