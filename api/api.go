@@ -64,6 +64,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/status", router.WarpStatus),
 		router.NewRoute("GET", "/clock", handlers.Clock),
 		router.NewRoute("GET", "/health", handlers.Health),
+		// the blocker's signed list for the apps' network updates
+		router.NewRoute("GET", "/blocker/update", handlers.BlockerUpdate),
 		// The sim-latency competition is a separate, fail-closed security
 		// domain served by this API process. Its health and published policy
 		// are public; round control and scoring use role-scoped opaque tokens.

@@ -55,7 +55,7 @@ func testDatabaseWebRtcOnlyRoom(asked *int) func(ctx context.Context) error {
 		if ctx.Err() != nil {
 			testCanceledReadPanic(ctx)
 		}
-		return extenderWebRtcOnlyRoom(2000, 853)
+		return extenderWebRtcOnlyRoom(4000, 853)
 	}
 }
 
@@ -291,7 +291,7 @@ func TestExtenderActivationWithoutWebRtcEndsAtTheForwardItsCallerLeft(t *testing
 
 // The composed activation (extenderActivateService.activate) on the local
 // test database, with the cap the activation builds itself, the real count
-// (model.CountActiveWebRtcOnlyNetworkExtenders), and the caller's session
+// (model.CountActiveWebRtcOnlyNetworkExtenderAddresses), and the caller's session
 // canceled as the tcp challenge waits on a black-holed port. Before, the
 // count ran on the canceled context, the database refused it, and the
 // activation was counted at the webrtc stage with an error, as on Main.
