@@ -11979,10 +11979,12 @@ var migrations = []any{
 	// Pro (Founder) (network_founder_schema.go, model/network_founder_model.go;
 	// owner, 2026-11-24): the table, created only when absent, which no
 	// running release reads or writes; then the cutoff, which fills it once
-	// with the networks paying for Pro and those in a free trial when it runs.
-	// Its run time is the cutoff, the moment the new hosted proxy limits go
-	// live, so the api and taskworker that read the table deploy right after
-	// it. It reads only the supporter renewals open at that time.
+	// with the networks paying for Pro and those in a free trial at
+	// NetworkFounderCutoffTime, 2026-12-03 00:00 UTC (owner, 2026-11-29). The
+	// fill reads the renewals as of that time whenever it runs, and its guard
+	// fails the migration before that time on a database with Pro customers,
+	// so apply it after the cutoff, then deploy the api and taskworker that
+	// read the table. It reads only the supporter renewals open at the cutoff.
 	newSqlMigration(networkFounderSchemaSql),
 	newSqlMigration(NetworkFounderCutoffSql),
 }

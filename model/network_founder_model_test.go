@@ -14,8 +14,9 @@ import (
 // Pure tests of Pro (Founder) (network_founder_model.go). The database tests
 // are in network_founder_model_db_test.go.
 
+// A row as the cutoff migration writes it, at the real cutoff.
 func testNetworkFounderRow(state string) *NetworkFounder {
-	cutoffTime := time.Date(2026, 11, 26, 6, 0, 0, 0, time.UTC)
+	cutoffTime := server.NetworkFounderCutoffTime()
 	return &NetworkFounder{
 		NetworkId:  server.NewId(),
 		State:      state,
@@ -201,6 +202,12 @@ func TestNetworkFounderPaidMarketsMatchTheCutoff(t *testing.T) {
 	// dashboard's: credited by the reconcile before the card check deployed
 	gate := subscriptionMetricsParseStripeTrialCardGate(SubscriptionMetricsStripeTrialCardGate)
 	connect.AssertEqual(t, strings.Contains(server.NetworkFounderCutoffSql, "event.event_time < timestamp '"+gate.Format("2006-01-02 15:04:05")+"'"), true)
+	// the cutoff reads the renewals as of 2026-12-03 00:00 UTC (owner,
+	// 2026-11-29), never at the migration's run time
+	connect.AssertEqual(t, strings.Contains(server.NetworkFounderCutoffSql, "SELECT timestamp '2026-12-03 00:00:00' AS cutoff_time"), true)
+	connect.AssertEqual(t, strings.Contains(server.NetworkFounderCutoffSql, "SELECT now() AT TIME ZONE 'utc' AS cutoff_time"), false)
+	connect.AssertEqual(t, server.NetworkFounderCutoffTime().Format(time.RFC3339), "2026-12-03T00:00:00Z")
+	connect.AssertEqual(t, strings.Contains(server.NetworkFounderCutoffSql, "SELECT timestamp '"+server.NetworkFounderCutoffTime().Format("2006-01-02 15:04:05")+"' AS cutoff_time"), true)
 	// the states and bases the cutoff writes are the model's
 	for _, value := range []string{
 		NetworkFounderStateActive,
@@ -235,8 +242,10 @@ func TestFormatNetworkFounder(t *testing.T) {
 		"plan: Pro",
 		"founder state: pending_trial",
 		"founder proxy limit: 1000",
+		"cutoff: 2026-12-03T00:00:00Z",
 		"trial at the cutoff: stripe",
-		"converts by 2026-12-27T06:00:00Z",
+		// a free period ending the day after the cutoff, plus 30 days
+		"converts by 2027-01-03T00:00:00Z",
 	} {
 		connect.AssertEqual(t, strings.Contains(text, line), true)
 	}

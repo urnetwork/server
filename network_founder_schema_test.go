@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Both are plain SQL migrations at the end of the list, the table before the
@@ -45,16 +46,73 @@ func TestNetworkFounderSchemaIsAdditive(t *testing.T) {
 	}
 }
 
+// The cutoff migration fills the table as of 2026-12-03 00:00 UTC (owner,
+// 2026-11-29: "Move cutoff to 12-03"), whenever it runs: the fill reads no
+// clock. Its one clock is the guard's, first, which refuses to run before that
+// time on a database that holds supporter renewals, so an early run writes
+// nothing.
+func TestNetworkFounderCutoffSqlPinsDecember3(t *testing.T) {
+	sql := NetworkFounderCutoffSql
+	cutoff := `timestamp '2026-12-03 00:00:00'`
+	for _, marker := range []string{
+		`SELECT ` + cutoff + ` AS cutoff_time`,
+		`IF now() AT TIME ZONE 'utc' < ` + cutoff + ` AND EXISTS (`,
+		`SELECT 1 FROM subscription_renewal WHERE subscription_type = 'supporter'`,
+		`RAISE EXCEPTION 'the Pro (Founder) cutoff runs only at or after % UTC`,
+	} {
+		if !strings.Contains(sql, marker) {
+			t.Errorf("Pro (Founder) cutoff lacks %q", marker)
+		}
+	}
+	// the cutoff CTE, the guard's test and its message
+	if n := strings.Count(sql, cutoff); n != 3 {
+		t.Errorf("Pro (Founder) cutoff names %s %d times, want 3", cutoff, n)
+	}
+	guardEnd := strings.Index(sql, "$network_founder_cutoff_guard$;")
+	insert := strings.Index(sql, "INSERT INTO network_founder (")
+	if guardEnd < 0 || insert < 0 || insert < guardEnd {
+		t.Fatalf("the Pro (Founder) cutoff's guard (%d) does not come before its fill (%d)", guardEnd, insert)
+	}
+	if strings.Contains(sql[guardEnd:], "now()") {
+		t.Error("the Pro (Founder) cutoff's fill reads the clock; only the guard may")
+	}
+}
+
+// The cutoff the migration is built from is 2026-12-03 00:00 UTC, and the
+// migration's SQL is exactly the guard and the fill at it: the same SQL the
+// database tests run at their own cutoffs, but for the literal.
+func TestNetworkFounderCutoffTimeIsDecember3(t *testing.T) {
+	cutoffTime := NetworkFounderCutoffTime()
+	if cutoffTime.Format(time.RFC3339Nano) != "2026-12-03T00:00:00Z" || cutoffTime.Location() != time.UTC {
+		t.Fatalf("the Pro (Founder) cutoff is %s, want 2026-12-03T00:00:00Z", cutoffTime.Format(time.RFC3339Nano))
+	}
+	if NetworkFounderCutoffSql != networkFounderCutoffSqlAt(cutoffTime) {
+		t.Error("the Pro (Founder) cutoff migration is not the guard and the fill at NetworkFounderCutoffTime")
+	}
+	if NetworkFounderCutoffSql != Testing_NetworkFounderCutoffSqlAt(time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)) {
+		t.Error("the database tests' cutoff SQL at 2026-12-03 00:00 UTC is not the migration's")
+	}
+	fill := Testing_NetworkFounderCutoffFillSqlAt(cutoffTime)
+	if !strings.HasSuffix(NetworkFounderCutoffSql, fill) || strings.Contains(fill, "RAISE EXCEPTION") || strings.Contains(fill, "now()") {
+		t.Error("the database tests' fill is not the migration's fill without its guard")
+	}
+	// another cutoff is written to the microsecond
+	other := time.Date(2026, time.November, 29, 2, 25, 0, 123456000, time.UTC)
+	if !strings.Contains(Testing_NetworkFounderCutoffFillSqlAt(other), "SELECT timestamp '2026-11-29 02:25:00.123456' AS cutoff_time") {
+		t.Error("a test cutoff is not written to the microsecond")
+	}
+}
+
 // The cutoff writes only network_founder, once: it adds nothing while the
 // table holds a row, so a second run never moves the cutoff or admits a
 // network that paid after it. It reads only the supporter renewals whose
-// window ended at most 30 days before its run time, the App Store ledger and
+// window ended at most 30 days before the cutoff, the App Store ledger and
 // the Stripe reconcile's credits, and every Founder keeps 1000, the Pro cap of
 // the day.
 func TestNetworkFounderCutoffWritesOnceAndOnlyFounders(t *testing.T) {
 	sql := NetworkFounderCutoffSql
 	for _, marker := range []string{
-		`SELECT now() AT TIME ZONE 'utc' AS cutoff_time`,
+		`SELECT timestamp '2026-12-03 00:00:00' AS cutoff_time`,
 		`INSERT INTO network_founder (`,
 		`WHERE NOT EXISTS (SELECT 1 FROM network_founder)`,
 		`ON CONFLICT (network_id) DO NOTHING`,

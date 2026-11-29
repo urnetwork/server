@@ -1,14 +1,22 @@
 package server
 
+import (
+	"strings"
+	"time"
+)
+
 // Pro (Founder) (owner, 2026-11-24; model/network_founder_model.go): the
 // networks that were Pro customers when the new hosted proxy limits went live
 // keep the Pro limit of that day, 1000 active hosted proxies, under the plan
 // name "Pro (Founder)". New Pro gets 20.
 //
 // Two migrations in db_migrations.go: the table, then the cutoff that fills
-// it. The cutoff is the moment its migration runs, and it is the only writer
-// of new rows. Afterwards the model moves a row between its states and never
-// adds one:
+// it. The cutoff is NetworkFounderCutoffTime, 2026-12-03 00:00 UTC (owner,
+// 2026-11-25 "Dec 1 cutoff", moved on 2026-11-29: "Move cutoff to 12-03"):
+// the migration reads the renewals as of that time whenever it runs, and
+// refuses to run before it (networkFounderCutoffGuardSqlTemplate). It is the
+// only writer of new rows. Afterwards the model moves a row between its
+// states and never adds one:
 //   - active: a Founder (basis paid). It paid for Pro inside the 30 days
 //     before the cutoff: a paid period covers the cutoff, or ended in those 30
 //     days, its lapse clock running from there ("Back within 30 days", which
@@ -57,6 +65,69 @@ package server
 // never moves the cutoff or adds a network that paid later. It reads only the
 // supporter renewals whose window ended at most 30 days before it (a few
 // thousand rows), the App Store ledger and the Stripe reconcile's credits.
+// A renewal that starts after the cutoff is never read, so a network that
+// first pays between the cutoff and the migration's run is new Pro, and the
+// run time decides nothing.
+
+// NetworkFounderCutoffTime is the Pro (Founder) cutoff, 2026-12-03 00:00 UTC:
+// the moment the new hosted proxy limits go live (owner, 2026-11-29: "Move
+// cutoff to 12-03", from 12-01, keeping the Founder email's four days'
+// notice). The cutoff migration reads the renewals as of this time and
+// writes it into every row's cutoff_time.
+func NetworkFounderCutoffTime() time.Time {
+	return networkFounderCutoffTime
+}
+
+var networkFounderCutoffTime = time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+
+// The cutoff as a SQL timestamp literal, to the microsecond, without the
+// fraction when it has none: timestamp '2026-12-03 00:00:00'.
+func networkFounderTimestampSql(t time.Time) string {
+	return "timestamp '" + t.UTC().Format("2006-01-02 15:04:05.999999") + "'"
+}
+
+// The guard, run first in the cutoff migration's transaction: before the
+// cutoff, on a database that holds a supporter renewal, the migration fails
+// and writes nothing, since an early fill would leave out every network that
+// pays between it and the cutoff, and the cutoff fills the table only once.
+// Applying the migrations again after the cutoff runs it. A database with no
+// supporter renewal (a test database, a new installation, the schema audit's
+// reconstruction) has no one to fill, so the migration list applies there at
+// any time.
+const networkFounderCutoffGuardSqlTemplate = `
+		DO $network_founder_cutoff_guard$
+		BEGIN
+			IF now() AT TIME ZONE 'utc' < {cutoff_time} AND EXISTS (
+				SELECT 1 FROM subscription_renewal WHERE subscription_type = 'supporter'
+			) THEN
+				RAISE EXCEPTION 'the Pro (Founder) cutoff runs only at or after % UTC; the database clock reads % UTC', {cutoff_time}, now() AT TIME ZONE 'utc';
+			END IF;
+		END
+		$network_founder_cutoff_guard$;
+`
+
+// The cutoff migration at a given cutoff: the guard, then the fill.
+func networkFounderCutoffSqlAt(cutoffTime time.Time) string {
+	return networkFounderCutoffSqlWith(networkFounderCutoffGuardSqlTemplate, cutoffTime) +
+		networkFounderCutoffSqlWith(networkFounderCutoffFillSqlTemplate, cutoffTime)
+}
+
+func networkFounderCutoffSqlWith(template string, cutoffTime time.Time) string {
+	return strings.ReplaceAll(template, "{cutoff_time}", networkFounderTimestampSql(cutoffTime))
+}
+
+// Testing_NetworkFounderCutoffSqlAt is the cutoff migration's SQL, guard and
+// fill, at another cutoff: for the guard's database test.
+func Testing_NetworkFounderCutoffSqlAt(cutoffTime time.Time) string {
+	return networkFounderCutoffSqlAt(cutoffTime)
+}
+
+// Testing_NetworkFounderCutoffFillSqlAt is the cutoff's fill without its guard
+// at another cutoff: for the database tests whose renewals sit around their
+// own clock (model/network_founder_model_db_test.go).
+func Testing_NetworkFounderCutoffFillSqlAt(cutoffTime time.Time) string {
+	return networkFounderCutoffSqlWith(networkFounderCutoffFillSqlTemplate, cutoffTime)
+}
 
 // The table, created only when absent. One row per network, keyed by it. No
 // index besides the key: the cutoff writes a few thousand rows once, and the
@@ -83,18 +154,23 @@ const networkFounderSchemaSql = `
 		)
 	`
 
-// NetworkFounderCutoffSql is the cutoff (the second migration): every network
-// that paid for Pro inside the 30 days before its run time as an active
+// NetworkFounderCutoffSql is the cutoff (the second migration) at
+// NetworkFounderCutoffTime: the guard, then the fill, which writes every
+// network that paid for Pro inside the 30 days before the cutoff as an active
 // Founder, and every network in a free trial then, or in one whose free period
 // ended in those 30 days, and not paying, as a pending trial with that trial's
 // store, reference (the Play purchase token, the Stripe invoice, the App Store
 // transaction), start and free period's end. A network in two trials keeps the
 // one whose free period ends last. The card check's deploy time is
-// model.SubscriptionMetricsStripeTrialCardGate. Exported for its database test
-// (model/network_founder_model_db_test.go).
-const NetworkFounderCutoffSql = `
+// model.SubscriptionMetricsStripeTrialCardGate. Exported for its tests
+// (model/network_founder_model_test.go). Never edit it once applied: a
+// migration's identity is its SQL.
+var NetworkFounderCutoffSql = networkFounderCutoffSqlAt(networkFounderCutoffTime)
+
+// The fill, at {cutoff_time}.
+const networkFounderCutoffFillSqlTemplate = `
 		WITH cutoff AS MATERIALIZED (
-			SELECT now() AT TIME ZONE 'utc' AS cutoff_time
+			SELECT {cutoff_time} AS cutoff_time
 		), reconcile_credited_invoice AS MATERIALIZED (
 			SELECT DISTINCT event.evidence AS invoice_id
 			FROM payment_reconciliation_event event

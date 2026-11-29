@@ -93,9 +93,12 @@ func testFounderAddProBalance(ctx context.Context, networkId server.Id, startTim
 	})
 }
 
-func testFounderRunCutoff(ctx context.Context) {
+// Runs the cutoff's fill as the migration does, but at the test's own cutoff
+// (its renewals sit around the test's clock) and without the guard, which has
+// its own test.
+func testFounderRunCutoff(ctx context.Context, cutoffTime time.Time) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, server.NetworkFounderCutoffSql))
+		server.RaisePgResult(tx.Exec(ctx, server.Testing_NetworkFounderCutoffFillSqlAt(cutoffTime)))
 	})
 }
 
@@ -254,7 +257,7 @@ func TestNetworkFounderCutoffMakesPayingNetworksFoundersAndTrialsPending(t *test
 		// before the cutoff, no network is a Founder
 		connect.AssertEqual(t, GetNetworkFounder(ctx, stripePaying) == nil, true)
 
-		testFounderRunCutoff(ctx)
+		testFounderRunCutoff(ctx, now)
 
 		assertRow := func(networkId server.Id, state string, basis string) *NetworkFounder {
 			row := GetNetworkFounder(ctx, networkId)
@@ -290,9 +293,71 @@ func TestNetworkFounderCutoffMakesPayingNetworksFoundersAndTrialsPending(t *test
 		// the cutoff runs once: a network that pays after it is new Pro
 		latePaid := network()
 		stripePaid(latePaid, now.Add(30*day))
-		testFounderRunCutoff(ctx)
+		testFounderRunCutoff(ctx, now)
 		connect.AssertEqual(t, GetNetworkFounder(ctx, latePaid) == nil, true)
 		connect.AssertEqual(t, GetNetworkFounder(ctx, stripeTrialNow).State, NetworkFounderStatePendingTrial)
+	})
+}
+
+// The cutoff migration, guard and fill, refuses to run before its cutoff once
+// the database holds a supporter renewal, and writes nothing: an early fill
+// would leave out the networks that start paying between it and the cutoff,
+// and the fill runs only once. On a database with no supporter renewal, as
+// every test database is when the migration list applies, it runs at any time
+// and writes nothing. At or after its cutoff it fills the table as of the
+// cutoff.
+func TestNetworkFounderCutoffRefusesToRunBeforeItsTime(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+		day := 24 * time.Hour
+		runCutoff := func(cutoffTime time.Time) (err error) {
+			server.HandleError(func() {
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, server.Testing_NetworkFounderCutoffSqlAt(cutoffTime)))
+				})
+			}, func(e error) {
+				err = e
+			})
+			return
+		}
+		countRows := func() (count int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				result, err := conn.Query(ctx, `SELECT COUNT(*) FROM network_founder`)
+				server.WithPgResult(result, err, func() {
+					if result.Next() {
+						server.Raise(result.Scan(&count))
+					}
+				})
+			})
+			return
+		}
+
+		// no supporter renewal: it applies a day before its cutoff
+		connect.AssertEqual(t, runCutoff(now.Add(day)), nil)
+		connect.AssertEqual(t, countRows(), 0)
+
+		networkId := server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "synthetic-founder-early", server.NewId())
+		testFounderAddRenewal(ctx, testFounderRenewal{networkId: networkId, market: SubscriptionMarketStripe, startTime: now.Add(-10 * day), paidEndTime: timePointer(now.Add(20 * day)), endTime: now.Add(50 * day), netRevenue: UsdToNanoCents(3.5)})
+
+		// a day before its cutoff, with a Pro customer: refused, nothing written
+		if err := runCutoff(now.Add(day)); err == nil || !strings.Contains(err.Error(), "the Pro (Founder) cutoff runs only at or after") {
+			t.Fatalf("the cutoff ran a day before its time: %v", err)
+		}
+		connect.AssertEqual(t, countRows(), 0)
+		connect.AssertEqual(t, GetNetworkFounder(ctx, networkId) == nil, true)
+
+		// an hour after its cutoff: the network is a Founder as of the cutoff
+		cutoffTime := now.Add(-time.Hour)
+		connect.AssertEqual(t, runCutoff(cutoffTime), nil)
+		row := GetNetworkFounder(ctx, networkId)
+		if row == nil {
+			t.Fatal("the cutoff after its time wrote no row for the paying network")
+		}
+		connect.AssertEqual(t, row.State, NetworkFounderStateActive)
+		connect.AssertEqual(t, row.CutoffTime.Sub(cutoffTime).Abs() < time.Millisecond, true)
+		connect.AssertEqual(t, countRows(), 1)
 	})
 }
 
@@ -310,7 +375,7 @@ func TestNetworkFounderTrialConvertsOnItsFirstPaidPeriod(t *testing.T) {
 		trialEnd := now.Add(-1 * time.Hour)
 		testFounderAddRenewal(ctx, testFounderRenewal{networkId: networkId, market: SubscriptionMarketStripe, startTime: trialStart, paidEndTime: timePointer(trialEnd), endTime: trialEnd.Add(day)})
 		testFounderAddProBalance(ctx, networkId, trialStart, trialEnd.Add(day))
-		testFounderRunCutoff(ctx)
+		testFounderRunCutoff(ctx, now)
 		connect.AssertEqual(t, GetNetworkFounder(ctx, networkId).State, NetworkFounderStatePendingTrial)
 
 		// the trial alone is Pro, not Pro (Founder)
@@ -351,7 +416,7 @@ func TestNetworkFounderTrialNotConvertedIsNeverFounder(t *testing.T) {
 		trialStart := now.Add(-5 * day)
 		trialEnd := now.Add(9 * day)
 		testFounderAddRenewal(ctx, testFounderRenewal{networkId: networkId, market: SubscriptionMarketGoogle, startTime: trialStart, paidEndTime: timePointer(trialEnd), endTime: trialEnd.Add(day), netRevenue: UsdToNanoCents(3.5), purchaseToken: "synthetic-play-" + server.NewId().String()})
-		testFounderRunCutoff(ctx)
+		testFounderRunCutoff(ctx, now)
 		connect.AssertEqual(t, GetNetworkFounder(ctx, networkId).State, NetworkFounderStatePendingTrial)
 
 		// still pending on the deadline's day
