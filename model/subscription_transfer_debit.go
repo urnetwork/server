@@ -44,6 +44,18 @@ type transferDebitFlushSettings struct {
 	OwnerWait time.Duration
 	// The bound of one batch's Redis release, within the page's.
 	RedisReleaseTimeout time.Duration
+	// A page whose shard's oldest pending debit is at least StaleAge old first
+	// visits that debit's balance (a stale visit), for at most StaleBatches
+	// batches and only while the page keeps StaleReserve for its fair
+	// traversal, which then goes on from its cursor as before. The fair
+	// traversal alone visits a balance once per pass over the shard, at most
+	// BatchesPerVisit batches: a grant that journals more than that per pass
+	// falls behind without bound, and its backlog lengthens every pass
+	// (2026-11-29, shard 1: one Pro grant journaled ~100 debits/s while a pass
+	// over ~1,700 balances took ~2 minutes, at most 8,192 debits a pass).
+	StaleAge     time.Duration
+	StaleBatches int
+	StaleReserve time.Duration
 }
 
 func defaultTransferDebitFlushSettings() *transferDebitFlushSettings {
@@ -54,6 +66,10 @@ func defaultTransferDebitFlushSettings() *transferDebitFlushSettings {
 		BatchMargin:         5 * time.Second,
 		OwnerWait:           5 * time.Second,
 		RedisReleaseTimeout: time.Second,
+		// the WARN band of the debit writeback lag (monitor/SIGNALS.md)
+		StaleAge:     60 * time.Second,
+		StaleBatches: 8,
+		StaleReserve: 10 * time.Second,
 	}
 }
 
@@ -78,6 +94,17 @@ func transferDebitPageHasTime(bounded context.Context, settings *transferDebitFl
 }
 
 var errTransferDebitPageDeadline = errors.New("transfer debit page deadline")
+
+// The bound of a page's stale visit: the page's deadline less what the fair
+// traversal keeps past one batch's margin, so that transferDebitPageHasTime,
+// the owner wait and the batches' statements under it leave the fair traversal
+// StaleReserve.
+func transferDebitStaleBound(bounded context.Context, settings *transferDebitFlushSettings) (context.Context, context.CancelFunc) {
+	if deadline, ok := bounded.Deadline(); ok {
+		return context.WithDeadline(bounded, deadline.Add(settings.BatchMargin-settings.StaleReserve))
+	}
+	return context.WithCancel(bounded)
+}
 
 // A visit that finds its grant's owner held waits for it in the owner's lock
 // queue instead of skipping the grant at once. A deadline close holds the
@@ -136,8 +163,53 @@ func ownTransferDebitBalance(ctx context.Context, balanceId server.Id, visit fun
 
 // The age of a shard's oldest journal row in one applied state, 0 for none. It
 // reads transfer_debit_journal_shard_create_time oldest first and filters the
-// state, since no index keys applied: marking a row applied stays HOT.
+// state, since no index keys applied: marking a row applied stays HOT. So the
+// applied state's read passes every pending row older than the first applied
+// one: behind a pending backlog it reads the whole backlog (1.29M rows and
+// 1.3 s on 2026-11-29). A page reads it only when it starts a pass over its
+// shard (sampleTransferDebitOldest).
 const transferDebitOldestAgeSql = `SELECT COALESCE((SELECT GREATEST(0,EXTRACT(epoch FROM (clock_timestamp() AT TIME ZONE 'UTC'-create_time)))::double precision FROM transfer_debit_journal WHERE shard=$1 AND applied=$2 ORDER BY create_time LIMIT 1),0)`
+
+// The shard's oldest pending journal row, its balance and its age: the same
+// index read as transferDebitOldestAgeSql's for the pending state, whose first
+// row is pending unless a batch is between its apply and its cleanup.
+const transferDebitOldestPendingSql = `SELECT balance_id,GREATEST(0,EXTRACT(epoch FROM (clock_timestamp() AT TIME ZONE 'UTC'-create_time)))::double precision FROM transfer_debit_journal WHERE shard=$1 AND applied=false ORDER BY create_time LIMIT 1`
+
+// The balance of a shard's oldest pending debit and that debit's age, as the
+// page's sample read them (transferDebitOldestPendingSql).
+type transferDebitOldestPending struct {
+	balanceId server.Id
+	age       time.Duration
+}
+
+// Samples the shard's oldest pending debit, for its age gauge and the page's
+// stale visit, and, when the page starts a pass over the shard (release), the
+// oldest debit awaiting its Redis release. The release read costs the shard's
+// whole pending backlog (transferDebitOldestAgeSql), and every page paid it: on
+// 2026-11-29 it was 1.3 s of each of shard 1's ~3 s pages, so every pass took
+// longer, more balances journaled debits before the pass reached them, and the
+// pass took longer still. Its gauge now changes once per pass; the monitor
+// reads both states itself.
+func sampleTransferDebitOldest(ctx context.Context, conn server.PgConn, shard int, release bool) (oldest *transferDebitOldestPending) {
+	label := strconv.Itoa(shard)
+	var age float64
+	rows, err := conn.Query(ctx, transferDebitOldestPendingSql, shard)
+	server.WithPgResult(rows, err, func() {
+		if rows.Next() {
+			var balanceId server.Id
+			server.Raise(rows.Scan(&balanceId, &age))
+			oldest = &transferDebitOldestPending{balanceId: balanceId, age: time.Duration(age * float64(time.Second))}
+		}
+	})
+	transferDebitOldestAge.WithLabelValues(label, "pending").Set(age)
+	if release {
+		var releaseAge float64
+		server.Raise(conn.QueryRow(ctx, transferDebitOldestAgeSql, shard, true).Scan(&releaseAge))
+		transferDebitOldestAge.WithLabelValues(label, "redis_release").Set(releaseAge)
+	}
+	transferDebitSampleTime.WithLabelValues(label).SetToCurrentTime()
+	return
+}
 
 func transferDebitShard(balanceId server.Id) int { return int(balanceId[15]) % TransferDebitShardCount }
 
@@ -191,6 +263,9 @@ type transferDebitPageOperations struct {
 	// (ownTransferDebitBalance); false when the owner stayed held. Nil runs a
 	// visit's batches without one, as scripted traversals do.
 	ownBalance func(context.Context, server.Id, func(context.Context)) (bool, error)
+	// The shard's oldest pending debit as the page's sample read it, nil for
+	// none; a stale one gets a stale visit first (transferDebitFlushSettings).
+	oldestPending *transferDebitOldestPending
 }
 
 // Advance by balance key rather than repeatedly retrying one busy oldest grant.
@@ -211,20 +286,14 @@ func FlushTransferDebits(ctx context.Context, shard int, after *server.Id, maxBa
 	bounded, cancel := context.WithTimeoutCause(ctx, transferDebitFlushSettingsOf(ctx).PageTimeout, errTransferDebitPageDeadline)
 	defer cancel()
 	server.HandleError(func() {
+		var oldest *transferDebitOldestPending
 		server.Db(bounded, func(conn server.PgConn) {
-			for _, state := range []struct {
-				name    string
-				applied bool
-			}{{"pending", false}, {"redis_release", true}} {
-				var age float64
-				server.Raise(conn.QueryRow(bounded, transferDebitOldestAgeSql, shard, state.applied).Scan(&age))
-				transferDebitOldestAge.WithLabelValues(label, state.name).Set(age)
-			}
-			transferDebitSampleTime.WithLabelValues(label).SetToCurrentTime()
+			oldest = sampleTransferDebitOldest(bounded, conn, shard, after == nil)
 		})
 		var err error
 		result, err = flushTransferDebitPage(ctx, bounded, shard, after, maxBalances, transferDebitPageOperations{
 			nextBalance: nextTransferDebitBalance, flushBalance: flushTransferDebitBalance, ownBalance: ownTransferDebitBalance,
+			oldestPending: oldest,
 		})
 		server.Raise(err)
 	}, func(err error) { returnErr = err })
@@ -277,7 +346,64 @@ func flushTransferDebitPage(ctx, bounded context.Context, shard int, after *serv
 		deadline, ok := bounded.Deadline()
 		return result.LastBalanceId != nil && bounded.Err() == nil && ok && time.Until(deadline) < settings.BatchMargin
 	}
+	// One visit of a balance: at most maxBatches batches under one admission
+	// of its owner, the next batch only after a full, released, uncontended
+	// one and while visitBound keeps one batch's margin. Its accounting goes
+	// to the page's result; the cursor is the caller's.
+	visitBalance := func(visitBound context.Context, balanceId server.Id, maxBatches int) (err error) {
+		var applied, released, last int
+		var busy bool
+		visit := func(visitCtx context.Context) {
+			for batches := 0; batches == 0 || err == nil && !busy && last == settings.BatchSize &&
+				batches < maxBatches && transferDebitPageHasTime(visitBound, settings); batches++ {
+				var batchApplied int
+				batchApplied, last, busy, err = operations.flushBalance(visitCtx, balanceId)
+				applied += batchApplied
+				released += last
+			}
+		}
+		if operations.ownBalance == nil {
+			visit(visitBound)
+		} else if admitted, ownErr := operations.ownBalance(visitBound, balanceId, visit); ownErr != nil {
+			if err == nil {
+				err = ownErr
+			}
+		} else if !admitted {
+			busy = true
+		}
+		if err != nil {
+			result.Failed++
+			transferDebitResults.WithLabelValues("error").Inc()
+		}
+		if last == settings.BatchSize {
+			result.More = true
+		}
+		result.Balances++
+		result.Applied += applied
+		result.Released += released
+		if busy {
+			result.Busy++
+		}
+		return
+	}
 	server.HandleError(func() {
+		// A stale oldest debit's balance first, within a bound that keeps
+		// StaleReserve of the page: its owner wait, its batches and their
+		// statements all end that much before the page's deadline. It moves
+		// no cursor, and its failure, counted as any balance's, does not end
+		// the page, so the fair traversal still goes on past a balance that
+		// keeps failing.
+		if stale := operations.oldestPending; stale != nil && settings.StaleAge <= stale.age && 0 < settings.StaleBatches {
+			func() {
+				staleBound, cancel := transferDebitStaleBound(bounded, settings)
+				defer cancel()
+				if transferDebitPageHasTime(staleBound, settings) {
+					if err := visitBalance(staleBound, stale.balanceId, settings.StaleBatches); err != nil && ctx.Err() != nil {
+						server.Raise(ctx.Err())
+					}
+				}
+			}()
+		}
 		for range maxBalances {
 			// The previous balance finished. A page that cannot finish another
 			// batch visits no other key; hand the cursor back to the task.
@@ -290,41 +416,7 @@ func flushTransferDebitPage(ctx, bounded context.Context, shard int, after *serv
 				result.LastBalanceId = nil
 				return
 			}
-			var applied, released, last int
-			var busy bool
-			var err error
-			visit := func(visitCtx context.Context) {
-				// Repeat only after a full, released, uncontended batch.
-				for batches := 0; batches == 0 || err == nil && !busy && last == settings.BatchSize &&
-					batches < settings.BatchesPerVisit && transferDebitPageHasTime(bounded, settings); batches++ {
-					var batchApplied int
-					batchApplied, last, busy, err = operations.flushBalance(visitCtx, *next)
-					applied += batchApplied
-					released += last
-				}
-			}
-			if operations.ownBalance == nil {
-				visit(bounded)
-			} else if admitted, ownErr := operations.ownBalance(bounded, *next, visit); ownErr != nil {
-				if err == nil {
-					err = ownErr
-				}
-			} else if !admitted {
-				busy = true
-			}
-			if err != nil {
-				result.Failed++
-				transferDebitResults.WithLabelValues("error").Inc()
-			}
-			if last == settings.BatchSize {
-				result.More = true
-			}
-			result.Balances++
-			result.Applied += applied
-			result.Released += released
-			if busy {
-				result.Busy++
-			}
+			err := visitBalance(bounded, *next, settings.BatchesPerVisit)
 			result.LastBalanceId = next
 			after = next
 			if err != nil {
