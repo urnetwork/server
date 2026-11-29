@@ -43,7 +43,9 @@ pinned reviewed snapshots:
 - Spamhaus DROP `https://www.spamhaus.org/drop/drop_v4.json` and DROPv6
   `https://www.spamhaus.org/drop/drop_v6.json`: netblocks hijacked or leased by
   spam and cyber-crime operations, pinned as `hijacked` lists by every update
-  since 2026-11-28. The DROP terms make the lists free for any use, grant no
+  on 2026-11-28 and not pinned since 2026-11-29. The first release with them
+  marked a leased hosting range that a large share of live providers connect
+  from as risk, which removed 0.40 of Online supply (ARINDB.md). The DROP terms make the lists free for any use, grant no
   licence of Spamhaus's rights, can be revoked, bar the Spamhaus name from
   marketing or other commercial materials, ask for credit to The Spamhaus
   Project with the date and copyright kept with the data (each source's reason

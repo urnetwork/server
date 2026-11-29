@@ -79,14 +79,14 @@ func TestSubscriberEvidenceRefreshPinsValidatedSnapshotsIntoACatalog(t *testing.
 		t.Fatal(err)
 	}
 	catalog := mustLoadCatalog(t, filepath.Join(out, "catalog.yml"))
-	if len(catalog.OriginSources) != 2 || len(catalog.RpkiSources) != 1 || len(catalog.AddressRiskSources) != 5 || len(catalog.RegistrySources) != 2 || len(catalog.Operators) != 4 || catalog.OriginCountryPolicy != originCountryPolicyWithhold || catalog.minimumOriginPeers() != 3 {
+	if len(catalog.OriginSources) != 2 || len(catalog.RpkiSources) != 1 || len(catalog.AddressRiskSources) != 3 || len(catalog.RegistrySources) != 2 || len(catalog.Operators) != 4 || catalog.OriginCountryPolicy != originCountryPolicyWithhold || catalog.minimumOriginPeers() != 3 {
 		t.Fatalf("refreshed catalog lost stanzas or policy: %+v", catalog)
 	}
 	if catalog.OriginSources[0].ObservedAt != at.Add(-2*time.Hour) || catalog.OriginSources[0].ExpiresAt != at.Add(46*time.Hour) || catalog.RpkiSources[0].ObservedAt != at {
 		t.Fatalf("observation times do not follow the snapshot generation: %+v", catalog.OriginSources)
 	}
 	hashes, err := catalog.hashEvidenceSources(t.Context(), filepath.Join(out, "catalog.yml"), at)
-	if err != nil || len(hashes) != 10 {
+	if err != nil || len(hashes) != 8 {
 		t.Fatalf("pinned snapshots do not hash as written: %v %v", err, hashes)
 	}
 	compressed, err := os.ReadFile(filepath.Join(out, "sources", "rpki.json.gz"))
@@ -106,7 +106,7 @@ func TestSubscriberEvidenceRefreshPinsValidatedSnapshotsIntoACatalog(t *testing.
 		Snapshots map[string]struct{ Sha256 string } `json:"snapshots"`
 		Hashes    map[string]string                  `json:"sha256"`
 	}
-	if err := json.Unmarshal(manifest, &parsed); err != nil || len(parsed.Snapshots) != 10 || parsed.Snapshots["tor-exit-addresses"].Sha256 != catalog.AddressRiskSources[0].Sha256 || parsed.Hashes["catalog.yml"] == "" {
+	if err := json.Unmarshal(manifest, &parsed); err != nil || len(parsed.Snapshots) != 8 || parsed.Snapshots["tor-exit-addresses"].Sha256 != catalog.AddressRiskSources[0].Sha256 || parsed.Hashes["catalog.yml"] == "" {
 		t.Fatalf("manifest lacks snapshot binding: %s", manifest)
 	}
 	for _, request := range transport.requests {
@@ -114,8 +114,8 @@ func TestSubscriberEvidenceRefreshPinsValidatedSnapshotsIntoACatalog(t *testing.
 			t.Fatalf("insecure evidence request %s", request)
 		}
 	}
-	// Without operators the output is a fragment; the address-level lists are
-	// pinned without any option.
+	// Without operators the output is a fragment; the Tor list and the relay
+	// geofeeds are pinned without any option, and DROP is not pinned.
 	fragment := filepath.Join(dir, "fragment")
 	if err := publishDirectory(fragment, func(stage string) error {
 		return refreshSubscriberEvidence(t.Context(), "", subscriberEvidenceOptions{}, stage, client, at)
@@ -126,19 +126,25 @@ func TestSubscriberEvidenceRefreshPinsValidatedSnapshotsIntoACatalog(t *testing.
 	if err != nil || !strings.Contains(string(content), "nro-delegated-stats") || strings.Contains(string(content), "operators:") {
 		t.Fatalf("evidence fragment is wrong: %v %s", err, content)
 	}
-	for _, id := range []string{"tor-exit-addresses", "apple-private-relay", "cloudflare-warp", "spamhaus-drop-v4", "spamhaus-drop-v6"} {
+	for _, id := range []string{"tor-exit-addresses", "apple-private-relay", "cloudflare-warp"} {
 		if !strings.Contains(string(content), "id: "+id+"\n") {
 			t.Fatalf("evidence fragment does not pin %s: %s", id, content)
 		}
 	}
+	if strings.Contains(string(content), "spamhaus-drop") {
+		t.Fatalf("evidence fragment pins a Spamhaus DROP list: %s", content)
+	}
 }
 
-// The relay egress geofeeds and the Spamhaus DROP lists are pinned by every
-// refresh with their reviewed categories; before 2026-11-28 the relay feeds
-// needed an opt-in flag that releases never set, and DROP was not read.
-func TestSubscriberEvidencePinsRelayAndDropListsWithoutOptions(t *testing.T) {
+// The relay egress geofeeds are pinned by every refresh as vpn lists; before
+// 2026-11-28 they needed an opt-in flag that releases never set. The Spamhaus
+// DROP lists are not pinned, even when they are served: the first release with
+// them (2026-11-29) marked leased hosting space that a large share of live
+// providers connect from as risk, which removes a provider from every bucket.
+func TestSubscriberEvidencePinsRelayListsButNotSpamhausDrop(t *testing.T) {
 	at := time.Date(2026, 10, 4, 16, 0, 0, 0, time.UTC)
-	client := &http.Client{Transport: &evidenceRoundTripper{bodies: evidenceFixtureBodies(t, at)}}
+	transport := &evidenceRoundTripper{bodies: evidenceFixtureBodies(t, at)}
+	client := &http.Client{Transport: transport}
 	out := filepath.Join(t.TempDir(), "evidence")
 	if err := publishDirectory(out, func(stage string) error {
 		return refreshSubscriberEvidence(t.Context(), "", subscriberEvidenceOptions{}, stage, client, at)
@@ -157,14 +163,19 @@ func TestSubscriberEvidencePinsRelayAndDropListsWithoutOptions(t *testing.T) {
 	for _, source := range fragment.AddressRiskSources {
 		categories[source.Id] = source.Format + "/" + source.Category
 	}
-	for id, want := range map[string]string{"apple-private-relay": "rfc8805-geofeed/vpn", "cloudflare-warp": "rfc8805-geofeed/vpn", "spamhaus-drop-v4": "spamhaus-drop-json/hijacked", "spamhaus-drop-v6": "spamhaus-drop-json/hijacked"} {
+	for id, want := range map[string]string{"apple-private-relay": "rfc8805-geofeed/vpn", "cloudflare-warp": "rfc8805-geofeed/vpn"} {
 		if categories[id] != want {
 			t.Fatalf("%s pinned as %q, want %q: %v", id, categories[id], want, categories)
 		}
 	}
 	for _, source := range fragment.AddressRiskSources {
-		if strings.HasPrefix(source.Id, "spamhaus-") && !strings.Contains(source.Reason, "The Spamhaus Project") {
-			t.Fatalf("%s does not credit The Spamhaus Project: %q", source.Id, source.Reason)
+		if strings.HasPrefix(source.Id, "spamhaus-") || source.Format == "spamhaus-drop-json" || source.Category == "hijacked" {
+			t.Fatalf("refresh pinned %s (%s/%s)", source.Id, source.Format, source.Category)
+		}
+	}
+	for _, request := range transport.requests {
+		if request == subscriberEvidenceDropV4Url || request == subscriberEvidenceDropV6Url {
+			t.Fatalf("refresh fetched %s", request)
 		}
 	}
 }
