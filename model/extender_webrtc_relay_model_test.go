@@ -253,76 +253,175 @@ func TestWebRtcOnlyExtendersAreNoFirstContact(t *testing.T) {
 	})
 }
 
-// Root cause: nothing counted the extenders the operator accepted on the
-// webrtc carrier without tcp, so nothing could cap them (controller
-// ExtenderActivateSettings.MaxWebRtcOnlyExtenders). Observable: the count is
-// of active extenders with an active address that lists webrtc and not tcp --
-// one listing webrtc beside quic counts, one listing tcp beside webrtc, a tcp
-// one, an inactive address and an inactive extender do not -- each extender
-// once however many such addresses it has, and the extender of the key left
-// out is not counted.
+// The extenders of one network that the webrtc-only counts are tested over,
+// each with its own client and a key named by its index.
+type testWebRtcOnlyFleet struct {
+	ctx       context.Context
+	networkId server.Id
+	baseTime  time.Time
+}
+
+func newTestWebRtcOnlyFleet(ctx context.Context) *testWebRtcOnlyFleet {
+	return &testWebRtcOnlyFleet{
+		ctx:       ctx,
+		networkId: server.NewId(),
+		baseTime:  server.NowUtc().Add(-time.Hour),
+	}
+}
+
+// Creates one extender, active or not, holding these addresses, and answers
+// its key.
+func (self *testWebRtcOnlyFleet) extender(i int, active bool, addresses ...*NetworkExtenderAddress) []byte {
+	publicKey := []byte(fmt.Sprintf("extender-public-key-webrtc-only-%05d", i))
+	Testing_CreateNetworkExtender(
+		self.ctx,
+		&NetworkExtender{
+			ExtenderId:  server.NewId(),
+			NetworkId:   self.networkId,
+			ClientId:    server.NewId(),
+			PublicKey:   publicKey,
+			CreateTime:  self.baseTime,
+			TcpPort:     443,
+			UdpPort:     443,
+			DnsPort:     53,
+			DnsTld:      connect.DefaultExtenderDnsTld,
+			CountryCode: "US",
+			Active:      active,
+		},
+		addresses,
+	)
+	return publicKey
+}
+
+// One address on ip, of ip's family, active or not, listing carriers.
+func (self *testWebRtcOnlyFleet) address(ip string, active bool, carriers ...string) *NetworkExtenderAddress {
+	addr := netip.MustParseAddr(ip)
+	ipVersion := 4
+	if addr.Is6() {
+		ipVersion = 6
+	}
+	return &NetworkExtenderAddress{
+		IpVersion:    ipVersion,
+		Ip:           addr,
+		Carriers:     carriers,
+		ActivateTime: self.baseTime,
+		Active:       active,
+	}
+}
+
+// The population beside the activation's cap
+// (urnetwork_stats_webrtc_only_extenders). Root cause: nothing counted the
+// extenders the operator accepted on the webrtc carrier without tcp.
+// Observable: the count is of active extenders with an active address that
+// lists webrtc and not tcp -- one listing webrtc beside quic counts, one
+// listing tcp beside webrtc, a tcp one, an inactive address and an inactive
+// extender do not -- each extender once however many such addresses it has.
 func TestCountActiveWebRtcOnlyNetworkExtenders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		networkId := server.NewId()
-		baseTime := server.NowUtc().Add(-time.Hour)
-		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenders(ctx, nil), 0)
+		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenders(ctx), 0)
 
-		newExtender := func(i int, active bool, addresses ...*NetworkExtenderAddress) []byte {
-			publicKey := []byte(fmt.Sprintf("extender-public-key-webrtc-only-%05d", i))
-			Testing_CreateNetworkExtender(
-				ctx,
-				&NetworkExtender{
-					ExtenderId:  server.NewId(),
-					NetworkId:   networkId,
-					ClientId:    server.NewId(),
-					PublicKey:   publicKey,
-					CreateTime:  baseTime,
-					TcpPort:     443,
-					UdpPort:     443,
-					DnsPort:     53,
-					DnsTld:      connect.DefaultExtenderDnsTld,
-					CountryCode: "US",
-					Active:      active,
-				},
-				addresses,
-			)
-			return publicKey
-		}
-		address := func(ip string, active bool, carriers ...string) *NetworkExtenderAddress {
-			addr := netip.MustParseAddr(ip)
-			ipVersion := 4
-			if addr.Is6() {
-				ipVersion = 6
-			}
-			return &NetworkExtenderAddress{
-				IpVersion:    ipVersion,
-				Ip:           addr,
-				Carriers:     carriers,
-				ActivateTime: baseTime,
-				Active:       active,
-			}
-		}
+		fleet := newTestWebRtcOnlyFleet(ctx)
 		// two webrtc-only addresses, counted once
-		bothFamiliesKey := newExtender(
+		fleet.extender(
 			0,
 			true,
-			address("192.0.2.210", true, connect.ExtenderCarrierWebRtc),
-			address("2001:db8::210", true, connect.ExtenderCarrierWebRtc),
+			fleet.address("192.0.2.210", true, connect.ExtenderCarrierWebRtc),
+			fleet.address("2001:db8::210", true, connect.ExtenderCarrierWebRtc),
 		)
-		newExtender(1, true, address("192.0.2.211", true, connect.ExtenderCarrierWebRtc, connect.ExtenderCarrierQuic))
-		newExtender(2, true, address("192.0.2.212", true, connect.ExtenderCarrierTcp, connect.ExtenderCarrierWebRtc))
-		newExtender(3, true, address("192.0.2.213", true, connect.ExtenderCarrierTcp))
-		newExtender(4, true, address("192.0.2.214", false, connect.ExtenderCarrierWebRtc))
-		newExtender(5, false, address("192.0.2.215", true, connect.ExtenderCarrierWebRtc))
+		fleet.extender(1, true, fleet.address("192.0.2.211", true, connect.ExtenderCarrierWebRtc, connect.ExtenderCarrierQuic))
+		fleet.extender(2, true, fleet.address("192.0.2.212", true, connect.ExtenderCarrierTcp, connect.ExtenderCarrierWebRtc))
+		fleet.extender(3, true, fleet.address("192.0.2.213", true, connect.ExtenderCarrierTcp))
+		fleet.extender(4, true, fleet.address("192.0.2.214", false, connect.ExtenderCarrierWebRtc))
+		fleet.extender(5, false, fleet.address("192.0.2.215", true, connect.ExtenderCarrierWebRtc))
 
-		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenders(ctx, nil), 2)
-		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenders(ctx, bothFamiliesKey), 1)
-		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenders(ctx, []byte("extender-public-key-none")), 2)
+		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenders(ctx), 2)
 
 		connect.AssertEqual(t, ExtenderAddressWebRtcOnly([]string{connect.ExtenderCarrierWebRtc}), true)
 		connect.AssertEqual(t, ExtenderAddressWebRtcOnly([]string{connect.ExtenderCarrierWebRtc, connect.ExtenderCarrierQuic}), true)
 		connect.AssertEqual(t, ExtenderAddressWebRtcOnly([]string{connect.ExtenderCarrierTcp, connect.ExtenderCarrierWebRtc}), false)
 		connect.AssertEqual(t, ExtenderAddressWebRtcOnly([]string{connect.ExtenderCarrierQuic}), false)
+	})
+}
+
+// Root cause: the activation's cap counted extenders
+// (CountActiveWebRtcOnlyNetworkExtenders), while what it guards, the uptime
+// pass's webrtc probes, go one to an address: an extender on both families is
+// two probes a pass, and the cap of 2,000 extenders bounded the 4,000
+// addresses the probe pool is sized for only by assuming two for each (owner,
+// 2026-11-29: count addresses). Observable: the count is of the addresses the
+// uptime pass probes over webrtc alone -- active addresses of active
+// extenders that list webrtc and not tcp, so one listing webrtc beside quic
+// counts, and one listing tcp beside webrtc, a tcp one, an inactive address
+// and the addresses of an inactive extender do not; an extender on both
+// families is two; each of three extenders on one ip is one of its own, since
+// each is probed through its own client; and the address left out is the
+// excluded key's on the excluded family alone, so its other family still
+// counts, and a family it holds no such address on leaves nothing out.
+func TestCountActiveWebRtcOnlyNetworkExtenderAddresses(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenderAddresses(ctx, nil, 0), 0)
+
+		fleet := newTestWebRtcOnlyFleet(ctx)
+		bothFamiliesKey := fleet.extender(
+			0,
+			true,
+			fleet.address("192.0.2.220", true, connect.ExtenderCarrierWebRtc),
+			fleet.address("2001:db8::220", true, connect.ExtenderCarrierWebRtc),
+		)
+		sharedIpKeys := [][]byte{}
+		for i := range 3 {
+			sharedIpKeys = append(sharedIpKeys, fleet.extender(1+i, true, fleet.address("192.0.2.221", true, connect.ExtenderCarrierWebRtc)))
+		}
+		fleet.extender(4, true, fleet.address("192.0.2.222", true, connect.ExtenderCarrierWebRtc, connect.ExtenderCarrierQuic))
+		fleet.extender(5, true, fleet.address("192.0.2.223", true, connect.ExtenderCarrierTcp, connect.ExtenderCarrierWebRtc))
+		fleet.extender(6, true, fleet.address("192.0.2.224", true, connect.ExtenderCarrierTcp))
+		fleet.extender(7, true, fleet.address("192.0.2.225", false, connect.ExtenderCarrierWebRtc))
+		fleet.extender(
+			8,
+			false,
+			fleet.address("192.0.2.226", true, connect.ExtenderCarrierWebRtc),
+			fleet.address("2001:db8::226", true, connect.ExtenderCarrierWebRtc),
+		)
+		// tcp on ipv4, webrtc alone on ipv6
+		mixedKey := fleet.extender(
+			9,
+			true,
+			fleet.address("192.0.2.227", true, connect.ExtenderCarrierTcp),
+			fleet.address("2001:db8::227", true, connect.ExtenderCarrierWebRtc),
+		)
+
+		// two, three, one and one addresses, on six extenders
+		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenderAddresses(ctx, nil, 0), 7)
+		connect.AssertEqual(t, CountActiveWebRtcOnlyNetworkExtenders(ctx), 6)
+
+		// exactly the addresses the uptime pass probes on its webrtc pool
+		webRtcOnlyTargetCount := 0
+		for _, target := range GetActiveNetworkExtenderProbeTargets(ctx) {
+			if ExtenderAddressWebRtcOnly(target.Carriers) {
+				webRtcOnlyTargetCount += 1
+			}
+		}
+		connect.AssertEqual(t, webRtcOnlyTargetCount, 7)
+
+		for _, c := range []struct {
+			name      string
+			key       []byte
+			ipVersion int
+			count     int
+		}{
+			{name: "both families, ipv4 left out", key: bothFamiliesKey, ipVersion: 4, count: 6},
+			{name: "both families, ipv6 left out", key: bothFamiliesKey, ipVersion: 6, count: 6},
+			{name: "one of three on a shared ip", key: sharedIpKeys[0], ipVersion: 4, count: 6},
+			{name: "a shared ip's extender on the family it does not hold", key: sharedIpKeys[0], ipVersion: 6, count: 7},
+			{name: "a mixed extender's webrtc family", key: mixedKey, ipVersion: 6, count: 6},
+			{name: "a mixed extender's tcp family", key: mixedKey, ipVersion: 4, count: 7},
+			{name: "a key with no extender", key: []byte("extender-public-key-none"), ipVersion: 4, count: 7},
+		} {
+			if count := CountActiveWebRtcOnlyNetworkExtenderAddresses(ctx, c.key, c.ipVersion); count != c.count {
+				t.Errorf("%s: %d addresses, want %d", c.name, count, c.count)
+			}
+		}
 	})
 }

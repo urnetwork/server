@@ -242,22 +242,29 @@ type ExtenderActivateSettings struct {
 	// did. Non-positive gives the tcp challenge no time, so every such
 	// activation is tried on webrtc.
 	TcpChallengeTimeout time.Duration
-	// the most extenders the operator accepts on the webrtc carrier without
-	// tcp (connect/EXTENDER.md S8): active extenders with an active address
-	// that lists webrtc and not tcp (model.ExtenderAddressWebRtcOnly), the
-	// activating key's own left out, so an extender already counted activates
-	// again. Past it an activation whose tcp path failed or was not offered is
-	// refused before the webrtc test runs, and its refusal names the cap. A
-	// safety limit against runaway load, not a target (owner, 2026-11-16: as
-	// many extenders as possible): every such address costs each uptime pass
-	// a relayed offer and an ICE join, and a webrtc probe that fails holds a
-	// worker for the whole address budget, so the uptime task probes these
-	// addresses on a pool sized to their number (taskworker
-	// ExtenderProbeSettings), which fits a pass at the cap, two addresses for
-	// each extender, inside its cadence. Raising it past what that pool's
-	// bound fits fails the taskworker's test of the two. Read only when the
-	// webrtc test is to run. Non-positive accepts none on webrtc without tcp.
-	MaxWebRtcOnlyExtenders int
+	// the most addresses the operator accepts on the webrtc carrier without
+	// tcp (connect/EXTENDER.md S8): active addresses of active extenders that
+	// list webrtc and not tcp (model.ExtenderAddressWebRtcOnly,
+	// model.CountActiveWebRtcOnlyNetworkExtenderAddresses), the unit the
+	// uptime pass probes: an extender on both families holds two, and every
+	// extender on a shared ip holds one of its own. The activating key's
+	// address on the activating family is left out, since the activation
+	// replaces it, so an extender already counted activates that family
+	// again, and one that adds its other family takes room for one more. Past
+	// it an activation whose tcp path failed or was not offered is refused
+	// before the webrtc test runs, and its refusal names the cap. A safety
+	// limit against runaway load, not a target (owner, 2026-11-16: as many
+	// extenders as possible; 2026-11-29: count addresses, 4,000): every such
+	// address costs each uptime pass a relayed offer and an ICE join, and a
+	// webrtc probe that fails holds a worker for the whole address budget, so
+	// the uptime task probes these addresses on a pool sized to their number
+	// (taskworker ExtenderProbeSettings), which fits a pass at the cap inside
+	// its cadence. It counted extenders until 2026-11-29, and a cap in
+	// extenders bounds the probes only by assuming two addresses for each.
+	// Raising it past what that pool's bound fits fails the taskworker's test
+	// of the two. Read only when the webrtc test is to run. Non-positive
+	// accepts none on webrtc without tcp.
+	MaxWebRtcOnlyAddresses int
 
 	// the largest share of an activation's bootstrap one network holds while
 	// other networks can fill it (model.ExtenderSampleSettings): of
@@ -595,12 +602,14 @@ func DefaultExtenderActivateSettings() *ExtenderActivateSettings {
 		BusyRetryAfterMax: 3 * time.Minute,
 		// the uptime probe's address budget less the activation's
 		TcpChallengeTimeout: 5 * time.Second,
-		// up to 4,000 addresses, which the uptime pass's webrtc pool probes on
-		// 250 workers in four minutes when every probe waits out its 15 s
-		// budget, inside the five-minute cadence beside the tcp addresses
-		// (taskworker ExtenderProbeSettings). The hundred of 2026-11-12 filled
-		// on 11-14 and refused about 1,300 activations a day
-		MaxWebRtcOnlyExtenders:   2000,
+		// 4,000 addresses, which the uptime pass's webrtc pool probes on 250
+		// workers in four minutes when every probe waits out its 15 s budget,
+		// inside the five-minute cadence beside the tcp addresses (taskworker
+		// ExtenderProbeSettings): about 3,300 extenders at the 1.2 addresses
+		// each they held on 2026-11-29. The 2,000 extenders of 2026-11-16
+		// assumed two addresses for each; the hundred of 2026-11-12 filled on
+		// 11-14 and refused about 1,300 activations a day
+		MaxWebRtcOnlyAddresses:   4000,
 		BootstrapMaxNetworkShare: model.DefaultExtenderSampleSettings().MaxNetworkShare,
 		metrics:                  defaultExtenderActivationMetrics,
 	}
@@ -1730,14 +1739,15 @@ func (self *extenderActivateService) activate(
 		probes = self.testProbes(clientIp, ipVersion)
 	}
 	if probes.webRtcOnlyRoom == nil {
-		// the operator's cap on extenders accepted on webrtc without tcp,
+		// the operator's cap on addresses accepted on webrtc without tcp,
 		// whatever probes run: read only when the webrtc test is to run, and
-		// never counting the activating key's own extender
-		maxWebRtcOnlyExtenders := settings.MaxWebRtcOnlyExtenders
+		// never counting the address this activation replaces, the activating
+		// key's on its family
+		maxWebRtcOnlyAddresses := settings.MaxWebRtcOnlyAddresses
 		probes.webRtcOnlyRoom = func(ctx context.Context) error {
 			return extenderWebRtcOnlyRoom(
-				maxWebRtcOnlyExtenders,
-				model.CountActiveWebRtcOnlyNetworkExtenders(ctx, publicKey),
+				maxWebRtcOnlyAddresses,
+				model.CountActiveWebRtcOnlyNetworkExtenderAddresses(ctx, publicKey, ipVersion),
 			)
 		}
 	}
@@ -1965,8 +1975,8 @@ type extenderActivationProbes struct {
 	// verifies the key and then the `GET /hello` through it, answering the
 	// caller address the api saw. Nil is an operator with no signaling path.
 	webRtc func(ctx context.Context) (string, error)
-	// whether the operator takes another extender on the webrtc carrier
-	// without tcp (ExtenderActivateSettings.MaxWebRtcOnlyExtenders), asked
+	// whether the operator takes another address on the webrtc carrier
+	// without tcp (ExtenderActivateSettings.MaxWebRtcOnlyAddresses), asked
 	// just before the webrtc test runs, which is only where the tcp path
 	// failed or was not offered: nil when it does, an error wrapping
 	// ErrExtenderWebRtcOnlyCap past the cap, any other error when the count
@@ -1977,20 +1987,21 @@ type extenderActivationProbes struct {
 
 // ErrExtenderWebRtcOnlyCap is the refusal of the webrtc test of an activation
 // whose tcp path failed or was not offered, once the operator has as many
-// extenders on the webrtc carrier without tcp as it takes for now
-// (ExtenderActivateSettings.MaxWebRtcOnlyExtenders, connect/EXTENDER.md S8).
+// addresses on the webrtc carrier without tcp as it takes for now
+// (ExtenderActivateSettings.MaxWebRtcOnlyAddresses, connect/EXTENDER.md S8).
 var ErrExtenderWebRtcOnlyCap = errors.New("the operator accepts no more extenders on the webrtc carrier without tcp for now")
 
-// Whether one more extender may be accepted on the webrtc carrier without
-// tcp, given the cap and how many the operator has, its own left out: nil
-// while there is room, else the cap's refusal, which says how many there are
-// and that an extender the internet reaches on tcp is still accepted.
+// Whether one more address may be accepted on the webrtc carrier without tcp,
+// given the cap and how many addresses the operator has, the one the
+// activation replaces left out: nil while there is room, else the cap's
+// refusal, which says how many there are, in addresses, and that an extender
+// the internet reaches on tcp is still accepted.
 func extenderWebRtcOnlyRoom(maxCount int, count int) error {
 	if count < maxCount {
 		return nil
 	}
 	return fmt.Errorf(
-		"%w (%d accepted, the cap is %d); an extender whose tcp port the internet reaches is accepted on tcp",
+		"%w (%d addresses accepted, the cap is %d addresses); an extender whose tcp port the internet reaches is accepted on tcp",
 		ErrExtenderWebRtcOnlyCap,
 		count,
 		max(0, maxCount),
@@ -2171,8 +2182,8 @@ func extenderProbeSecondsText(d time.Duration) string {
 // place under a budget of its own, ExtenderActivateProbeTimeout long and
 // ending no later than tcpChallengeTimeout past the shared one, and the failed
 // tcp path is listed with the refused carriers. Before the webrtc test runs the
-// operator's cap is asked (ExtenderActivateSettings.MaxWebRtcOnlyExtenders),
-// which refuses it untried once the operator has as many extenders on webrtc
+// operator's cap is asked (ExtenderActivateSettings.MaxWebRtcOnlyAddresses),
+// which refuses it untried once the operator has as many addresses on webrtc
 // without tcp as it takes for now.
 //
 // The optional carriers -- each offered dns port and quic -- are probed all at
