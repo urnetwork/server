@@ -1071,3 +1071,18 @@ After epoch 6 is reviewed, `run-main.sh` exits zero. A canceled round, missing
 source commit, source/API epoch mismatch, failed worker, incomplete drain,
 invalid review evidence, failed push, or unavailable dependency exits nonzero
 without advancing the source ledger.
+
+### Final closeout of the first production season
+
+The first production season (`sim-latency-season-1`) ends at epoch 3. Do not
+generate epoch 4 or add it to the epoch configuration. Apply the database
+round-creation guard before recording the final review or releasing publication.
+Verify the public round result confirms the reviewed winner.
+
+The final competition source is a separate Git checkpoint, not a runtime
+source activation. From the sealed epoch 3 pins, apply the confirmed winner's
+authenticated patch unchanged and fast-forward only the affected
+`sim-latency` branches. Verify all ten remote heads and record them as the
+final checkpoint in `EPOCH-SOURCE.md`. Keep the original epoch 3 pins intact:
+they identify the source used to score submissions. Do not merge the patch
+into product `main` or run the next-epoch workflow.

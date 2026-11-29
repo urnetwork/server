@@ -15,6 +15,16 @@ import (
 var ErrWinnerReviewPending = errors.New("elected winner review is pending; successor progression is blocked")
 var ErrWinnerReviewTimedOut = errors.New("elected winner review deadline expired; operator attention is required")
 
+// The first production season ends after its exact epoch-three round.
+// Staging and other seasons retain their normal six-epoch lifecycle.
+func competitionEpochThreeFinale(roundId server.Id, epoch int, staging bool) bool {
+	return !staging && epoch == 3 && roundId.String() == "01a1f4d0-47c9-ac2d-ce45-55ef159a9b41"
+}
+
+func competitionSupervisorTerminalRound(round *model.CompetitionRoundResult) bool {
+	return round.Epoch >= 6 || competitionEpochThreeFinale(round.RoundId, round.Epoch, round.Staging)
+}
+
 // Authenticated state is reloaded after every broker invocation and before
 // source publication/activation. An approval is not a different source choice.
 type CompetitionWinnerReviewState struct {
@@ -37,6 +47,13 @@ func winnerReviewWithinCheckpoint(state *CompetitionWinnerReviewState, seal *mod
 		return false
 	}
 	imported := model.CompetitionOfficialReviewImport{RoundId: review.RoundId, Review: review.Request}
+	if competitionEpochThreeFinale(seal.RoundId, seal.Epoch, seal.Staging) {
+		return checkpoint != nil && review.RoundId == seal.RoundId && checkpoint.RoundId == seal.RoundId &&
+			checkpoint.JobId == review.Request.JobId && checkpoint.RewardRevision == review.Request.ExpectedRevision &&
+			checkpoint.RewardDecisionSha256 == review.Request.ExpectedDecisionSha256 &&
+			!review.CreatedAt.Before(checkpoint.Deadline) &&
+			model.ValidateCompetitionOfficialReviewImportForEpoch(imported, state.Policy, seal.Epoch) == nil
+	}
 	return model.IsCompetitionEpochThreeSourceRecovery(imported) &&
 		model.ValidateCompetitionEpochThreeSourceRecoveryEvidence(state.RecoveryPrior, imported, *seal, state.CurrentDecision, checkpoint, state.Policy, review.CreatedAt) == nil
 }
@@ -102,7 +119,7 @@ func (self *CompetitionSupervisor) reconcileWinnerReview(ctx context.Context, le
 		if snapshot.Intent != nil && snapshot.Intent.Kind != "reviewed_source_carry_forward" && !instrumentCarry {
 			return block("winner_revoked_during_source_preparation", ErrConflict)
 		}
-		if snapshot.Round.Epoch >= 6 {
+		if competitionSupervisorTerminalRound(snapshot.Round) {
 			if transition.State != "complete" {
 				return save("complete", "no_reward_winner", nil)
 			}
@@ -137,7 +154,7 @@ func (self *CompetitionSupervisor) reconcileWinnerReview(ctx context.Context, le
 			(snapshot.Round.Epoch == 2 && state.ApprovedReview.Request.OfficialReviewOverride != nil && (snapshot.Seal == nil || !model.CompetitionOfficialReviewPrereviewMatchesSeal(model.CompetitionOfficialReviewImport{RoundId: snapshot.Round.RoundId, Review: state.ApprovedReview.Request}, *snapshot.Seal))) {
 			return block("winner_review_identity_conflict", ErrConflict)
 		}
-		if snapshot.Round.Epoch >= 6 {
+		if competitionSupervisorTerminalRound(snapshot.Round) {
 			if transition.State != "complete" {
 				return save("complete", "elected_winner_approved", checkpoint)
 			}
@@ -232,8 +249,10 @@ func winnerReviewState(result *model.CompetitionV2RoundResult, policy model.Comp
 	if source != nil && source.Request.OfficialReviewOverride != nil {
 		providerMatches = model.ValidateCompetitionOfficialReviewImportForEpoch(model.CompetitionOfficialReviewImport{RoundId: result.Seal.RoundId, Review: source.Request}, policy, result.Seal.Epoch) == nil
 	}
-	if reward != nil && source != nil && reward.ReviewId == source.ReviewId &&
-		(reward.Request.RewardDisposition == "approved" || reward.Request.RewardDisposition == "restored") && source.Request.SourceDisposition == "approved" &&
+	sourceDispositionAccepted := source != nil && (source.Request.SourceDisposition == "approved" ||
+		source.Request.SourceDisposition == "deferred" && competitionEpochThreeFinale(result.Seal.RoundId, result.Seal.Epoch, result.Seal.Staging))
+	if reward != nil && sourceDispositionAccepted && reward.ReviewId == source.ReviewId &&
+		(reward.Request.RewardDisposition == "approved" || reward.Request.RewardDisposition == "restored") &&
 		providerMatches && source.Request.ExpectedDecisionSha256 == state.CurrentDecision.DecisionSha256 {
 		state.ApprovedReview, state.ApprovedReviewId = source, &source.ReviewId
 	}
@@ -320,7 +339,7 @@ func validateWinnerReviewSubmissionInTx(ctx context.Context, tx server.PgTx, res
 		if !authorized {
 			return ErrConflict
 		}
-		if result.Seal.Epoch == 1 {
+		if result.Seal.Epoch == 1 || competitionEpochThreeFinale(result.Seal.RoundId, result.Seal.Epoch, result.Seal.Staging) {
 			return nil
 		}
 		if result.Seal.Epoch != 2 {
@@ -368,6 +387,9 @@ func validateWinnerSourceInTx(ctx context.Context, tx server.PgTx, settings *Set
 		return ErrConflict
 	}
 	result := automationResultInTx(ctx, tx, predecessorId)
+	if competitionEpochThreeFinale(result.Seal.RoundId, result.Seal.Epoch, result.Seal.Staging) {
+		return ErrConflict
+	}
 	state, err := winnerReviewState(result, *policy.AutomationPolicy)
 	if err != nil {
 		return err

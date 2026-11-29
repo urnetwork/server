@@ -457,7 +457,7 @@ func (self PostgresStore) recordIntegrityReview(ctx context.Context, settings *S
 				observedAt := self.nowUtc()
 				if modelCompletedAt != nil {
 					observedAt = *modelCompletedAt
-				} else if official != nil && current.Seal.Epoch == 2 {
+				} else if official != nil && (current.Seal.Epoch == 2 || competitionEpochThreeFinale(current.Seal.RoundId, current.Seal.Epoch, current.Seal.Staging)) {
 					observedAt, loadErr = reviewHandoffDatabaseTime(ctx, tx)
 					server.Raise(loadErr)
 				}
@@ -489,7 +489,7 @@ func (self PostgresStore) recordIntegrityReview(ctx context.Context, settings *S
 			now := self.nowUtc()
 			result = &model.CompetitionIntegrityReviewResult{ReviewId: server.NewId(), RoundId: roundId, ActorId: actorId, CreatedAt: now, Request: request, RequestSha256: requestDigest}
 			result.ModelCompletedAt = modelCompletedAt
-			if modelCompletedAt != nil || official != nil && current.Seal.Epoch == 2 {
+			if modelCompletedAt != nil || official != nil && (current.Seal.Epoch == 2 || competitionEpochThreeFinale(current.Seal.RoundId, current.Seal.Epoch, current.Seal.Staging)) {
 				now, loadErr = reviewHandoffDatabaseTime(ctx, tx)
 				server.Raise(loadErr)
 				result.CreatedAt = now

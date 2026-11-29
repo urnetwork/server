@@ -526,7 +526,7 @@ func (self *CompetitionSupervisor) Reconcile(ctx context.Context) (state string,
 	targetEpoch := 1
 	choiceAt := now
 	if snapshot.Round != nil {
-		if snapshot.Round.Epoch >= 6 && snapshot.WinnerReview == nil {
+		if competitionSupervisorTerminalRound(snapshot.Round) && snapshot.WinnerReview == nil {
 			return "season_complete", nil
 		}
 		targetEpoch = snapshot.Round.Epoch + 1
