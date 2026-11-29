@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+
 	"github.com/jackc/pgx/v5"
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
-	"net/http"
 )
 
 type competitionOfficialReviewStore interface {
@@ -33,6 +35,10 @@ func competitionOfficialReviewImportHandler(service *Service, w http.ResponseWri
 	}
 	digest, err := model.CompetitionAutomationDigest(request)
 	if err != nil || service.settings.OfficialReviewImportSha256 == "" || digest != service.settings.OfficialReviewImportSha256 {
+		// The caller already passed the scoped role check. Keep the external
+		// denial uniform and never log request contents, credentials or digests.
+		glog.Warningf("[competition] official review import pin rejected round=%s pin_configured=%t digest_computed=%t",
+			request.RoundId, service.settings.OfficialReviewImportSha256 != "", err == nil)
 		writeCompetitionJson(w, http.StatusForbidden, competitionScopeDenied())
 		return
 	}
