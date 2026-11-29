@@ -105,7 +105,7 @@ func TestServicesApplyFragmentWritesTheMergeToOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	servicesConfig, err := services.ParseServicesConfig(merged, outPath)
+	servicesConfig, err := services.ParseServicesConfig(merged, outPath, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
