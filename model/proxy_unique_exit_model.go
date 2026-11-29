@@ -407,9 +407,13 @@ func findProvidersUniqueExitCandidates(
 	excludeClientIds []server.Id,
 	count int,
 ) ([]*FindProvidersProvider, error) {
+	var usLocationId *server.Id
+	if locationId, ok := countryCodeLocationIds()["us"]; ok {
+		usLocationId = &locationId
+	}
 	result, err := FindProviders2(
 		&FindProviders2Args{
-			Specs:            specs,
+			Specs:            uniqueExitDrawSpecs(specs, usLocationId),
 			Count:            count,
 			ExcludeClientIds: excludeClientIds,
 			RankMode:         RankModeQuality,
@@ -420,6 +424,26 @@ func findProvidersUniqueExitCandidates(
 		return nil, err
 	}
 	return result.Providers, nil
+}
+
+// The specs a unique exit's draw reads: its location's, with best available
+// read as the US country (usLocationId; nil keeps the spec), the country
+// best available read before it learned the caller's own
+// (network_client_location_best_available.go). One proxy is drawn under the
+// customer's session by its create and its rotate, and under one without an
+// address by the sweeper, so the caller's country would give a proxy exits
+// in two countries; as for every hosted proxy, whose device discovers without
+// an address, best available is the US whoever asks.
+func uniqueExitDrawSpecs(specs []*ProviderSpec, usLocationId *server.Id) []*ProviderSpec {
+	drawSpecs := make([]*ProviderSpec, 0, len(specs))
+	for _, spec := range specs {
+		if spec != nil && spec.BestAvailable && usLocationId != nil {
+			drawSpecs = append(drawSpecs, &ProviderSpec{LocationId: usLocationId})
+			continue
+		}
+		drawSpecs = append(drawSpecs, spec)
+	}
+	return drawSpecs
 }
 
 var uniqueExitCandidateSourceLock sync.Mutex
