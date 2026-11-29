@@ -63,9 +63,11 @@ func TestExtendersDashboardCoversGossipDnsAndPopularity(t *testing.T) {
 		"how activations end":   "urnetwork_extender_activations_total",
 		// the residents' relay of the webrtc carrier's offers (connect/EXTENDER.md S8)
 		"webrtc relay outcomes": "urnetwork_extender_webrtc_relay_offers_total",
-		// the extenders on webrtc without tcp, which the activation caps, and
-		// the activations the cap refused (connect/EXTENDER.md S8)
+		// the extenders on webrtc without tcp, their addresses, which the
+		// activation caps, and the activations the cap refused
+		// (connect/EXTENDER.md S8)
 		"extenders on webrtc without tcp": "urnetwork_stats_webrtc_only_extenders",
+		"addresses the webrtc cap counts": "urnetwork_stats_webrtc_only_extender_addresses",
 		"refused at the webrtc cap":       `urnetwork_extender_activations_total{env="$env",stage="webrtc",outcome="cap"}`,
 		"activation step times":           "urnetwork_extender_activation_step_seconds",
 		// the refusals for room, which the activator waits out rather than

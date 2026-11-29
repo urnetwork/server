@@ -4748,7 +4748,7 @@
   {
    "id": 187,
    "type": "timeseries",
-   "title": "extenders on webrtc without tcp, and the cap's refusals (per hour)",
+   "title": "extenders and addresses on webrtc without tcp, and the cap's refusals (per hour)",
    "datasource": {
     "type": "prometheus",
     "uid": "warp-mimir"
@@ -4797,7 +4797,16 @@
      },
      "expr": "max(urnetwork_stats_webrtc_only_extenders{env=\"$env\"})",
      "refId": "A",
-     "legendFormat": "on webrtc without tcp"
+     "legendFormat": "extenders on webrtc without tcp"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max(urnetwork_stats_webrtc_only_extender_addresses{env=\"$env\"})",
+     "refId": "C",
+     "legendFormat": "their addresses, which the cap counts"
     },
     {
      "datasource": {
@@ -4809,7 +4818,7 @@
      "legendFormat": "refused at the cap"
     }
    ],
-   "description": "Active extenders with an active address accepted on the webrtc carrier without tcp (urnetwork_stats_webrtc_only_extenders), which the activation caps at ExtenderActivateSettings.MaxWebRtcOnlyExtenders (2,000 from 2026-11-16, a safety limit; 100 from 2026-11-12, which filled on 11-14; connect/EXTENDER.md S8), and the activations the cap refused with their webrtc test untried in the hour. A population at the cap with refusals beside it is the cap binding: hosts that the internet reaches only over webrtc are being turned away."
+   "description": "Active extenders with an active address accepted on the webrtc carrier without tcp (urnetwork_stats_webrtc_only_extenders), and those addresses, one for each family an extender holds (urnetwork_stats_webrtc_only_extender_addresses). The activation caps the addresses at ExtenderActivateSettings.MaxWebRtcOnlyAddresses (4,000 from 2026-11-29, a safety limit the uptime pass's webrtc pool is sized for; before, it capped extenders, at 2,000 from 2026-11-16 and 100 from 2026-11-12, which filled on 11-14; connect/EXTENDER.md S8). Beside them, the activations the cap refused with their webrtc test untried in the hour. Addresses at the cap with refusals beside them is the cap binding: hosts that the internet reaches only over webrtc are being turned away."
   },
   {
    "id": 189,
