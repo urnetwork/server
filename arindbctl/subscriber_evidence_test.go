@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Serves fixture bodies per URL; any other URL is a redirect to an unrelated
@@ -38,10 +40,17 @@ func evidenceFixtureBodies(t *testing.T, at time.Time) map[string][]byte {
 		subscriberEvidenceRpkiUrl:       []byte(`{"metadata":{},"roas":[{"asn":64500,"prefix":"192.0.2.0/24","maxLength":24,"ta":"test"}]}`),
 		subscriberEvidenceTorUrl:        []byte("ExitNode ABC\nExitAddress 192.0.2.10 2026-10-04 05:00:00\n"),
 		subscriberEvidenceRegistryUrl:   []byte("2|nro|20261004|3|19821213|20261004|+0000\nnro|*|asn|*|2|summary\napnic|IN|asn|64500|2|20100101|assigned|A91964B3|e-stats\nripencc|ES|asn|64510|1|20100101|assigned|7836cb32|e-stats\n"),
-		subscriberEvidenceAppleRelayUrl: []byte("192.0.2.64/27,US,US-CA,Los Angeles,\n"),
-		subscriberEvidenceWarpUrl:       []byte("198.51.100.0/24,GB,GB-ENG,London,\n"),
+		subscriberEvidenceAppleRelayUrl: []byte("203.0.113.32/28,US,US-CA,Los Angeles,\n"),
+		subscriberEvidenceWarpUrl:       []byte("203.0.113.64/27,GB,GB-ENG,London,\n"),
+		subscriberEvidenceDropV4Url:     []byte(`{"cidr":"203.0.113.96/28","sblid":"SBL000001","rir":"ripencc"}` + "\n" + spamhausDropFixtureMetadata(1) + "\n"),
+		subscriberEvidenceDropV6Url:     []byte(`{"cidr":"2001:db8:ffff::/48","sblid":"SBL000002","rir":"ripencc"}` + "\n" + spamhausDropFixtureMetadata(1) + "\n"),
 		subscriberEvidenceCaidaAs2org:   gzipFixture(t, `{"organizationId":"LVLT-ARIN","name":"Level 3","type":"Organization"}`+"\n"+`{"asn":"64500","organizationId":"LVLT-ARIN","type":"ASN"}`+"\n"),
 	}
+}
+
+// The metadata object a DROP list ends with.
+func spamhausDropFixtureMetadata(records int) string {
+	return fmt.Sprintf(`{"type":"metadata","timestamp":1795683404,"size":100,"records":%d,"copyright":"(c) 2026 The Spamhaus Project SLU","terms":"https://www.spamhaus.org/drop/terms/"}`, records)
 }
 
 func gzipFixture(t *testing.T, body string) []byte {
@@ -65,19 +74,19 @@ func TestSubscriberEvidenceRefreshPinsValidatedSnapshotsIntoACatalog(t *testing.
 	client := &http.Client{Transport: transport}
 	out := filepath.Join(dir, "refreshed")
 	if err := publishDirectory(out, func(stage string) error {
-		return refreshSubscriberEvidence(t.Context(), existing, subscriberEvidenceOptions{RelayGeofeeds: true}, stage, client, at)
+		return refreshSubscriberEvidence(t.Context(), existing, subscriberEvidenceOptions{}, stage, client, at)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	catalog := mustLoadCatalog(t, filepath.Join(out, "catalog.yml"))
-	if len(catalog.OriginSources) != 2 || len(catalog.RpkiSources) != 1 || len(catalog.AddressRiskSources) != 3 || len(catalog.RegistrySources) != 2 || len(catalog.Operators) != 4 || catalog.OriginCountryPolicy != originCountryPolicyWithhold || catalog.minimumOriginPeers() != 3 {
+	if len(catalog.OriginSources) != 2 || len(catalog.RpkiSources) != 1 || len(catalog.AddressRiskSources) != 5 || len(catalog.RegistrySources) != 2 || len(catalog.Operators) != 4 || catalog.OriginCountryPolicy != originCountryPolicyWithhold || catalog.minimumOriginPeers() != 3 {
 		t.Fatalf("refreshed catalog lost stanzas or policy: %+v", catalog)
 	}
 	if catalog.OriginSources[0].ObservedAt != at.Add(-2*time.Hour) || catalog.OriginSources[0].ExpiresAt != at.Add(46*time.Hour) || catalog.RpkiSources[0].ObservedAt != at {
 		t.Fatalf("observation times do not follow the snapshot generation: %+v", catalog.OriginSources)
 	}
 	hashes, err := catalog.hashEvidenceSources(t.Context(), filepath.Join(out, "catalog.yml"), at)
-	if err != nil || len(hashes) != 8 {
+	if err != nil || len(hashes) != 10 {
 		t.Fatalf("pinned snapshots do not hash as written: %v %v", err, hashes)
 	}
 	compressed, err := os.ReadFile(filepath.Join(out, "sources", "rpki.json.gz"))
@@ -97,7 +106,7 @@ func TestSubscriberEvidenceRefreshPinsValidatedSnapshotsIntoACatalog(t *testing.
 		Snapshots map[string]struct{ Sha256 string } `json:"snapshots"`
 		Hashes    map[string]string                  `json:"sha256"`
 	}
-	if err := json.Unmarshal(manifest, &parsed); err != nil || len(parsed.Snapshots) != 8 || parsed.Snapshots["tor-exit-addresses"].Sha256 != catalog.AddressRiskSources[0].Sha256 || parsed.Hashes["catalog.yml"] == "" {
+	if err := json.Unmarshal(manifest, &parsed); err != nil || len(parsed.Snapshots) != 10 || parsed.Snapshots["tor-exit-addresses"].Sha256 != catalog.AddressRiskSources[0].Sha256 || parsed.Hashes["catalog.yml"] == "" {
 		t.Fatalf("manifest lacks snapshot binding: %s", manifest)
 	}
 	for _, request := range transport.requests {
@@ -105,7 +114,8 @@ func TestSubscriberEvidenceRefreshPinsValidatedSnapshotsIntoACatalog(t *testing.
 			t.Fatalf("insecure evidence request %s", request)
 		}
 	}
-	// Without operators the output is a fragment, and the relay feeds are opt-in.
+	// Without operators the output is a fragment; the address-level lists are
+	// pinned without any option.
 	fragment := filepath.Join(dir, "fragment")
 	if err := publishDirectory(fragment, func(stage string) error {
 		return refreshSubscriberEvidence(t.Context(), "", subscriberEvidenceOptions{}, stage, client, at)
@@ -113,8 +123,49 @@ func TestSubscriberEvidenceRefreshPinsValidatedSnapshotsIntoACatalog(t *testing.
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(filepath.Join(fragment, "evidence.yml"))
-	if err != nil || strings.Contains(string(content), "apple-private-relay") || !strings.Contains(string(content), "nro-delegated-stats") || strings.Contains(string(content), "operators:") {
+	if err != nil || !strings.Contains(string(content), "nro-delegated-stats") || strings.Contains(string(content), "operators:") {
 		t.Fatalf("evidence fragment is wrong: %v %s", err, content)
+	}
+	for _, id := range []string{"tor-exit-addresses", "apple-private-relay", "cloudflare-warp", "spamhaus-drop-v4", "spamhaus-drop-v6"} {
+		if !strings.Contains(string(content), "id: "+id+"\n") {
+			t.Fatalf("evidence fragment does not pin %s: %s", id, content)
+		}
+	}
+}
+
+// The relay egress geofeeds and the Spamhaus DROP lists are pinned by every
+// refresh with their reviewed categories; before 2026-11-28 the relay feeds
+// needed an opt-in flag that releases never set, and DROP was not read.
+func TestSubscriberEvidencePinsRelayAndDropListsWithoutOptions(t *testing.T) {
+	at := time.Date(2026, 10, 4, 16, 0, 0, 0, time.UTC)
+	client := &http.Client{Transport: &evidenceRoundTripper{bodies: evidenceFixtureBodies(t, at)}}
+	out := filepath.Join(t.TempDir(), "evidence")
+	if err := publishDirectory(out, func(stage string) error {
+		return refreshSubscriberEvidence(t.Context(), "", subscriberEvidenceOptions{}, stage, client, at)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(out, "evidence.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fragment subscriberEvidenceCatalog
+	if err := yaml.Unmarshal(content, &fragment); err != nil {
+		t.Fatal(err)
+	}
+	categories := map[string]string{}
+	for _, source := range fragment.AddressRiskSources {
+		categories[source.Id] = source.Format + "/" + source.Category
+	}
+	for id, want := range map[string]string{"apple-private-relay": "rfc8805-geofeed/vpn", "cloudflare-warp": "rfc8805-geofeed/vpn", "spamhaus-drop-v4": "spamhaus-drop-json/hijacked", "spamhaus-drop-v6": "spamhaus-drop-json/hijacked"} {
+		if categories[id] != want {
+			t.Fatalf("%s pinned as %q, want %q: %v", id, categories[id], want, categories)
+		}
+	}
+	for _, source := range fragment.AddressRiskSources {
+		if strings.HasPrefix(source.Id, "spamhaus-") && !strings.Contains(source.Reason, "The Spamhaus Project") {
+			t.Fatalf("%s does not credit The Spamhaus Project: %q", source.Id, source.Reason)
+		}
 	}
 }
 

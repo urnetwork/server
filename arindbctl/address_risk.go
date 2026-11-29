@@ -36,11 +36,18 @@ const (
 // address-list: one address or prefix per line. tor-exit-addresses: the
 // TorDNSEL export, whose ExitAddress lines are measured egress addresses.
 // rfc8805-geofeed: operator self-published CSV whose first column is a prefix,
-// as used by relay/VPN egress publications. The JSON formats are VPN
+// as used by relay/VPN egress publications. The VPN JSON formats are VPN
 // operators' own public server lists; on 2026-10-04 they named 10,861 server
 // addresses, 26 of which sat inside identified access ISPs (NordVPN in
-// Versatel and BT, Windscribe in LG U+ and SK Broadband).
-var addressRiskFormats = []string{"address-list", "tor-exit-addresses", "rfc8805-geofeed", "mullvad-relays-json", "nordvpn-servers-json", "pia-servers-json", "windscribe-serverlist-json"}
+// Versatel and BT, Windscribe in LG U+ and SK Broadband). spamhaus-drop-json:
+// The Spamhaus Project's DROP lists, one JSON object per network and a final
+// metadata object with the record count, copyright and terms.
+var addressRiskFormats = []string{"address-list", "tor-exit-addresses", "rfc8805-geofeed", "mullvad-relays-json", "nordvpn-servers-json", "pia-servers-json", "windscribe-serverlist-json", "spamhaus-drop-json"}
+
+// A list's reviewed category: an observed network use, or hijacked for
+// netblocks hijacked or leased by spam and cyber-crime operations (DROP).
+// Operators and registration rules carry only the network-use categories.
+var addressRiskCategories = []string{"virtual_isp", "proxy", "vpn", "tor", "hijacked"}
 
 // Formats describing operator-published ranges or third-party APIs skip
 // non-global entries instead of failing the publication.
@@ -62,6 +69,52 @@ func addressRiskEntryText(format string, line string) (string, bool) {
 	default:
 		return line, true
 	}
+}
+
+// The networks of a Spamhaus DROP list. Its last object is the metadata, whose
+// record count must equal the networks read, so a truncated download fails
+// instead of publishing part of the list. Credit and the date stay with the
+// pinned file, which is stored as downloaded.
+func readSpamhausDropNetworks(ctx context.Context, reader io.Reader) ([]string, error) {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 4096), 64*1024)
+	networks := []string{}
+	records := -1
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if records >= 0 {
+			return nil, errors.New("Spamhaus DROP list continues after its metadata")
+		}
+		var object struct {
+			Cidr    string `json:"cidr"`
+			Type    string `json:"type"`
+			Records *int   `json:"records"`
+		}
+		if err := json.Unmarshal([]byte(line), &object); err != nil {
+			return nil, errors.New("Spamhaus DROP list is malformed")
+		}
+		switch {
+		case object.Type == "metadata" && object.Records != nil:
+			records = *object.Records
+		case object.Type == "" && object.Cidr != "":
+			networks = append(networks, object.Cidr)
+		default:
+			return nil, errors.New("Spamhaus DROP list has an unknown object")
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, errors.New("Spamhaus DROP list is truncated or unreadable")
+	}
+	if records != len(networks) {
+		return nil, errors.New("Spamhaus DROP list does not match its metadata record count")
+	}
+	return networks, nil
 }
 
 // Server addresses from one VPN operator's JSON server list.
@@ -191,7 +244,12 @@ func readAddressRiskList(ctx context.Context, format string, raw io.Reader) ([]n
 		return nil
 	}
 	if strings.HasSuffix(format, "-json") {
-		addresses, err := readVpnServerAddresses(format, reader)
+		var addresses []string
+		if format == "spamhaus-drop-json" {
+			addresses, err = readSpamhausDropNetworks(ctx, reader)
+		} else {
+			addresses, err = readVpnServerAddresses(format, reader)
+		}
 		if err != nil {
 			return nil, err
 		}
