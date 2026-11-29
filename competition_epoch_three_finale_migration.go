@@ -2,6 +2,37 @@ package server
 
 import "strings"
 
+func CompetitionEpochThreeFinaleMigrationVersions() (roundGuard, review int) {
+	reviewSql := competitionEpochThreeFinaleReviewMigration()
+	for i, migration := range migrations {
+		if value, ok := migration.(*SqlMigration); ok {
+			switch value.sql {
+			case competitionEpochThreeFinaleSql:
+				roundGuard = i + 1
+			case reviewSql:
+				review = i + 1
+			}
+		}
+	}
+	if roundGuard == 0 || review <= roundGuard {
+		panic("finale migrations are not registered in order")
+	}
+	return
+}
+
+func CompetitionEpochThreeFinaleBodiesSql() (roundGuard, reviewMatch, requestAuthorized, authorizationGuard string) {
+	body := func(sql, tag string) string {
+		parts := strings.Split(sql, "$"+tag+"$")
+		if len(parts) != 3 {
+			panic("finale migration body absent or ambiguous: " + tag)
+		}
+		return parts[1]
+	}
+	review := competitionEpochThreeFinaleReviewMigration()
+	return body(competitionEpochThreeFinaleSql, "finale"), body(review, "finale_review"),
+		body(review, "official_authorized"), body(review, "official_grant")
+}
+
 // Reuse the exact official import gates for actor, digest, election and seal.
 // The additional branch changes only which expired checkpoint is admissible.
 func competitionEpochThreeFinaleReviewMigration() string {
