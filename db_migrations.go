@@ -11975,6 +11975,9 @@ var migrations = []any{
 	// Online, with a recovery drop of an interrupted build, over a table of
 	// about 48 MB. Apply before or after the deploy.
 	proxyExitAssignmentNetworkLiveIndexMigration,
+
+	newSqlMigration(competitionEpochThreeFinaleSql),
+	newSqlMigration(competitionEpochThreeFinaleReviewMigration()),
 }
 
 // The deleted_network backfill (the migration above): every network an App

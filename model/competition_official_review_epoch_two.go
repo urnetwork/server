@@ -21,12 +21,18 @@ func ValidateCompetitionOfficialReviewImportForEpoch(value CompetitionOfficialRe
 	}
 	request := value.Review
 	proof := request.OfficialReviewOverride
-	if epoch != 2 || policy.Staging || !IsCompetitionWinnerReviewPolicy(policy.WinnerReviewPolicy) || value.RoundId == (server.Id{}) || proof == nil || proof.NativeQualificationWaived ||
+	finale := epoch == 3 && value.RoundId.String() == "01a1f4d0-47c9-ac2d-ce45-55ef159a9b41"
+	if (epoch != 2 && !finale) || policy.Staging || !IsCompetitionWinnerReviewPolicy(policy.WinnerReviewPolicy) || value.RoundId == (server.Id{}) || proof == nil || proof.NativeQualificationWaived ||
 		request.HandoffId != "" || !isCompetitionEpochTwoOfficialReviewer(request.ReviewerModel, request.ReviewerReasoning) ||
 		!competitionAutomationSha256.MatchString(proof.AuthorizationSha256) || proof.CompletedAt.IsZero() ||
 		!competitionAutomationSha256.MatchString(request.ExpectedDecisionSha256) ||
 		request.SupersedesReviewId != nil || request.AppealId != "" || request.ExpectedReplacementJobId != nil || request.RewardDisposition == "restored" {
 		return errors.New("official epoch-two import substitutes Astra only, without native waiver or appeal authority")
+	}
+	if finale && (request.JobId.String() != "01a21712-aef2-fb67-3198-1cec20eef34a" ||
+		request.ExpectedRevision != 1 || request.ExpectedDecisionSha256 != "b18415e123f50d48a7a716eac296ea4cba89bc1ec442d7050df93271dac8c332" ||
+		request.ReviewerModel != "gpt-6.2-astra" || request.RewardDisposition != "approved" || request.SourceDisposition != "deferred") {
+		return errors.New("production finale import requires the exact Astra reward-only decision")
 	}
 	// Calibration acknowledgement is informational, never acceptance or waiver.
 	// Common content uses six unattributed findings; provider and paired-negative

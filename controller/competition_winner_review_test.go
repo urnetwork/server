@@ -445,6 +445,45 @@ func TestWinnerClosingSixthEpochStillRequiresReview(t *testing.T) {
 	}
 }
 
+func TestWinnerClosingProductionFinaleDoesNotChooseNextSource(t *testing.T) {
+	f := newWinnerClosingFixture()
+	f.snapshot.Round.Epoch = 3
+	f.snapshot.Seal.Epoch = 3
+	f.snapshot.Round.RoundId = server.RequireParseId("01a1f4d0-47c9-ac2d-ce45-55ef159a9b41")
+	f.snapshot.Seal.RoundId = f.snapshot.Round.RoundId
+	for _, state := range []string{"winner_review_pending", "winner_review_pending", "winner_review_recorded", "complete", "season_complete"} {
+		f.step(t, state, false)
+	}
+	if f.reviews != 1 || f.choices != 0 || f.opens != 0 {
+		t.Fatal("production finale skipped review or started another epoch")
+	}
+	otherRound := *f.snapshot.Round
+	otherRound.RoundId = server.NewId()
+	if competitionSupervisorTerminalRound(&otherRound) {
+		t.Fatal("unrelated third round ended early")
+	}
+	otherRound.RoundId = f.snapshot.Round.RoundId
+	otherRound.Staging = true
+	if competitionSupervisorTerminalRound(&otherRound) {
+		t.Fatal("staging was subject to the production finale")
+	}
+}
+
+func TestWinnerClosingProductionFinaleWithoutEligibleWinnerDoesNotCarryForward(t *testing.T) {
+	f := newWinnerClosingFixture()
+	f.snapshot.Round.Epoch = 3
+	f.snapshot.Seal.Epoch = 3
+	f.snapshot.Round.RoundId = server.RequireParseId("01a1f4d0-47c9-ac2d-ce45-55ef159a9b41")
+	f.snapshot.Seal.RoundId = f.snapshot.Round.RoundId
+	f.snapshot.WinnerReview.CurrentDecision.SelectedJobId = nil
+	for _, state := range []string{"winner_review_pending", "complete", "season_complete"} {
+		f.step(t, state, false)
+	}
+	if f.reviews != 0 || f.choices != 0 || f.opens != 0 {
+		t.Fatal("no-winner finale performed review or successor work")
+	}
+}
+
 func TestWinnerClosingCannotReviewBeforePublicReveal(t *testing.T) {
 	f := newWinnerClosingFixture()
 	f.snapshot.Seal.PublicationAt = f.now.Add(time.Hour)
@@ -474,6 +513,32 @@ func TestWinnerClosingProjectionIgnoresOtherCandidatesAndRevocation(t *testing.T
 	state, err = winnerReviewState(result, policy)
 	if err != nil || state.ApprovedReviewId != nil {
 		t.Fatal("revoked approval still authorized source", err)
+	}
+}
+
+func TestWinnerClosingDeferredSourceOnlyCompletesProductionFinale(t *testing.T) {
+	job := server.NewId()
+	round := server.RequireParseId("01a1f4d0-47c9-ac2d-ce45-55ef159a9b41")
+	result := &model.CompetitionV2RoundResult{
+		Seal:      model.CompetitionEvaluationSeal{RoundId: round, Epoch: 3},
+		Decisions: []model.CompetitionRewardDecision{{SelectedJobId: &job}},
+		IntegrityReviews: []model.CompetitionIntegrityReviewResult{{
+			ReviewId: server.NewId(),
+			Request: model.CompetitionIntegrityReviewRequest{
+				JobId: job, RewardDisposition: "approved", SourceDisposition: "deferred",
+				ReviewerModel: model.CompetitionWinnerReviewModel, ReviewerReasoning: model.CompetitionWinnerReviewReasoning,
+			},
+		}},
+	}
+	policy := model.CompetitionAutomationPolicy{WinnerReviewPolicy: model.CompetitionWinnerReviewPolicy}
+	state, err := winnerReviewState(result, policy)
+	if err != nil || state.ApprovedReviewId == nil || state.ApprovedReview.Request.SourceDisposition != "deferred" {
+		t.Fatal("finale reward approval was lost or changed into source approval", err)
+	}
+	result.Seal.RoundId = server.NewId()
+	state, err = winnerReviewState(result, policy)
+	if err != nil || state.ApprovedReviewId != nil {
+		t.Fatal("source deferral completed a non-finale review", err)
 	}
 }
 

@@ -106,6 +106,34 @@ func TestCompetitionEpochTwoOfficialReviewPinsExactReviewer(t *testing.T) {
 	}
 }
 
+func TestCompetitionFinaleOfficialReviewPinsRewardOnly(t *testing.T) {
+	policy, request, _, _ := epochTwoOfficialReviewFixture()
+	request.RoundId = server.RequireParseId("01a1f4d0-47c9-ac2d-ce45-55ef159a9b41")
+	request.Review.JobId = server.RequireParseId("01a21712-aef2-fb67-3198-1cec20eef34a")
+	request.Review.ExpectedRevision = 1
+	request.Review.ExpectedDecisionSha256 = "b18415e123f50d48a7a716eac296ea4cba89bc1ec442d7050df93271dac8c332"
+	request.Review.ReviewerModel = "gpt-6.2-astra"
+	request.Review.SourceDisposition = "deferred"
+	if err := ValidateCompetitionOfficialReviewImportForEpoch(request, policy, 3); err != nil {
+		t.Fatal("exact finale reward review was rejected", err)
+	}
+	wrong := request
+	wrong.Review.SourceDisposition = "approved"
+	if ValidateCompetitionOfficialReviewImportForEpoch(wrong, policy, 3) == nil {
+		t.Fatal("finale reward authorization approved source promotion")
+	}
+	wrong = request
+	wrong.RoundId = server.NewId()
+	if ValidateCompetitionOfficialReviewImportForEpoch(wrong, policy, 3) == nil {
+		t.Fatal("finale authorization crossed round identity")
+	}
+	wrong = request
+	wrong.Review.ExpectedRevision++
+	if ValidateCompetitionOfficialReviewImportForEpoch(wrong, policy, 3) == nil {
+		t.Fatal("finale authorization crossed reward revision")
+	}
+}
+
 // An honest integrity finding does not by itself approve production deployment.
 func TestCompetitionEpochTwoOfficialReviewDoesNotForceSourceApproval(t *testing.T) {
 	policy, request, _, _ := epochTwoOfficialReviewFixture()
