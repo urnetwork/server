@@ -16,8 +16,11 @@ import (
 // reaps from its cursor for a bounded budget and returns where it stopped;
 // Post hands that cursor to the next run, soon while the pass has work left,
 // and after the idle interval once it reaches the horizon or finds the reaper
-// off. A failed batch hands its last committed cursor to the retry. Idle until
-// the runtime control `{contract_horizon}control` sets a mode.
+// off. A failed batch hands its last committed cursor to the retry. The
+// workers of a run are its own goroutines, each on its range of the ids, and
+// the cursor carries each range's position, so one run at a time holds every
+// range (model/contract_horizon_reaper_workers.go). Idle until the runtime
+// control `{contract_horizon}control` sets a mode.
 
 type RemoveContractsPastHorizonArgs struct {
 	// where the previous run stopped; the zero value starts a pass at the
