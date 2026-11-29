@@ -759,6 +759,11 @@ type StFleetBindingState struct {
 	CleanedAtEpoch uint64
 	Uid            uint16
 	Cleaned        bool
+	// Epoch8Window: the coordinator answered the client unbound for epoch 8,
+	// and the binding is its epoch 8 late-binding window binding
+	// (stEpoch8BindingsAt), which epoch 8's provider rows treat apart
+	// (st_late_binding_epoch8.go).
+	Epoch8Window bool
 }
 
 // StClient is the single swappable interface behind which all subtensor
