@@ -26,7 +26,7 @@ func privateHeapProfileCompanion(exchange *Exchange, handler *ConnectHandler) pr
 	}
 
 	classes := clientconnect.GetMessagePoolClassStats()
-	expectedSizes := [...]int{256, 2048, 4096, 8192}
+	expectedSizes := [...]int{256, 2048, 4096, 8192, 16384}
 	if len(classes) == len(expectedSizes) {
 		complete := true
 		for i, size := range expectedSizes {

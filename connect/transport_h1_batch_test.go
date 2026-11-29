@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -97,7 +98,7 @@ func TestConnectH1ReadyDrainBalancesAcksAndPayloadBytes(t *testing.T) {
 	readyCount := func(messageByteCount int) (count int, byteCount int) {
 		count = 1
 		byteCount = messageByteCount
-		for connectH1WriteBatchCanDrain(count, byteCount) {
+		for connectH1WriteBatchCanDrain(count, byteCount, connectH1WriteBatchDrainByteCount) {
 			count += 1
 			byteCount += messageByteCount
 		}
@@ -239,6 +240,37 @@ func TestConnectH1UserReadyBatchUnwrappedFallbackStaysSingleton(t *testing.T) {
 		clientconnect.MessagePoolReturn(pendingMessage)
 	default:
 		t.Fatal("singleton fallback drained another message")
+	}
+}
+
+// Queued bulk messages of an H1+ connection drain to the process's stop
+// (connectH1WriteBatchDrainLimits): a handler bound above it raises the stop,
+// one below it does not; between speed-test probes the writer passes the floor.
+func TestConnectH1PlusReadyBatchDrainsQueuedBulkToTheBound(t *testing.T) {
+	writer, peer := net.Pipe()
+	defer writer.Close()
+	defer peer.Close()
+	go io.Copy(io.Discard, peer)
+	framed, _ := clientconnect.NewFramedMessageConn(writer, clientconnect.H1FramerProtocol, 16*1024, nil)
+	maxCount, stop := connectH1WriteBatchDrainLimits()
+	for _, drain := range []int{stop + 64*1024, int(DefaultConnectHandlerSettings().H1PlusWriteBatchByteCount), connectH1WriteBatchDrainByteCount} {
+		want := min(maxCount, (max(drain, stop)+6895)/6896)
+		receive, sent := make(chan []byte, maxCount), 0
+		for range maxCount {
+			receive <- clientconnect.MessagePoolGet(6896)
+		}
+		_, err := writeConnectH1UserReadyBatch(context.Background(), framed, nil, receive, <-receive, true, 5*time.Second, func(ByteCount) { sent++ }, drain)
+		if err != nil || sent != want || len(receive) != maxCount-want {
+			t.Fatalf("drain %d: err=%v sent=%d, want %d", drain, err, sent, want)
+		}
+		for len(receive) != 0 {
+			clientconnect.MessagePoolReturn(<-receive)
+		}
+	}
+	source, _ := os.ReadFile("transport.go")
+	_, probe, _ := bytes.Cut(source, []byte("speedTestChunksRemaining -= 1"))
+	if _, call, _ := bytes.Cut(probe, []byte("writeUser(message, ok, ")); !bytes.HasPrefix(call, []byte("connectH1WriteBatchDrainByteCount)")) {
+		t.Fatal("the speed-test interleave lost its drain floor")
 	}
 }
 

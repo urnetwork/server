@@ -5011,6 +5011,8 @@ type ProviderLocation struct {
 	CityCoordinates   *LocationCoordinates `json:"city_coordinates,omitempty"`
 }
 
+// A score FindProviders2 reads is a private shallow copy whose maps, lookback
+// scores and pointers are shared: replaced, never written (clientScorePageCache).
 type ClientScore struct {
 	// A cached URL verdict, and the native membership it gives, is valid only
 	// until the earlier of its newest contributing result leaving the
@@ -5954,15 +5956,16 @@ func resolveProviderLocation(
 		return nil
 	}
 
+	// the answer owns its ids; the score's are shared (clientScorePageCache)
 	location := &ProviderLocation{
 		Country:           countryEntry.Name,
 		CountryCode:       countryEntry.CountryCode,
-		CountryLocationId: clientScore.CountryLocationId,
+		CountryLocationId: new(*clientScore.CountryLocationId),
 	}
 	if clientScore.RegionLocationId != nil {
 		if regionEntry := directory[*clientScore.RegionLocationId]; regionEntry != nil {
 			location.Region = regionEntry.Name
-			location.RegionLocationId = clientScore.RegionLocationId
+			location.RegionLocationId = new(*clientScore.RegionLocationId)
 			if lat, lon, ok := centroidFor(countryEntry.CountryCode, regionEntry.Name); ok {
 				location.RegionCoordinates = &LocationCoordinates{
 					Lat: lat,
@@ -5974,7 +5977,7 @@ func resolveProviderLocation(
 	if clientScore.CityLocationId != nil {
 		if cityEntry := directory[*clientScore.CityLocationId]; cityEntry != nil {
 			location.City = cityEntry.Name
-			location.CityLocationId = clientScore.CityLocationId
+			location.CityLocationId = new(*clientScore.CityLocationId)
 			if cityEntry.Latitude != nil && cityEntry.Longitude != nil {
 				location.CityCoordinates = &LocationCoordinates{
 					Lat: *cityEntry.Latitude,
@@ -6399,6 +6402,7 @@ func FindProviders2(
 		// request's weights in that mode. It runs on the requested mode's pool
 		// and, when that comes up short, on the other mode's, so a borrowed
 		// provider passes exactly what a native one does.
+		// The pool's maps are shared with the page cache: replace, never write.
 		filterPool := func(clientScores map[server.Id]*ClientScore, mode RankMode, hardExcludedClientIds map[server.Id]bool) {
 			observation.enter("filter")
 			now := filterTime
@@ -6429,10 +6433,7 @@ func FindProviders2(
 						continue
 					}
 					// Every online member is equally likely.
-					if clientScore.ScaledWeights == nil {
-						clientScore.ScaledWeights = map[string]float32{}
-					}
-					clientScore.ScaledWeights[mode] = 1.0
+					clientScore.setScaledWeight(mode, 1.0)
 				}
 			}
 			before := len(clientScores)
@@ -6466,7 +6467,7 @@ func FindProviders2(
 			observation.eligible += len(clientScores)
 			if findProviders2.ForceMinimum {
 				for _, clientScore := range clientScores {
-					clientScore.ScaledWeights[mode] = 1.0
+					clientScore.setScaledWeight(mode, 1.0)
 				}
 			}
 			// the final hop is excluded
@@ -6475,7 +6476,7 @@ func FindProviders2(
 			for _, destination := range findProviders2.ExcludeDestinations {
 				for _, clientId := range destination[:len(destination)-1] {
 					if clientScore, ok := clientScores[clientId]; ok {
-						clientScore.ScaledWeights[mode] *= intermediaryScale
+						clientScore.setScaledWeight(mode, clientScore.ScaledWeights[mode]*intermediaryScale)
 					}
 				}
 			}

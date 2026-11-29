@@ -51,6 +51,15 @@ func newClientScoreCursor(groups []map[string]int, observation *findProviders2Lo
 	return cursor
 }
 
+// Where the page is read from: its own key, or its field of a native
+// snapshot's slot.
+func (self clientScorePage) cacheKey() string {
+	if self.nativeKey == "" {
+		return self.key
+	}
+	return self.nativeKey + " " + self.key
+}
+
 func (self *clientScoreCursor) hasMore() bool {
 	return self != nil && self.nextPage < len(self.pages)
 }
@@ -142,7 +151,8 @@ func (self *clientScoreCursor) readWithClient(ctx context.Context, r server.Redi
 			}
 			continue
 		}
-		sample, err := decodeClientScoreSample(data)
+		// private copies, decoded or reused (clientScorePageCache)
+		sample, err := clientScorePages().read(command.page.cacheKey(), data)
 		if err != nil {
 			sourceErr = errors.Join(sourceErr, err)
 			continue

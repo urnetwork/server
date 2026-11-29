@@ -238,6 +238,8 @@ func (self *connectH3DatagramCollector) Collect(metrics chan<- prometheus.Metric
 const AllowOnlyIpv4 = false
 
 const (
+	// The floors of the drain, which a budgeted process scales down to (see
+	// below; H1+ stops no lower than H1PlusWriteBatchByteCount):
 	// Drain more ACK-sized messages without retaining a larger socket buffer.
 	// Payload traffic stops after 12 KiB, so one complete ordinary <=4-KiB H1
 	// data message fits the existing 16-KiB coalescer. A larger handshake
@@ -249,9 +251,49 @@ const (
 	connectH3WriteBatchMaxByteCount    = 64 * 1024
 )
 
-func connectH1WriteBatchCanDrain(messageCount int, messageByteCount int) bool {
-	return messageCount < connectH1WriteBatchMaxMessageCount &&
-		messageByteCount < connectH1WriteBatchDrainByteCount
+// A process without a memory budget, or at or above the reference budget,
+// drains a ready relay backlog into larger stream writes: up to
+// connectH1BulkWriteBatchMaxMessageCount messages and
+// connectH1BulkWriteBatchDrainByteCount payload bytes, WebSocket and H1+ alike,
+// so a backlog takes fewer write calls and flushes. A budgeted process scales
+// both back toward 32 messages and 12 KiB (connect.MemoryScaledCount,
+// connect.MemoryScaledByteCount). The drain stays ready-only: sparse traffic
+// still writes immediately. H1PlusWriteBatchByteCount is the floor of an H1+
+// batch's byte stop; at its default it decides only in a process budgeted
+// under a quarter of the reference. An H1+ connection on a plain socket writes
+// the batch vectored, with no scratch (connect.FramedMessageConn
+// WritesVectored). Where a batch is copied first (WebSocket's batching wrapper,
+// an H1+ stream that is not a plain socket), the connection's buffer may grow
+// from 16 KiB to the scratch bound below for a batch that needs it.
+const (
+	connectH1BulkWriteBatchMaxMessageCount = 64
+	connectH1BulkWriteBatchDrainByteCount  = 256 * 1024
+	// room for the message that crosses the drain bound
+	connectH1BulkWriteBatchScratchByteCount = connectH1BulkWriteBatchDrainByteCount + 64*1024
+)
+
+func connectH1WriteBatchDrainLimits() (maxMessageCount int, drainByteCount int) {
+	maxMessageCount = connect.MemoryScaledCount(
+		connectH1BulkWriteBatchMaxMessageCount,
+		connectH1WriteBatchMaxMessageCount,
+	)
+	drainByteCount = int(connect.MemoryScaledByteCount(
+		connectH1BulkWriteBatchDrainByteCount,
+		connectH1WriteBatchDrainByteCount,
+	))
+	return
+}
+
+// The coalescing bound for the drain above, where a connection copies a batch
+// into scratch.
+func connectH1WriteBatchScratchByteCount() int {
+	return int(connect.MemoryScaledByteCount(connectH1BulkWriteBatchScratchByteCount, 0))
+}
+
+func connectH1WriteBatchCanDrain(messageCount int, messageByteCount int, drainByteCount int) bool {
+	maxMessageCount, _ := connectH1WriteBatchDrainLimits()
+	return messageCount < maxMessageCount &&
+		messageByteCount < drainByteCount
 }
 
 // Mirrors the client-side pre-publication query. quic-go v0.61.0 cannot queue
@@ -318,7 +360,9 @@ func (self *connectH1BatchResponseWriter) Hijack() (
 	if err != nil {
 		return nil, nil, err
 	}
-	return connect.NewWebSocketWriteBatchConn(conn), readWriter, nil
+	writeBatchConn := connect.NewWebSocketWriteBatchConn(conn)
+	writeBatchConn.SetWriteBatchByteLimit(connectH1WriteBatchScratchByteCount())
+	return writeBatchConn, readWriter, nil
 }
 
 // Writes one user frame immediately, plus a bounded set of frames already
@@ -334,24 +378,34 @@ func writeConnectH1UserReadyBatch(
 	firstOpen bool,
 	writeTimeout time.Duration,
 	onSent func(ByteCount),
+	// a first value above the process's drain stop raises an H1+ batch's stop to it
+	drainByteCount ...int,
 ) (open bool, err error) {
 	if !firstOpen {
 		return false, nil
 	}
 
-	var messageStorage [connectH1WriteBatchMaxMessageCount][]byte
+	var messageStorage [connectH1BulkWriteBatchMaxMessageCount][]byte
 	messageStorage[0] = firstMessage
 	messageCount := 1
 	messageByteCount := len(firstMessage)
 	open = true
-	framedWriter, framed := writer.(interface{ WriteMessages([][]byte) error })
+	// The H1+ carrier is called as its concrete type: a call through an
+	// interface would move the payload index below to the heap on every batch.
+	framedWriter, framed := writer.(*connect.FramedMessageConn)
+	maxMessageCount, drainStop := connectH1WriteBatchDrainLimits()
+	if framed && len(drainByteCount) != 0 && drainStop < drainByteCount[0] {
+		drainStop = drainByteCount[0]
+	}
 	if writeBatch != nil || framed {
 	drainReady:
-		for connectH1WriteBatchCanDrain(messageCount, messageByteCount) {
-			select {
-			case <-ctx.Done():
+		for messageCount < maxMessageCount && messageByteCount < drainStop {
+			// a completed lifecycle wins over a ready frame
+			if lifecycleEnded(ctx.Done(), nil) {
 				open = false
 				break drainReady
+			}
+			select {
 			case message, nextOpen := <-receive:
 				if !nextOpen {
 					open = false
@@ -378,7 +432,7 @@ func writeConnectH1UserReadyBatch(
 	}
 
 	if h1RelayLineageTraceEnabled {
-		var spans [connectH1WriteBatchMaxMessageCount]h1RelayLineageSpan
+		var spans [connectH1BulkWriteBatchMaxMessageCount]h1RelayLineageSpan
 		for index, message := range messageStorage[:messageCount] {
 			if len(message) > 16 {
 				spans[index] = beginH1RelayLineage("edge_h1_write_begin", server.Id{}, server.Id{}, message, len(receive), cap(receive))
@@ -395,7 +449,7 @@ func writeConnectH1UserReadyBatch(
 		return open, err
 	}
 	if framed {
-		var payloads [connectH1WriteBatchMaxMessageCount][]byte
+		var payloads [connectH1BulkWriteBatchMaxMessageCount][]byte
 		n := 0
 		for _, message := range messageStorage[:messageCount] {
 			if len(message) > 16 {
@@ -417,7 +471,7 @@ func writeConnectH1UserReadyBatch(
 		writeBatch.BeginWriteBatch()
 	}
 
-	var sentByteCounts [connectH1WriteBatchMaxMessageCount]ByteCount
+	var sentByteCounts [connectH1BulkWriteBatchMaxMessageCount]ByteCount
 	sentCount := 0
 	for _, message := range messageStorage[:messageCount] {
 		if len(message) <= 16 {
@@ -470,6 +524,8 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		PingTrackerCount: 4,
 		WriteTimeout:     15 * time.Second,
 		ReadTimeout:      30 * time.Second,
+		// the floor of an H1+ batch's byte stop
+		H1PlusWriteBatchByteCount: 64 * 1024,
 
 		// a single exchange message size is encoded as an `int32`
 		// because message must be serialized/deserialized from memory,
@@ -533,6 +589,12 @@ type ConnectHandlerSettings struct {
 	MaxPingTimeout   time.Duration
 	PingTrackerCount int
 	WriteTimeout     time.Duration
+	// The least an H1+ writer drains from already-queued messages into one
+	// write, vectored on a plain socket; the process's drain stop applies when
+	// it is larger, and always to WebSocket and speed-test interleaves. No
+	// wait; one WriteTimeout per batch needs a backlogged client >= ~18 KB/s
+	// at the unbudgeted stop.
+	H1PlusWriteBatchByteCount ByteCount
 	// Bounds the complete authentication phase, then each serving read.
 	ReadTimeout time.Duration
 	// MaximumExchangeMessageByteCount ByteCount
@@ -1751,6 +1813,9 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			conn.Close()
 			return
 		}
+		if !framedConn.WritesVectored() {
+			framedConn.SetWriteBatchByteLimit(connectH1WriteBatchScratchByteCount())
+		}
 		ws = framedConn
 		h1Observation.upgraded = true
 	}
@@ -2036,7 +2101,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			}
 
 			writeBatchConn := connectH1WriteBatchForConn(ws.UnderlyingConn())
-			writeUser := func(message []byte, ok bool) bool {
+			writeUser := func(message []byte, ok bool, drainByteCount int) bool {
 				open, err := writeConnectH1UserReadyBatch(
 					handleCtx,
 					ws,
@@ -2051,6 +2116,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 							glog.Infof("[ts] ->%s\n", clientId)
 						}
 					},
+					drainByteCount,
 				)
 				if err != nil {
 					recordWriteError(err)
@@ -2080,11 +2146,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					// forward progress on the test even under heavy user
 					// traffic), then opportunistically drains any pending
 					// user messages before returning to the top.
+					if lifecycleEnded(handleCtx.Done(), residentTransport.Done()) {
+						return
+					}
 					select {
-					case <-handleCtx.Done():
-						return
-					case <-residentTransport.Done():
-						return
 					case cause := <-kickRequest:
 						writeKick(cause)
 						return
@@ -2095,8 +2160,9 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					}
 					filler.Read(chunk)
 					setSpeedTestProbeHeader(chunk, speedTestId)
-					chunkCopy := connect.MessagePoolCopy(chunk)
-					if write(chunkCopy, true) != nil {
+					// Every carrier copies the probe before its write returns, so the
+					// writer's probe buffer is written as is and refilled: no pooled copy.
+					if write(chunk, false) != nil {
 						return
 					}
 					speedTestChunksRemaining -= 1
@@ -2110,13 +2176,12 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					}
 					// One bounded ready batch lets user traffic progress without
 					// postponing the next speed chunk under a continuous backlog.
+					if lifecycleEnded(handleCtx.Done(), residentTransport.Done()) {
+						return
+					}
 					select {
-					case <-handleCtx.Done():
-						return
-					case <-residentTransport.Done():
-						return
 					case message, ok := <-residentTransport.receive:
-						if !writeUser(message, ok) {
+						if !writeUser(message, ok, connectH1WriteBatchDrainByteCount) {
 							return
 						}
 					default:
@@ -2125,16 +2190,19 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				}
 
 				// fast path without arming the ping timer. A pending kick is
-				// selected here too, so continuous traffic cannot starve it.
+				// checked first, so continuous traffic cannot starve it.
 				select {
-				case message, ok := <-residentTransport.receive:
-					if !writeUser(message, ok) {
-						return
-					}
-					continue
 				case cause := <-kickRequest:
 					writeKick(cause)
 					return
+				default:
+				}
+				select {
+				case message, ok := <-residentTransport.receive:
+					if !writeUser(message, ok, int(self.settings.H1PlusWriteBatchByteCount)) {
+						return
+					}
+					continue
 				default:
 				}
 
@@ -2148,7 +2216,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					writeKick(cause)
 					return
 				case message, ok := <-residentTransport.receive:
-					if !writeUser(message, ok) {
+					if !writeUser(message, ok, int(self.settings.H1PlusWriteBatchByteCount)) {
 						return
 					}
 

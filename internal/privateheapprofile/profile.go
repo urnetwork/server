@@ -53,7 +53,7 @@ type Companion struct {
 	ListenerReady       bool                          `json:"listener_ready"`
 	ServingActive       bool                          `json:"serving_active"`
 	PoolClassesComplete bool                          `json:"pool_classes_complete"`
-	PoolClasses         [4]PoolClass                  `json:"pool_classes"`
+	PoolClasses         [5]PoolClass                  `json:"pool_classes"`
 	ResidentPayload     *ResidentPayloadSnapshot      `json:"resident_payload,omitempty"`
 	SDKPayload          *TransferPayloadOwnerSnapshot `json:"sdk_payload,omitempty"`
 }
