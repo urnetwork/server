@@ -39,7 +39,8 @@ const awardOperatorBlockPointsKey = "award_operator_block_points"
 // closes.
 const operatorBlockPointsHourUtc = 12
 
-// After a taskworker starts, so a deploy picks up a missed run promptly.
+// After a taskworker starts, for a chain with no task, so a deploy picks up a
+// missed run promptly.
 const operatorBlockPointsStartupDelay = 15 * time.Minute
 
 // A block's reads take about an hour on Main; a run that catches up several
@@ -56,18 +57,28 @@ func nextOperatorBlockPointsTime(now time.Time) time.Time {
 	return next
 }
 
-// ScheduleAwardOperatorBlockPoints seeds the daily task at startup. A pending
-// run keeps its arguments and runs no later than it was due.
+// ScheduleAwardOperatorBlockPoints seeds the daily task at startup, only when no
+// task is pending under its key. A pending run keeps its time and arguments: a
+// run-once schedule merges into it at the earliest requested time, which pulled
+// the next 12:00 UTC run forward to 15 minutes after every taskworker start, and
+// queued a second run behind a run in flight. A run already due runs at the
+// next claim. The pending run takes this binary's maximum run time, as the
+// merge gave it.
 func ScheduleAwardOperatorBlockPoints(clientSession *session.ClientSession, tx server.PgTx) {
 	now := server.NowUtc()
-	scheduleAwardOperatorBlockPoints(
-		clientSession,
+	runOnce := task.RunOnce(awardOperatorBlockPointsKey)
+	task.ScheduleTaskInTxIfAbsent(
 		tx,
+		AwardOperatorBlockPoints,
 		&AwardOperatorBlockPointsArgs{
 			FromBlock: int64(model.SubnetBlockNumber(now)),
 		},
-		now.Add(operatorBlockPointsStartupDelay),
+		clientSession,
+		runOnce,
+		task.RunAt(now.Add(operatorBlockPointsStartupDelay)),
+		task.MaxTime(operatorBlockPointsMaxTime),
 	)
+	task.RaiseRunOnceMaxTimeInTx(clientSession.Ctx, tx, runOnce, operatorBlockPointsMaxTime)
 }
 
 func scheduleAwardOperatorBlockPoints(
