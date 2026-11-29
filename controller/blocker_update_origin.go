@@ -26,15 +26,16 @@ import (
 // blocker network updates (connect ip_blocker_update.go and blocker/README.md,
 // "Network updates").
 //
-// Each nightly release attaches the list it generated, signed on the build
-// host, as one fixed-name asset of the urnetwork/build release. Each api
-// process downloads the latest release's asset at most once every
-// ReadInterval and keeps the newest copy that verifies under the key compiled
-// into connect. The apps fetch the list here, through the transport and
-// fallbacks of every api call, and never from GitHub. A download that fails,
-// does not verify, is stamped too far ahead or is not newer keeps the copy at
-// hand. Until connect has the production key the route answers 404 and
-// nothing is downloaded.
+// The block-list release, which the owner runs by hand and which is not part of
+// the nightly, publishes the signed list at one fixed URL on apt.ur.io, under
+// blocker/v1/. apt never reads that path, and no updater does. Each api
+// process downloads the list from there at most once every ReadInterval and
+// keeps the newest copy that verifies under the key compiled into connect. The
+// apps fetch the list here, through the transport and fallbacks of every api
+// call, and never from the storage host. A download that fails, does not
+// verify, is stamped too far ahead or is not newer keeps the copy at hand.
+// Until connect has the production key the route answers 404 and nothing is
+// downloaded.
 //
 // The download belongs to the process, not to the request that found it due:
 // a caller that goes away does not cancel it, it has its own bound, and no
@@ -43,11 +44,11 @@ import (
 // names no account and no host.
 
 type blockerUpdateOriginSettings struct {
-	// the latest release's asset (build all/run.sh, blocker_update_publish)
+	// the latest signed list, as the block-list release publishes it
 	SourceUrl string
-	// How long one process serves its copy before downloading again. A
-	// nightly finishes every few hours and apps check daily, so a quarter
-	// hour keeps a new list close behind its release.
+	// How long one process serves its copy before downloading again. Apps
+	// check daily, so a quarter hour keeps a new list close behind its
+	// release.
 	ReadInterval time.Duration
 	// The bound of one download; the copy at hand is served meanwhile.
 	ReadTimeout time.Duration
@@ -60,10 +61,15 @@ type blockerUpdateOriginSettings struct {
 	MaxFutureSkew time.Duration
 }
 
+// Where the block-list release publishes the latest signed list: the
+// apt.ur.io storage, beside the apt repository. The release refuses to
+// publish anywhere else, and never to a release that an updater reads.
+const blockerUpdateSourceUrl = "https://apt.ur.io/blocker/v1/urnetwork-blocker-update.bin"
+
 func defaultBlockerUpdateOriginSettings() *blockerUpdateOriginSettings {
 	clientSettings := connect.DefaultBlockerUpdateSettings()
 	return &blockerUpdateOriginSettings{
-		SourceUrl:     "https://github.com/urnetwork/build/releases/latest/download/urnetwork-blocker-update.bin",
+		SourceUrl:     blockerUpdateSourceUrl,
 		ReadInterval:  15 * time.Minute,
 		ReadTimeout:   30 * time.Second,
 		CacheMaxAge:   5 * time.Minute,
@@ -91,7 +97,7 @@ func init() {
 	prometheus.MustRegister(blockerUpdateOriginResponsesCounter)
 }
 
-var errBlockerUpdateOriginNotPublished = errors.New("the latest release has no signed blocker list")
+var errBlockerUpdateOriginNotPublished = errors.New("no signed blocker list is published")
 
 // One verified copy of the signed list.
 type blockerUpdateOriginCopy struct {
@@ -184,11 +190,11 @@ func (self *blockerUpdateOriginCache) read(ctx context.Context, now time.Time) {
 	}
 	update, err := connect.ParseBlockerUpdate(file, self.publicKeys, self.settings.MaxFileBytes)
 	if err != nil {
-		glog.Infof("[blocker]origin refused the release's list: %s\n", err)
+		glog.Infof("[blocker]origin refused the published list: %s\n", err)
 		return
 	}
 	if limit := now.Add(self.settings.MaxFutureSkew).Unix(); limit < update.Version() {
-		glog.Infof("[blocker]origin refused the release's list: version %d is past %d\n", update.Version(), limit)
+		glog.Infof("[blocker]origin refused the published list: version %d is past %d\n", update.Version(), limit)
 		return
 	}
 	digest := sha256.Sum256(file)
@@ -221,8 +227,8 @@ func blockerUpdateEtagMatches(header string, etag string) bool {
 	return false
 }
 
-// Reads the release asset, following GitHub's redirect to its download host,
-// and never reads past maxBytes.
+// Reads the published list, following any redirect, and never reads past
+// maxBytes.
 func downloadBlockerUpdate(ctx context.Context, sourceUrl string, maxBytes int) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceUrl, nil)
 	if err != nil {
@@ -237,17 +243,17 @@ func downloadBlockerUpdate(ctx context.Context, sourceUrl string, maxBytes int) 
 		return nil, errBlockerUpdateOriginNotPublished
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("release asset status %s", response.Status)
+		return nil, fmt.Errorf("published list status %s", response.Status)
 	}
 	if int64(maxBytes) < response.ContentLength {
-		return nil, fmt.Errorf("release asset of %d bytes is over the limit %d", response.ContentLength, maxBytes)
+		return nil, fmt.Errorf("published list of %d bytes is over the limit %d", response.ContentLength, maxBytes)
 	}
 	file, err := io.ReadAll(io.LimitReader(response.Body, int64(maxBytes)+1))
 	if err != nil {
 		return nil, err
 	}
 	if maxBytes < len(file) {
-		return nil, fmt.Errorf("release asset is over the limit %d", maxBytes)
+		return nil, fmt.Errorf("published list is over the limit %d", maxBytes)
 	}
 	return file, nil
 }

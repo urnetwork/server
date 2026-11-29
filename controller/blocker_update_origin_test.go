@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,8 +135,8 @@ func TestBlockerUpdateOriginServesVerifiedCopy(t *testing.T) {
 }
 
 // The process keeps the newest copy that verifies: a bad signature, an older
-// or a far-future version, a failed download or a release without the list
-// keep the copy at hand, and a newer verified copy replaces it.
+// or a far-future version, a failed download or nothing published keep the
+// copy at hand, and a newer verified copy replaces it.
 func TestBlockerUpdateOriginKeepsNewestVerifiedCopy(t *testing.T) {
 	privateKey := blockerUpdateOriginTestKey(1)
 	otherKey := blockerUpdateOriginTestKey(2)
@@ -191,8 +192,8 @@ func TestBlockerUpdateOriginAbsentUntilVerified(t *testing.T) {
 	connect.AssertEqual(t, 2, downloads.count)
 }
 
-// The download follows the release redirect, reports a release without the
-// list as not published, and never reads past the size limit.
+// The download follows a redirect, reports a missing list as not published,
+// and never reads past the size limit.
 func TestDownloadBlockerUpdate(t *testing.T) {
 	asset := []byte("signed list bytes")
 	mux := http.NewServeMux()
@@ -236,4 +237,19 @@ func TestDownloadBlockerUpdate(t *testing.T) {
 	if file, err := downloadBlockerUpdate(ctx, server.URL+"/streamed", 64); err != nil || len(file) != 64 {
 		t.Fatalf("a streamed asset at the limit: %d bytes, %v", len(file), err)
 	}
+}
+
+// The api reads the list where the block-list release publishes it: https on
+// apt.ur.io under blocker/v1/, beside the apt repository, which apt never
+// reads. It is never a GitHub release, since the provider updater reads the
+// latest urnetwork/build release.
+func TestBlockerUpdateOriginSource(t *testing.T) {
+	sourceUrl, err := url.Parse(defaultBlockerUpdateOriginSettings().SourceUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, "https", sourceUrl.Scheme)
+	connect.AssertEqual(t, "apt.ur.io", sourceUrl.Host)
+	connect.AssertEqual(t, "/blocker/v1/urnetwork-blocker-update.bin", sourceUrl.Path)
+	connect.AssertEqual(t, "", sourceUrl.RawQuery)
 }
