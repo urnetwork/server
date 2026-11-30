@@ -36,6 +36,14 @@ const (
 	EventSignupOptoutChanged     = "signup.optout_changed"
 )
 
+// EventOfferScreenEligible is the onboarding's in-app welcome offer decision,
+// recorded in every arm where the flow decides whether to show the offer
+// (sdk client_events_exposure.go): the surface it is for, and whether this
+// client shows it (false for the in-app offer holdout). The in-app offer
+// experiments read their triggered exposure from it ("<experiment>@exposed"
+// in the results rollup). Stored once per network and surface.
+const EventOfferScreenEligible = "offer.screen.eligible"
+
 // The apps' in-app re-engagement events (mmm/reengagement/PLAN.md "IN THE
 // APP"; the sdk's ReengageInApp sends them). The controller stamps each with
 // the reminder test's assignment (ExperimentSurfaceReengageReminder), and
@@ -294,6 +302,15 @@ var eventSpecs = func() map[string]*EventSpec {
 			"price_shown":  propNumber(false, 0, 100000),
 			"currency":     &EventPropSpec{Kind: EventPropToken, MaxLen: 3},
 			"expires_in_s": propInt(false, 0, 366*24*60*60),
+		}},
+		{Name: EventOfferScreenEligible, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			// the onboarding surface the decision is for
+			"surface": propEnum(true, OnboardingOfferSurfaceIntroStep, OnboardingOfferSurfaceFinalScreen),
+			// whether this client shows the offer there
+			"shows": propBool(true),
+			// the plan response's assignment the client decided with
+			"experiment": propToken(false),
+			"variant":    propToken(false),
 		}},
 		{Name: EventOfferCardTapped, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			"plan": propEnum(true, EventPlans...),
