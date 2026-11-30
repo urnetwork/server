@@ -13,7 +13,11 @@
 //   - its vault files are its own, each read by name alone through HostDeps.SecretFile: the payer and HPKE keys
 //     (searchsigner-keys.yml), the listener's certificate, key and the broker's CA (searchsigner-server.yml), the two
 //     Base sources' URLs (searchsigner-base.yml) and the float's Coinbase credentials (searchsigner-refill.yml, which
-//     SRCH-M13-06 reads; nothing does yet).
+//     the signer's Coinbase funder reads, SRCH-M13-06).
+//
+// The signer's egress, the HTTPS client its sanctions lists (SRCH-M13-05) and its funder are reached through, is
+// HostDeps.Egress, which the block's main sets to NewHostEgress's client; a host a test builds has none, so it fetches
+// no list and asks no withdrawal, and its screen answers lists_stale.
 //
 // sidecarhost.Run serves /status on the status port from the first moment and the engine's mTLS listener on a port
 // of its own once it is ready. The block runs without Run's Postgres flag, whose shared readiness check reads server's
@@ -65,8 +69,8 @@ const (
 	HostServerFileName = searchsigner.SearchSignerServerFileName
 	// The two Base sources' URLs, each holding its provider's key (SRCH-M13-04).
 	HostBaseFileName = "searchsigner-base.yml"
-	// The float's credentials at Coinbase (SRCH-M13-06), read by nothing until that task lands.
-	HostRefillFileName = "searchsigner-refill.yml"
+	// The float's credentials at Coinbase, which the signer's funder reads (SRCH-M13-06).
+	HostRefillFileName = searchsigner.SearchSignerRefillFileName
 )
 
 // The files the engine may read through HostDeps.SecretFile: the signer's own, never the block's role or instance
@@ -87,9 +91,10 @@ type HostSettings struct {
 	Run *sidecarhost.RunSettings
 	// The Base sources' file (searchsigner-base.yml): at most BaseFileMaxByteCount, 16 KiB.
 	BaseFileMaxByteCount int
-	// The Base sources' HTTPS client: a dial within BaseDialTimeout, 10 s, a TLS handshake within
-	// BaseTlsHandshakeTimeout, 10 s, at most BaseMaxIdleConnsPerHost, 4, connections kept idle to a source, each for
-	// BaseIdleConnTimeout, 90 s. A call's whole bound is the signer's BaseCallTimeout. Each must be positive.
+	// The Base sources' HTTPS client, and the signer's egress, which NewHostEgress builds alike: a dial within
+	// BaseDialTimeout, 10 s, a TLS handshake within BaseTlsHandshakeTimeout, 10 s, at most BaseMaxIdleConnsPerHost, 4,
+	// connections kept idle to a host, each for BaseIdleConnTimeout, 90 s. A call's whole bound is the signer's
+	// (BaseCallTimeout, ListFetchTimeout, FloatFunderCallTimeout). Each must be positive.
 	BaseDialTimeout         time.Duration
 	BaseTlsHandshakeTimeout time.Duration
 	BaseMaxIdleConnsPerHost int
@@ -123,6 +128,9 @@ type HostDeps struct {
 	Policy func() *sidecar.ComputePolicy
 	// The Base sources. nil: built from searchsigner-base.yml, none where it does not read.
 	BaseSources []searchsigner.SearchBaseSource
+	// The signer's egress for its sanctions lists and its funder (SRCH-M13-05, -06). nil: none, so no list is fetched
+	// and no refill asked; the block's main gives NewHostEgress's.
+	Egress *http.Client
 	// Whether the signer's database is at MG-S1's head. nil: server.SearchSignerSchemaReady on the process's pool.
 	SchemaReady func(ctx context.Context) (bool, string, error)
 	// The jobs' lock across the signer's hosts. nil: the engine's, a Postgres advisory lock on Db.
@@ -208,14 +216,7 @@ func baseSourcesFromFile(secretFile func(name string) ([]byte, error), settings 
 	if err := decoder.Decode(file); err != nil {
 		return nil, fmt.Errorf("%s is not the sources' mapping", HostBaseFileName)
 	}
-	dialer := &net.Dialer{Timeout: settings.BaseDialTimeout}
-	client := &http.Client{Transport: &http.Transport{
-		DialContext:         dialer.DialContext,
-		TLSHandshakeTimeout: settings.BaseTlsHandshakeTimeout,
-		MaxIdleConnsPerHost: settings.BaseMaxIdleConnsPerHost,
-		IdleConnTimeout:     settings.BaseIdleConnTimeout,
-		ForceAttemptHTTP2:   true,
-	}}
+	client := NewHostEgress(settings)
 	sources := []searchsigner.SearchBaseSource{}
 	names := map[string]bool{}
 	for index, entry := range file.Sources {
@@ -231,6 +232,22 @@ func baseSourcesFromFile(secretFile func(name string) ([]byte, error), settings 
 		sources = append(sources, source)
 	}
 	return sources, nil
+}
+
+// An HTTPS client of the block's own, under settings' Base client bounds (nil: the defaults): what the Base sources
+// are reached through, and the signer's egress for its sanctions lists and its funder, which the main hands RunHost.
+func NewHostEgress(settings *HostSettings) *http.Client {
+	if settings == nil {
+		settings = DefaultHostSettings()
+	}
+	dialer := &net.Dialer{Timeout: settings.BaseDialTimeout}
+	return &http.Client{Transport: &http.Transport{
+		DialContext:         dialer.DialContext,
+		TLSHandshakeTimeout: settings.BaseTlsHandshakeTimeout,
+		MaxIdleConnsPerHost: settings.BaseMaxIdleConnsPerHost,
+		IdleConnTimeout:     settings.BaseIdleConnTimeout,
+		ForceAttemptHTTP2:   true,
+	}}
 }
 
 // The signer's Redis's persistence, read with CONFIG GET save and appendonly on every node of server's pool, masters
@@ -390,6 +407,7 @@ func NewHost(ctx context.Context, settings *HostSettings, deps *HostDeps) (*sear
 			Redis:            redisClient,
 			RedisPersistence: persistence,
 			BaseSources:      sources,
+			Egress:           deps.Egress,
 			Clock:            deps.Clock,
 			Metrics:          metrics,
 			Log:              hostLogger{},
