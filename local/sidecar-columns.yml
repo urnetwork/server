@@ -933,6 +933,21 @@ tables:
       start_time: compute-1
       state: compute-1
       subject_ref: compute-1
+  # the direct-call mismatch record (BAL-M12-21), the last steps of BAL's part, under compute-1 by the owner's answer
+  # QD-1476 (bal-m12-21-direct-mismatch-row): the call's key, network, provider, declared catalog id, the provider's id
+  # of the model served, its minute, and an operator's review with its time and reference
+  compute_direct_mismatch:
+    group: MG-C1
+    columns:
+      catalog_id: compute-1
+      mismatch_time: compute-1
+      network_id: compute-1
+      op_key: compute-1
+      provider: compute-1
+      review: compute-1
+      review_ref: compute-1
+      review_time: compute-1
+      served_model: compute-1
   compute_auto_renew:
     group: MG-C1
     columns:
