@@ -27,6 +27,7 @@ import (
 //	  escrow_draw_order: {enabled: false}
 //	  acl_contract_gate: {enabled: false}
 //	  certs: {enabled: false}
+//	  dnsedge: {enabled: false}
 //	  reseed: false
 //	  place_new: meta-1
 //	  drained: []
@@ -59,6 +60,11 @@ import (
 // while it reads on, so nothing reaches a CA or a zone because a vault file
 // arrived, and the first real order is the owner's act (SidecarSwitchInstall).
 // It is the server's own, like wake, and never listed to a client.
+// dnsedge is QD-1458's eighth answer (owner decision 808): connect's blocks run
+// §12.6's edge role, answering the zone's queries WhoDis's decoder hands them on
+// UDP 53, only when it reads on as a block starts; a block reads it at start
+// alone, so a change reaches a block at its next start. It is the server's own,
+// never listed to a client.
 // evs's blocks is QD-639's (question quota-m2-10-evs-block-count), which §19.4's
 // evs row carries (owner decision 500): how many evs blocks serve the env,
 // set by the operator with services.yml's evs block count, as tlsedge.yml's
@@ -92,6 +98,16 @@ import (
 
 // The file's name under config/<env>.
 const sidecarConfigResourceName = "sidecar.yml"
+
+// §12.6's edge role in connect's blocks (owner decision 808; QD-1458's eighth
+// answer), read at a block's start; the other switches are sidecar_gates.go's.
+const SidecarSwitchDnsedge = "dnsedge"
+
+// Whether connect's blocks run dnsedge: read as a block starts, off, absent or
+// unreadable on a first read running none.
+func (self *SidecarConfig) Dnsedge() bool {
+	return self.Switch(SidecarSwitchDnsedge)
+}
 
 // Settings of the reader.
 type SidecarConfigSettings struct {
@@ -146,6 +162,7 @@ type sidecarConfigYaml struct {
 		EscrowDrawOrder   *sidecarSwitchYaml `yaml:"escrow_draw_order"`
 		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
 		Certs             *sidecarSwitchYaml `yaml:"certs"`
+		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
 		Reseed            bool               `yaml:"reseed"`
 		RestoreHold       bool               `yaml:"restore_hold"`
 		PlaceNew          string             `yaml:"place_new"`
@@ -298,6 +315,7 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		SidecarSwitchEscrowDrawOrder: y.Sidecar.EscrowDrawOrder,
 		SidecarSwitchAclContractGate: y.Sidecar.AclContractGate,
 		SidecarSwitchCerts:           y.Sidecar.Certs,
+		SidecarSwitchDnsedge:         y.Sidecar.Dnsedge,
 	} {
 		config.switches[name] = value != nil && value.Enabled
 	}
