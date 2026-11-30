@@ -284,6 +284,9 @@ const (
 	clientMarksImmutableMessage   = "A client's marks are assigned at creation and cannot be changed."
 	// §7.7: an ephemeral client is minted new and top-level, with its lease
 	clientEphemeralTopLevelMessage = "Only a new top-level client can be ephemeral."
+	// QD-1421: an egress window is a sidecar's child with no no-egress claim,
+	// never a forwarding, ephemeral or proxy client
+	clientEgressWindowMessage = "An egress window is a child of a sidecar's own client, with no other mark."
 	// an auth key that does not admit: unknown, expired or spent, said alike
 	networkEnrollAuthKeyInvalidMessage = "The auth key is not valid."
 	// D-TRUST-3: until stage 2 is live, a strict_exp client exists only in a
@@ -296,6 +299,48 @@ const (
 	// never has one
 	clientStrictExpProxyMessage = "A sidecar client cannot host a proxy."
 )
+
+// An egress window's marks (QD-1421, owner decision 797; DESIGN.md 20.8): its
+// parent's, a sidecar's own strict_exp client that is no forwarding client,
+// less the no-egress declaration, which every other child inherits; or the
+// refusal's message where the parent is no such client. The owner row the mint
+// writes from them is the window's mark apart from a bridge window's: a child
+// of a declared no-egress sidecar whose own row declares nothing.
+func egressWindowMarks(marks clientMarks, parentMarks clientMarks) (clientMarks, string) {
+	if !parentMarks.strictExp || parentMarks.forwardOnly || marks.forwardOnly {
+		return clientMarks{}, clientEgressWindowMessage
+	}
+	marks.declaresNoEgress = false
+	return marks, ""
+}
+
+// Whether a client's own marks make it an egress window a re-auth may name
+// again: a sidecar's strict_exp child that is no forwarding client and declares
+// no no-egress, which only egressWindowMarks writes under a declared parent.
+func egressWindowReissuable(marks clientMarks, child bool) bool {
+	return child && marks.strictExp && !marks.forwardOnly && !marks.declaresNoEgress
+}
+
+// Whether a client of networkId is a child, one with a source client; false for
+// a top-level client and for one of another network.
+func readClientIsChildInTx(ctx context.Context, tx server.PgTx, networkId server.Id, clientId server.Id) (child bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT source_client_id IS NOT NULL
+			FROM network_client
+			WHERE client_id = $1 AND network_id = $2
+		`,
+		clientId,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&child))
+		}
+	})
+	return
+}
 
 // Why a mint of a client with these marks is refused, with the refusal's code,
 // or "" for both. Every mint that ends in a strict_exp token asks, an inherited

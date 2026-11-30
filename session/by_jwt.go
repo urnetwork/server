@@ -197,6 +197,13 @@ type ByJwt struct {
 	// mint; renewal and every credential derived from it, window clients
 	// included, keep it.
 	DeclaresNoEgress bool `json:"declares_no_egress,omitempty"`
+	// the client is an egress window a sidecar minted for its compute tools
+	// (QD-1421, owner decision 797; DESIGN.md 20.8): a child of the sidecar's
+	// own client whose owner row carries no no-egress declaration, so its
+	// Public contracts pass where the sidecar's own client and its other windows
+	// are refused. Set at mint from the request the owner row confirms;
+	// renewal and every credential derived from it keep it.
+	EgressWindow bool `json:"egress_window,omitempty"`
 	// the API key this credential descends from through an auth code. The
 	// credential ends when the key is removed (ValidateByJwtState). A credential
 	// minted by the key itself, a client token of an embed backend, has none:
@@ -1052,6 +1059,7 @@ func (self *ByJwt) Client(deviceId server.Id, clientId server.Id) *ByJwt {
 		StrictExp:        self.StrictExp,
 		AdminRefused:     self.AdminRefused,
 		DeclaresNoEgress: self.DeclaresNoEgress,
+		EgressWindow:     self.EgressWindow,
 		ApiKeyId:         self.ApiKeyId,
 		MemberId:         self.MemberId,
 		DeviceId:         &deviceId,

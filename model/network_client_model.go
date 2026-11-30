@@ -230,6 +230,14 @@ type AuthNetworkClientArgs struct {
 	// exit is set: kept for life, carried in the client's tokens and inherited
 	// by its children, its window clients among them.
 	DeclaresNoEgress bool `json:"declares_no_egress,omitempty"`
+	// QD-1421's egress window (owner decision 797; DESIGN.md 20.8): a new child
+	// of a sidecar's own client, minted for the sidecar's compute tools, that
+	// inherits every mark of its parent but the no-egress declaration, so its
+	// Public contracts pass while its parent and the parent's other windows stay
+	// refused; its token carries the egress_window claim. Never with
+	// declares_no_egress, forward_only, ephemeral or a proxy. A re-auth of such a
+	// window may name it again.
+	EgressWindow bool `json:"egress_window,omitempty"`
 	// §18.6's mark an sdk sets on its device client once its forwarding role
 	// leaves legacy (owner decision 106): kept for life and inherited.
 	AclEnforcing bool `json:"acl_enforcing,omitempty"`
@@ -286,6 +294,9 @@ type AuthNetworkClientResult struct {
 	StrictExp        bool `json:"strict_exp,omitempty"`
 	DeclaresNoEgress bool `json:"declares_no_egress,omitempty"`
 	AclEnforcing     bool `json:"acl_enforcing,omitempty"`
+	// an egress window's (QD-1421), which a sidecar's egress keeps nothing of a
+	// window without
+	EgressWindow bool `json:"egress_window,omitempty"`
 	// a forwarding client's, which the VPN component's hand-off confirms
 	ForwardOnly bool `json:"forward_only,omitempty"`
 	// an ephemeral mint's close capability, 128 random bits returned only here
@@ -440,6 +451,17 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		authClientResult = &AuthNetworkClientResult{
 			Error: &AuthNetworkClientError{
 				Message: clientMarksUnavailableMessage,
+			},
+		}
+		return
+	}
+	// an egress window is a sidecar's child with no other mark (QD-1421): a new
+	// one names its parent, and a re-auth names the window itself
+	if authClient.EgressWindow && (authClient.DeclaresNoEgress || authClient.ForwardOnly || authClient.Ephemeral ||
+		authClient.ProxyConfig != nil || (authClient.ClientId == nil && authClient.SourceClientId == nil)) {
+		authClientResult = &AuthNetworkClientResult{
+			Error: &AuthNetworkClientError{
+				Message: clientEgressWindowMessage,
 			},
 		}
 		return
@@ -841,6 +863,19 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				// (I-6, D-TEAM-14)
 				marks = marks.union(clientMarks{adminRefused: true, strictExp: true})
 			}
+			if authClient.EgressWindow {
+				// the window inherits all but its parent's declaration (QD-1421)
+				egressMarks, message := egressWindowMarks(marks, parentMarks)
+				if message != "" {
+					authClientResult = &AuthNetworkClientResult{
+						Error: &AuthNetworkClientError{
+							Message: message,
+						},
+					}
+					return
+				}
+				marks = egressMarks
+			}
 			if message, code := refuseClientMarks(clientSession.ByJwt.NetworkId, marks, authClient.ProxyConfig != nil); message != "" {
 				authClientResult = &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{
@@ -1232,6 +1267,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			byJwtWithClientId.SetStrictExp(marks.strictExp)
 			byJwtWithClientId.AdminRefused = marks.adminRefused
 			byJwtWithClientId.DeclaresNoEgress = marks.declaresNoEgress
+			byJwtWithClientId.EgressWindow = authClient.EgressWindow
 			server.Raise(session.AssociateSessionClientInTx(clientSession.Ctx, tx, byJwtWithClientId, clientSession.ByJwt.ClientId == nil))
 			byClientJwtSigned, mintErr := mint(clientSession.Ctx, tx, byJwtWithClientId)
 			server.Raise(mintErr)
@@ -1242,6 +1278,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				StrictExp:        marks.strictExp,
 				DeclaresNoEgress: marks.declaresNoEgress,
 				AclEnforcing:     marks.aclEnforcing,
+				EgressWindow:     authClient.EgressWindow,
 				ForwardOnly:      marks.forwardOnly,
 				Close:            closeCapability,
 			}
@@ -1391,6 +1428,16 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			if clientSession.ByJwt.StrictExp {
 				marks = marks.union(clientMarks{adminRefused: true, strictExp: true})
 			}
+			// an egress window's re-auth names it again only where its own row
+			// is an egress window's (QD-1421)
+			if authClient.EgressWindow && !egressWindowReissuable(marks, readClientIsChildInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, *authClient.ClientId)) {
+				authClientResult = &AuthNetworkClientResult{
+					Error: &AuthNetworkClientError{
+						Message: clientEgressWindowMessage,
+					},
+				}
+				return
+			}
 			if message, code := refuseClientMarks(clientSession.ByJwt.NetworkId, marks, false); message != "" {
 				authClientResult = &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{
@@ -1511,6 +1558,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			byJwtWithClientId.SetStrictExp(marks.strictExp)
 			byJwtWithClientId.AdminRefused = marks.adminRefused
 			byJwtWithClientId.DeclaresNoEgress = marks.declaresNoEgress
+			byJwtWithClientId.EgressWindow = authClient.EgressWindow
 			server.Raise(session.AssociateSessionClientInTx(clientSession.Ctx, tx, byJwtWithClientId, clientSession.ByJwt.ClientId == nil))
 			byClientJwtSigned, mintErr := mint(clientSession.Ctx, tx, byJwtWithClientId)
 			server.Raise(mintErr)
@@ -1521,6 +1569,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				StrictExp:        marks.strictExp,
 				DeclaresNoEgress: marks.declaresNoEgress,
 				AclEnforcing:     marks.aclEnforcing,
+				EgressWindow:     authClient.EgressWindow,
 				ForwardOnly:      marks.forwardOnly,
 			}
 		}, server.TxReadCommitted)

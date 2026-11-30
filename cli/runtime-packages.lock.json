@@ -580,6 +580,7 @@
     "mxedge": "certificates",
     "mxedge-platform": "certificates",
     "proxy": "proxy",
+    "searchsigner": "certificates",
     "smtpedge": "certificates",
     "sockets": "certificates",
     "taskworker": "certificates",

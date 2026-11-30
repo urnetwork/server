@@ -36,7 +36,7 @@ func testProcessDbGrants() map[string]bool {
 		"api": true, "taskworker": true, "connect": true, "gossip": true, "mcp": true, "monitor": true,
 		"proxy": true, "competitionworker": true,
 		"all": true, "alt": true,
-		"dns": true, "mxedge": true, "mxedge-platform": true, "smtpedge": true, "compute": true,
+		"dns": true, "mxedge": true, "mxedge-platform": true, "smtpedge": true, "compute": true, "searchsigner": true,
 		"evs": false, "gkm": false, "sockets": false, "tlsedge": false, "dnsedge": false,
 	}
 }
@@ -271,5 +271,17 @@ func TestComputeProcessIsGrantedTheDb(t *testing.T) {
 	}
 	if !grants.Db {
 		t.Fatal("the compute block is granted no db")
+	}
+}
+
+// The search signer's block holds a pool on its own database, MG-S1's, and so its Env grants the db its engine's store
+// and jobs' lock reach it through (CSRV-M13-01).
+func TestSearchSignerProcessIsGrantedTheDb(t *testing.T) {
+	grants, err := ProcessGrants("searchsigner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !grants.Db {
+		t.Fatal("the searchsigner block is granted no db")
 	}
 }
