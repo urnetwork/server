@@ -280,6 +280,10 @@ replace github.com/google/go-tdx-guest => ../sidecar/third_party/go-tdx-guest
 
 replace github.com/google/go-sev-guest => ../sidecar/third_party/go-sev-guest
 
+// sidecar's vendored copy of rrule-go v1.8.2, which its root expands calendars' recurrences with, repeated as the
+// forks above are (sidecar/third_party/rrule-go/URNETWORK.md, QD-1469).
+replace github.com/teambition/rrule-go => ../sidecar/third_party/rrule-go
+
 replace github.com/urnetwork/glog => ../glog
 
 replace github.com/urnetwork/goidenticons => ../goidenticons
