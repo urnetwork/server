@@ -75,10 +75,22 @@ import (
 // id of a row it kept because the row was accepted inside the retention, or,
 // with none, the first contract id the last pass's retention kept. Below the
 // low water every row was deleted except the evidence of contracts unresolved
-// at the time, and what was written there since; the day's first pass (by
-// UTC day) starts from the first key and takes those. So a caught-up pass
-// reads the rows that came due since the last one, not the deleted range
-// again.
+// when the pass read it, and what was written there since. So a caught-up
+// pass reads the rows that came due since the last one, not the deleted range
+// again. Only the retention's first pass, with no low water, starts from the
+// first key.
+//
+// Until 2026-12-01 the day's first pass (by UTC day) started from the first
+// key to take that evidence. Its first batches read through the index entries
+// of every row deleted since the index was last vacuumed; on 2026-11-30 those
+// were the rows of days of passes, whose heap pages were no longer cached,
+// and the first batch ran into its statement timeout run after run while
+// nothing was deleted. A report is written only while its contract is
+// unresolved, and the force-close sweep resolves a contract soon after its
+// deadline, so evidence left below the low water is that of a contract still
+// unresolved past the window, a dispute, which the row passes no longer go
+// back for: none on Main on 2026-11-30, when no contract older than 8 days was
+// unresolved.
 const closeEvidenceRetentionControlKey = "{close_evidence_retention}control"
 
 const (
@@ -332,8 +344,7 @@ type CloseEvidenceRemovalCursor struct {
 	// the lowest contract id of a row the pass in progress kept because it
 	// was accepted inside the retention
 	PassLowWater *Id `json:"pass_low_water,omitempty"`
-	// where the next pass starts, unless it is the day's first; nil starts it
-	// from the first key
+	// where the next pass starts; nil starts it from the first key
 	LowWater *Id `json:"low_water,omitempty"`
 	// the UTC day (YYYY-MM-DD) of the last pass that started from the first key
 	FullPassDay string `json:"full_pass_day,omitempty"`
@@ -364,7 +375,7 @@ func closeEvidenceKeyBefore(contractId *Id) closeEvidenceKey {
 // at its target's next key; when its target is no longer one (dropped, or no
 // longer kept by a straggler), at the first target from the pass's floor.
 // Otherwise a new pass starts at the first target: from the low water, or
-// from the first key when there is none or the day's first pass is due.
+// from the first key when there is none.
 func (self CloseEvidenceRemovalCursor) startIn(targets []string, now time.Time) (start int, after closeEvidenceKey, pass CloseEvidenceRemovalCursor) {
 	if self.InProgress() {
 		pass = self
@@ -383,10 +394,9 @@ func (self CloseEvidenceRemovalCursor) startIn(targets []string, now time.Time) 
 		}
 		return
 	}
-	day := now.UTC().Format(time.DateOnly)
 	pass = CloseEvidenceRemovalCursor{FullPassDay: self.FullPassDay}
-	if self.LowWater == nil || self.FullPassDay != day {
-		pass.FullPassDay = day
+	if self.LowWater == nil {
+		pass.FullPassDay = now.UTC().Format(time.DateOnly)
 		return 0, closeEvidenceKey{}, pass
 	}
 	lowWater := *self.LowWater
