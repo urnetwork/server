@@ -830,7 +830,8 @@ func stripeCreditInvoiceWithOnboarding(
 		return nil, nil
 	case stripeTrialCardRefused:
 		glog.Infof("[stripe]invoice %s: the trial of subscription %s was refused for its card; not credited\n", invoice.Id, sub.ID)
-		return stripeCardCheckRefusalError(), err
+		// the stamp names why: the gate leaves it on sub when it refuses
+		return stripeCardCheckRefusalError(sub.Metadata[stripeMetadataCardCheck]), err
 	}
 	if err != nil {
 		return nil, err
@@ -1225,6 +1226,10 @@ type stripeFinalizeResult struct {
 	// the payment sheet subscriptions whose trial is refused for its card
 	// (subscription_stripe_card_check.go), by this call or an earlier one
 	Refused map[string]bool
+	// why each refused subscription was refused, its card_check stamp
+	// (stripeCardCheckCvcFailed, stripeCardCheckDeclined); "" when not known,
+	// which the report answers as a failed CVC check
+	RefusalReasons map[string]string
 	// the payment sheet subscriptions this call marked attached
 	Attached map[string]bool
 	// a trial's card could not be read, or its refusal not written: that
@@ -1247,13 +1252,14 @@ type stripeFinalizeResult struct {
 // never the customer's default: the sheet puts its card there, and an older
 // default judged before the new card lands would refuse a good card. It is
 // attached once that card passed the card check, which also clears the
-// refusal of an earlier card; a card whose CVC check failed is refused
-// instead (stripeRefuseTrialCard), unless the trial was credited before, whose
-// window runs out as it is. Idempotent, so any of the three webhooks, the
-// purchase report and the abandoned-sheet sweep may run it. stripe.Key must be
-// set.
+// refusal of an earlier card; a card whose CVC check failed, or whose bank
+// declined its authorization (subscription_stripe_card_authorization.go), is
+// refused instead (stripeRefuseTrialCard), unless the trial was credited
+// before, whose window runs out as it is. Idempotent, so any of the three
+// webhooks, the purchase report and the abandoned-sheet sweep may run it:
+// they share one authorization of a card. stripe.Key must be set.
 func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, customerId string, countryCode string) *stripeFinalizeResult {
-	result := &stripeFinalizeResult{Refused: map[string]bool{}, Attached: map[string]bool{}}
+	result := &stripeFinalizeResult{Refused: map[string]bool{}, RefusalReasons: map[string]string{}, Attached: map[string]bool{}}
 	networkId := model.GetStripeCustomerNetworkId(clientSession.Ctx, customerId)
 	if networkId == nil {
 		// not a customer of ours (a buy-data checkout customer, or a legacy one)
@@ -1303,17 +1309,32 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 				// (or on a new card after a refused one)
 				if refused {
 					result.Refused[sub.ID] = true
+					result.RefusalReasons[sub.ID] = sub.Metadata[stripeMetadataCardCheck]
 				}
 				continue
 			}
+			refusal := ""
 			if stripeCardCvcFailed(card) {
-				if stripePaymentSheetTrialCredited(clientSession.Ctx, sub) {
-					// its trial was credited before (the reconcile once
-					// credited pending sheets): it runs out as it is
-					continue
-				}
+				refusal = stripeCardCheckCvcFailed
+			}
+			// a trial credited before (the reconcile once credited pending
+			// sheets) runs out as it is: never refused, and its card never
+			// authorized
+			credited := false
+			if refusal != "" || card.Type == stripe.PaymentMethodTypeCard {
+				credited = stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
+			}
+			if refusal != "" && credited {
+				continue
+			}
+			if refusal == "" && !credited && stripeTrialCardDeclined(sub, card, stripeCardCheckFlowPaymentSheet) {
+				// the card passed its CVC check, and its bank declined it
+				refusal = stripeCardCheckDeclined
+			}
+			if refusal != "" {
 				result.Refused[sub.ID] = true
-				if err := stripeRefuseTrialCard(sub, card); err != nil {
+				result.RefusalReasons[sub.ID] = refusal
+				if err := stripeRefuseTrialCard(sub, card, refusal); err != nil {
 					glog.Errorf("[stripe]card check: %s\n", err)
 					result.Err = err
 				}
