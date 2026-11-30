@@ -1,6 +1,14 @@
 // The compute ledger's operator commands (DESIGN-COMPUTE §9.11, §9.6, §14.10): `sidecarctl compute promo create`
 // (BAL-M12-13), and after it `compute adjust` (BAL-M12-14) and `compute search-cap` (BAL-M13-02), each in this file.
 //
+// `compute search-cap <env> <network> (<searches> | --clear) --by --reason` sets the network's search cap by
+// URnetwork's review of its payment history (§9.11, D-BAL-10): the most searches a UTC day its broker admits whatever
+// its policy's day_max says, read before the default caps (200 a day until 7 days after its oldest unreversed paid
+// lot, then 2,000) and applied by SRCH's {cmpr_} script as the smaller of day_max and the cap; --clear takes the
+// override away, the defaults governing again. It is kept in compute_account.search_cap_override
+// (compute-plan-money-schema-gaps, QD-1252), with no column for who or why, which are printed with the result for the
+// runbook's record, as compute adjust's are. The cap in force after the change is read back and printed.
+//
 // `compute adjust <env>` takes one of three forms (§9.6, D-BAL-11, D-BAL-14): --refund=<charge> refunds a charge, whole
 // or --amount of it, with --cost-back where the provider's bill moved, as a negative charge the booking returns to the
 // lots it drew, once by the charge's key and counted to its first write's UTC day; --credit or --debit=<usd> with
@@ -54,6 +62,12 @@ func init() {
 		run:     runComputePromoCreate,
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
+		words:   "compute search-cap",
+		usage:   "<env> <network id> (<searches a day> | --clear) --by=<operator> --reason=<text>",
+		summary: "In the env WARP_ENV names: set a network's search cap by URnetwork's review of its payment history, or clear it so §9.11's defaults (200, then 2,000 a day) govern; its policy's day_max applies beneath it.",
+		run:     runComputeSearchCap,
+	})
+	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute adjust",
 		usage:   "<env> (--refund=<charge id> [--network=<network id>] [--amount=<usd>] [--cost-back=<usd>] | --credit=<usd> | --debit=<usd> --network=<network id> --case=<case id> [--number=<n>] | --dispute=<request id> (--uphold | --reject)) --by=<operator> --reason=<text>",
 		summary: "In the env WARP_ENV names: refund a charge back to the lots it drew, write a support credit or debit on the network's own line, or decide a dispute, an upheld one refunding its charge (§9.6, D-BAL-11); each once by its key.",
@@ -78,6 +92,8 @@ type computeLedgerCommandSettings struct {
 	refundCharge  func(env operator.Env, ctx context.Context, settings *model.ComputeLedgerSettings, request *sidecarcontroller.ComputeRefundChargeRequest) (*sidecarcontroller.ComputeRefundChargeAnswer, error)
 	adjust        func(env operator.Env, ctx context.Context, settings *model.ComputeLedgerSettings, request *sidecarcontroller.ComputeAdjustRequest) (*sidecarcontroller.ComputeWriteAnswer, error)
 	decideDispute func(env operator.Env, ctx context.Context, settings *model.ComputeLedgerSettings, requestId operator.Id, upheld bool) (*sidecarcontroller.ComputeDecideAnswer, error)
+	// compute search-cap's: the override set or cleared, sidecar/controller's.
+	setSearchCap func(env operator.Env, ctx context.Context, settings *model.ComputeLedgerSettings, networkId operator.Id, override *int64) (*sidecarcontroller.ComputeSearchCapChange, error)
 }
 
 // The settings of a run. A caller changes its own copy.
@@ -92,6 +108,7 @@ func defaultComputeLedgerCommandSettings() *computeLedgerCommandSettings {
 		refundCharge:  sidecarcontroller.ComputeRefundCharge,
 		adjust:        sidecarcontroller.ComputeAdjust,
 		decideDispute: sidecarcontroller.ComputeDecideDispute,
+		setSearchCap:  sidecarcontroller.ComputeSetSearchCapOverride,
 	}
 }
 
@@ -435,5 +452,75 @@ func runComputeAdjustWithSettings(args []string, settings *computeLedgerCommandS
 		}
 	}
 	fmt.Fprintf(out, "by %s: %s\n", line.by, line.reason)
+	return nil
+}
+
+// `sidecarctl compute search-cap`, against the env as server reaches it.
+func runComputeSearchCap(args []string, out io.Writer) error {
+	return runComputeSearchCapWithSettings(args, defaultComputeLedgerCommandSettings(), out)
+}
+
+// An override as the command prints it.
+func formatComputeSearchCapOverride(override *int64) string {
+	if override == nil {
+		return "none"
+	}
+	return strconv.FormatInt(*override, 10)
+}
+
+// Parses the command line and sets or clears the override, printing what changed and the cap in force.
+func runComputeSearchCapWithSettings(args []string, settings *computeLedgerCommandSettings, out io.Writer) error {
+	flags := flag.NewFlagSet("compute search-cap", flag.ContinueOnError)
+	clearOverride := flags.Bool("clear", false, "")
+	by := flags.String("by", "", "")
+	reason := flags.String("reason", "", "")
+	positionals, err := parseSidecarctlArgs(flags, args)
+	if err != nil {
+		return err
+	}
+	if len(positionals) < 2 || 3 < len(positionals) {
+		return sidecarctlUsageErrorf("want the env, the network and the searches a day, got %q", positionals)
+	}
+	envName := positionals[0]
+	if !computeLedgerEnvRegex.MatchString(envName) {
+		return sidecarctlUsageErrorf("%q is not an env's name, one directory under config/", envName)
+	}
+	networkId, err := server.ParseId(positionals[1])
+	if err != nil {
+		return sidecarctlUsageErrorf("%q is not a network's id", positionals[1])
+	}
+	if strings.TrimSpace(*by) == "" || strings.TrimSpace(*reason) == "" {
+		return sidecarctlUsageErrorf("--by and --reason are required")
+	}
+	var override *int64
+	switch {
+	case *clearOverride && len(positionals) == 3:
+		return sidecarctlUsageErrorf("give the searches a day or --clear, not both")
+	case *clearOverride:
+	case len(positionals) == 3:
+		searches, err := strconv.ParseInt(positionals[2], 10, 64)
+		if err != nil || searches < 0 {
+			return sidecarctlUsageErrorf("the cap is a whole number of searches a UTC day, zero or more, not %q", positionals[2])
+		}
+		override = &searches
+	default:
+		return sidecarctlUsageErrorf("give the searches a day, or --clear to take the override away")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), settings.timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("nothing was written in %s: the run's %v bound passed: %w", envName, settings.timeout, err)
+	}
+	env, err := settings.openEnv(ctx, envName)
+	if err != nil {
+		return fmt.Errorf("nothing was written in %s: %w", envName, err)
+	}
+	change, err := settings.setSearchCap(env, ctx, settings.ledger, operator.Id(networkId), override)
+	if err != nil {
+		return fmt.Errorf("nothing was written in %s: %w", envName, err)
+	}
+	fmt.Fprintf(out, "search cap override of network %s: %s, was %s\n", networkId, formatComputeSearchCapOverride(change.After), formatComputeSearchCapOverride(change.Before))
+	fmt.Fprintf(out, "in force now: %d searches a UTC day, beneath which its policy's day_max applies\n", change.CapAfter)
+	fmt.Fprintf(out, "by %s: %s\n", *by, *reason)
 	return nil
 }

@@ -7,8 +7,9 @@ package computet3
 // holds or reservations stand in the way, each budget line at its last cents and parallel holds never spending one
 // room twice, grace refusing calls and searches, an unconfirmed hold past its age dropped by the next script, each
 // script acting once per operation key, the drop moving settled only forward, and an absent or marked projection
-// answering held. The classes no built path takes yet (searches, enclave intervals) run through scripts of this
-// file's own over the exported prelude, as BAL-M13-02's and BAL-M14-01's will.
+// answering held. The prelude's classes run here through a script of this file's own over the exported prelude: the
+// enclave interval's, which no built path takes yet (BAL-M14-01), and the search's, whose own path's script
+// (BAL-M13-02) runs in compute_search_t3_test.go.
 
 import (
 	"errors"

@@ -21,6 +21,7 @@ var computeT3LedgerIndexes = []string{
 	"compute_lot_draw", "compute_charge_network", "compute_op_shard_state", "compute_op_state_start",
 	"compute_auto_renew_retry", "compute_dispute_network", "compute_budget_raise_subject",
 	"compute_promo_redemption_network", "compute_lot_lapse", "compute_account_update", "compute_account_review",
+	"compute_op_search_start",
 }
 
 // The steps that add a column to a table an earlier step made, each with its table and column (BAL-M12-12's state_time,
