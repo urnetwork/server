@@ -287,6 +287,8 @@ type Facts struct {
 	// W1: the comeback offer may be issued for this network (store, country,
 	// once per 12 months, never for anyone who never paid)
 	OfferAllowed bool
+	// stream T's own facts (trial.go)
+	Trial TrialFacts
 }
 
 // Decision is what a step does.
@@ -334,6 +336,9 @@ func GlobalExit(f Facts) string {
 
 // Decide applies the plan's table to one step of the network's stream.
 func Decide(step string, f Facts, s Schedule) Decision {
+	if f.Stream == StreamTrial {
+		return DecideTrial(step, f, s)
+	}
 	s = s.WithDefaults()
 	if reason := GlobalExit(f); reason != "" {
 		return Decision{Action: ActionExit, ExitReason: reason}
@@ -610,6 +615,9 @@ type ParamsInput struct {
 	PqReady bool
 	// Apple lists a win-back offer for the subscription (W1)
 	AppleOfferHint bool
+	// T1: the trial's free period end, and the Pro plan's hosted proxy cap
+	TrialEndAt *time.Time
+	ProProxies int
 }
 
 // CtaSlug is the landing slug of a template's button.
@@ -705,6 +713,10 @@ func BuildParams(in ParamsInput) map[string]string {
 		} else {
 			p["apple_offer_hint"] = flag(in.AppleOfferHint)
 		}
+	case TemplateT1Pro:
+		p["cta_url"] = cta
+		p["daily_data_gb"] = data
+		trialParams(p, in)
 	}
 	return p
 }

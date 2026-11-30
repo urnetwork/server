@@ -111,6 +111,18 @@ func GetNetworkReengagement(ctx context.Context, networkId server.Id) (row *Netw
 // fix follow-up ignores the cooldown: the reader asked for it) and no quiet
 // window is running. Keeps the fix list and the keep window. Returns false
 // when the network is not eligible now (a replayed scan, an open episode).
+//
+// Stream T (a trial's one email) sits outside the cooldown both ways: a trial
+// episode opens whenever the row's last episode has ended, and an episode
+// after a trial one is not held back by it. The row is one per network, so a
+// trial episode overwrites the start of the episode before it: an episode of
+// another stream within the cooldown of that earlier episode, but after the
+// trial one, is then not held back either. The trade is taken because a trial
+// starts at most once per network (the scan takes only a network's first
+// trial), so at most one earlier cooldown is ever cut short, and holding T1
+// back for 180 days after any episode, or every later stream for 180 days
+// after T1, would block the mail of the people who just started a trial or
+// whose trial just ended.
 func StartNetworkReengagement(ctx context.Context, row *NetworkReengagement, cooldownBefore time.Time, now time.Time) (started bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		tag := server.RaisePgResult(tx.Exec(
@@ -144,7 +156,7 @@ func StartNetworkReengagement(ctx context.Context, row *NetworkReengagement, coo
 					last_send_error = ''
 				WHERE
 					network_reengagement.exited_at IS NOT NULL AND
-					(EXCLUDED.stream = 'fix' OR network_reengagement.started_at < $13) AND
+					(EXCLUDED.stream IN ('fix', 'trial') OR network_reengagement.stream = 'trial' OR network_reengagement.started_at < $13) AND
 					(network_reengagement.quiet_until IS NULL OR network_reengagement.quiet_until <= $14)
 			`,
 			row.NetworkId,

@@ -153,7 +153,8 @@ func anyAfterStep(step time.Time, times []time.Time, from time.Duration, to time
 
 // FirstStepStream is the stream whose episodes open with `flowStep`: r1 and r2
 // open a lapsed episode (R2 takes R1's day when nothing changed), n1 a
-// never-activated one, f1 a fix follow-up, w1 a win-back. R3 never opens one.
+// never-activated one, f1 a fix follow-up, w1 a win-back, t1 a trial one. R3
+// never opens one.
 // The rollup's fallback when neither the episode's reengage.episode.started
 // nor its network_reengagement row names the stream; "" when the step says
 // nothing.
@@ -167,6 +168,8 @@ func FirstStepStream(flowStep string) string {
 		return StreamFix
 	case StepW1:
 		return StreamWinback
+	case StepT1:
+		return StreamTrial
 	}
 	return ""
 }

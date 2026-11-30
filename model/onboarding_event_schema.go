@@ -97,10 +97,10 @@ const (
 )
 
 // ReengagementFlowStepValues are the re-engagement positions events may carry.
-var ReengagementFlowStepValues = []string{"r1", "r2", "r3", "n1", "f1", "w1"}
+var ReengagementFlowStepValues = []string{"r1", "r2", "r3", "n1", "f1", "w1", "t1"}
 
 // ReengagementStreamValues are the streams.
-var ReengagementStreamValues = []string{"lapsed", "never_activated", "fix", "winback"}
+var ReengagementStreamValues = []string{"lapsed", "never_activated", "fix", "winback", "trial"}
 
 // ReengagementCountrySourceValues are where an episode's country came from
 // (reengagement.CountrySources): the evidence kept with each episode.
