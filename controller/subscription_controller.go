@@ -244,10 +244,11 @@ type SubscriptionBalanceResult struct {
 	CryptoTerm *CryptoTerm `json:"crypto_term,omitempty"`
 
 	// ----- failed renewals (subscription_stripe_dunning.go) -----
-	// PaymentPastDue is set while a store retries a renewal whose payment did
-	// not go through. Apps show the past-due notice while it is present, with
-	// an action that opens its update_payment_url. Omitted otherwise, and from
-	// an older server.
+	// PaymentPastDue is set while a store retries a payment that did not go
+	// through: a renewal, or a free trial's first charge (first_charge). Apps
+	// show the payment failed notice while it is present, with Retry payment
+	// opening its payment_url when it has one, and Update payment method its
+	// update_payment_url. Omitted otherwise, and from an older server.
 	PaymentPastDue *PaymentPastDue `json:"payment_past_due,omitempty"`
 }
 
