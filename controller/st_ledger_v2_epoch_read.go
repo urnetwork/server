@@ -32,6 +32,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urfoundation/sn/protocol"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -353,8 +355,45 @@ func stLedgerV2PlanPrecompute(ctx context.Context, cfg *StConfig, client StClien
 	if amendment.InForce(epoch) {
 		spec.MeasurementNetworkIds = stExtenderPoolMeasurementNetworks(ctx, amendments.pool)
 	}
+	// epoch 8's cut at the validator release, as its build reads it
+	split, read, err := stLedgerV2PrecomputeSplit(ctx, cfg, client, state, epoch, authority, plan.endTime == nil, StEpoch8LateBindingValidatorReleaseBlock)
+	if err != nil || !read {
+		return nil, err
+	}
+	spec.Split = split
 	plan.spec = spec
 	return plan, nil
+}
+
+// The split an epoch's build cuts its read at (stEpoch8LateBindingPoolCreditAt:
+// the epoch 8 late-binding window's validator release, on the SN25 mainnet
+// coordinator), for its precompute: nil for every other epoch and deployment.
+// read is false when the precompute must leave the epoch to its build: the
+// release block is unset, which the build refuses before any usage is read,
+// or the running epoch's cut is its end, which is not known yet. A running
+// epoch's authority holds no end, so the release is placed against its epoch
+// clock's end block and that block's estimated time.
+func stLedgerV2PrecomputeSplit(ctx context.Context, cfg *StConfig, client StClient, state *StEpochState, epoch uint64, authority *StPayoutEpochAuthority, running bool, releaseBlock uint64) (split *time.Time, read bool, returnErr error) {
+	creditAuthority := authority
+	if running {
+		end := *authority
+		end.End = protocol.ClientKeyEffectiveBoundary{Block: state.EpochStartBlock + state.TEpochBlocks, Epoch: epoch + 1}
+		end.EndTime = stEstimateBlockTime(state.HeadBlock, state.HeadBlockTime, end.End.Block, stLedgerV2BlockSeconds(cfg))
+		creditAuthority = &end
+	}
+	credit, err := stEpoch8LateBindingPoolCreditAt(ctx, cfg, client, epoch, creditAuthority, releaseBlock)
+	switch {
+	case errors.Is(err, ErrStEpoch8LateBindingValidatorReleaseBlockUnset):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case credit == nil:
+		return nil, true, nil
+	case running && !credit.Split.Before(creditAuthority.EndTime):
+		return nil, false, nil
+	}
+	at := credit.Split
+	return &at, true, nil
 }
 
 // Reads one epoch ahead of its root's build, up to PrecomputeRunTime: the
