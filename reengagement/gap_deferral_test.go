@@ -70,12 +70,13 @@ func loadZone(t *testing.T, name string) *time.Location {
 	return loc
 }
 
-// A step the one-email-a-week rule defers runs again once, when the gap after
-// the last campaign email ends (inside the reader's send window, else at the
-// window's next opening), and then goes ahead. The deferral went to the send
-// hour on the day the gap ends. That hour has already passed when the gap
-// ends later in the day, so the step ran again every minute until the gap
-// ended: up to about 1,600 deferred runs a day, against 0 to 16 sends.
+// A step the one-email-a-week rule defers runs again once, and then goes
+// ahead: at the send hour on the day the gap after the last campaign email
+// ends, or at the gap's end when that is later (inside the reader's send
+// window, else at the window's next opening). The deferral went to that send
+// hour alone. It has already passed when the gap ends later in the day, so
+// the step ran again every minute until the gap ended: up to about 1,600
+// deferred runs a day, against 0 to 16 sends.
 func TestGapDeferralRunsAgainOnceWhenTheGapEnds(t *testing.T) {
 	s := DefaultSchedule
 	tokyo := loadZone(t, "Asia/Tokyo")
@@ -206,8 +207,9 @@ func TestGapDeferralRunsAgainOnceAnywhere(t *testing.T) {
 	for _, z := range zones {
 		name, zone := z.name, z.zone
 		w := zone.Window(window)
-		// last sends 10-18 October 2026: the gaps end across Europe's change
-		// (25 October) and the US one (1 November)
+		// last sends 18-25 October 2026: the gaps end from 25 October to
+		// 1 November, across Europe's change (25 October) and the US one
+		// (1 November)
 		for lastSend := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC); lastSend.Before(time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)); lastSend = lastSend.Add(37 * time.Minute) {
 			earliest := lastSend.Add(gap)
 			for _, lead := range leads {
