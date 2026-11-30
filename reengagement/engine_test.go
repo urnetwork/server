@@ -146,10 +146,19 @@ func TestNeverActivatedStream(t *testing.T) {
 	if d := Decide(StepN1, f, s); d.Action != ActionExit || d.JoinFix != onboarding.ReasonNotWorking {
 		t.Errorf("n1 not working joins the fix list: %+v", d)
 	}
+	// no answer: the setup help, the episode's only email (owner,
+	// 2026-11-30: it replaced r3_keep, "Should I keep writing to you?");
+	// until its template is uploaded the episode ends without mail
+	// (TestNeverActivatedSetupHelp has the rest)
 	for _, reason := range []string{"", "other", "4"} {
 		f.OnboardingReason = reason
-		if d := Decide(StepN1, f, s); d.Action != ActionSend || d.Template != TemplateR3Keep || d.NextStep != "" {
-			t.Errorf("n1 %q goes straight to keep-or-go, the episode's last email: %+v", reason, d)
+		f.SetupHelpTemplate = true
+		if d := Decide(StepN1, f, s); d.Action != ActionSend || d.Template != TemplateN1Nudge || d.Variant != VariantSetupHelp || d.NextStep != "" {
+			t.Errorf("n1 %q sends the setup help, the episode's last email: %+v", reason, d)
+		}
+		f.SetupHelpTemplate = false
+		if d := Decide(StepN1, f, s); d.Action != ActionExit || d.ExitReason != ExitSetupHelpNoTemplate {
+			t.Errorf("n1 %q without the setup help's template: %+v, want an exit without mail", reason, d)
 		}
 	}
 	f.OnboardingReason = "not_needed"
@@ -352,6 +361,7 @@ func TestParamsMatchManifests(t *testing.T) {
 	for _, tv := range [][2]string{
 		{TemplateR1News, VariantLapsed}, {TemplateR1News, VariantFixFollowup}, {TemplateR2Reason, VariantLapsed},
 		{TemplateR3Keep, VariantDefault}, {TemplateN1Nudge, VariantNotNeeded}, {TemplateN1Nudge, VariantTrust},
+		{TemplateN1Nudge, VariantSetupHelp},
 		{TemplateW1Winback, VariantDefault}, {TemplateW1Winback, VariantOffer}, {TemplateR3Reconnect, VariantLapsed},
 	} {
 		data, err := os.ReadFile(filepath.Join(root, tv[0], tv[1], "manifest.json"))

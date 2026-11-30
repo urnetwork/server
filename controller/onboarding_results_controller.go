@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
+	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
@@ -769,6 +770,10 @@ type AdminOnboardingExperimentsResult struct {
 	// Results is the results configuration the rollup and the results
 	// endpoint apply, so the analysis script judges with the same floors.
 	Results AdminOnboardingResultsConfig `json:"results"`
+	// StreamStops are the re-engagement streams' stops in the same overlay
+	// (reengagement.StreamStopExperimentId: stream N's hard-bounce stop),
+	// paused while a stream is stopped
+	StreamStops []*model.ExperimentVariantState `json:"stream_stops,omitempty"`
 }
 
 type AdminOnboardingResultsConfig struct {
@@ -794,6 +799,14 @@ func OnboardingExperimentsState(ctx context.Context) *AdminOnboardingExperiments
 			GuardrailDays: config.EffectiveGuardrailDays(),
 		},
 	}
+	for id, stops := range states {
+		if _, ok := reengagement.StreamStopStream(id); ok {
+			result.StreamStops = append(result.StreamStops, stops...)
+		}
+	}
+	sort.Slice(result.StreamStops, func(i, j int) bool {
+		return result.StreamStops[i].ExperimentId < result.StreamStops[j].ExperimentId
+	})
 	for _, e := range config.Experiments {
 		variantStates := states[e.Id]
 		if variantStates == nil {
@@ -842,16 +855,33 @@ func findRegistryExperiment(experimentId string) (*model.OnboardingExperiment, e
 	return nil, fmt.Errorf("experiment %q is not in the registry", experimentId)
 }
 
-// ResumeExperimentVariant clears a pause: the variant is served again from the
-// next assignment (the overlay cache refreshes immediately in this process and
-// within a minute elsewhere).
-func ResumeExperimentVariant(ctx context.Context, experimentId string, variant string) error {
+// findOverlayTarget checks an overlay command's target: a registry
+// experiment's variant, or a re-engagement stream's stop
+// (reengagement.StreamStopExperimentId, variant reengagement.StreamStopVariant).
+func findOverlayTarget(experimentId string, variant string) error {
+	if _, ok := reengagement.StreamStopStream(experimentId); ok {
+		if variant != reengagement.StreamStopVariant {
+			return fmt.Errorf("a stream stop's variant is %q, not %q", reengagement.StreamStopVariant, variant)
+		}
+		return nil
+	}
 	e, err := findRegistryExperiment(experimentId)
 	if err != nil {
 		return err
 	}
 	if _, ok := e.Variants[variant]; !ok {
 		return fmt.Errorf("experiment %q has no variant %q", experimentId, variant)
+	}
+	return nil
+}
+
+// ResumeExperimentVariant clears a pause: the variant is served again from the
+// next assignment (the overlay cache refreshes immediately in this process and
+// within a minute elsewhere). A stream stop resumes its stream, whose bounce
+// window then starts at the resume (reengagement.BounceStopSince).
+func ResumeExperimentVariant(ctx context.Context, experimentId string, variant string) error {
+	if err := findOverlayTarget(experimentId, variant); err != nil {
+		return err
 	}
 	model.SetExperimentVariantState(ctx, &model.ExperimentVariantState{
 		ExperimentId: experimentId,
@@ -867,12 +897,8 @@ func ResumeExperimentVariant(ctx context.Context, experimentId string, variant s
 // PauseExperimentVariant pauses a variant by hand (the same overlay row the
 // guardrail check writes).
 func PauseExperimentVariant(ctx context.Context, experimentId string, variant string, reason string) error {
-	e, err := findRegistryExperiment(experimentId)
-	if err != nil {
+	if err := findOverlayTarget(experimentId, variant); err != nil {
 		return err
-	}
-	if _, ok := e.Variants[variant]; !ok {
-		return fmt.Errorf("experiment %q has no variant %q", experimentId, variant)
 	}
 	if reason = strings.TrimSpace(reason); reason == "" {
 		reason = "paused by operator"

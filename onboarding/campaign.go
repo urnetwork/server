@@ -216,6 +216,14 @@ type Facts struct {
 	// a feedback email (e4_feedback) already went to the network: after a
 	// B -> A path flip E3b sent it and E4a would send it again
 	FeedbackEmailSent bool
+	// ----- the offer gate (offer_gate.go) -----
+	// the never-connected offer test (surface offer.never_connected): its
+	// experiment and the network's arm, "" when no test runs
+	NeverConnectedExperiment string
+	NeverConnectedArm        string
+	// the setup help email (e4b_setup_help) has a Brevo template: until the
+	// release uploads it, a never-connected network's day 7 sends nothing
+	SetupHelpTemplate bool
 	// recorded for the status tooling only: opens decide nothing (Apple Mail
 	// Privacy Protection and proxies open every message; REVIEW.md finding 1)
 	EmailOpens int
@@ -278,6 +286,10 @@ type Decision struct {
 	// recorded without a platform is often an Android app reader, who buys
 	// through Google Play, and used to be quoted the Stripe price in USD
 	StoreBilled bool
+	// NeverConnectedExposure: this day 7 decision exposes the network to the
+	// never-connected offer test (offer_gate.go): it never connected, is on
+	// path B and has an assignment, whatever its arm and whatever is sent
+	NeverConnectedExposure bool
 	// ExitReason when Action == ActionExit
 	ExitReason string
 	// NextStep after this one on the effective path ("" = done); for
@@ -423,8 +435,10 @@ func Decide(step string, f Facts) Decision {
 			// E3a day 4: the in-app offer's last day, still free. Only when the
 			// offer does end within LastChanceWindow: the subject says
 			// "tomorrow". An offer issued after sign-up has days left on day 4,
-			// so E3a waits for its last day (mmm/ONBOARDING-RETENTION.md P7)
-			if f.OfferState == OfferStateActive && !f.NoOfferEmail {
+			// so E3a waits for its last day (mmm/ONBOARDING-RETENTION.md P7).
+			// Only to a network that has connected (offer_gate.go; owner,
+			// 2026-11-30): the never-connected offer test covers path B alone
+			if f.OfferState == OfferStateActive && !f.NoOfferEmail && f.HasConnected {
 				if f.OfferEndsSoon {
 					d := send(TemplateE3LastChance, VariantDefault)
 					d.Opening = OpeningJoined
@@ -444,19 +458,40 @@ func Decide(step string, f Facts) Decision {
 			return feedback()
 		}
 		// E4b day 7: issue the offer by email when none exists yet, and only
-		// where the offer may be emailed and redeemed
+		// where the offer may be emailed and redeemed, to a network that has
+		// connected or is in the never-connected test's control arm. Any
+		// other never-connected network gets the setup help and no offer
+		// (offer_gate.go; owner, 2026-11-30)
+		exposed := neverConnectedExposure(f)
+		if !OfferEmailAllowed(f) {
+			if !f.SetupHelpTemplate {
+				// until the release uploads the setup help, day 7 sends
+				// nothing, and still issues no offer
+				d := skip
+				d.NeverConnectedExposure = exposed
+				return d
+			}
+			d := Decision{Action: ActionSend, Template: TemplateE4bSetupHelp, Variant: VariantDefault, NextStep: next}
+			d.NeverConnectedExposure = exposed
+			return d
+		}
 		if f.OfferState == OfferStateNone && !f.NoOfferEmail {
 			d := send(TemplateE4bOffer, VariantDefault)
 			d.IssueOffer = true
+			d.NeverConnectedExposure = exposed
 			return d
 		}
-		return skip
+		d := skip
+		d.NeverConnectedExposure = exposed
+		return d
 	case StepE5:
 		if path == PathB {
 			// E5b day 11: the emailed offer's last day, no complaint on E4b. As
 			// E3a (the same "end tomorrow" subject), only when the offer ends
-			// within LastChanceWindow: a late E4b issued it later
-			if f.OfferState == OfferStateActive && !f.NoOfferEmail && f.OfferEndsSoon && !(f.Complained && f.ComplainedStep == StepE4) {
+			// within LastChanceWindow: a late E4b issued it later. As E4b,
+			// only to a network that has connected or is in the
+			// never-connected test's control arm (offer_gate.go)
+			if f.OfferState == OfferStateActive && !f.NoOfferEmail && f.OfferEndsSoon && !(f.Complained && f.ComplainedStep == StepE4) && OfferEmailAllowed(f) {
 				d := send(TemplateE3LastChance, VariantDefault)
 				d.Opening = OpeningLastNote
 				return d

@@ -75,6 +75,12 @@ const (
 	// branch, the only one either arm differs in, carrying the experiment and
 	// the arm. The rollup counts a network exposed from its first.
 	EventOfferEmailExposed = "offer.email.exposed"
+	// EventOfferNeverConnectedExposed is a network's exposure to the
+	// never-connected offer test (surface offer.never_connected): its day 7
+	// decision on path B, having never connected, carrying the experiment
+	// and the arm, whatever was sent (the setup help, the offer or nothing).
+	// Recorded once per network; the rollup counts a network exposed from it.
+	EventOfferNeverConnectedExposed = "offer.never_connected.exposed"
 )
 
 // The re-engagement program's events (mmm/reengagement/PLAN.md
@@ -333,6 +339,11 @@ var eventSpecs = func() map[string]*EventSpec {
 			"experiment": propToken(true),
 			"variant":    propToken(true),
 			"flow_step":  propEnum(true, "e3", "e4", "e5"),
+		}},
+		{Name: EventOfferNeverConnectedExposed, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
+			"experiment": propToken(true),
+			"variant":    propToken(true),
+			"flow_step":  propEnum(true, "e4"),
 		}},
 		{Name: EventReengageEpisodeStarted, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
 			"stream":     propEnum(true, ReengagementStreamValues...),

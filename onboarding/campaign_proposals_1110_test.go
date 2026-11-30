@@ -30,6 +30,8 @@ func TestE3aWaitsForALateOffersLastDay(t *testing.T) {
 	}
 
 	f := healthy(PathA)
+	// the offer emails go only to a network that has connected (offer_gate.go)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
 	f.LastChanceAt = &lastChance
 	d := Decide(StepE3, f)

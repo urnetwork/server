@@ -91,6 +91,9 @@ func TestPathA(t *testing.T) {
 	// E3a: the in-app offer's last day (it ends within LastChanceWindow;
 	// TestE3aOnlyWhenTheOfferEndsWithin36Hours has the offer with days left)
 	f := healthy(PathA)
+	// the offer emails go only to a network that has connected
+	// (offer_gate.go; TestOfferGate has the network that never did)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
 	f.OfferEndsSoon = true
 	d := Decide(StepE3, f)
@@ -137,8 +140,10 @@ func TestPathB(t *testing.T) {
 	if d.Action != ActionSend || d.Template != TemplateE4Feedback || d.Variant != VariantEngaged || d.NextStep != StepE4 {
 		t.Errorf("e3b engaged: %+v", d)
 	}
-	// E4b: issue by email when no offer exists
+	// E4b: issue by email when no offer exists, to a network that has
+	// connected (offer_gate.go; TestOfferGate has the network that never did)
 	f = healthy(PathB)
+	f.HasConnected = true
 	d = Decide(StepE4, f)
 	if d.Action != ActionSend || d.Template != TemplateE4bOffer || !d.IssueOffer || d.NextStep != StepE5 {
 		t.Errorf("e4b: %+v", d)
@@ -152,6 +157,7 @@ func TestPathB(t *testing.T) {
 	// E5b: the emailed offer's last day (it ends within LastChanceWindow;
 	// TestE5bOnlyWhenTheOfferEndsWithin36Hours has the offer with days left)
 	f = healthy(PathB)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
 	f.OfferEndsSoon = true
 	d = Decide(StepE5, f)
@@ -171,6 +177,7 @@ func TestPathB(t *testing.T) {
 	}
 	// an empty path is path B
 	f = healthy("")
+	f.HasConnected = true
 	if d := Decide(StepE4, f); !d.IssueOffer {
 		t.Errorf("empty path must behave as B: %+v", d)
 	}
@@ -182,6 +189,7 @@ func TestPathB(t *testing.T) {
 // rest of the sequence is untouched.
 func TestOfferStepsStandDownWithoutAnEmailOffer(t *testing.T) {
 	f := healthy(PathA)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
 	f.OfferEndsSoon = true
 	f.NoOfferEmail = true
@@ -189,6 +197,8 @@ func TestOfferStepsStandDownWithoutAnEmailOffer(t *testing.T) {
 		t.Errorf("e3a without an email offer: %+v", d)
 	}
 	f = healthy(PathB)
+	// connected, so the offer gate (offer_gate.go) is not what stands them down
+	f.HasConnected = true
 	f.NoOfferEmail = true
 	if d := Decide(StepE4, f); d.Action != ActionSkip || d.IssueOffer || d.NextStep != StepE5 {
 		t.Errorf("e4b without an email offer: %+v", d)
@@ -198,6 +208,7 @@ func TestOfferStepsStandDownWithoutAnEmailOffer(t *testing.T) {
 	if d := Decide(StepE5, f); d.Action != ActionSkip {
 		t.Errorf("e5b without an email offer: %+v", d)
 	}
+	f.HasConnected = false
 	if d := Decide(StepE1, f); d.Action != ActionSend {
 		t.Errorf("e1 must still go: %+v", d)
 	}
@@ -411,7 +422,7 @@ func TestParamsMatchManifests(t *testing.T) {
 		{TemplateE1Connect, VariantDefault}, {TemplateE2Widget, VariantActivated}, {TemplateE2Widget, VariantNotActivated},
 		{TemplateE2Widget, VariantDesktop},
 		{TemplateE3LastChance, VariantDefault}, {TemplateE4Feedback, VariantEngaged}, {TemplateE4Feedback, VariantNotActivated},
-		{TemplateE4bOffer, VariantDefault},
+		{TemplateE4bOffer, VariantDefault}, {TemplateE4bSetupHelp, VariantDefault},
 	} {
 		data, err := os.ReadFile(filepath.Join(root, tv[0], tv[1], "manifest.json"))
 		if err != nil {
@@ -441,7 +452,9 @@ func TestParamsMatchManifests(t *testing.T) {
 		for k, v := range got {
 			// crypto_line is a flag that is always "" in the store branch this
 			// base input takes (TestOfferParamsCryptoLine has its values)
-			if v == "" && k != "offer_expires_at" && k != "crypto_line" {
+			// update is a flag that is "" for an app that is up to date
+			// (TestSetupHelpParams has its values)
+			if v == "" && k != "offer_expires_at" && k != "crypto_line" && k != "update" {
 				t.Errorf("%s/%s %s is empty", tv[0], tv[1], k)
 			}
 		}

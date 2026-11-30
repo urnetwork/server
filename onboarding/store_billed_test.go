@@ -31,6 +31,8 @@ func TestOfferDecisionsCarryTheReadersBilling(t *testing.T) {
 	} {
 		facts := func(path string, offerState string) Facts {
 			f := healthy(path)
+			// the offer emails go only to a network that has connected (offer_gate.go)
+			f.HasConnected = true
 			f.Platform, f.Distribution = c.platform, c.distribution
 			f.OfferState = offerState
 			f.OfferEndsSoon = offerState == OfferStateActive
