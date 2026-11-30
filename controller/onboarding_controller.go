@@ -387,9 +387,22 @@ func DecoratePlan(result *SubscriptionBalanceResult, storefrontCountry string, c
 	offer := ensureOnboardingOfferAppleCode(clientSession, model.GetOnboardingOffer(clientSession.Ctx, networkId), now)
 	result.OnboardingOffer = onboardingOfferResult(offer, tier.Tier, now)
 	result.WinbackOffer = winbackPlanOfferResult(model.GetActiveWinbackOffer(clientSession.Ctx, networkId, now), tier.Tier, now)
-	result.Experiments = model.Onboarding().AssignExperiments(networkId, now)
+	result.Experiments = planExperimentAssignments(networkId, now)
+	// the apps' in-app re-engagement (the sdk's ReengageInApp) reads these
+	result.ReengageHighlights = model.Reengagement().AppHighlights()
 	// the crypto methods ride on the plan response every app already reads
 	decorateCryptoPay(result, clientSession)
+}
+
+// planExperimentAssignments is the network's variant per surface: every
+// onboarding test, and the re-engagement program's in-app reminder test, the
+// one re-engagement test an app acts on.
+func planExperimentAssignments(networkId server.Id, now time.Time) map[string]*model.ExperimentAssignment {
+	assignments := model.Onboarding().AssignExperiments(networkId, now)
+	if a := model.Reengagement().AssignmentForSurface(networkId, model.ExperimentSurfaceReengageReminder, now); a != nil {
+		assignments[model.ExperimentSurfaceReengageReminder] = a
+	}
+	return assignments
 }
 
 // ----- client events -----
@@ -452,14 +465,15 @@ func ClientEventsSend(
 
 	networkId := clientSession.ByJwt.NetworkId
 	now := server.NowUtc()
-	cfg := model.Onboarding()
 	// stamped once per batch: the tier estimate and the campaign path
 	tier := eventPriceTier(clientSession)
 	path := model.OnboardingPathForNetwork(model.GetOnboardingOffer(clientSession.Ctx, networkId))
-	assignments := cfg.AssignExperiments(networkId, now)
+	assignments := planExperimentAssignments(networkId, now)
 
 	connectFirstSeen := false
 	events := []*model.OnboardingEvent{}
+	// the welcome-back sheet's answers, routed as R2 answers once stored
+	stopReasons := []string{}
 	for i, clientEvent := range args.Events {
 		if clientEvent == nil {
 			result.Rejected = append(result.Rejected, &ClientEventRejection{Index: i, Message: "missing event"})
@@ -486,6 +500,11 @@ func ClientEventsSend(
 			}
 			connectFirstSeen = true
 		}
+		if event.Name == model.EventReengageReasonSubmitted {
+			if reason, ok := event.Props["reason"].(string); ok {
+				stopReasons = append(stopReasons, reason)
+			}
+		}
 		events = append(events, event)
 		result.Accepted += 1
 	}
@@ -493,6 +512,9 @@ func ClientEventsSend(
 	if err := model.AddOnboardingEvents(clientSession.Ctx, events); err != nil {
 		glog.Errorf("[onboarding]could not store %d events for network %s: %s\n", len(events), networkId, err)
 		return nil, fmt.Errorf("Could not store events.")
+	}
+	for _, reason := range stopReasons {
+		applyReengagementAnswer(clientSession.Ctx, networkId, reason, now)
 	}
 	return result, nil
 }
@@ -561,8 +583,12 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 
 // clientEventAssignment picks the experiment an event is an exposure of: an
 // offer.screen.shown event names its surface; the other offer.* events belong to
-// the in-app offer experiment; everything else carries no experiment.
+// the in-app offer experiment; the apps' reengage.* events belong to the
+// in-app reminder test; everything else carries no experiment.
 func clientEventAssignment(assignments map[string]*model.ExperimentAssignment, event *model.OnboardingEvent) *model.ExperimentAssignment {
+	if strings.HasPrefix(event.Name, "reengage.") {
+		return assignments[model.ExperimentSurfaceReengageReminder]
+	}
 	if !strings.HasPrefix(event.Name, "offer.") {
 		return nil
 	}

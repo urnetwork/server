@@ -793,17 +793,27 @@ func recordReengagementClick(clientSession *session.ClientSession, claims *onboa
 
 // recordReengagementAnswer records an R2 answer and routes the network.
 func recordReengagementAnswer(clientSession *session.ClientSession, claims *onboarding.TokenClaims, reason string) {
-	ctx := clientSession.Ctx
-	now := server.NowUtc()
 	WriteServerEvent(clientSession, claims.NetworkId, model.EventReengageReason, map[string]any{
 		"reason":    reason,
 		"flow_step": claims.FlowStep,
 	}, "")
-	row := model.GetNetworkReengagement(ctx, claims.NetworkId)
+	applyReengagementAnswer(clientSession.Ctx, claims.NetworkId, reason, server.NowUtc())
+}
+
+// applyReengagementAnswer records an answer on the network's episode and
+// routes it (reengagement.RouteAnswer): the R2 email's one-tap link and the
+// apps' welcome-back sheet (reengage.reason.submitted) give the same five
+// answers, with the same effect. A network that never had an episode keeps
+// only the event.
+func applyReengagementAnswer(ctx context.Context, networkId server.Id, reason string, now time.Time) {
+	if !reengagement.IsR2Reason(reason) {
+		return
+	}
+	row := model.GetNetworkReengagement(ctx, networkId)
 	if row == nil {
 		return
 	}
-	model.SetNetworkReengagementAnswer(ctx, claims.NetworkId, reason, now)
+	model.SetNetworkReengagementAnswer(ctx, networkId, reason, now)
 	answer := reengagement.RouteAnswer(reason)
 	if answer.ExitReason != "" {
 		applyReengagementExit(ctx, row, answer.ExitReason, answer.Suppress, answer.JoinFix, answer.Quiet, now)
