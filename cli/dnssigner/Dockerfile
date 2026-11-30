@@ -20,7 +20,7 @@ RUN --network=none --mount=from=runtime-packages,source=/runtime-packages,target
     && update-ca-certificates \
     && rm -f /var/cache/ldconfig/aux-cache /var/log/dpkg.log
 
-COPY build/$TARGETPLATFORM/dns /usr/local/sbin/bringyour-dns
+COPY build/$TARGETPLATFORM/dnssigner /usr/local/sbin/bringyour-dnssigner
 
 STOPSIGNAL SIGTERM
-CMD ["/usr/local/sbin/bringyour-dns", "--role", "edge", "--port", "80", "--dns_port", "53"]
+CMD ["/usr/local/sbin/bringyour-dnssigner", "--port", "80"]

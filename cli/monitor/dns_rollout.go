@@ -1,5 +1,13 @@
 package main
 
+// The dns rollout's evidence for connect, whose blocks run dnsedge (§12.6, §19.11; owner decisions 808 and 810;
+// QD-1458's twelfth answer): Q-OPS-5's stop rule read through every NS address and bound to the connect blocks the
+// operator lists, each by its private /status, which carries dnsedge's rollout proof beside connect's own status
+// (server/dnshost's RolloutStatusHeaders). An interface splits its sources across the connect blocks behind it, so a
+// public answer may come from any of them: each fresh signature the monitor receives must be confirmed by some
+// listed block, from the signatures it made itself, and every listed block must read ready as connect, at least one
+// of them at the release being rolled out.
+
 import (
 	"context"
 	"crypto/rand"
@@ -10,7 +18,6 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,21 +29,31 @@ import (
 	"github.com/urnetwork/server/router"
 )
 
-// The version and status must come from the same private response as the signed RRset proof.
+// The service whose blocks answer the zone and whose rollout the stop rule holds (owner decision 808).
+const dnsRolloutService = "connect"
+
+// The warp status a listed block must read to count: ready.
+const dnsRolloutReadyStatus = "ok"
+
+// One run of the check over the listed blocks. The version and status of a confirming block come from the same
+// private response as its signed RRset proof.
 type dnsRolloutCheck struct {
-	private   *http.Client
-	statusUrl string
-	version   string
-	settings  *servermonitor.DnsCanarySettings
+	private    *http.Client
+	statusUrls []string
+	version    string
+	settings   *servermonitor.DnsCanarySettings
 }
 
-// Every configured authority must agree over both transports. Each ns1 exchange
-// also needs the exact ready process to recognize its fresh signed denial. After
-// the journal/Unbound canary, bind the validated TXT on each path to that process too.
-func checkDnsEdgeServing(ctx context.Context, settings *servermonitor.DnsCanarySettings, statusUrl, expected string, checkTxt bool) error {
+// Every configured authority must agree over both transports, and each exchange's fresh signed denial must be
+// confirmed by some listed block. Every listed block must read ready as connect, at least one at expected. After
+// the journal/Unbound canary, checkTxt binds the validated TXT on each path to a listed block too.
+func checkDnsEdgeServing(ctx context.Context, settings *servermonitor.DnsCanarySettings, statusUrls []string, expected string, checkTxt bool) error {
 	if settings == nil || settings.ConfigError != "" || settings.Dns == nil || settings.Timeout <= 0 || settings.Fresh <= 0 ||
-		settings.RolloutStatusMaxBytes <= 0 || len(settings.Dns.Roots) == 0 || len(settings.Dns.Ns) < 2 || !slices.Contains(settings.Dns.Ns, "ns1") {
-		return errors.New("DNS rollout needs the configured roots and the public addresses of ns1 and its peers")
+		settings.RolloutStatusMaxBytes <= 0 || len(settings.Dns.Roots) == 0 || len(settings.Dns.Ns) < 2 {
+		return errors.New("DNS rollout needs the configured roots and the public addresses of both NS")
+	}
+	if len(statusUrls) == 0 {
+		return errors.New("DNS rollout needs the private status URL of each connect block it reads")
 	}
 	check := &dnsRolloutCheck{
 		private: &http.Client{
@@ -44,7 +61,10 @@ func checkDnsEdgeServing(ctx context.Context, settings *servermonitor.DnsCanaryS
 			Transport:     &http.Transport{DisableKeepAlives: true},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		statusUrl: statusUrl, version: expected, settings: settings,
+		statusUrls: statusUrls, version: expected, settings: settings,
+	}
+	if err := check.blocksReady(ctx); err != nil {
+		return err
 	}
 	for _, root := range settings.Dns.Roots {
 		var firstSerial *uint32
@@ -61,7 +81,7 @@ func checkDnsEdgeServing(ctx context.Context, settings *servermonitor.DnsCanaryS
 				seen[address] = true
 				for _, transport := range []string{"tcp", "udp"} {
 					client := &dns.Client{Net: transport, Timeout: settings.Timeout}
-					serial, err := check.read(ctx, client, address, root, ns == "ns1", checkTxt)
+					serial, err := check.read(ctx, client, address, root, checkTxt)
 					if err != nil {
 						return fmt.Errorf("%s %s %s: %w", ns, root, transport, err)
 					}
@@ -75,6 +95,55 @@ func checkDnsEdgeServing(ctx context.Context, settings *servermonitor.DnsCanaryS
 		}
 	}
 	return nil
+}
+
+// Every listed block reads ready as connect, and at least one reads the release: a block that does not answer,
+// answers for another service, or is not ready, holds the step, and so does a step with no listed block on the
+// release yet.
+func (self *dnsRolloutCheck) blocksReady(ctx context.Context) error {
+	atVersion := 0
+	for _, statusUrl := range self.statusUrls {
+		status, _, err := self.status(ctx, statusUrl, "")
+		if err != nil {
+			return err
+		}
+		if status.Version != nil && *status.Version == self.version {
+			atVersion += 1
+		}
+	}
+	if atVersion == 0 {
+		return fmt.Errorf("no listed %s block is ready at %s", dnsRolloutService, self.version)
+	}
+	return nil
+}
+
+// One listed block's private status, asked for the rollout proof of probe when probe is set: the proof header it
+// answers, and its warp status, which must read ready as connect.
+func (self *dnsRolloutCheck) status(ctx context.Context, statusUrl string, probe string) (*router.WarpStatusResult, string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, statusUrl, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	request.Header.Set("Cache-Control", "no-cache, no-store")
+	if probe != "" {
+		request.Header.Set(dnsservice.DnsRolloutProofHeader, probe)
+	}
+	response, err := self.private.Do(request)
+	if err != nil {
+		return nil, "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("a listed block's status answers %d", response.StatusCode)
+	}
+	var status router.WarpStatusResult
+	if err := json.NewDecoder(io.LimitReader(response.Body, self.settings.RolloutStatusMaxBytes)).Decode(&status); err != nil {
+		return nil, "", err
+	}
+	if status.Service != dnsRolloutService || status.Status != dnsRolloutReadyStatus || status.Version == nil {
+		return nil, "", fmt.Errorf("a listed block is not a ready %s block", dnsRolloutService)
+	}
+	return &status, response.Header.Get(dnsservice.DnsRolloutProofHeader), nil
 }
 
 // Require an answer from the specified transport. UDP truncation may never fall back to TCP here.
@@ -96,26 +165,20 @@ func dnsRolloutExchange(ctx context.Context, client *dns.Client, address netip.A
 	return reply, nil
 }
 
-// A new question for each endpoint prevents one route or a previous release check from
-// supplying another route's proof. The challenge's signed denial also carries the SOA.
-func (self *dnsRolloutCheck) read(ctx context.Context, client *dns.Client, address netip.AddrPort, root string, first bool, checkTxt bool) (uint32, error) {
+// A new question for each endpoint prevents one route or a previous release check from supplying another route's
+// proof. The challenge's signed denial also carries the SOA.
+func (self *dnsRolloutCheck) read(ctx context.Context, client *dns.Client, address netip.AddrPort, root string, checkTxt bool) (uint32, error) {
 	var nonce dnsservice.DnsRolloutNonce
-	owner, rrType := root, uint16(dns.TypeSOA)
-	if first {
-		rand.Read(nonce[:])
-		owner, rrType = nonce.Owner(root), dns.TypeA
-	}
-	reply, err := dnsRolloutExchange(ctx, client, address, owner, rrType, first)
+	rand.Read(nonce[:])
+	owner := nonce.Owner(root)
+	reply, err := dnsRolloutExchange(ctx, client, address, owner, dns.TypeA, true)
 	if err != nil {
 		return 0, err
 	}
-	records := reply.Answer
-	if first {
-		if len(reply.Answer) != 0 {
-			return 0, errors.New("the rollout challenge was not denied")
-		}
-		records = reply.Ns
+	if len(reply.Answer) != 0 {
+		return 0, errors.New("the rollout challenge was not denied")
 	}
+	records := reply.Ns
 	var soa *dns.SOA
 	for _, record := range records {
 		if rr, ok := record.(*dns.SOA); ok {
@@ -127,9 +190,6 @@ func (self *dnsRolloutCheck) read(ctx context.Context, client *dns.Client, addre
 	}
 	if soa == nil {
 		return 0, errors.New("no authoritative SOA")
-	}
-	if !first {
-		return soa.Serial, nil
 	}
 	if _, err := self.confirm(ctx, root, hex.EncodeToString(nonce[:]), owner, dns.TypeNSEC, records, soa.Serial); err != nil {
 		return 0, err
@@ -155,8 +215,9 @@ func (self *dnsRolloutCheck) read(ctx context.Context, client *dns.Client, addre
 	return soa.Serial, nil
 }
 
-// The private request never asks the target to sign. It can only confirm its own
-// cached, verified signature on precisely the RRset received from the public socket.
+// The private request never asks a block to sign. Only the block that served precisely the RRset received from the
+// public socket can confirm it, from its own cached, verified signature, so each listed block is asked until one
+// does; it must read ready as connect.
 func (self *dnsRolloutCheck) confirm(ctx context.Context, root, challenge, owner string, rrType uint16, records []dns.RR, serial uint32) (dns.RR, error) {
 	var data dns.RR
 	var signature *dns.RRSIG
@@ -182,27 +243,15 @@ func (self *dnsRolloutCheck) confirm(ctx context.Context, root, challenge, owner
 	if proof == "" {
 		return nil, errors.New("no signed RRset for the rollout question")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, self.statusUrl, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Cache-Control", "no-cache, no-store")
-	request.Header.Set(dnsservice.DnsRolloutProofHeader, challenge+" "+root)
-	response, err := self.private.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
 	want := strconv.FormatUint(uint64(serial), 10) + " " + proof
-	if response.StatusCode != http.StatusOK || response.Header.Get(dnsservice.DnsRolloutProofHeader) != want {
-		return nil, errors.New("the private block did not confirm this public DNS response")
+	for _, statusUrl := range self.statusUrls {
+		_, answered, err := self.status(ctx, statusUrl, challenge+" "+root)
+		if err != nil {
+			return nil, err
+		}
+		if answered == want {
+			return data, nil
+		}
 	}
-	var status router.WarpStatusResult
-	if err := json.NewDecoder(io.LimitReader(response.Body, self.settings.RolloutStatusMaxBytes)).Decode(&status); err != nil {
-		return nil, err
-	}
-	if status.Service != "dnsedge-1" || status.Block != "g1" || status.Version == nil || *status.Version != self.version || status.Status != "ok" {
-		return nil, fmt.Errorf("dnsedge-1/g1 is not ready at %s", self.version)
-	}
-	return data, nil
+	return nil, errors.New("no listed block confirmed this public DNS response")
 }

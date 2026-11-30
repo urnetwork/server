@@ -49,7 +49,10 @@ type Grants struct {
 //     mounts its own role, pg-searchsigner.yml, which server's pool reads in place of pg.yml (QD-992), for §14.4's
 //     MG-S1 (CSRV-M13-01).
 //   - evs and gkm keep durable state only in the file clusters (owner decisions 2, 19, 21), sockets
-//     keeps soft state in Redis alone, and the dns edges hold no Redis or Postgres handle at all (I-12).
+//     keeps soft state in Redis alone, and each edge host's dns signer, dnssigner, holds no Redis or
+//     Postgres handle at all, only the ZSK (owner decision 809). The zone's edge role, dnsedge, has no
+//     process of its own since owner decision 808: it runs in connect's, holding no handle of either
+//     (I-12) while connect keeps its own grant.
 //     tlsedge's pool is under a restricted role of its own (owner decision 495), for its engine's store
 //     alone, the label map and the kill rows: its Env grants no extension a db.
 func ProcessGrants(process string) (*Grants, error) {
@@ -62,7 +65,7 @@ func ProcessGrants(process string) (*Grants, error) {
 		return &Grants{Db: true}, nil
 	case "compute", "searchsigner":
 		return &Grants{Db: true}, nil
-	case "evs", "gkm", "sockets", "tlsedge", "dnsedge":
+	case "evs", "gkm", "sockets", "tlsedge", "dnssigner":
 		return &Grants{Db: false}, nil
 	}
 	return nil, fmt.Errorf("no grants for the process %q", process)

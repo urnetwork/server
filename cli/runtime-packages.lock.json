@@ -572,7 +572,7 @@
     "compute": "certificates",
     "connect": "certificates",
     "dns": "certificates",
-    "dnsedge": "certificates",
+    "dnssigner": "certificates",
     "evs": "certificates",
     "gkm": "certificates",
     "gossip": "certificates",

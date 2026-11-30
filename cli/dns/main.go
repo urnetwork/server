@@ -1,9 +1,11 @@
-// server/cli/dns (DNS-M5-18; §12.6, §19.4): the dns engine's one binary in two roles, --role api for
-// the API blocks on dns.bringyour.com and --role edge for dnsedge on the dns edge hosts, each a block
-// run by sidecarhost.Run with GET /status on port 80, {vault: no, config: yes, site: no} and user 65532.
-// server/cli/dnsedge builds this same main and picks the edge role. An edge feeds from the dns API block at
-// -api_url, whose default is the $UR_API_URL dnsedge.yml's env_vars give a deployed edge, the API's
-// https://dns.<domain> (sidecarhost.ServiceUrlFlag).
+// server/cli/dns (DNS-M5-18; §12.6, §19.4): the dns engine's API blocks on dns.bringyour.com, a block run by
+// sidecarhost.Run with GET /status on port 80, {vault: no, config: yes, site: no} and user 65532. The zone's edge
+// role no longer runs here: since owner decision 808 dnsedge runs in every connect block on every edge
+// (server/connect/dnsedge.go), signing through each edge host's signer, server/cli/dnssigner (owner decision 809),
+// and the dnsedge image and --role edge are gone (QD-1458's fourth answer). dnshost.RunHost's edge role stays as the
+// in-process harness server/local and server/sidecare2e run. --role takes api alone, as the block's Dockerfile
+// passes it. The API reads the core API projection at -api_url, whose default is the $UR_API_URL dns.yml's fragment
+// gives a deployed block (sidecarhost.ServiceUrlFlag).
 package main
 
 import (
@@ -15,7 +17,6 @@ import (
 	"syscall"
 
 	"github.com/urnetwork/glog"
-	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/core"
@@ -24,14 +25,10 @@ import (
 )
 
 var (
-	role          = flag.String("role", "", "api or edge")
-	port          = flag.Int("port", 80, "the block's status port")
-	dnsPort       = flag.Int("dns_port", 53, "edge: the block's UDP and TCP port for DNS")
-	secretDir     = flag.String("secret_dir", sidecarhost.ScopedVaultHome, "where the block's secret_files mount")
-	apiUrl        = sidecarhost.NewServiceUrlFlag(flag.CommandLine, "api_url", sidecarhost.ApiUrlEnvName, "api: the core API projection origin; edge: the DNS feed origin")
-	snapshotDir   = flag.String("snapshot_dir", "/srv/warp/data/dnsedge", "edge: where each root's local snapshot lives")
-	credential    = flag.String("credential_file", "", "edge: its bearer's file in secret_dir; empty is internal-<WARP_SERVICE>.yml")
-	requireReload = flag.Bool("require_reload", false, "edge: serve nothing until a reload (§19.10's start for a stopped NS)")
+	role      = flag.String("role", dnshost.HostRoleApi, "api, the one role this binary runs")
+	port      = flag.Int("port", 80, "the block's status port, which also serves the API's routes")
+	secretDir = flag.String("secret_dir", sidecarhost.ScopedVaultHome, "where the block's secret_files mount")
+	apiUrl    = sidecarhost.NewServiceUrlFlag(flag.CommandLine, "api_url", sidecarhost.ApiUrlEnvName, "the core API projection origin")
 )
 
 func main() {
@@ -46,89 +43,51 @@ func main() {
 		}
 		logs.Exit(2)
 	}
-	if *role != dnshost.HostRoleApi && *role != dnshost.HostRoleEdge {
-		glog.Errorf("[dns]--role must be api or edge\n")
+	if err := checkRole(*role); err != nil {
+		glog.Errorf("[dns]%v\n", err)
 		logs.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 
-	settings, err := loadDnsSettings()
+	settings, err := dnshost.LoadHostDnsSettings()
 	if err != nil {
 		// a dns.yml that cannot be served from never serves (dnsservice.LoadDnsSettings)
 		glog.Errorf("[dns]dns.yml: %v\n", err)
 		logs.Exit(1)
 	}
 	hostSettings := &dnshost.HostSettings{
-		Dns:                settings,
-		SecretDirectory:    *secretDir,
-		CredentialFileName: *credential,
-		ApiUrl:             apiUrl.Url(),
-		SnapshotDirectory:  *snapshotDir,
-		RequireReload:      *requireReload,
+		Dns:             settings,
+		SecretDirectory: *secretDir,
+		ApiUrl:          apiUrl.Url(),
 	}
-	if hostSettings.CredentialFileName == "" {
-		hostSettings.CredentialFileName = "internal-" + os.Getenv("WARP_SERVICE") + ".yml"
-	}
-	setProcessEnv(ctx, *role)
+	setProcessEnv(ctx)
 	// the API releases each root's DNSKEY windows from its secret_files; a root with no window file
 	// feeds no edge a window, so none of them is ready
-	if err := dnshost.RunHost(ctx, *role, hostSettings, nil, &dnshost.HostPorts{Status: *port, Dns: *dnsPort}); err != nil {
+	if err := dnshost.RunHost(ctx, dnshost.HostRoleApi, hostSettings, nil, &dnshost.HostPorts{Status: *port}); err != nil {
 		panic(err)
 	}
+}
+
+// The binary runs the API role alone: the edge role is dnsedge in connect's blocks (owner decision 808), so --role
+// edge, which the retired dnsedge image passed, is refused with where the role went.
+func checkRole(role string) error {
+	switch role {
+	case dnshost.HostRoleApi:
+		return nil
+	case dnshost.HostRoleEdge:
+		return errors.New("--role edge is retired: dnsedge runs in connect's blocks (owner decision 808), signing through server/cli/dnssigner")
+	}
+	return errors.New("--role must be api")
 }
 
 // Sets the process's Env, operator's global one (QD-1027), before the block serves, over the smallest
-// ServiceHost role's own services fill, as dnshost builds each role's: the API's, the block dns, with
-// Postgres, Redis, metrics, the service token authenticator, sidecar.yml's gates and task scheduling;
-// the edge's, the block dnsedge, with no Redis or Postgres handle at all (I-12), so its Env refuses
-// both. What the engine's own host builds inside dnshost, the API's abuse gate among it, is not in
-// either and refuses.
-func setProcessEnv(ctx context.Context, role string) {
-	process := "dns"
-	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{Postgres: role == dnshost.HostRoleApi})
-	if role == dnshost.HostRoleEdge {
-		process = "dnsedge"
-		host.Redis = nil
-	}
-	if _, err := core.SetProcessEnv(process, host); err != nil {
+// ServiceHost the API's services fill, as dnshost builds the API's own: the block dns, with Postgres, Redis,
+// metrics, the service token authenticator, sidecar.yml's gates and task scheduling. What the engine's own host
+// builds inside dnshost, the API's abuse gate among it, is not in it and refuses.
+func setProcessEnv(ctx context.Context) {
+	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{Postgres: true})
+	if _, err := core.SetProcessEnv("dns", host); err != nil {
 		panic(err)
 	}
-}
-
-// dns.yml from config, with smtpedge.yml's sending addresses beside it
-// (DNS-M9-02): _spf.<root> lists them and the reverse zones answer their PTRs.
-// An env with no smtpedge.yml, or one that does not load, has none, so _spf
-// sends from nowhere and no PTR answers, as smtpedge, refusing the same file,
-// sends nothing.
-func loadDnsSettings() (*dnsservice.DnsSettings, error) {
-	resource, err := server.Config.SimpleResource("dns.yml")
-	if err != nil {
-		return nil, err
-	}
-	data, err := resource.BytesE()
-	if err != nil {
-		return nil, err
-	}
-	settings, err := dnsservice.LoadDnsSettings(data)
-	if err != nil {
-		return nil, err
-	}
-	smtpResource, err := server.Config.SimpleResource(dnshost.HostSmtpEdgeFileName)
-	if err != nil {
-		return settings, nil
-	}
-	smtpData, err := smtpResource.BytesE()
-	if err != nil {
-		glog.Errorf("[dns]%s unreadable, so no sending address: %v\n", dnshost.HostSmtpEdgeFileName, err)
-		return settings, nil
-	}
-	addresses, err := dnshost.LoadSendingAddresses(smtpData)
-	if err == nil {
-		err = settings.SetSendingAddresses(addresses)
-	}
-	if err != nil {
-		glog.Errorf("[dns]%s refused, so no sending address: %v\n", dnshost.HostSmtpEdgeFileName, err)
-	}
-	return settings, nil
 }

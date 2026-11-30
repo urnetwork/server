@@ -267,7 +267,7 @@ func TestRolloutSloObjectivesRequireFullHistory(t *testing.T) {
 }
 
 // check-burn: clear, burning at either line, unknown for any objective without a budget or a service not
-// joined; the dns roles read the canary, its signature or serial divergence burning.
+// joined; dns and connect, whose blocks run dnsedge, read the canary, its signature or serial divergence burning.
 func TestCheckSloBurnReadsClearBurningOrUnknown(t *testing.T) {
 	settings := sloBurnTestSettings("sockets", "evs", "dns")
 	samples := append(sloBurnTestSamples("sockets", "availability"), sloBurnTestSamples("sockets", "find")...)
@@ -301,13 +301,15 @@ func TestCheckSloBurnReadsClearBurningOrUnknown(t *testing.T) {
 		service string
 		want    string
 	}{
-		{label: "clean", service: "dnsedge-2", want: SloBurnClear},
-		{label: "signature", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassSignature, target: "example.com"}}, service: "dnsedge-2", want: SloBurnBurning},
-		{label: "divergence", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassDivergence, target: "example.com"}}, service: "dnsedge-1", want: SloBurnBurning},
-		{label: "propagation alone", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassPropagation, target: "example.com"}}, service: "dnsedge-2", want: SloBurnClear},
-		{label: "blind", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassUnobservable, target: "dns-canary", unobservable: true}}, service: "dnsedge-2", want: SloBurnUnknown},
-		{label: "off", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassUnobservable, target: "dns-canary", configuredOff: true}}, service: "dnsedge-2", want: SloBurnUnknown},
-		{label: "failed", err: errors.New("no unbound"), service: "dnsedge-2", want: SloBurnUnknown},
+		{label: "clean", service: "connect", want: SloBurnClear},
+		{label: "signature", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassSignature, target: "example.com"}}, service: "connect", want: SloBurnBurning},
+		{label: "divergence", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassDivergence, target: "example.com"}}, service: "connect", want: SloBurnBurning},
+		{label: "propagation alone", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassPropagation, target: "example.com"}}, service: "connect", want: SloBurnClear},
+		{label: "blind", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassUnobservable, target: "dns-canary", unobservable: true}}, service: "connect", want: SloBurnUnknown},
+		{label: "off", canary: []finding{{probeId: dnsCanaryProbeId, class: dnsCanaryClassUnobservable, target: "dns-canary", configuredOff: true}}, service: "connect", want: SloBurnUnknown},
+		{label: "failed", err: errors.New("no unbound"), service: "connect", want: SloBurnUnknown},
+		// the retired dns edges have no row and are not connect, so a clean canary does not clear them
+		{label: "a retired dns edge", service: "dnsedge-1", want: SloBurnUnknown},
 		{label: "dns, whose own SLO has no SLI yet", canary: []finding{healthyFinding(dnsCanaryProbeId, tierPage, dnsCanaryClassSignature, "example.com")}, service: "dns", want: SloBurnUnknown},
 	} {
 		canary, canaryErr = c.canary, c.err
@@ -332,7 +334,7 @@ func TestDnsRolloutUsesTheCanaryVerdictAfterReadingBothNameservers(t *testing.T)
 		sloBurnDnsCanaryCheck = func(ctx context.Context, _ *probeEnv) ([]finding, error) {
 			return canary.run(ctx, dnsCanaryTestNow), nil
 		}
-		result := checkSloBurn(t.Context(), sloBurnTestEnv(sloBurnTestSettings("dns")), sloBurnProbe{}, "dnsedge-1")
+		result := checkSloBurn(t.Context(), sloBurnTestEnv(sloBurnTestSettings("dns")), sloBurnProbe{}, "connect")
 		want := SloBurnClear
 		if down != 0 {
 			want = SloBurnBurning
