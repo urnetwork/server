@@ -284,6 +284,9 @@ type Facts struct {
 	OnboardingReason string
 	// the "what changed" items that apply to the network now
 	Highlights []string
+	// the lapsed R3 template (r3_reconnect/lapsed) has Brevo ids: until the
+	// release uploads it, the lapsed R3 ends the episode without mail
+	ReconnectTemplate bool
 	// W1: the comeback offer may be issued for this network (store, country,
 	// once per 12 months, never for anyone who never paid)
 	OfferAllowed bool
@@ -373,8 +376,13 @@ func Decide(step string, f Facts, s Schedule) Decision {
 			if f.Reason != "" || f.Clicked {
 				return exit(ExitEngaged)
 			}
-			// the last email of the episode, which ends with it
-			return mail(TemplateR3Keep, VariantDefault, "", 0)
+			// the last email of the episode, which ends with it: the one-tap
+			// reconnect (reconnect.go), no permission ask. Never r3_keep, and
+			// never a send without a template, which would retry for ever
+			if !f.ReconnectTemplate {
+				return exit(ExitNoTemplate)
+			}
+			return mail(TemplateR3Reconnect, VariantLapsed, "", 0)
 		}
 	case StreamNeverActivated:
 		if f.Reactivated {
@@ -667,6 +675,9 @@ type ParamsInput struct {
 	LastConnectAt *time.Time
 	ReasonAt      *time.Time
 	ProEndedAt    *time.Time
+	// R3 reconnect: the reader's app is older than a change the email names,
+	// so the button opens the new version (ReconnectUpdate)
+	ReconnectUpdate bool
 	// the comeback offer's real expiry (W1 offer)
 	OfferExpiresAt *time.Time
 
@@ -694,6 +705,9 @@ func CtaSlug(template string, variant string) string {
 		return onboarding.SlugConnect
 	case TemplateW1Winback:
 		return onboarding.SlugWinback
+	case TemplateR3Reconnect:
+		// connect; update when the app is out of date (ReconnectSlug)
+		return onboarding.SlugConnect
 	case TemplateR2Reason:
 		return onboarding.SlugFeedback
 	}
@@ -770,6 +784,8 @@ func BuildParams(in ParamsInput) map[string]string {
 		} else {
 			p["apple_offer_hint"] = flag(in.AppleOfferHint)
 		}
+	case TemplateR3Reconnect:
+		reconnectParams(p, in)
 	}
 	return p
 }

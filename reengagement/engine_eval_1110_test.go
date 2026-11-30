@@ -17,7 +17,7 @@ func TestReengagementDailyDataIsInGiB(t *testing.T) {
 	last := now.Add(-35 * 24 * time.Hour)
 	for _, tv := range [][2]string{
 		{TemplateR1News, VariantLapsed}, {TemplateR3Keep, VariantDefault}, {TemplateN1Nudge, VariantNotNeeded},
-		{TemplateW1Winback, VariantDefault}, {TemplateW1Winback, VariantOffer},
+		{TemplateW1Winback, VariantDefault}, {TemplateW1Winback, VariantOffer}, {TemplateR3Reconnect, VariantLapsed},
 	} {
 		p := BuildParams(ParamsInput{
 			Template: tv[0], Variant: tv[1], Locale: "en", Location: time.UTC, Now: now,

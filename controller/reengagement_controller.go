@@ -494,6 +494,8 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		if row.LastConnectAt != nil {
 			f.Highlights = reengagement.NewsHighlights(cfg.ParsedHighlights(), row.Platform, row.Country, *row.LastConnectAt, now)
 		}
+		// R3, the one-tap reconnect, goes once the release uploaded it
+		f.ReconnectTemplate = cfg.Brevo.HasTemplateVariant(reengagement.TemplateR3Reconnect, reengagement.VariantLapsed)
 	case reengagement.StreamFix:
 		if row.FixReasonAt != nil {
 			_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, dayStart(*row.FixReasonAt).Add(day))
@@ -552,9 +554,17 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 	if !ok || templateId <= 0 {
 		return nil, fmt.Errorf("no Brevo template for %s/%s/%s", decision.Template, decision.Variant, row.Locale)
 	}
+	// the landing page routes by the token's slug: R3's button opens the new
+	// version when the reader's app is older than the news it names
+	slug := reengagement.CtaSlug(decision.Template, decision.Variant)
+	reconnectUpdate := false
+	if decision.Template == reengagement.TemplateR3Reconnect {
+		reconnectUpdate = reengagementReconnectUpdate(ctx, row, facts.Highlights)
+		slug = reengagement.ReconnectSlug(reconnectUpdate)
+	}
 	token, err := onboarding.NewToken(&onboarding.TokenClaims{
 		NetworkId: row.NetworkId,
-		Step:      reengagement.CtaSlug(decision.Template, decision.Variant),
+		Step:      slug,
 		FlowStep:  step,
 		ExpiresAt: now.Add(30 * day).Unix(),
 	})
@@ -573,8 +583,10 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 		DailyDataGb:   float64(model.Pro().Free.Data) / float64(model.Gib),
 		LastConnectAt: row.LastConnectAt,
 		ReasonAt:      row.FixReasonAt,
-		Highlights:    facts.Highlights,
-		PqReady:       cfg.PqReady,
+		// R3 reconnect's button (reengagement.ReconnectUpdate)
+		ReconnectUpdate: reconnectUpdate,
+		Highlights:      facts.Highlights,
+		PqReady:         cfg.PqReady,
 	}
 	if decision.Template == reengagement.TemplateW1Winback {
 		in.ProEndedAt = reengagementProEndedAt(ctx, row.NetworkId)
