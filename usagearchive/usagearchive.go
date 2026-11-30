@@ -88,18 +88,29 @@ const copyLineSql = `contract_id::text || E'\t' || replace(outcome, E'\\', E'\\\
 // The row digest of a table with the archive's columns, as one numeric.
 const digestExpressionSql = `coalesce(sum(('x' || left(md5(` + copyLineSql + `), 16))::bit(64)::bigint::numeric), 0)::text`
 
-// The statement that reads a week's figures in one snapshot: rows, rows
-// without a close time, the first and last contract id, the earliest and
-// latest close time and the row digest. table must be a quoted or plain
-// identifier the caller controls.
-func StatsSql(table string) string {
+// A contract id as PostgreSQL prints a uuid: the only text a batch's bounds
+// put into a statement.
+var contractIdPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// The rows of a batch: contract ids in [from, to). COPY takes no parameters,
+// so the bounds are literals, and every statement of a batch selects its rows
+// by the same text. from and to must match contractIdPattern.
+func rangePredicateSql(from string, to string) string {
+	return fmt.Sprintf(`'%s'::uuid <= contract_id AND contract_id < '%s'::uuid`, from, to)
+}
+
+// The statement that reads a batch's figures in the batch's snapshot: rows,
+// rows without a close time, the first and last contract id, the earliest
+// and latest close time and the row digest of the rows in [from, to). table
+// must be a quoted or plain identifier the caller controls.
+func StatsRangeSql(table string, from string, to string) string {
 	// uuid has no min or max aggregate; the key's index gives both ends
 	return fmt.Sprintf(`SELECT count(*), count(*) FILTER (WHERE close_time IS NULL),
-		coalesce((SELECT contract_id::text FROM %[2]s ORDER BY contract_id LIMIT 1), ''),
-		coalesce((SELECT contract_id::text FROM %[2]s ORDER BY contract_id DESC LIMIT 1), ''),
+		coalesce((SELECT contract_id::text FROM %[2]s WHERE %[3]s ORDER BY contract_id LIMIT 1), ''),
+		coalesce((SELECT contract_id::text FROM %[2]s WHERE %[3]s ORDER BY contract_id DESC LIMIT 1), ''),
 		coalesce(min(close_time)::text, ''), coalesce(max(close_time)::text, ''),
 		%[1]s
-		FROM %[2]s`, digestExpressionSql, table)
+		FROM %[2]s WHERE %[3]s`, digestExpressionSql, table, rangePredicateSql(from, to))
 }
 
 // The row digest of a table with the archive's columns.
@@ -107,9 +118,22 @@ func DigestSql(table string) string {
 	return fmt.Sprintf(`SELECT count(*), %s FROM %s`, digestExpressionSql, table)
 }
 
-// The COPY a week's export reads.
-func CopyOutSql(table string) string {
-	return fmt.Sprintf(`COPY (SELECT %s FROM %s ORDER BY contract_id) TO STDOUT`, archiveColumns, table)
+// The row count and row digest of the rows in [from, to): a batch of the drop
+// fence's digest. from and to must match contractIdPattern.
+func DigestRangeSql(table string, from string, to string) string {
+	return fmt.Sprintf(`SELECT count(*), %s FROM %s WHERE %s`, digestExpressionSql, table, rangePredicateSql(from, to))
+}
+
+// The first contract id after the $1 rows that start at from, in id order:
+// the next batch's from, and so this batch's to. No row when no more than $1
+// remain. The key's index gives it.
+func BatchNextSql(table string, from string) string {
+	return fmt.Sprintf(`SELECT contract_id::text FROM %s WHERE '%s'::uuid <= contract_id ORDER BY contract_id OFFSET $1 LIMIT 1`, table, from)
+}
+
+// The COPY of a batch: the rows in [from, to), in id order.
+func CopyOutRangeSql(table string, from string, to string) string {
+	return fmt.Sprintf(`COPY (SELECT %s FROM %s WHERE %s ORDER BY contract_id) TO STDOUT`, archiveColumns, table, rangePredicateSql(from, to))
 }
 
 // The COPY a restore writes.
