@@ -435,10 +435,10 @@ func ServiceReminders(args *ServiceRemindersArgs, clientSession *session.ClientS
 	// Stripe's trials get their notice from trial_will_end
 	// (stripeHandleSubscriptionTrialWillEnd), not from here
 	stores := clientRecordedTrialStores(cfg.ServiceReminders.EffectiveTrialEndingStores())
-	for _, trial := range model.ListOpenStoreTrialsStarted(ctx, startedFrom, startedTo, stores, 5000) {
-		endTime := trial.StartedAt.Add(onboarding.TrialLength)
-		template := &TrialEndingTemplate{EndTime: endTime, Store: trial.Store}
-		key := fmt.Sprintf("trial_ending/%s/%d", trial.NetworkId, trial.StartedAt.Unix())
+	events := model.ListOpenStoreTrialsStarted(ctx, startedFrom, startedTo, stores, 5000)
+	for _, trial := range storeTrialRemindersDue(nil, events, stores, now) {
+		template := &TrialEndingTemplate{EndTime: trial.EndTime, Store: trial.Store}
+		key := fmt.Sprintf("trial_ending/%s/%d", trial.NetworkId, trial.StartTime.Unix())
 		if !trialSend {
 			result.TrialEnding++
 		} else if addServiceReminder(ctx, trial.NetworkId, key, template) {
