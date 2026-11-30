@@ -72,18 +72,23 @@ type restoreCancelLogger struct {
 	cancel context.CancelFunc
 }
 
+// Discards.
 func (self *restoreCancelLogger) Info(args ...any) {}
 
+// Cancels the run at the step's commit line.
 func (self *restoreCancelLogger) Infof(format string, args ...any) {
 	if strings.Contains(fmt.Sprintf(format, args...), "lands at serial") {
 		self.cancel()
 	}
 }
 
+// Discards.
 func (self *restoreCancelLogger) Warningf(format string, args ...any) {}
 
+// Discards.
 func (self *restoreCancelLogger) Errorf(format string, args ...any) {}
 
+// No verbose level is on.
 func (self *restoreCancelLogger) V(level int32) sidecar.Verbose {
 	return sidecar.NewNoopLogger().V(level)
 }

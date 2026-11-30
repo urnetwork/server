@@ -46,6 +46,7 @@ type EdgeReports struct {
 	redis EdgeReportsRedis
 }
 
+// A store over redis, a host's sidecar.Redis.
 func NewEdgeReports(redis EdgeReportsRedis) (*EdgeReports, error) {
 	if redis == nil {
 		return nil, errors.New("dns edge reports: no redis")
@@ -74,6 +75,8 @@ func (self *EdgeReports) RecordEdgeReport(ctx context.Context, root string, repo
 	return self.redis.HashExpire(ctx, key, []string{field}, keep)
 }
 
+// Reads root's hash whole, a few hundred bytes a block, and keeps each entry this release reads whose report
+// time is within keep before now.
 func (self *EdgeReports) EdgeReports(ctx context.Context, root string, now time.Time, keep time.Duration) ([]*dnsservice.DnsEdgeReport, error) {
 	fieldValues, err := self.redis.HashGetAll(ctx, DnsEdgesKey(root))
 	if err != nil {

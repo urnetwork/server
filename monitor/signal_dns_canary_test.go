@@ -706,6 +706,7 @@ type dnsEdgeTestListing struct {
 	reads  int
 }
 
+// The minute's answer, or the error, counting the read.
 func (self *dnsEdgeTestListing) edges(ctx context.Context, root string) (*dnsservice.DnsEdgesAnswer, error) {
 	self.reads += 1
 	if self.err != nil {

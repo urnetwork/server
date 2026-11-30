@@ -357,6 +357,7 @@ type dnsEdgeSerialRead struct {
 	serial   uint64
 }
 
+// An empty history: a monitor's first minute knows no earlier serial.
 func newDnsEdgeSerialHistory() *dnsEdgeSerialHistory {
 	return &dnsEdgeSerialHistory{reads: map[string][]dnsEdgeSerialRead{}}
 }

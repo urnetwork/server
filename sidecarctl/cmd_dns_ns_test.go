@@ -38,6 +38,7 @@ type fakeDnsNsEnv struct {
 	closeCount int
 }
 
+// An env serving dns.yml's one test root, every NS running and serving nothing yet.
 func newFakeDnsNsEnv() *fakeDnsNsEnv {
 	return &fakeDnsNsEnv{
 		roots:      []string{dnsRestoreTestRoot},
