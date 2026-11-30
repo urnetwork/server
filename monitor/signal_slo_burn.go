@@ -25,7 +25,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -460,6 +459,11 @@ const (
 // The dns roles' stop rule beside their SLO (Q-OPS-5): the canary's classes that count as burning.
 var sloBurnDnsCanaryBurningClasses = []string{dnsCanaryClassSignature, dnsCanaryClassDivergence, dnsCanaryClassNsDown, dnsCanaryClassNsFailing}
 
+// The service whose blocks run dnsedge, the zone's edge role, since owner decision 808, and which rides its staged
+// rollout under Q-OPS-5's stop rule at every step (owner decision 810): its check-burn reads the dns canary, which is
+// its whole check here, since connect has no SLO row in monitor.yml's sidecar_services.
+const sloBurnDnsEdgeService = "connect"
+
 // What check-burn runs for the dns canary; tests replace it.
 var sloBurnDnsCanaryCheck = func(ctx context.Context, env *probeEnv) ([]finding, error) {
 	return dnsCanaryProbe{}.check(ctx, env)
@@ -467,8 +471,9 @@ var sloBurnDnsCanaryCheck = func(ctx context.Context, env *probeEnv) ([]finding,
 
 // One service's burn now, for `monitor check-burn` and so for warp_rollout_gate. A
 // service whose row has not joined monitor.yml's sidecar_services, or has no row, is unknown. dns and
-// each dns edge also run the dns canary, where a failed authority, open signature or serial divergence counts as burning
-// (Q-OPS-5); the edges have no SLO row of their own, so the canary is their whole check.
+// connect, whose blocks run dnsedge (owner decision 808), also run the dns canary, where a failed authority, open
+// signature or serial divergence counts as burning (Q-OPS-5); connect has no SLO row here, so the canary is its
+// whole check. The retired dns edge services, dnsedge-1 and dnsedge-2, read as any service with no row does.
 func CheckSloBurn(ctx context.Context, signalSettings SignalSettings, service string) (*SloBurnCheck, error) {
 	signalSettings = signalSettings.withDefaults()
 	if err := signalSettings.validate(); err != nil {
@@ -493,7 +498,7 @@ func checkSloBurn(ctx context.Context, env *probeEnv, probe sloBurnProbe, servic
 			check.State = SloBurnBurning
 		}
 	}
-	dnsEdge := strings.HasPrefix(service, "dnsedge-")
+	dnsEdge := service == sloBurnDnsEdgeService
 	if !dnsEdge {
 		settings := env.cfg.sidecarSlo
 		switch {
