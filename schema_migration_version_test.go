@@ -38,6 +38,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "accounts deleted before their record, backfilled", sql: DeletedNetworkBackfillSql, version: DeletedNetworkBackfillMigrationVersion},
 		{name: "price tier evidence on the purchase intents", sql: priceTierEvidenceSchemaSql, version: PriceTierEvidenceSchemaMigrationVersion},
 		{name: "referral terms", sql: networkReferralTermsSchemaSql, version: NetworkReferralTermsSchemaMigrationVersion},
+		{name: "where a sign-up came from", sql: networkAcquisitionSchemaSql, version: NetworkAcquisitionMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

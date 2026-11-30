@@ -12001,6 +12001,13 @@ var migrations = []any{
 	// taskworker that read and write them; the next nightly rollup fills them
 	// for its whole window.
 	newSqlMigration(reengagementResultsDecisionMetricsSql),
+
+	// Where a sign-up came from (network_acquisition_schema.go,
+	// model/network_acquisition_model.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten, and the running release never reads it. Apply before
+	// deploying the api that writes it at network create.
+	networkAcquisitionMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

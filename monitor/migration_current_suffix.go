@@ -1135,6 +1135,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the re-engagement results' decision metrics, reactivation_14d and
 	// trial_to_paid_35d, versioned by its position
 	[]snMainnetMigrationContract{reengagementResultsDecisionMetricsMigrationContract},
+	// where a sign-up came from, one row per network, versioned by its
+	// position
+	[]snMainnetMigrationContract{networkAcquisitionMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
