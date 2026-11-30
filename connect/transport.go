@@ -493,6 +493,8 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// rolling Connect-first / LB-second migration has no compatibility hole.
 		ListenDnsPort:               4053,
 		ListenDnsCompatibilityPorts: []int{8053},
+		// WhoDis's encoding tld, which the dns listeners' decoder keeps TXT questions under
+		ListenDnsTlds:               []string{"ur.xyz."},
 		ListenerRestartInitialDelay: 100 * time.Millisecond,
 		ListenerRestartMaxDelay:     5 * time.Second,
 		EnableProxyProtocol:         true,
@@ -559,6 +561,15 @@ type ConnectHandlerSettings struct {
 	ListenH3Port                int
 	ListenDnsPort               int
 	ListenDnsCompatibilityPorts []int
+	// The tlds WhoDis's transport encodes under on the dns listeners: the decoder keeps each TXT question under
+	// one, and hands every other well-formed query to DnsOtherHandler. Each a fully qualified name, as the decoder
+	// matches it byte for byte.
+	ListenDnsTlds []string
+	// Makes the dns listeners' handler of the queries that are not WhoDis's, given the socket the decoder reads,
+	// PROXY-wrapped where EnableProxyProtocol is, whose WriteTo maps a source back: dnsedge's admission while
+	// sidecar.yml's dnsedge switch is on (dnsedge.go; owner decision 808). nil, the default, leaves the
+	// decoder's handler nil, so such a query is dropped, as before.
+	DnsOtherHandler             func(conn net.PacketConn) func(query []byte, addr net.Addr)
 	ListenerRestartInitialDelay time.Duration
 	ListenerRestartMaxDelay     time.Duration
 	EnableProxyProtocol         bool
@@ -2312,20 +2323,30 @@ func (self *ConnectHandler) listenH3Dns(
 	return self.listenQuic(
 		key,
 		preboundPacketConn,
-		func(packetConn net.PacketConn) (net.PacketConn, error) {
-			if self.settings.EnableProxyProtocol {
-				packetConn = NewPpPacketConn(packetConn, DefaultWarpPpSettings())
-			}
-			ptSettings := connect.DefaultPacketTranslationSettings()
-			// FIXME read from config
-			ptSettings.DnsTlds = [][]byte{[]byte("ur.xyz.")}
-			return connect.NewPacketTranslation(
-				self.ctx,
-				connect.PacketTranslationModeDecode53,
-				packetConn,
-				ptSettings,
-			)
-		},
+		self.newDnsPacketTranslation,
+	)
+}
+
+// A dns listener's socket as QUIC reads it: PROXY-unwrapped where EnableProxyProtocol is, then WhoDis's decode53
+// translation over ListenDnsTlds, which hands every query that is not WhoDis's to DnsOtherHandler's handler for
+// this socket, or drops it while there is none.
+func (self *ConnectHandler) newDnsPacketTranslation(packetConn net.PacketConn) (net.PacketConn, error) {
+	if self.settings.EnableProxyProtocol {
+		packetConn = NewPpPacketConn(packetConn, DefaultWarpPpSettings())
+	}
+	ptSettings := connect.DefaultPacketTranslationSettings()
+	ptSettings.DnsTlds = [][]byte{}
+	for _, tld := range self.settings.ListenDnsTlds {
+		ptSettings.DnsTlds = append(ptSettings.DnsTlds, []byte(tld))
+	}
+	if self.settings.DnsOtherHandler != nil {
+		ptSettings.DnsOtherHandler = self.settings.DnsOtherHandler(packetConn)
+	}
+	return connect.NewPacketTranslation(
+		self.ctx,
+		connect.PacketTranslationModeDecode53,
+		packetConn,
+		ptSettings,
 	)
 }
 
