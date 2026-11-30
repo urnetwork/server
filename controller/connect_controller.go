@@ -1066,7 +1066,11 @@ func CreateContract(
 	// egress gets no Public contract, in any network, with or without an ACL
 	// head row; ACL-M4-01's gate calls this same check. Refused as no
 	// permission, and never recorded as a route rejection, since the route
-	// stays open to every other source.
+	// stays open to every other source. An egress window the sidecar minted for
+	// its compute tools is no declared source (QD-1421, owner decision 797):
+	// its owner row carries no declaration, so it passes here, while the
+	// sidecar's own client and its other windows, which inherit it, stay
+	// refused.
 	if relationshipDetails.DeclaredSourceRefused(provideMode) {
 		rejectionCause = "declared_no_egress"
 		resolution.path = contractResolutionRejected
