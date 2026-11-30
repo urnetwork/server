@@ -312,7 +312,7 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 	}
 	WriteServerEventWithContext(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform)
 	server.Tx(ctx, func(tx server.PgTx) {
-		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, at)
+		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, 0, at)
 	})
 	return true
 }
@@ -323,6 +323,9 @@ type ReengagementStepArgs struct {
 	NetworkId server.Id `json:"network_id"`
 	Episode   int       `json:"episode"`
 	Step      string    `json:"step"`
+	// how many times in a row the one-email-a-week rule has deferred the
+	// step; another deferral backs off by it (reengagement.GapDeferral)
+	Deferrals int `json:"deferrals,omitempty"`
 }
 
 type ReengagementStepResult struct {
@@ -332,13 +335,15 @@ type ReengagementStepResult struct {
 	ExitReason string     `json:"exit_reason,omitempty"`
 	NextStep   string     `json:"next_step,omitempty"`
 	NextSendAt *time.Time `json:"next_send_at,omitempty"`
+	// a deferral's count, which the step's next run carries
+	Deferrals int `json:"deferrals,omitempty"`
 }
 
-func scheduleReengagementStepInTx(tx server.PgTx, clientSession *session.ClientSession, networkId server.Id, episode int, step string, at time.Time) {
+func scheduleReengagementStepInTx(tx server.PgTx, clientSession *session.ClientSession, networkId server.Id, episode int, step string, deferrals int, at time.Time) {
 	task.ScheduleTaskInTx(
 		tx,
 		ReengagementStep,
-		&ReengagementStepArgs{NetworkId: networkId, Episode: episode, Step: step},
+		&ReengagementStepArgs{NetworkId: networkId, Episode: episode, Step: step, Deferrals: deferrals},
 		clientSession,
 		task.RunOnce("reengagement_step", networkId, episode, step),
 		task.RunAt(at),
@@ -380,16 +385,14 @@ func ReengagementStep(args *ReengagementStepArgs, clientSession *session.ClientS
 	// since the episode opened
 	reader := reengagementMailReader(ctx, row)
 	if decision.Action == reengagement.ActionSend || decision.Action == reengagement.ActionVirtual {
-		// one campaign email a week across both programs, for both arms
-		if last := model.LastCampaignSendAt(ctx, row.NetworkId); last != nil {
-			if earliest := last.Add(time.Duration(s.MinGapDays) * day); now.Before(earliest) {
-				at := reengagement.SendAtZone(earliest, 0, reader.SendZone, s, now)
-				reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "deferred").Inc()
-				server.Tx(ctx, func(tx server.PgTx) {
-					model.AdvanceNetworkReengagementInTx(tx, ctx, row.NetworkId, args.Step, nil, args.Step, &at, now)
-				})
-				return &ReengagementStepResult{Action: reengagement.ActionSkip, NextStep: args.Step, NextSendAt: &at}, nil
-			}
+		// one campaign email a week across both programs, for both arms: the
+		// step runs again once the gap after the last one has ended
+		if at, deferred := reengagement.GapDeferral(model.LastCampaignSendAt(ctx, row.NetworkId), args.Deferrals, reader.SendZone, s, now); deferred {
+			reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "deferred").Inc()
+			server.Tx(ctx, func(tx server.PgTx) {
+				model.AdvanceNetworkReengagementInTx(tx, ctx, row.NetworkId, args.Step, nil, args.Step, &at, now)
+			})
+			return &ReengagementStepResult{Action: reengagement.ActionSkip, NextStep: args.Step, NextSendAt: &at, Deferrals: args.Deferrals + 1}, nil
 		}
 	}
 
@@ -433,10 +436,10 @@ func ReengagementStep(args *ReengagementStepArgs, clientSession *session.ClientS
 }
 
 // ReengagementStepPost schedules the next step in the task's completion
-// transaction.
+// transaction, or the deferred step again under its own run-once key.
 func ReengagementStepPost(args *ReengagementStepArgs, result *ReengagementStepResult, clientSession *session.ClientSession, tx server.PgTx) error {
 	if result != nil && result.NextStep != "" && result.NextSendAt != nil {
-		scheduleReengagementStepInTx(tx, clientSession, args.NetworkId, args.Episode, result.NextStep, *result.NextSendAt)
+		scheduleReengagementStepInTx(tx, clientSession, args.NetworkId, args.Episode, result.NextStep, result.Deferrals, *result.NextSendAt)
 	}
 	return nil
 }
