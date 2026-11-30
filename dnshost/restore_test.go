@@ -4,15 +4,20 @@ package dnshost
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
-
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecarhost"
 )
 
 // sidecartest.RunDnsRestoreStoreSuite on Postgres (D-TEST-2): labels through dns_label, open cases
@@ -58,5 +63,90 @@ func TestRestoreStoreRunsItsSuite(t *testing.T) {
 				return count, nil
 			},
 		})
+	})
+}
+
+// A sidecar.Logger that ends a run once the step logs that its restore transaction committed, so a test stops
+// the step there with no clock: what follows is the wait for NS that never serve.
+type restoreCancelLogger struct {
+	cancel context.CancelFunc
+}
+
+func (self *restoreCancelLogger) Info(args ...any) {}
+
+func (self *restoreCancelLogger) Infof(format string, args ...any) {
+	if strings.Contains(fmt.Sprintf(format, args...), "lands at serial") {
+		self.cancel()
+	}
+}
+
+func (self *restoreCancelLogger) Warningf(format string, args ...any) {}
+
+func (self *restoreCancelLogger) Errorf(format string, args ...any) {}
+
+func (self *restoreCancelLogger) V(level int32) sidecar.Verbose {
+	return sidecar.NewNoopLogger().V(level)
+}
+
+// NewRestoreStep reads every block's report from the store's own Redis (owner decision 808; QD-1458's sixth
+// answer), and no SOA at the glue: an NS no block reports behind is stopped, and the restore lands above every
+// block's served serial, one behind no NS the furthest ahead.
+func TestNewRestoreStepReadsEveryBlocksReport(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		server.Testing_EnableKeyspaceNotifications(ctx)
+		redis := sidecarhost.NewRedis(nil)
+		store, err := NewStore(redis)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		root := edgeReportsTestRoot()
+		settings, err := dnsservice.LoadDnsSettings([]byte(`roots: [` + strings.TrimSuffix(root, ".") + `]
+ns: [ns1, ns2]
+signatures_per_second: 500
+rrl: {responses_per_second: 20}
+tcp: {connections_per_source: 8}
+root_records:
+  ` + strings.TrimSuffix(root, ".") + `: {glue: {ns1: [192.0.2.53], ns2: [198.51.100.53]}}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reports, err := NewEdgeReports(redis)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keep := time.Duration(settings.Api.EdgeReportKeepSeconds) * time.Second
+		for _, entry := range []*dnsservice.DnsEdgeReport{
+			{Format: dnsservice.DnsFormat, Host: "edge-b", Block: "g1", Ns: []string{"ns2"}, ServedSerial: 4000, ReportTime: server.NowUtc()},
+			{Format: dnsservice.DnsFormat, Host: "edge-c", Block: "g1", ServedSerial: 5000, ReportTime: server.NowUtc()},
+		} {
+			if err := reports.RecordEdgeReport(ctx, root, entry, keep); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		step, err := NewRestoreStep(store, settings, nil, &restoreCancelLogger{cancel: cancel})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := step.SetRestoring(ctx, root, true); err != nil {
+			t.Fatal(err)
+		}
+		progress, err := step.Run(runCtx, root, sidecar.NewId())
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the run ended with %v", err)
+		}
+		if want := 5000 + dnsservice.DnsRestoreSerialJump; progress.RestoreSerial != want {
+			t.Errorf("restore serial %d, want %d", progress.RestoreSerial, want)
+		}
+		if !slices.Equal(progress.StoppedNs, []string{"ns1"}) {
+			t.Errorf("stopped %v, want ns1, which no block reports behind", progress.StoppedNs)
+		}
+		if stopped, err := model.GetStoppedDnsNameServers(ctx, root); err != nil || !slices.Equal(stopped, []string{"ns1"}) {
+			t.Errorf("dns_ns holds %v stopped: %v", stopped, err)
+		}
 	})
 }
