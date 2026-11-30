@@ -1459,6 +1459,9 @@ type ProxyDevice struct {
 	// The throughput share of a unique-exit proxy (proxy_unique_exit.go); nil
 	// for every other device. Set once at construction.
 	uniqueExitShare *uniqueExitShare
+	// The fail-closed gate of a strict unique-exit proxy (proxy_unique_exit.go);
+	// nil for every other device. Set once at construction.
+	uniqueExitGate *uniqueExitGate
 
 	// How the manager opened the device, and its setup-time observations
 	// (setup_metrics.go).
@@ -1520,6 +1523,10 @@ func NewProxyDevice(
 	// until the device can route, its window clients may take the manager's
 	// reserved registrations (proxy_device_route_priority.go)
 	localControl.SetRoutable(proxyDeviceRoutable(&activityDevice))
+	// a residential-locked proxy (model/proxy_exit_class_model.go): every
+	// discovery the device makes requires the class, set before the device
+	// exists, so its first window already draws under the lock
+	localControl.SetExitClass(proxyDeviceConfig.ExitClass)
 	deviceLocal, err := sdk.NewPlatformDeviceLocal(
 		nil,
 		networkSpace,
@@ -1653,7 +1660,7 @@ func NewProxyDevice(
 			providerClientId := server.RequireIdFromBytes(initialDeviceState.Location.ConnectLocationId.ClientId.Bytes())
 			initialProviderClientId = &providerClientId
 		}
-		proxyDevice.startUniqueExit(networkSpace.GetApiUrl(), initialProviderClientId)
+		proxyDevice.startUniqueExit(networkSpace.GetApiUrl(), initialProviderClientId, proxyDeviceConfig.UniqueExitStrict)
 	}
 
 	// the manager logs each construction's one line, with its caller
@@ -2275,12 +2282,18 @@ func (self *ProxyDevice) Tun() *connect.Tun {
 // are independently selected by destination address in Run, so starting a Tun
 // connection must not detach or interrupt an active WireGuard peer.
 func (self *ProxyDevice) DialContext(ctx context.Context, network string, addr string) (net.Conn, error) {
+	// a strict unique-exit proxy whose exit is not confirmed opens nothing:
+	// the request fails rather than leave through another address
+	if self.uniqueExitGate.isClosed() {
+		return nil, errUniqueExitGateClosed
+	}
 	conn, err := self.dialTun(ctx, network, addr)
 	if err != nil || self.uniqueExitShare == nil {
 		return conn, err
 	}
-	// a unique-exit proxy's connections are paced to its throughput share
-	return &uniqueExitShareConn{Conn: conn, ctx: self.ctx, share: self.uniqueExitShare}, nil
+	// a unique-exit proxy's connections are paced to its throughput share, and
+	// a strict one's end when its gate closes
+	return &uniqueExitShareConn{Conn: conn, ctx: self.ctx, share: self.uniqueExitShare, gate: self.uniqueExitGate}, nil
 }
 
 func (self *ProxyDevice) dialTun(ctx context.Context, network string, addr string) (net.Conn, error) {

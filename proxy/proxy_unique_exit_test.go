@@ -142,6 +142,8 @@ type testUniqueExitSource struct {
 	confirms  [][]byte
 	failings  []string
 	confirmed []server.Id
+	// what a confirm answers; empty answers match
+	outcome string
 }
 
 func (self *testUniqueExitSource) GetProxyExitForDevice(ctx context.Context, proxyClientId server.Id) *model.ProxyExitForDevice {
@@ -159,6 +161,9 @@ func (self *testUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyCli
 	defer self.mutex.Unlock()
 	self.confirms = append(self.confirms, observedKey)
 	self.confirmed = append(self.confirmed, assignmentId)
+	if self.outcome != "" {
+		return self.outcome
+	}
 	return model.ProxyExitConfirmMatch
 }
 

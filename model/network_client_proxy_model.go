@@ -204,6 +204,15 @@ type ProxyDeviceConfig struct {
 	// (proxy_unique_exit_model.go): its device follows the proxy's exit
 	// assignment and confirms it through its own tunnel.
 	UniqueExit bool `json:"unique_exit,omitempty"`
+	// UniqueExitStrict marks a unique-exit proxy in strict mode: its device
+	// starts with its gate closed and carries traffic only while its last
+	// confirm matched the pinned address (proxy/proxy_unique_exit.go).
+	UniqueExitStrict bool `json:"unique_exit_strict,omitempty"`
+	// ExitClass is the class every exit of the proxy must have
+	// (proxy_exit_class_model.go): its device's local authority sets it on
+	// every discovery the device makes, so no window of the proxy can draw an
+	// exit outside it. Empty for any.
+	ExitClass string `json:"exit_class,omitempty"`
 }
 
 type ProxyDeviceState struct {

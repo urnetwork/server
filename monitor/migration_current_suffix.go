@@ -1135,6 +1135,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the re-engagement results' decision metrics, reactivation_14d and
 	// trial_to_paid_35d, versioned by its position
 	[]snMainnetMigrationContract{reengagementResultsDecisionMetricsMigrationContract},
+	// the residential exit lock's egress class and unique-exit class columns,
+	// each versioned by its position
+	proxyResidentialLockMigrationContracts,
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

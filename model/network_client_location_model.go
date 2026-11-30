@@ -5254,6 +5254,17 @@ type FindProviders2Args struct {
 	// no overflow and no new fields. Present is selector mode
 	// (findProviders2WithSelect).
 	Select *FindProviders2Select `json:"select,omitempty"`
+	// ExitClass "residential" keeps only providers the residential lock
+	// admits (proxy_exit_class_model.go) in every draw of the request, named
+	// providers, Speed and Online borrowing included: a residential egress
+	// class observed within ResidentialExitSettings.ClassMaxAge, and a
+	// connection without an ARIN risk or non-Quality flag. Empty keeps the
+	// class-blind answer; any other value is refused with a 400. A
+	// residential-locked hosted proxy's device has it set by the platform on
+	// every discovery it makes (localclient.Authority.SetExitClass); over http
+	// it is a UR Pro feature, answered for the caller of the request's
+	// credential (FindProviders2ExitClassRefusal).
+	ExitClass string `json:"exit_class,omitempty"`
 }
 
 // The selectors of a selector-mode request (FP2-PROTOCOL.md §5.1), and the
@@ -5290,6 +5301,19 @@ type FindProviders2Result struct {
 	// filled (FP2-PROTOCOL.md §5.2). A client that finds no echo is talking
 	// to a server without selector mode. Absent in legacy mode.
 	Select *FindProviders2Select `json:"select,omitempty"`
+	// A refused request, answered with HTTP 200 and no providers, as
+	// auth-client answers its refusals. Only the api's http route sets it, for
+	// `exit_class` from a caller that is not on UR Pro
+	// (FindProviders2ExitClassRefusal). Absent otherwise.
+	Error *FindProviders2Error `json:"error,omitempty"`
+}
+
+// A refused find-providers2 request, in auth-client's refusal shape
+// (AuthNetworkClientError): the flag a client acts on, and a message.
+type FindProviders2Error struct {
+	// the request asked for a UR Pro feature and its caller is not on UR Pro
+	UpgradeRequired bool   `json:"upgrade_required,omitempty"`
+	Message         string `json:"message"`
 }
 
 // A provider's capability labels (FP2-PROTOCOL.md §3.1, §4.3), on every
@@ -6702,6 +6726,12 @@ func FindProviders2(
 ) (*FindProviders2Result, error) {
 	requestTime := server.NowUtc()
 	recordFindProviders2PostQuantumRequest(findProviders2)
+	// an exit class this server cannot enforce is refused before any read, in
+	// either mode: it must never widen to every exit. Over http it is a 400
+	// that names the accepted value.
+	if err := ValidateExitClass(findProviders2.ExitClass); err != nil {
+		return nil, fmt.Errorf("400 %w", err)
+	}
 	// a request that names capabilities is selector mode (FP2-PROTOCOL.md
 	// §6.2); every other request is answered below exactly as before
 	if findProviders2.Select != nil {
@@ -7062,6 +7092,13 @@ func FindProviders2(
 						exclusionReadClientIds[clientId] = true
 						return true
 					})
+				}
+				// A residential-locked request's candidates the lock does not
+				// admit leave every draw the same way, read once
+				// (proxy_exit_class_model.go).
+				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, incapableClientIds, exclusionReadClientIds, requestTime)
+				if err != nil {
+					return err
 				}
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
@@ -7814,6 +7851,12 @@ func FindProviders2(
 					hardExcludedClientIds[clientId] = true
 				}
 			}
+		}
+		// a named provider the residential lock does not admit is not
+		// answered to a residential-locked request, as in discovery: a pinned
+		// exit that is no longer residential gets no route
+		if _, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, slices.Clone(specClientIds), hardExcludedClientIds, nil, requestTime); err != nil {
+			return nil, err
 		}
 		appendSpecProviders(hardExcludedClientIds)
 	}
