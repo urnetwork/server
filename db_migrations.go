@@ -11978,6 +11978,15 @@ var migrations = []any{
 
 	newSqlMigration(competitionEpochThreeFinaleSql),
 	newSqlMigration(competitionEpochThreeFinaleReviewMigration()),
+
+	// The residential exit lock (db_proxy_residential_lock_schema.go,
+	// HOSTED-PROXY-RESIDENTIAL-LOCK.md): the class of each provider's probed
+	// egress address beside its keyed hash, and the class a unique-exit proxy
+	// requires. Columns with constant defaults under a two-second lock bound;
+	// nothing is rewritten, and the running release never reads them. Apply
+	// before or after the deploy.
+	newSqlMigration(proxyResidentialLockEgressClassColumnsSql),
+	newSqlMigration(proxyResidentialLockUniqueExitClassColumnSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

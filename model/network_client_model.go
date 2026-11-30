@@ -234,8 +234,21 @@ type ProxyConfig struct {
 	// name one provider.
 	UniqueExit bool `json:"unique_exit,omitempty"`
 	// UniqueExitReplace is "auto" (the default: a failed exit is replaced by a
-	// new unique one) or "manual" (the exit is held until rotate-exit).
+	// new unique one), "manual" (the exit is held until rotate-exit) or
+	// "strict" (manual, and the device carries traffic only while its exit
+	// answers from the address it was pinned to:
+	// HOSTED-PROXY-RESIDENTIAL-LOCK.md).
 	UniqueExitReplace string `json:"unique_exit_replace,omitempty"`
+
+	// ExitClass "residential" limits the proxy's exits to providers whose
+	// egress and connection addresses our ARIN classification places on a
+	// consumer access ISP (proxy_exit_class_model.go). Pro only. Empty allows
+	// any exit, as before.
+	ExitClass string `json:"exit_class,omitempty"`
+	// ExitLocationIds, with UniqueExit, draws the exit from any of these
+	// countries, regions or cities in place of the device location: a set of
+	// states, for example. At most UniqueExitSettings.MaxExitLocationIds.
+	ExitLocationIds []server.Id `json:"exit_location_ids,omitempty"`
 }
 
 type ExtendedProxyDeviceState struct {
@@ -265,8 +278,12 @@ type AuthNetworkClientError struct {
 	// a unique-exit create found no exit the network could take in the
 	// location. Nothing was created, and neither the proxy cap nor the create
 	// rate was spent.
-	NoUniqueSupply bool   `json:"no_unique_supply,omitempty"`
-	Message        string `json:"message"`
+	NoUniqueSupply bool `json:"no_unique_supply,omitempty"`
+	// a residential-locked create (exit_class) without unique_exit found no
+	// residential exit in the location. Nothing was created, and neither the
+	// proxy cap nor the create rate was spent.
+	NoResidentialSupply bool   `json:"no_residential_supply,omitempty"`
+	Message             string `json:"message"`
 }
 
 type ProxyConfigResult struct {
@@ -533,6 +550,14 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// and an exit the network can take. A refusal here spends neither the
 		// network's proxy cap nor its create rate.
 		var uniqueExitPlan *uniqueExitCreatePlan
+		if authClient.ProxyConfig != nil && !authClient.ProxyConfig.UniqueExit {
+			// a residential lock without a unique exit is decided the same way,
+			// before the create is counted (proxy_exit_class_model.go)
+			if refusal := planExitClassCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState); refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+		}
 		if authClient.ProxyConfig != nil && authClient.ProxyConfig.UniqueExit {
 			plan, refusal := planUniqueExitCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState)
 			if refusal != nil {
@@ -777,7 +802,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					server.NowUtc(),
 				)
 				if uniqueExitAssignment == nil {
-					authClientResult = &AuthNetworkClientResult{Error: uniqueExitNoSupplyError()}
+					authClientResult = &AuthNetworkClientResult{Error: uniqueExitNoSupplyError(uniqueExitPlan.exitClass)}
 					return
 				}
 				insertProxyUniqueExitInTx(
@@ -787,6 +812,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					clientSession.ByJwt.NetworkId,
 					uniqueExitPlan.replaceMode,
 					uniqueExitPlan.specs,
+					uniqueExitPlan.exitClass,
 					server.NowUtc(),
 				)
 				pinnedState := *proxyInitialDeviceState
@@ -1040,6 +1066,10 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					LockSubnets:        proxyLockSubnets,
 					InitialDeviceState: proxyCreateDeviceState,
 					UniqueExit:         uniqueExitAssignment != nil,
+					UniqueExitStrict:   uniqueExitAssignment != nil && uniqueExitPlan.replaceMode == UniqueExitReplaceStrict,
+					// validated by the plans above; the proxy's device sets it
+					// on every discovery it makes
+					ExitClass: authClient.ProxyConfig.ExitClass,
 				}
 				var err error
 				proxyDeviceConfigJson, err = createProxyDeviceConfigInTx(clientSession.Ctx, tx, proxyDeviceConfig)
@@ -1087,6 +1117,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 						clientSession.Ctx,
 						uniqueExitAssignment,
 						uniqueExitPlan.replaceMode,
+						uniqueExitPlan.exitClass,
 					)
 				}
 			}

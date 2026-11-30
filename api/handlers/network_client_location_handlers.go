@@ -37,7 +37,24 @@ func NetworkFindProviders(w http.ResponseWriter, r *http.Request) {
 }
 
 func NetworkFindProviders2(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputNoAuth(model.FindProviders2, w, r)
+	router.WrapWithInputNoAuth(findProviders2WithExitClassGate(model.FindProviders2), w, r)
+}
+
+// find, with `exit_class` refused to a caller that is not on UR Pro
+// (model.FindProviders2ExitClassAllowed): over http the residential lock is a
+// Pro feature. Hosted devices discover in process (localclient), where the
+// proxy's own lock sets the field, and never pass through here.
+func findProviders2WithExitClassGate(
+	find func(*model.FindProviders2Args, *session.ClientSession) (*model.FindProviders2Result, error),
+) func(*model.FindProviders2Args, *session.ClientSession) (*model.FindProviders2Result, error) {
+	return func(args *model.FindProviders2Args, clientSession *session.ClientSession) (*model.FindProviders2Result, error) {
+		if args != nil && args.ExitClass != "" {
+			if err := model.FindProviders2ExitClassAllowed(clientSession); err != nil {
+				return nil, err
+			}
+		}
+		return find(args, clientSession)
+	}
 }
 
 // Bind the router-owned appearance counter without replacing the HTTP
@@ -55,7 +72,7 @@ func NetworkFindProviders2WithAppearances(appearances *model.ProviderAppearances
 // over http see the override: hosted devices discover in process
 // (localclient), without it.
 func NetworkFindProviders2WithOwners(appearances *model.ProviderAppearances, windowStrictHandover *controller.WindowStrictHandoverControl) http.HandlerFunc {
-	findProviders2 := findProviders2WithWindowStrictHandover(model.FindProviders2, windowStrictHandover)
+	findProviders2 := findProviders2WithWindowStrictHandover(findProviders2WithExitClassGate(model.FindProviders2), windowStrictHandover)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if appearances != nil {
 			r = r.WithContext(model.WithProviderAppearances(r.Context(), appearances))

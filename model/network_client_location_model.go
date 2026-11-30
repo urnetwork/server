@@ -5254,6 +5254,16 @@ type FindProviders2Args struct {
 	// no overflow and no new fields. Present is selector mode
 	// (findProviders2WithSelect).
 	Select *FindProviders2Select `json:"select,omitempty"`
+	// ExitClass "residential" keeps only providers the residential lock
+	// admits (proxy_exit_class_model.go) in every draw of the request, named
+	// providers, Speed and Online borrowing included: a residential egress
+	// class observed within ResidentialExitSettings.ClassMaxAge, and a
+	// connection without an ARIN risk or non-Quality flag. Empty keeps the
+	// class-blind answer; any other value is refused. A residential-locked
+	// hosted proxy's device has it set by the platform on every discovery it
+	// makes (localclient.Authority.SetExitClass); over http it is a UR Pro
+	// feature (FindProviders2ExitClassAllowed).
+	ExitClass string `json:"exit_class,omitempty"`
 }
 
 // The selectors of a selector-mode request (FP2-PROTOCOL.md §5.1), and the
@@ -6702,6 +6712,11 @@ func FindProviders2(
 ) (*FindProviders2Result, error) {
 	requestTime := server.NowUtc()
 	recordFindProviders2PostQuantumRequest(findProviders2)
+	// an exit class this server cannot enforce is refused before any read, in
+	// either mode: it must never widen to every exit
+	if err := ValidateExitClass(findProviders2.ExitClass); err != nil {
+		return nil, err
+	}
 	// a request that names capabilities is selector mode (FP2-PROTOCOL.md
 	// §6.2); every other request is answered below exactly as before
 	if findProviders2.Select != nil {
@@ -7062,6 +7077,13 @@ func FindProviders2(
 						exclusionReadClientIds[clientId] = true
 						return true
 					})
+				}
+				// A residential-locked request's candidates the lock does not
+				// admit leave every draw the same way, read once
+				// (proxy_exit_class_model.go).
+				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, incapableClientIds, exclusionReadClientIds, requestTime)
+				if err != nil {
+					return err
 				}
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
@@ -7814,6 +7836,12 @@ func FindProviders2(
 					hardExcludedClientIds[clientId] = true
 				}
 			}
+		}
+		// a named provider the residential lock does not admit is not
+		// answered to a residential-locked request, as in discovery: a pinned
+		// exit that is no longer residential gets no route
+		if _, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, slices.Clone(specClientIds), hardExcludedClientIds, nil, requestTime); err != nil {
+			return nil, err
 		}
 		appendSpecProviders(hardExcludedClientIds)
 	}
