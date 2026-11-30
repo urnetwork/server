@@ -51,7 +51,7 @@ import (
 // while it is unset epoch 8's provider rows refuse to build
 // (ErrStEpoch8LateBindingValidatorReleaseBlockUnset): a payout never runs on
 // a guessed boundary. A one-line commit sets it once the release is live.
-const StEpoch8LateBindingValidatorReleaseBlock uint64 = 0
+const StEpoch8LateBindingValidatorReleaseBlock uint64 = 9_617_575
 
 // ErrStEpoch8LateBindingValidatorReleaseBlockUnset refuses epoch 8's provider
 // rows on the SN25 mainnet coordinator while
