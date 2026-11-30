@@ -328,8 +328,13 @@ proxy:
     the proxy's replies leave by its own.
   - **Cover the wildcard in `--host`.** `warpctl dns sync main --host=<edge>` selects names that
     start with `<edge>.`, but not the `*.<edge>.` wildcard (`warp/warpctl/dns.go:143`). Add it.
-- **Certificates.** Issue certificates for the edges' names the same way crisp's and fireside's are
-  issued. The proxy loads them from the vault (`server/tls.go`).
+- **Certificates.**
+  - Every front, nginx and lb_alt alike, serves every top-level expose alias
+    (`ServicesConfig.Hostnames`). So an alias's certificate must be on every edge before the alias
+    is added; without it, the front's config does not render.
+  - `warpctl certs issue main --names=...` issues just the new names into
+    `vault/all/tls.pending/<date>/`. The next vault deploy merges them into the hosts' `tls`.
+  - The proxy loads them from the vault (`server/tls.go`).
 - **proxy.yml.**
   - Add the edge to `hosts`, with each block's ports. Do this last: it's what sends new clients to
     the edge.
@@ -403,24 +408,36 @@ proxy:
 2. **5-8** (edge-3, edge-4). Its first convergence: review the `--check`, then apply. This is needed
    before edge-3 and edge-4 take the proxy.
 3. **edge-0's and edge-1's routers (5-2 to 5-7),** following the plan in VYOS.md §4.
-   - First, the upstream routes each router's /56 (`warpctl vyos list-gateway-routes main` prints the
-     requests). Confirm each route works before that router's cutover.
-   - Then, one router at a time:
+   - The owner chose (2026-11-30) not to wait for the upstream to route each router's /56
+     (`warpctl vyos list-gateway-routes main` prints the requests). Behind each migrated router,
+     IPv6 stays down until its /56 routes, and DNS publishes no AAAA for it meanwhile.
+   - One router at a time:
      1. Drain its interface from the lb set (DNS weight 0).
-     2. In services.yml, give the interface its `router`, its `router_interface` and its new IPv6.
+     2. In services.yml, give the interface its `router` and `router_interface`, and drop its `ipv6`
+        until the /56 routes.
      3. Cut over the host and the router together:
-        - the edge's netplan gives the interface the public IPv4 the router holds today;
-        - run-routers.sh moves the router to its declared WAN address, after which it only
+        - The interface's netplan, `xops/main/ansible/host_files/<host>/netplan/0-by.yaml`, moves
+          from `dhcp4: true` (a private address on the router's bridge) to the public IPv4 the
+          router holds today. It gets a default route via the block's gateway at metric 100, as
+          edge-3's file has. The management interface is untouched.
+        - run-routers.sh moves the router to its declared WAN address. From then on it only
           proxy-arps and routes for the host.
-     4. Republish the host with `dns sync --host`. The IPv4 stays the same; the IPv6 changes.
+     4. Republish the host with `dns sync --host`. The IPv4 stays the same, and the interface's AAAA
+        sets are deleted: `--host` deletes a host's AAAA sets wherever the derivation keeps the A.
      5. Confirm that the lb unit's routing and lb_alt's split follow the interface's new addresses.
      6. Restore the weight.
+   - Once a router's /56 routes, give the interface back its `ipv6` (its SLAAC address in the port
+     /64) and republish with `--host`.
    - Once all six run the generated config, the upstream retires the old /64 routes.
+   - 5-5's spare ports carry the WAN attachments without an address. The protected-path guard now
+     ignores such a port, since it cannot carry the management path.
 4. **5-9** (crisp, fireside). After the proxy has left them, or earlier if the owner prefers. crisp
    and fireside keep running grafana.
 5. **5-1, last.** It carries the LAN under every edge and the data hosts.
-   1. Roll a resolver config to every host that names both the current and the new LAN IPv6
-      resolver, or IPv4 only.
+   1. Roll a resolver config (`xops/main/ansible/host_files/<host>/resolved/resolved.conf`) to
+      every host that names both the new and the current LAN IPv6 resolver. Trim the old address
+      after 5-1 converges (owner, 2026-11-30). LAN IPv6 is down until the LAN router's /56 routes,
+      which the owner accepted.
    2. Refresh `lan_hosts` with `--update-settings`, and review it.
    3. Confirm that the inbound rules the migration removes are unused.
    4. Converge it in a window with out-of-band access.
@@ -498,16 +515,24 @@ proxy:
 - **Edge capacity.** The proxy shares CPU with connect. The memory caps leave most of each edge's
   free memory untouched.
 
-## 8. Decisions for the owner
+## 8. Decisions (owner, 2026-11-30)
 
-1. Approach C: the proxy beside lb_alt, on one interface per edge.
-2. The interface on each edge (section 3.3).
-3. Edge sizing: a 28 GiB cap and a 24 GiB Go limit per block, ten blocks.
-4. Whether crisp and fireside keep the proxy or retire, and when.
-5. Router order and windows, including 5-1's renumbering and its ssh change.
-6. The real test commit on 5-a for the firewall-group fix.
-7. The upstream route requests for 5-2 to 5-7, and the cutover windows for edge-0's and edge-1's
-   addresses.
+1. **Approach:** approach C, implemented: the proxy beside lb_alt, on one interface per edge.
+2. **Interfaces:** edge-0 eno4np3 and edge-1 eno2np1, their high-capacity links; edge-3 eno1np0,
+   edge-4 eno3np2, edge-7 eno2np1.
+3. **Edge sizing:** a 28 GiB cap and a 24 GiB Go limit per block, ten blocks.
+4. **crisp and fireside:** they retire as proxy hosts once the edges are stable. They keep grafana.
+5. **Routers:**
+   - 5-8, then 5-9, converge first, each in a coordinator window.
+   - 5-1 and the legacy routers do not wait for the upstream's /56 routes. Their IPv6 is down until
+     the routes arrive, and route53's AAAA sets stay accurate meanwhile.
+6. **The 5-a test commit:** done; it proved the firewall-group fix.
+7. **Edge names:** `<edge>.bringyour.com` and `*.<edge>.bringyour.com`, whose wildcard carries the
+   signed proxy id. No ur.network names.
+8. **edge-7's connect supervisors:** they restart onto the new warpctl, one at a time, before the
+   proxy is placed there.
+9. **5-1 resolvers:** both addresses during the move, then trim.
+10. **5-5:** the guard ignores live WAN-attached ports that have no address.
 
 ## 9. Not in scope
 
@@ -518,11 +543,6 @@ proxy:
 
 ## 10. Open items
 
-- What the lb_alt route file does with top-level `expose_aliases`. crisp's and fireside's are on
-  hosts with no front; the edges' would be on hosts with one.
-- How crisp's and fireside's proxy certificates are issued and renewed.
-- Where `*.crisp.ur.network` is published (warpctl leaves that name alone), and whether the edges
-  need the same.
 - Whether the edge playbook removes units of a service no longer placed on a host.
 - What happens to existing WireGuard clients (`proxy_client` rows keyed by `proxy_host` and `block`)
   when their host leaves `proxy.yml` (`server/model/network_client_hosted_proxy_reap.go`).
