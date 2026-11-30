@@ -58,7 +58,11 @@ func TestClientEventsRecordTheWelcomeOfferDecisionOncePerSurface(t *testing.T) {
 					t.Fatal(err)
 				}
 				if result.Accepted != len(events) || len(result.Rejected) != 0 {
-					t.Fatalf("%s: accepted %d of %d, rejected %+v", name, result.Accepted, len(events), result.Rejected)
+					refusals := []string{}
+					for _, rejection := range result.Rejected {
+						refusals = append(refusals, rejection.Message)
+					}
+					t.Fatalf("%s: accepted %d of %d, rejected %q", name, result.Accepted, len(events), refusals)
 				}
 			}
 			// the decision twice in one batch, again in a later batch (the
