@@ -36,6 +36,37 @@ const (
 	EventSignupOptoutChanged     = "signup.optout_changed"
 )
 
+// The apps' in-app re-engagement events (mmm/reengagement/PLAN.md "IN THE
+// APP"; the sdk's ReengageInApp sends them). The controller stamps each with
+// the reminder test's assignment (ExperimentSurfaceReengageReminder), and
+// routes reengage.reason.submitted as an R2 answer.
+const (
+	// a connection (re)scheduled the local reminders, in either arm, at most
+	// once per connection day: the clock the reminder test reads on
+	EventReengageReminderScheduled = "reengage.reminder.scheduled"
+	// the app opened from a reminder
+	EventReengageReminderOpened = "reengage.reminder.opened"
+	// the Settings switch for the reminders changed
+	EventReengageReminderSettingChanged = "reengage.reminder.setting_changed"
+	EventReengageWelcomeBackShown       = "reengage.welcome_back.shown"
+	EventReengageWelcomeBackConnect     = "reengage.welcome_back.connect"
+	EventReengageWelcomeBackDismissed   = "reengage.welcome_back.dismissed"
+	// a "why did you stop" answer from the welcome-back sheet
+	EventReengageReasonSubmitted      = "reengage.reason.submitted"
+	EventReengageAutoConnectShown     = "reengage.auto_connect.shown"
+	EventReengageAutoConnectAccepted  = "reengage.auto_connect.accepted"
+	EventReengageAutoConnectDismissed = "reengage.auto_connect.dismissed"
+)
+
+// ReengagementReasonValues are the R2 answers, which the welcome-back sheet
+// offers too.
+var ReengagementReasonValues = []string{"stopped", "slow", "not_needed", "switched", "other"}
+
+// ReengagementAutoConnectKinds are the auto-connect settings the apps offer:
+// Apple's Connect On Demand, Android's always-on VPN, and launch at sign-in on
+// Windows and Linux.
+var ReengagementAutoConnectKinds = []string{"on_demand", "always_on", "launch_at_startup"}
+
 // Server-written event names (never accepted from a client).
 const (
 	EventLandingClicked = "landing.clicked"
@@ -287,6 +318,49 @@ var eventSpecs = func() map[string]*EventSpec {
 		{Name: EventSignupOptoutChanged, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			"product_updates": propBool(true),
 		}},
+		{Name: EventReengageReminderScheduled, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			// the experiment and arm the device applied; absent before any plan response
+			"experiment": propToken(false),
+			"variant":    propToken(false),
+			// the first reminder still ahead: its quiet days, and how far off it is
+			"day":       propInt(true, 1, 366),
+			"fire_in_s": propInt(true, 0, 366*24*60*60),
+			// the notification permission and the Settings switch
+			"permission": propBool(false),
+			"enabled":    propBool(false),
+			// the "what changed" item it would name; absent for the neutral line
+			"highlight": propToken(false),
+		}},
+		{Name: EventReengageReminderOpened, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"day":       propInt(true, 1, 366),
+			"highlight": propToken(false),
+		}},
+		{Name: EventReengageReminderSettingChanged, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"enabled": propBool(true),
+		}},
+		{Name: EventReengageWelcomeBackShown, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"quiet_days": propInt(false, 0, 100000),
+			"highlights": propInt(false, 0, 100),
+		}},
+		{Name: EventReengageWelcomeBackConnect, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"quiet_days": propInt(false, 0, 100000),
+		}},
+		{Name: EventReengageWelcomeBackDismissed, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"quiet_days": propInt(false, 0, 100000),
+		}},
+		{Name: EventReengageReasonSubmitted, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"reason":  propEnum(true, ReengagementReasonValues...),
+			"surface": propEnum(false, "welcome_back"),
+		}},
+		{Name: EventReengageAutoConnectShown, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"kind": propEnum(true, ReengagementAutoConnectKinds...),
+		}},
+		{Name: EventReengageAutoConnectAccepted, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"kind": propEnum(true, ReengagementAutoConnectKinds...),
+		}},
+		{Name: EventReengageAutoConnectDismissed, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"kind": propEnum(true, ReengagementAutoConnectKinds...),
+		}},
 
 		// server-written
 		{Name: EventLandingClicked, ServerOnly: true, Owner: EventOwnerS1, Props: map[string]*EventPropSpec{
@@ -354,7 +428,7 @@ var eventSpecs = func() map[string]*EventSpec {
 			"flow_step": propEnum(true, ReengagementFlowStepValues...),
 		}},
 		{Name: EventReengageReason, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
-			"reason":    propEnum(true, "stopped", "slow", "not_needed", "switched", "other"),
+			"reason":    propEnum(true, ReengagementReasonValues...),
 			"flow_step": propEnum(true, ReengagementFlowStepValues...),
 		}},
 		{Name: EventReengageKeep, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{

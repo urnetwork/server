@@ -24,6 +24,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
@@ -223,6 +224,11 @@ type SubscriptionBalanceResult struct {
 	WinbackOffer *WinbackOfferResult `json:"winback_offer,omitempty"`
 	// Experiments is the caller's variant per experiment surface.
 	Experiments map[string]*model.ExperimentAssignment `json:"experiments,omitempty"`
+	// ReengageHighlights are the dated "what changed" items, one entry per
+	// platform each reached (reengagement.yml `highlights`), from which the
+	// apps' local reminder and welcome-back sheet name a change since the
+	// device's last connection. Always a list; empty without highlights.
+	ReengageHighlights []*reengagement.AppHighlight `json:"reengage_highlights"`
 
 	// ----- crypto payments (crypto_pay_controller.go) -----
 	// CryptoAssets are the coins that can be paid with now and what each sells
