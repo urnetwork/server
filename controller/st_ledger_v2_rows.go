@@ -47,17 +47,19 @@ func stLedgerV2NewEpochRows(ctx context.Context, epoch uint64) ([]protocol.Ledge
 // default slices. For any other epoch the rows are exactly
 // stLedgerV2NewEpochRows's and the pool and relay are nil. pool is the
 // extender pool's configuration, needed only when the amendment covers the
-// epoch.
+// epoch. The usage is read in the build's checkpointed slices
+// (stLedgerV2BuildSlicing), so a build cut short resumes, and one the
+// precompute prepared reads only what it has not read.
 func stLedgerV2NewAmendedEpochRows(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
-	return stLedgerV2AmendedEpochRows(ctx, epoch, amendment, pool, true, model.StEpochUsageSlices{}, model.DefaultStEpochRelaySettings())
+	return stLedgerV2AmendedEpochRows(ctx, epoch, amendment, pool, true, stLedgerV2BuildSlicing(), model.DefaultStEpochRelaySettings())
 }
 
 // As stLedgerV2NewAmendedEpochRows, retaining the selected wallets'
 // resolutions only when retain is set: a shadow report reads an epoch without
 // recording anything (st_ledger_v2_extender_shadow.go). slicing cuts the read
-// of an epoch the amendment covers into short snapshots
-// (model.GetStEpochAmendedUsageInSlices), to the same totals; its zero value
-// reads the epoch in one snapshot, as a root's build does. relay walks the
+// into short snapshots (model.GetStEpochAmendedUsageInSlices), to the same
+// totals, with checkpoints for a root's build; its zero value reads the epoch
+// in one snapshot. relay walks the
 // epoch's relay bytes with its settings; nil reads none, for a caller that
 // compares rows only.
 func stLedgerV2AmendedEpochRows(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig, retain bool, slicing model.StEpochUsageSlices, relay *model.StEpochRelaySettings) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
