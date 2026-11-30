@@ -541,7 +541,19 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 	if appVersion != "" && !model.IsEventToken(appVersion, 64) {
 		return nil, fmt.Errorf("app_version must be a token of at most 64 characters")
 	}
-	locale := strings.TrimSpace(clientEvent.Locale)
+	// one language: the Windows app sent MRT's Language qualifier, the user's
+	// languages separated by semicolons ("en-US;zh-Hans-CN"), and every event
+	// it sent was refused for it; installed builds send it until they update.
+	// A comma-separated (Accept-Language) list reads the same way, and an Apple
+	// identifier's ICU keywords ("en_US@calendar=japanese") are not its language
+	locale := clientEvent.Locale
+	if i := strings.IndexAny(locale, ";,"); 0 <= i {
+		locale = locale[:i]
+	}
+	if i := strings.IndexByte(locale, '@'); 0 <= i {
+		locale = locale[:i]
+	}
+	locale = strings.TrimSpace(locale)
 	if locale != "" && !model.IsEventToken(locale, 32) {
 		return nil, fmt.Errorf("locale must be a token of at most 32 characters")
 	}

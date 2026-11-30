@@ -136,7 +136,11 @@ var TaskLeaseTimeout = 5 * time.Minute
 // session-scoped advisory lock prevents a live-but-starved worker from losing
 // ownership when that timestamp expires. The lock is held on a direct postgres
 // connection (never transaction-pooled PgBouncer), so PostgreSQL releases it
-// automatically when the worker process/connection dies.
+// automatically when the worker process/connection dies. A worker whose close
+// never reaches the server, such as one cut off by a network stall, leaves the
+// session to TCP keepalive: the direct session's server-side keepalive ends it
+// within server.PgDirectDeadClientBound, inside half of TaskLeaseTimeout, where
+// the operating system's default kept the lock, and the tasks, two hours.
 const taskAdvisoryLockNamespace = uint64(0x75726e7461736b31)
 
 func taskAdvisoryLockKey(taskId server.Id) int64 {

@@ -168,9 +168,12 @@ const (
 type EventPropSpec struct {
 	Kind   EventPropKind
 	Values []string
-	MaxLen int
-	Min    float64
-	Max    float64
+	// Aliases are values a shipped client sends for one of Values (an enum),
+	// stored as that value. Nil for none.
+	Aliases map[string]string
+	MaxLen  int
+	Min     float64
+	Max     float64
 	// Required props must be present
 	Required bool
 }
@@ -196,6 +199,11 @@ func propEnum(required bool, values ...string) *EventPropSpec {
 	return &EventPropSpec{Kind: EventPropEnum, Values: values, Required: required}
 }
 
+// An enum that also takes a shipped client's names for its values (Aliases).
+func propEnumWithAliases(required bool, aliases map[string]string, values ...string) *EventPropSpec {
+	return &EventPropSpec{Kind: EventPropEnum, Values: values, Aliases: aliases, Required: required}
+}
+
 func propInt(required bool, min float64, max float64) *EventPropSpec {
 	return &EventPropSpec{Kind: EventPropInt, Min: min, Max: max, Required: required}
 }
@@ -219,6 +227,11 @@ var (
 	EventOfferSurfaces  = []string{OnboardingOfferSurfaceIntroStep, OnboardingOfferSurfaceFinalScreen, OnboardingOfferSurfaceEmailLink, OnboardingOfferSurfaceAccount}
 	EventDeclineControl = []string{"free_plan_link", "back", "system_dismiss"}
 	EventTiers          = []string{"standard", "regional"}
+	// EventDeclineControlAliases are the decline controls shipped clients send
+	// for one of EventDeclineControl. The Windows and Linux apps' offer page
+	// names its "Continue with the free plan" button continue_free; it is the
+	// free plan link of the other apps.
+	EventDeclineControlAliases = map[string]string{"continue_free": "free_plan_link"}
 )
 
 const maxElapsedMs = 7 * 24 * 60 * 60 * 1000
@@ -284,7 +297,7 @@ var eventSpecs = func() map[string]*EventSpec {
 			"store": propEnum(true, EventStores...),
 		}},
 		{Name: EventOfferDeclined, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
-			"control":    propEnum(true, EventDeclineControl...),
+			"control":    propEnumWithAliases(true, EventDeclineControlAliases, EventDeclineControl...),
 			"elapsed_ms": propInt(false, 0, maxElapsedMs),
 		}},
 		{Name: EventPurchaseStarted, Props: purchaseProps(), Owner: EventOwnerClient},
@@ -570,6 +583,10 @@ func (self *EventPropSpec) normalize(value any) (any, error) {
 			return nil, fmt.Errorf("must be a string")
 		}
 		s = strings.TrimSpace(s)
+		// a shipped client's name for an allowed value is stored as that value
+		if canonical, ok := self.Aliases[s]; ok {
+			s = canonical
+		}
 		for _, allowed := range self.Values {
 			if s == allowed {
 				return s, nil

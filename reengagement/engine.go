@@ -569,11 +569,7 @@ func SendAt(startedAt time.Time, day int, loc *time.Location, s Schedule, now ti
 func SendAtZone(startedAt time.Time, day int, zone onboarding.SendZone, s Schedule, now time.Time) time.Time {
 	s = s.WithDefaults()
 	loc := zone.Loc()
-	w, err := onboarding.ParseSendWindow(s.SendWindow)
-	if err != nil {
-		w = onboarding.DefaultSendWindow
-	}
-	w = zone.Window(w)
+	w := sendWindow(zone, s)
 	local := startedAt.In(loc)
 	anchor := time.Date(local.Year(), local.Month(), local.Day(), s.SendHour, 0, 0, 0, loc)
 	at := onboarding.SendAt(anchor, day, loc, w)
@@ -582,6 +578,75 @@ func SendAtZone(startedAt time.Time, day int, zone onboarding.SendZone, s Schedu
 		at = onboarding.DueSendAt(now, loc, w)
 	}
 	return at
+}
+
+// sendWindow is the schedule's send window as the zone narrows it.
+func sendWindow(zone onboarding.SendZone, s Schedule) onboarding.SendWindow {
+	w, err := onboarding.ParseSendWindow(s.SendWindow)
+	if err != nil {
+		w = onboarding.DefaultSendWindow
+	}
+	return zone.Window(w)
+}
+
+// ----- the one-email-a-week rule -----
+
+// A deferred step runs again no sooner than DeferRetryMin after the run that
+// deferred it, the wait doubling with each deferral in a row up to
+// DeferRetryMax (DeferBackoff).
+const (
+	DeferRetryMin = time.Minute
+	DeferRetryMax = 24 * time.Hour
+)
+
+// DeferBackoff is the least wait after a run that defers a step that was
+// already deferred `deferrals` times in a row: DeferRetryMin, doubling with
+// each deferral, at most DeferRetryMax.
+func DeferBackoff(deferrals int) time.Duration {
+	backoff := DeferRetryMin
+	for i := 0; i < deferrals && backoff < DeferRetryMax; i++ {
+		backoff *= 2
+	}
+	return min(backoff, DeferRetryMax)
+}
+
+// GapDeferral applies the one-email-a-week rule (MinGapDays, across both
+// programs) to a step about to mail at now, after the network's last
+// campaign email at lastSend (nil: none). While the gap runs, the step is
+// deferred, and at is when it runs again: the send hour on the day the gap
+// ends, as SendAtZone places it, or the gap's end when that is later, moved
+// to the window's next opening while the window is closed. The step then
+// runs again once, after the gap. at is also never sooner than
+// DeferBackoff(deferrals) after now, so a step that keeps finding the gap
+// running backs off. And it is never later than the window's first opening
+// one gap after now, so a last send stamped ahead of the clock cannot hold
+// the step for longer.
+//
+// The deferral took SendAtZone's placement alone. That lands inside the gap
+// whenever the gap ends later in the day than the send hour: on the gap's
+// last day the placement is the next window edge, a minute on, so the step
+// ran every minute until the gap ended.
+func GapDeferral(lastSend *time.Time, deferrals int, zone onboarding.SendZone, s Schedule, now time.Time) (at time.Time, deferred bool) {
+	if lastSend == nil {
+		return time.Time{}, false
+	}
+	s = s.WithDefaults()
+	gap := time.Duration(s.MinGapDays) * 24 * time.Hour
+	earliest := lastSend.Add(gap)
+	if !now.Before(earliest) {
+		return time.Time{}, false
+	}
+	at = SendAtZone(earliest, 0, zone, s, now)
+	if at.Before(earliest) {
+		at = earliest
+	}
+	if floor := now.Add(DeferBackoff(deferrals)); at.Before(floor) {
+		at = floor
+	}
+	if ceiling := now.Add(gap); ceiling.Before(at) {
+		at = ceiling
+	}
+	return sendWindow(zone, s).NextOpen(at, zone.Loc()), true
 }
 
 // ----- params -----
