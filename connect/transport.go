@@ -23,7 +23,7 @@ import (
 	"sync/atomic"
 
 	"github.com/gorilla/websocket"
-	quic "github.com/quic-go/quic-go"
+	quic "github.com/urnetwork/quic-go"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/urnetwork/glog"

@@ -11,9 +11,9 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/http3"
 	connectcore "github.com/urnetwork/connect"
+	"github.com/urnetwork/quic-go"
+	"github.com/urnetwork/quic-go/http3"
 )
 
 var errPublicUdpBudget = errors.New("public UDP wire budget exhausted")

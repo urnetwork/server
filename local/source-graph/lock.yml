@@ -11,6 +11,11 @@ siblings:
   - repository: urnetwork/connect
     path: connect
     ref: bf5db9ebff77efa5479088607dbd1c3a965c61b5
+  # URnetwork's quic-go, its own module: connect and the server import
+  # github.com/urnetwork/quic-go from this sibling (QD-1462).
+  - repository: urnetwork/quic-go
+    path: quic-go
+    ref: dea870c3e5e6f20e98f0ff2ba38c06d877d1e521
   # Server and the SDK require this module, and server its nested smtpproof
   # module from the same revision. Build's sidecar gitlink pins this commit too.
   - repository: urnetwork/sidecar

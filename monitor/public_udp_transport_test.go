@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/quic-go/quic-go"
 	connectcore "github.com/urnetwork/connect"
+	"github.com/urnetwork/quic-go"
 )
 
 type publicUdpTestPacket struct {
