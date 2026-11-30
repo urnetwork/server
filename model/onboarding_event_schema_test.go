@@ -91,8 +91,9 @@ func TestValidateClientEvent(t *testing.T) {
 
 func TestEventSchemaLists(t *testing.T) {
 	clientNames := ClientEventNames()
-	// 15 onboarding events and the apps' 10 in-app re-engagement events
-	connect.AssertEqual(t, 25, len(clientNames))
+	// 15 onboarding events, the apps' 10 in-app re-engagement events and the
+	// 3 product-updates prompt events
+	connect.AssertEqual(t, 28, len(clientNames))
 	for _, name := range clientNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, false, spec.ServerOnly)
@@ -202,6 +203,9 @@ func TestValidateReengageInAppEvents(t *testing.T) {
 		{EventReengageAutoConnectShown, map[string]any{"kind": "on_demand"}},
 		{EventReengageAutoConnectAccepted, map[string]any{"kind": "always_on"}},
 		{EventReengageAutoConnectDismissed, map[string]any{"kind": "launch_at_startup"}},
+		{EventProductUpdatesPromptShown, map[string]any{"connected_days": float64(7)}},
+		{EventProductUpdatesPromptOpened, map[string]any{"connected_days": float64(7)}},
+		{EventProductUpdatesPromptDismissed, map[string]any{"connected_days": float64(9)}},
 	}
 	for _, reason := range ReengagementReasonValues {
 		accepted = append(accepted, struct {

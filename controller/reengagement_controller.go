@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -465,12 +464,13 @@ func applyReengagementExit(ctx context.Context, row *model.NetworkReengagement, 
 // loadReengagementFacts reads everything a decision looks at, as of now.
 func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, now time.Time) reengagement.Facts {
 	cfg := model.Reengagement()
-	_, userAuth, ok := model.GetNetworkAdminUserAuth(ctx, row.NetworkId)
+	// the email login, else a confirmed product-updates address
+	_, hasAddress := model.GetNetworkMailAddress(ctx, row.NetworkId)
 	mail := model.GetNetworkMailState(ctx, row.NetworkId)
 	onb := model.GetNetworkOnboarding(ctx, row.NetworkId)
 	f := reengagement.Facts{
 		Stream:         row.Stream,
-		HasEmail:       ok && strings.Contains(userAuth, "@"),
+		HasEmail:       hasAddress,
 		NetworkExists:  model.NetworkExists(ctx, row.NetworkId),
 		ProductUpdates: mail.ProductUpdates,
 		Suppressed:     mail.SuppressedAt != nil,
@@ -625,8 +625,9 @@ func brevoSendReengagementTemplate(ctx context.Context, to string, plan *Reengag
 // send, so the offer's deadline starts with the email; a dry run issues
 // nothing.
 func sendReengagementEmail(ctx context.Context, row *model.NetworkReengagement, reader mailReader, step string, decision reengagement.Decision, facts reengagement.Facts, now time.Time) (string, reengagement.Decision, error) {
-	_, userAuth, ok := model.GetNetworkAdminUserAuth(ctx, row.NetworkId)
-	if !ok || !strings.Contains(userAuth, "@") {
+	// the email login, else a confirmed product-updates address
+	userAuth, ok := model.GetNetworkMailAddress(ctx, row.NetworkId)
+	if !ok {
 		return "", decision, fmt.Errorf("network %s has no admin email", row.NetworkId)
 	}
 	if !ReengagementEnabled() {

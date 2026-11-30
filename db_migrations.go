@@ -11978,6 +11978,13 @@ var migrations = []any{
 
 	newSqlMigration(competitionEpochThreeFinaleSql),
 	newSqlMigration(competitionEpochThreeFinaleReviewMigration()),
+
+	// The product-updates email of a network with no email login
+	// (product_updates_email_schema.go): the address with its consent
+	// evidence and its double opt-in. A new table only; the running release
+	// never reads it. Apply before deploying the api and taskworker that
+	// write it.
+	newSqlMigration(productUpdatesEmailSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

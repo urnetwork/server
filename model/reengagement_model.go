@@ -418,14 +418,18 @@ type ReengagementCandidate struct {
 	Market string
 }
 
-// The mailable-network filter every candidate query applies: an email login,
+// The mailable-network filter every candidate query applies: an email login
+// or a confirmed product-updates address (ProductUpdatesEmailMailableSql),
 // product updates on, no marketing suppression, no open episode.
 const reengagementMailableFilter = `
-	EXISTS (
-		SELECT 1
-		FROM network
-		INNER JOIN network_user ON network_user.user_id = network.admin_user_id
-		WHERE network.network_id = candidate.network_id AND network_user.user_auth LIKE '%@%'
+	(
+		EXISTS (
+			SELECT 1
+			FROM network
+			INNER JOIN network_user ON network_user.user_id = network.admin_user_id
+			WHERE network.network_id = candidate.network_id AND network_user.user_auth LIKE '%@%'
+		) OR
+		` + ProductUpdatesEmailMailableSql + `
 	) AND
 	NOT EXISTS (
 		SELECT 1 FROM account_preferences
