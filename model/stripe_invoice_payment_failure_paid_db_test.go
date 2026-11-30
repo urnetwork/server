@@ -36,15 +36,22 @@ func TestNetworkHasPaidStripeRenewal(t *testing.T) {
 			}
 		}
 
-		trialOnly := server.NewId()
+		// a renewal is only stored for a network that exists
+		network := func(name string) server.Id {
+			networkId := server.NewId()
+			Testing_CreateNetwork(ctx, networkId, name, server.NewId())
+			return networkId
+		}
+
+		trialOnly := network("synthetic-trial-only")
 		add(trialOnly, SubscriptionMarketStripe, 0, "in_trial_"+trialOnly.String())
 		connect.AssertEqual(t, NetworkHasPaidStripeRenewal(ctx, trialOnly), false)
 
-		paidElsewhere := server.NewId()
+		paidElsewhere := network("synthetic-paid-elsewhere")
 		add(paidElsewhere, SubscriptionMarketApple, UsdToNanoCents(3.5), "apple_"+paidElsewhere.String())
 		connect.AssertEqual(t, NetworkHasPaidStripeRenewal(ctx, paidElsewhere), false)
 
-		paid := server.NewId()
+		paid := network("synthetic-paid-stripe")
 		add(paid, SubscriptionMarketStripe, 0, "in_trial_"+paid.String())
 		add(paid, SubscriptionMarketStripe, UsdToNanoCents(28), "in_paid_"+paid.String())
 		connect.AssertEqual(t, NetworkHasPaidStripeRenewal(ctx, paid), true)
