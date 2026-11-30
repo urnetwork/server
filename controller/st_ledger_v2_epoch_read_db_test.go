@@ -171,7 +171,7 @@ func TestStLedgerV2PrecomputeLeavesTheBuildTheLastSlices(t *testing.T) {
 		reference := ledgerV2OneSnapshotBuild(t, f, input)
 
 		withLedgerV2EpochReadSettings(t, &StLedgerV2EpochReadSettings{ReadSliceSpan: 5 * time.Minute, ReadSliceAttempts: 1,
-			PrecomputeLag: 5 * time.Minute, PrecomputeBatch: 10 * time.Minute, PrecomputeRunTime: time.Hour, PrecomputeEndedEpochs: 2})
+			PrecomputeLag: 5 * time.Minute, PrecomputeBatch: 10 * time.Minute, PrecomputeRunTime: time.Hour, PrecomputeEndedEpochs: 2, PrecomputeIdleDelay: time.Hour})
 		// the pool, registered from epoch 1; with 100-block epochs and a
 		// 120-block window, epoch 1's window closes at block 220 and epoch
 		// 2's at block 320
@@ -220,7 +220,8 @@ func TestStLedgerV2PrecomputeLeavesTheBuildTheLastSlices(t *testing.T) {
 		if len(outcomes) != 2 || outcomes[1] == nil || outcomes[2] == nil {
 			t.Fatalf("precompute steps %v", outcomes)
 		}
-		if outcome := outcomes[1]; outcome.Status != model.StPublishStatusConfirmed || outcome.Retry {
+		// read whole, its chain stays pending, looking again in an hour
+		if outcome := outcomes[1]; outcome.Status != model.StPublishStatusConfirmed || !outcome.Retry || !outcome.RetryAt.After(server.NowUtc().Add(50*time.Minute)) {
 			t.Fatalf("epoch 1 precompute %+v", outcome)
 		}
 		// epoch 2 to the last slice 5 minutes past: 10 minutes of it
@@ -230,11 +231,11 @@ func TestStLedgerV2PrecomputeLeavesTheBuildTheLastSlices(t *testing.T) {
 		if len(starts) != 6 || !starts[4].Equal(two.StartTime) || !starts[5].Equal(two.StartTime.Add(5*time.Minute)) {
 			t.Fatalf("precompute slices %v", starts)
 		}
-		// a minute later nothing new is due: the chain waits for the next batch
+		// a minute later nothing new is due: each chain waits, and reads nothing
 		starts = nil
 		at(2, 295)
-		if outcome := precompute()[2]; !outcome.Retry || len(starts) != 0 {
-			t.Fatalf("epoch 2 precompute again %+v, slices %v", outcome, starts)
+		if outcomes := precompute(); !outcomes[1].Retry || !outcomes[2].Retry || len(starts) != 0 {
+			t.Fatalf("the precompute again %+v %+v, slices %v", outcomes[1], outcomes[2], starts)
 		}
 
 		// epoch 2 has ended and its commit window is open: the precompute

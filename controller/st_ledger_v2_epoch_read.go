@@ -67,12 +67,17 @@ type StLedgerV2EpochReadSettings struct {
 	// The ended epochs before the running one that the precompute reads while
 	// their rows are not recorded.
 	PrecomputeEndedEpochs uint64
+	// How long a precompute chain with nothing to read waits before it looks
+	// again: an ended epoch read whole, waiting for its root's build, or an
+	// epoch not readable now. The chain stays pending, so a sync turn starts no
+	// other.
+	PrecomputeIdleDelay time.Duration
 }
 
 // Hour slices, each tried three times 15 s apart; a checkpoint at most every
 // 10 minutes of reading; slices precomputed an hour after they end, 6 hours
 // at a time, 40 minutes per attempt, for the running epoch and the two
-// before it.
+// before it; a chain with nothing to read looks again hourly.
 func DefaultStLedgerV2EpochReadSettings() *StLedgerV2EpochReadSettings {
 	return &StLedgerV2EpochReadSettings{
 		ReadSliceSpan:         1 * time.Hour,
@@ -83,6 +88,7 @@ func DefaultStLedgerV2EpochReadSettings() *StLedgerV2EpochReadSettings {
 		PrecomputeBatch:       6 * time.Hour,
 		PrecomputeRunTime:     40 * time.Minute,
 		PrecomputeEndedEpochs: 2,
+		PrecomputeIdleDelay:   1 * time.Hour,
 	}
 }
 
@@ -344,9 +350,10 @@ func stLedgerV2PlanPrecompute(ctx context.Context, cfg *StConfig, client StClien
 
 // Reads one epoch ahead of its root's build, up to PrecomputeRunTime: the
 // slices that ended PrecomputeLag ago once a batch of them is due, or an ended
-// epoch through its end. The chain waits until the next batch is due, and ends
-// once the epoch's rows are recorded, its root's build reads it, or its
-// checkpoint holds it whole.
+// epoch through its end. The chain waits until the next batch is due, or
+// PrecomputeIdleDelay while it has nothing to read, and ends once the epoch's
+// rows are recorded or the epoch is not one to read ahead, as while its root's
+// build reads it.
 func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient, v2 StLedgerV2Client, epoch uint64) *StPublishOutcome {
 	settings := stLedgerV2EpochReadSettings()
 	if !stLedgerV2EpochRowsPending(ctx, cfg, epoch) {
@@ -375,8 +382,12 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	if err != nil {
 		return stLedgerV2UsageRetry(fmt.Sprintf("epoch %d precompute: %s", epoch, err))
 	}
+	idle := func(status string, reason string) *StPublishOutcome {
+		next := now.Add(settings.PrecomputeIdleDelay)
+		return &StPublishOutcome{Status: status, Reason: fmt.Sprintf("%s; it looks again from %s", reason, next.UTC().Format(time.RFC3339)), Retry: true, RetryAt: next.Add(server.NowUtc().Sub(now))}
+	}
 	if plan == nil {
-		return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d is not read ahead", epoch)}
+		return idle(model.StPublishStatusSkipped, fmt.Sprintf("epoch %d is not read ahead now", epoch))
 	}
 	slicing := stLedgerV2BuildSlicing()
 	epochState := "running"
@@ -392,7 +403,7 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	}
 	if plan.endTime != nil && !through.Before(*plan.endTime) {
 		stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
-		return &StPublishOutcome{Status: model.StPublishStatusConfirmed, Reason: fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339))}
+		return idle(model.StPublishStatusConfirmed, fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339)))
 	}
 	// what may be read now: the epoch's end, or the last slice past the lag;
 	// read once that is the end, or a batch past the checkpoint
@@ -409,12 +420,14 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 		}
 		if err != nil {
 			// cut by its own bound: what it read is saved; the chain goes on at once
-			stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
+			if saved, _, found, err := model.StEpochUsageCheckpointThrough(ctx, plan.spec, slicing); err == nil && found {
+				stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(saved)), now)
+			}
 			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d precompute ran its %s; it goes on", epoch, settings.PrecomputeRunTime), Retry: true, RetryAt: server.NowUtc()}
 		}
 		if done {
 			stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
-			return &StPublishOutcome{Status: model.StPublishStatusConfirmed, Reason: fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339))}
+			return idle(model.StPublishStatusConfirmed, fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339)))
 		}
 	}
 	stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(through)), now)
