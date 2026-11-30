@@ -283,9 +283,12 @@ func TestStripePurchasesPricedFromTheServerSignals(t *testing.T) {
 	})
 }
 
-// A trial's card joins its subscription's signals: a regional card leaves a
-// subscription priced standard from its signals at standard, and a standard
-// card moves one priced regional to standard before the trial ends.
+// A trial's new card joins the signals its subscription was priced from once
+// the trial's tier is locked to a card (subscription_stripe_trial_tier.go): a
+// regional card leaves a trial priced standard from its signals at standard,
+// and a standard card moves one priced regional to standard before the trial
+// ends; the lock follows the card. A trial with no lock, one that started
+// before the lock, is locked to its card without a move.
 func TestStripeTrialCardJoinsTheSignalsItWasPricedFrom(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -302,47 +305,69 @@ func TestStripeTrialCardJoinsTheSignalsItWasPricedFrom(t *testing.T) {
 		}
 		network := newStripeCardCheckDbNetwork(t, ctx, "pricetiertrial")
 		now := server.NowUtc()
-		trial := func(subscriptionId string, tier string, signals string) {
-			fake.addSubscription(subscriptionId, network.customerId, network.networkId, "trialing", map[string]string{
+		// lock: the card the trial's tier was locked to when it started, ""
+		// for a trial that started before the lock
+		trial := func(subscriptionId string, tier string, signals string, lock string) {
+			metadata := map[string]string{
 				stripeMetadataPlan:              model.PlanYearly,
 				stripeMetadataPriceTier:         tier,
 				stripeMetadataPriceTierEvidence: `{"tier":"` + tier + `","source":"signals","signals":` + signals + `}`,
-			}, "", "", now.Add(-time.Minute), now.Add(StripeSubscriptionTrialDays*24*time.Hour))
+			}
+			if lock != "" {
+				metadata[stripeMetadataPriceTierLock] = lock
+			}
+			fake.addSubscription(subscriptionId, network.customerId, network.networkId, "trialing", metadata, "", "", now.Add(-time.Minute), now.Add(StripeSubscriptionTrialDays*24*time.Hour))
 			fake.setSubscriptionField(subscriptionId, "items", map[string]any{"object": "list", "data": []any{map[string]any{
 				"id":     "si_" + subscriptionId,
 				"object": "subscription_item",
 				"price":  map[string]any{"id": "price_" + tier + "_yearly", "object": "price"},
 			}}})
 		}
-		attachCard := func(country string) {
+		// a new card from country becomes the trial's card
+		attachCard := func(subscriptionId string, country string) string {
+			paymentMethodId := "pm_" + subscriptionId + "_" + country
+			fake.addCard(paymentMethodId, network.customerId, "pass")
+			fake.setCardCountry(paymentMethodId, country)
+			fake.setSubscriptionField(subscriptionId, "default_payment_method", paymentMethodId)
 			deliverStripeCardCheckEvent(t, ctx, "payment_method.attached", map[string]any{
-				"id":       "pm_" + country,
+				"id":       paymentMethodId,
 				"object":   "payment_method",
 				"customer": network.customerId,
 				"card":     map[string]any{"brand": "visa", "last4": "4242", "country": country},
 			})
+			return paymentMethodId
 		}
 
 		// priced standard: its address was in a standard country
-		trial("sub_pricetier_standard", model.PriceTierStandard, `["ip:standard","signup:regional"]`)
-		attachCard("IN")
+		trial("sub_pricetier_standard", model.PriceTierStandard, `["ip:standard","signup:regional"]`, "pm_pricetier_standard_start")
+		regionalCard := attachCard("sub_pricetier_standard", "IN")
 		updates, _, _ := fake.writes()
-		connect.AssertEqual(t, len(updates), 0)
+		connect.AssertEqual(t, len(updates), 1)
+		connect.AssertEqual(t, updates[0], "sub_pricetier_standard metadata[price_tier_lock]="+regionalCard)
 		connect.AssertEqual(t, fake.metadata("sub_pricetier_standard")[stripeMetadataPriceTier], model.PriceTierStandard)
 		connect.AssertEqual(t, model.GetStripeCustomerBillingCountry(ctx, network.networkId), "IN")
 
 		// priced regional from every signal: a standard card moves it
-		trial("sub_pricetier_regional", priceTierTestRegional, `["ip:regional","signup:regional"]`)
-		attachCard("US")
+		trial("sub_pricetier_regional", priceTierTestRegional, `["ip:regional","signup:regional"]`, "pm_pricetier_regional_start")
+		standardCard := attachCard("sub_pricetier_regional", "US")
 		updates, _, _ = fake.writes()
-		connect.AssertEqual(t, len(updates), 1)
-		connect.AssertEqual(t, updates[0], "sub_pricetier_regional "+
+		connect.AssertEqual(t, len(updates), 2)
+		connect.AssertEqual(t, updates[1], "sub_pricetier_regional "+
 			"items[0][id]=si_sub_pricetier_regional&"+
 			"items[0][price]=price_standard_yearly&"+
 			`metadata[price_tier]=standard&`+
 			`metadata[price_tier_evidence]={"tier":"standard","source":"signals","signals":["ip:regional","signup:regional","billing:standard"]}&`+
+			"metadata[price_tier_lock]="+standardCard+"&"+
 			"proration_behavior=none")
 		connect.AssertEqual(t, fake.metadata("sub_pricetier_regional")[stripeMetadataPriceTier], model.PriceTierStandard)
+
+		// started before the lock: no move
+		trial("sub_pricetier_unlocked", priceTierTestRegional, `["ip:regional","signup:regional"]`, "")
+		unlockedCard := attachCard("sub_pricetier_unlocked", "US")
+		updates, _, _ = fake.writes()
+		connect.AssertEqual(t, len(updates), 3)
+		connect.AssertEqual(t, updates[2], "sub_pricetier_unlocked metadata[price_tier_lock]="+unlockedCard)
+		connect.AssertEqual(t, fake.metadata("sub_pricetier_unlocked")[stripeMetadataPriceTier], priceTierTestRegional)
 	})
 }
 
