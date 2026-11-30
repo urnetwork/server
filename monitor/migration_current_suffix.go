@@ -1126,6 +1126,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// a network's unreleased unique-exit assignments, built online, versioned
 	// by its position
 	[]snMainnetMigrationContract{proxyExitAssignmentNetworkLiveIndexMigrationContract},
+	// the residential exit lock's egress class and unique-exit class columns,
+	// each versioned by its position
+	proxyResidentialLockMigrationContracts,
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

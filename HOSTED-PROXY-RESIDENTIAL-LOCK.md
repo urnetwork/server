@@ -346,7 +346,7 @@ US East as defined in §3.8:
   - `router.WrapWithInputOptionalAuthWhen`;
   - the classification mapping;
   - the connect spec's names.
-- Not run here: the full server gate (`test.sh`), `./grafana/` and the monitor (no new metric names; the monitor has no contract for the two new migrations).
+- The monitor's contracts for the two migrations are in `monitor/migration_proxy_residential_lock.go`, each versioned by its migration's position, with their tests in `monitor/migration_proxy_residential_lock_test.go`. The monitor's tests run on the monitor's own host, not with this branch's tests.
 
 ## 8. Open decisions for the owner
 
