@@ -146,6 +146,26 @@ type servicesServiceYaml struct {
 	Blocks        []map[string]int `yaml:"blocks"`
 	ExposeAliases []string         `yaml:"expose_aliases"`
 	Hosts         []string         `yaml:"hosts"`
+	// per-host settings (warp services.HostOverride); the monitor reads only
+	// the lb interface a host-pinned service sits beside on an edge
+	// (proxy/UNIFYPROXY.md)
+	HostOverrides map[string]servicesHostOverrideYaml `yaml:"host_overrides"`
+}
+
+type servicesHostOverrideYaml struct {
+	Interface string `yaml:"interface"`
+}
+
+// The lb interface the service's host override places it beside on the host,
+// or "" when the host has none for the service.
+func (self servicesServiceYaml) hostInterface(host string) string {
+	host = strings.TrimSpace(host)
+	for configuredHost, hostOverride := range self.HostOverrides {
+		if strings.TrimSpace(configuredHost) == host {
+			return strings.TrimSpace(hostOverride.Interface)
+		}
+	}
+	return ""
 }
 
 type servicesLBYaml struct {
@@ -562,17 +582,28 @@ func activeProxyPathsFromServices(environment string, services servicesYaml) (ma
 	domainSuffix := "." + domain
 	for configuredHost := range placed {
 		interfaces := active.LB.Interfaces[configuredHost]
-		transparent := make([]string, 0, len(interfaces))
-		for interfaceName, configured := range interfaces {
-			if configured.Transparent {
-				transparent = append(transparent, interfaceName)
+		// the proxy's public interface: the one its host override places it
+		// beside on an edge (proxy/UNIFYPROXY.md), whose lb unit, lb_alt or
+		// nginx, keeps the interface's routing as a transparent one does;
+		// else the host's single transparent interface
+		interfaceName := proxy.hostInterface(configuredHost)
+		if interfaceName != "" {
+			if _, ok := interfaces[interfaceName]; !ok {
+				return nil, true, fmt.Errorf("services.yml: proxy host %q host override interface %q is not an lb interface of the host", configuredHost, interfaceName)
 			}
+		} else {
+			transparent := make([]string, 0, len(interfaces))
+			for interfaceName, configured := range interfaces {
+				if configured.Transparent {
+					transparent = append(transparent, interfaceName)
+				}
+			}
+			sort.Strings(transparent)
+			if len(transparent) != 1 {
+				return nil, true, fmt.Errorf("services.yml: proxy host %q has %d transparent interfaces and no host override interface, want exactly 1", configuredHost, len(transparent))
+			}
+			interfaceName = transparent[0]
 		}
-		sort.Strings(transparent)
-		if len(transparent) != 1 {
-			return nil, true, fmt.Errorf("services.yml: proxy host %q has %d transparent interfaces, want exactly 1", configuredHost, len(transparent))
-		}
-		interfaceName := transparent[0]
 		configured := interfaces[interfaceName]
 		block := configuredHost + "-" + interfaceName
 		table, ok := routingTables[block]
