@@ -43,7 +43,11 @@ import (
 //     row a minute (batchSizeAt).
 //
 // Without the hash the deletes run at DefaultRowsPerSecond. A run that cannot
-// read the hash deletes nothing more in that run. `bringyourctl db
+// read the hash deletes nothing more in that run. A run whose task's read, the
+// one that sets its window (WithCloseEvidenceRetentionControl), failed or
+// found the brake off deletes nothing at all and returns its cursor as it
+// was, whatever the read before its first batch finds
+// (closeEvidenceRetentionControlStop). `bringyourctl db
 // close-evidence-retention` shows the brake and sets it. The brake is how an
 // operator stops the row deletes. Once the evidence is partitioned, the
 // registry drops whole expired weeks, and its retention task reads the brake
@@ -510,6 +514,16 @@ func (self *closeEvidenceRemoval) run(ctx context.Context, now time.Time, cursor
 
 func (self *closeEvidenceRemoval) remove(ctx context.Context, now time.Time, cursor CloseEvidenceRemovalCursor) (report CloseEvidenceRemovalReport, next CloseEvidenceRemovalCursor, more bool) {
 	next = cursor
+	// the task's brake read, which set the run's window, failed or found the
+	// brake off: nothing is deleted and the cursor stays as it was
+	if stop, ok := closeEvidenceRetentionControlStop(ctx); ok {
+		if stop == CloseEvidenceRemovalStopBrakeOff {
+			closeEvidenceRetentionSecondsGauge.Set(ContractRetention.Seconds())
+		}
+		glog.V(1).Infof("[cp]close evidence retention: the run's brake read stops it (%s), its cursor as it was\n", stop)
+		report.Stop = stop
+		return
+	}
 	targets, err := self.steps.Targets(ctx, now)
 	if err != nil {
 		glog.Errorf("[cp]close evidence retention: %s\n", err)
