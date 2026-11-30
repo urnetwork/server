@@ -468,3 +468,31 @@ func stLedgerV2PrecomputeTarget(earningStart time.Time, plan *stLedgerV2Precompu
 	}
 	return target
 }
+
+// How long a usage checkpoint is kept (owner decision 2026-11-30). A
+// checkpoint is read only until its epoch's rows are recorded: the running
+// epoch and at most the two before it, about three weeks after it was
+// written. One gone sooner costs a read from the start, never a different
+// total.
+const stLedgerV2UsageCheckpointTtl = 30 * 24 * time.Hour
+
+// How long a usage checkpoint's noncurrent version is kept once an expiry
+// leaves it behind.
+const stLedgerV2UsageCheckpointNoncurrentTtl = 24 * time.Hour
+
+// The usage checkpoints' retention in the ledger object store, which
+// ApplyBlobRetention applies with the store's other code-owned rules (a merge
+// by rule id, so every other rule of the bucket stays). The bucket is
+// versioned, so the versions an expiry leaves behind go a day later, and the
+// bytes are reclaimed. Only a process with settlement v2 configured writes
+// checkpoints, so only it sets the rule.
+func stLedgerV2UsageCheckpointLifecycleRules(store server.BlobStore) []server.BlobLifecycleRule {
+	if store == nil || !stConfig().LedgerV2Enabled() {
+		return nil
+	}
+	return []server.BlobLifecycleRule{{
+		KeyPrefix:     path.Join(store.Prefix(), "st", "v2", "usage-checkpoint") + "/",
+		TTL:           stLedgerV2UsageCheckpointTtl,
+		NoncurrentTTL: stLedgerV2UsageCheckpointNoncurrentTtl,
+	}}
+}
