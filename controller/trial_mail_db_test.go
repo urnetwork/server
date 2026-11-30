@@ -254,8 +254,9 @@ func TestStripeTrialFirstChargeFailureNotice(t *testing.T) {
 		if message == nil {
 			t.Fatal("no trial notice for the second trial")
 		}
-		if err := json.Unmarshal([]byte(message.TemplateJson), &notice); err != nil || notice.Crypto {
-			t.Fatalf("an unknown country got the crypto line: %+v %v", notice, err)
+		var otherNotice TrialPaymentFailedTemplate
+		if err := json.Unmarshal([]byte(message.TemplateJson), &otherNotice); err != nil || otherNotice.Crypto || otherNotice.Lang != "en" {
+			t.Fatalf("an unknown country got the crypto line: %+v %v", otherNotice, err)
 		}
 		stripeResolveInvoicePaymentFailure(ctx, otherInvoice, model.StripeInvoicePaymentFailureResolvePaid, now)
 		message = model.GetAccountMessageByKey(ctx, (&TrialPaymentFailedTemplate{}).Name(), otherInvoice+"/first")
