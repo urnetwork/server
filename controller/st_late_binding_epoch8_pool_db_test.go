@@ -168,6 +168,8 @@ func TestStLedgerV2Epoch8RowsCreditAWindowDeviceUntilTheValidatorRelease(t *test
 			ledgerV2Row(unbound, [32]byte{}, 75, false),
 		)
 		amended := model.StExtenderAmendment{FirstEpoch: 8, PlatformEndpoints: model.StPlatformEndpointSet{}}
+		// a root's build reads through checkpoints (st_ledger_v2_epoch_read.go)
+		checkpointed := model.StEpochUsageSlices{Span: 6 * time.Hour, Attempts: 1, Checkpoints: &model.StEpochUsageCheckpoints{Store: stLedgerV2CheckpointStore{}, Scope: stLedgerV2CheckpointScope(f.cfg)}}
 		for _, c := range []struct {
 			name      string
 			amendment model.StExtenderAmendment
@@ -176,7 +178,9 @@ func TestStLedgerV2Epoch8RowsCreditAWindowDeviceUntilTheValidatorRelease(t *test
 		}{
 			{"amended, one read", amended, &stExtenderPoolConfig{}, model.StEpochUsageSlices{}},
 			{"amended, in slices", amended, &stExtenderPoolConfig{}, model.StEpochUsageSlices{Span: 6 * time.Hour, Attempts: 1}},
+			{"amended, through checkpoints", amended, &stExtenderPoolConfig{}, checkpointed},
 			{"before the amendment", model.StExtenderAmendment{}, nil, model.StEpochUsageSlices{}},
+			{"before the amendment, through checkpoints", model.StExtenderAmendment{}, nil, checkpointed},
 		} {
 			rows, _, _, err := stLedgerV2AmendedEpochRowsAt(f.ctx, 8, c.amendment, c.pool, false, c.slicing, nil, release)
 			if err != nil {
@@ -185,6 +189,48 @@ func TestStLedgerV2Epoch8RowsCreditAWindowDeviceUntilTheValidatorRelease(t *test
 			if !slices.Equal(rows, want) {
 				t.Fatalf("%s: epoch 8 rows\n%+v\nwant\n%+v", c.name, rows, want)
 			}
+		}
+
+		// The precompute cuts epoch 8 where its build does, at the release's
+		// time, ended or running, and leaves the epoch to the build while the
+		// release block is unset; epoch 9 has no cut.
+		eight := stEpoch8CreditAuthority(8)
+		if split, read, err := stLedgerV2PrecomputeSplit(f.ctx, f.cfg, chain, &StEpochState{Epoch: 9}, 8, eight, false, release); err != nil || !read || split == nil || !split.Equal(released) {
+			t.Fatalf("epoch 8's precompute split %v (%v): %v", split, read, err)
+		}
+		runningState := &StEpochState{Epoch: 8, EpochStartBlock: eight.Start.Block, TEpochBlocks: eight.End.Block - eight.Start.Block, HeadBlock: 9_620_000, HeadBlockTime: ledgerV2BuildTime(9_620_000)}
+		runningEight := &StPayoutEpochAuthority{Epoch: 8, PolicyHash: eight.PolicyHash, Start: eight.Start, StartTime: eight.StartTime}
+		if split, read, err := stLedgerV2PrecomputeSplit(f.ctx, f.cfg, chain, runningState, 8, runningEight, true, release); err != nil || !read || split == nil || !split.Equal(released) {
+			t.Fatalf("the running epoch 8's precompute split %v (%v): %v", split, read, err)
+		}
+		if split, read, err := stLedgerV2PrecomputeSplit(f.ctx, f.cfg, chain, &StEpochState{Epoch: 9}, 8, eight, false, 0); err != nil || read || split != nil {
+			t.Fatalf("epoch 8's precompute with the release block unset: %v (%v): %v", split, read, err)
+		}
+		if split, read, err := stLedgerV2PrecomputeSplit(f.ctx, f.cfg, chain, &StEpochState{Epoch: 10}, 9, stEpoch8CreditAuthority(9), false, release); err != nil || !read || split != nil {
+			t.Fatalf("epoch 9's precompute split %v (%v): %v", split, read, err)
+		}
+
+		// What a precompute reads with that cut, the build resumes: from a
+		// fresh store, the precompute reads epoch 8 through its end, and the
+		// build then reads no slice and gives the same rows.
+		SetStLedgerV2ObjectStore(server.NewLocalBlobStore(t.TempDir(), "test"))
+		split := released
+		spec := &model.StEpochUsageSpec{Epoch: 8, StartTime: eight.StartTime, Amendment: amended, MeasurementNetworkIds: stExtenderPoolMeasurementNetworks(f.ctx, &stExtenderPoolConfig{}), Split: &split}
+		end := eight.EndTime
+		if through, done, err := model.AdvanceStEpochUsageCheckpoint(f.ctx, spec, &end, end.Add(time.Hour), checkpointed); err != nil || !done || !through.Equal(end) {
+			t.Fatalf("epoch 8 precompute: through %s, done %v: %v", through, done, err)
+		}
+		slicesRead := 0
+		restoreHook := model.Testing_SetStEpochUsageSliceHook(func(sliceStart time.Time, attempt int, read bool) error {
+			if !read {
+				slicesRead++
+			}
+			return nil
+		})
+		rows, _, _, err := stLedgerV2AmendedEpochRowsAt(f.ctx, 8, amended, &stExtenderPoolConfig{}, false, checkpointed, nil, release)
+		restoreHook()
+		if err != nil || !slices.Equal(rows, want) || slicesRead != 0 {
+			t.Fatalf("epoch 8 after its precompute: %d slices read, rows %+v: %v", slicesRead, rows, err)
 		}
 
 		// unset, the release block refuses epoch 8

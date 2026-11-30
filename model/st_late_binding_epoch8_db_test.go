@@ -54,6 +54,9 @@ func TestStExtenderDbAmendedUsageSplitAtTheValidatorRelease(t *testing.T) {
 		}{
 			{StEpochUsageSlices{}, nil},
 			{StEpochUsageSlices{Span: time.Hour, Attempts: 1}, []time.Time{f.start, f.start.Add(time.Hour), cut, cut.Add(time.Hour)}},
+			// a root's build: through checkpoints, the slices on the hour grid
+			// with the one the cut falls in cut at it
+			{StEpochUsageSlices{Span: time.Hour, Attempts: 1, Checkpoints: &StEpochUsageCheckpoints{Store: newStEpochUsageMemoryStore(), Scope: "test"}}, []time.Time{f.start, f.start.Add(time.Hour), cut, f.start.Add(2 * time.Hour)}},
 		} {
 			*starts = nil
 			got, before, gotPool, err := GetStEpochAmendedUsageSplitInSlices(ctx, 8, f.start, f.end, cut, amendment, f.measurement, c.slicing)
@@ -92,6 +95,11 @@ func TestStExtenderDbAmendedUsageSplitAtTheValidatorRelease(t *testing.T) {
 		legacy, before, legacyPool, err := GetStEpochAmendedUsageSplitInSlices(ctx, 8, f.start, f.end, cut, StExtenderAmendment{}, nil, StEpochUsageSlices{})
 		if err != nil || legacyPool != nil || !slices.EqualFunc(legacy, legacyWhole, same) || !slices.EqualFunc(before, legacyBefore, same) {
 			t.Fatalf("before the amendment: %v, pool %+v", err, legacyPool)
+		}
+		// through checkpoints too, in slices
+		legacy, before, legacyPool, err = GetStEpochAmendedUsageSplitInSlices(ctx, 8, f.start, f.end, cut, StExtenderAmendment{}, nil, StEpochUsageSlices{Span: time.Hour, Attempts: 1, Checkpoints: &StEpochUsageCheckpoints{Store: newStEpochUsageMemoryStore(), Scope: "test"}})
+		if err != nil || legacyPool != nil || !slices.EqualFunc(legacy, legacyWhole, same) || !slices.EqualFunc(before, legacyBefore, same) {
+			t.Fatalf("before the amendment, through checkpoints: %v, pool %+v", err, legacyPool)
 		}
 
 		for _, outside := range []time.Time{f.start.Add(-time.Second), f.end.Add(time.Second)} {

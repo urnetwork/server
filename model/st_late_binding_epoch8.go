@@ -56,6 +56,12 @@ func stDeploymentIdentity(deploymentKey StDeploymentKey) (chainId uint64, coordi
 // sliced read's are. An epoch the amendment does not cover is read as
 // GetStEpochProviderUsageAtEpoch reads it, with its usage before split read
 // again over [startTime, split), and has no pool.
+//
+// With checkpoints and a positive span, a root's build, the epoch is read
+// through them with split as the cut (GetStEpochUsageCheckpointed): the same
+// totals and usage before split, resumed from what an earlier attempt or the
+// precompute read with the same split, and an epoch the amendment does not
+// cover is read once, in slices.
 func GetStEpochAmendedUsageSplitInSlices(
 	ctx context.Context,
 	epoch uint64,
@@ -68,6 +74,13 @@ func GetStEpochAmendedUsageSplitInSlices(
 ) (usages []*StProviderUsage, before []*StProviderUsage, pool *StEpochExtenderPool, returnErr error) {
 	if !startTime.Before(endTime) || split.Before(startTime) || endTime.Before(split) {
 		return nil, nil, nil, fmt.Errorf("invalid subnet usage window [%s, %s) or split %s", startTime.UTC().Format(time.RFC3339), endTime.UTC().Format(time.RFC3339), split.UTC().Format(time.RFC3339))
+	}
+	if slicing.Checkpoints != nil && 0 < slicing.Span {
+		read, err := GetStEpochUsageCheckpointed(ctx, &StEpochUsageSpec{Epoch: epoch, StartTime: startTime, Amendment: amendment, MeasurementNetworkIds: measurementNetworkIds, Split: &split}, endTime, slicing)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return read.Usages, read.Before, read.Pool, nil
 	}
 	if !amendment.InForce(epoch) {
 		if usages, returnErr = GetStEpochProviderUsageAtEpoch(ctx, epoch, startTime, endTime); returnErr != nil {
