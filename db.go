@@ -360,6 +360,9 @@ func (self *safePgPool) open() *pgxpool.Pool {
 		}
 		configurePgPoolReadOnly(config)
 		configurePgPoolApplicationName(config, direct)
+		// a direct session's locks must not outlive a vanished client by the
+		// operating system's two-hour keepalive (db_direct_keepalive.go)
+		configurePgPoolDirectKeepalive(config, direct)
 		glog.Infof("[db]statement_tag = %s\n", processPgStatementTag())
 		self.startupMetrics = configurePgPoolLiveness(config)
 		configurePgPoolWriteTracking(config)
