@@ -172,6 +172,10 @@ type TrialEndingTemplate struct {
 	EndTime time.Time
 	// the purchase.completed store: apple | play | stripe
 	Store string
+	// what the first charge takes, when known (trial_mail_controller.go;
+	// owner 2026-11-30 decision 1: the reminder states the price). A reminder
+	// written before it names none.
+	Price *TrialPrice `json:",omitempty"`
 	BaseTemplate
 }
 
@@ -195,8 +199,9 @@ func (self *TrialEndingTemplate) ManageUrl() string {
 	return "https://ur.io/app/subscription"
 }
 
-// ChargeLine says who charges what, without quoting a price (the store shows
-// the reader's own price and currency).
+// ChargeLine says who charges what. A store shows the reader's own price and
+// currency, so its line names none (PriceLine adds the plan's price); a
+// Stripe trial's names the charge itself when the subscription gave it.
 func (self *TrialEndingTemplate) ChargeLine() string {
 	switch self.Store {
 	case model.OnboardingStoreApple:
@@ -204,8 +209,56 @@ func (self *TrialEndingTemplate) ChargeLine() string {
 	case model.OnboardingStorePlay:
 		return "If you keep it, your subscription starts that day and Google Play charges the price you saw when you started the trial."
 	default:
+		if line := self.stripeChargeLine(); line != "" {
+			return line
+		}
 		return "If you keep it, your subscription starts that day and we charge your card the price you saw when you started the trial."
 	}
+}
+
+// stripeChargeLine names a Stripe trial's first charge, and the regular price
+// after a discounted first period; "" without a price.
+func (self *TrialEndingTemplate) stripeChargeLine() string {
+	if self.Price == nil || self.Price.Amount <= 0 || self.Price.Currency == "" {
+		return ""
+	}
+	period, every := "year", "a year"
+	if self.Price.Interval == "month" {
+		period, every = "month", "a month"
+	}
+	amount := stripeFormatAmount(self.Price.Amount, self.Price.Currency)
+	if self.Amount() < self.Price.RegularAmount {
+		regular := stripeFormatAmount(self.Price.RegularAmount, self.Price.Currency)
+		return fmt.Sprintf("If you keep it, your subscription starts that day and we charge your card %s for the first %s, then %s %s.", amount, period, regular, every)
+	}
+	return fmt.Sprintf("If you keep it, your subscription starts that day and we charge your card %s %s.", amount, every)
+}
+
+// Amount is the Stripe first charge in the minor unit, 0 without a price.
+func (self *TrialEndingTemplate) Amount() int64 {
+	if self.Price == nil {
+		return 0
+	}
+	return self.Price.Amount
+}
+
+// PriceLine states a store trial's price: the plan's at the reader's tier in
+// US dollars, which the store charges in local currency, and the first year's
+// with a redeemed welcome offer; "" for a Stripe trial (ChargeLine names its
+// charge) or without a price.
+func (self *TrialEndingTemplate) PriceLine() string {
+	if self.Stripe() || self.Price == nil || self.Price.StoreYearlyUsd <= 0 {
+		return ""
+	}
+	store := "Apple"
+	if self.Store == model.OnboardingStorePlay {
+		store = "Google Play"
+	}
+	yearly := trialMailUsd(self.Price.StoreYearlyUsd)
+	if 0 < self.Price.StoreFirstYearUsd && self.Price.StoreFirstYearUsd < self.Price.StoreYearlyUsd {
+		return fmt.Sprintf("With your welcome offer, the first year is %s in US dollars, then %s a year; %s charges the prices it showed you, in your currency.", trialMailUsd(self.Price.StoreFirstYearUsd), yearly, store)
+	}
+	return fmt.Sprintf("UR Pro is %s a year in US dollars; %s charges the price it showed you, in your currency.", yearly, store)
 }
 
 func (self *TrialEndingTemplate) CancelLine() string {
@@ -328,7 +381,11 @@ func stripeHandleSubscriptionTrialWillEnd(object json.RawMessage, clientSession 
 	if !ok {
 		return &StripeWebhookResult{}, nil
 	}
-	template := &TrialEndingTemplate{EndTime: endTime, Store: model.OnboardingStoreStripe}
+	template := &TrialEndingTemplate{
+		EndTime: endTime,
+		Store:   model.OnboardingStoreStripe,
+		Price:   stripeTrialEndingPrice(clientSession.Ctx, object, networkId),
+	}
 	if addServiceReminder(clientSession.Ctx, networkId, stripeTrialEndingKey(networkId, sub.Id), template) {
 		glog.Infof("[service_reminders]trial ending on stripe for network %s (subscription %s, ends %s)\n", networkId, sub.Id, endTime.Format(time.RFC3339))
 	}
@@ -362,7 +419,13 @@ type ServiceRemindersArgs struct {
 type ServiceRemindersResult struct {
 	ProEnding   int `json:"pro_ending"`
 	TrialEnding int `json:"trial_ending"`
-	GiftEnding  int `json:"gift_ending"`
+	// store trial reminders not queued: the network had one in the outbox
+	// already, from either source
+	TrialEndingDeduplicated int `json:"trial_ending_deduplicated,omitempty"`
+	// the trial end confirmations (trial_mail_controller.go)
+	TrialConverted int `json:"trial_converted,omitempty"`
+	TrialEnded     int `json:"trial_ended,omitempty"`
+	GiftEnding     int `json:"gift_ending"`
 	// gift years ending whose notice the mail policy kept back, by reason
 	// (giftEndingRefusal)
 	GiftEndingRefused map[string]int `json:"gift_ending_refused,omitempty"`
@@ -425,32 +488,17 @@ func ServiceReminders(args *ServiceRemindersArgs, clientSession *session.ClientS
 		}
 	}
 
-	trialSend := cfg.ServiceReminders.TrialEnding && !args.DryRun
-	startedTo := today.Add(time.Duration(trialEndingNoticeDays+1)*day - onboarding.TrialLength)
-	startedFrom := startedTo.Add(-day - catchUp)
-	if startedFrom.Before(now.Add(-onboarding.TrialLength)) {
-		// a trial that already ended gets no "ends on" notice
-		startedFrom = now.Add(-onboarding.TrialLength)
-	}
-	// Stripe's trials get their notice from trial_will_end
-	// (stripeHandleSubscriptionTrialWillEnd), not from here
-	stores := clientRecordedTrialStores(cfg.ServiceReminders.EffectiveTrialEndingStores())
-	events := model.ListOpenStoreTrialsStarted(ctx, startedFrom, startedTo, stores, 5000)
-	for _, trial := range storeTrialRemindersDue(nil, events, stores, now) {
-		template := &TrialEndingTemplate{EndTime: trial.EndTime, Store: trial.Store}
-		key := fmt.Sprintf("trial_ending/%s/%d", trial.NetworkId, trial.StartTime.Unix())
-		if !trialSend {
-			result.TrialEnding++
-		} else if addServiceReminder(ctx, trial.NetworkId, key, template) {
-			result.TrialEnding++
-		}
-	}
+	// the free trials (trial_mail_controller.go): the App Store and Play
+	// reminders, found from their subscription rows and the app's events
+	// (Stripe's come from trial_will_end), and every store's end
+	// confirmations, under the trial_ending switch
+	runTrialMail(ctx, cfg.ServiceReminders, now, cfg.ServiceReminders.TrialEnding && !args.DryRun, result)
 
 	giftSend := cfg.ServiceReminders.GiftEnding && !args.DryRun
 	runGiftEndingReminders(ctx, now, giftSend, result)
 
-	glog.Infof("[service_reminders]pro ending %d, trial ending %d, gift ending %d (kept back %v), dry run %t (pro on %t, trial on %t, gift on %t)\n",
-		result.ProEnding, result.TrialEnding, result.GiftEnding, result.GiftEndingRefused, args.DryRun,
+	glog.Infof("[service_reminders]pro ending %d, trial ending %d (already reminded %d), trial converted %d, trial ended %d, gift ending %d (kept back %v), dry run %t (pro on %t, trial on %t, gift on %t)\n",
+		result.ProEnding, result.TrialEnding, result.TrialEndingDeduplicated, result.TrialConverted, result.TrialEnded, result.GiftEnding, result.GiftEndingRefused, args.DryRun,
 		cfg.ServiceReminders.ProEnding, cfg.ServiceReminders.TrialEnding, cfg.ServiceReminders.GiftEnding)
 	return result, nil
 }
