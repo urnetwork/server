@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net"
 	"strings"
@@ -39,6 +40,39 @@ type safeRedisClient struct {
 }
 
 type redisDialFunc func(ctx context.Context, network string, addr string) (net.Conn, error)
+
+// The platform's Redis credentials, which every process reads unless its vault holds its service's own.
+const DefaultRedisVaultResourceName = "redis.yml"
+
+// Which vault file the process's Redis pools connect with: redis-<service>.yml where the process's vault holds one,
+// the service being WARP_SERVICE, and redis.yml otherwise, as the main Postgres pool reads pg-<service>.yml (QD-992).
+// searchsigner's block mounts its own instance's credentials, redis-searchsigner.yml, an instance with persistence off
+// and outside every backup that holds its ticket map, and never the platform's redis.yml (DESIGN-COMPUTE §14.2, §14.4,
+// §21.5; CSRV-M13-01). The service's file is resolved as the Postgres role file is: only the process's own service
+// names one, so one service never reads another's; a service name that could not be a file name is refused; and
+// redis.yml is read only where the service's file is proved absent. A file that is there but cannot be reached is an
+// error, never a fall back to the platform's instance.
+func redisServiceVaultResourceName(service string) string {
+	return fmt.Sprintf("redis-%s.yml", service)
+}
+
+// The vault file the process's Redis connects with (redisServiceVaultResourceName). Panics where it cannot say.
+func redisVaultResource() *SimpleResource {
+	if service, err := Service(); err == nil {
+		if !grafanaServiceNamePattern.MatchString(service) {
+			panic(fmt.Errorf("service %q names no Redis credentials file", service))
+		}
+		resourceName := redisServiceVaultResourceName(service)
+		resource, err := Vault.SimpleResource(resourceName)
+		if err == nil {
+			return resource
+		}
+		if !errors.Is(err, ErrResourceNotFound) || errors.Is(err, ErrResourceUnavailable) {
+			panic(fmt.Errorf("vault %s: %w", resourceName, err))
+		}
+	}
+	return Vault.RequireSimpleResource(DefaultRedisVaultResourceName)
+}
 
 // redisClusterDialer dials every node address the cluster hands the client
 // (CLUSTER SLOTS, MOVED and ASK) at the address this host reaches it by. The
@@ -127,7 +161,7 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 	defer self.mutex.Unlock()
 
 	if self.client == nil {
-		redisKeys := Vault.RequireSimpleResource("redis.yml")
+		redisKeys := redisVaultResource()
 		redisConfigKeys := Config.RequireSimpleResource("redis.yml")
 
 		minConnections := redisConfigKeys.RequireInt("min_connections")
@@ -680,7 +714,7 @@ func redisWithClient(ctx context.Context, pool *safeRedisClient, callback func(R
 // RedisDb returns the logical db index of the configured redis, used to
 // build keyspace-notification channel names (cluster mode is always db 0).
 func RedisDb() int {
-	redisKeys := Vault.RequireSimpleResource("redis.yml")
+	redisKeys := redisVaultResource()
 	if redisKeys.RequireBool("cluster") {
 		return 0
 	}
