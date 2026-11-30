@@ -204,6 +204,13 @@ const (
 	ExperimentSurfaceReengagementTrial          = "reengagement.trial"
 )
 
+// ExperimentSurfaceReengageReminder is the surface of the apps' local reminder
+// test (the sdk's ReengageInApp; mmm/reengagement/PLAN.md "IN THE APP" 4): the
+// plan response carries the network's assignment under it, and the apps'
+// reengage.* events are stamped with it. A network outside every running test
+// gets no assignment, and its apps send the reminders.
+const ExperimentSurfaceReengageReminder = "reengagement.reminder"
+
 // ExperimentSurfaceForStream is a stream's experiment surface.
 func ExperimentSurfaceForStream(stream string) string {
 	return "reengagement." + stream
@@ -303,6 +310,12 @@ func parseReengagementHighlights(configs []*ReengagementHighlightConfig) []*reen
 // ParsedHighlights are the "what changed" items with their dates parsed.
 func (c *ReengagementConfig) ParsedHighlights() []*reengagement.Highlight {
 	return c.highlights
+}
+
+// AppHighlights are the "what changed" items as the plan response carries
+// them to the apps (reengagement.AppHighlights); never nil.
+func (c *ReengagementConfig) AppHighlights() []*reengagement.AppHighlight {
+	return reengagement.AppHighlights(c.highlights)
 }
 
 // ScheduleValue is the schedule with defaults filled in.
