@@ -282,11 +282,22 @@ type Facts struct {
 	Reason string
 	// the onboarding feedback email's answer (onboarding.Reason*), for N1
 	OnboardingReason string
+	// N1's setup help (never_activated.go): it has a Brevo template; the
+	// stream's hard-bounce stop is latched; the reader's app is older than
+	// the release with the connection fixes, so the button is the update
+	SetupHelpTemplate bool
+	StreamStopped     bool
+	SetupUpdate       bool
 	// the "what changed" items that apply to the network now
 	Highlights []string
+	// the lapsed R3 template (r3_reconnect/lapsed) has Brevo ids: until the
+	// release uploads it, the lapsed R3 ends the episode without mail
+	ReconnectTemplate bool
 	// W1: the comeback offer may be issued for this network (store, country,
 	// once per 12 months, never for anyone who never paid)
 	OfferAllowed bool
+	// stream T's own facts (trial.go)
+	Trial TrialFacts
 }
 
 // Decision is what a step does.
@@ -334,6 +345,9 @@ func GlobalExit(f Facts) string {
 
 // Decide applies the plan's table to one step of the network's stream.
 func Decide(step string, f Facts, s Schedule) Decision {
+	if f.Stream == StreamTrial {
+		return DecideTrial(step, f, s)
+	}
 	s = s.WithDefaults()
 	if reason := GlobalExit(f); reason != "" {
 		return Decision{Action: ActionExit, ExitReason: reason}
@@ -373,12 +387,21 @@ func Decide(step string, f Facts, s Schedule) Decision {
 			if f.Reason != "" || f.Clicked {
 				return exit(ExitEngaged)
 			}
-			// the last email of the episode, which ends with it
-			return mail(TemplateR3Keep, VariantDefault, "", 0)
+			// the last email of the episode, which ends with it: the one-tap
+			// reconnect (reconnect.go), no permission ask. Never r3_keep, and
+			// never a send without a template, which would retry for ever
+			if !f.ReconnectTemplate {
+				return exit(ExitNoTemplate)
+			}
+			return mail(TemplateR3Reconnect, VariantLapsed, "", 0)
 		}
 	case StreamNeverActivated:
 		if f.Reactivated {
 			return exit(ExitReactivated)
+		}
+		// the stream's hard-bounce stop (never_activated.go), for both arms
+		if f.StreamStopped {
+			return exit(ExitStreamStopped)
 		}
 		switch step {
 		case StepN1:
@@ -390,8 +413,14 @@ func Decide(step string, f Facts, s Schedule) Decision {
 			case onboarding.ReasonNotWorking:
 				return Decision{Action: ActionExit, ExitReason: ExitAnswered, JoinFix: onboarding.ReasonNotWorking}
 			default:
-				// R3 is the episode's only and last email
-				return mail(TemplateR3Keep, VariantDefault, "", 0)
+				// no answer: the setup help, the episode's only email. It
+				// replaced r3_keep, "Should I keep writing to you?" (owner,
+				// 2026-11-30). Until its template is uploaded the episode
+				// ends without mail, never a send that fails and retries
+				if !f.SetupHelpTemplate {
+					return exit(ExitSetupHelpNoTemplate)
+				}
+				return mail(TemplateN1Nudge, VariantSetupHelp, "", 0)
 			}
 		case StepR3:
 			if f.Clicked {
@@ -667,14 +696,25 @@ type ParamsInput struct {
 	LastConnectAt *time.Time
 	ReasonAt      *time.Time
 	ProEndedAt    *time.Time
+	// R3 reconnect: the reader's app is older than a change the email names,
+	// so the button opens the new version (ReconnectUpdate)
+	ReconnectUpdate bool
 	// the comeback offer's real expiry (W1 offer)
 	OfferExpiresAt *time.Time
 
 	Highlights []string
+	// N1's setup help (never_activated.go): the reader's device name in the
+	// template's language (onboarding.DeviceName), and whether the button
+	// is the update (onboarding.AppUpdateDue)
+	SetupPlatform string
+	SetupUpdate   bool
 	// the post-quantum fix is live (n1 trust)
 	PqReady bool
 	// Apple lists a win-back offer for the subscription (W1)
 	AppleOfferHint bool
+	// T1: the trial's free period end, and the Pro plan's hosted proxy cap
+	TrialEndAt *time.Time
+	ProProxies int
 }
 
 // CtaSlug is the landing slug of a template's button.
@@ -694,6 +734,9 @@ func CtaSlug(template string, variant string) string {
 		return onboarding.SlugConnect
 	case TemplateW1Winback:
 		return onboarding.SlugWinback
+	case TemplateR3Reconnect:
+		// connect; update when the app is out of date (ReconnectSlug)
+		return onboarding.SlugConnect
 	case TemplateR2Reason:
 		return onboarding.SlugFeedback
 	}
@@ -752,9 +795,18 @@ func BuildParams(in ParamsInput) map[string]string {
 		p["daily_data_gb"] = data
 	case TemplateN1Nudge:
 		p["cta_url"] = cta
-		if in.Variant == VariantTrust {
+		switch in.Variant {
+		case VariantTrust:
 			p["pq_ready"] = flag(in.PqReady)
-		} else {
+		case VariantSetupHelp:
+			// the onboarding campaign's setup help copy: Connect, or the
+			// update for an app older than the connection fixes. The landing
+			// page routes by the url's slug; the token keeps connect
+			p["cta_url"] = onboarding.SetupHelpCtaUrl(in.SiteUrl, in.Token, in.SetupUpdate)
+			p["daily_data_gb"] = data
+			p["platform"] = in.SetupPlatform
+			p["update"] = flag(in.SetupUpdate)
+		default:
 			p["daily_data_gb"] = data
 		}
 	case TemplateW1Winback:
@@ -770,6 +822,12 @@ func BuildParams(in ParamsInput) map[string]string {
 		} else {
 			p["apple_offer_hint"] = flag(in.AppleOfferHint)
 		}
+	case TemplateR3Reconnect:
+		reconnectParams(p, in)
+	case TemplateT1Pro:
+		p["cta_url"] = cta
+		p["daily_data_gb"] = data
+		trialParams(p, in)
 	}
 	return p
 }

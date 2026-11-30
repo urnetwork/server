@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
+	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
@@ -399,6 +400,24 @@ const (
 	resultsUnknown       = "unknown"
 )
 
+// The never-connected offer test's surface and the event its exposure writes
+// (the onboarding step's day-7 decision for a network that never connected,
+// on path B: offer_never_connected_1). The campaign side names the event
+// model.EventOfferNeverConnectedExposed; the rollup keeps its own copy of the
+// two strings so it counts the test whichever side is deployed first.
+const (
+	resultsSurfaceOfferNeverConnected      = "offer.never_connected"
+	resultsEventOfferNeverConnectedExposed = "offer.never_connected.exposed"
+)
+
+// resultsExposureEvents are the surfaces whose experiments count a network
+// from its exposure event, whenever it signed up, instead of from its cohort:
+// the event the exposure writes, by surface.
+var resultsExposureEvents = map[string]string{
+	model.ExperimentSurfaceOfferEmail: model.EventOfferEmailExposed,
+	resultsSurfaceOfferNeverConnected: resultsEventOfferNeverConnectedExposed,
+}
+
 // experimentCoversCohort is whether a registry entry was assigning when the
 // network signed up: not a draft, started at or before the cohort time and not
 // stopped before it. A paused or done experiment keeps its historical rows.
@@ -459,10 +478,12 @@ func onboardingRowCohorts(cohort []*model.NetworkOnboarding, facts map[server.Id
 // exposure of a network to an experiment is its registry assignment (so
 // holdout rows exist without any stamped event); for the email sequence it is
 // the variant the campaign row was actually served, and only networks with an
-// email address count as exposed to an email experiment. The offer email
-// experiment (surface offer.email) counts only the networks it reached: an
-// offer email in the card branch, its exposure event, whenever the network
-// signed up.
+// email address count as exposed to an email experiment, and to the
+// program-wide holdout (surface program). The offer email experiment (surface
+// offer.email) counts only the networks it reached: an offer email in the
+// card branch, its exposure event, whenever the network signed up. The
+// never-connected offer test (surface offer.never_connected) likewise counts
+// the networks its day-7 decision reached (resultsExposureEvents).
 //
 // Every row is also written once more under its sign-up cohort, as
 // "<experiment>@<cohort>" (onboarding.CohortExperimentId) with the same
@@ -515,15 +536,20 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 		add(row, ResultsExperimentAll, ResultsVariantAll, "all", o, cohortDay)
 		add(row, onboarding.CohortExperimentId(ResultsExperimentAll, signupCohort), ResultsVariantAll, "all", o, cohortDay)
 		for _, e := range config.Experiments {
-			if e.Surface == model.ExperimentSurfaceOfferEmail {
-				// exposed by its first offer email in the card branch
-				if _, exposed := f.FirstEventAt[model.EventOfferEmailExposed]; !exposed || e.Status == model.ExperimentStatusDraft {
+			if event, byEvent := resultsExposureEvents[e.Surface]; byEvent {
+				// exposed by its exposure event (the offer email test: the
+				// first offer email in the card branch; the never-connected
+				// offer test: the day-7 decision), whenever the network signed
+				// up
+				if _, exposed := f.FirstEventAt[event]; !exposed || e.Status == model.ExperimentStatusDraft {
 					continue
 				}
 			} else if !experimentCoversCohort(e, row.CreatedAt) {
 				continue
 			}
-			emailSurface := strings.HasPrefix(e.Surface, "email.")
+			// the program-wide holdout counts the networks the mail can
+			// reach, as an email experiment does
+			emailSurface := strings.HasPrefix(e.Surface, "email.") || e.Surface == model.ExperimentSurfaceProgram
 			if emailSurface && !row.Email {
 				continue
 			}
@@ -769,6 +795,10 @@ type AdminOnboardingExperimentsResult struct {
 	// Results is the results configuration the rollup and the results
 	// endpoint apply, so the analysis script judges with the same floors.
 	Results AdminOnboardingResultsConfig `json:"results"`
+	// StreamStops are the re-engagement streams' stops in the same overlay
+	// (reengagement.StreamStopExperimentId: stream N's hard-bounce stop),
+	// paused while a stream is stopped
+	StreamStops []*model.ExperimentVariantState `json:"stream_stops,omitempty"`
 }
 
 type AdminOnboardingResultsConfig struct {
@@ -794,6 +824,14 @@ func OnboardingExperimentsState(ctx context.Context) *AdminOnboardingExperiments
 			GuardrailDays: config.EffectiveGuardrailDays(),
 		},
 	}
+	for id, stops := range states {
+		if _, ok := reengagement.StreamStopStream(id); ok {
+			result.StreamStops = append(result.StreamStops, stops...)
+		}
+	}
+	sort.Slice(result.StreamStops, func(i, j int) bool {
+		return result.StreamStops[i].ExperimentId < result.StreamStops[j].ExperimentId
+	})
 	for _, e := range config.Experiments {
 		variantStates := states[e.Id]
 		if variantStates == nil {
@@ -842,16 +880,33 @@ func findRegistryExperiment(experimentId string) (*model.OnboardingExperiment, e
 	return nil, fmt.Errorf("experiment %q is not in the registry", experimentId)
 }
 
-// ResumeExperimentVariant clears a pause: the variant is served again from the
-// next assignment (the overlay cache refreshes immediately in this process and
-// within a minute elsewhere).
-func ResumeExperimentVariant(ctx context.Context, experimentId string, variant string) error {
+// findOverlayTarget checks an overlay command's target: a registry
+// experiment's variant, or a re-engagement stream's stop
+// (reengagement.StreamStopExperimentId, variant reengagement.StreamStopVariant).
+func findOverlayTarget(experimentId string, variant string) error {
+	if _, ok := reengagement.StreamStopStream(experimentId); ok {
+		if variant != reengagement.StreamStopVariant {
+			return fmt.Errorf("a stream stop's variant is %q, not %q", reengagement.StreamStopVariant, variant)
+		}
+		return nil
+	}
 	e, err := findRegistryExperiment(experimentId)
 	if err != nil {
 		return err
 	}
 	if _, ok := e.Variants[variant]; !ok {
 		return fmt.Errorf("experiment %q has no variant %q", experimentId, variant)
+	}
+	return nil
+}
+
+// ResumeExperimentVariant clears a pause: the variant is served again from the
+// next assignment (the overlay cache refreshes immediately in this process and
+// within a minute elsewhere). A stream stop resumes its stream, whose bounce
+// window then starts at the resume (reengagement.BounceStopSince).
+func ResumeExperimentVariant(ctx context.Context, experimentId string, variant string) error {
+	if err := findOverlayTarget(experimentId, variant); err != nil {
+		return err
 	}
 	model.SetExperimentVariantState(ctx, &model.ExperimentVariantState{
 		ExperimentId: experimentId,
@@ -867,12 +922,8 @@ func ResumeExperimentVariant(ctx context.Context, experimentId string, variant s
 // PauseExperimentVariant pauses a variant by hand (the same overlay row the
 // guardrail check writes).
 func PauseExperimentVariant(ctx context.Context, experimentId string, variant string, reason string) error {
-	e, err := findRegistryExperiment(experimentId)
-	if err != nil {
+	if err := findOverlayTarget(experimentId, variant); err != nil {
 		return err
-	}
-	if _, ok := e.Variants[variant]; !ok {
-		return fmt.Errorf("experiment %q has no variant %q", experimentId, variant)
 	}
 	if reason = strings.TrimSpace(reason); reason == "" {
 		reason = "paused by operator"

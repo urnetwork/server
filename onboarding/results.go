@@ -40,6 +40,20 @@ const (
 	GuardrailPausedState = "paused"
 )
 
+// The windows of the two later-starting outcomes, measured from the cohort
+// time like the others.
+const (
+	// pro_start_d1_14d: the first own Pro from the end of the first day to
+	// the end of the second week (email_sequence_2's pre-registered decision
+	// metric, factury research/email-sequence-2-preregistration-2026-11-30.md)
+	WindowProStartAfterDayOneFrom = 24 * time.Hour
+	WindowProStartAfterDayOneTo   = 14 * 24 * time.Hour
+	// connect_d7_21d: a connection in the two weeks after day 7, the first
+	// connection of a network that had none by then (offer_never_connected_1)
+	WindowConnectAfterWeekFrom = 7 * 24 * time.Hour
+	WindowConnectAfterWeekTo   = 21 * 24 * time.Hour
+)
+
 // Outcome event names the rollup reads (mirrors model's schema constants; the
 // pure package cannot import model).
 const (
@@ -89,8 +103,14 @@ func (f NetworkFacts) first(name string) (time.Time, bool) {
 
 // within is whether the first observation fell inside [cohort, cohort+window).
 func (f NetworkFacts) within(name string, window time.Duration) bool {
+	return f.firstBetween(name, 0, window)
+}
+
+// firstBetween is whether the first observation fell inside
+// [cohort+from, cohort+to).
+func (f NetworkFacts) firstBetween(name string, from time.Duration, to time.Duration) bool {
 	t, ok := f.first(name)
-	return ok && !t.Before(f.CohortAt) && t.Before(f.CohortAt.Add(window))
+	return ok && !t.Before(f.CohortAt.Add(from)) && t.Before(f.CohortAt.Add(to))
 }
 
 // Outcomes are the per-network booleans the results row counts.
@@ -115,6 +135,11 @@ type Outcomes struct {
 	RetentionD30      bool
 	Unsubscribe       bool
 	Complaint         bool
+	// ProStartD1To14d: the first own Pro starts after the first 24 hours and
+	// within 14 days, when an email can have done it (no email goes on day 0)
+	ProStartD1To14d bool
+	// ConnectD7To21d: a connection in the two weeks after day 7
+	ConnectD7To21d bool
 }
 
 // ComputeOutcomes applies the fixed windows to one network at `now`. The exact
@@ -132,6 +157,14 @@ type Outcomes struct {
 //     plan picker) within 7 days
 //   - pro_start_14d: the first subscription renewal (trial included) or a
 //     purchase.completed within 14 days
+//   - pro_start_d1_14d: the network's first own Pro (FirstProAt: the earliest
+//     subscription renewal other than a redeemed gift year, trial included)
+//     starts in [cohort+24h, cohort+14d); a first Pro inside the first 24
+//     hours never counts, and no purchase.completed event counts (the
+//     pre-registered decision metric of email_sequence_2, factury
+//     research/email-sequence-2-preregistration-2026-11-30.md)
+//   - connect_d7_21d: a connection day, or connect.first, in
+//     [cohort+7d, cohort+21d), comparing whole UTC days as retention does
 //   - trial_to_paid_35d: trial.converted within 35 days
 //   - refund_60d: a refund within 60 days
 //   - retention_d7: a connection on day 6 or 7 ([cohort+6d, cohort+8d));
@@ -181,6 +214,15 @@ func ComputeOutcomes(f NetworkFacts, now time.Time) Outcomes {
 	if matured(WindowProStart) {
 		o.ProStart14d = f.within(EventPurchaseCompleted, WindowProStart) ||
 			(f.FirstProAt != nil && !f.FirstProAt.Before(f.CohortAt) && f.FirstProAt.Before(f.CohortAt.Add(WindowProStart)))
+	}
+	if matured(WindowProStartAfterDayOneTo) {
+		o.ProStartD1To14d = f.FirstProAt != nil &&
+			!f.FirstProAt.Before(f.CohortAt.Add(WindowProStartAfterDayOneFrom)) &&
+			f.FirstProAt.Before(f.CohortAt.Add(WindowProStartAfterDayOneTo))
+	}
+	if matured(WindowConnectAfterWeekTo) {
+		o.ConnectD7To21d = f.firstBetween(EventConnectFirst, WindowConnectAfterWeekFrom, WindowConnectAfterWeekTo) ||
+			f.connectedBetween(WindowConnectAfterWeekFrom, WindowConnectAfterWeekTo)
 	}
 	if matured(WindowTrialToPaid) {
 		o.TrialToPaid35d = f.within(EventTrialConverted, WindowTrialToPaid)

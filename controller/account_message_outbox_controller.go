@@ -127,6 +127,23 @@ var accountMessageTemplates = map[string]func() Template{
 	(&TrialEndingTemplate{}).Name(): func() Template {
 		return &TrialEndingTemplate{}
 	},
+	// a Stripe trial whose price a new card moved after its reminder went out
+	// (subscription_stripe_trial_tier.go)
+	(&TrialPriceChangedTemplate{}).Name(): func() Template {
+		return &TrialPriceChangedTemplate{}
+	},
+	// the trial end confirmations (trial_mail_controller.go): Pro started,
+	// the trial ended; and the dunning's notice of a failed first charge
+	// after a trial, in the reader's language
+	(&TrialConvertedTemplate{}).Name(): func() Template {
+		return &TrialConvertedTemplate{}
+	},
+	(&TrialEndedTemplate{}).Name(): func() Template {
+		return &TrialEndedTemplate{}
+	},
+	(&TrialPaymentFailedTemplate{}).Name(): func() Template {
+		return &TrialPaymentFailedTemplate{}
+	},
 	// a gift year ends in 14 days (email only; the mail policy decides who)
 	(&GiftEndingTemplate{}).Name(): func() Template {
 		return &GiftEndingTemplate{}

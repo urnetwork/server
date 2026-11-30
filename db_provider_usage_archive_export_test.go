@@ -252,13 +252,18 @@ func TestProviderUsageArchiveExportMatchesTheRows(t *testing.T) {
 		if manifest.VerifiedTime == "" {
 			t.Fatal("the export was not verified")
 		}
-		// the digest PostgreSQL computes over the leaf is the manifest's
-		var rows int64
-		var digest string
+		// the digest PostgreSQL computes over the leaf, in batches and in one
+		// statement, is the manifest's
+		var rows, oneRows int64
+		var digest, oneDigest string
 		MaintenanceDb(ctx, func(conn PgConn) {
-			rows, digest, err = providerUsageArchiveLeafDigest(ctx, conn, leaf)
+			rows, digest, err = providerUsageArchiveLeafDigest(ctx, conn, leaf, ContractIdFloor(week.Lower).String(), ContractIdFloor(week.Upper).String())
 		})
 		connect.AssertEqual(t, err, nil)
+		oneRows, oneDigest, err = testOneStatementDigest(ctx, leaf)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, oneRows, int64(4))
+		connect.AssertEqual(t, oneDigest, manifest.RowDigest)
 		connect.AssertEqual(t, rows, int64(4))
 		connect.AssertEqual(t, digest, manifest.RowDigest)
 		reread, err := usagearchive.VerifyManifest(manifestPath)

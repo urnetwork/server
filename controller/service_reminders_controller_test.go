@@ -33,8 +33,9 @@ func TestProEndingTemplateText(t *testing.T) {
 	}
 }
 
-// The trial notice tells each store's buyer where to cancel, and quotes no
-// price.
+// The trial notice tells each store's buyer where to cancel. Without a price
+// (a reminder queued before the price lines) it quotes none;
+// TestTrialEndingTemplateStatesThePrice has the price lines.
 func TestTrialEndingTemplateText(t *testing.T) {
 	end := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
 	for store, want := range map[string]string{

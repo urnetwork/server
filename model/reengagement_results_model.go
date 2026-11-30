@@ -55,6 +55,12 @@ type ReengagementResultsRow struct {
 	// more than W (the first steps fall anywhere in the day)
 	MaturedDays int       `json:"matured_days"`
 	ComputedAt  time.Time `json:"computed_at"`
+	// the decision metrics added after the first columns, last in the JSON:
+	// Reactivation14d is reengage_never_1's primary metric
+	// (reengagement.EpisodeOutcomes.Reactivation14d), TrialToPaid35d
+	// reengage_trial_1's (reengagement.EpisodeOutcomes.TrialToPaid35d)
+	Reactivation14d int `json:"reactivation_14d"`
+	TrialToPaid35d  int `json:"trial_to_paid_35d"`
 }
 
 // Key is the ordering tuple, the admin endpoint's keyset cursor.
@@ -90,6 +96,8 @@ func (r *ReengagementResultsRow) Add(o reengagement.EpisodeOutcomes) {
 	inc(o.Unsubscribe, &r.Unsubscribe)
 	inc(o.Complaint, &r.Complaint)
 	inc(o.HardBounce, &r.HardBounce)
+	inc(o.Reactivation14d, &r.Reactivation14d)
+	inc(o.TrialToPaid35d, &r.TrialToPaid35d)
 }
 
 // ReplaceReengagementResults replaces every row whose cohort day is in
@@ -121,21 +129,24 @@ func ReplaceReengagementResults(ctx context.Context, from time.Time, to time.Tim
 						exposures, virtual_exposures, sent, delivered, landing_clicked,
 						reason_answers, keeps, reactivation_7d, reactivation_30d,
 						retention_90d, pro_restart_30d, unsubscribe, complaint, hard_bounce,
-						matured_days, computed_at
+						matured_days, computed_at,
+						reactivation_14d, trial_to_paid_35d
 					)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
 					ON CONFLICT (cohort_day, experiment, variant, stream, platform, tier) DO UPDATE
 					SET
 						exposures = $7, virtual_exposures = $8, sent = $9, delivered = $10, landing_clicked = $11,
 						reason_answers = $12, keeps = $13, reactivation_7d = $14, reactivation_30d = $15,
 						retention_90d = $16, pro_restart_30d = $17, unsubscribe = $18, complaint = $19, hard_bounce = $20,
-						matured_days = $21, computed_at = $22
+						matured_days = $21, computed_at = $22,
+						reactivation_14d = $23, trial_to_paid_35d = $24
 				`,
 				r.CohortDay, r.Experiment, r.Variant, r.Stream, r.Platform, r.Tier,
 				r.Exposures, r.VirtualExposures, r.Sent, r.Delivered, r.LandingClicked,
 				r.ReasonAnswers, r.Keeps, r.Reactivation7d, r.Reactivation30d,
 				r.Retention90d, r.ProRestart30d, r.Unsubscribe, r.Complaint, r.HardBounce,
 				r.MaturedDays, computedAt,
+				r.Reactivation14d, r.TrialToPaid35d,
 			))
 		}
 	})
@@ -168,7 +179,8 @@ const reengagementResultsColumns = `
 	exposures, virtual_exposures, sent, delivered, landing_clicked,
 	reason_answers, keeps, reactivation_7d, reactivation_30d,
 	retention_90d, pro_restart_30d, unsubscribe, complaint, hard_bounce,
-	matured_days, computed_at
+	matured_days, computed_at,
+	reactivation_14d, trial_to_paid_35d
 `
 
 func scanReengagementResultsRow(result pgx.Rows) *ReengagementResultsRow {
@@ -179,6 +191,7 @@ func scanReengagementResultsRow(result pgx.Rows) *ReengagementResultsRow {
 		&r.ReasonAnswers, &r.Keeps, &r.Reactivation7d, &r.Reactivation30d,
 		&r.Retention90d, &r.ProRestart30d, &r.Unsubscribe, &r.Complaint, &r.HardBounce,
 		&r.MaturedDays, &r.ComputedAt,
+		&r.Reactivation14d, &r.TrialToPaid35d,
 	))
 	r.CohortDayStr = r.CohortDay.UTC().Format(cohortDayLayout)
 	return r
@@ -277,7 +290,10 @@ type ReengagementCohortEpisode struct {
 // in insertConnectDayInTx), its network_reengagement row, or its
 // subscription_renewal rows by start. A paid start is a supporter window with
 // revenue that the network bought: a redeemed gift year (market gift) carries
-// its giver's payment and is no conversion of the network's.
+// its giver's payment and is no conversion of the network's. A paid period
+// start (trial_to_paid_35d) applies the subscription metrics' paid rule on top,
+// over the network's few supporter rows: no store trial window, and a Google
+// Play charge at its purchase's previous expiry.
 //
 // An episode begins at its start: the network's latest reengage.episode.started
 // at or before the send, or its network_reengagement row's started_at when that
@@ -355,7 +371,8 @@ const reengagementCohortSql = `
 		facts.complained,
 		facts.bounced,
 		COALESCE(connects.days, '{}') AS connect_days,
-		COALESCE(paid.starts, '{}') AS paid_starts
+		COALESCE(paid.starts, '{}') AS paid_starts,
+		COALESCE(paid_period.starts, '{}') AS paid_period_starts
 	FROM episode
 	LEFT JOIN network_reengagement state ON state.network_id = episode.network_id
 	LEFT JOIN LATERAL (
@@ -418,6 +435,55 @@ const reengagementCohortSql = `
 			0 < renewal.net_revenue_nano_cents AND
 			renewal.market <> $18
 	) paid
+	CROSS JOIN LATERAL (
+		-- when the network's paid periods began, by the subscription metrics'
+		-- paid rule: a store trial window carries a placeholder revenue and is
+		-- never one, and every window of a Google Play purchase starts at the
+		-- purchase's start, so its charge begins at the previous expiry, the
+		-- trial's end
+		SELECT array_agg(period.paid_at ORDER BY period.paid_at) AS starts
+		FROM (
+			SELECT
+				CASE
+					WHEN w.market = $19 THEN COALESCE(w.previous_expiry_time, w.start_time)
+					ELSE w.start_time
+				END AS paid_at
+			FROM (
+				SELECT
+					renewal.market,
+					renewal.start_time,
+					renewal.transaction_id,
+					renewal.net_revenue_nano_cents,
+					renewal.end_time - interval '24 hours' AS expiry_time,
+					lag(renewal.end_time - interval '24 hours') OVER (
+						PARTITION BY renewal.purchase_token
+						ORDER BY renewal.end_time
+					) AS previous_expiry_time
+				FROM subscription_renewal renewal
+				WHERE
+					renewal.network_id = episode.network_id AND
+					renewal.subscription_type = $17 AND
+					0 < renewal.net_revenue_nano_cents AND
+					renewal.market <> $18
+			) w
+			LEFT JOIN apple_subscription_transaction ledger
+				ON w.market = $20 AND ledger.transaction_id = w.transaction_id
+			WHERE
+				(
+					w.market = $19 AND
+					w.start_time + interval '27 days' <= w.expiry_time AND
+					(w.previous_expiry_time IS NULL OR w.previous_expiry_time + interval '20 days' <= w.expiry_time)
+				) OR (
+					w.market = $20 AND
+					COALESCE(0 < ledger.price_milliunits, 10000000 < w.net_revenue_nano_cents)
+				) OR (
+					w.market <> $19 AND w.market <> $20
+				)
+		) period
+		WHERE
+			episode.at <= period.paid_at AND
+			period.paid_at <= episode.at + make_interval(secs => $16)
+	) paid_period
 	ORDER BY episode.at, episode.network_id
 `
 
@@ -448,6 +514,8 @@ func ListReengagementCohortEpisodes(ctx context.Context, cohortDay time.Time) (e
 			reengagement.ResultsPaidHorizon.Seconds(),
 			SubscriptionTypeSupporter,
 			SubscriptionMarketGift,
+			SubscriptionMarketGoogle,
+			SubscriptionMarketApple,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -473,6 +541,7 @@ func ListReengagementCohortEpisodes(ctx context.Context, cohortDay time.Time) (e
 					&f.Bounced,
 					&f.ConnectDays,
 					&f.PaidStarts,
+					&f.PaidPeriodStarts,
 				))
 				episodes = append(episodes, e)
 			}

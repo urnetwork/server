@@ -39,7 +39,14 @@ package controller
 // incorrect_cvc (verifyStripeCardRefused).
 //
 // pass, unavailable and unchecked proceed as before: many cards and regions
-// return no CVC result, and those are never blocked. Nothing is refused,
+// return no CVC result, and those are never blocked.
+//
+// A card that passed the CVC check is then authorized with its bank and
+// released at once (owner, 2026-11-30: "Card check + Radar";
+// subscription_stripe_card_authorization.go): Stripe does not always ask the
+// bank when a SetupIntent saves a card. A card the bank declines is refused
+// the same way, stamped card_check=declined, and the report answers
+// card_declined. A dry run authorizes nothing. Nothing is refused,
 // stamped, detached or canceled before the subscription is known to be ours
 // (network_id) and its trial known not to be credited: an invoice already in
 // the stripe_invoice ledger, and the window it credited, is never touched
@@ -71,14 +78,16 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// Subscription metadata: the trial's card was refused when it was attached.
+// Subscription metadata: the trial's card was refused when it was attached,
+// for a failed CVC check (or for a declined authorization,
+// stripeCardCheckDeclined).
 const (
 	stripeMetadataCardCheck  = "card_check"
 	stripeCardCheckCvcFailed = "cvc_failed"
 )
 
-// What the purchase report answers a refused trial with, beside
-// PurchaseErrorCodeIncorrectCvc.
+// What the purchase report answers a trial refused for its CVC check with,
+// beside PurchaseErrorCodeIncorrectCvc.
 const purchaseIncorrectCvcMessage = "Your card's security code (CVC) didn't match. Check the card details and try again."
 
 // The trial flows a card is checked in (the flow label).
@@ -92,7 +101,7 @@ var stripeCardCheckRefusalsTotal = prometheus.NewCounterVec(prometheus.CounterOp
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "stripe_card_check_refusals_total",
-	Help:      "Stripe trials refused when their card was attached because the card's CVC check failed, by flow (payment_sheet, checkout): no Pro, and the card is detached so it is never charged",
+	Help:      "Stripe trials refused when their card was attached because the card's CVC check failed or its bank declined its authorization, by flow (payment_sheet, checkout): no Pro, and the card is detached so it is never charged",
 }, []string{"flow"})
 
 // Registers the metric, each flow's series from the start so the first
@@ -109,8 +118,16 @@ func init() {
 // Replaceable only by the hermetic tests; production never mutates it.
 var stripeInvoiceLedgerNetworkIdFunc = model.GetStripeInvoiceNetworkId
 
-// The refusal the purchase report answers for a trial refused for its card.
-func stripeCardCheckRefusalError() *OnboardingError {
+// The refusal the purchase report answers for a trial refused for its card,
+// by the card_check stamp: card_declined for a declined authorization, else
+// incorrect_cvc.
+func stripeCardCheckRefusalError(reason string) *OnboardingError {
+	if reason == stripeCardCheckDeclined {
+		return &OnboardingError{
+			Code:    PurchaseErrorCodeCardDeclined,
+			Message: purchaseCardDeclinedMessage,
+		}
+	}
 	return &OnboardingError{
 		Code:    PurchaseErrorCodeIncorrectCvc,
 		Message: purchaseIncorrectCvcMessage,
@@ -128,9 +145,14 @@ func stripeCardCvcFailed(paymentMethod *stripe.PaymentMethod) bool {
 }
 
 // stripeCardCheckRefused reports whether the subscription carries the stamp of
-// a trial refused for its card.
+// a trial refused for its card, for either reason.
 func stripeCardCheckRefused(sub *stripe.Subscription) bool {
-	return sub != nil && sub.Metadata[stripeMetadataCardCheck] == stripeCardCheckCvcFailed
+	return sub != nil && stripeCardCheckRefusedStamp(sub.Metadata[stripeMetadataCardCheck])
+}
+
+// Whether a card_check value is the stamp of a refusal.
+func stripeCardCheckRefusedStamp(value string) bool {
+	return value == stripeCardCheckCvcFailed || value == stripeCardCheckDeclined
 }
 
 // stripeCardCheckFlow is the trial flow a subscription came from: the payment
@@ -228,33 +250,57 @@ func stripeCustomerDefaultCard(sub *stripe.Subscription) (*stripe.PaymentMethod,
 	return owner.InvoiceSettings.DefaultPaymentMethod, nil
 }
 
-// The idempotency key of a card's refusal on a subscription: the calls that
-// refuse the same card at once send the same update under it.
+// The idempotency key of a card's refusal on a subscription for a failed CVC
+// check: the calls that refuse the same card at once send the same update
+// under it.
 func stripeCardCheckRefusalKey(subscriptionId string, paymentMethodId string) string {
 	return fmt.Sprintf("card-check-refusal-%s-%s", subscriptionId, paymentMethodId)
+}
+
+// The idempotency key of a card's refusal for reason: a declined card's has a
+// key of its own, so its update never replays a CVC refusal's.
+func stripeCardCheckRefusalKeyForReason(subscriptionId string, paymentMethodId string, reason string) string {
+	if reason == stripeCardCheckCvcFailed {
+		return stripeCardCheckRefusalKey(subscriptionId, paymentMethodId)
+	}
+	return fmt.Sprintf("card-check-refusal-%s-%s-%s", reason, subscriptionId, paymentMethodId)
+}
+
+// What a refusal's log line says about the card, by reason.
+func stripeCardCheckRefusalCause(reason string) string {
+	if reason == stripeCardCheckDeclined {
+		return "the card's bank declined its authorization"
+	}
+	return "the card's CVC check failed"
 }
 
 // The header Stripe sets on the answer it replays for an idempotency key it
 // has applied before.
 const stripeIdempotentReplayedHeader = "Idempotent-Replayed"
 
-// stripeRefuseTrialCard refuses the card a trial was to start on. One update
-// stamps the subscription card_check=cvc_failed and unsets the card as its
-// default; once the stamp is on, nothing credits the trial, so it is written
-// first and a later step that fails is finished by the next pass. Then the
-// card is detached from the customer, and a Checkout trial is canceled.
+// stripeRefuseTrialCard refuses the card a trial was to start on, for reason
+// (stripeCardCheckCvcFailed or stripeCardCheckDeclined). One update stamps the
+// subscription card_check=<reason> and unsets the card as its default; once
+// the stamp is on, nothing credits the trial, so it is written first and a
+// later step that fails is finished by the next pass. Then the card is
+// detached from the customer, and a Checkout trial is canceled. sub carries
+// the stamp afterwards, for the caller's answer.
 //
 // The update carries the idempotency key of the subscription and the card, so
 // of the calls that refuse the same card at once (the webhook and the app's
 // report land together), Stripe applies one: that call counts, logs and goes
 // on, and the others get Stripe's replay, or its conflict while the first is
 // in flight, and stop there. stripe.Key must be set.
-func stripeRefuseTrialCard(sub *stripe.Subscription, card *stripe.PaymentMethod) error {
+func stripeRefuseTrialCard(sub *stripe.Subscription, card *stripe.PaymentMethod, reason string) error {
 	flow := stripeCardCheckFlow(sub)
-	params := &stripe.SubscriptionParams{
-		Metadata: map[string]string{stripeMetadataCardCheck: stripeCardCheckCvcFailed},
+	if sub.Metadata == nil {
+		sub.Metadata = map[string]string{}
 	}
-	params.IdempotencyKey = stripe.String(stripeCardCheckRefusalKey(sub.ID, card.ID))
+	sub.Metadata[stripeMetadataCardCheck] = reason
+	params := &stripe.SubscriptionParams{
+		Metadata: map[string]string{stripeMetadataCardCheck: reason},
+	}
+	params.IdempotencyKey = stripe.String(stripeCardCheckRefusalKeyForReason(sub.ID, card.ID, reason))
 	if sub.DefaultPaymentMethod != nil && sub.DefaultPaymentMethod.ID == card.ID {
 		// an empty value unsets it: the subscription keeps no card to charge
 		params.DefaultPaymentMethod = stripe.String("")
@@ -274,8 +320,8 @@ func stripeRefuseTrialCard(sub *stripe.Subscription, card *stripe.PaymentMethod)
 	}
 	stripeCardCheckRefusalsTotal.WithLabelValues(flow).Inc()
 	glog.Infof(
-		"[stripe]card check: refused the %s trial of subscription %s for network %s: the card's CVC check failed; no trial, and the card is detached\n",
-		flow, sub.ID, sub.Metadata[stripeMetadataNetworkId],
+		"[stripe]card check: refused the %s trial of subscription %s for network %s: %s; no trial, and the card is detached\n",
+		flow, sub.ID, sub.Metadata[stripeMetadataNetworkId], stripeCardCheckRefusalCause(reason),
 	)
 	stripeDetachRefusedCard(sub.ID, card.ID)
 	if flow == stripeCardCheckFlowCheckout {
@@ -345,9 +391,17 @@ const stripeInvoiceBillingReasonSubscriptionCreate = "subscription_create"
 //	                                                         failed is canceled)
 //	not in its trial, or not its first invoice          -> credit (a later $0
 //	                                                         invoice never refuses)
-//	a trial with no card, or a card that did not fail   -> credit
+//	a trial with no card                                -> credit
 //	a trial whose card failed its CVC check             -> refused now (dryRun:
 //	                                                         decided, nothing done)
+//	a dry run, for a card that did not fail             -> credit (authorizes
+//	                                                         nothing)
+//	a card its bank declined when authorized            -> refused now
+//	a card its bank approved, or that could not be
+//	authorized                                          -> credit, priced at
+//	                                                         the tier the card
+//	                                                         decides (subscription_
+//	                                                         stripe_trial_tier.go)
 //
 // An error means the trial could not be judged: credit nothing now and try
 // again. A refused decision with an error is still a refusal. stripe.Key must
@@ -394,13 +448,26 @@ func stripeInvoiceTrialCardGate(
 	if err != nil {
 		return stripeTrialCardCredit, err
 	}
-	if !stripeCardCvcFailed(card) {
+	if card == nil {
 		return stripeTrialCardCredit, nil
 	}
-	if dryRun {
-		return stripeTrialCardRefused, nil
+	if stripeCardCvcFailed(card) {
+		if dryRun {
+			return stripeTrialCardRefused, nil
+		}
+		return stripeTrialCardRefused, stripeRefuseTrialCard(sub, card, stripeCardCheckCvcFailed)
 	}
-	return stripeTrialCardRefused, stripeRefuseTrialCard(sub, card)
+	if dryRun {
+		// a dry run authorizes nothing
+		return stripeTrialCardCredit, nil
+	}
+	if stripeTrialCardDeclined(sub, card, stripeCardCheckFlow(sub)) {
+		return stripeTrialCardRefused, stripeRefuseTrialCard(sub, card, stripeCardCheckDeclined)
+	}
+	// the card passed: it decides the trial's price tier before the trial is
+	// credited (subscription_stripe_trial_tier.go)
+	stripeLockCheckoutTrialTier(sub, card)
+	return stripeTrialCardCredit, nil
 }
 
 // stripeReconcileTrialInvoiceMaxAge is how long after its creation the hourly
@@ -445,12 +512,13 @@ func stripeReconcileTrialInvoiceHeld(
 	return decision != stripeTrialCardCredit, err
 }
 
-// The purchase report's answer for a trial refused for its card: invalid,
-// which every client already treats as terminal, with the refusal to show.
-// The buyer tries again with a new payment sheet or a new checkout.
-func verifyStripeCardRefused() *VerifyStorePurchaseResult {
+// The purchase report's answer for a trial refused for its card, by the
+// card_check stamp (reason): invalid, which every client already treats as
+// terminal, with the refusal to show. The buyer tries again with a new
+// payment sheet or a new checkout.
+func verifyStripeCardRefused(reason string) *VerifyStorePurchaseResult {
 	return &VerifyStorePurchaseResult{
 		Status: VerifyPurchaseStatusInvalid,
-		Error:  stripeCardCheckRefusalError(),
+		Error:  stripeCardCheckRefusalError(reason),
 	}
 }

@@ -833,6 +833,32 @@ func (c *OnboardingConfig) AssignmentForSurface(networkId server.Id, surface str
 	return nil
 }
 
+// ----- the program-wide holdout -----
+
+// ExperimentSurfaceProgram is the surface of the program-wide holdout (owner,
+// 2026-11-30, "Register now, read 12-09, then 10%"): one registry entry in
+// onboarding.yml (program_holdout_1) whose `holdout` variant gets no campaign
+// email from either program, onboarding or re-engagement. It replaces the
+// planned 80/20 phases of the per-program holdouts. Both engines read it
+// before their own experiments, so a stream's test or the onboarding sequence
+// test assigns only the networks it does not hold out.
+const ExperimentSurfaceProgram = "program"
+
+// ProgramHoldout is the network's assignment when the running program-wide
+// holdout holds it out of all campaign email (its `holdout` variant), else
+// nil: no entry on the surface is running (a draft is none, so nothing
+// changes until the entry runs), or the network is in its mailed share. The
+// assignment is the registry's salted hash, ExperimentBucket with the entry's
+// id as the salt, so the two programs agree for every network; a paused
+// holdout variant is served as control, as every registry variant is.
+func (c *OnboardingConfig) ProgramHoldout(networkId server.Id, now time.Time) *ExperimentAssignment {
+	a := c.AssignExperiments(networkId, now)[ExperimentSurfaceProgram]
+	if a == nil || a.Variant != ExperimentVariantHoldout {
+		return nil
+	}
+	return a
+}
+
 // OfferEnabled reports whether a welcome offer can be issued at all: a positive
 // discount with a positive validity. The zero config (no onboarding.yml) is not
 // enabled, so nothing is ever promised that the config cannot describe.

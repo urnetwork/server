@@ -199,6 +199,18 @@ type StripeEventChargeObject struct {
 	// embedded on older API versions' charge.refunded payloads; newer
 	// versions omit it and the refunds are listed by charge instead
 	Refunds *StripeEventChargeRefundList `json:"refunds"`
+	// false for an authorization that was never captured; nil when the
+	// payload does not say
+	Captured *bool `json:"captured"`
+}
+
+// Whether the charge is an authorization that was never captured, such as a
+// trial's card check released at once
+// (subscription_stripe_card_authorization.go): its "refund" is the hold's
+// release, and no money ever moved, so nothing it bought is clawed back and
+// no operator needs to look at it. A charge that does not say is a payment.
+func (self *StripeEventChargeObject) neverCaptured() bool {
+	return self.Captured != nil && !*self.Captured
 }
 
 // Whether the charge still holds part of its money with this refund of
@@ -1373,6 +1385,11 @@ func stripeHandleChargeRefunded(
 	charge *StripeEventChargeObject,
 	clientSession *session.ClientSession,
 ) (*StripeWebhookResult, error) {
+	if charge.neverCaptured() {
+		// a released authorization: nothing was paid, so nothing ends
+		glog.Infof("[sub]charge.refunded %s: an authorization released, never captured; nothing to claw back\n", charge.Id)
+		return &StripeWebhookResult{}, nil
+	}
 	refunds := []*StripeEventRefundObject{}
 	if charge.Refunds != nil && 0 < len(charge.Refunds.Data) {
 		refunds = charge.Refunds.Data
@@ -1432,6 +1449,11 @@ func stripeHandleRefundCreated(
 	charge, err := stripeFetchCharge(clientSession.Ctx, refund.Charge)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch charge %s: %v", refund.Charge, err)
+	}
+	if charge.neverCaptured() {
+		// a released authorization: nothing was paid, so nothing ends
+		glog.Infof("[sub]refund.created %s (charge %s): an authorization released, never captured; nothing to claw back\n", refund.Id, charge.Id)
+		return &StripeWebhookResult{}, nil
 	}
 	if err := stripeHandleRefund(
 		clientSession,
