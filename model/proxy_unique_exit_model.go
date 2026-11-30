@@ -86,6 +86,10 @@ const (
 	ProxyExitStateAssigned  = "assigned"
 	ProxyExitStateReplacing = "replacing"
 	ProxyExitStateNoSupply  = "no_supply"
+	// a strict proxy's new exit, after a create or a rotate, that its device
+	// has not confirmed yet: it carries no traffic until the first confirm
+	// (proxyExitApiState)
+	ProxyExitStatePending = "pending"
 )
 
 // The states of an assignment row. Pending and active hold the network's key;
@@ -136,7 +140,8 @@ type ProxyExit struct {
 	Region      string     `json:"region,omitempty"`
 	City        string     `json:"city,omitempty"`
 	ExitSince   *time.Time `json:"exit_since,omitempty"`
-	// assigned, replacing or no_supply
+	// assigned, replacing or no_supply; a strict proxy also pending
+	// (proxyExitApiState)
 	State string `json:"state"`
 	// why a proxy is replacing or without supply, e.g. offline, cap, manual
 	StateReason string `json:"state_reason,omitempty"`
@@ -1955,23 +1960,63 @@ func GetProxyExits(ctx context.Context, proxyClientIds []server.Id) map[server.I
 					}
 				}
 			}
-			switch assignment.State {
-			case proxyExitAssignmentPending, proxyExitAssignmentActive:
-				exit.State = ProxyExitStateAssigned
-				exit.StateReason = ""
-			default:
-				exit.State = ProxyExitStateReplacing
-				if config.State == ProxyExitStateNoSupply {
-					exit.State = ProxyExitStateNoSupply
-				}
-				if exit.StateReason == "" {
-					exit.StateReason = assignment.FailingReason
-				}
-			}
+			exit.State, exit.StateReason = proxyExitApiState(
+				config.ReplaceMode,
+				config.State,
+				config.StateReason,
+				assignment.State,
+				assignment.FailingReason,
+			)
 		}
 		exits[proxyClientId] = exit
 	}
 	return exits
+}
+
+// proxyExitApiState is the state and reason the api reports for a proxy's
+// live assignment, from the proxy's replace mode and state and the
+// assignment's state and failing reason.
+//
+// A strict proxy carries traffic only through an exit it has confirmed and
+// that is not failing: its device's gate (proxy/proxy_unique_exit.go) closes
+// whenever the assignment is not active or carries a failing reason. So a
+// strict exit is reported assigned only then. Before its first confirm it is
+// pending, and from the moment it is marked failing it is held: replacing,
+// with the failure as its reason, through the replacement grace and not only
+// once the sweeper holds it. Reporting it assigned there showed its location
+// as if it carried traffic while the device refused every connection.
+//
+// An auto or manual proxy has no gate, and its pending or failing exit is
+// reported assigned until the sweeper replaces or holds it, as before.
+func proxyExitApiState(
+	replaceMode string,
+	proxyState string,
+	proxyStateReason string,
+	assignmentState string,
+	failingReason string,
+) (state string, stateReason string) {
+	switch assignmentState {
+	case proxyExitAssignmentPending, proxyExitAssignmentActive:
+		if replaceMode == UniqueExitReplaceStrict {
+			if failingReason != "" {
+				return ProxyExitStateReplacing, failingReason
+			}
+			if assignmentState == proxyExitAssignmentPending {
+				return ProxyExitStatePending, ""
+			}
+		}
+		return ProxyExitStateAssigned, ""
+	default:
+		state = ProxyExitStateReplacing
+		if proxyState == ProxyExitStateNoSupply {
+			state = ProxyExitStateNoSupply
+		}
+		stateReason = proxyStateReason
+		if stateReason == "" {
+			stateReason = failingReason
+		}
+		return state, stateReason
+	}
 }
 
 // Creation, from auth-client
@@ -2073,11 +2118,14 @@ func planUniqueExitCreate(
 func proxyExitFromAssignment(ctx context.Context, assignment *proxyExitAssignment, replaceMode string, exitClass string) *ProxyExit {
 	exitId := assignment.AssignmentId
 	exitSince := assignment.AssignedAt
+	// a new exit is pending: a strict one reports it (proxyExitApiState)
+	state, stateReason := proxyExitApiState(replaceMode, ProxyExitStateAssigned, "", assignment.State, assignment.FailingReason)
 	exit := &ProxyExit{
 		ExitId:      &exitId,
 		CountryCode: assignment.CountryCode,
 		ExitSince:   &exitSince,
-		State:       ProxyExitStateAssigned,
+		State:       state,
+		StateReason: stateReason,
 		ReplaceMode: replaceMode,
 		ExitClass:   exitClass,
 	}

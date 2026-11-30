@@ -142,7 +142,8 @@ The allocator draws find-providers2's Quality bucket, which borrows as above (`m
 
 **Results:**
 - `exit.exit_class`;
-- the state reasons `exit_class` (the exit stopped passing the lock) and `ip_changed` (a strict exit answered from another address).
+- the state reasons `exit_class` (the exit stopped passing the lock) and `ip_changed` (a strict exit answered from another address);
+- the state `pending`, for a strict proxy's exit that its device has not confirmed yet (§3.6).
 
 **Refusals** (HTTP 200 with `error`; nothing is created, and neither the cap nor the rate is spent):
 - `upgrade_required`: "Residential-only exits are a UR Pro feature…";
@@ -229,6 +230,12 @@ The confirm echo dials the tunnel directly and passes.
 - A confirm that sees one marks it `ip_changed`.
 - A probe that sees one makes the sweeper hold it `ip_changed`.
 - Only `rotate-exit` moves it, to a new `exit_id`.
+
+**What the api reports** (`model.proxyExitApiState`). A strict exit reads `assigned` only while its gate can be open: confirmed (`active`) and with no failing reason.
+- Before its first confirm, after a create or a rotate, it reads `pending`.
+- From the moment it is marked failing (the device's `unreachable` report, the sweeper's `offline` mark, `ip_changed`, `exit_class`), it reads held: `replacing`, with the failure as `state_reason`. That covers the sweeper's 120 s grace, before the sweeper holds it.
+- The first build reported both as `assigned`, so the Proxies list showed the exit's place while the device refused every connection.
+- `auto` and `manual` proxies have no gate and read as before: `assigned` until the sweeper replaces or holds the exit.
 
 **The residual window.** An address change is carried at most one strict confirm interval (≤ 60 s) before the gate closes. A provider that goes offline carries nothing meanwhile: its one window client is down.
 
@@ -329,6 +336,7 @@ US East as defined in §3.8:
 - **Ingest:** the class is stored beside the key with its epoch, and replaced by newer probes only. The address is never in the row.
 - **Sweeper:** a locked exit that stops being residential is moved (auto) or held (manual).
 - **Strict, in the model:** a new address is held as `ip_changed` and never moved; the pinned address reactivates the exit; rotate moves it.
+- **Strict, in the api's reads** (`TestProxyExitApiStateReportsAStrictExitThatCarriesNoTraffic`, `TestStrictUniqueExitReadsPendingUntilConfirmedAndHeldWhileFailing`): `pending` until the first confirm, held from the unreachable report before any sweep, `assigned` again when the pinned address answers; a manual proxy in the same grace still reads `assigned`. The pure test fails with the strict branch removed.
 - **Strict, on the device:** the gate starts closed; it closes on failing, changed or pending; it reopens only on a match; dials, open connections and WireGuard all fail closed.
 - **The rest:**
   - auth-client: Pro gate, unknown class, `exit_location_ids` rules, `no_residential_supply`, and the device config carrying the class;
@@ -375,5 +383,5 @@ US East as defined in §3.8:
 ## 10. Known limits
 - The egress class is per probe address. A provider whose exit address differs by destination would be judged on the probe's view. Confirms match the probe's key 99.9% of the time.
 - Precision is the classification's. About 2.3% of Atlas datacentre networks carry the clean label, mostly ISP-hosted anchors, and leased space inside eyeball blocks is the main known gap (ARINDB.md).
-- "Residential" does not mean low-risk. A residential IP can still be a residential-proxy resale exit. The 2 US East keys carrying 1,717 provider slots are such farms. The unique-exit uniqueness counts each once.
+- "Residential" does not mean low-risk. A residential IP can still be a residential-proxy resale exit. The 2 US East keys carrying 1,717 provider slots are such resale exits. The unique-exit uniqueness counts each once.
 - Session stickiness is per proxy. An auto-window locked proxy without `unique_exit` still changes IP within a session.
