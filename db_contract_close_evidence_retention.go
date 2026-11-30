@@ -483,16 +483,27 @@ type closeEvidenceRemovalSteps interface {
 }
 
 // The steps against PostgreSQL and Redis.
-type closeEvidenceRemovalStore struct{}
+type closeEvidenceRemovalStore struct {
+	// Reads the installed guard's body in place of PostgreSQL, for tests
+	// that need the read to fail. Nil reads PostgreSQL
+	// (readCloseEvidenceGuardBody).
+	readGuardBody func(ctx context.Context, conn PgQuerier) (string, error)
+}
 
 func (closeEvidenceRemovalStore) Targets(ctx context.Context, now time.Time) ([]string, error) {
 	return closeEvidenceRemovalTargets(ctx, now)
 }
 
-func (closeEvidenceRemovalStore) Retention(ctx context.Context) (retention time.Duration, err error) {
+// The retention closeEvidenceRetentionIn computes, with the guard's body read
+// through readGuardBody.
+func (self closeEvidenceRemovalStore) Retention(ctx context.Context) (retention time.Duration, err error) {
+	readGuardBody := self.readGuardBody
+	if readGuardBody == nil {
+		readGuardBody = readCloseEvidenceGuardBody
+	}
 	err = partitionRegistryRun(func() {
 		MaintenanceDb(ctx, func(conn PgConn) {
-			retention = closeEvidenceRetentionIn(ctx, conn)
+			retention = max(CloseEvidenceRetention(ctx), closeEvidenceGuardFloorOf(readGuardBody(ctx, conn)))
 		})
 	})
 	return

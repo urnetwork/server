@@ -157,12 +157,17 @@ func CloseEvidenceRetention(ctx context.Context) time.Duration {
 // other body (857's, the move guard's, or one an operator restored to stop the
 // deletes). Read through conn, which may be the drop's own transaction.
 func closeEvidenceGuardFloor(ctx context.Context, conn PgQuerier) time.Duration {
-	var body string
-	err := conn.QueryRow(
+	return closeEvidenceGuardFloorOf(readCloseEvidenceGuardBody(ctx, conn))
+}
+
+// The installed evidence guard's body, read through conn: empty when the
+// function is missing.
+func readCloseEvidenceGuardBody(ctx context.Context, conn PgQuerier) (body string, err error) {
+	err = conn.QueryRow(
 		ctx,
 		`SELECT coalesce((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.contract_close_report_evidence_guard()')), '')`,
 	).Scan(&body)
-	return closeEvidenceGuardFloorOf(body, err)
+	return
 }
 
 // The guard floor of a read of the installed body: the window guard's body
