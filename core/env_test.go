@@ -37,7 +37,7 @@ func testProcessDbGrants() map[string]bool {
 		"proxy": true, "competitionworker": true,
 		"all": true, "alt": true,
 		"dns": true, "mxedge": true, "mxedge-platform": true, "smtpedge": true, "compute": true, "searchsigner": true,
-		"evs": false, "gkm": false, "sockets": false, "tlsedge": false, "dnsedge": false,
+		"evs": false, "gkm": false, "sockets": false, "tlsedge": false, "dnssigner": false,
 	}
 }
 
@@ -51,7 +51,7 @@ func TestProcessGrantsKeepEvsAndGkmOffTheDb(t *testing.T) {
 			t.Errorf("%s: db %v, want %v", process, grants.Db, db)
 		}
 	}
-	for _, unnamed := range []string{"", "smtpedge-next", "bringyourctl", "sidecarctl", "Api"} {
+	for _, unnamed := range []string{"", "smtpedge-next", "bringyourctl", "sidecarctl", "Api", "dnsedge", "dnssigner-edge-0"} {
 		if _, err := ProcessGrants(unnamed); err == nil {
 			t.Errorf("%q: a process the table does not name got grants", unnamed)
 		}
@@ -61,7 +61,8 @@ func TestProcessGrantsKeepEvsAndGkmOffTheDb(t *testing.T) {
 // Every service image server/cli builds, a directory there holding a Dockerfile, is a process
 // ProcessGrants names, as are all and monitor, which run with no image of their own; so a new block
 // states its grants before it ships. Each of them whose main is in its directory sets the process's Env
-// through SetProcessEnv; dnsedge and mxedge-platform build dns's and mxedge's mains in their other role.
+// through SetProcessEnv; mxedge-platform builds mxedge's main in its other role. dnsedge, which built dns's main in its
+// edge role, runs in connect's process since owner decision 808, and the signer, dnssigner, has its own main.
 func TestProcessGrantsNameEveryLaunchedProcess(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join("..", "cli"))
 	if err != nil {
@@ -80,7 +81,7 @@ func TestProcessGrantsNameEveryLaunchedProcess(t *testing.T) {
 		t.Fatalf("found %d launched processes under server/cli, fewer than the 19 known: %v", len(launched), launched)
 	}
 	expected := testProcessDbGrants()
-	otherRoleOf := map[string]string{"dnsedge": "dns", "mxedge-platform": "mxedge"}
+	otherRoleOf := map[string]string{"mxedge-platform": "mxedge"}
 	for process := range launched {
 		if _, err := ProcessGrants(process); err != nil {
 			t.Errorf("%s is launched and has no grants: %v", process, err)
