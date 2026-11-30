@@ -399,6 +399,24 @@ const (
 	resultsUnknown       = "unknown"
 )
 
+// The never-connected offer test's surface and the event its exposure writes
+// (the onboarding step's day-7 decision for a network that never connected,
+// on path B: offer_never_connected_1). The campaign side names the event
+// model.EventOfferNeverConnectedExposed; the rollup keeps its own copy of the
+// two strings so it counts the test whichever side is deployed first.
+const (
+	resultsSurfaceOfferNeverConnected      = "offer.never_connected"
+	resultsEventOfferNeverConnectedExposed = "offer.never_connected.exposed"
+)
+
+// resultsExposureEvents are the surfaces whose experiments count a network
+// from its exposure event, whenever it signed up, instead of from its cohort:
+// the event the exposure writes, by surface.
+var resultsExposureEvents = map[string]string{
+	model.ExperimentSurfaceOfferEmail: model.EventOfferEmailExposed,
+	resultsSurfaceOfferNeverConnected: resultsEventOfferNeverConnectedExposed,
+}
+
 // experimentCoversCohort is whether a registry entry was assigning when the
 // network signed up: not a draft, started at or before the cohort time and not
 // stopped before it. A paused or done experiment keeps its historical rows.
@@ -459,10 +477,12 @@ func onboardingRowCohorts(cohort []*model.NetworkOnboarding, facts map[server.Id
 // exposure of a network to an experiment is its registry assignment (so
 // holdout rows exist without any stamped event); for the email sequence it is
 // the variant the campaign row was actually served, and only networks with an
-// email address count as exposed to an email experiment. The offer email
-// experiment (surface offer.email) counts only the networks it reached: an
-// offer email in the card branch, its exposure event, whenever the network
-// signed up.
+// email address count as exposed to an email experiment, and to the
+// program-wide holdout (surface program). The offer email experiment (surface
+// offer.email) counts only the networks it reached: an offer email in the
+// card branch, its exposure event, whenever the network signed up. The
+// never-connected offer test (surface offer.never_connected) likewise counts
+// the networks its day-7 decision reached (resultsExposureEvents).
 //
 // Every row is also written once more under its sign-up cohort, as
 // "<experiment>@<cohort>" (onboarding.CohortExperimentId) with the same
@@ -515,15 +535,20 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 		add(row, ResultsExperimentAll, ResultsVariantAll, "all", o, cohortDay)
 		add(row, onboarding.CohortExperimentId(ResultsExperimentAll, signupCohort), ResultsVariantAll, "all", o, cohortDay)
 		for _, e := range config.Experiments {
-			if e.Surface == model.ExperimentSurfaceOfferEmail {
-				// exposed by its first offer email in the card branch
-				if _, exposed := f.FirstEventAt[model.EventOfferEmailExposed]; !exposed || e.Status == model.ExperimentStatusDraft {
+			if event, byEvent := resultsExposureEvents[e.Surface]; byEvent {
+				// exposed by its exposure event (the offer email test: the
+				// first offer email in the card branch; the never-connected
+				// offer test: the day-7 decision), whenever the network signed
+				// up
+				if _, exposed := f.FirstEventAt[event]; !exposed || e.Status == model.ExperimentStatusDraft {
 					continue
 				}
 			} else if !experimentCoversCohort(e, row.CreatedAt) {
 				continue
 			}
-			emailSurface := strings.HasPrefix(e.Surface, "email.")
+			// the program-wide holdout counts the networks the mail can
+			// reach, as an email experiment does
+			emailSurface := strings.HasPrefix(e.Surface, "email.") || e.Surface == model.ExperimentSurfaceProgram
 			if emailSurface && !row.Email {
 				continue
 			}

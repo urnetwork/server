@@ -344,6 +344,18 @@ func TestOnboardingRegistryFile(t *testing.T) {
 		connect.AssertEqual(t, 50.0, restart.Allocation["holdout"])
 		connect.AssertEqual(t, true, 0 < restart.BaseRate)
 	}
+	// the program-wide holdout, when present: 90/10 on its own surface,
+	// read on the pre-registered metric, and never running beside the 50/50
+	// sequence test it replaces
+	if program := byId["program_holdout_1"]; program != nil {
+		connect.AssertEqual(t, ExperimentSurfaceProgram, program.Surface)
+		connect.AssertEqual(t, 90.0, program.Allocation["control"])
+		connect.AssertEqual(t, 10.0, program.Allocation[ExperimentVariantHoldout])
+		connect.AssertEqual(t, "pro_start_d1_14d", program.PrimaryMetric)
+		if restart := byId["email_sequence_2"]; restart != nil && program.Active(server.NowUtc()) {
+			connect.AssertEqual(t, false, restart.Active(server.NowUtc()))
+		}
+	}
 	// two experiments on one surface may not run at once
 	now := server.NowUtc()
 	running := map[string]string{}
@@ -559,4 +571,59 @@ func TestAssignExperimentsPausedOverlay(t *testing.T) {
 	connect.AssertEqual(t, 25, tuned.EffectiveMinExposures())
 	connect.AssertEqual(t, 90, tuned.EffectiveRollupDays())
 	connect.AssertEqual(t, 7, tuned.EffectiveGuardrailDays())
+}
+
+// The program-wide holdout (owner, 2026-11-30, "Register now, read 12-09,
+// then 10%"): only a running entry on the program surface holds a network
+// out, its holdout share by the salted hash, about a tenth; a draft, the
+// mailed share and a paused holdout variant hold none out; and the entry
+// leaves every other surface's assignment as it was.
+func TestProgramHoldout(t *testing.T) {
+	SetPausedVariantsForTest(map[string]map[string]bool{})
+	defer SetPausedVariantsForTest(nil)
+	program := testExperiment("program_holdout_1", map[string]float64{"control": 90, ExperimentVariantHoldout: 10}, "control", ExperimentVariantHoldout)
+	program.Surface = ExperimentSurfaceProgram
+	program.Start, program.Stop = "2026-12-10", ""
+	sequence := testExperiment("email_sequence_test", map[string]float64{"control": 50, ExperimentVariantHoldout: 50}, "control", ExperimentVariantHoldout)
+	sequence.Surface = ExperimentSurfaceEmailSequence
+	sequence.Stop = ""
+	c := &OnboardingConfig{Experiments: []*OnboardingExperiment{program, sequence}}
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+
+	var heldOut, mailed server.Id
+	for heldOut == (server.Id{}) || mailed == (server.Id{}) {
+		networkId := server.NewId()
+		if program.Assign(networkId) == ExperimentVariantHoldout {
+			heldOut = networkId
+		} else {
+			mailed = networkId
+		}
+	}
+	a := c.ProgramHoldout(heldOut, now)
+	connect.AssertEqual(t, true, a != nil)
+	connect.AssertEqual(t, "program_holdout_1", a.ExperimentId)
+	connect.AssertEqual(t, ExperimentVariantHoldout, a.Variant)
+	connect.AssertEqual(t, true, c.ProgramHoldout(mailed, now) == nil)
+	// the sequence's own assignment is untouched by the program entry
+	connect.AssertEqual(t, "email_sequence_test", c.AssignmentForSurface(heldOut, ExperimentSurfaceEmailSequence, now).ExperimentId)
+	// before the start, and as a draft, it holds none out
+	connect.AssertEqual(t, true, c.ProgramHoldout(heldOut, time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)) == nil)
+	program.Status = ExperimentStatusDraft
+	connect.AssertEqual(t, true, c.ProgramHoldout(heldOut, now) == nil)
+	program.Status = ExperimentStatusRunning
+	// a paused holdout is served as control
+	SetPausedVariantsForTest(map[string]map[string]bool{"program_holdout_1": {ExperimentVariantHoldout: true}})
+	connect.AssertEqual(t, true, c.ProgramHoldout(heldOut, now) == nil)
+	SetPausedVariantsForTest(map[string]map[string]bool{})
+
+	held := 0
+	const networks = 10000
+	for i := 0; i < networks; i++ {
+		if c.ProgramHoldout(server.NewId(), now) != nil {
+			held += 1
+		}
+	}
+	if share := float64(held) / networks; share < 0.085 || 0.115 < share {
+		t.Fatalf("the program holdout holds out %.3f of networks, want about 0.10", share)
+	}
 }

@@ -192,7 +192,7 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 			row.Country = model.NormalizeCountryCode(ipInfo.CountryCode)
 		}
 	}
-	if a := cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceEmailSequence, now); a != nil {
+	if a := onboardingEnrollmentAssignment(cfg, networkId, now); a != nil {
 		row.ExperimentId = a.ExperimentId
 		row.EmailVariant = a.Variant
 	}
@@ -254,6 +254,19 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 			glog.Warningf("[onboarding]brevo contact upsert failed for network %s: %s\n", networkId, err)
 		}
 	}
+}
+
+// onboardingEnrollmentAssignment is the experiment and variant a campaign row
+// is enrolled with. The program-wide holdout comes first
+// (model.OnboardingConfig.ProgramHoldout): a network it holds out gets no
+// campaign email, so no email experiment assigns it, and its row exits as
+// holdout. Otherwise the sequence's own experiment (surface email.sequence),
+// or nil when none runs.
+func onboardingEnrollmentAssignment(cfg *model.OnboardingConfig, networkId server.Id, now time.Time) *model.ExperimentAssignment {
+	if a := cfg.ProgramHoldout(networkId, now); a != nil {
+		return a
+	}
+	return cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceEmailSequence, now)
 }
 
 // recordOnboardingSignupCohort records an email sign-up's cohort from its

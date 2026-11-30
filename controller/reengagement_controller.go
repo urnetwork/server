@@ -285,7 +285,10 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		Country:       mailContext.Country,
 		NextStep:      firstStep,
 	}
-	if a := cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceForStream(stream), now); a != nil {
+	// the program-wide holdout comes first (onboarding.yml's registry): a
+	// network it holds out runs the episode as virtual sends under it, and the
+	// stream's own test assigns only the networks it does not hold out
+	if a := reengagementEpisodeAssignment(model.Onboarding(), cfg, networkId, stream, now); a != nil {
 		row.ExperimentId = a.ExperimentId
 		row.Variant = a.Variant
 	}
@@ -315,6 +318,17 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, at)
 	})
 	return true
+}
+
+// reengagementEpisodeAssignment is the experiment and variant an episode of
+// `stream` opens with: the program-wide holdout's when it holds the network
+// out (model.OnboardingConfig.ProgramHoldout), else the stream's own test's,
+// else nil (no test covers the stream).
+func reengagementEpisodeAssignment(onboardingConfig *model.OnboardingConfig, cfg *model.ReengagementConfig, networkId server.Id, stream string, now time.Time) *model.ExperimentAssignment {
+	if a := onboardingConfig.ProgramHoldout(networkId, now); a != nil {
+		return a
+	}
+	return cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceForStream(stream), now)
 }
 
 // ----- the step task -----

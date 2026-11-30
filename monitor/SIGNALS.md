@@ -30967,6 +30967,20 @@ a lost or changed default are drift; before it, the absent column is only
 numeric migration lag. The check reads the catalog only and does not show
 whether the nightly rollup has filled the column.
 
+The onboarding results' decision metrics
+(`onboarding_results_decision_metrics_schema.go`) add two columns to
+`onboarding_results_daily`, `pro_start_d1_14d` and `connect_d7_21d`, each
+`integer NOT NULL DEFAULT 0`: email_sequence_2's pre-registered decision
+metric and offer_never_connected_1's primary metric. The re-engagement
+results' decision metrics (`reengagement_results_decision_metrics_schema.go`)
+add `reactivation_14d` and `trial_to_paid_35d`, each `integer NOT NULL
+DEFAULT 0`, to `reengagement_results_daily`: the primary metrics of
+reengage_never_1 and reengage_trial_1. Each migration's content-derived
+version follows its DDL. From that version a missing column, another type, a
+nullable column, and a lost or changed default are drift; before it, the
+absent columns are only numeric migration lag. The checks read the catalog
+only and do not show whether the nightly rollups have filled the columns.
+
 ### 8.10 Client-reliability covering-index drift after partition cutover
 Probe: `reliability-index`
 
