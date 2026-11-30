@@ -58,7 +58,8 @@ type StLedgerV2UsageStepSettings struct {
 	ShadowGiveUpHold time.Duration
 	// Bound of one usage precompute step, past its own reads' bound
 	// (controller.StLedgerV2EpochReadSettings.PrecomputeRunTime) and the save
-	// of what it read.
+	// of what it read, and past the 80 minutes a recovery source epoch's rows
+	// may take to build and record (controller st_ledger_v2_recovery.go).
 	PrecomputeMaxTime time.Duration
 }
 
@@ -79,7 +80,7 @@ func DefaultStLedgerV2UsageStepSettings() *StLedgerV2UsageStepSettings {
 		ShadowAttemptTime: 110 * time.Minute,
 		ShadowMaxTimeouts: 2,
 		ShadowGiveUpHold:  8 * 24 * time.Hour,
-		PrecomputeMaxTime: 50 * time.Minute,
+		PrecomputeMaxTime: 90 * time.Minute,
 	}
 }
 

@@ -278,6 +278,13 @@ func StLedgerV2PrecomputeSync(ctx context.Context, state *StEpochState) ([]*StLe
 	if err != nil {
 		return nil, err
 	}
+	// and the recovery source epochs whose rows are recorded ahead
+	// (st_ledger_v2_recovery.go)
+	sources, err := stLedgerV2RecoverySourceEpochs(ctx, cfg, v2, state, firstEpoch)
+	if err != nil {
+		return nil, err
+	}
+	epochs = append(sources, epochs...)
 	steps := []*StLedgerV2UsageStep{}
 	for _, epoch := range epochs {
 		steps = append(steps, &StLedgerV2UsageStep{Kind: StLedgerV2UsageStepPrecompute, Epoch: epoch, RunAt: server.NowUtc()})
@@ -365,7 +372,18 @@ func stLedgerV2PlanPrecompute(ctx context.Context, cfg *StConfig, client StClien
 // build reads it.
 func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient, v2 StLedgerV2Client, epoch uint64) *StPublishOutcome {
 	settings := stLedgerV2EpochReadSettings()
-	if !stLedgerV2EpochRowsPending(ctx, cfg, epoch) {
+	// a recovery's source epoch is read until its rows are recorded ahead
+	// (st_ledger_v2_recovery.go), a covered epoch until its rows are recorded
+	source := stLedgerV2IsRecoverySource(cfg, epoch)
+	if source {
+		record, err := stLedgerV2ReadRecoveryRecord(ctx, cfg, epoch)
+		if err != nil {
+			return stLedgerV2UsageRetry(fmt.Sprintf("epoch %d precompute: %s", epoch, err))
+		}
+		if record != nil {
+			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("recovery source epoch %d rows are recorded", epoch)}
+		}
+	} else if !stLedgerV2EpochRowsPending(ctx, cfg, epoch) {
 		return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d rows are recorded", epoch)}
 	}
 	state, err := client.Epoch(ctx)
@@ -379,7 +397,12 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	if !registered {
 		return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: "the pool is not registered"}
 	}
-	epochs, err := stLedgerV2PrecomputeEpochs(ctx, cfg, v2, state, firstEpoch, settings)
+	var epochs []uint64
+	if source {
+		epochs, err = stLedgerV2RecoverySourceEpochs(ctx, cfg, v2, state, firstEpoch)
+	} else {
+		epochs, err = stLedgerV2PrecomputeEpochs(ctx, cfg, v2, state, firstEpoch, settings)
+	}
 	if err != nil {
 		return stLedgerV2UsageRetry(err.Error())
 	}
@@ -400,8 +423,26 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	}
 	slicing := stLedgerV2BuildSlicing(ctx, epoch)
 	epochState := "running"
-	if plan.endTime != nil {
+	switch {
+	case source:
+		epochState = "recovery_source"
+	case plan.endTime != nil:
 		epochState = "ended"
+	}
+	// the whole epoch is read: an ended epoch waits for its root's build, and a
+	// source epoch's rows are built from it and recorded, which ends its chain
+	complete := func(through time.Time) *StPublishOutcome {
+		stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
+		if !source {
+			return idle(model.StPublishStatusConfirmed, fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339)))
+		}
+		recordCtx, cancel := context.WithTimeout(ctx, StLedgerV2RecoveryRecordTime)
+		defer cancel()
+		record, err := stLedgerV2RecordRecoveryAhead(recordCtx, cfg, epoch)
+		if err != nil {
+			return idle(model.StPublishStatusFailed, fmt.Sprintf("recovery source epoch %d rows could not be recorded: %s", epoch, stScrubEndpoints(err.Error())))
+		}
+		return &StPublishOutcome{Status: model.StPublishStatusConfirmed, Reason: fmt.Sprintf("recovery source epoch %d rows recorded in %d chunks", epoch, len(record.ProviderChunks))}
 	}
 	through, earningStart, found, err := model.StEpochUsageCheckpointThrough(ctx, plan.spec, slicing)
 	if err != nil {
@@ -411,8 +452,7 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 		through = earningStart
 	}
 	if plan.endTime != nil && !through.Before(*plan.endTime) {
-		stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
-		return idle(model.StPublishStatusConfirmed, fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339)))
+		return complete(through)
 	}
 	// what may be read now: the epoch's end, or the last slice past the lag;
 	// read once that is the end, or a batch past the checkpoint
@@ -434,9 +474,12 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 			}
 			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d precompute ran its %s; it goes on", epoch, settings.PrecomputeRunTime), Retry: true, RetryAt: server.NowUtc()}
 		}
+		if done && source {
+			// the rows are built on the next attempt, with its whole bound
+			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("recovery source epoch %d usage checkpoint holds the whole epoch through %s; its rows are built next", epoch, through.UTC().Format(time.RFC3339)), Retry: true, RetryAt: server.NowUtc()}
+		}
 		if done {
-			stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
-			return idle(model.StPublishStatusConfirmed, fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339)))
+			return complete(through)
 		}
 	}
 	stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(through)), now)

@@ -2762,7 +2762,7 @@ func (self *CoreStClient) BindingsAt(ctx context.Context, clientIds [][16]byte, 
 		return bindings, nil
 	}
 	var bindings []*StFleetBindingState
-	err = self.eachRpc(ctx, func(ctx context.Context, client *ethclient.Client) error {
+	read := func(ctx context.Context, client *ethclient.Client) error {
 		startBindings, err := stReadBindingsAt(ctx, client, self.coordinator, self.cfg.ContractAddress, startBlock, clientIds, epoch)
 		if err != nil {
 			return err
@@ -2786,7 +2786,17 @@ func (self *CoreStClient) BindingsAt(ctx context.Context, clientIds [][16]byte, 
 			return err
 		}
 		return nil
-	})
+	}
+	err = self.eachRpc(ctx, read)
+	// endpoints without the epoch's history: the binding views at its two
+	// boundary blocks from the Finney archive (st_archive_fallback.go)
+	if stIsHistoricalChainReadMissing(err) {
+		configured := err
+		if err = stReadFromArchive(ctx, read); err != nil {
+			return nil, errors.Join(configured, err)
+		}
+		stLogArchiveRead("epoch %d bindingAt of %d clients at blocks %d and %d", epoch, len(clientIds), startBlock, closeBlock)
+	}
 	return bindings, err
 }
 
