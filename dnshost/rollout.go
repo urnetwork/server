@@ -9,7 +9,11 @@ import (
 	"github.com/urnetwork/sidecar/dnsservice"
 )
 
-func (self *EdgeHost) rolloutStatusHeaders(headers http.Header, request *http.Request) {
+// The rollout proof a block's private status carries (sidecar/dnsservice/edge_rollout.go): asked with
+// DnsRolloutProofHeader's "<nonce> <root>" or "canary <root>", it answers the served serial and a digest of the
+// signed RRset this block's own cache holds, so the monitor's check-burn learns which block answered a query. A
+// block that never signed it answers nothing.
+func (self *EdgeHost) RolloutStatusHeaders(headers http.Header, request *http.Request) {
 	probe := request.Header.Get(dnsservice.DnsRolloutProofHeader)
 	if probe == "" {
 		return

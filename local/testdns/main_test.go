@@ -392,3 +392,119 @@ func TestTheLocalKeySetMakesAnEdgeServeSignedAnswers(t *testing.T) {
 		t.Fatalf("the DNSKEY RRset's signature does not verify by the anchor: %v", err)
 	}
 }
+
+// Takes every route-probe report.
+type testDnsTestRouteProbes struct{}
+
+func (testDnsTestRouteProbes) RouteProbes(ctx context.Context, report *dnsservice.DnsRouteProbeReport) error {
+	return nil
+}
+
+// The local signer holds the key set's ZSK on its socket and signs for an edge that holds no ZSK at all, as each
+// edge host's dnssigner does for its connect blocks (owner decision 809): the edge becomes ready on the signer's
+// checks and its SOA verifies by the ZSK the set made. With no -socket the signer does not start.
+func TestTheLocalSignerSignsForAnEdgeThatHoldsNoZsk(t *testing.T) {
+	state := testDnsTestState(t)
+	settings := DefaultTestDnsSettings()
+	if err := makeTestDnsKeys(state, settings); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := loadTestDnsKeys(state, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dnsSettings, err := keys.anchored(testDnsTestConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.MkdirTemp("", "dnssig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	dnsSettings.Signer.Socket = filepath.Join(directory, "s.sock")
+	// the socket's deadlines read the wall clock, so a bound past any test's load
+	dnsSettings.Signer.TimeoutMilliseconds = 60 * 1000
+	ctx := t.Context()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+
+	signerHost := sidecartest.NewFakeHost(ctx, clock, nil, nil, nil).ServiceHost()
+	signerHost.Redis = nil
+	signer, err := dnshost.NewSignerHost(ctx, signerHost, &dnshost.HostSettings{
+		Dns:             dnsSettings,
+		SecretDirectory: filepath.Join(state, testDnsEdgeDirectoryName),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+
+	store := sidecartest.NewFakeDnsStore(clock, nil)
+	if err := store.EnsureRoot(ctx, testDnsTestRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Write(ctx, &dnsservice.DnsZoneWrite{Root: testDnsTestRoot, Upserts: []dnsservice.DnsRecordSet{
+		{Owner: testDnsTestRoot, Type: dns.TypeSOA, Ttl: 3600, Kind: dnsservice.DnsRecordKindSystem, Rdata: []string{"ns1.zone.example. hostmaster.zone.example. 1 7200 3600 1209600 60"}},
+		{Owner: testDnsTestRoot, Type: dns.TypeNS, Ttl: 86400, Kind: dnsservice.DnsRecordKindSystem, Rdata: []string{"ns1.zone.example."}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	feed := sidecartest.NewFakeDnsFeed(store, clock, nil, nil)
+	feed.SetKeyWindow(keys.Window(testDnsTestRoot, clock.Now()))
+	edgeHost := sidecartest.NewFakeHost(ctx, clock, nil, nil, nil).ServiceHost()
+	edgeHost.Redis = nil
+	edgeEngine, err := dnshost.NewEdgeHost(ctx, edgeHost, &dnshost.HostSettings{
+		Dns:               dnsSettings,
+		SecretDirectory:   t.TempDir(),
+		SnapshotDirectory: t.TempDir(),
+	}, &dnshost.HostDeps{Feed: feed, RouteProbes: testDnsTestRouteProbes{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge := edgeEngine.(*dnshost.EdgeHost)
+	defer edge.Close()
+	for {
+		serial, changed := edge.ServedSerial(testDnsTestRoot)
+		if 1 <= serial {
+			break
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatal("the edge never served through the signer")
+		}
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go edge.ServeUdp(conn)
+	query := &dns.Msg{}
+	query.SetQuestion(testDnsTestRoot, dns.TypeSOA)
+	query.SetEdns0(1232, true)
+	reply, _, err := (&dns.Client{Net: "udp"}).ExchangeContext(ctx, query, conn.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	zsk := dns.Copy(keys.zsk).(*dns.DNSKEY)
+	zsk.Hdr.Name = testDnsTestRoot
+	var rrsig *dns.RRSIG
+	rrset := []dns.RR{}
+	for _, record := range reply.Answer {
+		if signature, ok := record.(*dns.RRSIG); ok {
+			rrsig = signature
+		} else {
+			rrset = append(rrset, record)
+		}
+	}
+	if rrsig == nil || rrsig.Verify(zsk, rrset) != nil {
+		t.Fatalf("the SOA is not signed by the set's ZSK: %v", reply)
+	}
+
+	if err := runTestDnsSigner(ctx, state, ""); err == nil {
+		t.Error("a signer with no -socket started")
+	}
+	if _, err := loadTestDnsSignerConfig(state, "relative.sock"); err == nil {
+		t.Error("a relative -socket was taken")
+	}
+}
