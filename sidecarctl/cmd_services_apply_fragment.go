@@ -69,7 +69,7 @@ func applyServicesFragments(vaultHome string, env string, fragmentPaths []string
 		}
 		fragments = append(fragments, fragment)
 	}
-	result, err := services.ApplyServicesFragments(servicesYaml, servicesConfigPath, fragments...)
+	result, err := services.ApplyServicesFragments(servicesYaml, servicesConfigPath, env, fragments...)
 	if err != nil {
 		return err
 	}
