@@ -36,8 +36,8 @@ const (
 	EventSignupOptoutChanged     = "signup.optout_changed"
 )
 
-// EventOfferScreenEligible is the onboarding's in-app welcome offer decision,
-// recorded in every arm where the flow decides whether to show the offer
+// The onboarding's in-app welcome offer decision, recorded in every arm
+// where the flow decides whether to show the offer
 // (sdk client_events_exposure.go): the surface it is for, and whether this
 // client shows it (false for the in-app offer holdout). The in-app offer
 // experiments read their triggered exposure from it ("<experiment>@exposed"

@@ -484,8 +484,8 @@ func ClientEventsSend(
 	assignments := planExperimentAssignments(networkId, now)
 
 	connectFirstSeen := false
-	// the welcome offer decisions of this batch, by surface
-	offerDecisionSeen := map[string]bool{}
+	// the surfaces whose welcome offer decision this batch stores
+	offerDecisionSurfaces := map[string]bool{}
 	events := []*model.OnboardingEvent{}
 	// the welcome-back sheet's answers, routed as R2 answers once stored
 	stopReasons := []string{}
@@ -522,12 +522,12 @@ func ClientEventsSend(
 			// once per network and surface: the first decision is the
 			// exposure; a flow that runs again, or a resend, adds nothing
 			surface, _ := event.Props["surface"].(string)
-			if offerDecisionSeen[surface] || model.HasOnboardingEventForSurface(clientSession.Ctx, networkId, model.EventOfferScreenEligible, surface) {
+			if offerDecisionSurfaces[surface] || model.HasOnboardingEventForSurface(clientSession.Ctx, networkId, model.EventOfferScreenEligible, surface) {
 				result.Accepted += 1
 				intake.add(clientEvent, clientEventOutcomeDeduplicated, clientEventReasonNone)
 				continue
 			}
-			offerDecisionSeen[surface] = true
+			offerDecisionSurfaces[surface] = true
 		}
 		if event.Name == model.EventReengageReasonSubmitted {
 			if reason, ok := event.Props["reason"].(string); ok {

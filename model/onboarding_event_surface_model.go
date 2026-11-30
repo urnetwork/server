@@ -8,11 +8,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// HasOnboardingEventForSurface reports whether the network has an event of
-// the name whose surface prop is surface: the once per network and surface
-// rule of the welcome offer decision (EventOfferScreenEligible). The
-// network's rows are read through network_onboarding_event_network_id_at, a
-// few per network.
+// Whether the network has an event of the name whose surface prop is
+// surface: the once per network and surface rule of the welcome offer
+// decision (EventOfferScreenEligible). The network's rows are read through
+// network_onboarding_event_network_id_at, a few per network.
 func HasOnboardingEventForSurface(ctx context.Context, networkId server.Id, name string, surface string) (exists bool) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(

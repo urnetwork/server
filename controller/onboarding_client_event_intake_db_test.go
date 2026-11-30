@@ -13,9 +13,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// clientEventsIntakeCount reads urnetwork_onboarding_client_events_total for
-// one label set from the default registry, by name, so the test reads the
-// counter the dashboards and alerts read (and compiles without it).
+// urnetwork_onboarding_client_events_total for one label set, read from the
+// default registry by name, so the test reads the counter the dashboards and
+// alerts read (and compiles without it).
 func clientEventsIntakeCount(t testing.TB, platform string, name string, outcome string, reason string) float64 {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()

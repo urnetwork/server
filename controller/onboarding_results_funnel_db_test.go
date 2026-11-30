@@ -14,9 +14,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// resultsFunnelTestRows reads one experiment id's rows for the cohort days
-// [from, to] as the admin results endpoint does, with no volume floor, summed
-// by variant and platform.
+// One experiment id's rows for the cohort days [from, to], read as the
+// admin results endpoint reads them, with no volume floor, summed by variant
+// and platform.
 func resultsFunnelTestRows(ctx context.Context, experiment string, from time.Time, to time.Time) map[string]*model.OnboardingResultsRow {
 	sums := map[string]*model.OnboardingResultsRow{}
 	rows, _ := model.ListOnboardingResults(ctx, model.OnboardingResultsFilter{Experiment: experiment, From: from, To: to, Limit: 1000})
@@ -34,7 +34,7 @@ func resultsFunnelTestRows(ctx context.Context, experiment string, from time.Tim
 	return sums
 }
 
-// resultsFunnelTestTotal is the exposures over every variant and platform.
+// The exposures over every variant and platform.
 func resultsFunnelTestTotal(sums map[string]*model.OnboardingResultsRow) int {
 	total := 0
 	for _, sum := range sums {

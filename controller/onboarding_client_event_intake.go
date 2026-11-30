@@ -65,11 +65,11 @@ const (
 	clientEventReasonBatchSize     = "batch_size"
 )
 
-// clientEventLabelUnknown is a platform or name outside the closed sets.
+// The label of a platform or name outside the closed sets.
 const clientEventLabelUnknown = "unknown"
 
-// clientEventRefusal is one event's refusal with its reason class. Its message
-// is what the batch answer lists for the event.
+// One event's refusal with its reason class. Its message is what the batch
+// answer lists for the event.
 type clientEventRefusal struct {
 	reason  string
 	message string
@@ -79,13 +79,14 @@ func (self *clientEventRefusal) Error() string {
 	return self.message
 }
 
+// A refusal of reason, with the message format formats.
 func clientEventRefused(reason string, format string, args ...any) error {
 	return &clientEventRefusal{reason: reason, message: fmt.Sprintf(format, args...)}
 }
 
-// clientEventSchemaRefused classes a schema refusal of the named event: the
-// name is not in the schema, the server writes it, or (any other refusal) a
-// prop is unknown, missing or ill-typed.
+// Classes a schema refusal of the named event: the name is not in the
+// schema, the server writes it, or (any other refusal) a prop is unknown,
+// missing or ill-typed.
 func clientEventSchemaRefused(name string, err error) error {
 	reason := clientEventReasonBadProp
 	switch spec := model.EventSpecFor(name); {
@@ -97,8 +98,8 @@ func clientEventSchemaRefused(name string, err error) error {
 	return &clientEventRefusal{reason: reason, message: err.Error()}
 }
 
-// clientEventRefusalReason is the reason class of a refused event's error;
-// bad_prop for an error that carries none.
+// The reason class of a refused event's error; bad_prop for an error that
+// carries none.
 func clientEventRefusalReason(err error) string {
 	var refusal *clientEventRefusal
 	if errors.As(err, &refusal) {
@@ -107,8 +108,7 @@ func clientEventRefusalReason(err error) string {
 	return clientEventReasonBadProp
 }
 
-// clientEventPlatformLabel is the platform label of a sent platform, as
-// normalizeClientEvent reads it.
+// The platform label of a sent platform, as normalizeClientEvent reads it.
 func clientEventPlatformLabel(platform string) string {
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	for _, allowed := range model.EventPlatforms {
@@ -119,8 +119,8 @@ func clientEventPlatformLabel(platform string) string {
 	return clientEventLabelUnknown
 }
 
-// clientEventNameLabel is the name label of a sent name: a name the schema
-// accepts from a client, else unknown.
+// The name label of a sent name: a name the schema accepts from a client,
+// else unknown.
 func clientEventNameLabel(name string) string {
 	if spec := model.EventSpecFor(name); spec != nil && !spec.ServerOnly {
 		return name
@@ -135,22 +135,23 @@ type clientEventIntakeKey struct {
 	reason   string
 }
 
-// clientEventIntake tallies one batch. The tally is published once the
-// batch's fate is known (record), so a batch whose store fails counts its
-// events failed, not accepted. Not safe for concurrent use: one per call.
+// One batch's tally. It is published once the batch's fate is known
+// (record), so a batch whose store fails counts its events failed, not
+// accepted. Not safe for concurrent use: one per call.
 type clientEventIntake struct {
 	clientEvents []*ClientEvent
-	outcomes     []clientEventIntakeKey
+	outcomeKeys  []clientEventIntakeKey
 }
 
+// A tally for the batch clientEvents.
 func newClientEventIntake(clientEvents []*ClientEvent) *clientEventIntake {
 	return &clientEventIntake{
 		clientEvents: clientEvents,
-		outcomes:     make([]clientEventIntakeKey, 0, len(clientEvents)),
+		outcomeKeys:  make([]clientEventIntakeKey, 0, len(clientEvents)),
 	}
 }
 
-// add notes the outcome of one event of the batch (nil for a missing one).
+// Notes the outcome of one event of the batch (nil for a missing one).
 func (self *clientEventIntake) add(clientEvent *ClientEvent, outcome string, reason string) {
 	key := clientEventIntakeKey{
 		platform: clientEventLabelUnknown,
@@ -162,25 +163,24 @@ func (self *clientEventIntake) add(clientEvent *ClientEvent, outcome string, rea
 		key.platform = clientEventPlatformLabel(clientEvent.Platform)
 		key.name = clientEventNameLabel(clientEvent.Name)
 	}
-	self.outcomes = append(self.outcomes, key)
+	self.outcomeKeys = append(self.outcomeKeys, key)
 }
 
-// record publishes the noted outcomes.
+// Publishes the noted outcomes.
 func (self *clientEventIntake) record() {
-	counts := map[clientEventIntakeKey]int{}
-	for _, key := range self.outcomes {
-		counts[key] += 1
+	keyCounts := map[clientEventIntakeKey]int{}
+	for _, key := range self.outcomeKeys {
+		keyCounts[key] += 1
 	}
-	for key, count := range counts {
+	for key, count := range keyCounts {
 		onboardingClientEventsTotal.WithLabelValues(key.platform, key.name, key.outcome, key.reason).Add(float64(count))
 	}
 }
 
-// recordFailed publishes every event of the batch as failed for reason,
-// whatever was noted: nothing of the batch was stored, and the client resends
-// it.
+// Publishes every event of the batch as failed for reason, whatever was
+// noted: nothing of the batch was stored, and the client resends it.
 func (self *clientEventIntake) recordFailed(reason string) {
-	self.outcomes = self.outcomes[:0]
+	self.outcomeKeys = self.outcomeKeys[:0]
 	for _, clientEvent := range self.clientEvents {
 		self.add(clientEvent, clientEventOutcomeFailed, reason)
 	}

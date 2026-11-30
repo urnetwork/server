@@ -33,28 +33,25 @@ import (
 // before the event, an API account) is in the experiment's rows and not in
 // these.
 
-// ResultsExperimentApi is the pseudo-experiment of the networks that entered
-// with no app or web platform, beside ResultsExperimentAll. Its only variant
-// is `all`.
+// The pseudo-experiment of the networks that entered with no app or web
+// platform, beside ResultsExperimentAll. Its only variant is `all`.
 const ResultsExperimentApi = "_api"
 
-// ResultsCohortExposed labels an experiment's triggered rows,
-// "<experiment>@exposed" (onboarding.CohortExperimentId).
+// The label of an experiment's triggered rows, "<experiment>@exposed"
+// (onboarding.CohortExperimentId).
 const ResultsCohortExposed = "exposed"
 
-// resultsTriggeredExposureEvents are the experiment surfaces with triggered
-// rows, and the event that exposes a network to each: the in-app offer
-// surfaces the onboarding's decision governs. The apps record the decision
-// for the intro step, where the arms first differ, so an experiment on the
-// final screen alone has none yet.
+// The experiment surfaces with triggered rows, and the event that exposes a
+// network to each: the in-app offer surfaces the onboarding's decision
+// governs. The apps record the decision for the intro step, where the arms
+// first differ, so an experiment on the final screen alone has none yet.
 var resultsTriggeredExposureEvents = map[string]string{
 	model.ExperimentSurfaceOfferInApp:     model.EventOfferScreenEligible,
 	model.ExperimentSurfaceOfferIntroStep: model.EventOfferScreenEligible,
 }
 
-// resultsFunnelExperiment is the funnel pseudo-experiment a campaign row
-// counts in: ResultsExperimentAll for an app or web sign-up, else
-// ResultsExperimentApi.
+// The funnel pseudo-experiment a campaign row counts in:
+// ResultsExperimentAll for an app or web sign-up, else ResultsExperimentApi.
 func resultsFunnelExperiment(row *model.NetworkOnboarding) string {
 	if slices.Contains(model.EventPlatforms, row.Platform) {
 		return ResultsExperimentAll

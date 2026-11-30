@@ -14,8 +14,7 @@ import (
 	"github.com/urnetwork/server/onboarding"
 )
 
-// resultsFunnelTestExperiment is an in-app offer experiment running over the
-// test cohorts.
+// An in-app offer experiment running over the test cohorts.
 func resultsFunnelTestExperiment() *model.OnboardingExperiment {
 	return &model.OnboardingExperiment{
 		Id:         "offer_screen_test",
@@ -27,8 +26,7 @@ func resultsFunnelTestExperiment() *model.OnboardingExperiment {
 	}
 }
 
-// resultsFunnelTestNetworkIn is a new network id the experiment assigns to
-// variant.
+// A new network id the experiment assigns to variant.
 func resultsFunnelTestNetworkIn(experiment *model.OnboardingExperiment, variant string) server.Id {
 	for {
 		networkId := server.NewId()
@@ -38,8 +36,8 @@ func resultsFunnelTestNetworkIn(experiment *model.OnboardingExperiment, variant 
 	}
 }
 
-// resultsFunnelTestSums sums the rows' exposures and connect_7d by
-// experiment id, and records the platforms each experiment id's rows carry.
+// The rows' exposures and connect_7d summed by experiment id, and the
+// platforms each experiment id's rows carry.
 func resultsFunnelTestSums(rows []*model.OnboardingResultsRow) (exposures map[string]int, connect7d map[string]int, platforms map[string]map[string]bool) {
 	exposures = map[string]int{}
 	connect7d = map[string]int{}
