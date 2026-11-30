@@ -11978,6 +11978,13 @@ var migrations = []any{
 
 	newSqlMigration(competitionEpochThreeFinaleSql),
 	newSqlMigration(competitionEpochThreeFinaleReviewMigration()),
+
+	// Discounted gift packs' redeem rule (gift_discount_redeem_rule_schema.go):
+	// gift_order.discount_redeem_rule, added only when absent with a constant
+	// default (no rewrite), under a five-second lock bound. Apply before
+	// deploying the api and alt that sell and redeem gifts; every order
+	// stored before reads as sold without the rule.
+	giftDiscountRedeemRuleSchemaMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

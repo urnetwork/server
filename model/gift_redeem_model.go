@@ -27,6 +27,10 @@ package model
 // redeemer as the giver's referral (pro.yml referral:), only when the redeemer
 // has no referrer yet and is not the giver, under the referral cap.
 //
+// A discounted pack's gift (2 or more below a single gift's price) is
+// refused, with nothing written, for its buyer's network and for a network
+// issued the welcome offer (gift_discount_redeem_rule.go).
+//
 // A refund of a redeemed gift (ClawbackBalanceCodesForPurchaseEventInTx) ends
 // its renewal and marker, and the network's running cycle grant when no other
 // subscription is left open, so the monthly sweep stops granting.
@@ -84,6 +88,14 @@ func redeemGiftCodeInTx(
 	}
 	if code.proDuration <= 0 {
 		return nil, fmt.Errorf("gift code %s grants no Pro", code.BalanceCodeId)
+	}
+	// a discounted pack's gift is never redeemed by its buyer, or by a
+	// network issued the welcome offer (gift_discount_redeem_rule.go):
+	// refused before anything is written, so nothing is consumed
+	if refusal := giftDiscountRedeemRefusal(code.orderDiscountRedeemRule, code.referrerNetworkId, networkId, func() bool {
+		return networkWelcomeOfferIssuedInTx(tx, ctx, networkId)
+	}); refusal != nil {
+		return &RedeemBalanceCodeResult{Error: refusal}, nil
 	}
 
 	// One gift redemption of a network at a time, and none while one of its
