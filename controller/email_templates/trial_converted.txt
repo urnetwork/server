@@ -1,0 +1,18 @@
+{{define "headline"}}{{Upper .Title}}{{end}}
+{{define "why"}}{{T "converted.why"}}{{end}}
+{{define "footer_support"}}{{T "layout.support"}}{{end}}
+{{define "footer_privacy"}}{{T "layout.privacy"}}{{end}}
+{{define "footer_operator"}}{{T "layout.operator"}}{{end}}
+{{define "content"}}
+{{T "converted.intro" "date" .Date}}
+
+{{.ChargedLine}}
+
+{{.ManageLine}}
+{{if .Stripe}}
+{{T "common.manage_url"}}: {{.ManageUrl}}
+{{end}}
+{{T "converted.thanks"}}
+
+{{T "common.questions"}}
+{{end}}

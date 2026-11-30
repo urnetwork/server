@@ -207,14 +207,14 @@ func TestTrialEndingReminderNamesTheMovedPrice(t *testing.T) {
 	fake.setSubscriptionItem("sub_moved", "si_moved", "price_regional_yearly", 400, "usd")
 
 	// queued with the regional price
-	template := &TrialEndingTemplate{EndTime: trialEnd, Store: model.OnboardingStoreStripe, SubscriptionId: "sub_moved", Price: "$4.00"}
+	template := &TrialEndingTemplate{EndTime: trialEnd, Store: model.OnboardingStoreStripe, SubscriptionId: "sub_moved", Price: &TrialPrice{Amount: 400, Currency: "usd", Interval: "year"}}
 	// a new card moved it to the standard price before the reminder went out
 	fake.setSubscriptionItem("sub_moved", "si_moved", "price_standard_yearly", 3999, "usd")
 	if err := template.LoadAccountMessage(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if template.Price != "$39.99" || !strings.Contains(template.ChargeLine(), "we charge your card $39.99.") {
-		t.Fatalf("reminder = %q / %q, want the new price", template.Price, template.ChargeLine())
+	if template.Price == nil || template.Price.Amount != 3999 || template.Price.Currency != "usd" || !strings.Contains(template.ChargeLine(), "we charge your card $39.99 a year.") {
+		t.Fatalf("reminder = %+v / %q, want the new price", template.Price, template.ChargeLine())
 	}
 	_, _, text, err := RenderEmailTemplate(template)
 	if err != nil {
@@ -270,7 +270,7 @@ func TestStripeTrialPriceChangedNotice(t *testing.T) {
 // "the price you saw when you started the trial" whatever the trial charged.
 // Decoded as the outbox stores it, a reminder with its price states it.
 func TestTrialEndingReminderStatesTheStripePrice(t *testing.T) {
-	stored := `{"EndTime":"2026-12-14T09:00:00Z","Store":"stripe","SubscriptionId":"sub_stated","Price":"$39.99"}`
+	stored := `{"EndTime":"2026-12-14T09:00:00Z","Store":"stripe","SubscriptionId":"sub_stated","Price":{"amount":3999,"currency":"usd","interval":"year"}}`
 	template, err := decodeAccountMessageTemplate("trial_ending", stored)
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestTrialEndingReminderStatesTheStripePrice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"Price":"$39.99"`) {
+	if !strings.Contains(string(data), `"Price":{"amount":3999,"currency":"usd","interval":"year"}`) {
 		t.Fatalf("stored again as %s", data)
 	}
 }
