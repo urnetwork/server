@@ -185,12 +185,18 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 	}
 	if cfg.StreamEnabled(reengagement.StreamNeverActivated) {
 		signupDay := today.Add(-time.Duration(s.NeverActiveDay) * day)
+		// the stream's gates (owner, 2026-11-30; reengagement_never_activated.go)
+		gates := neverActivatedScanGates(ctx, cfg, now, result.DryRun)
 		for _, c := range model.ListNeverActivatedReengagementCandidates(ctx, signupDay.Add(-catchUp), signupDay.Add(day), limit) {
 			if _, connected := model.NetworkConnectDays(ctx, c.NetworkId, time.Time{}); connected {
 				continue
 			}
+			if !gates.admit(ctx, c.NetworkId) {
+				continue
+			}
 			open(reengagement.StreamNeverActivated, c, reengagement.StepN1, nil)
 		}
+		gates.log()
 	}
 	if cfg.StreamEnabled(reengagement.StreamFix) {
 		answeredAfter := now.Add(-time.Duration(s.FixWindowDays) * day)
@@ -486,6 +492,11 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 	case reengagement.StreamNeverActivated:
 		_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, time.Time{})
 		f.OnboardingReason, _ = model.NetworkOnboardingAnswer(ctx, row.NetworkId)
+		// the setup help's template, the stream's latched stop and the
+		// update button (reengagement_never_activated.go)
+		f.SetupHelpTemplate = cfg.Brevo.HasTemplateVariant(reengagement.TemplateN1Nudge, reengagement.VariantSetupHelp)
+		f.StreamStopped = neverActivatedStopLatched(now)
+		f.SetupUpdate = setupHelpAppUpdateDue(ctx, row.NetworkId, row.Platform)
 	case reengagement.StreamLapsed:
 		_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, dayStart(row.StartedAt))
 		if row.LastConnectAt != nil {
@@ -572,6 +583,12 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 		ReasonAt:      row.FixReasonAt,
 		Highlights:    facts.Highlights,
 		PqReady:       cfg.PqReady,
+	}
+	if decision.Template == reengagement.TemplateN1Nudge && decision.Variant == reengagement.VariantSetupHelp {
+		// the setup help's device name in the template's language, and its
+		// update button (reengagement_never_activated.go)
+		in.SetupPlatform = onboarding.DeviceName(row.Platform, locale)
+		in.SetupUpdate = facts.SetupUpdate
 	}
 	if decision.Template == reengagement.TemplateW1Winback {
 		in.ProEndedAt = reengagementProEndedAt(ctx, row.NetworkId)
@@ -764,6 +781,11 @@ func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs)
 	case model.EventReengageEmailBounced:
 		SuppressNetworkMarketing(ctx, email.NetworkId, reengagement.ExitBounced, at)
 		applyReengagementExit(ctx, row, reengagement.ExitBounced, "", "", false, at)
+		if email.Step == reengagement.StepN1 {
+			// an N1 bounce may trip stream N's hard-bounce stop
+			// (reengagement_never_activated.go)
+			neverActivatedStreamStopped(ctx, server.NowUtc(), true)
+		}
 	case model.EventReengageEmailComplained:
 		SuppressNetworkMarketing(ctx, email.NetworkId, reengagement.ExitComplained, at)
 		applyReengagementExit(ctx, row, reengagement.ExitComplained, "", "", false, at)

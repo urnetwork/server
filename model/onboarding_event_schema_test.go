@@ -99,8 +99,9 @@ func TestEventSchemaLists(t *testing.T) {
 	}
 	serverNames := ServerEventNames()
 	// 15 onboarding events, feedback.tapped, the 12 reengage.* events, the
-	// two sign-up cohort events and the offer email exposure
-	connect.AssertEqual(t, 31, len(serverNames))
+	// two sign-up cohort events, the offer email exposure and the
+	// never-connected offer test's exposure
+	connect.AssertEqual(t, 32, len(serverNames))
 	for _, name := range serverNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, true, spec.ServerOnly)

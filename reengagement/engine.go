@@ -282,6 +282,12 @@ type Facts struct {
 	Reason string
 	// the onboarding feedback email's answer (onboarding.Reason*), for N1
 	OnboardingReason string
+	// N1's setup help (never_activated.go): it has a Brevo template; the
+	// stream's hard-bounce stop is latched; the reader's app is older than
+	// the release with the connection fixes, so the button is the update
+	SetupHelpTemplate bool
+	StreamStopped     bool
+	SetupUpdate       bool
 	// the "what changed" items that apply to the network now
 	Highlights []string
 	// W1: the comeback offer may be issued for this network (store, country,
@@ -380,6 +386,10 @@ func Decide(step string, f Facts, s Schedule) Decision {
 		if f.Reactivated {
 			return exit(ExitReactivated)
 		}
+		// the stream's hard-bounce stop (never_activated.go), for both arms
+		if f.StreamStopped {
+			return exit(ExitStreamStopped)
+		}
 		switch step {
 		case StepN1:
 			switch onboarding.FeedbackReasonCode(f.OnboardingReason) {
@@ -390,8 +400,14 @@ func Decide(step string, f Facts, s Schedule) Decision {
 			case onboarding.ReasonNotWorking:
 				return Decision{Action: ActionExit, ExitReason: ExitAnswered, JoinFix: onboarding.ReasonNotWorking}
 			default:
-				// R3 is the episode's only and last email
-				return mail(TemplateR3Keep, VariantDefault, "", 0)
+				// no answer: the setup help, the episode's only email. It
+				// replaced r3_keep, "Should I keep writing to you?" (owner,
+				// 2026-11-30). Until its template is uploaded the episode
+				// ends without mail, never a send that fails and retries
+				if !f.SetupHelpTemplate {
+					return exit(ExitSetupHelpNoTemplate)
+				}
+				return mail(TemplateN1Nudge, VariantSetupHelp, "", 0)
 			}
 		case StepR3:
 			if f.Clicked {
@@ -606,6 +622,11 @@ type ParamsInput struct {
 	OfferExpiresAt *time.Time
 
 	Highlights []string
+	// N1's setup help (never_activated.go): the reader's device name in the
+	// template's language (onboarding.DeviceName), and whether the button
+	// is the update (onboarding.AppUpdateDue)
+	SetupPlatform string
+	SetupUpdate   bool
 	// the post-quantum fix is live (n1 trust)
 	PqReady bool
 	// Apple lists a win-back offer for the subscription (W1)
@@ -687,9 +708,18 @@ func BuildParams(in ParamsInput) map[string]string {
 		p["daily_data_gb"] = data
 	case TemplateN1Nudge:
 		p["cta_url"] = cta
-		if in.Variant == VariantTrust {
+		switch in.Variant {
+		case VariantTrust:
 			p["pq_ready"] = flag(in.PqReady)
-		} else {
+		case VariantSetupHelp:
+			// the onboarding campaign's setup help copy: Connect, or the
+			// update for an app older than the connection fixes. The landing
+			// page routes by the url's slug; the token keeps connect
+			p["cta_url"] = onboarding.SetupHelpCtaUrl(in.SiteUrl, in.Token, in.SetupUpdate)
+			p["daily_data_gb"] = data
+			p["platform"] = in.SetupPlatform
+			p["update"] = flag(in.SetupUpdate)
+		default:
 			p["daily_data_gb"] = data
 		}
 	case TemplateW1Winback:

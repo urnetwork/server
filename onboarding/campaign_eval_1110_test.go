@@ -254,6 +254,8 @@ func TestE3aOnlyWhenTheOfferEndsWithin36Hours(t *testing.T) {
 	}
 
 	f := healthy(PathA)
+	// the offer emails go only to a network that has connected (offer_gate.go)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
 	// 72 hours left: "end tomorrow" would be false
 	f.OfferEndsSoon = false
@@ -286,6 +288,8 @@ func TestE3aOnlyWhenTheOfferEndsWithin36Hours(t *testing.T) {
 // rule applies.
 func TestE5bOnlyWhenTheOfferEndsWithin36Hours(t *testing.T) {
 	f := healthy(PathB)
+	// the offer emails go only to a network that has connected (offer_gate.go)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
 	f.OfferEndsSoon = false
 	if d := Decide(StepE5, f); d.Action != ActionSkip || d.NextStep != "" {
