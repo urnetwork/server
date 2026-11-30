@@ -401,9 +401,9 @@ func verifyStripePaymentSheetSubscription(
 				return result, nil
 			}
 		}
-		if subscription.Metadata[stripeMetadataCardCheck] == stripeCardCheckCvcFailed {
+		if stamp := subscription.Metadata[stripeMetadataCardCheck]; stripeCardCheckRefusedStamp(stamp) {
 			// a sheet refused for its card, and replaced since
-			return verifyStripeCardRefused(), nil
+			return verifyStripeCardRefused(stamp), nil
 		}
 		return NewVerifyStorePurchaseInvalid(), nil
 	default:
@@ -426,10 +426,10 @@ func verifyStripePaymentSheetSubscription(
 		}
 		paymentMethodId := stripeIdFromRaw(subscription.DefaultPaymentMethod)
 		if paymentMethodId == "" {
-			if subscription.Metadata[stripeMetadataCardCheck] == stripeCardCheckCvcFailed {
+			if stamp := subscription.Metadata[stripeMetadataCardCheck]; stripeCardCheckRefusedStamp(stamp) {
 				// refused when its card was attached, by a webhook or an earlier
 				// report, and no card since (subscription_stripe_card_check.go)
-				return verifyStripeCardRefused(), nil
+				return verifyStripeCardRefused(stamp), nil
 			}
 			return verifyStatusResult(VerifyPurchaseStatusPending), nil
 		}
@@ -444,7 +444,7 @@ func verifyStripePaymentSheetSubscription(
 		stripe.Key = stripeApiToken()
 		finalized := stripeVerifyFinalizeCustomerFunc(clientSession, customerId, stripeVerifyPaymentMethodCountry(paymentMethodId))
 		if finalized != nil && finalized.Refused[subscriptionId] {
-			return verifyStripeCardRefused(), nil
+			return verifyStripeCardRefused(finalized.RefusalReasons[subscriptionId]), nil
 		}
 		result, err := stripeVerifyInvoiceCreditStatus(clientSession, invoiceId, nil)
 		if err == nil && result.Status == VerifyPurchaseStatusPending && finalized != nil && finalized.Err != nil {

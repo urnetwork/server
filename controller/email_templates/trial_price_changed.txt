@@ -1,0 +1,12 @@
+{{define "headline"}}YOUR UR PRO TRIAL NOW RENEWS AT {{.Price}}{{end}}
+{{define "why"}}Sent to the address on your URnetwork account because the price
+your UR Pro free trial renews at changed.{{end}}
+{{define "content"}}
+The card on your UR Pro trial is now from another region, so the price
+changed. If you keep the trial, your subscription starts on {{.EndDate}}
+and we charge your card {{.Price}}.
+
+To cancel before then, sign in at ur.io and open Manage Subscription: {{.ManageUrl}}
+
+Questions? Contact support@ur.io.
+{{end}}

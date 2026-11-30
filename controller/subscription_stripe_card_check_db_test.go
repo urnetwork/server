@@ -697,3 +697,59 @@ func TestStripeTrialCardCheckSweepAttachesMissedSheets(t *testing.T) {
 		connect.AssertEqual(t, canceled, []string{"sub_oldcustomer"})
 	})
 }
+
+// The payment sheet: a card that passed its CVC check but that its bank
+// declines when authorized (subscription_stripe_card_authorization.go) is
+// refused like a failed CVC: stamped declined, detached, never credited, and
+// the report answers card_declined. A new sheet with a card the bank approves
+// starts the trial, and its authorization is released.
+func TestStripeTrialCardCheckPaymentSheetDeclined(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
+		fake := newStripeCardCheckFake(t)
+
+		network := newStripeCardCheckDbNetwork(t, ctx, "cardchecksheetdeclined")
+		addStripeCardCheckTrial(fake, network, "sheetdeclined", true, "pass")
+		fake.answerAuthorization("pm_sheetdeclined", "insufficient_funds")
+		deliverStripeCardCheckEvent(t, ctx, "invoice.paid", stripeCardCheckInvoicePaid("in_sheetdeclined", network.customerId))
+		deliverStripeCardCheckEvent(t, ctx, "setup_intent.succeeded", stripeCardCheckSetupIntent(network.customerId, "pm_sheetdeclined"))
+
+		metadata := fake.metadata("sub_sheetdeclined")
+		connect.AssertEqual(t, metadata["payment_sheet"], "pending")
+		connect.AssertEqual(t, metadata["card_check"], "declined")
+		connect.AssertEqual(t, fake.defaultPaymentMethod("sub_sheetdeclined"), "")
+		_, detached, _ := fake.writes()
+		connect.AssertEqual(t, detached, []string{"pm_sheetdeclined"})
+		forms, released := fake.authorizations()
+		connect.AssertEqual(t, len(forms), 1)
+		connect.AssertEqual(t, len(released), 0)
+		ledgerRows, renewalRows := stripeVerifyDbCounts(t, ctx, network.networkId, "in_sheetdeclined")
+		connect.AssertEqual(t, ledgerRows, 0)
+		connect.AssertEqual(t, renewalRows, 0)
+		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, network.networkId), false)
+
+		result, err := VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SubscriptionId: "sub_sheetdeclined"}, network.clientSession)
+		if err != nil || result == nil || result.Status != VerifyPurchaseStatusInvalid || result.Error == nil || result.Error.Code != PurchaseErrorCodeCardDeclined {
+			t.Fatalf("report after the decline: %+v, err %v", result, err)
+		}
+
+		// redeliveries authorize nothing more
+		deliverStripeCardCheckEvent(t, ctx, "setup_intent.succeeded", stripeCardCheckSetupIntent(network.customerId, "pm_sheetdeclined"))
+		forms, _ = fake.authorizations()
+		connect.AssertEqual(t, len(forms), 1)
+
+		// a new sheet with a card the bank approves starts the trial
+		stripeCancelPendingPaymentSheetSubscriptions(network.customerId, network.networkId)
+		addStripeCardCheckTrial(fake, network, "sheetapproved", true, "pass")
+		deliverStripeCardCheckEvent(t, ctx, "invoice.paid", stripeCardCheckInvoicePaid("in_sheetapproved", network.customerId))
+		deliverStripeCardCheckEvent(t, ctx, "setup_intent.succeeded", stripeCardCheckSetupIntent(network.customerId, "pm_sheetapproved"))
+		connect.AssertEqual(t, fake.metadata("sub_sheetapproved")["payment_sheet"], "attached")
+		forms, released = fake.authorizations()
+		connect.AssertEqual(t, len(forms), 2)
+		connect.AssertEqual(t, len(released), 1)
+		ledgerRows, _ = stripeVerifyDbCounts(t, ctx, network.networkId, "in_sheetapproved")
+		connect.AssertEqual(t, ledgerRows, 1)
+		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, network.networkId), true)
+	})
+}
