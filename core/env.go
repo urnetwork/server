@@ -45,6 +45,9 @@ type Grants struct {
 //     role.
 //   - compute, DESIGN-COMPUTE §14.2's broker and orchestrator, holds a pool for its ledger, providers and enclaves
 //     (§14.4's MG-C1 to MG-C3; CSRV-M12-03), which its engine reaches through the Env (owner decision 594).
+//   - searchsigner, §14.2's search signer, holds a pool on its own database alone, never the platform's: its block
+//     mounts its own role, pg-searchsigner.yml, which server's pool reads in place of pg.yml (QD-992), for §14.4's
+//     MG-S1 (CSRV-M13-01).
 //   - evs and gkm keep durable state only in the file clusters (owner decisions 2, 19, 21), sockets
 //     keeps soft state in Redis alone, and the dns edges hold no Redis or Postgres handle at all (I-12).
 //     tlsedge's pool is under a restricted role of its own (owner decision 495), for its engine's store
@@ -57,7 +60,7 @@ func ProcessGrants(process string) (*Grants, error) {
 		return &Grants{Db: true}, nil
 	case "dns", "mxedge", "mxedge-platform", "smtpedge":
 		return &Grants{Db: true}, nil
-	case "compute":
+	case "compute", "searchsigner":
 		return &Grants{Db: true}, nil
 	case "evs", "gkm", "sockets", "tlsedge", "dnsedge":
 		return &Grants{Db: false}, nil
