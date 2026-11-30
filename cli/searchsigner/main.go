@@ -48,7 +48,9 @@ func main() {
 	if _, err := core.SetProcessEnv("searchsigner", &sidecar.ServiceHost{Redis: sidecarhost.NewRedis(nil), Metrics: sidecarhost.NewMetrics()}); err != nil {
 		panic(err)
 	}
-	if err := searchsignerhost.RunHost(ctx, searchsignerhost.DefaultHostSettings(), nil, *port, *signerPort); err != nil {
+	// the signer's egress for its sanctions lists and its funder, the block's own client
+	settings := searchsignerhost.DefaultHostSettings()
+	if err := searchsignerhost.RunHost(ctx, settings, &searchsignerhost.HostDeps{Egress: searchsignerhost.NewHostEgress(settings)}, *port, *signerPort); err != nil {
 		panic(err)
 	}
 }
