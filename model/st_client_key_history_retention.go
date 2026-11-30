@@ -128,6 +128,19 @@ type StClientKeyHistoryRetentionSettings struct {
 	// Bounds each lock wait of a delete batch or discovery page, as its
 	// lock_timeout. Non-positive leaves lock waits unbounded.
 	BatchLockTimeout time.Duration
+
+	// Reads the brake in place of Redis, for tests that need one read to
+	// fail and the next to succeed. Nil reads Redis
+	// (GetStClientKeyHistoryRetentionControl).
+	readControl func(ctx context.Context, settings *StClientKeyHistoryRetentionSettings) (*StClientKeyHistoryRetentionControl, error)
+}
+
+// One read of the brake: readControl's, or Redis's.
+func (self *StClientKeyHistoryRetentionSettings) control(ctx context.Context) (*StClientKeyHistoryRetentionControl, error) {
+	if self.readControl != nil {
+		return self.readControl(ctx, self)
+	}
+	return GetStClientKeyHistoryRetentionControl(ctx, self)
 }
 
 func DefaultStClientKeyHistoryRetentionSettings() *StClientKeyHistoryRetentionSettings {
@@ -526,7 +539,7 @@ func RemoveGoneStClientKeyHistory(
 
 	// the brake's own horizon is read once a run; the deletes reread the brake
 	// before every batch
-	runBrake, runBrakeErr := GetStClientKeyHistoryRetentionControl(ctx, settings)
+	runBrake, runBrakeErr := settings.control(ctx)
 	if runBrakeErr != nil {
 		runBrake = nil
 	}
@@ -605,7 +618,7 @@ func (self *StClientKeyHistoryRetentionSettings) removeGone(
 		default:
 		}
 		// the brake, before every batch
-		brake, err := GetStClientKeyHistoryRetentionControl(ctx, self)
+		brake, err := self.control(ctx)
 		if err != nil {
 			glog.V(1).Infof("[ckh]retention control unread, deleting nothing more this run: %s\n", err)
 			report.DeleteStop = StClientKeyHistoryRetentionStopBrakeUnread
