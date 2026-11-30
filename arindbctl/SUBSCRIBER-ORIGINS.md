@@ -177,9 +177,11 @@ accepted. `--label-sources` pins the bgp.tools ASN list and seven tag lists
 (with a descriptive User-Agent, as bgp.tools requires), the worldwide APNIC
 user estimates, the current ASdb release, ipverse's metadata, and Linnaeus's
 predictions, hand labels and splits from the commit that published release
-202506. `--relay-geofeeds` additionally pins the Apple Private Relay and
-Cloudflare egress geofeeds as `vpn` lists; include them only after reviewing
-that category. The written file is reloaded and rehashed before publication, and
+202506. The address-level lists need no option: the Tor exit list and the
+Apple Private Relay and Cloudflare WARP egress geofeeds (`vpn`, the owner's
+decision of 2026-11-28) are always pinned. The Spamhaus DROP and DROPv6 lists
+(`hijacked`) are not pinned since 2026-11-29; a catalog that names them still
+validates. The written file is reloaded and rehashed before publication, and
 the manifest records every snapshot hash and the fetch time.
 
 Each operator needs a unique stable ID, reviewed name, distinct public ASNs,

@@ -230,7 +230,7 @@ func assertCurrentPayoutDebitTestConsumptionAndDrain(t testing.TB, ctx context.C
 	}
 	var after payoutDebitTestState
 	for drained := 0; drained < len(contractIds); {
-		count := min(transferDebitBatchSize, len(contractIds)-drained)
+		count := min(defaultTransferDebitFlushSettings().BatchSize, len(contractIds)-drained)
 		result, err := FlushTransferDebits(ctx, transferDebitShard(balanceId), &previous, 1)
 		if err != nil || result.Failed != 0 || result.Busy != 0 || result.Balances != 1 || result.Applied != count || result.Released != count || !result.More ||
 			result.LastBalanceId == nil || *result.LastBalanceId != balanceId {

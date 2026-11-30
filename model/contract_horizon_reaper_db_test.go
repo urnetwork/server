@@ -157,13 +157,15 @@ func countHorizonTestRows(t testing.TB, ctx context.Context, contractId server.I
 }
 
 // Settings for a test: on without the control, unpaced, rescanning only when
-// a test asks.
+// a test asks, and one worker, the single pass these tests pin; the workers'
+// tests set their own count (contract_horizon_reaper_workers_db_test.go).
 func horizonTestSettings() *ContractHorizonSettings {
 	settings := DefaultContractHorizonSettings()
 	settings.DefaultMode = ContractHorizonModeOn
 	settings.DefaultMaxRowsPerSecond = 1000000
 	settings.MaxRowsPerSecond = 1000000
 	settings.RescanInterval = 365 * 24 * time.Hour
+	settings.Workers = 1
 	return settings
 }
 

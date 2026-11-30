@@ -30,6 +30,9 @@ package controller
 //     urnetwork_subscription_stripe_failure_bursts_total{owner}. A burst that
 //     goes on is logged again at each further BurstCount failures, so a long
 //     attack stays in view.
+//   - and each burst holds what made it (owner, 2026-11-28): for 24 hours no
+//     card purchase starts for its network or from its address
+//     (subscription_stripe_card_hold.go).
 //
 // The bookkeeping never fails the webhook: a count that cannot be kept is
 // logged and the event is answered 200 as before, so Stripe never retries or
@@ -309,7 +312,9 @@ type stripeCardFailureRecorder struct {
 	addToWindow func(ctx context.Context, failure *stripeCardFailure, now time.Time, window time.Duration) (count int64, added bool, err error)
 	// writes a burst's line
 	reportBurst func(line string)
-	now         func() time.Time
+	// holds what made a burst (subscription_stripe_card_hold.go); never fails
+	holdBurst func(ctx context.Context, failure *stripeCardFailure)
+	now       func() time.Time
 }
 
 // The process's recorder. Replaceable only by tests.
@@ -319,6 +324,9 @@ var stripeCardFailures = &stripeCardFailureRecorder{
 	addToWindow:       stripeCardFailureRedisAddToWindow,
 	reportBurst: func(line string) {
 		glog.Warningf("%s\n", line)
+	},
+	holdBurst: func(ctx context.Context, failure *stripeCardFailure) {
+		stripeCardHolds.holdBurst(ctx, failure)
 	},
 	now: server.NowUtc,
 }
@@ -360,6 +368,7 @@ func (self *stripeCardFailureRecorder) record(ctx context.Context, event *Stripe
 		}
 		stripeCardFailureBurstsTotal.WithLabelValues(failure.OwnerKind).Inc()
 		self.reportBurst(stripeCardFailureBurstLine(failure, count, self.settings.BurstWindow))
+		self.holdBurst(ctx, failure)
 	}, func(err error) {
 		glog.Warningf("[stripe]card failure %s could not be watched: %s\n", event.Id, err)
 	})

@@ -116,8 +116,19 @@ func (self *stripeCardFailureTestWindow) add(ctx context.Context, failure *strip
 }
 
 // Installs a recorder on an in-memory window at the default settings and a
-// fixed clock, and returns the burst lines it writes.
+// fixed clock, and returns the burst lines it writes. Its bursts hold
+// nothing: the holds are installed with installStripeCardHoldTestRecorder.
 func installStripeCardFailureTestRecorder(t testing.TB, now time.Time, customerNetworkIds map[string]server.Id) func() []string {
+	return installStripeCardFailureTestRecorderHolding(t, now, customerNetworkIds, func(ctx context.Context, failure *stripeCardFailure) {})
+}
+
+// installStripeCardFailureTestRecorder whose bursts call holdBurst.
+func installStripeCardFailureTestRecorderHolding(
+	t testing.TB,
+	now time.Time,
+	customerNetworkIds map[string]server.Id,
+	holdBurst func(ctx context.Context, failure *stripeCardFailure),
+) func() []string {
 	window := &stripeCardFailureTestWindow{ownerFailureTimes: map[string]map[string]time.Time{}}
 	linesLock := sync.Mutex{}
 	lines := []string{}
@@ -136,7 +147,8 @@ func installStripeCardFailureTestRecorder(t testing.TB, now time.Time, customerN
 			defer linesLock.Unlock()
 			lines = append(lines, line)
 		},
-		now: func() time.Time { return now },
+		holdBurst: holdBurst,
+		now:       func() time.Time { return now },
 	}
 	t.Cleanup(func() {
 		stripeCardFailures = previous

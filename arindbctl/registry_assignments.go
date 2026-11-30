@@ -40,8 +40,23 @@ const (
 )
 
 // Measured hosting tokens: share of matching objects under hosting origins at
-// least 0.85 with at least 1,000 objects under labelled origins.
-var registryHostingTokens = []string{"DATACENTER", "VPS", "HOSTING", "CLOUD"}
+// least 0.85 with at least 1,000 objects under labelled origins. COLO,
+// COLOCATION and DATACENTRE, and DATA followed by CENTER(S) or CENTRE(S), were
+// added on 2026-11-28 on the evidence that matters for the overlay, objects
+// inside eyeball origins: across the 2026-11-27 RIPE, APNIC and AFRINIC dumps,
+// random samples of 45 such objects were colocation, datacentre or server
+// space in 41 (COLO; the others named a surname, a street and a company),
+// 45 (COLOCATION) and 45 (DATACENTRE) cases, and the bigram's samples were
+// datacentre sites or businesses located in them. Their shares under hosting
+// origins are lower (0.75, 0.66, 0.35, 0.30) because access ISPs sell
+// colocation themselves. The extension withholds 8,480 more objects, about
+// 206,000 IPv4 addresses of approved space and no RIPE Atlas residential probe
+// network. ARIN network names are hyphenated (DATA-CENTER-1), so the bigram is
+// what reads them there.
+var registryHostingTokens = []string{"DATACENTER", "VPS", "HOSTING", "CLOUD", "COLO", "COLOCATION", "DATACENTRE"}
+
+// The second word of a hosting bigram whose first word is DATA.
+var registryDatacentreWords = []string{"CENTER", "CENTERS", "CENTRE", "CENTRES"}
 
 // Access-technology tokens, each under hosting origins at most 6% of the time.
 // One in the same object cancels a hosting token ("DSL and hosting"). Generic
@@ -91,6 +106,15 @@ func (self *registryAssignmentNameEvidence) add(value string) {
 		// lines and customer addresses. SERVER(S) supplies the missing use.
 		self.dedicated = self.dedicated || token == "DEDICATED" || token == "DEDI"
 		self.server = self.server || token == "SERVER" || token == "SERVERS"
+	}
+	// DATA CENTER as two words, within one value and ignoring numbering.
+	words := strings.FieldsFunc(strings.ToUpper(value), func(r rune) bool {
+		return !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	})
+	for i := 1; i < len(words); i++ {
+		if strings.TrimRight(words[i-1], "0123456789") == "DATA" && slices.Contains(registryDatacentreWords, strings.TrimRight(words[i], "0123456789")) {
+			self.hosting = true
+		}
 	}
 }
 

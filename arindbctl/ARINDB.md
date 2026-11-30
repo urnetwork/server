@@ -82,8 +82,8 @@ and runtime decoding belong to [env.go](../env.go) and [ip.go](../ip.go).
 | Subscriber operator catalog | `version: 1`, `policy: identified-subscriber-default`, reviewed operator identities, public ASNs, use, sources, country context, pinned origin sources, and the optional visibility floor, country policy, RPKI and address-risk sources. |
 | RIS origin snapshots | Observed prefix-to-origin mappings with the number of RIS peers that see each pair. These establish routing evidence and its visibility, not subscriber use, customer location, or market rank. |
 | RPKI payload snapshots | Validated ROA payloads from an rpki-client/Cloudflare JSON export or a routinator/RIPE NCC CSV export. They corroborate origin authorization; they never establish use or risk. |
-| Address-level risk lists | Reviewed one-category snapshots: the official Tor exit-address export, RFC 8805 geofeeds published by relay/VPN operators, or plain address lists. Each applies only to the exact addresses it names. |
-| RIR whois assignment dumps | RIPE inetnum/inet6num split files, APNIC inetnum/inet6num and the AFRINIC database. The most-specific hosting-named assignment withholds an inferred approval at its own boundary. LACNIC's dump carries no names; ARIN bulk data feeds the registration builder instead. |
+| Address-level risk lists | Reviewed one-category snapshots: the official Tor exit-address export, RFC 8805 geofeeds published by relay/VPN operators (Apple iCloud Private Relay, Cloudflare WARP), the Spamhaus DROP lists (readable, not pinned since 2026-11-29), or plain address lists. Each applies only to the exact addresses or networks it names. |
+| RIR whois assignment dumps | RIPE inetnum/inet6num split files, APNIC inetnum/inet6num and the AFRINIC database. The most-specific hosting-named assignment withholds an inferred approval at its own boundary. LACNIC's dump carries no names; in ARIN space the registration builder reads the same names from the bulk data (network name and direct owner name). |
 | Operator-published cloud prefixes | AWS EC2 `ip-ranges.json`, Google Cloud `cloud.json`, the AzureCloud service tag, Oracle `public_ip_ranges.json`, and the DigitalOcean, Linode and Vultr geofeeds. Prefix-scope hosting evidence that excludes Quality without network risk. |
 | VPN operator server lists | Mullvad, NordVPN, Private Internet Access and Windscribe publish their servers' addresses. Exact-address `vpn` findings with independent risk. |
 | NRO delegated statistics and CAIDA AS2Org | Per-registry holder ids and WHOIS organizations for every ASN. The audit uses them to find sibling ASNs of a reviewed operator; the build never reads them. |
@@ -229,6 +229,7 @@ alias behavior; native IPv6 remains supported.
 | Subscriber-only route whose origin is RPKI-invalid | Withheld: identity recorded, base state preserved |
 | Inferred approval whose GeoLite country is outside every identified operator's reviewed countries | Withheld at that geography's boundary, under `origin_country_policy` |
 | Inferred approval inside a most-specific RIR assignment named for hosting | Withheld at the assignment's boundary as `registry-hosting-assignment` |
+| Inferred approval whose most-specific direct ARIN registration is named for hosting | Withheld across that registration as `registry-hosting-assignment`, source `arin` |
 | Prefix in an operator-published cloud list | Excluded at that prefix; a direct reviewed subscriber approval there becomes ambiguous |
 | Address named by a reviewed Tor, proxy, VPN or virtual-ISP list | Excluded at that exact address and independent network risk added |
 
@@ -276,8 +277,9 @@ outside its reviewed countries is a misidentified catalog entry.
 RIR assignment objects are the only free evidence below the ASN, and they
 matter most for incumbents that sell both access and hosting under one ASN.
 An object is hosting-named when its netname or descr carries DATACENTER,
-VPS, HOSTING or CLOUD, or DEDICATED/DEDI together with SERVER/SERVERS
-(also with trailing digits, as in VPS2)
+VPS, HOSTING, CLOUD, COLO, COLOCATION or DATACENTRE, DATA followed by
+CENTER(S) or CENTRE(S) in one value, or DEDICATED/DEDI together with
+SERVER/SERVERS (also with trailing digits, as in VPS2)
 and no access-technology token such as ADSL, FTTH, DOCSIS, PPPOE, BNG or CGNAT.
 DEDICATED or DEDI alone is neutral: official assignments also use those words
 for dedicated Internet access, leased lines, Wi-Fi, VSAT and customer IPs.
@@ -296,12 +298,40 @@ time. A reviewed sample of hosting-named objects inside eyeball origins was
 hosting in 42 of 45 cases (TDC, Belgacom, Versatel and Bezeqint hosting
 ranges, dedicated servers, VPS blocks), and independent research found RIPE
 registry keywords agree with RIPE Atlas probe tags at Cohen's kappa 0.90 where
-they are decisive. The most-specific object decides, so a DSL pool registered
+they are decisive. The colocation and datacentre words were added on
+2026-11-28 on that same inside-eyeball evidence: of random samples of 45
+objects inside eyeball origins, 41 COLO, 45 COLOCATION and 45 DATACENTRE
+objects were colocation, datacentre or server space, and the DATA CENTER
+samples were datacentre sites or businesses housed in them. Their shares
+under hosting origins (0.75, 0.66, 0.35, 0.30) fall short of the first
+screen's 0.85 because access ISPs sell colocation themselves; the extension
+withholds 8,480 more objects, about 206,000 approved IPv4 addresses on the
+2026-11-22 database, and no RIPE Atlas residential probe network. The
+most-specific object decides, so a DSL pool registered
 inside a block named for hosting is not withheld; the builder keeps every
 object nested inside a hosting-named one so that its children override it. A
 keyword is evidence, not proof, so the rule withholds rather than excludes,
 records `registry_assignment_netname` and `registry_assignment_source`, and
 leaves direct approvals, exclusions and risk unchanged.
+
+ARIN space has no dump of named objects, but its bulk Whois names every
+network, and each network has a direct owner: the organization or, for a
+simple reassignment, the customer. Access ISPs register hosting, colocation
+and server customers as reassignments, so the registration builder reads the
+most-specific direct ARIN registration's network name and owner name together
+under the same token rules (a hosting token and no access token). A hosting
+finding is recorded on the registration record as `registration_name_kind:
+hosting` with `registration_hosting_name` (the network name, at most 64
+characters) and `registration_hosting_name_source` (`network` or `owner`). The
+owner's name is never stored, because a reassignment customer can be a private
+person; the owner handle already identifies the registration. Referral and
+registry records are not read: they describe another registry, not a use. A
+child registration replaces its parent's facts, so a pool reassigned inside a
+block named for hosting keeps its own name. The augmentation withholds an
+inferred approval on such a record as `registry-hosting-assignment` with
+`registry_assignment_source: arin`; reviewed registration decisions,
+exclusions and risk are unchanged. The registration manifest counts
+`registration_hosting_named_allocations` and `_partitions`.
 
 Operator-published cloud prefixes are applied after the origin stage. Unknown
 records and inferred approvals inside them become excluded with
@@ -319,7 +349,27 @@ counted rather than failing the source.
 Address-level findings are applied last, on top of whatever record covers the
 address. They add independent network risk with the list's reviewed category,
 exclude subscriber use at that address, and leave the surrounding prefix
-unchanged. Lists never expand to a prefix, operator or ASN. The VPN operators'
+unchanged. Lists never expand to a prefix, operator or ASN. The relay
+geofeeds (Apple iCloud Private Relay and Cloudflare WARP egress, `vpn`) and
+the Spamhaus DROP lists (networks hijacked or leased by spam and cyber-crime
+operations, `hijacked`) name networks rather than single addresses, and apply
+at exactly those networks. Each DROP list ends with a metadata object whose
+record count must equal the networks read, so a truncated download is
+refused.
+
+The DROP lists were pinned by every update from 2026-11-28 and are not pinned
+since 2026-11-29. The first release with them (Main, 2026-11-29) marked a
+leased hosting range as risk, and a large share of live providers connect
+from it. That space was already non-Quality, so Quality lost nothing. But
+risk removes a provider from every bucket, and against the paired old
+database that release removed 0.40 of Online and 0.30 of Speed supply and
+emptied a country. The canary pages on such a loss but cannot undo it,
+because risk always comes from the latest database. Only a corrected release
+or a restored database repairs it. The reader and the `hijacked` category
+remain, so a catalog that names DROP still validates. Whether DROP returns,
+as risk or as non-Quality evidence, and with what notice to the affected
+providers, is the owner's decision. Measure it against live supply first, not
+only address space. The VPN operators'
 own server lists named 10,861 addresses on 2026-10-04, and 26 of them sat in
 space the identified-ISP inference approved: NordVPN servers inside Versatel
 and BT, Windscribe servers inside LG U+ and SK Broadband.
@@ -1425,10 +1475,14 @@ The steps are: refresh GeoLite2; download and validate ARIN; build the
 registration database; and, when a reviewed operator catalog is supplied with
 `--subscriber-catalog`, pin fresh evidence from that catalog, audit it, run the
 augmentation on the registration base and validate the finished database
-against RIPE Atlas. Pinning always includes the routing, RPKI, Tor, NRO and
-CAIDA snapshots and, under update, the registry assignment dumps, cloud prefix
-publications, VPN server lists and label sources; `--relay-geofeeds` adds the
-Apple and Cloudflare egress geofeeds after their `vpn` category is reviewed.
+against RIPE Atlas. Pinning always includes the routing, RPKI, NRO and CAIDA
+snapshots and the address-level lists: the Tor exit list and the Apple iCloud
+Private Relay and Cloudflare WARP egress geofeeds (category `vpn`). The
+Spamhaus DROP lists are not pinned since 2026-11-29 (see "Global
+subscriber-origin augmentation"). Under update it also
+includes the registry assignment dumps, cloud prefix publications, VPN server
+lists and label sources. The relay feeds needed an opt-in flag until the
+owner's decision of 2026-11-28 made them default; there is no switch.
 The catalog's operators, visibility floor and country policy are carried
 forward; its old source stanzas are replaced by the fresh ones.
 
@@ -1471,7 +1525,7 @@ identities, visibility floor and country policy in subsequent full releases;
 update acquires fresh evidence instead of reusing the seed's old snapshots.
 The seed alone is not an offline augmentation bundle. Generic `arindbctl
 update` still supports an explicit registration-only invocation without
-`--subscriber-catalog`. `ARIN_RELAY_GEOFEEDS=1` adds the relay geofeeds.
+`--subscriber-catalog`.
 The runner moves `mmdb/` and `arindb/` into the versioned config resources,
 leaves `subscriber-evidence/` in `$BUILD_OUT/ip-databases`, and puts the update
 summary, including unavailable sources and the Atlas estimate, in the release
@@ -1486,12 +1540,12 @@ output partitions, so the release host needs that memory free.
 
 | Command | Output |
 | --- | --- |
-| `update --geoip-config … --credentials … --rules … [--subscriber-catalog …] [--relay-geofeeds] --output …` | The release bundle described above |
+| `update --geoip-config … --credentials … --rules … [--subscriber-catalog …] --output …` | The release bundle described above |
 | `refresh --geoip-config … --credentials … --rules … --output …` | One atomic bundle containing refreshed `mmdb/` and registration `arindb/`; no subscriber stage |
 | `geolite2 refresh --geoip-config … --output …` | Validated GeoLite resources and manifest |
 | `arin refresh --credentials … --output …` | Acquired and validated ARIN XML |
 | `build --source … --geolite2 … --rules … --output …` | Registration MMDB and manifest, using local inputs |
-| `refresh-subscriber-evidence [--rules existing-catalog.yml] [--registry-assignments] [--hosting-prefixes] [--vpn-servers] [--label-sources] [--relay-geofeeds] --output …` | Strict evidence pinning: every requested source must succeed. Writes `sources/` and a complete `catalog.yml`, or an `evidence.yml` fragment without `--rules` |
+| `refresh-subscriber-evidence [--rules existing-catalog.yml] [--registry-assignments] [--hosting-prefixes] [--vpn-servers] [--label-sources] --output …` | Strict evidence pinning: every requested source must succeed. Writes `sources/` and a complete `catalog.yml`, or an `evidence.yml` fragment without `--rules` |
 | `audit-subscriber-catalog --rules … --geolite2 … --output …` | `catalog-audit.json` and manifest, described below |
 | `augment-subscribers --source … --rules … [--geolite2 …] --output …` | Globally augmented MMDB and manifest, using a registration MMDB, operator catalog and pinned evidence; `--geolite2` is required by, and only by, the reviewed-country policy |
 | `validate-database --source arin.mmdb --atlas-probes … --output …` | `validation.json` and manifest, described below |
@@ -3058,8 +3112,9 @@ or subsequent reassignment; the visibility, validity, geography, registry,
 cloud and address-level discriminators narrow that gap without closing it.
 Address lists expire with their snapshots and Tor exits churn within hours, so
 a pinned list is evidence about the update's day, not the present. Registry
-keywords cover RIPE, APNIC and AFRINIC assignments only, and ARIN reassignment
-names are not yet read. The Atlas estimate inherits Atlas's biases and its
+keywords cover RIPE, APNIC and AFRINIC objects and ARIN network and owner
+names; LACNIC space and the NIR customer assignments that APNIC's dump omits
+(JPNIC, KRNIC, CNNIC, TWNIC, VNNIC, IDNIC, IRINN) have no names to read. The Atlas estimate inherits Atlas's biases and its
 self-reported tags, and a best-effort update that lost a negative source is
 less conservative than one that did not; its manifest says which. Narrow contrary evidence must be added when found.
 Country/admin1 research and ranks may be incomplete even when an operator is

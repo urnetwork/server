@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/server"
 )
 
@@ -84,10 +85,50 @@ func TestAsyncDebitBusyAdmissionAdvancesFairCursor(t *testing.T) {
 	})
 }
 
-// Hold the balance only after the first owner has committed and released its
-// checkout. A deletion refused after its bounded wait keeps applied debt after
-// real Redis release.
-func TestAsyncDebitBusyCleanupPreservesAppliedJournal(t *testing.T) {
+// Holds the first Redis release pipeline of one grant until resume closes:
+// the batch's apply has committed and its cleanup has not begun.
+type asyncDebitPausedReleaseHook struct {
+	key     string
+	reached chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (self *asyncDebitPausedReleaseHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (self *asyncDebitPausedReleaseHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return next
+}
+func (self *asyncDebitPausedReleaseHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, commands []redis.Cmder) error {
+		for _, command := range commands {
+			a := command.Args()
+			if command.Name() != "eval" || len(a) <= 3 {
+				continue
+			}
+			if keyCount, ok := a[2].(int); ok && 0 < keyCount && 3+keyCount < len(a) && a[3] == self.key && a[3+keyCount] == "release" {
+				paused := false
+				self.once.Do(func() { paused = true; close(self.reached) })
+				if paused {
+					select {
+					case <-self.resume:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				break
+			}
+		}
+		return next(ctx, commands)
+	}
+}
+
+// The batch's apply has committed and its Redis release runs while the batch
+// still holds the grant's owner: a deadline turn that probes then is refused,
+// and the cleanup deletes the applied journal on the same admission, with no
+// second wait. Before 2026-11-28 the cleanup admitted the owner again, so a
+// turn in that gap made it wait behind the turn, or keep the applied rows past
+// its bound, once per batch.
+func TestAsyncDebitBatchHoldsItsOwnerThroughCleanup(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -99,33 +140,28 @@ func TestAsyncDebitBusyCleanupPreservesAppliedJournal(t *testing.T) {
 		_ = asyncDebitTestSettle(ctx, contract.ContractId, 11)
 		var reruns atomic.Int32
 		ctx = server.Testing_WithTxRerunHook(ctx, func() { reruns.Add(1) })
-		attemptCtx, cancelAttempt := context.WithCancel(ctx)
-		defer cancelAttempt()
+		hook := &asyncDebitPausedReleaseHook{key: redisContractReservationKeys(fixture.balanceId)[0], reached: make(chan struct{}), resume: make(chan struct{})}
+		var resumeOnce sync.Once
+		resume := func() { resumeOnce.Do(func() { close(hook.resume) }) }
+		defer resume()
+		addRedisDeadlinePoolsHook(ctx, hook)
 		key := server.NewPgOwnershipKey("transfer_balance", fixture.balanceId)
-		committed, continueRelease := make(chan struct{}), make(chan struct{})
-		var continueOnce sync.Once
-		resume := func() { continueOnce.Do(func() { close(continueRelease) }) }
-		var paused atomic.Bool
-		var waiting, refused, admitted atomic.Int32
-		observed := server.Testing_WithPgOwnershipObservation(testingWithTransferDebitOwnerWait(attemptCtx, time.Millisecond), func(event server.PgOwnershipEvent) {
+		var waiting, refused, admitted, released atomic.Int32
+		// The paused release may outlast its production bound.
+		flushCtx := testingWithTransferDebitFlushSettings(ctx, func(settings *transferDebitFlushSettings) { settings.RedisReleaseTimeout = 20 * time.Second })
+		observed := server.Testing_WithPgOwnershipObservation(flushCtx, func(event server.PgOwnershipEvent) {
 			if !slices.Contains(event.Keys, key) {
 				return
 			}
 			switch event.Kind {
-			case server.PgOwnershipAdmitted:
-				admitted.Add(1)
-			case server.PgOwnershipReleased:
-				if paused.CompareAndSwap(false, true) {
-					close(committed)
-					select {
-					case <-continueRelease:
-					case <-attemptCtx.Done():
-					}
-				}
 			case server.PgOwnershipWaiting:
 				waiting.Add(1)
 			case server.PgOwnershipRefused:
 				refused.Add(1)
+			case server.PgOwnershipAdmitted:
+				admitted.Add(1)
+			case server.PgOwnershipReleased:
+				released.Add(1)
 			}
 		})
 		type flushResult struct {
@@ -136,13 +172,12 @@ func TestAsyncDebitBusyCleanupPreservesAppliedJournal(t *testing.T) {
 		}
 		done := make(chan flushResult, 1)
 		go func() {
-			applied, released, busy, err := flushTransferDebitBalance(observed, fixture.balanceId)
-			done <- flushResult{applied: applied, released: released, busy: busy, err: err}
+			applied, releasedCount, busy, err := flushTransferDebitBalance(observed, fixture.balanceId)
+			done <- flushResult{applied: applied, released: releasedCount, busy: busy, err: err}
 		}()
 		joined := false
 		defer func() {
 			resume()
-			cancelAttempt()
 			if !joined {
 				select {
 				case <-done:
@@ -152,41 +187,35 @@ func TestAsyncDebitBusyCleanupPreservesAppliedJournal(t *testing.T) {
 			}
 		}()
 		select {
-		case <-committed:
+		case <-hook.reached:
 		case result := <-done:
 			joined = true
-			t.Fatal("debit did not reach acknowledged financial commit", result)
+			t.Fatal("the batch returned before its Redis release", result)
 		case <-ctx.Done():
-			t.Fatal("debit commit barrier did not arrive", ctx.Err())
+			t.Fatal("the batch did not reach its Redis release", ctx.Err())
 		}
-		release := holdTransferBalanceTestOwner(t, ctx, []server.Id{fixture.balanceId})
-		defer release()
+		credit, pending, applied := asyncDebitTestState(t, ctx, fixture.balanceId)
+		if credit != 989 || pending != 0 || applied != 1 {
+			t.Fatal("the paused release did not follow the committed apply", credit, pending, applied)
+		}
+		if transferDebitTestTurnProbe(ctx, fixture.balanceId) {
+			t.Fatal("a turn took the grant's owner between the batch's apply and its cleanup")
+		}
 		resume()
 		var result flushResult
 		select {
 		case result = <-done:
 			joined = true
 		case <-ctx.Done():
-			t.Fatal("refused cleanup did not return", ctx.Err())
+			t.Fatal("the batch did not finish", ctx.Err())
 		}
-		if result.err != nil || result.applied != 1 || result.released != 0 || !result.busy ||
-			waiting.Load() != 1 || refused.Load() != 1 || admitted.Load() != 1 {
-			t.Fatal("held cleanup waited past its bound, entered deletion SQL or forgot the committed debit", result, waiting.Load(), refused.Load(), admitted.Load())
+		if result.err != nil || result.applied != 1 || result.released != 1 || result.busy ||
+			waiting.Load() != 0 || refused.Load() != 0 || admitted.Load() != 1 || released.Load() != 1 {
+			t.Fatal("the batch did not delete its applied journal on its one admission", result, waiting.Load(), refused.Load(), admitted.Load(), released.Load())
 		}
-		credit, pending, applied := asyncDebitTestState(t, ctx, fixture.balanceId)
-		if credit != 989 || pending != 0 || applied != 1 || Testing_NetEscrowByteCount(ctx, fixture.balanceId) != 200 {
-			t.Fatal("cleanup refusal lost applied journal custody or repeated Redis release", credit, pending, applied)
-		}
-		release()
-		count, released, busy, err := flushTransferDebitBalance(ctx, fixture.balanceId)
-		if err != nil || count != 0 || released != 1 || busy {
-			t.Fatal("cleanup recovery did not delete its applied journal without another debit", count, released, busy, err)
-		}
-		count, released, busy, err = flushTransferDebitBalance(ctx, fixture.balanceId)
 		credit, pending, applied = asyncDebitTestState(t, ctx, fixture.balanceId)
-		if err != nil || count != 0 || released != 0 || busy || credit != 989 || pending+applied != 0 ||
-			Testing_NetEscrowByteCount(ctx, fixture.balanceId) != 200 || reruns.Load() != 0 {
-			t.Fatal("cleanup replay changed accounting or neighboring reservation", count, released, busy, err, credit, pending, applied)
+		if credit != 989 || pending+applied != 0 || Testing_NetEscrowByteCount(ctx, fixture.balanceId) != 200 || reruns.Load() != 0 {
+			t.Fatal("the held cleanup changed accounting or the neighboring reservation", credit, pending, applied)
 		}
 	})
 }

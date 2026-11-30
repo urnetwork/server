@@ -1913,6 +1913,27 @@ func StripeCreatePaymentIntent(
 		}
 	}
 
+	// two payment intents a card can be tried against: a network or address
+	// that a burst of declined cards held starts none, and they spend the
+	// purchase start's budgets with the Checkout sessions and the payment
+	// sheet, before anything of Stripe's (subscription_stripe_purchase_limit.go)
+	networkId := session.ByJwt.NetworkId
+	purchaseStart := newStripePurchaseStart(session, stripePurchaseEntryPaymentIntent, &networkId, false)
+	refused := func(refusal *stripePurchaseRefusal) *StripeCreatePaymentIntentResult {
+		return &StripeCreatePaymentIntentResult{
+			Error: &StripeCreatePaymentIntentArgsErr{
+				Code:    refusal.Code,
+				Message: refusal.Message,
+			},
+		}
+	}
+	if refusal := purchaseStart.holdRefusal(session.Ctx); refusal != nil {
+		return refused(refusal), nil
+	}
+	if refusal := purchaseStart.budgetRefusal(session.Ctx, stripePurchaseStartSettingsFunc()); refusal != nil {
+		return refused(refusal), nil
+	}
+
 	// check if user has a stripe customer id
 	stripeCustomerId, _ := model.GetStripeCustomer(session)
 
@@ -2033,6 +2054,8 @@ func StripeCreatePaymentIntent(
 			SubscriptionType: subPrice.Type,
 		})
 	}
+	// for a burst of the intents' declined cards to find
+	purchaseStart.recordOrigin(session.Ctx, "")
 
 	pk := stripePublishableKey()
 
@@ -2518,15 +2541,20 @@ func StripeCreateCheckoutSession(
 		return stripeCheckoutError(PurchaseErrorCodeInvalidRequest, "Unknown item."), nil
 	}
 
-	// card testers run stolen cards through checkouts: the address's budget
-	// the payment sheet spends, then the network's own purchase starts
-	// (subscription_stripe_purchase_limit.go), before anything of Stripe's
+	// card testers run stolen cards through checkouts: a network or address
+	// that a burst of declined cards held, the address's budget the payment
+	// sheet spends, then the purchase start's budgets (the yearly plan starts
+	// the free trial), before anything of Stripe's
+	// (subscription_stripe_purchase_limit.go)
+	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryCheckout, &networkId, args.ItemId == StripeItemProYearly)
+	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
+		return stripeCheckoutError(refusal.Code, refusal.Message), nil
+	}
 	if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingOfferRateLimit); err != nil {
 		return nil, err
 	}
-	if refusal := stripeNetworkPurchaseStartRefusal(clientSession.Ctx, networkId, stripePurchaseStartSettingsFunc()); refusal != "" {
-		glog.Infof("[stripe]checkout: network %s has no purchase start left: %s\n", networkId, refusal)
-		return stripeCheckoutError(PurchaseErrorCodeRateLimited, refusal), nil
+	if refusal := purchaseStart.budgetRefusal(clientSession.Ctx, stripePurchaseStartSettingsFunc()); refusal != nil {
+		return stripeCheckoutError(refusal.Code, refusal.Message), nil
 	}
 
 	stripe.Key = stripeApiToken()
@@ -2607,6 +2635,8 @@ func StripeCreateCheckoutSession(
 		glog.Errorf("[stripe]could not create checkout session for %s: %s\n", args.ItemId, err)
 		return stripeCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil
 	}
+	// for a burst of the session's declined cards to find
+	purchaseStart.recordOrigin(clientSession.Ctx, checkoutSession.ID)
 
 	glog.Infof(
 		"[stripe]checkout session %s created for network %s item %s (%s)\n",

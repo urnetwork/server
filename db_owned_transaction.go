@@ -134,6 +134,68 @@ func QueuedOwnedTx(ctx context.Context, key PgOwnershipKey, wait time.Duration, 
 	return ownedTxWithResourceAdmission(ctx, []PgOwnershipKey{key}, requirePgOwnershipResource(), AcquireMaintenanceDbConn, false, wait, callback, options...)
 }
 
+// Admits one key as QueuedOwnedTx does, queued for at most wait (a wait of 0
+// probes once), and keeps it while run runs: the admitted session holds the
+// key from the admission until run returns or panics, and each Tx of the
+// PgOwnedRun is one business transaction on that session. Between them the
+// session holds the key and no transaction or row lock, so run can do other
+// I/O there while no other owner of the key is admitted. A caller whose
+// transactions would otherwise each admit the key again behind owners that
+// follow each other with no gap waits for one of them, not one per
+// transaction. False means the key stayed held: run did not run and the
+// checkout is released. Every route, acquisition, protocol, callback or
+// commit failure still propagates.
+func QueuedOwnedRun(ctx context.Context, key PgOwnershipKey, wait time.Duration, run func(*PgOwnedRun), options ...any) bool {
+	dbPhaseObservation(options).enter(DbOperationOwnershipConfiguration)
+	checkPostgresAllowed(ctx)
+	return ownedWithResourceAdmission(ctx, []PgOwnershipKey{key}, requirePgOwnershipResource(), AcquireMaintenanceDbConn, false, max(0, wait),
+		func(owner *pgOwnedConnection) { run(&PgOwnedRun{owner: owner}) }, options...)
+}
+
+// The admitted session of a QueuedOwnedRun, valid until the run returns. It
+// runs one transaction at a time and is not safe for concurrent use. A
+// transaction that leaves the session uncertain (not idle, closed or
+// discarded) ends the run's use of it: later transactions refuse, and the
+// session is discarded instead of returned when the run ends. A transaction
+// that fails and rolls back cleanly leaves the run usable.
+type PgOwnedRun struct {
+	owner     *pgOwnedConnection
+	entered   bool
+	uncertain error
+}
+
+// One business transaction on the run's admitted session, as an owned
+// transaction's callback runs: read committed when the options say so, never
+// retried, the session's backend proven before the callback, and the run's
+// key owned by the transaction (TxOwnsKeys). Its options carry its own phase
+// observation. The key stays held after it ends, so, unlike an owned
+// transaction's, its post-commit publications run while the key is held.
+func (self *PgOwnedRun) Tx(ctx context.Context, callback func(PgTx), options ...any) {
+	dbPhaseObservation(options).enter(DbOperationOwnershipConfiguration)
+	checkPostgresAllowed(ctx)
+	if self.entered {
+		panic(errors.New("database ownership run is already in use"))
+	}
+	Raise(self.uncertain)
+	if self.owner.released || !self.owner.admitted {
+		panic(errors.New("database ownership run has ended"))
+	}
+	self.entered = true
+	defer func() { self.entered = false }()
+	// A view of the admitted session for this one transaction. Its release
+	// keeps the key and the checkout, which the run's owner releases when the
+	// run ends, and checks the session the transaction leaves behind.
+	view := &pgOwnedConnection{conn: self.owner.conn, keys: self.owner.keys, backendPid: self.owner.backendPid, admitted: true}
+	view.releaseScope = func(context.Context) error {
+		if view.discard || self.owner.conn.Conn().IsClosed() || self.owner.conn.Conn().PgConn().TxStatus() != 'I' {
+			self.uncertain = errors.New("database ownership run ended a transaction on an uncertain session")
+			self.owner.discard = true
+		}
+		return self.uncertain
+	}
+	ownedSessionTx(ctx, view, dbPhaseObservation(options), callback, options...)
+}
+
 // The production caller supplies only the explicit direct resource/acquirer.
 // A private transport seam exercises actual pgx replies without global pools.
 func ownedTxWithResource(ctx context.Context, keys []PgOwnershipKey, resource pgOwnershipResource,
@@ -154,6 +216,41 @@ func ownedTxWithResourcePolicy(ctx context.Context, keys []PgOwnershipKey, resou
 // not the budget, ends a wait.
 func ownedTxWithResourceAdmission(ctx context.Context, keys []PgOwnershipKey, resource pgOwnershipResource,
 	acquire func(context.Context) (PgConn, error), wait bool, queue time.Duration, callback func(PgTx), options ...any) bool {
+	phase := dbPhaseObservation(options)
+	return ownedWithResourceAdmission(ctx, keys, resource, acquire, wait, queue, func(owner *pgOwnedConnection) {
+		ownedSessionTx(ctx, owner, phase, callback, options...)
+	}, options...)
+}
+
+// One business transaction on an admitted session. The transaction engine
+// enters owner once, instead of acquiring a connection, and releases it when
+// the transaction ends; the callback runs with the session's backend proven
+// and the keys owned by the transaction.
+func ownedSessionTx(ctx context.Context, owner *pgOwnedConnection, phase *DbPhaseObservation, callback func(PgTx), options ...any) {
+	ownedOptions := append(append([]any{}, options...), owner, OptNoRetry())
+	Tx(ctx, func(tx PgTx) {
+		// Session validation precedes the admitted business callback.
+		phase.enter(DbOperationBegin)
+		var backendPid uint32
+		Raise(tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&backendPid))
+		if backendPid != owner.backendPid {
+			owner.discard = true
+			panic(errors.New("database ownership backend changed before transaction"))
+		}
+		transaction := tx.(*postCommitPgTx)
+		transaction.ownershipAllowed = false
+		transaction.ownershipKeys = owner.keys
+		phase.enter(DbOperationCallback)
+		callback(tx)
+	}, ownedOptions...)
+}
+
+// Admits the key set and runs body with the admitted owner: an owned
+// transaction (ownedSessionTx) or a run of them (QueuedOwnedRun). The owner is
+// released when body returns or panics, unless body's transaction already
+// released it.
+func ownedWithResourceAdmission(ctx context.Context, keys []PgOwnershipKey, resource pgOwnershipResource,
+	acquire func(context.Context) (PgConn, error), wait bool, queue time.Duration, body func(*pgOwnedConnection), options ...any) bool {
 	phase := dbPhaseObservation(options)
 	keys = normalizePgOwnershipKeys(keys)
 	if len(keys) == 0 {
@@ -225,22 +322,7 @@ func ownedTxWithResourceAdmission(ctx context.Context, keys []PgOwnershipKey, re
 			}
 			owner.admitted = true
 			owner.observe(PgOwnershipAdmitted)
-			ownedOptions := append(append([]any{}, options...), owner, OptNoRetry())
-			Tx(ctx, func(tx PgTx) {
-				// Session validation precedes the admitted business callback.
-				phase.enter(DbOperationBegin)
-				var backendPid uint32
-				Raise(tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&backendPid))
-				if backendPid != owner.backendPid {
-					owner.discard = true
-					panic(errors.New("database ownership backend changed before transaction"))
-				}
-				transaction := tx.(*postCommitPgTx)
-				transaction.ownershipAllowed = false
-				transaction.ownershipKeys = keys
-				phase.enter(DbOperationCallback)
-				callback(tx)
-			}, ownedOptions...)
+			body(owner)
 		}()
 		if admitted || !wait {
 			return admitted

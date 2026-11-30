@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -415,6 +416,59 @@ func awardHorizonTestBlock(t testing.TB, ctx context.Context, block int64) {
 	}, server.TxReadCommitted, server.OptNoRetry())
 }
 
+// The reaper's clock for a block points test at the wall clock: the latest
+// time at or before it that a block came due, its last settlements in
+// (OperatorBlockPointsSettleTime) and no award run yet. Every award that can
+// still be running reads that block (operatorBlockPointsAwardableBlocks) until
+// ClientReliabilityRetention after it opened, less OperatorBlockPointsMaxTime
+// and an hour: with 10 days of retention, through 13:00 on the Wednesday after
+// it came due. On the wall clock, from then to the end of the week, no award
+// reads the last block any more.
+func horizonTestBlockPointsNow(wall time.Time) time.Time {
+	due := operatorBlockStart(pointsBlockOf(wall)).Add(OperatorBlockPointsSettleTime)
+	if wall.Before(due) {
+		due = due.Add(-SubnetBlockDuration)
+	}
+	return due
+}
+
+// Pure: at any wall clock in a block, before and after Wednesday 13:00, the
+// block points test's clock is the latest time at or before it that a block
+// came due. There the awards that can still be running read that block and
+// the open one, and not the block four before the open one, past retention.
+func TestHorizonTestBlockPointsNowReadsTheLastBlock(t *testing.T) {
+	const day = 24 * time.Hour
+	open := operatorBlockStart(23)
+	walls := []time.Time{
+		open,
+		open.Add(OperatorBlockPointsSettleTime - time.Microsecond),
+		open.Add(OperatorBlockPointsSettleTime),
+		// from a minute past Wednesday 13:00 no award reads the wall clock's
+		// last block
+		open.Add(3*day + 13*time.Hour),
+		open.Add(3*day + 13*time.Hour + time.Minute),
+		open.Add(SubnetBlockDuration - time.Microsecond),
+	}
+	for offset := time.Duration(0); offset < SubnetBlockDuration; offset += 17 * time.Minute {
+		walls = append(walls, open.Add(offset))
+	}
+	for _, wall := range walls {
+		now := horizonTestBlockPointsNow(wall)
+		cutoff := now.Add(-70 * day).Truncate(time.Second)
+		last := pointsBlockOf(now) - 1
+		due := OperatorBlockPointsDueBlocks(cutoff, now)
+		read := operatorBlockPointsAwardableBlocks(cutoff, now)
+		switch {
+		case wall.Before(now) || SubnetBlockDuration <= wall.Sub(now):
+			t.Errorf("at %s: the test runs at %s", wall, now)
+		case len(due) == 0 || due[len(due)-1] != last || !now.Equal(operatorBlockStart(last+1).Add(OperatorBlockPointsSettleTime)):
+			t.Errorf("at %s: block %d did not come due at %s: due %v", wall, last, now, due)
+		case !slices.Contains(read, last) || !slices.Contains(read, last+1) || slices.Contains(read, last-3):
+			t.Errorf("at %s: awards read blocks %v at %s, want %d and %d and not %d", wall, read, now, last, last+1, last-3)
+		}
+	}
+}
+
 // Operator block points read a block's unpaid sweeps by settlement time until
 // the block is awarded or its reliability passes retention, and a contract
 // can settle long after it closed: a dispute resolved late, say. Among
@@ -424,7 +478,10 @@ func awardHorizonTestBlock(t testing.TB, ctx context.Context, block int64) {
 // an awarded block, in a block whose reliability is past retention (an award
 // of it fails closed), and at their close, and one settled in the open block
 // whose sweep is paid. Once the completed block is awarded, its contract goes
-// too. The reason is "block_points", as the protected counter labels it.
+// too. The reason is "block_points", as the protected counter labels it. The
+// reaper runs when the last block came due (horizonTestBlockPointsNow): on the
+// wall clock, the test failed from Wednesday 13:00 to the end of each week,
+// once no award could read that block.
 func TestContractHorizonKeepsSweepsOperatorBlockPointsStillRead(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -432,8 +489,8 @@ func TestContractHorizonKeepsSweepsOperatorBlockPointsStillRead(t *testing.T) {
 		ctx := t.Context()
 		defer removeHorizonTestControl(t, ctx)
 		const day = 24 * time.Hour
-		// the storage precision, so sweep times compare exactly
-		now := server.NowUtc().Truncate(time.Microsecond)
+		// an exact hour, so sweep times compare exactly
+		now := horizonTestBlockPointsNow(server.NowUtc())
 		cutoff := now.Add(-70 * day).Truncate(time.Second)
 		usePayoutTransitionAt(t, cutoff)
 		f := newNetEscrowOrderingTestFixture(t, ctx)

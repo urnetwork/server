@@ -1092,6 +1092,7 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// started, versioned by its position
 	[]snMainnetMigrationContract{verifyCohortRollingMigrationContract},
 	lagDriftMigrationContracts,
+	competitionEpochThreeFinaleMigrationContracts,
 	[]snMainnetMigrationContract{
 		competitionOfficialReviewEpochTwoAstra62MigrationContract.removedAt(server.CompetitionSilleStorageRecoveryMigrationVersion()),
 		competitionSilleStorageRecoveryMigrationContract.removedAt(server.CompetitionEpochThreeSourceRecoveryMigrationVersion()),

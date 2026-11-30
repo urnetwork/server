@@ -61,7 +61,7 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 The final names, including additions to this design (`replace_mode`, `state_reason`, the error flags, the route's access), are in §13.
 
 **Option.** `proxy_config.unique_exit: true` on `/network/auth-client`. `ProxyConfig` today has `lock_caller_ip`, `lock_ip_list`, `https_require_auth`, `enable_wg` and `initial_device_state` (`model/network_client_model.go:219-227`).
-- **Location constraint:** reuse the existing `initial_device_state.location` or `country_code`. Today the server resolves these at `model/network_client_model.go:466-491`, and a missing location is refused as "Invalid location" (`:479-486`). The constraint limits the candidate pool. `best_available` means any country.
+- **Location constraint:** reuse the existing `initial_device_state.location` or `country_code`. Today the server resolves these at `model/network_client_model.go:466-491`, and a missing location is refused as "Invalid location" (`:479-486`). The constraint limits the candidate pool. `best_available` means any country (as built, the US: §13.3).
 - **Optional `unique_exit_replace: "auto" | "manual"`.** The default `auto` replaces on failure (§6). `manual` keeps the proxy pinned and failing until the customer rotates it, for session-sticky use.
 
 **Result.** `proxy_config_result.exit` and the proxies list both report:
@@ -368,6 +368,7 @@ Without that key it falls back to the client-IP pepper. The egress ingest (`cont
 
 **The allocator** (`model/proxy_unique_exit_model.go`):
 - Candidates come from find-providers2's `quality` bucket under the location specs, with the network's live providers excluded.
+- A `best_available` location draws from the US (`uniqueExitDrawSpecs`). Since 2026-11-28 an app's best available reads its caller's own country first (`model/network_client_location_best_available.go`), and one proxy's draws run under the customer's session (create, rotate) and under one without an address (the sweeper), so the caller's country would give a proxy exits in two countries. Every hosted proxy's best available is the US: a hosted device discovers without a caller address.
 - A candidate needs a key no older than 24 h. A slot-like provider needs a key stable across 2 probes; slot-like means its connection address is shared by 10 or more connected clients.
 - Stable keys rank first.
 - The pin cap is K = 3 live pins per provider, across networks.

@@ -471,9 +471,9 @@ func assertContractPayoutTestBalanceConsumed(
 		// Already materialized or applied journal rows retain replay coverage.
 		wantApplied := journalRows - appliedRows
 		var totalApplied, totalReleased int
-		for batch := 0; batch < (journalRows+transferDebitBatchSize-1)/transferDebitBatchSize; batch++ {
+		for batch := 0; batch < (journalRows+defaultTransferDebitFlushSettings().BatchSize-1)/defaultTransferDebitFlushSettings().BatchSize; batch++ {
 			applied, released, busy, err := flushTransferDebitBalance(ctx, balanceId)
-			if err != nil || busy || applied < 0 || released <= 0 || applied > transferDebitBatchSize || released > transferDebitBatchSize {
+			if err != nil || busy || applied < 0 || released <= 0 || applied > defaultTransferDebitFlushSettings().BatchSize || released > defaultTransferDebitFlushSettings().BatchSize {
 				t.Fatalf("bounded debit owner flush = %d/%d, busy=%t, err=%v", applied, released, busy, err)
 			}
 			totalApplied += applied

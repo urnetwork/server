@@ -174,6 +174,64 @@ func TestHandlerCacheRenewingNativeDbDeadlineReturnsError(t *testing.T) {
 	})
 }
 
+// A fill that runs its whole budget leaves, through the actual Redis scripts,
+// a fence as long as renewingHandlerCacheBudgetFenceTtl rather than the short
+// failure fence. The fence script only shortens a lease, so the lease is
+// renewed to that length first. With a 2 s ttl and budget the short fence is
+// 2 s and the budget fence 8 s; the margins are seconds, not a timing
+// assertion. A miss inside the fence answers unavailable without its fill.
+func TestHandlerCacheRenewingNativeBudgetFence(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		store := redisHandlerCacheStore{}
+		key := "renewing-native-budget-fence-" + server.NewId().String()
+		keys := newHandlerCacheKeys(key)
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			_ = handlerCacheRedisOperation(cleanupCtx, func(client server.RedisClient) error {
+				return client.Del(cleanupCtx, keys.value, keys.fill, keys.last).Err()
+			})
+		}()
+		ttl, budget := 2*time.Second, 2*time.Second
+		value, err := cacheJsonWithRenewingFill(ctx, store, key, ttl, budget,
+			func(fillCtx context.Context) (*handlerCacheTestResult, error) {
+				<-fillCtx.Done()
+				return nil, fillCtx.Err()
+			})
+		if value != nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("fill past its budget = (%v,%v), want context.DeadlineExceeded", value, err)
+		}
+		if token, exists, err := store.get(ctx, keys.fill); err != nil || !exists || !isHandlerCacheFence(token) {
+			t.Fatalf("budget-ended fill left lease %q (exists=%v, err=%v), want its fence", token, exists, err)
+		}
+		var remaining time.Duration
+		if err := handlerCacheRedisOperation(ctx, func(client server.RedisClient) error {
+			var err error
+			remaining, err = client.PTTL(ctx, keys.fill).Result()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		budgetFence := renewingHandlerCacheBudgetFenceTtl(ttl, budget)
+		if remaining <= handlerCacheFailureFenceTtl(ttl)+time.Second || budgetFence < remaining {
+			t.Fatalf("budget-ended fill's fence expires in %v, want about %v (the short fence is %v)", remaining, budgetFence, handlerCacheFailureFenceTtl(ttl))
+		}
+		fills := 0
+		value, err = cacheJsonWithRenewingFill(ctx, store, key, ttl, budget,
+			func(context.Context) (*handlerCacheTestResult, error) {
+				fills++
+				return &handlerCacheTestResult{Message: "early"}, nil
+			})
+		var unavailable *handlerCacheUnavailableError
+		if value != nil || !errors.As(err, &unavailable) || fills != 0 {
+			t.Fatalf("miss inside the budget fence = (%v,%v) with %d fills, want unavailable without a fill", value, err, fills)
+		}
+	})
+}
+
 // Run only against the owned isolated Redis fixture. A native paused server
 // distinguishes the deadline pool from the ordinary 15s socket policy; a mock
 // that merely honors ctx would miss that integration boundary.

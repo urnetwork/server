@@ -26,8 +26,14 @@ import (
 // redirects, bounded, parsed by the same reader the build uses, and hashed as
 // stored. The output is a complete catalog when reviewed operators are
 // supplied, otherwise a YAML fragment of source stanzas; neither is reviewed
-// subscriber evidence, and the relay geofeeds are opt-in because their
-// category is a reviewer decision.
+// subscriber evidence. The address-level lists are always pinned: the Tor exit
+// list and the Apple Private Relay and Cloudflare WARP egress geofeeds (vpn, the
+// owner's decision of 2026-11-28). The Spamhaus DROP lists are not pinned:
+// the spamhaus-drop-json reader and the hijacked category still validate a
+// catalog that names them, but the first release that pinned them (2026-11-29)
+// marked leased hosting space, from which a large share of live providers
+// connect, as risk, and risk removes a provider from every bucket. Whether DROP
+// returns, and as risk or as non-Quality evidence, is the owner's decision.
 const (
 	subscriberEvidenceFreshness     = 48 * time.Hour
 	maximumSubscriberEvidenceBytes  = 512 << 20
@@ -39,6 +45,8 @@ const (
 	subscriberEvidenceRegistryUrl   = "https://ftp.ripe.net/pub/stats/ripencc/nro-stats/latest/nro-delegated-stats"
 	subscriberEvidenceAppleRelayUrl = "https://mask-api.icloud.com/egress-ip-ranges.csv"
 	subscriberEvidenceWarpUrl       = "https://api.cloudflare.com/local-ip-ranges.csv"
+	subscriberEvidenceDropV4Url     = "https://www.spamhaus.org/drop/drop_v4.json"
+	subscriberEvidenceDropV6Url     = "https://www.spamhaus.org/drop/drop_v6.json"
 	subscriberEvidenceBgpToolsAsns  = "https://bgp.tools/asns.csv"
 	subscriberEvidenceBgpToolsTag   = "https://bgp.tools/tags/%s.csv"
 	subscriberEvidenceApnicAspop    = "https://stats.labs.apnic.net/cgi-bin/aspop?aa=0&ww=60&rr=1&ff=2&xx=t"
@@ -86,10 +94,9 @@ var subscriberEvidenceRegistryAssignments = []struct{ id, url, file string }{
 	{"afrinic-db", "https://ftp.afrinic.net/pub/dbase/afrinic.db.gz", "afrinic.db.gz"},
 }
 
-// Optional evidence families; the routing, RPKI, Tor and registry-holder
-// snapshots are always pinned.
+// Optional evidence families; the routing, RPKI, address-level risk and
+// registry-holder snapshots are always pinned.
 type subscriberEvidenceOptions struct {
-	RelayGeofeeds       bool
 	LabelSources        bool
 	HostingPrefixes     bool
 	RegistryAssignments bool
@@ -173,15 +180,11 @@ func subscriberEvidenceDownloads(options subscriberEvidenceOptions) []subscriber
 				catalog.RpkiSources = append(catalog.RpkiSources, rpkiSource{countryEvidenceSource: source, Format: rpkiFormatClientJson})
 			}},
 		addressRisk("tor-exit-addresses", subscriberEvidenceTorUrl, "exit-addresses", false, "tor-exit-addresses", "tor", "measured Tor exit egress addresses from the official TorDNSEL export"),
+		addressRisk("apple-private-relay", subscriberEvidenceAppleRelayUrl, "apple-egress-ip-ranges.csv.gz", true, "rfc8805-geofeed", "vpn", "Apple-published iCloud Private Relay egress ranges"),
+		addressRisk("cloudflare-warp", subscriberEvidenceWarpUrl, "cloudflare-local-ip-ranges.csv.gz", true, "rfc8805-geofeed", "vpn", "Cloudflare-published egress ranges used by WARP and Zero Trust clients"),
 		registry("nro-delegated-stats", subscriberEvidenceRegistryUrl, "nro-delegated-stats.gz", registryFormatNroDelegatedStats, readNroDelegatedStats),
 		registry("caida-as2org", subscriberEvidenceCaidaAs2org, "caida-as2org.jsonl.gz", registryFormatCaidaAs2org, readCaidaAs2org),
 	)
-	if options.RelayGeofeeds {
-		downloads = append(downloads,
-			addressRisk("apple-private-relay", subscriberEvidenceAppleRelayUrl, "apple-egress-ip-ranges.csv.gz", true, "rfc8805-geofeed", "vpn", "Apple-published iCloud Private Relay egress ranges"),
-			addressRisk("cloudflare-warp", subscriberEvidenceWarpUrl, "cloudflare-local-ip-ranges.csv.gz", true, "rfc8805-geofeed", "vpn", "Cloudflare-published egress ranges used by WARP and Zero Trust clients"),
-		)
-	}
 	if options.VpnServers {
 		downloads = append(downloads,
 			addressRisk("mullvad-relays", subscriberEvidenceMullvad, "mullvad-relays.json.gz", true, "mullvad-relays-json", "vpn", "Mullvad-published relay list"),

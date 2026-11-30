@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/urnetwork/server"
@@ -10,6 +11,8 @@ const competitionEpochThreeSourceRecoveryCatalogName = "epoch-three source recov
 
 var competitionEpochThreeSourceRecoveryMigrationContract = func() snMainnetMigrationContract {
 	old := server.CompetitionOfficialReviewEpochTwoBodiesSql()
+	_, finaleReviewVersion := server.CompetitionEpochThreeFinaleMigrationVersions()
+	_, _, finaleAuthorized, finaleGrant := server.CompetitionEpochThreeFinaleBodiesSql()
 	binding, source, recovery := server.CompetitionEpochThreeSourceRecoveryBodiesSql()
 	query := competitionSilleStorageRecoveryMigrationContract.query
 	for _, change := range [][2]string{{old.PrereviewBinding, binding}, {old.WinnerSourceAuthorized, source}} {
@@ -18,6 +21,15 @@ var competitionEpochThreeSourceRecoveryMigrationContract = func() snMainnetMigra
 			panic("epoch-three source recovery catalog predecessor absent or ambiguous")
 		}
 		query = strings.Replace(query, before, snMainnetMigrationLiteral(change[1]), 1)
+	}
+	for _, change := range [][2]string{{old.RequestAuthorized, finaleAuthorized}, {old.AuthorizationGuard, finaleGrant}} {
+		before := "p.prosrc=" + snMainnetMigrationLiteral(change[0])
+		if strings.Count(query, before) != 1 {
+			panic("epoch-three finale catalog predecessor absent or ambiguous")
+		}
+		query = strings.Replace(query, before, "p.prosrc=CASE WHEN (SELECT value FROM version) >= "+
+			strconv.Itoa(finaleReviewVersion)+" THEN "+snMainnetMigrationLiteral(change[1])+
+			" ELSE "+snMainnetMigrationLiteral(change[0])+" END", 1)
 	}
 	// Later corrections replace individual guards. The source recovery index,
 	// grading quorum and all other checks keep their original owner.

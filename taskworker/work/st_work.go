@@ -162,6 +162,9 @@ func StSyncChain(
 	// Before the epoch's close and census: the users count is exact only at the
 	// boundary. It cannot stop the steps below.
 	scheduleStLedgerV2UsageSteps(clientSession, deploymentKey, state)
+	// Each root's epochs read ahead (st_ledger_v2_usage_work.go); it cannot
+	// stop the steps below.
+	scheduleStLedgerV2PrecomputeSteps(clientSession, deploymentKey, state)
 	// Capture the flag's quarter-hour sample, and its census right after the
 	// boundary, as the users count. Off unless ctf.yml turns it on; it cannot
 	// stop the steps below.

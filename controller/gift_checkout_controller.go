@@ -435,6 +435,18 @@ func giftCheckout(
 	}
 
 	ctx := clientSession.Ctx
+	// a card checkout: a signed-in buyer's network, or an address, that a
+	// burst of declined cards held starts none, before the order is stored
+	// (subscription_stripe_card_hold.go)
+	var buyerNetworkId *server.Id
+	if clientSession.ByJwt != nil {
+		networkId := clientSession.ByJwt.NetworkId
+		buyerNetworkId = &networkId
+	}
+	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryGift, buyerNetworkId, false)
+	if refusal := purchaseStart.holdRefusal(ctx); refusal != nil {
+		return giftCheckoutError(refusal.Code, refusal.Message), nil
+	}
 	// the buyer's daily friend emails, before and after the order is stored
 	// (gift_rails_controller.go)
 	if errCode, errMessage := giftFriendEmailLimitRefusal(ctx, order, giftConfig, server.NowUtc()); errMessage != "" {
@@ -462,6 +474,8 @@ func giftCheckout(
 		glog.Errorf("[gift]could not store checkout session %s on gift order %s: %s\n", checkoutSession.ID, order.GiftOrderId, err)
 		return giftCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil
 	}
+	// for a burst of the session's declined cards to find
+	purchaseStart.recordOrigin(ctx, checkoutSession.ID)
 
 	result := &GiftCheckoutResult{
 		OrderId:    order.GiftOrderId.String(),
