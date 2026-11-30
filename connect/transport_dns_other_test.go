@@ -42,6 +42,7 @@ type dnsOtherTestLb struct {
 	server net.Addr
 }
 
+// A session of the lb's to server for the resolver at source, closed when the test ends.
 func newDnsOtherTestLb(t testing.TB, server net.Addr, source string) *dnsOtherTestLb {
 	t.Helper()
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
@@ -118,11 +119,13 @@ type dnsOtherTestCaptureConn struct {
 	closeOnce sync.Once
 }
 
+// Reads nothing, until the socket closes.
 func (self *dnsOtherTestCaptureConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
 	<-self.closed
 	return 0, nil, net.ErrClosed
 }
 
+// Keeps a copy of buffer for the test.
 func (self *dnsOtherTestCaptureConn) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 	select {
 	case self.written <- append([]byte{}, buffer...):
@@ -132,17 +135,24 @@ func (self *dnsOtherTestCaptureConn) WriteTo(buffer []byte, addr net.Addr) (int,
 	return len(buffer), nil
 }
 
+// Ends the reads. Safe more than once.
 func (self *dnsOtherTestCaptureConn) Close() error {
 	self.closeOnce.Do(func() { close(self.closed) })
 	return nil
 }
 
+// A loopback address, as a client socket's.
 func (self *dnsOtherTestCaptureConn) LocalAddr() net.Addr {
 	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5353}
 }
 
-func (self *dnsOtherTestCaptureConn) SetDeadline(deadline time.Time) error      { return nil }
-func (self *dnsOtherTestCaptureConn) SetReadDeadline(deadline time.Time) error  { return nil }
+// The socket keeps no deadline.
+func (self *dnsOtherTestCaptureConn) SetDeadline(deadline time.Time) error { return nil }
+
+// The socket keeps no deadline.
+func (self *dnsOtherTestCaptureConn) SetReadDeadline(deadline time.Time) error { return nil }
+
+// The socket keeps no deadline.
 func (self *dnsOtherTestCaptureConn) SetWriteDeadline(deadline time.Time) error { return nil }
 
 // The datagram a WhoDis client sends for payload: a TXT question under WhoDis's tld, as connect's own client
@@ -297,6 +307,7 @@ type dnsOtherTestHeldSigner struct {
 	release chan struct{}
 }
 
+// Holds an answer's signing until the test lets it go, then signs in this process.
 func (self *dnsOtherTestHeldSigner) SignRrsets(ctx context.Context, purpose dnsservice.DnsSignPurpose, root string, zsk *dns.DNSKEY, notAfter time.Time, rrsets [][]dns.RR) ([]*dns.RRSIG, error) {
 	if purpose == dnsservice.DnsSignPurposeAnswer {
 		select {

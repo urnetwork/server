@@ -340,7 +340,8 @@ func TestApiHostReleasesTheWindowFileInItsSecrets(t *testing.T) {
 	}
 }
 
-// The lb inventory as the feed names it: every edge host's public interfaces, by <host>-<iface>.
+// The lb inventory as the feed names it: every edge host's public interfaces, by <host>-<iface>, each with its
+// host's inventory name, which an edge block's reports name its own by (owner decision 810).
 func TestHostLbInterfacesFromServicesYaml(t *testing.T) {
 	interfaces, err := hostLbInterfaces([]byte("domain: example\nversions:\n  - lb:\n      interfaces:\n        a-edge-1.example:\n          eth0: {ipv4: 192.0.2.10, ipv6: \"2001:db8::10\"}\n          eth1: {ipv4: 192.0.2.11, transparent: true}\n        a-core-1.example:\n          eth0: {ipv4: 192.0.2.20}\n"), 25)
 	if err != nil {
@@ -351,6 +352,9 @@ func TestHostLbInterfacesFromServicesYaml(t *testing.T) {
 	}
 	if interfaces[0].Router {
 		t.Error("a router where nothing sends 25 to mxedge")
+	}
+	if interfaces[0].Host != "a-edge-1" {
+		t.Errorf("the interface's host %q, want the inventory's a-edge-1", interfaces[0].Host)
 	}
 }
 
@@ -681,6 +685,7 @@ type hostTestReports struct {
 	reports chan *dnsservice.DnsRouteProbeReport
 }
 
+// Hands report to the test, or drops it while the test has not taken the last.
 func (self *hostTestReports) RouteProbes(ctx context.Context, report *dnsservice.DnsRouteProbeReport) error {
 	select {
 	case self.reports <- report:
@@ -830,6 +835,7 @@ func TestApiHostReadsEachNsFromTheBlocksReports(t *testing.T) {
 // Reads every NS at serial 1.
 type hostTestServedSoaReader struct{}
 
+// Serial 1, for every root and NS.
 func (hostTestServedSoaReader) ReadSoa(ctx context.Context, root string, ns string) (uint32, error) {
 	return 1, nil
 }

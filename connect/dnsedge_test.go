@@ -120,6 +120,7 @@ func newConnectTestDnsFeed(t testing.TB, clock sidecartest.Clock, keys *connectT
 // Refuses every probe: no lb interface answers.
 type connectTestNoLbDialer struct{}
 
+// Refuses, as a dial to a host that is down does.
 func (connectTestNoLbDialer) DialProbe(ctx context.Context, address netip.AddrPort) (net.Conn, error) {
 	return nil, errors.New("no lb here")
 }
@@ -127,6 +128,7 @@ func (connectTestNoLbDialer) DialProbe(ctx context.Context, address netip.AddrPo
 // Takes every report.
 type connectTestRouteProbes struct{}
 
+// Takes report.
 func (connectTestRouteProbes) RouteProbes(ctx context.Context, report *dnsservice.DnsRouteProbeReport) error {
 	return nil
 }

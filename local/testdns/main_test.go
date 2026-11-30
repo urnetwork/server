@@ -396,6 +396,7 @@ func TestTheLocalKeySetMakesAnEdgeServeSignedAnswers(t *testing.T) {
 // Takes every route-probe report.
 type testDnsTestRouteProbes struct{}
 
+// Takes report.
 func (testDnsTestRouteProbes) RouteProbes(ctx context.Context, report *dnsservice.DnsRouteProbeReport) error {
 	return nil
 }
