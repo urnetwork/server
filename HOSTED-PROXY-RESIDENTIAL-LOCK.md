@@ -318,7 +318,7 @@ US East as defined in §3.8:
 
 1. **`db migrate`:** two additive column migrations with constant defaults under a 2 s lock bound. They apply before or after the deploy.
 2. **The api:** the ingest classifies; auth-client and find-providers2 accept the fields.
-   - Wait for probes to classify supply, about 4–8 h. Watch `provider_egress_location.egress_class` counts.
+   - Wait for probes to classify supply, about 4–8 h. Watch `provider_egress_location.egress_class` counts; once the taskworker carries the gauge below, the taskworker dashboard's residential supply row shows the same by region.
    - Until then, locked creates are refused for no supply, which is safe.
 3. **The proxy, on every host that runs blocks:** the forced class and the strict gate.
 4. **The taskworker:** the sweeper's lock checks and strict holds.
@@ -375,6 +375,7 @@ US East as defined in §3.8:
 - `localclient.Authority.SetExitClass`;
 - the proxy device's gate (`proxy/proxy_unique_exit.go`, `proxy/proxy_device.go`);
 - the http Pro gate (`api/handlers`), with the route's optional auth for `exit_class` (`router.WrapWithInputOptionalAuthWhen`).
+- the supply gauge by class and region (`model/proxy_exit_class_supply.go`, R8): `urnetwork_proxy_unique_exit_supply_class_keys{country,region,class}`, distinct fresh egress keys whose providers pass the lock (`residential`) or not (`other`), set by the unique-exit sweep every 10 minutes beside the country supply, with its own snapshot time. A region without a residential key is summed into its country's series with an empty region, so the series grow with the regions that have residential supply. The taskworker dashboard shows it as a table by region and the top 20 regions over time.
 
 **connect:** `api/bringyour.yml` and `api/test_spec.py`.
 

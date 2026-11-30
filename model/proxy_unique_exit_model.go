@@ -2920,4 +2920,8 @@ func setUniqueExitSupplyGauge(ctx context.Context, now time.Time, settings *Uniq
 		}
 		proxyUniqueExitSupplySnapshot.Set(float64(server.NowUtc().Unix()))
 	})
+	// the residential lock's supply by class and region
+	// (proxy_exit_class_supply.go), with its own snapshot: a failed read of
+	// either leaves the other's values and time as they were
+	setUniqueExitSupplyClassGauge(ctx, now, settings)
 }
