@@ -153,7 +153,11 @@ The allocator draws find-providers2's Quality bucket, which borrows as above (`m
 
 **`find-providers2` `exit_class`.**
 - The same filter, applied to every draw: native, borrowed Speed and Online, and named providers.
-- Over http it is Pro only (`api/handlers`, `model.FindProviders2ExitClassAllowed`).
+- Over http it is Pro only, answered for the request's caller (`api/handlers`, `model.FindProviders2ExitClassRefusal`):
+  - The route stays public and reads no credential, except for a request with `exit_class`. That request is authenticated as an optional-auth route authenticates (`router.WrapWithInputOptionalAuthWhen`), so a Pro network can use the lock with its credential, an API key or a client token.
+  - Without a credential, or for a network not on UR Pro, the answer is HTTP 200 with `error.upgrade_required`, a message and no providers: the shape auth-client refuses a Pro feature in.
+  - A credential that does not verify is a 401, and an unknown class is a 400 that names the accepted value, checked before the plan as auth-client checks it.
+  - The first build refused every http caller, Pro included, with a bare 500: the route read no credential, and the gate's refusal was a plain error.
 - Hosted devices get it set by the platform (§3.4).
 
 ### 3.2 The classification source and its freshness
@@ -236,7 +240,7 @@ The confirm echo dials the tunnel directly and passes.
 
 **The Pro gate:**
 - `IsProFresh` at create, as for unique exit;
-- `IsPro` (cached) for `exit_class` on the http find-providers2 route.
+- `IsPro` (cached) for `exit_class` on the http find-providers2 route, for the network of the request's credential (§3.1).
 
 **Caps:**
 - unchanged hosted proxy caps (Pro: 1,000 active, 20 creates a minute);
@@ -330,7 +334,8 @@ US East as defined in §3.8:
   - auth-client: Pro gate, unknown class, `exit_location_ids` rules, `no_residential_supply`, and the device config carrying the class;
   - `exit_location_ids` drawing from every named location;
   - the local authority forcing the class;
-  - the http Pro gate;
+  - the http Pro gate, through the route handlers the api serves: a caller without UR Pro gets the 200 `upgrade_required` refusal, an unknown class a 400, a credential that does not verify a 401, and a request without `exit_class` reads no credential (`api/handlers/network_client_location_exit_class_route_test.go`; the first three failed with a 500 before the fix);
+  - `router.WrapWithInputOptionalAuthWhen`;
   - the classification mapping;
   - the connect spec's names.
 - Not run here: the full server gate (`test.sh`), `./grafana/` and the monitor (no new metric names; the monitor has no contract for the two new migrations).
@@ -361,7 +366,7 @@ US East as defined in §3.8:
 - auth-client fields and refusals (`model/network_client_model.go`);
 - `localclient.Authority.SetExitClass`;
 - the proxy device's gate (`proxy/proxy_unique_exit.go`, `proxy/proxy_device.go`);
-- the http Pro gate (`api/handlers`).
+- the http Pro gate (`api/handlers`), with the route's optional auth for `exit_class` (`router.WrapWithInputOptionalAuthWhen`).
 
 **connect:** `api/bringyour.yml` and `api/test_spec.py`.
 

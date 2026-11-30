@@ -87,11 +87,45 @@ func TestFindProviders2ExitClassDropsWhatTheLockRefuses(t *testing.T) {
 	connect.AssertEqual(t, err != nil, true)
 }
 
-// Over http, exit_class is a UR Pro feature: a caller without a network is
-// refused before any read.
-func TestFindProviders2ExitClassAllowedNeedsANetwork(t *testing.T) {
-	connect.AssertEqual(t, FindProviders2ExitClassAllowed(nil) != nil, true)
-	connect.AssertEqual(t, FindProviders2ExitClassAllowed(&session.ClientSession{Ctx: context.Background()}) != nil, true)
+// Over http, exit_class is a UR Pro feature: a caller without a network, or
+// whose network is not on UR Pro, is refused in auth-client's shape
+// (upgrade_required, with a message), and a Pro network's caller is admitted.
+// A request without the field, or with a value the server cannot enforce, is
+// left to FindProviders2: the value is checked before the plan.
+func TestFindProviders2ExitClassRefusalNeedsAProNetwork(t *testing.T) {
+	proNetworkId := server.NewId()
+	defer Testing_SetFindProviders2ExitClassPro(func(ctx context.Context, networkId server.Id) bool {
+		return networkId == proNetworkId
+	})()
+	caller := func(networkId server.Id) *session.ClientSession {
+		return &session.ClientSession{
+			Ctx:   context.Background(),
+			ByJwt: session.NewByJwt(networkId, server.NewId(), "network", false, false),
+		}
+	}
+
+	for _, clientSession := range []*session.ClientSession{nil, {Ctx: context.Background()}, caller(server.NewId())} {
+		refusal := FindProviders2ExitClassRefusal(clientSession, ExitClassResidential)
+		if refusal == nil {
+			t.Fatalf("a caller without a Pro network was admitted")
+		}
+		connect.AssertEqual(t, refusal.UpgradeRequired, true)
+		connect.AssertEqual(t, refusal.Message, "Residential-only exits are a UR Pro feature. Upgrade to UR Pro to use exit_class.")
+	}
+	connect.AssertEqual(t, FindProviders2ExitClassRefusal(caller(proNetworkId), ExitClassResidential) == nil, true)
+	connect.AssertEqual(t, FindProviders2ExitClassRefusal(nil, "") == nil, true)
+	connect.AssertEqual(t, FindProviders2ExitClassRefusal(nil, "datacenter") == nil, true)
+}
+
+// An exit_class the server cannot enforce is refused before any read, with
+// the "<status> message" error the router answers as a 400.
+func TestFindProviders2RefusesAnUnknownExitClassAsABadRequest(t *testing.T) {
+	_, err := FindProviders2(&FindProviders2Args{ExitClass: "datacenter"}, &session.ClientSession{Ctx: context.Background()})
+	if err == nil {
+		t.Fatalf("an unknown exit_class was accepted")
+	}
+	connect.AssertEqual(t, err.Error(), `400 exit_class must be "residential".`)
+	connect.AssertEqual(t, errors.Is(err, errUnknownExitClass), true)
 }
 
 // Fixtures

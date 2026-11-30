@@ -394,19 +394,39 @@ func planExitClassCreate(
 	return nil
 }
 
-// FindProviders2ExitClassAllowed gates `exit_class` on the http route: the
-// lock is a UR Pro feature. Hosted devices discover in process
-// (localclient), where the proxy's own lock sets the field, and are never
-// asked this.
-func FindProviders2ExitClassAllowed(clientSession *session.ClientSession) error {
-	if clientSession == nil || clientSession.ByJwt == nil {
-		return errExitClassUpgradeRequired
-	}
-	networkId := clientSession.ByJwt.NetworkId
-	if !IsPro(clientSession.Ctx, &networkId) {
-		return errExitClassUpgradeRequired
-	}
-	return nil
+// The UR Pro check of FindProviders2ExitClassRefusal: the cached entitlement.
+// Injectable for tests.
+var findProviders2ExitClassPro = func(ctx context.Context, networkId server.Id) bool {
+	return IsPro(ctx, &networkId)
 }
 
-var errExitClassUpgradeRequired = errors.New("Residential-only exits are a UR Pro feature. Upgrade to UR Pro to use exit_class.")
+func Testing_SetFindProviders2ExitClassPro(pro func(ctx context.Context, networkId server.Id) bool) func() {
+	previous := findProviders2ExitClassPro
+	findProviders2ExitClassPro = pro
+	return func() {
+		findProviders2ExitClassPro = previous
+	}
+}
+
+// FindProviders2ExitClassRefusal is the refusal of `exit_class` on the http
+// route, where the lock is a UR Pro feature: a caller whose network is not on
+// UR Pro, or a request with no caller, is refused in auth-client's shape
+// (upgrade_required, answered with HTTP 200). The route authenticates a
+// request with exit_class (api/handlers), so its caller is the bearer of its
+// credential. Nil admits the request. A value the server cannot enforce is left
+// to FindProviders2, which refuses it with a 400: the value is checked before
+// the plan, as auth-client checks it. Hosted devices discover in process
+// (localclient), where the proxy's own lock sets the field, and are never
+// asked this.
+func FindProviders2ExitClassRefusal(clientSession *session.ClientSession, exitClass string) *FindProviders2Error {
+	if exitClass == "" || ValidateExitClass(exitClass) != nil {
+		return nil
+	}
+	if clientSession != nil && clientSession.ByJwt != nil && findProviders2ExitClassPro(clientSession.Ctx, clientSession.ByJwt.NetworkId) {
+		return nil
+	}
+	return &FindProviders2Error{
+		UpgradeRequired: true,
+		Message:         "Residential-only exits are a UR Pro feature. Upgrade to UR Pro to use exit_class.",
+	}
+}

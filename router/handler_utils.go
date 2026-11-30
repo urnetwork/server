@@ -515,6 +515,38 @@ func WrapWithInputOptionalAuth[T any, R any](
 	)
 }
 
+// WrapWithInputOptionalAuthWhen serves every request as WrapWithInputNoAuth
+// does, and authenticates as WrapWithInputOptionalAuth does only a request
+// whose input wantsCaller picks out: when it carries an Authorization header,
+// it is authenticated exactly as RequireAuth would (a bad token is a 401, not a
+// silently signed-out request), and the impl checks session.ByJwt. For a route
+// whose answer depends on the caller for some inputs only: every other request
+// reads no credential, so a stale or bad token never refuses it and it costs no
+// credential check.
+func WrapWithInputOptionalAuthWhen[T any, R any](
+	wantsCaller func(T) bool,
+	impl ImplWithInputFunction[T, R],
+	w http.ResponseWriter,
+	req *http.Request,
+	formatters ...FormatFunction[R],
+) {
+	wrapWithInput(
+		RequestBodyFormatter,
+		func(arg T, clientSession *session.ClientSession) (R, error) {
+			if wantsCaller(arg) && req.Header.Get("Authorization") != "" {
+				if err := clientSession.Auth(req); err != nil {
+					var empty R
+					return empty, authenticationHttpError(err)
+				}
+			}
+			return impl(arg, clientSession)
+		},
+		w,
+		req,
+		formatters...,
+	)
+}
+
 func WrapWithInputNoAuth[T any, R any](
 	impl ImplWithInputFunction[T, R],
 	w http.ResponseWriter,
