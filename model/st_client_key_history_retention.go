@@ -244,8 +244,9 @@ func (self *StClientKeyHistoryRetentionSettings) horizon() time.Duration {
 }
 
 // The horizon of one run: the brake's own horizon when it sets one, otherwise
-// horizon's. brake is the run's first read of the brake, nil when it could not
-// be read; a run that cannot read the brake deletes nothing either way.
+// horizon's. brake is the run's first read of the brake; nil keeps horizon's.
+// A run whose first read fails stops before it needs a horizon
+// (RemoveGoneStClientKeyHistory).
 func (self *StClientKeyHistoryRetentionSettings) runHorizon(brake *StClientKeyHistoryRetentionControl) time.Duration {
 	if brake != nil && brake.Horizon != nil {
 		return max(*brake.Horizon, server.ClientKeyHistoryRetentionFloor)
@@ -538,10 +539,17 @@ func RemoveGoneStClientKeyHistory(
 	discoverDeadline := start.Add(settings.RunBudget)
 
 	// the brake's own horizon is read once a run; the deletes reread the brake
-	// before every batch
+	// before every batch. A run whose first read fails stops here and leaves
+	// its cursor as it was: its horizon would be the code's Retention while a
+	// later read let its batches delete, and a horizon longer than the brake's
+	// reads past a pass's cursor, finds a short page and ends the pass, as the
+	// close evidence retention ended its pass on 2026-11-30
 	runBrake, runBrakeErr := settings.control(ctx)
 	if runBrakeErr != nil {
-		runBrake = nil
+		glog.V(1).Infof("[ckh]retention control unread, the run deletes and discovers nothing: %s\n", runBrakeErr)
+		report.DeleteStop = StClientKeyHistoryRetentionStopBrakeUnread
+		stClientKeyHistoryRetentionRunsCounter.WithLabelValues(report.DeleteStop).Inc()
+		return
 	}
 	report.Horizon = settings.runHorizon(runBrake)
 	minGoneTime := now.Add(-report.Horizon).UTC()
