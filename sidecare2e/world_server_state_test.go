@@ -61,6 +61,26 @@ func worldVerifyNetwork(ctx context.Context, networkId server.Id, pro bool, byte
 	return returnErr
 }
 
+// Moves the isolated world's one Pro balance out of its window while
+// retaining its duration. The renewal still uses the real balance writer.
+func worldEndQuotaProBalance(ctx context.Context, networkId server.Id, end time.Time) (returnErr error) {
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			tag := server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE transfer_balance
+				SET start_time = $2::timestamp - (end_time - start_time), end_time = $2
+				WHERE balance_id = (SELECT balance_id FROM transfer_balance WHERE network_id = $1 AND pro)
+			`, networkId, end))
+			if tag.RowsAffected() != 1 {
+				returnErr = fmt.Errorf("network %s has no Pro balance to end", networkId)
+			}
+		})
+	}, func(err error) {
+		returnErr = fmt.Errorf("ending the fixture's Pro balance: %w", err)
+	})
+	return
+}
+
 // The certificate row §13.8's certs worker writes once its CA issues device's certificate for the network's pair under
 // root, <label>.<root> and *.<label>.<root> (cert-1's network_tls_cert, state issued), which §13.9's tls/ listen
 // facts read: its CSR on the device's own TLS key over §13.8's identifier set, as the device's order carries it, and
