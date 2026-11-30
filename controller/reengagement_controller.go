@@ -230,6 +230,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 			}
 		}
 	}
+	reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
 
 	if !result.DryRun {
 		// a connection renews the relationship a sunset or a "switched" ended
@@ -534,6 +535,8 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		// the comeback offer (Google Play and Stripe, the offer arm); the App
 		// Store's is decided at the send, where Apple is asked
 		f.OfferAllowed = winbackComebackOfferAllowed(winbackOfferFacts(ctx, row, now))
+	case reengagement.StreamTrial:
+		f.Trial = loadReengagementTrialFacts(ctx, row, now)
 	}
 	f.Clicked = model.NetworkHasEventSince(ctx, row.NetworkId, model.EventReengageLandingClicked, row.StartedAt)
 	return f
@@ -632,6 +635,9 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 			expiresAt := now.Add(cfg.WinbackOfferValidity())
 			in.OfferExpiresAt = &expiresAt
 		}
+	}
+	if decision.Template == reengagement.TemplateT1Pro {
+		reengagementTrialParams(&in, facts)
 	}
 	return &ReengagementSendPlan{
 		Step:       step,
