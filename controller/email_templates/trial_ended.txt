@@ -1,0 +1,18 @@
+{{define "headline"}}{{Upper .Title}}{{end}}
+{{define "why"}}{{T "ended.why"}}{{end}}
+{{define "footer_support"}}{{T "layout.support"}}{{end}}
+{{define "footer_privacy"}}{{T "layout.privacy"}}{{end}}
+{{define "footer_operator"}}{{T "layout.operator"}}{{end}}
+{{define "content"}}
+{{T "ended.intro" "date" .Date}}
+
+{{T "ended.free" "daily_data_gb" .DailyDataGb}}
+
+{{T "ended.proxies"}}
+
+{{T "ended.back"}}
+
+{{T "ended.button"}}: {{.PlansUrl}}
+
+{{T "common.questions"}}
+{{end}}

@@ -12,7 +12,7 @@ package model
 //	    reply_to: support@ur.io
 //	    company_line: ""
 //	  schedule: { dormant_days: 30, r2_after_r1_days: 7, ... }
-//	  streams: { lapsed: true, never_activated: true, fix: true, winback: true }
+//	  streams: { lapsed: true, never_activated: true, fix: true, winback: true, trial: true }
 //	  scan: { batch_limit: 2000, catch_up_days: 3 }
 //	  pq_ready: false
 //	  highlights:
@@ -80,6 +80,8 @@ type ReengagementStreamsConfig struct {
 	NeverActivated bool `yaml:"never_activated"`
 	Fix            bool `yaml:"fix"`
 	Winback        bool `yaml:"winback"`
+	// stream T: T1 early in a network's first free Pro trial
+	Trial bool `yaml:"trial"`
 }
 
 type ReengagementScanConfig struct {
@@ -199,7 +201,15 @@ const (
 	ExperimentSurfaceReengagementNeverActivated = "reengagement.never_activated"
 	ExperimentSurfaceReengagementFix            = "reengagement.fix"
 	ExperimentSurfaceReengagementWinback        = "reengagement.winback"
+	ExperimentSurfaceReengagementTrial          = "reengagement.trial"
 )
+
+// ExperimentSurfaceReengageReminder is the surface of the apps' local reminder
+// test (the sdk's ReengageInApp; mmm/reengagement/PLAN.md "IN THE APP" 4): the
+// plan response carries the network's assignment under it, and the apps'
+// reengage.* events are stamped with it. A network outside every running test
+// gets no assignment, and its apps send the reminders.
+const ExperimentSurfaceReengageReminder = "reengagement.reminder"
 
 // ExperimentSurfaceForStream is a stream's experiment surface.
 func ExperimentSurfaceForStream(stream string) string {
@@ -302,6 +312,12 @@ func (c *ReengagementConfig) ParsedHighlights() []*reengagement.Highlight {
 	return c.highlights
 }
 
+// AppHighlights are the "what changed" items as the plan response carries
+// them to the apps (reengagement.AppHighlights); never nil.
+func (c *ReengagementConfig) AppHighlights() []*reengagement.AppHighlight {
+	return reengagement.AppHighlights(c.highlights)
+}
+
 // ScheduleValue is the schedule with defaults filled in.
 func (c *ReengagementConfig) ScheduleValue() reengagement.Schedule {
 	s := c.Schedule
@@ -324,6 +340,8 @@ func (c *ReengagementConfig) StreamEnabled(stream string) bool {
 		return c.Streams.Fix
 	case reengagement.StreamWinback:
 		return c.Streams.Winback
+	case reengagement.StreamTrial:
+		return c.Streams.Trial
 	}
 	return false
 }

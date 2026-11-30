@@ -30,11 +30,23 @@ const (
 	WindowProRestart30d    = 30 * 24 * time.Hour
 )
 
+// The windows of the never-activated and trial tests (reengage_never_1,
+// reengage_trial_1), measured from the step like the others.
+const (
+	// reactivation_14d: a connection within 14 days, the first connection of
+	// a never-activated network
+	WindowReactivation14d = 14 * 24 * time.Hour
+	// trial_to_paid_35d: a paid period beginning within 35 days of a step
+	// sent during a free trial: the trial's end and the first charge's
+	// retries fit inside it
+	WindowTrialToPaid35d = 35 * 24 * time.Hour
+)
+
 // The horizons the model loads facts within: the longest window over each
 // kind of fact, so the windows above always see everything they need.
 const (
 	ResultsConnectHorizon = WindowRetention90dTo
-	ResultsPaidHorizon    = WindowProRestart30d
+	ResultsPaidHorizon    = WindowTrialToPaid35d
 )
 
 // ResultsEventSlack is how long before the first step the episode's own events
@@ -74,6 +86,17 @@ type EpisodeFacts struct {
 	// positive net revenue from the first step on that the network bought: a
 	// redeemed gift year carries its giver's payment and is not one
 	PaidStarts []time.Time
+	// PaidPeriodStarts are when the network's paid periods began from the
+	// first step on, by the subscription metrics' paid rule
+	// (model/subscription_metrics_revenue_model.go): a Stripe or crypto window
+	// with revenue at its start; an App Store transaction with a price (or,
+	// without the ledger's price, more than the $0.01 trial marker) at its
+	// start; a Google Play window that charged (its expiry at least 27 days
+	// past the purchase's start and 20 past the purchase's previous expiry) at
+	// the purchase's previous expiry, the trial's end, since every window of a
+	// Play purchase starts at the purchase's start. Store trial windows, which
+	// carry a placeholder revenue, are never one.
+	PaidPeriodStarts []time.Time
 }
 
 // EpisodeOutcomes are the per-episode booleans a results row counts.
@@ -91,6 +114,10 @@ type EpisodeOutcomes struct {
 	Unsubscribe     bool
 	Complaint       bool
 	HardBounce      bool
+	// Reactivation14d: a connection within 14 days of the step
+	Reactivation14d bool
+	// TrialToPaid35d: a paid period beginning within 35 days of the step
+	TrialToPaid35d bool
 }
 
 // ComputeEpisodeOutcomes applies the windows to one episode at `now`. The
@@ -105,6 +132,10 @@ type EpisodeOutcomes struct {
 //   - retention_90d: a connect.day in (step + 60d, step + 90d], days 61-90
 //   - pro_restart_30d: a paid supporter window starting in (step, step + 30d],
 //     one the network bought (never a redeemed gift year)
+//   - reactivation_14d: a connect.day in (step, step + 14d]
+//   - trial_to_paid_35d: a paid period beginning in (step, step + 35d]
+//     (EpisodeFacts.PaidPeriodStarts: never a store trial window, and a
+//     Google Play charge at the trial's end)
 //
 // A window that has not closed at `now` reports false; read matured_days to
 // tell "not yet" from "did not".
@@ -136,6 +167,12 @@ func ComputeEpisodeOutcomes(f EpisodeFacts, now time.Time) EpisodeOutcomes {
 	if closed(WindowProRestart30d) {
 		o.ProRestart30d = anyAfterStep(step, f.PaidStarts, 0, WindowProRestart30d)
 	}
+	if closed(WindowReactivation14d) {
+		o.Reactivation14d = anyAfterStep(step, f.ConnectDays, 0, WindowReactivation14d)
+	}
+	if closed(WindowTrialToPaid35d) {
+		o.TrialToPaid35d = anyAfterStep(step, f.PaidPeriodStarts, 0, WindowTrialToPaid35d)
+	}
 	return o
 }
 
@@ -153,7 +190,8 @@ func anyAfterStep(step time.Time, times []time.Time, from time.Duration, to time
 
 // FirstStepStream is the stream whose episodes open with `flowStep`: r1 and r2
 // open a lapsed episode (R2 takes R1's day when nothing changed), n1 a
-// never-activated one, f1 a fix follow-up, w1 a win-back. R3 never opens one.
+// never-activated one, f1 a fix follow-up, w1 a win-back, t1 a trial one. R3
+// never opens one.
 // The rollup's fallback when neither the episode's reengage.episode.started
 // nor its network_reengagement row names the stream; "" when the step says
 // nothing.
@@ -167,6 +205,8 @@ func FirstStepStream(flowStep string) string {
 		return StreamFix
 	case StepW1:
 		return StreamWinback
+	case StepT1:
+		return StreamTrial
 	}
 	return ""
 }
