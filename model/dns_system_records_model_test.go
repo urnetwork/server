@@ -503,3 +503,45 @@ soa: {refresh_s: 7201, retry_s: 3601, expire_s: 1209601}
 		t.Errorf("two: %s", got)
 	}
 }
+
+// ns1's and ns2's A and AAAA take ttl.ns_host, 3600 s, while the NS set and the SOA keep ttl.ns, 86400 s
+// (owner decision 810), so a resolver that took a replaced NS's address from the zone moves within the hour.
+func TestDnsRootRecordsGiveTheNsHostsTheirOwnTtl(t *testing.T) {
+	settings := testDnsRootSettings(t, `
+root_records:
+  zone.example:
+    glue: {ns1: [192.0.2.53, "2001:db8::53"], ns2: [198.51.100.53]}
+`)
+	sets, err := DnsRootRecords("zone.example.", settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ttls := map[string]uint32{}
+	for _, set := range sets {
+		ttls[set.Owner+" "+dns.TypeToString[set.Type]] = set.Ttl
+	}
+	for key, want := range map[string]uint32{
+		"ns1.zone.example. A":    3600,
+		"ns1.zone.example. AAAA": 3600,
+		"ns2.zone.example. A":    3600,
+		"zone.example. NS":       86400,
+		"zone.example. SOA":      86400,
+	} {
+		if got, ok := ttls[key]; !ok || got != want {
+			t.Errorf("%s: ttl %d (%v), want %d", key, got, ok, want)
+		}
+	}
+	settings.Ttl.NsHost = 600
+	sets, err = DnsRootRecords("zone.example.", settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, set := range sets {
+		if set.Owner == "ns2.zone.example." && set.Ttl != 600 {
+			t.Errorf("ns_host 600 gave ns2 %d", set.Ttl)
+		}
+		if set.Type == dns.TypeNS && set.Ttl != 86400 {
+			t.Errorf("ns_host moved the NS set to %d", set.Ttl)
+		}
+	}
+}
