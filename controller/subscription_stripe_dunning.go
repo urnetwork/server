@@ -828,9 +828,12 @@ func stripeDunningLogOutcome(outcome *stripeDunningOutcome) {
 
 // ----- the in-app past-due notice -----
 
-// A store could not collect a renewal and is retrying it
-// (SubscriptionBalanceResult.PaymentPastDue). Apps show the past-due notice
-// while it is present, with an action that opens UpdatePaymentUrl.
+// A store could not collect a payment and is retrying it: a renewal, or a free
+// trial's first charge (SubscriptionBalanceResult.PaymentPastDue). Apps show
+// the payment failed notice while it is present (the sdk's
+// PaymentFailedNotice), with Retry payment opening PaymentUrl when there is
+// one, Update payment method opening UpdatePaymentUrl, and Pay with crypto
+// where the app sells crypto (owner, 2026-11-30: "Card check + Radar").
 type PaymentPastDue struct {
 	// stripe
 	Store string `json:"store"`
@@ -838,6 +841,13 @@ type PaymentPastDue struct {
 	FailTime time.Time `json:"fail_time"`
 	// ur.io's Manage Subscription, where the customer updates the payment method
 	UpdatePaymentUrl string `json:"update_payment_url"`
+	// the failing invoice's Stripe-hosted page, where the same or another card
+	// pays it at once; "" when none is on file (only Stripe's
+	// stripeHostedInvoiceUrlPrefix pages are given)
+	PaymentUrl string `json:"payment_url,omitempty"`
+	// the failing payment is the network's first Stripe charge: a free trial's
+	// first period, not the renewal of a period it paid for
+	FirstCharge bool `json:"first_charge,omitempty"`
 }
 
 // The network's past-due notice, or nil: an open failed renewal whose latest
@@ -854,11 +864,22 @@ func paymentPastDueForNetwork(ctx context.Context, networkId server.Id, now time
 	if failure == nil {
 		return nil
 	}
-	return &PaymentPastDue{
+	return paymentPastDueFromFailure(failure, model.NetworkHasPaidStripeRenewal(ctx, networkId))
+}
+
+// The past-due notice of an open failed payment. paidBefore: a Stripe window
+// of the network took money before, so the failure is a renewal's.
+func paymentPastDueFromFailure(failure *model.StripeInvoicePaymentFailure, paidBefore bool) *PaymentPastDue {
+	pastDue := &PaymentPastDue{
 		Store:            model.SubscriptionMarketStripe,
 		FailTime:         failure.FirstFailTime,
 		UpdatePaymentUrl: StripeUpdatePaymentMethodUrl,
+		FirstCharge:      !paidBefore,
 	}
+	if strings.HasPrefix(failure.HostedInvoiceUrl, stripeHostedInvoiceUrlPrefix) {
+		pastDue.PaymentUrl = failure.HostedInvoiceUrl
+	}
+	return pastDue
 }
 
 // ----- the billing portal customer -----

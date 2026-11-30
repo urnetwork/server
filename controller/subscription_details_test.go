@@ -379,15 +379,7 @@ func TestStripeSubscriptionState(t *testing.T) {
 
 	// the older shape: current_period_end on the subscription, interval month
 	sub = &stripeCustomerSubscription{Id: "sub_2", Status: "trialing", CurrentPeriodEnd: end.Unix()}
-	sub.Items.Data = append(sub.Items.Data, struct {
-		CurrentPeriodEnd int64 `json:"current_period_end"`
-		Price            struct {
-			Id        string `json:"id"`
-			Recurring *struct {
-				Interval string `json:"interval"`
-			} `json:"recurring"`
-		} `json:"price"`
-	}{})
+	sub.Items.Data = append(sub.Items.Data, stripeCustomerSubscriptionItem{})
 	sub.Items.Data[0].Price.Id = "price_pro_monthly"
 	state = stripeSubscriptionState(sub)
 	if state.AutoRenew == nil || !*state.AutoRenew || state.EndTime == nil || !state.EndTime.Equal(end) {
