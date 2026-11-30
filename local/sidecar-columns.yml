@@ -916,6 +916,7 @@ tables:
       attempt: compute-1
       catalog_id: compute-1
       catalog_version: compute-1
+      costliest_nano_usd: compute-1
       enclave_id: compute-1
       hold_nano_usd: compute-1
       kind: compute-1
