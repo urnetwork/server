@@ -125,10 +125,25 @@ func Run(ctx context.Context, options RunOptions) error {
 	return runWithDependencies(ctx, options, readiness, startStatsPusher, server.HttpListenAndServeWithReusePort)
 }
 
+// Run's body over its dependencies, which a test replaces, with the process's dnsedge (dnsedge.go).
 func runWithDependencies(
 	ctx context.Context,
 	options RunOptions,
 	readiness func(context.Context) error,
+	startStatsPusher func(context.Context) func(),
+	listenAndServe func(context.Context, string, http.Handler, bool, server.HttpServerOptions) error,
+) error {
+	return runWithDnsEdge(ctx, options, readiness, startConnectDnsEdge, startStatsPusher, listenAndServe)
+}
+
+// runWithDependencies with startDnsEdge, which builds dnsedge for the exchange's handler settings once connect is
+// ready (dnsedge.go): nil while sidecar.yml's switch is off, and an error, which refuses connect's start, for a
+// dnsedge that cannot start.
+func runWithDnsEdge(
+	ctx context.Context,
+	options RunOptions,
+	readiness func(context.Context) error,
+	startDnsEdge func(context.Context, *ConnectHandlerSettings) (*connectDnsEdge, error),
 	startStatsPusher func(context.Context) func(),
 	listenAndServe func(context.Context, string, http.Handler, bool, server.HttpServerOptions) error,
 ) error {
@@ -159,10 +174,27 @@ func runWithDependencies(
 	routes := []*router.Route{}
 	statusHandler := options.WarpStatus.Handler
 	var exchange *Exchange
-	if err := readiness(runCtx); err != nil {
-		glog.Infof("[connect]not ready (%s)\n", err)
+	// §12.6's edge role (owner decision 808), built before the exchange so its dns listeners hand dnsedge the
+	// zone's queries from their first datagram; connect's readiness never waits on it serving
+	var dnsEdge *connectDnsEdge
+	var settings *ExchangeSettings
+	startErr := readiness(runCtx)
+	if startErr == nil {
+		settings = exchangeSettingsForRun(options)
+		dnsEdge, startErr = startDnsEdge(runCtx, &settings.ConnectHandlerSettings)
+		if startErr != nil {
+			// a dnsedge that cannot start refuses the block's start, so a deploy reverts (§12.6)
+			options.WarpStatus.SetNotReady(startErr)
+		}
+	}
+	if startErr != nil {
+		glog.Infof("[connect]not ready (%s)\n", startErr)
 	} else {
-		settings := exchangeSettingsForRun(options)
+		if dnsEdge != nil {
+			// closed last, after the exchange's listeners have stopped handing it queries
+			defer dnsEdge.Close()
+			settings.ConnectHandlerSettings.DnsOtherHandler = dnsEdge.DnsOtherHandler
+		}
 		unregisterOwnerMetrics, err := registerTransferMemoryOwnerMetrics(prometheus.DefaultRegisterer, settings.MemoryOwnerLedger)
 		if err != nil {
 			return fmt.Errorf("register Connect transfer owner metrics: %w", err)
@@ -191,9 +223,9 @@ func runWithDependencies(
 		if err != nil {
 			return fmt.Errorf("initialize Connect ingress: %w", err)
 		}
-		statusHandler = func(w http.ResponseWriter, r *http.Request) {
+		statusHandler = connectStatusWithDnsEdge(dnsEdge, func(w http.ResponseWriter, r *http.Request) {
 			connectRouter.statusWithWarpStatus(w, r, options.WarpStatus)
-		}
+		})
 		routes = append(routes, router.NewRoute("GET", "/", connectRouter.Connect))
 		privateProfile, privateProfileErr := startPrivateHeapProfile(runCtx, options.PrivateHeapProfileTarget, exchange, connectRouter.connectHandler)
 		if privateProfileErr != nil {
@@ -215,6 +247,10 @@ func runWithDependencies(
 			options.WarpStatus.SetDrainingIfReady()
 			if exchange != nil {
 				exchange.Drain()
+			}
+			// the zone answers until the exchange has drained
+			if dnsEdge != nil {
+				dnsEdge.Drain()
 			}
 			cancel()
 		case <-draining:

@@ -277,3 +277,83 @@ func TestRunDirectH3LoopbackModeRejectsNonLoopbackListener(t *testing.T) {
 		t.Fatalf("ordinary production listener: %v", err)
 	}
 }
+
+// A ready block whose dnsedge cannot start does not start: /status reads not ready with why, no exchange is built
+// and no metrics cohort published, so a deploy reverts (§12.6), and dnsedge was asked with the exchange's own
+// handler settings.
+func TestRunRefusesTheStartOfABlockWhoseDnsedgeCannotStart(t *testing.T) {
+	for key, value := range map[string]string{
+		"WARP_ENV": "test", "WARP_VERSION": "2026.9.4+1037600680",
+		"WARP_HOST": "synthetic-host", "WARP_SERVICE": "connect", "WARP_BLOCK": "g1",
+		"WARP_HOST_IPV4": "127.0.0.1", "WARP_HOST_IPV6": "", "WARP_PORTS": "8080:8080",
+	} {
+		t.Setenv(key, value)
+	}
+	t.Cleanup(router.SetWarpStatusReady)
+	refused := errors.New("dnsedge: the served root ur.xyz. and WhoDis's tld ur.xyz. overlap")
+	asked, starts, serves := 0, 0, 0
+	err := runWithDnsEdge(context.Background(), RunOptions{Port: 8080},
+		func(context.Context) error {
+			router.SetWarpStatusReady()
+			return nil
+		},
+		func(_ context.Context, handlerSettings *ConnectHandlerSettings) (*connectDnsEdge, error) {
+			asked++
+			if handlerSettings == nil || !slices.Equal(handlerSettings.ListenDnsTlds, DefaultConnectHandlerSettings().ListenDnsTlds) || handlerSettings.DnsOtherHandler != nil {
+				t.Errorf("dnsedge was asked with %+v", handlerSettings)
+			}
+			return nil, refused
+		},
+		func(context.Context) func() {
+			starts++
+			return func() {}
+		},
+		func(_ context.Context, _ string, handler http.Handler, _ bool, _ server.HttpServerOptions) error {
+			serves++
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/status", nil))
+			var status router.WarpStatusResult
+			if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
+				t.Fatalf("decode refused candidate status: %v", err)
+			}
+			if status.Status != "error not ready: "+refused.Error() {
+				t.Errorf("a refused dnsedge left status %q", status.Status)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 || serves != 1 || starts != 0 {
+		t.Fatalf("dnsedge asked/serves/metrics starts = %d/%d/%d, want 1/1/0", asked, serves, starts)
+	}
+}
+
+// With sidecar.yml's dnsedge switch off, nothing of dnsedge is built and the dns listeners' handler stays nil,
+// as before owner decision 808; the default settings carry none either.
+func TestRunBuildsNoDnsedgeWithTheSwitchOff(t *testing.T) {
+	defer server.Testing_PushSidecarConfig("sidecar:\n  push: {enabled: false}\n")()
+	settings := exchangeSettingsForRun(RunOptions{Port: 443})
+	dnsEdge, err := startConnectDnsEdge(t.Context(), &settings.ConnectHandlerSettings)
+	if err != nil || dnsEdge != nil {
+		t.Fatalf("with the switch off: %v %v", dnsEdge, err)
+	}
+	if settings.ConnectHandlerSettings.DnsOtherHandler != nil || DefaultConnectHandlerSettings().DnsOtherHandler != nil {
+		t.Error("a dns handler with the switch off")
+	}
+	if !slices.Equal(settings.ConnectHandlerSettings.ListenDnsTlds, []string{"ur.xyz."}) {
+		t.Errorf("WhoDis's tlds %v", settings.ConnectHandlerSettings.ListenDnsTlds)
+	}
+}
+
+// With the switch on and no dns.yml, dnsedge refuses the start rather than run the block without the zone.
+func TestRunRefusesDnsedgeWithTheSwitchOnAndNoDnsYml(t *testing.T) {
+	defer server.Testing_PushSidecarConfig("sidecar:\n  dnsedge: {enabled: true}\n")()
+	defer server.Config.PushSimpleResource("dns.yml", []byte("roots: [zone.example]\nno_such_key: 1\n"))()
+	settings := exchangeSettingsForRun(RunOptions{Port: 443})
+	dnsEdge, err := startConnectDnsEdge(t.Context(), &settings.ConnectHandlerSettings)
+	if err == nil || dnsEdge != nil {
+		t.Fatalf("with a refused dns.yml: %v %v", dnsEdge, err)
+	}
+}

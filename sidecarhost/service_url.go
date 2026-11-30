@@ -1,7 +1,8 @@
 package sidecarhost
 
 // The base URLs a block reaches other services at (§19.4): api's, whose internal gate the blocks with no database
-// read (§8.9), the dns API block's, which the dns edges feed from (§12.6), the sockets service's, which the edges
+// read (§8.9), the dns API block's, which the dns edges feed from (§12.6), connect's dnsedge among them as UR_DNS_URL
+// (owner decision 808), the sockets service's, which the edges
 // find and register at (§9), and gkm's, whose drop-key route api reads for §14.8's report intake under a token of its
 // own (controller.SmtpReportKeySource; api reads the variable itself, having no flags). warp hands a deployed block
 // each one in its environment, from the env_vars of its
@@ -23,6 +24,9 @@ import (
 const (
 	// -api_url's default: api's base URL, or for a dns edge the dns API block's.
 	ApiUrlEnvName = "UR_API_URL"
+	// The dns API block's base URL for connect's blocks, whose dnsedge feeds from it (owner decision 808; QD-1458's
+	// thirteenth answer): connect reads UR_API_URL for api already, so the dns block's is a variable of its own.
+	DnsUrlEnvName = "UR_DNS_URL"
 	// -sockets_url's default: the sockets service's base URL.
 	SocketsUrlEnvName = "UR_SOCKETS_URL"
 	// gkm's base URL, which api reads for the report intake's seal key.

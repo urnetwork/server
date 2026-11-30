@@ -7,15 +7,15 @@ package computet3
 // fake adapter's costlier receipt charging no agent, device or member past its cap, parallel calls spending no room
 // twice, the rest absorbed, booked and shown; the open shortfalls held within $5; CO-42's ordinary call on a small
 // balance; a price read while a call is open applying only to calls after it; a second mismatch refusing direct calls
-// only; an alias no mismatch; a bound the provider enforces absorbing nothing; and, beside the plan's, no shortfall
-// while the mismatch record is not in the database, and an unanswered hold released at no charge after a day.
+// only; an alias no mismatch; a bound the provider enforces absorbing nothing; and an unanswered hold released at no
+// charge after a day.
 //
-// The mismatch record waits on question bal-m12-21-direct-mismatch-row, so its steps are not in the registered groups:
-// a test that needs it applies model.ComputeDirectMismatchMigrations to its own database first, as the answer's build
-// will register them.
+// The mismatch record, compute_direct_mismatch, is in the registered groups (QD-1476, bal-direct-mismatch-register), so
+// every test's database holds it: beside the plan's tests, the record in a database built from the groups, the
+// shortfall bound D-BAL-15's now that the record is kept, a lying device bounded as §9.7 says, a review of the network's
+// refusing at once, and the record's purge at 400 days and with its network.
 
 import (
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -38,14 +38,6 @@ func newComputeT3Direct(t3 *computeT3) *computeT3Direct {
 	ledger.catalogId = "engy-glm-5.2"
 	ledger.providerId = 2
 	return &computeT3Direct{computeT3Ledger: ledger, memberId: server.NewId()}
-}
-
-// Applies the mismatch record's declared steps to this test's database.
-func (self *computeT3Direct) applyMismatchRecord() {
-	self.t3.t.Helper()
-	for _, migration := range model.ComputeDirectMismatchMigrations() {
-		self.t3.mustExec(migration.Sql)
-	}
 }
 
 // Credits amount as a purchase and writes the projection to match the committed account, with counters.
@@ -180,7 +172,6 @@ func TestDirectCostlierReceiptChargesNoOnePastACap(t *testing.T) {
 		runComputeT3(t, func(t3 *computeT3) {
 			t := t3.t
 			direct := newComputeT3Direct(t3)
-			direct.applyMismatchRecord()
 			agentCap, deviceCap, memberCap := computeT3Usd(5), computeT3Usd(50), computeT3Usd(20)
 			now := direct.redisNow()
 			counter := func(subjectId server.Id, budget string, charged int64) *model.ComputeProjectionCounter {
@@ -289,7 +280,6 @@ func TestDirectOpenShortfallsHeldWithinFiveDollars(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		direct := newComputeT3Direct(t3)
-		direct.applyMismatchRecord()
 		direct.credit(model.ComputeLotKindPurchase, computeT3Usd(100), time.Now().UTC().Add(-time.Hour), nil)
 		direct.rebuildFromLedger()
 		// an agent each, whose fresh $2 day is its room
@@ -404,7 +394,6 @@ func TestDirectPriceReadWhileOpenAppliesOnlyAfter(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		direct := newComputeT3Direct(t3)
-		direct.applyMismatchRecord()
 		direct.credit(model.ComputeLotKindPurchase, computeT3Usd(50), time.Now().UTC().Add(-time.Hour), nil)
 		direct.rebuildFromLedger()
 		lines := direct.lines(computeT3Usd(500), computeT3Usd(500), computeT3Usd(500))
@@ -444,13 +433,14 @@ func TestDirectPriceReadWhileOpenAppliesOnlyAfter(t *testing.T) {
 }
 
 // A second mismatch within 30 days refuses the network's direct calls, model_refused naming the mismatch, and nothing
-// else: its TEE calls are admitted as before. A first mismatch flags; two 31 days apart refuse nothing; a review that
+// else: its TEE calls are admitted as before, and an enclave interval's hold is taken, since only a direct hold asks
+// the record (the interval path's admission is BAL-M14-01's; its hold through the prelude is what it will take). A
+// first mismatch flags; two 31 days apart refuse nothing, a third 9 days after the second counting afresh; a review that
 // dismisses one of two admits the network again, and one that finds a single mismatch the network's refuses it.
 func TestDirectSecondMismatchRefusesDirectCallsOnly(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		direct := newComputeT3Direct(t3)
-		direct.applyMismatchRecord()
 		direct.fund(computeT3Usd(20))
 		lines := direct.lines(computeT3Usd(500), computeT3Usd(500), computeT3Usd(500))
 		report := func(at time.Time) *controller.ComputeDirectMismatchAnswer {
@@ -483,6 +473,9 @@ func TestDirectSecondMismatchRefusesDirectCallsOnly(t *testing.T) {
 		}
 		if tee := direct.holdCall(direct.teeRequest(computeT3Usd(2.58))); !tee.Admitted {
 			t.Errorf("a TEE call of a refused network: %+v", tee.Refusal)
+		}
+		if outcome := direct.classHold(server.NewId(), computeT3Usd(1), "interval", nil); outcome != "taken" {
+			t.Errorf("an enclave interval of a refused network: %s", outcome)
 		}
 		// a review dismisses the one 9 days back: the two left are 40 days apart
 		mismatches, err := model.ComputeDirectMismatchesOf(t3.env, t3.ctx, direct.networkId)
@@ -521,7 +514,6 @@ func TestDirectAliasIsNoMismatch(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		direct := newComputeT3Direct(t3)
-		direct.applyMismatchRecord()
 		direct.fund(computeT3Usd(20))
 		lines := direct.lines(computeT3Usd(500), computeT3Usd(500), computeT3Usd(500))
 		for _, served := range []string{"glm-5.2-0915", "zai/glm-5.2", "glm-5.2"} {
@@ -580,11 +572,72 @@ func TestDirectBoundEnforcedAbsorbsNothing(t *testing.T) {
 	})
 }
 
-// While the mismatch record is not in the database (question bal-m12-21-direct-mismatch-row), the shortfall bound is
-// zero: a call is admitted only where every budget can take its provider's costliest worst case, so a second call on
-// an agent's fresh $5 day, where the first reserved the provider's $3, is refused budget rather than reserving the $2
-// left; with the record, it reserves the $2. A mismatch is kept nowhere meanwhile and the network stays allowed.
-func TestDirectWithoutTheMismatchRecordAdmitsNoShortfall(t *testing.T) {
+// A database built from the registered groups holds the mismatch record (QD-1476), with no step of the test's own:
+// compute_direct_mismatch, the nine columns compute-1's words name, its key on the call, and the index its refusal
+// reads.
+func TestDirectMismatchRecordIsInTheRegisteredGroups(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		if t3.queryInt(`SELECT count(*) FROM pg_class WHERE relname = 'compute_direct_mismatch' AND relkind = 'r'`) != 1 {
+			t.Fatal("a database from the registered groups holds no compute_direct_mismatch")
+		}
+		columns := []string{"op_key", "network_id", "provider", "catalog_id", "served_model", "mismatch_time", "review", "review_time", "review_ref"}
+		if t3.queryInt(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'compute_direct_mismatch'`) != int64(len(columns)) ||
+			t3.queryInt(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'compute_direct_mismatch' AND column_name = ANY($1)`, columns) != int64(len(columns)) {
+			t.Errorf("compute_direct_mismatch's columns are not %v", columns)
+		}
+		if t3.queryInt(`SELECT count(*) FROM pg_indexes WHERE tablename = 'compute_direct_mismatch' AND indexname = 'compute_direct_mismatch_network'`) != 1 {
+			t.Error("no compute_direct_mismatch_network index")
+		}
+		if t3.queryInt(`
+			SELECT count(*) FROM information_schema.key_column_usage k
+			JOIN information_schema.table_constraints c ON c.constraint_name = k.constraint_name AND c.table_name = k.table_name
+			WHERE k.table_name = 'compute_direct_mismatch' AND c.constraint_type = 'PRIMARY KEY' AND k.column_name = 'op_key'
+		`) != 1 {
+			t.Error("compute_direct_mismatch is not keyed by its call")
+		}
+	})
+}
+
+// Records a mismatch of a call of its own at at, failing the test on an error.
+func (self *computeT3Direct) reportMismatch(at time.Time) *controller.ComputeDirectMismatchAnswer {
+	self.t3.t.Helper()
+	answer, err := controller.ComputeDirectMismatch(self.t3.env, self.t3.ctx, self.settings, &controller.ComputeDirectMismatchReport{
+		NetworkId: self.networkId, OpKey: server.NewId(), Provider: self.providerId, CatalogId: self.catalogId,
+		ServedModelId: "glm-5.2-pro", Time: at,
+	})
+	if err != nil {
+		self.t3.t.Fatal(err)
+	}
+	if !answer.Recorded {
+		self.t3.t.Fatalf("a mismatch at %v was not recorded", at)
+	}
+	return answer
+}
+
+// The network's mismatches, oldest first.
+func (self *computeT3Direct) mismatches() []*model.ComputeDirectMismatchRow {
+	self.t3.t.Helper()
+	mismatches, err := model.ComputeDirectMismatchesOf(self.t3.env, self.t3.ctx, self.networkId)
+	if err != nil {
+		self.t3.t.Fatal(err)
+	}
+	return mismatches
+}
+
+func (self *computeT3Direct) review(opKey server.Id, review model.ComputeDirectMismatchReview, ref string) bool {
+	self.t3.t.Helper()
+	refused, err := controller.ComputeDirectReview(self.t3.env, self.t3.ctx, self.settings, opKey, review, ref)
+	if err != nil {
+		self.t3.t.Fatal(err)
+	}
+	return refused
+}
+
+// The shortfall bound is D-BAL-15's now that the record is kept (QD-1476): on an agent's fresh $5 day, where the first
+// call reserved its provider's $3 costliest worst case, a second reserves the $2 left, $1 short, where it was refused
+// budget while no mismatch could be kept.
+func TestDirectShortfallBoundOnceTheRecordIsKept(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		direct := newComputeT3Direct(t3)
@@ -594,19 +647,183 @@ func TestDirectWithoutTheMismatchRecordAdmitsNoShortfall(t *testing.T) {
 			t.Errorf("the first reserves %d", first.ReserveNanoUsd)
 		}
 		second := direct.hold(direct.request(computeT3Usd(0.05), computeT3Usd(3), lines))
-		if second.Admitted || second.Refusal == nil || second.Refusal.Reason != controller.ComputeRefusalBudget || second.Refusal.Line != lines[0] {
-			t.Fatalf("the second without the record: %+v", second)
+		if !second.Admitted || second.ReserveNanoUsd != computeT3Usd(2) {
+			t.Fatalf("the second, $1 short: %+v", second)
 		}
-		_, err := controller.ComputeDirectMismatch(t3.env, t3.ctx, direct.settings, &controller.ComputeDirectMismatchReport{
-			NetworkId: direct.networkId, OpKey: server.NewId(), Provider: direct.providerId, CatalogId: direct.catalogId,
-			ServedModelId: "glm-5.2-pro", Time: time.Now(),
-		})
-		if !errors.Is(err, model.ErrComputeDirectMismatchUnkept) || !direct.allowed() {
-			t.Errorf("a mismatch without the record: %v", err)
+		if exposure := direct.exposure(); exposure.ShortfallNanoUsd != computeT3Usd(1) {
+			t.Errorf("the sums %+v", exposure)
 		}
-		direct.applyMismatchRecord()
-		if again := direct.hold(direct.request(computeT3Usd(0.05), computeT3Usd(3), lines)); !again.Admitted || again.ReserveNanoUsd != computeT3Usd(2) {
-			t.Errorf("the second with the record: %+v", again)
+	})
+}
+
+// A lying device is bounded as §9.7 says. Where its budgets have room it is charged in full for the costlier model it
+// was served, nothing absorbed. Where they have less, each call reserves the room left, $5 short of a $10 costliest
+// worst case, and the network's open shortfalls stay within the settings' $5, so a second lie waits behind the first;
+// each lie is charged its reservation and URnetwork absorbs the rest, and the second within the window refuses the
+// network's direct calls, its TEE calls admitted as before: at most $10 absorbed for a device's lies in the 30 days.
+func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		lie := computeT3DirectReceipt{servedModelId: "glm-5.2-pro", chargeNanoUsd: computeT3Usd(10)}
+
+		roomy := newComputeT3Direct(t3)
+		roomy.fund(computeT3Usd(100))
+		call := roomy.admitDirect(roomy.request(computeT3Usd(0.05), computeT3Usd(10), roomy.lines(computeT3Usd(500), computeT3Usd(500), computeT3Usd(500))))
+		if call.ReserveNanoUsd != computeT3Usd(10) {
+			t.Fatalf("a call with room reserves %d", call.ReserveNanoUsd)
+		}
+		if settled := roomy.settleDirect(call.OpKey, lie); settled.ChargedNanoUsd != computeT3Usd(10) || settled.AbsorbedNanoUsd != 0 ||
+			!settled.MismatchRecorded || settled.Refused {
+			t.Errorf("a lie where the budgets have room: %+v", settled)
+		}
+
+		direct := newComputeT3Direct(t3)
+		direct.fund(computeT3Usd(100))
+		exposureMax := direct.settings.DirectExposureNanoUsd
+		short := func() (*controller.ComputeDirectHoldRequest, *controller.ComputeHoldAnswer) {
+			agentId := server.NewId()
+			request := direct.request(computeT3Usd(0.05), computeT3Usd(10), []*model.ComputeBudgetLine{computeT3DayLine(agentId, model.ComputeBudgetAgent, computeT3Usd(5))})
+			request.AgentId = &agentId
+			return request, direct.hold(request)
+		}
+		_, first := short()
+		if !first.Admitted || first.ReserveNanoUsd != computeT3Usd(5) {
+			t.Fatalf("the first lie: %+v", first)
+		}
+		if exposure := direct.exposure(); exposure.ShortfallNanoUsd != exposureMax {
+			t.Errorf("the first lie's shortfall %+v", exposure)
+		}
+		secondRequest, second := short()
+		if second.Admitted || second.Refusal == nil || second.Refusal.Reason != controller.ComputeRefusalHeld {
+			t.Fatalf("a second lie while the first is open, $10 short in all: %+v", second)
+		}
+		settled := direct.settleDirect(first.OpKey, lie)
+		if settled.ChargedNanoUsd != computeT3Usd(5) || settled.AbsorbedNanoUsd != computeT3Usd(5) || !settled.MismatchRecorded || settled.Refused {
+			t.Fatalf("the first lie's settlement %+v", settled)
+		}
+		secondRequest.RequestId = server.NewId()
+		second = direct.hold(secondRequest)
+		if !second.Admitted || second.ReserveNanoUsd != computeT3Usd(5) {
+			t.Fatalf("the second lie, once the first settled: %+v", second)
+		}
+		settled = direct.settleDirect(second.OpKey, lie)
+		if settled.ChargedNanoUsd != computeT3Usd(5) || settled.AbsorbedNanoUsd != computeT3Usd(5) || !settled.MismatchRecorded || !settled.Refused {
+			t.Fatalf("the second lie's settlement %+v", settled)
+		}
+		if _, third := short(); third.Admitted || third.Refusal == nil || third.Refusal.Reason != controller.ComputeRefusalMismatch {
+			t.Errorf("a third lie: %+v", third)
+		}
+		if tee := direct.holdCall(direct.teeRequest(computeT3Usd(2.58))); !tee.Admitted {
+			t.Errorf("a TEE call of the refused network: %+v", tee.Refusal)
+		}
+		// one run books the network's shard, which another network's settled row may share
+		direct.book()
+		if booked := t3.queryInt(`SELECT count(*) FROM compute_charge WHERE network_id = $1`, direct.networkId); booked != 2 {
+			t.Fatalf("booked %d of the network's charges, want its two lies", booked)
+		}
+		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); absorbed != 2*exposureMax {
+			t.Errorf("absorbed %d for the device's lies, want %d", absorbed, 2*exposureMax)
+		}
+	})
+}
+
+// A review that finds a mismatch the network's refuses its direct calls at once, the first mismatch alone, and a later
+// review dismissing it admits them again; a dismissed mismatch counts nowhere, so one within a day of it refuses
+// nothing, and a third within a day of that one does.
+func TestDirectReviewRefusesAtOnceAndDismissedCountsNowhere(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		now := time.Now().UTC()
+
+		reviewed := newComputeT3Direct(t3)
+		reviewed.fund(computeT3Usd(20))
+		if first := reviewed.reportMismatch(now); first.Refused || !reviewed.allowed() {
+			t.Fatalf("a first mismatch: %+v", first)
+		}
+		opKey := reviewed.mismatches()[0].OpKey
+		if !reviewed.review(opKey, model.ComputeDirectMismatchReviewNetwork, "case-3101") || reviewed.allowed() {
+			t.Fatal("a review that found the first mismatch the network's did not refuse it")
+		}
+		row := reviewed.mismatches()[0]
+		if row.Review == nil || *row.Review != model.ComputeDirectMismatchReviewNetwork || row.ReviewTime == nil || row.ReviewRef == nil || *row.ReviewRef != "case-3101" {
+			t.Errorf("the reviewed row %+v", row)
+		}
+		lines := reviewed.lines(computeT3Usd(500), computeT3Usd(500), computeT3Usd(500))
+		if refused := reviewed.hold(reviewed.request(computeT3Usd(0.05), computeT3Usd(3), lines)); refused.Admitted || refused.Refusal == nil || refused.Refusal.Reason != controller.ComputeRefusalMismatch {
+			t.Errorf("a direct call after the review: %+v", refused)
+		}
+		if reviewed.review(opKey, model.ComputeDirectMismatchReviewDismissed, "case-3102") || !reviewed.allowed() {
+			t.Error("a later review dismissing it left the network refused")
+		}
+
+		dismissed := newComputeT3Direct(t3)
+		dismissed.fund(computeT3Usd(20))
+		dismissed.reportMismatch(now.Add(-2 * time.Hour))
+		if dismissed.review(dismissed.mismatches()[0].OpKey, model.ComputeDirectMismatchReviewDismissed, "case-3103") {
+			t.Fatal("a dismissal refused the network")
+		}
+		if second := dismissed.reportMismatch(now.Add(-time.Hour)); second.Refused || !dismissed.allowed() {
+			t.Errorf("a mismatch an hour after a dismissed one: %+v", second)
+		}
+		if third := dismissed.reportMismatch(now); !third.Refused || dismissed.allowed() {
+			t.Errorf("a mismatch an hour after an undismissed one: %+v", third)
+		}
+	})
+}
+
+// The record is kept 400 days and deleted with its network (compute-1's ttl, QD-1476). A network's two mismatches two
+// days apart refuse it until compute_rollup_day deletes the one past 400 days, the other kept, and the network is
+// admitted again. A network's compute closure, its deletion's step, deletes its mismatches in its transaction, and the
+// rollup's pass deletes one a late settlement records after the closure, a closed account's.
+func TestDirectMismatchPurgedAtFourHundredDaysAndWithTheNetwork(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		now := time.Now().UTC()
+		retention := model.DefaultComputeLedgerSettings().DirectMismatchRetention
+
+		kept := newComputeT3Direct(t3)
+		kept.fund(computeT3Usd(20))
+		kept.reportMismatch(now.Add(-retention - 24*time.Hour))
+		if second := kept.reportMismatch(now.Add(-retention + 24*time.Hour)); !second.Refused || kept.allowed() {
+			t.Fatalf("two mismatches two days apart: %+v", second)
+		}
+
+		closing := newComputeT3Direct(t3)
+		// a lot past the closure's 90 days, forfeited at the closure rather than refunded
+		closing.credit(model.ComputeLotKindPurchase, computeT3Usd(20), now.Add(-100*24*time.Hour), nil)
+		closing.rebuildFromLedger()
+		closing.reportMismatch(now.Add(-time.Hour))
+		if len(closing.mismatches()) != 1 {
+			t.Fatal("the closing network's mismatch was not kept")
+		}
+		closed, err := controller.ComputeCloseNetwork(t3.env, t3.ctx, closing.settings, closing.networkId, nil)
+		if err != nil || !closed.ClosedNow {
+			t.Fatalf("the closure: %+v, %v", closed, err)
+		}
+		if found := closing.mismatches(); len(found) != 0 {
+			t.Fatalf("the closure left %d mismatches", len(found))
+		}
+		// a settlement after the closure records one more, which the pass takes
+		closing.reportMismatch(now)
+
+		rollup := newComputeT3Rollup(t3, now)
+		result := rollup.pass(nil)
+		if result.PrunedDirectMismatchCount != 2 {
+			t.Errorf("the pass deleted %d mismatches, want the old one and the closed account's", result.PrunedDirectMismatchCount)
+		}
+		if found := closing.mismatches(); len(found) != 0 {
+			t.Errorf("the closed account keeps %d mismatches", len(found))
+		}
+		found := kept.mismatches()
+		if len(found) != 1 || !found[0].MismatchTime.After(now.Add(-retention)) {
+			t.Fatalf("the network's mismatches after the pass: %+v", found)
+		}
+		if !kept.allowed() {
+			t.Error("the mismatch left alone still refuses the network")
+		}
+		// a second pass finds nothing more
+		if again := rollup.pass(nil); again.PrunedDirectMismatchCount != 0 {
+			t.Errorf("a second pass deleted %d", again.PrunedDirectMismatchCount)
 		}
 	})
 }

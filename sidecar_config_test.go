@@ -68,10 +68,13 @@ func requireSidecarConfigOpensNothing(t *testing.T, name string, config *Sidecar
 			t.Errorf("%s: format2 admits %s", name, networkId)
 		}
 	}
-	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts} {
+	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge} {
 		if config.Switch(switchName) {
 			t.Errorf("%s: %s is on", name, switchName)
 		}
+	}
+	if config.Dnsedge() {
+		t.Errorf("%s: dnsedge is on", name)
 	}
 	if config.Reseed() || config.RestoreHold() {
 		t.Errorf("%s: reseed %t, restore_hold %t", name, config.Reseed(), config.RestoreHold())
@@ -522,5 +525,31 @@ func TestSidecarConfigRereadPassesTheLatestRead(t *testing.T) {
 	Testing_ForgetSidecarConfig()
 	if config := CurrentSidecarConfig(); config.FailedFirstRead() {
 		t.Fatal("a first read of the absent file is marked")
+	}
+}
+
+// dnsedge (QD-1458's eighth answer) is on only where the file says enabled: true, off where it says false or
+// leaves the key out, and never listed to a client, the server's own as certs and wake are.
+func TestSidecarConfigReadsTheDnsedgeSwitch(t *testing.T) {
+	networkId := NewId()
+	for yaml, want := range map[string]bool{
+		"sidecar:\n  dnsedge: {enabled: true}\n":                           true,
+		"sidecar:\n  dnsedge: {enabled: false}\n":                          false,
+		"sidecar:\n  dnsedge: {}\n":                                        false,
+		"sidecar:\n  push: {enabled: true}\n":                              false,
+		"sidecar:\n  dnsedge: {enabled: true}\n  certs: {enabled: true}\n": true,
+	} {
+		func() {
+			defer Testing_PushSidecarConfig(yaml)()
+			config := CurrentSidecarConfig()
+			if config.Dnsedge() != want {
+				t.Errorf("%q: dnsedge %t, want %t", yaml, config.Dnsedge(), want)
+			}
+			for _, gate := range config.GatesFor(networkId) {
+				if gate == SidecarSwitchDnsedge {
+					t.Errorf("%q: dnsedge is listed to a client", yaml)
+				}
+			}
+		}()
 	}
 }

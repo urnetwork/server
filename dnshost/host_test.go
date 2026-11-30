@@ -3,6 +3,7 @@ package dnshost
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"maps"
@@ -218,7 +219,7 @@ func TestEdgeHostServesFromItsFeedWithNoPostgres(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/status", nil)
 	request.Header.Set(dnsservice.DnsRolloutProofHeader, hex.EncodeToString(nonce[:])+" "+hostTestRoot)
 	headers := http.Header{}
-	edgeHost.rolloutStatusHeaders(headers, request)
+	edgeHost.RolloutStatusHeaders(headers, request)
 	if headers.Get(dnsservice.DnsRolloutProofHeader) != "" {
 		t.Fatal("private lookup signed an unserved question")
 	}
@@ -238,7 +239,7 @@ func TestEdgeHostServesFromItsFeedWithNoPostgres(t *testing.T) {
 			signature = rrsig
 		}
 	}
-	edgeHost.rolloutStatusHeaders(headers, request)
+	edgeHost.RolloutStatusHeaders(headers, request)
 	if proof := dnsservice.DnsRolloutRecordProof(nsec, signature); proof == "" || headers.Get(dnsservice.DnsRolloutProofHeader) != "1 "+proof {
 		t.Fatal("the private process receipt did not match the signature from the UDP listener")
 	}
@@ -339,7 +340,8 @@ func TestApiHostReleasesTheWindowFileInItsSecrets(t *testing.T) {
 	}
 }
 
-// The lb inventory as the feed names it: every edge host's public interfaces, by <host>-<iface>.
+// The lb inventory as the feed names it: every edge host's public interfaces, by <host>-<iface>, each with its
+// host's inventory name, which an edge block's reports name its own by (owner decision 810).
 func TestHostLbInterfacesFromServicesYaml(t *testing.T) {
 	interfaces, err := hostLbInterfaces([]byte("domain: example\nversions:\n  - lb:\n      interfaces:\n        a-edge-1.example:\n          eth0: {ipv4: 192.0.2.10, ipv6: \"2001:db8::10\"}\n          eth1: {ipv4: 192.0.2.11, transparent: true}\n        a-core-1.example:\n          eth0: {ipv4: 192.0.2.20}\n"), 25)
 	if err != nil {
@@ -350,6 +352,9 @@ func TestHostLbInterfacesFromServicesYaml(t *testing.T) {
 	}
 	if interfaces[0].Router {
 		t.Error("a router where nothing sends 25 to mxedge")
+	}
+	if interfaces[0].Host != "a-edge-1" {
+		t.Errorf("the interface's host %q, want the inventory's a-edge-1", interfaces[0].Host)
 	}
 }
 
@@ -492,4 +497,345 @@ func TestEdgeHostWithdrawsAfterItsPacketListenerEnds(t *testing.T) {
 	if !errors.Is(err, lost) {
 		t.Fatalf("lost listener: %v", err)
 	}
+}
+
+// A fake store holding the test root's SOA and NS at serial 1, and a feed over it naming keys' window.
+func newHostTestFeed(t testing.TB, clock *sidecartest.FakeClock, keys *hostTestKeys) *sidecartest.FakeDnsFeed {
+	t.Helper()
+	store := sidecartest.NewFakeDnsStore(clock, nil)
+	ctx := t.Context()
+	if err := store.EnsureRoot(ctx, hostTestRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Write(ctx, &dnsservice.DnsZoneWrite{Root: hostTestRoot, Upserts: []dnsservice.DnsRecordSet{
+		{Owner: hostTestRoot, Type: dns.TypeSOA, Ttl: 3600, Kind: dnsservice.DnsRecordKindSystem, Rdata: []string{"ns1.zone.example. hostmaster.zone.example. 1 7200 3600 1209600 60"}},
+		{Owner: hostTestRoot, Type: dns.TypeNS, Ttl: 86400, Kind: dnsservice.DnsRecordKindSystem, Rdata: []string{"ns1.zone.example."}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	feed := sidecartest.NewFakeDnsFeed(store, clock, nil, nil)
+	feed.SetKeyWindow(keys.window)
+	return feed
+}
+
+// Waits until the edge serves the test root at serial 1 or later.
+func awaitHostTestServed(t testing.TB, edgeHost *EdgeHost) {
+	t.Helper()
+	for {
+		serial, changed := edgeHost.ServedSerial(hostTestRoot)
+		if 1 <= serial {
+			return
+		}
+		select {
+		case <-changed:
+		case <-t.Context().Done():
+			t.Fatal("the edge never served the feed's snapshot")
+		}
+	}
+}
+
+// A unix socket path short enough for every system's bound, removed when the test ends.
+func hostTestSocket(t testing.TB) string {
+	t.Helper()
+	directory, err := os.MkdirTemp("", "dnssig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	return filepath.Join(directory, "s.sock")
+}
+
+// Every RRSIG in reply verifies under zsk, and there is at least one.
+func hostTestWantSigned(t testing.TB, reply *dns.Msg, zsk *dns.DNSKEY) {
+	t.Helper()
+	signed := 0
+	for _, section := range [][]dns.RR{reply.Answer, reply.Ns} {
+		rrsets := map[string][]dns.RR{}
+		for _, record := range section {
+			if _, ok := record.(*dns.RRSIG); !ok {
+				key := dns.CanonicalName(record.Header().Name) + " " + dns.TypeToString[record.Header().Rrtype]
+				rrsets[key] = append(rrsets[key], record)
+			}
+		}
+		for _, record := range section {
+			if rrsig, ok := record.(*dns.RRSIG); ok {
+				key := dns.CanonicalName(rrsig.Hdr.Name) + " " + dns.TypeToString[rrsig.TypeCovered]
+				if err := rrsig.Verify(zsk, rrsets[key]); err != nil {
+					t.Errorf("%s: %v", key, err)
+				}
+				signed += 1
+			}
+		}
+	}
+	if signed == 0 {
+		t.Errorf("nothing signed: %v", reply)
+	}
+}
+
+// With dns.yml naming signer.socket, the edge signs through the host's signer, which alone holds the ZSK
+// (owner decision 809): its secret directory has no ZSK file, it becomes ready on the signer's checks, and its
+// answers verify under the window's ZSK.
+func TestEdgeHostSignsThroughItsHostsSigner(t *testing.T) {
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	keys := newHostTestKeys(t, clock.Now())
+	settings := hostTestSettings(t, keys)
+	settings.Signer.Socket = hostTestSocket(t)
+	// the socket's deadlines read the wall clock, so a bound past any test's load
+	settings.Signer.TimeoutMilliseconds = 60 * 1000
+	settings.Signing.JitterSeconds = 0
+	signerHost := sidecartest.NewFakeHost(t.Context(), clock, nil, nil, nil).ServiceHost()
+	signerHost.Redis = nil
+	signer, err := NewSignerHost(t.Context(), signerHost, &HostSettings{
+		Dns:             settings,
+		SecretDirectory: hostTestSecrets(t, map[string]string{HostZskFileName: keys.zskRecord.PrivateKeyString(keys.zsk)}),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+	if !signer.Ready() {
+		t.Fatal("the signer is not ready with its key and socket")
+	}
+
+	host := sidecartest.NewFakeHost(t.Context(), clock, nil, nil, nil).ServiceHost()
+	host.Redis = nil
+	engine, err := NewEdgeHost(t.Context(), host, &HostSettings{
+		Dns:               settings,
+		SecretDirectory:   hostTestSecrets(t, nil),
+		SnapshotDirectory: t.TempDir(),
+	}, &HostDeps{Feed: newHostTestFeed(t, clock, keys), ProbeDialer: hostTestDialer{}, RouteProbes: hostTestRouteProbes{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeHost := engine.(*EdgeHost)
+	defer edgeHost.Close()
+	if edgeHost.signerClient == nil {
+		t.Fatal("the edge signs in its own process with signer.socket set")
+	}
+	awaitHostTestServed(t, edgeHost)
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go edgeHost.ServeUdp(conn)
+	query := &dns.Msg{}
+	query.SetQuestion(hostTestRoot, dns.TypeSOA)
+	query.SetEdns0(dns.DefaultMsgSize, true)
+	reply, _, err := (&dns.Client{Net: "udp"}).ExchangeContext(t.Context(), query, conn.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Rcode != dns.RcodeSuccess || len(reply.Answer) != 2 {
+		t.Fatalf("reply %v", reply)
+	}
+	hostTestWantSigned(t, reply, keys.zskRecord)
+}
+
+// The edge's default bearer is the class's one file, internal-dnsedge.yml (owner decision 810), which its feed
+// sends to the block; with no such file the edge does not start.
+func TestEdgeHostReadsTheClassBearerByDefault(t *testing.T) {
+	keys := newHostTestKeys(t, sidecartest.DefaultClockStart())
+	bearer := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("b", 32)))
+	authorizations := make(chan string, 64)
+	block := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		select {
+		case authorizations <- request.Header.Get("Authorization"):
+		default:
+		}
+		http.Error(writer, "not today", http.StatusServiceUnavailable)
+	}))
+	defer block.Close()
+	host := sidecartest.NewFakeHost(t.Context(), nil, nil, nil, nil).ServiceHost()
+	host.Redis = nil
+	engine, err := NewEdgeHost(t.Context(), host, &HostSettings{
+		Dns: hostTestSettings(t, keys),
+		SecretDirectory: hostTestSecrets(t, map[string]string{
+			HostZskFileName:        keys.zskRecord.PrivateKeyString(keys.zsk),
+			HostCredentialFileName: "current: " + bearer + "\n",
+		}),
+		ApiUrl:            block.URL,
+		SnapshotDirectory: t.TempDir(),
+	}, &HostDeps{ProbeDialer: hostTestDialer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	select {
+	case authorization := <-authorizations:
+		if authorization != "Bearer "+bearer {
+			t.Errorf("the feed sent %q", authorization)
+		}
+	case <-t.Context().Done():
+		t.Fatal("the feed never asked the block")
+	}
+
+	engine, err = NewEdgeHost(t.Context(), host, &HostSettings{
+		Dns:               hostTestSettings(t, keys),
+		SecretDirectory:   hostTestSecrets(t, map[string]string{HostZskFileName: keys.zskRecord.PrivateKeyString(keys.zsk)}),
+		ApiUrl:            block.URL,
+		SnapshotDirectory: t.TempDir(),
+	}, &HostDeps{ProbeDialer: hostTestDialer{}})
+	if err == nil || !strings.Contains(err.Error(), "credential") || engine.Ready() {
+		t.Errorf("with no class bearer: %v, ready %v", err, engine.Ready())
+	}
+}
+
+// Takes every report, handing each to the test.
+type hostTestReports struct {
+	reports chan *dnsservice.DnsRouteProbeReport
+}
+
+// Hands report to the test, or drops it while the test has not taken the last.
+func (self *hostTestReports) RouteProbes(ctx context.Context, report *dnsservice.DnsRouteProbeReport) error {
+	select {
+	case self.reports <- report:
+	default:
+	}
+	return nil
+}
+
+// An edge given its host and block posts its report under them every round, from its first, with its signer
+// up while it signs in its own process; one given a host and no block does not start.
+func TestEdgeHostPostsItsReportUnderItsHostAndBlock(t *testing.T) {
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	keys := newHostTestKeys(t, clock.Now())
+	host := sidecartest.NewFakeHost(t.Context(), clock, nil, nil, nil).ServiceHost()
+	host.Redis = nil
+	reports := &hostTestReports{reports: make(chan *dnsservice.DnsRouteProbeReport, 16)}
+	engine, err := NewEdgeHost(t.Context(), host, &HostSettings{
+		Dns:               hostTestSettings(t, keys),
+		SecretDirectory:   hostTestSecrets(t, map[string]string{HostZskFileName: keys.zskRecord.PrivateKeyString(keys.zsk)}),
+		SnapshotDirectory: t.TempDir(),
+		Host:              "a-edge-1",
+		Block:             "g1",
+	}, &HostDeps{Feed: newHostTestFeed(t, clock, keys), ProbeDialer: hostTestDialer{}, RouteProbes: reports})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	select {
+	case report := <-reports.reports:
+		if report.Host != "a-edge-1" || report.Block != "g1" || !report.SignerUp || len(report.Served) != 1 || report.Served[0].Root != hostTestRoot {
+			t.Errorf("report %+v", report)
+		}
+	case <-t.Context().Done():
+		t.Fatal("no report")
+	}
+
+	engine, err = NewEdgeHost(t.Context(), host, &HostSettings{
+		Dns:               hostTestSettings(t, keys),
+		SecretDirectory:   hostTestSecrets(t, map[string]string{HostZskFileName: keys.zskRecord.PrivateKeyString(keys.zsk)}),
+		SnapshotDirectory: t.TempDir(),
+		Host:              "a-edge-1",
+	}, &HostDeps{Feed: newHostTestFeed(t, clock, keys), ProbeDialer: hostTestDialer{}, RouteProbes: reports})
+	if err == nil || engine.Ready() {
+		t.Errorf("a host with no block: %v, ready %v", err, engine.Ready())
+	}
+}
+
+// The handler the edge gives connect's WhoDis decoder answers each query it is handed to the query's source on
+// the socket the decoder read it from: the zone's signed, a name in no root REFUSED.
+func TestEdgeHostAnswersTheDecodersQueriesOnItsSocket(t *testing.T) {
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	keys := newHostTestKeys(t, clock.Now())
+	host := sidecartest.NewFakeHost(t.Context(), clock, nil, nil, nil).ServiceHost()
+	host.Redis = nil
+	engine, err := NewEdgeHost(t.Context(), host, &HostSettings{
+		Dns:               hostTestSettings(t, keys),
+		SecretDirectory:   hostTestSecrets(t, map[string]string{HostZskFileName: keys.zskRecord.PrivateKeyString(keys.zsk)}),
+		SnapshotDirectory: t.TempDir(),
+	}, &HostDeps{Feed: newHostTestFeed(t, clock, keys), ProbeDialer: hostTestDialer{}, RouteProbes: hostTestRouteProbes{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeHost := engine.(*EdgeHost)
+	defer edgeHost.Close()
+	awaitHostTestServed(t, edgeHost)
+	decoderSocket, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoderSocket.Close()
+	resolver, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resolver.Close()
+	handler := edgeHost.DnsOtherHandler(decoderSocket)
+	ask := func(name string, rrType uint16) *dns.Msg {
+		t.Helper()
+		query := &dns.Msg{}
+		query.SetQuestion(name, rrType)
+		query.SetEdns0(dns.DefaultMsgSize, true)
+		data, err := query.Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler(data, resolver.LocalAddr())
+		if err := resolver.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		buffer := make([]byte, dns.MaxMsgSize)
+		count, from, err := resolver.ReadFrom(buffer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if from.String() != decoderSocket.LocalAddr().String() {
+			t.Errorf("answered from %v, not the decoder's socket", from)
+		}
+		reply := &dns.Msg{}
+		if err := reply.Unpack(buffer[:count]); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	if reply := ask(hostTestRoot, dns.TypeSOA); reply.Rcode != dns.RcodeSuccess || len(reply.Answer) != 2 {
+		t.Errorf("the zone's SOA %v", reply)
+	} else {
+		hostTestWantSigned(t, reply, keys.zskRecord)
+	}
+	if reply := ask("www.other.example.", dns.TypeA); reply.Rcode != dns.RcodeRefused {
+		t.Errorf("a name in no root %v", reply)
+	}
+}
+
+// The API reads each NS's served serial from every block's report (QD-1458's sixth answer), kept on a Store's
+// Redis, unless a test or a local authority gives its own reader; a store with no Redis keeps no report and
+// reads each NS's SOA at its glue, as before the reports.
+func TestApiHostReadsEachNsFromTheBlocksReports(t *testing.T) {
+	fakeHost := sidecartest.NewFakeHost(t.Context(), nil, nil, nil, nil)
+	store, err := NewStore(fakeHost.ServiceHost().Redis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	settings := hostTestSettings(t, nil)
+	reports, err := hostApiEdgeReports(store, &HostDeps{})
+	if err != nil || reports == nil {
+		t.Fatalf("a Store's reports %v %v", reports, err)
+	}
+	if _, ok := hostApiSoaReader(settings, &HostDeps{}, reports, nil).(*dnsservice.DnsReportedSoaReader); !ok {
+		t.Error("with reports, an NS's serial is not read from them")
+	}
+	given := hostTestServedSoaReader{}
+	if reader := hostApiSoaReader(settings, &HostDeps{SoaReader: given}, reports, nil); reader != given {
+		t.Error("a given reader was replaced")
+	}
+	fakeStore := sidecartest.NewFakeDnsStore(nil, nil)
+	if reports, err := hostApiEdgeReports(fakeStore, &HostDeps{}); err != nil || reports != nil {
+		t.Errorf("a store with no Redis keeps reports %v %v", reports, err)
+	}
+	if reader := hostApiSoaReader(settings, &HostDeps{}, nil, nil); reader == nil {
+		t.Error("with no reports, no reader")
+	} else if _, reported := reader.(*dnsservice.DnsReportedSoaReader); reported {
+		t.Error("with no reports, an NS's serial is read from reports")
+	}
+}
+
+// Reads every NS at serial 1.
+type hostTestServedSoaReader struct{}
+
+// Serial 1, for every root and NS.
+func (hostTestServedSoaReader) ReadSoa(ctx context.Context, root string, ns string) (uint32, error) {
+	return 1, nil
 }

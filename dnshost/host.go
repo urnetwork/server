@@ -6,17 +6,24 @@ package dnshost
 //   - api: dnsservice.NewDnsApi over Store, on dns.bringyour.com, with certs'
 //     challenge writer, the bearer digests and services.yml's lb inventory
 //     from its secret_files (reading 6: services.yml is mounted, since
-//     server.Vault has nothing to read under {vault: no}), the router list
-//     from the same file's stream services (DNS-M7-01), and each NS's SOA
-//     read over TCP at dns.yml's glue. It writes <root>'s own records at start
-//     (DNS-M5-11). Ready on §12.14's tables, read by its store probe.
+//     server.Vault has nothing to read under {vault: no}), each interface's
+//     host from the same inventory, the router list from the same file's
+//     stream services (DNS-M7-01), and every connect block's report kept in
+//     Redis (edge_reports.go), from which each NS's served serial reads
+//     (owner decision 808; QD-1458's sixth answer). It writes <root>'s own
+//     records at start (DNS-M5-11). Ready on §12.14's tables, read by its
+//     store probe.
 //   - edge: dnsservice.NewDnsEdge, a FeedLoop over the block's HTTP feed and a
-//     Prober of the lb interfaces, signing with the ZSK its secret_files hold
-//     against dns.yml's trust anchors. It holds no Postgres or Redis handle at
-//     all, so I-12 holds by construction, and with the core down it serves its
-//     local snapshot. Ready on a current snapshot and a verified key set. UDP 53
-//     is served beside the host's TCP listener, since a block's listeners are
-//     TCP.
+//     Prober of the lb interfaces, signing through the host's signer when
+//     dns.yml names signer.socket (owner decision 809; signer.go), and else
+//     with the ZSK its secret_files hold, against dns.yml's trust anchors. It
+//     holds no Postgres or Redis handle at all, so I-12 holds by construction,
+//     and with the core down it serves its local snapshot. Ready on a current
+//     snapshot and a verified key set. Since owner decision 808 it runs in
+//     connect's process (server/connect/dnsedge.go), taking UDP 53's queries
+//     from WhoDis's decoder through its admission (DnsOtherHandler); RunHost's
+//     edge role, serving UDP 53 beside the host's TCP listener, stays as the
+//     in-process harness local runs and server/sidecare2e use.
 //
 // A role that cannot start for want of a file or a key is a not-ready engine,
 // so its block serves /status, never answers queries, and a deploy reverts.
@@ -77,8 +84,11 @@ const (
 	HostVerifyFileName = "internal-verify.yml"
 	// vault's services.yml, for the lb inventory every feed answer names.
 	HostServicesFileName = "services.yml"
-	// An edge's current ZSK, in BIND's private key format (DNS-M5-04's LoadZsk).
+	// An edge's current ZSK, in BIND's private key format (DNS-M5-04's LoadZsk): since owner decision 809 the
+	// host's signer's alone, and an edge's only where it signs in its own process, as harnesses do.
 	HostZskFileName = "dns-zsk.private"
+	// The edge class's one bearer (§12.8; owner decision 810), which every connect block's dnsedge reads.
+	HostCredentialFileName = "internal-dnsedge.yml"
 )
 
 // smtpedge.yml in config, whose sending addresses _spf.<root> lists and whose
@@ -109,7 +119,7 @@ type HostSettings struct {
 	Dns *dnsservice.DnsSettings
 	// Where the block's secret_files mount: sidecarhost.ScopedVaultHome in a block.
 	SecretDirectory string
-	// edge: its bearer's file in SecretDirectory, internal-<service>.yml.
+	// edge: its bearer's file in SecretDirectory. Empty is the class's, HostCredentialFileName.
 	CredentialFileName string
 	// Core API projection origin for the API role, or DNS feed origin for the edge.
 	ApiUrl string
@@ -117,6 +127,11 @@ type HostSettings struct {
 	SnapshotDirectory string
 	// edge: §19.10's start for a stopped NS, serving nothing until a reload.
 	RequireReload bool
+	// edge: the block's host and block as its reports name them (owner decision 810): its host's name in the lb
+	// inventory, WARP_HOST matched to it, and WARP_BLOCK. Both or neither; with neither the prober knows no host
+	// of its own and posts no report, as an edge did before the reports.
+	Host  string
+	Block string
 	// sidecarhost.Run's: readiness's bounds and the status server's drain. nil: sidecarhost.DefaultRunSettings.
 	Run *sidecarhost.RunSettings
 }
@@ -150,8 +165,17 @@ type HostDeps struct {
 	// api: the lb inventory every feed answer names. nil reads HostServicesFileName from the secret
 	// directory, and a block with no file names none.
 	Interfaces []dnsservice.DnsLbInterface
-	// edge: the ZSK the edge signs with. nil reads HostZskFileName from the secret directory.
+	// edge: the ZSK the edge signs with in its own process, and the signer's: the key it serves. nil: the edge
+	// signs through the host's signer when dns.yml names signer.socket, and else reads HostZskFileName from the
+	// secret directory, as the signer always does.
 	Zsk crypto.Signer
+	// edge: what signs in place of the ZSK, ahead of Zsk and the host's signer: a test's.
+	ZskSigner dnsservice.DnsZskSigner
+	// signer: the socket it serves, already bound, which it takes. nil takes dns.yml's signer.socket over.
+	SignerListener net.Listener
+	// api: where every connect block's report is kept (owner decisions 808, 810). nil is EdgeReports over the
+	// store's Redis where the store is a Store, and none for another store.
+	EdgeReports dnsservice.DnsEdgeReportStore
 	// edge: the bearer its feed and route probes send. nil reads the credential file from the secret
 	// directory; unread when Feed and RouteProbes are both given.
 	Bearer string
@@ -217,7 +241,8 @@ func hostLbInterfaceName(host string, interfaceName string) string {
 }
 
 // The lb inventory's interfaces as a feed answer names them: every edge host's
-// public interfaces, named by hostLbInterfaceName, each a router (DNS-M7-01) when W4
+// public interfaces, named by hostLbInterfaceName, each with its host's inventory
+// name (owner decision 810), each a router (DNS-M7-01) when W4
 // sends its TCP routerPort to mxedge's router, by its own
 // tcp_stream_port_services or else its version's (§19.5). Until W4's M7 half
 // names mxedge no interface is a router, and mx answers no address: the closed
@@ -249,7 +274,8 @@ func hostLbInterfaces(servicesYaml []byte, routerPort int) ([]dnsservice.DnsLbIn
 	interfaces := []dnsservice.DnsLbInterface{}
 	for host, hostInterfaces := range inventory.Interfaces {
 		for _, lbInterface := range hostInterfaces {
-			entry := dnsservice.DnsLbInterface{Name: hostLbInterfaceName(host, lbInterface.Interface)}
+			// the host by its inventory name, which each edge block's report names its own by (owner decision 810)
+			entry := dnsservice.DnsLbInterface{Name: hostLbInterfaceName(host, lbInterface.Interface), Host: host}
 			entry.Router = routerNames[host+"/"+lbInterface.Interface]
 			if lbInterface.Ipv4 != "" {
 				if entry.Ipv4, err = netip.ParseAddr(lbInterface.Ipv4); err != nil {
@@ -314,6 +340,40 @@ func hostKeyWindowRelease(settings *HostSettings, host *sidecar.ServiceHost) (*d
 	return dnsservice.NewKeyWindowRelease(settings.Dns, files, metrics, nil)
 }
 
+// Where the API keeps every connect block's report (owner decisions 808, 810):
+// deps.EdgeReports, else EdgeReports on the Redis of a Store, the {dns}edges
+// family §2.8's dns-1 row names (QD-1474). Another store has none, and the API
+// then keeps no report, names no failed mark and answers GET edges 503.
+func hostApiEdgeReports(store dnsservice.DnsStore, deps *HostDeps) (dnsservice.DnsEdgeReportStore, error) {
+	if deps.EdgeReports != nil {
+		return deps.EdgeReports, nil
+	}
+	pgStore, ok := store.(*Store)
+	if !ok {
+		return nil, nil
+	}
+	redis, ok := pgStore.redis.(EdgeReportsRedis)
+	if !ok {
+		return nil, nil
+	}
+	return NewEdgeReports(redis)
+}
+
+// How the API reads each NS's served serial: deps.SoaReader where a test or a
+// local authority gives one; else every block's behind the NS, from their
+// reports (QD-1458's sixth answer), since an interface splits its sources
+// across connect's blocks; else, with no report store, each NS's SOA over TCP
+// at its glue, as before the reports.
+func hostApiSoaReader(settings *dnsservice.DnsSettings, deps *HostDeps, edgeReports dnsservice.DnsEdgeReportStore, clock sidecar.Clock) dnsservice.DnsSoaReader {
+	switch {
+	case deps.SoaReader != nil:
+		return deps.SoaReader
+	case edgeReports != nil:
+		return dnsservice.NewDnsReportedSoaReader(edgeReports, settings, clock)
+	}
+	return dnsservice.NewDnsTcpSoaReader(hostNsAddresses(settings))
+}
+
 // The API role (see the file header). Returns the block, or a not-ready engine
 // and why when it cannot start.
 func NewApiHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSettings, deps *HostDeps) (engine sidecar.Engine, returnErr error) {
@@ -344,8 +404,15 @@ func NewApiHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSe
 		cleanup = append(cleanup, pgStore.Close)
 	}
 	canaries := NewCanaries()
+	edgeReports, err := hostApiEdgeReports(store, deps)
+	if err != nil {
+		return notReadyEngine{}, err
+	}
 	apiDeps := &dnsservice.DnsApiDeps{
-		SoaReader:      dnsservice.NewDnsTcpSoaReader(hostNsAddresses(settings.Dns)),
+		// every connect block's report (owner decisions 808, 810): the feed's failed marks, GET edges, and
+		// each NS's served serial
+		EdgeReports:    edgeReports,
+		SoaReader:      hostApiSoaReader(settings.Dns, deps, edgeReports, host.ClockOrReal()),
 		Challenges:     NewChallenges(),
 		Canaries:       canaries,
 		ReadyStore:     canaries,
@@ -360,9 +427,6 @@ func NewApiHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSe
 		KeyRecords:     NewKeyRecords(),
 		KeyRecordGate:  deps.KeyRecordGate,
 		RecordGate:     deps.RecordGate,
-	}
-	if deps.SoaReader != nil {
-		apiDeps.SoaReader = deps.SoaReader
 	}
 	if apiDeps.KeyWindow == nil {
 		release, err := hostKeyWindowRelease(settings, host)
@@ -436,37 +500,64 @@ func (self *apiHost) Close() {
 	self.stop()
 }
 
-// The edge role: an edge, its feed loop and its prober as one engine.
+// The edge role: an edge, its feed loop, its prober, the admission connect's WhoDis decoder hands UDP 53's
+// queries to, and its client of the host's signer when it signs through one, as one engine.
 type EdgeHost struct {
-	edge   *dnsservice.DnsEdge
-	loop   *dnsservice.FeedLoop
-	prober *dnsservice.Prober
+	edge      *dnsservice.DnsEdge
+	loop      *dnsservice.FeedLoop
+	prober    *dnsservice.Prober
+	admission *dnsservice.DnsEdgeAdmission
+	// nil where the edge signs in its own process
+	signerClient *dnsservice.DnsSignerClient
 }
 
 var _ sidecar.StreamEngine = (*EdgeHost)(nil)
 
 // The edge role (see the file header). Returns the engine, or a not-ready one
 // and why when a file, a key or an anchor is missing or refused. host's Redis
-// is never read.
+// is never read. What signs is deps.ZskSigner or deps.Zsk where a test gives
+// one, else the host's signer through a DnsSignerClient when dns.yml names
+// signer.socket (owner decision 809), else the ZSK file in secret_files.
 func NewEdgeHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSettings, deps *HostDeps) (sidecar.StreamEngine, error) {
 	if deps == nil {
 		deps = &HostDeps{}
 	}
+	// what started here stops when a later part fails
+	cleanup := []func(){}
+	refuse := func(err error) (sidecar.StreamEngine, error) {
+		for i := len(cleanup) - 1; i >= 0; i-- {
+			cleanup[i]()
+		}
+		return notReadyStreamEngine{}, err
+	}
 	zsk := deps.Zsk
-	if zsk == nil {
+	zskSigner := deps.ZskSigner
+	var signerClient *dnsservice.DnsSignerClient
+	switch {
+	case zskSigner != nil || zsk != nil:
+	case settings.Dns.Signer.Socket != "":
+		// the host's signer holds the key, apart from this process (owner decision 809)
+		client, err := dnsservice.NewDnsSignerClient(ctx, host, settings.Dns, nil)
+		if err != nil {
+			return refuse(fmt.Errorf("dnsedge: signer: %w", err))
+		}
+		cleanup = append(cleanup, client.Close)
+		signerClient = client
+		zskSigner = client
+	default:
 		zskData, err := readHostSecret(settings, HostZskFileName)
 		if err != nil {
-			return notReadyStreamEngine{}, fmt.Errorf("dnsedge: zsk: %w", err)
+			return refuse(fmt.Errorf("dnsedge: zsk: %w", err))
 		}
 		if zsk, err = dnsservice.LoadZsk(zskData); err != nil {
-			return notReadyStreamEngine{}, fmt.Errorf("dnsedge: zsk: %w", err)
+			return refuse(fmt.Errorf("dnsedge: zsk: %w", err))
 		}
 	}
 	anchors := map[string][]*dns.DNSKEY{}
 	for _, root := range settings.Dns.Roots {
 		rootAnchors, err := dnsservice.ParseDnsTrustAnchors(root, settings.Dns.TrustAnchors[root])
 		if err != nil {
-			return notReadyStreamEngine{}, fmt.Errorf("dnsedge: %s's trust anchors: %w", root, err)
+			return refuse(fmt.Errorf("dnsedge: %s's trust anchors: %w", root, err))
 		}
 		anchors[root] = rootAnchors
 	}
@@ -475,24 +566,28 @@ func NewEdgeHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostS
 	if feed == nil || routeProbes == nil {
 		bearer := deps.Bearer
 		if bearer == "" {
-			credentialData, err := readHostSecret(settings, settings.CredentialFileName)
+			credentialFileName := settings.CredentialFileName
+			if credentialFileName == "" {
+				credentialFileName = HostCredentialFileName
+			}
+			credentialData, err := readHostSecret(settings, credentialFileName)
 			if err != nil {
-				return notReadyStreamEngine{}, fmt.Errorf("dnsedge: credential: %w", err)
+				return refuse(fmt.Errorf("dnsedge: credential: %w", err))
 			}
 			if bearer, err = dnsservice.LoadDnsInternalCredential(credentialData); err != nil {
-				return notReadyStreamEngine{}, err
+				return refuse(err)
 			}
 		}
 		client := &http.Client{}
 		var err error
 		if feed == nil {
 			if feed, err = dnsservice.NewDnsFeedHttp(settings.ApiUrl, bearer, client, settings.Dns); err != nil {
-				return notReadyStreamEngine{}, err
+				return refuse(err)
 			}
 		}
 		if routeProbes == nil {
 			if routeProbes, err = dnsservice.NewDnsRouteProbeSinkHttp(settings.ApiUrl, bearer, client, settings.Dns); err != nil {
-				return notReadyStreamEngine{}, err
+				return refuse(err)
 			}
 		}
 	}
@@ -502,31 +597,46 @@ func NewEdgeHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostS
 	}
 	edge, err := dnsservice.NewDnsEdge(ctx, host, settings.Dns, nil)
 	if err != nil {
-		return notReadyStreamEngine{}, err
+		return refuse(err)
 	}
-	prober, err := dnsservice.NewProber(ctx, host, settings.Dns, &dnsservice.ProberDeps{
+	cleanup = append(cleanup, edge.Close)
+	proberDeps := &dnsservice.ProberDeps{
 		Dialer:      dialer,
 		RouteProbes: routeProbes,
-	}, edge.SetHealthySet)
-	if err != nil {
-		edge.Close()
-		return notReadyStreamEngine{}, err
+		Host:        settings.Host,
+		Block:       settings.Block,
 	}
-	loop, err := dnsservice.NewFeedLoop(ctx, host, settings.Dns, &dnsservice.FeedLoopDeps{
+	if settings.Host != "" || settings.Block != "" {
+		proberDeps.Status = dnsservice.NewDnsEdgeStatus(edge, zskSigner)
+	}
+	prober, err := dnsservice.NewProber(ctx, host, settings.Dns, proberDeps, edge.SetHealthySet)
+	if err != nil {
+		return refuse(err)
+	}
+	cleanup = append(cleanup, prober.Close)
+	admission, err := dnsservice.NewDnsEdgeAdmission(ctx, edge, nil)
+	if err != nil {
+		return refuse(err)
+	}
+	cleanup = append(cleanup, admission.Close)
+	loopDeps := &dnsservice.FeedLoopDeps{
 		Feed:              feed,
 		Edge:              edge,
-		Zsk:               zsk,
 		Anchors:           anchors,
 		SnapshotDirectory: settings.SnapshotDirectory,
 		RequireReload:     settings.RequireReload,
 		OnInterfaces:      prober.SetInterfaces,
-	})
-	if err != nil {
-		prober.Close()
-		edge.Close()
-		return notReadyStreamEngine{}, err
 	}
-	return &EdgeHost{edge: edge, loop: loop, prober: prober}, nil
+	if zskSigner != nil {
+		loopDeps.ZskSigner = zskSigner
+	} else {
+		loopDeps.Zsk = zsk
+	}
+	loop, err := dnsservice.NewFeedLoop(ctx, host, settings.Dns, loopDeps)
+	if err != nil {
+		return refuse(err)
+	}
+	return &EdgeHost{edge: edge, loop: loop, prober: prober, admission: admission, signerClient: signerClient}, nil
 }
 
 // Whether the edge serves every root from a checked view.
@@ -545,12 +655,17 @@ func (self *EdgeHost) Drain() {
 	self.edge.Drain()
 }
 
-// Stops the feed first, which writes the local snapshot, then the prober and
-// the edge, which closes every socket.
+// Stops answering the decoder's queries first, then the feed, which writes the
+// local snapshot and lets its directory go, then the prober, the edge, which
+// closes every socket, and the client of the host's signer.
 func (self *EdgeHost) Close() {
+	self.admission.Close()
 	self.loop.Close()
 	self.prober.Close()
 	self.edge.Close()
+	if self.signerClient != nil {
+		self.signerClient.Close()
+	}
 }
 
 // TCP 53, which the host binds.
@@ -562,6 +677,14 @@ func (self *EdgeHost) Serve(listener net.Listener) error {
 // when the edge or conn closes.
 func (self *EdgeHost) ServeUdp(conn net.PacketConn) error {
 	return self.edge.ServePacket(conn)
+}
+
+// The DnsOtherHandler connect's WhoDis decoder takes for conn, the socket it
+// reads UDP 53 from (owner decision 808): each query it hands over is admitted
+// to the edge's bounded workers without waiting, or dropped and counted, and
+// answered to its source on conn.
+func (self *EdgeHost) DnsOtherHandler(conn net.PacketConn) func(query []byte, addr net.Addr) {
+	return self.admission.Handler(conn)
 }
 
 // A stream role that could not start: never ready, and serving nothing.
@@ -650,7 +773,7 @@ func RunHost(ctx context.Context, role string, settings *HostSettings, deps *Hos
 			Listeners: []*sidecarhost.RunListener{{Port: dnsPort, Listener: deps.DnsListener}},
 		}
 		if edgeHost, ok := engine.(*EdgeHost); ok && deps.DnsListener != nil {
-			options.StatusHeaders = edgeHost.rolloutStatusHeaders
+			options.StatusHeaders = edgeHost.RolloutStatusHeaders
 			// a test's bound sockets: UDP served beside the TCP listener it gave, as a block's are
 			conns := []net.PacketConn{}
 			if deps.DnsPacketConn != nil {
@@ -662,7 +785,7 @@ func RunHost(ctx context.Context, role string, settings *HostSettings, deps *Hos
 			deps.DnsPacketConn.Close()
 		}
 		if edgeHost, ok := engine.(*EdgeHost); ok {
-			options.StatusHeaders = edgeHost.rolloutStatusHeaders
+			options.StatusHeaders = edgeHost.RolloutStatusHeaders
 			ipv4, ipv6, hostPort := server.RequireListenIpPort(ports.Dns)
 			var addresses []netip.AddrPort
 			for _, ip := range []string{ipv4, ipv6} {
