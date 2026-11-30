@@ -26,7 +26,7 @@ func TestListTrialStartsForReengagement(t *testing.T) {
 		mailable := func(email string) server.Id {
 			networkId, userId := server.NewId(), server.NewId()
 			server.Tx(ctx, func(tx server.PgTx) {
-				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network (network_id, network_name, admin_user_id) VALUES ($1, $2, $3)`, networkId, "trial-"+networkId.String()[:8], userId))
+				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network (network_id, network_name, admin_user_id) VALUES ($1, $2, $3)`, networkId, "trial-"+networkId.String(), userId))
 				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_user (user_id, user_name, auth_type, user_auth, verified) VALUES ($1, 'trial', 'password', $2, true)`, userId, email))
 			})
 			return networkId
