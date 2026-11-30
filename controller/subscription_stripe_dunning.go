@@ -189,6 +189,10 @@ type stripeDunningSubscription struct {
 	Status   string            `json:"status"`
 	Customer json.RawMessage   `json:"customer"`
 	Metadata map[string]string `json:"metadata"`
+	// unix seconds; 0 for a subscription that never had a trial. Its first
+	// charge after the trial gets the trial's notice
+	// (stripeDunningTrialFirstCharge)
+	TrialEnd int64 `json:"trial_end"`
 }
 
 // Whether Stripe is retrying a failed renewal of the subscription: past_due
@@ -596,6 +600,9 @@ func stripeDunningProcessInvoice(
 		return outcome, nil
 	}
 	outcome.NetworkId = networkId
+	// the first charge after a free trial owes the trial's notice instead of
+	// the renewal's (trial_mail_controller.go; owner 2026-11-30 decision 1)
+	trialFirstCharge := stripeDunningTrialFirstCharge(ctx, invoice, sub, *networkId)
 
 	failure := &model.StripeInvoicePaymentFailure{
 		InvoiceId:        invoiceId,
@@ -653,6 +660,10 @@ func stripeDunningProcessInvoice(
 			return
 		}
 		outcome.HasEmail = true
+		if trialFirstCharge != nil && recorded.NetworkId == *networkId {
+			addAccountMessageInTx(ctx, tx, trialFirstCharge.message(recorded.NetworkId, email, notice, invoice, failure.HostedInvoiceUrl))
+			return
+		}
 		addAccountMessageInTx(ctx, tx, &accountMessage{
 			key:       stripePaymentFailedNoticeKey(invoiceId, notice),
 			networkId: &recorded.NetworkId,
@@ -731,6 +742,19 @@ func stripeWithdrawPaymentFailedNoticesInTx(ctx context.Context, tx server.PgTx,
 		ctx,
 		tx,
 		(&SubscriptionPaymentFailedTemplate{}).Name(),
+		[]string{
+			stripePaymentFailedNoticeKey(invoiceId, stripePaymentFailedNoticeFirst),
+			stripePaymentFailedNoticeKey(invoiceId, stripePaymentFailedNoticeFinal),
+		},
+		now,
+		"withdrawn: the failed invoice is "+reason,
+	)
+	// a trial's first charge owes its notices under the trial's template
+	// (stripeDunningTrialFirstCharge)
+	model.WithdrawAccountMessagesInTx(
+		ctx,
+		tx,
+		(&TrialPaymentFailedTemplate{}).Name(),
 		[]string{
 			stripePaymentFailedNoticeKey(invoiceId, stripePaymentFailedNoticeFirst),
 			stripePaymentFailedNoticeKey(invoiceId, stripePaymentFailedNoticeFinal),

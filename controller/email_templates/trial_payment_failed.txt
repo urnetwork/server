@@ -1,0 +1,18 @@
+{{define "headline"}}{{Upper .Title}}{{end}}
+{{define "why"}}{{.Why}}{{end}}
+{{define "footer_support"}}{{T "layout.support"}}{{end}}
+{{define "footer_privacy"}}{{T "layout.privacy"}}{{end}}
+{{define "footer_operator"}}{{T "layout.operator"}}{{end}}
+{{define "content"}}
+{{T "failed.due" "amount" .Amount}}
+
+{{.Message}}
+
+{{.ButtonLabel}}: {{.ButtonUrl}}
+{{if .HostedInvoiceUrl}}
+{{T "failed.link.update"}}: {{.UpdatePaymentUrl}}
+{{end}}{{if .CryptoLine}}
+{{.CryptoLine}}
+{{end}}
+{{.Note}} {{T "common.questions"}}
+{{end}}

@@ -395,4 +395,7 @@ func runTrialMail(ctx context.Context, cfg model.ReengagementServiceRemindersCon
 			result.TrialEnding++
 		}
 	}
+
+	// the end confirmations (trial_mail_confirmations.go)
+	runTrialConfirmations(ctx, rows, stores, now, send, result)
 }
