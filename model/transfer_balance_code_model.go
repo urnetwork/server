@@ -48,6 +48,10 @@ type RedeemBalanceCodeTransferBalance struct {
 }
 
 type RedeemBalanceCodeError struct {
+	// a stable code for a refusal a client words itself (a discounted gift
+	// pack's: GiftRedeemErrorCodeOwnGift, GiftRedeemErrorCodeWelcomeOffer);
+	// "" for the others, which the message words
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 }
 

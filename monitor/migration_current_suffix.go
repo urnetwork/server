@@ -1126,6 +1126,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// a network's unreleased unique-exit assignments, built online, versioned
 	// by its position
 	[]snMainnetMigrationContract{proxyExitAssignmentNetworkLiveIndexMigrationContract},
+	// discounted gift packs' redeem rule on gift_order, versioned by its
+	// position
+	[]snMainnetMigrationContract{giftDiscountRedeemRuleSchemaMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
