@@ -29,6 +29,13 @@ func TestOnboardingCampaignE3aWaitsForALateOffersLastDay(t *testing.T) {
 			Email: true, TimeZone: "UTC", Path: onboarding.PathA, NextStep: onboarding.StepE3, NextSendAt: &now}) {
 			t.Fatal("campaign fixture missing")
 		}
+		// E3a goes only to a network that connected (owner 2026-11-30: offers
+		// only to connected networks): this one connected on its first day
+		server.Raise(model.AddOnboardingEvent(ctx, &model.OnboardingEvent{
+			NetworkId: networkId,
+			Name:      model.EventConnectDay,
+			At:        createdAt.Add(time.Hour),
+		}))
 		// the offer screen seen two days after sign-up: three days left on day 4
 		offer, created, err := model.IssueOnboardingOffer(ctx, &model.IssueOnboardingOfferArgs{
 			NetworkId: networkId, IssuedBy: model.OnboardingOfferIssuedByInApp, Surface: "final_screen",
