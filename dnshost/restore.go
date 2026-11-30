@@ -92,19 +92,35 @@ func (self *RestoreStore) ListRestoreCustomHosts(ctx context.Context, root strin
 	return
 }
 
-// The restore step over Store and RestoreStore, reading each NS's SOA over TCP
-// at dns.yml's glue, with the custom-host map's half (DNS-M6-07). clock nil is
-// the wall clock.
+// The restore step over Store and RestoreStore, with the custom-host map's half
+// (DNS-M6-07), reading every connect block's served serial from the reports the
+// blocks post (owner decision 808; QD-1458's sixth answer) on the same Redis as
+// store: each NS answers only while every block behind it is fresh, at the least
+// of their serials, and the restore lands above every block's. An SOA read at
+// an NS's glue saw one block a read and needed TCP 53, which the edges' front
+// does not yet carry, so the step reads none. A store that is no Store, or whose
+// Redis keeps no hash, has no reports: every NS reads as not answering and the
+// step waits, the closed direction. clock nil is the wall clock.
 func NewRestoreStep(store dnsservice.DnsStore, settings *dnsservice.DnsSettings, clock sidecar.Clock, log sidecar.Logger) (*dnsservice.RestoreStep, error) {
 	if store == nil {
 		return nil, errors.New("dns restore: no store")
 	}
-	return dnsservice.NewRestoreStep(settings, &dnsservice.RestoreStepDeps{
+	deps := &dnsservice.RestoreStepDeps{
 		Store:          store,
 		Restore:        &RestoreStore{},
-		SoaReader:      dnsservice.NewDnsTcpSoaReader(hostNsAddresses(settings)),
 		CustomHostMaps: &RestoreStore{},
 		Clock:          clock,
 		Log:            log,
-	})
+	}
+	if pgStore, ok := store.(*Store); ok {
+		if redis, ok := pgStore.redis.(EdgeReportsRedis); ok {
+			reports, err := NewEdgeReports(redis)
+			if err != nil {
+				return nil, err
+			}
+			deps.EdgeReports = reports
+			deps.SoaReader = dnsservice.NewDnsReportedSoaReader(reports, settings, clock)
+		}
+	}
+	return dnsservice.NewRestoreStep(settings, deps)
 }

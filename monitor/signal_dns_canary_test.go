@@ -698,3 +698,161 @@ func TestDnsCanaryRequiresRootsAndBothNameservers(t *testing.T) {
 		}
 	}
 }
+
+// A listing the site copy reads, one minute's at a time, or an error.
+type dnsEdgeTestListing struct {
+	answer *dnsservice.DnsEdgesAnswer
+	err    error
+	reads  int
+}
+
+// The minute's answer, or the error, counting the read.
+func (self *dnsEdgeTestListing) edges(ctx context.Context, root string) (*dnsservice.DnsEdgesAnswer, error) {
+	self.reads += 1
+	if self.err != nil {
+		return nil, self.err
+	}
+	return self.answer, nil
+}
+
+// The findings of class, by target, sorted.
+func dnsCanaryTestTargets(findings []finding, class string) []string {
+	targets := []string{}
+	for _, finding := range findings {
+		if finding.class == class {
+			targets = append(targets, finding.target)
+		}
+	}
+	slices.Sort(targets)
+	return targets
+}
+
+// §12.6's lag check over every block's report: a silent block and a host whose fresh blocks say its signer is
+// down warn from the first minute, and from the second, once a serial a minute old is known, a block below it
+// warns too; each warns at the warn tier after 10 minutes.
+func TestDnsCanaryWarnsOfALaggingOrSilentBlockAndADownSigner(t *testing.T) {
+	check, _ := newDnsCanaryTestCheck(t, dnsservice.DnsCanarySourceSite)
+	listing := &dnsEdgeTestListing{}
+	check.edgeListing = listing.edges
+	check.edgeSerials = newDnsEdgeSerialHistory()
+	listing.answer = &dnsservice.DnsEdgesAnswer{Format: dnsservice.DnsFormat, Root: dnsCanaryTestRoot, Serial: 50, Edges: []dnsservice.DnsEdgeListing{
+		{Host: "edge-a", Block: "g1", ServedSerial: 50, SignerUp: true, Fresh: true},
+		{Host: "edge-a", Block: "g2", ServedSerial: 40, SignerUp: true, Fresh: true},
+		{Host: "edge-b", Block: "g1", ServedSerial: 50, SignerUp: false, Fresh: false, ReportTime: dnsCanaryTestNow.Add(-time.Hour)},
+		{Host: "edge-c", Block: "g1", ServedSerial: 50, SignerUp: false, Fresh: true},
+		{Host: "edge-c", Block: "g2", ServedSerial: 50, SignerUp: false, Fresh: true},
+	}}
+	findings := check.run(t.Context(), dnsCanaryTestNow)
+	if got := dnsCanaryTestTargets(findings, dnsCanaryClassEdgeLag); !slices.Equal(got, []string{"edge-b/g1 " + dnsCanaryTestRoot}) {
+		t.Errorf("the first minute's lag %v", got)
+	}
+	// a silent block's signer is not known, so edge-b holds no signer warn
+	if got := dnsCanaryTestTargets(findings, dnsCanaryClassSignerDown); !slices.Equal(got, []string{"edge-c " + dnsCanaryTestRoot}) {
+		t.Errorf("the first minute's signers %v", got)
+	}
+	for _, finding := range findings {
+		if (finding.class == dnsCanaryClassEdgeLag || finding.class == dnsCanaryClassSignerDown) && (finding.tier != tierWarn || finding.sustain != 10 || finding.unobservable) {
+			t.Errorf("%s at %s: tier %s, sustain %d", finding.class, finding.target, finding.tier, finding.sustain)
+		}
+	}
+	listing.answer.Serial = 55
+	listing.answer.Edges[0].ServedSerial = 55
+	findings = check.run(t.Context(), dnsCanaryTestNow.Add(time.Minute))
+	if got := dnsCanaryTestTargets(findings, dnsCanaryClassEdgeLag); !slices.Equal(got, []string{"edge-a/g2 " + dnsCanaryTestRoot, "edge-b/g1 " + dnsCanaryTestRoot}) {
+		t.Errorf("the second minute's lag %v", got)
+	}
+	// every block at the serial of a minute before, and fresh: nothing
+	for index := range listing.answer.Edges {
+		listing.answer.Edges[index] = dnsservice.DnsEdgeListing{Host: listing.answer.Edges[index].Host, Block: listing.answer.Edges[index].Block, ServedSerial: 55, SignerUp: true, Fresh: true}
+	}
+	findings = check.run(t.Context(), dnsCanaryTestNow.Add(2*time.Minute))
+	if got := append(dnsCanaryTestTargets(findings, dnsCanaryClassEdgeLag), dnsCanaryTestTargets(findings, dnsCanaryClassSignerDown)...); len(got) != 0 {
+		t.Errorf("a clean fleet: %v", got)
+	}
+}
+
+// A listing that does not read is a check that could not run, which holds every incident open.
+func TestDnsCanaryHoldsIncidentsOpenWhenTheListingDoesNotRead(t *testing.T) {
+	check, _ := newDnsCanaryTestCheck(t, dnsservice.DnsCanarySourceSite)
+	listing := &dnsEdgeTestListing{err: errors.New("/dns/internal/edges answered 503")}
+	check.edgeListing = listing.edges
+	check.edgeSerials = newDnsEdgeSerialHistory()
+	findings := check.run(t.Context(), dnsCanaryTestNow)
+	if got := dnsCanaryTestClasses(findings); !slices.Equal(got, []string{dnsCanaryClassUnobservable}) || !findings[0].unobservable {
+		t.Fatalf("classes %v", got)
+	}
+}
+
+// The site's scheduled copy alone reads the listing: not the outside copy, and not a bare probe, as check-burn's.
+func TestDnsCanaryReadsTheListingInTheSiteScheduledCopyAlone(t *testing.T) {
+	var pathsLock sync.Mutex
+	paths := []string{}
+	block := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		pathsLock.Lock()
+		paths = append(paths, request.URL.Path)
+		pathsLock.Unlock()
+		writer.Header().Set("Content-Type", "application/json")
+		writer.Write([]byte(`{"serial":1,"ns":["ns1","ns2"],"edges":[]}`))
+	}))
+	defer block.Close()
+	edgesRead := func(source string, probe dnsCanaryProbe) bool {
+		check, _ := newDnsCanaryTestCheck(t, source)
+		settings := check.settings
+		settings.ApiUrl = block.URL
+		// no NS address and no resolver, so nothing is dialed
+		settings.NsAddresses = map[string][]netip.AddrPort{}
+		settings.PublicResolvers = nil
+		pathsLock.Lock()
+		paths = nil
+		pathsLock.Unlock()
+		env := &probeEnv{cfg: &monitorConfig{dnsCanary: settings, stateDir: t.TempDir()}, now: func() time.Time { return dnsCanaryTestNow }}
+		if _, err := probe.check(t.Context(), env); err != nil {
+			t.Fatal(err)
+		}
+		pathsLock.Lock()
+		defer pathsLock.Unlock()
+		return slices.Contains(paths, dnsservice.DnsEdgesPath)
+	}
+	scheduled := func() dnsCanaryProbe {
+		return dnsCanaryProbe{clean: newDnsCanaryCleanCounter(), edgeSerials: newDnsEdgeSerialHistory()}
+	}
+	if !edgesRead(dnsservice.DnsCanarySourceSite, scheduled()) {
+		t.Error("the site's scheduled copy read no listing")
+	}
+	if edgesRead(dnsservice.DnsCanarySourceOutside, scheduled()) {
+		t.Error("the outside copy read the listing")
+	}
+	if edgesRead(dnsservice.DnsCanarySourceSite, dnsCanaryProbe{}) {
+		t.Error("a bare probe read the listing")
+	}
+	if probe, ok := NewDnsCanarySignal().(*signalAdapter).probe.(dnsCanaryProbe); !ok || probe.edgeSerials == nil {
+		t.Error("the registered signal's probe keeps no serials")
+	}
+}
+
+// The serial a block is held to is the root's at the newest read a minute old or older; a monitor's first
+// minute, and a read under a minute after it, judge none; a clock that went back forgets reads after it.
+func TestDnsEdgeSerialHistoryAnswersTheSerialAMinuteBefore(t *testing.T) {
+	history := newDnsEdgeSerialHistory()
+	at := func(offset time.Duration, serial uint64) (uint64, bool) {
+		return history.record(dnsCanaryTestRoot, dnsCanaryTestNow.Add(offset), serial, time.Minute)
+	}
+	if _, judged := at(0, 10); judged {
+		t.Error("the first read judged")
+	}
+	if _, judged := at(30*time.Second, 11); judged {
+		t.Error("a read half a minute on judged")
+	}
+	if serial, judged := at(time.Minute, 12); !judged || serial != 10 {
+		t.Errorf("a minute on: %d %v", serial, judged)
+	}
+	if serial, judged := at(2*time.Minute, 14); !judged || serial != 12 {
+		t.Errorf("two minutes on: %d %v", serial, judged)
+	}
+	if _, judged := at(10*time.Second, 9); judged {
+		t.Error("a clock gone back judged by reads after it")
+	}
+	if serial, judged := history.record("other.example.", dnsCanaryTestNow.Add(5*time.Minute), 3, time.Minute); judged {
+		t.Errorf("another root judged by this one's reads: %d", serial)
+	}
+}

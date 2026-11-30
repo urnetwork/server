@@ -69,6 +69,7 @@ func Suites() []*Suite {
 		{Name: "RunDnsStoreSuite", Package: "dnshost", Test: "TestStoreRunsTheDnsStoreSuite"},
 		{Name: "RunDnsRestoreStoreSuite", Package: "dnshost", Test: "TestRestoreStoreRunsItsSuite"},
 		{Name: "RunDnsCustomHostMapStoreSuite", Package: "dnshost", Test: "TestCustomHostMapsRunsItsSuite"},
+		{Name: "RunDnsEdgeReportStoreSuite", Package: "dnshost", Test: "TestEdgeReportsRunsItsSuite"},
 		{Name: "RunCertsStoreSuite", WaitsOn: "TLS-M5-16"},
 		{Name: "RunTlsEdgeStoreSuite", Package: "model", Test: "TestTlsEdgeStorePassesItsSuite"},
 		{Name: "RunMxEdgeStoreSuite", Package: "model", Test: "TestMxEdgeStorePassesTheSuite"},

@@ -441,11 +441,13 @@ func DnsRootRecords(root string, settings *dnsservice.DnsSettings) ([]dnsservice
 				ipv6s = append(ipv6s, address.String())
 			}
 		}
+		// ns_host, not the NS set's ns, so a resolver that took a replaced NS's address from the zone moves
+		// within the hour (owner decision 810)
 		if 0 < len(ipv4s) {
-			sets = append(sets, dnsservice.DnsRecordSet{Owner: ns + "." + root, Type: dns.TypeA, Ttl: ttl.Ns, Kind: dnsservice.DnsRecordKindSystem, Rdata: ipv4s})
+			sets = append(sets, dnsservice.DnsRecordSet{Owner: ns + "." + root, Type: dns.TypeA, Ttl: ttl.NsHost, Kind: dnsservice.DnsRecordKindSystem, Rdata: ipv4s})
 		}
 		if 0 < len(ipv6s) {
-			sets = append(sets, dnsservice.DnsRecordSet{Owner: ns + "." + root, Type: dns.TypeAAAA, Ttl: ttl.Ns, Kind: dnsservice.DnsRecordKindSystem, Rdata: ipv6s})
+			sets = append(sets, dnsservice.DnsRecordSet{Owner: ns + "." + root, Type: dns.TypeAAAA, Ttl: ttl.NsHost, Kind: dnsservice.DnsRecordKindSystem, Rdata: ipv6s})
 		}
 	}
 	for index := range sets {

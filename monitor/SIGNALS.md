@@ -49088,7 +49088,15 @@ Each minute, for each root:
   keeps it, and `monitor check-burn`'s one-shot run counts toward neither.
   `urnetwork_dns_canary_clean_days{source,root}` is its whole days and
   `urnetwork_dns_ds_ready{source,root}` turns 1 only at 30: the DS goes to
-  the registrar after that, by hand, and then into dns.yml's `ds_published`.
+  the registrar after that, by hand, and then into dns.yml's `ds_published`;
+- the site's scheduled copy also reads every connect block's report through
+  `GET /dns/internal/edges` (owner decisions 808 to 810): a block below the
+  serial the root had 60 s earlier (R-DNS-7), or silent past the API's
+  `edge_report_fresh_s`, and a host whose fresh blocks say its signer is down,
+  each warn after 10 minutes, since that edge could not take an NS. The copy
+  keeps each root's serial from the minutes before in memory, so its first
+  minute judges silence and signers alone; `monitor check-burn`'s one-shot run
+  reads no listing.
 
 Classes:
 
@@ -49109,9 +49117,15 @@ Classes:
   left; a ceremony's windows are due (DNS-M5-19).
 - `dns-canary-propagation` **WARN**, sustained 5 minutes: a public resolver
   lacks a fresh canary, or, once the DS is out, answers it without AD.
+- `dns-edge-lag` **WARN**, sustained 10 minutes: a connect block's dnsedge,
+  named `<host>/<block>`, serves below the serial the root had a minute
+  earlier, or reports nothing; §12.6's runbook.
+- `dns-signer-down` **WARN**, sustained 10 minutes: an edge host's dnssigner is
+  down, as its blocks report: they answer from cached signatures and SERVFAIL
+  past them (owner decision 809); restart the signer.
 - `dns-canary-unobservable` (visibility): the check could not run, for no
-  trust anchor, no validator, or a write or report the block refused; while it
-  lasts no other dns-canary incident clears. With no `dns_canary` block the
+  trust anchor, no validator, or a write, a report or the blocks' listing the
+  block refused; while it lasts no other dns-canary incident clears. With no `dns_canary` block the
   canary reports itself configured off.
 
 ## 29. Sidecar storage — §19.6's file clusters, §11.13's write budget, D-OPS-18's dump
