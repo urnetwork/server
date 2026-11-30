@@ -309,6 +309,33 @@ func (self *stripeCardCheckFake) writes() (updates []string, detached []string, 
 	return slices.Clone(self.updates), slices.Clone(self.detached), slices.Clone(self.canceled)
 }
 
+// The country a card was issued in.
+func (self *stripeCardCheckFake) setCardCountry(paymentMethodId string, country string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	card, _ := self.paymentMethods[paymentMethodId]["card"].(map[string]any)
+	card["country"] = country
+}
+
+// The subscription's one item: a yearly price of unitAmount in currency's
+// smallest unit.
+func (self *stripeCardCheckFake) setSubscriptionItem(subscriptionId string, itemId string, priceId string, unitAmount int64, currency string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.subscriptions[subscriptionId]["items"] = map[string]any{"object": "list", "data": []any{map[string]any{
+		"id":     itemId,
+		"object": "subscription_item",
+		"price": map[string]any{
+			"id":          priceId,
+			"object":      "price",
+			"active":      true,
+			"unit_amount": unitAmount,
+			"currency":    currency,
+			"recurring":   map[string]any{"interval": "year"},
+		},
+	}}}
+}
+
 // What the card's authorization answers (see authorizationAnswers).
 func (self *stripeCardCheckFake) answerAuthorization(paymentMethodId string, answer string) {
 	self.stateLock.Lock()
@@ -546,6 +573,18 @@ func (self *stripeCardCheckFake) serve(w http.ResponseWriter, r *http.Request) {
 			self.canceled = append(self.canceled, id)
 		}
 		answer(self.subscriptionObject(sub, expand))
+
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/prices":
+		// a tier's price by its lookup key (StripePriceIdForTier): found
+		data := []any{}
+		for key, values := range r.Form {
+			if strings.HasPrefix(key, "lookup_keys") {
+				for _, value := range values {
+					data = append(data, map[string]any{"id": "price_" + value, "object": "price", "active": true, "lookup_key": value})
+				}
+			}
+		}
+		answer(map[string]any{"object": "list", "data": data, "has_more": false, "url": "/v1/prices"})
 
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices":
 		answer(map[string]any{"object": "list", "data": self.listInvoices, "has_more": false})

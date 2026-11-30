@@ -127,6 +127,11 @@ var accountMessageTemplates = map[string]func() Template{
 	(&TrialEndingTemplate{}).Name(): func() Template {
 		return &TrialEndingTemplate{}
 	},
+	// a Stripe trial whose price a new card moved after its reminder went out
+	// (subscription_stripe_trial_tier.go)
+	(&TrialPriceChangedTemplate{}).Name(): func() Template {
+		return &TrialPriceChangedTemplate{}
+	},
 	// a gift year ends in 14 days (email only; the mail policy decides who)
 	(&GiftEndingTemplate{}).Name(): func() Template {
 		return &GiftEndingTemplate{}

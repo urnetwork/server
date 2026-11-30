@@ -118,6 +118,8 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Store: model.OnboardingStoreApple}, true},
 		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Store: model.OnboardingStorePlay}, true},
 		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Store: model.OnboardingStoreStripe}, true},
+		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(3 * 24 * time.Hour), Store: model.OnboardingStoreStripe, SubscriptionId: "sub_sample", Price: "$39.99"}, true},
+		{&TrialPriceChangedTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Price: "$39.99"}, false},
 		// email only: the task queues it to email logins (every language is
 		// in TestGiftEndingTemplateText)
 		{&GiftEndingTemplate{EndTime: server.NowUtc().Add(14 * 24 * time.Hour), Lang: "en", TimeZone: "America/Chicago"}, false},

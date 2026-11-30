@@ -1293,6 +1293,8 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 		inTrial := sub.Status == stripe.SubscriptionStatusTrialing && 0 < sub.TrialEnd && now.Before(time.Unix(sub.TrialEnd, 0))
 
 		metadata := map[string]string{}
+		// the sheet's card, once it passed the card check
+		var sheetCard *stripe.PaymentMethod
 		if pending && sub.Status == stripe.SubscriptionStatusTrialing {
 			// a payment sheet's trial: the card on its own subscription is
 			// checked before the sheet is attached and the trial credited
@@ -1345,10 +1347,44 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 				// with the attach
 				metadata[stripeMetadataCardCheck] = ""
 			}
+			sheetCard = card
 		}
 
 		var items []*stripe.SubscriptionItemsParams
-		if code != "" && plan != "" && (inTrial || pending) {
+		// the card a trial's tier was locked to by this call, when it moved the
+		// tier after an earlier lock
+		movedAfterLockCard := ""
+		if sub.Status == stripe.SubscriptionStatusTrialing && plan != "" && (inTrial || pending) {
+			// a trial's tier is decided by its card when it starts, and moves
+			// only for a new card (subscription_stripe_trial_tier.go): never
+			// for an address or a re-sent event
+			card := sheetCard
+			if card == nil && !pending {
+				read, err := stripeSubscriptionCard(sub, true)
+				if err != nil {
+					glog.Errorf("[stripe]trial tier: %s\n", err)
+				}
+				card = read
+			}
+			decision := decideStripeTrialTier(sub.Metadata, card, pending)
+			if update := stripeTrialTierUpdate(sub, decision); update != nil {
+				for key, value := range update.Metadata {
+					metadata[key] = value
+				}
+				items = update.Items
+				if items != nil {
+					glog.Infof(
+						"[stripe]subscription %s for network %s moves from tier %s to %s (the trial's card, signals %v) before the trial ends\n",
+						sub.ID, networkId, currentTier, decision.Tier.Name, decision.Evidence.Signals,
+					)
+					if decision.MovedAfterLock {
+						movedAfterLockCard = decision.Lock
+					}
+				}
+			}
+		} else if code != "" && plan != "" && pending {
+			// a payment sheet's first period outside a trial (the monthly
+			// plan): priced by the billing country as before
 			tier, evidence := stripeFinalizedPriceTier(sub.Metadata, code)
 			if tier.Name != currentTier {
 				priceId, err := StripePriceIdForTier(tier, plan)
@@ -1385,6 +1421,10 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 		if err != nil {
 			glog.Errorf("[stripe]could not update subscription %s: %s\n", sub.ID, err)
 			continue
+		}
+		if movedAfterLockCard != "" {
+			// a new card moved a locked trial's price: told before any charge
+			stripeNoticeTrialPriceChanged(clientSession.Ctx, *networkId, updated, movedAfterLockCard)
 		}
 		if pending && metadata[stripeMetadataPaymentSheet] == stripePaymentSheetAttached {
 			result.Attached[sub.ID] = true

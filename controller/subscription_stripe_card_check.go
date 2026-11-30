@@ -398,7 +398,10 @@ const stripeInvoiceBillingReasonSubscriptionCreate = "subscription_create"
 //	                                                         nothing)
 //	a card its bank declined when authorized            -> refused now
 //	a card its bank approved, or that could not be
-//	authorized                                          -> credit
+//	authorized                                          -> credit, priced at
+//	                                                         the tier the card
+//	                                                         decides (subscription_
+//	                                                         stripe_trial_tier.go)
 //
 // An error means the trial could not be judged: credit nothing now and try
 // again. A refused decision with an error is still a refusal. stripe.Key must
@@ -458,10 +461,13 @@ func stripeInvoiceTrialCardGate(
 		// a dry run authorizes nothing
 		return stripeTrialCardCredit, nil
 	}
-	if !stripeTrialCardDeclined(sub, card, stripeCardCheckFlow(sub)) {
-		return stripeTrialCardCredit, nil
+	if stripeTrialCardDeclined(sub, card, stripeCardCheckFlow(sub)) {
+		return stripeTrialCardRefused, stripeRefuseTrialCard(sub, card, stripeCardCheckDeclined)
 	}
-	return stripeTrialCardRefused, stripeRefuseTrialCard(sub, card, stripeCardCheckDeclined)
+	// the card passed: it decides the trial's price tier before the trial is
+	// credited (subscription_stripe_trial_tier.go)
+	stripeLockCheckoutTrialTier(sub, card)
+	return stripeTrialCardCredit, nil
 }
 
 // stripeReconcileTrialInvoiceMaxAge is how long after its creation the hourly
