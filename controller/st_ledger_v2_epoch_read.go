@@ -100,13 +100,22 @@ var stLedgerV2EpochReadSettings = DefaultStLedgerV2EpochReadSettings
 // The clock the precompute ages slices by: a seam the tests replace.
 var stLedgerV2EpochReadNow = server.NowUtc
 
-// The slicing of a root's epoch reads: the settings' slices, with checkpoints
-// in the ledger object store under the configured pool.
-func stLedgerV2BuildSlicing() model.StEpochUsageSlices {
+// The slicing of a root's read of an epoch: the settings' slices, with
+// checkpoints in the ledger object store under the configured pool, saved only
+// through slices that ended PrecomputeLag ago, so that a checkpoint holds only
+// final slices. An epoch with a pending rebuild request reads under that
+// request (stLedgerV2CheckpointScope), so the rebuild reads the epoch again
+// from v1's inputs (§6.4) and never resumes what an earlier build read.
+func stLedgerV2BuildSlicing(ctx context.Context, epoch uint64) model.StEpochUsageSlices {
 	settings := stLedgerV2EpochReadSettings()
 	slicing := model.StEpochUsageSlices{Span: settings.ReadSliceSpan, Attempts: settings.ReadSliceAttempts, RetryDelay: settings.ReadSliceRetryDelay}
 	if cfg := stConfig(); cfg != nil {
-		slicing.Checkpoints = &model.StEpochUsageCheckpoints{Store: stLedgerV2CheckpointStore{}, Scope: stLedgerV2CheckpointScope(cfg), SaveEvery: settings.CheckpointEvery}
+		scope := stLedgerV2CheckpointScope(cfg)
+		if rows := model.GetStLedgerV2EpochRows(ctx, cfg.DeploymentKey(), cfg.NoId, epoch, epoch)[epoch]; rows != nil && rows.RebuildRequestedBy != "" {
+			scope = fmt.Sprintf("%s|rebuild of the rows of %s requested by %s", scope, rows.CreateTime.UTC().Format(time.RFC3339Nano), rows.RebuildRequestedBy)
+		}
+		slicing.Checkpoints = &model.StEpochUsageCheckpoints{Store: stLedgerV2CheckpointStore{}, Scope: scope, SaveEvery: settings.CheckpointEvery,
+			SaveThrough: stLedgerV2EpochReadNow().Add(-settings.PrecomputeLag)}
 	}
 	return slicing
 }
@@ -428,7 +437,7 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	if plan == nil {
 		return idle(model.StPublishStatusSkipped, fmt.Sprintf("epoch %d is not read ahead now", epoch))
 	}
-	slicing := stLedgerV2BuildSlicing()
+	slicing := stLedgerV2BuildSlicing(ctx, epoch)
 	epochState := "running"
 	if plan.endTime != nil {
 		epochState = "ended"

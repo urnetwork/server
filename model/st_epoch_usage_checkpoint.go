@@ -98,6 +98,12 @@ type StEpochUsageCheckpoints struct {
 	// stops, finished or not, saves what it read since its last save.
 	// Non-positive saves after every slice.
 	SaveEvery time.Duration
+	// SaveThrough, when set, bounds what is saved to the running totals
+	// through slices that ended at or before it: its owner keeps it at least
+	// the precompute lag behind now, past every close time that can still be
+	// stamped, so a checkpoint holds only final slices. The read reads on, and
+	// the next read reads again what this one did not save.
+	SaveThrough time.Time
 }
 
 // Durable checkpoints of epoch usage reads, by key. Checkpoints are written
@@ -259,8 +265,13 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 	var store StEpochUsageCheckpointStore
 	var scope string
 	var saveEvery time.Duration
+	var saveThrough time.Time
 	if checkpoints := slicing.Checkpoints; checkpoints != nil {
-		store, scope, saveEvery = checkpoints.Store, checkpoints.Scope, checkpoints.SaveEvery
+		store, scope, saveEvery, saveThrough = checkpoints.Store, checkpoints.Scope, checkpoints.SaveEvery, checkpoints.SaveThrough
+	}
+	// whether the totals through a slice end may be saved
+	savable := func(through time.Time) bool {
+		return saveThrough.IsZero() || !saveThrough.Before(through)
 	}
 	fingerprint := stEpochUsageFingerprint(spec, scope, earningStart, span, plain)
 	key := stEpochUsageCheckpointKey(spec.Epoch, fingerprint)
@@ -315,7 +326,7 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 
 	saved, lastSave, refused := checkpoint.through, time.Now(), false
 	save := func(saveCtx context.Context) {
-		if store == nil || refused || !saved.Before(checkpoint.through) {
+		if store == nil || refused || !saved.Before(checkpoint.through) || !savable(checkpoint.through) {
 			return
 		}
 		data, err := encodeStEpochUsageCheckpoint(checkpoint)
@@ -334,11 +345,8 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 		save(saveCtx)
 	}()
 
-	for checkpoint.through.Before(target) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		sliceStart := checkpoint.through
+	// the end of the slice that starts at sliceStart
+	nextEnd := func(sliceStart time.Time) time.Time {
 		sliceEnd := stEpochUsageGridFloor(earningStart, span, sliceStart).Add(span)
 		if cut != nil && sliceStart.Before(*cut) && cut.Before(sliceEnd) {
 			sliceEnd = *cut
@@ -346,6 +354,14 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 		if target.Before(sliceEnd) {
 			sliceEnd = target
 		}
+		return sliceEnd
+	}
+	for checkpoint.through.Before(target) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		sliceStart := checkpoint.through
+		sliceEnd := nextEnd(sliceStart)
 		reader, rows, err := readStEpochUsageCheckpointSlice(ctx, spec.Epoch, newReader, sliceStart, sliceEnd, slicing)
 		if err != nil {
 			return nil, err
@@ -363,7 +379,9 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 		if cut != nil && sliceEnd.Equal(*cut) {
 			checkpoint.hasBefore, checkpoint.before = true, stEpochUsageClone(checkpoint.usage.clientIdUsages)
 		}
-		if checkpoint.through.Before(target) && (saveEvery <= 0 || saveEvery <= time.Since(lastSave)) {
+		// the last savable totals are saved before the read passes the bound
+		lastSavable := savable(checkpoint.through) && checkpoint.through.Before(target) && !savable(nextEnd(checkpoint.through))
+		if checkpoint.through.Before(target) && (saveEvery <= 0 || saveEvery <= time.Since(lastSave) || lastSavable) {
 			save(ctx)
 		}
 	}

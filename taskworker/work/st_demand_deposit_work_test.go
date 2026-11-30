@@ -228,7 +228,9 @@ func TestStLedgerV2UsageFailureLeavesTheSyncTurn(t *testing.T) {
 		if got := pendingStArgs(tb, ctx, task.NewTaskTarget(StLedgerV2Step).TargetFunctionName()); len(got) != 1 || got[0] != "epoch 6 attempt 0" {
 			tb.Fatalf("v2 steps %v", got)
 		}
-		if got := pendingStArgs(tb, ctx, task.NewTaskTarget(StLedgerV2UsageStep).TargetFunctionName()); len(got) != 0 {
+		// the usage precompute is planned on its own (scheduleStLedgerV2PrecomputeSteps),
+		// so the usage statement sync's failure leaves the running epoch's
+		if got := pendingStArgs(tb, ctx, task.NewTaskTarget(StLedgerV2UsageStep).TargetFunctionName()); !slices.Equal(got, []string{controller.StLedgerV2UsageStepPrecompute + " 7 attempt 0"}) {
 			tb.Fatalf("usage steps %v", got)
 		}
 		if got := pendingStArgs(tb, ctx, task.NewTaskTarget(StDeposit).TargetFunctionName()); len(got) != 1 || got[0] != "7 attempt 0" {
@@ -272,7 +274,9 @@ func TestStSyncChainSchedulesTheUsageStep(t *testing.T) {
 		stDemandSeedSyncTurn(ctx, key)
 		runProjectionAuditTask(tb, owner, newAsyncMaintenanceCase(StSyncChain, StSyncChainPost, &StSyncChainArgs{DeploymentKey: string(key)}), true)
 		function := task.NewTaskTarget(StLedgerV2UsageStep).TargetFunctionName()
-		want := []string{controller.StLedgerV2UsageStepExtenderCensus + " 6 attempt 0", controller.StLedgerV2UsageStepUsers + " 6 attempt 0"}
+		// and the running epoch's usage precompute; epoch 6's open commit window
+		// leaves epoch 6 to its root's build (controller st_ledger_v2_epoch_read.go)
+		want := []string{controller.StLedgerV2UsageStepExtenderCensus + " 6 attempt 0", controller.StLedgerV2UsageStepPrecompute + " 7 attempt 0", controller.StLedgerV2UsageStepUsers + " 6 attempt 0"}
 		if got := pendingStArgs(tb, ctx, function); !slices.Equal(got, want) {
 			tb.Fatalf("usage steps %v, want %v", got, want)
 		}
