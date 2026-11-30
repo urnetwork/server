@@ -140,6 +140,10 @@ func TestStLedgerV2EpochBuildResumesInsideItsCommitWindow(t *testing.T) {
 		// five-minute slices, each read once: 20 minutes of the step's
 		// clock a slice, 80 an epoch
 		withLedgerV2EpochReadSettings(t, &StLedgerV2EpochReadSettings{ReadSliceSpan: 5 * time.Minute, ReadSliceAttempts: 1})
+		// the window opens at epoch 2's end; nothing it reads closes later
+		previousNow := stLedgerV2EpochReadNow
+		stLedgerV2EpochReadNow = func() time.Time { return ledgerV2BuildAuthority(2).EndTime }
+		t.Cleanup(func() { stLedgerV2EpochReadNow = previousNow })
 		clock := &ledgerV2StepClock{rate: 4}
 		t.Cleanup(model.Testing_SetStEpochUsageWindowHook(clock.charge))
 		for _, bound := range []time.Duration{2 * time.Hour, 80 * time.Minute} {
@@ -255,6 +259,59 @@ func TestStLedgerV2PrecomputeLeavesTheBuildTheLastSlices(t *testing.T) {
 		}
 		if !ledgerV2SameBuild(build, reference) {
 			t.Fatal("the build after the precompute differs from the build in one snapshot")
+		}
+	})
+}
+
+// A rebuild request (StLedgerV2RebuildEpoch) reads its epoch again from v1's
+// inputs, never resuming what the first build saved: a contract written into
+// the window after the first build (a test's write only) is in the rebuilt
+// rows. Without the request, a second read of the same window resumes the
+// checkpoint and reads no slice.
+func TestStLedgerV2RebuildReadsTheEpochAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newLedgerV2BuildFixture(t)
+		chain := newFakeLedgerV2Chain(&[]string{})
+		SetStLedgerV2Client(chain)
+		t.Cleanup(func() { SetStLedgerV2Client(nil) })
+		withLedgerV2EpochReadSettings(t, &StLedgerV2EpochReadSettings{ReadSliceSpan: 5 * time.Minute, ReadSliceAttempts: 1})
+		previousNow := stLedgerV2EpochReadNow
+		stLedgerV2EpochReadNow = func() time.Time { return ledgerV2BuildAuthority(3).EndTime }
+		t.Cleanup(func() { stLedgerV2EpochReadNow = previousNow })
+		slicesRead := 0
+		t.Cleanup(model.Testing_SetStEpochUsageSliceHook(func(sliceStart time.Time, attempt int, read bool) error {
+			if !read {
+				slicesRead++
+			}
+			return nil
+		}))
+		p := f.providers()
+		one := ledgerV2BuildAuthority(1)
+		f.contract(one.StartTime, ledgerV2BuildUsage{p.own, p.networks[0], 100})
+		input := func(funding uint64) *StLedgerV2BuildInput {
+			return &StLedgerV2BuildInput{NoId: 1, Epoch: 1, Epochs: []*StLedgerV2CoveredEpoch{ledgerV2Covered(1, funding, nil)}}
+		}
+		build, err := stLedgerV2Builder{}.Build(f.ctx, input(10))
+		if err != nil || slicesRead != 4 {
+			t.Fatalf("the first build: %v, %d slices", err, slicesRead)
+		}
+		f.publish(input(10), build, 0)
+
+		f.contract(one.StartTime.Add(time.Second), ledgerV2BuildUsage{p.network, p.networks[1], 300})
+		slicesRead = 0
+		if _, err := (stLedgerV2Builder{}).Build(f.ctx, input(8)); err != nil || slicesRead != 0 {
+			t.Fatalf("a second read without a request: %v, %d slices", err, slicesRead)
+		}
+		if err := StLedgerV2RebuildEpoch(f.ctx, 1, "rebuilder@example"); err != nil {
+			t.Fatal(err)
+		}
+		slicesRead = 0
+		rebuilt, err := stLedgerV2Builder{}.Build(f.ctx, input(8))
+		if err != nil || slicesRead != 4 {
+			t.Fatalf("the rebuild: %v, %d slices", err, slicesRead)
+		}
+		if !reflect.DeepEqual(rebuilt.Accounts, ledgerV2SortedAccounts(ledgerV2Account(p.ownKey, 2), ledgerV2Account(p.networkKey, 6))) {
+			t.Fatalf("rebuilt accounts %v", rebuilt.Accounts)
 		}
 	})
 }

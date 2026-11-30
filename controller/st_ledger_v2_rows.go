@@ -51,7 +51,7 @@ func stLedgerV2NewEpochRows(ctx context.Context, epoch uint64) ([]protocol.Ledge
 // (stLedgerV2BuildSlicing), so a build cut short resumes, and one the
 // precompute prepared reads only what it has not read.
 func stLedgerV2NewAmendedEpochRows(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
-	return stLedgerV2AmendedEpochRows(ctx, epoch, amendment, pool, true, stLedgerV2BuildSlicing(), model.DefaultStEpochRelaySettings())
+	return stLedgerV2AmendedEpochRows(ctx, epoch, amendment, pool, true, stLedgerV2BuildSlicing(ctx, epoch), model.DefaultStEpochRelaySettings())
 }
 
 // As stLedgerV2NewAmendedEpochRows, retaining the selected wallets'

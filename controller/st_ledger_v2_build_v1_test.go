@@ -238,6 +238,11 @@ func TestStLedgerV2RowsFollowTheSignedRoster(t *testing.T) {
 
 		f := &ledgerV2BuildFixture{t: t, ctx: ctx, cfg: cfg}
 		f.contract(start, ledgerV2BuildUsage{server.NewId(), server.NewId(), 10})
+		// A contract written into a window already read is a test's write
+		// only: a terminal close time is the time of its outcome's write. The
+		// read before it saved the window's checkpoint, so the window is read
+		// again from a fresh checkpoint store.
+		SetStLedgerV2ObjectStore(server.NewLocalBlobStore(t.TempDir(), "test"))
 		if rows, err := stLedgerV2NewEpochRows(ctx, 1); !errors.Is(err, model.ErrProviderWorkConflict) {
 			t.Fatalf("a provider outside the roster: rows %v, %v", rows, err)
 		}

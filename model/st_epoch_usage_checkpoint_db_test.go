@@ -319,3 +319,37 @@ func TestStEpochUsageDbCheckpointedKeepsTheUsageBeforeItsSplit(t *testing.T) {
 		}
 	})
 }
+
+// A read bounded by SaveThrough saves its totals only through the last slice
+// that ended by the bound, the slices a close time can no longer be stamped
+// in; it reads on to the end all the same, and the next read reads again what
+// it did not save, to the same totals.
+func TestStEpochUsageDbCheckpointSavesOnlyFinalSlices(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		f := newStAmendedSliceFixture(t)
+		amendment := StExtenderAmendment{FirstEpoch: 8}
+		usages, pool, err := GetStEpochAmendedUsageAtEpoch(ctx, 8, f.start, f.end, amendment, f.measurement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := newStEpochUsageMemoryStore()
+		spec := &StEpochUsageSpec{Epoch: 8, StartTime: f.start, Amendment: amendment, MeasurementNetworkIds: f.measurement}
+		bounded := StEpochUsageSlices{Span: time.Hour, Attempts: 1, Checkpoints: &StEpochUsageCheckpoints{Store: store, Scope: "test", SaveEvery: time.Hour, SaveThrough: f.start.Add(90 * time.Minute)}}
+		read, err := GetStEpochUsageCheckpointed(ctx, spec, f.end, bounded)
+		if err != nil || read.Slices != 3 || !stAmendedSameRead(usages, pool, read.Usages, read.Pool) {
+			t.Fatalf("the bounded read: %v, %d slices", err, read.Slices)
+		}
+		// saved once, before passing the bound, though its saves are an hour apart
+		if saved := store.throughs(); len(saved) != 1 || !saved[0].Equal(f.start.Add(time.Hour)) {
+			t.Fatalf("saved through %v, want only the first hour", saved)
+		}
+		starts := stUsageCheckpointSlices(t, nil)
+		again, err := GetStEpochUsageCheckpointed(ctx, spec, f.end, bounded)
+		if err != nil || !again.ResumedFrom.Equal(f.start.Add(time.Hour)) || len(*starts) != 2 || !stAmendedSameRead(usages, pool, again.Usages, again.Pool) {
+			t.Fatalf("the next read: %v, resumed from %s, slices %v", err, again.ResumedFrom, *starts)
+		}
+	})
+}
