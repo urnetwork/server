@@ -353,3 +353,59 @@ func TestStEpochUsageDbCheckpointSavesOnlyFinalSlices(t *testing.T) {
 		}
 	})
 }
+
+// A paced read stops after the slice its pace refuses, with the totals through
+// that slice saved; the next read resumes after it, reads only the rest, and
+// has the totals of the read in one snapshot. The last slice, after which
+// nothing is left to read, is never paced.
+func TestStEpochUsageDbPaceStopsTheReadWithItsTotalsSaved(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		f := newStAmendedSliceFixture(t)
+		amendment := StExtenderAmendment{FirstEpoch: 8}
+		usages, pool, err := GetStEpochAmendedUsageAtEpoch(ctx, 8, f.start, f.end, amendment, f.measurement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := newStEpochUsageMemoryStore()
+		slow := errors.New("Main is slow")
+		paced := []time.Time{}
+		slicing := StEpochUsageSlices{Span: time.Hour, Attempts: 1, Checkpoints: &StEpochUsageCheckpoints{Store: store, Scope: "test"},
+			Pace: func(sliceStart time.Time, elapsed time.Duration, rows int) error {
+				paced = append(paced, sliceStart)
+				if elapsed < 0 || rows < 0 {
+					return errors.New("the pace was given a negative time or row count")
+				}
+				if sliceStart.Equal(f.start) {
+					return slow
+				}
+				return nil
+			}}
+		spec := &StEpochUsageSpec{Epoch: 8, StartTime: f.start, Amendment: amendment, MeasurementNetworkIds: f.measurement}
+		end := f.end
+		if _, _, err := AdvanceStEpochUsageCheckpoint(ctx, spec, &end, end.Add(time.Hour), slicing); !errors.Is(err, slow) {
+			t.Fatalf("the paced read: %v", err)
+		}
+		if saved := store.throughs(); len(saved) != 1 || !saved[0].Equal(f.start.Add(time.Hour)) {
+			t.Fatalf("saved through %v, want the first hour", saved)
+		}
+		starts := stUsageCheckpointSlices(t, nil)
+		paced = nil
+		through, done, err := AdvanceStEpochUsageCheckpoint(ctx, spec, &end, end.Add(time.Hour), slicing)
+		if err != nil || !done || !through.Equal(end) {
+			t.Fatalf("the read after the pause: through %s, done %v: %v", through, done, err)
+		}
+		if want := []time.Time{f.start.Add(time.Hour), f.start.Add(2 * time.Hour)}; !slices.EqualFunc(*starts, want, time.Time.Equal) {
+			t.Fatalf("the read after the pause read slices %v, want %v", *starts, want)
+		}
+		if want := []time.Time{f.start.Add(time.Hour)}; !slices.EqualFunc(paced, want, time.Time.Equal) {
+			t.Fatalf("paced after slices %v, want %v", paced, want)
+		}
+		read, err := GetStEpochUsageCheckpointed(ctx, spec, end, StEpochUsageSlices{Span: time.Hour, Attempts: 1, Checkpoints: &StEpochUsageCheckpoints{Store: store, Scope: "test"}})
+		if err != nil || read.Slices != 0 || !stAmendedSameRead(usages, pool, read.Usages, read.Pool) {
+			t.Fatalf("the paced reads' totals %+v %+v (%v), want %+v %+v", read.Usages, read.Pool, err, usages, pool)
+		}
+	})
+}

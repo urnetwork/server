@@ -22,6 +22,8 @@ const (
 	stLedgerV2CommitWindowPanel  = 161
 	stLedgerV2StepTimeoutsPanel  = 162
 	stLedgerV2PrecomputeLagPanel = 163
+	stLedgerV2RecoveryRowsPanel  = 164
+	stArchiveReadsPanel          = 165
 )
 
 // Each panel reads only the taskworker's series, and documents the alert that
@@ -36,7 +38,9 @@ func TestStLedgerV2CommitWindowPanelsShape(t *testing.T) {
 	}{
 		{stLedgerV2CommitWindowPanel, []string{"urnetwork_st_ledger_v2_commit_window_open_timestamp_seconds", "urnetwork_st_ledger_v2_commit_window_close_timestamp_seconds", "urnetwork_st_ledger_v2_commit_window_sample_timestamp_seconds"}, []string{"StLedgerV2CommitWindowAtRisk"}},
 		{stLedgerV2StepTimeoutsPanel, []string{"urnetwork_st_ledger_v2_step_timeouts_total", "urnetwork_st_ledger_v2_missed_commit_windows_total"}, []string{"StLedgerV2EpochStepTimedOut", "StLedgerV2CommitWindowMissed"}},
-		{stLedgerV2PrecomputeLagPanel, []string{"urnetwork_st_ledger_v2_usage_checkpoint_lag_seconds", "urnetwork_st_ledger_v2_usage_checkpoint_sample_timestamp_seconds"}, []string{"StLedgerV2UsagePrecomputeBehind"}},
+		{stLedgerV2PrecomputeLagPanel, []string{"urnetwork_st_ledger_v2_usage_checkpoint_lag_seconds", "urnetwork_st_ledger_v2_usage_checkpoint_sample_timestamp_seconds", "urnetwork_st_ledger_v2_usage_precompute_pauses_total"}, []string{"StLedgerV2UsagePrecomputeBehind"}},
+		{stLedgerV2RecoveryRowsPanel, []string{"urnetwork_st_ledger_v2_recovery_rows_recorded_timestamp_seconds", "urnetwork_st_ledger_v2_recovery_rows_failures_total"}, nil},
+		{stArchiveReadsPanel, []string{"urnetwork_st_archive_reads_total"}, nil},
 	} {
 		panel := dashboardPanelById(dashboard, c.id)
 		if panel == nil {
