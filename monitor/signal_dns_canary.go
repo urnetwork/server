@@ -47,18 +47,25 @@ import (
 //     stretch longer than CleanGap with no clean minute restarts it, since nothing proved those
 //     minutes clean. The run is kept in the monitor's state directory, so a restart does not restart
 //     the count, and urnetwork_dns_canary_clean_days and urnetwork_dns_ds_ready report it each
-//     minute, ready never below DsReadyCleanDays, §12.6's 30: the DS waits for that report.
+//     minute, ready never below DsReadyCleanDays, §12.6's 30: the DS waits for that report;
+//   - the site's scheduled copy also reads every connect block's report from the block, GET
+//     /dns/internal/edges (owner decisions 808, 810; QD-1458's sixth answer), and holds each block to
+//     the serial the root had EdgeLagAfter, 60 s, earlier (R-DNS-7): a block below it, or silent, is
+//     dns-edge-lag, and a host whose blocks say its signer is down is dns-signer-down, each warning
+//     after EdgeLagSustain and SignerDownSustain minutes, §12.6's 10, since such an edge could not
+//     take an NS. A one-shot run, as check-burn's, keeps no earlier serial and reads no listing.
 //
 // dns-canary-signature and dns-ns-down page §19.8's rota at any hour from M5 (owner decision 143);
 // dns-ns-failing, one NS failing an hour, is plan-DNS-running-ns's business-hours page, which the pager
-// holds until the business calendar opens (QD-754); dns-ns-serial-divergence, dns-key-window and
-// dns-canary-propagation warn; and dns-canary-unobservable reports a check that could not run (no
-// settings, no anchor, no validator, a write or a report the block refused), which holds every other
-// incident open, so a blind monitor never clears one.
+// holds until the business calendar opens (QD-754); dns-ns-serial-divergence, dns-key-window,
+// dns-canary-propagation, dns-edge-lag and dns-signer-down warn; and dns-canary-unobservable reports a
+// check that could not run (no settings, no anchor, no validator, a write, a report or the blocks'
+// listing the block refused), which holds every other incident open, so a blind monitor never clears
+// one.
 func NewDnsCanarySignal() Signal {
 	return &signalAdapter{
 		number: "28.1", key: "dns-canary", name: "DNS canary, nameservers and DNSKEY window",
-		probe: dnsCanaryProbe{clean: newDnsCanaryCleanCounter(), gauges: defaultDnsCanaryGauges},
+		probe: dnsCanaryProbe{clean: newDnsCanaryCleanCounter(), gauges: defaultDnsCanaryGauges, edgeSerials: newDnsEdgeSerialHistory()},
 	}
 }
 
@@ -70,6 +77,8 @@ const (
 	dnsCanaryClassNsDown       = "dns-ns-down"
 	dnsCanaryClassNsFailing    = "dns-ns-failing"
 	dnsCanaryClassDivergence   = "dns-ns-serial-divergence"
+	dnsCanaryClassEdgeLag      = "dns-edge-lag"
+	dnsCanaryClassSignerDown   = "dns-signer-down"
 	dnsCanaryClassKeyWindow    = "dns-key-window"
 	dnsCanaryClassPropagation  = "dns-canary-propagation"
 	dnsCanaryClassUnobservable = "dns-canary-unobservable"
@@ -105,11 +114,21 @@ type DnsCanarySettings struct {
 	// The least the served DNSKEY window may have left: §12.6's 7 d.
 	MinWindowLeft time.Duration
 	// Consecutive failing minutes before each class opens, the page classes' 2 riding out one lost
-	// minute; dns-ns-failing's 60 is plan-DNS-running-ns's hour.
+	// minute; dns-ns-failing's 60 is plan-DNS-running-ns's hour; dns-edge-lag's and dns-signer-down's 10
+	// are §12.6's 10 minutes, long enough for a block's restart or a signer's, host by host.
 	PageSustain        int
 	NsFailingSustain   int
 	DivergenceSustain  int
 	PropagationSustain int
+	EdgeLagSustain     int
+	SignerDownSustain  int
+	// How far back a block is held to the root's serial (R-DNS-7): one below the serial the root had this
+	// long before the minute's read lags. A minute with no read that old, a monitor's first, judges no
+	// block by its serial.
+	EdgeLagAfter time.Duration
+	// The most of a dns API block's JSON answer the copy reads: the blocks' listing is the longest, a few
+	// hundred bytes a block.
+	ApiAnswerMaxBytes int64
 	// The clean canary days before the DS is reported ready: §12.6's 30 (D-DNS-5). Below it the report
 	// is never ready, and a non-positive value reports nothing ready.
 	DsReadyCleanDays int
@@ -137,6 +156,10 @@ func DefaultDnsCanarySettings() *DnsCanarySettings {
 		NsFailingSustain:      60,
 		DivergenceSustain:     3,
 		PropagationSustain:    5,
+		EdgeLagSustain:        10,
+		SignerDownSustain:     10,
+		EdgeLagAfter:          60 * time.Second,
+		ApiAnswerMaxBytes:     256 * 1024,
 		DsReadyCleanDays:      30,
 		CleanGap:              10 * time.Minute,
 	}
@@ -211,10 +234,13 @@ type dnsCanaryGauges interface {
 	publishCleanDays(source string, root string, cleanDays int, dsReady bool)
 }
 
-// The probe and what outlives one minute: the clean-days counter and the gauges it reports to.
+// The probe and what outlives one minute: the clean-days counter and the gauges it reports to, and the root's
+// serial at each minute's read, which the blocks' lag is judged against. A probe with no serials reads no
+// listing.
 type dnsCanaryProbe struct {
-	clean  *dnsCanaryCleanCounter
-	gauges func() dnsCanaryGauges
+	clean       *dnsCanaryCleanCounter
+	gauges      func() dnsCanaryGauges
+	edgeSerials *dnsEdgeSerialHistory
 }
 
 func (dnsCanaryProbe) id() string             { return dnsCanaryProbeId }
@@ -264,6 +290,11 @@ func (self dnsCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding,
 		// The scheduled monitors use the restore inventory. A rollout checks all configured authorities.
 		check.runningNs = api.runningNs
 	}
+	if self.edgeSerials != nil && settings.Source == dnsservice.DnsCanarySourceSite {
+		// the site's scheduled copy alone reads every block's report, keeping the root's serials across minutes
+		check.edgeListing = api.edges
+		check.edgeSerials = self.edgeSerials
+	}
 	var observations sync.WaitGroup
 	if self.clean != nil && settings.Source == dnsservice.DnsCanarySourceSite {
 		// A release's one-shot check never contributes samples to the recurring SLO.
@@ -296,6 +327,10 @@ type dnsCanaryCheck struct {
 	// nil reports to nothing
 	gauges             dnsCanaryGauges
 	observePropagation func(root string, value string, started time.Time)
+	// GET /dns/internal/edges, and the root's serials across minutes: the site's scheduled copy's alone, nil
+	// reading no listing
+	edgeListing func(ctx context.Context, root string) (*dnsservice.DnsEdgesAnswer, error)
+	edgeSerials *dnsEdgeSerialHistory
 }
 
 // Every root's findings at now.
@@ -303,6 +338,79 @@ func (self *dnsCanaryCheck) run(ctx context.Context, now time.Time) []finding {
 	findings := []finding{}
 	for _, root := range self.settings.Dns.Roots {
 		findings = append(findings, self.runRoot(ctx, root, now)...)
+		findings = append(findings, self.edgeFindings(ctx, root, now)...)
+	}
+	return findings
+}
+
+// The root's serial at each minute's read, oldest first, kept from the newest read at least EdgeLagAfter old,
+// so each block is held to the serial the root had that long before (R-DNS-7). Safe for concurrent use.
+type dnsEdgeSerialHistory struct {
+	stateLock sync.Mutex
+	// by root
+	reads map[string][]dnsEdgeSerialRead
+}
+
+// One read of a root's serial.
+type dnsEdgeSerialRead struct {
+	readTime time.Time
+	serial   uint64
+}
+
+func newDnsEdgeSerialHistory() *dnsEdgeSerialHistory {
+	return &dnsEdgeSerialHistory{reads: map[string][]dnsEdgeSerialRead{}}
+}
+
+// Records root's serial read at now and answers the serial of the newest read at least after before now, and
+// whether there is one; reads older than that one are dropped, so the history holds a minute or two.
+func (self *dnsEdgeSerialHistory) record(root string, now time.Time, serial uint64, after time.Duration) (uint64, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	reads := slices.DeleteFunc(self.reads[root], func(read dnsEdgeSerialRead) bool { return now.Before(read.readTime) })
+	reads = append(reads, dnsEdgeSerialRead{readTime: now, serial: serial})
+	earlierIndex := -1
+	for index, read := range reads {
+		if !now.Before(read.readTime.Add(after)) {
+			earlierIndex = index
+		}
+	}
+	if earlierIndex < 0 {
+		self.reads[root] = reads
+		return 0, false
+	}
+	self.reads[root] = slices.Clone(reads[earlierIndex:])
+	return reads[earlierIndex].serial, true
+}
+
+// The blocks' findings for root at now (see the file header): each block silent, or below the serial the root
+// had EdgeLagAfter earlier, is dns-edge-lag, and each host a fresh block of which says its signer is down is
+// dns-signer-down. A listing that does not read is a check that could not run. Nothing with no listing.
+func (self *dnsCanaryCheck) edgeFindings(ctx context.Context, root string, now time.Time) []finding {
+	if self.edgeListing == nil || self.edgeSerials == nil {
+		return nil
+	}
+	answer, err := self.edgeListing(ctx, root)
+	if err != nil {
+		return []finding{self.finding(dnsCanaryClassUnobservable, root, "the blocks' reports could not be read, so no block's lag or signer is known", err.Error())}
+	}
+	earlierSerial, judged := self.edgeSerials.record(root, now, answer.Serial, self.settings.EdgeLagAfter)
+	findings := []finding{}
+	signerDownHosts := []string{}
+	for _, edge := range answer.Edges {
+		target := edge.Host + "/" + edge.Block + " " + root
+		switch {
+		case !edge.Fresh:
+			findings = append(findings, self.finding(dnsCanaryClassEdgeLag, target, "a connect block's dnsedge reports nothing, so its edge could not take an NS", "last report "+edge.ReportTime.UTC().Format(time.RFC3339)))
+		case judged && edge.ServedSerial < earlierSerial:
+			findings = append(findings, self.finding(dnsCanaryClassEdgeLag, target, "a connect block's dnsedge serves below the serial the root had a minute before, so its edge could not take an NS", fmt.Sprintf("serves %d, the root had %d", edge.ServedSerial, earlierSerial)))
+		}
+		if edge.Fresh && !edge.SignerUp && !slices.Contains(signerDownHosts, edge.Host) {
+			signerDownHosts = append(signerDownHosts, edge.Host)
+		}
+	}
+	slices.Sort(signerDownHosts)
+	for _, host := range signerDownHosts {
+		findings = append(findings, self.finding(dnsCanaryClassSignerDown, host+" "+root, "a host's dnssigner is down: its blocks answer from cached signatures and SERVFAIL past them, so its edge could not take an NS", ""))
 	}
 	return findings
 }
@@ -330,6 +438,10 @@ func (self *dnsCanaryCheck) finding(class string, target string, symptom string,
 		finding.sustain = self.settings.DivergenceSustain
 	case dnsCanaryClassPropagation:
 		finding.sustain = self.settings.PropagationSustain
+	case dnsCanaryClassEdgeLag:
+		finding.sustain = self.settings.EdgeLagSustain
+	case dnsCanaryClassSignerDown:
+		finding.sustain = self.settings.SignerDownSustain
 	case dnsCanaryClassUnobservable:
 		finding.sustain = 1
 		finding.unobservable = true
@@ -572,7 +684,21 @@ func (self *dnsCanaryHttpApi) call(ctx context.Context, method string, path stri
 	if answer == nil {
 		return nil
 	}
-	return json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(answer)
+	return json.NewDecoder(io.LimitReader(response.Body, self.settings.ApiAnswerMaxBytes)).Decode(answer)
+}
+
+// GET /dns/internal/edges for root: every block the API keeps a report of. A block with no report store answers
+// 503, which reads as an error here, so a blind listing is never an empty fleet.
+func (self *dnsCanaryHttpApi) edges(ctx context.Context, root string) (*dnsservice.DnsEdgesAnswer, error) {
+	answer := &dnsservice.DnsEdgesAnswer{}
+	path := dnsservice.DnsEdgesPath + "?" + url.Values{"root": {root}}.Encode()
+	if err := self.call(ctx, http.MethodGet, path, nil, answer); err != nil {
+		return nil, err
+	}
+	if answer.Edges == nil {
+		return nil, errors.New("DNS returned no edge listing")
+	}
+	return answer, nil
 }
 
 func (self *dnsCanaryHttpApi) writeCanary(ctx context.Context, root string, value string) (uint64, error) {

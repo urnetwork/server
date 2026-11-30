@@ -126,6 +126,9 @@ var alertClassKinds = map[string]alertClassKind{
 	"dns-key-window":           incidentAlertClass,
 	"dns-canary-propagation":   incidentAlertClass,
 	"dns-canary-unobservable":  visibilityAlertClass,
+	// §12.6's 10-minute warns over every connect block's report (owner decisions 808, 809, 810)
+	"dns-edge-lag":    incidentAlertClass,
+	"dns-signer-down": incidentAlertClass,
 
 	"contract-failure-share":               incidentAlertClass,
 	"contract-failure-share-unobservable":  visibilityAlertClass,
