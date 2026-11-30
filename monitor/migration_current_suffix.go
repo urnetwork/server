@@ -1129,6 +1129,12 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// discounted gift packs' redeem rule on gift_order, versioned by its
 	// position
 	[]snMainnetMigrationContract{giftDiscountRedeemRuleSchemaMigrationContract},
+	// the onboarding results' decision metrics, pro_start_d1_14d and
+	// connect_d7_21d, versioned by its position
+	[]snMainnetMigrationContract{onboardingResultsDecisionMetricsMigrationContract},
+	// the re-engagement results' decision metrics, reactivation_14d and
+	// trial_to_paid_35d, versioned by its position
+	[]snMainnetMigrationContract{reengagementResultsDecisionMetricsMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
