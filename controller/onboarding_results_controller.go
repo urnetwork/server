@@ -391,9 +391,11 @@ func runTrialBackstop(ctx context.Context, now time.Time) int {
 	return decided
 }
 
-// ResultsExperimentAll is the pseudo-experiment every network is exposed to,
-// so the funnel is measurable per platform, tier and path when no experiment
-// covers a cohort. Its only variant is `all`.
+// ResultsExperimentAll is the funnel pseudo-experiment every app and web
+// sign-up is exposed to, so the funnel is measurable per platform, tier and
+// path when no experiment covers a cohort; the networks with no platform are
+// ResultsExperimentApi's (onboarding_results_triggered.go). Its only variant is
+// `all`.
 const (
 	ResultsExperimentAll = "_all"
 	ResultsVariantAll    = "all"
@@ -489,6 +491,11 @@ func onboardingRowCohorts(cohort []*model.NetworkOnboarding, facts map[server.Id
 // "<experiment>@<cohort>" (onboarding.CohortExperimentId) with the same
 // dimensions, so a readout can decide on the likely human cohort (owner,
 // 2026-11-15) from the same endpoint.
+//
+// The funnel rows are _all for the app and web sign-ups and _api for the
+// networks with no platform; an in-app offer experiment's networks that
+// recorded the welcome offer decision are written once more as
+// "<experiment>@exposed" (onboarding_results_triggered.go).
 func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.NetworkOnboarding, facts map[server.Id]*onboarding.NetworkFacts, now time.Time) []*model.OnboardingResultsRow {
 	cohorts := onboardingRowCohorts(cohort, facts, onboarding.DefaultSignupCohortSettings())
 	byKey := map[onboarding.ResultsKey]*model.OnboardingResultsRow{}
@@ -533,8 +540,9 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 		o := onboarding.ComputeOutcomes(*f, now)
 		cohortDay := onboarding.CohortDay(row.CreatedAt)
 		signupCohort := cohorts[row.NetworkId]
-		add(row, ResultsExperimentAll, ResultsVariantAll, "all", o, cohortDay)
-		add(row, onboarding.CohortExperimentId(ResultsExperimentAll, signupCohort), ResultsVariantAll, "all", o, cohortDay)
+		funnel := resultsFunnelExperiment(row)
+		add(row, funnel, ResultsVariantAll, "all", o, cohortDay)
+		add(row, onboarding.CohortExperimentId(funnel, signupCohort), ResultsVariantAll, "all", o, cohortDay)
 		for _, e := range config.Experiments {
 			if event, byEvent := resultsExposureEvents[e.Surface]; byEvent {
 				// exposed by its exposure event (the offer email test: the
@@ -559,6 +567,11 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 			}
 			add(row, e.Id, variant, e.Surface, o, cohortDay)
 			add(row, onboarding.CohortExperimentId(e.Id, signupCohort), variant, e.Surface, o, cohortDay)
+			if event, triggered := resultsTriggeredExposureEvents[e.Surface]; triggered {
+				if _, exposed := f.FirstEventAt[event]; exposed {
+					add(row, onboarding.CohortExperimentId(e.Id, ResultsCohortExposed), variant, e.Surface, o, cohortDay)
+				}
+			}
 		}
 	}
 	rows := make([]*model.OnboardingResultsRow, 0, len(byKey))
