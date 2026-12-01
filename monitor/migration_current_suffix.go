@@ -1138,6 +1138,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the residential exit lock's egress class and unique-exit class columns,
 	// each versioned by its position
 	proxyResidentialLockMigrationContracts,
+	// where a sign-up came from, one row per network, versioned by its
+	// position
+	[]snMainnetMigrationContract{networkAcquisitionMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
