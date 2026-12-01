@@ -103,6 +103,14 @@ func t3SendLimits() *sidecar.QuotaLimits {
 // past the gate's MailEnableDelay.
 func newT3SendNetwork(t testing.TB, ctx context.Context, start time.Time) (string, sidecar.Id, string) {
 	t.Helper()
+	networkId := server.NewId()
+	model.Testing_CreateNetwork(ctx, networkId, "smtp-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), server.NewId())
+	root, label := newT3SendZone(t, ctx, networkId, start)
+	return root, sidecar.Id(networkId), label
+}
+
+func newT3SendZone(t testing.TB, ctx context.Context, networkId server.Id, start time.Time) (string, string) {
+	t.Helper()
 	suffix := make([]byte, 6)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatal(err)
@@ -111,8 +119,6 @@ func newT3SendNetwork(t testing.TB, ctx context.Context, start time.Time) (strin
 	if err := model.EnsureDnsRoot(ctx, root+"."); err != nil {
 		t.Fatal(err)
 	}
-	networkId := server.NewId()
-	model.Testing_CreateNetwork(ctx, networkId, "smtp-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), server.NewId())
 	if _, err := model.EnsureNetworkZone(ctx, networkId, root); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +136,7 @@ func newT3SendNetwork(t testing.TB, ctx context.Context, start time.Time) (strin
 	if enableErr != nil {
 		t.Fatal(enableErr)
 	}
-	return root, sidecar.Id(networkId), label
+	return root, label
 }
 
 // This fixture supplies mail_send for the member's admitted devices in a network with no Team
@@ -210,10 +216,45 @@ func newT3SendBlock(t testing.TB, rowSettings *sidecartest.SmtpSendWorldSettings
 	settings.Hold = self.hold
 	settings.Settle = self.close
 	self.world = sidecartest.NewSmtpSendWorld(t, settings)
+
+	fakes := sidecartest.NewFakeHost(ctx, clock, nil, nil, nil)
+	if err := self.startBlock(root, label, fakes, sidecarhost.NewRedis(nil), self.world.World,
+		func(sidecarId sidecar.Id) bool { return self.world.MemberDeviceKey(sidecarId) != nil }, settings.Capture); err != nil {
+		self.close()
+		t.Fatal(err)
+	}
+	t.Cleanup(self.close)
+	facts, _ := self.gate.Facts(networkId)
+	if !facts.MailEnableTime.Equal(start.Add(-48 * time.Hour)) {
+		t.Fatalf("the gate loaded mail enabled at %s", facts.MailEnableTime)
+	}
+	if capture := settings.Capture; capture != nil {
+		capture.AddSource(self.world.VerifierPrivacyItems)
+		capture.AddSource(func() []*sidecartest.PrivacyItem {
+			items := []*sidecartest.PrivacyItem{}
+			for _, line := range fakes.Metrics.Dump() {
+				items = append(items, &sidecartest.PrivacyItem{Class: sidecartest.PrivacyClassMetric, Name: "smtpedge metric", Body: []byte(line)})
+			}
+			return items
+		})
+		var err error
+		self.storeReport, err = sidecart3.CaptureStoreRows(ctx, capture, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.capture = capture
+	}
+	return self
+}
+
+// Starts the same SMTP block for owner tests and for an enrolled sender on a scenario Net.
+func (self *t3SendBlock) startBlock(root, label string, fakes *sidecartest.FakeHost, redis sidecar.Redis, mxDialer sidecar.SmtpMxDialer,
+	member func(sidecar.Id) bool, capture *sidecartest.PrivacyCapture) error {
+	ctx, clock, networkId := self.ctx, self.clock, self.networkId
 	// the sending address and the A record and PTR its FCrDNS reads
 	heloName := "o1.out." + root
 	if err := self.world.World.AddMx(heloName, t3SendSendingAddress, nil); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	self.world.World.SetPtr(t3SendSendingAddress, heloName)
 
@@ -225,18 +266,18 @@ sending_addresses:
   - {address: %s, helo: %s}
 `, root, root, root, t3SendSendingAddress, heloName)), 0)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	keyFile := "issue_key_id: 1\nkeys:\n  - {id: 1, key: " + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32)) + "}\n"
 	if err := model.ApplySmtpXUrRefKeyFile(config.Settings, []byte(keyFile)); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	config.Settings.MxRefusedPrefixes = slices.DeleteFunc(slices.Clone(config.Settings.MxRefusedPrefixes), func(prefix netip.Prefix) bool {
 		return slices.Contains(t3SendDocumentationPrefixes, prefix)
 	})
 	self.settings = config.Settings
 
-	self.fakes = sidecartest.NewFakeHost(ctx, clock, nil, nil, nil)
+	self.fakes = fakes
 	self.fakes.Quota.SetLimits(connect.Id(networkId), t3SendLimits())
 	// a balance the connections' leases draw on (§20.6)
 	self.fakes.Quota.SetBalance(connect.Id(networkId), 1024*1024*1024)
@@ -247,24 +288,25 @@ sending_addresses:
 	self.gate = &t3SendGate{
 		hostGate:  newHostGate(ctx, &modelGateSource{root: root, quota: self.fakes.Quota}, clock, HostSettings.Gate),
 		networkId: networkId,
-		member:    func(sidecarId sidecar.Id) bool { return self.world.MemberDeviceKey(sidecarId) != nil },
+		member:    member,
 	}
 	// the gate's memory as a first preamble's miss fills it, by the gate's own loads, run here before the row's first
 	// preamble: the model's facts for the network, and §21.5's breaker
 	self.gate.load(networkId, clock.Now())
 	self.gate.loadBreaker()
 	facts, ok := self.gate.Facts(networkId)
-	if !ok || facts.Label != label || len(facts.ReportToken) != 26 || !facts.MailEnableTime.Equal(start.Add(-48*time.Hour)) ||
+	if !ok || facts.Label != label || len(facts.ReportToken) != 26 || facts.MailEnableTime.IsZero() ||
+		clock.Now().Before(facts.MailEnableTime.Add(self.settings.MailEnableDelay)) ||
 		facts.Limits == nil || facts.Limits.Tier != "pro" {
-		t.Fatalf("the gate loaded %+v, %t", facts, ok)
+		return fmt.Errorf("the gate loaded %+v, %t", facts, ok)
 	}
 	if _, ok := self.gate.Breaker(); !ok {
-		t.Fatal("the gate loaded no breaker state")
+		return errors.New("the gate loaded no breaker state")
 	}
 
 	var log sidecar.Logger = &testLog{}
-	if settings.Capture != nil {
-		log = settings.Capture.Logger("smtpedge block")
+	if capture != nil {
+		log = capture.Logger("smtpedge block")
 	}
 	self.store = model.NewSmtpEdgeStore(nil)
 	self.host, err = NewBlockHost(ctx, HostSettings, &HostDeps{
@@ -274,51 +316,35 @@ sending_addresses:
 		Gate:     self.gate,
 		Resolver: self.world.World,
 		Ptr:      self.world.World,
-		Dialer:   self.world.World,
+		Dialer:   mxDialer,
 		Verifier: self.world.Verifier,
 		Gates:    self.fakes.Gates,
-		Redis:    sidecarhost.NewRedis(nil),
+		Redis:    redis,
 		Metrics:  self.fakes.Metrics,
 		Clock:    clock,
 		Log:      log,
 	})
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	t.Cleanup(self.close)
 	self.listener = smtpedgeservice.NewSmtpEdgeTestListener(self.host.engine)
 	guard, done := context.WithTimeout(ctx, t3SendGuardTimeout)
 	defer done()
 	if err := self.listener.AwaitStarted(guard); err != nil {
-		t.Fatalf("the engine did not start: %v", err)
+		return fmt.Errorf("the engine did not start: %w", err)
 	}
 	if !self.host.engine.Ready() {
-		t.Fatal("the engine is not ready")
+		return errors.New("the engine is not ready")
 	}
 	// only what this test stands in for is missing
 	if missing := self.host.Missing(); len(missing) != 1 || !strings.Contains(missing[0], "platform client") {
-		t.Fatalf("the block is missing %q", missing)
+		return fmt.Errorf("the block is missing %q", missing)
 	}
 
-	if capture := settings.Capture; capture != nil {
+	if capture != nil {
 		capture.AddSource(self.privacyItems)
-		capture.AddSource(self.world.VerifierPrivacyItems)
-		capture.AddSource(func() []*sidecartest.PrivacyItem {
-			items := []*sidecartest.PrivacyItem{}
-			for _, line := range self.fakes.Metrics.Dump() {
-				items = append(items, &sidecartest.PrivacyItem{Class: sidecartest.PrivacyClassMetric, Name: "smtpedge metric", Body: []byte(line)})
-			}
-			return items
-		})
-		storeSettings := sidecart3.DefaultCaptureStoresSettings()
-		storeSettings.SidecarColumnsPath = "../local/sidecar-columns.yml"
-		self.storeReport, err = sidecart3.CaptureStoreRows(ctx, capture, storeSettings)
-		if err != nil {
-			t.Fatal(err)
-		}
-		self.capture = capture
 	}
-	return self
+	return nil
 }
 
 // After the privacy row: a scan of the stores reads the test's Redis and the sidecar tables, smtp_send among them,
@@ -469,7 +495,11 @@ func (self *t3SendBlock) addExchange(name string, body []byte) {
 
 // The dialer of the member's device sidecarId.
 func (self *t3SendBlock) newDialer(sidecarId sidecar.Id) sidecar.SmtpEdgeDialer {
-	dialer := &t3SendDialer{block: self, sidecarId: sidecarId, clientId: sidecar.NewId()}
+	return self.deviceDialer(sidecarId, sidecar.NewId())
+}
+
+func (self *t3SendBlock) deviceDialer(sidecarId, clientId sidecar.Id) sidecar.SmtpEdgeDialer {
+	dialer := &t3SendDialer{block: self, sidecarId: sidecarId, clientId: clientId}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.dialers = append(self.dialers, dialer)

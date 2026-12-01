@@ -229,6 +229,10 @@ type WorldSettings struct {
 	// production's block does (server.SidecarIdentityClientsResolver), so a hint by sidecar id reaches its sidecar's
 	// client: true. false gives the block no resolver, so it loses every hint by sidecar id.
 	GkmHintResolver bool
+	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
+	MailWakeHold time.Duration
+	// Supplies the router's own dialer for a startup Find while the receiver is absent.
+	mailWakeDialReady chan *sidecar.SocketEdgeDialer
 	// Whether the world's keys are the T3World's FakeGkm, its deliveries reaching each device and the config repo's
 	// heads in memory, for a scenario built on it (the it bridge case forms its config group there): false, so each
 	// device's key client is its real KeyDelivery one at gkm's block, with no MLS, the config heads on evs and each
@@ -273,8 +277,8 @@ type WorldSettings struct {
 	SmtpMxBannerBackoffTimeout time.Duration
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
-	// Lines sidecar.yml carries under sidecar: past the world's own, each one key of §19.11's file indented as the
-	// world's are, such as a scenario's format2 gate: none.
+	// Extra lines indented under sidecar in sidecar.yml. Defaults declare the authorization features of the shared
+	// build. A scenario can replace these lines to model a different feature declaration.
 	SidecarYamlLines []string
 }
 
@@ -352,6 +356,7 @@ func DefaultWorldSettings() *WorldSettings {
 		SmtpMxRetryTimeout:          2 * time.Second,
 		SmtpMxBannerBackoffTimeout:  2 * time.Second,
 		Dnssec:                      defaultWorldDnssecSettings(),
+		SidecarYamlLines:            []string{worldAuthFeaturesForBuild()},
 	}
 }
 

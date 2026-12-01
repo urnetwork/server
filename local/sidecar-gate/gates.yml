@@ -1611,9 +1611,37 @@ gates:
       external: 'production: real accounts at each provider and sends from the shared lb addresses'
     - item: 'D-SMTP-16''s gate whole, or burner email launches receive-only (owner decisions 9, 35; BS1): the soundness, speed, coverage and interop rows above pass on their own evidence, and a miss is reported for the owner, never hidden by a smoke run on this host'
       external: 'people: the owner hears where the proofs stand against D-SMTP-16, and BS1 stays receive-only until every row passes'
-    - item: §22.7's S6 on T2 (F5; SMTP-M9-31)
-    - item: §22.7's S6 on T3 (F5; SMTP-M9-31)
-    - item: §22.7's S6 on T6 (F5; SMTP-M9-31)
+    - item: §22.7's S6's no-record-forwarded-before-its-proof-verifies on T2 (F5; SMTP-M9-31)
+      tests:
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestScenarioS6ProofGatedRelease]}
+    - item: §22.7's S6's no-record-forwarded-before-its-proof-verifies on T3 (F5; SMTP-M9-31)
+      tests:
+        - {repo: server, package: ./smtpedgehost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestScenarioS6ProofGatedReleaseOnT3]}
+    - item: §22.7's S6's no-record-forwarded-before-its-proof-verifies on T6 (F5; SMTP-M9-31)
+      external: 'T6: tests/test-main.sh in main, dark, on test roots and LE staging, at each milestone (TEST-M4-03), which this build never runs'
+    - item: §22.7's S6's no-unauthenticated-mx on T2 (F5; SMTP-M9-31)
+      tests:
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestScenarioS6UnauthenticatedMx]}
+    - item: §22.7's S6's no-unauthenticated-mx on T3 (F5; SMTP-M9-31)
+      tests:
+        - {repo: server, package: ./smtpedgehost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestScenarioS6UnauthenticatedMxOnT3]}
+    - item: §22.7's S6's no-unauthenticated-mx on T6 (F5; SMTP-M9-31)
+      external: 'T6: tests/test-main.sh in main, dark, on test roots and LE staging, at each milestone (TEST-M4-03), which this build never runs'
+    - item: §22.7's S6's forwarding-rules on T2 (F5; SMTP-M9-31)
+      tests:
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestScenarioS6Forwarding]}
+    - item: §22.7's S6's forwarding-rules on T3 (F5; SMTP-M9-31)
+      tests:
+        - {repo: server, package: ./smtpedgehost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestScenarioS6ForwardingOnT3]}
+    - item: §22.7's S6's forwarding-rules on T6 (F5; SMTP-M9-31)
+      external: 'T6: tests/test-main.sh in main, dark, on test roots and LE staging, at each milestone (TEST-M4-03), which this build never runs'
+    - item: §22.7's S6's too-large-for-the-non-chunking-domain-alone on T2 (F5; SMTP-M9-31)
+      tests:
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestScenarioS6DataCeiling]}
+    - item: §22.7's S6's too-large-for-the-non-chunking-domain-alone on T3 (F5; SMTP-M9-31)
+      tests:
+        - {repo: server, package: ./smtpedgehost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestScenarioS6DataCeilingOnT3]}
+    - item: §22.7's S6's too-large-for-the-non-chunking-domain-alone on T6 (F5; SMTP-M9-31)
       external: 'T6: tests/test-main.sh in main, dark, on test roots and LE staging, at each milestone (TEST-M4-03), which this build never runs'
     - item: §22.7's S10's burned-label-550-no-dns-change on T2 (F10; MAIL-M8-10, MAIL-M9-06)
       tests:
@@ -1654,7 +1682,6 @@ gates:
         - {repo: sidecar, package: ./sidecartest, names: [TestS6NoRecordReachesTheMxBeforeItsPart, TestS6NoUnauthenticatedMx, TestS6TooLargeForTheNonChunkingDomainAlone]}
         - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestS6ForwardingAddressIsConfirmedByACodeThroughSmtp, TestS6ForwardAndRelayThroughMailsCode]}
         - {repo: server, package: ./smtpedgehost, tags: 'sidecar_pending,sidecar_testhooks', stores: true, names: [TestT3S6NoRecordReachesTheMxBeforeItsPart, TestT3S6NoUnauthenticatedMx, TestT3S6TooLargeForTheNonChunkingDomainAlone]}
-    - item: 'S6''s §15.10 forwarding rows on T3 (§22.7''s S6 tiers; MAIL-M9-06): no test this sweep found runs the forwarding code, forwards and relays on server''s stores, which MAIL-M9-06 ran on T2 alone'
     - item: 'S10''s records (§22.7; §14.6; DNS-M9-01): a replying burner''s first selector writing <blabel>''s copies of the wildcard''s MX, A and AAAA in its journal write and its last deleting them, a receive-only burner creating no child, a copy answering the wildcard''s current records, and S10 registered whole on T2 and T3'
       tests:
         - {repo: server, package: ./model, tags: sidecar_pending, stores: true, names: [TestDnsBurnerSelectorsKeepTheLabelsMail, TestDnsDkimSelectorWrites]}

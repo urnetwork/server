@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly Sidecar integration tests
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00 UTC
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=false
+Unit=sidecar-e2e@full.service
+
+[Install]
+WantedBy=timers.target

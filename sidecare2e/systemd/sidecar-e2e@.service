@@ -1,0 +1,10 @@
+[Unit]
+Description=Sidecar integration tests (%i)
+
+[Service]
+Type=oneshot
+EnvironmentFile=%E/sidecar-e2e/worker.env
+ExecStart=/bin/bash -- ${SIDECAR_E2E_RUNNER} %i ${SIDECAR_E2E_FIXTURE_ENV} ${SIDECAR_E2E_LOG_DIR}
+TimeoutStartSec=4h 5min
+TimeoutStopSec=30s
+KillMode=mixed
