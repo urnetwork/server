@@ -7,7 +7,7 @@ package model
 //     plan;
 //   - the same statement without its day bounds, as it ran before, locks the
 //     other days' partitions in a generic plan: the root cause of the
-//     2026-12-01 incident (REVIEW.md).
+//     2026-12-01 incident (CONTRACT-DAY-BOUNDS-REVIEW.md).
 // And an opt-in benchmark of a contract lifecycle transaction's database CPU
 // and relation locks at 2, 11 and 18 partitions a table.
 
@@ -181,7 +181,7 @@ var contractIdDayStatementTablePattern = regexp.MustCompile(`\b(transfer_contrac
 // index of one, and every relation lock it holds; and rolls back. outside are
 // those of the contract tables the statement names; triggered are those of
 // the other contract tables, which a trigger of a table it writes locked
-// (REVIEW.md: transfer_contract's escrow revision trigger).
+// (CONTRACT-DAY-BOUNDS-REVIEW.md: transfer_contract's escrow revision trigger).
 func contractIdDayStatementLocks(
 	t testing.TB,
 	ctx context.Context,

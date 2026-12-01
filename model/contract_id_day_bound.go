@@ -17,7 +17,7 @@ package model
 // count grows by a partition a day until the contract horizon retires them
 // (18 days on Main). The extra locks and executor work raised the database CPU
 // per transaction by 90% at the same transaction rate between 2026-11-22 and
-// 2026-12-01 (incident 2026-12-01, REVIEW.md).
+// 2026-12-01 (incident 2026-12-01, CONTRACT-DAY-BOUNDS-REVIEW.md).
 //
 // The bounds are the hot reads' one-element ALL arrays (contract_id_bound.go):
 // PostgreSQL prunes partitions by them at plan time, they are never index

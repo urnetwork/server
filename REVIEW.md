@@ -1,182 +1,297 @@
-# Contract statements locked every partition of the contract tables (incident 2026-12-01)
+# Close evidence retention stall, 2026-11-30: review
 
-Branch `fix/contract-partition-lock-fanout-1201`, from main 2cea6c4c9.
+Branch `fix/close-evidence-retention-stall-1130`, from `origin/main` 81e4f8f92.
 
 ## What happened
 
-From 2026-11-26 the database did the same work at a rising cost. On 2026-12-01 its latency stayed high all day.
+The close evidence row retention (`remove_expired_close_evidence`,
+`db_contract_close_evidence_retention.go`) deletes rows of
+`contract_close_report_evidence` in passes. A pass walks the index
+`contract_close_original_census` (contract_id, client_id, report_id), and the
+task's arguments carry its cursor.
 
-Same hour every night, 02:00–04:00 UTC, below the load at which anything queues:
+- **11-24.** A pass started from the low water at contract time 10-18. With
+  the 7-day window it was clearing the backlog at the brake's 5,000 rows/s,
+  about 3M rows per 10-minute run.
+- **11-30 14:00:10Z.** A run's first brake read
+  (`WithCloseEvidenceRetentionControl`) hit a Redis dial timeout.
+  - The run fell back to the 91-day retention.
+  - Its batch read the brake again, found it on, and resumed the pass at its
+    key: contract time 11-19 12:06Z. That key lies above the 91-day bound
+    (08-31), so the batch read nothing.
+  - The pass therefore "completed" with 0 rows deleted. Its low water fell to
+    the 91-day bound, and `full_pass_day` stayed 11-24. The run logged
+    nothing, because 0 removed with stop `done` is not logged.
+- **14:15Z.** The next run was on a new UTC day relative to `full_pass_day`,
+  so it started the day's first pass from the very first key.
+  - The head of the census index was all dead entries: rows deleted days
+    earlier, whose index entries were never removed.
+  - The table's autovacuums are insert-triggered. PG18 scales the insert
+    threshold by the table's unfrozen share, so one runs about hourly. They
+    average 186 s over 963 runs, far too short to vacuum 394 GiB of indexes.
+    That fits vacuums that bypass index vacuuming while pages with LP_DEAD
+    items stay under 2% of the table.
+  - The heap pages behind those entries were no longer cached, so the first
+    batch could not get through them before its 30-second statement timeout
+    (SQLSTATE 57014).
+  - A failed batch saves no progress, so every run from 14:15Z on repeated
+    the same walk and timed out (26 in a row through 20:43Z). Nothing was
+    deleted while about 2,400 rows/s kept arriving.
 
-| Night | Transactions/s | CPU cores per 1k transactions/s | Active time per transaction | Relation locks (all backends) |
-|---|---|---|---|---|
-| 11-22 | 44.2k | 0.75 | 0.4 ms | 3.3k |
-| 11-23 | 38.0k | 0.83 | 0.5 ms | 3.0k |
-| 11-24 | 39.3k | 0.99 | 0.6 ms | 7.4k |
-| 11-25 | 38.5k | 0.95 | 0.5 ms | 6.2k |
-| 11-26 | 35.6k | 1.28 | 0.7 ms | 10.0k |
-| 11-28 | 39.8k | 1.29 | 0.8 ms | 10.6k |
-| 11-30 | 38.9k | 1.28 | 1.1 ms | 8.6k |
-| 12-01 | 39.3k | 1.43 | 2.3 ms | 7.5k |
+## Root causes
 
-- Contracts created (2.2–3.0k/s), rows read and written, and buffer hits were flat or lower across those nights.
-- The steps line up with the contract partition milestones: the cutover swap on 11-23/24, and the first daily partitions from 11-25.
-- On 11-27, max_locks_per_transaction went from 64 to 512 for "fast-path lock overflow since the daily contract partitions".
-- By 12-01 the database ran at its CPU ceiling even at night (load 110–166 on 96 CPUs; 200–330 by day).
-- At that point the hottest pages convoyed.
-  - The contract insert took 42 ms a call against 2.6 ms long-run, while doing the same 43 buffer hits and 2 KB of WAL.
-  - 39–91 insert backends at a time waited on LWLock BufferContent.
-  - ProcArray group commit and WALInsert waits followed.
-- PgBouncer's 704 servers filled, and its queue reached 300–750 clients. Callers that gave up in that queue cost connect ~240 new database connections a second.
-- edge-2's TCP retransmits rose with the churn, not ahead of it. Over 10 days hourly, they correlate +0.98 with new connections, against +0.78 with database active time; that is ~4.3 retransmitted segments per new connection.
+1. **Two brake reads per run could disagree.** The window came from the
+   task's read; the go-ahead came from the read before each batch. A failed
+   or off first read meant 91 days, while an on second read meant "delete".
+   A pass in progress above the 91-day bound then ended and dropped its low
+   water to that bound.
+2. **The day's first pass started from the first key.** It walked through
+   every index entry of rows deleted since the index was last vacuumed. When
+   those entries' heap pages are cold, one batch cannot get through them
+   within its statement timeout, and a timed-out batch saves no progress.
 
-## Root cause
+## Changes
 
-Every contract table is partitioned by `contract_id`, a partition a UTC day (CONTRACT-PARTITION.md).
+| Commit | What |
+|---|---|
+| 9d7784fca | Key history retention: brake read through the settings, a test seam (no behavior change) |
+| 97fb0793e | The root-cause tests below, ahead of the fixes |
+| f90e66dfa | Fix 1: a run whose brake read failed or found the brake off deletes nothing and keeps its pass |
+| 3fecfa06e | Fix 2: every pass starts at the low water the last pass left |
+| 9f9b3014b | Key history retention: a run whose first brake read fails stops and keeps its cursor |
+| 46bb2f75c | Guard body read through the run's steps, a test seam (no behavior change) |
+| 101cf6b6d | The guard-read root-cause test, ahead of its fix |
+| a411793f2 | Fix 3: a run whose guard read fails stops and keeps its pass |
 
-A statement that names one contract by its id, `WHERE contract_id = $1`, prunes to that contract's partition only when its plan knows the id:
-- **A custom plan knows it.** PostgreSQL makes one for a prepared statement's first five executions.
-- **The generic plan doesn't.** PostgreSQL may cache it from the sixth execution on. It keeps every partition and prunes when the executor starts.
-- **PostgreSQL 18 locks first.** Before the executor starts, it locks every relation of a cached generic plan: every partition of every contract table the statement names.
+### Fix 1: the run's own brake read binds the run
 
-The contract lifecycle's statements are such statements. Admission, the close report's lock and reads, the close increment, settlement's locks and reads, the outcome claim, the escrow reservation read and the extender insert all name their contract by id. Each one took a lock on every partition of each contract table it touched. On 12-01, read from `pg_locks`:
-- the lifecycle backends held 57–82 relation locks each on average;
-- a contract insert's transaction held 7.5 of the 11 `transfer_contract` partitions on average, with 39 index locks;
-- a settlement lock's transaction held 107 locks, 21.5 of them partitions of the other contract tables.
+`WithCloseEvidenceRetentionControl` now records in the context whether its
+read failed or found the brake off. `RemoveExpiredCloseEvidence` checks this
+before anything else:
+- If the read failed, the run stops `brake_unread`.
+- If it found the brake off, the run stops `brake_off`.
 
-Each day adds a partition to every contract table, and three days ahead are made in advance. They retire only at the contract horizon reaper's horizon, which is 18 days on Main. So the locks, and the executor work per statement, grow by a partition a day until about 23 a table.
+In both cases the run returns its cursor unchanged, and the next scheduled
+run, 15 minutes later, reads again. The run never takes its window from a
+read that failed or disagreed.
 
-The hot reads of unexpired contracts had the same problem, found before the first daily partitions (C1 readiness, 2026-11-17). They were fixed with day bounds the planner prunes on (contract_id_bound.go). The statements that name a contract by its id were left to `contract_id = $1`, which prunes only in a custom plan.
+I first proposed doing this through the steps seam: the run would read the
+brake itself and take the window from that read. I chose the context marker
+instead, for three reasons:
+- It keeps the meaning of a context with no window, which is 91 days.
+  Existing tests rely on that, and so does the brake-off design for the
+  weekly drops.
+- It closes the off-then-on race between the two reads as well as the unread
+  case.
+- Its root-cause test runs the real Redis read path. The test flips Redis
+  between the task's read and the run.
 
-## The fix
+**Effect on the other tasks that read the evidence brake.** The partition
+registry's retention task (`MaintainPartitionRetention`) also calls
+`WithCloseEvidenceRetentionControl`. It ignores the new marker. With an
+unread or off brake, the evidence weeks keep 91 days as before; no week
+drops that a read brake would keep. Its per-family state (the analyzed
+period and the archive cursor) does not depend on the window, so nothing
+resets. Nothing else reads this brake.
 
-Each of these statements bounds its contract id column to the partition day of the id it names. It uses the hot reads' one-element ALL arrays:
+### Fix 2: every pass starts at the low water
 
-```sql
-contract_id = $1 AND contract_id >= ALL (ARRAY['<day start>'::uuid]) AND contract_id < ALL (ARRAY['<next day start>'::uuid])
-```
+`startIn` used to start the day's first pass (by UTC day) from the first
+key. Now a new pass always starts at the last completed pass's low water.
+Only a cursor with no low water starts from the first key; that means the
+retention's first pass, or a task row that was deleted and rescheduled
+fresh.
 
-The bounds are literals written into the statement when it runs (`renderContractIdDays`):
-- PostgreSQL prunes every other day's partition when it plans the statement, in a generic plan as in a custom one. A cached generic plan then names and locks one partition of each table.
-- An ALL array is never an index condition, and the planner doesn't pair it with the equality into a range estimate. Each statement keeps the plan its contract id equality gives it.
-- A contract id always lies in its own day's bounds. Its leading 48 bits are its minting millisecond, and the partition key's day is that millisecond's day. So the bounds never remove a row the statement would otherwise read.
-  - On the plain tables before a cutover, and on the legacy partition, they are filters every row of the id passes.
-- The last day an id can name (year 10889) bounds above at the largest id instead of wrapping.
+**Why this is the smallest correct change.** Below the low water, the last
+pass deleted every row except two kinds:
+- the evidence of contracts that were still unresolved when it read them;
+- rows written there since.
 
-**Why this form.** It is the safest of the three that prune at plan time:
-- **Addressing a partition directly by name** (`transfer_contract_p20261201`) bypasses the parent: its triggers, the legacy and default partitions, and a partition that isn't made yet. It would also need a partition-name map that the registry already owns.
-- **Custom plans for these statements** (`SET LOCAL plan_cache_mode = force_custom_plan` in their transactions, or an unnamed statement each time) would plan every execution. The benchmark below measures that cost against the bounds.
-- **The bounds** keep the parent, keep the statements' plans, and add no planning: a generic plan is made once per statement per day.
+A report is written only while its contract is unresolved, and contracts are
+closed soon after their 60-minute deadline (`DefaultContractExpiration`). So
+both kinds belong to contracts still unresolved past the 7-day window, which
+is the exception: in practice, disputes. On 11-30 Main had no unresolved
+contract older than 8 days; a bounded, read-only count returned 0. The day's
+first-key pass existed for those rows, and it walked the whole dead range
+below the low water every day to find none.
 
-**How statements take their bounds.** A long statement takes them with `boundContractIdEqualities(sql, "contract_id=$1", n)`:
-- it wraps each of the statement's `n` equalities as `(contract_id=$1 AND <bounds>)`;
-- it skips `contract_id=$10` and qualified or longer names;
-- it fails at process start if the count drifts.
+The alternative was to keep the full pass and bound each batch, for example
+by a contract-id span. That only spreads the walk over more batches. A cold
+dead entry costs a heap page read, so a large dead head still takes hours to
+days to walk, and the due rows above the low water would wait behind it.
 
-A join that carries the id to a second contract table by equality bounds that table's column too. The planner propagates equalities, not the bounds.
+**What fix 2 gives up.** The row passes no longer go back below the low water
+for the evidence of a contract that stays unresolved past the window and
+resolves later. Once the evidence is partitioned, such a week stays out of
+the drop only while its contract is unresolved. While the table is plain,
+those rows stay until a later sweep, which is worth adding only if disputes
+outlasting 7 days start to appear.
 
-### Statements bounded
+### Fix 3: a failed guard read stops the run (found by the independent review)
 
-| Statement | File | Rate on Main (12-01) |
+The run's retention is never less than the installed guard admits
+(`closeEvidenceRetentionIn`). When the read of the guard's body failed,
+`closeEvidenceGuardFloor` fell back to 91 days, the same reset as a failed
+brake read. The weekly drops keep that fail-safe. The row retention's
+retention step now fails the run instead (stop `error`), with its cursor as
+it was.
+
+### The key history retention, the same path
+
+`RemoveGoneStClientKeyHistory` reads its brake once for its horizon
+(`horizonDays`) and again before every batch. A failed first read used to run
+at the code's Retention while the second read let it delete. With a Retention
+longer than the brake's horizon, such a run read past the pass's cursor,
+found a short page and ended the pass. It now stops `brake_unread` with its
+cursor as it was, and does no discovery in that run.
+
+Today `horizonDays` clamps to Retention, and both are 7 days, so the
+horizons agreed and the fix changes nothing in production. It closes the
+path for any future Retention.
+
+### Other retention tasks checked, not changed
+
+| Task | Brake or control read | Why it is safe |
 |---|---|---|
-| close increment (`WITH prior …`, contract_close and contract_close_report reads) | subscription_model.go | 3.4–7.7k/s |
-| close report order lock and prior report | subscription_model.go | 1.2–4.7k/s |
-| close report admission lock, legacy increment, pending | contract_close_report.go | 2.5k/s |
-| escrow reservation rows (lateral) | subscription_net_escrow_settlement_cache.go | 2.5k/s |
-| outcome claim, and the retired contract's | subscription_model.go | 1.5–2.5k/s |
-| settlement rows lock and closes | subscription_settlement_owner.go | 1.5k/s |
-| admission's published check | subscription_redis_admission.go | 1.5k/s |
-| escrow settlement: contract lock, mode, balances, legacy balance lock | subscription_model.go | 1.5k/s |
-| contract extender insert (the contract join) | subscription_model.go, subscription_contract_publication_clock.go | 1.4k/s |
-| settle: completion lock, escrow, outcome lock | subscription_model.go | 1.1k/s |
-| reservation recovery state (contract, escrow, journal) | subscription_redis_recovery.go | 0.6k/s |
-| companion origin unexpired, with and without the shard clock | subscription_contract_expiration.go | 0.5k/s |
-| settlement metadata contract lock | subscription_net_escrow_settlement_cache.go | — |
+| Contract horizon reaper | first read doubles as each worker's first batch read | stops on a failed read, before any batch |
+| Prober shard retention | reads the control first and before each drop | stops on a failed read; its cutoff comes only from reads that succeeded. The settle step's default on a failed read deletes nothing |
+| Session state retention | rate only; windows from settings | stops in place on a failed read |
+| Client location reliability retention | rate only; cutoff from settings | stops in place on a failed read |
+| Partition registry retention (evidence weeks, work session weeks, usage archive) | evidence brake, contract horizon, export control, once per run | a failed read keeps the longest retention or drops nothing early; family state does not depend on the window |
+| Contract days (`maintain_contract_partitions`) | contract horizon, once per run | a failed read keeps 91 days; the cursor holds only the analyzed day |
 
-These are the statements by one contract id at or above ~500 calls/s in `pg_stat_statements` on Main, plus their transactions' siblings. The model inventory has 79 statements by `contract_id = $N` on the contract tables. The rest are rare: expiry repair, legacy settlement, force close, stream binding reads. They are left as they were, and each could take the same bound the same way.
+## Restart behavior under the new rule
 
-### Not changed, and why
+- **A taskworker restart never resets the cursor.** At startup,
+  `ScheduleRemoveExpiredCloseEvidence` schedules empty arguments under the
+  task's run-once key. The run-once insert's `ON CONFLICT (run_once_key) DO
+  UPDATE` sets only `run_at` (to no later than now plus 1 minute),
+  `run_priority`, `run_max_time_seconds`, `run_once_generation` and
+  `run_once_wake_at`. It never sets `args_json` (`task/task.go`,
+  `ScheduleTaskInTx`).
+  - The only startup args reset, `ReplaceUnleasedRunOnceArgsInTx`, is called
+    only for the contract expiry sweep's keys.
+  - On Main, all 7 runs between 21:15Z and 22:45Z on 11-30 started from
+    byte-identical args across two taskworker restarts; the restarts only
+    pulled `run_at` forward.
+- **A restart that kills a run in flight.** The run's committed batches stay
+  deleted, but its progress never reaches the cursor. Once the lease lapses,
+  within about 5 minutes, the next run starts from the killed run's start
+  cursor. It re-reads up to one run's worth of rows that were just deleted;
+  their heap pages are recent and cached, unlike the cold head of 11-30.
+  Under the new rule nothing else changes: an interrupted pass is resumed,
+  never restarted.
+- **Only a missing task row gives an empty cursor**, and so a pass from the
+  first key. Restore a stuck cursor by replacing the row's arguments under
+  its claim generation (`ReplaceUnleasedRunOnceArgsInTx`). Don't delete and
+  reschedule the row.
+- **A cursor stuck by an older build stays stuck.** A pass in progress at the
+  all-zero key resumes there under the new code too, because a pass in
+  progress always resumes. Main's cursor was restored separately, by an
+  owner-run, guarded replacement of the task's arguments.
 
-- **Days ahead (`ContractPartitionAheadDays` = 3).**
-  - The statements above no longer plan or lock any day ahead, so the days ahead cost only the reads without a contract id bound: for example the payer open sum, ~18 calls/s a partition.
-  - Cutting them to 1 also lowers the runway the monitor pages on (SIGNALS.md §2.4h; MonitorRunwayRanges 2), which the registry refuses below the ahead count.
-  - That is a monitor change, run and verified elsewhere, for a small gain after this fix. It is left for the owner and the monitor's developer to decide.
-- **transfer_contract's escrow revision trigger.**
-  - `transfer_contract_escrow_revision` fires once for each statement that inserts, updates or deletes contracts (`db_net_escrow_revision.go`, `db_net_escrow_redis_admission.go`).
-  - It reads `transfer_escrow` through a lateral on the contract ids of its transition tables. Those ids are values of the rows, not of the plan, so no plan prunes by them, and the read opens and locks every escrow partition.
-  - The root-cause test logs this for the outcome claims: 20 relations of other days' escrow partitions.
-  - Fixing it is a migration: a new function body that bounds the escrow read by the days of the transition table's contracts, planned with those days known (`SET plan_cache_mode = force_custom_plan` on the function, or dynamic SQL).
-  - Every migration needs its monitor contract, and the monitor's tests run only on the monitor developer's machine. It is the next step, for the owner to schedule with them.
-- **The bound on daily partitions per table.** The contract horizon reaper's horizon retires days: 18 days on Main, 14 at the floor. The count of partitions a table therefore stays at the horizon plus the current day, the days ahead and the legacy partition. With the bounds, the statements by contract id lock one of them whatever the count; the benchmark shows it at 2, 11 and 18.
+## Remaining risk
 
-## Services
-
-The bounded statements are in `model` and run in:
-- **connect, and api's `/connect/control`**: contract creation, close reports and foreground settlement, through `controller/connect_controller.go`;
-- **taskworker**: scheduled and force closes, expiry, deadline settlement and reservation recovery (`taskworker/work`).
-
-The change is SQL text only. There are no migrations, no new settings and no new metrics. A process with the fix and one without it can run side by side.
+- **A deliberate lengthening still drops the low water.** Examples are a
+  guard body other than the window guard's, or an operator restoring the
+  91-day guard. A pass in progress above the longer bound still completes,
+  and its low water falls to that bound
+  (`TestCloseEvidenceRemovalLengthenedMidPass`). When the window returns, the
+  next pass starts at that bound and re-reads everything deleted above it
+  since. That is the same slow walk if the index has not been vacuumed.
+  Suggested follow-up: when the resumed key is above the run's upper bound,
+  end the run without completing the pass.
+- **Dead index entries are cleaned only by index vacuuming.** At 5,000
+  deletes a second, pages with LP_DEAD items should pass 2% of the table
+  within a few hours of deletes resuming, and the next autovacuum then
+  vacuums the indexes. Neither fix needs a manual VACUUM.
 
 ## Tests
 
-Pure (model):
-- `TestContractDaysOfIdsAreTheirPartitionDays`, `TestContractDaysOfIdsSpanTheirDays`, `TestContractDaysOfTheLastDayEndAtTheLargestId`: the bounds are exactly the id's partition day, at its edges and across days, and saturate at the last day.
-- `TestBoundContractIdEqualitiesBoundsEachEquality`: each equality is bounded, `$10` and qualified names are not matched, and a drifted count fails.
-- `TestRenderContractIdDaysWritesTheDays`.
+All DB tests ran against the attested local test env only. Each run first
+checked that local-pg and local-redis resolve to 10.213.0.1 and that
+`test-env.sh` attests `10.213.0.1:5432,10.213.0.1:6379`, and ran with
+`WARP_TEST_ENV_FAIL_FAST=1`.
 
-Root cause (model, DB, local test env), `TestContractIdStatementsPlanAndLockOnlyTheirDay`:
-- The database is cut over six days back, so each table has 11 partitions.
-- Each statement above runs as its caller runs it, prepared, in a generic and in a custom plan.
-- It plans and locks no partition, or index of one, outside its contract's day.
-- The same statement without its bounds, as it ran before, locks other days' partitions in the generic plan. This shows the root cause against each statement's own text.
+### Root-cause tests, before (97fb0793e, the tests without the fixes)
 
-`TestContractIdStatementLocksDoNotGrowWithPartitions` is the same check at 5, 11 and 18 partitions a table: one partition locked with the bounds, all of them without.
+`TestCloseEvidenceRetentionRunKeepsItsPassWhenItsBrakeReadFailed` (DB) fails
+the same way Main failed at 14:00:11Z:
 
-Fail before: with the bounds emptied (`contractIdDaysBoundSql` returning `true`, so the statements run as they did before), `TestContractIdStatementsPlanAndLockOnlyTheirDay` fails at its first statement. The close report order lock, in a generic plan, locks `transfer_contract_p20261127`, the other days' partitions and their indexes.
+```
+a run whose task's brake read failed: stop done, removed 0, more false,
+cursor {"low_water":"01a059f9-a449-0000-0000-000000000000","full_pass_day":"2026-11-24"};
+want stop brake_unread, nothing removed, and the pass where it stood, {"leaf":...}
+--- FAIL: TestCloseEvidenceRetentionRunKeepsItsPassWhenItsBrakeReadFailed (8.01s)
+```
 
-Pass after: both tests pass, along with the pure tests. With the bounds, every statement holds 8–33 relation locks in a generic plan; without them it holds 29–245, of which 20–190 are other days' partitions and their indexes. The claim updates also show a remaining fan-out from a trigger, described under Not changed.
+`TestCloseEvidenceRemovalStartsEveryPassAtItsLowWater` (pure):
 
-## Benchmark
+```
+the pass after one that left its low water (last pass from the first key on "2026-11-29")
+started after contract 00000000-0000-0000-0000-000000000000, full pass true;
+want after the low water 01a20569-202f-0000-0000-000000000000
+--- FAIL: TestCloseEvidenceRemovalStartsEveryPassAtItsLowWater (0.00s)
+```
 
-`TestContractIdDayLifecycleBenchmark` is opt-in (`URNETWORK_CONTRACT_DAY_BENCH=1`). It runs a lifecycle transaction of 11 statements by the contract's id and rolls it back. The variants run interleaved, ABAB, for several rounds. CPU is the backend's own, from `/proc/<pid>/schedstat` in the local test database container (PostgreSQL 18.6).
+`TestGoneStClientKeyHistoryRunStopsWhenItsFirstBrakeReadFails` (DB):
 
-Backend CPU per transaction is the median of 8 runs of 200 transactions each. Relation locks are those the transaction holds at its end, counting the catalog locks of the `pg_locks` read; the second figure is contract partitions and their indexes.
+```
+a run whose first brake read failed: stop due, removed 0, 2 brake reads,
+cursor {DeleteAfterGoneTime:<nil> DeleteAfterClientId:<nil> DeletePassStartTime:<nil> ...};
+want brake_unread, nothing removed, one read, and the cursor as it was
+--- FAIL: TestGoneStClientKeyHistoryRunStopsWhenItsFirstBrakeReadFails (4.95s)
+```
 
-| Partitions a table | Plan cache mode | Before (no bounds) | After (day bounds) | CPU change | Locks before → after |
-|---|---|---|---|---|---|
-| 2 | default (auto) | 1,530 µs | 1,137 µs | −26% | 100 (48) → 32 (16) |
-| 11 | default (auto) | 2,089 µs | 1,239 µs | −41% | 145 (92) → 50 (34) |
-| 18 | default (auto) | 2,023 µs | 1,106 µs | −45% | 180 (127) → 64 (48) |
-| 2 | generic forced | 1,450 µs | 1,230 µs | −15% | 42 (23) → 32 (16) |
-| 11 | generic forced | 1,067 µs | 1,160 µs | noise | 123 (104) → 50 (34) |
-| 18 | generic forced | 1,078 µs | 871 µs | −19% | 186 (167) → 64 (48) |
-| 2 | custom forced | 2,222 µs | 2,882 µs | noise | 133 (63) → 129 (59) |
-| 11 | custom forced | 2,487 µs | 2,832 µs | noise | 187 (117) → 147 (77) |
-| 18 | custom forced | 2,155 µs | 2,040 µs | noise | 229 (159) → 161 (91) |
+`TestCloseEvidenceRetentionRunKeepsItsPassWhenItsGuardReadFailed` (DB), run at
+101cf6b6d, which has the test but not fix 3:
 
-What it shows:
-- **Under PostgreSQL's default plan cache mode, which is Main's,** the bounds cut the lifecycle transaction's database CPU by 41–45% at 11–18 partitions a table. Its cost no longer grows with partitions: 1,137, 1,239 and 1,106 µs at 2, 11 and 18, against 1,530, 2,089 and 2,023 µs without the bounds.
-  - The default mode explains why the cost grew. Without the bounds, a statement's generic plan is costed over every partition. Against the custom plan's one partition it looks many times dearer, so PostgreSQL plans most executions anew, and the generic plan it does use locks every partition.
-  - With the bounds, the generic plan names one partition. It costs what the custom plan does, and PostgreSQL keeps it cached.
-- **Forcing custom plans, the alternative to the bounds, costs the most**: 2,000–2,900 µs per transaction, about twice the bounded generic plans, because it plans every statement every time.
-- **Locks fall to the contract's day.** The transaction holds 48 relation locks at 18 partitions, the same as at 2, against 127 without the bounds.
+```
+a run whose guard read failed: stop done, retention 2184h0m0s, removed 0, more false,
+cursor {"low_water":"01a05a4c-0b52-0000-0000-000000000000","full_pass_day":"2026-11-25"};
+want stop error, nothing removed, and the pass where it stood, {"leaf":...}
+--- FAIL: TestCloseEvidenceRetentionRunKeepsItsPassWhenItsGuardReadFailed (5.47s)
+```
 
-## Rollout
+### Root-cause tests, after (a411793f2)
 
-1. Merge to main. The nightly deploys every service from main, or deploy connect, api and taskworker with the next release.
-2. Order doesn't matter: each statement is independent, and every process may run either version.
-3. Watch on Main after the roll:
-   - relation locks per backend (`pg_locks` by pid) should fall to the contract's day;
-   - the night CPU per 1k transactions/s should fall back toward 0.8;
-   - the contract insert's mean should fall back to a few ms, and BufferContent waiters should drop;
-   - PgBouncer waiting, and connect's new connections, should drop.
+```
+--- PASS: TestCloseEvidenceRetentionRunKeepsItsPassWhenItsBrakeReadFailed (4.08s)
+--- PASS: TestCloseEvidenceRetentionRunKeepsItsPassWhenItsGuardReadFailed (3.70s)
+--- PASS: TestCloseEvidenceRemovalStartsEveryPassAtItsLowWater (0.00s)
+ok  	github.com/urnetwork/server	9.655s
+--- PASS: TestGoneStClientKeyHistoryRunStopsWhenItsFirstBrakeReadFails (4.40s)
+ok  	github.com/urnetwork/server/model	5.393s
+```
 
-## Risks
+Each test also passed at its own fix commit: f90e66dfa, 3fecfa06e, 9f9b3014b
+and a411793f2.
 
-- **A contract id that doesn't lead with its minting millisecond.** Every server-minted id does (`server.NewId`), and the partition key relies on it, so any id the tables hold lies in its partition's bounds by construction. A foreign id names the day of its leading bytes and lies in that day's bounds.
-- **Plan cache entries.** A statement's text carries its day, so each connection prepares each statement once a day, and twice around midnight. That is ~25 more entries a connection in pgx's statement cache (512) and PgBouncer's (`max_prepared_statements` 1024).
-- **Rendering cost.** One string replacement a call, microseconds.
+### The packages' tests and go vet
 
-## Rollback
+All of these run on a411793f2 unless noted.
 
-Revert the merge, or deploy the previous build. No data or schema changes to undo.
+- **server (root).** The 59 close-evidence tests pass, in 154.9 s
+  (`-run 'CloseEvidence|ContractCloseEvidence|MaintainContractPartitionsLeavesTheEvidence'`).
+  They cover the brake, pace, batch, cutover, guard migration, week drop and
+  low-water tests, including the two tests fix 2 updates:
+  `TestCloseEvidenceRemovalCursorStart` and
+  `TestCloseEvidenceRetentionStartsAtTheLowWater`.
+- **model.**
+  - The 40 key-history retention tests pass at 9f9b3014b, in 349.7 s
+    (`-run '^(TestGoneStClientKeyHistory.*|TestStClientKeyHistory.*|TestNarrowStClientKeyHistoryRetentionControl)$'`).
+  - `TestCloseEvidenceIgnoresTheReaperControl` and
+    `TestCloseEvidenceGoesAtItsWindow` pass.
+- **taskworker/work.** The five retention task tests pass
+  (`-run 'CloseEvidence|ClientKeyHistory'`).
+- **taskworker.** `TestCloseEvidenceRetentionRegisteredInBothProfiles` passes.
+- **bringyourctl.** `TestCloseEvidenceRetentionCommandParses` passes.
+- **grafana.** `TestCloseEvidenceRetentionDashboardPanels` passes. No metric
+  or stop label changed.
+- **go vet.** `go vet -p 2 . ./model/ ./taskworker/ ./taskworker/work/ ./bringyourctl/`
+  is clean.
+- **Not run:**
+  - the whole root and model packages, which take hours locally and have known
+    unrelated failures;
+  - controller, which this branch does not touch;
+  - `./monitor`, whose tests run on the monitor developer's host.
