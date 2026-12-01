@@ -97,77 +97,75 @@ func TestResidentForwardCountsSocketFramesByTheDestinationHost(t *testing.T) {
 		{name: "same host", residentHost: "edge-a", wantPeer: "same_host"},
 		{name: "other host", residentHost: "edge-b", wantPeer: "other_host"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				settings := DefaultExchangeSettingsWithBufferSize(4)
-				settings.ForwardBufferSize = 4
-				settings.ExchangePingTimeout = time.Hour
-				settings.ExchangeReadTimeout = time.Hour
-				settings.ExchangeReadHeaderTimeout = time.Minute
-				settings.ExchangeWriteHeaderTimeout = time.Minute
-				forward := NewResidentForward(context.Background(), &Exchange{settings: settings, host: "edge-a"}, server.NewId())
+		synctest.Test(t, func(t *testing.T) {
+			settings := DefaultExchangeSettingsWithBufferSize(4)
+			settings.ForwardBufferSize = 4
+			settings.ExchangePingTimeout = time.Hour
+			settings.ExchangeReadTimeout = time.Hour
+			settings.ExchangeReadHeaderTimeout = time.Minute
+			settings.ExchangeWriteHeaderTimeout = time.Minute
+			forward := NewResidentForward(context.Background(), &Exchange{settings: settings, host: "edge-a"}, server.NewId())
 
-				const payload = "one forwarded packet"
-				sentBefore := snapshotExchangeIOByPeer(t, "forward", "sent", "data")
-				receivedBefore := snapshotExchangeIOByPeer(t, "forward", "received", "data")
-				delivered := make(chan string, 1)
-				acceptDone := make(chan struct{})
-				settings.DialContext = func(context.Context, string, string) (net.Conn, error) {
-					local, remote := net.Pipe()
-					go func() {
-						defer close(acceptDone)
-						defer remote.Close()
-						// the accepting end: a buffer that learns the op from the header
-						buffer := NewDefaultExchangeBuffer(settings)
-						header, err := buffer.ReadHeader(context.Background(), remote)
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						if err := buffer.WriteHeader(context.Background(), remote, header); err != nil {
-							t.Error(err)
-							return
-						}
-						message, err := buffer.ReadMessage(remote)
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						delivered <- string(message)
-						clientconnect.MessagePoolReturn(message)
-					}()
-					return local, nil
-				}
-				forward.send.sendForTest(clientconnect.MessagePoolCopy([]byte(payload)))
-				done := make(chan struct{})
+			const payload = "one forwarded packet"
+			sentBefore := snapshotExchangeIOByPeer(t, "forward", "sent", "data")
+			receivedBefore := snapshotExchangeIOByPeer(t, "forward", "received", "data")
+			delivered := make(chan string, 1)
+			acceptDone := make(chan struct{})
+			settings.DialContext = func(context.Context, string, string) (net.Conn, error) {
+				local, remote := net.Pipe()
 				go func() {
-					defer close(done)
-					forward.runWithResidentLookup(func(context.Context, server.Id, time.Duration) *model.NetworkClientResident {
-						return &model.NetworkClientResident{ResidentId: server.NewId(), ResidentHost: c.residentHost, ResidentInternalPorts: []int{1}}
-					})
-				}()
-				select {
-				case got := <-delivered:
-					if got != payload {
-						t.Fatalf("payload changed: %q", got)
+					defer close(acceptDone)
+					defer remote.Close()
+					// the accepting end: a buffer that learns the op from the header
+					buffer := NewDefaultExchangeBuffer(settings)
+					header, err := buffer.ReadHeader(context.Background(), remote)
+					if err != nil {
+						t.Error(err)
+						return
 					}
-				case <-time.After(5 * time.Second):
-					t.Fatal("the forwarded packet was not delivered")
+					if err := buffer.WriteHeader(context.Background(), remote, header); err != nil {
+						t.Error(err)
+						return
+					}
+					message, err := buffer.ReadMessage(remote)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					delivered <- string(message)
+					clientconnect.MessagePoolReturn(message)
+				}()
+				return local, nil
+			}
+			forward.send.sendForTest(clientconnect.MessagePoolCopy([]byte(payload)))
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				forward.runWithResidentLookup(func(context.Context, server.Id, time.Duration) *model.NetworkClientResident {
+					return &model.NetworkClientResident{ResidentId: server.NewId(), ResidentHost: c.residentHost, ResidentInternalPorts: []int{1}}
+				})
+			}()
+			select {
+			case got := <-delivered:
+				if got != payload {
+					t.Fatalf("%s: payload changed: %q", c.name, got)
 				}
-				<-acceptDone
-				forward.Cancel()
-				<-done
-				synctest.Wait()
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: the forwarded packet was not delivered", c.name)
+			}
+			<-acceptDone
+			forward.Cancel()
+			<-done
+			synctest.Wait()
 
-				frame := exchangeIOMetricSnapshot{frames: 1, bytes: float64(exchangeIOFrameHeaderByteCount + len(payload))}
-				// the dialing end sent it, under where its peer runs
-				requireExchangeIOPeerDelta(t, "dialing end sent", sentBefore, snapshotExchangeIOByPeer(t, "forward", "sent", "data"), map[string]exchangeIOMetricSnapshot{
-					c.wantPeer: frame,
-				})
-				// the accepting end received it, under accepted
-				requireExchangeIOPeerDelta(t, "accepting end received", receivedBefore, snapshotExchangeIOByPeer(t, "forward", "received", "data"), map[string]exchangeIOMetricSnapshot{
-					"accepted": frame,
-				})
+			frame := exchangeIOMetricSnapshot{frames: 1, bytes: float64(exchangeIOFrameHeaderByteCount + len(payload))}
+			// the dialing end sent it, under where its peer runs
+			requireExchangeIOPeerDelta(t, c.name+": dialing end sent", sentBefore, snapshotExchangeIOByPeer(t, "forward", "sent", "data"), map[string]exchangeIOMetricSnapshot{
+				c.wantPeer: frame,
+			})
+			// the accepting end received it, under accepted
+			requireExchangeIOPeerDelta(t, c.name+": accepting end received", receivedBefore, snapshotExchangeIOByPeer(t, "forward", "received", "data"), map[string]exchangeIOMetricSnapshot{
+				"accepted": frame,
 			})
 		})
 	}
@@ -186,7 +184,8 @@ func TestExchangeConnectionLabelsTheHandshakeWithThePeerHost(t *testing.T) {
 			{remoteHost: "edge-b", wantPeer: "other_host"},
 		} {
 			opLabel := exchangeOpMetricLabel(op)
-			t.Run(opLabel+" "+c.wantPeer, func(t *testing.T) {
+			name := opLabel + " " + c.wantPeer
+			func() {
 				sentBefore := snapshotExchangeIOByPeer(t, opLabel, "sent", "handshake")
 				receivedBefore := snapshotExchangeIOByPeer(t, opLabel, "received", "handshake")
 				clientConn, serverConn := net.Pipe()
@@ -214,33 +213,33 @@ func TestExchangeConnectionLabelsTheHandshakeWithThePeerHost(t *testing.T) {
 					settings,
 				)
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("%s: %v", name, err)
 				}
 				connection.Close()
 				select {
 				case serverErr := <-serverDone:
 					if !isExpectedExchangeFixtureCloseError(serverErr) {
-						t.Fatal(serverErr)
+						t.Fatalf("%s: %v", name, serverErr)
 					}
 				case <-time.After(time.Second):
-					t.Fatal("exchange fixture did not observe connection close")
+					t.Fatalf("%s: exchange fixture did not observe connection close", name)
 				}
 				sentAfter := snapshotExchangeIOByPeer(t, opLabel, "sent", "handshake")
 				receivedAfter := snapshotExchangeIOByPeer(t, opLabel, "received", "handshake")
 				headerBytes := sentAfter[c.wantPeer].bytes - sentBefore[c.wantPeer].bytes
 				if headerBytes <= exchangeIOFrameHeaderByteCount {
-					t.Fatalf("dialed handshake bytes = %v, want a framed header", headerBytes)
+					t.Fatalf("%s: dialed handshake bytes = %v, want a framed header", name, headerBytes)
 				}
 				handshake := exchangeIOMetricSnapshot{frames: 1, bytes: headerBytes}
-				requireExchangeIOPeerDelta(t, "sent handshakes", sentBefore, sentAfter, map[string]exchangeIOMetricSnapshot{
+				requireExchangeIOPeerDelta(t, name+": sent handshakes", sentBefore, sentAfter, map[string]exchangeIOMetricSnapshot{
 					c.wantPeer: handshake,
 					"accepted": handshake,
 				})
-				requireExchangeIOPeerDelta(t, "received handshakes", receivedBefore, receivedAfter, map[string]exchangeIOMetricSnapshot{
+				requireExchangeIOPeerDelta(t, name+": received handshakes", receivedBefore, receivedAfter, map[string]exchangeIOMetricSnapshot{
 					c.wantPeer: handshake,
 					"accepted": handshake,
 				})
-			})
+			}()
 		}
 	}
 }
