@@ -62,13 +62,11 @@ func TestAffinityMoveIneligibility(t *testing.T) {
 			candidate.SocketByteCount = 5 * moveTestMiB
 		}, want: moveEligible},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			candidate := eligible()
-			c.change(candidate)
-			if got := affinityMoveIneligibility(candidate, &settings.ExchangeMoverSettings); got != c.want {
-				t.Fatalf("ineligibility = %q, want %q", got, c.want)
-			}
-		})
+		candidate := eligible()
+		c.change(candidate)
+		if got := affinityMoveIneligibility(candidate, &settings.ExchangeMoverSettings); got != c.want {
+			t.Errorf("%s: ineligibility = %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
