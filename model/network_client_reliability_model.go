@@ -609,7 +609,10 @@ func upsertClientReliabilityStatsBlock(
 		for _, key := range chunk {
 			clientAddressHash, err := hex.DecodeString(key.clientAddressHashHex)
 			if err != nil || len(clientAddressHash) != 32 {
-				glog.Infof("[ncr]rollup drop malformed client address hash %s\n", key.clientAddressHashHex)
+				// the value is not logged: a client address hash is reversible
+				// over the ipv4 address space (owner 2026-12-01: no logs, full
+				// stop)
+				glog.Infof("[ncr]rollup drop malformed client address hash\n")
 				continue
 			}
 			if _, err := server.ParseId(key.networkIdStr); err != nil {

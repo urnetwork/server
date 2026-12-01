@@ -634,6 +634,36 @@ func TestRouteHttpAccessLogKeepsAddressesAndPrefixesOut(t *testing.T) {
 	}
 }
 
+// The access log names the served name a host matched, as the route table
+// writes it, and "-" for a host that matched none: the host is the client's on
+// a refused request, on one for a name the front does not serve, and as the
+// label under a served wildcard (owner 2026-12-01: no logs, full stop).
+func TestRouteHttpAccessLogNamesTheServedNameNotTheClientHost(t *testing.T) {
+	testFront := newTestFront(t, loadTestRouteTable(t), testFrontSettings())
+	https := testFront.front.HttpsHandler("eth1")
+
+	serveTestRequest(https, newTestRequestFrom("198.51.100.81:1", "GET", "api.service.example", "/v1", true))
+	serveTestRequest(https, newTestRequestFrom("198.51.100.81:1", "GET", "client-label.connect.service.example", "/", true))
+	serveTestRequest(https, newTestRequestFrom("198.51.100.81:1", "GET", "client-chosen.example", "/", true))
+	// refused before routing
+	serveTestRequest(https, newTestRequestFrom("198.51.100.81:1", "TRACE", "client-refused.example:443", "/", true))
+
+	lines := testFront.accessLog.writtenLines()
+	if len(lines) != 4 {
+		t.Fatalf("%d lines, want 4: %q", len(lines), lines)
+	}
+	for i, wantHost := range []string{`"api.service.example"`, `"*.connect.service.example"`, `"-"`, `"-"`} {
+		if !strings.Contains(lines[i], " eth1 "+wantHost+" ") {
+			t.Errorf("line %q, want the host %s", lines[i], wantHost)
+		}
+		for _, clientHost := range []string{"client-label", "client-chosen", "client-refused"} {
+			if strings.Contains(lines[i], clientHost) {
+				t.Errorf("line %q holds the client's host %q", lines[i], clientHost)
+			}
+		}
+	}
+}
+
 // A forwarder that hijacks writes its 101 from the header map, as a reverse
 // proxy does, so the front puts the location's always headers in the map
 // before the hijack. Over a real h1 server, a websocket upgrade on a

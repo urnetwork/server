@@ -40,8 +40,6 @@ package session
 // this failure is that the address collapses to one value anyway.
 
 import (
-	"net/netip"
-
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/glog"
@@ -100,22 +98,30 @@ func init() {
 	prometheus.MustRegister(clientAddressResolutionCounter)
 }
 
+// The resolver's log lines. None names the peer: behind the lb the peer is the
+// ingress, but a direct request's peer is the client (owner 2026-12-01: no
+// logs, full stop). Replaceable by tests.
+var (
+	clientAddressInfof  = glog.Infof
+	clientAddressErrorf = glog.Errorf
+)
+
 // noteClientAddressSource counts one resolution outcome.
 //
-// The counter is the lossless signal. The absent-header peer is additionally
-// emitted at V(1) for the operator who runs no metrics backend: a deployment
+// The counter is the lossless signal. The absent header is additionally
+// noted at V(1) for the operator who runs no metrics backend: a deployment
 // with no ingress takes that branch on every request, so the line stays off
 // the default level and the operator opts into the volume - the same contract
-// as jwt.rejectByJwt. The value of the header is never logged, following the
-// existing resolver lines: a future ingress regression could make it
-// caller-controlled.
-func noteClientAddressSource(source clientAddressSource, remote netip.AddrPort) {
+// as jwt.rejectByJwt. Neither the value of the header nor the peer's address
+// is logged, following the existing resolver lines: a future ingress
+// regression could make the value caller-controlled, and a direct request's
+// peer is the client.
+func noteClientAddressSource(source clientAddressSource) {
 	clientAddressResolutionCounter.WithLabelValues(string(source)).Inc()
 	if source == clientAddressSourcePeerAbsent && glog.V(1) {
-		glog.Infof(
-			"[session]%s absent from peer %s; using the peer address\n",
+		clientAddressInfof(
+			"[session]%s absent from the peer; using the peer address\n",
 			urForwardedForHeader,
-			remote.Addr(),
 		)
 	}
 }

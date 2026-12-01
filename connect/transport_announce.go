@@ -4,7 +4,6 @@ package connect
 
 import (
 	"context"
-	"encoding/hex"
 	// "fmt"
 	"math"
 	mathrand "math/rand/v2"
@@ -571,7 +570,10 @@ func (self *ConnectionAnnounce) run() {
 		}
 	}()
 	if err != nil {
-		glog.Infof("[t][%s]could not connect client. err = %s\n", hex.EncodeToString(clientAddressHash[:]), err)
+		// the client address hash is not logged: a peppered hash of an ipv4
+		// address is reversible over the address space (owner 2026-12-01: no
+		// logs, full stop)
+		glog.Infof("[t]could not connect client. err = %s\n", err)
 		return
 	}
 	// Registered as soon as the committed row's id exists, so a raise in any
@@ -598,7 +600,7 @@ func (self *ConnectionAnnounce) run() {
 				model.ClearVerifyConnectionEgress(cleanupCtx, self.clientId, connectionId, verifyEgressIp, verifySettings)
 			}
 			if glog.V(1) {
-				glog.Infof("[t][%s]disconnect client\n", hex.EncodeToString(clientAddressHash[:]))
+				glog.Infof("[t]disconnect client\n")
 			}
 			if disconnectedForTest := self.settings.connectionDisconnectedForTest; disconnectedForTest != nil {
 				disconnectedForTest(connectionId, disconnectErr)
@@ -667,7 +669,7 @@ func (self *ConnectionAnnounce) run() {
 		if versionErr := self.recoverLiveCall(func() {
 			model.SetDeviceClientVersion(self.ctx, self.clientId, self.appVersion)
 		}); versionErr != nil {
-			glog.Infof("[t][%s]could not set device client version. err = %s\n", hex.EncodeToString(clientAddressHash[:]), versionErr)
+			glog.Infof("[t]could not set device client version. err = %s\n", versionErr)
 		}
 	})
 	if registered := self.settings.connectionRegisteredForTest; registered != nil {

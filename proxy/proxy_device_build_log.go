@@ -3,15 +3,11 @@ package proxy
 // The build line: one line for each device construction that succeeds, logged
 // by the opener that ran the construction.
 //
-//	[pd][<proxy id>]build open=<cold|reopen> path=<path> caller=<hash>
+//	[pd][<proxy id>]build open=<cold|reopen> path=<path>
 //
 // `open` is the construction's kind (setup_metrics.go) and `path` the entry
-// point whose open started it. `caller` is the first 8 bytes of
-// server.ClientIpHashForAddr of the caller's address, in hex: the peppered
-// hash of its /29 (IPv4) or /56 (IPv6), never the address. It is the key of
-// the caller refusal lines (checkCallerWithContext) and of the api's sign-up
-// address buckets, so a build joins both. A path with no caller address logs
-// caller=none.
+// point whose open started it. The line names neither the caller's address
+// nor any hash of it (owner 2026-12-01: no logs, full stop).
 //
 // An open carries its caller in its context (withProxyDeviceCaller), and the
 // opener that becomes the creator keeps it on its construction
@@ -22,7 +18,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/hex"
 	"net/netip"
 
 	"github.com/urnetwork/server"
@@ -75,19 +70,6 @@ func proxyDeviceCallerFromContext(ctx context.Context) proxyDeviceCaller {
 	return proxyDeviceCaller{path: proxyDevicePathUnknown}
 }
 
-// The caller hash a log line prints: the first 8 bytes of the address's
-// peppered bucket hash, in hex, or "none" for no address. A v4-mapped address
-// hashes as its IPv4 address, as the api's sign-up buckets do
-// (server.RateLimitClient), so a dual-stack listener's IPv4 caller lands in
-// the same bucket.
-func proxyCallerHash(addr netip.Addr) string {
-	if !addr.IsValid() {
-		return "none"
-	}
-	callerHash := server.ClientIpHashForAddr(addr.Unmap())
-	return hex.EncodeToString(callerHash[:8])
-}
-
 // The address of a remote "host:port", invalid when it does not parse.
 func proxyCallerAddr(remoteAddr string) netip.Addr {
 	addrPort, err := netip.ParseAddrPort(remoteAddr)
@@ -105,10 +87,9 @@ func (self *ProxyDeviceManager) logBuild(proxyId server.Id, pd *ProxyDevice, cal
 		openKind = open.kind
 	}
 	self.buildLogf(
-		"[pd][%s]build open=%s path=%s caller=%s\n",
+		"[pd][%s]build open=%s path=%s\n",
 		proxyId,
 		openKind,
 		caller.path,
-		proxyCallerHash(caller.addr),
 	)
 }
