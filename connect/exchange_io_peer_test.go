@@ -280,7 +280,7 @@ func TestExchangeIOPeerLabelIsClosed(t *testing.T) {
 	for _, family := range families {
 		series += len(family.GetMetric())
 	}
-	if want := int(exchangeIOPeerCount * exchangeIOOpCount * exchangeIODirectionCount * exchangeIOFrameKindCount); series != want {
+	if want := int(exchangeIOPeerCount) * int(exchangeIOOpCount) * int(exchangeIODirectionCount) * int(exchangeIOFrameKindCount); series != want {
 		t.Fatalf("exchange_io_bytes_total exports %d series, want the bound %d", series, want)
 	}
 }
