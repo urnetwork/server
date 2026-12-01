@@ -143,6 +143,16 @@ func TestFrontHttpErrorLogKeepsClientAddressesOut(t *testing.T) {
 	if scrubbed := scrubFrontHttpPanic("http: panic serving 203.0.113.7:4242"); strings.Contains(scrubbed, "203.0.113.7") {
 		t.Fatalf("a panic message without a value still quotes the address: %q", scrubbed)
 	}
+	// no stack line starts a line, so a handler panic never trips the process
+	// scrubber's crash-dump latch
+	for _, line := range strings.Split(scrubbed, "\n")[1:] {
+		if !strings.HasPrefix(line, "\t") {
+			t.Fatalf("a stack line of the scrubbed panic starts a line: %q", scrubbed)
+		}
+	}
+	if strings.Contains(scrubbed, "\ngoroutine") {
+		t.Fatalf("the scrubbed panic's stack would trip the crash-dump latch: %q", scrubbed)
+	}
 }
 
 // The reason of a failed handshake comes from the error after the client's
