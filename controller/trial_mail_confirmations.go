@@ -556,7 +556,9 @@ func trialMailCryptoAllowed(country string) bool {
 	return model.Onboarding().MailPolicy().OfferAllowed(country)
 }
 
-// message is the notice the failure owes, to the account's email.
+// message is the notice the failure owes, to `email`: the account's, else the
+// invoice's (stripeDunningRecipientInTx). The reader is the network's either
+// way.
 func (self *stripeTrialFirstChargeFailure) message(networkId server.Id, email string, notice stripePaymentFailedNotice, invoice *stripeDunningInvoice, hostedInvoiceUrl string) *accountMessage {
 	return &accountMessage{
 		key:       stripePaymentFailedNoticeKey(invoice.Id, notice),

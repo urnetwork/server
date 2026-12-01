@@ -50,8 +50,9 @@ type SweepStripeDunningResult struct {
 	SubscriptionCount int `json:"subscription_count"`
 	FirstNoticeCount  int `json:"first_notice_count"`
 	FinalNoticeCount  int `json:"final_notice_count"`
-	// notices owed to accounts without an email, which see the in-app
-	// past-due notice only
+	// notices owed with no address to send them to (no account email and no
+	// valid email on the invoice), which show as the in-app past-due notice
+	// only
 	NoEmailCount int `json:"no_email_count"`
 	// subscriptions whose invoice could not be read; the next run tries again
 	ErrorCount int `json:"error_count"`
@@ -111,7 +112,7 @@ func SweepStripeDunning(
 		}
 	}
 	glog.Infof(
-		"[stripe]dunning sweep: %d subscriptions retrying; owed %d first and %d final notices (%d to accounts without an email); %d unreadable\n",
+		"[stripe]dunning sweep: %d subscriptions retrying; owed %d first and %d final notices (%d with no email address); %d unreadable\n",
 		result.SubscriptionCount,
 		result.FirstNoticeCount,
 		result.FinalNoticeCount,

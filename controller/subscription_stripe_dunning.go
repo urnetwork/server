@@ -24,10 +24,19 @@
 //   - invoice.paid, invoice.voided, invoice.marked_uncollectible and
 //     customer.subscription.deleted resolve the row and withdraw the notices it
 //     still has in the outbox, so a reminder never follows the payment.
-//   - an account with no email (a wallet, seedphrase or phone account) gets no
-//     email. The open row is the in-app past-due notice
-//     (SubscriptionBalanceResult.PaymentPastDue) every app shows, with the same
-//     link.
+//   - an account with no email (a wallet, seedphrase or phone account) gets
+//     the notices at the email on the failing invoice instead (owner,
+//     2026-11-30): customer_email, which Stripe copies from the customer when
+//     it finalizes the invoice, so the address the payer typed at Stripe
+//     Checkout, read from the invoice the dunning already fetched. It must be
+//     valid as a sign-in email is (model.NormalUserAuth), and the account's
+//     own email always wins (stripeDunningRecipientInTx). The notice is the
+//     one the account's email would get, in the same language: the renewal's
+//     in English, the trial's in the language of the network's reader
+//     (trialMailReader). With neither address no email goes out. Either way
+//     the open row is the in-app past-due notice
+//     (SubscriptionBalanceResult.PaymentPastDue) every app shows, with the
+//     same link.
 //   - a renewal whose payment waits on the customer to confirm it with their
 //     bank (3D Secure: the invoice's PaymentIntent requires action) is
 //     followed the same way, on invoice.payment_action_required as well as
@@ -167,6 +176,10 @@ type stripeDunningInvoice struct {
 	Currency           string          `json:"currency"`
 	Created            int64           `json:"created"`
 	Customer           json.RawMessage `json:"customer"`
+	// the customer's email as Stripe copied it when it finalized the invoice
+	// (the address typed at Stripe Checkout); null when the customer had none.
+	// The notices go there when the account has no email (customerEmail)
+	CustomerEmail string `json:"customer_email"`
 	stripeInvoiceSubscriptionRef
 	// its payment waits on the customer to confirm it with their bank (3D
 	// Secure). Not a field of Stripe's invoice: read from the invoice's
@@ -181,6 +194,27 @@ func (self *stripeDunningInvoice) nextAttemptTime() *time.Time {
 	}
 	t := time.Unix(*self.NextPaymentAttempt, 0).UTC()
 	return &t
+}
+
+// The customer's email on the invoice, normalized as a sign-in email is
+// (model.NormalUserAuth), or "" when it is not one email address: none, a
+// phone number, a list.
+func (self *stripeDunningInvoice) customerEmail() string {
+	normalEmail, userAuthType := model.NormalUserAuth(self.CustomerEmail)
+	if userAuthType != model.UserAuthTypeEmail || normalEmail == "" {
+		return ""
+	}
+	return normalEmail
+}
+
+// The address the invoice's notices go to, read on the caller's transaction:
+// the account's email (model.GetAccountEmailInTx), else the customer's email
+// on the invoice. "" when there is neither: the in-app notice only.
+func stripeDunningRecipientInTx(ctx context.Context, tx server.PgTx, networkId server.Id, invoice *stripeDunningInvoice) string {
+	if email := model.GetAccountEmailInTx(ctx, tx, networkId); email != "" {
+		return email
+	}
+	return invoice.customerEmail()
 }
 
 // The fields of a Stripe subscription the dunning reads.
@@ -523,7 +557,8 @@ type stripeDunningOutcome struct {
 	PaymentActionRequired bool
 	// the notice owed now (or, in a dry run, that would be)
 	Notice stripePaymentFailedNotice
-	// the account has an email, so the notice goes to the outbox
+	// the notice has an address (the account's email, else the invoice's), so
+	// it goes to the outbox
 	HasEmail bool
 	// why no notice is owed, when none is
 	Skip string
@@ -617,7 +652,7 @@ func stripeDunningProcessInvoice(
 		recorded := model.GetStripeInvoicePaymentFailure(ctx, invoiceId)
 		outcome.Notice = stripePaymentFailedNoticeDue(invoice, recorded, settings)
 		server.Tx(ctx, func(tx server.PgTx) {
-			outcome.HasEmail = model.GetAccountEmailInTx(ctx, tx, *networkId) != ""
+			outcome.HasEmail = stripeDunningRecipientInTx(ctx, tx, *networkId, invoice) != ""
 		}, server.TxReadCommitted)
 		if outcome.Notice == stripePaymentFailedNoticeNone {
 			outcome.Skip = stripeDunningNoticeSkip(recorded)
@@ -654,9 +689,10 @@ func stripeDunningProcessInvoice(
 		}
 		outcome.Notice = notice
 
-		email := model.GetAccountEmailInTx(ctx, tx, recorded.NetworkId)
+		email := stripeDunningRecipientInTx(ctx, tx, recorded.NetworkId, invoice)
 		if email == "" {
-			// a wallet, seedphrase or phone account: the in-app notice only
+			// a wallet, seedphrase or phone account whose invoice carries no
+			// valid email: the in-app notice only
 			return
 		}
 		outcome.HasEmail = true
