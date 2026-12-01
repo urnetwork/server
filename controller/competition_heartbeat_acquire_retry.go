@@ -26,19 +26,31 @@ func defaultCompetitionHeartbeatAcquireRetrySettings() competitionHeartbeatAcqui
 // Startup/idle registration retains its original single-call behavior while
 // recording only a genuine timely acknowledgement for later heartbeat use.
 func (self *Worker) registerHost(ctx context.Context, check HostSelfCheck) error {
+	expiresAt, err := self.registerHostAcknowledged(ctx, check)
+	if err == nil {
+		self.confirmedHostLeaseExpiresAt = expiresAt
+	}
+	return err
+}
+
+// The idle owner retains its acknowledgement privately until it has joined;
+// only the existing job owner writes the worker's shared confirmed bound.
+func (self *Worker) registerHostAcknowledged(ctx context.Context, check HostSelfCheck) (time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
 	startedAt := self.heartbeatNow()
 	if err := self.store.RegisterHost(ctx, self.settings, check); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	expiresAt := startedAt.Add(time.Duration(self.settings.HostHeartbeatMaxAgeSeconds) * time.Second)
 	if !self.heartbeatNow().Before(expiresAt) {
-		return ErrLeaseLost
+		return time.Time{}, ErrLeaseLost
 	}
-	self.confirmedHostLeaseExpiresAt = expiresAt
-	return nil
+	return expiresAt, nil
 }
 
 // An unknown host bound preserves the historical lock-only first refresh; it
@@ -99,15 +111,27 @@ func retryCompetitionJobHeartbeatOperation(ctx context.Context, jobExpiresAt, ho
 func retryCompetitionJobHeartbeatOperationObserved(ctx context.Context, jobExpiresAt, hostExpiresAt time.Time, settings competitionHeartbeatSettings, operation func(context.Context) error, observation *competitionHeartbeatOwnerObservation) (time.Time, error) {
 	proof := competitionHeartbeatUnadmittedDeadline
 	expiresAt := jobExpiresAt
+	var continuation *competitionAuthorityLockContinuation
 	if !jobExpiresAt.IsZero() && !hostExpiresAt.IsZero() {
 		if hostExpiresAt.Before(expiresAt) {
 			expiresAt = hostExpiresAt
 		}
 		proof = func(err error) bool {
-			return competitionHeartbeatUnadmittedDeadline(err) || competitionHeartbeatSlotUpdateDeadline(err) || competitionHeartbeatJobLockDeadline(err)
+			return competitionHeartbeatUnadmittedDeadline(err) || competitionHeartbeatSlotUpdateDeadline(err) || competitionHeartbeatJobLockDeadline(err) || competitionHeartbeatDistributedSlotUpdateDeadline(err) ||
+				settings.DistributedReturnedRollbackMaximumAttempts > 0 && competitionHeartbeatDistributedReturnedRollbackDeadline(err)
+		}
+		if settings.ScopeLockMaximumAttempts > settings.LeaseRetry.MaximumAttempts || settings.DistributedReturnedRollbackMaximumAttempts > settings.LeaseRetry.MaximumAttempts {
+			continuation = &competitionAuthorityLockContinuation{}
+			if settings.ScopeLockMaximumAttempts > settings.LeaseRetry.MaximumAttempts {
+				continuation.MaximumAttempts, continuation.Completed = settings.ScopeLockMaximumAttempts, competitionHeartbeatScopeLockTimeout
+			}
+			if settings.DistributedReturnedRollbackMaximumAttempts > settings.LeaseRetry.MaximumAttempts {
+				continuation.DeadlineMaximumAttempts = settings.DistributedReturnedRollbackMaximumAttempts
+				continuation.CompletedDeadline = competitionHeartbeatDistributedReturnedRollbackDeadline
+			}
 		}
 	}
-	return retryCompetitionHeartbeatWithProofObserved(ctx, expiresAt, settings, operation, proof, observation)
+	return retryCompetitionHeartbeatWithLockContinuation(ctx, expiresAt, settings, operation, proof, observation, continuation)
 }
 
 // Only the job adapter above broadens its own predicate. Supervisor/host
@@ -118,9 +142,14 @@ func retryCompetitionHeartbeatWithProof(ctx context.Context, leaseExpiresAt time
 
 // Neither observation nor completed-store capture can wrap a predicate input.
 func retryCompetitionHeartbeatWithProofObserved(ctx context.Context, leaseExpiresAt time.Time, settings competitionHeartbeatSettings, operation func(context.Context) error, proof func(error) bool, observation *competitionHeartbeatOwnerObservation) (time.Time, error) {
+	return retryCompetitionHeartbeatWithLockContinuation(ctx, leaseExpiresAt, settings, operation, proof, observation, nil)
+}
+
+// Only the exact job adapter opts into the scoped first-lock continuation.
+func retryCompetitionHeartbeatWithLockContinuation(ctx context.Context, leaseExpiresAt time.Time, settings competitionHeartbeatSettings, operation func(context.Context) error, proof func(error) bool, observation *competitionHeartbeatOwnerObservation, continuation *competitionAuthorityLockContinuation) (time.Time, error) {
 	policy := competitionSupervisorRenewalSettings{Timeout: settings.AcquireRetry.Timeout, AttemptTimeout: settings.AcquireRetry.AttemptTimeout, LockRetry: settings.LeaseRetry}
 	var acknowledgedStart time.Time
-	err := retryCompetitionAuthorityRenewalObserved(ctx, leaseExpiresAt, policy, func(attemptCtx context.Context) error {
+	err := retryCompetitionAuthorityRenewalWithLockContinuation(ctx, leaseExpiresAt, policy, func(attemptCtx context.Context) error {
 		now := settings.LeaseRetry.Now
 		if now == nil {
 			now = server.NowUtc
@@ -139,7 +168,7 @@ func retryCompetitionHeartbeatWithProofObserved(ctx context.Context, leaseExpire
 			acknowledgedStart = startedAt
 		}
 		return err
-	}, proof, observation)
+	}, proof, observation, continuation)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -171,6 +200,7 @@ func competitionHeartbeatUnadmittedDeadline(err error) bool {
 type competitionHostHeartbeatObservation struct {
 	phase           server.DbPhaseObservation
 	timing          server.DbTiming
+	acquire         server.DbAcquireObservation
 	read            *server.DbReadObservation
 	callbackEntered bool
 }
@@ -188,7 +218,7 @@ func (self competitionHostHeartbeatAcquireError) Unwrap() error { return self.ca
 
 // One fresh owner spans all inner Db retries and captures only after unwind.
 func newCompetitionHostHeartbeatObservation() *competitionHostHeartbeatObservation {
-	return &competitionHostHeartbeatObservation{timing: server.DbTiming{Acquire: &server.DbAcquireObservation{}}, read: server.NewDbReadObservation()}
+	return &competitionHostHeartbeatObservation{read: server.NewDbReadObservation()}
 }
 
 func (self *competitionHostHeartbeatObservation) capture(run func()) error {
@@ -197,7 +227,7 @@ func (self *competitionHostHeartbeatObservation) capture(run func()) error {
 	if err == nil {
 		return nil
 	}
-	return competitionHostHeartbeatAcquireError{cause: competitionDatabasePhaseError{cause: err, phase: self.phase.Phase()}, acquire: *self.timing.Acquire,
+	return competitionHostHeartbeatAcquireError{cause: competitionDatabasePhaseError{cause: err, phase: self.phase.Phase()}, acquire: self.acquire,
 		read: self.read.Snapshot(), callbackEntered: self.callbackEntered}
 }
 

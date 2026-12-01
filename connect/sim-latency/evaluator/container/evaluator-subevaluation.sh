@@ -154,6 +154,35 @@ validate_worker_request_schema() {
         "$1" >/dev/null
 }
 
+# Derive helper names from the independently pinned host validator, never
+# from candidate code or a caller-selected path list.
+authenticate_work_coverage_patch_policy() {
+    local request="$1" coverage_present
+    coverage_protected_paths_json=""
+    coverage_present="$(jq -r '.evaluation_policy | if type == "object" then has("work_coverage_policy") else error("evaluation policy is missing") end' "$request")" || die "frozen evaluation policy is unreadable"
+    if [ "$coverage_present" = false ]; then
+        return 0
+    fi
+    [ "$coverage_present" = true ] || die "frozen evaluation policy is ambiguous"
+    submission_builder_identity >/dev/null || die "trusted coverage validator identity is unavailable"
+    coverage_protected_paths_json="$("$SCRIPT_DIR/competitionpatch" --work-coverage-protected-paths)" ||
+        die "trusted coverage helper census is unavailable"
+    jq -e --argjson helpers "$coverage_protected_paths_json" '
+        . as $request |
+        (if ($request.patch_policy.path_base // "") == "mono_root_v1" then "server/" else "" end) as $prefix |
+        ($helpers | type == "object" and (keys | sort) == ["kind","paths","schema"] and
+         .schema == 1 and .kind == "seeded-crawl-coverage-protected-helpers/v1" and
+         (.paths | type == "array" and length == 6 and (unique | length == 6) and
+          all(.[]; type == "string" and test("^(controller|model)/competition_[a-z0-9_]+[.]go$")))) and
+        ($request.evaluation_policy.g2_volume_policy == "minimum-work/1") and
+        ($request.evaluation_policy.work_coverage_policy ==
+          {kind:"seeded-crawl-coverage/v1",minimum_page_coverage_ratio:0.95,minimum_byte_coverage_ratio:0.95}) and
+        all($helpers.paths[]; . as $path |
+          ($request.patch_policy.forbidden_paths | index($prefix + $path)) != null) and
+        ($request.patch_policy.forbidden_paths | index($prefix + "connect/sim-latency/**")) != null
+    ' "$request" >/dev/null || die "frozen coverage patch policy omits its fixed trusted helper census"
+}
+
 local_tree_sha256() {
     "$HASH_LOCAL_MOUNT" "$1"
 }
@@ -348,6 +377,7 @@ artifact_dir="$(dirname "$request_path")"
 [ "$result_path" = "$artifact_dir/worker-result.json" ] || die "result path is outside the attempt directory"
 
 validate_worker_request_schema "$request_path" || die "request schema or fields are invalid"
+authenticate_work_coverage_patch_policy "$request_path"
 
 job_id="$(jq -er '.job_id' "$request_path")"
 staging="$(jq -r '.staging // false' "$request_path")"
@@ -580,8 +610,8 @@ else
 fi
 image_key="$(printf '%s\000%s\000%s\000%s' \
     "$base_image_id" "$patch_sha256" "$policy_sha256" "$builder_sha256" | sha256sum | awk '{print $1}')"
-base_identity="$(evaluation_docker run --rm --network none --read-only --cap-drop ALL \
-    --security-opt no-new-privileges:true "${subevaluation_probe_args[@]}" "${subevaluation_docker_args[@]}" "$base_image_id" identity)"
+base_identity="$(evaluation_docker run --rm "${subevaluation_legacy_probe_args[@]}" \
+    "${subevaluation_probe_args[@]}" "${subevaluation_docker_args[@]}" "$base_image_id" identity)"
 jq -e --arg base_sha "$base_sha" --arg empty_patch "$EMPTY_PATCH_SHA256" --argjson source_epoch "$source_epoch" \
     '.schema == 1 and .image_kind == "evaluator-base" and
      .base_sha == $base_sha and .build_sha == $base_sha and
@@ -640,6 +670,10 @@ write_source_evidence() {
     mv -f -- "$pending" "$source_evidence_path"
 }
 write_source_evidence false
+phase_source_workspace=false
+if [[ "$subevaluation_scoped" = true && -n "$round_baseline_path" ]]; then
+    phase_source_workspace=true
+fi
 
 kernel_release="$(uname -r)"
 microcode_revision="$(awk -F: '$1 ~ /^microcode/ {gsub(/[[:space:]]/, "", $2); print $2}' /proc/cpuinfo | sort -u | paste -sd, -)"
@@ -684,6 +718,14 @@ wall_timeout_seconds="$(
         "$ramp_ms" "$settle_ms" "$client_warmup_timeout_ms" "$duration_ms" "$request_timeout_ms"
 )" || die "could not calculate the stage timeout budget"
 [ "$score_timeout_seconds" -eq 10800 ] || die "score timeout is not the frozen three-hour submission limit"
+
+compose_run_with() {
+    local project="$1" compose_env="$2"
+    shift 2
+    # Compose run defaults to interactive even with --no-tty. The private
+    # owner permits stdout/stderr attach only; these batch jobs need no stdin.
+    compose_with "$project" "$compose_env" --profile run run --interactive=false "$@"
+}
 
 compose_with() {
     local project="$1" env_file="$2"
@@ -813,7 +855,15 @@ write_compose_env() {
 
 validate_output_tree() {
     local root="$1"
-    [ -z "$(evaluation_file find "$root" -mindepth 1 ! -type f ! -type d -print -quit)" ] ||
+    local invalid
+    if [[ "$subevaluation_scoped" = true && "$root" = "$work_dir" ]]; then
+        invalid="$(evaluation_diagnostic_find "$root" -mindepth 1 ! -type f ! -type d -print -quit)" ||
+            die "could not validate the diagnostic evidence tree"
+    else
+        invalid="$(evaluation_file find "$root" -mindepth 1 ! -type f ! -type d -print -quit)" ||
+            die "could not validate the candidate output tree"
+    fi
+    [ -z "$invalid" ] ||
         die "candidate output contains a non-regular entry"
 }
 
@@ -833,11 +883,15 @@ authenticate_protected_simulator_tree() {
     [ "$candidate_tree" = "$baseline_tree" ] ||
         die "candidate changed the protected sim-latency source tree"
     if [ "${work_coverage_policy:-null}" != null ]; then
-        local dependency="model/competition_work_coverage_policy.go" baseline_dependency candidate_dependency
-        baseline_dependency="$(git -c safe.directory= -c safe.directory="$baseline_source_root/server" -C "$baseline_source_root/server" ls-tree HEAD -- "$dependency")" || die "missing trusted coverage dependency"
-        candidate_dependency="$(git -c safe.directory= -c safe.directory="$candidate_source_root/server" -C "$candidate_source_root/server" ls-tree HEAD -- "$dependency")" || die "missing candidate coverage dependency"
-        [[ "$baseline_dependency" =~ ^100644\ blob\ [0-9a-f]{40}$'\t' ]] || die "coverage dependency is not a committed regular Go file"
-        [ "$baseline_dependency" = "$candidate_dependency" ] || die "candidate changed the trusted coverage dependency"
+        local dependencies dependency baseline_dependency candidate_dependency
+        dependencies="$(jq -er '.paths[]' <<<"$coverage_protected_paths_json")" || die "trusted coverage helper census is absent"
+        [ -n "$dependencies" ] || die "trusted coverage helper census is empty"
+        while IFS= read -r dependency; do
+            baseline_dependency="$(git -c safe.directory= -c safe.directory="$baseline_source_root/server" -C "$baseline_source_root/server" --literal-pathspecs ls-tree HEAD -- "$dependency")" || die "missing trusted coverage dependency"
+            candidate_dependency="$(git -c safe.directory= -c safe.directory="$candidate_source_root/server" -C "$candidate_source_root/server" --literal-pathspecs ls-tree HEAD -- "$dependency")" || die "missing candidate coverage dependency"
+            [[ "$baseline_dependency" =~ ^100(644|755)\ blob\ [0-9a-f]{40}$'\t' ]] || die "coverage dependency is not a committed regular Go file"
+            [ "$baseline_dependency" = "$candidate_dependency" ] || die "candidate changed a trusted coverage dependency"
+        done <<<"$dependencies"
     fi
 }
 
@@ -881,6 +935,33 @@ seal_evaluation_source() {
     fi
 }
 
+retire_phase_source_checkout() {
+    local root="$1"
+    [[ "$phase_source_workspace" = true && -n "$active_source_root" &&
+        "$active_source_root" = "$work_dir"/evaluation-sources.* &&
+        ( "$root" = "$active_source_root/baseline" || "$root" = "$active_source_root/candidate" ) &&
+        -d "$root" && ! -L "$root" &&
+        "$(realpath -e "$root")" = "$root" ]] ||
+        die "refusing to retire an unexpected phase source checkout"
+    find "$root" -type d -exec chmod u+rwx {} +
+    rm -rf -- "$root"
+    [ ! -e "$root" ] || die "phase source checkout survived retirement"
+}
+
+restore_phase_baseline_checkout() {
+    local restored_identity
+    [[ "$phase_source_workspace" = true && ! -e "$baseline_source_root" && ! -L "$baseline_source_root" ]] ||
+        die "phase baseline destination is not empty"
+    restored_identity="$($PREPARE_EVALUATION_SOURCE \
+        "${source_mode_args[@]}" --base-image "$base_image_id" --destination "$baseline_source_root")" ||
+        die "could not restore the authenticated baseline source checkout"
+    validate_prepared_source_identity "$restored_identity" ||
+        die "restored baseline source identity is invalid"
+    jq -e --argjson original "$baseline_source_identity" '. == $original' <<<"$restored_identity" >/dev/null ||
+        die "restored baseline source differs from its original authenticated identity"
+    seal_evaluation_source "$baseline_source_root" "$base_sha" ""
+}
+
 remove_evaluation_sources() {
     [ -n "${active_source_root:-}" ] || return 0
     case "$active_source_root" in
@@ -906,14 +987,18 @@ persist_evidence_tree() {
     if [[ "$subevaluation_scoped" != true ]]; then
         sudo -n chown -R "$worker_uid:$worker_gid" "$work_dir"
     fi
-    find "$work_dir" -type d -exec chmod u+rwx,go-rwx {} +
-    find "$work_dir" -type f -exec chmod 0400 {} +
+    evaluation_diagnostic_find "$work_dir" -type d -exec chmod u+rwx,go-rwx {} +
+    evaluation_diagnostic_find "$work_dir" -type f -exec chmod 0400 {} +
     validate_output_tree "$work_dir"
     local runtime_work_dir="$work_dir"
     work_dir="$artifact_dir/evidence"
     [ ! -e "$work_dir" ] || die "retained evidence directory already exists"
     install -d -m 0700 "$work_dir"
-    cp -a "$runtime_work_dir/." "$work_dir/"
+    if [[ "$subevaluation_scoped" = true ]]; then
+        evaluation_diagnostic_find "$runtime_work_dir" -mindepth 1 -maxdepth 1 -exec cp -a -t "$work_dir" -- {} +
+    else
+        cp -a "$runtime_work_dir/." "$work_dir/"
+    fi
     sync "$work_dir"
     if [[ "$subevaluation_scoped" = true ]]; then
         evaluation_host unmount-evidence
@@ -944,6 +1029,12 @@ write_evidence_manifest() {
 
 emit_candidate_build_failure() {
     local build_log="$1"
+    local build_status="$2"
+    local code="candidate_build_failed" message="candidate did not pass the frozen offline build"
+    if [ "$build_status" -eq 42 ]; then
+        code="patch_does_not_apply"
+        message="submission patch does not apply to the frozen epoch source"
+    fi
     write_evaluation_progress failed "$replicates" 0
     if [ -f "$build_log" ] && [ "$MAX_BUILD_LOG_BYTES" -lt "$(file_bytes "$build_log")" ]; then
         tail -c "$MAX_BUILD_LOG_BYTES" "$build_log" > "$build_log.tail"
@@ -959,8 +1050,8 @@ emit_candidate_build_failure() {
     local submission_error="$artifact_dir/submission-error.json"
     jq -n --arg job_id "$job_id" --arg round_id "$round_id" \
         --arg patch_sha256 "$patch_sha256" \
-        '{schema:1,kind:"submission",code:"candidate_build_failed",
-          message:"candidate did not pass the frozen offline build",
+        --arg code "$code" --arg message "$message" \
+        '{schema:1,kind:"submission",code:$code,message:$message,
           retriable:false,job_id:$job_id,round_id:$round_id,
           patch_sha256:$patch_sha256}' > "$submission_error"
     chmod 0400 "$submission_error"
@@ -972,13 +1063,13 @@ emit_candidate_build_failure() {
         --arg base_image_id "$base_image_id" --arg patch_sha256 "$patch_sha256" \
         --arg providers_sha256 "$providers_sha256" \
         --arg baseline_sha256 "$baseline_sha256" \
-        --arg submission_error_sha256 "$(sha256_file "$submission_error")" \
+        --arg submission_error_sha256 "$(sha256_file "$submission_error")" --arg code "$code" \
         --arg evidence_manifest_sha256 "$(sha256_file "$evidence_manifest")" \
         '{schema:1,kind:"sim-latency-worker-evaluation-complete",job_id:$job_id,
           round_id:$round_id,attempt:$attempt,base_image_id:$base_image_id,
           candidate_image_id:null,patch_sha256:$patch_sha256,
           providers_sha256:$providers_sha256,cleanup_complete:true,
-          terminal_error:"candidate_build_failed",
+          terminal_error:$code,
           artifacts:{baseline:$baseline_sha256,submission_error:$submission_error_sha256,
             evidence_manifest:$evidence_manifest_sha256}}' > "$complete_path"
     chmod 0400 "$complete_path"
@@ -1182,7 +1273,7 @@ run_live_comparison() {
             --label 'com.urnetwork.competition.stage=live-progress' \
             --label "com.urnetwork.competition.round-id=$round_id" \
             --mount "type=bind,src=$work_dir/scorer-input,dst=/artifacts,readonly" \
-            --entrypoint /opt/urnetwork/bin/sim-latency "${subevaluation_run_label_args[@]}" \
+            --entrypoint /opt/urnetwork/bin/sim-latency "${subevaluation_core_args[@]}" "${subevaluation_run_label_args[@]}" \
             "$base_image_id" score-progress \
             --run "$(join_csv "${candidate_csv[@]}")" \
             --baseline /artifacts/baseline.json)" || die "candidate-$ordinal live comparison failed"
@@ -1197,7 +1288,7 @@ run_live_comparison() {
             --label 'com.urnetwork.competition.stage=live-progress' \
             --label "com.urnetwork.competition.round-id=$round_id" \
             --mount "type=bind,src=$work_dir/scorer-input,dst=/artifacts,readonly" \
-            --entrypoint /opt/urnetwork/bin/sim-latency "${subevaluation_run_label_args[@]}" \
+            --entrypoint /opt/urnetwork/bin/sim-latency "${subevaluation_core_args[@]}" "${subevaluation_run_label_args[@]}" \
             "$base_image_id" compare \
             --a "$(join_csv "${candidate_manifests[@]}")" \
             --b "$(join_csv "${baseline_manifests[@]}")" \
@@ -1313,7 +1404,7 @@ run_stage() {
     "$NETWORK_BOUNDARY" "${project}_evaluation" > "$stage_root/network-boundary.json" ||
         die "$stage_token network boundary failed before runner admission"
     local migration_json migration_path migration_sha
-    migration_json="$(compose_with "$project" "$compose_env" --profile run run --rm --no-deps --no-tty migrate)"
+    migration_json="$(compose_run_with "$project" "$compose_env" --rm --no-deps --no-tty migrate)"
     jq -e '.schema == 1 and .database_version > 0 and .database_version == .migration_count' \
         <<<"$migration_json" >/dev/null || die "$stage_token migration gate failed"
     migration_path="$stage_root/migration.json"
@@ -1322,7 +1413,7 @@ run_stage() {
     migration_hashes+=("$migration_sha")
     redis_generations+=("$(new_secret)")
 
-    compose_with "$project" "$compose_env" --profile run run --rm --no-deps --no-tty runner preflight >&2
+    compose_run_with "$project" "$compose_env" --rm --no-deps --no-tty runner preflight >&2
     local runner_id="" postgres_id redis_id runner_cgroup postgres_cgroup redis_cgroup
     local inspect_path="$stage_root/containers.json" inspect_json
     postgres_id="$(compose_with "$project" "$compose_env" --profile run ps --all --quiet postgres)"
@@ -1667,7 +1758,7 @@ if [ "$candidate_build_status" -ne 0 ]; then
        ! evaluation_docker image inspect "$base_image_id" >/dev/null 2>&1; then
         die "candidate builder failed because evaluator infrastructure is unavailable"
     fi
-    emit_candidate_build_failure "$candidate_build_log"
+    emit_candidate_build_failure "$candidate_build_log" "$candidate_build_status"
     exit 0
 fi
 chmod 0400 "$candidate_build_json" "$candidate_build_log"
@@ -1711,8 +1802,8 @@ jq -e --argjson commits "$candidate_commits_json" '.repositories == $commits' \
     die "temporary candidate checkout does not match the canonical patch"
 [ "$(evaluation_docker image inspect --format '{{.Id}}' "$candidate_image_id")" = "$candidate_image_id" ] ||
     die "candidate image id is unavailable or changed"
-candidate_identity="$(evaluation_docker run --rm --network none --read-only --cap-drop ALL \
-    --security-opt no-new-privileges:true --mount "type=bind,src=$candidate_source_root,dst=/workspace,readonly" \
+candidate_identity="$(evaluation_docker run --rm "${subevaluation_legacy_probe_args[@]}" \
+    --mount "type=bind,src=$candidate_source_root,dst=/workspace,readonly" \
     "${subevaluation_probe_args[@]}" "${subevaluation_docker_args[@]}" "$candidate_image_id" identity)"
 candidate_simulator_sha256="$(jq -er '.simulator_sha256' <<<"$candidate_identity")"
 jq -e --arg base_sha "$base_sha" --arg build_sha "$candidate_sha" \
@@ -1735,9 +1826,15 @@ jq -e --arg base_sha "$base_sha" --arg build_sha "$candidate_sha" \
      .candidate_commits == $candidate_commits and
      (.paths | type == "array")' \
     <<<"$candidate_identity" >/dev/null || die "candidate image identity is invalid"
+if [[ "$phase_source_workspace" = true ]]; then
+    restore_phase_baseline_checkout
+fi
 authenticate_protected_simulator_tree
 write_source_evidence false
 seal_evaluation_source "$candidate_source_root" "$candidate_sha" "$patch_sha256"
+if [[ "$phase_source_workspace" = true ]]; then
+    retire_phase_source_checkout "$baseline_source_root"
+fi
 }
 
 seal_evaluation_source "$baseline_source_root" "$base_sha" ""
@@ -1872,6 +1969,11 @@ fi
 # submission. Removing the ephemeral environment also keeps its one-time
 # backing-service credentials out of a terminal build-failure archive.
 rm -f -- "$score_runner_env" "$score_compose_env"
+if [[ "$phase_source_workspace" = true ]]; then
+    # The shared baseline is already authenticated. Keep the full pristine
+    # checkout out of the evidence mount while the tracked compiler runs.
+    retire_phase_source_checkout "$baseline_source_root"
+fi
 build_candidate
 if [[ "$subevaluation_scoped" = true ]]; then
     subevaluation_retire_build "$work_dir/build-retirement.json" || die "build retirement did not prove its bounded frozen memory phase"
@@ -1879,6 +1981,10 @@ fi
 for ((i = 1; i <= replicates; i++)); do
     run_stage candidate "$i" "$candidate_image_id" "$candidate_sha" "$candidate_simulator_sha256" "$patch_sha256"
 done
+if [[ "$phase_source_workspace" = true ]]; then
+    retire_phase_source_checkout "$candidate_source_root"
+    restore_phase_baseline_checkout
+fi
 write_evaluation_progress scoring "$replicates" "$replicates"
 
 # Rebuild the scorer environment for candidate scoring; no baseline path was

@@ -20,6 +20,62 @@ if ! "$network_test_gate" --verify-held run-all; then
     echo "server test suite inherited an invalid network-intensive lock" >&2
     exit 70
 fi
+
+# No test starts while a loopback Redis port is open outside Docker. Clients
+# that don't use the fixtures, the vendored suites' first, dial localhost's
+# default Redis ports directly, and on 2026-11-25 a developer machine forwarded
+# 6379-6427 through an ssh tunnel to the production cluster, where a vendored
+# suite's FLUSHALL landed. The fixtures dial only the endpoints test-env.sh
+# attests, Docker's on their own address. A listener on a loopback or wildcard
+# address in that range that isn't Docker's is refused, unless
+# URNETWORK_TEST_LOOPBACK_REDIS_OK=1 accepts it as a disposable local Redis.
+# lsof without root sees only this user's processes, as an ssh tunnel is.
+loopback_redis_first_port=6379
+loopback_redis_last_port=6427
+# Lines of "<command> <local address:port>" for each TCP listener.
+test_tcp_listeners() {
+    if command -v lsof >/dev/null 2>&1; then
+        # lsof exits 1 when it lists nothing; its header line is dropped
+        { lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null || true; } | awk 'NR > 1 { print $1, $9 }'
+    elif command -v ss >/dev/null 2>&1; then
+        { ss -Hltnp 2>/dev/null || true; } |
+            awk '{ name = $6; sub(/^users:\(\("/, "", name); sub(/".*$/, "", name); if (name == "") name = "?"; print name, $4 }'
+    else
+        return 127
+    fi
+}
+test_loopback_redis_guard() {
+    [[ "${URNETWORK_TEST_LOOPBACK_REDIS_OK:-}" == 1 ]] && return 0
+    local listeners listener_command address host port
+    local -a refused=()
+    if ! listeners="$(test_tcp_listeners)"; then
+        echo "test.sh: neither lsof nor ss can list TCP listeners, so loopback Redis ports $loopback_redis_first_port-$loopback_redis_last_port can't be checked; URNETWORK_TEST_LOOPBACK_REDIS_OK=1 runs anyway where none forwards elsewhere" >&2
+        return 69
+    fi
+    while read -r listener_command address; do
+        [[ -n "$address" ]] || continue
+        port="${address##*:}"
+        host="${address%:*}"
+        [[ "$port" =~ ^[0-9]+$ ]] || continue
+        (( port >= loopback_redis_first_port && port <= loopback_redis_last_port )) || continue
+        case "$host" in
+            127.*|localhost|'*'|0.0.0.0|'[::1]'|'[::]'|'::1'|'::'|'[::ffff:127.'*) ;;
+            *) continue ;;
+        esac
+        case "$listener_command" in
+            com.docke*|docker-proxy*|vpnkit*) continue ;;
+        esac
+        refused+=("$listener_command on $address")
+    done <<< "$listeners"
+    if [[ "${#refused[@]}" -gt 0 ]]; then
+        local joined
+        joined="$(printf '%s; ' "${refused[@]}")"
+        echo "test.sh: refusing to start: a loopback Redis port is open outside Docker (${joined%; }). Tests dial localhost's default Redis ports, so a FLUSHALL would land wherever it leads. Close it, or set URNETWORK_TEST_LOOPBACK_REDIS_OK=1 for a disposable local Redis." >&2
+        return 75
+    fi
+}
+test_loopback_redis_guard || exit $?
+
 source "$script_dir/test-env.sh" || exit $?
 
 # Dashboard expressions use the official evaluator against synthetic series.
@@ -44,8 +100,44 @@ test_pipeline_status() {
 # Real PostgreSQL+Redis and independent processes must prove the same-network
 # shared-grant path does not regain financial row queues or a local payer gate.
 # No retries or skip-on-short mode: a missing fixture fails the release gate.
-WARP_TEST_ENV_FAIL_FAST=1 go test -p=1 -race -count=1 -timeout=5m ./model ./taskworker/work \
-    -run '^(TestRedisAdmission.*|TestAsyncDebit.*|TestTransferDebitTaskPartitionsAndBoundedContinuation|TestSettlementParticipantReadsDoNotHoldSharedGrant|TestRedisSettlementCompletesWithSharedFinancialRowsHeld|TestContractCreationSameNetworkLargeNContentionFree|TestContractSettlementSameNetworkLargeNContentionFree|TestPrivateProviderCreationDoesNotQueueOnSharedFinancialRows)$' || exit $?
+# Go's alarm covers a whole package, including every disposable database's
+# migrations. Give each mandatory root its own unchanged five-minute bound so
+# completed cases cannot consume a healthy successor's setup/operation budget.
+run_mandatory_admission_tests() {
+    local admission_pattern='^(TestRedisAdmission.*|TestAsyncDebit.*|TestTransferDebitTaskPartitionsAndBoundedContinuation|TestSettlementParticipantReadsDoNotHoldSharedGrant|TestRedisSettlementCompletesWithSharedFinancialRowsHeld|TestContractCreationSameNetworkLargeNContentionFree|TestContractSettlementSameNetworkLargeNContentionFree|TestPrivateProviderCreationDoesNotQueueOnSharedFinancialRows)$'
+    local admission_package admission_listing admission_status admission_test previous_test
+    local -a admission_tests
+    for admission_package in ./model ./taskworker/work; do
+        admission_listing="$(WARP_TEST_ENV_FAIL_FAST=1 go test -p=1 -race -count=1 -timeout=5m "$admission_package" -list "$admission_pattern")"
+        admission_status=$?
+        printf '%s\n' "$admission_listing"
+        [[ "$admission_status" -eq 0 ]] || return "$admission_status"
+        admission_tests=()
+        while IFS= read -r admission_test; do
+            [[ "$admission_test" == Test* ]] || continue
+            if [[ ! "$admission_test" =~ ^Test[[:alnum:]_]+$ || ! "$admission_test" =~ $admission_pattern ]]; then
+                echo "invalid mandatory admission test census for $admission_package: $admission_test" >&2
+                return 65
+            fi
+            for previous_test in "${admission_tests[@]}"; do
+                if [[ "$admission_test" == "$previous_test" ]]; then
+                    echo "duplicate mandatory admission test for $admission_package: $admission_test" >&2
+                    return 65
+                fi
+            done
+            admission_tests+=("$admission_test")
+        done <<< "$admission_listing"
+        if [[ "${#admission_tests[@]}" -eq 0 ]]; then
+            echo "empty mandatory admission test census for $admission_package" >&2
+            return 65
+        fi
+        for admission_test in "${admission_tests[@]}"; do
+            printf 'server admission test: %s %s\n' "$admission_package" "$admission_test"
+            WARP_TEST_ENV_FAIL_FAST=1 go test -p=1 -race -count=1 -timeout=5m "$admission_package" -run "^${admission_test}$" || return $?
+        done
+    done
+}
+run_mandatory_admission_tests || exit $?
 
 # The sidecar's pending migration groups link only under their build tag
 # (db_migrations_sidecar.go), so the runs below never reach them. Every test in a
@@ -102,19 +194,46 @@ if [[ -d $baseline_dir ]]; then
     "$baseline_dir/verify.sh" || exit $?
 fi
 
-test_directories="$(./test-dirs.sh)" || exit $?
+# The six public native-fee roots, four in ./model and two in ./controller,
+# settle the native-fee fixtures with the mainnet.test verifier that exported
+# them. The sn release gate builds both (sn/scripts/build-mainnet-exports.sh)
+# and runs the roots with them exported as URNETWORK_NATIVE_FEE_SETTLEMENT_*.
+# With none of those set, the roots build the same exports from ../sn the
+# gate's way themselves (internal/nativefeefixture), so on Linux they always
+# run. That verifier builds and runs only on Linux (sn's mainnet tests and
+# nativefee.Invoke), and an unexecuted fixture is never a skip, so on another
+# host the roots fail by design. There, with none of the variables set, this
+# leaves exactly those six out of the two package runs and says so; with any
+# of them set, even empty, they run as the caller asked. go test keeps only the
+# last -skip, so a caller's own -skip replaces this one.
+native_fee_model_skip_args=()
+native_fee_controller_skip_args=()
+if [[ "$(uname -s)" != Linux &&
+      -z "${URNETWORK_NATIVE_FEE_SETTLEMENT_FIXTURE_DIRECTORY+set}${URNETWORK_NATIVE_FEE_SETTLEMENT_VERIFIER+set}${URNETWORK_NATIVE_FEE_SETTLEMENT_VERIFIER_SHA256+set}" ]]; then
+    native_fee_model_skip_args=(-skip '^TestStNativeFeeSettlementPublic(OwnedProofRetainsAllOriginals|MissingRefundKeepsFullCeiling|ProofRecoversLostSignerResult|FractionalConflictRevokesCredit)$')
+    native_fee_controller_skip_args=(-skip '^TestNativeFeeControllerPublic(ProofSettlesWithoutSignerConfiguration|UnknownRefundKeepsOriginalCeiling)$')
+    echo "test.sh: the six public native-fee roots are left out of ./model and ./controller: their sn verifier runs only on Linux, and this host is $(uname -s)" >&2
+fi
+
+test_directories="$(./test-dirs.sh -race "$@")" || exit $?
 while IFS= read -r d; do
     [[ -n "$d" ]] || continue
     if [[ $d == $proxy_dir || $d == $perfvar_dir ]]; then
         # run separately above with each integration package's timing contract
         continue
     fi
+    package_args=()
+    if [[ $d == ./model ]]; then
+        package_args=("${native_fee_model_skip_args[@]}")
+    elif [[ $d == ./controller ]]; then
+        package_args=("${native_fee_controller_skip_args[@]}")
+    fi
     # if [[ $1 == "" || $1 == `basename $d` ]]; then
         pushd "$d"
         # highlight source files in this dir
         match="/${PWD##*/}/\\S*\.go\|^\\S*_test.go"
         # go test -v "$@" | grep --color=always -e "^" -e "$match"
-        GORACE="log_path=profile/race.out halt_on_error=1" go test -timeout 0 -v -race -cpuprofile profile/cpu -memprofile profile/memory "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
+        GORACE="log_path=profile/race.out halt_on_error=1" go test -timeout 0 -v -race -cpuprofile profile/cpu -memprofile profile/memory "${package_args[@]}" "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
         pipeline_status=("${PIPESTATUS[@]}")
         test_pipeline_status "${pipeline_status[0]}" "${pipeline_status[1]}" || exit $?
         popd

@@ -29,7 +29,7 @@ func TestCloseEvidencePartitionFamilyDeclaration(t *testing.T) {
 		family.KeyKind != PartitionKeyId || family.Granularity != PartitionGranularityWeekly {
 		t.Fatalf("family shape %+v", family)
 	}
-	if family.Retention != 91*24*time.Hour || family.AheadRanges != ContractPartitionAheadWeeks {
+	if family.Retention != 91*24*time.Hour || family.AheadRanges != closeEvidenceAheadWeeks {
 		t.Fatalf("retention %s, ahead %d", family.Retention, family.AheadRanges)
 	}
 	if !family.DefaultPartition || !family.KeepLegacyPartition || !family.ReindexExempt ||
@@ -115,7 +115,8 @@ func TestCloseEvidenceWeekLeafSql(t *testing.T) {
 // The drop precondition is one statement over the week's own leaf: the day
 // after retention, the late index's presence and newest entry, then the few
 // old unresolved contracts looked up in the week. Every age it reads is the
-// retention it is given: 91 days without a horizon, 35 at the shortest.
+// retention it is given: 91 days without a window, 35 under the horizon
+// guard, 7 at the shortest.
 func TestCloseEvidenceWeekBlockerSql(t *testing.T) {
 	week := PartitionGranularityWeekly.RangeOf(time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC))
 	for _, retention := range []struct {
@@ -123,7 +124,8 @@ func TestCloseEvidenceWeekBlockerSql(t *testing.T) {
 		interval  string
 	}{
 		{ContractRetention, "interval '7862400 seconds'"},
-		{CloseEvidenceRetentionFloor, "interval '3024000 seconds'"},
+		{closeEvidenceHorizonGuardFloor, "interval '3024000 seconds'"},
+		{CloseEvidenceRetentionFloor, "interval '604800 seconds'"},
 	} {
 		sql := strings.Join(strings.Fields(closeEvidenceWeekBlockerSql("contract_close_report_evidence_w20261102", week, retention.retention)), " ")
 		for _, want := range []string{
@@ -195,8 +197,8 @@ func TestCloseEvidenceRemovalOrder(t *testing.T) {
 // A pass in progress resumes at its leaf and key; a cursor from before
 // 2026-11-02 holds only a contract id, and one from before leaves were recorded
 // is the plain table's; a leaf no longer a target starts the pass over at its
-// floor. A new pass starts at the low water, or from the first key when there
-// is none or the day's first pass is due.
+// floor. A new pass starts at the low water, whatever the day, or from the
+// first key when there is none.
 func TestCloseEvidenceRemovalCursorStart(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	today := now.Format(time.DateOnly)
@@ -245,7 +247,14 @@ func TestCloseEvidenceRemovalCursorStart(t *testing.T) {
 			floor:       &lowWater,
 			fullPassDay: today,
 		},
-		{name: "the day's first pass", cursor: CloseEvidenceRemovalCursor{LowWater: &lowWater, FullPassDay: "2026-11-19"}, targets: targets, fullPassDay: today},
+		{
+			name:        "the day's first pass, at the low water too",
+			cursor:      CloseEvidenceRemovalCursor{LowWater: &lowWater, FullPassDay: "2026-11-19"},
+			targets:     targets,
+			after:       closeEvidenceKey{contractId: lowWater},
+			floor:       &lowWater,
+			fullPassDay: "2026-11-19",
+		},
 	} {
 		start, after, pass := test.cursor.startIn(test.targets, now)
 		if start != test.start || after != test.after {

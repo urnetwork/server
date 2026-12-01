@@ -93,6 +93,9 @@ func newConnectH1BatchTestMessage(index byte) []byte {
 	return message
 }
 
+// Ready batches balance the message cap with a byte target across tunnel MTUs.
+// The target follows the 16-KiB coalescer and the 4-KiB ordinary H1 data
+// message, not the packet size, so the MTU only changes the packet count.
 func TestConnectH1ReadyDrainBalancesAcksAndPayloadBytes(t *testing.T) {
 	readyCount := func(messageByteCount int) (count int, byteCount int) {
 		count = 1
@@ -107,12 +110,21 @@ func TestConnectH1ReadyDrainBalancesAcksAndPayloadBytes(t *testing.T) {
 	if count, bytes := readyCount(128); count != 32 || bytes != 4*1024 {
 		t.Fatalf("ACK-sized ready drain=(%d, %dB), want (32, 4096B)", count, bytes)
 	}
-	// Ordinary data stops at the first message that reaches the 12 KiB drain
-	// bound, which stays below 16 KiB: ten at the product's 1280-byte MTU.
-	mtuCount := (connectH1WriteBatchDrainByteCount + clientconnect.DefaultMtu - 1) / clientconnect.DefaultMtu
-	if count, bytes := readyCount(clientconnect.DefaultMtu); count != mtuCount ||
-		bytes >= 16*1024 {
-		t.Fatalf("tunnel-MTU ready drain=(%d, %dB), want %d below 16KiB", count, bytes, mtuCount)
+	// The historical and current MTUs reach the same byte target with different
+	// packet counts. Stop at the first complete packet that reaches that target.
+	for _, messageByteCount := range []int{1100, clientconnect.DefaultMtu} {
+		count, byteCount := readyCount(messageByteCount)
+		if byteCount < connectH1WriteBatchDrainByteCount ||
+			connectH1WriteBatchDrainByteCount <= byteCount-messageByteCount ||
+			16*1024 <= byteCount {
+			t.Fatalf(
+				"%d-byte tunnel ready drain=(%d, %dB), want the first complete prefix reaching %dB below 16KiB",
+				messageByteCount,
+				count,
+				byteCount,
+				connectH1WriteBatchDrainByteCount,
+			)
+		}
 	}
 	if count, bytes := readyCount(4 * 1024); count != 3 ||
 		bytes != connectH1WriteBatchDrainByteCount {
@@ -123,7 +135,7 @@ func TestConnectH1ReadyDrainBalancesAcksAndPayloadBytes(t *testing.T) {
 // One maximum ready batch shares one deadline and flush while the next message
 // retains its place in the source queue for the next writer iteration.
 func TestConnectH1UserReadyBatchBoundsDrainAndPreservesFifo(t *testing.T) {
-	receive := make(chan []byte, connectH1WriteBatchMaxMessageCount)
+	receive := newMessageQueue(connectH1WriteBatchMaxMessageCount)
 	messages := make([][]byte, connectH1WriteBatchMaxMessageCount+1)
 	witnesses := make([][]byte, connectH1WriteBatchMaxMessageCount)
 	for messageIndex := range messages {
@@ -135,7 +147,7 @@ func TestConnectH1UserReadyBatchBoundsDrainAndPreservesFifo(t *testing.T) {
 		}
 	}
 	for _, message := range messages[1:] {
-		receive <- message
+		receive.sendForTest(message)
 	}
 
 	writer := &connectH1BatchTestWriter{}
@@ -194,26 +206,25 @@ func TestConnectH1UserReadyBatchBoundsDrainAndPreservesFifo(t *testing.T) {
 		}
 	}
 
-	select {
-	case pendingMessage := <-receive:
-		pendingIdentity := pendingMessage[0]
-		if pendingIdentity != byte(len(messages)) {
-			clientconnect.MessagePoolReturn(pendingMessage)
-			t.Fatalf("pending message identity = %d, want %d", pendingIdentity, len(messages))
-		}
-		clientconnect.MessagePoolReturn(pendingMessage)
-	default:
+	pendingMessage, result := receive.tryReceive()
+	if result != messageQueueReceived {
 		t.Fatal("bounded batch consumed the next ready message")
 	}
+	pendingIdentity := pendingMessage[0]
+	if pendingIdentity != byte(len(messages)) {
+		clientconnect.MessagePoolReturn(pendingMessage)
+		t.Fatalf("pending message identity = %d, want %d", pendingIdentity, len(messages))
+	}
+	clientconnect.MessagePoolReturn(pendingMessage)
 }
 
 // An unwrapped connection retains the historical singleton fallback and does
 // not dequeue a second ready message.
 func TestConnectH1UserReadyBatchUnwrappedFallbackStaysSingleton(t *testing.T) {
-	receive := make(chan []byte, 1)
+	receive := newMessageQueue(1)
 	firstMessage := newConnectH1BatchTestMessage(1)
 	secondMessage := newConnectH1BatchTestMessage(2)
-	receive <- secondMessage
+	receive.sendForTest(secondMessage)
 	writer := &connectH1BatchTestWriter{}
 
 	open, err := writeConnectH1UserReadyBatch(
@@ -232,17 +243,16 @@ func TestConnectH1UserReadyBatchUnwrappedFallbackStaysSingleton(t *testing.T) {
 	if !open || len(writer.messages) != 1 {
 		t.Fatalf("fallback result open=%t messages=%d, want true/1", open, len(writer.messages))
 	}
-	select {
-	case pendingMessage := <-receive:
-		pendingIdentity := pendingMessage[0]
-		if pendingIdentity != 2 {
-			clientconnect.MessagePoolReturn(pendingMessage)
-			t.Fatalf("pending message identity = %d, want 2", pendingIdentity)
-		}
-		clientconnect.MessagePoolReturn(pendingMessage)
-	default:
+	pendingMessage, result := receive.tryReceive()
+	if result != messageQueueReceived {
 		t.Fatal("singleton fallback drained another message")
 	}
+	pendingIdentity := pendingMessage[0]
+	if pendingIdentity != 2 {
+		clientconnect.MessagePoolReturn(pendingMessage)
+		t.Fatalf("pending message identity = %d, want 2", pendingIdentity)
+	}
+	clientconnect.MessagePoolReturn(pendingMessage)
 }
 
 // A failed production type assertion must remain a nil batch interface; a
@@ -261,7 +271,7 @@ func TestConnectH1WriteBatchForConnRejectsTypedNil(t *testing.T) {
 // message the batch dequeued.
 func TestConnectH1UserReadyBatchFlushErrorReturnsOwnership(t *testing.T) {
 	flushErr := errors.New("injected terminal flush error")
-	receive := make(chan []byte, connectH1WriteBatchMaxMessageCount-1)
+	receive := newMessageQueue(connectH1WriteBatchMaxMessageCount - 1)
 	messages := make([][]byte, connectH1WriteBatchMaxMessageCount)
 	witnesses := make([][]byte, len(messages))
 	for messageIndex := range messages {
@@ -270,7 +280,7 @@ func TestConnectH1UserReadyBatchFlushErrorReturnsOwnership(t *testing.T) {
 			messages[messageIndex],
 		)
 		if 0 < messageIndex {
-			receive <- messages[messageIndex]
+			receive.sendForTest(messages[messageIndex])
 		}
 	}
 	writer := &connectH1BatchTestWriter{}
@@ -310,7 +320,7 @@ func TestConnectH1UserReadyBatchFlushErrorReturnsOwnership(t *testing.T) {
 // resident route.
 func TestConnectH1UserReadyBatchFrameErrorReturnsOwnership(t *testing.T) {
 	writeErr := errors.New("injected logical frame error")
-	receive := make(chan []byte, connectH1WriteBatchMaxMessageCount-1)
+	receive := newMessageQueue(connectH1WriteBatchMaxMessageCount - 1)
 	messages := make([][]byte, connectH1WriteBatchMaxMessageCount)
 	witnesses := make([][]byte, len(messages))
 	for messageIndex := range messages {
@@ -319,7 +329,7 @@ func TestConnectH1UserReadyBatchFrameErrorReturnsOwnership(t *testing.T) {
 			messages[messageIndex],
 		)
 		if 0 < messageIndex {
-			receive <- messages[messageIndex]
+			receive.sendForTest(messages[messageIndex])
 		}
 	}
 	writer := &connectH1BatchTestWriter{
@@ -390,7 +400,7 @@ func TestConnectH1WorkersJoinHeldReadyBatchOwnership(t *testing.T) {
 			writerCtx,
 			writer,
 			boundary,
-			nil,
+			newMessageQueue(0),
 			message,
 			true,
 			5*time.Second,

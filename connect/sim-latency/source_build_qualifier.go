@@ -93,7 +93,7 @@ func executeSourceBuildQualifier(ctx context.Context, qualification sourceBuildQ
 	} else if tests.WinnerReviewPolicy != "" || len(tests.Members) != 0 || tests.Model != "gpt-6.1-sol" || tests.Reasoning != "low" || tests.ProviderResponseId == "" || tests.CompletionId == "" {
 		return nil, errors.New("legacy source qualification lacks its original independent test evidence")
 	}
-	input := sourceBuildSandboxInput{Owner: qualification.Owner, Phase: "correctness", MinimumWork: sourceBuildRequestMinimumWork(qualification.Build), ImageId: qualification.Artifacts.ImageId,
+	input := sourceBuildSandboxInput{Owner: qualification.Owner, Phase: "correctness", MinimumWork: sourceBuildRequestMinimumWork(qualification.Build), WorkCoveragePolicy: sourceBuildRequestWorkCoverage(qualification.Build).Clone(), ImageId: qualification.Artifacts.ImageId,
 		Commit: qualification.Build.Proposal.Commits["server"], SourceDirectory: filepath.Join(qualification.Artifacts.Directory, "source"),
 		MetadataDirectory: filepath.Join(qualification.Artifacts.Directory, "correctness", "metadata"), OutputDirectory: filepath.Join(qualification.Artifacts.Directory, "correctness", "output")}
 	containmentDigest, err := retainSourceCorrectnessContainment(input, settings.Sandbox, tests.Execution)
@@ -106,7 +106,7 @@ func executeSourceBuildQualifier(ctx context.Context, qualification sourceBuildQ
 	}
 	proposal := qualification.Build.Proposal
 	if profile == nil || profile.Schema != 1 || profile.Kind != "prospective-source-hardware-fingerprint/v1" || profile.RuntimeQualified ||
-		profile.ImageId != qualification.Artifacts.ImageId || profile.BaseImageId != proposal.EvaluatedImageDigest || profile.ReviewId != sourceBuildAuthorizationIdentity(qualification.Build) ||
+		profile.ImageId != qualification.Artifacts.ImageId || profile.BaseImageId != sourceBuildBaseImage(qualification.Build) || profile.ReviewId != sourceBuildAuthorizationIdentity(qualification.Build) ||
 		profile.SourceLockSha256 != proposal.SourceLockSha256 || !validSha256(profile.QualificationSha256) || !validSha256(profileDigest) {
 		return nil, errors.New("source qualification host evidence belongs to another image or claims premature runtime readiness")
 	}
@@ -214,6 +214,9 @@ func runSourceBuildQualifier(opts docopt.Opts) {
 	}
 	ctx, stop := signalContext()
 	defer stop()
+	if optBool(opts, "--retained-test-evidence-only") {
+		ctx = context.WithValue(ctx, retainedSourceQualificationKey{}, true)
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	defer transport.CloseIdleConnections()

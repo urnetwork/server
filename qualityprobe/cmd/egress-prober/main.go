@@ -498,14 +498,14 @@ func egressHealthOptions(probeTimeout time.Duration, allDestinations bool) egres
 // it keeps the -cache-ttl behaviour exactly as before.
 func newSchedulers(p *prober.Prober, concurrency int, cacheTtl time.Duration) (dueScheduler *prober.Scheduler, enumScheduler *prober.Scheduler) {
 	return &prober.Scheduler{
-			Prober:      p,
-			Concurrency: concurrency,
-			CacheTtl:    0,
-		}, &prober.Scheduler{
-			Prober:      p,
-			Concurrency: concurrency,
-			CacheTtl:    cacheTtl,
-		}
+		Prober:      p,
+		Concurrency: concurrency,
+		CacheTtl:    0,
+	}, &prober.Scheduler{
+		Prober:      p,
+		Concurrency: concurrency,
+		CacheTtl:    cacheTtl,
+	}
 }
 
 // The server's due-provider endpoint, injected so selectProviders
@@ -959,9 +959,12 @@ const findProvidersCountPerLocation = 5000
 // Enumerates every provider client id the server currently
 // knows about, broadly and stably. This directly fixes I1: the previous
 // implementation asked for `{"best_available":true}`, which on the server
-// resolves to `countryCodeLocationIds()["us"]` (model.FindProviders2 in
-// model/network_client_location_model.go) -- so it only ever enumerated
-// providers the server's own geo database already believes are in the US.
+// then resolved to `countryCodeLocationIds()["us"]` (model.FindProviders2 in
+// model/network_client_location_model.go), and since 2026-11-28 resolves to
+// the calling host's own country with a US fill
+// (model/network_client_location_best_available.go) -- so it only ever
+// enumerated providers the server's own geo database already places in one
+// or two countries.
 // That is backwards for a tool whose entire purpose is finding providers
 // whose location the database gets wrong. It was also
 // weighted-random-sampled and shuffled server-side, so successive passes

@@ -283,7 +283,19 @@ func contractAclReplyOrigin(
 			return &model.TransferEscrow{}, nil
 		}
 		return nil, model.ErrMissingCompanionOrigin
-	}, originWatch.Update)
+	}, companionOriginWaitEvents{
+		// armed immediately before each read, as CreateContract's wait arms it
+		arm: func() <-chan struct{} {
+			update, _ := originWatch.Update()
+			return update
+		},
+		// a read that missed before the pair's subscription was acknowledged
+		// re-reads once it is
+		missed: func() <-chan struct{} {
+			registration, _ := originWatch.Missed()
+			return registration
+		},
+	})
 	switch {
 	case err == nil:
 		return true, nil

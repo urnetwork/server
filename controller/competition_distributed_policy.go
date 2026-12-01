@@ -101,12 +101,12 @@ func competitionExecutorQualificationSha256(settings *Settings) string {
 	if settings.DistributedEvaluationPolicy != nil && settings.executorHostId != "" {
 		for _, host := range settings.DistributedEvaluationPolicy.Hosts {
 			if host.HostId == settings.executorHostId && host.SlotId == settings.executorSlotId {
-				return host.QualificationSha256
+				return competitionExecutionQualificationSha256(settings, competitionExecutorControlHost(settings, host).QualificationSha256)
 			}
 		}
 		return ""
 	}
-	return settings.EvaluationPolicy.HostQualificationSha256
+	return competitionBaselineQualification(settings, settings.automationRoundId)
 }
 
 // A policy alone cannot route database work; the exact frozen round and one
@@ -126,38 +126,77 @@ func competitionDistributedEnabled(settings *Settings) bool {
 // Contains no production vault, database, blob-store or seed-key settings.
 // SSH identity is a dedicated forced-command role, never an operator agent.
 type competitionExecutorConnection struct {
-	HostId             string `json:"host_id"`
-	AgentCommand       string `json:"agent_command"`
-	AgentCommandSha256 string `json:"agent_command_sha256,omitempty"`
-	AgentConfigPath    string `json:"agent_config_path"`
-	AgentConfigSha256  string `json:"agent_config_sha256,omitempty"`
-	SshEndpoint        string `json:"ssh_endpoint,omitempty"`
-	SshIdentityFile    string `json:"ssh_identity_file,omitempty"`
-	SshKnownHostsFile  string `json:"ssh_known_hosts_file,omitempty"`
+	HostId                  string `json:"host_id"`
+	EvaluatorCommandSha256  string `json:"evaluator_command_sha256,omitempty"`
+	AgentConfigSnapshotPath string `json:"agent_config_snapshot_path,omitempty"`
+	AgentCommand            string `json:"agent_command"`
+	AgentCommandSha256      string `json:"agent_command_sha256,omitempty"`
+	AgentConfigPath         string `json:"agent_config_path"`
+	AgentConfigSha256       string `json:"agent_config_sha256,omitempty"`
+	SshEndpoint             string `json:"ssh_endpoint,omitempty"`
+	SshIdentityFile         string `json:"ssh_identity_file,omitempty"`
+	SshKnownHostsFile       string `json:"ssh_known_hosts_file,omitempty"`
+
+	ExistingControl      *competitionExistingControlConnection      `json:"existing_control,omitempty"`
+	ExpiredControlBridge *competitionExpiredControlBridgeConnection `json:"expired_control_bridge,omitempty"`
+}
+
+// A separately provisioned forced role cannot be selected by fresh work. Its
+// approval and pins require independent operational/native qualification.
+type competitionExistingControlConnection struct {
+	ApprovalSha256         string `json:"approval_sha256"`
+	ResourceBoundarySha256 string `json:"resource_boundary_sha256"`
+	AgentCommand           string `json:"agent_command"`
+	AgentCommandSha256     string `json:"agent_command_sha256"`
+	AgentConfigPath        string `json:"agent_config_path"`
+	AgentConfigSha256      string `json:"agent_config_sha256"`
+	SshEndpoint            string `json:"ssh_endpoint,omitempty"`
+	SshIdentityFile        string `json:"ssh_identity_file,omitempty"`
+	SshKnownHostsFile      string `json:"ssh_known_hosts_file,omitempty"`
 }
 
 // Operational bounds belong to the coordinator owner. No nonpositive bound
 // disables authentication, transfer limits or reconciliation.
 type competitionDistributedCoordinatorSettings struct {
-	SshCommand             string                  `json:"ssh_command"`
-	ConnectionTimeout      time.Duration           `json:"connection_timeout"`
-	RequestTimeout         time.Duration           `json:"request_timeout"`
+	SshCommand        string        `json:"ssh_command"`
+	ConnectionTimeout time.Duration `json:"connection_timeout"`
+	RequestTimeout    time.Duration `json:"request_timeout"`
+	// Cleanup outlives request cancellation without extending any job clock.
+	// Must cover the managed agent's full join; nonpositive refuses admission.
+	ControlJoinTimeout     time.Duration           `json:"control_join_timeout"`
 	PollInterval           time.Duration           `json:"poll_interval"`
 	CancelTimeout          time.Duration           `json:"cancel_timeout"`
 	MaximumDiagnosticBytes int64                   `json:"maximum_diagnostic_bytes"`
 	Limits                 competitionagent.Limits `json:"limits"`
+
+	// A live authenticated RPC mints at most one attachment inside this local
+	// age bound; nonpositive refuses existing-control attachment.
+	ExistingWitnessMaximumAge time.Duration `json:"existing_witness_maximum_age"`
 }
 
 // Defaults are transport bounds, never calibration or scoring policy.
 func defaultCompetitionDistributedCoordinatorSettings() competitionDistributedCoordinatorSettings {
+	agent := competitionagent.DefaultManagementSshSettings()
 	return competitionDistributedCoordinatorSettings{SshCommand: "/usr/bin/ssh", ConnectionTimeout: 15 * time.Second,
 		RequestTimeout: 2 * time.Minute, PollInterval: 5 * time.Second, CancelTimeout: 30 * time.Second,
-		MaximumDiagnosticBytes: 1024 * 1024, Limits: competitionagent.DefaultLimits()}
+		ControlJoinTimeout:        agent.JoinTimeout + agent.Agent.CancelGrace,
+		ExistingWitnessMaximumAge: 15 * time.Second,
+		MaximumDiagnosticBytes:    1024 * 1024, Limits: competitionagent.DefaultLimits()}
+}
+
+// Both decoded profiles and the real exchange entrypoint preserve the managed
+// agent's entire native join owner. A short caller request never shrinks it.
+func (self competitionDistributedCoordinatorSettings) controlJoinAllowance() (time.Duration, error) {
+	if self.ControlJoinTimeout < competitionagent.DefaultManagementSshSettings().JoinTimeout {
+		return 0, errors.New("coordinator control join truncates the managed cleanup owner")
+	}
+	return self.ControlJoinTimeout, nil
 }
 
 // Private, root-pinned deployment role. The approved public policy separately
 // freezes response keys and hosts; this file only says how to reach those hosts.
 type competitionDistributedCoordinatorConfig struct {
+	SecurityToolchainException  *competitionSecurityToolchainException    `json:"security_toolchain_exception,omitempty"`
 	Schema                      int                                       `json:"schema"`
 	Kind                        string                                    `json:"kind"`
 	CoordinatorId               string                                    `json:"coordinator_id"`
@@ -198,12 +237,19 @@ func ConfigureCompetitionDistributedCoordinator(settings *Settings, path, expect
 	if err := decodeCompetitionPreparationJson(bytes.NewReader(content), 1024*1024, &config); err != nil {
 		return err
 	}
+	if _, err := config.Settings.controlJoinAllowance(); err != nil {
+		return err
+	}
 	policy := settings.FutureEpochPolicy.DistributedEvaluationPolicy
+	if err := validateCompetitionSecurityToolchainShape(config.SecurityToolchainException); err != nil {
+		return err
+	}
 	if err := validateCompetitionDistributedPolicy(policy); err != nil {
 		return err
 	}
 	if config.Schema != 1 || config.Kind != "competition-distributed-coordinator/v1" || config.CoordinatorId != policy.CoordinatorId || len(config.Hosts) != len(policy.Hosts) ||
-		config.Settings.ConnectionTimeout <= 0 || config.Settings.RequestTimeout <= 0 || config.Settings.PollInterval <= 0 || config.Settings.CancelTimeout <= 0 || config.Settings.MaximumDiagnosticBytes <= 0 ||
+		config.Settings.ConnectionTimeout <= 0 || config.Settings.RequestTimeout <= 0 ||
+		config.Settings.PollInterval <= 0 || config.Settings.CancelTimeout <= 0 || config.Settings.MaximumDiagnosticBytes <= 0 ||
 		!filepath.IsAbs(config.Settings.SshCommand) || config.Settings.Limits.Validate() != nil || config.Settings.Limits.MaximumJobDuration != 3*time.Hour {
 		return errors.New("invalid distributed coordinator role or operational bounds")
 	}
@@ -220,6 +266,15 @@ func ConfigureCompetitionDistributedCoordinator(settings *Settings, path, expect
 			return errors.New("coordinator connection is not an approved fixed agent command")
 		}
 		seen[connection.HostId] = true
+		if err := validateCompetitionExecutorEvaluatorConnection(connection); err != nil {
+			return err
+		}
+		if err := validateCompetitionExistingControlConnection(connection, *host, config.Settings); err != nil {
+			return err
+		}
+		if err := validateCompetitionExpiredControlBridgeConnection(connection, *host, config.Settings); err != nil {
+			return err
+		}
 		if host.Transport == "ssh" {
 			if !competitionAgentEndpointPattern.MatchString(connection.SshEndpoint) {
 				return errors.New("invalid dedicated executor SSH endpoint")
@@ -263,5 +318,6 @@ func ConfigureCompetitionDistributedCoordinator(settings *Settings, path, expect
 		return errors.New("distributed coordinator signing key failed authentication")
 	}
 	settings.distributedCoordinator = &competitionDistributedCoordinatorProfile{Config: config, PrivateKey: privateKey}
+	settings.securityToolchainException = config.SecurityToolchainException
 	return nil
 }

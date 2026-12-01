@@ -21,7 +21,7 @@ import (
 	"syscall"
 )
 
-const managementSshProperties = "Id,LoadState,ActiveState,SubState,Transient,FragmentPath,DropInPaths,Slice,ControlGroup,User,Group,Type,Restart,RemainAfterExit,KillMode,ExecStart,MainPID,InvocationID,ExecMainStartTimestampMonotonic,OnFailure,BindsTo,PartOf,MemoryMax,MemoryHigh,MemorySwapMax,TasksMax,CPUQuotaPerSecUSec,CPUQuotaPeriodUSec,AllowedCPUs,CPUAffinity,RuntimeMaxUSec,TimeoutStopUSec,NoNewPrivileges,CapabilityBoundingSet,AmbientCapabilities"
+const managementSshProperties = "Id,LoadState,ActiveState,SubState,Transient,FragmentPath,DropInPaths,Slice,ControlGroup,User,Group,Type,Restart,RemainAfterExit,KillMode,ExecStart,MainPID,ControlPID,Job,NeedDaemonReload,InvocationID,ExecMainStartTimestampMonotonic,OnFailure,BindsTo,PartOf,MemoryMax,MemoryHigh,MemorySwapMax,TasksMax,CPUQuotaPerSecUSec,CPUQuotaPeriodUSec,AllowedCPUs,CPUAffinity,RuntimeMaxUSec,TimeoutStopUSec,NoNewPrivileges,CapabilityBoundingSet,AmbientCapabilities"
 
 // This preserves the existing trusted-root Linux 6.8 control class, not a
 // claimed minimum. A narrower actual host refuses; native qualification must
@@ -38,14 +38,24 @@ type managementSshUnit struct {
 	inactive     bool
 	invocationId string
 	pid          int
+	controlPid   int
+	pendingJob   bool
 	projection   []byte
 }
 
 // Production constructors never install a filesystem/process/proof waiver.
 func newManagementSshHost(settings ManagementSshSettings) *managementSshHost {
 	self := &managementSshHost{settings: settings, protected: true, newId: newManagementSshId, joinContext: context.WithTimeout}
-	self.load = func(path string) (*Config, error) { return loadManagementSshConfig(path, settings) }
+	self.load = func(path string) (*Config, error) {
+		if settings.existingOnly {
+			return loadExistingManagementConfig(path, settings)
+		}
+		return loadManagementSshConfig(path, settings)
+	}
 	self.admit = func(ctx context.Context, config *Config) (*ManagementResourcePolicy, Pin, error) {
+		if settings.existingOnly {
+			return admitExistingManagement(ctx, config, settings)
+		}
 		return admitManagementSsh(ctx, config, settings)
 	}
 	self.start = func(ctx context.Context, config *Config, plan managementSshPlan, marker string, files []*os.File) (managementSshProcess, error) {
@@ -56,6 +66,10 @@ func newManagementSshHost(settings ManagementSshSettings) *managementSshHost {
 	}
 	self.stop = func(ctx context.Context, manager Pin, unit string) error {
 		_, err := managementSshManager(ctx, manager, "stop", unit, settings)
+		return err
+	}
+	self.resetFailed = func(ctx context.Context, manager Pin, unit string) error {
+		_, err := managementSshManager(ctx, manager, "reset-failed", unit, settings)
 		return err
 	}
 	self.empty = func(ctx context.Context, unit string) (bool, error) {
@@ -146,16 +160,16 @@ func admitManagementSsh(parent context.Context, config *Config, settings Managem
 // can obtain its exact generation. There is no OnFailure recovery hook here:
 // loss of a control connection must not reap a healthy durable evaluation.
 func managementSshArguments(config Config, plan managementSshPlan, marker string, settings ManagementSshSettings) ([]string, error) {
-	if settings.validate() != nil || !digestPattern.MatchString(plan.Id) || plan.UnitName != managementSshUnitName(plan.Id) ||
+	if settings.validate() != nil || !digestPattern.MatchString(plan.Id) || plan.UnitName != settings.unitName(plan.Id) || plan.ExistingOnly != settings.existingOnly ||
 		!managementSshAuthorityPath(config.Agent.Path) || !managementSshAuthorityPath(config.configPath) || !managementSshAuthorityPath(config.BaseDirectory) ||
-		marker != filepath.Join(config.StateDirectory, "managed-controls", plan.Id+".admit") || !managementSshAuthorityPath(marker) ||
+		marker != filepath.Join(config.StateDirectory, settings.registryName(), plan.Id+".admit") || !managementSshAuthorityPath(marker) ||
 		plan.Agent != config.Agent || plan.ConfigSha256 != config.configSha256 || plan.MemoryBytes != settings.MemoryBytes || plan.TasksMaximum != settings.TasksMaximum ||
 		plan.RuntimeMaximum != settings.MaximumRuntime || !dockerProxyCpuSetPattern.MatchString(plan.ManagementCpuSet) {
 		return nil, errors.New("managed SSH launch differs from its fixed root receipt")
 	}
 	cpus := strings.ReplaceAll(plan.ManagementCpuSet, ",", " ")
 	args := []string{"--quiet", "--no-ask-password", "--pipe", "--wait", "--remain-after-exit", "--service-type=exec", "--unit=" + plan.UnitName,
-		"--property=Slice=" + managementPrivateSliceName, "--property=User=root", "--property=Group=root",
+		"--property=Slice=" + settings.sliceName(), "--property=User=root", "--property=Group=root",
 		"--property=Restart=no", "--property=KillMode=control-group", "--property=SendSIGKILL=yes", "--property=OOMPolicy=kill", "--property=NoNewPrivileges=yes",
 		"--property=CapabilityBoundingSet=" + managementSshCapabilities, "--property=AmbientCapabilities=",
 		"--property=LimitCORE=0", "--property=UMask=0077", "--property=WorkingDirectory=/", "--property=MemoryMax=" + strconv.FormatInt(plan.MemoryBytes, 10),
@@ -167,7 +181,7 @@ func managementSshArguments(config Config, plan managementSshPlan, marker string
 	for _, environment := range controlEnvironment() {
 		args = append(args, "--setenv="+environment)
 	}
-	return append(args, "--", config.Agent.Path, "--config", config.configPath, "--serve"), nil
+	return append(args, "--", config.Agent.Path, "--config", config.configPath, settings.serveFlag()), nil
 }
 
 // Rendered forced-command/sudoers authority needs literal paths, not merely
@@ -226,20 +240,33 @@ func (self *managementSshNativeProcess) Kill() error {
 	return self.command.Process.Kill()
 }
 
-// There are exactly two verbs and one fixed property list. No request can
+// There are exactly three verbs and one fixed property list. No request can
 // choose a program, manager endpoint, property, evaluator or durable unit.
-func managementSshManager(parent context.Context, pin Pin, operation, unit string, settings ManagementSshSettings) ([]byte, error) {
-	if pin.Path != "/usr/bin/systemctl" || !validManagementSshUnit(unit) || settings.validate() != nil {
+func managementSshManagerArguments(operation, unit string) ([]string, error) {
+	if !validManagementSshUnit(unit) {
 		return nil, errors.New("managed SSH manager has no closed unit/tool authority")
 	}
-	var arguments []string
 	switch operation {
 	case "show":
-		arguments = []string{"show", "--no-pager", "--all", "--property=" + managementSshProperties, "--", unit}
+		return []string{"show", "--no-pager", "--all", "--property=" + managementSshProperties, "--", unit}, nil
 	case "stop":
-		arguments = []string{"stop", "--", unit}
+		return []string{"stop", "--", unit}, nil
+	case "reset-failed":
+		return []string{"reset-failed", "--", unit}, nil
 	default:
 		return nil, errors.New("managed SSH manager refused another operation")
+	}
+}
+
+// The descriptor-held executable and the existing control/join budgets remain
+// mandatory for reset too. No unknown unit or global failure reset is exposed.
+func managementSshManager(parent context.Context, pin Pin, operation, unit string, settings ManagementSshSettings) ([]byte, error) {
+	if pin.Path != "/usr/bin/systemctl" || settings.validate() != nil {
+		return nil, errors.New("managed SSH manager has no closed unit/tool authority")
+	}
+	arguments, err := managementSshManagerArguments(operation, unit)
+	if err != nil {
+		return nil, err
 	}
 	file, err := openContainmentManagerExecutable(pin, DefaultRuntimeResourceBoundarySettings().ExecutableBytes, true)
 	if err != nil {
@@ -260,8 +287,8 @@ func managementSshManager(parent context.Context, pin Pin, operation, unit strin
 	if ctx.Err() != nil || output.exceeded {
 		return nil, errors.New("managed SSH manager did not return a bounded acknowledgement")
 	}
-	if operation == "stop" && err != nil {
-		return nil, errors.New("managed SSH control stop was not acknowledged")
+	if operation != "show" && err != nil {
+		return nil, errors.New("managed SSH control manager operation was not acknowledged")
 	}
 	if operation == "show" && err != nil && !strings.Contains(output.String(), "LoadState=not-found\n") {
 		return nil, errors.New("managed SSH control properties are unavailable")
@@ -272,7 +299,7 @@ func managementSshManager(parent context.Context, pin Pin, operation, unit strin
 // Unit spelling is derived from a local random nonce, never caller text.
 func validManagementSshUnit(unit string) bool {
 	id := strings.TrimSuffix(strings.TrimPrefix(unit, "urnetwork-subeval-control-"), ".service")
-	return digestPattern.MatchString(id) && unit == managementSshUnitName(id)
+	return digestPattern.MatchString(id) && unit == managementSshUnitName(id) || validExistingControlUnit(unit)
 }
 
 // Manager readback is fully typed/closed before its generation is trusted.
@@ -301,20 +328,38 @@ func validateManagementSshUnit(content []byte, config Config, policy *Management
 	}
 	for _, key := range strings.Split(managementSshProperties, ",") {
 		if _, found := values[key]; !found {
+			// PID1 omits the unset command property for a nonexistent unit.
+			// It is never optional for an actual invocation.
+			if key == "ExecStart" && values["LoadState"] == "not-found" {
+				values[key] = ""
+				continue
+			}
 			return unit, errors.New("managed SSH unit properties are incomplete")
 		}
 	}
 	if len(values) != len(strings.Split(managementSshProperties, ",")) || values["Id"] != plan.UnitName {
 		return unit, errors.New("managed SSH unit properties selected another owner")
 	}
+	controlPid, controlErr := strconv.Atoi(values["ControlPID"])
+	if controlErr != nil || controlPid < 0 || strconv.Itoa(controlPid) != values["ControlPID"] || values["NeedDaemonReload"] != "no" {
+		return unit, errors.New("managed SSH unit has uncertain control process or stale manager authority")
+	}
+	unit.controlPid = controlPid
+	if values["Job"] != "" && values["Job"] != "0" {
+		job, jobErr := strconv.ParseUint(values["Job"], 10, 32)
+		if jobErr != nil || strconv.FormatUint(job, 10) != values["Job"] {
+			return managementSshUnit{}, errors.New("managed SSH unit has malformed pending manager work")
+		}
+		unit.pendingJob = true
+	}
 	if values["LoadState"] == "not-found" {
-		if values["ActiveState"] != "inactive" || values["MainPID"] != "0" || values["ControlGroup"] != "" || values["FragmentPath"] != "" || values["DropInPaths"] != "" {
+		if values["ActiveState"] != "inactive" || values["MainPID"] != "0" || controlPid != 0 || unit.pendingJob || values["ControlGroup"] != "" || values["FragmentPath"] != "" || values["DropInPaths"] != "" {
 			return unit, errors.New("missing managed SSH unit still has uncertain process custody")
 		}
 		return unit, nil
 	}
 	if values["LoadState"] != "loaded" || values["Transient"] != "yes" || values["FragmentPath"] != "/run/systemd/transient/"+plan.UnitName || values["DropInPaths"] != "" ||
-		values["Slice"] != managementPrivateSliceName || values["User"] != "root" || values["Group"] != "root" || values["Type"] != "exec" ||
+		values["Slice"] != settings.sliceName() || values["User"] != "root" || values["Group"] != "root" || values["Type"] != "exec" ||
 		values["Restart"] != "no" || values["RemainAfterExit"] != "yes" || values["KillMode"] != "control-group" || values["MemoryHigh"] != "infinity" || values["NoNewPrivileges"] != "yes" {
 		return unit, errors.New("managed SSH unit changed its fixed placement or lifecycle")
 	}
@@ -351,11 +396,11 @@ func validateManagementSshUnit(content []byte, config Config, policy *Management
 		len(invocation) != 32 || !digestPattern.MatchString(invocation+invocation) || invocation == strings.Repeat("0", 32) {
 		return unit, errors.New("managed SSH unit omitted its definite invocation generation")
 	}
-	group := managementPrivateCgroupPath + "/" + plan.UnitName
+	group := settings.cgroupPath() + "/" + plan.UnitName
 	unit.exists, unit.invocationId, unit.pid, unit.projection = true, invocation, pid, append([]byte(nil), content...)
 	switch values["ActiveState"] {
 	case "inactive", "failed":
-		if pid != 0 || values["ControlGroup"] != "" && values["ControlGroup"] != group {
+		if pid != 0 || controlPid != 0 || values["ControlGroup"] != "" && values["ControlGroup"] != group {
 			return managementSshUnit{}, errors.New("inactive managed SSH unit retains another process or group")
 		}
 		unit.inactive, unit.completed = true, true
@@ -368,7 +413,7 @@ func validateManagementSshUnit(content []byte, config Config, policy *Management
 	default:
 		return managementSshUnit{}, errors.New("managed SSH unit is not a definite active or terminal invocation")
 	}
-	if err := validateManagementSshExec(values["ExecStart"], config, pid); err != nil {
+	if err := validateManagementSshExecForRole(values["ExecStart"], config, pid, settings.serveFlag()); err != nil {
 		return managementSshUnit{}, err
 	}
 	return unit, nil
@@ -377,6 +422,11 @@ func validateManagementSshUnit(content []byte, config Config, policy *Management
 // Authority paths contain no quoting/whitespace, so systemctl's strv rendering
 // has one unambiguous argv. No prefix/suffix command or extra role is accepted.
 func validateManagementSshExec(value string, config Config, currentPid int) error {
+	return validateManagementSshExecForRole(value, config, currentPid, "--serve")
+}
+
+// The expected role comes only from one of the two fixed source entrypoints.
+func validateManagementSshExecForRole(value string, config Config, currentPid int, serveFlag string) error {
 	if !strings.HasPrefix(value, "{ ") || !strings.HasSuffix(value, " }") {
 		return errors.New("managed SSH has no exact executable metadata")
 	}
@@ -388,11 +438,11 @@ func validateManagementSshExec(value string, config Config, currentPid int) erro
 		}
 		fields[key] = value
 	}
-	if len(fields) != 8 || fields["path"] != config.Agent.Path || fields["argv[]"] != strings.Join([]string{config.Agent.Path, "--config", config.configPath, "--serve"}, " ") || fields["ignore_errors"] != "no" {
+	if len(fields) != 8 || fields["path"] != config.Agent.Path || fields["argv[]"] != strings.Join([]string{config.Agent.Path, "--config", config.configPath, serveFlag}, " ") || fields["ignore_errors"] != "no" {
 		return errors.New("managed SSH executable differs from the closed child role")
 	}
 	pid, err := strconv.Atoi(fields["pid"])
-	if err != nil || pid <= 1 || strconv.Itoa(pid) != fields["pid"] || currentPid > 0 && pid != currentPid {
+	if err != nil || currentPid >= 0 && pid <= 1 || currentPid < 0 && pid < 0 || strconv.Itoa(pid) != fields["pid"] || currentPid > 0 && pid != currentPid {
 		return errors.New("managed SSH executable has another process identity")
 	}
 	for _, name := range []string{"start_time", "stop_time"} {
@@ -409,7 +459,7 @@ func validateManagementSshExec(value string, config Config, currentPid int) erro
 // Empty is checked only after a known-generation stop acknowledgement. Missing
 // from the outset never becomes a successful join in the wrapper state machine.
 func managementSshKernelEmpty(ctx context.Context, unit string, settings ManagementSshSettings) (bool, error) {
-	if !validManagementSshUnit(unit) {
+	if !validManagementSshUnit(unit) || !strings.HasPrefix(unit, settings.unitPrefix()) {
 		return false, errors.New("invalid managed SSH kernel scope")
 	}
 	root, err := openDirectoryNoFollow("/sys/fs/cgroup")
@@ -417,7 +467,7 @@ func managementSshKernelEmpty(ctx context.Context, unit string, settings Managem
 		return false, err
 	}
 	defer root.Close()
-	group, err := openRelativeNoFollow(root, strings.TrimPrefix(managementPrivateCgroupPath+"/"+unit, "/"), os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	group, err := openRelativeNoFollow(root, strings.TrimPrefix(settings.cgroupPath()+"/"+unit, "/"), os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if errors.Is(err, syscall.ENOENT) {
 		return true, nil
 	}
@@ -464,7 +514,7 @@ func readManagementSshFile(parent *os.File, name string, maximum, magic int64) (
 	defer file.Close()
 	info, err := file.Stat()
 	var filesystem syscall.Statfs_t
-	if err != nil || !info.Mode().IsRegular() || maximum <= 0 || syscall.Fstatfs(int(file.Fd()), &filesystem) != nil || magic != 0 && filesystem.Type != magic {
+	if err != nil || !info.Mode().IsRegular() || maximum <= 0 || syscall.Fstatfs(int(file.Fd()), &filesystem) != nil || magic != 0 && int64(filesystem.Type) != magic {
 		return nil, errors.New("managed SSH native evidence changed its filesystem or type")
 	}
 	content, err := io.ReadAll(io.LimitReader(file, maximum+1))
@@ -496,12 +546,12 @@ func verifyManagementSshCurrent(parent context.Context, config *Config, policy *
 		return err
 	}
 	group := strings.TrimSuffix(string(membership), "\n")
-	prefix := "0::" + managementPrivateCgroupPath + "/"
+	prefix := "0::" + settings.cgroupPath() + "/"
 	unit := strings.TrimPrefix(group, prefix)
 	if !strings.HasPrefix(group, prefix) || !validManagementSshUnit(unit) {
 		return errors.New("direct serve is not the exact managed private control service")
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(unit, "urnetwork-subeval-control-"), ".service")
+	id := strings.TrimSuffix(strings.TrimPrefix(unit, settings.unitPrefix()), ".service")
 	registry, err := openManagementSshRegistry(*config, settings, true)
 	if err != nil {
 		return err
@@ -520,7 +570,7 @@ func verifyManagementSshCurrent(parent context.Context, config *Config, policy *
 		return err
 	}
 	defer cgroupRoot.Close()
-	cgroup, err := openRelativeNoFollow(cgroupRoot, strings.TrimPrefix(managementPrivateCgroupPath+"/"+unit, "/"), os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	cgroup, err := openRelativeNoFollow(cgroupRoot, strings.TrimPrefix(settings.cgroupPath()+"/"+unit, "/"), os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
@@ -547,7 +597,7 @@ func verifyManagementSshCurrent(parent context.Context, config *Config, policy *
 	if err != nil {
 		return err
 	}
-	return registry.write(id+".admitted", admitted)
+	return registry.recordCurrentAdmission(id, admitted)
 }
 
 // Static admission is independently testable without connecting to a native
@@ -557,7 +607,7 @@ func readManagementSshAdmission(registry *managementSshRegistry, config Config, 
 	if registry == nil || !validManagementSshUnit(unit) {
 		return plan, nil, nil, errors.New("invalid managed control admission identity")
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(unit, "urnetwork-subeval-control-"), ".service")
+	id := strings.TrimSuffix(strings.TrimPrefix(unit, settings.unitPrefix()), ".service")
 	content, err := registry.read(id + ".json")
 	if err != nil {
 		return plan, nil, nil, err
@@ -597,7 +647,7 @@ func verifyManagementSshDescriptorProfile(ctx context.Context, proc, group *os.F
 		}
 		birth = current
 		membership, err := readManagementSshFile(proc, "cgroup", settings.Agent.ConfigBytes, procMagic)
-		if err != nil || string(membership) != "0::"+managementPrivateCgroupPath+"/"+plan.UnitName+"\n" {
+		if err != nil || string(membership) != "0::"+settings.cgroupPath()+"/"+plan.UnitName+"\n" {
 			return errors.New("managed control process escaped its exact private group")
 		}
 		status, err := readManagementSshFile(proc, "status", settings.Agent.ConfigBytes, procMagic)

@@ -34,14 +34,15 @@ type OnboardingError struct {
 
 // ----- price tier -----
 
-// How the plan response resolved the country behind the price tier. storefront
-// and billing are what the store or the card will charge; ip and default are
-// DISPLAY ESTIMATES only -- the charged tier on Stripe is finalized from the
-// card's billing country, and the stores price by their own storefront.
+// How the price tier was resolved. storefront is what the App Store or Google
+// Play charges, which the plan response and the welcome offer show a store
+// app; signals is what the server charges on every rail without a store,
+// decided from the country signals it holds (price_tier_signals.go); default
+// is the default tier when the server holds no signal, an estimate: a Stripe
+// trial's card can still move it.
 const (
 	PriceTierSourceStorefront = "storefront"
-	PriceTierSourceBilling    = "billing"
-	PriceTierSourceIp         = "ip"
+	PriceTierSourceSignals    = "signals"
 	PriceTierSourceDefault    = "default"
 )
 
@@ -50,16 +51,19 @@ type PriceTierResult struct {
 	YearlyUsd  float64 `json:"yearly_usd"`
 	MonthlyUsd float64 `json:"monthly_usd"`
 	Currency   string  `json:"currency"`
-	// Source is one of storefront | billing | ip | default
+	// Source is one of storefront | signals | default
 	Source string `json:"source"`
-	// Estimate is true when the tier is a display estimate (ip or default)
+	// Estimate is true when the tier is an estimate (default)
 	Estimate bool `json:"estimate"`
 }
 
 type ResolvedPriceTier struct {
-	Tier        *model.ProPriceTier
-	Source      string
-	CountryCode string
+	Tier *model.ProPriceTier
+	// one of the PriceTierSource* values
+	Source string
+	// what decided a tier the server charges; nil for a storefront's, which
+	// the store charges
+	Evidence *PriceTierEvidence
 }
 
 func (self *ResolvedPriceTier) Result() *PriceTierResult {
@@ -69,28 +73,37 @@ func (self *ResolvedPriceTier) Result() *PriceTierResult {
 		MonthlyUsd: self.Tier.MonthlyUsd,
 		Currency:   model.PriceTierCurrency,
 		Source:     self.Source,
-		Estimate:   self.Source == PriceTierSourceIp || self.Source == PriceTierSourceDefault,
+		Estimate:   self.Source == PriceTierSourceDefault,
 	}
 }
 
-// ResolvePriceTier resolves the caller's price tier in the documented order: the
-// store's storefront country when the app sent one, the Stripe customer's
-// billing country when a customer exists, else the client ip as an estimate,
-// else the default tier.
+// ResolvePriceTier is the tier the plan response and the welcome offer show:
+// the storefront country's when a store app sent one, since the App Store and
+// Google Play charge their own storefront's price, else the tier the server
+// prices its own rails at (ResolvePurchasePriceTier). A purchase the server
+// prices never reads the storefront country.
 func ResolvePriceTier(clientSession *session.ClientSession, storefrontCountry string) *ResolvedPriceTier {
-	pro := model.Pro()
 	if code := model.CountryCodeFromStorefront(storefrontCountry); code != "" {
-		return &ResolvedPriceTier{Tier: pro.PriceTierForCountry(code), Source: PriceTierSourceStorefront, CountryCode: code}
+		return &ResolvedPriceTier{Tier: model.Pro().PriceTierForCountry(code), Source: PriceTierSourceStorefront}
 	}
+	return ResolvePurchasePriceTier(clientSession, "")
+}
+
+// eventPriceTier is the tier a batch of client events is stamped with, an
+// analytics estimate read cheaply on every batch: the Stripe billing
+// country's, else the request address's, else the default tier. What a
+// purchase is charged is ResolvePurchasePriceTier's.
+func eventPriceTier(clientSession *session.ClientSession) *model.ProPriceTier {
+	pro := model.Pro()
 	if clientSession.ByJwt != nil {
 		if code := model.NormalizeCountryCode(model.GetStripeCustomerBillingCountry(clientSession.Ctx, clientSession.ByJwt.NetworkId)); code != "" {
-			return &ResolvedPriceTier{Tier: pro.PriceTierForCountry(code), Source: PriceTierSourceBilling, CountryCode: code}
+			return pro.PriceTierForCountry(code)
 		}
 	}
 	if code := clientCountryCode(clientSession); code != "" {
-		return &ResolvedPriceTier{Tier: pro.PriceTierForCountry(code), Source: PriceTierSourceIp, CountryCode: code}
+		return pro.PriceTierForCountry(code)
 	}
-	return &ResolvedPriceTier{Tier: pro.DefaultPriceTier(), Source: PriceTierSourceDefault}
+	return pro.DefaultPriceTier()
 }
 
 // clientCountryCode is the ip database's country for the session's address, ""
@@ -214,6 +227,9 @@ func OnboardingOfferIssue(
 
 	if existing := model.GetOnboardingOffer(clientSession.Ctx, networkId); existing != nil {
 		tier := ResolvePriceTier(clientSession, args.StorefrontCountry)
+		// an offer issued by email or on another platform takes its App Store
+		// code when an App Store build first reads it
+		existing = ensureOnboardingOfferAppleCode(clientSession, existing, now)
 		return &OnboardingOfferIssueResult{Offer: onboardingOfferResult(existing, tier.Tier, now)}, nil
 	}
 
@@ -224,7 +240,15 @@ func OnboardingOfferIssue(
 	}
 
 	tier := ResolvePriceTier(clientSession, args.StorefrontCountry)
-	ensureAppleOfferCodePoolLoaded(clientSession)
+	// a one-time App Store code only for a reader who can redeem it: every
+	// other reader gets the same offer through its own store's handle (the
+	// Play offer tag, the Stripe coupon) and no App Store code
+	appStore := appStoreReader(clientSession)
+	appleOfferCode := ""
+	if appStore {
+		ensureAppleOfferCodePoolLoaded(clientSession)
+		appleOfferCode = cfg.Offer.AppleCustomOfferCode
+	}
 
 	offer, created, err := model.IssueOnboardingOffer(clientSession.Ctx, &model.IssueOnboardingOfferArgs{
 		NetworkId:          networkId,
@@ -236,12 +260,21 @@ func OnboardingOfferIssue(
 		Validity:           cfg.OfferValidity(),
 		StripeCouponId:     cfg.Offer.StripeCouponId,
 		PlayOfferTag:       cfg.Offer.PlayOfferTag,
-		AppleOfferCode:     cfg.Offer.AppleCustomOfferCode,
-		AppleOfferCodePool: true,
+		AppleOfferCode:     appleOfferCode,
+		AppleOfferCodePool: appStore,
 	})
 	if err != nil {
 		glog.Errorf("[onboarding]could not issue offer for network %s: %s\n", networkId, err)
 		return onboardingOfferError("Could not issue the offer. Please try again."), nil
+	}
+	switch {
+	case !created:
+		// a concurrent call issued it: an App Store reader takes its code now
+		offer = ensureOnboardingOfferAppleCode(clientSession, offer, now)
+	case appStore:
+		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResult(offer, appleOfferCode)).Inc()
+	default:
+		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResultNotAppStore).Inc()
 	}
 	return &OnboardingOfferIssueResult{
 		Offer:   onboardingOfferResult(offer, tier.Tier, now),
@@ -250,26 +283,31 @@ func OnboardingOfferIssue(
 }
 
 // IssueOnboardingOfferByEmail is the campaign engine's (S2) issue path for step
-// E4b: same terms, issued_by email. Returns the offer (existing or new).
+// E4b: same terms, issued_by email. Returns the offer (existing or new). No
+// App Store code is drawn at the send: whether the reader will open an App
+// Store build is unknown until one reads the offer, and most readers of the
+// email offer redeem through Google Play or Stripe. An App Store build that
+// reads the offer draws its code then (ensureOnboardingOfferAppleCode).
 func IssueOnboardingOfferByEmail(clientSession *session.ClientSession, networkId server.Id, tierName string) (*model.OnboardingOffer, bool, error) {
 	cfg := model.Onboarding()
 	if !cfg.OfferEnabled() {
 		return nil, false, fmt.Errorf("the welcome offer is not enabled")
 	}
-	ensureAppleOfferCodePoolLoaded(clientSession)
-	return model.IssueOnboardingOffer(clientSession.Ctx, &model.IssueOnboardingOfferArgs{
-		NetworkId:          networkId,
-		IssuedBy:           model.OnboardingOfferIssuedByEmail,
-		Surface:            model.OnboardingOfferSurfaceEmailLink,
-		Tier:               tierName,
-		PercentOff:         cfg.Offer.PercentOff,
-		MonthsFree:         cfg.Offer.MonthsFree,
-		Validity:           cfg.OfferValidity(),
-		StripeCouponId:     cfg.Offer.StripeCouponId,
-		PlayOfferTag:       cfg.Offer.PlayOfferTag,
-		AppleOfferCode:     cfg.Offer.AppleCustomOfferCode,
-		AppleOfferCodePool: true,
+	offer, created, err := model.IssueOnboardingOffer(clientSession.Ctx, &model.IssueOnboardingOfferArgs{
+		NetworkId:      networkId,
+		IssuedBy:       model.OnboardingOfferIssuedByEmail,
+		Surface:        model.OnboardingOfferSurfaceEmailLink,
+		Tier:           tierName,
+		PercentOff:     cfg.Offer.PercentOff,
+		MonthsFree:     cfg.Offer.MonthsFree,
+		Validity:       cfg.OfferValidity(),
+		StripeCouponId: cfg.Offer.StripeCouponId,
+		PlayOfferTag:   cfg.Offer.PlayOfferTag,
 	})
+	if err == nil && created {
+		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerEmail, appleOfferCodeResultDeferred).Inc()
+	}
+	return offer, created, err
 }
 
 // EligibleOnboardingOffer is the network's offer when it can be redeemed now,
@@ -344,11 +382,27 @@ func DecoratePlan(result *SubscriptionBalanceResult, storefrontCountry string, c
 	networkId := clientSession.ByJwt.NetworkId
 	tier := ResolvePriceTier(clientSession, storefrontCountry)
 	result.PriceTier = tier.Result()
-	result.OnboardingOffer = onboardingOfferResult(model.GetOnboardingOffer(clientSession.Ctx, networkId), tier.Tier, now)
+	// the plan is what an App Store build reads when the email offer's link
+	// opens it: an offer without an App Store code takes one here
+	offer := ensureOnboardingOfferAppleCode(clientSession, model.GetOnboardingOffer(clientSession.Ctx, networkId), now)
+	result.OnboardingOffer = onboardingOfferResult(offer, tier.Tier, now)
 	result.WinbackOffer = winbackPlanOfferResult(model.GetActiveWinbackOffer(clientSession.Ctx, networkId, now), tier.Tier, now)
-	result.Experiments = model.Onboarding().AssignExperiments(networkId, now)
+	result.Experiments = planExperimentAssignments(networkId, now)
+	// the apps' in-app re-engagement (the sdk's ReengageInApp) reads these
+	result.ReengageHighlights = model.Reengagement().AppHighlights()
 	// the crypto methods ride on the plan response every app already reads
 	decorateCryptoPay(result, clientSession)
+}
+
+// planExperimentAssignments is the network's variant per surface: every
+// onboarding test, and the re-engagement program's in-app reminder test, the
+// one re-engagement test an app acts on.
+func planExperimentAssignments(networkId server.Id, now time.Time) map[string]*model.ExperimentAssignment {
+	assignments := model.Onboarding().AssignExperiments(networkId, now)
+	if a := model.Reengagement().AssignmentForSurface(networkId, model.ExperimentSurfaceReengageReminder, now); a != nil {
+		assignments[model.ExperimentSurfaceReengageReminder] = a
+	}
+	return assignments
 }
 
 // ----- client events -----
@@ -393,45 +447,63 @@ type ClientEventsSendResult struct {
 
 // ClientEventsSend stores a batch of client events after checking each one
 // against the closed schema. The network id comes from the jwt only; tier, path,
-// experiment and variant are stamped by the server.
+// experiment and variant are stamped by the server. Every event of the batch
+// is counted in urnetwork_onboarding_client_events_total
+// (onboarding_client_event_intake.go).
 func ClientEventsSend(
 	args *ClientEventsSendArgs,
 	clientSession *session.ClientSession,
 ) (*ClientEventsSendResult, error) {
+	intake := newClientEventIntake(args.Events)
 	if MaxClientEventsPerCall < len(args.Events) {
+		intake.recordFailed(clientEventReasonBatchSize)
 		return nil, fmt.Errorf("400 At most %d events per call.", MaxClientEventsPerCall)
 	}
 	if err := model.CheckOnboardingRateLimit(clientSession, model.ClientEventsRateLimit); err != nil {
+		intake.recordFailed(clientEventReasonRateLimit)
 		return nil, err
 	}
 	result := &ClientEventsSendResult{Rejected: []*ClientEventRejection{}}
 	if len(args.Events) == 0 {
 		return result, nil
 	}
+	recorded := false
+	defer func() {
+		// a store that raised: nothing of the batch was stored, and the
+		// client resends it
+		if !recorded {
+			intake.recordFailed(clientEventReasonStore)
+		}
+	}()
 
 	networkId := clientSession.ByJwt.NetworkId
 	now := server.NowUtc()
-	cfg := model.Onboarding()
 	// stamped once per batch: the tier estimate and the campaign path
-	tier := ResolvePriceTier(clientSession, "")
+	tier := eventPriceTier(clientSession)
 	path := model.OnboardingPathForNetwork(model.GetOnboardingOffer(clientSession.Ctx, networkId))
-	assignments := cfg.AssignExperiments(networkId, now)
+	assignments := planExperimentAssignments(networkId, now)
 
 	connectFirstSeen := false
+	// the surfaces whose welcome offer decision this batch stores
+	offerDecisionSurfaces := map[string]bool{}
 	events := []*model.OnboardingEvent{}
+	// the welcome-back sheet's answers, routed as R2 answers once stored
+	stopReasons := []string{}
 	for i, clientEvent := range args.Events {
 		if clientEvent == nil {
 			result.Rejected = append(result.Rejected, &ClientEventRejection{Index: i, Message: "missing event"})
+			intake.add(nil, clientEventOutcomeRejected, clientEventReasonMissingEvent)
 			continue
 		}
 		event, err := normalizeClientEvent(clientEvent, now)
 		if err != nil {
 			result.Rejected = append(result.Rejected, &ClientEventRejection{Index: i, Message: err.Error()})
+			intake.add(clientEvent, clientEventOutcomeRejected, clientEventRefusalReason(err))
 			continue
 		}
 		event.NetworkId = networkId
 		event.ReceivedAt = now
-		event.Tier = tier.Tier.Name
+		event.Tier = tier.Name
 		event.Path = path
 		if a := clientEventAssignment(assignments, event); a != nil {
 			event.Experiment = a.ExperimentId
@@ -441,27 +513,51 @@ func ClientEventsSend(
 			// once per network: the client may resend it after a reinstall
 			if connectFirstSeen || model.HasOnboardingEvent(clientSession.Ctx, networkId, model.EventConnectFirst) {
 				result.Accepted += 1
+				intake.add(clientEvent, clientEventOutcomeDeduplicated, clientEventReasonNone)
 				continue
 			}
 			connectFirstSeen = true
 		}
+		if event.Name == model.EventOfferScreenEligible {
+			// once per network and surface: the first decision is the
+			// exposure; a flow that runs again, or a resend, adds nothing
+			surface, _ := event.Props["surface"].(string)
+			if offerDecisionSurfaces[surface] || model.HasOnboardingEventForSurface(clientSession.Ctx, networkId, model.EventOfferScreenEligible, surface) {
+				result.Accepted += 1
+				intake.add(clientEvent, clientEventOutcomeDeduplicated, clientEventReasonNone)
+				continue
+			}
+			offerDecisionSurfaces[surface] = true
+		}
+		if event.Name == model.EventReengageReasonSubmitted {
+			if reason, ok := event.Props["reason"].(string); ok {
+				stopReasons = append(stopReasons, reason)
+			}
+		}
 		events = append(events, event)
 		result.Accepted += 1
+		intake.add(clientEvent, clientEventOutcomeAccepted, clientEventReasonNone)
 	}
 
 	if err := model.AddOnboardingEvents(clientSession.Ctx, events); err != nil {
 		glog.Errorf("[onboarding]could not store %d events for network %s: %s\n", len(events), networkId, err)
 		return nil, fmt.Errorf("Could not store events.")
 	}
+	recorded = true
+	intake.record()
+	for _, reason := range stopReasons {
+		applyReengagementAnswer(clientSession.Ctx, networkId, reason, now)
+	}
 	return result, nil
 }
 
 // normalizeClientEvent validates one client event against the schema and returns
-// the row to store (without the server-stamped fields).
+// the row to store (without the server-stamped fields). A refusal is a
+// *clientEventRefusal with its reason class.
 func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.OnboardingEvent, error) {
 	props, err := model.ValidateClientEvent(clientEvent.Name, clientEvent.Props)
 	if err != nil {
-		return nil, err
+		return nil, clientEventSchemaRefused(clientEvent.Name, err)
 	}
 	platform := strings.ToLower(strings.TrimSpace(clientEvent.Platform))
 	platformOk := false
@@ -472,19 +568,31 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 		}
 	}
 	if !platformOk {
-		return nil, fmt.Errorf("platform must be one of %s", strings.Join(model.EventPlatforms, "|"))
+		return nil, clientEventRefused(clientEventReasonBadPlatform, "platform must be one of %s", strings.Join(model.EventPlatforms, "|"))
 	}
 	appVersion := strings.TrimSpace(clientEvent.AppVersion)
 	if appVersion != "" && !model.IsEventToken(appVersion, 64) {
-		return nil, fmt.Errorf("app_version must be a token of at most 64 characters")
+		return nil, clientEventRefused(clientEventReasonBadAppVersion, "app_version must be a token of at most 64 characters")
 	}
-	locale := strings.TrimSpace(clientEvent.Locale)
+	// one language: the Windows app sent MRT's Language qualifier, the user's
+	// languages separated by semicolons ("en-US;zh-Hans-CN"), and every event
+	// it sent was refused for it; installed builds send it until they update.
+	// A comma-separated (Accept-Language) list reads the same way, and an Apple
+	// identifier's ICU keywords ("en_US@calendar=japanese") are not its language
+	locale := clientEvent.Locale
+	if i := strings.IndexAny(locale, ";,"); 0 <= i {
+		locale = locale[:i]
+	}
+	if i := strings.IndexByte(locale, '@'); 0 <= i {
+		locale = locale[:i]
+	}
+	locale = strings.TrimSpace(locale)
 	if locale != "" && !model.IsEventToken(locale, 32) {
-		return nil, fmt.Errorf("locale must be a token of at most 32 characters")
+		return nil, clientEventRefused(clientEventReasonBadLocale, "locale must be a token of at most 32 characters")
 	}
 	sessionId := strings.TrimSpace(clientEvent.Session)
 	if sessionId != "" && !model.IsEventToken(sessionId, 64) {
-		return nil, fmt.Errorf("session must be a token of at most 64 characters")
+		return nil, clientEventRefused(clientEventReasonBadSession, "session must be a token of at most 64 characters")
 	}
 	at := now
 	if clientEvent.At != nil {
@@ -519,14 +627,19 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 }
 
 // clientEventAssignment picks the experiment an event is an exposure of: an
-// offer.screen.shown event names its surface; the other offer.* events belong to
-// the in-app offer experiment; everything else carries no experiment.
+// offer.screen.shown event and an offer.screen.eligible decision name their
+// surface; the other offer.* events belong to the in-app offer experiment;
+// the apps' reengage.* events belong to the in-app reminder test; everything
+// else carries no experiment.
 func clientEventAssignment(assignments map[string]*model.ExperimentAssignment, event *model.OnboardingEvent) *model.ExperimentAssignment {
+	if strings.HasPrefix(event.Name, "reengage.") {
+		return assignments[model.ExperimentSurfaceReengageReminder]
+	}
 	if !strings.HasPrefix(event.Name, "offer.") {
 		return nil
 	}
 	surface := model.ExperimentSurfaceOfferInApp
-	if event.Name == model.EventOfferScreenShown {
+	if event.Name == model.EventOfferScreenShown || event.Name == model.EventOfferScreenEligible {
 		if s, ok := event.Props["surface"].(string); ok && s != "" {
 			surface = "offer." + s
 		}
@@ -656,7 +769,11 @@ type OnboardingClickResult struct {
 	Destination string `json:"destination,omitempty"`
 	// OpenUrl, when set, is where the landing page opens instead of the app: a
 	// W1 click by a network whose win-back offer is the App Store's opens
-	// Apple's direct link to it (https://apps.apple.com/win-back/<Apple ID>).
+	// Apple's direct link to it (https://apps.apple.com/win-back/<Apple ID>),
+	// and an offer click by a network the App Store bills, while its welcome
+	// offer can be redeemed, opens Apple's redeem sheet with its code filled
+	// in (https://apps.apple.com/redeem?ctx=offercodes&id=<Apple ID>&code=<code>;
+	// welcomeOfferLandingOpenUrl).
 	OpenUrl string `json:"open_url,omitempty"`
 	// invalid | expired
 	Error string `json:"error,omitempty"`
@@ -665,7 +782,10 @@ type OnboardingClickResult struct {
 // OnboardingClick records a landing-page click (the campaign's attribution event)
 // and tells the page where in the app to send the user. No auth: the token is the
 // credential, and the response carries nothing about the network beyond where
-// its email's button leads (Apple's win-back link, for a W1 that named it).
+// its email's button leads (Apple's win-back link, for a W1 that named it;
+// Apple's redeem link with the network's welcome offer code, for an offer
+// email to an App Store reader: the code is the offer the email itself
+// presents).
 func OnboardingClick(
 	args *OnboardingClickArgs,
 	clientSession *session.ClientSession,
@@ -708,6 +828,10 @@ func OnboardingClick(
 			props["flow_step"] = claims.FlowStep
 		}
 		WriteServerEvent(clientSession, claims.NetworkId, model.EventLandingClicked, props, "")
+		if slug == onboarding.SlugOffer {
+			// an App Store reader's welcome offer: Apple's redeem sheet
+			result.OpenUrl = welcomeOfferLandingOpenUrl(clientSession, claims.NetworkId, now)
+		}
 	}
 	return result, nil
 }

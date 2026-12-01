@@ -27,9 +27,12 @@ const redisGrantPageRows = 64
 // grants by the payer client's hash. Each grant is its own Redis escrow slot
 // and its own debit shard, so one very large network cannot saturate a single
 // Redis node with every admission and release. A payer with fewer than two
-// such grants reads no candidates and keeps the earliest-expiry order; the
-// LIMIT 2 count bounds the eligibility read. The legacy allocator keeps
-// proberGrantSelectionSql unchanged.
+// such grants reads no candidates and keeps the funding order
+// (transfer_balance_funding_order.go); the LIMIT 2 count bounds the
+// eligibility read. A daily free grant is never large (pro.yml free.data, even
+// scaled by the seeker multiplier, is far below ProberTransferBalanceTopUp), so
+// it never makes a Pro payer spread ahead of its paid Pro grants. The legacy
+// allocator keeps proberGrantSelectionSql unchanged.
 const redisGrantSpreadSelectionSql = `
 	WITH allocation AS MATERIALIZED (
 		SELECT EXISTS (
@@ -200,6 +203,9 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 				redisContractReservationResults.WithLabelValues("selection", "capacity-warning").Inc()
 			}
 			exhaustedRedisPayers.note(payerNetworkId, time.Now())
+			// the admission runs this refusal's recovery page only if it is the
+			// payer's first in the hold (runRedisContractAdmission)
+			admission.noteProvenExhaustion(payerNetworkId)
 			redisContractReservationResults.WithLabelValues("exhaustion-proof", "proven").Inc()
 			return nil, 0, fmt.Errorf("%w (%d).", errRedisReservationInsufficient, room)
 		}
@@ -374,79 +380,97 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 		proberOutcome = "fallback"
 	}
 
-	// Ordinary/fallback funding keeps exact earliest-expiry order, and behind
-	// the escrow_draw_order gate DESIGN.md 20.9's draw order, the credit line
-	// last (escrow_draw_order.go). Keyset pages avoid repeatedly scanning an
-	// offset prefix and bound decoded rows.
+	// Ordinary/fallback funding keeps the exact funding order
+	// (transfer_balance_funding_order.go). A Pro payer's census reads its paid
+	// Pro grants, then the rest; every other payer's is one earliest-expiry
+	// census, with the same statements as before. Each phase's keyset pages
+	// avoid repeatedly scanning an offset prefix and bound decoded rows. The
+	// payer's Pro entitlement is read through its cache, outside any
+	// transaction, as every discovery read here is. Behind the
+	// escrow_draw_order gate each phase's pages are in DESIGN.md 20.9's draw
+	// order, the credit line last (escrow_draw_order.go).
 	read := newEscrowBalanceRead()
-	var cursor *escrowTransferBalance
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, 0, err
-		}
-		if rowsRead == limits.MaxRows || len(selected) == limits.MaxSelected {
-			return nil, 0, capacity()
-		}
-		count := min(redisGrantPageRows, limits.MaxRows-rowsRead)
-		sql, args := read.censusPage(payerNetworkId, now, cursor, count)
-		page := []*escrowTransferBalance{}
-		readRedisGrants(ctx, func(query server.PgCanQuery) {
-			rows, err := query.Query(ctx, sql, args...)
-			server.WithPgResult(rows, err, func() {
-				for rows.Next() {
-					balance := &escrowTransferBalance{}
-					server.Raise(read.scan(rows, balance))
-					page = append(page, balance)
-					rowsRead++
-				}
-			})
-		})
-		warn()
-		probe.forget()
-		for index, balance := range page {
-			cursor, last = balance, balance.balanceId
-			if len(selected) == limits.MaxSelected {
-				return nil, 0, capacity()
-			}
-			probe.observe(ctx, page[index:])
-			done, err := reserve(balance, false)
-			if err != nil {
+	for _, phase := range transferBalanceFundingPhases(IsProNetwork(ctx, payerNetworkId)) {
+		var cursor *escrowTransferBalance
+		for {
+			if err := ctx.Err(); err != nil {
 				return nil, 0, err
 			}
-			if done {
-				exhaustedRedisPayers.forget(payerNetworkId, time.Now())
-				return selected, priority / Priority(len(selected)), nil
+			if rowsRead == limits.MaxRows || len(selected) == limits.MaxSelected {
+				return nil, 0, capacity()
 			}
-		}
-		if len(page) < count {
-			if held != nil {
-				return nil, 0, fmt.Errorf("Redis grant funding incomplete because a counter remains unknown: %w", held)
+			count := min(redisGrantPageRows, limits.MaxRows-rowsRead)
+			sql, args := read.censusPage(payerNetworkId, now, phase, cursor, count)
+			page := []*escrowTransferBalance{}
+			readRedisGrants(ctx, func(query server.PgCanQuery) {
+				rows, err := query.Query(ctx, sql, args...)
+				server.WithPgResult(rows, err, func() {
+					for rows.Next() {
+						balance := &escrowTransferBalance{}
+						server.Raise(read.scan(rows, balance))
+						page = append(page, balance)
+						rowsRead++
+					}
+				})
+			})
+			warn()
+			probe.forget()
+			for index, balance := range page {
+				cursor, last = balance, balance.balanceId
+				if len(selected) == limits.MaxSelected {
+					return nil, 0, capacity()
+				}
+				probe.observe(ctx, page[index:])
+				done, err := reserve(balance, false)
+				if err != nil {
+					return nil, 0, err
+				}
+				if done {
+					exhaustedRedisPayers.forget(payerNetworkId, time.Now())
+					return selected, priority / Priority(len(selected)), nil
+				}
 			}
-			// Only a complete bounded census can authorize shrink-to-fit. A
-			// capacity refusal or unknown counter is not proof of less funding.
-			if _, ok := grantTransferEscrowByteCount(requested, requested-remaining); ok && len(selected) != 0 {
-				exhaustedRedisPayers.forget(payerNetworkId, time.Now())
-				return selected, priority / Priority(len(selected)), nil
+			if len(page) < count {
+				// this phase is complete
+				break
 			}
-			// The internal prober keeps its census and selection outcomes.
-			if !internal {
-				exhaustedRedisPayers.note(payerNetworkId, time.Now())
-			}
-			return nil, 0, fmt.Errorf("%w (%d).", errRedisReservationInsufficient, requested-remaining)
 		}
 	}
+	// the census is complete: every phase read to its end
+	if held != nil {
+		return nil, 0, fmt.Errorf("Redis grant funding incomplete because a counter remains unknown: %w", held)
+	}
+	// Only a complete bounded census can authorize shrink-to-fit. A
+	// capacity refusal or unknown counter is not proof of less funding.
+	if _, ok := grantTransferEscrowByteCount(requested, requested-remaining); ok && len(selected) != 0 {
+		exhaustedRedisPayers.forget(payerNetworkId, time.Now())
+		return selected, priority / Priority(len(selected)), nil
+	}
+	// The internal prober keeps its census and selection outcomes.
+	if !internal {
+		exhaustedRedisPayers.note(payerNetworkId, time.Now())
+	}
+	return nil, 0, fmt.Errorf("%w (%d).", errRedisReservationInsufficient, requested-remaining)
 }
 
 // A blocked endpoint, or the wait for the transaction, can outlive a grant.
 // Admission rechecks the selected snapshot's time bounds after the endpoint
 // wait; expiry never creates new credit.
-func redisGrantSelectedCurrent(ctx context.Context, tx server.PgTx, ids []server.Id) error {
+func redisGrantSelectedCurrent(ctx context.Context, tx server.PgTx, ids []server.Id, deadline *time.Time) error {
 	var current bool
-	server.Raise(tx.QueryRow(ctx, `SELECT count(*)=$2 FROM transfer_balance
+	var observedAt time.Time
+	if deadline == nil {
+		server.Raise(tx.QueryRow(ctx, `SELECT count(*)=$2 FROM transfer_balance
 		WHERE balance_id=ANY($1) AND active AND start_time<=clock_timestamp() AT TIME ZONE 'UTC'
 		AND clock_timestamp() AT TIME ZONE 'UTC'<end_time`, ids, len(ids)).Scan(&current))
+	} else {
+		server.Raise(tx.QueryRow(ctx, `SELECT count(*)=$2,clock_timestamp() AT TIME ZONE 'UTC' FROM transfer_balance WHERE balance_id=ANY($1) AND active AND start_time<=clock_timestamp() AT TIME ZONE 'UTC' AND clock_timestamp() AT TIME ZONE 'UTC'<end_time`, ids, len(ids)).Scan(&current, &observedAt))
+	}
 	if !current {
 		return errors.New("selected Redis grant expired or changed before contract publication")
+	}
+	if deadline != nil && !observedAt.Before(*deadline) {
+		return ErrProberShardRetired
 	}
 	return nil
 }

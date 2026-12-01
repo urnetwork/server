@@ -57,7 +57,7 @@ func (self *competitionAgentEvaluator) SelfCheck(ctx context.Context, settings *
 		return HostSelfCheck{}, err
 	}
 	check, err := decodeHostSelfCheck(response.SelfCheck)
-	if err != nil || response.State != "ready" || !check.Eligible(settings) || validateCompetitionPrivateHostProbe(check) != nil {
+	if err != nil || response.ExistingRun != nil || response.State != "ready" || !check.Eligible(settings) || validateCompetitionPrivateHostProbe(check) != nil {
 		return check, errors.New("authenticated executor did not pass containment and exact-round readiness")
 	}
 	return check, nil
@@ -87,6 +87,9 @@ func (self *competitionAgentEvaluator) Evaluate(parent context.Context, settings
 		return failure("round_policy_mismatch", "distributed evaluation does not match its immutable round and shared baseline")
 	}
 	settings = frozen
+	if err := validateCompetitionSecurityToolchainScope(settings, &job.Round, job.RoundBaseline); err != nil {
+		return failure("round_policy_mismatch", "security toolchain exception does not match the retained epoch control")
+	}
 	ctx, cancel := context.WithDeadline(parent, *job.ExecutionDeadline)
 	defer cancel()
 	manifest, inputDirectory, err := prepareCompetitionAgentBundle(ctx, settings, job, self.host)
@@ -94,11 +97,26 @@ func (self *competitionAgentEvaluator) Evaluate(parent context.Context, settings
 		return failure("executor_bundle_unavailable", "authenticated frozen evaluation inputs are unavailable")
 	}
 	defer os.RemoveAll(inputDirectory)
+	return self.observePreparedRun(ctx, parent, settings, job, manifest, inputDirectory, false)
+}
+
+// Only fresh evaluation can supply an input directory or select start. The
+// existing-control branch is closed to status, artifact receipt and cancellation.
+func (self *competitionAgentEvaluator) observePreparedRun(ctx, parent context.Context, settings *Settings, job *queuedJob, manifest competitionagent.StartManifest, inputDirectory string, existing bool) EvaluationOutcome {
+	failure := func(code, message string) EvaluationOutcome {
+		return EvaluationOutcome{Error: terminalInfrastructureError(code, message)}
+	}
 	manifestDigest, err := competitionagent.ManifestDigest(manifest)
 	if err != nil {
 		return failure("executor_bundle_invalid", "frozen execution bundle could not be authenticated")
 	}
 	request := competitionagent.Request{Operation: "start", RunId: manifest.Identity.RunId, FencingToken: job.SlotFencingToken, Start: &manifest}
+	if existing {
+		if inputDirectory != "" {
+			return failure("executor_identity_invalid", "existing execution cannot receive another input bundle")
+		}
+		request.Operation, request.Start = "status", nil
+	}
 	for {
 		if ctx.Err() != nil {
 			now := server.NowUtc()
@@ -108,10 +126,17 @@ func (self *competitionAgentEvaluator) Evaluate(parent context.Context, settings
 			if now.Before(*job.ExecutionDeadline) && parent.Err() != nil {
 				return failure("executor_custody_relinquished", "coordinator relinquished custody of the original remote execution")
 			}
-			self.cancelExpiredRun(settings, job, manifest.Identity.RunId)
+			if existing {
+				self.cancelExistingRun(settings, job, manifest.Identity.RunId)
+			} else {
+				self.cancelExpiredRun(settings, job, manifest.Identity.RunId)
+			}
 			return failure("evaluation_time_budget_exhausted", "submission exhausted its total evaluation time budget")
 		}
-		response, exchangeErr := self.transport.Exchange(ctx, request, inputDirectory, "")
+		response, exchangeErr := self.exchangeRun(ctx, request, inputDirectory, "", existing)
+		if exchangeErr == nil && existing {
+			exchangeErr = validateCompetitionExistingResponse(settings, job, manifest, response, self.host)
+		}
 		if errors.Is(exchangeErr, competitionagent.ErrIntegrity) {
 			return EvaluationOutcome{Error: terminalInfrastructureError("executor_integrity_rejected", "authenticated executor transport rejected altered or invalid evidence"), distributedIntegrityRejected: true}
 		}
@@ -119,23 +144,38 @@ func (self *competitionAgentEvaluator) Evaluate(parent context.Context, settings
 			competitionExecutorRemoteState.WithLabelValues(self.host.HostId).Set(competitionAgentStateNumber(response.State))
 			switch response.State {
 			case "succeeded", "failed", "canceled", "expired":
-				directory, createErr := os.MkdirTemp(settings.ArtifactRoot, ".executor-receive-"+manifest.Identity.RunId+"-")
+				directory, custody, createErr := createCompetitionReceive(settings.ArtifactRoot, job, manifest.Identity, manifest.Inputs)
 				if createErr == nil {
-					artifactResponse, artifactErr := self.transport.Exchange(ctx, competitionagent.Request{Operation: "artifacts", RunId: request.RunId, FencingToken: request.FencingToken}, "", directory)
-					if errors.Is(artifactErr, competitionagent.ErrIntegrity) {
-						_ = os.RemoveAll(directory)
-						return EvaluationOutcome{Error: terminalInfrastructureError("executor_integrity_rejected", "authenticated executor artifact transfer rejected altered or invalid evidence"), distributedIntegrityRejected: true}
-					}
-					if artifactErr == nil && artifactResponse.ManifestSha256 == manifestDigest && sameCompetitionAgentIdentity(artifactResponse.Identity, &manifest.Identity) && artifactResponse.State == response.State {
-						outcome := authenticateDistributedCompetitionAttempt(ctx, settings, job, manifest, artifactResponse, directory)
-						if outcome.distributedArchiveVerified {
-							if self.afterRetained != nil {
-								if err := self.afterRetained(directory, artifactResponse, outcome); err != nil {
-									return failure("executor_qualification_failed", "retained no-op evidence did not pass the approved admission screen")
+					outcome, completed := func() (returned EvaluationOutcome, completed bool) {
+						defer func() {
+							if custody != nil && returned.receiveCustody != custody {
+								if err := custody.Close(); err != nil {
+									competitionReceiveCleanupFailures.WithLabelValues("close").Inc()
 								}
 							}
-							return outcome
+						}()
+						artifactResponse, artifactErr := self.exchangeRun(ctx, competitionagent.Request{Operation: "artifacts", RunId: request.RunId, FencingToken: request.FencingToken}, "", directory, existing)
+						if artifactErr == nil && existing {
+							artifactErr = validateCompetitionExistingResponse(settings, job, manifest, artifactResponse, self.host)
 						}
+						if errors.Is(artifactErr, competitionagent.ErrIntegrity) {
+							_ = os.RemoveAll(directory)
+							return EvaluationOutcome{Error: terminalInfrastructureError("executor_integrity_rejected", "authenticated executor artifact transfer rejected altered or invalid evidence"), distributedIntegrityRejected: true}, true
+						}
+						if artifactErr == nil && artifactResponse.ManifestSha256 == manifestDigest && sameCompetitionAgentIdentity(artifactResponse.Identity, &manifest.Identity) && artifactResponse.State == response.State {
+							outcome := authenticateDistributedCompetitionAttempt(ctx, settings, job, manifest, artifactResponse, directory)
+							if outcome.distributedArchiveVerified {
+								outcome, err := self.retainedReceiveOutcome(directory, custody, artifactResponse, outcome)
+								if err != nil {
+									return failure("executor_qualification_failed", "retained no-op evidence did not pass the approved admission screen"), true
+								}
+								return outcome, true
+							}
+						}
+						return EvaluationOutcome{}, false
+					}()
+					if completed {
+						return outcome
 					}
 					// An incomplete copy/retention is not completion authority.
 					// Retry the same terminal execution inside its original budget.
@@ -150,7 +190,7 @@ func (self *competitionAgentEvaluator) Evaluate(parent context.Context, settings
 		// Repeating start is an idempotent reconciliation: the agent persists
 		// launch_attempted before systemd launch, including a lost start reply.
 		request.Operation, request.Start = "status", nil
-		if exchangeErr == nil && (response.State == "not_found" || response.State == "unknown" && response.ErrorCode == "run_not_found" && response.Identity == nil) {
+		if !existing && exchangeErr == nil && (response.State == "not_found" || response.State == "unknown" && response.ErrorCode == "run_not_found" && response.Identity == nil) {
 			request.Operation, request.Start = "start", &manifest
 		}
 		next := self.poll
@@ -162,6 +202,31 @@ func (self *competitionAgentEvaluator) Evaluate(parent context.Context, settings
 		case <-next:
 		}
 	}
+}
+
+// Dynamic dispatch cannot accidentally route existing custody through an
+// ordinary endpoint whose reconciliation is allowed to issue start.
+func (self *competitionAgentEvaluator) exchangeRun(ctx context.Context, request competitionagent.Request, inputDirectory, outputDirectory string, existing bool) (competitionagent.Response, error) {
+	if !existing {
+		response, err := self.transport.Exchange(ctx, request, inputDirectory, outputDirectory)
+		if err == nil && response.ExistingRun != nil {
+			return competitionagent.Response{}, errors.Join(competitionagent.ErrIntegrity, errors.New("existing observation cannot become ordinary evaluation authority"))
+		}
+		return response, err
+	}
+	transport, ok := self.transport.(competitionExistingAgentTransport)
+	if !ok || inputDirectory != "" || request.Start != nil || request.Operation != "status" && request.Operation != "artifacts" && request.Operation != "cancel" {
+		return competitionagent.Response{}, errors.Join(competitionagent.ErrIntegrity, errors.New("existing execution transport cannot prepare or start work"))
+	}
+	return transport.ExchangeExisting(ctx, request, outputDirectory)
+}
+
+// Only the original absolute deadline asks the existing-control role to stop.
+// Ordinary parent withdrawal leaves the remote native execution untouched.
+func (self *competitionAgentEvaluator) cancelExistingRun(settings *Settings, job *queuedJob, runId string) {
+	ctx, cancel := context.WithTimeout(context.Background(), settings.distributedCoordinator.Config.Settings.CancelTimeout)
+	defer cancel()
+	_, _ = self.exchangeRun(ctx, competitionagent.Request{Operation: "cancel", RunId: runId, FencingToken: job.SlotFencingToken}, "", "", true)
 }
 
 // Cancellation never gives an execution a fresh budget. Cleanup is bounded
@@ -176,6 +241,10 @@ func (self *competitionAgentEvaluator) cancelExpiredRun(settings *Settings, job 
 // workload/patch/shared baseline. The seed exists solely in the signed request,
 // which crosses encrypted transport and is never included in MinIO artifacts.
 func prepareCompetitionAgentBundle(ctx context.Context, settings *Settings, job *queuedJob, host CompetitionExecutorHostPolicy) (manifest competitionagent.StartManifest, directory string, resultErr error) {
+	manifest, err := competitionAgentManifestForJob(settings, job, host)
+	if err != nil {
+		return manifest, "", err
+	}
 	providers, err := readRoundWorkload(ctx, settings, &job.Round)
 	if err != nil {
 		return manifest, "", err
@@ -194,22 +263,6 @@ func prepareCompetitionAgentBundle(ctx context.Context, settings *Settings, job 
 			_ = os.RemoveAll(directory)
 		}
 	}()
-	startedAt := job.StartedAt
-	if job.EvaluationCycle > 0 {
-		startedAt = job.CycleStartedAt
-	}
-	if startedAt == nil || job.ExecutionDeadline == nil {
-		return manifest, directory, ErrConflict
-	}
-	manifest = competitionagent.StartManifest{Identity: competitionagent.Identity{HostId: host.HostId, RunId: competitionagent.RunId(job.JobId.String(), job.EvaluationCycle, job.AttemptCount),
-		JobId: job.JobId.String(), RoundId: job.RoundId.String(), RoundEpoch: job.Round.Epoch, SourceEpoch: evaluationSourceEpoch(&job.Round), Cycle: job.EvaluationCycle, Attempt: job.AttemptCount,
-		StartedAt: startedAt.UTC(), DeadlineAt: job.ExecutionDeadline.UTC()}, EvaluatorImageDigest: job.EvaluatorImageDigest,
-		EvaluatorCommandSha256: settings.EvaluatorCommandSha256, SourceLockSha256: settings.AutomationPolicy.SourceLockSha256,
-		QualificationSha256: host.QualificationSha256, ConfigLocalSha256: settings.EvaluationPolicy.ConfigLocalSha256,
-		VaultLocalSha256: settings.EvaluationPolicy.VaultLocalSha256, RoundBaselineSha256: job.RoundBaseline.Sha256}
-	if err := manifest.Identity.Validate(settings.distributedCoordinator.Config.Settings.Limits); err != nil {
-		return manifest, directory, err
-	}
 	for _, input := range []struct {
 		name    string
 		content []byte
@@ -224,7 +277,12 @@ func prepareCompetitionAgentBundle(ctx context.Context, settings *Settings, job 
 	}
 	request := evaluatorRequestForJob(settings, job, seed, ".", "canonical.patch", "providers.yml")
 	request.RoundBaselinePath, request.ConfigLocalDirectory, request.VaultLocalDirectory = "round-baseline.json", "@config-local", "@vault-local"
-	request.EvaluationPolicy.HostQualificationSha256 = host.QualificationSha256
+	request.EvaluationPolicy.HostQualificationSha256 = manifest.QualificationSha256
+	request.EvaluatorImageDigest = manifest.EvaluatorImageDigest
+	if value := competitionExecutionSecurityToolchain(settings); value != nil {
+		request.EvaluationPolicy.SimulatorSha256 = value.InstrumentSha256
+		request.EvaluationPolicy.ScorerSha256 = value.InstrumentSha256
+	}
 	manifest.EvaluatorRequest, err = json.Marshal(request)
 	request.RoundSeedHex = ""
 	return manifest, directory, err
@@ -336,7 +394,8 @@ func authenticateDistributedCompetitionAttempt(ctx context.Context, settings *Se
 		return failure("artifact_authentication_failed", "executor changed the canonical patch or omitted stderr")
 	}
 	manifest := artifactManifest{Schema: 1, JobId: job.JobId.String(), RoundId: job.RoundId.String(), SourceEpoch: evaluationSourceEpoch(&job.Round), Attempt: job.AttemptCount,
-		EvaluatorImageDigest: job.EvaluatorImageDigest, ApiImageDigest: job.ApiImageDigest, WorkerImageDigest: job.WorkerImageDigest, EvaluatorCommandSha256: settings.EvaluatorCommandSha256,
+		SecurityToolchainException: competitionExecutionSecurityToolchain(settings), ExecutionEvaluatorImageDigest: competitionSecurityToolchainExecutionDigest(settings),
+		EvaluatorImageDigest: job.EvaluatorImageDigest, ApiImageDigest: job.ApiImageDigest, WorkerImageDigest: job.WorkerImageDigest, EvaluatorCommandSha256: start.EvaluatorCommandSha256,
 		RequestSha256: response.RequestSha256, PatchSha256: patchHash, StderrSha256: stderrHash, ResultSha256: hex.EncodeToString(resultDigest[:]), Security: result.Security, Artifacts: artifacts, Executor: executor}
 	if err := sealArtifactDirectory(directory); err != nil || settings.artifactArchive == nil {
 		return EvaluationOutcome{Error: terminalInfrastructureError("artifact_archive_unavailable", "authenticated executor evidence could not be sealed and retained")}
@@ -440,7 +499,8 @@ func archiveDistributedCompetitionFailure(ctx context.Context, settings *Setting
 		return EvaluationOutcome{Error: failure}
 	}
 	manifest := artifactManifest{Schema: 1, JobId: job.JobId.String(), RoundId: job.RoundId.String(), SourceEpoch: evaluationSourceEpoch(&job.Round), Attempt: job.AttemptCount,
-		EvaluatorImageDigest: job.EvaluatorImageDigest, ApiImageDigest: job.ApiImageDigest, WorkerImageDigest: job.WorkerImageDigest, EvaluatorCommandSha256: settings.EvaluatorCommandSha256,
+		SecurityToolchainException: competitionExecutionSecurityToolchain(settings), ExecutionEvaluatorImageDigest: competitionSecurityToolchainExecutionDigest(settings),
+		EvaluatorImageDigest: job.EvaluatorImageDigest, ApiImageDigest: job.ApiImageDigest, WorkerImageDigest: job.WorkerImageDigest, EvaluatorCommandSha256: start.EvaluatorCommandSha256,
 		RequestSha256: response.RequestSha256, PatchSha256: patchHash, StderrSha256: stderrHash, Executor: executor, Failure: failure, Artifacts: []evaluationArtifact{receipt}}
 	archived, err := settings.artifactArchive.ArchiveAttempt(ctx, settings, job, directory, manifest)
 	if err != nil {

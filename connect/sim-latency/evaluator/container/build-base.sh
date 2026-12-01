@@ -89,9 +89,9 @@ for command in git go jq sha256sum mktemp realpath stat sudo; do
     command -v "$command" >/dev/null 2>&1 || { printf 'missing command: %s\n' "$command" >&2; exit 1; }
 done
 
-# The Go image's index digest is recorded when the owner re-qualifies the
-# evaluator on go1.27.4 (owner decision 272, QD-1393). Until then
-# Dockerfile.base holds the all-zero digest, and no base is built from it.
+# Dockerfile.base names the Go image by its recorded index digest (owner
+# decision 272, QD-1393; main recorded golang:1.27.4's in b842a56e6). No base is
+# built from an unrecorded one, the all-zero digest included.
 require_recorded_go_image() {
     local dockerfile="$1" go_image
     go_image="$(sed -n 's/^ARG GO_IMAGE=//p' "$dockerfile")" || return 1

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strconv"
 	"time"
 
@@ -23,13 +22,19 @@ type competitionAgentTransport interface {
 	Exchange(context.Context, competitionagent.Request, string, string) (competitionagent.Response, error)
 }
 
+// This capability has no input-body argument and cannot represent a start.
+type competitionExistingAgentTransport interface {
+	ExchangeExisting(context.Context, competitionagent.Request, string) (competitionagent.Response, error)
+}
+
 // Fixed root-pinned commands are independent of every submission byte. No SSH
 // agent, interactive config, environment forwarding or arbitrary remote shell
 // command is inherited from the coordinator's operator account.
 type competitionCommandAgentTransport struct {
-	profile    *competitionDistributedCoordinatorProfile
-	host       CompetitionExecutorHostPolicy
-	connection competitionExecutorConnection
+	profile      *competitionDistributedCoordinatorProfile
+	host         CompetitionExecutorHostPolicy
+	connection   competitionExecutorConnection
+	existingOnly bool
 }
 
 // Management placement precedes unauthenticated framing for both host classes.
@@ -38,6 +43,11 @@ type competitionCommandAgentTransport struct {
 func (self competitionCommandAgentTransport) commandArguments() (string, []string, error) {
 	command := self.connection.AgentCommand
 	arguments := []string{"--config", self.connection.AgentConfigPath, "--serve-managed"}
+	serveFlag := "--serve-managed"
+	if self.existingOnly {
+		serveFlag = "--serve-existing-managed"
+		arguments[len(arguments)-1] = serveFlag
+	}
 	switch self.host.Transport {
 	case "local":
 		if err := verifyPinnedExecutable(command, self.connection.AgentCommandSha256); err != nil {
@@ -54,7 +64,7 @@ func (self competitionCommandAgentTransport) commandArguments() (string, []strin
 			"-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "RequestTTY=no", "-o", "ConnectionAttempts=1",
 			"-o", "ConnectTimeout=" + strconv.Itoa(int(settings.ConnectionTimeout/time.Second)), "-o", "UserKnownHostsFile=" + self.connection.SshKnownHostsFile,
 			"-i", self.connection.SshIdentityFile, "--", self.connection.SshEndpoint,
-			self.connection.AgentCommand + " --config " + self.connection.AgentConfigPath + " --serve-managed"}
+			self.connection.AgentCommand + " --config " + self.connection.AgentConfigPath + " " + serveFlag}
 	default:
 		return "", nil, errors.New("unsupported executor transport")
 	}
@@ -64,7 +74,14 @@ func (self competitionCommandAgentTransport) commandArguments() (string, []strin
 // Both directions are authenticated before files are trusted. The caller's
 // absolute job deadline bounds this request timeout, including artifact copies.
 func (self competitionCommandAgentTransport) Exchange(parent context.Context, request competitionagent.Request, inputDirectory, outputDirectory string) (competitionagent.Response, error) {
+	if self.existingOnly && (inputDirectory != "" || request.Start != nil || request.Operation != "status" && request.Operation != "artifacts" && request.Operation != "cancel") {
+		return competitionagent.Response{}, errors.Join(competitionagent.ErrIntegrity, errors.New("existing control cannot admit execution"))
+	}
 	settings := self.profile.Config.Settings
+	joinTimeout, err := settings.controlJoinAllowance()
+	if err != nil {
+		return competitionagent.Response{}, err
+	}
 	ctx, cancel := context.WithTimeout(parent, settings.RequestTimeout)
 	defer cancel()
 	request.Schema, request.HostId = competitionagent.Schema, self.host.HostId
@@ -75,68 +92,70 @@ func (self competitionCommandAgentTransport) Exchange(parent context.Context, re
 	if err != nil {
 		return competitionagent.Response{}, err
 	}
-	process := exec.CommandContext(ctx, command, arguments...)
-	process.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"}
-	stderr := &boundedBuffer{limit: int(settings.MaximumDiagnosticBytes)}
-	process.Stderr = stderr
-	stdin, err := process.StdinPipe()
-	if err != nil {
-		return competitionagent.Response{}, err
-	}
-	stdout, err := process.StdoutPipe()
-	if err != nil {
-		stdin.Close()
-		return competitionagent.Response{}, err
-	}
-	if err := process.Start(); err != nil {
-		stdin.Close()
-		stdout.Close()
-		return competitionagent.Response{}, err
-	}
-	written := make(chan error, 1)
-	go func() {
+	writeRequest := func(stdin io.Writer) error {
 		err := competitionagent.WriteDocument(stdin, request, settings.Limits.DocumentBytes)
 		if err == nil && request.Operation == "start" && request.Start != nil {
 			err = competitionagent.WriteFiles(stdin, inputDirectory, request.Start.Inputs, settings.Limits.InputBytes, settings.Limits)
 		}
-		written <- errors.Join(err, stdin.Close())
-	}()
+		return err
+	}
 	response := competitionagent.Response{}
-	readErr := competitionagent.ReadDocument(stdout, &response, settings.Limits.DocumentBytes)
-	if readErr == nil {
+	responsePhase := "frame"
+	readResponse := func(stdout io.Reader) error {
+		if err := competitionagent.ReadDocument(stdout, &response, settings.Limits.DocumentBytes); err != nil {
+			return err
+		}
+		responsePhase = "authentication"
 		key, err := base64.StdEncoding.DecodeString(self.host.AgentPublicKeyBase64)
 		if err != nil || len(key) != ed25519.PublicKeySize {
-			readErr = errors.New("invalid frozen executor verification key")
-		} else {
-			readErr = competitionagent.VerifyResponse(response, key)
+			return errors.New("invalid frozen executor verification key")
 		}
-	}
-	if readErr == nil && (response.Schema != competitionagent.Schema || response.HostId != self.host.HostId || response.RunId != request.RunId || response.FencingToken != request.FencingToken) {
-		readErr = errors.Join(competitionagent.ErrIntegrity, errors.New("executor response belongs to another host, run or owner fence"))
-	}
-	if readErr == nil && request.Operation == "artifacts" {
-		if outputDirectory == "" {
-			readErr = errors.New("artifact request has no private destination")
-		} else {
-			readErr = competitionagent.ReadFiles(stdout, outputDirectory, response.Files, settings.Limits.ArtifactBytes, settings.Limits)
+		if err := competitionagent.VerifyResponse(response, key); err != nil {
+			return err
 		}
+		if response.Schema != competitionagent.Schema || response.HostId != self.host.HostId || response.RunId != request.RunId || response.FencingToken != request.FencingToken {
+			return errors.Join(competitionagent.ErrIntegrity, errors.New("executor response belongs to another host, run or owner fence"))
+		}
+		if request.Operation == "artifacts" {
+			responsePhase = "files"
+			if outputDirectory == "" {
+				return errors.New("artifact request has no private destination")
+			}
+			if err := competitionagent.ReadFiles(stdout, outputDirectory, response.Files, settings.Limits.ArtifactBytes, settings.Limits); err != nil {
+				return err
+			}
+		}
+		responsePhase = "trailer"
+		if err := readCompetitionAgentTrailer(stdout); err != nil {
+			return err
+		}
+		responsePhase = "complete"
+		return nil
 	}
-	if readErr == nil {
-		readErr = readCompetitionAgentTrailer(stdout)
-	}
-	if readErr != nil {
-		cancel()
-		stdin.Close()
-		stdout.Close()
-	}
-	writeErr := <-written
-	waitErr := process.Wait()
-	if err := errors.Join(readErr, writeErr, waitErr); err != nil {
+	if err := exchangeCompetitionAgentCommandWithJoin(ctx, cancel, command, arguments, int(settings.MaximumDiagnosticBytes), joinTimeout, writeRequest, readResponse, nil); err != nil {
+		var failure *CompetitionAgentTransportError
+		if errors.As(err, &failure) {
+			failure.responsePhase = responsePhase
+		}
 		// Agent stderr may contain hidden request paths or runtime details; it
 		// is never included in a public error or echoed into service logs.
 		return competitionagent.Response{}, fmt.Errorf("authenticated executor transport failed: %w", err)
 	}
 	return response, nil
+}
+
+// The separate endpoint/executable/config pins are selected only here. Normal
+// Exchange continues to use the original forced role without any admission waiver.
+func (self competitionCommandAgentTransport) ExchangeExisting(ctx context.Context, request competitionagent.Request, outputDirectory string) (competitionagent.Response, error) {
+	connection := self.connection.ExistingControl
+	if connection == nil {
+		return competitionagent.Response{}, errors.New("existing control was not explicitly provisioned")
+	}
+	self.existingOnly = true
+	self.connection.AgentCommand, self.connection.AgentCommandSha256 = connection.AgentCommand, connection.AgentCommandSha256
+	self.connection.AgentConfigPath, self.connection.AgentConfigSha256 = connection.AgentConfigPath, connection.AgentConfigSha256
+	self.connection.SshEndpoint, self.connection.SshIdentityFile, self.connection.SshKnownHostsFile = connection.SshEndpoint, connection.SshIdentityFile, connection.SshKnownHostsFile
+	return self.Exchange(ctx, request, "", outputDirectory)
 }
 
 // One extra byte is definitive framing corruption; an I/O error without bytes

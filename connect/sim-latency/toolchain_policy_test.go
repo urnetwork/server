@@ -24,7 +24,7 @@ func TestSourceBuildSandboxPinsCompetitionToolchain(t *testing.T) {
 		if !slices.Contains(args, "--env=GOTOOLCHAIN=local") {
 			t.Fatalf("%s permits automatic compiler selection", phase)
 		}
-		if phase != "metadata" && !strings.HasPrefix(args[len(args)-1], `test "$(go env GOVERSION)" = go1.27.3;`) {
+		if phase != "metadata" && !strings.HasPrefix(args[len(args)-1], `test "$(go env GOVERSION)" = go1.27.4;`) {
 			t.Fatalf("%s does not reject a mismatched compiler before work", phase)
 		}
 	}
@@ -41,7 +41,8 @@ func TestHostMakeBuildRequiresExactCompetitionToolchain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []string{"go1.26.6", "go1.27.2", "go1.27.4", "go1.27.3"} {
+	// go1.27.3 has GO-2026-6859 (net/http HTTP/1 server crash).
+	for _, version := range []string{"go1.26.6", "go1.27.3", "go1.27.5", "go1.27.4"} {
 		root := t.TempDir()
 		if err := os.WriteFile(filepath.Join(root, "Makefile"), makefile, 0600); err != nil {
 			t.Fatal(err)
@@ -66,11 +67,11 @@ esac
 		command.Env = append(os.Environ(), "SYNTHETIC_GO_VERSION="+version, "SYNTHETIC_BUILD_MARKER="+marker)
 		output, runErr := command.CombinedOutput()
 		_, markerErr := os.Stat(marker)
-		if version == "go1.27.3" {
+		if version == "go1.27.4" {
 			if runErr != nil || markerErr != nil {
 				t.Fatalf("required compiler did not build: %v, %v: %s", runErr, markerErr, output)
 			}
-		} else if runErr == nil || !os.IsNotExist(markerErr) || !strings.Contains(string(output), "requires Go 1.27.3") {
+		} else if runErr == nil || !os.IsNotExist(markerErr) || !strings.Contains(string(output), "requires Go 1.27.4") {
 			t.Fatalf("wrong compiler %s reached build: %v, %v: %s", version, runErr, markerErr, output)
 		}
 	}
@@ -83,7 +84,7 @@ func TestCompetitionEntrypointsPinLocalToolchain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(content), "GOTOOLCHAIN=local") || !strings.Contains(string(content), "go env GOVERSION") || !strings.Contains(string(content), "go1.27.3") {
+		if !strings.Contains(string(content), "GOTOOLCHAIN=local") || !strings.Contains(string(content), "go env GOVERSION") || !strings.Contains(string(content), "go1.27.4") {
 			t.Errorf("%s does not enforce the competition compiler", name)
 		}
 	}
@@ -151,20 +152,20 @@ func TestEvaluatorBaseRefusesAnUnrecordedGoImageDigest(t *testing.T) {
 	}
 }
 
-// Until the owner records the golang:1.27.4 index digest at the go1.27.4
-// re-qualification (owner decision 272, QD-1393), this tree's base holds the
-// unrecorded digest and build-base.sh refuses it first, before it reads a
-// source record, clones a repository or asks Docker for anything.
-func TestEvaluatorBaseGoImageAwaitsItsRecordedDigest(t *testing.T) {
+// This tree's base names the golang:1.27.4 index digest main recorded when it
+// moved the evaluator to go1.27.4 (b842a56e6; owner decision 272, QD-1393), which
+// build-base.sh accepts; its refusal of an unrecorded digest stays first, before
+// it reads a source record, clones a repository or asks Docker for anything.
+func TestEvaluatorBaseGoImageIsRecorded(t *testing.T) {
 	dockerfile, err := os.ReadFile(filepath.Join("evaluator", "container", "Dockerfile.base"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(dockerfile), "\nARG GO_IMAGE=golang:1.27.4-bookworm@sha256:"+strings.Repeat("0", 64)+"\n") {
-		t.Fatal("the base names a Go image digest that was not recorded at the owner's re-qualification")
+	if !strings.Contains(string(dockerfile), "\nARG GO_IMAGE=golang:1.27.4-bookworm@sha256:") || strings.Contains(string(dockerfile), "@sha256:"+strings.Repeat("0", 64)) {
+		t.Fatal("the base does not name a recorded golang:1.27.4-bookworm digest")
 	}
-	if ok, output := evaluatorBaseGoImageRecorded(t, string(dockerfile)); ok {
-		t.Fatalf("the base's unrecorded Go image was accepted: %s", output)
+	if ok, output := evaluatorBaseGoImageRecorded(t, string(dockerfile)); !ok {
+		t.Fatalf("the base's recorded Go image was refused: %s", output)
 	}
 	script, err := os.ReadFile(filepath.Join("evaluator", "container", "build-base.sh"))
 	if err != nil {
@@ -196,7 +197,7 @@ func TestResourceBombBuildOwnsModuleAndToolchain(t *testing.T) {
 	if !found {
 		t.Fatal("resource-bomb image boundary is missing")
 	}
-	for _, version := range []string{"go1.27.3", "go1.26.6", "go1.27.4"} {
+	for _, version := range []string{"go1.27.4", "go1.26.6", "go1.27.3"} {
 		root := t.TempDir()
 		module := filepath.Join(root, "snapshot", "server")
 		caller := filepath.Join(root, "unrelated")
@@ -236,11 +237,11 @@ esac
 		)
 		output, runErr := command.CombinedOutput()
 		_, markerErr := os.Stat(marker)
-		if version == "go1.27.3" {
+		if version == "go1.27.4" {
 			if runErr != nil || markerErr != nil {
 				t.Fatalf("snapshot fixture did not build in its own module: %v, %v: %s", runErr, markerErr, output)
 			}
-		} else if runErr == nil || !os.IsNotExist(markerErr) || !strings.Contains(string(output), "requires Go 1.27.3") {
+		} else if runErr == nil || !os.IsNotExist(markerErr) || !strings.Contains(string(output), "requires Go 1.27.4") {
 			t.Fatalf("wrong fixture compiler %s reached build: %v, %v: %s", version, runErr, markerErr, output)
 		}
 	}

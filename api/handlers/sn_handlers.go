@@ -27,6 +27,7 @@ const defaultSnHistoryPageObjects = 256
 var (
 	publishSnEvidence       = controller.StPublishEvidence
 	loadSnEvidenceBlobStore = server.LoadBlobStore
+	loadSnArtifactBlobStore = server.LoadBlobStore
 )
 
 // SnSetWallet backs `POST /sn/wallet` (sn/PLAN.md §5): sets the caller
@@ -68,8 +69,15 @@ func SnEpoch(w http.ResponseWriter, r *http.Request) {
 // SnArtifact serves immutable canonical bytes by their sha256 content hash.
 // The hash is rechecked before any bytes are returned so a corrupt object
 // store cannot silently provide a different payout tree.
+//
+// A hash the store holds no payout artifact under is 404. Only a store that
+// fails to answer, or stored bytes that fail their recheck, are 502. On
+// 2026-11-09..18 this route answered 350-750 502s a day and no 200, and every
+// lookup sampled was of the v1 sweep record's hash, which vault1 commits as
+// epoch 4's artifact hash: the sdk claim reader asks for it here, and the
+// record is a ledger object, served by /sn/ledger/object.
 func SnArtifact(w http.ResponseWriter, r *http.Request) {
-	store, ok := server.LoadBlobStore()
+	store, ok := loadSnArtifactBlobStore()
 	if !ok {
 		http.Error(w, "Artifact store unavailable.", http.StatusServiceUnavailable)
 		return
@@ -81,6 +89,10 @@ func SnArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	artifact, b, err := startifact.Read(r.Context(), store, hash)
 	if err != nil {
+		if server.IsBlobNotFound(err) {
+			http.Error(w, "No payout artifact has this hash. A ledger object, such as the v1 sweep record, is read from /sn/ledger/object.", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "Artifact unavailable or failed integrity.", http.StatusBadGateway)
 		return
 	}
@@ -98,15 +110,22 @@ func SnLedgerObject(w http.ResponseWriter, r *http.Request) {
 
 // SnLedgerAccount backs `GET /sn/ledger/account?coldkey=<ss58|0x hex>`: the
 // coldkey's settlement v2 account in every pool, with its claim proof
-// (VERSION2-FINAL.md §8.3). Public.
+// (VERSION2-FINAL.md §8.3), per pool with partial=true, and otherwise without
+// a capture the flag pool that cannot be read (sn/api/operator.yml). Public.
 func SnLedgerAccount(w http.ResponseWriter, r *http.Request) {
 	controller.SnLedgerAccount(w, r)
 }
 
-// SnClaimRelay backs `GET /sn/claim-relay`: per coldkey of the caller's network,
-// what is pending, why, and whether Claim now can be tapped.
+// SnClaimRelay backs `GET /sn/claim-relay[?partial=true]`: per account of the
+// caller's network's coldkeys, in each of the operator's pools, what is
+// pending, why, and whether Claim now can be tapped.
 func SnClaimRelay(w http.ResponseWriter, r *http.Request) {
-	router.WrapRequireAuth(controller.SnClaimRelay, w, r)
+	partial, _ := strconv.ParseBool(r.URL.Query().Get("partial"))
+	args := &controller.SnClaimRelayArgs{Partial: partial}
+	impl := func(clientSession *session.ClientSession) (*controller.SnClaimRelayResult, error) {
+		return controller.SnClaimRelayWithArgs(args, clientSession)
+	}
+	router.WrapRequireAuth(impl, w, r)
 }
 
 // SnClaimRelayClaimNow backs `POST /sn/claim-relay/claim-now`: queues one of the
@@ -245,12 +264,12 @@ func SnEvidence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash := r.URL.Query().Get("hash")
-	key, err := startifact.EvidenceContentKey(store, hash)
-	if err != nil {
+	if _, err := startifact.EvidenceContentKey(store, hash); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	reader, err := store.Get(r.Context(), key)
+	// the sharded key, then the legacy flat key of evidence written before it
+	reader, err := startifact.OpenEvidenceContent(r.Context(), store, hash)
 	if err != nil {
 		http.Error(w, "Evidence not found.", http.StatusNotFound)
 		return
@@ -519,6 +538,19 @@ func SnGetWallet(w http.ResponseWriter, r *http.Request) {
 // carries nothing per-account.
 func SnValidateWallet(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputNoAuth(controller.SnValidateWallet, w, r)
+}
+
+// SnWalletDisconnectCode backs `POST /sn/wallet/disconnect-code`: emails the
+// network owner the code that confirms a payout wallet disconnect. Network
+// credential only (route_authz.go); the controller refuses an API key.
+func SnWalletDisconnectCode(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.SnWalletDisconnectCode, w, r)
+}
+
+// SnWalletDisconnect backs `POST /sn/wallet/disconnect`: with the emailed
+// code, removes the network's payout wallet connected without a consent.
+func SnWalletDisconnect(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.SnWalletDisconnect, w, r)
 }
 
 // SnHead backs `GET /sn/head`: the caller network's Top 200 head-tier

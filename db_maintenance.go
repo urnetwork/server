@@ -37,7 +37,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"regexp"
 	"slices"
 	"strconv"
@@ -95,7 +95,9 @@ const dbMaintenanceLockPollInterval = time.Second
 // pending_task. A skipped table is being vacuumed or analyzed by the session
 // that holds it, or is analyzed by the next run. pending_task is now vacuumed
 // every few minutes by VacuumHotTables (db_maintenance_hot_vacuum.go), also
-// with SKIP_LOCKED.
+// with SKIP_LOCKED. It analyzes the empty partition leaves of the ranges
+// ahead too, whose statistics the run clears again after it
+// (ClearEmptyPartitionLeafStatistics).
 const dbMaintenanceAnalyzeStatement = `ANALYZE (SKIP_LOCKED)`
 
 // Bounds a single rebuild statement.
@@ -577,7 +579,7 @@ var dbMaintenanceSkipReindexTablePattern = sync.OnceValue(func() *regexp.Regexp 
 })
 
 // The contract partitions (CONTRACT-PARTITION.md) are never rebuilt as a
-// whole either: a weekly partition is dropped whole at retention, and the
+// whole either: a daily partition is dropped whole at retention, and the
 // legacy partition holds every contract from before the cutover, terabytes
 // that one rebuild would read for days. Their bloated priority indexes are
 // rebuilt one leaf at a time instead. The staged parents of a prepared cutover
@@ -594,10 +596,14 @@ func dbMaintenanceIsContractPartitionTable(tableName string) bool {
 	return false
 }
 
+// A table swap's kept old table takes no writes and is dropped whole, and its
+// twin exists only inside the swap's transaction (db_table_swap.go).
 func dbMaintenanceShouldReindexTable(tableName string) bool {
+	_, swapRelation := TableSwapRelation(tableName)
 	return !dbMaintenanceSkipReindexTables[tableName] &&
 		!dbMaintenanceSkipReindexTablePattern().MatchString(tableName) &&
-		!dbMaintenanceIsContractPartitionTable(tableName)
+		!dbMaintenanceIsContractPartitionTable(tableName) &&
+		!swapRelation
 }
 
 // Whether the rotation may rebuild a table as a whole. REINDEX TABLE on a
@@ -1311,7 +1317,22 @@ func dbMaintenanceDropReindexDebris(ctx context.Context, tableName string, lockT
 // past the application role's transaction_timeout (A6), so the statement runs
 // with it off (WithoutTransactionTimeout). pid names the server backend for
 // the cleanup after a failure; it is zero when the statement never started.
+// The statement is bounded by dbMaintenanceReindexTimeout.
 func dbMaintenanceRunReindex(ctx context.Context, tableName string, statement string, lockTimeout time.Duration) (pid int32, err error) {
+	return dbMaintenanceRunReindexWithin(ctx, tableName, statement, lockTimeout, dbMaintenanceReindexTimeout, 0)
+}
+
+// dbMaintenanceRunReindex with the statement bounded by timeout instead, and
+// parallelWorkers maintenance workers (0: one cpu), for an operator's rebuild
+// of an index whose heap takes longer to read twice (RebuildIndexConcurrently).
+func dbMaintenanceRunReindexWithin(
+	ctx context.Context,
+	tableName string,
+	statement string,
+	lockTimeout time.Duration,
+	timeout time.Duration,
+	parallelWorkers int,
+) (pid int32, err error) {
 	conn, err := AcquireMaintenanceDbConn(ctx)
 	if err != nil {
 		return 0, err
@@ -1321,7 +1342,7 @@ func dbMaintenanceRunReindex(ctx context.Context, tableName string, statement st
 	if _, err = conn.Exec(ctx, fmt.Sprintf("SET lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
 		return
 	}
-	if _, err = conn.Exec(ctx, "SET max_parallel_maintenance_workers = 0"); err != nil {
+	if _, err = conn.Exec(ctx, fmt.Sprintf("SET max_parallel_maintenance_workers = %d", max(parallelWorkers, 0))); err != nil {
 		return
 	}
 	var backendPid int32
@@ -1337,7 +1358,7 @@ func dbMaintenanceRunReindex(ctx context.Context, tableName string, statement st
 		return 0, &dbMaintenanceLockConflict{reason: reason}
 	}
 	pid = backendPid
-	timeoutCtx, timeoutCancel := context.WithTimeout(ctx, dbMaintenanceReindexTimeout)
+	timeoutCtx, timeoutCancel := context.WithTimeout(ctx, timeout)
 	defer timeoutCancel()
 	func() {
 		// the setting's own statements raise; the session is discarded either way
@@ -1867,6 +1888,26 @@ func DbMaintenance(ctx context.Context, epoch uint64, opts *DbMaintenanceOptions
 				)
 			}, OptNoRetry())
 		})
+		// The analyze takes every partition leaf, and records each empty one,
+		// such as the leaves of the days ahead, analyzed empty (reltuples 0
+		// where never analyzed is -1). A plan made while such a leaf is empty
+		// reads it with a sequential scan costed at zero, and the services'
+		// cached generic plans kept that scan once the day opened and filled
+		// (2026-11-25 00:01Z). So each empty leaf of a range that has not
+		// ended reads never analyzed again, also after an analyze that
+		// failed part way.
+		HandleError(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			startTime := time.Now()
+			cleared := ClearEmptyPartitionLeafStatistics(ctx, NowUtc())
+			glog.Infof(
+				"[db]maintenance cleared the statistics of %d empty partition leaf(s) in %.2fs\n",
+				len(cleared),
+				float64(time.Since(startTime)/time.Millisecond)/1000.0,
+			)
+		})
 	}
 	return outcome
 }
@@ -1972,6 +2013,15 @@ func VacuumFullAllTables(ctx context.Context, excludes []string, logf func(strin
 			logf("[%d/%d] %s done: %s -> %s in %.1fs", i+1, len(todo), ti.name, ti.pretty, after, time.Since(startTime).Seconds())
 		}
 	}()
+
+	// Each rewrite and analyze recorded an empty partition leaf, such as a
+	// day ahead, analyzed empty, which a plan reads with a sequential scan
+	// costed at zero; those leaves read never analyzed again (see
+	// DbMaintenance's final analyze).
+	HandleError(func() {
+		cleared := ClearEmptyPartitionLeafStatistics(ctx, NowUtc())
+		logf("cleared the statistics of %d empty partition leaf(s): %v", len(cleared), cleared)
+	})
 
 	logf("VACUUM FULL complete")
 }

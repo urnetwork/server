@@ -142,7 +142,7 @@ func TestTeamTaggedLineageCredentialsPassOnTheOwnerOfRecord(t *testing.T) {
 		// own transaction and signs one that names the owner of record again
 		clientSession := NewLocalClientSession(ctx, "192.0.2.9:1", tagged)
 		defer clientSession.Cancel()
-		signed, err := RenewSessionCredential(clientSession, "team", false)
+		signed, err := RenewSessionCredential(clientSession, "team", false, nil)
 		if err != nil {
 			t.Fatalf("the tagged client's refresh: %v", err)
 		}

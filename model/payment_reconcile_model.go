@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -46,6 +47,22 @@ const (
 	// credit_unfulfillable: nothing is credited or ended from it, the store is
 	// still asked every run, and the object no longer counts as a store error.
 	PaymentReconcileActionUnknownToStore = "unknown_to_store"
+	// A card gift order's Stripe Checkout session expired unpaid
+	// (controller/payment_reconcile_gift.go). Nothing was paid, so nothing is
+	// fulfilled, and the session can never be paid: the reconciler stops
+	// reading it (ListPendingStripeGiftOrdersInConn). The order stays pending,
+	// as an abandoned order of every rail does. Evidence is the session;
+	// written once per session, under store stripe. Not an alarm: most are
+	// checkouts the buyer left.
+	PaymentReconcileActionCheckoutExpired = "checkout_expired"
+	// A Google Play data plan with a data window open had no renewal poll
+	// pending, and its poll was scheduled again at the expiry Play reports
+	// (controller reconcilePlayDataPlans). A data plan writes no renewal row,
+	// so nothing else checks it: its poll and its notifications are all that
+	// credit its renewals. Evidence is the purchase token. The dry run records
+	// would_rearm_poll.
+	PaymentReconcileActionPollRearmed    = "poll_rearmed"
+	PaymentReconcileActionWouldRearmPoll = "would_rearm_poll"
 )
 
 // Webhook-written operator events (UPGRADE.md §2 S7/S11) that join the
@@ -76,10 +93,54 @@ const (
 	// the reconciler found a settled_not_granted transaction already granted
 	// (an agent retry got there first): resolved without a new credit
 	PaymentReconcileActionAlreadyCredited = "already_credited"
+	// X402Purchase's settlement came back settlement_pending twice: the
+	// facilitator broadcast the transaction and could not confirm it, so it
+	// may still move the money (x402 v2 spec §9). Nothing was granted.
+	// Evidence is the broadcast transaction; details carry what was bought.
+	// An operator disposition: the reconciler does not grant from it, since
+	// a broadcast transaction can still fail on chain.
+	PaymentReconcileActionSettlementPending = "settlement_pending"
+	// A Stripe checkout paid with a delayed method (a bank debit or transfer)
+	// completed, and its payment failed afterwards
+	// (checkout.session.async_payment_failed). Nothing was fulfilled: a
+	// checkout fulfils only once its payment clears. Evidence is the checkout
+	// session; written once per session, for support.
+	PaymentReconcileActionPaymentFailed = "payment_failed"
+	// A verified App Store restore moved a subscription whose account is
+	// deleted to the restoring account (apple_subscription_move_model.go).
+	// Evidence is the subscription's original transaction id; network_id is
+	// the account it moved to, and details name the deleted one, the restored
+	// transaction and whether a paid window credited to the deleted account
+	// moved with it.
+	PaymentReconcileActionSubscriptionMoved = "subscription_moved"
+	// Apple reversed a refund (REFUND_REVERSED), the way a won dispute gives
+	// the money back (apple_refund_reversal_controller.go). Evidence is the
+	// transaction; details say whether the paid window the refund ended came
+	// back, and if not, why.
+	PaymentReconcileActionRefundReversed = "refund_reversed"
 )
 
 // PaymentReconcileStoreAll is the store label for run-level rows (heartbeat).
 const PaymentReconcileStoreAll = "all"
+
+// PaymentReconcileStores are the stores the hourly payment reconciliation
+// passes over, in the order it does, each with its own leg and watermark
+// (controller/payment_reconcile_controller.go, which a test holds to this
+// list). The payment monitor expects a fresh watermark from each and accepts
+// a repair from each (monitor/signal_payment_reconciliation.go). gamma has no
+// leg.
+var PaymentReconcileStores = []string{
+	SubscriptionMarketStripe,
+	SubscriptionMarketApple,
+	SubscriptionMarketGoogle,
+	SubscriptionMarketSolana,
+	SubscriptionMarketX402,
+	SubscriptionMarketMonero,
+	SubscriptionMarketZcash,
+	SubscriptionMarketBittensor,
+	SubscriptionMarketBitcoin,
+	SubscriptionMarketEthereum,
+}
 
 type PaymentReconciliationEvent struct {
 	EventId   server.Id
@@ -481,6 +542,10 @@ type ReconcileSubscriptionRenewal struct {
 	EndTime       time.Time
 	PurchaseToken string
 	TransactionId string
+	// the end of the period the row's payment or trial covers, without its
+	// grace (SubscriptionRenewal.PaidEndTime); nil for a row written before the
+	// column and for a billing grace hold
+	PaidEndTime *time.Time
 }
 
 // RepairReconciledProEntitlement restores only the Pro metadata for an exact,
@@ -639,7 +704,8 @@ func GetReconcileSubscriptionRenewalsInConn(connOwner server.PgConn,
 			ctx,
 			`
 			SELECT renewal.network_id, renewal.start_time, renewal.end_time,
-			       COALESCE(renewal.purchase_token, ''), COALESCE(renewal.transaction_id, '')
+			       COALESCE(renewal.purchase_token, ''), COALESCE(renewal.transaction_id, ''),
+			       renewal.paid_end_time
 			FROM subscription_renewal renewal
 			INNER JOIN network ON network.network_id = renewal.network_id
 			WHERE renewal.market = $1
@@ -662,12 +728,81 @@ func GetReconcileSubscriptionRenewalsInConn(connOwner server.PgConn,
 					&renewal.EndTime,
 					&renewal.PurchaseToken,
 					&renewal.TransactionId,
+					&renewal.PaidEndTime,
 				))
 				renewals = append(renewals, renewal)
 			}
 		})
 	})
 	return renewals
+}
+
+// A Google Play data plan purchase with a data window open now.
+type ActivePlayDataPlan struct {
+	NetworkId     server.Id
+	PurchaseToken string
+	// the end of the purchase's latest data window, the store's expiry plus
+	// the grace the credit added
+	EndTime time.Time
+}
+
+// GetActivePlayDataPlansInConn is every Google Play data plan purchase with a
+// data window open at now, on a network that still exists, latest window end
+// first, bounded by limit. A data plan is a Play product that credits data
+// only (controller playCreditWindowInTx): each paid window is a balance that
+// carries the purchase token, no Pro, data bytes and no net revenue (its
+// revenue is subsidy revenue), and it writes no renewal row, so the reconciler's
+// renewal rows never name it. No other writer leaves that shape: a Pro period
+// writes a renewal row, an x402 data grant records net revenue, and a code or
+// gift grant carries no purchase token.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetActivePlayDataPlansInConn(connOwner server.PgConn,
+	ctx context.Context,
+	now time.Time,
+	limit int,
+) []*ActivePlayDataPlan {
+	plans := []*ActivePlayDataPlan{}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			/* active-play-data-plans */
+			SELECT balance.network_id, balance.purchase_token, max(balance.end_time)
+			FROM transfer_balance balance
+			INNER JOIN network ON network.network_id = balance.network_id
+			WHERE balance.purchase_token IS NOT NULL
+			  AND balance.purchase_token <> ''
+			  AND NOT balance.pro
+			  AND 0 < balance.start_balance_byte_count
+			  AND balance.net_revenue_nano_cents = 0
+			  AND balance.start_time <= $1
+			  AND $1 < balance.end_time
+			  AND NOT EXISTS (
+			      SELECT 1
+			      FROM subscription_renewal renewal
+			      WHERE renewal.purchase_token = balance.purchase_token
+			  )
+			GROUP BY balance.network_id, balance.purchase_token
+			ORDER BY max(balance.end_time) DESC
+			LIMIT $2
+			`,
+			now,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				plan := &ActivePlayDataPlan{}
+				server.Raise(result.Scan(
+					&plan.NetworkId,
+					&plan.PurchaseToken,
+					&plan.EndTime,
+				))
+				plans = append(plans, plan)
+			}
+		})
+	})
+	return plans
 }
 
 // Whether the dispute's clawback ended a window: its disputed event in the
@@ -759,15 +894,22 @@ func RestoreDisputedStripeEntitlementInTx(
 		return nil, nil
 	}
 
+	// the period's balance, matched by its cut window; a Pro cycle grant has
+	// its own window and comes back with its cycle, below
 	balanceIds := []server.Id{}
 	result, err = tx.Query(
 		ctx,
 		`
-		SELECT balance_id FROM transfer_balance
+		SELECT balance_id FROM transfer_balance AS balance
 		WHERE network_id = $1
 		  AND pro
 		  AND start_time = $2
 		  AND end_time = $3
+		  AND NOT EXISTS (
+			SELECT 1 FROM pro_grant_cycle AS cycle
+			WHERE cycle.network_id = balance.network_id
+			  AND cycle.balance_id = balance.balance_id
+		  )
 		`,
 		networkId,
 		startTime,
@@ -780,7 +922,30 @@ func RestoreDisputedStripeEntitlementInTx(
 			balanceIds = append(balanceIds, balanceId)
 		}
 	})
-	admitted, ownershipErr := tryTransferBalanceOwnershipInTx(ctx, tx, balanceIds)
+	// the Pro cycle the clawback ended with the period
+	// (endReconciledEntitlementInTx), whose grant comes back to its cycle's end
+	cycleBalanceIds := []server.Id{}
+	result, err = tx.Query(
+		ctx,
+		`
+		SELECT cycle.balance_id
+		FROM pro_grant_cycle AS cycle
+		INNER JOIN transfer_balance AS balance ON balance.balance_id = cycle.balance_id
+		WHERE cycle.network_id = $1
+		  AND cycle.ended_time IS NOT NULL
+		  AND balance.end_time = $2
+		`,
+		networkId,
+		cutTime,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var balanceId server.Id
+			server.Raise(result.Scan(&balanceId))
+			cycleBalanceIds = append(cycleBalanceIds, balanceId)
+		}
+	})
+	admitted, ownershipErr := tryTransferBalanceOwnershipInTx(ctx, tx, append(slices.Clone(balanceIds), cycleBalanceIds...))
 	server.Raise(ownershipErr)
 	if !admitted {
 		server.Raise(errTransferBalanceOwnershipBusy)
@@ -815,6 +980,26 @@ func RestoreDisputedStripeEntitlementInTx(
 		endTime,
 		balanceIds,
 		cutTime,
+	))
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		WITH restored AS (
+			UPDATE pro_grant_cycle AS cycle SET ended_time = NULL
+			WHERE cycle.network_id = $1
+			  AND cycle.balance_id = ANY($2::uuid[])
+			  AND cycle.ended_time IS NOT NULL
+			RETURNING cycle.balance_id, cycle.cycle_end_time
+		)
+		UPDATE transfer_balance AS balance SET end_time = restored.cycle_end_time + $4::interval
+		FROM restored
+		WHERE balance.balance_id = restored.balance_id
+		  AND balance.end_time = $3
+		`,
+		networkId,
+		cycleBalanceIds,
+		cutTime,
+		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
 	))
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
@@ -1003,10 +1188,13 @@ func EndReconciledEntitlementForNetworkPurchaseTokenInConn(connOwner server.PgCo
 // retroactively -- the market's active supporter renewals matching the scope
 // (networkId nil-able; transactionIds nil = no transaction filter;
 // purchaseToken "" = no token filter) and the pro transfer balances those
-// renewals granted, matched per network by identical window end. Naturally
-// idempotent: every predicate requires end_time > now, so a second delivery
-// of the same refund/revocation finds nothing left to end. Returns the
-// distinct networks whose entitlement was ended.
+// renewals granted, matched per network by identical window end. A network the
+// ending leaves with no supporter renewal open also loses its Pro cycle grant,
+// ended now with its cycle (ended_time), so a refund takes back the cycle's data
+// as it took back the period's balance. Naturally idempotent:
+// every predicate requires end_time > now, so a second delivery of the same
+// refund/revocation finds nothing left to end. Returns the distinct networks
+// whose entitlement was ended.
 func endReconciledEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1016,6 +1204,11 @@ func endReconciledEntitlementInTx(
 	purchaseToken string,
 	now time.Time,
 ) []server.Id {
+	// The period balances the ended renewals granted, matched by window end, and
+	// the running Pro cycle grant (pro_grant_cycle_model.go) of each network the
+	// ending leaves with no supporter renewal open. A cycle's grant has its own
+	// window, so it is never matched by end: a network still paying through
+	// another subscription keeps its cycle's grant.
 	balanceIds := []server.Id{}
 	result, queryErr := tx.Query(
 		ctx,
@@ -1033,6 +1226,38 @@ func endReconciledEntitlementInTx(
 			  AND ($6::varchar = '' OR renewal.purchase_token = $6)
 			  AND renewal.network_id = balance.network_id
 			  AND renewal.end_time = balance.end_time
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM pro_grant_cycle AS cycle
+			WHERE cycle.network_id = balance.network_id
+			  AND cycle.balance_id = balance.balance_id
+		  )
+		UNION
+		SELECT cycle.balance_id
+		FROM pro_grant_cycle AS cycle
+		INNER JOIN transfer_balance AS balance ON balance.balance_id = cycle.balance_id
+		WHERE cycle.ended_time IS NULL
+		  AND balance.end_time > $3
+		  AND EXISTS (
+			SELECT 1 FROM subscription_renewal AS renewal
+			WHERE renewal.subscription_type = $1
+			  AND renewal.market = $2
+			  AND renewal.end_time > $3
+			  AND ($4::uuid IS NULL OR renewal.network_id = $4)
+			  AND ($5::varchar[] IS NULL OR renewal.transaction_id = ANY($5))
+			  AND ($6::varchar = '' OR renewal.purchase_token = $6)
+			  AND renewal.network_id = cycle.network_id
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM subscription_renewal AS other
+			WHERE other.network_id = cycle.network_id
+			  AND other.subscription_type = $1
+			  AND other.start_time <= $3
+			  AND $3 < `+proRenewalOpenEndSql("other")+`
+			  AND (other.market = $2
+				AND other.end_time > $3
+				AND ($5::varchar[] IS NULL OR other.transaction_id = ANY($5))
+				AND ($6::varchar = '' OR other.purchase_token = $6)) IS NOT TRUE
 		  )
 		`,
 		SubscriptionTypeSupporter,
@@ -1078,9 +1303,34 @@ func endReconciledEntitlementInTx(
 			  AND EXISTS (SELECT 1 FROM renewals
 				WHERE renewals.network_id = balance.network_id
 				  AND renewals.end_time = balance.end_time)
+			  AND NOT EXISTS (
+				SELECT 1 FROM pro_grant_cycle AS cycle
+				WHERE cycle.network_id = balance.network_id
+				  AND cycle.balance_id = balance.balance_id
+			  )
+		), cycle_grants AS MATERIALIZED (
+			SELECT cycle.network_id, cycle.cycle_start_time, cycle.balance_id
+			FROM pro_grant_cycle AS cycle
+			INNER JOIN transfer_balance AS balance ON balance.balance_id = cycle.balance_id
+			WHERE cycle.ended_time IS NULL
+			  AND balance.end_time > $3
+			  AND cycle.network_id IN (SELECT network_id FROM renewals)
+			  AND NOT EXISTS (
+				SELECT 1 FROM subscription_renewal AS other
+				WHERE other.network_id = cycle.network_id
+				  AND other.subscription_type = $1
+				  AND other.start_time <= $3
+				  AND $3 < `+proRenewalOpenEndSql("other")+`
+				  AND (other.market = $2
+					AND other.end_time > $3
+					AND ($5::varchar[] IS NULL OR other.transaction_id = ANY($5))
+					AND ($6::varchar = '' OR other.purchase_token = $6)) IS NOT TRUE
+			  )
 		), ownership AS MATERIALIZED (
 			SELECT NOT EXISTS (
 				SELECT 1 FROM grants WHERE NOT (balance_id = ANY($7::uuid[]))
+				UNION ALL
+				SELECT 1 FROM cycle_grants WHERE NOT (balance_id = ANY($7::uuid[]))
 			) AS admitted
 		), ended_renewals AS (
 			UPDATE subscription_renewal AS renewal SET end_time = $3
@@ -1106,6 +1356,23 @@ func endReconciledEntitlementInTx(
 			  AND ($6::varchar = '' OR balance.purchase_token = $6)
 			  AND (SELECT admitted FROM ownership)
 			RETURNING balance.balance_id
+		), ended_cycle_balances AS (
+			UPDATE transfer_balance AS balance SET end_time = $3
+			FROM cycle_grants
+			WHERE balance.balance_id = cycle_grants.balance_id
+			  AND balance.balance_id = ANY($7::uuid[])
+			  AND balance.pro AND balance.end_time > $3
+			  AND (SELECT admitted FROM ownership)
+			RETURNING balance.balance_id
+		), ended_cycles AS (
+			-- a cycle already past its end, in its grant's grace, keeps its end
+			UPDATE pro_grant_cycle AS cycle SET ended_time = LEAST($3, cycle.cycle_end_time)
+			FROM cycle_grants
+			WHERE cycle.network_id = cycle_grants.network_id
+			  AND cycle.cycle_start_time = cycle_grants.cycle_start_time
+			  AND cycle.ended_time IS NULL
+			  AND (SELECT admitted FROM ownership)
+			RETURNING cycle.network_id
 		)
 		SELECT admitted, ARRAY(SELECT DISTINCT network_id FROM ended_renewals)
 		FROM ownership

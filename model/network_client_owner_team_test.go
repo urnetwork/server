@@ -458,7 +458,7 @@ func TestTeamTaggedCredentialOutlivesItsSponsor(t *testing.T) {
 		}
 
 		// the refresh, whose token names the owner of record again
-		signed, err := session.RenewSessionCredential(enrolledSession, "team", false)
+		signed, err := session.RenewSessionCredential(enrolledSession, "team", false, nil)
 		if err != nil {
 			t.Fatalf("the tagged credential's refresh past its sponsor's removal: %v", err)
 		}

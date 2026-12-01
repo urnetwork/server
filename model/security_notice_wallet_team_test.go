@@ -112,11 +112,12 @@ func requireNoWalletNotice(t testing.TB, ctx context.Context, networkId server.I
 }
 
 // A team's payout wallet notices reach each of its Owners and Billing admins, at each of their sign-in email addresses,
-// and nobody else: a wallet its Billing admin adds and selects as the payout wallet, another selected in its place, and
-// the removal of the payout wallet, which promotes the first again, each owe one notice to each, listing the change, and
-// none to its Admin, Network admin, IT admin, Auditor, Member or pending Billing admin, or to the owner of record, the
-// one recipient a team's wallet changes used to owe, which has no address. Once the Billing admin is removed, the next
-// change, the last wallet's removal, reaches the Owners alone. None is counted as no_email.
+// and nobody else. Since main's USDC close-out nothing selects a payout wallet and a removal promotes none, so the one
+// change left is the removal of a payout wallet selected while payouts ran (testingSelectPayoutWallet records one): the
+// removal by its Billing admin owes one notice to each, listing the change, and none to its Admin, Network admin, IT
+// admin, Auditor, Member or pending Billing admin, or to the owner of record, the one recipient a team's wallet changes
+// used to owe, which has no address; adding wallets owes none. Once the Billing admin is removed, the next change, an
+// Owner's removal of the other wallet selected in its turn, reaches the Owners alone. None is counted as no_email.
 func TestTeamPayoutWalletNoticesReachItsOwnersAndBillingAdmins(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -137,35 +138,22 @@ func TestTeamPayoutWalletNoticesReachItsOwnersAndBillingAdmins(t *testing.T) {
 			}
 			return *walletId
 		}
-		addressA, addressB := testSolanaAddress(t), testSolanaAddress(t)
-		walletA, walletB := createWallet(addressA), createWallet(addressB)
-		requireNoWalletNotice(t, ctx, team.networkId, "adding wallets that are not the payout wallet")
+		walletA, walletB := createWallet(testSolanaAddress(t)), createWallet(testSolanaAddress(t))
+		requireNoWalletNotice(t, ctx, team.networkId, "adding wallets")
 
-		if err := SetPayoutWallet(team.billingAdmin.teamSession.Ctx, team.networkId, walletA); err != nil {
-			t.Fatal(err)
+		testingSelectPayoutWallet(ctx, team.networkId, walletB)
+		if removed := RemoveWallet(walletB, team.billingAdmin.teamSession); !removed.Success || GetPayoutWalletId(ctx, team.networkId) != nil {
+			t.Fatalf("the payout wallet's removal: %+v, leaving %v selected", removed, GetPayoutWalletId(ctx, team.networkId))
 		}
 		requireWalletNoticeRecipients(t, ctx, team.networkId, team.recipients, walletNoticeChange{
 			destination: SecurityWalletDestinationUsdc,
-			newWallet:   testMasked(addressA),
-		})
-		if err := SetPayoutWallet(team.billingAdmin.teamSession.Ctx, team.networkId, walletB); err != nil {
-			t.Fatal(err)
-		}
-		requireWalletNoticeRecipients(t, ctx, team.networkId, team.recipients, walletNoticeChange{
-			destination: SecurityWalletDestinationUsdc,
-			newWallet:   testMasked(addressB),
-		})
-		if removed := RemoveWallet(walletB, team.billingAdmin.teamSession); !removed.Success || removed.PayoutWalletId == nil || *removed.PayoutWalletId != walletA {
-			t.Fatalf("the payout wallet's removal: %+v", removed)
-		}
-		requireWalletNoticeRecipients(t, ctx, team.networkId, team.recipients, walletNoticeChange{
-			destination: SecurityWalletDestinationUsdc,
-			newWallet:   testMasked(addressA),
+			newWallet:   "",
 		})
 
 		// a removed member holds no role, and hears of no later change
 		denyTestMember(t, ctx, team.networkId, team.billingAdmin.member.MemberId, newTestMemberRemovalEvent(team.networkId, team.billingAdmin.member.MemberId))
-		if removed := RemoveWallet(walletA, team.owner.teamSession); !removed.Success || removed.PayoutWalletId != nil {
+		testingSelectPayoutWallet(ctx, team.networkId, walletA)
+		if removed := RemoveWallet(walletA, team.owner.teamSession); !removed.Success || GetPayoutWalletId(ctx, team.networkId) != nil {
 			t.Fatalf("the last wallet's removal: %+v", removed)
 		}
 		ownerRecipients := slices.DeleteFunc(slices.Clone(team.recipients), func(email string) bool {
@@ -234,7 +222,8 @@ func TestTeamSubnetWalletNoticesReachItsOwnersAndBillingAdmins(t *testing.T) {
 
 // A personal network's wallet notices are as they were: its owner's payout wallet and subnet wallet changes reach its
 // owner's sign-in email addresses alone, though the owner is an Owner of a team that has a Billing admin and an Admin,
-// and owe the team nothing.
+// and owe the team nothing. The payout wallet change is the removal of one selected while USDC payouts ran, the one
+// change main's USDC close-out leaves.
 func TestPersonalNetworkWalletNoticesStillReachItsOwner(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -248,24 +237,17 @@ func TestPersonalNetworkWalletNoticesStillReachItsOwner(t *testing.T) {
 		personalNetworkId := owner.personalSession.ByJwt.NetworkId
 		recipients := keyNoticeEmailsOf(owner)
 
-		address := testSolanaAddress(t)
 		walletId := CreateAccountWalletExternal(owner.personalSession, &CreateAccountWalletExternalArgs{
 			NetworkId:        personalNetworkId,
 			Blockchain:       SOL.String(),
-			WalletAddress:    address,
+			WalletAddress:    testSolanaAddress(t),
 			DefaultTokenType: "USDC",
 		})
 		if walletId == nil {
 			t.Fatal("the wallet was not created")
 		}
-		if err := SetPayoutWallet(ctx, personalNetworkId, *walletId); err != nil {
-			t.Fatal(err)
-		}
-		requireWalletNoticeRecipients(t, ctx, personalNetworkId, recipients, walletNoticeChange{
-			destination: SecurityWalletDestinationUsdc,
-			newWallet:   testMasked(address),
-		})
-		if removed := RemoveWallet(*walletId, owner.personalSession); !removed.Success || removed.PayoutWalletId != nil {
+		testingSelectPayoutWallet(ctx, personalNetworkId, *walletId)
+		if removed := RemoveWallet(*walletId, owner.personalSession); !removed.Success || GetPayoutWalletId(ctx, personalNetworkId) != nil {
 			t.Fatalf("the payout wallet's removal: %+v", removed)
 		}
 		requireWalletNoticeRecipients(t, ctx, personalNetworkId, recipients, walletNoticeChange{
@@ -314,11 +296,10 @@ func TestTeamWalletNoticeWithNoBillingEmailIsOwedToNobody(t *testing.T) {
 		if walletId == nil {
 			t.Fatal("the team's wallet was not created")
 		}
-		if err := SetPayoutWallet(owner.teamSession.Ctx, team.networkId, *walletId); err != nil {
-			t.Fatal(err)
-		}
-		if payoutWalletId := GetPayoutWalletId(ctx, team.networkId); payoutWalletId == nil || *payoutWalletId != *walletId {
-			t.Fatalf("the team's payout wallet is %v, want %s", payoutWalletId, *walletId)
+		// the one payout wallet change main's USDC close-out leaves: the removal of one selected while payouts ran
+		testingSelectPayoutWallet(ctx, team.networkId, *walletId)
+		if removed := RemoveWallet(*walletId, owner.teamSession); !removed.Success || GetPayoutWalletId(ctx, team.networkId) != nil {
+			t.Fatalf("the team's payout wallet removal: %+v, leaving %v selected", removed, GetPayoutWalletId(ctx, team.networkId))
 		}
 		_, coldkey, pubkey := testBittensorKey(t, 224)
 		SetStWalletOriginal(ctx, team.networkId, nil, coldkey, pubkey, nil, nil)

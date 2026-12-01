@@ -130,7 +130,13 @@ func (self PostgresStore) SealAndElect(ctx context.Context, settings *Settings, 
 			result, stateErr = nil, nil
 			round, policy, loadErr := loadAutomationRoundInTx(ctx, tx, settings, roundId)
 			server.Raise(loadErr)
-			server.Raise(ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"))
+			if holdErr := ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"); holdErr != nil {
+				if holdErr == ErrAutomationHeld {
+					stateErr = ErrAutomationHeld
+					return
+				}
+				server.Raise(holdErr)
+			}
 			var existing []byte
 			sealErr := tx.QueryRow(ctx, `SELECT seal_json FROM competition_evaluation_seal WHERE round_id=$1`, roundId).Scan(&existing)
 			if sealErr == nil {
@@ -347,11 +353,8 @@ func (self PostgresStore) AutomationResult(ctx context.Context, settings *Settin
 			}
 			server.Raise(loadErr)
 			observed := automationResultInTx(ctx, tx, roundId)
-			// Existing public integrity invalidations stay inspectable; their
-			// historical seal cannot acquire a newly elected valid winner.
-			if !observed.Invalidated {
-				server.Raise(ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"))
-			}
+			// Claim/finalization holds cannot retract an already published result.
+			// New elections remain held; integrity invalidations remain visible.
 			result = observed
 		})
 	})
@@ -391,6 +394,14 @@ func (self PostgresStore) AutomationSeal(ctx context.Context, settings *Settings
 
 // A review replay returns the original response. A stale expected revision never creates a second replacement.
 func (self PostgresStore) RecordIntegrityReview(ctx context.Context, settings *Settings, roundId server.Id, actorId string, request model.CompetitionIntegrityReviewRequest) (result *model.CompetitionIntegrityReviewResult, err error) {
+	if request.HandoffId != "" || request.OfficialReviewOverride != nil {
+		return nil, ErrConflict
+	}
+	return self.recordIntegrityReview(ctx, settings, roundId, actorId, request, nil, nil)
+}
+
+// Only the independent operator import may select the timely completion clock.
+func (self PostgresStore) recordIntegrityReview(ctx context.Context, settings *Settings, roundId server.Id, actorId string, request model.CompetitionIntegrityReviewRequest, handoff *model.CompetitionReviewHandoffImport, official *model.CompetitionOfficialReviewImport) (result *model.CompetitionIntegrityReviewResult, err error) {
 	if !tokenNamePattern.MatchString(actorId) {
 		return nil, errors.New("authenticated reviewer identity is required")
 	}
@@ -404,7 +415,22 @@ func (self PostgresStore) RecordIntegrityReview(ctx context.Context, settings *S
 			_, policy, loadErr := loadAutomationRoundInTx(ctx, tx, settings, roundId)
 			server.Raise(loadErr)
 			server.RaisePgResult(tx.Exec(ctx, `SELECT set_config('urnetwork.competition_v2_review_actor',$1,true)`, actorId))
-			server.Raise(model.ValidateCompetitionIntegrityReview(request, *policy.AutomationPolicy))
+			var modelCompletedAt *time.Time
+			if handoff != nil {
+				modelCompletedAt, loadErr = validateReviewHandoffImportInTx(ctx, tx, roundId, request, *handoff)
+				server.Raise(loadErr)
+				server.RaisePgResult(tx.Exec(ctx, `SELECT set_config('urnetwork.competition_review_operator_actor',$1,true)`, actorId))
+			} else if request.HandoffId != "" {
+				panic(ErrConflict)
+			}
+			if official != nil {
+				if handoff != nil {
+					panic(ErrConflict)
+				}
+				server.Raise(self.authorizeOfficialReviewInTx(ctx, tx, settings, actorId, *official, *policy.AutomationPolicy))
+			} else {
+				server.Raise(model.ValidateCompetitionIntegrityReview(request, *policy.AutomationPolicy))
+			}
 			var storedDigest string
 			var content []byte
 			loadErr = tx.QueryRow(ctx, `SELECT request_sha256,review_json FROM competition_integrity_review WHERE round_id=$1 AND actor_id=$2 AND idempotency_key=$3`, roundId, actorId, request.IdempotencyKey).Scan(&storedDigest, &content)
@@ -428,7 +454,14 @@ func (self PostgresStore) RecordIntegrityReview(ctx context.Context, settings *S
 				panic(ErrConflict)
 			}
 			if model.IsCompetitionWinnerReviewPolicy(policy.AutomationPolicy.WinnerReviewPolicy) {
-				server.Raise(validateWinnerReviewSubmissionInTx(ctx, tx, current, request, self.nowUtc()))
+				observedAt := self.nowUtc()
+				if modelCompletedAt != nil {
+					observedAt = *modelCompletedAt
+				} else if official != nil && (current.Seal.Epoch == 2 || competitionEpochThreeFinale(current.Seal.RoundId, current.Seal.Epoch, current.Seal.Staging)) {
+					observedAt, loadErr = reviewHandoffDatabaseTime(ctx, tx)
+					server.Raise(loadErr)
+				}
+				server.Raise(validateWinnerReviewSubmissionInTx(ctx, tx, current, request, observedAt))
 			}
 			var entry *model.CompetitionSealedEntry
 			for i := range current.Seal.Entries {
@@ -455,6 +488,12 @@ func (self PostgresStore) RecordIntegrityReview(ctx context.Context, settings *S
 			}
 			now := self.nowUtc()
 			result = &model.CompetitionIntegrityReviewResult{ReviewId: server.NewId(), RoundId: roundId, ActorId: actorId, CreatedAt: now, Request: request, RequestSha256: requestDigest}
+			result.ModelCompletedAt = modelCompletedAt
+			if modelCompletedAt != nil || official != nil && (current.Seal.Epoch == 2 || competitionEpochThreeFinale(current.Seal.RoundId, current.Seal.Epoch, current.Seal.Staging)) {
+				now, loadErr = reviewHandoffDatabaseTime(ctx, tx)
+				server.Raise(loadErr)
+				result.CreatedAt = now
+			}
 			previous := current.Decisions[len(current.Decisions)-1]
 			next := automationDecision(&current.Seal, *policy.AutomationPolicy, &previous, append(current.IntegrityReviews, *result), now)
 			changed := (next.SelectedJobId == nil) != (previous.SelectedJobId == nil) || next.SelectedJobId != nil && *next.SelectedJobId != *previous.SelectedJobId

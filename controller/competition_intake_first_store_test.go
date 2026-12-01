@@ -29,7 +29,19 @@ type competitionIntakeFirstDatabaseFixture struct {
 // A real, presently live SQL lease is acquired first. Only the application
 // fixture clock is then moved backward to materialize its historical epoch;
 // all production triggers remain installed and active throughout bootstrap.
-func newCompetitionIntakeFirstDatabaseFixture(t *testing.T, ctx context.Context) *competitionIntakeFirstDatabaseFixture {
+func newCompetitionIntakeFirstDatabaseFixture(t *testing.T, ctx context.Context, configureFuture ...func(*Settings)) *competitionIntakeFirstDatabaseFixture {
+	return newCompetitionIntakeFirstDatabaseFixtureAt(t, ctx, time.Time{}, configureFuture...)
+}
+
+// Historical lifecycle tests backdate only their synthetic source/application
+// clock, never the real SQL lease or database clock used by a recovery claim.
+func newCompetitionIntakeFirstDatabaseFixtureAt(t *testing.T, ctx context.Context, historicalNow time.Time, configureFuture ...func(*Settings)) *competitionIntakeFirstDatabaseFixture {
+	return newCompetitionIntakeFirstDatabaseFixtureInEnvironmentAt(t, ctx, historicalNow, "", configureFuture...)
+}
+
+// An explicit synthetic environment is selected before any initial source,
+// lease, handoff or round exists. The ordinary fixture retains its old scope.
+func newCompetitionIntakeFirstDatabaseFixtureInEnvironmentAt(t *testing.T, ctx context.Context, historicalNow time.Time, environment string, configureFuture ...func(*Settings)) *competitionIntakeFirstDatabaseFixture {
 	t.Helper()
 	if server.CompetitionIntakeFirstMigrationVersion() == 0 {
 		t.Fatal("intake lifecycle fixture requires its actually registered composed migration")
@@ -38,11 +50,21 @@ func newCompetitionIntakeFirstDatabaseFixture(t *testing.T, ctx context.Context)
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(ctx, `SELECT COALESCE(max(end_version_number),0) FROM migration_audit WHERE status='success'`).Scan(&actualHead))
 	})
-	if actualHead != server.MigrationCount() {
-		t.Fatalf("intake lifecycle fixture schema=%d want=%d", actualHead, server.MigrationCount())
+	expectedHead := server.MigrationCount()
+	if predecessor, explicit := ctx.Value(competitionSecondRecoveryFixtureMigrationHeadKey{}).(int); explicit {
+		if predecessor != server.CompetitionSecondRecoveryMigrationVersion()-1 {
+			t.Fatal("intake lifecycle fixture predecessor is not the exact second-recovery boundary")
+		}
+		expectedHead = predecessor
+	}
+	if actualHead != expectedHead {
+		t.Fatalf("intake lifecycle fixture schema=%d want=%d", actualHead, expectedHead)
 	}
 	t.Logf("intake_lifecycle_fixture_schema_head=%d", actualHead)
 	fixture := &competitionIntakeFirstDatabaseFixture{settings: automationApiSettings()}
+	if environment != "" {
+		fixture.settings.AutomationPolicy.Environment = environment
+	}
 	server.Db(ctx, func(conn server.PgConn) {
 		var err error
 		fixture.now, err = competitionIntakeFirstDatabaseTime(ctx, conn)
@@ -74,6 +96,9 @@ func newCompetitionIntakeFirstDatabaseFixture(t *testing.T, ctx context.Context)
 		t.Fatal(err)
 	}
 	fixture.lease, settings.automationLease = *lease, lease
+	if !historicalNow.IsZero() {
+		currentTime = historicalNow.UTC().Truncate(time.Microsecond)
+	}
 	fixture.now = currentTime.Add(-8 * 24 * time.Hour)
 	manifest := []byte("synthetic historical immutable source manifest\n")
 	manifestHash := sha256.Sum256(manifest)
@@ -116,6 +141,9 @@ func newCompetitionIntakeFirstDatabaseFixture(t *testing.T, ctx context.Context)
 	}
 	future, _, overlay := trustedInstrumentAuthorizationFixture(t)
 	settings.FutureEpochPolicy = future.FutureEpochPolicy
+	for _, configure := range configureFuture {
+		configure(settings)
+	}
 	// This is a new synthetic receipt of the fixture's frozen provider class,
 	// not a relabeling of a retained historical source-build receipt.
 	providerModel, providerReasoning, supported := model.CompetitionWinnerReviewProvider(model.CompetitionSnowWinnerReviewPolicy)

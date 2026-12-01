@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,10 @@ const (
 	contractHorizonBatchPanel     = 62
 	contractHorizonRunsPanel      = 63
 	contractHorizonRetentionPanel = 65
+	contractHorizonSkippedPanel   = 105
+	// the zero-byte pass (model/contract_horizon_zero_byte.go)
+	contractHorizonZeroBytePanel         = 149
+	contractHorizonZeroBytePositionPanel = 150
 )
 
 // The label matchers every reaper and retention selector starts with.
@@ -39,10 +44,11 @@ const contractHorizonTaskworkerFilter = `env="$env",service="taskworker",block=~
 
 // Every reaper and retention query reads taskworker series under the
 // dashboard's filters, and reads a counter or histogram only through a rate or
-// an increase. The three panels an operator watches while the reaper runs are
-// rows deleted by table, contracts kept by reason, and the pass's lag beside
-// its cursor and horizon. The runs panel also counts the transfer audit
-// rollups that resumed at the first day the reaper cannot reach.
+// an increase. The panels an operator watches while the reaper runs are rows
+// deleted by table, contracts kept by reason beside what the pass moved past
+// and kept, by reason, and the pass's lag beside its cursor and horizon. The
+// runs panel also counts the transfer audit rollups that resumed at the first
+// day the reaper cannot reach.
 func TestContractHorizonReaperDashboardPanels(t *testing.T) {
 	dashboard := readTestDashboard(t, "taskworker.json")
 	if slices.Contains(dashboard.Tags, PublicTag) {
@@ -50,7 +56,11 @@ func TestContractHorizonReaperDashboardPanels(t *testing.T) {
 	}
 	selectors := regexp.MustCompile(`\{[^}]*\}`)
 	counters := regexp.MustCompile(`(\w*\()?(urnetwork_(?:contract_horizon|retention|transfer_audit_rollup)_\w*(?:_total|_bucket|_count))\{`)
+	ids := []int{contractHorizonSkippedPanel, contractHorizonZeroBytePanel, contractHorizonZeroBytePositionPanel}
 	for id := contractHorizonModePanel; id <= contractHorizonRetentionPanel; id++ {
+		ids = append(ids, id)
+	}
+	for _, id := range ids {
 		panel := dashboardPanelById(dashboard, id)
 		if panel == nil {
 			t.Fatalf("reaper panel %d is missing", id)
@@ -82,10 +92,25 @@ func TestContractHorizonReaperDashboardPanels(t *testing.T) {
 		kept.Targets[0].Expr != "sum by (reason) (rate(urnetwork_contract_horizon_protected_contracts_total{"+contractHorizonTaskworkerFilter+"}[$__rate_interval]))" {
 		t.Errorf("kept contracts panel lost its per-reason rate: %+v", kept.Targets)
 	}
-	for _, reason := range []string{"open", "unresolved", "recent_close", "busy", "unsettled", "payment_hold", "payment_incomplete", "payment_recent", "unpaid_legacy", "plan_staged", "block_points", "payment_review"} {
+	for _, reason := range []string{"open", "unresolved", "recent_close", "busy", "unsettled", "payment_hold", "payment_incomplete", "payment_recent", "block_points", "payment_review"} {
 		if !strings.Contains(kept.Description, reason) {
 			t.Errorf("kept contracts panel does not explain %s", reason)
 		}
+	}
+	skipped := dashboardPanelById(dashboard, contractHorizonSkippedPanel)
+	newestRun := "topk(1, (urnetwork_contract_horizon_horizon_timestamp_seconds{" + contractHorizonTaskworkerFilter + "} + urnetwork_contract_horizon_horizon_seconds{" + contractHorizonTaskworkerFilter + "}) > time() - 1800)"
+	if skipped.Type != "timeseries" || skipped.Title != "contracts the pass moved past, by reason" || len(skipped.Targets) != 1 ||
+		skipped.Targets[0].LegendFormat != "{{reason}}" ||
+		skipped.Targets[0].Expr != "max by (reason) (urnetwork_contract_horizon_pass_skipped_contracts{"+contractHorizonTaskworkerFilter+"} and on (env, service, block, host, instance) "+newestRun+")" {
+		t.Errorf("skipped contracts panel must read the newest run's count by reason: %+v", skipped.Targets)
+	}
+	for _, explained := range []string{"recent_close", "close settle time", "starts from zero", "rescan"} {
+		if !strings.Contains(skipped.Description, explained) {
+			t.Errorf("skipped contracts panel does not explain %q", explained)
+		}
+	}
+	if skipped.GridPos.Y != kept.GridPos.Y || deleted.GridPos.Y != kept.GridPos.Y {
+		t.Error("the skipped contracts panel does not sit beside the deleted and kept panels")
 	}
 	runs := dashboardPanelById(dashboard, contractHorizonRunsPanel)
 	clamps := "sum(increase(urnetwork_transfer_audit_rollup_clamped_total{" + contractHorizonTaskworkerFilter + "}[1h]))"
@@ -94,6 +119,38 @@ func TestContractHorizonReaperDashboardPanels(t *testing.T) {
 	}
 	if !strings.Contains(runs.Description, "TransferAuditRollupFirstDay") {
 		t.Error("runs panel does not explain the transfer audit rollup clamp")
+	}
+
+	// the zero-byte pass: its deletes, reads and kept contracts beside the
+	// horizon's, and its lag and horizon beside the batch panels
+	zeroByte := dashboardPanelById(dashboard, contractHorizonZeroBytePanel)
+	zeroByteTargets := []string{
+		"sum(rate(urnetwork_contract_horizon_zero_byte_deleted_contracts_total{" + contractHorizonTaskworkerFilter + "}[$__rate_interval]))",
+		"sum by (mode) (rate(urnetwork_contract_horizon_zero_byte_scanned_contracts_total{" + contractHorizonTaskworkerFilter + "}[$__rate_interval]))",
+		"sum by (reason) (rate(urnetwork_contract_horizon_zero_byte_kept_contracts_total{" + contractHorizonTaskworkerFilter + "}[$__rate_interval]))",
+	}
+	if zeroByte.Type != "timeseries" || zeroByte.Title != "zero-byte pass: contracts deleted, read and kept / s" || len(zeroByte.Targets) != len(zeroByteTargets) {
+		t.Fatalf("zero-byte pass panel = %q %+v", zeroByte.Title, zeroByte.Targets)
+	}
+	for i, expr := range zeroByteTargets {
+		if zeroByte.Targets[i].Expr != expr {
+			t.Errorf("zero-byte pass panel target %d = %s, want %s", i, zeroByte.Targets[i].Expr, expr)
+		}
+	}
+	for _, reason := range []string{"open", "unresolved", "recent_close", "disputed", "bytes", "one_sided", "extender", "unsettled", "busy", "attribution review", "8 days"} {
+		if !strings.Contains(zeroByte.Description, reason) {
+			t.Errorf("zero-byte pass panel does not explain %s", reason)
+		}
+	}
+	zeroBytePosition := dashboardPanelById(dashboard, contractHorizonZeroBytePositionPanel)
+	if zeroBytePosition.Type != "timeseries" || zeroBytePosition.FieldConfig.Defaults.Unit != "s" || len(zeroBytePosition.Targets) != 2 ||
+		!strings.Contains(zeroBytePosition.Targets[0].Expr, "urnetwork_contract_horizon_zero_byte_lag_seconds") ||
+		!strings.Contains(zeroBytePosition.Targets[1].Expr, "urnetwork_contract_horizon_zero_byte_horizon_seconds") {
+		t.Fatalf("zero-byte position panel must chart the zero-byte lag and horizon in seconds: %+v", zeroBytePosition.Targets)
+	}
+	runsPanel := dashboardPanelById(dashboard, contractHorizonRunsPanel)
+	if zeroByte.GridPos.Y != dashboardPanelById(dashboard, contractHorizonPositionPanel).GridPos.Y || zeroBytePosition.GridPos.Y != runsPanel.GridPos.Y {
+		t.Error("the zero-byte panels do not sit beside the pass position and the runs")
 	}
 
 	position := dashboardPanelById(dashboard, contractHorizonPositionPanel)
@@ -174,6 +231,11 @@ func TestContractHorizonReaperPromqlReadsTheNewestRun(t *testing.T) {
 		cursor      float64
 		passStart   float64
 		batchSize   float64
+		// the zero-byte pass's lag and horizon
+		zeroByteLag     float64
+		zeroByteHorizon float64
+		// the pass's skipped contracts by reason
+		reasonSkippeds map[string]float64
 	}
 	inputs := func(runs ...reaperRun) []map[string]string {
 		series := []map[string]string{}
@@ -193,15 +255,26 @@ func TestContractHorizonReaperPromqlReadsTheNewestRun(t *testing.T) {
 				gauge("cursor_timestamp_seconds", run.cursor),
 				gauge("pass_start_timestamp_seconds", run.passStart),
 				gauge("batch_size", run.batchSize),
+				gauge("zero_byte_lag_seconds", run.zeroByteLag),
+				gauge("zero_byte_horizon_seconds", run.zeroByteHorizon),
 			)
+			for _, reason := range slices.Sorted(maps.Keys(run.reasonSkippeds)) {
+				series = append(series, map[string]string{
+					"series": fmt.Sprintf(`urnetwork_contract_horizon_pass_skipped_contracts{env="synthetic",service=%q,block="b1",host="synthetic-host",instance=%q,reason=%q}`, run.service, run.instance, reason),
+					"values": strconv.FormatFloat(run.reasonSkippeds[reason], 'f', -1, 64) + "x60",
+				})
+			}
 		}
 		return series
 	}
 	// evaluated at 3000 s: a run is current when it started after 1200 s
-	older := reaperRun{service: "taskworker", instance: "older", start: 1500, horizonDays: 35, mode: 2, lag: 86400, cursor: 5000, passStart: 100, batchSize: 2000}
-	newest := reaperRun{service: "taskworker", instance: "newest", start: 2400, horizonDays: 91, mode: 1, lag: 3600, cursor: 7000, passStart: 200, batchSize: 500}
+	older := reaperRun{service: "taskworker", instance: "older", start: 1500, horizonDays: 35, mode: 2, lag: 86400, cursor: 5000, passStart: 100, batchSize: 2000,
+		zeroByteLag: 2 * day, zeroByteHorizon: 8 * day, reasonSkippeds: map[string]float64{"recent_close": 900, "payment_hold": 5}}
+	newest := reaperRun{service: "taskworker", instance: "newest", start: 2400, horizonDays: 91, mode: 1, lag: 3600, cursor: 7000, passStart: 200, batchSize: 500,
+		zeroByteLag: 7200, zeroByteHorizon: 10 * day, reasonSkippeds: map[string]float64{"recent_close": 3, "payment_hold": 7}}
 	idle := reaperRun{service: "taskworker", instance: "idle"}
-	api := reaperRun{service: "api", instance: "api", start: 2900, horizonDays: 50, mode: 2, lag: 1, cursor: 9999, passStart: 9999, batchSize: 9999}
+	api := reaperRun{service: "api", instance: "api", start: 2900, horizonDays: 50, mode: 2, lag: 1, cursor: 9999, passStart: 9999, batchSize: 9999,
+		reasonSkippeds: map[string]float64{"recent_close": 9999}}
 	newestOff := newest
 	newestOff.mode = 0
 	staleOlder := older
@@ -216,6 +289,13 @@ func TestContractHorizonReaperPromqlReadsTheNewestRun(t *testing.T) {
 
 	value := func(v float64) []map[string]any {
 		return []map[string]any{{"labels": "{}", "value": v}}
+	}
+	byReason := func(reasonValues map[string]float64) []map[string]any {
+		samples := []map[string]any{}
+		for _, reason := range slices.Sorted(maps.Keys(reasonValues)) {
+			samples = append(samples, map[string]any{"labels": fmt.Sprintf(`{reason=%q}`, reason), "value": reasonValues[reason]})
+		}
+		return samples
 	}
 	none := []map[string]any{}
 	type evaluation struct {
@@ -239,6 +319,9 @@ func TestContractHorizonReaperPromqlReadsTheNewestRun(t *testing.T) {
 			{contractHorizonPositionPanel, "B", value(7000 * 1000)},
 			{contractHorizonPositionPanel, "C", value((2400 - 91*day) * 1000)},
 			{contractHorizonBatchPanel, "C", value(500)},
+			{contractHorizonSkippedPanel, "A", byReason(map[string]float64{"recent_close": 3, "payment_hold": 7})},
+			{contractHorizonZeroBytePositionPanel, "A", value(7200)},
+			{contractHorizonZeroBytePositionPanel, "B", value(10 * day)},
 		}},
 		{name: "an off mode still reads", runs: []reaperRun{older, newestOff}, evaluations: []evaluation{
 			{contractHorizonModePanel, "A", value(0)},
@@ -250,6 +333,9 @@ func TestContractHorizonReaperPromqlReadsTheNewestRun(t *testing.T) {
 			{contractHorizonCursorPanel, "A", none},
 			{contractHorizonPositionPanel, "B", none},
 			{contractHorizonNewestRunPanel, "A", value(1100 * 1000)},
+			{contractHorizonSkippedPanel, "A", none},
+			{contractHorizonZeroBytePositionPanel, "A", none},
+			{contractHorizonZeroBytePositionPanel, "B", none},
 		}},
 		{name: "an uncommitted pass never borrows an older cursor", runs: []reaperRun{older, uncommitted}, evaluations: []evaluation{
 			{contractHorizonModePanel, "A", value(2)},

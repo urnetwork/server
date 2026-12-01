@@ -17,6 +17,69 @@ func competitionIntakeFirstCatalogTestQuery(t testing.TB) string {
 	return snMainnetMigrationProbePrefix(t) + "SELECT " + competitionIntakeFirstArtifactQuery()
 }
 
+// These published successors retain the intake predicate at each transfer.
+var competitionIntakeFirstCatalogSuccessors = []snMainnetMigrationContract{
+	competitionReviewHandoffMigrationContract,
+	competitionOfficialReviewMigrationContract,
+	competitionExecutorControlAmendmentMigrationContract,
+	competitionExecutorQualificationRecoveryMigrationContract,
+	competitionExecutorAdmissionExceptionMigrationContract,
+	competitionExecutorAdmissionClaimMigrationContract,
+	competitionDistributedReevaluationMigrationContract,
+	competitionOperatorRequestedPatchRetryMigrationContract,
+	competitionSecondRecoveryMigrationContract,
+	competitionOfficialReviewEpochTwoMigrationContract,
+	competitionOfficialReviewEpochTwoAstra62MigrationContract,
+	competitionSilleStorageRecoveryMigrationContract,
+	competitionEpochThreeSourceRecoveryMigrationContract,
+}
+
+// Verify every retirement and its replacement query before selecting the owner.
+func competitionIntakeFirstCatalogTestPredicateAt(t testing.TB, head int) string {
+	t.Helper()
+	query := competitionIntakeFirstArtifactQuery()
+	previous := server.CompetitionIntakeFirstMigrationVersion()
+	if previous == 0 {
+		return query
+	}
+	for _, successor := range competitionIntakeFirstCatalogSuccessors {
+		version := successor.artifact.requiredVersion
+		prior := migrationCurrentSuffixTestContract(t, previous)
+		registered := migrationCurrentSuffixTestContract(t, version)
+		if version <= previous || prior.artifact.removedVersion != version || registered.query != successor.query {
+			t.Fatal("intake catalog has an unreviewed successor or changed registered predicate", previous, version)
+		}
+		if version <= head {
+			query = successor.query
+		}
+		previous = version
+	}
+	if migrationCurrentSuffixTestContract(t, previous).artifact.removedVersion != 0 {
+		t.Fatal("intake catalog final owner has an unreviewed successor")
+	}
+	return query
+}
+
+// Each owner applies from its publication up to the next transfer.
+func TestMigrationsCompetitionIntakeFirstCatalogSelectsExactPublishedOwner(t *testing.T) {
+	owners := append([]snMainnetMigrationContract{
+		migrationCurrentSuffixTestContract(t, server.CompetitionIntakeFirstMigrationVersion()),
+	}, competitionIntakeFirstCatalogSuccessors...)
+	for index, owner := range owners {
+		heads := []int{owner.artifact.requiredVersion}
+		if index+1 < len(owners) {
+			heads = append(heads, owners[index+1].artifact.requiredVersion-1)
+		} else {
+			heads = append(heads, owner.artifact.requiredVersion+1, server.MigrationCount())
+		}
+		for _, head := range heads {
+			if query := competitionIntakeFirstCatalogTestPredicateAt(t, head); query != owner.query {
+				t.Fatal("intake catalog selected an obsolete/future body at the wrong boundary", head, owner.artifact.requiredVersion)
+			}
+		}
+	}
+}
+
 // Removing the prefix deterministically loses index_artifact before a fault
 // can be tested, even when the complete deployed schema is healthy.
 func TestMigrationsCompetitionIntakeFirstCatalogQueryRetainsNativePrefix(t *testing.T) {
@@ -73,11 +136,11 @@ func TestMigrationsCompetitionIntakeFirstActualCatalogFaults(t *testing.T) {
 		if server.CompetitionIntakeFirstMigrationVersion() == 0 {
 			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, server.CompetitionIntakeFirstMigrationSql())) }, server.OptReadWrite())
 		}
-		query := competitionIntakeFirstCatalogTestQuery(tb)
-		if 0 < server.CompetitionSidecarSourceMigrationVersion() {
-			// a head with MG0's permissive source step holds this custody with the
-			// two widened source guard bodies, which that step's successor pins
-			query = strings.TrimSuffix(query, competitionIntakeFirstArtifactQuery()) + competitionSidecarSourceArtifactQuery()
+		query := snMainnetMigrationProbePrefix(tb) + "SELECT " + competitionIntakeFirstCatalogTestPredicateAt(tb, actualHead)
+		// This is one complete source-owned predicate, not the whole census.
+		// Refuse an oversized successor instead of recreating unbounded planning.
+		if len(query) > DefaultMigrationCensusSettings().MaximumStatementBytes {
+			tb.Fatal("direct intake catalog predicate exceeds bounded statement admission")
 		}
 		server.Db(ctx, func(conn server.PgConn) {
 			var healthy bool

@@ -37,7 +37,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -101,6 +101,21 @@ type ResidentTransportEdge struct {
 	// header or the Auth `provide_intent`), so the load table can count
 	// provider residents (MOVE.md §5.4)
 	ProvideIntent bool
+	// the address the client connected from, as the edge resolved it behind
+	// the ingress (session.ResolveClientAddress). The resident sends the
+	// client the set of its transports' addresses
+	// (resident_observed_addresses.go). Invalid from a peer that predates it.
+	ClientIp netip.Addr
+}
+
+// The edge's client ip of a resolved client address; invalid when the
+// address does not parse.
+func residentTransportClientIp(clientAddress string) netip.Addr {
+	addrPort, err := server.ParseClientAddress(clientAddress)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addrPort.Addr().Unmap()
 }
 
 // The edge's family field of an observed ip version (4 or 6; else unknown).
@@ -732,6 +747,23 @@ type ResidentMoveCandidate struct {
 	// the resident took over by a move intent; the mover never moves such an
 	// arrival again
 	ArrivedByMove bool
+	// the payload bytes the resident's forwards delivered to exchange sockets
+	// since the last snapshot (ResidentForward.takeSocketAffinity), in all, and
+	// the WARP host of the destination exchanges that took the most of them
+	// with what they took; empty when none did
+	ForwardSocketByteCount    uint64
+	ForwardSocketTopHost      string
+	ForwardSocketTopByteCount uint64
+}
+
+// Whether a transport of the client here declared provide intent.
+func (self ResidentMoveCandidate) ProvideIntent() bool {
+	for _, transport := range self.Transports {
+		if transport.ProvideIntent {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether the client honors move targets (an advisory move needs this).
@@ -806,14 +838,54 @@ func (self *Resident) moveCandidate() ResidentMoveCandidate {
 			candidate.Transports = append(candidate.Transports, transport.edge)
 		}
 		lastActivityNanos := int64(0)
+		// the socket payload since the last snapshot by destination host, in
+		// slots on the stack: a resident has about one forward, and a fleet a
+		// few hosts. Payload to hosts past the last slot counts in the total
+		// only, which can only make the resident split.
+		var hosts [8]residentForwardSocketHost
+		hostCount := 0
 		for _, forward := range self.forwards {
 			lastActivityNanos = max(lastActivityNanos, forward.lastActivityNanos.Load())
+			host, byteCount := forward.takeSocketAffinity()
+			if byteCount == 0 {
+				continue
+			}
+			candidate.ForwardSocketByteCount += byteCount
+			if host == "" {
+				continue
+			}
+			found := false
+			for i := range hostCount {
+				if hosts[i].host == host {
+					hosts[i].byteCount += byteCount
+					found = true
+					break
+				}
+			}
+			if !found && hostCount < len(hosts) {
+				hosts[hostCount] = residentForwardSocketHost{host: host, byteCount: byteCount}
+				hostCount += 1
+			}
 		}
 		if 0 < lastActivityNanos {
 			candidate.ForwardActivityTime = time.Unix(0, lastActivityNanos)
 		}
+		for _, host := range hosts[:hostCount] {
+			if candidate.ForwardSocketTopByteCount < host.byteCount ||
+				(candidate.ForwardSocketTopByteCount == host.byteCount && host.host < candidate.ForwardSocketTopHost) {
+				candidate.ForwardSocketTopHost = host.host
+				candidate.ForwardSocketTopByteCount = host.byteCount
+			}
+		}
 	}()
 	return candidate
+}
+
+// The socket payload a resident's forwards delivered to one host, in a
+// snapshot (Resident.moveCandidate).
+type residentForwardSocketHost struct {
+	host      string
+	byteCount uint64
 }
 
 // The load of this process's residents, for the load table (MOVE.md §5.4):
@@ -973,7 +1045,7 @@ func (self *Exchange) drainMoveTargets() []netip.Addr {
 	if !ok {
 		return nil
 	}
-	return localHost.PickTargets(rand.Int63n)
+	return localHost.PickTargets(rand.Int64N)
 }
 
 // Sends one drain move: the intent, then the frame (compulsory with this

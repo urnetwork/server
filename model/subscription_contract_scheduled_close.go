@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/task"
 )
 
 // An expiration close must finish with the existing contract closed and its
@@ -28,7 +27,7 @@ func CloseContractAtDeadline(ctx context.Context, contractId server.Id, deadline
 
 // Counts describe this invocation's committed consumption, including durable
 // Redis debit journal entries. Original reports and exact escrow payouts remain
-// the financial record; provider totals are a replay-safe projection.
+// the financial record.
 type ContractDeadlineReconciliation struct {
 	ContractId    server.Id       `json:"contract_id"`
 	Outcome       ContractOutcome `json:"outcome"`
@@ -46,33 +45,61 @@ type ContractDeadlineReconciliation struct {
 // closed instead of being truncated.
 const deadlineEscrowRowLimit = 1024
 
+// A contract's escrow rows, each with its grant's balance (0 for a missing
+// grant). The escrows are charged in the funding order
+// (transfer_balance_funding_order.go), as settlement charges them: a paid Pro
+// grant first, then the earliest expiry. A missing grant sorts last, as before.
+//
+// The read leaves each grant's pending journal sum, which the grant's room
+// subtracts from its balance, to a statement of its own
+// (deadlinePendingDebitSql): a close alone reads it once per grant
+// (readDeadlineEscrowRoomsInTx), an owner turn once per grant for all of its
+// members (deadlineTurnPending). That sum reads every pending journal row of
+// the grant. Read for each member, a paid grant with a large backlog spent
+// seconds per member under its owner, its turns took minutes back to back and
+// the debit flush never got the owner (2026-11-25).
 var deadlineEscrowRowsSql = fmt.Sprintf(`SELECT e.balance_id,e.balance_byte_count,COALESCE(b.start_balance_byte_count,0),
-	COALESCE(b.net_revenue_nano_cents,0),b.network_id,
-	GREATEST(0,COALESCE(b.balance_byte_count,0)::numeric-COALESCE((SELECT sum(debit_byte_count)
-	FROM transfer_debit_journal j WHERE j.balance_id=e.balance_id AND NOT j.applied),0))::bigint,
+	COALESCE(b.net_revenue_nano_cents,0),b.network_id,COALESCE(b.balance_byte_count,0),
 	e.settled,e.payout_byte_count,e.redis_reserved,
 	(SELECT debit_byte_count FROM transfer_debit_journal j WHERE j.balance_id=e.balance_id AND j.contract_id=e.contract_id)
 	FROM unnest(ARRAY[$1::uuid]) AS requested(contract_id)
 	CROSS JOIN LATERAL (SELECT contract_id,balance_id,balance_byte_count,settled,payout_byte_count,redis_reserved
 		FROM transfer_escrow WHERE contract_id=requested.contract_id ORDER BY balance_id LIMIT %d) AS e
 	LEFT JOIN transfer_balance b USING(balance_id)
-	ORDER BY b.end_time NULLS LAST,e.balance_id`, deadlineEscrowRowLimit+1)
+	ORDER BY COALESCE(%s,false) DESC,b.end_time NULLS LAST,e.balance_id`, deadlineEscrowRowLimit+1, transferBalanceFundsFirstSqlOf("b"))
+
+// A grant's pending (not applied) journal sum, saturated at the largest
+// bigint, which its room subtracts from its balance.
+//
+// A statement of its own with the grant bound as $1, not a subquery of the
+// escrow read correlated to each escrow row, as a close alone read it before.
+// There the planner knew no grant and planned the sum with a journal leaf's
+// average rows per grant. A day leaf that held one grant's backlog analyzed to
+// n_distinct=1, so every escrow row of every close seq-scanned that whole leaf
+// for whichever grant it named: on Main (2026-11-26, until a statistics
+// override on that leaf) the read ran 900 to 1,600 times a minute at 280 to
+// 360 ms and 31k to 38k buffer hits a call, 4 to 10 cores. With the grant bound
+// PostgreSQL plans each call for its grant from the leaf's most common values:
+// the backlog's own grant still reads the leaf it fills, and any other grant
+// probes the primary key.
+const deadlinePendingDebitSql = `SELECT LEAST(COALESCE(sum(debit_byte_count),0),9223372036854775807)::bigint
+	FROM transfer_debit_journal WHERE balance_id=$1 AND NOT applied`
 
 // deadlineEscrowRowsSql in DESIGN.md 20.9's draw order, behind the escrow_draw_order gate: the
 // deadline close feeds the same keep-bytes-in-order settlement as settlementEscrowReadSql, so it
-// keeps bytes on a data pack before the line (plan-QUOTA-draw-order-sites). A missing balance
-// reads the flag false and its times NULL, last among the rest, and pays nothing.
+// keeps bytes on a data pack before the line (plan-QUOTA-draw-order-sites), after the funding
+// order's paid Pro grants (escrow_draw_order.go). Its columns are deadlineEscrowRowsSql's. A
+// missing balance reads both flags false and its times NULL, last among the rest, and pays
+// nothing.
 var deadlineEscrowRowsDrawOrderSql = fmt.Sprintf(`SELECT e.balance_id,e.balance_byte_count,COALESCE(b.start_balance_byte_count,0),
-	COALESCE(b.net_revenue_nano_cents,0),b.network_id,
-	GREATEST(0,COALESCE(b.balance_byte_count,0)::numeric-COALESCE((SELECT sum(debit_byte_count)
-	FROM transfer_debit_journal j WHERE j.balance_id=e.balance_id AND NOT j.applied),0))::bigint,
+	COALESCE(b.net_revenue_nano_cents,0),b.network_id,COALESCE(b.balance_byte_count,0),
 	e.settled,e.payout_byte_count,e.redis_reserved,
 	(SELECT debit_byte_count FROM transfer_debit_journal j WHERE j.balance_id=e.balance_id AND j.contract_id=e.contract_id)
 	FROM unnest(ARRAY[$1::uuid]) AS requested(contract_id)
 	CROSS JOIN LATERAL (SELECT contract_id,balance_id,balance_byte_count,settled,payout_byte_count,redis_reserved
 		FROM transfer_escrow WHERE contract_id=requested.contract_id ORDER BY balance_id LIMIT %d) AS e
 	LEFT JOIN transfer_balance b USING(balance_id)
-	ORDER BY (b.grant_kind IS NOT DISTINCT FROM 'team_credit'),b.end_time NULLS LAST,b.start_time NULLS LAST,e.balance_id`, deadlineEscrowRowLimit+1)
+	ORDER BY (b.grant_kind IS NOT DISTINCT FROM 'team_credit'),COALESCE(%s,false) DESC,b.end_time NULLS LAST,b.start_time NULLS LAST,e.balance_id`, deadlineEscrowRowLimit+1, transferBalanceFundsFirstSqlOf("b"))
 
 // The deadline read the gate gives now.
 func deadlineEscrowRowsSqlFor(drawOrder bool) string {
@@ -94,12 +121,69 @@ const deadlineEscrowRowsJitSql = `SELECT set_config('jit', 'off', true)`
 // so every reservation can be retired, including orphaned legacy escrows.
 type contractDeadlineEscrow struct {
 	contractSettlementEscrow
-	networkId     *server.Id
-	available     ByteCount
+	networkId *server.Id
+	// The grant's room: its balance less its pending journal sum, at least 0.
+	// A close alone reads it (readDeadlineEscrowRoomsInTx); an owner turn
+	// counts it from balance instead (deadlineTurnPending).
+	available ByteCount
+	// The grant's balance, 0 for a missing grant.
+	balance       ByteCount
 	settled       bool
 	priorPayout   *ByteCount
 	redisReserved bool
 	journal       *ByteCount
+}
+
+// A contract's escrow rows in the funding order (deadlineEscrowRowsSql), each
+// with its grant's balance and no room. The caller checks the row bound.
+func readDeadlineEscrowRowsInTx(ctx context.Context, tx server.PgTx, contractId server.Id) []contractDeadlineEscrow {
+	escrows := []contractDeadlineEscrow{}
+	rows, err := tx.Query(ctx, deadlineEscrowRowsSqlFor(EscrowDrawOrderEnabled()), contractId)
+	server.WithPgResult(rows, err, func() {
+		for rows.Next() {
+			var escrow contractDeadlineEscrow
+			server.Raise(rows.Scan(&escrow.balanceId, &escrow.amount, &escrow.start, &escrow.revenue, &escrow.networkId,
+				&escrow.balance, &escrow.settled, &escrow.priorPayout, &escrow.redisReserved, &escrow.journal))
+			escrows = append(escrows, escrow)
+		}
+	})
+	return escrows
+}
+
+// Sets each escrow's room to its grant's balance less the grant's pending
+// journal sum, at least 0, reading each grant's sum once (a contract has at
+// most one escrow row per grant). The read before 2026-11-26 computed the same
+// value in SQL, for every escrow row:
+//
+//	GREATEST(0, COALESCE(b.balance_byte_count, 0)::numeric - COALESCE(sum, 0))::bigint
+//
+// Debits are never negative (the journal's CHECK), so the sum is at least 0;
+// deadlinePendingDebitSql saturates it at the largest bigint, which no balance
+// exceeds, so a saturated sum leaves no room, as the exact one does. A balance
+// of at most 0, which a missing grant reads as, has no room whatever the sum,
+// so its sum is not read.
+//
+// Each sum is its own statement after the rows, where it was a subquery of the
+// rows' statement. The close holds the grant's row lock and owner, so the
+// debit flush cannot apply a pending debit meanwhile, and only an ordinary
+// Redis settlement, which takes neither, can change the sum, by appending a
+// debit: a sum read a moment later is the one the single statement would have
+// read had it run a moment later, never more room.
+func readDeadlineEscrowRoomsInTx(ctx context.Context, tx server.PgTx, escrows []contractDeadlineEscrow) {
+	pendings := map[server.Id]ByteCount{}
+	for index := range escrows {
+		escrow := &escrows[index]
+		escrow.available = 0
+		if escrow.balance <= 0 {
+			continue
+		}
+		pending, ok := pendings[escrow.balanceId]
+		if !ok {
+			pending = readDeadlinePendingDebit(ctx, tx, escrow.balanceId)
+			pendings[escrow.balanceId] = pending
+		}
+		escrow.available = deadlinePendingRoom(escrow.balance, pending)
+	}
 }
 
 // Force an existing contract closed at expiration.
@@ -117,9 +201,8 @@ type contractDeadlineEscrow struct {
 // failure that prevents that commit must return an explicit error for retry,
 // never acknowledge an open contract as closed. Optional caches run after commit.
 // For Redis reservations the committed debit journal is consumption authority;
-// its existing batch updates grant totals. Provider totals likewise use the
-// immutable projection payload committed with exact earnings. Neither worker
-// chooses or repairs this contract's settlement after terminal acknowledgement.
+// its existing batch updates grant totals. That worker never chooses or
+// repairs this contract's settlement after terminal acknowledgement.
 func ReconcileContractAtDeadline(ctx context.Context, contractId server.Id, deadline time.Time) (result *ContractDeadlineReconciliation, returnErr error) {
 	if contractId == (server.Id{}) || deadline.IsZero() {
 		return nil, fmt.Errorf("invalid scheduled contract close")
@@ -130,14 +213,14 @@ func ReconcileContractAtDeadline(ctx context.Context, contractId server.Id, dead
 		// Admission can then wait without retaining the contract.
 		// The locked callback checks the full current scope before any write.
 		balanceIds := readDeadlineBalanceIds(ctx, contractId)
-		keys := deadlineFinancialOwnershipKeys(contractId, balanceIds)
+		keys := deadlineFinancialOwnershipKeys(balanceIds)
 		body := func(tx server.PgTx) {
-			result, posts = reconcileContractAtDeadlineWithOwnershipInTx(ctx, tx, contractId, deadline, true)
+			result, posts = reconcileContractAtDeadlineWithOwnershipInTx(ctx, tx, contractId, deadline, true, nil)
 		}
 		if len(keys) == 0 {
 			server.Tx(ctx, body, server.TxReadCommitted, server.OptNoRetry())
 		} else {
-			server.OwnedTx(ctx, keys, body, server.TxReadCommitted, server.OptNoRetry())
+			server.OwnedTx(ctx, keys, body, contractDeadlineOwnerTurnTxOptions(ctx, []server.Id{contractId})...)
 		}
 		server.RunPosts(ctx, posts...)
 	}, func(err error) { result, returnErr = nil, err })
@@ -164,24 +247,26 @@ func readDeadlineBalanceIds(ctx context.Context, contractId server.Id) (ids []se
 }
 
 // Funding still shares the grant owner with journal application and legacy
-// writers. Provider totals do not: only this contract's immutable publication
-// key joins the close. No shared provider-account row is written here.
-func deadlineFinancialOwnershipKeys(contractId server.Id, balanceIds []server.Id) []server.PgOwnershipKey {
+// writers. The close publishes no provider totals, so it needs no other key,
+// and no shared provider-account row is written here.
+func deadlineFinancialOwnershipKeys(balanceIds []server.Id) []server.PgOwnershipKey {
 	if len(balanceIds) == 0 {
 		return nil
 	}
-	return append(transferBalanceOwnershipKeys(balanceIds),
-		task.RunOnceOwnershipKey(task.RunOnce("legacy_provider_totals", contractId)))
+	return transferBalanceOwnershipKeys(balanceIds)
 }
 
 // Reuse the caller's transaction when it already holds the contract row. Such
 // callers may not wait for admission while holding that row. All errors abort
 // that transaction; returned posts require a confirmed commit.
 func reconcileContractAtDeadlineInTx(ctx context.Context, tx server.PgTx, contractId server.Id, deadline time.Time) (*ContractDeadlineReconciliation, []server.PostFunction) {
-	return reconcileContractAtDeadlineWithOwnershipInTx(ctx, tx, contractId, deadline, false)
+	return reconcileContractAtDeadlineWithOwnershipInTx(ctx, tx, contractId, deadline, false, nil)
 }
 
-func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server.PgTx, contractId server.Id, deadline time.Time, preAdmitted bool) (result *ContractDeadlineReconciliation, posts []server.PostFunction) {
+// An owner turn passes its pending, which reads each grant's pending journal
+// sum at most once for all its members; nil reads it with each member's
+// escrows, as a close alone does.
+func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server.PgTx, contractId server.Id, deadline time.Time, preAdmitted bool, pending *deadlineTurnPending) (result *ContractDeadlineReconciliation, posts []server.PostFunction) {
 	result = &ContractDeadlineReconciliation{ContractId: contractId}
 	owner, err := readContractSettlementRowsInTx(ctx, tx, contractId)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -215,7 +300,7 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 	}
 	balanceIds, err := contractTransferBalanceIdsInTx(ctx, tx, []server.Id{contractId})
 	server.Raise(err)
-	keys := deadlineFinancialOwnershipKeys(contractId, balanceIds)
+	keys := deadlineFinancialOwnershipKeys(balanceIds)
 	if len(keys) > 0 {
 		if preAdmitted {
 			if !server.TxOwnsKeys(tx, keys) {
@@ -229,35 +314,48 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 			}
 		}
 	}
+	lockedBalanceIds := []server.Id{}
 	rows, err := tx.Query(ctx, `SELECT balance_id FROM transfer_balance WHERE balance_id=ANY($1) ORDER BY balance_id FOR UPDATE`, balanceIds)
 	server.WithPgResult(rows, err, func() {
 		for rows.Next() {
+			if pending != nil {
+				var balanceId server.Id
+				server.Raise(rows.Scan(&balanceId))
+				lockedBalanceIds = append(lockedBalanceIds, balanceId)
+			}
 		}
 	})
+	if pending != nil {
+		pending.lock(lockedBalanceIds)
+	}
 	positive, redisReservations := lockSettlementReservations(ctx, tx, contractId, balanceIds)
 	// Read under the grant and reservation locks, as settlement does, so the
 	// cached snapshots can follow this close's two revision advances.
 	reservationSnapshots := readDeadlineNetEscrowSnapshots(ctx, tx, positive)
-	escrows := []contractDeadlineEscrow{}
 	server.RaisePgResult(tx.Exec(ctx, deadlineEscrowRowsJitSql))
-	rows, err = tx.Query(ctx, deadlineEscrowRowsSqlFor(EscrowDrawOrderEnabled()), contractId)
-	server.WithPgResult(rows, err, func() {
-		for rows.Next() {
-			var escrow contractDeadlineEscrow
-			server.Raise(rows.Scan(&escrow.balanceId, &escrow.amount, &escrow.start, &escrow.revenue, &escrow.networkId,
-				&escrow.available, &escrow.settled, &escrow.priorPayout, &escrow.redisReserved, &escrow.journal))
-			escrows = append(escrows, escrow)
-		}
-	})
+	escrows := readDeadlineEscrowRowsInTx(ctx, tx, contractId)
 	if deadlineEscrowRowLimit < len(escrows) {
 		server.Raise(fmt.Errorf("deadline escrow rows exceed their bound"))
+	}
+	if pending == nil {
+		// A close alone reads each grant's room here; an owner turn counts it
+		// from the balance when a decision needs it (deadlineTurnPending).
+		readDeadlineEscrowRoomsInTx(ctx, tx, escrows)
 	}
 	fundedUsage := result.Requested
 	if len(escrows) == 0 && owner.participants.payerNetworkId == nil {
 		fundedUsage = 0
 	}
-	payouts := deadlineEscrowPayouts(fundedUsage, escrows, originNetworkId, len(participants) > 0, &result.Adjustments)
-	participantPayouts, accountPayouts := allocateContractParticipantPayouts(participants, originNetworkId, payouts)
+	var payouts map[server.Id]sweepPayout
+	if pending == nil {
+		payouts = deadlineEscrowPayouts(fundedUsage, escrows, originNetworkId, len(participants) > 0, &result.Adjustments)
+	} else {
+		payouts = deadlineEscrowPayoutsOf(fundedUsage, escrows, originNetworkId, len(participants) > 0, &result.Adjustments,
+			func(escrow *contractDeadlineEscrow, need ByteCount) ByteCount {
+				return pending.count(ctx, tx, escrow, need)
+			})
+	}
+	participantPayouts := allocateContractParticipantPayouts(participants, originNetworkId, payouts)
 	usageParticipants, _, usageErr := contractParticipantsFromOwnerInTx(ctx, tx, contractId, owner.participants, owner.usageOriginIsSource)
 	if usageErr != nil {
 		usageParticipants = nil
@@ -294,6 +392,9 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO transfer_debit_journal
 					(contract_id,balance_id,debit_byte_count,shard) VALUES($1,$2,$3,$4)`,
 					contractId, balanceId, payout.payoutByteCount, transferDebitShard(balanceId)))
+				if pending != nil {
+					pending.journaled(balanceId, payout.payoutByteCount)
+				}
 				journaledBalanceIds = append(journaledBalanceIds, balanceId)
 				result.Charged += payout.payoutByteCount
 			}
@@ -313,17 +414,13 @@ func reconcileContractAtDeadlineWithOwnershipInTx(ctx context.Context, tx server
 		queueEscrowSettlementUpdates(batch, contractId, deadline, payouts)
 		for key, payout := range participantPayouts {
 			batch.Queue(participantSweepInsertSQL, contractId, key.balanceId, key.networkId,
-				payout.payoutByteCount, payout.payout, payout.destinationId, payout.providerPayouts)
+				payout.payoutByteCount, payout.payout, payout.providerPayouts)
 		}
 	})
+	// Exact earnings are the sweeps above; no lifetime provider totals are
+	// queued (BILLING-SPLIT.md).
 	// The settled flag advanced each positive reservation with a payout again.
 	publishSettlementNetEscrowSnapshots(ctx, tx, reservationSnapshots, deadlineMetadataReservations(positive, payouts), false)
-	if len(accountPayouts) > 0 {
-		// Exact earnings and the immutable projection owner are mandatory
-		// writes in the terminal commit. Only display totals wait for their
-		// existing provider batch; a held account cannot reject this close.
-		queueLegacyProviderTotalsInTx(ctx, tx, contractId, accountPayouts)
-	}
 	// The refresh publishes the mirror from a carried snapshot. A missing or
 	// dropped one leaves its balance to the refresh census; a bad optional
 	// snapshot must not block financial reconciliation.
@@ -383,6 +480,14 @@ func deadlineReportAmounts(reports []contractSettlementReport, outcome ContractO
 // Spend only this reservation and the remaining grant, after accepted journals.
 // Missing or invalid grants pay zero. Prior consumption is never repeated.
 func deadlineEscrowPayouts(used ByteCount, escrows []contractDeadlineEscrow, payerId server.Id, validParticipants bool, adjustments *[]string) map[server.Id]sweepPayout {
+	return deadlineEscrowPayoutsOf(used, escrows, payerId, validParticipants, adjustments, nil)
+}
+
+// bound, when set, bounds a valid escrow's positive need by its grant's room
+// in place of the read available (deadlineTurnPending.count); it is not asked
+// when the room cannot matter.
+func deadlineEscrowPayoutsOf(used ByteCount, escrows []contractDeadlineEscrow, payerId server.Id, validParticipants bool, adjustments *[]string,
+	bound func(escrow *contractDeadlineEscrow, need ByteCount) ByteCount) map[server.Id]sweepPayout {
 	payouts := map[server.Id]sweepPayout{}
 	remaining := used
 	var totalRevenue NanoCents
@@ -400,15 +505,19 @@ func deadlineEscrowPayouts(used ByteCount, escrows []contractDeadlineEscrow, pay
 			*adjustments = append(*adjustments, "retained_prior_consumption")
 		}
 	}
-	for _, escrow := range escrows {
+	for index := range escrows {
+		escrow := escrows[index]
 		if escrow.settled || escrow.journal != nil {
 			continue
 		}
-		count := min(remaining, max(0, escrow.amount), max(0, escrow.available))
 		valid := escrow.networkId != nil && *escrow.networkId == payerId && escrow.start > 0 && escrow.revenue >= 0 && validParticipants
+		var count ByteCount
 		if !valid {
-			count = 0
 			*adjustments = append(*adjustments, "unfunded_or_invalid_escrow")
+		} else if need := min(remaining, max(0, escrow.amount)); bound == nil {
+			count = min(need, max(0, escrow.available))
+		} else if 0 < need {
+			count = bound(&escrows[index], need)
 		}
 		var revenue NanoCents
 		if count > 0 {

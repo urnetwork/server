@@ -12,7 +12,7 @@ package model
 //	    reply_to: support@ur.io
 //	    company_line: ""
 //	  schedule: { dormant_days: 30, r2_after_r1_days: 7, ... }
-//	  streams: { lapsed: true, never_activated: true, fix: true, winback: true }
+//	  streams: { lapsed: true, never_activated: true, fix: true, winback: true, trial: true }
 //	  scan: { batch_limit: 2000, catch_up_days: 3 }
 //	  pq_ready: false
 //	  highlights:
@@ -61,7 +61,6 @@ type ReengagementScheduleConfig struct {
 	DormantDays      int    `yaml:"dormant_days"`
 	R2AfterR1Days    int    `yaml:"r2_after_r1_days"`
 	R3Day            int    `yaml:"r3_day"`
-	EndAfterR3Days   int    `yaml:"end_after_r3_days"`
 	NeverActiveDay   int    `yaml:"never_active_day"`
 	NKeepAfterN1Days int    `yaml:"n_keep_after_n1_days"`
 	CooldownDays     int    `yaml:"cooldown_days"`
@@ -81,6 +80,8 @@ type ReengagementStreamsConfig struct {
 	NeverActivated bool `yaml:"never_activated"`
 	Fix            bool `yaml:"fix"`
 	Winback        bool `yaml:"winback"`
+	// stream T: T1 early in a network's first free Pro trial
+	Trial bool `yaml:"trial"`
 }
 
 type ReengagementScanConfig struct {
@@ -121,10 +122,17 @@ type ReengagementHighlightConfig struct {
 type ReengagementServiceRemindersConfig struct {
 	// crypto Pro stops in 14 and 2 days
 	ProEnding bool `yaml:"pro_ending"`
-	// an App Store or Play trial ends in 2 days
+	// a gift year ends in 14 days, with nothing else to carry Pro on
+	// (GIFTOFPRIVACY.md §9.2): unlike the others it offers to keep Pro, so it
+	// goes only where the mail policy lets an offer go (consent, country,
+	// product updates on)
+	GiftEnding bool `yaml:"gift_ending"`
+	// a free trial ends soon: an App Store or Play trial in 2 days (the daily
+	// task), a Stripe trial in 3 (Stripe's customer.subscription.trial_will_end)
 	TrialEnding bool `yaml:"trial_ending"`
-	// the stores whose trials get the notice; default apple and play (Stripe
-	// sends its own when its dashboard setting is on: add stripe otherwise)
+	// the stores whose trials get the notice; default apple and play. With
+	// stripe the Stripe trials get it too, from trial_will_end (Stripe's own
+	// dashboard reminder, if it is on, comes besides)
 	TrialEndingStores []string `yaml:"trial_ending_stores"`
 }
 
@@ -193,7 +201,15 @@ const (
 	ExperimentSurfaceReengagementNeverActivated = "reengagement.never_activated"
 	ExperimentSurfaceReengagementFix            = "reengagement.fix"
 	ExperimentSurfaceReengagementWinback        = "reengagement.winback"
+	ExperimentSurfaceReengagementTrial          = "reengagement.trial"
 )
+
+// ExperimentSurfaceReengageReminder is the surface of the apps' local reminder
+// test (the sdk's ReengageInApp; mmm/reengagement/PLAN.md "IN THE APP" 4): the
+// plan response carries the network's assignment under it, and the apps'
+// reengage.* events are stamped with it. A network outside every running test
+// gets no assignment, and its apps send the reminders.
+const ExperimentSurfaceReengageReminder = "reengagement.reminder"
 
 // ExperimentSurfaceForStream is a stream's experiment surface.
 func ExperimentSurfaceForStream(stream string) string {
@@ -296,11 +312,17 @@ func (c *ReengagementConfig) ParsedHighlights() []*reengagement.Highlight {
 	return c.highlights
 }
 
+// AppHighlights are the "what changed" items as the plan response carries
+// them to the apps (reengagement.AppHighlights); never nil.
+func (c *ReengagementConfig) AppHighlights() []*reengagement.AppHighlight {
+	return reengagement.AppHighlights(c.highlights)
+}
+
 // ScheduleValue is the schedule with defaults filled in.
 func (c *ReengagementConfig) ScheduleValue() reengagement.Schedule {
 	s := c.Schedule
 	return reengagement.Schedule{
-		DormantDays: s.DormantDays, R2AfterR1Days: s.R2AfterR1Days, R3Day: s.R3Day, EndAfterR3Days: s.EndAfterR3Days,
+		DormantDays: s.DormantDays, R2AfterR1Days: s.R2AfterR1Days, R3Day: s.R3Day,
 		NeverActiveDay: s.NeverActiveDay, NKeepAfterN1Days: s.NKeepAfterN1Days, CooldownDays: s.CooldownDays,
 		QuietDays: s.QuietDays, FixWindowDays: s.FixWindowDays, WinbackDays: s.WinbackDays, StoreRetryDays: s.StoreRetryDays, KeepDays: s.KeepDays,
 		MinGapDays: s.MinGapDays, MaxPerYear: s.MaxPerYear, SendHour: s.SendHour, SendWindow: s.SendWindow,
@@ -318,6 +340,8 @@ func (c *ReengagementConfig) StreamEnabled(stream string) bool {
 		return c.Streams.Fix
 	case reengagement.StreamWinback:
 		return c.Streams.Winback
+	case reengagement.StreamTrial:
+		return c.Streams.Trial
 	}
 	return false
 }

@@ -42,6 +42,7 @@ func NewSignals() []Signal {
 	return []Signal{
 		NewContractRateSignal(),
 		NewProviderConnectionsSignal(),
+		NewDeliveredTrafficFloorSignal(),
 		NewTaskCanariesSignal(),
 		NewNetEscrowSignal(),
 		NewPostgresStateSignal(),
@@ -71,6 +72,8 @@ func NewSignals() []Signal {
 		NewStorageRunwaySignal(),
 		NewRetentionLivenessSignal(),
 		NewContractHorizonReaperSignal(),
+		NewSessionStateRetentionSignal(),
+		NewClientLocationReliabilityRetentionSignal(),
 		NewUsageArchiveHashBudgetSignal(),
 		NewContractPartitionRunwaySignal(),
 		NewContractPartitionRetentionBlockedSignal(),
@@ -92,15 +95,15 @@ func NewSignals() []Signal {
 		NewProviderPickerSignal(),
 		NewProviderSelectionSignal(),
 		NewArindbCanarySignal(),
-		NewRetentionFanoutSignal(),
 		NewPgBouncerStallsSignal(),
 		NewPgBouncerPoolStarvationSignal(),
 		NewContractStageLatencySignal(),
 		NewContractFailureShareSignal(),
+		NewConnectHandshakeRefusalsSignal(),
+		NewApiRouteErrorsSignal(),
 		NewWorkerMemorySignal(),
 		NewWorkerChurnSignal(),
 		NewWorkerCapSignal(),
-		NewCircleAdmissionSignal(),
 		NewReliabilityDriftSignal(),
 		NewReliabilityFreshnessSignal(),
 		NewConnectionOrphansSignal(),
@@ -117,9 +120,14 @@ func NewSignals() []Signal {
 		NewControlRoutePressureSignal(),
 		NewUrlProbeCoverageSignal(),
 		NewCapabilityProbeSignal(),
+		NewEgressDestinationPoolSignal(),
 		NewStaleContractsSignal(),
 		NewPaymentReconciliationSignal(),
 		NewPaymentFailuresSignal(),
+		NewGammaPaymentFailuresSignal(),
+		NewGammaWatcherSignal(),
+		NewStoreNotificationsSignal(),
+		NewAppleOfferCodesSignal(),
 		NewEgressOutcomesSignal(),
 		NewHMACCutoverSignal(),
 		NewProbeCleanupSignal(),
@@ -127,6 +135,8 @@ func NewSignals() []Signal {
 		NewSubscriptionMetricsSignal(),
 		NewSignupLivenessSignal(),
 		NewModernGateReadinessSignal(),
+		NewEgressTlsJudgeSignal(),
+		NewZeroCarryVerdictsSignal(),
 		NewRedisMemorySignal(),
 		NewRedisBuffersSignal(),
 		NewKeyFamiliesSignal(),
@@ -158,6 +168,7 @@ func NewSignals() []Signal {
 		NewStuckLeasesSignal(),
 		NewTaskConvergenceSignal(),
 		NewProxyPathSignal(),
+		NewHostedProxySetupSignal(),
 		NewProxyMemorySignal(),
 		NewProxyPoolSignal(),
 		NewProxyTransportSignal(),
@@ -167,9 +178,11 @@ func NewSignals() []Signal {
 		NewIdentityChurnSignal(),
 		NewKeyPublicationSignal(),
 		NewPublicUdpSignal(),
+		NewLbAltStatusSignal(),
 		NewSubtensorSignal(),
 		NewSubtensorConvergenceSignal(),
 		NewPointsReadinessSignal(),
+		NewOperatorBlockPointsSignal(),
 		NewEdgeIPv6Signal(),
 		NewTLSExpirySignal(),
 		NewJwtRejectionsSignal(),
@@ -228,6 +241,9 @@ func NewSignals() []Signal {
 		NewProxyHostCpuSignal(),
 		NewContractReplyCollapseSignal(),
 		NewHostedContractCapSignal(),
+		NewProxyMintRefusalsSignal(),
+		NewProxyHeapLimitSignal(),
+		NewProxyConnectsAbandonedSignal(),
 		NewContractStageInflightSignal(),
 		NewExtenderSeedMirrorsSignal(),
 		NewDnsCanarySignal(),
@@ -250,6 +266,13 @@ func NewSignals() []Signal {
 		NewComputePolicySignal(),
 		NewComputeSearchSignal(),
 		NewComputeEnclavesSignal(),
+		NewExtenderPublishingSignal(),
+		NewExtenderReleaseSignal(),
+		NewExtenderDnsRecordsSignal(),
+		NewProviderFleetDepartureSignal(),
+		NewGossipMeshSignal(),
+		NewExtenderSupplySignal(),
+		NewExtenderWebRtcRelaySignal(),
 	}
 }
 
@@ -383,10 +406,14 @@ func (m *Monitor) Run(ctx context.Context) (Alerts, error) {
 	return alerts, errors.Join(errs...)
 }
 
-// Strip direct prepared pool metadata before routing; append only to the expected identity.
+// Keep probe-specific details on the existing generic visibility identity.
 func visibilityAlert(settings SignalSettings, signal Signal, err error) Alert {
 	legacy, prepared := splitPoolRetentionPreparedError(signal, err)
+	legacy, archiveStage := splitBackupArchiveReadError(signal.ID(), legacy)
 	alert := legacyVisibilityAlert(settings, signal, legacy)
+	if archiveStage != "" && alert.Class == "cannot-observe" {
+		alert.Observed += archiveStage
+	}
 	if prepared != nil && alert.SignalNumber == "1.3b" && alert.SignalKey == "pool-retention" &&
 		alert.SignalID == "monitor/visibility" && alert.Class == "cannot-observe" &&
 		alert.Target == "pg/pool-retention" && alert.Severity == SeverityWarn &&

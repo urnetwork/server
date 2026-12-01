@@ -101,7 +101,7 @@ func readCompetitionSupervisorWorkerFence(ctx context.Context, store PostgresSto
 			}
 			server.Raise(err)
 			server.Raise(setAutomationLeaseGuardsInTx(ctx, tx, settings, lease))
-		}, &observation.phase, &observation.timing, observation.read, &observation.transaction)
+		}, &observation.phase, &observation.timing, &observation.acquire, observation.read, &observation.transaction)
 	})
 	if proof, ok := err.(competitionSupervisorRenewError); ok {
 		proof.entered, proof.returned = entered, server.ObserveDbContextBudget(ctx)
@@ -161,6 +161,9 @@ func RunCompetitionSupervisorWorker(ctx context.Context, settings *Settings, req
 	}
 	frozen.automationLease, frozen.automationRoundId = &request.Lease, round.RoundId
 	if frozen.DistributedEvaluationPolicy != nil {
+		if err := store.loadExecutorControlAmendment(ctx, frozen, round); err != nil {
+			return err
+		}
 		frozen.distributedSourceCommits = map[string]string{}
 		for repository, commit := range intent.Commits {
 			if repository != "operator-proxy" {

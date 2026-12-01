@@ -12,15 +12,19 @@ import (
 //
 // The three recurring grants run on three different schedules, and each balance's
 // window extends a little past the end of its period so consecutive grants overlap
-// and a client never sees a gap at the boundary. Spending draws the balance that
-// ends first, so the old grant's leftover is used up before the new grant.
+// and a client never sees a gap at the boundary. Spending draws a network's paid
+// Pro grants first and otherwise the balance that ends first
+// (transfer_balance_funding_order.go), so the old grant's leftover is used up
+// before the new grant of its kind.
 
 // How long past the end of the day a daily free balance stays valid.
 const FreeGrantGrace = 1 * time.Hour
 
-// How long past the end of the month a monthly Pro balance stays valid. It is also
-// the window in which a lapsed subscriber is still Pro, because the Pro entitlement
-// is exactly "has an in-window pro balance" (see pro_model.go).
+// How long past the end of its cycle a Pro grant stays valid
+// (pro_grant_cycle_model.go). Consecutive cycles' grants overlap by this, and a
+// network whose subscription lapsed keeps its last grant, and so Pro, this long
+// past its last cycle, because the Pro entitlement is exactly "has an in-window pro
+// balance" (see pro_model.go).
 const ProGrantGrace = 24 * time.Hour
 
 // The window for the daily free grant covering `now`:
@@ -32,8 +36,12 @@ func FreeGrantWindow(now time.Time) (startTime time.Time, endTime time.Time) {
 	return
 }
 
-// The window for the monthly Pro grant covering `now`:
-// [start of month, start of next month + 1 day).
+// The window of the retired calendar-month Pro grant covering `now`:
+// [start of month, start of next month + 1 day). Every network got it on the 1st
+// until grants moved to each network's own cycle (pro_grant_cycle_model.go). It
+// is kept to recognize those grants: the balance summary's legacy grants with no
+// recorded kind, and the cutover, which starts a network's cycles where its last
+// calendar grant's month ends.
 func ProGrantWindow(now time.Time) (startTime time.Time, endTime time.Time) {
 	year, month, _ := now.UTC().Date()
 	startTime = time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
@@ -63,6 +71,8 @@ const (
 	// a Team period's grant, pro = true and tier 'team' (team_balance_model.go); its credit line
 	// is GrantKindTeamCredit (escrow_draw_order.go)
 	GrantKindTeam GrantKind = "team"
+	// an admitted SN25 validator's data grant (validator_data_grant_model.go)
+	GrantKindSn25Validator GrantKind = "sn25_validator"
 )
 
 // An optional durable execution identity makes all grants in the caller's
@@ -93,16 +103,21 @@ func grantGrace(grantKind GrantKind) (time.Duration, bool) {
 	case GrantKindTeam, GrantKindTeamCredit:
 		// lapse follows Pro (DESIGN.md 20.5): a Team's period windows overlap as Pro's do
 		return ProGrantGrace, true
+	case GrantKindSn25Validator:
+		// a validator grant ends with its period. Its successor starts before
+		// that, in the renewal window, so the summary never leaves out an active
+		// validator grant
+		return 0, true
 	default:
 		return 0, false
 	}
 }
 
-// Adds one recurring grant at no cost -- the daily free grant, the monthly Pro grant
-// or a referral bonus -- and records its kind. The Pro grant carries pro = true,
-// which is what confers the entitlement (see pro_model.go); the caller must refresh
-// the Pro cache (UpdateProNetwork) once the tx commits. Free and referral grants
-// never confer Pro.
+// Adds one recurring grant at no cost -- the daily free grant, the monthly Pro grant,
+// a referral bonus or an SN25 validator's data grant -- and records its kind. The Pro
+// grant carries pro = true, which is what confers the entitlement (see pro_model.go);
+// the caller must refresh the Pro cache (UpdateProNetwork) once the tx commits. Free,
+// referral and validator grants never confer Pro.
 func AddGrantTransferBalanceInTx(
 	tx server.PgTx,
 	ctx context.Context,

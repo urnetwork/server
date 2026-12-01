@@ -16,17 +16,19 @@ import (
 // else should infer Pro from balances, subscriptions, or payments.
 //
 // Source of truth (postgres): a network is Pro iff it has an IN-WINDOW
-// transfer_balance with pro = true. The monthly Pro grant and subscription
-// activation both write pro = true; the data-only grants (data codes, the daily
-// free grant, referral bonuses) write pro = false, so buying data never makes a
-// network Pro.
+// transfer_balance with pro = true. Each paid subscription period's own balance
+// (zero bytes, the period's window with its market's grace) and the Pro grant of
+// each of the network's subscription cycles (pro_grant_cycle_model.go) both
+// write pro = true; the data-only grants (data codes, the daily free grant,
+// referral bonuses) write pro = false, so buying data never makes a network Pro.
 //
 // Entitlement is TIME-based, not byte-based: a subscriber who spends their whole
 // 10 TiB is still Pro until the balance window ends. (The `active` column on
 // transfer_balance is GENERATED AS (0 < balance_byte_count) -- bytes remaining --
-// and must not be used for this.) The monthly grant's window runs one day past the
-// end of the month, so a renewing subscriber never has a gap, and a lapsed one
-// drops to free a day after their last period.
+// and must not be used for this; a period's own balance has no bytes.) A cycle
+// grant's window runs one day past the end of its cycle, so a renewing subscriber
+// never has a gap, and a lapsed one drops to free when the period's own balance
+// ends, its market's grace after the paid end.
 //
 // The lookup sits on hot paths (client auth, connect nomination, proxy config), so
 // it is cached in redis per network. Writers call UpdateProNetwork so an upgrade is
@@ -162,14 +164,29 @@ const proLocalCacheMaxSize = 8192
 // Reads through the in-process cache, then redis, and loads from the db only on a
 // miss of both. Safe to call on a hot path -- that is what the local tier is for.
 func IsProNetwork(ctx context.Context, networkId server.Id) bool {
+	pro, _ := lookupProNetwork(ctx, networkId, false)
+	return pro
+}
+
+// A required read returns the authoritative entitlement or raises. Optional
+// accounting can still use a known value, but skips the next store if its
+// caller's budget has been spent. The second result distinguishes an unread
+// entitlement from a known free plan.
+func lookupProNetwork(ctx context.Context, networkId server.Id, optional bool) (bool, bool) {
 	if entitlement, ok := getProNetworkLocal(networkId); ok {
-		return entitlement.pro
+		return entitlement.pro, true
+	}
+	if optional && ctx.Err() != nil {
+		return false, false
 	}
 	if entitlement, ok := getProNetworkCached(ctx, networkId); ok {
 		setProNetworkLocal(networkId, entitlement)
-		return entitlement.pro
+		return entitlement.pro, true
 	}
-	return refreshProNetwork(ctx, networkId)
+	if optional && ctx.Err() != nil {
+		return false, false
+	}
+	return refreshProNetwork(ctx, networkId), true
 }
 
 // UpdateProNetwork recomputes a network's entitlement from the db and refreshes both

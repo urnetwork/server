@@ -89,6 +89,9 @@ type redisContractAdmission struct {
 	// the insufficient-balance rerun after this request's recovery page made
 	// progress
 	rerunAfterRecovery bool
+	// the payer a proof refused this request for, reserving nothing
+	// (subscription_redis_exhaustion.go); nil when no proof refused it
+	provenExhaustedPayerId *server.Id
 
 	// Serializes an attempt starting a pending reservation with this
 	// request's own releases and enrollments of its pending tokens, which
@@ -153,6 +156,22 @@ func (self *redisContractAdmission) recoveryRerun() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.rerunAfterRecovery
+}
+
+func (self *redisContractAdmission) noteProvenExhaustion(payerNetworkId server.Id) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.provenExhaustedPayerId = &payerNetworkId
+}
+
+// The payer a proof refused this request for, if one did.
+func (self *redisContractAdmission) provenExhaustion() (server.Id, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.provenExhaustedPayerId == nil {
+		return server.Id{}, false
+	}
+	return *self.provenExhaustedPayerId, true
 }
 
 func redisAdmissionFromContext(ctx context.Context) *redisContractAdmission {
@@ -631,6 +650,10 @@ func reserveRedisTransferEscrowBeforeTx(ctx context.Context, sourceNetworkId, so
 	return context.WithValue(ctx, redisPendingReservationContextKey{}, reservation), finish, nil
 }
 
+// Whether the admitted contract id already has its contract, bound to the id's
+// day (contract_id_day_bound.go).
+var redisAdmissionPublishedSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1)`, "contract_id=$1", 1)
+
 // Publishes the attempt's pending reservation. Only SQL runs here: the
 // reservation preceded BEGIN, and its acknowledgement follows commit.
 func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admission *redisContractAdmission,
@@ -647,7 +670,7 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 		return nil, nil, err
 	}
 	var published bool
-	server.Raise(tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1)`, admission.contractId).Scan(&published))
+	server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisAdmissionPublishedSql, admission.contractId), admission.contractId).Scan(&published))
 	if published {
 		// This attempt's pending tokens are not the published contract's,
 		// whose tokens are no longer pending. Compensation releases them.
@@ -679,10 +702,15 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 	if amount, ok := grantTransferEscrowByteCount(requested, granted); !ok || amount != granted {
 		return nil, nil, errors.New("selected Redis reservation does not cover the shrink floor")
 	}
-	if err := redisGrantSelectedCurrent(ctx, tx, selectedIds); err != nil {
+	grantDeadline := deadline
+	if companionId != nil {
+		// The origin's own refusal precedes the final shard deadline check.
+		grantDeadline = nil
+	}
+	if err := redisGrantSelectedCurrent(ctx, tx, selectedIds, grantDeadline); err != nil {
 		return nil, nil, err
 	}
-	if err := validateCompanionContractExpirationInTx(ctx, tx, companionId); err != nil {
+	if err := validateCompanionContractExpirationInTx(ctx, tx, companionId, deadline); err != nil {
 		return nil, nil, err
 	}
 	// Per-contract rows only. The compatibility triggers omit marked rows from
@@ -695,6 +723,7 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 	// possibly committed contract. Existing reconciliation/lease recovery owns it.
 	admission.notePublication()
 	var expirationTime time.Time
+	var completedAt *time.Time
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 		for _, b := range selected {
 			batch.Queue(`INSERT INTO transfer_escrow(contract_id,balance_id,balance_byte_count,redis_reserved) VALUES($1,$2,$3,true)`, admission.contractId, b.BalanceId, b.BalanceByteCount)
@@ -703,13 +732,17 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
                 SELECT clock_timestamp() AT TIME ZONE 'UTC' AS create_time
             )
             INSERT INTO transfer_contract(contract_id,source_network_id,source_id,destination_network_id,destination_id,transfer_byte_count,companion_contract_id,payer_network_id,usage_origin_is_source,create_time,priority,expiration_time,stream_id)
-            SELECT $1,$2,$3,$4,$5,$6,$7,$8,($7::uuid IS NULL),create_time,$9,date_trunc('milliseconds', create_time) + $10 * INTERVAL '1 millisecond',$11
+            SELECT $1,$2,$3,$4,$5,$6,$7,$8,COALESCE($12::boolean,$7::uuid IS NULL),create_time,$9,date_trunc('milliseconds', create_time) + $10 * INTERVAL '1 millisecond',$11
             FROM creation_clock RETURNING expiration_time`,
 			admission.contractId, sourceNetworkId, sourceId, destinationNetworkId, destinationId, granted, companionId, payerNetworkId, priority,
 			DefaultContractExpiration.Milliseconds(), streamId,
+			// a normalized same-network companion keeps its destination as its
+			// usage origin (subscription_network_escrow.go)
+			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionId),
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
-		batch.Queue(contractExtenderInsertSql, admission.contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+		completedAt = queueContractExtenderPublication(batch, admission.contractId, sourceId, destinationId, deadline)
 	})
+	requireContractPublicationDeadline(deadline, completedAt)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, admission.contractId)
 	contractHoleEventInTx(ctx, tx, admission.contractId, sourceId, destinationId, "create", expirationTime)

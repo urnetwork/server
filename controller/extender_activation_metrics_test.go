@@ -62,8 +62,13 @@ func testActivationStepHistogram(t testing.TB, metrics *extenderActivationMetric
 func TestExtenderActivationMetricsAreFixedCardinality(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	metrics := newExtenderActivationMetrics(registry)
-	connect.AssertEqual(t, testutil.CollectAndCount(metrics.activations), 33)
-	connect.AssertEqual(t, testutil.CollectAndCount(metrics.stepSeconds), 12)
+	// main's 37 and the webrtc stage's four outcomes (error, timeout,
+	// other_family, cap) by two families, and the webrtc step's three
+	// outcomes, the required path of connect/EXTENDER.md S8; and a caller that
+	// left (canceled) at each of the three probe stages by two families, and
+	// at each of the five steps
+	connect.AssertEqual(t, testutil.CollectAndCount(metrics.activations), 51)
+	connect.AssertEqual(t, testutil.CollectAndCount(metrics.stepSeconds), 20)
 	for stage, outcomes := range extenderActivationStageOutcomes {
 		for _, outcome := range outcomes {
 			for _, family := range []string{extenderActivationFamilyIpv4, extenderActivationFamilyIpv6} {
@@ -73,8 +78,16 @@ func TestExtenderActivationMetricsAreFixedCardinality(t *testing.T) {
 			}
 		}
 	}
+	for _, step := range extenderProbeStepNames {
+		for _, outcome := range extenderProbeStepOutcomes {
+			if histogram := testActivationStepHistogram(t, metrics, step, outcome); histogram.GetSampleCount() != 0 {
+				t.Fatalf("%s %s starts at %d", step, outcome, histogram.GetSampleCount())
+			}
+		}
+	}
 	// the cells above are the ones that already existed
-	connect.AssertEqual(t, testutil.CollectAndCount(metrics.activations), 33)
+	connect.AssertEqual(t, testutil.CollectAndCount(metrics.activations), 51)
+	connect.AssertEqual(t, testutil.CollectAndCount(metrics.stepSeconds), 20)
 }
 
 // One activation is counted once, where it ended, and each step it probed is
@@ -123,9 +136,14 @@ func TestExtenderActivationRefusalOutcomeByStage(t *testing.T) {
 		{stage: extenderActivationStageBudget, stageOutcome: extenderActivationOutcomeAddress, want: "address"},
 		{stage: extenderActivationStageBudget, stageOutcome: extenderActivationOutcomeProvenAddress, want: "proven_address"},
 		{stage: extenderActivationStageBudget, stageOutcome: extenderActivationOutcomeAccount, want: "account"},
+		{stage: extenderActivationStageBudget, stageOutcome: "unproven_account", want: "unproven_account"},
+		{stage: extenderActivationStageBudget, stageOutcome: extenderActivationOutcomeError, want: "error"},
 		{stage: extenderActivationStageTcp, stageOutcome: extenderProbeStepOutcomeError, want: "error"},
 		{stage: extenderActivationStageTcp, stageOutcome: extenderProbeStepOutcomeTimeout, want: "timeout"},
 		{stage: extenderActivationStageForward, stageOutcome: extenderProbeRefusalOtherFamily, want: "other_family"},
+		{stage: extenderActivationStageTcp, stageOutcome: "canceled", want: "canceled"},
+		{stage: extenderActivationStageForward, stageOutcome: "canceled", want: "canceled"},
+		{stage: extenderActivationStageWebRtc, stageOutcome: "canceled", want: "canceled"},
 		{stage: extenderActivationStageStore, want: "error"},
 	} {
 		if got := extenderActivationRefusalOutcome(c.stage, c.stageOutcome); got != c.want {
@@ -148,6 +166,32 @@ func TestExtenderActivationBudgetOutcomeNamesTheBudget(t *testing.T) {
 			if got := extenderActivationBudgetOutcome(action); got != want {
 				t.Errorf("a refusal by %s is counted as %s, want %s", action, got, want)
 			}
+		}
+	}
+}
+
+// A refusal is counted under the budget that refused, or as the error it is,
+// never under the account's for want of a better label
+// (research extender-health-2026-11-11 §1.2). A refusal by a budget the
+// activation never spends, and a budget check that failed rather than
+// refused, were both counted as budget/account, the label the account's own
+// refusals of about 96,000 posts a day are read from; each is now budget/error,
+// a series of its own.
+func TestExtenderActivationBudgetOutcomeCountsNoOtherBudgetAsTheAccount(t *testing.T) {
+	for _, action := range []string{
+		"",
+		"ping_report",
+		"extender_block_report",
+		"extender_activate_v5",
+	} {
+		if got := extenderActivationBudgetOutcome(action); got != "error" {
+			t.Errorf("a refusal by %q is counted as %s, want error", action, got)
+		}
+	}
+	outcomes := extenderActivationStageOutcomes[extenderActivationStageBudget]
+	for _, want := range []string{"error", "unproven_account"} {
+		if !slices.Contains(outcomes, want) {
+			t.Errorf("the budget stage has no %s series: %v", want, outcomes)
 		}
 	}
 }

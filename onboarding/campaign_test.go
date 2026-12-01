@@ -71,6 +71,10 @@ func TestE2(t *testing.T) {
 	if d.Action != ActionSend || d.Template != TemplateE2Widget || d.Variant != VariantNotActivated || d.NextStep != StepE3 {
 		t.Errorf("e2 not activated: %+v", d)
 	}
+	// the widget email goes to a phone whose app has the widget
+	// (TestE2WidgetEmailOnlyWhereThereIsAWidget)
+	f.Platform = "android"
+	f.WidgetBuild = true
 	f.HasConnected = true
 	d = Decide(StepE2, f)
 	if d.Action != ActionSend || d.Variant != VariantActivated {
@@ -84,9 +88,14 @@ func TestE2(t *testing.T) {
 }
 
 func TestPathA(t *testing.T) {
-	// E3a: the in-app offer's last day
+	// E3a: the in-app offer's last day (it ends within LastChanceWindow;
+	// TestE3aOnlyWhenTheOfferEndsWithin36Hours has the offer with days left)
 	f := healthy(PathA)
+	// the offer emails go only to a network that has connected
+	// (offer_gate.go; TestOfferGate has the network that never did)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
+	f.OfferEndsSoon = true
 	d := Decide(StepE3, f)
 	if d.Action != ActionSend || d.Template != TemplateE3LastChance || d.Opening != OpeningJoined || d.NextStep != StepE4 {
 		t.Errorf("e3a active: %+v", d)
@@ -131,8 +140,10 @@ func TestPathB(t *testing.T) {
 	if d.Action != ActionSend || d.Template != TemplateE4Feedback || d.Variant != VariantEngaged || d.NextStep != StepE4 {
 		t.Errorf("e3b engaged: %+v", d)
 	}
-	// E4b: issue by email when no offer exists
+	// E4b: issue by email when no offer exists, to a network that has
+	// connected (offer_gate.go; TestOfferGate has the network that never did)
 	f = healthy(PathB)
+	f.HasConnected = true
 	d = Decide(StepE4, f)
 	if d.Action != ActionSend || d.Template != TemplateE4bOffer || !d.IssueOffer || d.NextStep != StepE5 {
 		t.Errorf("e4b: %+v", d)
@@ -143,9 +154,12 @@ func TestPathB(t *testing.T) {
 			t.Errorf("e4b with offer %q: %+v", state, d)
 		}
 	}
-	// E5b: the emailed offer's last day
+	// E5b: the emailed offer's last day (it ends within LastChanceWindow;
+	// TestE5bOnlyWhenTheOfferEndsWithin36Hours has the offer with days left)
 	f = healthy(PathB)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
+	f.OfferEndsSoon = true
 	d = Decide(StepE5, f)
 	if d.Action != ActionSend || d.Template != TemplateE3LastChance || d.Opening != OpeningLastNote || d.NextStep != "" {
 		t.Errorf("e5b: %+v", d)
@@ -163,6 +177,7 @@ func TestPathB(t *testing.T) {
 	}
 	// an empty path is path B
 	f = healthy("")
+	f.HasConnected = true
 	if d := Decide(StepE4, f); !d.IssueOffer {
 		t.Errorf("empty path must behave as B: %+v", d)
 	}
@@ -174,20 +189,26 @@ func TestPathB(t *testing.T) {
 // rest of the sequence is untouched.
 func TestOfferStepsStandDownWithoutAnEmailOffer(t *testing.T) {
 	f := healthy(PathA)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
+	f.OfferEndsSoon = true
 	f.NoOfferEmail = true
 	if d := Decide(StepE3, f); d.Action != ActionSkip || d.NextStep != StepE4 {
 		t.Errorf("e3a without an email offer: %+v", d)
 	}
 	f = healthy(PathB)
+	// connected, so the offer gate (offer_gate.go) is not what stands them down
+	f.HasConnected = true
 	f.NoOfferEmail = true
 	if d := Decide(StepE4, f); d.Action != ActionSkip || d.IssueOffer || d.NextStep != StepE5 {
 		t.Errorf("e4b without an email offer: %+v", d)
 	}
 	f.OfferState = OfferStateActive
+	f.OfferEndsSoon = true
 	if d := Decide(StepE5, f); d.Action != ActionSkip {
 		t.Errorf("e5b without an email offer: %+v", d)
 	}
+	f.HasConnected = false
 	if d := Decide(StepE1, f); d.Action != ActionSend {
 		t.Errorf("e1 must still go: %+v", d)
 	}
@@ -358,11 +379,17 @@ func TestFormatting(t *testing.T) {
 	if FormatUsd(29.99) != "$29.99" || FormatUsd(4) != "$4" || FormatUsd(39.999) != "$40" || FormatUsd(0.5) != "$0.50" {
 		t.Errorf("usd: %s %s %s %s", FormatUsd(29.99), FormatUsd(4), FormatUsd(39.999), FormatUsd(0.5))
 	}
-	if FormatCount(4812) != "4,812" || FormatCount(999) != "999" || FormatCount(1234567) != "1,234,567" || FormatCount(0) != "0" {
+	// counts group as the template's locale does (TestCountGroupingFollowsTheLocale);
+	// these are English, and "" is English
+	if FormatCount(4812, "en") != "4,812" || FormatCount(999, "en") != "999" || FormatCount(1234567, "en") != "1,234,567" || FormatCount(0, "en") != "0" || FormatCount(4812, "") != "4,812" {
 		t.Error("count grouping")
 	}
-	if FormatGb(30) != "30 GB" || FormatGb(2.5) != "2.5 GB" {
-		t.Error("gb")
+	if FormatCount(4812, "de") != "4.812" || FormatCount(4812, "fr") != "4\u00a0812" || FormatCount(4812, "ar") != "4,812" || FormatCount(4812, "!!") != "4,812" {
+		t.Errorf("count grouping by locale: %q %q %q %q", FormatCount(4812, "de"), FormatCount(4812, "fr"), FormatCount(4812, "ar"), FormatCount(4812, "!!"))
+	}
+	// the free grant is 30 GiB (pro.yml free.data: 30gib), not 30 GB
+	if FormatGb(30) != "30 GiB" || FormatGb(2.5) != "2.5 GiB" {
+		t.Error("gib")
 	}
 	la, _ := time.LoadLocation("America/Los_Angeles")
 	at := time.Date(2026, 9, 14, 22, 5, 0, 0, time.UTC)
@@ -386,13 +413,16 @@ func TestParamsMatchManifests(t *testing.T) {
 	base := ParamsInput{
 		// an iPhone: the App Store bills it (the direct branch is TestOfferParamsStoreBilled's)
 		Platform: "iPhone", StoreBilled: true, DailyDataGb: 30, DaysActive: 3, ConnectDays: 2, ProvidersOnline: 4812, CountriesOnline: 91,
-		OfferExpiresAt: &expires, OfferPriceUsd: 29.99, RegularYearUsd: 39.99, TrialDays: 14,
-		Location: time.UTC, Now: expires.Add(-4 * 24 * time.Hour), Token: "tok", SiteUrl: "https://ur.io", CompanyLine: "co",
+		OfferExpiresAt: &expires, OfferPriceUsd: 29.99, RegularYearUsd: 39.99,
+		Location: time.UTC, Token: "tok", SiteUrl: "https://ur.io", CompanyLine: "co",
+		// the desktop email's browser branch (TestE2DesktopParams has the app's)
+		Browser: true,
 	}
 	for _, tv := range [][2]string{
 		{TemplateE1Connect, VariantDefault}, {TemplateE2Widget, VariantActivated}, {TemplateE2Widget, VariantNotActivated},
+		{TemplateE2Widget, VariantDesktop},
 		{TemplateE3LastChance, VariantDefault}, {TemplateE4Feedback, VariantEngaged}, {TemplateE4Feedback, VariantNotActivated},
-		{TemplateE4bOffer, VariantDefault},
+		{TemplateE4bOffer, VariantDefault}, {TemplateE4bSetupHelp, VariantDefault},
 	} {
 		data, err := os.ReadFile(filepath.Join(root, tv[0], tv[1], "manifest.json"))
 		if err != nil {
@@ -420,7 +450,11 @@ func TestParamsMatchManifests(t *testing.T) {
 			t.Errorf("%s/%s params %v, manifest %v", tv[0], tv[1], gotKeys, wantKeys)
 		}
 		for k, v := range got {
-			if v == "" && k != "offer_expires_at" {
+			// crypto_line is a flag that is always "" in the store branch this
+			// base input takes (TestOfferParamsCryptoLine has its values)
+			// update is a flag that is "" for an app that is up to date
+			// (TestSetupHelpParams has its values)
+			if v == "" && k != "offer_expires_at" && k != "crypto_line" && k != "update" {
 				t.Errorf("%s/%s %s is empty", tv[0], tv[1], k)
 			}
 		}
@@ -435,7 +469,7 @@ func TestParamsMatchManifests(t *testing.T) {
 		t.Errorf("reason url / floor: %v", p)
 	}
 	p = BuildParams(ParamsInput{Template: TemplateE1Connect, Token: "T", SiteUrl: "https://ur.io", DailyDataGb: 30})
-	if p["cta_url"] != "https://ur.io/o/connect?t=T" || p["daily_data_gb"] != "30 GB" || p["offer_expires_at"] != "" {
+	if p["cta_url"] != "https://ur.io/o/connect?t=T" || p["daily_data_gb"] != "30 GiB" || p["offer_expires_at"] != "" {
 		t.Errorf("e1 params: %v", p)
 	}
 	if StepLandingSlug(TemplateE3LastChance) != "offer" || StepLandingSlug(TemplateE2Widget) != "widgets" {
@@ -488,19 +522,20 @@ func TestConnectDaysNeverExceedDaysActive(t *testing.T) {
 // direct (Stripe) platforms keep the amount.
 func TestOfferParamsStoreBilled(t *testing.T) {
 	expires := time.Date(2026, 9, 14, 22, 5, 0, 0, time.UTC)
+	// an app of unknown distribution, as every app was before it reported one
 	for _, platform := range []string{"ios", "macos", "android"} {
-		if !StoreBilledPlatform(platform) {
+		if !StoreBilledPlatform(platform, "") {
 			t.Fatalf("%s is store billed", platform)
 		}
 	}
 	for _, platform := range []string{"web", "windows", "linux", ""} {
-		if StoreBilledPlatform(platform) {
+		if StoreBilledPlatform(platform, "") {
 			t.Fatalf("%s is billed directly", platform)
 		}
 	}
 	for _, template := range []string{TemplateE3LastChance, TemplateE4bOffer} {
-		in := ParamsInput{Template: template, Variant: VariantDefault, OfferExpiresAt: &expires, OfferPriceUsd: 30, RegularYearUsd: 40, TrialDays: 14,
-			Location: time.UTC, Now: expires.Add(-24 * time.Hour), Token: "tok", SiteUrl: "https://ur.io"}
+		in := ParamsInput{Template: template, Variant: VariantDefault, OfferExpiresAt: &expires, OfferPriceUsd: 30, RegularYearUsd: 40,
+			Location: time.UTC, Token: "tok", SiteUrl: "https://ur.io"}
 		if got := BuildParams(in)["store_billed"]; got != "" {
 			t.Fatalf("%s: direct billing has store_billed %q", template, got)
 		}

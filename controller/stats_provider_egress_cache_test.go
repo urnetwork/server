@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/urnetwork/server/model"
 )
 
@@ -147,6 +148,21 @@ func statsProviderEgressTestCounts() *model.ProviderEgressCounts {
 	for _, outcome := range model.ProviderModernOutcomes {
 		counts.ModernOnlineCounts[outcome] = 0
 	}
+	counts.CapabilityCounts = map[string]map[string]map[string]int64{}
+	counts.PostQuantumCounts = map[string]map[string]int64{}
+	for _, bucket := range model.ProviderEgressBuckets {
+		counts.CapabilityCounts[bucket] = map[string]map[string]int64{}
+		for _, ip := range model.ProviderEgressCapabilityIps {
+			counts.CapabilityCounts[bucket][ip] = map[string]int64{}
+			for _, protocol := range model.ProviderEgressCapabilityProtocols {
+				counts.CapabilityCounts[bucket][ip][protocol] = 0
+			}
+		}
+		counts.PostQuantumCounts[bucket] = map[string]int64{}
+		for _, signal := range model.ProviderPostQuantumSignals {
+			counts.PostQuantumCounts[bucket][signal] = 0
+		}
+	}
 	return counts
 }
 
@@ -167,7 +183,43 @@ func statsProviderEgressTestWire(t testing.TB, counts *model.ProviderEgressCount
 	return value
 }
 
+// Checks the deltas of every fixed outcome, including those expected to stay
+// zero. Taking a fresh baseline avoids resetting shared metrics between tests.
+func statsProviderEgressCheckOutcomes(t *testing.T) func(map[string]int) {
+	t.Helper()
+	baseline := map[string]int{}
+	for _, outcome := range []string{"other_refusal", "fresh_read", "follower_busy", "fill_failed", "published_acknowledged", "publication_refused", "publication_unknown", "fresh_read_after_publish"} {
+		baseline[outcome] = int(testutil.ToFloat64(statsProviderEgressCacheOutcomes.WithLabelValues(outcome)))
+	}
+	return func(want map[string]int) {
+		t.Helper()
+		for outcome, before := range baseline {
+			after := int(testutil.ToFloat64(statsProviderEgressCacheOutcomes.WithLabelValues(outcome)))
+			if delta := after - before; delta != want[outcome] {
+				t.Errorf("outcome %s increased by %d, want %d", outcome, delta, want[outcome])
+			}
+			baseline[outcome] = after
+		}
+	}
+}
+
+// An explicit token mismatch and an absent readback establish refusal to
+// publish the old owner's value.
+func TestStatsProviderEgressCachePublicationRefused(t *testing.T) {
+	check := statsProviderEgressCheckOutcomes(t)
+	store := newStatsProviderEgressTestStore()
+	cache := statsProviderEgressTestCache(store, func(context.Context) (*model.ProviderEgressCounts, error) {
+		store.put(statsProviderEgressKeys("policy").fill, "synthetic-replacement", statsProviderEgressLeaseTTL)
+		return statsProviderEgressTestCounts(), nil
+	})
+	if snapshot, err := cache.get(t.Context(), "policy"); snapshot != nil || err != errStatsProviderEgressUnavailable {
+		t.Fatalf("replaced owner reported a successful lookup: %v", err)
+	}
+	check(map[string]int{"publication_refused": 1})
+}
+
 func TestStatsProviderEgressCacheEightCollectors(t *testing.T) {
+	check := statsProviderEgressCheckOutcomes(t)
 	store := newStatsProviderEgressTestStore()
 	started, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -219,6 +271,7 @@ func TestStatsProviderEgressCacheEightCollectors(t *testing.T) {
 	if fills.Load() != 1 {
 		t.Fatalf("eight collectors began %d fills", fills.Load())
 	}
+	check(map[string]int{"follower_busy": 7})
 	releaseOnce.Do(func() { close(release) })
 	var first result
 	select {
@@ -238,6 +291,7 @@ func TestStatsProviderEgressCacheEightCollectors(t *testing.T) {
 		}
 		sinks[index] = snapshot
 	}
+	check(map[string]int{"published_acknowledged": 1, "fresh_read": 8})
 	sinks[0].Counts.ReasonCounts[model.ProviderExcludedTls] = 100
 	if sinks[1].Counts.ReasonCounts[model.ProviderExcludedTls] != 0 || fills.Load() != 1 {
 		t.Fatal("readers shared mutable maps or re-executed the query")
@@ -277,6 +331,8 @@ func TestStatsProviderEgressCacheRedisFaults(t *testing.T) {
 	for _, scenario := range []string{"get", "acquire", "acquire_lost_reply", "publish", "publish_lost_reply"} {
 		t.Run(scenario, func(t *testing.T) {
 			store := newStatsProviderEgressTestStore()
+			check := statsProviderEgressCheckOutcomes(t)
+			wantOutcome := "other_refusal"
 			privateErr := errors.New("untrusted backend detail")
 			wantSuccess, wantFills := false, 0
 			switch scenario {
@@ -285,10 +341,13 @@ func TestStatsProviderEgressCacheRedisFaults(t *testing.T) {
 			case "acquire":
 				store.acquireErr = privateErr
 			case "acquire_lost_reply":
+				wantOutcome = "published_acknowledged"
 				store.acquireErr, store.acquireApplied, wantSuccess, wantFills = privateErr, true, true, 1
 			case "publish":
+				wantOutcome = "publication_unknown"
 				store.publishErr, wantFills = privateErr, 1
 			case "publish_lost_reply":
+				wantOutcome = "fresh_read_after_publish"
 				store.publishErr, store.publishApplied, wantSuccess, wantFills = privateErr, true, true, 1
 			}
 			fills := 0
@@ -304,6 +363,7 @@ func TestStatsProviderEgressCacheRedisFaults(t *testing.T) {
 			} else if snapshot != nil || err != errStatsProviderEgressUnavailable {
 				t.Fatalf("Redis fault became a result or leaked its error: %v", err)
 			}
+			check(map[string]int{wantOutcome: 1})
 			if fills != wantFills {
 				t.Fatalf("fills=%d, want %d", fills, wantFills)
 			}
@@ -320,6 +380,7 @@ func TestStatsProviderEgressCacheFailedFillRetainsFence(t *testing.T) {
 	for _, scenario := range []string{"error", "panic", "nil", "cancel", "late"} {
 		t.Run(scenario, func(t *testing.T) {
 			store := newStatsProviderEgressTestStore()
+			check := statsProviderEgressCheckOutcomes(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			fills := 0
@@ -352,6 +413,7 @@ func TestStatsProviderEgressCacheFailedFillRetainsFence(t *testing.T) {
 			if snapshot, err := cache.get(t.Context(), "policy"); snapshot != nil || err != errStatsProviderEgressBusy || fills != 1 {
 				t.Fatal("failed fill lost its retry fence")
 			}
+			check(map[string]int{"fill_failed": 1, "follower_busy": 1})
 		})
 	}
 }
@@ -464,7 +526,7 @@ func TestStatsProviderEgressCacheCanceledReadAndEmptyPolicy(t *testing.T) {
 func TestStatsProviderEgressCacheWireValidation(t *testing.T) {
 	store := newStatsProviderEgressTestStore()
 	valid := statsProviderEgressTestWire(t, statsProviderEgressTestCounts(), store.now(), store.now())
-	for _, scenario := range []string{"extra", "version", "null_counts", "null_index", "unknown_bucket", "unknown_reason", "negative", "leading_zero", "index_bound", "max_index", "future", "reversed", "long_fill", "null_shadow", "online_shadow", "missing_shadow_bucket", "unknown_outcome", "missing_outcome", "negative_shadow"} {
+	for _, scenario := range []string{"extra", "version", "null_counts", "null_index", "unknown_bucket", "unknown_reason", "negative", "leading_zero", "index_bound", "max_index", "future", "reversed", "long_fill", "null_shadow", "online_shadow", "missing_shadow_bucket", "unknown_outcome", "missing_outcome", "negative_shadow", "null_capability", "missing_capability_bucket", "unknown_capability_ip", "missing_capability_protocol", "negative_capability", "null_post_quantum", "missing_post_quantum_bucket", "unknown_signal", "missing_signal", "negative_post_quantum"} {
 		t.Run(scenario, func(t *testing.T) {
 			var wire map[string]any
 			if err := json.Unmarshal([]byte(valid), &wire); err != nil {
@@ -512,6 +574,26 @@ func TestStatsProviderEgressCacheWireValidation(t *testing.T) {
 				delete(shadow[model.RankModeSpeed].(map[string]any), model.ProviderModernOutcomeStaleEvidence)
 			case "negative_shadow":
 				shadow[model.RankModeQuality].(map[string]any)[model.ProviderModernOutcomeModern] = -1
+			case "null_capability":
+				counts["k"] = nil
+			case "missing_capability_bucket":
+				delete(counts["k"].(map[string]any), model.ProviderEgressBucketOnline)
+			case "unknown_capability_ip":
+				counts["k"].(map[string]any)[model.RankModeQuality].(map[string]any)["ipv6"] = map[string]any{}
+			case "missing_capability_protocol":
+				delete(counts["k"].(map[string]any)[model.RankModeSpeed].(map[string]any)[model.ProviderCapabilityIpIpv4].(map[string]any), model.ProviderCapabilityProtocolTcp)
+			case "negative_capability":
+				counts["k"].(map[string]any)[model.RankModeQuality].(map[string]any)[model.ProviderCapabilityIpDualstack].(map[string]any)[model.ProviderCapabilityProtocolDualproto] = -1
+			case "null_post_quantum":
+				counts["q"] = nil
+			case "missing_post_quantum_bucket":
+				delete(counts["q"].(map[string]any), model.RankModeSpeed)
+			case "unknown_signal":
+				counts["q"].(map[string]any)[model.RankModeQuality].(map[string]any)["untrusted"] = 0
+			case "missing_signal":
+				delete(counts["q"].(map[string]any)[model.ProviderEgressBucketOnline].(map[string]any), model.ProviderPostQuantumSignalNone)
+			case "negative_post_quantum":
+				counts["q"].(map[string]any)[model.RankModeQuality].(map[string]any)[model.ProviderPostQuantumSignalPositive] = -1
 			}
 			encoded, err := json.Marshal(wire)
 			if err != nil {
@@ -640,5 +722,37 @@ func TestStatsProviderEgressCacheCarriesTheModernOnlineCounts(t *testing.T) {
 	counts.ModernOnlineCounts = nil
 	if validStatsProviderEgressCounts(counts) {
 		t.Fatal("a snapshot without the online modern counts is valid")
+	}
+}
+
+// The classified decision's capability and post-quantum counts are part of a
+// complete schema 8 snapshot (FP2-PROTOCOL.md §8.1): every bucket, label pair
+// and signal round-trips, zero included, and a snapshot without them, as a
+// schema 7 one is, is incomplete.
+func TestStatsProviderEgressCacheCarriesTheCapabilityAndPostQuantumCounts(t *testing.T) {
+	store := newStatsProviderEgressTestStore()
+	counts := statsProviderEgressTestCounts()
+	counts.CapabilityCounts[model.RankModeSpeed][model.ProviderCapabilityIpIpv4][model.ProviderCapabilityProtocolTcp] = 20657
+	counts.CapabilityCounts[model.ProviderEgressBucketOnline][model.ProviderCapabilityIpDualstack][model.ProviderCapabilityProtocolTcp] = 14
+	counts.PostQuantumCounts[model.RankModeQuality][model.ProviderPostQuantumSignalPositive] = 84
+	counts.PostQuantumCounts[model.ProviderEgressBucketOnline][model.ProviderPostQuantumSignalNone] = 5714
+	if !validStatsProviderEgressCounts(counts) {
+		t.Fatal("a snapshot with the capability and post-quantum counts is not valid")
+	}
+	value := statsProviderEgressTestWire(t, counts, store.now(), store.now())
+	decoded, fresh, err := decodeStatsProviderEgressSnapshot(value, store.now())
+	if err != nil || !fresh || !reflect.DeepEqual(decoded.Counts, counts) {
+		t.Fatalf("the capability and post-quantum counts did not round-trip: %v", err)
+	}
+
+	withoutCapability := statsProviderEgressTestCounts()
+	withoutCapability.CapabilityCounts = nil
+	if validStatsProviderEgressCounts(withoutCapability) {
+		t.Fatal("a snapshot without the capability counts is valid")
+	}
+	withoutPostQuantum := statsProviderEgressTestCounts()
+	withoutPostQuantum.PostQuantumCounts = nil
+	if validStatsProviderEgressCounts(withoutPostQuantum) {
+		t.Fatal("a snapshot without the post-quantum counts is valid")
 	}
 }

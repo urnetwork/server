@@ -8,11 +8,23 @@
 // It never deletes a row: weeks leave PostgreSQL only through the server's
 // drop fence, under the export control (server/db_provider_usage_archive_export.go).
 //
-//	usagearchivectl export --pg=<yml> --dir=<dir> [--floor=<date>] [--max-weeks=<n>] [--week=<date>] [--register] [--location=<where>] [--threads=<n>] [--plan]
+// The review commands export, in the same format, the contracts that payments
+// under attribution review paid, and then clear those payments' review flag,
+// so the contract horizon reaper deletes the contracts (usagearchive
+// review.go). The clear is the one write to a table other than the export
+// ledger: the payments' rows, guarded by their values and by a verified
+// export, behind a --commit with the plan's digest.
+//
+// An export reads each week in batches of rows, each in a snapshot of its own
+// that PostgreSQL ends within minutes, pauses while Main reads slowly, and
+// starts no batch past --max-duration (usagearchive/export_batch.go).
+//
+//	usagearchivectl export --pg=<yml> --dir=<dir> [--floor=<date>|rolling] [--max-weeks=<n>] [--max-duration=<d>] [--week=<date>] [--register] [--location=<where>] [--threads=<n>] [--plan]
 //	usagearchivectl verify --dir=<dir> [--manifest=<path>]
 //	usagearchivectl register --pg=<yml> --location=<where> <manifest>...
 //	usagearchivectl restore --pg=<yml> --manifest=<path> --table=<name>
 //	usagearchivectl status --pg=<yml> [--dir=<dir>]
+//	usagearchivectl review plan|export|verify|status|clear|restore-flag ...
 package main
 
 import (
@@ -42,6 +54,7 @@ const usage = `usagearchivectl: export, verify, register and restore weeks of st
   register  record verified exports in the ledger (after its migration is applied)
   restore   load one export into a new table and check it against its manifest
   status    the week leaves, their rows now, and their newest exports
+  review    export the contracts of payments under attribution review, then clear the review
 
 Run "usagearchivectl <command> -h" for a command's flags.
 `
@@ -51,10 +64,22 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// a hangup, such as a dropped ssh session, stops a run at its batch
+	// boundary as an interrupt does
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	var err error
 	switch os.Args[1] {
+	case "review":
+		err = runReview(ctx, os.Args[2:])
+		var exit *reviewExit
+		if errors.As(err, &exit) {
+			if exit.err != nil {
+				fmt.Fprintf(os.Stderr, "usagearchivectl review: %s\n", exit.err)
+			}
+			stop()
+			os.Exit(exit.code)
+		}
 	case "export":
 		err = runExport(ctx, os.Args[2:])
 	case "verify":
@@ -83,9 +108,21 @@ type pgResource struct {
 	Db        string `yaml:"db"`
 }
 
+type pgxConn = pgx.Conn
+
 // Connects with the resource at path. The password goes into the config, never
 // into a string that is printed.
 func connect(ctx context.Context, path string) (*pgx.Conn, error) {
+	return connectWith(ctx, path, false)
+}
+
+// Connects with the resource at path in a session whose transactions are read
+// only, so PostgreSQL refuses any write on its path.
+func connectReadOnly(ctx context.Context, path string) (*pgx.Conn, error) {
+	return connectWith(ctx, path, true)
+}
+
+func connectWith(ctx context.Context, path string, readOnly bool) (*pgx.Conn, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -107,7 +144,32 @@ func connect(ctx context.Context, path string) (*pgx.Conn, error) {
 	}
 	config.User = resource.User
 	config.Password = resource.Password
+	if readOnly {
+		config.RuntimeParams["default_transaction_read_only"] = "on"
+	}
 	return pgx.ConnectConfig(ctx, config)
+}
+
+// Bounds every statement and transaction of the session as an export batch's
+// are (usagearchive.ExportBatchSettings), so no read outside a batch holds a
+// snapshot longer than a batch may either.
+func boundSession(ctx context.Context, conn *pgx.Conn, settings *usagearchive.ExportBatchSettings) error {
+	for _, statement := range boundSessionSql(settings) {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func boundSessionSql(settings *usagearchive.ExportBatchSettings) []string {
+	return []string{
+		fmt.Sprintf(`SET statement_timeout = %d`, settings.StatementTimeout.Milliseconds()),
+		fmt.Sprintf(`SET lock_timeout = %d`, settings.LockTimeout.Milliseconds()),
+		fmt.Sprintf(`SET idle_in_transaction_session_timeout = %d`, settings.IdleTimeout.Milliseconds()),
+		// a server before PostgreSQL 17 has no transaction_timeout
+		fmt.Sprintf(`SELECT set_config('transaction_timeout', '%d', false) WHERE current_setting('transaction_timeout', true) IS NOT NULL`, settings.TransactionTimeout.Milliseconds()),
+	}
 }
 
 // One run at a time per directory.
@@ -135,7 +197,7 @@ func runExport(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("export", flag.ContinueOnError)
 	pgPath := flags.String("pg", "/srv/warp/main/vault/pg_maintenance.yml", "the PostgreSQL resource")
 	dir := flags.String("dir", "", "where the copies go")
-	floor := flags.String("floor", usagearchive.DefaultCloseTimeFloor.Format(time.DateOnly), "the close time floor: only weeks that end by it and whose rows all closed before it are exported (never later than 70 days ago)")
+	floor := flags.String("floor", usagearchive.DefaultCloseTimeFloor.Format(time.DateOnly), fmt.Sprintf("the close time floor, YYYY-MM-DD or rolling for none: only weeks that end by it and whose rows all closed before it are exported (never later than %d days ago)", int64(usagearchive.MinCloseAge/(24*time.Hour))))
 	maxWeeks := flags.Int("max-weeks", 4, "weeks exported at most in this run")
 	var weeks weekList
 	flags.Var(&weeks, "week", "export only this week (its Monday, YYYY-MM-DD); repeatable")
@@ -146,15 +208,20 @@ func runExport(ctx context.Context, args []string) error {
 	freePath := flags.String("free-path", "", "the filesystem whose free space --min-free-bytes guards (default --dir)")
 	requireMountpoint := flags.Bool("require-mountpoint", false, "refuse to run unless --dir is a mount point of its own, such as a dataset that must be mounted")
 	plan := flags.Bool("plan", false, "print what would be exported and export nothing")
+	maxDuration := flags.Duration("max-duration", 3*time.Hour, "the run starts no week and no batch after this long; a week it stops inside leaves no file and waits for the next run")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *dir == "" {
 		return errors.New("--dir is required")
 	}
-	floorTime, err := time.Parse(time.DateOnly, *floor)
+	if *maxDuration <= 0 {
+		return errors.New("--max-duration must be positive")
+	}
+	deadline := time.Now().Add(*maxDuration)
+	floorTime, effectiveFloor, err := exportFloor(*floor, time.Now())
 	if err != nil {
-		return fmt.Errorf("--floor: %w", err)
+		return err
 	}
 	host, _ := os.Hostname()
 	if *location == "" {
@@ -178,8 +245,12 @@ func runExport(ctx context.Context, args []string) error {
 		return err
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
+	// the statements outside the batches (the weeks' checks, the ledger's
+	// rows) are bounded as a batch's are
+	if err := boundSession(ctx, conn, usagearchive.DefaultExportBatchSettings()); err != nil {
+		return err
+	}
 
-	effectiveFloor := usagearchive.EffectiveCloseTimeFloor(floorTime, time.Now())
 	leaves, err := usagearchive.ListWeekLeaves(ctx, conn)
 	if err != nil {
 		return err
@@ -192,7 +263,7 @@ func runExport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("floor %s (effective %s), %d week leaves, ledger present: %t\n", floorTime.Format(time.DateOnly), effectiveFloor.Format(time.RFC3339), len(leaves), ledgerExists)
+	fmt.Printf("floor %s (effective %s), %d week leaves, ledger present: %t, no batch after %s\n", usagearchive.FormatCloseTimeFloor(floorTime), effectiveFloor.Format(time.RFC3339), len(leaves), ledgerExists, deadline.UTC().Format(time.RFC3339))
 	if *register && ledgerExists {
 		// copies verified before the ledger existed, or whose registration
 		// failed, are recorded now; each is read back once more first
@@ -225,6 +296,10 @@ func runExport(ctx context.Context, args []string) error {
 			fmt.Printf("%s: left for the next run (--max-weeks %d)\n", leaf.Leaf, *maxWeeks)
 			continue
 		}
+		if !time.Now().Before(deadline) {
+			fmt.Printf("%s: left for the next run (--max-duration %s)\n", leaf.Leaf, *maxDuration)
+			continue
+		}
 		if free, err := freeBytes(*freePath); err != nil {
 			return err
 		} else if free < *minFree {
@@ -236,7 +311,19 @@ func runExport(ctx context.Context, args []string) error {
 			continue
 		}
 		start := time.Now()
-		manifest, err := usagearchive.ExportWeek(ctx, conn, leaf, &usagearchive.ExportSettings{Dir: *dir, Host: host, Concurrency: *threads})
+		fmt.Printf("%s: exporting (%s) in batches, each in its own snapshot\n", leaf.Leaf, reason)
+		manifest, err := usagearchive.ExportWeek(ctx, conn, leaf, &usagearchive.ExportSettings{
+			Dir:         *dir,
+			Host:        host,
+			Concurrency: *threads,
+			Deadline:    deadline,
+			Logf: func(format string, args ...any) {
+				fmt.Printf(format, args...)
+			},
+		})
+		if errors.Is(err, usagearchive.ErrExportDeadline) {
+			return fmt.Errorf("stopped at --max-duration %s, %s into %s: %w; it left no file, and the week waits for the next run", *maxDuration, time.Since(start).Round(time.Second), leaf.Leaf, err)
+		}
 		if err != nil {
 			return err
 		}
@@ -253,6 +340,23 @@ func runExport(ctx context.Context, args []string) error {
 		}
 	}
 	return nil
+}
+
+// The --floor an export runs under, and the floor in force at now: a date,
+// or rolling, which names none, so the floor in force is
+// usagearchive.MinCloseAge before now. An export only copies; the server's
+// drop holds the floor behind SN epochs not yet recorded on its own.
+func exportFloor(value string, now time.Time) (floor time.Time, effective time.Time, returnErr error) {
+	if value != usagearchive.RollingCloseTimeFloorValue {
+		if _, err := time.Parse(time.DateOnly, value); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("--floor must be YYYY-MM-DD or %s, not %q", usagearchive.RollingCloseTimeFloorValue, value)
+		}
+	}
+	floor, err := usagearchive.ParseCloseTimeFloor(value)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("--floor: %w", err)
+	}
+	return floor, usagearchive.EffectiveCloseTimeFloor(floor, now), nil
 }
 
 func containsString(values []string, value string) bool {

@@ -43,6 +43,11 @@ type proxyClientNotification struct {
 	// reads the proxy client changes (a fixture in tests)
 	getProxyClientsSince func(ctx context.Context, proxyHost string, block string, changeId int64) (map[server.Id]*model.ProxyClient, int64, error)
 
+	// the hosts whose WireGuard clients this host also serves (proxy_alias_hosts.go)
+	aliasHosts []string
+	// reads an alias host's WireGuard clients of a block (a fixture in tests)
+	getProxyWgClients func(ctx context.Context, proxyHost string, block string) (map[server.Id]*model.ProxyClient, error)
+
 	proxyClientsCallbacks *connect.CallbackList[ProxyClientsFunction]
 	fullSyncCallbacks     *connect.CallbackList[ProxyClientsFullSyncFunction]
 
@@ -57,7 +62,14 @@ type proxyClientNotification struct {
 }
 
 func NewProxyClientNotification(ctx context.Context, settings *ProxySettings) *proxyClientNotification {
-	return newProxyClientNotification(ctx, settings, server.DefaultRedisShardSubscriptionSource(), model.GetProxyClientsSince)
+	return newProxyClientNotificationWithAliasHosts(
+		ctx,
+		settings,
+		server.DefaultRedisShardSubscriptionSource(),
+		model.GetProxyClientsSince,
+		hostProxyAliasHosts(),
+		model.GetActiveProxyWgClients,
+	)
 }
 
 // The subscription source and the change reader are parameters so tests can
@@ -68,6 +80,19 @@ func newProxyClientNotification(
 	subscriptionSource *server.RedisShardSubscriptionSource,
 	getProxyClientsSince func(ctx context.Context, proxyHost string, block string, changeId int64) (map[server.Id]*model.ProxyClient, int64, error),
 ) *proxyClientNotification {
+	return newProxyClientNotificationWithAliasHosts(ctx, settings, subscriptionSource, getProxyClientsSince, nil, nil)
+}
+
+// As newProxyClientNotification, also serving the WireGuard clients of the
+// alias hosts, which getProxyWgClients reads.
+func newProxyClientNotificationWithAliasHosts(
+	ctx context.Context,
+	settings *ProxySettings,
+	subscriptionSource *server.RedisShardSubscriptionSource,
+	getProxyClientsSince func(ctx context.Context, proxyHost string, block string, changeId int64) (map[server.Id]*model.ProxyClient, int64, error),
+	aliasHosts []string,
+	getProxyWgClients func(ctx context.Context, proxyHost string, block string) (map[server.Id]*model.ProxyClient, error),
+) *proxyClientNotification {
 	cancelCtx, cancel := context.WithCancel(ctx)
 	p := &proxyClientNotification{
 		ctx:                   cancelCtx,
@@ -75,6 +100,8 @@ func newProxyClientNotification(
 		settings:              settings,
 		subscriptionSource:    subscriptionSource,
 		getProxyClientsSince:  getProxyClientsSince,
+		aliasHosts:            slices.Clone(aliasHosts),
+		getProxyWgClients:     getProxyWgClients,
 		proxyClientsCallbacks: connect.NewCallbackList[ProxyClientsFunction](),
 		fullSyncCallbacks:     connect.NewCallbackList[ProxyClientsFullSyncFunction](),
 		initialSyncNotify:     make(chan struct{}),
@@ -108,25 +135,28 @@ func (self *proxyClientNotification) initialSyncWatchDone() {
 func (self *proxyClientNotification) run() {
 	defer self.cancel()
 
-	proxyHost := server.RequireHost()
 	block := server.RequireBlock()
-
-	hosts := []string{proxyHost}
-
-	if DebugWatchFqHost && !strings.Contains(proxyHost, ".") {
-		fqProxyHost := fmt.Sprintf("%s.%s", proxyHost, server.RequireDomain())
-		hosts = append(hosts, fqProxyHost)
-	}
+	hosts := proxyOwnHosts()
+	aliasHosts := self.watchedAliasHosts(hosts)
 
 	// register every watch with the initial-sync gate BEFORE starting any of
 	// them, so a fast first watch cannot close the gate while another watch
-	// has yet to register
+	// has yet to register. An alias host's load is one more watch: the gate
+	// waits for its clients as for the host's own.
 	for range hosts {
+		self.addInitialSyncWatch()
+	}
+	for range aliasHosts {
 		self.addInitialSyncWatch()
 	}
 	for _, host := range hosts {
 		go server.HandleError(func() {
 			self.watch(host, block)
+		})
+	}
+	for _, aliasHost := range aliasHosts {
+		go server.HandleError(func() {
+			self.loadAliasHost(aliasHost, block)
 		})
 	}
 
@@ -139,14 +169,85 @@ func (self *proxyClientNotification) run() {
 	}
 }
 
+// The names this host's proxy_client rows carry: its host name and, for a
+// name without a domain, its fully qualified name (DebugWatchFqHost).
+func proxyOwnHosts() []string {
+	proxyHost := server.RequireHost()
+
+	hosts := []string{proxyHost}
+
+	if DebugWatchFqHost && !strings.Contains(proxyHost, ".") {
+		fqProxyHost := fmt.Sprintf("%s.%s", proxyHost, server.RequireDomain())
+		hosts = append(hosts, fqProxyHost)
+	}
+	return hosts
+}
+
+// The alias hosts this notification serves next to the host's own names: none
+// without a reader of their clients.
+func (self *proxyClientNotification) watchedAliasHosts(hosts []string) []string {
+	if self.getProxyWgClients == nil {
+		return nil
+	}
+	return servedAliasHosts(self.aliasHosts, hosts)
+}
+
+// Delivers an alias host's WireGuard clients of the block once, when the
+// process starts. An alias takes no new proxy clients, so it has no change
+// stream to poll: the reconcile reads its set again with the host's own, and a
+// removed client's peer goes there. A failed read or delivery is retried each
+// notification timeout, and until one succeeds the initial sync holds.
+func (self *proxyClientNotification) loadAliasHost(aliasHost string, block string) {
+	for {
+		proxyClients, err := self.readProxyWgClients(aliasHost, block)
+		if err != nil {
+			glog.Infof("[proxy]alias %s err=%s\n", aliasHost, err)
+		} else if len(proxyClients) == 0 {
+			glog.Infof("[proxy]alias %s has no wg proxy clients in %s\n", aliasHost, block)
+			self.initialSyncWatchDone()
+			return
+		} else if err := self.proxyClients(slices.Collect(maps.Values(proxyClients))); err == nil {
+			glog.Infof("[proxy]alias %s: %d wg proxy clients in %s\n", aliasHost, len(proxyClients), block)
+			self.initialSyncWatchDone()
+			return
+		} else {
+			glog.Infof("[proxy]alias %s proxy clients callback err=%s (will retry)\n", aliasHost, err)
+		}
+		select {
+		case <-self.ctx.Done():
+			return
+		case <-time.After(self.settings.NotificationTimeout):
+		}
+	}
+}
+
+// Reads an alias host's WireGuard clients for the alias load and the
+// reconcile, returning a raised read as an error, as readProxyClientsSince
+// does, so both stay on their retry paths.
+func (self *proxyClientNotification) readProxyWgClients(
+	aliasHost string,
+	block string,
+) (proxyClients map[server.Id]*model.ProxyClient, returnErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			proxyClients = nil
+			returnErr = fmt.Errorf("alias proxy client read raised: %v", r)
+		}
+	}()
+	return self.getProxyWgClients(self.ctx, aliasHost, block)
+}
+
 // reconcile periodically reads the full set of proxy clients for the watched
 // hosts and delivers it to the full sync callbacks. This heals clients that
 // were dropped from an earlier delivery (e.g. a partial wg restore) and lets
-// the wg server remove peers whose proxy client no longer exists.
+// the wg server remove peers whose proxy client no longer exists. The set
+// includes the alias hosts' WireGuard clients, without which the wg server
+// would remove their peers.
 func (self *proxyClientNotification) reconcile(hosts []string, block string) {
 	if self.settings.ReconcileTimeout <= 0 {
 		return
 	}
+	aliasHosts := self.watchedAliasHosts(hosts)
 	for {
 		select {
 		case <-self.ctx.Done():
@@ -167,6 +268,17 @@ func (self *proxyClientNotification) reconcile(hosts []string, block string) {
 				break
 			}
 			maps.Copy(allProxyClients, proxyClients)
+		}
+		if ok {
+			for _, aliasHost := range aliasHosts {
+				proxyClients, err := self.readProxyWgClients(aliasHost, block)
+				if err != nil {
+					glog.Infof("[proxy]reconcile alias %s err=%s (skipping round)\n", aliasHost, err)
+					ok = false
+					break
+				}
+				maps.Copy(allProxyClients, proxyClients)
+			}
 		}
 		if !ok {
 			continue

@@ -1,7 +1,21 @@
 // Decoded score pages are shared by every provider search in the process. A
 // page is found by the sha256 of its bytes, which the reader has verified or
-// computed for the bytes it just read, so a hit is the decode of exactly those
+// computed for the bytes it read, so a hit is the decode of exactly those
 // bytes: a republished page is new bytes and a new decode.
+//
+// A native page whose manifest checksum the cache holds is not read again:
+// the reader reads only its slot's generation and answers the decode while
+// that generation is the manifest's (clientScoreCursor.readWithClient). The
+// decode is trusted for the page's bytes within that generation, which no
+// writer changes once it is published: a slot's pages are written only while
+// it is staged under its generation, behind the pointer it does not yet hold
+// (clientScoreNativePagesScript), a commit freezes them, and the next staging
+// of the slot first deletes it and writes a new generation
+// (clientScoreNativeBeginScript). So a reused, restaged or expired slot fails
+// the generation read, and a manifest that names another checksum is a page
+// the cache does not hold, read and verified in full. Bytes written into a
+// published generation out of protocol are refused by every reader that reads
+// them, and never reach a reader that holds the page's verified decode.
 package model
 
 import (
@@ -17,8 +31,10 @@ import (
 // The bound on the decoded pages one process retains, by their estimated heap.
 const clientScorePageCacheMaxBytes = 64 * 1024 * 1024
 
-// A decoded page retains about 5.3 to 5.8 times its gob bytes (scores with one
+// A decoded gob page retains about 5.3 to 5.8 times its bytes (scores with one
 // to four lookbacks, measured), mostly in small maps. The estimate rounds up.
+// A typed page's decode estimates its own heap
+// (network_client_score_page_codec.go).
 const clientScorePageDecodedBytesPerByte = 6
 
 var clientScorePageCacheLookups = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -42,7 +58,10 @@ type clientScorePageCacheItem struct {
 
 // A bounded LRU of decoded pages by checksum. Cached scores, their maps and
 // their lookback scores are never modified: decodeClientScorePage gives each
-// reader its own copy of every score.
+// reader its own copy of every score, and a cursor read copies each score it
+// keeps (mergeClientScorePage). A typed page's equal maps are one map shared
+// by its scores (network_client_score_page_codec.go), which this rule keeps
+// safe.
 type clientScorePageCache struct {
 	lock     sync.Mutex
 	maxBytes int64
@@ -115,28 +134,44 @@ func (self *clientScorePageCache) size() (pages int, bytes int64) {
 
 // The scores of a page whose bytes hash to checksum, decoded once per process
 // and copied for this reader. A reader may set any field of its copies, but
-// the maps and pointers are the cached page's: a reader that changes a map
-// replaces it with a changed clone (filterPool).
+// the maps and pointers are the cached page's, and a typed page's equal maps
+// are shared by its scores: a reader that changes a map replaces it with a
+// changed clone (filterPool).
 func decodeClientScorePage(data []byte, checksum [sha256.Size]byte) ([]*ClientScore, error) {
+	sample, err := decodeClientScorePageShared(data, checksum)
+	if err != nil {
+		return nil, err
+	}
+	return copyClientScorePage(sample), nil
+}
+
+// The scores of a page whose bytes hash to checksum, decoded once per process
+// and shared with every other reader of the page, not copied: the caller
+// reads them and copies each one it keeps (mergeClientScorePage).
+func decodeClientScorePageShared(data []byte, checksum [sha256.Size]byte) ([]*ClientScore, error) {
 	sample, ok := clientScorePages.get(checksum)
 	if ok {
 		clientScorePageCacheHits.Inc()
-	} else {
-		clientScorePageCacheMisses.Inc()
-		var err error
-		sample, err = decodeClientScoreSample(data)
-		if err != nil {
-			return nil, err
-		}
-		clientScorePages.put(checksum, sample, clientScorePageDecodedBytesPerByte*int64(len(data)))
+		return sample, nil
 	}
+	clientScorePageCacheMisses.Inc()
+	sample, size, err := decodeClientScorePageBytes(data)
+	if err != nil {
+		return nil, err
+	}
+	clientScorePages.put(checksum, sample, size)
+	return sample, nil
+}
+
+// A reader's own copies of a cached page's scores (decodeClientScorePage).
+func copyClientScorePage(sample []*ClientScore) []*ClientScore {
 	copies := make([]ClientScore, len(sample))
 	scores := make([]*ClientScore, len(sample))
 	for i, score := range sample {
 		copies[i] = *score
 		scores[i] = &copies[i]
 	}
-	return scores, nil
+	return scores
 }
 
 func init() {

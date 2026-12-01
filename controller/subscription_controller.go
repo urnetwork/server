@@ -24,6 +24,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
@@ -33,14 +34,19 @@ const InitialTransferBalance = 32 * model.Gib
 // 30 days
 const InitialTransferBalanceDuration = 30 * 24 * time.Hour
 
-// The recurring per-tier data grants come from pro.yml (model.Pro().DataAmount),
-// on three separate schedules -- see model.FreeGrantWindow / model.ProGrantWindow /
-// model.ReferralGrantWindow and the three Refresh*TransferBalances tasks below.
+// The recurring per-tier data grants come from pro.yml (model.Pro().DataAmount).
+// The free grant is daily (model.FreeGrantWindow) and the referral grant runs
+// every referral period (model.ReferralGrantWindow). The Pro grant comes at the
+// start of each of the network's own subscription cycles
+// (model.GrantProCycleInTx, PRO-GRANT-CYCLE.md): at each credit below, and by the
+// hourly RefreshProCycleTransferBalances.
 //
-// RefreshSupporterTransferBalance is the legacy amount still used at subscription
-// ACTIVATION, where the balance spans the whole subscription period alongside the
-// revenue/subsidy accounting. It is not the recurring meter.
-const RefreshSupporterTransferBalance = 600 * model.Gib
+// SupporterPeriodTransferBalance is what a paid supporter period's own balance
+// holds: nothing. That balance is the period's Pro marker, with the period's
+// window, revenue and purchase token, which the end paths, Play's overlap gate
+// and the sales history match. It replaced the 600 GiB activation credit
+// (owner, 2026-11-11); the period's data is its cycle grant.
+const SupporterPeriodTransferBalance = model.ByteCount(0)
 
 const SubscriptionGracePeriod = 24 * time.Hour
 
@@ -117,8 +123,24 @@ var playPackageName = sync.OnceValue(func() string {
 var playSkus = sync.OnceValue(func() map[string]*Sku {
 	var skus Skus
 	server.Config.RequireSimpleResource("play.yml").UnmarshalYaml(&skus)
-	return skus.Skus
+	return playCreditableSkus(skus.Skus)
 })
+
+// playCreditableSkus are the Play products this server credits: play.yml's,
+// except any named like a data pack (data_*). Google Play sells UR Pro only; the
+// packs are sold on the rails pro.yml names (data_pack_rails.go), and the stores
+// are not one, so the 256 GiB pack cannot be sold through Play.
+func playCreditableSkus(skus map[string]*Sku) map[string]*Sku {
+	creditable := map[string]*Sku{}
+	for productId, sku := range skus {
+		if isDataPackItem(productId) {
+			glog.Errorf("[sub]play.yml lists %s, a data pack; Google Play sells UR Pro only, so it is never credited\n", productId)
+			continue
+		}
+		creditable[productId] = sku
+	}
+	return creditable
+}
 
 // var companySenderEmail = sync.OnceValue(func() string {
 // 	c := server.Config.RequireSimpleResource("email.yml").Parse()
@@ -174,10 +196,12 @@ type SubscriptionBalanceResult struct {
 	 * and that is exactly when the cancel path must be reachable, entitlement
 	 * bookkeeping notwithstanding.
 	 */
-	Subscriptions             []*Subscription          `json:"subscriptions,omitempty"`
-	ActiveTransferBalances    []*model.TransferBalance `json:"active_transfer_balances,omitempty"`
-	PendingPayoutUsdNanoCents model.NanoCents          `json:"pending_payout_usd_nano_cents"`
-	UpdateTime                time.Time                `json:"update_time"`
+	Subscriptions          []*Subscription          `json:"subscriptions,omitempty"`
+	ActiveTransferBalances []*model.TransferBalance `json:"active_transfer_balances,omitempty"`
+	// Always zero: USDC provider payouts ended (owner decisions 2026-11-12 and
+	// 2026-11-13), so no payout is pending. Apps built before then parse it.
+	PendingPayoutUsdNanoCents model.NanoCents `json:"pending_payout_usd_nano_cents"`
+	UpdateTime                time.Time       `json:"update_time"`
 	/**
 	 * Guest - the network has no login method (no password/phone, SSO, wallet
 	 * or seedphrase sign-in): a legacy guest network. Read from the live auth
@@ -200,22 +224,37 @@ type SubscriptionBalanceResult struct {
 	WinbackOffer *WinbackOfferResult `json:"winback_offer,omitempty"`
 	// Experiments is the caller's variant per experiment surface.
 	Experiments map[string]*model.ExperimentAssignment `json:"experiments,omitempty"`
+	// ReengageHighlights are the dated "what changed" items, one entry per
+	// platform each reached (reengagement.yml `highlights`), from which the
+	// apps' local reminder and welcome-back sheet name a change since the
+	// device's last connection. Always a list; empty without highlights.
+	ReengageHighlights []*reengagement.AppHighlight `json:"reengage_highlights"`
 
 	// ----- crypto payments (crypto_pay_controller.go) -----
-	// CryptoAssets are the coins that are on and what each sells (the list of
-	// GET /pay/crypto/assets). Omitted when none is on, so a client older than
-	// crypto, or a deployment with crypto off, never shows a coin.
+	// CryptoAssets are the coins that can be paid with now and what each sells
+	// (the assets list of GET /pay/crypto/assets: never a coin whose quotes are
+	// refused for now, since every app offers each coin listed here). Omitted
+	// when there is none, so a client older than crypto, or a deployment with
+	// crypto off, never shows a coin.
 	CryptoAssets []*CryptoPaymentAsset `json:"crypto_assets,omitempty"`
+	// CryptoUnavailableAssets are the coins that are on but cannot be paid with
+	// now (the unavailable_assets list of GET /pay/crypto/assets), each with
+	// available false and its unavailable_reason, for an app that shows a coin
+	// greyed out (the "More coins" tab while all four of its coins are
+	// unavailable). Never offered. Omitted when there is none.
+	CryptoUnavailableAssets []*CryptoPaymentAsset `json:"crypto_unavailable_assets,omitempty"`
 	// CryptoTerm is the network's latest one-time crypto credit (Solana,
-	// Monero or Zcash) whose grace has not ended. Apps show the renewal notice
-	// while term_end_time <= now < grace_end_time, and never before.
+	// Monero, Zcash, Bittensor, Bitcoin or Ethereum) whose grace has not
+	// ended. Apps show the renewal notice while term_end_time <= now <
+	// grace_end_time, and never before.
 	CryptoTerm *CryptoTerm `json:"crypto_term,omitempty"`
 
 	// ----- failed renewals (subscription_stripe_dunning.go) -----
-	// PaymentPastDue is set while a store retries a renewal whose payment did
-	// not go through. Apps show the past-due notice while it is present, with
-	// an action that opens its update_payment_url. Omitted otherwise, and from
-	// an older server.
+	// PaymentPastDue is set while a store retries a payment that did not go
+	// through: a renewal, or a free trial's first charge (first_charge). Apps
+	// show the payment failed notice while it is present, with Retry payment
+	// opening its payment_url when it has one, and Update payment method its
+	// update_payment_url. Omitted otherwise, and from an older server.
 	PaymentPastDue *PaymentPastDue `json:"payment_past_due,omitempty"`
 }
 
@@ -241,50 +280,68 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 	// a data-code buyer as Pro.
 	isPro := model.IsProNetwork(session.Ctx, session.ByJwt.NetworkId)
 
-	var currentSubscription *Subscription
+	// every store with a window covering now, in market order
+	markets := model.GetActiveSubscriptionRenewalMarkets(
+		session.Ctx,
+		session.ByJwt.NetworkId,
+		model.SubscriptionTypeSupporter,
+	)
 
-	_, market := model.HasSubscriptionRenewal(session.Ctx, session.ByJwt.NetworkId, model.SubscriptionTypeSupporter)
+	var currentSubscription *Subscription
 
 	if isPro {
 		currentSubscription = &Subscription{
 			Plan: model.SubscriptionTypeSupporter,
 		}
 
-		if market != nil {
-			currentSubscription.Store = *market
+		if store, ok := currentSubscriptionStore(markets); ok {
+			currentSubscription.Store = store
 		}
 	}
 
-	// one entry per store billing this network. MIN(market) above can only name
-	// one of them, so a second store would otherwise be invisible -- and keep
-	// charging, with nowhere in the ui to go and cancel it.
+	// one entry per store billing this network. The current subscription can
+	// only name one of them, so a second store would otherwise be invisible --
+	// and keep charging, with nowhere in the ui to go and cancel it.
 	subscriptions := []*Subscription{}
-	for _, market := range model.GetActiveSubscriptionRenewalMarkets(
-		session.Ctx,
-		session.ByJwt.NetworkId,
-		model.SubscriptionTypeSupporter,
-	) {
+	for _, market := range markets {
 		subscriptions = append(subscriptions, &Subscription{
 			Store: market,
 			Plan:  model.SubscriptionTypeSupporter,
 		})
 	}
 
-	// FIXME
-	pendingPayout := model.ByteCount(0)
-
 	return &SubscriptionBalanceResult{
-		BalanceByteCount:          transferBalanceSummary.BalanceByteCount,
-		StartBalanceByteCount:     transferBalanceSummary.StartBalanceByteCount,
-		OpenTransferByteCount:     transferBalanceSummary.OpenTransferByteCount,
-		CurrentSubscription:       currentSubscription,
-		Subscriptions:             subscriptions,
-		ActiveTransferBalances:    transferBalanceSummary.ActiveTransferBalances,
-		PendingPayoutUsdNanoCents: pendingPayout,
-		UpdateTime:                server.NowUtc(),
-		Guest:                     isGuestNetwork(session, model.HasAnyAuthMethod),
-		PaymentPastDue:            paymentPastDueForNetwork(session.Ctx, session.ByJwt.NetworkId, stripeDunningNow(), stripeDunningSettingsFunc()),
+		BalanceByteCount:       transferBalanceSummary.BalanceByteCount,
+		StartBalanceByteCount:  transferBalanceSummary.StartBalanceByteCount,
+		OpenTransferByteCount:  transferBalanceSummary.OpenTransferByteCount,
+		CurrentSubscription:    currentSubscription,
+		Subscriptions:          subscriptions,
+		ActiveTransferBalances: transferBalanceSummary.ActiveTransferBalances,
+		UpdateTime:             server.NowUtc(),
+		Guest:                  isGuestNetwork(session, model.HasAnyAuthMethod),
+		PaymentPastDue:         paymentPastDueForNetwork(session.Ctx, session.ByJwt.NetworkId, stripeDunningNow(), stripeDunningSettingsFunc()),
 	}, nil
+}
+
+// currentSubscriptionStore is the store current_subscription names, from the
+// network's active markets in market order (GetActiveSubscriptionRenewalMarkets):
+// the first that is not a redeemed gift year, else the gift. Clients show the
+// manage or cancel link of this store only, and released apps do not know
+// "gift", so a subscriber who also redeemed a gift (its year queued after the
+// paid period, or overlapping once the subscription renews) keeps the link to
+// stop paying during the gift year: nothing on our side changes their billing
+// (mmm/GIFTOFPRIVACY.md §9, answer 4). Among the other markets this is the
+// first, as MIN(market) named it before. ok is false with no active market.
+func currentSubscriptionStore(markets []model.SubscriptionMarket) (store model.SubscriptionMarket, ok bool) {
+	for _, market := range markets {
+		if market != model.SubscriptionMarketGift {
+			return market, true
+		}
+	}
+	if 0 < len(markets) {
+		return markets[0], true
+	}
+	return "", false
 }
 
 // isGuestNetwork reports whether the session's network has no login method.
@@ -330,6 +387,12 @@ const (
 	PurchaseErrorCodeNetworkNotFound = "network_not_found"
 	// too many attempts from this address; it may try again in a minute
 	PurchaseErrorCodeRateLimited = "rate_limited"
+	// too many card attempts, for longer than a minute: a burst of declined
+	// cards held the buyer's network or address for a day, or a daily cap on
+	// card purchase starts has no room (free trials by network and by
+	// address, card purchases by address). The message names the wait
+	// (subscription_stripe_purchase_limit.go)
+	PurchaseErrorCodeTooManyAttempts = "too_many_attempts"
 	// the payment could not be started (Stripe or the database failed); a
 	// retry may work
 	PurchaseErrorCodeStartFailed = "start_failed"
@@ -342,6 +405,25 @@ const (
 	PurchaseErrorCodeQuoteExpired = "quote_expired"
 	// a crypto invoice ended short of its quote; the UI shows the review copy
 	PurchaseErrorCodeUnderpaid = "underpaid"
+	// a Stripe trial's card failed its CVC check when it was attached, so the
+	// trial did not start and the card is never charged; the buyer checks the
+	// card and tries again in a new payment sheet or checkout
+	// (subscription_stripe_card_check.go). Only the purchase report
+	// (/subscription/verify-stripe-checkout) answers it.
+	PurchaseErrorCodeIncorrectCvc = "incorrect_cvc"
+	// a Stripe trial's card was declined by its bank when the server
+	// authorized it (a hold released at once, never charged), so the trial did
+	// not start and the card is never charged; the buyer tries another card in
+	// a new payment sheet or checkout
+	// (subscription_stripe_card_authorization.go). Only the purchase report
+	// (/subscription/verify-stripe-checkout) answers it.
+	PurchaseErrorCodeCardDeclined = "card_declined"
+	// an App Store sandbox purchase (a TestFlight build, a sandbox tester) for
+	// a network that is not an internal tester: sandbox purchases are free, so
+	// they unlock nothing (apple_sandbox_testers.go). Only the App Store
+	// purchase report (/subscription/verify-apple-transaction) answers it, with
+	// the invalid status; the app shows a neutral line.
+	PurchaseErrorCodeSandboxPurchase = "sandbox_purchase"
 )
 
 const purchaseGuestSignInRequiredMessage = "Add a sign-in to your account before buying a plan."
@@ -846,6 +928,9 @@ type PlaySubscription struct {
 	// acknowledged. Such a purchase carries no account identifiers of its own
 	// (playOutOfAppNetworkIdInConn).
 	OutOfAppPurchaseContext *PlayOutOfAppPurchaseContext `json:"outOfAppPurchaseContext,omitempty"`
+	// TestPurchase is present only on a license tester's purchase: no money
+	// moves for it, so it posts no sales notice
+	TestPurchase json.RawMessage `json:"testPurchase,omitempty"`
 }
 
 // PlayOutOfAppPurchaseContext names the expired subscription a
@@ -930,6 +1015,40 @@ type PlaySubscriptionPurchaseLineItem struct {
 	OfferDetails *PlayOfferDetails `json:"offerDetails,omitempty"`
 	// SignupPromotion is set when a Play promotion code was applied at signup
 	SignupPromotion *PlaySignupPromotion `json:"signupPromotion,omitempty"`
+	// OfferPhase is the phase of the offer the item is in now, when Play
+	// reports it; read by the sales notice only
+	OfferPhase *PlayOfferPhase `json:"offerPhase,omitempty"`
+}
+
+// PlayOfferPhase names exactly one phase: the free trial, an introductory
+// price, the base price, or a proration period. Only which one is set is read.
+type PlayOfferPhase struct {
+	FreeTrial         json.RawMessage `json:"freeTrial,omitempty"`
+	IntroductoryPrice json.RawMessage `json:"introductoryPrice,omitempty"`
+	BasePrice         json.RawMessage `json:"basePrice,omitempty"`
+	ProrationPeriod   json.RawMessage `json:"prorationPeriod,omitempty"`
+}
+
+// reported is whether Play named a phase at all.
+func (self *PlayOfferPhase) reported() bool {
+	return self != nil && (playJsonPresent(self.FreeTrial) || playJsonPresent(self.IntroductoryPrice) ||
+		playJsonPresent(self.BasePrice) || playJsonPresent(self.ProrationPeriod))
+}
+
+// freeTrial is whether Play reports the item in its offer's free trial.
+func (self *PlayOfferPhase) freeTrial() bool {
+	return self != nil && playJsonPresent(self.FreeTrial)
+}
+
+// playJsonPresent is whether a field Play may leave out was there, and not
+// null.
+func playJsonPresent(raw json.RawMessage) bool {
+	return 0 < len(raw) && string(raw) != "null"
+}
+
+// testPurchase is whether the purchase is a license tester's.
+func (self *PlaySubscription) testPurchase() bool {
+	return playJsonPresent(self.TestPurchase)
 }
 
 // PlaySignupPromotion is exactly one of oneTimeCode (a single-use code; the
@@ -1017,6 +1136,12 @@ var playPackageNameFunc = playPackageName
 var playSkusFunc = func() map[string]*Sku { return playSkus() }
 var playAuthHeaderFunc = playAuthHeader
 
+// The onboarding trial outcome writers the webhook calls. Replaceable only by
+// the hermetic Play webhook tests, which record the outcome instead of reading
+// the network's onboarding events; production never mutates them.
+var playStoreTrialCancelled = storeTrialCancelled
+var playStoreTrialConverted = storeTrialConverted
+
 // Replaceable only by the terminal-renewal error-path test. Production always
 // ends through the network-and-purchase-token-scoped model transaction.
 var endPlaySubscriptionEntitlement = func(
@@ -1038,7 +1163,25 @@ var endPlaySubscriptionEntitlement = func(
 
 // https://developer.android.com/google/play/billing/getting-ready#configure-rtdn
 // https://developer.android.com/google/play/billing/rtdn-reference
+//
+// A verified push is accepted when it is processed, else it is an error the
+// route answers 500 and Pub/Sub redelivers (store_notification_flow.go).
 func PlayWebhook(
+	webhookArgs *PlayWebhookArgs,
+	clientSession *session.ClientSession,
+) (*PlayWebhookResult, error) {
+	result, err := playWebhook(webhookArgs, clientSession)
+	if err != nil {
+		storeNotifications.recordWithStage(clientSession.Ctx, model.SubscriptionMarketGoogle, StoreNotificationError, playNotificationVerifiedProcessingStage)
+	} else {
+		RecordStoreNotificationOutcome(clientSession.Ctx, model.SubscriptionMarketGoogle, StoreNotificationAccepted)
+	}
+	return result, err
+}
+
+// Processes one verified push, as the route always has; PlayWebhook records
+// its outcome.
+func playWebhook(
 	webhookArgs *PlayWebhookArgs,
 	clientSession *session.ClientSession,
 ) (*PlayWebhookResult, error) {
@@ -1210,21 +1353,27 @@ func PlayWebhook(
 				}
 			}
 
+			// the trial outcomes' plan is the purchase's base plan: the product
+			// id ("supporter") sells both plans
+			plan := playPlanForSubscription(sub, rtdnMessage.SubscriptionNotification.SubscriptionId)
+
 			acknowledgeAndCheckRenewal := true
 			switch sub.SubscriptionState {
 			case "SUBSCRIPTION_STATE_CANCELED",
 				"SUBSCRIPTION_STATE_EXPIRED",
 				"SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED":
-				acknowledgeAndCheckRenewal = false
 				// the onboarding trial outcome: a trial that stops renewing or
 				// expires before its first paid period is trial.cancelled
-				storeTrialCancelled(
+				playStoreTrialCancelled(
 					clientSession.Ctx,
 					networkId,
 					model.OnboardingStorePlay,
-					planForProductId(rtdnMessage.SubscriptionNotification.SubscriptionId),
+					plan,
 					server.NowUtc(),
 				)
+				// cancelled is not expired: paid time left is acknowledged (or Google
+				// refunds it after three days) and credited like an active purchase
+				acknowledgeAndCheckRenewal = playPurchasePaid(sub, server.NowUtc())
 			}
 
 			if acknowledgeAndCheckRenewal {
@@ -1240,8 +1389,10 @@ func PlayWebhook(
 				// A credit failure (sku missing from play.yml, Google API failure) is a
 				// non-2xx so Pub/Sub RETRIES the delivery -- otherwise the entitlement
 				// would arrive only via the task scheduled at the END of the paid
-				// period, or never.
-				renewalResult, err := PlaySubscriptionRenewal(
+				// period, or never. Not the poll's entry (PlaySubscriptionRenewal),
+				// which ends quietly for a deleted network: here that error records
+				// the paid purchase for support.
+				renewalResult, err := PlaySubscriptionRenewalInConn(nil,
 					&PlaySubscriptionRenewalArgs{
 						NetworkId:      networkId,
 						PackageName:    rtdnMessage.PackageName,
@@ -1271,11 +1422,11 @@ func PlayWebhook(
 				if renewalResult != nil && renewalResult.Renewed {
 					// the onboarding trial outcome: a credited renewal past a
 					// recorded trial's length is trial.converted
-					storeTrialConverted(
+					playStoreTrialConverted(
 						clientSession.Ctx,
 						networkId,
 						model.OnboardingStorePlay,
-						planForProductId(rtdnMessage.SubscriptionNotification.SubscriptionId),
+						plan,
 						server.NowUtc(),
 					)
 				}
@@ -1440,6 +1591,19 @@ type PlaySubscriptionRenewalResult struct {
 	InGrace bool `json:"in_grace,omitempty"`
 	// this call wrote the grace period's hold (playHoldGraceEntitlementInTx)
 	GraceHeld bool `json:"grace_held,omitempty"`
+	// Play moved the expiry out to ExpiryTime without a charge, as it does
+	// while a renewal's charge is pending: the entitlement holds through it,
+	// and nothing is granted (playCreditWindowInTx)
+	ChargePending bool `json:"charge_pending,omitempty"`
+	// the poll's network was deleted: nothing of it is left to credit or end,
+	// and the poll ends (PlaySubscriptionRenewal)
+	NetworkDeleted bool `json:"network_deleted,omitempty"`
+}
+
+// The one renewal poll of a Play purchase: every schedule of it merges into
+// the pending one.
+func playRenewalPollRunOnce(purchaseToken string) *task.RunOnceOption {
+	return task.RunOnce("play_subscription_renewal", purchaseToken)
 }
 
 func SchedulePlaySubscriptionRenewal(
@@ -1452,16 +1616,34 @@ func SchedulePlaySubscriptionRenewal(
 		PlaySubscriptionRenewal,
 		playSubscriptionRenewal,
 		clientSession,
-		task.RunOnce("play_subscription_renewal", playSubscriptionRenewal.PurchaseToken),
+		playRenewalPollRunOnce(playSubscriptionRenewal.PurchaseToken),
 		task.RunAt(playSubscriptionRenewal.CheckTime),
 	)
 }
 
+// The scheduled Play renewal poll (taskworker's target). A poll whose network
+// was deleted ends here, with one log line: every credit, hold and end path
+// takes the network's payment lock first, and a deleted network refuses all of
+// them (model.ErrPaymentNetworkNotFound), so a retry could never do more. As
+// an error the poll was retried without end. The store's notification calls
+// PlaySubscriptionRenewalInConn, which still returns the error, so the
+// notification records the paid purchase for support.
 func PlaySubscriptionRenewal(
 	playSubscriptionRenewal *PlaySubscriptionRenewalArgs,
 	clientSession *session.ClientSession,
 ) (*PlaySubscriptionRenewalResult, error) {
-	return PlaySubscriptionRenewalInConn(nil, playSubscriptionRenewal, clientSession)
+	result, err := PlaySubscriptionRenewalInConn(nil, playSubscriptionRenewal, clientSession)
+	if errors.Is(err, model.ErrPaymentNetworkNotFound) {
+		glog.Infof(
+			"[sub]play renewal poll of token %s ends: its network %s was deleted\n",
+			playSubscriptionRenewal.PurchaseToken,
+			playSubscriptionRenewal.NetworkId,
+		)
+		return &PlaySubscriptionRenewalResult{
+			NetworkDeleted: true,
+		}, nil
+	}
+	return result, err
 }
 
 // Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
@@ -1594,7 +1776,8 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 			// commit/rollback) and RE-CHECKS the overlap inside -- whichever of the
 			// two racers gets the lock second sees the balance the first one wrote
 			// and adds nothing.
-			renewed := false
+			outcome := playWindowCovered
+			held := false
 			var creditErr error
 			// ReadCommitted, NOT the default RepeatableRead: the gate is
 			// lock-then-recheck, and under RepeatableRead the second racer's
@@ -1605,7 +1788,7 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 			// Per-statement snapshots make the post-lock re-check see the
 			// winner's commit, which is the entire point of the re-check.
 			server.TxInConn(clientSession.Ctx, connOwner, func(tx server.PgTx) {
-				renewed, creditErr = playCreditSubscriptionInTx(
+				outcome, held, creditErr = playCreditWindowInTx(
 					tx,
 					clientSession,
 					playSubscriptionRenewal,
@@ -1619,7 +1802,8 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 				return nil, creditErr
 			}
 
-			if renewed {
+			switch outcome {
+			case playWindowCredited:
 				if sku.Supporter {
 					// the pro balance is committed -- refresh the entitlement so the
 					// upgrade is visible immediately rather than after ProCacheTtl
@@ -1637,6 +1821,25 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 				return &PlaySubscriptionRenewalResult{
 					ExpiryTime: minExpiryTime,
 					Renewed:    true,
+				}, nil
+
+			case playWindowChargePending:
+				// Play moved the expiry out without a charge: nothing renewed,
+				// and the poll comes back at the moved expiry (the post), when
+				// the charge has usually landed
+				if held {
+					model.UpdateProNetworkInConn(connOwner, clientSession.Ctx, playSubscriptionRenewal.NetworkId)
+				}
+				if canceled {
+					return &PlaySubscriptionRenewalResult{
+						Canceled:      true,
+						ChargePending: true,
+						ExpiryTime:    maxExpiryTime,
+					}, nil
+				}
+				return &PlaySubscriptionRenewalResult{
+					ExpiryTime:    minExpiryTime,
+					ChargePending: true,
 				}, nil
 			}
 		}
@@ -1658,13 +1861,22 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 	}, nil
 }
 
-// playCreditSubscriptionInTx is the Play credit gate: it serializes on the
-// purchase token (advisory xact lock, released at commit/rollback), re-checks
-// the overlap inside the tx and only then adds the renewal and the balance.
-// renewed is false when a credit for this expiry already landed (or the paid
-// window has ended). The tx must be ReadCommitted (see PlaySubscriptionRenewal).
-// Shared by PlaySubscriptionRenewal and the unlinked-purchase binding
-// (play_purchase_binding_controller.go), which credits inside its own tx.
+// What the Play credit gate did with a window (playCreditWindowInTx).
+type playWindowOutcome int
+
+const (
+	// nothing: a credit for the expiry already landed, or the window ended
+	playWindowCovered playWindowOutcome = iota
+	// credited: a window Play charged, or the purchase's first window
+	playWindowCredited
+	// a window Play moved out without a charge: nothing granted
+	playWindowChargePending
+)
+
+// playCreditSubscriptionInTx is the Play credit gate (playCreditWindowInTx):
+// true when it credited the window. Shared by PlaySubscriptionRenewal and the
+// unlinked-purchase binding (play_purchase_binding_controller.go), which
+// credits inside its own tx.
 func playCreditSubscriptionInTx(
 	tx server.PgTx,
 	clientSession *session.ClientSession,
@@ -1674,13 +1886,59 @@ func playCreditSubscriptionInTx(
 	startTime time.Time,
 	maxExpiryTime time.Time,
 ) (bool, error) {
+	outcome, _, err := playCreditWindowInTx(
+		tx,
+		clientSession,
+		playSubscriptionRenewal,
+		sub,
+		sku,
+		startTime,
+		maxExpiryTime,
+	)
+	return outcome == playWindowCredited, err
+}
+
+// playCreditWindowInTx is the Play credit gate. It serializes on the purchase
+// token (advisory xact lock, released at commit/rollback), re-checks the
+// overlap inside the tx, and only then tells what the window is and writes
+// it. The tx must be ReadCommitted (see PlaySubscriptionRenewal).
+//
+// A purchase's first window is credited: a charge, or a free trial. A later
+// window is credited when Play charged it, that is, when it moves the expiry
+// at least playShortestPaidPeriod past the last charged window's
+// (classifyPlayCredit, from the purchase's earlier credits). Before nearly
+// every renewal Play moves the expiry out by about a day while the renewal's
+// charge is pending, sometimes a day at a time. Each such window was credited
+// as a paid period, with a period's revenue and data: the plan's full grant
+// for UR Pro, a full allowance for a data plan. Now it moves the entitlement's
+// end and grants nothing (owner, 2026-11-21). UR Pro holds through the moved
+// expiry and its grace day with a renewal row with no revenue and a zero-byte
+// Pro marker, as Play's grace period does (playHoldEntitlementLockedInTx); a
+// data plan's allowance keeps its own window, which ends a day past the
+// expiry before it. The charge that follows moves the expiry a period past the
+// last charged window, and it is credited once: a hold is no credit to the
+// overlap gate, and the charged period starts where the last paid period
+// ended, so its cycle grant starts there. A license tester's purchase moves no
+// money and reads no history: each of its accelerated windows is credited.
+//
+// held is true when this call wrote the hold of a UR Pro window Play moved
+// out, so the caller refreshes the Pro cache once the tx commits.
+func playCreditWindowInTx(
+	tx server.PgTx,
+	clientSession *session.ClientSession,
+	playSubscriptionRenewal *PlaySubscriptionRenewalArgs,
+	sub *PlaySubscription,
+	sku *Sku,
+	startTime time.Time,
+	maxExpiryTime time.Time,
+) (outcome playWindowOutcome, held bool, returnErr error) {
 	if err := model.LockPlaySubscriptionPurchaseInTx(
 		tx,
 		clientSession.Ctx,
 		playSubscriptionRenewal.NetworkId,
 		playSubscriptionRenewal.PurchaseToken,
 	); err != nil {
-		return false, err
+		return playWindowCovered, false, err
 	}
 	// A provider response can cross a terminal poll while waiting
 	// for this lock. Never let a stale ACTIVE response whose paid
@@ -1688,12 +1946,62 @@ func playCreditSubscriptionInTx(
 	// owner just closed. A real renewal has a future max expiry and
 	// still proceeds.
 	if !server.NowUtc().Before(maxExpiryTime) {
-		return false, nil
+		return playWindowCovered, false, nil
 	}
 
 	if _, err := model.GetOverlappingTransferBalanceInTx(tx, clientSession.Ctx, playSubscriptionRenewal.PurchaseToken, maxExpiryTime); err == nil {
 		// a concurrent credit for this expiry already landed
-		return false, nil
+		return playWindowCovered, false, nil
+	}
+
+	// what the window is, from the purchase's earlier credits, read before
+	// this one is added: for the credit, and for the sales notice
+	testPurchase := sub.testPurchase()
+	credit := playCreditNew
+	if !testPurchase {
+		earlierExpiries, err := playEarlierCreditExpiriesInTx(
+			tx,
+			clientSession.Ctx,
+			playSubscriptionRenewal.NetworkId,
+			playSubscriptionRenewal.PurchaseToken,
+			sku.Supporter,
+		)
+		if err != nil {
+			return playWindowCovered, false, err
+		}
+		credit = classifyPlayCredit(sub, playSubscriptionRenewal.SubscriptionId, startTime, maxExpiryTime, earlierExpiries)
+	}
+
+	if credit == playCreditNotCharged {
+		if !sku.Supporter {
+			glog.Infof(
+				"[sub]play purchase %s on network %s: Play moved the expiry to %s without a charge; nothing is granted\n",
+				playSubscriptionRenewal.PurchaseToken,
+				playSubscriptionRenewal.NetworkId,
+				maxExpiryTime.UTC().Format(time.RFC3339),
+			)
+			return playWindowChargePending, false, nil
+		}
+		var err error
+		held, err = playHoldEntitlementLockedInTx(
+			tx,
+			clientSession.Ctx,
+			playSubscriptionRenewal,
+			startTime,
+			maxExpiryTime.Add(SubscriptionGracePeriod),
+		)
+		if err != nil {
+			return playWindowCovered, false, err
+		}
+		if held {
+			glog.Infof(
+				"[sub]play purchase %s on network %s: Play moved the expiry to %s without a charge; Pro is held through it, and nothing is granted\n",
+				playSubscriptionRenewal.PurchaseToken,
+				playSubscriptionRenewal.NetworkId,
+				maxExpiryTime.UTC().Format(time.RFC3339),
+			)
+		}
+		return playWindowChargePending, held, nil
 	}
 
 	if sku.Supporter {
@@ -1701,6 +2009,10 @@ func playCreditSubscriptionInTx(
 		endTime := maxExpiryTime.Add(SubscriptionGracePeriod)
 		netRevenue := model.UsdToNanoCents((1.0 - sku.FeeFraction) * sku.PriceAmountUsd)
 
+		// the row starts at the subscription's start; its paid period ends at
+		// the expiry and starts where the purchase's previous paid period
+		// ended (model.proPaidPeriods)
+		paidEndTime := maxExpiryTime
 		renewal := &model.SubscriptionRenewal{
 			NetworkId:          playSubscriptionRenewal.NetworkId,
 			StartTime:          startTime,
@@ -1709,9 +2021,10 @@ func playCreditSubscriptionInTx(
 			PurchaseToken:      playSubscriptionRenewal.PurchaseToken,
 			SubscriptionType:   model.SubscriptionTypeSupporter,
 			SubscriptionMarket: model.SubscriptionMarketGoogle,
+			PaidEndTime:        &paidEndTime,
 		}
 		if err := model.AddSubscriptionRenewalInTx(tx, clientSession.Ctx, renewal); err != nil {
-			return false, err
+			return playWindowCovered, false, err
 		}
 		// the regional price tier and the welcome offer, from the
 		// store's region code and offer tag
@@ -1720,14 +2033,16 @@ func playCreditSubscriptionInTx(
 		// under its own savepoint
 		playRecordWinbackInTx(tx, clientSession.Ctx, sub, renewal)
 
-		// a supporter subscription -> carries the Pro entitlement
+		// a supporter subscription -> carries the Pro entitlement. The
+		// period's marker holds no data (SupporterPeriodTransferBalance); its
+		// revenue makes Play's overlap gate count it as this expiry's credit
 		transferBalance := &model.TransferBalance{
 			NetworkId:             playSubscriptionRenewal.NetworkId,
 			StartTime:             startTime,
 			EndTime:               endTime,
-			StartBalanceByteCount: RefreshSupporterTransferBalance,
+			StartBalanceByteCount: SupporterPeriodTransferBalance,
 			SubsidyNetRevenue:     netRevenue,
-			BalanceByteCount:      RefreshSupporterTransferBalance,
+			BalanceByteCount:      SupporterPeriodTransferBalance,
 			PurchaseToken:         playSubscriptionRenewal.PurchaseToken,
 			Pro:                   true,
 		}
@@ -1736,9 +2051,11 @@ func playCreditSubscriptionInTx(
 			tx,
 			transferBalance,
 		)
+		// the period's data: the full Pro grant for the cycle it starts
+		model.GrantProCycleInTx(tx, clientSession.Ctx, playSubscriptionRenewal.NetworkId)
 
 	} else {
-		// a data pack, NOT a subscription -> data only, never Pro
+		// a data plan, NOT UR Pro -> data only, never Pro
 		transferBalance := &model.TransferBalance{
 			NetworkId:             playSubscriptionRenewal.NetworkId,
 			StartTime:             startTime,
@@ -1756,22 +2073,22 @@ func playCreditSubscriptionInTx(
 		)
 	}
 
-	// no balance covered this expiry: the window is a new payment, posted once
-	// the caller's transaction commits
-	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return playSalesNotice(playSubscriptionRenewal, sub, sku, maxExpiryTime)
-	})
+	// no balance covered this expiry. A window Play charged is a sale, and a
+	// free trial's first window a trial, posted once the caller's transaction
+	// commits. A license tester's purchase moves no money and posts nothing.
+	if !testPurchase {
+		addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
+			return playSalesNotice(playSubscriptionRenewal, sub, sku, maxExpiryTime, credit)
+		})
+	}
 
-	return true, nil
+	return playWindowCredited, false, nil
 }
 
 // Keeps Pro through Play's grace period. The renewal's charge failed and Play is retrying it, and Play holds the customer entitled
 // until maxExpiryTime, the grace period's end. Stripe's manual-payment grace
-// keeps a failing renewal's Pro the same way. Nothing here records the unpaid
-// renewal as paid: a renewal row with no revenue, so the network has an open
-// window (the monthly grant, the new-purchase guard, the cancel path), and a
-// zero-byte Pro marker with its exact window, so the end paths retire it. No
-// bytes, no sales notice and no onboarding or win-back record. When the charge
+// keeps a failing renewal's Pro the same way. The hold
+// (playHoldEntitlementLockedInTx) records nothing as paid. When the charge
 // lands, the recovered period credits as usual
 // (model.GetOverlappingTransferBalance does not count a hold as a credit), and
 // if it never does, the hold runs out on its own.
@@ -1802,6 +2119,25 @@ func playHoldGraceEntitlementInTx(
 	if _, err := model.GetOverlappingTransferBalanceInTx(tx, ctx, playSubscriptionRenewal.PurchaseToken, maxExpiryTime); err == nil {
 		return false, nil
 	}
+	return playHoldEntitlementLockedInTx(tx, ctx, playSubscriptionRenewal, startTime, endTime)
+}
+
+// Holds a UR Pro purchase's entitlement from startTime to endTime without
+// recording it as paid, in the caller's tx under the purchase's lock: Play's
+// grace period, and a window Play moved out while a renewal's charge is
+// pending. A renewal row with no revenue and no paid end, so the network has
+// an open window (the cycle grants, the new-purchase guard, the cancel path)
+// that pays for no period, and a zero-byte Pro marker with its exact window,
+// so the end paths retire it. No bytes, no revenue, no sales notice and no
+// onboarding or win-back record. held is false when an earlier hold has the
+// window.
+func playHoldEntitlementLockedInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	playSubscriptionRenewal *PlaySubscriptionRenewalArgs,
+	startTime time.Time,
+	endTime time.Time,
+) (held bool, returnErr error) {
 	renewal := &model.SubscriptionRenewal{
 		NetworkId:          playSubscriptionRenewal.NetworkId,
 		StartTime:          startTime,
@@ -1868,18 +2204,51 @@ func endTerminalPlaySubscriptionRenewalInConn(connOwner server.PgConn,
 	}, nil
 }
 
+// The schedule of the Play renewal poll (PlaySubscriptionRenewalPost).
+type playRenewalPollSettings struct {
+	// The least time from a post to the next poll. A lapse inside its grace
+	// period is polled again after this, and so is an expiry closer than this,
+	// so a purchase whose expiry keeps passing is polled at most once per
+	// interval. One hour: about 24 checks across a lapse's day of grace, and at
+	// most one Play read an hour for any purchase. Non-positive polls again at
+	// once.
+	minPollInterval time.Duration
+}
+
+// A new instance on every call.
+func defaultPlayRenewalPollSettings() *playRenewalPollSettings {
+	return &playRenewalPollSettings{
+		minPollInterval: 1 * time.Hour,
+	}
+}
+
 // Runs in the transaction that finishes the renewal task and schedules the
-// next poll there. The subscription-ended notice is added to the account
-// message outbox in the same transaction: a finish that rolls back leaves no
-// notice, a finish that reruns its callback (or a retried post) owes one
-// notice, and a crash after the commit no longer loses it. The delivery task
-// sends it after the commit.
+// next poll there. This poll is the purchase's only one: a store notification
+// that asks for a poll while this one is pending merges into it
+// (task.RunOnce), so a purchase paid through a future expiry is always polled
+// again at that expiry, whoever credited it. The notification credits a
+// renewal the moment Play charges it, and the poll that runs next finds the
+// expiry already credited and reports it not renewed: nothing has ended.
+//
+// The subscription-ended notice is owed only once the expiry and its grace
+// period have passed with nothing renewed. It is added to the account message
+// outbox in the same transaction: a finish that rolls back leaves no notice, a
+// finish that reruns its callback (or a retried post) owes one notice, and a
+// crash after the commit no longer loses it. The delivery task sends it after
+// the commit.
 func PlaySubscriptionRenewalPost(
 	playSubscriptionRenewal *PlaySubscriptionRenewalArgs,
 	playSubscriptionRenewalResult *PlaySubscriptionRenewalResult,
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
+	settings := defaultPlayRenewalPollSettings()
+
+	if playSubscriptionRenewalResult.NetworkDeleted {
+		// the network is gone: no notice, and no poll again
+		return nil
+	}
+
 	if playSubscriptionRenewalResult.Canceled {
 		if !playSubscriptionRenewalResult.Terminal &&
 			!playSubscriptionRenewalResult.ExpiryTime.IsZero() {
@@ -1905,7 +2274,7 @@ func PlaySubscriptionRenewalPost(
 		// The recovery's notification usually gets there first.
 		playSubscriptionRenewal.CheckTime = server.MaxTime(
 			playSubscriptionRenewalResult.ExpiryTime,
-			server.NowUtc().Add(1*time.Hour),
+			server.NowUtc().Add(settings.minPollInterval),
 		)
 		SchedulePlaySubscriptionRenewal(
 			clientSession,
@@ -1915,27 +2284,31 @@ func PlaySubscriptionRenewalPost(
 		return nil
 	}
 
-	if playSubscriptionRenewalResult.Renewed {
-		// FIXME is the expiry time messed up sometimes?
+	now := server.NowUtc()
+	if playSubscriptionRenewalResult.Renewed || now.Before(playSubscriptionRenewalResult.ExpiryTime) {
+		// paid through a future expiry, credited by this poll or by another
+		// owner before it (the store's notification), or moved out to it
+		// while the renewal's charge is pending: poll again at the expiry
 		playSubscriptionRenewal.CheckTime = server.MaxTime(
 			playSubscriptionRenewalResult.ExpiryTime,
-			server.NowUtc().Add(1*time.Hour),
+			now.Add(settings.minPollInterval),
 		)
 		SchedulePlaySubscriptionRenewal(
 			clientSession,
 			tx,
 			playSubscriptionRenewal,
 		)
-	} else if now := server.NowUtc(); playSubscriptionRenewalResult.ExpiryTime.Before(now) && now.Before(playSubscriptionRenewalResult.ExpiryTime.Add(SubscriptionGracePeriod)) {
-		// check again in an hour
-		playSubscriptionRenewal.CheckTime = now.Add(1 * time.Hour)
+	} else if now.Before(playSubscriptionRenewalResult.ExpiryTime.Add(SubscriptionGracePeriod)) {
+		// the expiry passed inside its grace period: check again later
+		playSubscriptionRenewal.CheckTime = now.Add(settings.minPollInterval)
 		SchedulePlaySubscriptionRenewal(
 			clientSession,
 			tx,
 			playSubscriptionRenewal,
 		)
 	} else {
-		// else not renewed, stop trying
+		// the expiry and its grace period passed with nothing renewed: stop
+		// polling, and tell the admin
 		networkId := playSubscriptionRenewal.NetworkId
 		userAuth, err := model.GetUserAuthInTx(clientSession.Ctx, tx, networkId)
 		if err != nil {
@@ -1950,6 +2323,9 @@ func PlaySubscriptionRenewalPost(
 			// the network or its admin is gone
 			return nil
 		}
+		// a data plan's notice does not say UR Pro. An unknown product reads
+		// as UR Pro, as every notice did before
+		sku, ok := playSkusFunc()[playSubscriptionRenewal.SubscriptionId]
 		// one notice per lapse of this purchase on this network
 		addAccountMessageInTx(clientSession.Ctx, tx, &accountMessage{
 			key: fmt.Sprintf(
@@ -1960,7 +2336,9 @@ func PlaySubscriptionRenewalPost(
 			),
 			networkId: &networkId,
 			userAuth:  userAuth,
-			template:  &SubscriptionEndedTemplate{},
+			template: &SubscriptionEndedTemplate{
+				DataOnly: ok && !sku.Supporter,
+			},
 		})
 	}
 
@@ -2028,8 +2406,23 @@ var playIdTokenClaims = func(ctx context.Context, idToken string) (map[string]an
 }
 
 // Fails closed: without the configured publisher and audience every push is
-// refused as unavailable, before Google is asked about its token.
-func VerifyPlayBody(_ *session.ClientSession, req *http.Request) (io.Reader, error) {
+// refused as unavailable, before Google is asked about its token. Every
+// refusal is recorded with its outcome (store_notification_flow.go).
+func VerifyPlayBody(_ *session.ClientSession, req *http.Request) (body io.Reader, returnErr error) {
+	defer func() {
+		if returnErr == nil {
+			return
+		}
+		outcome := StoreNotificationRefusedMalformed
+		stage := ""
+		if returnErr == errWebhookVerificationUnavailable {
+			outcome = StoreNotificationRefusedUnavailable
+		} else if refused, ok := returnErr.(*playAuthError); ok {
+			outcome = refused.outcome
+			stage = refused.stage
+		}
+		storeNotifications.recordWithStage(req.Context(), model.SubscriptionMarketGoogle, outcome, stage)
+	}()
 	publisherEmail, err := playPublisherEmail()
 	if err != nil {
 		glog.Warningf("[play]webhook refused, verification publisher unavailable: %s\n", err)
@@ -2049,7 +2442,7 @@ func VerifyPlayBody(_ *session.ClientSession, req *http.Request) (io.Reader, err
 	authHeader := req.Header.Get("Authorization")
 
 	if authHeader == "" {
-		return nil, errors.New("missing authorization header")
+		return nil, &playAuthError{outcome: StoreNotificationRefusedAuth, message: "missing authorization header"}
 	}
 
 	// see https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions?hl=en#protocol
@@ -2062,39 +2455,60 @@ func VerifyPlayBody(_ *session.ClientSession, req *http.Request) (io.Reader, err
 	return bytes.NewReader(bodyBytes), nil
 }
 
+// Binds a push's Google id token to the configured publisher and audience. A
+// refusal says why (playAuthError): no token Google accepts, or one of
+// another publisher or issuer (refused_auth); the configured publisher's
+// token for another audience (refused_audience: our google.yml and the
+// Pub/Sub subscription disagree); or no answer from Google (error).
 func verifyPlayAuth(ctx context.Context, auth string, publisherEmail string, audience string) error {
 	bearerPrefix := "Bearer "
 
 	if strings.HasPrefix(auth, bearerPrefix) {
 		claims, err := playIdTokenClaims(ctx, auth[len(bearerPrefix):])
 		if err != nil {
-			return err
+			var statusErr *server.HttpStatusError
+			if errors.As(err, &statusErr) {
+				// Google answered: the token is not one it issued, or expired
+				return &playAuthError{outcome: StoreNotificationRefusedAuth, message: err.Error()}
+			}
+			// The lookup or its response decode failed before the claims checks.
+			return &playAuthError{outcome: StoreNotificationError, stage: playNotificationTokenInfoStage, message: err.Error()}
 		}
 		// Google's tokeninfo endpoint verifies the signature. Bind that token
 		// to this subscription and its verified service account as well.
 		issuer, _ := claims["iss"].(string)
 		verified := claims["email_verified"] == true || claims["email_verified"] == "true"
-		if claims["email"] == publisherEmail && claims["aud"] == audience && verified &&
-			(issuer == "https://accounts.google.com" || issuer == "accounts.google.com") {
+		publisher := claims["email"] == publisherEmail && verified &&
+			(issuer == "https://accounts.google.com" || issuer == "accounts.google.com")
+		if publisher && claims["aud"] == audience {
 			return nil
 		}
+		if publisher {
+			return playAuthRefused(StoreNotificationRefusedAudience)
+		}
 	}
-	return errors.New("Missing authorization.")
+	return playAuthRefused(StoreNotificationRefusedAuth)
 }
 
-// The grant windows (model.FreeGrantWindow, model.ProGrantWindow,
-// model.ReferralGrantWindow) live in the model, next to the balance summary that
-// tells a grant in its grace from the next grant of its kind.
+// The grant windows (model.FreeGrantWindow, model.ReferralGrantWindow) and the Pro
+// grant cycles (model.NextProCycle) live in the model, next to the balance summary
+// that tells a grant in its grace from the next grant of its kind.
 
 // AddRefreshTransferBalance grants one network the data allowance for its CURRENT
-// tier and period: a Pro network gets the monthly Pro amount, everyone else gets the
-// daily free amount. Used when a network is created and when a subscription changes,
-// so the network does not have to wait for the next scheduled grant.
+// tier and period: a Pro network gets the Pro grant of its current subscription cycle
+// unless that cycle has had it, and everyone else gets the daily free amount. Used
+// when a network is created and when a subscription changes (bringyourctl
+// upgrade-plan), so the network does not have to wait for the next scheduled grant.
+// A Pro network also gets the daily free amount, from the daily run
+// (RefreshFreeTransferBalances), like every network; a network that becomes Pro
+// keeps the day's free grant it already holds, so a refresh adds no second one.
+//
+// ReadCommitted, which the cycle grant needs (model.GrantProCycleInTx).
 func AddRefreshTransferBalance(ctx context.Context, networkId server.Id) (returnErr error) {
 	proGranted := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		proGranted, returnErr = AddRefreshTransferBalanceInTx(tx, ctx, networkId)
-	})
+	}, server.TxReadCommitted)
 	if returnErr != nil {
 		return
 	}
@@ -2129,21 +2543,10 @@ func AddRefreshTransferBalanceInTx(tx server.PgTx, ctx context.Context, networkI
 	}
 
 	if pro {
-		// the Pro grant carries pro = true, which is what confers the entitlement
-		startTime, endTime := model.ProGrantWindow(server.NowUtc())
-		err := model.AddGrantTransferBalanceInTx(
-			tx,
-			ctx,
-			networkId,
-			model.GrantKindPro,
-			model.Pro().DataAmount(true),
-			startTime,
-			endTime,
-		)
-		if err != nil {
-			return false, err
-		}
-		return true, nil
+		// the Pro grant of the network's current cycle, once per cycle. It
+		// carries pro = true, which is what confers the entitlement. A tx at
+		// another isolation grants nothing here; the sweep grants it.
+		return model.GrantProCycleInTx(tx, ctx, networkId), nil
 	}
 
 	startTime, endTime := model.FreeGrantWindow(server.NowUtc())
@@ -2191,7 +2594,9 @@ func ScheduleRefreshFreeTransferBalances(clientSession *session.ClientSession, t
 }
 
 // RefreshFreeTransferBalances grants the daily free allowance (pro.yml free.data) to
-// every network without an active subscription.
+// every network, Pro and payment grace included, on top of the Pro cycle grant
+// (model.AddFreeTransferBalanceToAllNetworks). A Pro network spends it after its
+// paid Pro data.
 func RefreshFreeTransferBalances(
 	refreshFreeTransferBalances *RefreshFreeTransferBalancesArgs,
 	clientSession *session.ClientSession,
@@ -2225,7 +2630,77 @@ func RefreshFreeTransferBalancesPost(
 	return nil
 }
 
-// ----- Pro grant: runs every month -----
+// ----- Pro grant: each network on its own subscription cycle, swept hourly -----
+
+// How often the sweep runs. A network whose cycle starts with no renewal (the
+// monthly cycles of a yearly plan) gets its grant within this of the cycle's
+// start, inside the previous grant's one-day grace.
+const RefreshProCycleTransferBalancesInterval = 1 * time.Hour
+
+type RefreshProCycleTransferBalancesArgs struct {
+}
+
+type RefreshProCycleTransferBalancesResult struct {
+	GrantedCount int `json:"granted_count"`
+	EndedCount   int `json:"ended_count"`
+}
+
+func ScheduleRefreshProCycleTransferBalances(clientSession *session.ClientSession, tx server.PgTx) {
+	task.ScheduleTaskInTx(
+		tx,
+		RefreshProCycleTransferBalances,
+		&RefreshProCycleTransferBalancesArgs{},
+		clientSession,
+		task.RunOnce("refresh_pro_cycle_transfer_balances"),
+		task.RunAt(server.NowUtc().Add(RefreshProCycleTransferBalancesInterval)),
+		task.MaxTime(1*time.Hour),
+	)
+}
+
+// RefreshProCycleTransferBalances grants the FULL Pro allowance (pro.yml pro.data)
+// to every network whose subscription cycle is due and was not granted when its
+// renewal was recorded. It then ends the running cycle grants of networks whose
+// paid period was ended early (model.GrantDueProCycles). The balance is not
+// rationed per day: a Pro network gets the whole 10 TiB at the start of its cycle
+// and can spend it however it likes over the cycle.
+func RefreshProCycleTransferBalances(
+	refreshProCycleTransferBalances *RefreshProCycleTransferBalancesArgs,
+	clientSession *session.ClientSession,
+) (*RefreshProCycleTransferBalancesResult, error) {
+	// Nothing to grant -> grant nothing, rather than write zero-byte balance rows. With no
+	// pro.yml this amount is zero. The task stays SCHEDULED, so once pro.yml lands (and
+	// the process restarts) the sweep grants the cycles that are due by itself.
+	if model.Pro().DataAmount(true) <= 0 {
+		glog.Errorf("[sub]RefreshProCycleTransferBalances: no amount configured (is pro.yml present?); skipping the grant\n")
+		return &RefreshProCycleTransferBalancesResult{}, nil
+	}
+	grantedNetworkIds, endedNetworkIds := model.GrantDueProCycles(clientSession.Ctx)
+	if 0 < len(grantedNetworkIds) || 0 < len(endedNetworkIds) {
+		glog.Infof("[sub]Pro cycle grants: %d granted, %d ended early\n", len(grantedNetworkIds), len(endedNetworkIds))
+	}
+	return &RefreshProCycleTransferBalancesResult{
+		GrantedCount: len(grantedNetworkIds),
+		EndedCount:   len(endedNetworkIds),
+	}, nil
+}
+
+func RefreshProCycleTransferBalancesPost(
+	refreshProCycleTransferBalances *RefreshProCycleTransferBalancesArgs,
+	refreshProCycleTransferBalancesResult *RefreshProCycleTransferBalancesResult,
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+) error {
+	ScheduleRefreshProCycleTransferBalances(clientSession, tx)
+	return nil
+}
+
+// ----- Retired: the calendar-month Pro grant -----
+//
+// RefreshProTransferBalances granted every subscriber the Pro allowance on the 1st
+// of the month (UTC). Grants now follow each network's own cycle (above). The task
+// stays registered so its pending row (due 2026-12-01) is consumed by a binary that
+// grants nothing, and its post-hook schedules no successor. Nothing schedules it
+// any more.
 
 type RefreshProTransferBalancesArgs struct {
 }
@@ -2233,45 +2708,11 @@ type RefreshProTransferBalancesArgs struct {
 type RefreshProTransferBalancesResult struct {
 }
 
-func ScheduleRefreshProTransferBalances(clientSession *session.ClientSession, tx server.PgTx) {
-	// the start of the next month (time.Date normalizes month 13 to January)
-	year, month, _ := server.NowUtc().Date()
-	runAt := time.Date(year, month+1, 1, 0, 0, 0, 0, time.UTC)
-	task.ScheduleTaskInTx(
-		tx,
-		RefreshProTransferBalances,
-		&RefreshProTransferBalancesArgs{},
-		clientSession,
-		task.RunOnce("refresh_pro_transfer_balances"),
-		task.RunAt(runAt),
-		task.MaxTime(1*time.Hour),
-	)
-}
-
-// RefreshProTransferBalances grants the FULL monthly Pro allowance (pro.yml pro.data)
-// to every network with an active subscription, at the start of the month. The
-// balance is not rationed per-day: a Pro network gets the whole 10 TiB up front and
-// can spend it however it likes over the month.
 func RefreshProTransferBalances(
 	refreshProTransferBalances *RefreshProTransferBalancesArgs,
 	clientSession *session.ClientSession,
 ) (*RefreshProTransferBalancesResult, error) {
-	// Nothing to grant -> grant nothing, rather than write zero-byte balance rows. With no
-	// pro.yml this amount is zero. The task stays SCHEDULED, so once pro.yml lands (and
-	// the process restarts) the grants resume on their normal cadence by themselves.
-	if model.Pro().DataAmount(true) <= 0 {
-		glog.Errorf("[sub]RefreshProTransferBalances: no amount configured (is pro.yml present?); skipping the grant\n")
-		return &RefreshProTransferBalancesResult{}, nil
-	}
-
-	startTime, endTime := model.ProGrantWindow(server.NowUtc())
-	model.AddProTransferBalanceToAllNetworks(
-		clientSession.Ctx,
-		startTime,
-		endTime,
-		model.Pro().DataAmount(true),
-		transferGrantRunIds(clientSession.Ctx)...,
-	)
+	glog.Infof("[sub]RefreshProTransferBalances is retired; Pro grants follow each network's cycle (RefreshProCycleTransferBalances)\n")
 	return &RefreshProTransferBalancesResult{}, nil
 }
 
@@ -2281,7 +2722,6 @@ func RefreshProTransferBalancesPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	ScheduleRefreshProTransferBalances(clientSession, tx)
 	return nil
 }
 
@@ -2309,10 +2749,12 @@ func ScheduleRefreshReferralTransferBalances(clientSession *session.ClientSessio
 }
 
 // RefreshReferralTransferBalances grants the referral bonus to both sides for one
-// period, all from pro.yml: the referrer earns bonus_per_referral x min(referrals,
-// max_referrals), and each referred network earns referred_bonus. Referrals pay out
-// every period for life. The balances are unpaid and pro = false, so referral data
-// never confers Pro.
+// period, all from pro.yml: the referrer earns bonus_per_referral x min(paying referrals,
+// max_referrals), and each referred network on a paying link earns referred_bonus. A
+// link pays for life under the referral terms (model/network_referral_terms.go): at
+// once if it existed when the terms began, and otherwise once its referred network has
+// claimed it by its app use within claim_window; an unclaimed link ends. The balances
+// are unpaid and pro = false, so referral data never confers Pro.
 func RefreshReferralTransferBalances(
 	refreshReferralTransferBalances *RefreshReferralTransferBalancesArgs,
 	clientSession *session.ClientSession,
@@ -2536,8 +2978,12 @@ func HeliusWebhook(
 	// the reason the transaction was skipped -- reported as the result message for a
 	// single-transaction delivery, so a caller (and the existing tests) can see WHY
 	skipMessage := ""
+	// native SOL payments to SOL invoice addresses: the chain read credits
+	// them, so a delivery only brings that read forward (heliusHintNativeInvoices)
+	nativeHinted := 0
 	lookups := &solanaDbPaymentLookups{clientSession: clientSession}
 	for _, transaction := range transactions {
+		nativeHinted += heliusHintNativeInvoices(clientSession, transaction)
 		decision := solanaDecidePayment(transaction, lookups)
 
 		switch decision.action {
@@ -2550,6 +2996,15 @@ func HeliusWebhook(
 			skipMessage = decision.skipMessage
 			continue
 		case solanaPaymentActionRecord:
+			// a payment of one of our Shopify store's orders, made with Solana
+			// Pay into the same receiver, bought an order, not an app purchase:
+			// recorded as the order's, or left to the receiver leg while Shopify
+			// cannot verify it yet (solana_shopify_order.go)
+			if decision.unfulfilled.Reason == model.SolanaUnfulfilledReasonNoIntent &&
+				heliusShopifyOrderPayment(clientSession, transaction, decision.unfulfilled.TokenAmountUsd) {
+				skipMessage = "A Shopify order's payment"
+				continue
+			}
 			// Money arrived at our address and bought nothing. Helius is still acked
 			// 200 (it never re-examines a delivered tx) once it is recorded where an
 			// operator can see and repair it.
@@ -2600,6 +3055,9 @@ func HeliusWebhook(
 		return nil, firstErr
 	}
 
+	if matched == 0 && 0 < nativeHinted {
+		return &HeliusWebhookResult{Message: fmt.Sprintf("%d SOL invoice payments to read", nativeHinted)}, nil
+	}
 	if matched == 0 {
 		glog.Infof("HeliusWebhook: no matching payments found for %v", transactions)
 		// a single-transaction delivery keeps its specific reason; a batch with
@@ -2610,6 +3068,104 @@ func HeliusWebhook(
 		return &HeliusWebhookResult{Message: "No matching payments"}, nil
 	}
 	return &HeliusWebhookResult{Message: fmt.Sprintf("Processed %d matching payments", matched)}, nil
+}
+
+// Whether the receiver leg of the Solana reconcile runs (helius.yml names
+// the RPC key it reads the chain with), so the webhook can leave a payment to
+// it. Replaceable only by tests.
+var heliusReceiverLegRuns = func() bool {
+	_, ok := solanaChainRpcUrl()
+	return ok
+}
+
+// The webhook's Shopify branch for a payment it would record as no_intent:
+// true when the payment is a Shopify order's, recorded as the order's payment,
+// or a Solana Pay app payment Shopify cannot verify yet (its order may be made
+// seconds after the block; the lookup may fail) that the receiver leg reads
+// after its minimum age and decides. false keeps today's behaviour: the
+// payment is recorded as no_intent. A redelivery of a payment already recorded
+// as an order's is true at once.
+func heliusShopifyOrderPayment(clientSession *session.ClientSession, transaction *SolanaTransaction, receivedUsd float64) bool {
+	ctx := clientSession.Ctx
+	if !solanaShopifyAppPayment(transaction) {
+		return false
+	}
+	if heliusShopifyOrderRecorded(ctx, transaction.Signature) {
+		return true
+	}
+	leg := model.SolanaShopifyOrderLegWebhook
+	outcome, note, err := solanaRecognizeShopifyOrder(nil, ctx, transaction, receivedUsd, leg, DefaultSolanaShopifyOrderSettings(), false)
+	switch {
+	case err != nil:
+		solanaShopifyOrderPayments.WithLabelValues(leg, "error").Inc()
+		glog.Warningf("HeliusWebhook: the Shopify order of Solana Pay payment %s could not be looked up: %s\n", transaction.Signature, err)
+		note = "the order lookup failed"
+	case outcome == solanaShopifyRecorded:
+		solanaShopifyOrderPayments.WithLabelValues(leg, "recorded").Inc()
+		return true
+	case outcome == solanaShopifyNotApplicable:
+		return false
+	}
+	if !heliusReceiverLegRuns() {
+		if err == nil {
+			solanaShopifyOrderPayments.WithLabelValues(leg, "unverified").Inc()
+		}
+		return false
+	}
+	solanaShopifyOrderPayments.WithLabelValues(leg, "deferred").Inc()
+	glog.Infof("HeliusWebhook: Solana Pay payment %s is not verified as a Shopify order yet (%s); the receiver leg decides\n", transaction.Signature, note)
+	return true
+}
+
+// Whether a signature is recorded as a Shopify order's payment. Replaceable
+// only by tests.
+var heliusShopifyOrderRecorded = func(ctx context.Context, signature string) bool {
+	return model.IsSolanaShopifyOrderPaymentRecordedInConn(nil, ctx, signature)
+}
+
+// heliusHintNativeInvoices is the webhook's native branch: the native SOL
+// transfers of a delivered transaction to SOL invoice addresses (each SOL
+// invoice has a Coinbase deposit address of its own) are read on the SOL
+// scanner's next scan, whatever the invoice's age, and that read of the chain
+// at the finalized commitment credits them (crypto_pay_solana_native.go).
+// The delivery itself credits nothing and changes nothing of the USDC
+// decision. Helius delivers a per-invoice address's transactions only when the
+// address is on its webhook; the scanner's polling is the source of truth
+// either way. Returns how many invoice addresses the transaction paid. A
+// failed lookup is logged, never the delivery's failure: the scan still reads
+// every open invoice.
+func heliusHintNativeInvoices(clientSession *session.ClientSession, transaction *SolanaTransaction) (hinted int) {
+	if cryptoPayConfigFunc().Asset(model.CryptoAssetSol) == nil {
+		// native SOL is not switched on: there is no SOL invoice to hint
+		return 0
+	}
+	destinations := []string{}
+	for _, nativeTransfer := range transaction.NativeTransfers {
+		if nativeTransfer.Amount <= 0 || nativeTransfer.ToUserAccount == "" {
+			continue
+		}
+		address, err := cryptoSolanaAddressCanonical(nativeTransfer.ToUserAccount)
+		if err != nil || slices.Contains(destinations, address) {
+			continue
+		}
+		destinations = append(destinations, address)
+	}
+	if len(destinations) == 0 {
+		return 0
+	}
+	server.HandleError(func() {
+		invoiceAddresses := cryptoInvoiceAddresses(clientSession.Ctx, model.CryptoAssetSol, destinations)
+		if len(invoiceAddresses) == 0 {
+			return
+		}
+		cryptoAddScanHints(clientSession.Ctx, model.CryptoAssetSol, invoiceAddresses)
+		cryptoPayWebhookDeliveries.WithLabelValues("helius", model.CryptoAssetSol, "hinted").Inc()
+		hinted = len(invoiceAddresses)
+		glog.Infof("HeliusWebhook: transaction %s pays %d SOL invoice addresses; their scan reads them next\n", transaction.Signature, hinted)
+	}, func(err error) {
+		glog.Warningf("HeliusWebhook: could not look up the SOL invoice addresses of transaction %s: %s\n", transaction.Signature, err)
+	})
+	return
 }
 
 // What the webhook does with one transaction (solanaDecidePayment).
@@ -2951,6 +3507,9 @@ func solanaCreditPlanIntentInTx(
 		return false, nil
 	}
 
+	// the paid term, without the manual-payment grace the caller added to
+	// endTime (solanaCreditPaymentIntentInConn)
+	paidEndTime := endTime.Add(-manualPaymentGracePeriod)
 	subscriptionRenewal := model.SubscriptionRenewal{
 		NetworkId:          *paymentSearchResult.NetworkId,
 		SubscriptionType:   model.SubscriptionTypeSupporter,
@@ -2959,6 +3518,7 @@ func solanaCreditPlanIntentInTx(
 		NetRevenue:         netRevenue,
 		SubscriptionMarket: model.SubscriptionMarketSolana,
 		TransactionId:      paymentSearchResult.PaymentReference,
+		PaidEndTime:        &paidEndTime,
 	}
 
 	err = model.AddSubscriptionRenewalInTx(tx, clientSession.Ctx, &subscriptionRenewal)
@@ -2968,14 +3528,15 @@ func solanaCreditPlanIntentInTx(
 		return false, err
 	}
 
-	// a supporter subscription -> carries the Pro entitlement
+	// a supporter subscription -> carries the Pro entitlement; the term's
+	// marker holds no data (SupporterPeriodTransferBalance)
 	transferBalance := &model.TransferBalance{
 		NetworkId:             *paymentSearchResult.NetworkId,
 		StartTime:             startTime,
 		EndTime:               endTime,
-		StartBalanceByteCount: RefreshSupporterTransferBalance,
+		StartBalanceByteCount: SupporterPeriodTransferBalance,
 		SubsidyNetRevenue:     netRevenue,
-		BalanceByteCount:      RefreshSupporterTransferBalance,
+		BalanceByteCount:      SupporterPeriodTransferBalance,
 		Pro:                   true,
 	}
 	model.AddTransferBalanceInTx(
@@ -2983,6 +3544,8 @@ func solanaCreditPlanIntentInTx(
 		tx,
 		transferBalance,
 	)
+	// the term's data: the full Pro grant for the cycle it starts
+	model.GrantProCycleInTx(tx, clientSession.Ctx, *paymentSearchResult.NetworkId)
 
 	// this call consumed the intent: a new payment, posted once the
 	// transaction commits
@@ -3035,9 +3598,10 @@ type SolanaPaymentIntentArgs struct {
 	// never taken from the client -- the server derives it from pro.yml. A
 	// client-supplied amount would let anyone quote themselves a year for a cent.
 	Plan string `json:"plan"`
-	// the store's storefront country, when the app knows it; else the tier is
-	// resolved from the Stripe billing country or the client ip (Solana keeps the
-	// estimate: accepted risk on a one-time crypto payment)
+	// a store's storefront country. No store sells this, so the price tier is
+	// never taken from it: the tier is the one the server's country signals
+	// agree on (price_tier_signals.go), and the intent keeps this in the
+	// tier's evidence
 	StorefrontCountry string `json:"storefront_country,omitempty"`
 }
 
@@ -3133,8 +3697,8 @@ func CreateSolanaPaymentIntent(
 	}
 
 	// The price comes from pro.yml, keyed by the plan and the caller's regional
-	// price tier. It is NEVER taken from the client.
-	tier := ResolvePriceTier(clientSession, intent.StorefrontCountry)
+	// price tier. Neither is ever taken from the client.
+	tier := ResolvePurchasePriceTier(clientSession, intent.StorefrontCountry)
 	offerApplied := false
 	if intent.Plan == model.SolanaPlanYearlyOnboarding {
 		if EligibleOnboardingOffer(clientSession, clientSession.ByJwt.NetworkId) == nil {
@@ -3168,7 +3732,7 @@ func CreateSolanaPaymentIntent(
 	//
 	// The quote is the price plus a reserved sub-cent suffix, so a payment sent
 	// without the reference is still identified by its exact amount.
-	amountUsd, err := model.CreateSolanaPaymentIntentWithUniqueAmount(
+	amountUsd, err := model.CreateSolanaPlanPaymentIntentWithUniqueAmount(
 		clientSession.Ctx,
 		intent.Reference,
 		clientSession.ByJwt.NetworkId,
@@ -3176,6 +3740,7 @@ func CreateSolanaPaymentIntent(
 		intent.Plan,
 		server.NowUtc().Add(solanaPlanIntentDuration),
 		solanaPickAmountSuffixMicro,
+		tier.Evidence.rowJson(),
 	)
 	if err != nil {
 		glog.Errorf("[sub]could not create solana payment intent: %s\n", err)

@@ -8,6 +8,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -223,8 +224,9 @@ func TestTeamCreditLineWithheld(t *testing.T) {
 	})
 }
 
-// A Team draws neither the daily free grant nor the monthly Pro grant: it holds no supporter
-// renewal, and its in-window team grant keeps the free grant away.
+// A Team draws neither the daily free grant nor a Pro cycle's grant (main's per-network Pro cycles,
+// which replaced the monthly Pro grant): it holds no supporter renewal, and its in-window team grant
+// keeps the free grant away.
 func TestTeamDrawsNeitherFreeNorProGrant(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -254,10 +256,8 @@ func TestTeamDrawsNeitherFreeNorProGrant(t *testing.T) {
 		_, freeGotFree := free[freeNetworkId]
 		connect.AssertEqual(t, freeGotFree, true)
 
-		proStart, proEnd := ProGrantWindow(server.NowUtc())
-		pro := AddProTransferBalanceToAllNetworks(ctx, proStart, proEnd, 10*Tib)
-		_, teamGotPro := pro[networkId]
-		connect.AssertEqual(t, teamGotPro, false)
+		proGranted, _ := Testing_GrantDueProCycles(ctx, server.NowUtc())
+		connect.AssertEqual(t, slices.Contains(proGranted, networkId), false)
 		connect.AssertEqual(t, NetworkTierOf(ctx, networkId), NetworkTierTeam)
 	})
 }

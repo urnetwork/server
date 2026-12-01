@@ -80,6 +80,7 @@ func TestNetworkClientConnectionReadersUsePartialIndexes(t *testing.T) {
 		clientId, clientAddressHash := testingSeedConnectionDistribution(t, ctx)
 		now := server.NowUtc()
 		openIndexes := []string{testingOpenClientConnectionIndex, testingOpenAddressConnectionIndex, testingOpenHandlerConnectionIndex}
+		extenderContractId := server.NewId()
 
 		for _, reader := range []struct {
 			name  string
@@ -92,8 +93,8 @@ func TestNetworkClientConnectionReadersUsePartialIndexes(t *testing.T) {
 		}{
 			{
 				name:     "contract insert endpoint extenders",
-				query:    contractExtenderInsertSql,
-				args:     []any{server.NewId(), clientId, clientId, "source", "destination"},
+				query:    renderContractIdDays(contractExtenderInsertSql, extenderContractId),
+				args:     []any{extenderContractId, clientId, clientId, "source", "destination"},
 				required: []string{testingOpenClientConnectionIndex},
 				allowed:  []string{testingOpenClientConnectionIndex},
 			},

@@ -28,15 +28,24 @@ const roundBaselinePreparationJobSql = `
 // Every preparation boundary retains the existing supervisor/source fence.
 // No database connection survives this short transaction into host work.
 func (self PostgresStore) roundBaselinePreparationFenceInTx(ctx context.Context, tx server.PgTx, settings *Settings) {
+	server.Raise(self.roundBaselinePreparationAdmissionFenceInTx(ctx, tx, settings))
+}
+
+// Initial held admission is normal idle control flow; existing preparation
+// checks retain their strict original error/cleanup path through the wrapper.
+func (self PostgresStore) roundBaselinePreparationAdmissionFenceInTx(ctx context.Context, tx server.PgTx, settings *Settings) error {
 	if settings.AutomationPolicy.Enabled {
 		automationScopeLockInTx(ctx, tx, settings)
 		if settings.automationLease == nil || settings.automationRoundId == (server.Id{}) {
 			panic(ErrLeaseLost)
 		}
 		server.Raise(self.requireAutomationLeaseInTx(ctx, tx, settings, *settings.automationLease))
-		server.Raise(ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"))
+		if err := ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"); err != nil {
+			return err
+		}
 	}
 	server.RaisePgResult(tx.Exec(ctx, `SET LOCAL urnetwork.competition_v2_worker = 'on'`))
+	return nil
 }
 
 // Reconstructing the typed payload restores its original canonical Go encoding
@@ -114,10 +123,17 @@ func (self PostgresStore) ReserveRoundBaseline(ctx context.Context, settings *Se
 	if profile.TotalTimeout <= 0 || profile.CleanupTimeout <= 0 || profile.FenceInterval <= 0 || profile.MaximumRecordBytes <= 0 || profile.MaximumDiagnosticBytes <= 0 || profile.MaximumManifestBytes <= 0 || profile.MaximumEvidenceBytes <= 0 || profile.MaximumRawFileBytes <= 0 || profile.MaximumArtifacts <= 0 || profile.ArchiveAttempts <= 0 || profile.ArchiveBackoff <= 0 || profile.Now == nil {
 		return nil, errors.New("baseline preparation owner bounds are invalid")
 	}
+	var stateErr error
 	resultErr = captureDatabaseError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			preparation = nil
-			self.roundBaselinePreparationFenceInTx(ctx, tx, settings)
+			preparation, stateErr = nil, nil
+			if fenceErr := self.roundBaselinePreparationAdmissionFenceInTx(ctx, tx, settings); fenceErr != nil {
+				if fenceErr == ErrAutomationHeld {
+					stateErr = ErrAutomationHeld
+					return
+				}
+				server.Raise(fenceErr)
+			}
 			var slotOwner *string
 			var slotJob *server.Id
 			var slotDeadline *time.Time
@@ -198,6 +214,9 @@ func (self PostgresStore) ReserveRoundBaseline(ctx context.Context, settings *Se
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE competition_worker_slot SET worker_id=$1,job_id=NULL,lease_expires_at=$2,heartbeat_at=$3 WHERE slot_id=1`, owner, preparation.Deadline.Add(profile.CleanupTimeout), now))
 		}, server.OptReadWrite())
 	})
+	if resultErr == nil {
+		resultErr = stateErr
+	}
 	return preparation, resultErr
 }
 
@@ -336,11 +355,11 @@ func (self PostgresStore) ClaimPreparedRoundBaseline(ctx context.Context, settin
  base_sha,providers_sha256,evaluator_image_digest,scorer_version,hardware_id,host_qualification_sha256,created_at)
  VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12)`, source.RoundId, prepared.BaselineJson, prepared.BaselineSha256,
 				source.JobId, prepared.ArtifactManifestSha256, frozen.BaseSha, source.Round.ProvidersSha256, frozen.EvaluatorImageDigest, frozen.scorerVersion(),
-				frozen.EvaluationPolicy.HardwareId, frozen.EvaluationPolicy.HostQualificationSha256, now))
+				frozen.EvaluationPolicy.HardwareId, competitionBaselineQualification(frozen, source.RoundId), now))
 			baseline := &roundBaselineRecord{RoundId: source.RoundId, Json: prepared.BaselineJson, Sha256: prepared.BaselineSha256,
 				SourceJobId: source.JobId, SourceAttempt: 1, SourceArtifactManifestSha256: prepared.ArtifactManifestSha256,
 				BaseSha: frozen.BaseSha, ProvidersSha256: source.Round.ProvidersSha256, EvaluatorImageDigest: frozen.EvaluatorImageDigest,
-				ScorerVersion: frozen.scorerVersion(), HardwareId: frozen.EvaluationPolicy.HardwareId, HostQualificationSha256: frozen.EvaluationPolicy.HostQualificationSha256, CreatedAt: now}
+				ScorerVersion: frozen.scorerVersion(), HardwareId: frozen.EvaluationPolicy.HardwareId, HostQualificationSha256: competitionBaselineQualification(frozen, source.RoundId), CreatedAt: now}
 			server.Raise(validateRoundBaselineRecord(frozen, &source.Round, baseline))
 			appendEvent(ctx, tx, source.JobId, now, "round_baseline_preparation_published", preparation.Owner,
 				map[string]any{"schema": 1, "owner": preparation.Owner, "baseline_sha256": prepared.BaselineSha256, "artifact_manifest_sha256": prepared.ArtifactManifestSha256})
@@ -386,11 +405,11 @@ func (self PostgresStore) PublishPreparedRoundBaseline(ctx context.Context, sett
 			 base_sha,providers_sha256,evaluator_image_digest,scorer_version,hardware_id,host_qualification_sha256,created_at)
 			 VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12)`, source.RoundId, prepared.BaselineJson, prepared.BaselineSha256,
 				source.JobId, prepared.ArtifactManifestSha256, frozen.BaseSha, source.Round.ProvidersSha256, frozen.EvaluatorImageDigest, frozen.scorerVersion(),
-				frozen.EvaluationPolicy.HardwareId, frozen.EvaluationPolicy.HostQualificationSha256, now))
+				frozen.EvaluationPolicy.HardwareId, competitionBaselineQualification(frozen, source.RoundId), now))
 			baseline := &roundBaselineRecord{RoundId: source.RoundId, Json: prepared.BaselineJson, Sha256: prepared.BaselineSha256,
 				SourceJobId: source.JobId, SourceAttempt: 1, SourceArtifactManifestSha256: prepared.ArtifactManifestSha256,
 				BaseSha: frozen.BaseSha, ProvidersSha256: source.Round.ProvidersSha256, EvaluatorImageDigest: frozen.EvaluatorImageDigest,
-				ScorerVersion: frozen.scorerVersion(), HardwareId: frozen.EvaluationPolicy.HardwareId, HostQualificationSha256: frozen.EvaluationPolicy.HostQualificationSha256, CreatedAt: now}
+				ScorerVersion: frozen.scorerVersion(), HardwareId: frozen.EvaluationPolicy.HardwareId, HostQualificationSha256: competitionBaselineQualification(frozen, source.RoundId), CreatedAt: now}
 			server.Raise(validateRoundBaselineRecord(frozen, &source.Round, baseline))
 			appendEvent(ctx, tx, source.JobId, now, "round_baseline_preparation_published", preparation.Owner,
 				map[string]any{"schema": 1, "owner": preparation.Owner, "baseline_sha256": prepared.BaselineSha256,

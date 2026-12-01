@@ -40,7 +40,7 @@ tracked_submission_run_stage() {
         --mount "type=bind,src=$source_root,dst=/workspace,readonly" \
         --mount "type=bind,src=$cache,dst=/opt/urnetwork/go/pkg/mod/cache/download/github.com/urnetwork/server/@v" \
         "${output_args[@]}" \
-        --tmpfs "/work:rw,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=$tracked_build_work" \
+        --tmpfs "/work:rw,nosuid,nodev,exec,uid=65532,gid=65532,mode=0700,size=$tracked_build_work" \
         --env GOCACHE=/work/cache --env GOTMPDIR=/work/tmp --env TMPDIR=/work/tmp --env HOME=/work/home \
         --env GOFLAGS=-mod=readonly --env GOPROXY=off --env GOSUMDB=off \
         --entrypoint /bin/bash "$base_image_id" -euc "$script")" || infrastructure_failure "tracked compiler creation is uncertain"
@@ -82,8 +82,8 @@ tracked_submission_build() {
         infrastructure_failure "trusted module metadata source creation is uncertain"
     [[ "$source_container" =~ ^[0-9a-f]{64}$ ]] || infrastructure_failure "trusted module metadata has no full owned container id"
     tracked_container_ids+=("$source_container")
-    evaluation_docker cp "$source_container:/opt/urnetwork/go/pkg/mod/cache/download/github.com/urnetwork/server/@v/." "$check_cache/"
-    evaluation_docker cp "$source_container:/opt/urnetwork/go/pkg/mod/cache/download/github.com/urnetwork/server/@v/." "$compile_cache/"
+    evaluation_docker_copy_tree "$source_container:/opt/urnetwork/go/pkg/mod/cache/download/github.com/urnetwork/server/@v/." "$check_cache/"
+    evaluation_docker_copy_tree "$source_container:/opt/urnetwork/go/pkg/mod/cache/download/github.com/urnetwork/server/@v/." "$compile_cache/"
     evaluation_docker rm "$source_container" >/dev/null || infrastructure_failure "trusted module metadata source did not join"
     check_receipt="$(evaluation_host prepare-build-check-cache)" || infrastructure_failure "check cache handoff failed"
     compile_receipt="$(evaluation_host prepare-build-compile-cache)" || infrastructure_failure "compile cache handoff failed"
@@ -101,7 +101,7 @@ tracked_submission_build() {
         "$compile_cache" "$output"
     binary_receipt="$(evaluation_host reclaim-build-output)" || infrastructure_failure "joined compiler output reclaim failed"
     jq -e --arg revision "$candidate_sha" '
-        .go_version == "go1.27.3" and .go_package == "github.com/urnetwork/server/connect/sim-latency" and
+        .go_version == "go1.27.4" and .go_package == "github.com/urnetwork/server/connect/sim-latency" and
         .vcs_revision == $revision and .vcs_modified == "false" and
         (.sha256 | test("^[0-9a-f]{64}$")) and (.bytes | type == "number" and . > 0 and floor == .)' \
         <<<"$binary_receipt" >/dev/null || infrastructure_failure "joined binary metadata differs from the frozen compiler/source tuple"
@@ -116,7 +116,9 @@ tracked_submission_build() {
             infrastructure_failure "candidate source worktree changed during tracked compilation"
     done
     candidate_source_identity_sha256="$(sha256sum "$source_identity" | awk '{print $1}')"
-    install -m 0400 "$assembly/sim-latency" "$build_context/sim-latency"
+    # The broker already sealed this inode. Both leaves are on one bounded
+    # mount, so moving it does not need another complete binary allocation.
+    mv -T -- "$assembly/sim-latency" "$build_context/sim-latency"
     install -m 0400 "$build_context/source-application.json" "$build_context/validated-identity.json"
     jq -nS --argjson check "$check_receipt" --argjson compile "$compile_receipt" --argjson binary "$binary_receipt" \
         '{schema:1,kind:"sim-latency-tracked-compiler",check_cache:$check,compile_cache:$compile,binary:$binary}' \

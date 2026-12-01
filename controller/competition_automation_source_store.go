@@ -80,50 +80,63 @@ func (self PostgresStore) RenewAutomationLease(ctx context.Context, settings *Se
 		server.Tx(ctx, func(tx server.PgTx) {
 			observation.callbackEntered = true
 			observation.callbacks++
-			tx = observation.observeReadPrefix(tx, false)
+			tx = observation.observeLeaseRenewalPrefix(tx)
 			result = nil
-			observation.step = competitionSupervisorRenewalScopeLock
-			automationScopeLockInTx(ctx, tx, settings)
-			var previousExpiry time.Time
-			observation.step = competitionSupervisorRenewalLeaseRowLock
-			if self.beforeLeaseRowLockForTest != nil {
-				self.beforeLeaseRowLockForTest("supervisor")
-			}
-			loadError := tx.QueryRow(ctx, `SELECT lease_expires_at FROM competition_supervisor_lease
-			 WHERE environment=$1 AND competition_id=$2 AND season_id=$3 AND owner_id=$4 AND fencing_token=$5 FOR UPDATE`,
-				lease.Environment, lease.CompetitionId, lease.SeasonId, lease.OwnerId, lease.FencingToken).Scan(&previousExpiry)
-			if errors.Is(loadError, pgx.ErrNoRows) {
-				panic(ErrLeaseLost)
-			}
-			server.Raise(loadError)
-			observation.step = competitionSupervisorRenewalAuthority
-			if self.beforeAutomationLeaseAuthorityForTest != nil {
-				self.beforeAutomationLeaseAuthorityForTest()
-			}
-			server.Raise(self.requireAutomationLeaseInTx(ctx, tx, settings, lease))
-			now := self.nowUtc()
-			if !now.Before(previousExpiry) {
-				panic(ErrLeaseLost)
-			}
-			lease.LeaseExpiresAt = now.Add(ttl)
-			observation.step = competitionSupervisorRenewalLeaseUpdate
-			updated, updateError := tx.Exec(ctx, `UPDATE competition_supervisor_lease SET lease_expires_at=$4,heartbeat_at=$5
-			 WHERE environment=$1 AND competition_id=$2 AND season_id=$3 AND owner_id=$6 AND fencing_token=$7 AND $5<lease_expires_at`,
-				lease.Environment, lease.CompetitionId, lease.SeasonId, lease.LeaseExpiresAt, now, lease.OwnerId, lease.FencingToken)
-			server.Raise(updateError)
-			if updated.RowsAffected() != 1 {
-				panic(ErrLeaseLost)
-			}
-			copyLease := lease
-			result = &copyLease
-			observation.step = competitionSupervisorRenewalCallbackReturn
-		}, &observation.phase, &observation.timing, observation.read, &observation.transaction)
+			result = self.renewAutomationLeaseInTx(ctx, tx, settings, lease, ttl, observation)
+		}, &observation.phase, &observation.timing, &observation.acquire, observation.read, &observation.transaction)
 	})
 	return result, err
 }
 
-// Called with the scope transaction lock; no other connection is acquired.
+// A lease-only row lock cannot queue behind source validation's season lock.
+// Acquirers still serialize season then lease row; renewal never takes season
+// after the row, so it adds no inversion or new authority for an expired owner.
+func (self PostgresStore) renewAutomationLeaseInTx(ctx context.Context, tx server.PgTx, settings *Settings, lease model.CompetitionSupervisorLease, ttl time.Duration, observation *competitionSupervisorRenewObservation) *model.CompetitionSupervisorLease {
+	observation.readPrefix.scopeIndependent = true
+	var previousExpiry time.Time
+	observation.step = competitionSupervisorRenewalLeaseRowLock
+	if self.beforeLeaseRowLockForTest != nil {
+		self.beforeLeaseRowLockForTest("supervisor")
+	}
+	loadError := tx.QueryRow(ctx, `SELECT lease_expires_at FROM competition_supervisor_lease
+	 WHERE environment=$1 AND competition_id=$2 AND season_id=$3 AND owner_id=$4 AND fencing_token=$5 FOR UPDATE`,
+		lease.Environment, lease.CompetitionId, lease.SeasonId, lease.OwnerId, lease.FencingToken).Scan(&previousExpiry)
+	if errors.Is(loadError, pgx.ErrNoRows) {
+		panic(ErrLeaseLost)
+	}
+	server.Raise(loadError)
+	observation.step = competitionSupervisorRenewalAuthority
+	if self.beforeAutomationLeaseAuthorityForTest != nil {
+		self.beforeAutomationLeaseAuthorityForTest()
+	}
+	server.Raise(self.requireAutomationLeaseInTx(ctx, tx, settings, lease))
+	now := self.nowUtc()
+	if !now.Before(previousExpiry) {
+		panic(ErrLeaseLost)
+	}
+	lease.LeaseExpiresAt = now.Add(ttl)
+	observation.step = competitionSupervisorRenewalLeaseUpdate
+	updated, updateError := tx.Exec(ctx, competitionSupervisorLeaseRenewalUpdateSql,
+		lease.Environment, lease.CompetitionId, lease.SeasonId, lease.LeaseExpiresAt, now, lease.OwnerId, lease.FencingToken)
+	server.Raise(updateError)
+	if updated.RowsAffected() != 1 {
+		panic(ErrLeaseLost)
+	}
+	copyLease := lease
+	observation.step = competitionSupervisorRenewalCallbackReturn
+	return &copyLease
+}
+
+// Source writers hold season scope; renewers hold the exact lease row instead.
+// Neither path acquires another connection or revives an expired owner.
 func (self PostgresStore) requireAutomationLeaseInTx(ctx context.Context, tx server.PgTx, settings *Settings, lease model.CompetitionSupervisorLease) error {
+	if err := self.observeAutomationLeaseInTx(ctx, tx, settings, lease); err != nil {
+		return err
+	}
+	return setAutomationLeaseGuardsInTx(ctx, tx, settings, lease)
+}
+
+func (self PostgresStore) observeAutomationLeaseInTx(ctx context.Context, tx server.PgTx, settings *Settings, lease model.CompetitionSupervisorLease) error {
 	if !settings.AutomationPolicy.Enabled {
 		return ErrAutomationDisabled
 	}
@@ -138,7 +151,7 @@ func (self PostgresStore) requireAutomationLeaseInTx(ctx context.Context, tx ser
 	if !valid {
 		return ErrLeaseLost
 	}
-	return setAutomationLeaseGuardsInTx(ctx, tx, settings, lease)
+	return nil
 }
 
 // Both the fenced writer and read-only worker observer install the same
@@ -474,7 +487,9 @@ func (self PostgresStore) RecordSourceReadiness(ctx context.Context, settings *S
 			if intent.AbandonedAt != nil {
 				panic(ErrConflict)
 			}
-			if receipt.TargetRoundId != intent.TargetRoundId || receipt.ManifestCommit != intent.ManifestCommit || receipt.ManifestSha256 != intent.ManifestSha256 || receipt.SourceLockSha256 != intent.SourceLockSha256 || receipt.QualificationSha256 != intent.HostQualificationSha256 {
+			correction, err := loadEpochThreeRuntimeCorrection(ctx, tx, intent)
+			server.Raise(err)
+			if !sourcePreparationReceiptMatchesCorrection(intent, receipt, correction) {
 				panic(ErrConflict)
 			}
 			receipt.RecordedAt = time.Time{}

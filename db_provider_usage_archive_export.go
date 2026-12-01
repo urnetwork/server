@@ -14,16 +14,24 @@
 //
 // # The rule (usagearchive/eligibility.go)
 //
-// The owner's decisions on the boundary and on subnet and payout audit data
-// are open, so a week leaves only when nothing an
-// SN epoch or a payout audit can read is in it: every row has a close time,
-// the latest is before the close time floor, and the week ends by the floor.
-// The floor is one date, usagearchive.DefaultCloseTimeFloor (2026-09-01, a
-// month before the earliest SN earning cutoff) until the export control sets
-// another, and never later than usagearchive.MinCloseAge (70 days) before the
-// database's clock. Moving the floor needs no code change: whoever moves it
-// confirms first that every SN epoch whose window starts before the new date
-// is recorded, with no recovery pending on it.
+// A week leaves only when nothing an SN epoch can still read is in it: every
+// row has a close time, the latest is before the close time floor, and the
+// week ends by the floor. The floor in force is the earliest of:
+//   - the export control's floor: usagearchive.DefaultCloseTimeFloor
+//     (2026-09-01, a month before the earliest SN earning cutoff) until the
+//     control sets a date, and no date at all when it sets rolling;
+//   - usagearchive.MinCloseAge (25 days since 2026-11-23, 42 before) before
+//     the database's clock;
+//   - a week before the window of the earliest SN epoch not yet recorded, in
+//     the drop's own snapshot (providerUsageArchiveSnFloorSql).
+//
+// An epoch's window is read until the epoch is recorded: its close, its
+// census and any rebuild asked of it. So the floor never passes a window that
+// can still be read, however late its epoch is recorded, and a rolling floor
+// moves without anyone checking the epochs first. The owner approved the
+// 42-day floor (2026-11-21) and the 25-day floor (2026-11-23, the reaper's
+// 18-day transition horizon plus its weekly rescan); payout audits of older
+// windows restore the weeks they need from their copies.
 //
 // The week also waits until the contract horizon reaper has passed it, so the
 // contracts the reaper still archives land in the week rather than in the
@@ -66,8 +74,11 @@
 // drop holds its locks. Its fields, all optional:
 //   - `mode`: on, dry_run or off. Absent, or any other value, is off: a
 //     deploy drops nothing early until an operator sets it.
-//   - `closeTimeFloor`: the floor, as YYYY-MM-DD or RFC 3339. A value that
-//     does not parse turns the mode off.
+//   - `closeTimeFloor`: the floor, as YYYY-MM-DD or RFC 3339, or `rolling`
+//     for none: the floor in force then rolls usagearchive.MinCloseAge (25
+//     days) behind the database's clock, held back by SN epochs not yet
+//     recorded. A value that does not
+//     parse turns the mode off.
 //   - `maxWeeksPerPass`: early drops (or dry-run verifications) per pass, at
 //     most ProviderUsageArchiveExportSettings.MaxWeeksPerPass; zero, or a
 //     value that does not parse, turns the mode off.
@@ -85,6 +96,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,6 +159,10 @@ const (
 	ProviderUsageArchiveExportControlFieldMaxWeeksPerPass = "maxWeeksPerPass"
 )
 
+// The closeTimeFloor that sets no date: the floor in force rolls with the
+// database's clock.
+const ProviderUsageArchiveExportRollingFloor = usagearchive.RollingCloseTimeFloorValue
+
 // What the export control lets the retention pass do with exported weeks.
 type ProviderUsageArchiveExportMode int
 
@@ -177,8 +193,16 @@ type ProviderUsageArchiveExportSettings struct {
 	MaxWeeksPerPass     int
 	// bounds the control read
 	ControlTimeout time.Duration
-	// bounds the digest a precondition computes over a leaf
-	DigestTimeout time.Duration
+	// The digest a precondition computes over a leaf reads it in batches of
+	// DigestBatchRows rows in contract_id order, each in a REPEATABLE READ
+	// transaction of its own that PostgreSQL ends past DigestBatchTimeout, so
+	// no snapshot of the digest outlives a batch: one statement over the week
+	// of 2026-10-26 (525M rows) would hold Main's vacuum horizon for about 25
+	// minutes. A pass reads batches for DigestTimeout at most, and the next
+	// pass in the same process continues the read (providerUsageArchiveDigests).
+	DigestTimeout      time.Duration
+	DigestBatchRows    int
+	DigestBatchTimeout time.Duration
 }
 
 func DefaultProviderUsageArchiveExportSettings() *ProviderUsageArchiveExportSettings {
@@ -187,6 +211,8 @@ func DefaultProviderUsageArchiveExportSettings() *ProviderUsageArchiveExportSett
 		MaxWeeksPerPass:     4,
 		ControlTimeout:      2 * time.Second,
 		DigestTimeout:       20 * time.Minute,
+		DigestBatchRows:     2_000_000,
+		DigestBatchTimeout:  4 * time.Minute,
 	}
 }
 
@@ -242,19 +268,22 @@ func NarrowProviderUsageArchiveExportControl(fields map[string]string, settings 
 }
 
 func parseProviderUsageArchiveExportFloor(value string) (time.Time, error) {
-	value = strings.TrimSpace(value)
-	if floor, err := time.Parse(time.DateOnly, value); err == nil {
-		return floor.UTC(), nil
+	floor, err := usagearchive.ParseCloseTimeFloor(value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("closeTimeFloor: %w", err)
 	}
-	if floor, err := time.Parse(time.RFC3339Nano, value); err == nil {
-		return floor.UTC(), nil
-	}
-	return time.Time{}, fmt.Errorf("closeTimeFloor %q is neither YYYY-MM-DD nor RFC 3339", value)
+	return floor, nil
 }
 
-// The floor in force at now.
+// The floor in force at now, before the SN epochs hold it back (the drop
+// reads those in its own snapshot).
 func (self *ProviderUsageArchiveExportControl) EffectiveFloor(now time.Time) time.Time {
 	return usagearchive.EffectiveCloseTimeFloor(self.CloseTimeFloor, now)
+}
+
+// The control's floor as an operator writes it: rolling, or a date.
+func (self *ProviderUsageArchiveExportControl) CloseTimeFloorText() string {
+	return usagearchive.FormatCloseTimeFloor(self.CloseTimeFloor)
 }
 
 // Takes one of the pass's weeks, or reports the brake reached.
@@ -367,44 +396,153 @@ func providerUsageArchiveRangeExpired(ctx context.Context, now time.Time, r Part
 	return !control.EffectiveFloor(now).Before(r.Upper)
 }
 
-// The week's figures and its ledger row, in one snapshot. $1 the week's upper
-// bound, $2 the control's floor, $3 the leaf's name, $4 and $5 the week's
-// contract id bounds.
+// How far before the window of the earliest SN epoch not yet recorded the
+// floor stays, and the block time that places a window: the margin absorbs
+// the placement's error, a chain halt of up to a week included. While epochs
+// are recorded on time (about 9 days after their window opens), this floor is
+// at most 16 days before now, and the floor in force is MinCloseAge before
+// now, 25 days, so this binds only for an epoch recorded more than 9 days
+// late.
+const (
+	providerUsageArchiveSnFloorMargin  = 7 * 24 * time.Hour
+	providerUsageArchiveSnBlockSeconds = 12
+)
+
+// The SN epochs' floor, as one timestamp: a week before the window of the
+// earliest epoch an epoch read can still read; '-infinity', so nothing drops
+// early, when such a window cannot be placed; NULL when the database holds no
+// epoch, which least() ignores. An epoch is recorded when
+//   - before its deployment's v2 first epoch (st_ledger_v2_activation), or
+//     with no activation: its st_epoch status is finalized;
+//   - from the v2 first epoch on: a root of the activation's pool is
+//     finalized with its amounts recorded (recorded_time), no root of the
+//     epoch is pending, and no rebuild of its rows is requested.
+//
+// Every deployment's latest epoch counts as not recorded: an epoch the chain
+// sync has not mirrored yet starts after it. A v2 root or rows of an epoch
+// st_epoch does not hold have no window to place. A window opens at its
+// start_block, placed 12 s a block before the deployment's chain sync
+// high-water block at its update time; a deployment without a chain sync row
+// has no placed windows. Every deployment counts: one retired with epochs
+// never recorded holds the floor until those rows are dealt with.
+var providerUsageArchiveSnFloorSql = fmt.Sprintf(`
+	SELECT min(unrecorded.window_start) - interval '%[1]d seconds'
+	FROM (
+		SELECT CASE
+			WHEN anchor.high_water_block IS NULL THEN '-infinity'::timestamp
+			ELSE anchor.update_time - (anchor.high_water_block - epoch.start_block) * interval '%[2]d seconds'
+		END AS window_start
+		FROM st_epoch AS epoch
+		LEFT JOIN st_chain_sync AS anchor ON anchor.deployment_key = epoch.deployment_key AND anchor.singleton_id = 1
+		LEFT JOIN st_ledger_v2_activation AS activation ON activation.deployment_key = epoch.deployment_key
+		WHERE epoch.epoch = (SELECT max(latest.epoch) FROM st_epoch AS latest WHERE latest.deployment_key = epoch.deployment_key)
+			OR NOT CASE
+				WHEN activation.first_epoch IS NULL OR epoch.epoch < activation.first_epoch THEN epoch.status = 'finalized'
+				ELSE EXISTS (
+						SELECT 1 FROM st_ledger_v2_root AS root
+						WHERE root.deployment_key = epoch.deployment_key AND root.no_id = activation.no_id AND root.epoch = epoch.epoch
+							AND root.status = 'finalized' AND root.recorded_time IS NOT NULL
+					)
+					AND NOT EXISTS (
+						SELECT 1 FROM st_ledger_v2_root AS root
+						WHERE root.deployment_key = epoch.deployment_key AND root.no_id = activation.no_id AND root.epoch = epoch.epoch
+							AND root.status = 'pending'
+					)
+					AND NOT EXISTS (
+						SELECT 1 FROM st_ledger_v2_epoch_rows AS epoch_rows
+						WHERE epoch_rows.deployment_key = epoch.deployment_key AND epoch_rows.no_id = activation.no_id AND epoch_rows.epoch = epoch.epoch
+							AND epoch_rows.rebuild_requested_by IS NOT NULL
+					)
+			END
+		UNION ALL
+		SELECT '-infinity'::timestamp
+		WHERE EXISTS (
+			SELECT 1
+			FROM (
+				SELECT deployment_key, epoch FROM st_ledger_v2_root
+				UNION ALL
+				SELECT deployment_key, epoch FROM st_ledger_v2_epoch_rows
+			) AS v2
+			WHERE NOT EXISTS (SELECT 1 FROM st_epoch AS known WHERE known.deployment_key = v2.deployment_key AND known.epoch = v2.epoch)
+		)
+	) AS unrecorded
+`, int64(providerUsageArchiveSnFloorMargin/time.Second), providerUsageArchiveSnBlockSeconds)
+
+// The week's figures that read no more of the leaf than its close-time index,
+// in one snapshot: the retention, the floor in force, whether a row has no
+// close time and the latest close time, and whether the ledger holds an export
+// of the week not yet used, of any row count. $1 the week's upper bound, $2 the
+// control's floor, $3 the leaf's name, $4 and $5 the week's contract id
+// bounds. The floor in force is the earliest of the control's, MinCloseAge
+// before now, and the SN epochs' floor.
+//
+// The leaf's row count is read apart (providerUsageArchiveWeekExportSql), and
+// only for a week an export may hold. Until 2026-11-26 this statement counted
+// every leaf it read: on Main each 15-minute pass counted the seven retained
+// weeks, none exported, about 6.6M block reads and 193M buffer hits a pass,
+// only to print the counts in the blockers.
 func providerUsageArchiveWeekFiguresSql(leaf string) string {
 	quoted := "public." + quoteIdentifier(leaf)
 	return fmt.Sprintf(`
-		WITH clock AS (
-			SELECT least($2::timestamp, (now() AT TIME ZONE 'UTC') - interval '%[2]d seconds') AS floor
+		WITH sn AS (
+			SELECT (%[4]s) AS floor
+		), clock AS (
+			SELECT
+				least($2::timestamp, (now() AT TIME ZONE 'UTC') - interval '%[2]d seconds', sn.floor) AS floor,
+				sn.floor AS sn_floor
+			FROM sn
 		), figures AS (
 			SELECT
 				$1::timestamp + interval '%[3]d seconds' <= (now() AT TIME ZONE 'UTC') AS retention_due,
 				$1::timestamp <= clock.floor AS week_by_floor,
 				clock.floor::text AS floor,
 				EXISTS (SELECT 1 FROM %[1]s WHERE close_time IS NULL) AS null_close,
-				(SELECT max(close_time) FROM %[1]s) AS max_close,
-				(SELECT count(*) FROM %[1]s) AS row_count
+				(SELECT max(close_time) FROM %[1]s) AS max_close
 			FROM clock
 		)
 		SELECT
 			figures.retention_due, figures.week_by_floor, figures.floor, figures.null_close,
 			coalesce(figures.max_close::text, ''),
 			coalesce(figures.max_close < clock.floor, true),
-			figures.row_count,
+			EXISTS (
+				SELECT 1
+				FROM st_provider_usage_archive_export AS ledger
+				WHERE ledger.leaf_name = $3
+					AND ledger.lower_contract_id = $4::uuid AND ledger.upper_contract_id = $5::uuid
+					AND ledger.dropped_time IS NULL
+			),
+			coalesce(clock.floor = clock.sn_floor, false)
+		FROM figures
+		CROSS JOIN clock
+	`, quoted, int64(usagearchive.MinCloseAge/time.Second), int64(providerUsageArchiveRetention/time.Second), providerUsageArchiveSnFloorSql)
+}
+
+// The leaf's row count and the ledger's newest verified export of the week
+// that holds as many rows and is not yet used, in one snapshot. $1 the leaf's
+// name, $2 and $3 the week's contract id bounds. The count reads the whole
+// leaf.
+func providerUsageArchiveWeekExportSql(leaf string) string {
+	quoted := "public." + quoteIdentifier(leaf)
+	return fmt.Sprintf(`
+		WITH counted AS (
+			SELECT count(*) AS row_count FROM %[1]s
+		)
+		SELECT
+			counted.row_count,
 			coalesce(export.export_id::text, ''),
 			coalesce(export.row_digest::text, ''),
 			coalesce(export.file_name, '')
-		FROM figures
-		CROSS JOIN clock
+		FROM counted
 		LEFT JOIN LATERAL (
 			SELECT export_id, row_digest, file_name
 			FROM st_provider_usage_archive_export AS ledger
-			WHERE ledger.leaf_name = $3 AND ledger.row_count = figures.row_count
-				AND ledger.lower_contract_id = $4::uuid AND ledger.upper_contract_id = $5::uuid
+			WHERE ledger.leaf_name = $1 AND ledger.row_count = counted.row_count
+				AND ledger.lower_contract_id = $2::uuid AND ledger.upper_contract_id = $3::uuid
 				AND ledger.dropped_time IS NULL
 			ORDER BY ledger.verified_time DESC, ledger.export_id
 			LIMIT 1
 		) AS export ON true
-	`, quoted, int64(usagearchive.MinCloseAge/time.Second), int64(providerUsageArchiveRetention/time.Second))
+	`, quoted)
 }
 
 // The week's figures, as the precondition reads them.
@@ -415,14 +553,42 @@ type providerUsageArchiveWeekFigures struct {
 	nullClose    bool
 	maxClose     string
 	closedBefore bool
+	// the ledger holds an export of the week not yet used, of any row count
+	exported bool
+	// the leaf's rows and the export that holds as many, read only when the
+	// week may drop early and is exported (needsCount)
 	rows         int64
 	exportId     string
 	exportDigest string
 	exportFile   string
+	// the SN epochs' floor is the floor in force
+	snHolds bool
 }
 
+// Whether the precondition needs the leaf's rows: the week may drop early by
+// its close times, and the ledger holds an export that may hold its rows. Every
+// other week is decided without the count.
+func (self *providerUsageArchiveWeekFigures) needsCount() bool {
+	return !self.retentionDue && self.weekByFloor && !self.nullClose && self.closedBefore && self.exported
+}
+
+// Why the floor in force is where it is, for a blocker that names it.
+func (self *providerUsageArchiveWeekFigures) floorText() string {
+	if self.snHolds {
+		return self.floor + " (a week before the window of an SN epoch not yet recorded)"
+	}
+	return self.floor
+}
+
+// The week's figures, and its rows and matching export when the precondition
+// needs them. Before the drop the two reads are two snapshots, as the digest
+// after them is a third: a row archived in between reaches the count and the
+// digest but not the close times. The drop's transaction reads both again
+// after the detach, when no row can reach the leaf, and that read decides.
 func readProviderUsageArchiveWeekFigures(ctx context.Context, conn PgQuerier, r PartitionRange, floor time.Time) (*providerUsageArchiveWeekFigures, error) {
 	leaf := usagearchive.LeafOfWeek(r.Lower)
+	lower := ContractIdFloor(r.Lower).String()
+	upper := ContractIdFloor(r.Upper).String()
 	figures := &providerUsageArchiveWeekFigures{}
 	err := conn.QueryRow(
 		ctx,
@@ -430,13 +596,26 @@ func readProviderUsageArchiveWeekFigures(ctx context.Context, conn PgQuerier, r 
 		r.Upper.UTC().Format(partitionTimestampLayout),
 		floor.UTC().Format(partitionTimestampLayout),
 		leaf,
-		ContractIdFloor(r.Lower).String(),
-		ContractIdFloor(r.Upper).String(),
+		lower,
+		upper,
 	).Scan(
 		&figures.retentionDue, &figures.weekByFloor, &figures.floor, &figures.nullClose,
-		&figures.maxClose, &figures.closedBefore, &figures.rows,
-		&figures.exportId, &figures.exportDigest, &figures.exportFile,
+		&figures.maxClose, &figures.closedBefore, &figures.exported,
+		&figures.snHolds,
 	)
+	if err != nil {
+		return nil, err
+	}
+	if !figures.needsCount() {
+		return figures, nil
+	}
+	err = conn.QueryRow(
+		ctx,
+		providerUsageArchiveWeekExportSql(leaf),
+		leaf,
+		lower,
+		upper,
+	).Scan(&figures.rows, &figures.exportId, &figures.exportDigest, &figures.exportFile)
 	if err != nil {
 		return nil, err
 	}
@@ -474,11 +653,14 @@ func providerUsageArchiveWeekBlocker(ctx context.Context, conn PgQuerier, r Part
 	}
 	switch {
 	case !figures.weekByFloor:
-		return fmt.Sprintf("the week ends after the close time floor %s", figures.floor)
+		return fmt.Sprintf("the week ends after the close time floor %s", figures.floorText())
 	case figures.nullClose:
 		return "a row has no close time"
 	case !figures.closedBefore:
-		return fmt.Sprintf("a row closed at %s, not before the close time floor %s", figures.maxClose, figures.floor)
+		return fmt.Sprintf("a row closed at %s, not before the close time floor %s", figures.maxClose, figures.floorText())
+	case !figures.exported:
+		// decided without counting the leaf (needsCount)
+		return "no verified export of the week is in the ledger"
 	case figures.exportId == "":
 		return fmt.Sprintf("no verified export holds the week's %d rows", figures.rows)
 	}
@@ -498,10 +680,21 @@ func providerUsageArchiveWeekBlocker(ctx context.Context, conn PgQuerier, r Part
 			return fmt.Sprintf("the export brake's %d weeks this pass are used", control.MaxWeeksPerPass)
 		}
 		if _, verified := providerUsageArchiveDigestVerified.Load(verifiedKey); !verified {
-			rows, digest, err := providerUsageArchiveLeafDigest(ctx, conn, leaf)
+			// a digest a pass left unfinished continues where it stopped
+			value, _ := providerUsageArchiveDigests.LoadOrStore(verifiedKey, newProviderUsageArchiveLeafDigest(leaf, ContractIdFloor(r.Lower).String(), ContractIdFloor(r.Upper).String()))
+			read := value.(*providerUsageArchiveLeafDigestRead)
+			settings := DefaultProviderUsageArchiveExportSettings()
+			passEnd := time.Now().Add(settings.DigestTimeout)
+			done, err := read.advance(ctx, conn, settings, func() bool { return !time.Now().Before(passEnd) })
 			if err != nil {
+				providerUsageArchiveDigests.Delete(verifiedKey)
 				return fmt.Sprintf("the week's digest: %s", err)
 			}
+			if !done {
+				return fmt.Sprintf("the week's digest has read %d rows in %d batches, up to %s; the next pass reads on", read.rows, read.batches, read.from)
+			}
+			providerUsageArchiveDigests.Delete(verifiedKey)
+			rows, digest := read.rows, read.digest.String()
 			if rows != figures.rows || digest != figures.exportDigest {
 				return fmt.Sprintf("the week's %d rows have digest %s, not export %s's %s", rows, digest, figures.exportFile, figures.exportDigest)
 			}
@@ -535,37 +728,117 @@ func providerUsageArchiveWeekBlocker(ctx context.Context, conn PgQuerier, r Part
 // id, row count and digest.
 var providerUsageArchiveDigestVerified sync.Map
 
-// The leaf's rows and row digest, read in a transaction of their own on the
-// connection, printed under the export's session settings.
-func providerUsageArchiveLeafDigest(ctx context.Context, conn PgQuerier, leaf string) (rows int64, digest string, returnErr error) {
+// The digests a pass left unfinished, by the same key, to continue in the
+// next pass of this process.
+var providerUsageArchiveDigests sync.Map
+
+// A leaf's rows and row digest, read in batches of rows in contract_id order,
+// each in a REPEATABLE READ READ ONLY transaction of its own: the batches'
+// counts and digests summed. The archive only grows, so the sum is the
+// leaf's digest when its count equals the leaf's count, which the drop's
+// transaction reads again after the detach; a row archived into a batch
+// already read leaves the sum short of the count, and the week stays.
+type providerUsageArchiveLeafDigestRead struct {
+	mutex   sync.Mutex
+	leaf    string
+	upper   string
+	from    string
+	done    bool
+	batches int64
+	rows    int64
+	digest  big.Int
+}
+
+func newProviderUsageArchiveLeafDigest(leaf string, lower string, upper string) *providerUsageArchiveLeafDigestRead {
+	return &providerUsageArchiveLeafDigestRead{leaf: leaf, upper: upper, from: lower}
+}
+
+// Reads the next batches, at least one, until the leaf is read or stop says
+// so between batches; reports whether the leaf is read.
+func (self *providerUsageArchiveLeafDigestRead) advance(ctx context.Context, conn PgQuerier, settings *ProviderUsageArchiveExportSettings, stop func() bool) (bool, error) {
 	pooled, ok := conn.(PgConn)
 	if !ok {
-		return 0, "", errors.New("the digest needs a maintenance connection")
+		return false, errors.New("the digest needs a maintenance connection")
 	}
-	settings := DefaultProviderUsageArchiveExportSettings()
-	tx, err := pooled.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	quoted := "public." + quoteIdentifier(self.leaf)
+	for read := 0; !self.done; read++ {
+		if 0 < read && stop() {
+			return false, nil
+		}
+		if err := self.batch(ctx, pooled, quoted, settings); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (self *providerUsageArchiveLeafDigestRead) batch(ctx context.Context, conn PgConn, quoted string, settings *ProviderUsageArchiveExportSettings) error {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return 0, "", err
+		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	for _, statement := range append(usagearchive.SessionSettingsSql(),
-		fmt.Sprintf(`SET LOCAL statement_timeout = %d`, settings.DigestTimeout.Milliseconds()),
-		liftTransactionTimeoutInTxSql,
+		fmt.Sprintf(`SET LOCAL statement_timeout = %d`, settings.DigestBatchTimeout.Milliseconds()),
+		transactionTimeoutInTxSql(settings.DigestBatchTimeout+time.Minute),
+		`SET LOCAL jit = off`,
 	) {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			return 0, "", err
+			return err
 		}
 	}
-	if err := tx.QueryRow(ctx, usagearchive.DigestSql("public."+quoteIdentifier(leaf))).Scan(&rows, &digest); err != nil {
+	to := self.upper
+	last := false
+	var next string
+	err = tx.QueryRow(ctx, usagearchive.BatchNextSql(quoted, self.from), settings.DigestBatchRows).Scan(&next)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		last = true
+	case err != nil:
+		return err
+	default:
+		if _, err := ParseId(next); err != nil || next <= self.from || self.upper < next {
+			return fmt.Errorf("the batch from %s ends at %q, outside the week", self.from, next)
+		}
+		to = next
+	}
+	var rows int64
+	var digest string
+	if err := tx.QueryRow(ctx, usagearchive.DigestRangeSql(quoted, self.from, to)).Scan(&rows, &digest); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	value, ok := new(big.Int).SetString(digest, 10)
+	if !ok {
+		return fmt.Errorf("the batch from %s has digest %q, not an integer", self.from, digest)
+	}
+	self.digest.Add(&self.digest, value)
+	self.rows += rows
+	self.batches++
+	self.from = to
+	self.done = last
+	return nil
+}
+
+// The leaf's rows and row digest, read to the end in batches
+// (providerUsageArchiveLeafDigestRead), printed under the export's session
+// settings.
+func providerUsageArchiveLeafDigest(ctx context.Context, conn PgQuerier, leaf string, lower string, upper string) (rows int64, digest string, returnErr error) {
+	read := newProviderUsageArchiveLeafDigest(leaf, lower, upper)
+	if _, err := read.advance(ctx, conn, DefaultProviderUsageArchiveExportSettings(), func() bool { return false }); err != nil {
 		return 0, "", err
 	}
-	return rows, digest, nil
+	return read.rows, read.digest.String(), nil
 }
 
 // The fence's branch for a week before its 52 weeks, in the drop transaction
 // after the opt-in: the export control is on, the pass's brake has a week
-// left, and the week ends by the floor on the database's clock. It raises to
-// refuse.
+// left, and the week ends by the floor in force on the database's clock and
+// its SN epochs. It raises to refuse.
 func providerUsageArchiveExportFence(ctx context.Context, tx PgTx, r PartitionRange) {
 	keptUntil := r.Upper.Add(providerUsageArchiveRetention).Format(time.RFC3339)
 	control := providerUsageArchiveExportControlIn(ctx)
@@ -575,7 +848,11 @@ func providerUsageArchiveExportFence(ctx context.Context, tx PgTx, r PartitionRa
 	var byFloor bool
 	Raise(tx.QueryRow(
 		ctx,
-		fmt.Sprintf(`SELECT $1::timestamp <= least($2::timestamp, (now() AT TIME ZONE 'UTC') - interval '%d seconds')`, int64(usagearchive.MinCloseAge/time.Second)),
+		fmt.Sprintf(
+			`SELECT coalesce($1::timestamp <= least($2::timestamp, (now() AT TIME ZONE 'UTC') - interval '%d seconds', (%s)), false)`,
+			int64(usagearchive.MinCloseAge/time.Second),
+			providerUsageArchiveSnFloorSql,
+		),
 		r.Upper.UTC().Format(partitionTimestampLayout),
 		control.CloseTimeFloor.UTC().Format(partitionTimestampLayout),
 	).Scan(&byFloor))

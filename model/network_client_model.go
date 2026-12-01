@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	// "crypto/sha256"
 	"errors"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	// "net"
 	"net/netip"
 	// "regexp"
@@ -214,12 +214,15 @@ type AuthNetworkClientArgs struct {
 	// Ignored for a re-auth and for an ancillary client.
 	ProvideIntent bool `json:"provide_intent,omitempty"`
 
-	// TimeZone is the device's IANA zone (e.g. "America/Los_Angeles"), used
-	// only to place the onboarding campaign's sends in the user's local day.
-	// Optional; never stored on the client.
-	TimeZone string `json:"time_zone,omitempty"`
-	// Locale is the device's BCP 47 locale ("de-DE"); same use, same rules.
-	Locale string `json:"locale,omitempty"`
+	// TimeZone is the device's IANA zone (e.g. "America/Los_Angeles"),
+	// Locale its BCP 47 locale ("de-DE") and Locales its languages, most
+	// preferred first, of which Locale is the first: the campaign emails are
+	// placed in the reader's day and written in their language from them
+	// (controller/mail_context.go). Optional; kept only as the network's
+	// latest values (network_mail_context), never on the client.
+	TimeZone string   `json:"time_zone,omitempty"`
+	Locale   string   `json:"locale,omitempty"`
+	Locales  []string `json:"locales,omitempty"`
 
 	// §7.4's marks, which `sidecar` and sdk/sidecar.go always send. A new client
 	// keeps them for life (clientMarks) and its children inherit them; a
@@ -274,8 +277,21 @@ type ProxyConfig struct {
 	// name one provider.
 	UniqueExit bool `json:"unique_exit,omitempty"`
 	// UniqueExitReplace is "auto" (the default: a failed exit is replaced by a
-	// new unique one) or "manual" (the exit is held until rotate-exit).
+	// new unique one), "manual" (the exit is held until rotate-exit) or
+	// "strict" (manual, and the device carries traffic only while its exit
+	// answers from the address it was pinned to:
+	// HOSTED-PROXY-RESIDENTIAL-LOCK.md).
 	UniqueExitReplace string `json:"unique_exit_replace,omitempty"`
+
+	// ExitClass "residential" limits the proxy's exits to providers whose
+	// egress and connection addresses our ARIN classification places on a
+	// consumer access ISP (proxy_exit_class_model.go). Pro only. Empty allows
+	// any exit, as before.
+	ExitClass string `json:"exit_class,omitempty"`
+	// ExitLocationIds, with UniqueExit, draws the exit from any of these
+	// countries, regions or cities in place of the device location: a set of
+	// states, for example. At most UniqueExitSettings.MaxExitLocationIds.
+	ExitLocationIds []server.Id `json:"exit_location_ids,omitempty"`
 }
 
 type ExtendedProxyDeviceState struct {
@@ -307,16 +323,24 @@ type AuthNetworkClientResult struct {
 type AuthNetworkClientError struct {
 	// can be a hard limit or a rate limit
 	ClientLimitExceeded bool `json:"client_limit_exceeded"`
-	// the network is at its plan's limit for concurrent connected top-level
-	// clients (pro.yml concurrent_clients). Unlike ClientLimitExceeded, this is
-	// a plan limit rather than a hard cap: the client should surface an upgrade
-	// prompt. Corresponds to HTTP 402 semantics for the caller.
+	// a plan limit refused the request and UR Pro lifts it: the network is on
+	// the free tier at its concurrent connected top-level client limit
+	// (pro.yml concurrent_clients), its hosted proxy cap or create rate, or a
+	// Pro-only feature. The client should surface an upgrade prompt.
+	// Corresponds to HTTP 402 semantics for an agent. A refusal with
+	// ClientLimitExceeded and without this is one no upgrade lifts: a Pro
+	// network at the Pro limit, an Embed plan's allowance, or the top-level
+	// client cap; the client should say how to free a slot instead.
 	UpgradeRequired bool `json:"upgrade_required,omitempty"`
 	// a unique-exit create found no exit the network could take in the
 	// location. Nothing was created, and neither the proxy cap nor the create
 	// rate was spent.
-	NoUniqueSupply bool   `json:"no_unique_supply,omitempty"`
-	Message        string `json:"message"`
+	NoUniqueSupply bool `json:"no_unique_supply,omitempty"`
+	// a residential-locked create (exit_class) without unique_exit found no
+	// residential exit in the location. Nothing was created, and neither the
+	// proxy cap nor the create rate was spent.
+	NoResidentialSupply bool   `json:"no_residential_supply,omitempty"`
+	Message             string `json:"message"`
 	// the refusal's structured code, which a client reads in place of the
 	// message: not_preview for the preview refusal (D-TRUST-3, owner decision
 	// 326), the code POST /network/enroll answers it with. Empty, and so absent
@@ -414,6 +438,9 @@ func authNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 // Parent validation belongs to the transaction that creates the child. Other
 // entry points keep their existing caller-owned authentication boundary.
 func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, internalProbe ...bool) (authClientResult *AuthNetworkClientResult, authClientError error) {
+	// a mint refused in the transaction (409 session_limit_reached, ...) is
+	// the route's answer, not a 500
+	defer recoverSessionRefusal(&authClientResult, &authClientError)
 	probe := len(internalProbe) > 0 && internalProbe[0]
 	enrollment := authClient.enrollment
 	mintCredential := clientSession.ByJwt.Renew()
@@ -422,18 +449,22 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// mint runs on its sponsor's sign-in (EnrollNetworkClient; QD-1194)
 		mintCredential = enrollment.credential.Renew()
 	}
+	// a new hosted proxy has a session of its own whatever creates it; a
+	// reissue keeps the client's session (owner decision 1)
+	ownSession := authClient.ProxyConfig != nil && authClient.ClientId == nil
 	if !probe {
-		// an enrollment is a sign-in of its own, by an auth key
-		session.PrepareSessionMint(mintCredential, clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity || enrollment != nil)
+		if ownSession {
+			session.PrepareOwnSessionMint(mintCredential)
+		} else {
+			// an enrollment is a sign-in of its own, by an auth key
+			session.PrepareSessionMint(mintCredential, clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity || enrollment != nil)
+		}
 	}
 	mint := func(ctx context.Context, tx server.PgTx, credential *session.ByJwt) (string, error) {
 		if probe {
 			return session.SignInternalProbeInTx(ctx, tx, credential)
 		}
-		kind := "legacy"
-		if clientSession.ApiKeyAuthenticated {
-			kind = "api_key_client"
-		}
+		kind := authClientMintKind(authClient, clientSession)
 		if enrollment != nil {
 			kind = "auth_key_client"
 		}
@@ -498,26 +529,35 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		authClient = &reissue
 	}
 
+	// the old app window's request, made a child of the caller's own client
+	// (network_client_legacy_window_mint.go)
+	legacyWindowMint := false
 	if authClient.ClientId == nil {
 		// a client token creates only children of its own client (AUTHZ1.md).
 		// A top-level client needs the network credential, and another
-		// client's id answers as a client that does not exist
+		// client's id answers as a client that does not exist. Only the plain
+		// mint of a signed client token takes the old window's request
 		if callerClientId := clientSession.ByJwt.ClientId; callerClientId != nil {
-			if authClient.SourceClientId == nil {
+			legacyWindowMintAllowed := registration == nil && !validateParent && !probe && !clientSession.UnsignedIdentity
+			var refusal *AuthNetworkClientError
+			refusal, legacyWindowMint = applyClientTokenMintSource(
+				authClient,
+				*callerClientId,
+				clientSession.ByJwt.NetworkId,
+				legacyWindowMintAllowed,
+				server.NowUtc(),
+			)
+			if refusal != nil {
 				authClientResult = &AuthNetworkClientResult{
-					Error: &AuthNetworkClientError{
-						Message: "A client token cannot create a top-level client.",
-					},
+					Error: refusal,
 				}
 				return
 			}
-			if *authClient.SourceClientId != *callerClientId {
-				authClientResult = &AuthNetworkClientResult{
-					Error: &AuthNetworkClientError{
-						Message: "Client does not exist.",
-					},
-				}
-				return
+			if legacyWindowMint {
+				legacyCallerClientId := *callerClientId
+				defer func() {
+					observeLegacyWindowMintResult(legacyCallerClientId, clientSession.ByJwt.NetworkId, authClientResult, authClientError, server.NowUtc())
+				}()
 			}
 		}
 
@@ -638,6 +678,14 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// and an exit the network can take. A refusal here spends neither the
 		// network's proxy cap nor its create rate.
 		var uniqueExitPlan *uniqueExitCreatePlan
+		if authClient.ProxyConfig != nil && !authClient.ProxyConfig.UniqueExit {
+			// a residential lock without a unique exit is decided the same way,
+			// before the create is counted (proxy_exit_class_model.go)
+			if refusal := planExitClassCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState); refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+		}
 		if authClient.ProxyConfig != nil && authClient.ProxyConfig.UniqueExit {
 			plan, refusal := planUniqueExitCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState)
 			if refusal != nil {
@@ -658,10 +706,16 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// live rather than from the jwt's stale claim; and while the rollout is dark
 		// this does no redis/db work at all. See NetworkConcurrentClientsExceeded.
 		// Checked before the tx so the lookup does not hold it open. Connection
-		// activation applies the same limit; see CanConnectNetworkPeer.
-		// A client declared no-egress is exempt too (§20.8): a top-level mint's
-		// marks are its request's.
-		concurrentLimitExceeded := authClient.SourceClientId == nil && !authClient.ProvideIntent && !requestedMarks.declaresNoEgress && NetworkConcurrentClientsExceeded(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+		// activation applies the same limit; see CanConnectNetworkPeer. The
+		// refusal asks for an upgrade only when one lifts the limit
+		// (concurrentClientLimitRefusal). A URnetwork app's sign-in skips this
+		// gate and is held off at connection instead, where the app shows what
+		// to do (concurrentLimitCreationExempt). A client declared no-egress is
+		// exempt too (§20.8): a top-level mint's marks are its request's.
+		var concurrentLimitRefusal *AuthNetworkClientError
+		if authClient.SourceClientId == nil && !authClient.ProvideIntent && !requestedMarks.declaresNoEgress && !concurrentLimitCreationExempt(authClient, clientSession) {
+			concurrentLimitRefusal = networkConcurrentClientLimitRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+		}
 		// A hosted proxy is limited on its own, and always
 		// (network_client_proxy_limit.go): the network's active proxies are
 		// capped and its proxy creates are rated per minute. The Embed row and
@@ -678,13 +732,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		proxyCreateRateExceeded := func(isPro bool) bool {
 			return proxyCreateCounted && proxyClientCreateRateExceeded(proxyClientCreatesPerMinute(isPro), proxyCreateCount)
 		}
-		if concurrentLimitExceeded && registration == nil {
+		if concurrentLimitRefusal != nil && registration == nil {
 			authClientResult = &AuthNetworkClientResult{
-				Error: &AuthNetworkClientError{
-					ClientLimitExceeded: true,
-					UpgradeRequired:     true,
-					Message:             "Your plan's concurrent client limit is reached. Upgrade to UR Pro to connect more clients.",
-				},
+				Error: concurrentLimitRefusal,
 			}
 			return
 		}
@@ -695,11 +745,13 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// a server with no proxy hosts refuses with nothing created, and the
 		// plan's features are read live, outside the transaction.
 		var serverProxyConfig ServerProxyConfig
+		var proxyAliasHosts ProxyAliasHosts
 		var proxyClientOptions CreateProxyClientOptions
 		if authClient.ProxyConfig != nil {
 			networkId := clientSession.ByJwt.NetworkId
 
 			serverProxyConfig = LoadServerProxyConfig()
+			proxyAliasHosts = LoadProxyAliasHosts()
 			if len(serverProxyConfig.Hosts) == 0 {
 				// Log the real cause. The message returned to the caller
 				// stays generic on purpose -- it crosses a trust boundary
@@ -756,15 +808,33 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// snapshot, but neither a separate pool borrower nor a TTL authority.
 		// Read on the transaction's owned connection before BEGIN, and keep
 		// cache publication outside the database connection's lifetime.
+		//
+		// The token's client_limit_upgrade claim reads the Embed allowance
+		// through the process cache. Other mints read a miss before any
+		// connection is checked out (networkClientLimitOverride). A hosted mint
+		// reads a miss on its owned connection with the entitlement, so it still
+		// borrows one pooled connection per attempt, and caches the read after
+		// a successful mint, as it does the entitlement.
 		var isPro bool
 		var mintEntitlement proEntitlement
+		var clientLimitOverride bool
+		// the hosted mint's own read of the Embed allowance; nil on a cache hit
+		var mintClientLimit *networkClientLimitLocalEntry
 		if validateParent {
+			cachedClientLimit, clientLimitCached := networkClientLimitLocal.Get(clientSession.ByJwt.NetworkId, server.NowUtc())
+			clientLimitOverride = cachedClientLimit.override
 			registrationTxOptions = append(registrationTxOptions, server.TxReadBeforeBegin(func(conn server.PgCanQuery) {
 				mintEntitlement = loadProNetworkWithConn(clientSession.Ctx, conn, clientSession.ByJwt.NetworkId)
 				observeProNetworkLoaded(clientSession.ByJwt.NetworkId)
 				isPro = mintEntitlement.pro
+				if !clientLimitCached {
+					clientLimit := readNetworkClientLimitLocalEntry(clientSession.Ctx, conn, clientSession.ByJwt.NetworkId)
+					mintClientLimit = &clientLimit
+					clientLimitOverride = clientLimit.override
+				}
 			}))
 		} else {
+			_, clientLimitOverride = networkClientLimitOverride(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 			isPro = IsProFresh(clientSession.Ctx, &clientSession.ByJwt.NetworkId)
 		}
 		// a proxy create over the network's rate is refused here, before any db
@@ -842,8 +912,8 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					}
 					return
 				}
-				if concurrentLimitExceeded {
-					authClientResult = &AuthNetworkClientResult{Error: &AuthNetworkClientError{ClientLimitExceeded: true, UpgradeRequired: true, Message: "Your plan's concurrent client limit is reached."}}
+				if concurrentLimitRefusal != nil {
+					authClientResult = &AuthNetworkClientResult{Error: concurrentLimitRefusal}
 					return
 				}
 			}
@@ -921,7 +991,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					server.NowUtc(),
 				)
 				if uniqueExitAssignment == nil {
-					authClientResult = &AuthNetworkClientResult{Error: uniqueExitNoSupplyError()}
+					authClientResult = &AuthNetworkClientResult{Error: uniqueExitNoSupplyError(uniqueExitPlan.exitClass)}
 					return
 				}
 				insertProxyUniqueExitInTx(
@@ -931,6 +1001,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					clientSession.ByJwt.NetworkId,
 					uniqueExitPlan.replaceMode,
 					uniqueExitPlan.specs,
+					uniqueExitPlan.exitClass,
 					server.NowUtc(),
 				)
 				pinnedState := *proxyInitialDeviceState
@@ -948,14 +1019,22 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				// is dark, this cap is not enforced and no count runs at all (see
 				// pro.yml). Provisioning must never be refused while dark. A
 				// provider install (provide intent) is exempt and is not counted:
-				// it never becomes a peer (NetworkPeerCategoryProvider). The limit
-				// is per network: an Embed plan raises it (see
+				// it never becomes a peer (NetworkPeerCategoryProvider). A hosted
+				// proxy is neither counted nor capped here: its own cap and create
+				// rate govern it (owner decision 2026-11-08). The limit is per
+				// network: an Embed plan raises it (see
 				// network_client_limit_model.go); the peer valve keeps the constant.
 				// a declared no-egress client is exempt like a provider (§20.8)
-				if Pro().EnforceConcurrentClients && !authClient.ProvideIntent && !marks.declaresNoEgress {
+				if Pro().EnforceConcurrentClients && !authClient.ProvideIntent && authClient.ProxyConfig == nil && !marks.declaresNoEgress {
 					topLevelClientLimit := networkTopLevelClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
-					// the scan is bounded at the limit since only the threshold matters
-					topLevelClientCount := countNetworkActiveTopLevelClients(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, topLevelClientLimit+1)
+					// the count stops at the limit since only the threshold matters
+					topLevelClientCount := countNetworkActiveTopLevelClients(
+						clientSession.Ctx,
+						tx,
+						clientSession.ByJwt.NetworkId,
+						topLevelClientLimit+1,
+						topLevelClientCountExamineBudget,
+					)
 					if topLevelClientLimit <= topLevelClientCount {
 						authClientResult = &AuthNetworkClientResult{
 							Error: &AuthNetworkClientError{
@@ -1083,6 +1162,16 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					authClientResult = &AuthNetworkClientResult{
 						Error: &AuthNetworkClientError{
 							Message: "Client does not exist.",
+						},
+					}
+					return
+				}
+				// the old window sends its own device's spec; any other spec is
+				// not its request, and is refused before anything is written
+				if legacyWindowMint && !legacyWindowMintDeviceSpecMatchesInTx(clientSession.Ctx, tx, deviceId, authClient.DeviceSpec) {
+					authClientResult = &AuthNetworkClientResult{
+						Error: &AuthNetworkClientError{
+							Message: clientTokenTopLevelMintRefusalMessage,
 						},
 					}
 					return
@@ -1232,6 +1321,10 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					LockSubnets:        proxyLockSubnets,
 					InitialDeviceState: proxyCreateDeviceState,
 					UniqueExit:         uniqueExitAssignment != nil,
+					UniqueExitStrict:   uniqueExitAssignment != nil && uniqueExitPlan.replaceMode == UniqueExitReplaceStrict,
+					// validated by the plans above; the proxy's device sets it
+					// on every discovery it makes
+					ExitClass: authClient.ProxyConfig.ExitClass,
 				}
 				var err error
 				proxyDeviceConfigJson, err = createProxyDeviceConfigInTx(clientSession.Ctx, tx, proxyDeviceConfig)
@@ -1240,6 +1333,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					clientSession.Ctx,
 					tx,
 					serverProxyConfig,
+					proxyAliasHosts,
 					proxyDeviceConfig.ProxyId,
 					proxyDeviceConfig.ClientId,
 					proxyDeviceConfig.InstanceId,
@@ -1260,6 +1354,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			byJwtWithClientId.ClientId = &clientId
 			byJwtWithClientId.DeviceId = &deviceId
 			byJwtWithClientId.Pro = isPro
+			byJwtWithClientId.ClientLimitUpgrade = clientLimitUpgradeClaim(clientLimitOverride, isPro)
 			byJwtWithClientId.Roles = roles
 			byJwtWithClientId.Principal = principal
 			// the marks the owner row holds, not the caller's own claims, which
@@ -1291,6 +1386,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 						clientSession.Ctx,
 						uniqueExitAssignment,
 						uniqueExitPlan.replaceMode,
+						uniqueExitPlan.exitClass,
 					)
 				}
 			}
@@ -1303,6 +1399,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			server.HandleError(func() {
 				storeProNetwork(clientSession.Ctx, clientSession.ByJwt.NetworkId, mintEntitlement)
 			})
+			if mintClientLimit != nil {
+				networkClientLimitLocal.Put(clientSession.ByJwt.NetworkId, *mintClientLimit)
+			}
 		}
 
 		// only redis is written after the commit. The identity cache, the proxy
@@ -1347,6 +1446,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// IsProFresh checks PostgreSQL and refreshes Redis, neither of which
 		// may be nested under this transaction's checked-out connection.
 		isPro := IsProFresh(clientSession.Ctx, &clientSession.ByJwt.NetworkId)
+		_, clientLimitOverride := networkClientLimitOverride(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 
 		// important: must check `network_id = session network_id`
 		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
@@ -1552,6 +1652,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			byJwtWithClientId.ClientId = authClient.ClientId
 			byJwtWithClientId.DeviceId = deviceId
 			byJwtWithClientId.Pro = isPro
+			byJwtWithClientId.ClientLimitUpgrade = clientLimitUpgradeClaim(clientLimitOverride, isPro)
 			byJwtWithClientId.Roles = roles
 			byJwtWithClientId.Principal = principal
 			// the marks the owner row holds (the new-client branch above)
@@ -1559,6 +1660,11 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			byJwtWithClientId.AdminRefused = marks.adminRefused
 			byJwtWithClientId.DeclaresNoEgress = marks.declaresNoEgress
 			byJwtWithClientId.EgressWindow = authClient.EgressWindow
+			if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
+				// an API key reissuing its client keeps the client's own
+				// session rather than starting another (owner decision 1)
+				server.Raise(session.ReuseClientSessionInTx(clientSession.Ctx, tx, byJwtWithClientId))
+			}
 			server.Raise(session.AssociateSessionClientInTx(clientSession.Ctx, tx, byJwtWithClientId, clientSession.ByJwt.ClientId == nil))
 			byClientJwtSigned, mintErr := mint(clientSession.Ctx, tx, byJwtWithClientId)
 			server.Raise(mintErr)
@@ -1576,6 +1682,20 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 	}
 
 	return
+}
+
+// The kind a client mint registers a new session with: a hosted proxy's own
+// session, a client an API key or an MCP identity created, else a lineage the
+// creating credential carries (session.MintKind*).
+func authClientMintKind(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) string {
+	switch {
+	case authClient.ProxyConfig != nil && authClient.ClientId == nil:
+		return session.MintKindHostedProxy
+	case clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity:
+		return session.MintKindApiKeyClient
+	default:
+		return session.MintKindLegacy
+	}
 }
 
 // A caller's explicit resolver is authoritative. Only an unset resolver may
@@ -1614,6 +1734,8 @@ func RemoveNetworkClient(
 	var removeClientResult *RemoveNetworkClientResult
 	var removeClientErr error
 
+	// the removed client's own session is freed (session_cap.go)
+	removeCtx := withSessionFreePath(clientSession.Ctx, session.SessionFreePathRemoveClient)
 	// important: must check `network_id = session network_id`
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		var removed bool
@@ -1622,7 +1744,7 @@ func RemoveNetworkClient(
 			// a client token removes only its own client and its children
 			// (AUTHZ1.md); any other client answers as one that does not exist
 			removed, err = deactivateOwnedNetworkClientInTx(
-				clientSession.Ctx,
+				removeCtx,
 				tx,
 				removeClient.ClientId,
 				clientSession.ByJwt.NetworkId,
@@ -1631,7 +1753,7 @@ func RemoveNetworkClient(
 		} else {
 			var rowCount int64
 			rowCount, err = deactivateNetworkClientsInTx(
-				clientSession.Ctx,
+				removeCtx,
 				tx,
 				[]server.Id{removeClient.ClientId},
 				clientSession.ByJwt.NetworkId,
@@ -1650,6 +1772,25 @@ func RemoveNetworkClient(
 
 		removeClientResult = &RemoveNetworkClientResult{}
 	}, server.TxReadCommitted)
+
+	if removeClientResult != nil && removeClientResult.Error == nil {
+		if clientSession.ByJwt.ClientId == nil {
+			// another device removed with the network credential: a user
+			// freeing a slot (the apps' device list), the web manager or the
+			// api. Logged so support can tell who removed a device.
+			glog.Infof(
+				"[nc]network %s removed client %s with its network credential (%s)\n",
+				clientSession.ByJwt.NetworkId,
+				removeClient.ClientId,
+				clientSession.ClientInfo.DeviceType,
+			)
+		}
+		// the removal committed whatever this does: a failure leaves the slot
+		// to free when the registration expires, as before
+		server.HandleError(func() {
+			releaseRemovedClientSlot(clientSession.Ctx, clientSession.ByJwt.NetworkId, removeClient.ClientId)
+		})
+	}
 
 	return removeClientResult, removeClientErr
 }
@@ -1687,7 +1828,7 @@ func retireProberNetworkClientInTx(ctx context.Context, tx server.PgTx, clientId
 	if !active {
 		return true, nil
 	}
-	count, err := deactivateLockedNetworkClientsInTx(ctx, tx, []server.Id{clientId}, networkId)
+	count, err := deactivateLockedNetworkClientsInTx(withSessionFreePath(ctx, session.SessionFreePathProber), tx, []server.Id{clientId}, networkId)
 	return count == 1, err
 }
 
@@ -1808,8 +1949,15 @@ func deactivateOwnedNetworkClientInTx(
 // hundreds of thousands in a network that churned proxies (2026-11-05), which
 // also kept them from the retired hosted reap, which reaps retired ones only.
 func deactivateLockedNetworkClientsInTx(ctx context.Context, tx server.PgTx, lockedClientIds []server.Id, networkId server.Id) (int64, error) {
+	lockedCount, _, err := deactivateLockedNetworkClientsCountedInTx(ctx, tx, lockedClientIds, networkId)
+	return lockedCount, err
+}
+
+// deactivateLockedNetworkClientsInTx that also counts every client it
+// deactivated, the caller's and their active descendants.
+func deactivateLockedNetworkClientsCountedInTx(ctx context.Context, tx server.PgTx, lockedClientIds []server.Id, networkId server.Id) (lockedCount int64, deactivatedCount int64, returnErr error) {
 	if len(lockedClientIds) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 
 	// Locks the clients' active descendants, one generation at a time, each in
@@ -1846,6 +1994,11 @@ func deactivateLockedNetworkClientsInTx(ctx context.Context, tx server.PgTx, loc
 			if err != nil {
 				return nil, err
 			}
+			// a session cleanup spares descendants bound to other sessions
+			generationClientIds, err = sessionCleanupDescendantsInTx(ctx, tx, generationClientIds)
+			if err != nil {
+				return nil, err
+			}
 			descendantClientIds = append(descendantClientIds, generationClientIds...)
 			parentClientIds = generationClientIds
 		}
@@ -1853,14 +2006,14 @@ func deactivateLockedNetworkClientsInTx(ctx context.Context, tx server.PgTx, loc
 	}
 	descendantClientIds, err := lockActiveDescendants()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	deactivatedClientIds := append(slices.Clone(lockedClientIds), descendantClientIds...)
 
 	// The revocation records refuse these clients before the deactivation can
 	// commit; a failed write fails the deactivation (revocation_record.go).
 	if err := session.RevokeClientRecordsInTx(ctx, tx, networkId, deactivatedClientIds); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
 	// Read the primary database clock in the UPDATE only after every target row
@@ -1881,47 +2034,56 @@ func deactivateLockedNetworkClientsInTx(ctx context.Context, tx server.PgTx, loc
 			WHERE
 				network_client.client_id = ANY($1) AND
 				network_client.network_id = $2
-			RETURNING network_client.client_id
+			RETURNING network_client.client_id, network_client.session_id
 		`,
 		deactivatedClientIds,
 		networkId,
 	)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	lockedClientIdSet := map[server.Id]bool{}
 	for _, clientId := range lockedClientIds {
 		lockedClientIdSet[clientId] = true
 	}
-	var lockedCount int64
+	boundSessionIds := []server.Id{}
 	for result.Next() {
 		var clientId server.Id
-		if err := result.Scan(&clientId); err != nil {
+		var sessionId *server.Id
+		if err := result.Scan(&clientId, &sessionId); err != nil {
 			result.Close()
-			return 0, err
+			return 0, 0, err
 		}
+		deactivatedCount += 1
 		if lockedClientIdSet[clientId] {
 			lockedCount += 1
+		}
+		if sessionId != nil {
+			boundSessionIds = append(boundSessionIds, *sessionId)
 		}
 	}
 	result.Close()
 	if err := result.Err(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if err := removeDeactivatedProvideKeysInTx(ctx, tx, deactivatedClientIds); err != nil {
-		return 0, err
+		return 0, 0, err
+	}
+	// a removed client frees its own session (session_cap.go)
+	if err := queueClientSessionFreeInTx(ctx, tx, map[server.Id][]server.Id{networkId: boundSessionIds}); err != nil {
+		return 0, 0, err
 	}
 	// §7.10's removal effects end in this write too, rev/ objects owed among
 	// them (sidecar_removal_model.go), for the reason ctx carries: removed, or
 	// a reap's deactivated (network_client_lease_model.go)
 	removal := NewClientRemoval(networkId, deactivatedClientIds, removalReasonOf(ctx), server.NowUtc())
 	if err := ApplyRemovalEffectsInTx(ctx, tx, removal); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	// the connect and proxy processes close what they hold of the clients, and
 	// the clients' counterparties close their contracts (CLIENTCLOSE.md)
 	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds)
-	return lockedCount, nil
+	return lockedCount, deactivatedCount, nil
 }
 
 // A child is minted (AuthNetworkClient) by a request that names its parent's
@@ -2172,7 +2334,7 @@ func removeProvideMirrors(ctx context.Context, clientIds []server.Id) {
 }
 
 func removeNetworkClientsBatchExec(ctx context.Context, tx server.PgTx, clientIds []server.Id, networkId server.Id) {
-	_, err := deactivateNetworkClientsInTx(ctx, tx, clientIds, networkId)
+	_, err := deactivateNetworkClientsInTx(withSessionFreePath(ctx, session.SessionFreePathRemoveClients), tx, clientIds, networkId)
 	server.Raise(err)
 }
 
@@ -2363,7 +2525,7 @@ func RemoveNetworkClients(
 	// immediately as before -- only deferred requests get spread out.
 	runAt := bucketStart
 	if currentBucket.Before(bucketStart) {
-		runAt = bucketStart.Add(time.Duration(mathrand.Int63n(int64(BulkClientRemovalBucketDuration))))
+		runAt = bucketStart.Add(time.Duration(mathrand.Int64N(int64(BulkClientRemovalBucketDuration))))
 	}
 
 	// one background bulk-delete run per network at a time.
@@ -2512,6 +2674,25 @@ func RemoveNetworkClientsTaskPost(
 
 type NetworkClientsResult struct {
 	Clients []*NetworkClientInfo `json:"clients"`
+
+	// what the network's plan does with the Pro-only proxy features, in the
+	// proxies list only (GetNetworkProxies)
+	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
+}
+
+// NetworkProxiesPlan is the plan beside the network's proxies, so an app can
+// say what a proxy's Pro-only features (NetworkClientInfo.ProFeatures) will do
+// on this plan: the apps' "Pro features in use" notice.
+type NetworkProxiesPlan struct {
+	// the network holds Pro now, read live (IsProNetwork), never from the
+	// jwt's pro claim, which is stale after an upgrade or a lapse
+	Pro bool `json:"pro"`
+	// pro.yml enforce_features: a network without Pro is refused the Pro-only
+	// features, at issuance (auth-client issues no SOCKS url and no WireGuard
+	// config) and at the proxy, for the credentials it already holds (a SOCKS
+	// sign-in is refused, a WireGuard peer is dropped). While false, every
+	// plan uses them.
+	ProFeaturesEnforced bool `json:"pro_features_enforced"`
 }
 
 // NetworkClientInfo is one row of the network's device list. The client's
@@ -2531,6 +2712,13 @@ type NetworkClientInfo struct {
 	// the unique exit of a hosted proxy created with unique_exit, in the
 	// proxies list only
 	Exit *ProxyExit `json:"exit,omitempty"`
+
+	// the Pro-only features (FeatureSocksProxy, FeatureWireguardProxy) the
+	// hosted proxy used within ProxyFeatureUseWindow, in the proxies list
+	// only: what the proxy stops serving to a network without Pro once
+	// enforce_features is on, for a proxy that actually uses it
+	// (proxyClientProFeatures)
+	ProFeatures []string `json:"pro_features,omitempty"`
 }
 
 type NetworkClientConnection struct {
@@ -2578,14 +2766,82 @@ func GetNetworkClients(clientSession *session.ClientSession) (*NetworkClientsRes
 // GetNetworkProxies lists the network's hosted proxy devices (clients with a
 // `proxy_device_config` row) with their `proxy_client` credentials. Everything
 // else about a row (resident, connections, roles, provide mode) reads the same
-// as GetNetworkClients.
+// as GetNetworkClients. Each proxy also says which Pro-only features it used
+// recently, and the list carries the network's plan
+// (addProxyProFeaturesToClientList).
 func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsResult, error) {
 	result, err := getNetworkClientList(clientSession, networkClientListProxies)
 	if err != nil || result == nil {
 		return result, err
 	}
 	addProxyExitsToClientList(clientSession.Ctx, result)
+	addProxyProFeaturesToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	return result, nil
+}
+
+// addProxyProFeaturesToClientList marks each proxy with the Pro-only features
+// it used within ProxyFeatureUseWindow, as the proxies recorded them
+// (proxy_feature_use_model.go), and reports the network's plan beside them.
+// The plan's Pro is read live and does not depend on the rollout switch, so an
+// app can warn a network without Pro before enforce_features turns on
+// (pro.yml): the apps' "Pro features in use" notice, which shows for a network
+// without Pro whose proxies list any. The marks are read best effort: a list
+// that cannot reach them still lists the proxies, with no Pro features.
+func addProxyProFeaturesToClientList(ctx context.Context, networkId server.Id, result *NetworkClientsResult) {
+	c := Pro()
+	now := server.NowUtc()
+	var uses map[server.Id]map[string]time.Time
+	// with no Pro-only proxy feature (no pro.yml) no proxy lists one, and the
+	// marks are not read
+	if c.ProOnlyFeature(FeatureSocksProxy) || c.ProOnlyFeature(FeatureWireguardProxy) {
+		proxyIds := []server.Id{}
+		for _, client := range result.Clients {
+			if client.ProxyClient != nil {
+				proxyIds = append(proxyIds, client.ProxyClient.ProxyId)
+			}
+		}
+		var err error
+		uses, err = GetProxyFeatureUses(ctx, proxyIds)
+		if err != nil {
+			glog.Infof("[nc][%s]proxy feature uses unread, listed without Pro features: %s\n", networkId, err)
+			uses = nil
+		}
+	}
+	for _, client := range result.Clients {
+		var proxyUses map[string]time.Time
+		if client.ProxyClient != nil {
+			proxyUses = uses[client.ProxyClient.ProxyId]
+		}
+		client.ProFeatures = proxyClientProFeatures(c, client.ProxyClient, proxyUses, now)
+	}
+	result.Plan = &NetworkProxiesPlan{
+		Pro:                 IsProNetwork(ctx, networkId),
+		ProFeaturesEnforced: c.EnforceFeatures,
+	}
+}
+
+// proxyClientProFeatures lists the Pro-only features a proxy used within
+// ProxyFeatureUseWindow before now: FeatureSocksProxy for a SOCKS sign-in with
+// its credentials, FeatureWireguardProxy for a completed WireGuard handshake,
+// as the proxy recorded them (uses, from ProxyFeatureUses). These are what the
+// proxy gates per network once enforce_features is on (proxy/server.go
+// validUser, validWgClients), for a proxy that actually uses them. Holding the
+// credentials is not use: every proxy issued while enforcement was dark holds
+// a SOCKS url, and one that serves only HTTP or HTTPS loses nothing. A feature
+// the free plan also includes is no Pro feature, and neither is one no plan
+// includes (no pro.yml). Nil for a proxy that used neither.
+func proxyClientProFeatures(c *ProConfig, proxyClient *ProxyClient, uses map[string]time.Time, now time.Time) []string {
+	if proxyClient == nil {
+		return nil
+	}
+	since := now.Add(-ProxyFeatureUseWindow)
+	var features []string
+	for _, feature := range proxyFeatureUseFeatures {
+		if c.ProOnlyFeature(feature) && proxyFeatureUsedSince(uses, feature, since) {
+			features = append(features, feature)
+		}
+	}
+	return features
 }
 
 // addProxyExitsToClientList reports each unique-exit proxy's exit in the list.
@@ -3803,45 +4059,58 @@ func confirmProvideMirror(ctx context.Context, clientId server.Id, secretKeys ma
 // list, else from the keys in postgres, which also refill the mirror. A mirror
 // that cannot be decoded is replaced from postgres by the read that finds it.
 func GetProvideModes(ctx context.Context, clientId server.Id) (provideModes map[ProvideMode]bool, returnErr error) {
-	undecodableProvideModesListJson := ""
+	provideModesListJson := ""
 	server.Redis(ctx, func(r server.RedisClient) {
-		provideModesListJson, _ := r.Get(ctx, provideModesKey(clientId)).Result()
-		if provideModesListJson == "" {
-			// not in redis; fall back to the db below
-			return
-		}
-		var provideModesList []ProvideMode
-		err := json.Unmarshal([]byte(provideModesListJson), &provideModesList)
-		if err != nil {
-			undecodableProvideModesListJson = provideModesListJson
-			return
-		}
-		provideModes = map[ProvideMode]bool{}
-		for _, provideMode := range provideModesList {
-			provideModes[provideMode] = true
-		}
+		// a failed read is a missing mirror: the db below answers
+		provideModesListJson, _ = r.Get(ctx, provideModesKey(clientId)).Result()
 	})
-	// An undecodable mirror would stay for its ttl, since the refill never
-	// overwrites a mirror, and every read of it would go to postgres. Drop it
-	// while it still holds the value read, then refill from postgres below.
-	if undecodableProvideModesListJson != "" {
-		dropUndecodableProvideMirror(ctx, clientId, undecodableProvideModesListJson)
+	provideModes = provideModesFromMirror(ctx, clientId, provideModesListJson)
+	return
+}
+
+// The provide modes a mirror holds, and whether it held a decodable list. An
+// empty read holds none.
+func decodeProvideModesMirror(provideModesListJson string) (map[ProvideMode]bool, bool) {
+	if provideModesListJson == "" {
+		return nil, false
+	}
+	var provideModesList []ProvideMode
+	if err := json.Unmarshal([]byte(provideModesListJson), &provideModesList); err != nil {
+		return nil, false
+	}
+	provideModes := map[ProvideMode]bool{}
+	for _, provideMode := range provideModesList {
+		provideModes[provideMode] = true
+	}
+	return provideModes, true
+}
+
+// The provide modes a mirror read returned: the decoded list, or for an
+// empty read or an undecodable list, the keys in postgres, which also refill
+// the mirror. Raises when postgres does.
+func provideModesFromMirror(ctx context.Context, clientId server.Id, provideModesListJson string) map[ProvideMode]bool {
+	if provideModes, ok := decodeProvideModesMirror(provideModesListJson); ok {
+		return provideModes
+	}
+	if provideModesListJson != "" {
+		// An undecodable mirror would stay for its ttl, since the refill never
+		// overwrites a mirror, and every read of it would go to postgres. Drop
+		// it while it still holds the value read, then refill from postgres
+		// below.
+		dropUndecodableProvideMirror(ctx, clientId, provideModesListJson)
 	}
 
 	// the redis mirror carries a ttl (provideMirrorTtl), so this db fallback
 	// is load-bearing for idle clients whose keys expired, not just for
 	// provide_key rows older than the redis layer. It refills the mirror so
 	// only the first read after an expiry reaches postgres.
-	if provideModes == nil && returnErr == nil {
-		secretKeys := loadProvideSecretKeys(ctx, clientId)
-		refillProvideMirror(ctx, clientId, secretKeys)
-		provideModes = map[ProvideMode]bool{}
-		for provideMode := range secretKeys {
-			provideModes[provideMode] = true
-		}
+	secretKeys := loadProvideSecretKeys(ctx, clientId)
+	refillProvideMirror(ctx, clientId, secretKeys)
+	provideModes := map[ProvideMode]bool{}
+	for provideMode := range secretKeys {
+		provideModes[provideMode] = true
 	}
-
-	return
+	return provideModes
 }
 
 func GetProvideSecretKey(
@@ -4054,9 +4323,10 @@ func SetProvide(
 // provider for, touches the declaration: one that declares a capability writes
 // the client's row when it differs, and one that declares none deletes it. A
 // provide with neither key, as a window client's return-traffic provide,
-// writes nothing there, so most provides add no write. A row a deactivation
-// leaves behind is inert: discovery reads it only for active providers with
-// keys, and the provider's next provide with such a key replaces or deletes it.
+// writes nothing there, so most provides add no write. Discovery reads no
+// declaration (provide_capability_model.go): a provider counts as post-quantum
+// only with a probe's evidence. The provider's next provide with such a key
+// replaces or deletes its row.
 func SetProvideWithCapabilities(
 	ctx context.Context,
 	clientId server.Id,
@@ -5160,7 +5430,8 @@ func RemoveDisconnectedNetworkClientsWithSettings(
 			// The ordered FOR UPDATE above completes before the UPDATE reads the
 			// primary database clock, so a lifecycle reader that won the row lock
 			// remains earlier than the deactivation it delayed even across hosts.
-			tag := server.RaisePgResult(tx.Exec(
+			markedSessionIds := map[server.Id][]server.Id{}
+			marked, err := tx.Query(
 				ctx,
 				`
 					WITH lifecycle_clock AS MATERIALIZED (
@@ -5174,10 +5445,21 @@ func RemoveDisconnectedNetworkClientsWithSettings(
 					WHERE
 						network_client.client_id = ANY($1) AND
 						network_client.active = true
+					RETURNING network_client.network_id, network_client.session_id
 				`,
 				clientIds,
-			))
-			batchCount = tag.RowsAffected()
+			)
+			server.WithPgResult(marked, err, func() {
+				for marked.Next() {
+					var networkId server.Id
+					var sessionId *server.Id
+					server.Raise(marked.Scan(&networkId, &sessionId))
+					batchCount += 1
+					if sessionId != nil {
+						markedSessionIds[networkId] = append(markedSessionIds[networkId], *sessionId)
+					}
+				}
+			})
 			// as every deactivation (deactivateLockedNetworkClientsInTx)
 			server.Raise(removeDeactivatedProvideKeysInTx(ctx, tx, clientIds))
 			// and §7.10's removal effects, rev/ objects owed among them
@@ -5190,6 +5472,9 @@ func RemoveDisconnectedNetworkClientsWithSettings(
 				})
 			}
 			server.Raise(ApplyRemovalEffectsInTx(ctx, tx, removal))
+			// the 30-day idle reap frees the marked clients' own sessions, as a
+			// removal does (session_cap.go)
+			server.Raise(queueClientSessionFreeInTx(withSessionFreePath(ctx, session.SessionFreePathIdleReap), tx, markedSessionIds))
 		}, server.TxReadCommitted)
 		if 0 < batchCount {
 			glog.Infof("[ncm]marked %d abandoned top level clients inactive\n", batchCount)
@@ -5340,7 +5625,7 @@ func RemoveDisconnectedNetworkClientsWithSettings(
 					LIMIT $2
 				) t
 				WHERE network_client.client_id = t.client_id
-				RETURNING network_client.client_id, network_client.device_id, network_client.network_id, network_client.source_client_id
+				RETURNING network_client.client_id, network_client.device_id, network_client.network_id, network_client.source_client_id, network_client.session_id
 				`,
 				minClientTime.UTC(),
 				settings.ReapChildBatchCount,
@@ -5348,16 +5633,20 @@ func RemoveDisconnectedNetworkClientsWithSettings(
 			// this reap removes active children too, so the revocation
 			// records refuse every removed row before the batch commits
 			retired := []session.RetiredClient{}
+			deletedSessionIds := map[server.Id][]server.Id{}
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
 					var clientId, networkId server.Id
-					var deviceId, sourceClientId *server.Id
-					server.Raise(rows.Scan(&clientId, &deviceId, &networkId, &sourceClientId))
+					var deviceId, sourceClientId, sessionId *server.Id
+					server.Raise(rows.Scan(&clientId, &deviceId, &networkId, &sourceClientId, &sessionId))
 					batchClientIds = append(batchClientIds, clientId)
 					if deviceId != nil {
 						batchDeviceIds = append(batchDeviceIds, *deviceId)
 					}
 					retired = append(retired, session.RetiredClient{ClientId: clientId, NetworkId: networkId, SourceClientId: sourceClientId})
+					if sessionId != nil {
+						deletedSessionIds[networkId] = append(deletedSessionIds[networkId], *sessionId)
+					}
 				}
 			})
 			server.Raise(session.RevokeRetiredClientRecordsInTx(ctx, tx, retired))
@@ -5367,6 +5656,10 @@ func RemoveDisconnectedNetworkClientsWithSettings(
 			// without MG8.
 			_, tombstoneErr := TombstonePushTokenInTx(ctx, tx, batchClientIds)
 			server.Raise(tombstoneErr)
+			// a child that owned its session (a hosted proxy a client token
+			// created) frees it; a child carrying its parent's session frees
+			// nothing while the parent is active (session_cap.go)
+			server.Raise(queueClientSessionFreeInTx(withSessionFreePath(ctx, session.SessionFreePathStaleChild), tx, deletedSessionIds))
 		}, server.TxReadCommitted)
 		reapedClientIds = append(reapedClientIds, batchClientIds...)
 		reapedDeviceIds = append(reapedDeviceIds, batchDeviceIds...)
@@ -5400,6 +5693,7 @@ func removeReapedNetworkClientDependents(ctx context.Context, reapedClientIds []
 	removeProvideKeysForClientIds(ctx, reapedClientIds)
 
 	for chunk := range slices.Chunk(reapedClientIds, removeCascadeChunkCount) {
+		var locationReliabilityCount int64
 		server.MaintenanceTx(ctx, func(tx server.PgTx) {
 			// (cascade) remove TLS certificates of the reaped clients
 			server.RaisePgResult(tx.Exec(
@@ -5440,7 +5734,22 @@ func removeReapedNetworkClientDependents(ctx context.Context, reapedClientIds []
 					idStrings(chunk),
 				))
 			}
+			// (cascade) and their location folds, which outlived them by up to
+			// 31 days (network_client_location_reliability_retention.go). No
+			// reader needs one past its client, and the pass cannot write it
+			// again: both its reads join network_client.
+			tag := server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+				DELETE FROM network_client_location_reliability
+				WHERE client_id = ANY($1::uuid[])
+				`,
+				idStrings(chunk),
+			))
+			locationReliabilityCount = tag.RowsAffected()
 		}, server.TxReadCommitted)
+		// counted once the chunk committed
+		countRetentionDeletedRows(RetentionTableNetworkClientLocationReliability, locationReliabilityCount)
 	}
 
 	for chunk := range slices.Chunk(reapedDeviceIds, removeCascadeChunkCount) {

@@ -1,5 +1,11 @@
 # sim-latency
 
+Epoch 1's operator-authorized official review is Astra max; it approved the
+elected submission on 2026-11-08. See the
+[review and remaining control-plane status](launch/EPOCH1-ASTRA-OFFICIAL-REVIEW-2026-11-08.md).
+This one-epoch reviewer amendment does not change scoring, declare Snow
+qualified, or change the next epoch's configured reviewer policy.
+
 `sim-latency` is the fixed measuring instrument for the URnetwork latency
 competition. It runs the real API, exchange, matchmaking, client, provider,
 reliability, and accounting paths against a deterministic provider fleet and
@@ -16,7 +22,7 @@ make
 `make` writes `build/<goos>/<goarch>/sim-latency`. The package test gate is
 Go-only and runs under the race detector against the local PostgreSQL and Redis
 services, like the other server packages.
-The actual compiler must be **Go 1.27.3**. Select that installed toolchain on
+The actual compiler must be **Go 1.27.4**. Select that installed toolchain on
 `PATH` and use `GOTOOLCHAIN=local`; build/test launchers reject other versions.
 
 ## Current competition contract
@@ -216,19 +222,18 @@ consumers before the API rollout: old consumers may reject private production
 `score` responses, and old adapter binaries cannot read new private feedback or
 refresh fields. Do not roll an old binary back onto the new adapter state file.
 
-Production R2 selects `elected_winner_snow_union_v2`: publish the provisional
-winner, automatically review it with qualified Qwen (`qwen3.8-27b`) and Gemma
-(`gemma-4-26b-a4b`) on Snow, retain the union of their findings, and require both
-to approve. Revoke/re-elect on substantiated rejection, then independently build,
+Use GPT-6.2 Astra at `max` for code and honesty/safety review of the provisional
+winner. Use the authorized official-review path for the round. Revoke/re-elect
+on substantiated rejection, then independently build,
 qualify and promote that approved winner before opening the next epoch.
 Only an exhausted eligible ranking carries the incumbent forward. Missing or
 expired review and failed source qualification block and alert support; they
 never silently approve, promote another candidate, or fall back. The sixth
 epoch is reviewed before the supervisor exits. Historical Sol, GPT-5.4 mini and
-three-model Snow records retain their original identities; Muse is not a member
-of the R2 two-model policy. Provider qualification remains required.
-See [RUN-MAIN.md](RUN-MAIN.md#adopted-automatic-closing-policy-2026-10-23)
-for activation, the private model-broker protocol, scoped authority, and
+Snow records retain their original identities. Qwen/Gemma is not a planned
+review path; a frozen Snow policy still requires explicit authorization to
+accept Astra review.
+See [RUN-MAIN.md](RUN-MAIN.md) for activation, scoped authority, and
 independent build/readiness requirements.
 
 V2 rounds do not populate `GET /competition/leaderboard`, including when
@@ -332,7 +337,10 @@ return 503 with the real host checks false, while `/competition/info` reports
 `runtime_status.intake_ready: true`, `grading_ready: false` and
 `publication_held: true`, and authenticated v2 submissions queue normally.
 Existing separately approved private completed-score feedback is unchanged;
-public results, rankings and winner remain held.
+new public results, rankings and winner decisions remain held. A claim or
+grading pause does not retract results, scores or round secrets whose immutable
+publication boundary already passed. Published integrity invalidations remain
+visible; unpublished results and election/replay writes keep their hold checks.
 
 All non-host readiness checks, live protected archive checks and authentic
 runtime-envelope/frozen-policy validation remain mandatory. Both durable enqueue
@@ -473,8 +481,8 @@ for approval. See the version/hash-bound
 
 This source contract does not change numerical gates or reopen immutable old
 approvals. New requests and receipts carry its explicit identity; exact old
-idempotent replays remain unchanged. Independent tests and real Qwen/Gemma
-qualification of the new contract are required before operational activation.
+idempotent replays remain unchanged. Independently test and qualify the
+authorized review handoff before operational activation.
 
 ## Epoch source identity and promotion
 

@@ -98,7 +98,6 @@ func runCommandWithDependencies(ctx context.Context, args []string, output io.Wr
 	flags.DurationVar(&options.timeout, "timeout", time.Hour, "total command deadline")
 	flags.StringVar(&options.atlasProbes, "atlas-probes", "", "RIPE Atlas probe archive (bzip2, gzip or JSON) for validate-database")
 	flags.StringVar(&options.subscriberCatalog, "subscriber-catalog", "", "reviewed subscriber operator catalog for update; without it update publishes registration evidence only")
-	flags.BoolVar(&options.evidence.RelayGeofeeds, "relay-geofeeds", false, "also pin Apple Private Relay and Cloudflare egress geofeeds as reviewed VPN address lists")
 	flags.BoolVar(&options.evidence.VpnServers, "vpn-servers", false, "also pin Mullvad, NordVPN, PIA and Windscribe published server lists as exact VPN addresses")
 	flags.BoolVar(&options.evidence.HostingPrefixes, "hosting-prefixes", false, "also pin AWS EC2, Google Cloud, AzureCloud, Oracle, DigitalOcean, Linode and Vultr published prefixes as hosting evidence")
 	flags.BoolVar(&options.evidence.RegistryAssignments, "registry-assignments", false, "also pin the RIPE, APNIC and AFRINIC whois assignment dumps for hosting-named object withholding")

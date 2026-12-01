@@ -131,11 +131,11 @@ func TestDeadlineCloseWakesABackedOffFlushChain(t *testing.T) {
 		shard := transferDebitShard(f.balanceId)
 		backOffTransferDebitWakeStandIn(t, ctx, shard, true)
 		escrow := createRedisAdmissionTest(ctx, f, 100)
-		keys := deadlineFinancialOwnershipKeys(escrow.ContractId, readDeadlineBalanceIds(ctx, escrow.ContractId))
+		keys := deadlineFinancialOwnershipKeys(readDeadlineBalanceIds(ctx, escrow.ContractId))
 		var result *ContractDeadlineReconciliation
 		var posts []server.PostFunction
 		server.OwnedTx(ctx, keys, func(tx server.PgTx) {
-			result, posts = reconcileContractAtDeadlineWithOwnershipInTx(ctx, tx, escrow.ContractId, server.NowUtc(), true)
+			result, posts = reconcileContractAtDeadlineWithOwnershipInTx(ctx, tx, escrow.ContractId, server.NowUtc(), true, nil)
 		}, server.TxReadCommitted, server.OptNoRetry())
 		if result == nil || result.AlreadyClosed || result.Missing {
 			t.Fatalf("the contract did not close at its deadline: %+v", result)

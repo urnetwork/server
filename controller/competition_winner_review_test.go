@@ -20,6 +20,7 @@ import (
 
 type winnerClosingFixture struct {
 	now                                                 time.Time
+	lease                                               *model.CompetitionSupervisorLease
 	snapshot                                            CompetitionSupervisorSnapshot
 	reviews, choices, builds, opens, fallbacks          int
 	rejectFirst, rejectAll, failReview, failPreparation bool
@@ -92,19 +93,26 @@ func newWinnerClosingFixture() *winnerClosingFixture {
 		WinnerReviewPolicy: model.CompetitionWinnerReviewPolicy, WinnerReviewTimeoutSeconds: 600}
 	return &winnerClosingFixture{now: now, snapshot: CompetitionSupervisorSnapshot{
 		Round:         &model.CompetitionRoundResult{RoundId: server.NewId(), Epoch: 1, Status: "sealed", DecisionMode: model.CompetitionDecisionModeV2},
-		Seal:          &model.CompetitionEvaluationSeal{PublicationAt: now, SourceChoiceAt: now, SealSha256: strings.Repeat("c", 64)},
+		Seal:          &model.CompetitionEvaluationSeal{Epoch: 1, PublicationAt: now, SourceChoiceAt: now, SealSha256: strings.Repeat("c", 64)},
 		CurrentSource: &model.CompetitionSourceActivation{Generation: 1, SourceGeneration: 0},
 		WinnerReview:  &CompetitionWinnerReviewState{Policy: policy, CurrentDecision: model.CompetitionRewardDecision{Revision: 1, SelectedJobId: &job, DecisionSha256: strings.Repeat("d", 64)}},
 	}}
 }
 
-// A lease runs its full duration from the fixture's clock: the supervisor's
-// confirmed authority refuses one with no expiry as already lost.
-func (self *winnerClosingFixture) Acquire(_ context.Context, _ string, duration time.Duration) (*model.CompetitionSupervisorLease, error) {
-	return &model.CompetitionSupervisorLease{LeaseExpiresAt: self.now.Add(duration)}, nil
+func (self *winnerClosingFixture) Acquire(_ context.Context, owner string, ttl time.Duration) (*model.CompetitionSupervisorLease, error) {
+	policy := self.snapshot.WinnerReview.Policy
+	lease := model.CompetitionSupervisorLease{Environment: policy.Environment, CompetitionId: "synthetic-winner-closing", SeasonId: policy.SeasonId,
+		OwnerId: owner, FencingToken: 1, LeaseExpiresAt: self.now.Add(ttl)}
+	self.lease = &lease
+	return &lease, nil
 }
-func (self *winnerClosingFixture) Renew(_ context.Context, _ model.CompetitionSupervisorLease, duration time.Duration) (*model.CompetitionSupervisorLease, error) {
-	return &model.CompetitionSupervisorLease{LeaseExpiresAt: self.now.Add(duration)}, nil
+func (self *winnerClosingFixture) Renew(_ context.Context, previous model.CompetitionSupervisorLease, ttl time.Duration) (*model.CompetitionSupervisorLease, error) {
+	if self.lease == nil || previous != *self.lease || !self.now.Before(previous.LeaseExpiresAt) {
+		return nil, ErrLeaseLost
+	}
+	previous.LeaseExpiresAt = self.now.Add(ttl)
+	self.lease = &previous
+	return &previous, nil
 }
 func (self *winnerClosingFixture) Snapshot(context.Context, model.CompetitionSupervisorLease) (*CompetitionSupervisorSnapshot, error) {
 	snapshot := self.snapshot
@@ -189,7 +197,7 @@ func TestWinnerClosingCompleteSixEpochLifecycle(t *testing.T) {
 	for epoch := 1; epoch <= 6; epoch++ {
 		job := server.NewId()
 		f.snapshot.Round = &model.CompetitionRoundResult{RoundId: server.NewId(), Epoch: epoch, Status: "sealed", DecisionMode: model.CompetitionDecisionModeV2}
-		f.snapshot.Seal = &model.CompetitionEvaluationSeal{PublicationAt: f.now, SourceChoiceAt: f.now, SealSha256: strings.Repeat("a", 64)}
+		f.snapshot.Seal = &model.CompetitionEvaluationSeal{Epoch: epoch, PublicationAt: f.now, SourceChoiceAt: f.now, SealSha256: strings.Repeat("a", 64)}
 		f.snapshot.Transition, f.snapshot.Intent = nil, nil
 		f.snapshot.WinnerReview = &CompetitionWinnerReviewState{Policy: policy, CurrentDecision: model.CompetitionRewardDecision{Revision: 1, SelectedJobId: &job, DecisionSha256: strings.Repeat("b", 64)}}
 		if epoch == 2 {
@@ -230,6 +238,48 @@ func (self *winnerClosingFixture) FallbackSource(context.Context, model.Competit
 	return true, nil
 }
 
+// The fake driver obeys the same authority contract as the real lease owner;
+// its synthetic clock does not excuse missing expiry, identity or renewal fence.
+func TestWinnerClosingFixturePreservesScopedLeaseAuthority(t *testing.T) {
+	fixture := newWinnerClosingFixture()
+	lease, err := fixture.Acquire(t.Context(), "synthetic-owner", time.Minute)
+	if err != nil || lease == nil || lease.OwnerId != "synthetic-owner" || lease.FencingToken <= 0 || lease.Environment == "" || lease.CompetitionId == "" || lease.SeasonId == "" || !lease.LeaseExpiresAt.Equal(fixture.now.Add(time.Minute)) {
+		t.Fatal("winner-closing fixture omitted current scoped authority", err)
+	}
+	fixture.now = fixture.now.Add(time.Second)
+	next, err := fixture.Renew(t.Context(), *lease, time.Minute)
+	if err != nil || next == nil || !next.LeaseExpiresAt.Equal(fixture.now.Add(time.Minute)) {
+		t.Fatal("winner-closing fixture failed to renew its own current authority", err)
+	}
+	wanted := *lease
+	wanted.LeaseExpiresAt = next.LeaseExpiresAt
+	if *next != wanted {
+		t.Fatal("winner-closing fixture renewal changed scoped identity or fence")
+	}
+	changed := *next
+	changed.FencingToken++
+	if _, err := fixture.Renew(t.Context(), changed, time.Minute); !errors.Is(err, ErrLeaseLost) {
+		t.Fatal("winner-closing fixture accepted a foreign fence", err)
+	}
+}
+
+type winnerClosingZeroLeaseFixture struct{ *winnerClosingFixture }
+
+func (self *winnerClosingZeroLeaseFixture) Acquire(context.Context, string, time.Duration) (*model.CompetitionSupervisorLease, error) {
+	return &model.CompetitionSupervisorLease{}, nil
+}
+
+// Regress the original zero-lease fixture at the real supervisor entry point.
+// Correcting the fixture must never make missing production authority usable.
+func TestWinnerClosingZeroLeaseRefusesBeforeReviewOrSource(t *testing.T) {
+	fixture := &winnerClosingZeroLeaseFixture{winnerClosingFixture: newWinnerClosingFixture()}
+	supervisor := CompetitionSupervisor{Enabled: true, OwnerId: "synthetic-owner", Driver: fixture, Now: func() time.Time { return fixture.now }}
+	state, err := supervisor.Reconcile(t.Context())
+	if state != "lease_lost" || !errors.Is(err, ErrLeaseLost) || fixture.reviews != 0 || fixture.choices != 0 || fixture.opens != 0 {
+		t.Fatal("zero-expiry authority reached winner review or source actions", state, err)
+	}
+}
+
 // A new supervisor is constructed at every step, so no in-memory continuation
 // can substitute for the durable review identity/deadline.
 func (self *winnerClosingFixture) step(t *testing.T, want string, wantError bool) {
@@ -247,6 +297,32 @@ func TestWinnerClosingApprovesBuildsQualifiesAndOpens(t *testing.T) {
 	}
 	if f.reviews != 1 || f.builds != 1 || f.opens != 1 || f.fallbacks != 0 {
 		t.Fatalf("unexpected closing effects: %+v", f)
+	}
+}
+
+// The exact official round creates one deadline and does not start Snow.
+func TestWinnerClosingWaitsForExactOfficialEpochTwoReview(t *testing.T) {
+	fixture := newWinnerClosingFixture()
+	fixture.snapshot.Round.Epoch = 2
+	fixture.snapshot.Seal.Epoch = 2
+	roundId := fixture.snapshot.Round.RoundId
+	supervisor := &CompetitionSupervisor{Enabled: true, OwnerId: "test-owner", Driver: fixture,
+		Now: func() time.Time { return fixture.now }, OfficialReviewRoundId: &roundId}
+	for range 3 {
+		state, err := supervisor.Reconcile(t.Context())
+		if err != nil || state != "winner_review_pending" {
+			t.Fatalf("official wait: %q, %v", state, err)
+		}
+	}
+	checkpoint := fixture.snapshot.Transition.WinnerReview
+	if checkpoint == nil || checkpoint.HandoffId != "" || !checkpoint.StartedAt.Equal(fixture.now) || fixture.reviews != 0 || fixture.opens != 0 {
+		t.Fatal("official review did not keep an empty native handoff")
+	}
+	fixture.now = checkpoint.Deadline
+	state, err := supervisor.Reconcile(t.Context())
+	if state != "winner_review_blocked" || !errors.Is(err, ErrWinnerReviewTimedOut) || fixture.reviews != 0 ||
+		!fixture.snapshot.Transition.WinnerReview.Deadline.Equal(checkpoint.Deadline) {
+		t.Fatalf("expired official checkpoint was not preserved: %q, %v", state, err)
 	}
 }
 
@@ -360,11 +436,51 @@ func TestWinnerClosingRevocationDuringPreparationIsDurablyBlocked(t *testing.T) 
 func TestWinnerClosingSixthEpochStillRequiresReview(t *testing.T) {
 	f := newWinnerClosingFixture()
 	f.snapshot.Round.Epoch = 6
+	f.snapshot.Seal.Epoch = 6
 	for _, state := range []string{"winner_review_pending", "winner_review_pending", "winner_review_recorded", "complete", "season_complete"} {
 		f.step(t, state, false)
 	}
 	if f.reviews != 1 || f.opens != 0 || f.snapshot.Transition.TargetEpoch != 7 {
 		t.Fatal("last epoch skipped its review or opened a seventh round")
+	}
+}
+
+func TestWinnerClosingProductionFinaleDoesNotChooseNextSource(t *testing.T) {
+	f := newWinnerClosingFixture()
+	f.snapshot.Round.Epoch = 3
+	f.snapshot.Seal.Epoch = 3
+	f.snapshot.Round.RoundId = server.RequireParseId("01a1f4d0-47c9-ac2d-ce45-55ef159a9b41")
+	f.snapshot.Seal.RoundId = f.snapshot.Round.RoundId
+	for _, state := range []string{"winner_review_pending", "winner_review_pending", "winner_review_recorded", "complete", "season_complete"} {
+		f.step(t, state, false)
+	}
+	if f.reviews != 1 || f.choices != 0 || f.opens != 0 {
+		t.Fatal("production finale skipped review or started another epoch")
+	}
+	otherRound := *f.snapshot.Round
+	otherRound.RoundId = server.NewId()
+	if competitionSupervisorTerminalRound(&otherRound) {
+		t.Fatal("unrelated third round ended early")
+	}
+	otherRound.RoundId = f.snapshot.Round.RoundId
+	otherRound.Staging = true
+	if competitionSupervisorTerminalRound(&otherRound) {
+		t.Fatal("staging was subject to the production finale")
+	}
+}
+
+func TestWinnerClosingProductionFinaleWithoutEligibleWinnerDoesNotCarryForward(t *testing.T) {
+	f := newWinnerClosingFixture()
+	f.snapshot.Round.Epoch = 3
+	f.snapshot.Seal.Epoch = 3
+	f.snapshot.Round.RoundId = server.RequireParseId("01a1f4d0-47c9-ac2d-ce45-55ef159a9b41")
+	f.snapshot.Seal.RoundId = f.snapshot.Round.RoundId
+	f.snapshot.WinnerReview.CurrentDecision.SelectedJobId = nil
+	for _, state := range []string{"winner_review_pending", "complete", "season_complete"} {
+		f.step(t, state, false)
+	}
+	if f.reviews != 0 || f.choices != 0 || f.opens != 0 {
+		t.Fatal("no-winner finale performed review or successor work")
 	}
 }
 
@@ -397,6 +513,32 @@ func TestWinnerClosingProjectionIgnoresOtherCandidatesAndRevocation(t *testing.T
 	state, err = winnerReviewState(result, policy)
 	if err != nil || state.ApprovedReviewId != nil {
 		t.Fatal("revoked approval still authorized source", err)
+	}
+}
+
+func TestWinnerClosingDeferredSourceOnlyCompletesProductionFinale(t *testing.T) {
+	job := server.NewId()
+	round := server.RequireParseId("01a1f4d0-47c9-ac2d-ce45-55ef159a9b41")
+	result := &model.CompetitionV2RoundResult{
+		Seal:      model.CompetitionEvaluationSeal{RoundId: round, Epoch: 3},
+		Decisions: []model.CompetitionRewardDecision{{SelectedJobId: &job}},
+		IntegrityReviews: []model.CompetitionIntegrityReviewResult{{
+			ReviewId: server.NewId(),
+			Request: model.CompetitionIntegrityReviewRequest{
+				JobId: job, RewardDisposition: "approved", SourceDisposition: "deferred",
+				ReviewerModel: model.CompetitionWinnerReviewModel, ReviewerReasoning: model.CompetitionWinnerReviewReasoning,
+			},
+		}},
+	}
+	policy := model.CompetitionAutomationPolicy{WinnerReviewPolicy: model.CompetitionWinnerReviewPolicy}
+	state, err := winnerReviewState(result, policy)
+	if err != nil || state.ApprovedReviewId == nil || state.ApprovedReview.Request.SourceDisposition != "deferred" {
+		t.Fatal("finale reward approval was lost or changed into source approval", err)
+	}
+	result.Seal.RoundId = server.NewId()
+	state, err = winnerReviewState(result, policy)
+	if err != nil || state.ApprovedReviewId != nil {
+		t.Fatal("source deferral completed a non-finale review", err)
 	}
 }
 

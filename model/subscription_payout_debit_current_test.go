@@ -37,7 +37,7 @@ func TestPayoutDebitCurrentPartialSettlementKeepsOriginalReservation(t *testing.
 		if got := contractPayoutTestAmounts(t, ctx, escrow.ContractId); !maps.Equal(got, want) {
 			t.Fatal("partial settlement lost the exact provider earning", got)
 		}
-		assertContractPayoutTestAccounts(t, ctx, []server.Id{f.sourceNetworkId, f.destinationNetworkId}, want)
+		assertContractPayoutTestNoProviderTotals(t, ctx, []server.Id{f.sourceNetworkId, f.destinationNetworkId})
 		assertCurrentPayoutDebitTestConsumptionAndDrain(t, ctx, f.balanceId, 1000,
 			map[server.Id]currentPayoutDebitTestAmount{escrow.ContractId: {reserved: 64, consumed: 11}})
 		beforeReplay := readPayoutDebitTestState(t, ctx, f.balanceId)
@@ -52,7 +52,7 @@ func TestPayoutDebitCurrentPartialSettlementKeepsOriginalReservation(t *testing.
 		if got := contractPayoutTestAmounts(t, ctx, escrow.ContractId); !maps.Equal(got, want) {
 			t.Fatal("public close replay changed the provider earning", got)
 		}
-		assertContractPayoutTestAccounts(t, ctx, []server.Id{f.sourceNetworkId, f.destinationNetworkId}, want)
+		assertContractPayoutTestNoProviderTotals(t, ctx, []server.Id{f.sourceNetworkId, f.destinationNetworkId})
 	})
 }
 
@@ -230,7 +230,7 @@ func assertCurrentPayoutDebitTestConsumptionAndDrain(t testing.TB, ctx context.C
 	}
 	var after payoutDebitTestState
 	for drained := 0; drained < len(contractIds); {
-		count := min(transferDebitBatchSize, len(contractIds)-drained)
+		count := min(defaultTransferDebitFlushSettings().BatchSize, len(contractIds)-drained)
 		result, err := FlushTransferDebits(ctx, transferDebitShard(balanceId), &previous, 1)
 		if err != nil || result.Failed != 0 || result.Busy != 0 || result.Balances != 1 || result.Applied != count || result.Released != count || !result.More ||
 			result.LastBalanceId == nil || *result.LastBalanceId != balanceId {

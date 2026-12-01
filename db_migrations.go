@@ -11363,4 +11363,679 @@ var migrations = append([]any{
 	newSqlMigration(proxyExitAssignmentProxyReleasedIndexSql),
 	newSqlMigration(proxyExitAssignmentNetworkReleasedIndexSql),
 	newSqlMigration(proxyExitAssignmentReleasedAtIndexSql),
+
+	// A prospective typed operator-stop exception adds an independent guard;
+	// previous recovery classes and published migration bytes stay unchanged.
+	competitionOperatorInterruptionMigration,
+
+	// The stored judgement of each exact-URL TLS finding (D1,
+	// db_provider_egress_tls_verdict.go). Two additive columns, a constant
+	// default and a NULL, under a five-second lock bound; every current
+	// exclusion is kept until the judge reads it. Apply before deploying the
+	// api, alt, taskworker and proxy that use it.
+	providerEgressTlsVerdictMigration,
+
+	// Prospective one-shot model findings remain pending until a separate human
+	// capability imports their exact timely completion. Existing rows stay intact.
+	newSqlMigration(competitionReviewHandoffMigration()),
+
+	// The catalog source and probation state of each URL outcome (D3), and
+	// the country sites' graduation state and pair tally
+	// (db_provider_egress_url_source.go). Two new tables, then two
+	// constant-default columns on the partitioned history under a
+	// five-second lock bound; every stored outcome reads as the scored general
+	// outcome it was counted as. Apply before deploying the api, alt,
+	// taskworker and proxy that use it.
+	providerEgressUrlSourceMigration,
+
+	// The zero-carry verdicts (db_provider_zero_carry.go,
+	// model/provider_zero_carry.go): one new empty table, under a five-second
+	// lock bound, created only when absent. Nothing existing is locked or
+	// rewritten. Apply before deploying the api, alt, proxy and taskworker
+	// that read it. The judge's URL condition reads the columns the migration
+	// before it adds (url_probation, url_source).
+	providerZeroCarryMigration,
+
+	// A separately pinned operator amendment records the epoch-one official
+	// review without rewriting frozen Snow policies, clocks or scoring evidence.
+	newSqlMigration(competitionOfficialReviewMigration()),
+
+	// Corrected executor identities are separately audited before any customer
+	// or R9 admission clock; frozen round/source policy bytes remain untouched.
+	newSqlMigration(CompetitionExecutorControlAmendmentMigrationSql()),
+
+	// Pay with Gamma (gamma_pay_schema.go, mmm/BTCPAY.md §18): seven new empty
+	// tables. Nothing existing is locked or rewritten. Apply before deploying
+	// the api and the taskworker that use them.
+	newSqlMigration(gammaPaySchemaSql),
+
+	// One approved host-admission replacement; original clocks stay append-only.
+	newSqlMigration(CompetitionExecutorQualificationRecoveryMigrationSql()),
+
+	// Explicit operator admission over exact failed retained evidence; no resampling.
+	newSqlMigration(CompetitionExecutorAdmissionExceptionMigrationSql()),
+
+	// The distribution each network's onboarding platform came with
+	// (db_network_onboarding_distribution.go, mmm/ONBOARDING-RETENTION.md P6):
+	// what the app reported in X-UR-ClientInfo at sign-up or when its device
+	// authenticated, which tells the App Store Mac from the direct-download
+	// Mac. A constant default: a catalog change, no table rewrite, under a
+	// five-second lock bound. Old binaries name their columns, so they neither
+	// read nor write it. Apply before deploying the api, alt and taskworker
+	// that use it.
+	newSqlMigration(networkOnboardingDistributionSql),
+
+	// The Bitcoin block scanner's kept chain (db_crypto_scan_chain.go,
+	// mmm/BTCPAY.md §16.7): one nullable jsonb column on crypto_scan_cursor, a
+	// catalog change only, under a five-second lock bound. Only the Bitcoin
+	// reader uses it. Apply before deploying the taskworker that scans Bitcoin.
+	cryptoScanChainMigration,
+
+	// Per-cycle Pro grants (db_pro_grant_cycle.go, PRO-GRANT-CYCLE.md): a
+	// nullable column on subscription_renewal and one new empty table, under
+	// a five-second lock bound. Nothing existing is rewritten. Apply before
+	// deploying the api, alt and taskworker that write paid_end_time.
+	proGrantCycleMigration,
+
+	// Claims use the same authenticated whole-host admission projection as
+	// readiness, including separately approved exact retained exceptions.
+	newSqlMigration(CompetitionExecutorAdmissionClaimMigrationSql()),
+
+	// The HTTP/3 place evidence (db_provider_egress_h3_place.go,
+	// model/provider_egress_h3_place.go): one new empty table, under a
+	// five-second lock bound, created only when absent. Nothing existing is
+	// locked or rewritten. Apply before deploying the taskworker, api and alt
+	// that use it.
+	providerEgressH3PlaceMigration,
+
+	// The IPv6 place evidence (db_provider_egress_ipv6_place.go,
+	// model/provider_egress_ipv6_place.go): one new empty table, under a
+	// five-second lock bound, created only when absent. Nothing existing is
+	// locked or rewritten. Apply before deploying the taskworker, api and alt
+	// that use it.
+	providerEgressIpv6PlaceMigration,
+
+	// Capture the flag (ctf_schema.go, model/ctf_model.go, sn
+	// CAPTURETHEFLAG.md): the presence samples, the census and every later
+	// step's records, for the census, the driver and the api alike. Sixteen
+	// new empty tables and their indexes, each created only when absent under a
+	// five-second lock bound. Nothing existing is locked or rewritten. Apply
+	// before deploying the taskworker and api that use them; they stay empty
+	// while ctf.yml leaves capture the flag off.
+	ctfSchemaMigration,
+
+	// The refusals of each target's ping hour that are evidence against the
+	// target (network_ping_target_evidence_schema.go): one nullable bigint on
+	// network_ping_target_hour_tally and its day partitions, added only when
+	// absent, under a five-second lock bound. A catalog change only: nothing
+	// is rewritten or scanned, and every row stored before it reads null, its
+	// evidence unknown. The running release names its columns and writes on.
+	// Apply before deploying the api and alt that write it and the taskworker
+	// that reads it.
+	newSqlMigration(networkPingTargetEvidenceSchemaSql),
+
+	// The carrier ports of each extender address
+	// (network_extender_address_ports_schema.go, connect/EXTENDER.md S10): two
+	// nullable columns on network_extender_address with no default, a catalog
+	// change only, under a two-second lock bound. The running release names
+	// its columns and reads on, and an address written before or by it reads
+	// null, the extender's ports. Apply before deploying the api, alt and
+	// taskworker that use them.
+	newSqlMigration(networkExtenderAddressPortsSchemaSql),
+
+	// The network each capture the flag award was won for (ctf_schema.go,
+	// ctfAwardNetworkSql): one nullable uuid on ctf_award, backfilled where
+	// the census or network_client knows the network, and its index, under a
+	// five-second lock bound. ctf_award is empty until capture the flag is
+	// live. Apply before deploying the taskworker and api that use it.
+	ctfAwardNetworkMigration,
+
+	// The SN25 extender pool (db_st_ledger_v2_extenders.go, sn WHITEPAPER.md
+	// §8.6): the verified amendments file, each epoch's extender census, the
+	// shadow reports of the epochs before E_x, the platform endpoint registry
+	// and six nullable columns on st_ledger_v2_epoch_rows, each created only
+	// when absent, under a five-second lock bound. Nothing existing is
+	// rewritten. Apply before deploying the taskworker and api that read them.
+	stLedgerV2ExtenderMigration,
+
+	// The Solana receiver sweep's cursor (solana_receiver_sweep_schema.go,
+	// controller/solana_receiver_sweep.go): one new empty table, under a
+	// five-second lock bound, created only when absent. Nothing existing is
+	// locked or rewritten. Apply before deploying the taskworker that runs
+	// the payment reconcile.
+	solanaReceiverSweepCursorMigration,
+
+	// Capability-aware FindProviders2's URL evidence
+	// (db_provider_egress_fp2_evidence.go, FP2-PROTOCOL.md §4.1, §12.3): two
+	// constant-default smallint columns on the partitioned URL history, the
+	// failed later legs judged the provider's and the post-quantum outcome,
+	// added only when absent under a five-second lock bound. A catalog change
+	// only: nothing is rewritten or scanned, and every outcome stored before
+	// it reads 0. Apply before deploying the taskworker, api and alt that use
+	// them.
+	providerEgressFp2EvidenceMigration,
+
+	// The store notification flow (store_notification_flow_schema.go,
+	// controller/store_notification_flow.go): one new table with a row per
+	// store, under a five-second lock bound, created only when absent.
+	// Nothing existing is locked or rewritten. Apply with the api and alt
+	// that write it.
+	storeNotificationFlowMigration,
+
+	// The sweep of every address a per-address coin's invoices were ever
+	// given (crypto_address_sweep_schema.go, controller/crypto_pay_sweep.go):
+	// two new empty tables, each created only when absent, under a
+	// five-second lock bound. Nothing existing is locked or rewritten. Apply
+	// before deploying the taskworker that runs the scans.
+	cryptoAddressSweepMigration,
+
+	// The Shopify orders paid with Solana Pay (solana_shopify_order_schema.go,
+	// controller/solana_shopify_order.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten. Apply before deploying the api and alt (the Helius
+	// webhook) and the taskworker (the Solana reconcile) that use it.
+	solanaShopifyOrderPaymentMigration,
+
+	// The durable per-network mail context (network_mail_context_schema.go,
+	// controller/mail_context.go): one new empty table, created only when
+	// absent, under a five-second lock bound. Nothing existing is locked or
+	// rewritten. Apply before deploying the api and alt that write it and the
+	// taskworker that reads it.
+	networkMailContextMigration,
+
+	// Explicit distributed terminal-infrastructure recovery preserves original
+	// admission/failure and requires all-host closure before a new cycle queues.
+	newSqlMigration(CompetitionDistributedReevaluationMigrationSql()),
+
+	// The gift of privacy's Pro gift codes (gift_schema.go,
+	// mmm/GIFTOFPRIVACY.md §10.6): four columns on transfer_balance_code (kind
+	// with a constant default, three nullable), each added only when absent,
+	// and the gift_order, gift_order_recipient and gift_order_pdf tables,
+	// new and empty, under a five-second lock bound. A catalog change only:
+	// nothing is rewritten or scanned, and every code before it reads kind
+	// 'data'. Apply before deploying the api, alt and taskworker that use
+	// them.
+	giftSchemaMigration,
+
+	// What refunds, disputes and orphaned crypto payments did to a gift
+	// order's codes (gift_refund_schema.go, model/gift_refund_model.go): the
+	// gift_code_void and gift_order_refund tables, new and empty, each with
+	// its index, under a five-second lock bound. Nothing existing is touched.
+	// Apply before deploying the api, alt and taskworker that use them.
+	giftRefundSchemaMigration,
+
+	// A separately qualified operator may grant one unchanged-patch retry,
+	// preserving the original paid admission, source, terminal and full audit.
+	newSqlMigration(CompetitionOperatorRequestedPatchRetryMigrationSql()),
+
+	// The bytes served per operator block of GET /account/epochs
+	// (operator_block_traffic_schema.go, model/operator_block_traffic.go): the
+	// operator_block_traffic and operator_block_network_traffic tables, new
+	// and empty, each created only when absent, under a five-second lock
+	// bound. Nothing existing is locked, scanned or rewritten. Apply before
+	// deploying the taskworker that advances the rollup and the api and alt
+	// that read it.
+	operatorBlockTrafficMigration,
+
+	// The operator blocks the daily points award recorded expired
+	// (operator_block_points_expired_schema.go,
+	// model/operator_block_points.go): one new empty table, created only when
+	// absent, under a five-second lock bound. Nothing existing is locked or
+	// rewritten. Apply before deploying the taskworker and bringyourctl that
+	// write and read it, and the api and alt whose GET /account/epochs reads
+	// it.
+	operatorBlockPointsExpiredMigration,
+
+	// Gift orders paid with Gamma (gift_gamma_schema.go,
+	// controller/gift_gamma_controller.go): gift_order.gamma_intent_id,
+	// nullable with no default and unique, each added only when absent, under
+	// a five-second lock bound. A catalog change and an index over gift_order;
+	// nothing is rewritten. Deploy order: apply this on Main, deploy the
+	// taskworker (the Gamma biller's gift credit and the gift retention),
+	// then the api and alt (POST /pay/gift/gamma-intent): an older biller
+	// would charge a gift intent and fail its credit, a final-sale payment
+	// left uncredited until the new taskworker retries it from review. Never
+	// roll the taskworker back past that build once a Gamma gift is sold.
+	giftGammaSchemaMigration,
+
+	// The early drop of provider_work_session_event_legacy (owner, 2026-11-15;
+	// DBDISK-STABILIZE I4; db_provider_work_session_partition.go): the journal's
+	// drop guard also admits the legacy partition an hour after its upper bound,
+	// the cutover week, for the owner-run `bringyourctl model migrate
+	// provider-work-session-partition --drop-legacy`. It replaces the guard's
+	// function body only: no table lock, and every drop the running release
+	// makes stays admitted, so it applies before or after any deploy. No
+	// service reads it; the drop runs only after it is applied.
+	newSqlMigration(providerWorkSessionEventLegacyDropGuardSql),
+
+	// The provider work session journal for provider clients only (owner,
+	// 2026-11-16; DBDISK-STABILIZE S4; db_provider_work_session_providers.go):
+	// provider_work_session_append appends a client's admit only while it
+	// holds a friends and family or public provide key, and a retire when its
+	// connection's admit is in the journal, or as before for a provider. It
+	// replaces the function's body only, under a five-second lock bound: no
+	// table lock or rewrite. The running release's connection trigger performs
+	// the append and ignores its result, so it applies before or after any
+	// deploy; the saving starts when it is applied.
+	newSqlMigration(providerWorkSessionProviderAppendSql),
+
+	// The retention of the provider work session heads (owner, 2026-11-16;
+	// DBDISK-STABILIZE S4; db_provider_work_session_head_retention.go): the
+	// head guard also admits a delete from the retention's transaction, which
+	// opts in with urnetwork.provider_work_session_head_retention, of a head
+	// whose client has no event left in the journal and no receipt. It
+	// replaces the guard's function body only, under a five-second lock
+	// bound: no table lock, and every update the running release makes stays
+	// admitted, so it applies before or after any deploy. Apply it before
+	// deploying the taskworker that deletes heads; an older guard refuses
+	// them, and the retention's head pass then stops on its error.
+	newSqlMigration(providerWorkSessionHeadRetentionGuardSql),
+
+	// The key history guard's floor from 30 days to 7 (owner, 2026-11-16,
+	// PARTITION-CANDIDATES.md §8.4; db_identity_retention.go): it replaces the
+	// floor function's body only, under a five-second lock bound, so no table
+	// is locked, scanned or rewritten. It only widens what the guard admits:
+	// a running taskworker keeps deleting at its own, longer horizon, and the
+	// taskworker that deletes at 7 days needs it, since its batch repeats the
+	// floor on the database clock. Apply before or after any deploy. The
+	// monitor pins the new body from this version on.
+	newSqlMigration(clientKeyHistoryRetentionSevenDayFloorSql),
+
+	// The device day rollup (owner, 2026-11-16, PARTITION-CANDIDATES.md §7.3;
+	// audit_device_day_schema.go, model/audit_device_day.go): one new empty
+	// table, created only when absent, under a five-second lock bound. Nothing
+	// existing is locked, scanned or rewritten. Apply before deploying the
+	// taskworker whose device sweep keeps today's row and whose stats export
+	// reads the rows; an older taskworker never touches it.
+	auditDeviceDayMigration,
+
+	// The drop guard of transfer_debit_journal's daily partitions (owner,
+	// 2026-11-16, PARTITION-CANDIDATES.md §6.3;
+	// db_transfer_debit_journal_partition.go): a new function only, under a
+	// five-second lock bound, so no table is locked, scanned or rewritten.
+	// Nothing calls it before the owner-run cutover (bringyourctl model
+	// migrate debit-journal-partition), so it applies before or after any
+	// deploy; the cutover's prepare refuses without it. The monitor pins its
+	// body and the journal's custody in both layouts from this version on.
+	transferDebitJournalDropGuardMigration,
+
+	// The redundant UNIQUE (registration_hash) of st_client_key_history
+	// (owner, 2026-11-16, PARTITION-CANDIDATES.md §8.5;
+	// db_client_key_history_unique_drop.go): 20.6 GiB, never scanned, and
+	// redundant with the primary key, since the hashed registration bytes
+	// encode the key's client, domain and generation. No reader, writer, ON
+	// CONFLICT target or monitor contract uses it. The operator drops it first
+	// on Main with ALTER TABLE ... DROP CONSTRAINT in a vacuum gap under a
+	// short lock timeout; this records the drop, and is a catalog read once
+	// the constraint is gone, so db migrate takes no lock on the table. Merge
+	// it only after the operator's drop: merged first, the next db migrate
+	// would take the table's ACCESS EXCLUSIVE lock itself.
+	newSqlMigration(clientKeyHistoryRegistrationHashUniqueDropSql),
+
+	// One separately approved job may receive a second recovery without replacing
+	// its original immutable audit or changing any other job's one-cycle limit.
+	newSqlMigration(CompetitionSecondRecoveryMigrationSql()),
+
+	// transfer_contract_create_time (301.6 GB, v373) served the reads of
+	// a create_time window of contracts: the public contract stats' live
+	// bucket count and hour fill, the degradation check's count of new
+	// contracts, the monitor's per-minute count and stale contract probe, and
+	// the straggler stamp's fallback. Each now bounds contract_id by its
+	// window's id range (model.ContractIdCreateTimeRange) and reads a range
+	// of the primary key. Drop it only once every running build has those
+	// reads, and pg_stat_statements has shown no call of the old statements
+	// for 7 days that include a Sunday payout and an epoch close. Ad hoc reads
+	// of transfer_contract by create_time need the same contract_id bound;
+	// without it they read the whole heap. Without this index the planner
+	// estimates a create_time range from the column's histogram, which
+	// autoanalyze refreshes about every 17 minutes on Main, instead of
+	// probing the index for the newest value.
+	createTimeIndexDropMigration,
+
+	// transfer_contract_open_payer_network_id_transfer_byte_count (36.7
+	// GB, v377) served only the prober shard cleanup's payer scan
+	// (model/prober_shard_model.go), which walked both values of open for the
+	// shard payer: 177k scans since the reset, about 5.5M tuples a call. That
+	// scan now reads the unresolved-payer and dispute partial indexes
+	// (04d883882), which plan the same contracts without this index. Drop it
+	// only once every running build has that rewrite and the index's idx_scan
+	// has stopped growing.
+	openPayerIndexDropMigration,
+
+	// The lingering origins' side table (OPEN-SOURCE-ID-RETIRE.md §2, owner
+	// 2026-11-16; contract_origin_linger_schema.go): contract_origin_linger
+	// and its prune time index, the one-row contract_origin_linger_state and
+	// the capture function, each created only when absent, under a
+	// five-second lock bound. Nothing existing is locked, scanned or
+	// rewritten. The trigger on transfer_contract is created here only on a
+	// database with no contract; on Main the operator creates it after this
+	// migration, by hand in a vacuum gap (ContractOriginLingerOperatorSql),
+	// since CREATE TRIGGER queues every writer behind its table lock. The
+	// running release never reads either table, so it applies before or after
+	// any deploy; a release with the side table reads keeps its previous
+	// statements until the state row's complete time, 75 minutes after the
+	// trigger.
+	contractOriginLingerMigration,
+
+	// The relay chunks of an epoch's extender component
+	// (db_st_ledger_v2_extender_relay.go; owner 2026-11-16, half of the
+	// extender pool by relay bytes): one nullable text[] column on
+	// st_ledger_v2_epoch_rows, added only when absent under a five-second
+	// lock bound. Nothing existing is rewritten; a running release inserts
+	// its epoch rows without the column, which leaves it null, so it applies
+	// before or after any deploy.
+	stLedgerV2ExtenderRelayMigration,
+
+	// Epoch two substitutes a separately pinned official Astra reviewer only;
+	// genuine prereview timestamps and all normal downstream gates are retained.
+	newSqlMigration(competitionOfficialReviewEpochTwoMigration()),
+
+	// The record of UNIQUE (event_id)'s drop from audit_device_event
+	// (audit_device_event_unique_record.go): a no-op on Main, where the
+	// owner-run prepare of the partition cutover dropped it, and the drop
+	// under a five-second lock bound elsewhere. Merge only after that prepare.
+	auditDeviceEventUniqueRecordMigration,
+
+	// The record that an account was deleted (model/deleted_network_model.go)
+	// and the App Store subscriptions moved from a deleted account to the
+	// account its owner restores them from (model/apple_subscription_move_model.go;
+	// owner 2026-11-17, "Restore moves it."): two new tables, nothing existing
+	// locked beyond a read or rewritten. The third statement records, once, the
+	// accounts deleted before the first: every network an App Store record
+	// (the credit ledger, about 300 rows on Main, or an App Store renewal, about
+	// 7,000 renewals of every market) names whose row is gone, as the deleted
+	// network cleanup finds them (FindDeletedNetworkIds). Apply before
+	// deploying the api, alt and taskworker that read them; a running release
+	// reads neither table.
+	newSqlMigration(deletedNetworkSchemaSql),
+	newSqlMigration(appleSubscriptionMoveSchemaSql),
+	newSqlMigration(DeletedNetworkBackfillSql),
+
+	// The verify cohort v2's rolling census (verify_cohort_rolling_schema.go,
+	// sn VERIFY-COHORT-V2.md): the validator's reported census on each head
+	// summary, each cohort member's last epoch, and the epoch the rolling
+	// census started from. Additive: nullable columns and a new table. Apply
+	// before deploying the api, alt and taskworker that write them; the
+	// running release names its own columns and writes on.
+	newSqlMigration(verifyCohortRollingSchemaSql),
+
+	// The lag.dev drift test (lag.dev/DRIFTTEST.md E1, P2-P6, K3, R1, V4;
+	// model/lag_drift_model.go). Each run is a lag_track of kind drift, with
+	// its drift test and run number (E1); every other track is kind lag. The
+	// three columns are added under a five-second lock bound with a constant
+	// default or none, so lag_track is not rewritten, and the running release,
+	// which names its columns, inserts lag tracks as before.
+	//
+	// lag_drift_test is one token: its SHA-256, never the token (K5); the
+	// peppered hash of the visitor's /29 (/56) and its family, the hash only
+	// while a run can still start (K3: deleted when the token closes or
+	// expires); the origins it narrows the network's list to (P3); and the
+	// verdict over its window, replaced after each completed run (P4, V7).
+	// lag_drift_run is one run: its track, its state (P6), the browser's stop
+	// and the one the reports support (V10), whether it started from the
+	// token's address, and the extenders it was ticketed with and where they
+	// were placed (E2), so a verdict can be reproduced. An operator can
+	// revoke one token (revoke_time). lag_drift_network is a network's
+	// allowed parent origins (P3) and its drift switch, both set with
+	// `bringyourctl network drift-test`. No table holds an address, a prefix
+	// or a hash of one beyond the token's own client_ip_hash. Tests and runs
+	// are kept 7 days, like lag results (decision 11, R1). New tables only,
+	// created when absent: nothing existing is read or locked but lag_track's
+	// catalog entry.
+	newSqlMigration(`
+		SET LOCAL lock_timeout = '5s';
+		ALTER TABLE lag_track
+			ADD COLUMN IF NOT EXISTS kind varchar(8) NOT NULL DEFAULT 'lag',
+			ADD COLUMN IF NOT EXISTS drift_test_id uuid NULL,
+			ADD COLUMN IF NOT EXISTS drift_run smallint NULL;
+
+		CREATE TABLE IF NOT EXISTS lag_drift_test (
+			drift_test_id uuid NOT NULL PRIMARY KEY,
+			network_id uuid NOT NULL,
+			token_hash bytea NOT NULL,
+			client_ip_hash bytea NULL,
+			client_ip_family smallint NOT NULL,
+			parent_origins varchar(256)[] NULL,
+			confidence double precision NOT NULL,
+			reference varchar(128) NULL,
+			created_at timestamp NOT NULL,
+			expires_at timestamp NOT NULL,
+			first_started_at timestamp NULL,
+			retest_until timestamp NULL,
+			run_count smallint NOT NULL DEFAULT 0,
+			updated_at timestamp NOT NULL,
+			failed_at timestamp NULL,
+			revoke_time timestamp NULL,
+			result_json jsonb NULL,
+			result_at timestamp NULL,
+			CONSTRAINT lag_drift_test_token_hash UNIQUE (token_hash)
+		);
+		CREATE INDEX IF NOT EXISTS lag_drift_test_network_id_created_at
+		ON lag_drift_test (network_id, created_at);
+		CREATE INDEX IF NOT EXISTS lag_drift_test_created_at
+		ON lag_drift_test (created_at, drift_test_id);
+		CREATE INDEX IF NOT EXISTS lag_drift_test_client_ip_hash_created_at
+		ON lag_drift_test (created_at)
+		WHERE client_ip_hash IS NOT NULL;
+
+		CREATE TABLE IF NOT EXISTS lag_drift_run (
+			drift_test_id uuid NOT NULL,
+			run smallint NOT NULL,
+			track_id uuid NOT NULL,
+			state varchar(16) NOT NULL,
+			started_at timestamp NOT NULL,
+			finished_at timestamp NULL,
+			completed_at timestamp NULL,
+			stop varchar(16) NULL,
+			ip_family smallint NOT NULL,
+			client_ip_matches bool NULL,
+			ip_country_code varchar(2) NULL,
+			ip_country_name varchar(256) NULL,
+			extenders_json jsonb NOT NULL,
+			outcome varchar(32) NULL,
+			supported_stop varchar(16) NULL,
+			answered smallint NULL,
+			usable smallint NULL,
+			measured_ms int NULL,
+			PRIMARY KEY (drift_test_id, run),
+			CONSTRAINT lag_drift_run_track_id UNIQUE (track_id)
+		);
+		CREATE INDEX IF NOT EXISTS lag_drift_run_open_started_at
+		ON lag_drift_run (started_at)
+		WHERE state <> 'complete';
+
+		CREATE TABLE IF NOT EXISTS lag_drift_network (
+			network_id uuid NOT NULL PRIMARY KEY,
+			parent_origins varchar(256)[] NULL,
+			disable_time timestamp NULL,
+			update_time timestamp NOT NULL
+		);
+	`),
+
+	// The drift model's calibration (lag.dev/DRIFTTEST.md V3, V4, K2, Q12;
+	// model/lag_drift_calibration_model.go). One row a week: κ and σ₀ fitted
+	// over the last 7 days of lag tracks, the relay threshold behind
+	// relay_suspected, the tracks and observations the fit kept, and in
+	// summary_json the aggregates they come from: by continent, histograms of
+	// the standardized residuals and of the last-mile offset by network type,
+	// and the relay thresholds by continent and network type. Only
+	// aggregates: no track, visitor, address or place is kept, and a group too
+	// small to be anyone's is left out, so nothing per visitor outlives the
+	// lag retention (R1). The drift test reads the latest row not withdrawn,
+	// and records its id with each verdict, so a withdrawn calibration stays
+	// for the verdicts that name it. A new table only, created when absent:
+	// nothing existing is read or locked.
+	newSqlMigration(`
+		CREATE TABLE IF NOT EXISTS lag_drift_calibration (
+			calibration_id uuid NOT NULL PRIMARY KEY,
+			calibrated_at timestamp NOT NULL,
+			window_start timestamp NOT NULL,
+			window_end timestamp NOT NULL,
+			fit_tracks int NOT NULL,
+			fit_observations int NOT NULL,
+			kappa double precision NOT NULL,
+			sigma0_ms double precision NOT NULL,
+			relay_threshold_ms double precision NOT NULL,
+			summary_json jsonb NOT NULL,
+			withdrawn_at timestamp NULL
+		);
+		CREATE INDEX IF NOT EXISTS lag_drift_calibration_calibrated_at
+		ON lag_drift_calibration (calibrated_at, calibration_id)
+		WHERE withdrawn_at IS NULL;
+	`),
+
+	// The country of a drift test's client_ip (lag.dev/DRIFTTEST.md K3, review
+	// F-10), looked up in GeoLite2 at allocation and kept with the token, the
+	// country every run is judged against, never a start address's. A
+	// country is no address: the visitor's address stays only as the peppered
+	// hash of its /29 (/56). Two nullable columns on a small table, added only
+	// when absent under a five-second lock bound: nothing is rewritten, and a
+	// test allocated before it has none, which judges as an unknown country.
+	newSqlMigration(`
+		SET LOCAL lock_timeout = '5s';
+		ALTER TABLE lag_drift_test
+			ADD COLUMN IF NOT EXISTS client_ip_country_code varchar(2) NULL,
+			ADD COLUMN IF NOT EXISTS client_ip_country_name varchar(256) NULL;
+	`),
+
+	// A drift run's k and k_early (lag.dev/DRIFTTEST.md V11), from V11's
+	// table for client_ip's continent at the token's confidence, as it stood
+	// at the run's start, which its stop check and verdict are judged at.
+	// Two nullable columns on a table kept 7 days, added only when absent
+	// under a five-second lock bound: nothing is rewritten, and a run started
+	// before them has none and is judged at the textbook k, as it started.
+	newSqlMigration(`
+		SET LOCAL lock_timeout = '5s';
+		ALTER TABLE lag_drift_run
+			ADD COLUMN IF NOT EXISTS k double precision NULL,
+			ADD COLUMN IF NOT EXISTS k_early double precision NULL;
+	`),
+
+	// Accept truthful epoch-two Astra 6.2 Max provenance without relabeling
+	// historical reviews or changing the full-request operator grant.
+	newSqlMigration(competitionOfficialReviewEpochTwoAstra62Migration()),
+
+	// Preserve the original failed attempt while allowing the exact retained
+	// Sille storage interruption to receive one controlled recovery.
+	newSqlMigration(CompetitionSilleStorageRecoveryMigrationSql()),
+
+	newSqlMigration(competitionEpochThreeSourceRecoveryMigration()),
+
+	// Bind an independently approved runtime correction to epoch three
+	// without changing its original intake or grading policy.
+	newSqlMigration(competitionEpochThreeRuntimeCorrectionSql()),
+
+	// Record the exact epoch-three builder correction without claiming a
+	// replacement agent executable where that executable did not change.
+	newSqlMigration(competitionEpochThreeExecutorBuilderCorrectionSql()),
+	newSqlMigration(competitionEpochThreeGoofeAdmissionSql()),
+	newSqlMigration(competitionEpochThreeGoofeArchiveBindingCorrectionSql()),
+
+	// The per client and day record of probed exits that differ from every
+	// network their provider connects from: a new table, which no running
+	// release reads or writes.
+	newSqlMigration(providerEgressExitDaySchemaSql),
+
+	// What decided each purchase's price tier, on the crypto, Gamma and
+	// Solana Pay intents (price_tier_evidence_schema.go): one nullable jsonb
+	// column on each, which no running release reads or writes.
+	newSqlMigration(priceTierEvidenceSchemaSql),
+
+	// Close evidence retention at its own window (owner, 2026-11-23: 7 days;
+	// db_contract_close_evidence_horizon.go): the evidence guard admits the
+	// retention delete of a report accepted more than 7 days ago, in place of
+	// 35. It replaces the guard's function body only: no table lock, no scan.
+	// Every delete a running release makes stays admitted, and a release from
+	// before it reads the new body as 91 days and deletes less, so it applies
+	// before or after the deploy.
+	newSqlMigration(contractCloseReportEvidenceWindowGuardSql),
+
+	// The referral terms (network_referral_terms_schema.go): which links
+	// existed when a referral began to need app use and a limited period, the
+	// referred networks' first link and qualification, and their app use per
+	// day. A column with a constant default and two new tables; the running
+	// release writes network_referral without naming the column.
+	newSqlMigration(networkReferralTermsSchemaSql),
+
+	// The fleet's URL outcomes by bucket of measured time
+	// (db_provider_egress_url_fleet_bucket.go,
+	// model/provider_egress_url_overload.go): one new empty table, under a
+	// five-second lock bound, created only when absent. Nothing existing is
+	// locked or rewritten, and the running release never reads it. Apply
+	// before deploying: every URL window of a release with it reads it.
+	providerEgressUrlFleetBucketMigration,
+
+	// The settled earning wallets by coldkey within an epoch, smallest client
+	// first (db_network_wallet_mapping_consent.go): each v2 earnings read of a
+	// recorded amount probes its coldkey's smallest client instead of sorting
+	// every resolution of its epochs. Online, with a recovery drop of an
+	// interrupted build. Apply before deploying the reader that probes it.
+	stPayoutWalletResolutionColdkeyIndexMigration,
+
+	// A network's unreleased unique-exit assignments
+	// (db_proxy_unique_exit_schema.go): the allocator's read of a network's
+	// live exits probes it instead of walking every unreleased assignment.
+	// Online, with a recovery drop of an interrupted build, over a table of
+	// about 48 MB. Apply before or after the deploy.
+	proxyExitAssignmentNetworkLiveIndexMigration,
+
+	newSqlMigration(competitionEpochThreeFinaleSql),
+	newSqlMigration(competitionEpochThreeFinaleReviewMigration()),
+
+	// Discounted gift packs' redeem rule (gift_discount_redeem_rule_schema.go):
+	// gift_order.discount_redeem_rule, added only when absent with a constant
+	// default (no rewrite), under a five-second lock bound. Apply before
+	// deploying the api and alt that sell and redeem gifts; every order
+	// stored before reads as sold without the rule.
+	giftDiscountRedeemRuleSchemaMigration,
+
+	// The decision metrics of two onboarding experiments
+	// (onboarding_results_decision_metrics_schema.go): pro_start_d1_14d,
+	// email_sequence_2's pre-registered metric, and connect_d7_21d,
+	// offer_never_connected_1's. Constant defaults: no table rewrite. Apply
+	// before deploying the api and taskworker that read and write them; the
+	// next nightly rollup fills them for its whole window.
+	newSqlMigration(onboardingResultsDecisionMetricsSql),
+
+	// The decision metrics of two re-engagement tests
+	// (reengagement_results_decision_metrics_schema.go): reactivation_14d,
+	// reengage_never_1's, and trial_to_paid_35d, reengage_trial_1's. Constant
+	// defaults: no table rewrite. Apply before deploying the api and
+	// taskworker that read and write them; the next nightly rollup fills them
+	// for its whole window.
+	newSqlMigration(reengagementResultsDecisionMetricsSql),
+
+	// The residential exit lock (db_proxy_residential_lock_schema.go,
+	// HOSTED-PROXY-RESIDENTIAL-LOCK.md): the class of each provider's probed
+	// egress address beside its keyed hash, and the class a unique-exit proxy
+	// requires. Columns with constant defaults under a two-second lock bound;
+	// nothing is rewritten, and the running release never reads them. Apply
+	// before or after the deploy.
+	newSqlMigration(proxyResidentialLockEgressClassColumnsSql),
+	newSqlMigration(proxyResidentialLockUniqueExitClassColumnSql),
+
+	// Where a sign-up came from (network_acquisition_schema.go,
+	// model/network_acquisition_model.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten, and the running release never reads it. Apply before
+	// deploying the api that writes it at network create.
+	networkAcquisitionMigration,
 }, sidecarPendingMigrations()...)
+
+// The deleted_network backfill (the migration above): every network an App
+// Store record names whose row is gone, recorded once with source backfill.
+// Exported for its database test (model/deleted_network_model_db_test.go).
+const DeletedNetworkBackfillSql = `
+		INSERT INTO deleted_network (network_id, delete_time, source)
+		SELECT gone.network_id, now() AT TIME ZONE 'utc', 'backfill'
+		FROM (
+			SELECT network_id FROM apple_subscription_transaction
+			UNION
+			SELECT network_id FROM subscription_renewal WHERE market = 'apple'
+		) gone
+		WHERE gone.network_id <> '00000000-0000-0000-0000-000000000000'
+		  AND NOT EXISTS (
+			SELECT 1 FROM network WHERE network.network_id = gone.network_id
+		  )
+		ON CONFLICT (network_id) DO NOTHING
+	`

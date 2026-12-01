@@ -223,7 +223,24 @@ type ByJwt struct {
 	// The original Team sign-in completed its own IdP callback. Renewal preserves
 	// this signed claim even when session tracking is disabled.
 	TeamSso bool `json:"team_sso,omitempty"`
+	// whether UR Pro raises the network's concurrent client limit: true for a
+	// network on the free plan without an Embed allowance, false for a Pro
+	// network or an Embed allowance (model.ClientLimitUpgradeClaim). Set on
+	// the client tokens auth-client mints and on every client token renewal;
+	// nil on a token minted before it. The apps' sdk offers the upgrade for a
+	// client limit hold only when it is true (sdk client_limit_status.go). The
+	// server never reads it: admission reads the plan live.
+	ClientLimitUpgrade *bool `json:"client_limit_upgrade,omitempty"`
 	gojwt.RegisteredClaims
+	// the session this mint starts, when the mint chose SessionId itself
+	// (session_mint.go). Never signed or serialized, and not carried by a
+	// renewal or a copy.
+	mintStart *sessionMintStart
+	// the session a renewal carries from its presented credential, with the
+	// earliest expiry along the way: a horizon the session's registration
+	// already covers (session_mint_unextended.go). Never signed or
+	// serialized; kept by a copy.
+	carried *carriedSession
 }
 
 func newRegisteredClaims(userId server.Id, strictExp bool) gojwt.RegisteredClaims {
@@ -499,7 +516,26 @@ func ParseByJwt(ctx context.Context, jwtSigned string) (*ByJwt, error) {
 // after this process read its keys. The token is parsed directly into the
 // ByJwt struct (a gojwt.Claims via its embedded RegisteredClaims) to avoid a
 // MapClaims map plus a json marshal/unmarshal round-trip on every request.
+//
+// A token this keyring verified before answers from its verified claims cache
+// (by_jwt_verified_cache.go) with a copy of the claims it decoded to, and a
+// token verified now is remembered. The result is the caller's to change.
 func parseByJwtSigned(keyring *byJwtKeyring, jwtSigned string) (*ByJwt, error) {
+	keys := keyring.heldKeys()
+	if byJwt := keyring.verifiedCache.lookup(jwtSigned, keys.removalGeneration); byJwt != nil {
+		return byJwt.clone(), nil
+	}
+	byJwt, verifiedKeys, err := verifyByJwtSigned(keyring, keys, jwtSigned)
+	if err != nil {
+		return nil, err
+	}
+	keyring.verifiedCache.store(jwtSigned, byJwt, verifiedKeys.removalGeneration)
+	return byJwt, nil
+}
+
+// The verification of parseByJwtSigned against keys, rereading once as it
+// describes, with the key set that verified the token.
+func verifyByJwtSigned(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string) (*ByJwt, *byJwtKeys, error) {
 	parserOptions := []gojwt.ParserOption{
 		gojwt.WithValidMethods([]string{"ES256", "ES384", "ES512", "RS512"}),
 		gojwt.WithoutClaimsValidation(),
@@ -519,15 +555,15 @@ func parseByJwtSigned(keyring *byJwtKeyring, jwtSigned string) (*ByJwt, error) {
 		return
 	}
 
-	keys := keyring.heldKeys()
 	byJwt, kidMissed, err := parse(keys)
 	if err != nil && kidMissed && errors.Is(err, gojwt.ErrTokenSignatureInvalid) && keyring.reread(keys) {
-		byJwt, _, err = parse(keyring.heldKeys())
+		keys = keyring.heldKeys()
+		byJwt, _, err = parse(keys)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return byJwt, nil
+	return byJwt, keys, nil
 }
 
 // ParseByJwtForAudience verifies the signature and the registered lifetime
@@ -547,12 +583,17 @@ func parseByJwtSigned(keyring *byJwtKeyring, jwtSigned string) (*ByJwt, error) {
 // to tolerate it; the parser layer checks decoding, the signature, and the
 // signing method only.
 func ParseByJwtForAudience(ctx context.Context, jwtSigned string, audience string) (*ByJwt, error) {
+	return parseByJwtForAudience(ctx, defaultByJwtKeyring, jwtSigned, audience)
+}
+
+// ParseByJwtForAudience, verifying with keyring.
+func parseByJwtForAudience(ctx context.Context, keyring *byJwtKeyring, jwtSigned string, audience string) (*ByJwt, error) {
 	if audience == "" {
 		return nil, errors.New("Missing JWT audience.")
 	}
 	rejectMissing := rejectMissingExpiration()
 
-	byJwt, err := parseByJwtSigned(defaultByJwtKeyring, jwtSigned)
+	byJwt, err := parseByJwtSigned(keyring, jwtSigned)
 	if err != nil {
 		// the caller-facing error stays opaque; the reason (malformed token
 		// vs bad signature) is only visible server-side
@@ -639,10 +680,15 @@ func ValidateByJwtState(ctx context.Context, byJwt *ByJwt, requireClient bool) e
 		}
 		return validateByJwtStateRecord(ctx, byJwt, nil)
 	}
-	if err := validateSessionAuthority(ctx, byJwt); err != nil {
+	markerUnchecked, err := validateSessionAuthority(ctx, byJwt, revocationCheckBudget(ctx))
+	if err != nil {
 		return err
 	}
-	return validateByJwtStateRemembered(ctx, byJwt, nil)
+	if err := validateByJwtStateRemembered(ctx, byJwt, nil); err != nil {
+		return err
+	}
+	acceptedMarkerUnchecked(ctx, byJwt, markerUnchecked, revocationCheckPathFromContext(ctx))
+	return nil
 }
 
 // Every check ValidateByJwtState makes before its state query: the identity
@@ -650,26 +696,33 @@ func ValidateByJwtState(ctx context.Context, byJwt *ByJwt, requireClient bool) e
 // process's remembered refusals. A nil result is not authorization, only the
 // absence of a refusal that needs no query. A credential answered by its
 // revocation record reads its session there, in validateByJwtStateAfterBeforeQuery.
-func validateByJwtStateBeforeQuery(ctx context.Context, byJwt *ByJwt, requireClient bool) error {
+// markerUnchecked, for validateByJwtStateAfterBeforeQuery, is whether Redis
+// left the marker unanswered (decision 3).
+func validateByJwtStateBeforeQuery(ctx context.Context, byJwt *ByJwt, requireClient bool) (markerUnchecked bool, err error) {
 	if err := validateByJwtStateIdentity(byJwt, requireClient); err != nil {
-		return err
+		return false, err
 	}
 	if usesRevocationRecord(byJwt) {
 		if err := validateSessionHorizon(byJwt, server.NowUtc()); err != nil {
-			return err
+			return false, err
 		}
-	} else if err := validateSessionAuthority(ctx, byJwt); err != nil {
-		return err
+	} else if markerUnchecked, err = validateSessionAuthority(ctx, byJwt, revocationCheckBudget(ctx)); err != nil {
+		return false, err
 	}
-	return refuseRememberedByJwtState(ctx, byJwt, nil)
+	return markerUnchecked, refuseRememberedByJwtState(ctx, byJwt, nil)
 }
 
-// The state check that completes validateByJwtStateBeforeQuery.
-func validateByJwtStateAfterBeforeQuery(ctx context.Context, byJwt *ByJwt) error {
+// The state check that completes validateByJwtStateBeforeQuery, with the
+// marker answer it returned.
+func validateByJwtStateAfterBeforeQuery(ctx context.Context, byJwt *ByJwt, markerUnchecked bool) error {
 	if usesRevocationRecord(byJwt) {
 		return validateByJwtStateRecord(ctx, byJwt, nil)
 	}
-	return validateByJwtStateRemembered(ctx, byJwt, nil)
+	if err := validateByJwtStateRemembered(ctx, byJwt, nil); err != nil {
+		return err
+	}
+	acceptedMarkerUnchecked(ctx, byJwt, markerUnchecked, revocationCheckPathFromContext(ctx))
+	return nil
 }
 
 // Checks durable child ownership and live credentials in one primary-key read.
@@ -684,33 +737,57 @@ func ValidateByJwtStateForParent(ctx context.Context, byJwt *ByJwt, parentClient
 		}
 		return validateByJwtStateRecord(ctx, byJwt, &parentClientId)
 	}
-	if err := validateSessionAuthority(ctx, byJwt); err != nil {
+	markerUnchecked, err := validateSessionAuthority(ctx, byJwt, revocationCheckBudget(ctx))
+	if err != nil {
 		return err
 	}
-	return validateByJwtStateRemembered(ctx, byJwt, &parentClientId)
+	if err := validateByJwtStateRemembered(ctx, byJwt, &parentClientId); err != nil {
+		return err
+	}
+	acceptedMarkerUnchecked(ctx, byJwt, markerUnchecked, revocationCheckPathFromContext(ctx))
+	return nil
 }
 
 // Checks the same live state through the caller's already-owned transaction.
 // This grants no cached authority: each transaction attempt runs the query.
+// The session marker waits the transaction's Redis budget
+// (SessionMintRedisBudgetFor), never the hosted path's longer check budget: a
+// hosted child's mint holds a registration slot for its transaction.
 func ValidateByJwtStateInTx(ctx context.Context, tx server.PgTx, byJwt *ByJwt, requireClient bool) error {
 	if err := validateByJwtStateIdentity(byJwt, requireClient); err != nil {
 		return err
 	}
-	if err := validateSessionAuthority(ctx, byJwt); err != nil {
+	markerUnchecked, err := validateSessionAuthority(ctx, byJwt, SessionMintRedisBudgetFor(ctx))
+	if err != nil {
 		return err
 	}
-	_, err := validateByJwtStateQuery(ctx, tx, byJwt, nil)
-	return err
+	if _, err := validateByJwtStateQuery(ctx, tx, byJwt, nil); err != nil {
+		return err
+	}
+	acceptedMarkerUnchecked(ctx, byJwt, markerUnchecked, revocationCheckPathTransaction)
+	return nil
 }
 
-func validateSessionAuthority(ctx context.Context, byJwt *ByJwt) error {
+// The horizon, then the session's revocation marker, read within budget.
+// markerUnchecked is true when Redis did not answer the marker while the
+// caller still waits: the credential's other checks decide, and an acceptance
+// is counted (decision 3, revocation_check.go).
+func validateSessionAuthority(ctx context.Context, byJwt *ByJwt, budget time.Duration) (markerUnchecked bool, err error) {
 	if err := validateSessionHorizon(byJwt, server.NowUtc()); err != nil {
-		return err
+		return false, err
 	}
 	if byJwt.SessionId != nil {
-		return CheckSession(ctx, byJwt.NetworkId, *byJwt.SessionId)
+		return checkSessionWithinBudget(ctx, byJwt, budget)
 	}
-	return nil
+	return false, nil
+}
+
+// Counts a credential every other check accepted after its marker went
+// unanswered.
+func acceptedMarkerUnchecked(ctx context.Context, byJwt *ByJwt, markerUnchecked bool, path string) {
+	if markerUnchecked {
+		noteUncheckedAcceptance(ctx, byJwt, path)
+	}
 }
 
 // Refuses incomplete identities before a standalone caller acquires a pool slot.
@@ -1006,6 +1083,15 @@ func ParseByJwtUnverified(ctx context.Context, jwtStr string) (*ByJwt, error) {
 // before anything is refused on its word; one that does not cannot be a
 // guest's, since removing the claim breaks its signature.
 func ByJwtLagGuestUnverified(jwtStr string) bool {
+	return byJwtLagGuestUnverified(defaultByJwtKeyring, jwtStr)
+}
+
+// ByJwtLagGuestUnverified, reading keyring's verified claims of the token when
+// it holds them (by_jwt_verified_cache.go): the claims the token decodes to.
+func byJwtLagGuestUnverified(keyring *byJwtKeyring, jwtStr string) bool {
+	if byJwt := keyring.verifiedClaims(jwtStr); byJwt != nil {
+		return byJwt.LagGuest
+	}
 	byJwt := &ByJwt{}
 	if _, _, err := gojwt.NewParser().ParseUnverified(jwtStr, byJwt); err != nil {
 		return false
@@ -1017,6 +1103,16 @@ func ByJwtLagGuestUnverified(jwtStr string) bool {
 // verifying the signature and without any lookup, name a client. It never
 // authenticates: a caller verifies the token before relying on its claims.
 func ByJwtNamesClientUnverified(jwtStr string) bool {
+	return byJwtNamesClientUnverified(defaultByJwtKeyring, jwtStr)
+}
+
+// ByJwtNamesClientUnverified, reading keyring's verified claims of the token
+// when it holds them (by_jwt_verified_cache.go): the claims the token decodes
+// to.
+func byJwtNamesClientUnverified(keyring *byJwtKeyring, jwtStr string) bool {
+	if byJwt := keyring.verifiedClaims(jwtStr); byJwt != nil {
+		return byJwt.ClientId != nil
+	}
 	byJwt := &ByJwt{}
 	if _, _, err := gojwt.NewParser().ParseUnverified(jwtStr, byJwt); err != nil {
 		return false
@@ -1036,6 +1132,17 @@ func ByJwtStrictExpUnverified(jwtStr string) bool {
 	return byJwt.StrictExp
 }
 
+// The claims the keyring verified jwtStr to, when it remembers them, without
+// verifying or decoding anything; nil otherwise, and before the keyring read
+// its keys. The claims are shared: the caller only reads them.
+func (self *byJwtKeyring) verifiedClaims(jwtStr string) *ByJwt {
+	keys := self.loadedKeys()
+	if keys == nil {
+		return nil
+	}
+	return self.verifiedCache.peek(jwtStr, keys.removalGeneration)
+}
+
 // Testing_Sign constructs signed malformed/legacy fixtures. Production mints
 // must use registration helpers in session_mint.go.
 func (self *ByJwt) Testing_Sign() string {
@@ -1047,26 +1154,27 @@ func (self *ByJwt) Testing_Sign() string {
 // before signing
 func (self *ByJwt) Client(deviceId server.Id, clientId server.Id) *ByJwt {
 	return &ByJwt{
-		NetworkId:        self.NetworkId,
-		UserId:           self.UserId,
-		NetworkName:      self.NetworkName,
-		CreateTime:       self.CreateTime,
-		GuestMode:        self.GuestMode,
-		Pro:              self.Pro,
-		Roles:            self.Roles,
-		Principal:        self.Principal,
-		LagGuest:         self.LagGuest,
-		StrictExp:        self.StrictExp,
-		AdminRefused:     self.AdminRefused,
-		DeclaresNoEgress: self.DeclaresNoEgress,
-		EgressWindow:     self.EgressWindow,
-		ApiKeyId:         self.ApiKeyId,
-		MemberId:         self.MemberId,
-		DeviceId:         &deviceId,
-		ClientId:         &clientId,
-		SessionId:        self.SessionId,
-		RootClientId:     self.clientRoot(clientId),
-		RegisteredClaims: newRegisteredClaims(self.UserId, self.StrictExp),
+		NetworkId:          self.NetworkId,
+		UserId:             self.UserId,
+		NetworkName:        self.NetworkName,
+		CreateTime:         self.CreateTime,
+		GuestMode:          self.GuestMode,
+		Pro:                self.Pro,
+		Roles:              self.Roles,
+		Principal:          self.Principal,
+		LagGuest:           self.LagGuest,
+		StrictExp:          self.StrictExp,
+		AdminRefused:       self.AdminRefused,
+		DeclaresNoEgress:   self.DeclaresNoEgress,
+		EgressWindow:       self.EgressWindow,
+		ApiKeyId:           self.ApiKeyId,
+		MemberId:           self.MemberId,
+		ClientLimitUpgrade: cloneClientLimitUpgrade(self.ClientLimitUpgrade),
+		DeviceId:           &deviceId,
+		ClientId:           &clientId,
+		SessionId:          self.SessionId,
+		RootClientId:       self.clientRoot(clientId),
+		RegisteredClaims:   newRegisteredClaims(self.UserId, self.StrictExp),
 	}
 }
 
@@ -1081,11 +1189,51 @@ func (self *ByJwt) clientRoot(clientId server.Id) *server.Id {
 	return &clientId
 }
 
-// Copies lineage and identity while refreshing only registered claims.
+// A deep copy that shares no pointer, slice or map with self, so either may be
+// changed without the other seeing it.
+func (self *ByJwt) clone() *ByJwt {
+	copy := *self
+	cloneId := func(id *server.Id) *server.Id {
+		if id == nil {
+			return nil
+		}
+		value := *id
+		return &value
+	}
+	cloneNumericDate := func(numericDate *gojwt.NumericDate) *gojwt.NumericDate {
+		if numericDate == nil {
+			return nil
+		}
+		value := *numericDate
+		return &value
+	}
+	copy.DeviceId = cloneId(self.DeviceId)
+	copy.ClientId = cloneId(self.ClientId)
+	copy.SessionId = cloneId(self.SessionId)
+	copy.RootClientId = cloneId(self.RootClientId)
+	copy.Roles = slices.Clone(self.Roles)
+	copy.ClientLimitUpgrade = cloneClientLimitUpgrade(self.ClientLimitUpgrade)
+	copy.Audience = slices.Clone(self.Audience)
+	copy.ExpiresAt = cloneNumericDate(self.ExpiresAt)
+	copy.NotBefore = cloneNumericDate(self.NotBefore)
+	copy.IssuedAt = cloneNumericDate(self.IssuedAt)
+	copy.mintStart = nil
+	if self.carried != nil {
+		carried := *self.carried
+		copy.carried = &carried
+	}
+	return &copy
+}
+
+// Copies lineage and identity while refreshing only registered claims. The
+// renewal carries the session; it does not start it.
 func (self *ByJwt) Renew() *ByJwt {
 	copy := *self
 	copy.RegisteredClaims = newRegisteredClaims(self.UserId, self.StrictExp)
 	copy.Roles = slices.Clone(self.Roles)
+	copy.ClientLimitUpgrade = cloneClientLimitUpgrade(self.ClientLimitUpgrade)
+	copy.mintStart = nil
+	copy.carried = self.carriedByRenewal()
 	return &copy
 }
 
@@ -1098,6 +1246,14 @@ func (self *ByJwt) SetStrictExp(strictExp bool) {
 	}
 	self.StrictExp = strictExp
 	self.RegisteredClaims = newRegisteredClaims(self.UserId, strictExp)
+}
+
+func cloneClientLimitUpgrade(clientLimitUpgrade *bool) *bool {
+	if clientLimitUpgrade == nil {
+		return nil
+	}
+	value := *clientLimitUpgrade
+	return &value
 }
 
 // in some cases, the byJwt might be corrupt

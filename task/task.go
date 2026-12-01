@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"reflect"
 	"regexp"
 	"runtime"
@@ -136,7 +136,11 @@ var TaskLeaseTimeout = 5 * time.Minute
 // session-scoped advisory lock prevents a live-but-starved worker from losing
 // ownership when that timestamp expires. The lock is held on a direct postgres
 // connection (never transaction-pooled PgBouncer), so PostgreSQL releases it
-// automatically when the worker process/connection dies.
+// automatically when the worker process/connection dies. A worker whose close
+// never reaches the server, such as one cut off by a network stall, leaves the
+// session to TCP keepalive: the direct session's server-side keepalive ends it
+// within server.PgDirectDeadClientBound, inside half of TaskLeaseTimeout, where
+// the operating system's default kept the lock, and the tasks, two hours.
 const taskAdvisoryLockNamespace = uint64(0x75726e7461736b31)
 
 func taskAdvisoryLockKey(taskId server.Id) int64 {
@@ -621,6 +625,33 @@ func RaiseRunOnceMaxTimeInTx(ctx context.Context, tx server.PgTx, runOnce *RunOn
 		int(maxTime/time.Second),
 	))
 	return 0 < tag.RowsAffected()
+}
+
+// PendingRunOnceKeys reports which of `keys` (RunOnceOption.String()) name a
+// pending task, claimed or not: a sweep that re-schedules lost work asks it
+// before scheduling, so it never adds a successor to a task still queued or
+// running. One read on pending_task's unique run_once_key.
+func PendingRunOnceKeys(ctx context.Context, keys []string) map[string]bool {
+	return PendingRunOnceKeysInConn(nil, ctx, keys)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func PendingRunOnceKeysInConn(connOwner server.PgConn, ctx context.Context, keys []string) map[string]bool {
+	pending := map[string]bool{}
+	if len(keys) == 0 {
+		return pending
+	}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT run_once_key FROM pending_task WHERE run_once_key = ANY($1)`, keys)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var key string
+				server.Raise(result.Scan(&key))
+				pending[key] = true
+			}
+		})
+	})
+	return pending
 }
 
 func GetTasks(ctx context.Context, taskIds ...server.Id) map[server.Id]*Task {

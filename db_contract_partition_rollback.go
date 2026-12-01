@@ -15,7 +15,9 @@ import (
 type ContractPartitionRollbackSettings struct {
 	// Admission policy before requesting exclusive locks.
 	LockSettings ContractPartitionLockSettings
-	// Maximum wait for each relation lock, to bound queued application traffic.
+	// Maximum wait for each relation lock, to bound queued application traffic:
+	// a main-pool statement gives up after PgLockTimeout (2 s), and a queued one
+	// also waits out the rollback's own work, so this stays well below that.
 	LockTimeout time.Duration
 	// Maximum execution time of each catalog or emptiness statement.
 	StatementTimeout time.Duration
@@ -28,12 +30,25 @@ type ContractPartitionRollbackSettings struct {
 	ValidationRetryInterval time.Duration
 }
 
-// Preserves the existing operator rollback budgets without process-wide state.
+// The LOCK TABLE statement waits at most LockTimeout as a whole (each queued
+// application statement gives up after PgLockTimeout); the rollback's own
+// statements then have StatementTimeout.
+func contractRollbackLockSql(tableNames []string, settings *ContractPartitionRollbackSettings) []string {
+	return []string{
+		contractLockTimeoutSql(settings.LockTimeout),
+		contractStatementTimeoutSql(settings.LockTimeout),
+		fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", strings.Join(tableNames, ", ")),
+		contractStatementTimeoutSql(settings.StatementTimeout),
+	}
+}
+
+// Rollback's exclusive locks follow the swap's bounded blip (contractSwapLockWait):
+// its LOCK TABLE statement waits at most LockTimeout as a whole.
 func DefaultContractPartitionRollbackSettings() *ContractPartitionRollbackSettings {
 	return &ContractPartitionRollbackSettings{
-		LockSettings: *DefaultContractPartitionLockSettings(),
-		LockTimeout:  3 * time.Second, StatementTimeout: 30 * time.Second,
-		MaxAttempts: 60, RetryInterval: 10 * time.Second,
+		LockSettings: ContractPartitionLockSettings{MaxTransactionAge: contractSwapMaxTransactionAge},
+		LockTimeout:  contractSwapLockWait, StatementTimeout: 30 * time.Second,
+		MaxAttempts: contractSwapAttempts, RetryInterval: contractSwapRetryInterval,
 		ValidationLockTimeout: 15 * time.Second, ValidationMaxAttempts: 10,
 		ValidationRetryInterval: 10 * time.Second,
 	}
@@ -57,11 +72,7 @@ func rollbackContractPartitionCutover(ctx context.Context, dryRun bool, logf fun
 	for _, table := range ContractPartitionTables {
 		tableNames = append(tableNames, "public."+quoteIdentifier(table))
 	}
-	lockStatements := []string{
-		fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", settings.LockTimeout.Milliseconds()),
-		fmt.Sprintf("SET LOCAL statement_timeout = '%dms'", settings.StatementTimeout.Milliseconds()),
-		fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", strings.Join(tableNames, ", ")),
-	}
+	lockStatements := contractRollbackLockSql(tableNames, settings)
 	if dryRun {
 		var statements []string
 		var err error
@@ -75,11 +86,18 @@ func rollbackContractPartitionCutover(ctx context.Context, dryRun bool, logf fun
 		logf("dry run: nothing changed")
 		return nil
 	}
+	// The parents' leaves are in the scope: their vacuums run there, and the
+	// LOCK TABLE of a parent waits for them.
+	scope := &contractLockScope{relations: tableNames, request: contractLockAccessExclusive, settings: settings.LockSettings}
 	var external []contractForeignKey
-	err := contractPartitionRetryWhen(ctx, &settings.LockSettings, func() error {
+	err := contractPartitionRetryWhen(ctx, scope, func() error {
 		return contractPartitionTx(ctx, func(tx PgTx) {
 			for _, statement := range lockStatements {
-				RaisePgResult(tx.Exec(ctx, statement))
+				if strings.HasPrefix(statement, "LOCK TABLE ") {
+					contractExecLockStatement(ctx, tx, statement)
+				} else {
+					RaisePgResult(tx.Exec(ctx, statement))
+				}
 			}
 			// Read committed takes these snapshots after lock acquisition, including
 			// writers and partition attachments that committed while we waited.

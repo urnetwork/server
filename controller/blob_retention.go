@@ -33,6 +33,8 @@ func applyBlobRetention(ctx context.Context, streamStore, feedbackStore server.B
 		// so are the extender seed bundle's claimed sequences
 		// (extender_seed_store.go)
 		streamRules = append(streamRules, extenderSeedHistoryLifecycleRules(streamStore)...)
+		// and the settlement v2 usage checkpoints (st_ledger_v2_epoch_read.go)
+		streamRules = append(streamRules, stLedgerV2UsageCheckpointLifecycleRules(streamStore)...)
 	}
 	if feedbackStore != nil {
 		feedbackRules = feedbackLogLifecycleRules(feedbackStore)

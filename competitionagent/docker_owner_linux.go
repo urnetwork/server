@@ -306,10 +306,14 @@ func (self *Agent) makeDockerOwnerPlan(manifest StartManifest, plan cleanupPlan,
 			return nil, err
 		}
 	}
+	workerSocket, buildSocket, err := dockerRunSocketPaths(filepath.Join(self.config.BaseDirectory, "clients"), manifest.Identity.RunId)
+	if err != nil {
+		return nil, err
+	}
 	owner := &DockerProxyPlan{Schema: Schema, RunId: manifest.Identity.RunId, JobId: manifest.Identity.JobId, RoundId: manifest.Identity.RoundId,
 		Attempt: manifest.Identity.Attempt, DeadlineAt: manifest.Identity.DeadlineAt, BaseDirectory: self.config.BaseDirectory, TrustedOperatorUid: operatorUid,
 		StateDirectory: filepath.Join(self.stateDirectory(manifest.Identity.RunId), "docker-owner"), ScratchDirectory: filepath.Join(self.config.DockerRole.ScratchDirectory, manifest.Identity.RunId),
-		SocketPath: filepath.Join(self.config.BaseDirectory, "clients", manifest.Identity.RunId, "docker.sock"), BuildSocketPath: filepath.Join(self.config.BaseDirectory, "clients", manifest.Identity.RunId, "build.sock"),
+		SocketPath: workerSocket, BuildSocketPath: buildSocket,
 		ContextRoot: self.workDirectory(manifest.Identity.RunId), UpstreamSocketPath: self.config.DockerSocketPath, Docker: self.config.Docker, Buildx: self.config.DockerRole.Buildx,
 		Dockerfile: self.config.DockerRole.Dockerfile, BaseImageDigest: manifest.EvaluatorImageDigest, CgroupNames: append([]string(nil), plan.CgroupNames...),
 		StockSeccompProfile: self.config.DockerRole.StockSeccompProfile, CandidateCoreProfile: self.config.DockerRole.CandidateCoreProfile,
@@ -351,7 +355,7 @@ func (self *Agent) verifyDockerOwnerPlan(manifest StartManifest, plan cleanupPla
 	resource := runResourceIdentity{EvaluationCpuSet: plan.DockerOwner.CpuSet, ManagementCpuSet: plan.ManagementCpuSet, BuildMemoryLimit: plan.DockerOwner.BuildMemory,
 		EvidenceMemoryLimitBytes: plan.DockerOwner.HostFiles.EvidenceBytes}
 	owner := self
-	if self.recoveryOnly {
+	if self.recoveryOnly || self.existingOnly {
 		if plan.DockerOwner.WorkerUid == 0 || plan.DockerOwner.HostFiles.WorkerGid == 0 {
 			return errors.New("authenticated cleanup plan omitted its original worker identity")
 		}
@@ -418,8 +422,8 @@ func (self *Agent) EmergencyFreeze(ctx context.Context, runId string) error {
 // This root-only entrypoint is launched once in its own immutable systemd
 // unit. It never executes candidate code, loads main credentials, or restarts
 // an issued build after process loss. ExecStopPost owns emergency freezing.
-func (self *Agent) RunDockerOwner(ctx context.Context, runId string) error {
-	if self.recoveryOnly {
+func (self *Agent) RunDockerOwner(ctx context.Context, runId string) (operationErr error) {
+	if self.recoveryOnly || self.existingOnly {
 		return errors.New("recovery role cannot launch or resume a Docker owner")
 	}
 	if err := ctx.Err(); err != nil {
@@ -429,10 +433,17 @@ func (self *Agent) RunDockerOwner(ctx context.Context, runId string) error {
 	if err != nil {
 		return err
 	}
+	stage := dockerOwnerFailureAuthority
+	defer func() {
+		if operationErr != nil {
+			operationErr = errors.Join(operationErr, self.recordDockerOwnerFailure(runId, state, stage, operationErr))
+		}
+	}()
 	reaped, err := self.loadResourcesReaped(runId, state.CleanupPlanSha256)
 	if err != nil || reaped || state.RecoveryActive || state.CleanupVerified || state.StopCleanupVerified || state.CancelRequested || terminalState(state.State) || !self.settings.Now().Before(manifest.Identity.DeadlineAt) {
 		return errors.New("Docker owner execution authority is closed")
 	}
+	stage = dockerOwnerFailureMarker
 	marker, err := json.Marshal(struct {
 		RunId      string `json:"run_id"`
 		PlanSha256 string `json:"plan_sha256"`
@@ -447,16 +458,29 @@ func (self *Agent) RunDockerOwner(ctx context.Context, runId string) error {
 		return err
 	}
 	directory := filepath.Dir(plan.DockerOwner.SocketPath)
+	stage = dockerOwnerFailureSocket
 	if self.protected {
 		if err := protectedRuntimePath(directory, self.config.BaseDirectory, plan.DockerOwner.TrustedOperatorUid); err != nil {
 			return err
 		}
 	}
+	stage = dockerOwnerFailureProxy
 	proxy, err := newDockerProxy(*plan.DockerOwner, DefaultDockerProxySettings(), self.protected)
 	if err != nil {
 		return err
 	}
 	defer proxy.Close()
+	stage = dockerOwnerFailureRuntime
+	if self.protected {
+		boundary, err := self.runtimeAdmission(ctx)
+		if err != nil {
+			return err
+		}
+		if err := proxy.bindRuntimeBoundary(boundary); err != nil {
+			_ = boundary.Close()
+			return err
+		}
+	}
 	if proxy.Snapshot().AdmissionsClosed {
 		return errors.New("persisted Docker custody is already closed or uncertain")
 	}
@@ -477,21 +501,25 @@ func (self *Agent) RunDockerOwner(ctx context.Context, runId string) error {
 		}
 		return listener, nil
 	}
+	stage = dockerOwnerFailureWorker
 	worker, err := listen(plan.DockerOwner.SocketPath, true)
 	if err != nil {
 		return err
 	}
 	defer worker.Close()
+	stage = dockerOwnerFailureBuild
 	build, err := listen(plan.DockerOwner.BuildSocketPath, false)
 	if err != nil {
 		return err
 	}
 	defer build.Close()
+	stage = dockerOwnerFailureDurability
 	if err := syncDirectory(directory); err != nil {
 		return err
 	}
 	issueCtx, stopIssue := context.WithDeadline(ctx, manifest.Identity.DeadlineAt)
 	defer stopIssue()
+	stage = dockerOwnerFailureServe
 	return proxy.serve(issueCtx, worker, build, func(closingCtx context.Context) error {
 		return self.containment.EmergencyFreeze(closingCtx, *plan)
 	})

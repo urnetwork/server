@@ -496,8 +496,8 @@ func TestAbuseRecordMailerIsInstalledByTheApiRouteProcessesAndTaskworkerAlone(t 
 
 	// the module's callers of the install, down to the mains: §21's parts, which the lists of api's route set and of
 	// taskworker's tasks hold; the route set's list, which its install and all's main install, its install called
-	// by api's and alt's mains; and taskworker's list, which its install and all's main install, its install called
-	// by taskworker's main
+	// by api's main (alt's went with alt, which main retired for connect's lb_alt front); and taskworker's list,
+	// which its install and all's main install, its install called by taskworker's main
 	moduleRoot, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
@@ -548,7 +548,7 @@ func TestAbuseRecordMailerIsInstalledByTheApiRouteProcessesAndTaskworkerAlone(t 
 		{name: "AbuseInstallParts", want: []string{"controller/api_routes_install.go", "taskworker/work/taskworker_tasks_install.go"}},
 		{name: "ApiRoutesInstallParts", want: []string{"cli/all/main.go", "controller/api_routes_install.go"}},
 		{name: "TaskworkerTasksInstallParts", want: []string{"cli/all/main.go", "taskworker/work/taskworker_tasks_install.go"}},
-		{name: "InstallApiRoutes", want: []string{"cli/alt/main.go", "cli/api/main.go"}},
+		{name: "InstallApiRoutes", want: []string{"cli/api/main.go"}},
 		{name: "InstallTaskworkerTasks", want: []string{"cli/taskworker/main.go"}},
 	} {
 		if callers := callersOf(c.name); !slices.Equal(callers, c.want) {

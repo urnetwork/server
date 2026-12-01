@@ -2,13 +2,13 @@
 
 package controller
 
-// A Team's failed-payment (dunning) notices and its missing-wallet payout notice reach its billing recipients, its
-// Owners and Billing admins (QD-1219: QD-1217's rule for its wallet security notices, in QD-1218's order and bound), on
-// Postgres with MG0, MG1 and MG6. Both mails went to the network's admin user by network.admin_user_id, which in a
-// Team is the synthetic owner of record team-create writes with no sign-in (D-TEAM-2), so both found no address: the
-// dunning code took the empty address for an account with no email and owed the in-app notice alone, and the
-// missing-wallet notice was skipped. So a Team's failed renewal, which ends its credit line at once (§20.9), emailed
-// nobody, and its withheld payout was never mentioned. Each Team here is made by team-create, so its owner of record
+// A Team's failed-payment (dunning) notices reach its billing recipients, its Owners and Billing admins (QD-1219:
+// QD-1217's rule for its wallet security notices, in QD-1218's order and bound), on Postgres with MG0, MG1 and MG6.
+// The mail went to the network's admin user by network.admin_user_id, which in a Team is the synthetic owner of
+// record team-create writes with no sign-in (D-TEAM-2), so it found no address: the dunning code took the empty
+// address for an account with no email and owed the in-app notice alone. So a Team's failed renewal, which ends its
+// credit line at once (§20.9), emailed nobody. The missing-wallet payout notice QD-1219 also routed went with main's
+// USDC close-out (d923f1505), and its tests with it. Each Team here is made by team-create, so its owner of record
 // is as a real Team's is, and each person signs in at synthetic addresses of its own. A personal network's mail is
 // unchanged: one notice to its account's address, keyed as it always was.
 
@@ -26,10 +26,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// The template names of the two mails, as strings, so the tests read the same before and after a rename.
+// The template name of the failed-payment mail, as a string, so the tests read the same before and after a rename.
 const (
 	teamBillingMailPaymentFailedTemplate = "subscription_payment_failed"
-	teamBillingMailMissingWalletTemplate = "subscription_missing_wallet"
 )
 
 // Eight random hex characters, unique to the call.
@@ -536,92 +535,11 @@ func TestTeamFinalNoticeReachesEachRecipientAndTheSubscriptionsEndWithdrawsIt(t 
 	})
 }
 
-// A Team's withheld payout notifies each of its Owners and its Billing admin, at each of their addresses, once per
-// address however many slices of the run withheld it, each notice with the Team's total; and nobody else. Each held
-// notice is keyed by the payment and its address. A personal network in the same slices gets its one notice with its
-// own total, keyed by the payment, as it always did. Before QD-1219 the Team got none.
-func TestTeamWithheldPayoutNotifiesItsOwnersAndBillingAdmins(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		missingWalletTestRequestsOn(t)
-		ctx := context.Background()
-		_, restore := model.Testing_InMemoryNetworkNameSearch(ctx)
-		defer restore()
-		team := newTeamBillingMailTeam(t, ctx)
-		provider := newTeamBillingMailPerson(t, ctx, "provider")
-		provider.addGoogleSignIn(t, ctx, "provider-google")
-		providerNetworkId := provider.personal.ByJwt.NetworkId
-
-		slicePlans := []*model.PaymentPlan{
-			missingWalletTestPlan(map[server.Id]model.NanoCents{
-				team.networkId:    model.UsdToNanoCents(2),
-				providerNetworkId: model.UsdToNanoCents(1.25),
-			}, nil),
-			missingWalletTestPlan(map[server.Id]model.NanoCents{
-				team.networkId:    model.UsdToNanoCents(3),
-				providerNetworkId: model.UsdToNanoCents(0.75),
-			}, nil),
-		}
-		for _, slice := range slicePlans {
-			server.Tx(ctx, func(tx server.PgTx) {
-				holdMissingWalletNoticesInTx(ctx, tx, slice)
-			})
-		}
-
-		billingAddresses := team.billingAddresses()
-		held := teamBillingMailMessages(t, ctx, team.networkId, teamBillingMailMissingWalletTemplate)
-		if len(held) != 2*len(billingAddresses) {
-			t.Fatalf("the Team holds %d notices, want one per slice for each of %v", len(held), billingAddresses)
-		}
-		for _, message := range held {
-			if !message.held {
-				t.Fatalf("the notice to %s is due before its release", message.userAuth)
-			}
-		}
-		for _, slice := range slicePlans {
-			payment := slice.NetworkPayments[team.networkId]
-			for _, address := range billingAddresses {
-				if message := model.GetAccountMessageByKey(ctx, teamBillingMailMissingWalletTemplate, missingWalletTeamNoticeKey(payment.PaymentId, address)); message == nil || message.UserAuth != address {
-					t.Fatalf("the Team's notice of payment %s to %s is not keyed by the payment and the address: %+v", payment.PaymentId, address, message)
-				}
-			}
-			providerPayment := slice.NetworkPayments[providerNetworkId]
-			if message := model.GetAccountMessageByKey(ctx, teamBillingMailMissingWalletTemplate, providerPayment.PaymentId.String()); message == nil || message.UserAuth != provider.addresses[0] {
-				t.Fatalf("the personal network's notice of payment %s: %+v, want keyed by the payment to its account's address", providerPayment.PaymentId, message)
-			}
-		}
-
-		if releasedCount := releaseMissingWalletNotices(ctx, server.NowUtc(), missingWalletTestMinPayout(model.UsdToNanoCents(1))); releasedCount != len(billingAddresses)+1 {
-			t.Fatalf("released %d notices, want one for each of the Team's %d addresses and the personal network's one", releasedCount, len(billingAddresses))
-		}
-		sends := deliverTeamBillingMail(ctx, teamBillingMailMissingWalletTemplate)
-		wantAddresses := append(slices.Clone(billingAddresses), provider.addresses[0])
-		slices.Sort(wantAddresses)
-		if got := teamBillingMailSendUserAuthsOf(sends); !slices.Equal(got, wantAddresses) {
-			t.Fatalf("the withheld payouts notified %v, want the Team's Owners and Billing admin and the personal network's account, %v", got, wantAddresses)
-		}
-		for _, send := range sends {
-			template, ok := send.template.(*MissingWalletTemplate)
-			if !ok {
-				t.Fatalf("the notice to %s is a %T", send.userAuth, send.template)
-			}
-			want := "5.00"
-			if send.userAuth == provider.addresses[0] {
-				want = "2.00"
-			}
-			if template.AmountUsd() != want {
-				t.Fatalf("the notice to %s says %s USDC, want its network's total, %s", send.userAuth, template.AmountUsd(), want)
-			}
-		}
-	})
-}
-
 // A Team none of whose Owners and Billing admins has an email address, its two Owners and its Billing admin each
-// signing in by phone alone while its Admin and the rest, which hold no billing, sign in at addresses, is emailed
-// neither mail: its failed renewal owes the in-app past-due notice alone, as an account with no email does, and its
-// withheld payout no notice.
+// signing in by phone alone while its Admin and the rest, which hold no billing, sign in at addresses, is emailed no
+// failed-payment notice: its failed renewal owes the in-app past-due notice alone, as an account with no email does.
 func TestTeamWithoutABillingEmailGetsNeitherMail(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		missingWalletTestRequestsOn(t)
 		ctx := context.Background()
 		_, restore := model.Testing_InMemoryNetworkNameSearch(ctx)
 		defer restore()
@@ -658,24 +576,13 @@ func TestTeamWithoutABillingEmailGetsNeitherMail(t *testing.T) {
 		if messages := teamBillingMailMessages(t, ctx, team.networkId, teamBillingMailPaymentFailedTemplate); len(messages) != 0 {
 			t.Fatalf("the failed renewal owes notices to %v, want none", teamBillingMailUserAuthsOf(messages))
 		}
-
-		server.Tx(ctx, func(tx server.PgTx) {
-			holdMissingWalletNoticesInTx(ctx, tx, missingWalletTestPlan(map[server.Id]model.NanoCents{
-				team.networkId: model.UsdToNanoCents(2),
-			}, nil))
-		})
-		if messages := teamBillingMailMessages(t, ctx, team.networkId, teamBillingMailMissingWalletTemplate); len(messages) != 0 {
-			t.Fatalf("the withheld payout holds notices to %v, want none", teamBillingMailUserAuthsOf(messages))
-		}
 	})
 }
 
 // A personal network's mail is unchanged: its failed renewal emails its account's address alone, keyed by the invoice
-// and the notice, though its owner also signs in with Google at another address, and its withheld payout holds one
-// notice to its admin's own sign-in, keyed by the payment.
+// and the notice, though its owner also signs in with Google at another address.
 func TestPersonalNetworkBillingMailIsUnchanged(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		missingWalletTestRequestsOn(t)
 		ctx := context.Background()
 		env := newStripePaymentFailedTestEnv(t)
 		person := newTeamBillingMailPerson(t, ctx, "personal")
@@ -696,87 +603,5 @@ func TestPersonalNetworkBillingMailIsUnchanged(t *testing.T) {
 		if message := model.GetAccountMessageByKey(ctx, teamBillingMailPaymentFailedTemplate, stripePaymentFailedNoticeKey("in_synthetic_tbm_personal", stripePaymentFailedNoticeFirst)); message == nil || message.UserAuth != accountAddress {
 			t.Fatalf("the personal network's notice is not keyed by the invoice and the notice: %+v", message)
 		}
-
-		plan := missingWalletTestPlan(map[server.Id]model.NanoCents{networkId: model.UsdToNanoCents(2)}, nil)
-		server.Tx(ctx, func(tx server.PgTx) {
-			holdMissingWalletNoticesInTx(ctx, tx, plan)
-		})
-		held := teamBillingMailMessages(t, ctx, networkId, teamBillingMailMissingWalletTemplate)
-		if got := teamBillingMailUserAuthsOf(held); !slices.Equal(got, []string{accountAddress}) {
-			t.Fatalf("the personal network's withheld payout holds notices to %v, want its admin's sign-in alone, %s", got, accountAddress)
-		}
-		if message := model.GetAccountMessageByKey(ctx, teamBillingMailMissingWalletTemplate, plan.NetworkPayments[networkId].PaymentId.String()); message == nil || message.UserAuth != accountAddress {
-			t.Fatalf("the personal network's held notice is not keyed by the payment: %+v", message)
-		}
 	})
-}
-
-// The release coalesces held notices into one for each address of each network, carried by the oldest notice owed to
-// that address with that notice's payment, and gives each the network's total, every payment counted once however
-// many addresses it was owed to: a Team's three addresses, one of them owed only the second slice's payment, each get
-// the Team's total; a personal network's one address its own total; and a network whose total is under the minimum
-// none. Every other held notice is removed, and no held notice is changed.
-func TestCoalesceMissingWalletNoticesReleasesOneForEachAddressWithTheNetworksTotal(t *testing.T) {
-	teamNetworkId, personalNetworkId, smallNetworkId := server.NewId(), server.NewId(), server.NewId()
-	firstPaymentId, secondPaymentId := server.NewId(), server.NewId()
-	firstPersonalPaymentId, secondPersonalPaymentId := server.NewId(), server.NewId()
-	smallPaymentId := server.NewId()
-	held := func(networkId server.Id, userAuth string, paymentId server.Id, payoutUsd float64) *heldMissingWalletNotice {
-		return &heldMissingWalletNotice{
-			messageId: server.NewId(),
-			networkId: networkId,
-			userAuth:  userAuth,
-			paymentId: paymentId,
-			payout:    model.UsdToNanoCents(payoutUsd),
-		}
-	}
-	ownerFirst := held(teamNetworkId, "owner@team-billing-mail.example", firstPaymentId, 2)
-	billingFirst := held(teamNetworkId, "billing@team-billing-mail.example", firstPaymentId, 2)
-	personalFirst := held(personalNetworkId, "personal@team-billing-mail.example", firstPersonalPaymentId, 1.25)
-	smallOwner := held(smallNetworkId, "small-owner@team-billing-mail.example", smallPaymentId, 0.10)
-	smallBilling := held(smallNetworkId, "small-billing@team-billing-mail.example", smallPaymentId, 0.10)
-	ownerSecond := held(teamNetworkId, "owner@team-billing-mail.example", secondPaymentId, 3)
-	billingSecond := held(teamNetworkId, "billing@team-billing-mail.example", secondPaymentId, 3)
-	// joined between the slices
-	newcomerSecond := held(teamNetworkId, "newcomer@team-billing-mail.example", secondPaymentId, 3)
-	personalSecond := held(personalNetworkId, "personal@team-billing-mail.example", secondPersonalPaymentId, 0.75)
-	heldNotices := []*heldMissingWalletNotice{
-		ownerFirst, billingFirst, personalFirst, smallOwner, smallBilling,
-		ownerSecond, billingSecond, newcomerSecond, personalSecond,
-	}
-
-	released, removedMessageIds := coalesceMissingWalletNotices(heldNotices, model.UsdToNanoCents(1))
-
-	type want struct {
-		carrier *heldMissingWalletNotice
-		payout  model.NanoCents
-	}
-	wants := []want{
-		{carrier: ownerFirst, payout: model.UsdToNanoCents(5)},
-		{carrier: billingFirst, payout: model.UsdToNanoCents(5)},
-		{carrier: personalFirst, payout: model.UsdToNanoCents(2)},
-		{carrier: newcomerSecond, payout: model.UsdToNanoCents(5)},
-	}
-	if len(released) != len(wants) {
-		t.Fatalf("released %d notices, want %d: %+v", len(released), len(wants), released)
-	}
-	for i, w := range wants {
-		notice := released[i]
-		if notice.messageId != w.carrier.messageId || notice.networkId != w.carrier.networkId || notice.userAuth != w.carrier.userAuth || notice.paymentId != w.carrier.paymentId {
-			t.Fatalf("released notice %d is %+v, want carried by %+v", i, notice, w.carrier)
-		}
-		if notice.payout != w.payout {
-			t.Fatalf("the notice to %s carries %d, want its network's total %d", notice.userAuth, notice.payout, w.payout)
-		}
-	}
-	wantRemoved := []server.Id{
-		ownerSecond.messageId, billingSecond.messageId, personalSecond.messageId,
-		smallOwner.messageId, smallBilling.messageId,
-	}
-	if !slices.Equal(removedMessageIds, wantRemoved) {
-		t.Fatalf("removed %v, want the later slices' notices and the small network's, %v", removedMessageIds, wantRemoved)
-	}
-	if ownerFirst.payout != model.UsdToNanoCents(2) || newcomerSecond.payout != model.UsdToNanoCents(3) {
-		t.Fatal("coalescing changed a held notice")
-	}
 }

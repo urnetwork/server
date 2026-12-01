@@ -171,10 +171,50 @@ func migrationAutomationFaultOwner(t testing.TB, version, head int) migrationArt
 		t.Fatal("v846 does not transfer custody at the registered intake-first boundary")
 	}
 	next := migrationCurrentSuffixTestContract(t, successor).artifact
-	if next.removedVersion != 0 {
-		t.Fatal("intake-first custody has an unreviewed successor")
+	handoff := server.CompetitionReviewHandoffMigrationVersion()
+	if handoff <= successor || next.removedVersion != handoff {
+		t.Fatal("intake-first custody does not transfer at the registered review handoff boundary")
 	}
-	if head >= successor {
+	handoffArtifact := migrationCurrentSuffixTestContract(t, handoff).artifact
+	official := server.CompetitionOfficialReviewMigrationVersion()
+	if official <= handoff || handoffArtifact.removedVersion != official {
+		t.Fatal("review handoff custody does not transfer at the registered official review boundary")
+	}
+	officialArtifact := migrationCurrentSuffixTestContract(t, official).artifact
+	control := server.CompetitionExecutorControlAmendmentMigrationVersion()
+	if control <= official || officialArtifact.removedVersion != control {
+		t.Fatal("official review custody does not transfer at the registered executor control boundary")
+	}
+	controlArtifact := migrationCurrentSuffixTestContract(t, control).artifact
+	recovery := server.CompetitionExecutorQualificationRecoveryMigrationVersion()
+	if recovery <= control || controlArtifact.removedVersion != recovery {
+		t.Fatal("executor control custody does not transfer at the registered qualification recovery boundary")
+	}
+	recoveryArtifact := migrationCurrentSuffixTestContract(t, recovery).artifact
+	exception := server.CompetitionExecutorAdmissionExceptionMigrationVersion()
+	if exception <= recovery || recoveryArtifact.removedVersion != exception {
+		t.Fatal("qualification recovery custody does not transfer at the registered admission exception boundary")
+	}
+	last := migrationCurrentSuffixTestContract(t, exception).artifact
+	claim := server.CompetitionExecutorAdmissionClaimMigrationVersion()
+	if claim <= exception || last.removedVersion != claim {
+		t.Fatal("admission exception custody does not transfer at the registered claim boundary")
+	}
+	claimOwner := migrationDistributedRecoveryTestOwner(t, claim, head)
+	switch {
+	case head >= claim:
+		return claimOwner
+	case head >= exception:
+		return last
+	case head >= recovery:
+		return recoveryArtifact
+	case head >= control:
+		return controlArtifact
+	case head >= official:
+		return officialArtifact
+	case head >= handoff:
+		return handoffArtifact
+	case head >= successor:
 		return next
 	}
 	return artifact
@@ -182,9 +222,49 @@ func migrationAutomationFaultOwner(t testing.TB, version, head int) migrationArt
 
 func TestMigrationsAutomation846OwnershipBoundary(t *testing.T) {
 	successor := server.CompetitionIntakeFirstMigrationVersion()
-	for _, head := range []int{846, successor - 1, successor} {
+	handoff := server.CompetitionReviewHandoffMigrationVersion()
+	official := server.CompetitionOfficialReviewMigrationVersion()
+	control := server.CompetitionExecutorControlAmendmentMigrationVersion()
+	recovery := server.CompetitionExecutorQualificationRecoveryMigrationVersion()
+	exception := server.CompetitionExecutorAdmissionExceptionMigrationVersion()
+	claim := server.CompetitionExecutorAdmissionClaimMigrationVersion()
+	distributed := server.CompetitionDistributedReevaluationMigrationVersion()
+	patchRetry := server.CompetitionOperatorRequestedPatchRetryMigrationVersion()
+	secondRecovery := server.CompetitionSecondRecoveryMigrationVersion()
+	epochTwoOfficial := server.CompetitionOfficialReviewEpochTwoMigrationVersion()
+	epochTwoAstra62 := server.CompetitionOfficialReviewEpochTwoAstra62MigrationVersion()
+	silleRecovery := server.CompetitionSilleStorageRecoveryMigrationVersion()
+	sourceRecovery := server.CompetitionEpochThreeSourceRecoveryMigrationVersion()
+	for _, head := range []int{846, successor - 1, successor, handoff - 1, handoff, official - 1, official, control - 1, control, recovery - 1, recovery, exception - 1, exception, claim - 1, claim, distributed - 1, distributed, distributed + 1, epochTwoAstra62 - 1, server.MigrationCount()} {
 		want := 846
-		if head == successor {
+		switch {
+		case head >= sourceRecovery:
+			want = sourceRecovery
+		case head >= silleRecovery:
+			want = silleRecovery
+		case head >= epochTwoAstra62:
+			want = epochTwoAstra62
+		case head >= epochTwoOfficial:
+			want = epochTwoOfficial
+		case head >= secondRecovery:
+			want = secondRecovery
+		case head >= patchRetry:
+			want = patchRetry
+		case head >= distributed:
+			want = distributed
+		case head >= claim:
+			want = claim
+		case head >= exception:
+			want = exception
+		case head >= recovery:
+			want = recovery
+		case head >= control:
+			want = control
+		case head >= official:
+			want = official
+		case head >= handoff:
+			want = handoff
+		case head >= successor:
 			want = successor
 		}
 		if got := migrationAutomationFaultOwner(t, 846, head).requiredVersion; got != want {
@@ -197,12 +277,20 @@ func TestMigrationsAutomation846OwnershipBoundary(t *testing.T) {
 // move to its exact successor afterward, and roll back to a healthy catalog.
 func TestMigrationsAutomation846FaultsFollowPublishedOwner(t *testing.T) {
 	successor := server.CompetitionIntakeFirstMigrationVersion()
+	handoff := server.CompetitionReviewHandoffMigrationVersion()
+	official := server.CompetitionOfficialReviewMigrationVersion()
+	control := server.CompetitionExecutorControlAmendmentMigrationVersion()
+	recovery := server.CompetitionExecutorQualificationRecoveryMigrationVersion()
+	exception := server.CompetitionExecutorAdmissionExceptionMigrationVersion()
+	claim := server.CompetitionExecutorAdmissionClaimMigrationVersion()
+	distributed := server.CompetitionDistributedReevaluationMigrationVersion()
 	faults := []string{
 		`DROP INDEX competition_source_reserved_round`,
 		`CREATE OR REPLACE FUNCTION competition_v2_source_target_guard() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'`,
 	}
 	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(tb testing.TB) {
-		for _, head := range []int{846, successor - 1, successor} {
+		for _, head := range []int{846, successor - 1, successor, handoff, official, control, recovery, exception, claim, distributed - 1, distributed, server.CompetitionOperatorRequestedPatchRetryMigrationVersion(), server.CompetitionSecondRecoveryMigrationVersion()} {
+			tb.Logf("automation846_owner head=%d start", head)
 			server.ApplyDbMigrationsUpTo(tb.Context(), head)
 			if _, drift := migrationPingDatabaseCheck(tb, tb.Context()); drift != "" {
 				tb.Fatalf("healthy owner prefix %d drift: %s", head, drift)
@@ -227,6 +315,7 @@ func TestMigrationsAutomation846FaultsFollowPublishedOwner(t *testing.T) {
 					tb.Fatalf("restored owner prefix %d fault %d drift: %s", head, index, drift)
 				}
 			}
+			tb.Logf("automation846_owner head=%d complete", head)
 		}
 	})
 }

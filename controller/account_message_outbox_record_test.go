@@ -1,7 +1,7 @@
 // The account message outbox records each outcome on a context of its own, made
-// when the record starts (QD-1220): after the send, or after the withheld check
-// for a message withheld unsent, so the record has the whole record timeout
-// however long the send took. The record contexts run on a test clock that each
+// when the record starts (QD-1220): after the send, so the record has the whole
+// record timeout however long the send took. (A message withheld unsent, which
+// only the missing-wallet notice was, went with main's USDC close-out.) The record contexts run on a test clock that each
 // send moves on, so a send is held past the record timeout without real time
 // passing.
 package controller
@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/model"
 )
 
 // A clock for a delivery's run and its record contexts. A record context ends,
@@ -284,56 +283,6 @@ func TestAccountMessageOutboxRecordsASlowFailedSendAsBefore(t *testing.T) {
 		}
 		if sender.sendCount != 2 {
 			t.Fatalf("sent %d times, want 2", sender.sendCount)
-		}
-	})
-}
-
-// A withheld message is abandoned unsent on a record context of its own, made
-// after the withheld check with the whole record timeout, here after another
-// message's send slower than the timeout in the same run.
-func TestAccountMessageOutboxRecordsAWithheldMessageOnItsOwnBudget(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		usdcSwitchTestDeclare(t, "wallet_requests: off\n")
-		const sentKey = "synthetic-record-before-withheld"
-		addOutboxTestMessage(ctx, sentKey, "outbox-record-before-withheld@synthetic.example")
-		const withheldKey = "synthetic-record-withheld"
-		withheldNetworkId := server.NewId()
-		server.Tx(ctx, func(tx server.PgTx) {
-			model.AddAccountMessageInTx(ctx, tx, &model.AccountMessageArgs{
-				Key:          withheldKey,
-				NetworkId:    &withheldNetworkId,
-				UserAuth:     "outbox-record-withheld@synthetic.example",
-				TemplateName: (&MissingWalletTemplate{}).Name(),
-				TemplateJson: "{}",
-				// claimed after the other message
-				DeliverAfter: time.Second,
-			})
-		})
-		settings := defaultAccountMessageDeliverySettings()
-		startTime := server.NowUtc().Add(time.Minute)
-		clock := newOutboxRecordTestClock(startTime)
-		sender := &outboxSlowTestSender{
-			clock:        clock,
-			sendDuration: 2 * settings.recordTimeout,
-		}
-
-		delivery := newOutboxRecordTestDelivery(ctx, sender, clock, settings)
-		if raised := runOutboxRecordTestDelivery(delivery); raised != nil {
-			t.Errorf("a record raised: %v", raised)
-		}
-		if delivery.sentCount != 1 || delivery.withheldCount != 1 || sender.sendCount != 1 {
-			t.Fatalf("sent %d (counted %d) and withheld %d, want the first sent and the notice withheld", sender.sendCount, delivery.sentCount, delivery.withheldCount)
-		}
-		sendEndTime := startTime.Add(2 * settings.recordTimeout)
-		withheld := model.GetAccountMessageByKey(ctx, (&MissingWalletTemplate{}).Name(), withheldKey)
-		if withheld == nil || withheld.AbandonTime == nil || !withheld.AbandonTime.Equal(sendEndTime) || withheld.SentTime != nil ||
-			withheld.ClaimId != nil || withheld.LastError != "withheld: wallet requests are off (usdc_payout.yml)" {
-			t.Fatalf("withheld notice = %+v, want abandoned unsent with the reason at the other send's end", withheld)
-		}
-		// the sent message's record, then the withheld one's, each its own
-		if records := clock.made(); !outboxRecordsHadTheirWholeBudget(records, []time.Time{sendEndTime, sendEndTime}, settings) {
-			t.Errorf("record contexts = %v, want two made at the send's end with the whole %s, each released by its record", records, settings.recordTimeout)
 		}
 	})
 }

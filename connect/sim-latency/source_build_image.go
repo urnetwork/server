@@ -46,7 +46,11 @@ func sourceBuildImagePlanForDigest(request reviewedSourceBuildRequest, binaryDig
 		return nil, errors.New("source image requires an authenticated binary digest")
 	}
 	commit := request.Proposal.Commits["server"]
-	lock, err := json.MarshalIndent(evaluatorSourceLock{Schema: 1, CandidatePathBase: request.Proposal.CandidatePathBase, Repositories: request.Proposal.Commits}, "", "  ")
+	coverage := sourceBuildRequestWorkCoverage(request)
+	if coverage != nil && !sourceBuildRequestMinimumWork(request) {
+		return nil, errors.New("coverage source image requires its immutable minimum-work generation")
+	}
+	lock, err := json.MarshalIndent(evaluatorSourceLock{Schema: 1, CandidatePathBase: request.Proposal.CandidatePathBase, Repositories: request.Proposal.Commits, WorkCoveragePolicy: coverage.Clone()}, "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +85,7 @@ LABEL org.opencontainers.image.title="URnetwork sim-latency evaluator base" \
       com.urnetwork.competition.staging="%t"
 USER 65532:65532
 WORKDIR /workspace/server
-`, strings.TrimPrefix(request.Proposal.EvaluatedImageDigest, "sha256:"), commit, commit, request.SourceGeneration,
+`, strings.TrimPrefix(sourceBuildBaseImage(request), "sha256:"), commit, commit, request.SourceGeneration,
 		hex.EncodeToString(manifestHash[:]), hex.EncodeToString(lockHash[:]), request.Proposal.Staging)
 	if request.TrustedInstrument != nil || request.Proposal != nil && request.Operation == "isolated_reviewed_source_build" && sourceBuildRequestMinimumWork(request) {
 		// Both dispatch and runner come from the authenticated protected child;

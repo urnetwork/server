@@ -126,8 +126,8 @@ func TestEscrowDrawOrderPagesAreOneIndexScan(t *testing.T) {
 			if read.drawOrder {
 				index = escrowDrawIndexName
 			}
-			first, firstArgs := read.censusPage(networkId, now, nil, redisGrantPageRows)
-			next, nextArgs := read.censusPage(networkId, now, cursor, redisGrantPageRows)
+			first, firstArgs := read.censusPage(networkId, now, "", nil, redisGrantPageRows)
+			next, nextArgs := read.censusPage(networkId, now, "", cursor, redisGrantPageRows)
 			pages = append(pages,
 				page{name: fmt.Sprintf("census first page, draw order %t", read.drawOrder), sql: first, args: firstArgs, index: index},
 				page{name: fmt.Sprintf("census keyset page, draw order %t", read.drawOrder), sql: next, args: nextArgs, index: index},
@@ -161,7 +161,7 @@ func TestEscrowDrawOrderPagesFollowTheComparator(t *testing.T) {
 			paged := []server.Id{}
 			var cursor *escrowTransferBalance
 			for {
-				sql, args := read.censusPage(networkId, now, cursor, redisGrantPageRows)
+				sql, args := read.censusPage(networkId, now, "", cursor, redisGrantPageRows)
 				page := []*escrowTransferBalance{}
 				server.Db(ctx, func(conn server.PgConn) {
 					rows, err := conn.Query(ctx, sql, args...)

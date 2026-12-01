@@ -76,6 +76,9 @@ func testCommandEnvironment(overrideNameValues map[string]string, unsetNames ...
 		"WARP_TEST_ENV_SUITE_PROXY_STATE_DIR",
 		"WARP_TEST_ENV_TEST_HOSTS_FILE",
 		"WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR",
+		// the runners' guard opt-ins: a caller's own never reaches a fixture
+		"URNETWORK_TEST_LOOPBACK_REDIS_OK",
+		"URNETWORK_TEST_THIRD_PARTY",
 	} {
 		blockedNames[name] = true
 	}
@@ -328,9 +331,12 @@ func writeTestEnvironmentLauncherState(
 // Test directory discovery must retain local unit and integration packages
 // while leaving every acceptance-owned subtree and inert external fixture out.
 func TestLocalTestDirectoryDiscoveryPreservesPackageBoundaries(t *testing.T) {
-	output, err := exec.Command("./test-dirs.sh").CombinedOutput()
+	cmd := exec.Command("./test-dirs.sh")
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("discover local test directories: %v\n%s", err, output)
+		t.Fatalf("discover local test directories: %v\n%s", err, diagnostics.String())
 	}
 	directories := strings.Fields(string(output))
 	for _, directory := range directories {
@@ -357,9 +363,8 @@ func TestLocalTestDirectoryDiscoveryPreservesPackageBoundaries(t *testing.T) {
 	}
 }
 
-// Ignored artifact trees may contain incomplete copies of tests. Discover only
-// source packages, while retaining legitimate names that resemble exclusions.
-func TestLocalTestDirectoryDiscoveryExcludesScratchArtifacts(t *testing.T) {
+func writeTestDirectorySelectorFixture(t *testing.T) string {
+	t.Helper()
 	fixtureDir := t.TempDir()
 	script, err := os.ReadFile("test-dirs.sh")
 	if err != nil {
@@ -369,6 +374,16 @@ func TestLocalTestDirectoryDiscoveryExcludesScratchArtifacts(t *testing.T) {
 	if err := os.WriteFile(scriptPath, script, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(fixtureDir, "go.mod"), []byte("module discovery.example/fixture\ngo 1.23\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return fixtureDir
+}
+
+// Ignored artifact trees may contain incomplete copies of tests. Discover only
+// source packages, while retaining legitimate names that resemble exclusions.
+func TestLocalTestDirectoryDiscoveryExcludesScratchArtifacts(t *testing.T) {
+	fixtureDir := writeTestDirectorySelectorFixture(t)
 	keptDirectories := []string{".", "./app", "./nested/temp", "./profiled", "./rebuild", "./tempest"}
 	ignoredDirectories := []string{
 		"./temp", "./temp/nested", "./bin", "./build", "./profile",
@@ -385,13 +400,161 @@ func TestLocalTestDirectoryDiscoveryExcludesScratchArtifacts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	output, err := exec.Command(scriptPath).CombinedOutput()
+	cmd := exec.Command(filepath.Join(fixtureDir, "test-dirs.sh"))
+	cmd.Env = testCommandEnvironment(map[string]string{
+		"GOFLAGS": "", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOPROXY": "off",
+	})
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("discover fixture packages: %v\n%s", err, output)
 	}
 	directories := strings.Fields(string(output))
 	if !slices.Equal(directories, keptDirectories) {
 		t.Fatalf("artifact discovery crossed package boundaries: got=%v want=%v", directories, keptDirectories)
+	}
+}
+
+// The real Go file census follows the requested target and preserves active
+// source, nested modules, vendor packages and an explicit testdata package.
+func TestLocalTestDirectoryDiscoveryPreservesTargetAndOwners(t *testing.T) {
+	fixtureDir := writeTestDirectorySelectorFixture(t)
+	const testSource = "package fixture\n"
+	files := map[string]string{
+		"go.mod":                                          "module discovery.example/fixture\ngo 1.23\nrequire discovery.example/vendor v1.0.0\n",
+		"fixture_test.go":                                 testSource,
+		"explicit-linux/fixture_test.go":                  "//go:build linux\n\n" + testSource,
+		"suffix-linux/fixture_linux_test.go":              testSource,
+		"suffix-darwin/fixture_darwin_test.go":            testSource,
+		"env-tagged/fixture_test.go":                      "//go:build discovery_env\n\n" + testSource,
+		"cli-tagged/fixture_test.go":                      "//go:build discovery_cli\n\n" + testSource,
+		"argument-tail/fixture_test.go":                   "//go:build discovery_tail\n\n" + testSource,
+		"active-code/fixture.go":                          "package fixture\nvar _ = deliberateBuildFailure\n",
+		"active-code/fixture_linux_test.go":               testSource,
+		"broken-package/broken.go":                        "package\n",
+		"broken-package/fixture_linux_test.go":            testSource,
+		"nested/module/go.mod":                            "module discovery.example/nested\ngo 1.23\n",
+		"nested/module/fixture_test.go":                   testSource,
+		"testdata/resource-bomb/fixture_test.go":          "package fixture_test\n",
+		"vendor/modules.txt":                              "# discovery.example/vendor v1.0.0\n## explicit; go 1.23\ndiscovery.example/vendor\n",
+		"vendor/discovery.example/vendor/fixture.go":      testSource,
+		"vendor/discovery.example/vendor/fixture_test.go": testSource,
+	}
+	for name, content := range files {
+		path := filepath.Join(fixtureDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	always := []string{".", "./active-code", "./broken-package", "./nested/module", "./testdata/resource-bomb", "./vendor/discovery.example/vendor"}
+	for _, fixture := range []struct {
+		target     string
+		args       []string
+		additional []string
+	}{
+		{target: "darwin", additional: []string{"./env-tagged", "./suffix-darwin"}},
+		{
+			target:     "darwin",
+			args:       []string{"-test.run", "-tags", "--tags=discovery_cli", "-args", "--tags=discovery_tail"},
+			additional: []string{"./cli-tagged", "./suffix-darwin"},
+		},
+		{
+			target:     "linux",
+			args:       []string{"--", "--tags=discovery_tail"},
+			additional: []string{"./env-tagged", "./explicit-linux", "./suffix-linux"},
+		},
+	} {
+		cmd := exec.Command(filepath.Join(fixtureDir, "test-dirs.sh"), fixture.args...)
+		cmd.Env = testCommandEnvironment(map[string]string{
+			"GOOS": fixture.target, "GOARCH": "amd64", "CGO_ENABLED": "0",
+			"GOFLAGS": "-mod=vendor -tags=discovery_env -json -compiled -deps -test -export -m -u -versions -retracted -reuse=absent.json", "GOWORK": "off",
+			"GOTOOLCHAIN": "local", "GOPROXY": "off", "LC_ALL": "C",
+		})
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s metadata with %q failed: %v\n%s", fixture.target, fixture.args, err, output)
+		}
+		want := append(slices.Clone(always), fixture.additional...)
+		slices.Sort(want)
+		if found := strings.Fields(string(output)); !slices.Equal(found, want) {
+			t.Fatalf("TARGET_PACKAGE_DISCOVERY %s %q got %q want %q", fixture.target, fixture.args, found, want)
+		}
+	}
+}
+
+// The vendored modules' suites in ./third_party dial localhost's default Redis
+// and Postgres ports, so discovery leaves them out and says so, unless
+// URNETWORK_TEST_THIRD_PARTY=1 asks for them. A nested third_party directory
+// isn't the vendored tree and stays in.
+func TestLocalTestDirectoryDiscoveryLeavesThirdPartyOutUnlessAsked(t *testing.T) {
+	fixtureDir := writeTestDirectorySelectorFixture(t)
+	for _, directory := range []string{".", "./app", "./third_party/vendored", "./third_party/vendored/nested", "./app/third_party"} {
+		path := filepath.Join(fixtureDir, directory)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "fixture_test.go"), []byte("package fixture\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		optIn  string
+		want   []string
+		notice bool
+	}{
+		{optIn: "", want: []string{".", "./app", "./app/third_party"}, notice: true},
+		{optIn: "0", want: []string{".", "./app", "./app/third_party"}, notice: true},
+		{optIn: "1", want: []string{".", "./app", "./app/third_party", "./third_party/vendored", "./third_party/vendored/nested"}, notice: false},
+	} {
+		cmd := exec.Command(filepath.Join(fixtureDir, "test-dirs.sh"))
+		cmd.Env = testCommandEnvironment(map[string]string{
+			"GOFLAGS": "", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOPROXY": "off", "LC_ALL": "C",
+			"URNETWORK_TEST_THIRD_PARTY": c.optIn,
+		})
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		output, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("URNETWORK_TEST_THIRD_PARTY=%q: discover fixture packages: %v\n%s", c.optIn, err, stderr.String())
+		}
+		if directories := strings.Fields(string(output)); !slices.Equal(directories, c.want) {
+			t.Errorf("URNETWORK_TEST_THIRD_PARTY=%q: got %v, want %v", c.optIn, directories, c.want)
+		}
+		if notice := strings.Contains(stderr.String(), "./third_party is left out"); notice != c.notice {
+			t.Errorf("URNETWORK_TEST_THIRD_PARTY=%q: notice %t, want %t: %q", c.optIn, notice, c.notice, stderr.String())
+		}
+	}
+}
+
+// A command-level Go failure cannot leave a successful prefix as inventory.
+func TestLocalTestDirectoryDiscoveryPropagatesGoFailure(t *testing.T) {
+	fixtureDir := writeTestDirectorySelectorFixture(t)
+	bin := filepath.Join(fixtureDir, "tools")
+	stop := filepath.Join(fixtureDir, "z-stop")
+	for _, directory := range []string{bin, stop} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, directory := range []string{fixtureDir, stop} {
+		if err := os.WriteFile(filepath.Join(directory, "fixture_test.go"), []byte("package fixture\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goScript := "#!/bin/sh\ncase \"$PWD\" in */z-stop) echo fixture-metadata-error >&2; exit 43;; esac\nprintf 'applicable\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(goScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join(fixtureDir, "test-dirs.sh"))
+	cmd.Env = testCommandEnvironment(map[string]string{"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH")})
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 43 || len(output) != 0 || !strings.Contains(stderr.String(), "fixture-metadata-error") {
+		t.Fatalf("metadata failure exposed a partial census: exit=%v stdout=%q stderr=%q", err, output, stderr.String())
 	}
 }
 
@@ -474,6 +637,12 @@ func writeTestConnectRunnerFixture(t *testing.T, directories []string) (*exec.Cm
 	}
 	goScript := `#!/usr/bin/env bash
 [[ "$TEST_CONNECT_ENV_READY" == 1 ]] || exit 85
+if [[ "$1" == list ]]; then
+    printf '%s\0' "${PWD#"$TEST_CONNECT_SERVER_DIR"/}" "$@" >> "$TEST_CONNECT_RUN_RECORD.list"
+    printf '\n' >> "$TEST_CONNECT_RUN_RECORD.list"
+    printf 'applicable\n'
+    exit 0
+fi
 printf '%s\0' "${PWD#"$TEST_CONNECT_SERVER_DIR"/}" "$@" >> "$TEST_CONNECT_RUN_RECORD"
 printf '\n' >> "$TEST_CONNECT_RUN_RECORD"
 printf 'synthetic package completed\n'
@@ -534,6 +703,9 @@ func TestConnectTestScriptUsesCanonicalPackageBoundaries(t *testing.T) {
 func TestConnectTestScriptPreservesPortableGoArguments(t *testing.T) {
 	directory := "connect/sim-latency/evaluator/container/testdata/resource-bomb"
 	cmd, _, recordPath := writeTestConnectRunnerFixture(t, []string{directory})
+	buildArgs := []string{"--tags", "synthetic probe", "-modfile", "relative module.mod", "-overlay=relative overlay.json", "-race=false"}
+	testArgs := append(slices.Clone(buildArgs), "--args", "-tags", "test-only")
+	cmd.Args = append(cmd.Args, testArgs...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("connect runner: %v\n%s", err, output)
@@ -542,9 +714,23 @@ func TestConnectTestScriptPreservesPortableGoArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRecord := strings.Join([]string{directory, "test", "-timeout", "900m", "-run", "^Test fixture$", "-count=1", ""}, "\x00") + "\n"
+	expected := append([]string{directory, "test", "-timeout", "900m", "-run", "^Test fixture$", "-count=1"}, testArgs...)
+	wantRecord := strings.Join(append(expected, ""), "\x00") + "\n"
 	if string(record) != wantRecord {
 		t.Fatalf("connect invocation = %q; want %q", record, wantRecord)
+	}
+	listRecord, err := os.ReadFile(recordPath + ".list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := strings.Split(strings.TrimSuffix(string(listRecord), "\x00\n"), "\x00")
+	prefix := []string{
+		directory, "list", "-find", "-e", "-compiled=false", "-deps=false", "-test=false", "-export=false",
+		"-m=false", "-u=false", "-versions=false", "-retracted=false", "-reuse=", "-json=false", "-f",
+	}
+	if len(list) < len(prefix)+1 || !slices.Equal(list[:len(prefix)], prefix) ||
+		!slices.Equal(list[len(prefix)+1:], append(buildArgs, ".")) {
+		t.Fatalf("connect discovery changed build flags: %q", list)
 	}
 }
 
@@ -565,7 +751,7 @@ func TestConnectTestScriptPropagatesDiscoveryFailure(t *testing.T) {
 	}
 }
 
-// Models the mandatory admission command separately from the four output-filter
+// Models the mandatory admission commands separately from the four output-filter
 // tiers; every synthetic go invocation records its exact directory and arguments.
 // No repository test or service preflight runs.
 func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, string, string) {
@@ -596,7 +782,7 @@ func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, stri
 	}
 	files := map[string]string{
 		filepath.Join(serverDir, "test-env.sh"):  "#!/usr/bin/env bash\nreturn 0\n",
-		filepath.Join(serverDir, "test-dirs.sh"): "#!/usr/bin/env bash\nprintf './proxy\\n./connect/perfvar\\n./fixture\\n'\n",
+		filepath.Join(serverDir, "test-dirs.sh"): "#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > \"$URNETWORK_ROOT/selector-invocation\"\nprintf './proxy\\n./connect/perfvar\\n./fixture\\n'\n",
 		// test.sh names the dashboard tests' promtool before its first command;
 		// the synthetic go never runs it
 		filepath.Join(serverDir, "grafana", "promtool.sh"):                       "#!/usr/bin/env bash\nprintf '/synthetic/promtool\\n'\n",
@@ -605,14 +791,23 @@ func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, stri
 printf '%s\0' "${PWD#"$URNETWORK_ROOT"/}" "${WARP_TEST_ENV_FAIL_FAST:-}" "$@" >> "$URNETWORK_ROOT/go-invocations"
 printf '\n' >> "$URNETWORK_ROOT/go-invocations"
 if [ "$PWD" = "$URNETWORK_ROOT/server" ]; then
-  if [ "$#" -ne 9 ] || [ "$1" != test ] || [ "$2" != -p=1 ] ||
+  if [ "$#" -ne 8 ] || [ "$1" != test ] || [ "$2" != -p=1 ] ||
      [ "$3" != -race ] || [ "$4" != -count=1 ] || [ "$5" != -timeout=5m ] ||
-     [ "$6" != ./model ] || [ "$7" != ./taskworker/work ] || [ "$8" != -run ] ||
-     [ "$9" != '^(TestRedisAdmission.*|TestAsyncDebit.*|TestTransferDebitTaskPartitionsAndBoundedContinuation|TestSettlementParticipantReadsDoNotHoldSharedGrant|TestRedisSettlementCompletesWithSharedFinancialRowsHeld|TestContractCreationSameNetworkLargeNContentionFree|TestContractSettlementSameNetworkLargeNContentionFree|TestPrivateProviderCreationDoesNotQueueOnSharedFinancialRows)$' ] ||
      [ "${WARP_TEST_ENV_FAIL_FAST:-}" != 1 ]; then
     printf 'unexpected admission invocation\n' >&2
     exit 86
   fi
+  case "$6" in
+    ./model) name=TestRedisAdmissionFixture ;;
+    ./taskworker/work) name=TestTransferDebitTaskPartitionsAndBoundedContinuation ;;
+    *) exit 86 ;;
+  esac
+  if [ "$7" = -list ]; then
+    [ "$8" = '^(TestRedisAdmission.*|TestAsyncDebit.*|TestTransferDebitTaskPartitionsAndBoundedContinuation|TestSettlementParticipantReadsDoNotHoldSharedGrant|TestRedisSettlementCompletesWithSharedFinancialRowsHeld|TestContractCreationSameNetworkLargeNContentionFree|TestContractSettlementSameNetworkLargeNContentionFree|TestPrivateProviderCreationDoesNotQueueOnSharedFinancialRows)$' ] || exit 86
+    printf '%s\nok synthetic-package 0.001s\n' "$name"
+    exit 0
+  fi
+  [ "$7" = -run ] && [ "$8" = "^${name}$" ] || exit 86
   printf 'test-runner-admission\n'
   exit "${TEST_SERVER_RUNNER_ADMISSION_STATUS:-0}"
 fi
@@ -624,6 +819,9 @@ fi
 exit "$test_status"
 `,
 		filepath.Join(binDir, "grep"): grepScript,
+		// the loopback Redis guard's listener census: lsof's columns, its
+		// header only with a listener, and its exit 1 when it lists nothing
+		filepath.Join(binDir, "lsof"): testServerRunnerLsofScript,
 	}
 	for path, content := range files {
 		if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
@@ -633,12 +831,166 @@ exit "$test_status"
 	return runnerPath, binDir, workspaceRoot
 }
 
-// Captures the exact first command independently of caller-supplied test flags.
-func testServerRunnerAdmissionInvocation() []string {
-	return []string{
-		"server", "1", "test", "-p=1", "-race", "-count=1", "-timeout=5m",
-		"./model", "./taskworker/work", "-run", testServerRunnerAdmissionPattern,
+// A synthetic lsof listing TEST_SERVER_RUNNER_LISTENERS, one listener a line.
+const testServerRunnerLsofScript = `#!/bin/sh
+[ -n "${TEST_SERVER_RUNNER_LISTENERS:-}" ] || exit 1
+printf 'COMMAND     PID   USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\n'
+printf '%s\n' "$TEST_SERVER_RUNNER_LISTENERS"
+`
+
+// One lsof line for a TCP listener of command on address.
+func testServerRunnerLsofListener(command string, address string) string {
+	return command + " 27230 brien    5u  IPv4 0x1a2b3c4d5e6f7081      0t0  TCP " + address + " (LISTEN)"
+}
+
+// The runner refuses to start while a loopback Redis port, 6379 to 6427 on a
+// loopback or wildcard address, is open outside Docker, before any test or
+// test-env.sh; Docker's listeners, other ports, other addresses and the
+// explicit opt-in pass, and the admission tests start.
+func TestServerTestScriptRefusesALoopbackRedisPortOutsideDocker(t *testing.T) {
+	for _, c := range []struct {
+		listeners []string
+		optIn     bool
+		refused   bool
+	}{
+		{refused: false},
+		{listeners: []string{testServerRunnerLsofListener("ssh", "127.0.0.1:6379")}, refused: true},
+		{listeners: []string{testServerRunnerLsofListener("ssh", "127.0.0.1:6427")}, refused: true},
+		{listeners: []string{testServerRunnerLsofListener("redis-ser", "*:6380")}, refused: true},
+		{listeners: []string{testServerRunnerLsofListener("socat", "[::1]:6390")}, refused: true},
+		{listeners: []string{testServerRunnerLsofListener("kubectl", "0.0.0.0:6400")}, refused: true},
+		{listeners: []string{testServerRunnerLsofListener("ssh", "127.0.0.1:6379")}, optIn: true, refused: false},
+		{listeners: []string{
+			testServerRunnerLsofListener("com.docke", "10.213.0.1:6379"),
+			testServerRunnerLsofListener("com.docke", "*:6379"),
+			testServerRunnerLsofListener("ssh", "127.0.0.1:5432"),
+			testServerRunnerLsofListener("ssh", "127.0.0.1:6432"),
+			testServerRunnerLsofListener("ssh", "127.0.0.1:6378"),
+			testServerRunnerLsofListener("ssh", "127.0.0.1:6428"),
+			testServerRunnerLsofListener("ssh", "192.0.2.10:6379"),
+		}, refused: false},
+		{listeners: []string{
+			testServerRunnerLsofListener("com.docke", "10.213.0.1:6379"),
+			testServerRunnerLsofListener("ssh", "127.0.0.1:6381"),
+		}, refused: true},
+	} {
+		runnerPath, binDir, workspaceRoot := writeTestServerRunnerFixture(t, "#!/bin/sh\nexit 87\n")
+		environment := map[string]string{
+			"PATH":                                binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"TEST_SERVER_RUNNER_ADMISSION_STATUS": "77",
+			"TEST_SERVER_RUNNER_LISTENERS":        strings.Join(c.listeners, "\n"),
+			"URNETWORK_NETWORK_TEST_LOCK_HELD":    "1",
+			"URNETWORK_ROOT":                      workspaceRoot,
+		}
+		if c.optIn {
+			environment["URNETWORK_TEST_LOOPBACK_REDIS_OK"] = "1"
+		}
+		cmd := exec.Command("bash", runnerPath)
+		cmd.Env = testCommandEnvironment(environment)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		_, err := cmd.Output()
+		var exitErr *exec.ExitError
+		_, invocationsErr := os.Stat(filepath.Join(workspaceRoot, "go-invocations"))
+		if c.refused {
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 75 || !strings.Contains(stderr.String(), "refusing to start") {
+				t.Errorf("listeners %q: runner = %v, %q; want a refusal with exit 75", c.listeners, err, stderr.String())
+			}
+			if !errors.Is(invocationsErr, os.ErrNotExist) {
+				t.Errorf("listeners %q: a refused run invoked go", c.listeners)
+			}
+			continue
+		}
+		// the guard passed, so the first admission test ran and its status ended the run
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 77 || strings.Contains(stderr.String(), "refusing to start") {
+			t.Errorf("listeners %q, opt-in %t: runner = %v, %q; want the admission tests' exit 77", c.listeners, c.optIn, err, stderr.String())
+		}
+		if invocationsErr != nil {
+			t.Errorf("listeners %q, opt-in %t: the admission tests never ran: %v", c.listeners, c.optIn, invocationsErr)
+		}
 	}
+}
+
+// Without lsof the guard reads ss's listeners, and with neither it refuses to
+// start rather than run unchecked.
+func TestServerTestScriptChecksLoopbackRedisPortsWithSsOrRefuses(t *testing.T) {
+	restrictedPath := []string{"/usr/bin", "/bin"}
+	for _, directory := range restrictedPath {
+		for _, tool := range []string{"lsof", "ss"} {
+			if _, err := os.Stat(filepath.Join(directory, tool)); err == nil {
+				t.Skipf("%s/%s is on the restricted PATH, so the fallbacks can't be isolated here", directory, tool)
+			}
+		}
+	}
+	for _, c := range []struct {
+		ssOutput string
+		status   int
+	}{
+		{ssOutput: "LISTEN 0 128 127.0.0.1:6379 0.0.0.0:* users:((\"ssh\",pid=27230,fd=5))", status: 75},
+		{ssOutput: "LISTEN 0 128 [::]:6385 [::]:*", status: 75},
+		{ssOutput: "LISTEN 0 4096 10.213.0.1:6379 0.0.0.0:* users:((\"docker-proxy\",pid=2,fd=4))\nLISTEN 0 4096 0.0.0.0:6379 0.0.0.0:* users:((\"docker-proxy\",pid=3,fd=4))", status: 77},
+		{ssOutput: "", status: 77},
+	} {
+		runnerPath, binDir, workspaceRoot := writeTestServerRunnerFixture(t, "#!/bin/sh\nexit 87\n")
+		if err := os.Remove(filepath.Join(binDir, "lsof")); err != nil {
+			t.Fatal(err)
+		}
+		ssScript := "#!/bin/sh\nprintf '%s\\n' \"$TEST_SERVER_RUNNER_SS_OUTPUT\"\n"
+		if err := os.WriteFile(filepath.Join(binDir, "ss"), []byte(ssScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", runnerPath)
+		cmd.Env = testCommandEnvironment(map[string]string{
+			"PATH":                                strings.Join(append([]string{binDir}, restrictedPath...), string(os.PathListSeparator)),
+			"TEST_SERVER_RUNNER_ADMISSION_STATUS": "77",
+			"TEST_SERVER_RUNNER_SS_OUTPUT":        c.ssOutput,
+			"URNETWORK_NETWORK_TEST_LOCK_HELD":    "1",
+			"URNETWORK_ROOT":                      workspaceRoot,
+		})
+		output, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != c.status {
+			t.Errorf("ss listing %q: runner = %v, %q; want exit %d", c.ssOutput, err, output, c.status)
+		}
+	}
+
+	runnerPath, binDir, workspaceRoot := writeTestServerRunnerFixture(t, "#!/bin/sh\nexit 87\n")
+	if err := os.Remove(filepath.Join(binDir, "lsof")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", runnerPath)
+	cmd.Env = testCommandEnvironment(map[string]string{
+		"PATH":                             strings.Join(append([]string{binDir}, restrictedPath...), string(os.PathListSeparator)),
+		"URNETWORK_NETWORK_TEST_LOCK_HELD": "1",
+		"URNETWORK_ROOT":                   workspaceRoot,
+	})
+	output, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 69 || !strings.Contains(string(output), "neither lsof nor ss") {
+		t.Errorf("without lsof or ss: runner = %v, %q; want a refusal with exit 69", err, output)
+	}
+	if _, err := os.Stat(filepath.Join(workspaceRoot, "go-invocations")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("an unchecked run invoked go")
+	}
+}
+
+// Pins discovery and exact-case execution independently of caller test flags.
+func testServerRunnerAdmissionInvocations() [][]string {
+	var invocations [][]string
+	for _, test := range []struct {
+		packagePath string
+		name        string
+	}{
+		{packagePath: "./model", name: "TestRedisAdmissionFixture"},
+		{packagePath: "./taskworker/work", name: "TestTransferDebitTaskPartitionsAndBoundedContinuation"},
+	} {
+		prefix := []string{"server", "1", "test", "-p=1", "-race", "-count=1", "-timeout=5m", test.packagePath}
+		invocations = append(invocations,
+			append(append([]string{}, prefix...), "-list", testServerRunnerAdmissionPattern),
+			append(append([]string{}, prefix...), "-run", "^"+test.name+"$"),
+		)
+	}
+	return invocations
 }
 
 // Checks every command in order, including argument boundaries and fail-fast scope.
@@ -688,7 +1040,7 @@ exec "$TEST_SERVER_RUNNER_CAT"`
 	if err != nil {
 		t.Fatal(err)
 	}
-	callerArgs := []string{"-run", "^Test selected fixture$", "-count=2", "-short"}
+	callerArgs := []string{"-run", "^Test selected fixture$", "-count=2", "-short", "-race=false"}
 	cmd := exec.Command("bash", append([]string{runnerPath}, callerArgs...)...)
 	cmd.Env = testCommandEnvironment(map[string]string{
 		"WARP_TEST_ENV_FAIL_FAST":             "0",
@@ -714,15 +1066,21 @@ exec "$TEST_SERVER_RUNNER_CAT"`
 			t.Fatalf("binary runner signature %q count = %d; want 4", signature, count)
 		}
 	}
-	requireTestServerRunnerInvocations(t, workspaceRoot, [][]string{
-		testServerRunnerAdmissionInvocation(),
+	requireTestServerRunnerInvocations(t, workspaceRoot, append(testServerRunnerAdmissionInvocations(), [][]string{
 		append([]string{"server/proxy", "0", "test", "-timeout", "30m", "-v"}, callerArgs...),
 		append([]string{"server/connect/perfvar", "0", "test", "-timeout", "0", "-p=1", "-parallel=1", "-v"}, callerArgs...),
 		append([]string{"server/connect/perfvar", "0", "test", "-timeout", "30m", "-p=1", "-parallel=1", "-short", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
 		append([]string{"server/fixture", "0", "test", "-timeout", "0", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
-	})
-	if count := bytes.Count(output, []byte("test-runner-admission\n")); count != 1 {
-		t.Fatalf("admission completion count = %d; want 1", count)
+	}...))
+	selection, err := os.ReadFile(filepath.Join(workspaceRoot, "selector-invocation"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Join(append(append([]string{"-race"}, callerArgs...), ""), "\x00"); string(selection) != want {
+		t.Fatalf("canonical discovery arguments = %q; want %q", selection, want)
+	}
+	if count := bytes.Count(output, []byte("test-runner-admission\n")); count != 2 {
+		t.Fatalf("admission completion count = %d; want 2", count)
 	}
 	if bytes.Contains(output, []byte("--- FAIL")) || bytes.Contains(output, []byte("[flaky]")) {
 		t.Fatal("captured binary fixture leaked a synthetic failure signature")
@@ -766,10 +1124,9 @@ func TestServerTestScriptReportsSignaledOutputFilter(t *testing.T) {
 	if !ok || exitErr.ExitCode() != 143 {
 		t.Fatalf("runner filter failure = %v, %q; want exit 143", err, output)
 	}
-	requireTestServerRunnerInvocations(t, workspaceRoot, [][]string{
-		testServerRunnerAdmissionInvocation(),
+	requireTestServerRunnerInvocations(t, workspaceRoot, append(testServerRunnerAdmissionInvocations(), [][]string{
 		{"server/proxy", "0", "test", "-timeout", "30m", "-v"},
-	})
+	}...))
 	upstreamStatusBytes, readErr := os.ReadFile(upstreamStatusPath)
 	if readErr != nil {
 		t.Fatal(readErr)
@@ -812,7 +1169,7 @@ func TestServerTestScriptPropagatesAdmissionFailure(t *testing.T) {
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != status {
 			t.Fatalf("admission status %d: runner = %v, %q", status, err, output)
 		}
-		requireTestServerRunnerInvocations(t, workspaceRoot, [][]string{testServerRunnerAdmissionInvocation()})
+		requireTestServerRunnerInvocations(t, workspaceRoot, testServerRunnerAdmissionInvocations()[:2])
 		for _, path := range []string{upstreamStatusPath, filepath.Join(workspaceRoot, "filter-invocations")} {
 			if record, err := os.ReadFile(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("admission status %d ran a later child: record=%q err=%v", status, record, err)
@@ -865,10 +1222,9 @@ func TestServerTestScriptPreservesUpstreamFailure(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 70 {
 		t.Fatalf("runner upstream failure = %v, %q; want exit 70", err, output)
 	}
-	requireTestServerRunnerInvocations(t, workspaceRoot, [][]string{
-		testServerRunnerAdmissionInvocation(),
+	requireTestServerRunnerInvocations(t, workspaceRoot, append(testServerRunnerAdmissionInvocations(), [][]string{
 		{"server/proxy", "0", "test", "-timeout", "30m", "-v"},
-	})
+	}...))
 	upstreamStatusBytes, err := os.ReadFile(upstreamStatusPath)
 	if err != nil {
 		t.Fatal(err)
@@ -876,10 +1232,122 @@ func TestServerTestScriptPreservesUpstreamFailure(t *testing.T) {
 	if string(upstreamStatusBytes) != "70\n" {
 		t.Fatalf("upstream status = %q; want 70", upstreamStatusBytes)
 	}
-	if bytes.Count(output, []byte("test-runner-admission\n")) != 1 ||
+	if bytes.Count(output, []byte("test-runner-admission\n")) != 2 ||
 		bytes.Count(output, []byte("test-runner-upstream-failure\n")) != 1 ||
 		bytes.Contains(output, []byte("test output filter failed")) {
 		t.Fatalf("successful filter masked the upstream boundary: %q", output)
+	}
+}
+
+// The six public native-fee roots build the sn release gate's exports
+// themselves when none of the gate's variables is set, but their verifier runs
+// only on Linux. So the runner always runs them on Linux, and on any other host
+// leaves out exactly those six, from ./model and ./controller alone, only when
+// none of the variables is set, and says so; any one of them set, even empty,
+// runs them exactly as the caller asked.
+func TestServerTestScriptLeavesNativeFeePublicRootsOutOnlyOffLinuxWithoutGateExports(t *testing.T) {
+	if os.Getenv(testServerRunnerChildMode) == "native-fee-skip" {
+		os.Exit(0)
+	}
+
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catPath, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateVariables := []string{
+		"URNETWORK_NATIVE_FEE_SETTLEMENT_FIXTURE_DIRECTORY",
+		"URNETWORK_NATIVE_FEE_SETTLEMENT_VERIFIER",
+		"URNETWORK_NATIVE_FEE_SETTLEMENT_VERIFIER_SHA256",
+	}
+	// The six roots by exact name: the controller's other public-named test is a
+	// pure unit test and always runs.
+	skips := map[string][]string{
+		"server/model":      {"-skip", "^TestStNativeFeeSettlementPublic(OwnedProofRetainsAllOriginals|MissingRefundKeepsFullCeiling|ProofRecoversLostSignerResult|FractionalConflictRevokesCredit)$"},
+		"server/controller": {"-skip", "^TestNativeFeeControllerPublic(ProofSettlesWithoutSignerConfiguration|UnknownRefundKeepsOriginalCeiling)$"},
+	}
+	callerArgs := []string{"-run", "^Test selected fixture$", "-short"}
+	packageInvocation := func(directory string, skip bool) []string {
+		invocation := []string{directory, "0", "test", "-timeout", "0", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}
+		if skip {
+			invocation = append(invocation, skips[directory]...)
+		}
+		return append(invocation, callerArgs...)
+	}
+	allGateVariables := map[string]string{gateVariables[0]: "/synthetic/native-fee", gateVariables[1]: "/synthetic/native-fee-verifier/mainnet.test", gateVariables[2]: "sha256:synthetic"}
+	for _, test := range []struct {
+		name  string
+		host  string
+		set   map[string]string
+		leave bool
+	}{
+		{"linux_no_gate_variable", "Linux", nil, false},
+		{"linux_all_gate_variables", "Linux", allGateVariables, false},
+		{"darwin_no_gate_variable", "Darwin", nil, true},
+		{"darwin_fixture_directory", "Darwin", map[string]string{gateVariables[0]: "/synthetic/native-fee"}, false},
+		{"darwin_verifier", "Darwin", map[string]string{gateVariables[1]: "/synthetic/native-fee-verifier/mainnet.test"}, false},
+		{"darwin_empty_verifier_sha256", "Darwin", map[string]string{gateVariables[2]: ""}, false},
+		{"darwin_all_gate_variables", "Darwin", allGateVariables, false},
+		{"freebsd_no_gate_variable", "FreeBSD", nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runnerPath, binDir, workspaceRoot := writeTestServerRunnerFixture(t, "#!/bin/sh\nexec \"$TEST_SERVER_RUNNER_CAT\"\n")
+			serverDir := filepath.Join(workspaceRoot, "server")
+			for _, directory := range []string{"model", "controller"} {
+				if err := os.MkdirAll(filepath.Join(serverDir, directory), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			selector := "#!/usr/bin/env bash\nprintf './proxy\\n./connect/perfvar\\n./fixture\\n./model\\n./controller\\n'\n"
+			if err := os.WriteFile(filepath.Join(serverDir, "test-dirs.sh"), []byte(selector), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			uname := "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = -s ] || exit 88\nprintf '%s\\n' \"$TEST_SERVER_RUNNER_UNAME\"\n"
+			if err := os.WriteFile(filepath.Join(binDir, "uname"), []byte(uname), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			overrides := map[string]string{
+				"PATH":                                binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"TEST_SERVER_RUNNER_BINARY":           testBinary,
+				"TEST_SERVER_RUNNER_CAT":              catPath,
+				"TEST_SERVER_RUNNER_TEST_NAME":        "TestServerTestScriptLeavesNativeFeePublicRootsOutOnlyOffLinuxWithoutGateExports",
+				"TEST_SERVER_RUNNER_ADMISSION_STATUS": "0",
+				"TEST_SERVER_RUNNER_UNAME":            test.host,
+				"URNETWORK_NETWORK_TEST_LOCK_HELD":    "1",
+				"URNETWORK_ROOT":                      workspaceRoot,
+				"WARP_TEST_ENV_FAIL_FAST":             "0",
+				testServerRunnerChildMode:             "native-fee-skip",
+			}
+			unset := []string{"TEST_SERVER_RUNNER_UPSTREAM_STATUS"}
+			for _, name := range gateVariables {
+				if value, ok := test.set[name]; ok {
+					overrides[name] = value
+				} else {
+					unset = append(unset, name)
+				}
+			}
+			cmd := exec.Command("bash", append([]string{runnerPath}, callerArgs...)...)
+			cmd.Env = testCommandEnvironment(overrides, unset...)
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("runner failed: %v\n%s", err, output)
+			}
+			requireTestServerRunnerInvocations(t, workspaceRoot, append(testServerRunnerAdmissionInvocations(), [][]string{
+				append([]string{"server/proxy", "0", "test", "-timeout", "30m", "-v"}, callerArgs...),
+				append([]string{"server/connect/perfvar", "0", "test", "-timeout", "0", "-p=1", "-parallel=1", "-v"}, callerArgs...),
+				append([]string{"server/connect/perfvar", "0", "test", "-timeout", "30m", "-p=1", "-parallel=1", "-short", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
+				packageInvocation("server/fixture", false),
+				packageInvocation("server/model", test.leave),
+				packageInvocation("server/controller", test.leave),
+			}...))
+			notice := "test.sh: the six public native-fee roots are left out of ./model and ./controller: their sn verifier runs only on Linux, and this host is " + test.host + "\n"
+			if count, want := strings.Count(string(output), notice), map[bool]int{false: 0, true: 1}[test.leave]; count != want {
+				t.Fatalf("notice count = %d; want %d\n%s", count, want, output)
+			}
+		})
 	}
 }
 

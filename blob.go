@@ -91,7 +91,8 @@ type BlobUsage = operator.BlobUsage
 type BlobProtection = operator.BlobProtection
 
 // BlobLifecycleRule expires (deletes) objects whose key starts with KeyPrefix once they are older than
-// TTL (see stats.RegisterStreamTTL).
+// TTL (see stats.RegisterStreamTTL), and with a positive NoncurrentTTL the noncurrent versions an expiry
+// leaves on a versioned bucket.
 type BlobLifecycleRule = operator.BlobLifecycleRule
 
 // localReapInterval is how often the local backend scans for expired objects.
@@ -892,12 +893,17 @@ func (self *minioBlobStore) SetLifecycle(ctx context.Context, rules []BlobLifecy
 			days = 1
 		}
 		id := blobLifecycleRuleIdPrefix + strings.ReplaceAll(strings.Trim(rule.KeyPrefix, "/"), "/", "-")
-		owned = append(owned, lifecycle.Rule{
+		ownedRule := lifecycle.Rule{
 			ID:         id,
 			Status:     "Enabled",
 			RuleFilter: lifecycle.Filter{Prefix: rule.KeyPrefix},
 			Expiration: lifecycle.Expiration{Days: lifecycle.ExpirationDays(days)},
-		})
+		}
+		if 0 < rule.NoncurrentTTL {
+			noncurrentDays := max(1, int(math.Ceil(rule.NoncurrentTTL.Hours()/24)))
+			ownedRule.NoncurrentVersionExpiration = lifecycle.NoncurrentVersionExpiration{NoncurrentDays: lifecycle.ExpirationDays(noncurrentDays)}
+		}
+		owned = append(owned, ownedRule)
 	}
 	if len(owned) == 0 {
 		return nil

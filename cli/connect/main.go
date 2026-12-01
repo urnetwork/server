@@ -59,6 +59,9 @@ Options:
 	if privateHeapTarget == "config" {
 		privateHeapTarget = ""
 	}
+	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
+	// single port on the rest (server db_pgbouncer_path_rollout.go)
+	server.SetServicePgBouncerPath("connect")
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 	// the process's Env, operator's global one (QD-1027), set before anything
@@ -75,7 +78,8 @@ Options:
 	// all runs the exchange beside api and taskworker and installs the same
 	// parts (controller/connect_exchange_install.go)
 	defer controller.InstallConnectExchange(ctx, host)()
-	if err := connectserver.Run(ctx, connectserver.RunOptions{Port: port, MemoryOwnerLedger: memoryOwnerLedger, PrivateHeapProfileTarget: privateHeapTarget}); err != nil {
+	// the loopback pprof listener, off with CONNECT_PPROF=0 (connect/pprof_listener.go)
+	if err := connectserver.Run(ctx, connectserver.RunOptions{Port: port, MemoryOwnerLedger: memoryOwnerLedger, PrivateHeapProfileTarget: privateHeapTarget, LoopbackPprof: true}); err != nil {
 		panic(err)
 	}
 }

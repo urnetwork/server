@@ -7,10 +7,47 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/urnetwork/server"
 )
+
+// A completed balance may use the page's last instant. No subsequent key can
+// be read with that expired checkout budget, even when the balance was busy.
+func TestAsyncDebitPageSkipsLookupAfterCompletedBalanceExpiresBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, busy := range []bool{false, true} {
+			ctx := t.Context()
+			bounded, cancel := context.WithTimeoutCause(ctx, 15*time.Second, errTransferDebitPageDeadline)
+			first := server.NewId()
+			lookups := 0
+			applied, busyCount := 1, 0
+			if busy {
+				applied, busyCount = 0, 1
+			}
+			result, err := flushTransferDebitPage(ctx, bounded, 0, nil, 64, transferDebitPageOperations{
+				nextBalance: func(pageCtx context.Context, _ int, _ *server.Id) *server.Id {
+					lookups++
+					if pageCtx.Err() != nil {
+						panic(errors.Join(server.DbContextDoneError, pageCtx.Err(), pageCtx.Err()))
+					}
+					return &first
+				},
+				flushBalance: func(pageCtx context.Context, _ server.Id) (int, int, bool, error) {
+					<-pageCtx.Done()
+					return applied, applied, busy, nil
+				},
+			})
+			cancel()
+			if err != nil || lookups != 1 || result.LastBalanceId == nil || *result.LastBalanceId != first ||
+				result.Balances != 1 || result.Applied != applied || result.Released != applied ||
+				result.Busy != busyCount || result.Failed != 0 || !result.More {
+				t.Fatalf("busy=%t: expired page made %d lookups, result=%+v err=%v", busy, lookups, result, err)
+			}
+		}
+	})
+}
 
 // Both pgx's wrapped deadline and the pool's retained cancellation graph must
 // yield the completed prefix when only the worker's page budget expired.
@@ -98,12 +135,15 @@ func TestAsyncDebitPageDeadlineKeepsForeignFailures(t *testing.T) {
 		progress     bool
 		pageCause    error
 		cancelParent bool
+		stopInFlush  bool
 		lookupErr    error
 	}{
 		{name: "no_progress", pageCause: errTransferDebitPageDeadline, lookupErr: server.DbContextDoneError},
 		{name: "parent_cancel", progress: true, cancelParent: true, lookupErr: server.DbContextDoneError},
 		{name: "parent_and_page_cancel", progress: true, pageCause: errTransferDebitPageDeadline, cancelParent: true, lookupErr: server.DbContextDoneError},
 		{name: "foreign_budget", progress: true, pageCause: foreignBudget, lookupErr: context.DeadlineExceeded},
+		{name: "foreign_budget_before_lookup", progress: true, pageCause: foreignBudget, stopInFlush: true, lookupErr: context.DeadlineExceeded},
+		{name: "parent_and_page_stopped_before_lookup", progress: true, pageCause: errTransferDebitPageDeadline, cancelParent: true, stopInFlush: true, lookupErr: server.DbContextDoneError},
 		{name: "unexpected_query", progress: true, lookupErr: unrelated},
 		{name: "unexpected_after_deadline", progress: true, pageCause: errTransferDebitPageDeadline, lookupErr: unrelated},
 		{name: "mixed_error", progress: true, pageCause: errTransferDebitPageDeadline, lookupErr: errors.Join(context.DeadlineExceeded, unrelated)},
@@ -118,6 +158,14 @@ func TestAsyncDebitPageDeadlineKeepsForeignFailures(t *testing.T) {
 		bounded, expire := context.WithCancelCause(ctx)
 		first, prior := server.NewId(), server.NewId()
 		lookups := 0
+		stop := func() {
+			if c.pageCause != nil {
+				expire(c.pageCause)
+			}
+			if c.cancelParent {
+				cancelParent()
+			}
+		}
 		result, err := flushTransferDebitPage(ctx, bounded, 0, &prior, 64, transferDebitPageOperations{
 			nextBalance: func(_ context.Context, _ int, after *server.Id) *server.Id {
 				lookups++
@@ -127,15 +175,17 @@ func TestAsyncDebitPageDeadlineKeepsForeignFailures(t *testing.T) {
 					}
 					return &first
 				}
-				if c.pageCause != nil {
-					expire(c.pageCause)
-				}
-				if c.cancelParent {
-					cancelParent()
+				if !c.stopInFlush {
+					stop()
 				}
 				panic(c.lookupErr)
 			},
-			flushBalance: func(context.Context, server.Id) (int, int, bool, error) { return 1, 1, false, nil },
+			flushBalance: func(context.Context, server.Id) (int, int, bool, error) {
+				if c.stopInFlush {
+					stop()
+				}
+				return 1, 1, false, nil
+			},
 		})
 		expire(nil)
 		cancelParent()
@@ -279,7 +329,7 @@ func newTransferDebitPageScript(t testing.TB, batches ...[]transferDebitPageBatc
 // A hot balance drains its full batches in one page until a partial batch,
 // then the page continues to the next balance with the summed accounting.
 func TestAsyncDebitPageRepeatsFullBatchesForOneBalance(t *testing.T) {
-	full := transferDebitPageBatch{released: transferDebitBatchSize}
+	full := transferDebitPageBatch{released: defaultTransferDebitFlushSettings().BatchSize}
 	script := newTransferDebitPageScript(t,
 		[]transferDebitPageBatch{full, full, full, {released: 100}},
 		[]transferDebitPageBatch{{released: 7}},
@@ -289,7 +339,7 @@ func TestAsyncDebitPageRepeatsFullBatchesForOneBalance(t *testing.T) {
 	result, err := flushTransferDebitPage(t.Context(), bounded, 0, nil, 64, script.operations())
 	hot, next := script.order[0], script.order[1]
 	if err != nil || script.flushes[hot] != 4 || script.flushes[next] != 1 || result.Balances != 2 ||
-		result.Released != 3*transferDebitBatchSize+107 || result.Applied != result.Released ||
+		result.Released != 3*defaultTransferDebitFlushSettings().BatchSize+107 || result.Applied != result.Released ||
 		result.Failed != 0 || result.More || result.LastBalanceId != nil {
 		t.Fatalf("hot balance did not drain its full batches in one page: result=%+v flushes=%v err=%v", result, script.flushes, err)
 	}
@@ -299,15 +349,15 @@ func TestAsyncDebitPageRepeatsFullBatchesForOneBalance(t *testing.T) {
 // still asks the task to continue at once.
 func TestAsyncDebitPageCapsRepeatedBatchesPerBalance(t *testing.T) {
 	script := newTransferDebitPageScript(t,
-		[]transferDebitPageBatch{{released: transferDebitBatchSize}},
+		[]transferDebitPageBatch{{released: defaultTransferDebitFlushSettings().BatchSize}},
 		[]transferDebitPageBatch{{released: 9}},
 	)
 	bounded, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	result, err := flushTransferDebitPage(t.Context(), bounded, 0, nil, 64, script.operations())
 	hot, next := script.order[0], script.order[1]
-	if err != nil || script.flushes[hot] != transferDebitBatchesPerBalance || script.flushes[next] != 1 ||
-		result.Released != transferDebitBatchesPerBalance*transferDebitBatchSize+9 || !result.More || result.Balances != 2 {
+	if err != nil || script.flushes[hot] != defaultTransferDebitFlushSettings().BatchesPerVisit || script.flushes[next] != 1 ||
+		result.Released != defaultTransferDebitFlushSettings().BatchesPerVisit*defaultTransferDebitFlushSettings().BatchSize+9 || !result.More || result.Balances != 2 {
 		t.Fatalf("repeated batches were not capped per balance: result=%+v flushes=%v err=%v", result, script.flushes, err)
 	}
 }
@@ -315,23 +365,75 @@ func TestAsyncDebitPageCapsRepeatedBatchesPerBalance(t *testing.T) {
 // Within the margin of the page deadline a full batch is not repeated, and
 // the task is still asked to continue.
 func TestAsyncDebitPageStopsRepeatingNearDeadline(t *testing.T) {
-	script := newTransferDebitPageScript(t, []transferDebitPageBatch{{released: transferDebitBatchSize}})
-	bounded, cancel := context.WithTimeout(t.Context(), transferDebitRepeatMargin/2)
+	script := newTransferDebitPageScript(t, []transferDebitPageBatch{{released: defaultTransferDebitFlushSettings().BatchSize}})
+	bounded, cancel := context.WithTimeout(t.Context(), defaultTransferDebitFlushSettings().BatchMargin/2)
 	defer cancel()
 	result, err := flushTransferDebitPage(t.Context(), bounded, 0, nil, 64, script.operations())
-	if err != nil || script.flushes[script.order[0]] != 1 || result.Released != transferDebitBatchSize || !result.More {
+	if err != nil || script.flushes[script.order[0]] != 1 || result.Released != defaultTransferDebitFlushSettings().BatchSize || !result.More {
 		t.Fatalf("a full batch repeated inside the deadline margin: result=%+v flushes=%v err=%v", result, script.flushes, err)
 	}
+}
+
+// A hot grant's visit that leaves the page less than one batch's margin ends
+// the page. On 2026-11-28 the page went on into the next balances, and one of
+// them met the page's deadline in its owner admission or its Redis release:
+// it failed with "context deadline exceeded", which ended the page with a
+// failure, delayed its successor and left that balance (and, after a release
+// failure, its reservations) for the next traversal. The page now starts no
+// balance it cannot finish and hands its cursor back with More, so the
+// successor runs at once. The clock is synctest's.
+func TestAsyncDebitPageStartsNoBalanceWithinTheBatchMargin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		bounded, cancel := context.WithTimeoutCause(ctx, 15*time.Second, errTransferDebitPageDeadline)
+		defer cancel()
+		full := defaultTransferDebitFlushSettings().BatchSize
+		hot, cold := server.NewId(), server.NewId()
+		lookups := 0
+		flushes := map[server.Id]int{}
+		var coldLeft time.Duration
+		result, err := flushTransferDebitPage(ctx, bounded, 0, nil, 64, transferDebitPageOperations{
+			nextBalance: func(_ context.Context, _ int, after *server.Id) *server.Id {
+				lookups++
+				switch {
+				case after == nil:
+					return &hot
+				case *after == hot:
+					return &cold
+				}
+				return nil
+			},
+			flushBalance: func(pageCtx context.Context, id server.Id) (int, int, bool, error) {
+				flushes[id]++
+				if id == cold {
+					deadline, _ := pageCtx.Deadline()
+					coldLeft = time.Until(deadline)
+					return 1, 1, false, nil
+				}
+				// Each full batch of the hot grant takes 3 s of the page: four
+				// start with at least the margin left, and leave 3 s.
+				time.Sleep(3 * time.Second)
+				return full, full, false, nil
+			},
+		})
+		if flushes[cold] != 0 {
+			t.Fatalf("the page started a balance with %s of its deadline left: result=%+v err=%v", coldLeft, result, err)
+		}
+		if err != nil || lookups != 1 || flushes[hot] != 4 || result.Balances != 1 || result.Applied != 4*full ||
+			result.Released != 4*full || result.Failed != 0 || !result.More || result.LastBalanceId == nil || *result.LastBalanceId != hot {
+			t.Fatalf("the spent page did not hand back its cursor: lookups=%d flushes=%v result=%+v err=%v", lookups, flushes, result, err)
+		}
+	})
 }
 
 // A busy batch is never repeated. A repeated batch that fails keeps the
 // earlier batches' accounting and stops the page at that balance's cursor.
 func TestAsyncDebitPageRepeatStopsOnBusyOrFailure(t *testing.T) {
-	full := transferDebitPageBatch{released: transferDebitBatchSize}
+	full := transferDebitPageBatch{released: defaultTransferDebitFlushSettings().BatchSize}
 	bounded, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
-	busy := newTransferDebitPageScript(t, []transferDebitPageBatch{{released: transferDebitBatchSize, busy: true}})
+	busy := newTransferDebitPageScript(t, []transferDebitPageBatch{{released: defaultTransferDebitFlushSettings().BatchSize, busy: true}})
 	result, err := flushTransferDebitPage(t.Context(), bounded, 0, nil, 64, busy.operations())
 	if err != nil || busy.flushes[busy.order[0]] != 1 || result.Busy != 1 {
 		t.Fatalf("a busy balance was flushed again: result=%+v flushes=%v err=%v", result, busy.flushes, err)
@@ -344,7 +446,7 @@ func TestAsyncDebitPageRepeatStopsOnBusyOrFailure(t *testing.T) {
 	result, err = flushTransferDebitPage(t.Context(), bounded, 0, nil, 64, failing.operations())
 	hot, next := failing.order[0], failing.order[1]
 	if err != nil || failing.flushes[hot] != 2 || failing.flushes[next] != 0 || result.Failed != 1 ||
-		result.Released != transferDebitBatchSize || result.LastBalanceId == nil || *result.LastBalanceId != hot {
+		result.Released != defaultTransferDebitFlushSettings().BatchSize || result.LastBalanceId == nil || *result.LastBalanceId != hot {
 		t.Fatalf("a failed repeat lost accounting or its cursor: result=%+v flushes=%v err=%v", result, failing.flushes, err)
 	}
 }

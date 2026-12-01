@@ -51,7 +51,6 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api"
-	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 )
 
@@ -127,7 +126,7 @@ func NewT3Api(ctx context.Context, net *sidecartest.Net, settings *T3SidecarSett
 	}
 	return &T3Api{
 		settings:            settings,
-		handler:             router.NewRouter(ctx, slices.Concat(api.Routes(), oauth.Routes())),
+		handler:             router.NewRouter(ctx, api.Routes()),
 		capture:             net.Capture(),
 		secrets:             map[string]bool{},
 		clientIdTokens:      map[server.Id]string{},

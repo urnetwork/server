@@ -11,6 +11,7 @@ package monitor
 import (
 	"context"
 	"io"
+	"net/netip"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -44,6 +45,11 @@ type probeRunner interface {
 	tlsCertificates(ctx context.Context, network, address, serverName string) (TLSCertificateObservation, error)
 	dnsAuthoritative(ctx context.Context, zone, hostname string, recordType DNSRecordType) (DNSAuthoritativeObservation, error)
 	dnsRecursive(ctx context.Context, hostname string, recordType DNSRecordType) (DNSResponseObservation, error)
+	dnsTxt(ctx context.Context, resolver, hostname string, clientSubnet netip.Prefix) (DNSResponseObservation, error)
+	dnsAddress(ctx context.Context, resolver, hostname string) (DNSResponseObservation, error)
+	dnsDohTxt(ctx context.Context, dohUrl, hostname string, maxBytes int, clientSubnet netip.Prefix) (int, []byte, error)
+	dnsNameservers(ctx context.Context, name string) ([]string, error)
+	dnsTxtAuthoritative(ctx context.Context, hostname string, servers []string, clientSubnet netip.Prefix) (DNSResponseObservation, error)
 	warpctl(ctx context.Context, args ...string) (string, error)
 	warpctlStream(ctx context.Context, diagnostics io.Writer, args ...string) (*exec.Cmd, io.ReadCloser, error)
 }
@@ -64,6 +70,10 @@ type finding struct {
 	class   string
 	target  string // host, host:port, table — the concrete thing the signal is about
 	frame   string // innermost app frame / query id / node ports, or ""
+
+	// One guarded inventory host that independently establishes this aggregate fault.
+	// It supplies no authority for a healthy aggregate under partial coverage.
+	scopeEvidenceHostName string
 
 	healthy bool
 	// sustain is how many consecutive failing ticks before a ticket opens
@@ -128,6 +138,7 @@ func healthyFinding(probeId, tier, class, target string) finding {
 // one layer of a composite probe is unreachable. Returning an error from the
 // whole probe would discard concrete findings already collected elsewhere.
 func cannotObserveFinding(target string, err error) finding {
+	err, archiveStage := splitBackupArchiveReadError(target, err)
 	errorClass := classifyObservationError(err)
 	return finding{
 		probeId: "monitor/visibility", tier: tierWarn,
@@ -135,7 +146,7 @@ func cannotObserveFinding(target string, err error) finding {
 		symptom:   "The monitor could not complete an observation for " + target + " (error_class=" + errorClass + ")",
 		mechanism: "The source command, parser, or network path failed, so this target's production state is unknown even if sibling checks completed.",
 		baseline:  "Every configured target returns a bounded, parseable observation at each signal cadence.",
-		observed:  observationFailureDetails(err, errorClass),
+		observed:  observationFailureDetails(err, errorClass) + archiveStage,
 		action:    observationFailureAction(err, errorClass, "Restore the observation path and rerun the named signal; also determine whether the unreachable target is the incident."),
 		verify:    "The same target returns a concrete healthy or broken observation on the next run.",
 		playbook:  "SIGNALS.md §1.7 and MONITOR.md §3.6",

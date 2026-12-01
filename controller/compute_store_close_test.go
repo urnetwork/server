@@ -172,7 +172,7 @@ func TestNetworkRemoveStopsComputeStoreSubscriptionsAsPros(t *testing.T) {
 	if err != nil || result == nil || result.Error != nil {
 		t.Fatalf("remove result=%+v err=%v, want success", result, err)
 	}
-	want := []string{"last-owner", "snapshot", "apple", "compute-stores", "compute-apple", "stripe", "play", "play", "compute-close", "remove", "product-updates"}
+	want := []string{"last-owner", "snapshot", "apple", "compute-stores", "compute-apple", "stripe", "play", "play", "compute-close", "remove"}
 	if !reflect.DeepEqual(fake.calls, want) {
 		t.Fatalf("steps = %v, want %v", fake.calls, want)
 	}

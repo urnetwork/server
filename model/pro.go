@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,11 @@ type proReferralYaml struct {
 	ReferredBonus    string `yaml:"referred_bonus"`
 	Period           string `yaml:"period"`
 	MaxReferrals     int    `yaml:"max_referrals"`
+	// the referral terms (ReferralTermsSettings); an absent key keeps its
+	// default
+	ClaimWindow      string `yaml:"claim_window"`
+	AppUseDailyBytes string `yaml:"app_use_daily_bytes"`
+	AppUseDays       *int   `yaml:"app_use_days"`
 }
 
 type proSeekerYaml struct {
@@ -58,8 +64,12 @@ type proSeekerYaml struct {
 }
 
 type proDataCodeSkuYaml struct {
+	Sku      string  `yaml:"sku"`
 	Data     string  `yaml:"data"`
 	PriceUsd float64 `yaml:"price_usd"`
+	// nil when the key is absent (a pro.yml written before rails); an empty
+	// list sells the sku nowhere
+	Rails []string `yaml:"rails"`
 }
 
 type proDataCodeYaml struct {
@@ -67,14 +77,24 @@ type proDataCodeYaml struct {
 	Skus     []proDataCodeSkuYaml `yaml:"skus"`
 }
 
+// the admitted SN25 validator data grant (ValidatorDataGrantSettings); an
+// absent key keeps its default
+type proValidatorGrantYaml struct {
+	Data     string `yaml:"data"`
+	Duration string `yaml:"duration"`
+}
+
 type proConfigYaml struct {
-	EnforceConcurrentClients bool            `yaml:"enforce_concurrent_clients"`
-	EnforceFeatures          bool            `yaml:"enforce_features"`
-	Free                     proTierYaml     `yaml:"free"`
-	Pro                      proTierYaml     `yaml:"pro"`
-	Referral                 proReferralYaml `yaml:"referral"`
-	Seeker                   proSeekerYaml   `yaml:"seeker"`
-	DataCode                 proDataCodeYaml `yaml:"data_code"`
+	EnforceConcurrentClients bool                  `yaml:"enforce_concurrent_clients"`
+	EnforceFeatures          bool                  `yaml:"enforce_features"`
+	EnforceSessionCap        bool                  `yaml:"enforce_session_cap"`
+	MaxSessions              int                   `yaml:"max_sessions"`
+	Free                     proTierYaml           `yaml:"free"`
+	Pro                      proTierYaml           `yaml:"pro"`
+	Referral                 proReferralYaml       `yaml:"referral"`
+	Seeker                   proSeekerYaml         `yaml:"seeker"`
+	DataCode                 proDataCodeYaml       `yaml:"data_code"`
+	ValidatorGrant           proValidatorGrantYaml `yaml:"validator_grant"`
 }
 
 // ----- parsed forms -----
@@ -95,9 +115,126 @@ type ProTier struct {
 	Sidecar ProSidecarLimits
 }
 
+// ProDataCodeSku is one data pack (pro.yml data_code.skus).
 type ProDataCodeSku struct {
+	// Sku is the item id every purchase path and client names the pack by
+	// ("data_1tib"). It always starts with DataCodeSkuPrefix.
+	Sku      string
 	Data     ByteCount
 	PriceUsd float64
+	// Rails are the purchase paths that sell the pack (DataRail*). Every
+	// other path refuses it.
+	Rails []string
+}
+
+// SoldOn reports whether the rail sells the pack.
+func (self *ProDataCodeSku) SoldOn(rail string) bool {
+	return self != nil && slices.Contains(self.Rails, rail)
+}
+
+// The purchase paths ("rails") a data pack is sold on: pro.yml
+// data_code.skus[].rails. Every path that sells data packs asks the pack's
+// rails before it quotes, so a pack is sold only where pro.yml says, never
+// because a path happens not to check. The App Store and Google Play sell UR
+// Pro only, never a data pack, so they are not a rail.
+const (
+	// Stripe card checkout: POST /stripe/create-checkout-session (signed in)
+	// and POST /pay/data/checkout
+	DataRailCard = "card"
+	// the crypto invoice rail, every coin (POST /pay/crypto/*, POST
+	// /pay/data/crypto-intent), and USDC by Solana Pay (POST
+	// /pay/data/solana-intent)
+	DataRailCrypto = "crypto"
+	// GET /x402/skus and POST /x402/purchase
+	DataRailX402 = "x402"
+	// Pay with Gamma: its terms, its intents and the automatic top-up item
+	DataRailGamma = "gamma"
+)
+
+// DataRails are every rail, in the order a refusal names them.
+var DataRails = []string{DataRailCard, DataRailCrypto, DataRailX402, DataRailGamma}
+
+// DataCodeSkuPrefix starts every data pack's item id. A plan's id ("monthly",
+// "yearly", "yearly_onboarding") never does, so a path that credits what was
+// sold tells a pack from a plan by its id alone, even once pro.yml drops the
+// pack: an unknown pack is refused, never credited as a plan.
+const DataCodeSkuPrefix = "data_"
+
+// legacyDataCodeSkuIds name the packs of a pro.yml written before skus had
+// ids and rails, by their amount: the item ids every purchase path knew them
+// by. They were sold on every rail (legacyDataCodeRails). So a server that
+// reads such a pro.yml, during a deploy that brings the server before the
+// config, sells exactly what it sold before.
+var legacyDataCodeSkuIds = map[ByteCount]string{
+	1 * Tib:  "data_1tib",
+	10 * Tib: "data_10tib",
+}
+
+var legacyDataCodeRails = []string{DataRailCard, DataRailCrypto, DataRailX402, DataRailGamma}
+
+// normalizeDataCodeSku applies the pack rules to one sku as pro.yml (or a
+// test) wrote it. ok = false leaves it out: it is sold nowhere.
+//
+//   - With a sku id: the id must start with DataCodeSkuPrefix (panics
+//     otherwise), and the pack is sold on exactly the rails it lists. A rail
+//     this server does not know is dropped, loudly: a newer pro.yml may name a
+//     rail an older server cannot sell on. No rails: sold nowhere.
+//   - Without a sku id (a pro.yml from before ids and rails): a 1 TiB or 10 TiB
+//     pack is data_1tib or data_10tib on every rail, as it was. Any other amount
+//     has no id, and is sold nowhere. A pack that lists rails must name its id
+//     (panics otherwise).
+func normalizeDataCodeSku(sku ProDataCodeSku) (ProDataCodeSku, bool) {
+	sku.Sku = strings.TrimSpace(sku.Sku)
+	if sku.Sku == "" {
+		if sku.Rails != nil {
+			panic(fmt.Errorf("pro.yml: a data_code sku of %s lists rails but has no sku id", ByteCountHumanReadable(sku.Data)))
+		}
+		skuId, ok := legacyDataCodeSkuIds[sku.Data]
+		if !ok {
+			glog.Errorf("[pro]pro.yml data_code sku of %s has no sku id; it is not sold\n", ByteCountHumanReadable(sku.Data))
+			return sku, false
+		}
+		sku.Sku = skuId
+		sku.Rails = slices.Clone(legacyDataCodeRails)
+		return sku, true
+	}
+	if !strings.HasPrefix(sku.Sku, DataCodeSkuPrefix) || len(sku.Sku) == len(DataCodeSkuPrefix) {
+		panic(fmt.Errorf("pro.yml: data_code sku id %q must start with %q", sku.Sku, DataCodeSkuPrefix))
+	}
+	rails := []string{}
+	for _, rail := range sku.Rails {
+		rail = strings.TrimSpace(rail)
+		switch {
+		case !slices.Contains(DataRails, rail):
+			glog.Errorf("[pro]pro.yml data_code sku %s names the unknown rail %q; it is not sold there\n", sku.Sku, rail)
+		case !slices.Contains(rails, rail):
+			rails = append(rails, rail)
+		}
+	}
+	if len(rails) == 0 {
+		glog.Errorf("[pro]pro.yml data_code sku %s names no rail it is sold on; it is not sold\n", sku.Sku)
+	}
+	sku.Rails = rails
+	return sku, true
+}
+
+// normalizeDataCodeSkus applies normalizeDataCodeSku to every sku, in order.
+// Two skus with one id panic: a price and an amount must never be ambiguous.
+func normalizeDataCodeSkus(skus []ProDataCodeSku) []ProDataCodeSku {
+	normalized := make([]ProDataCodeSku, 0, len(skus))
+	seen := map[string]bool{}
+	for _, sku := range skus {
+		sku, ok := normalizeDataCodeSku(sku)
+		if !ok {
+			continue
+		}
+		if seen[sku.Sku] {
+			panic(fmt.Errorf("pro.yml: duplicate data_code sku %q", sku.Sku))
+		}
+		seen[sku.Sku] = true
+		normalized = append(normalized, sku)
+	}
+	return normalized
 }
 
 // ProPriceTier is one regional price tier of the Pro subscription (pro.yml
@@ -184,6 +321,14 @@ type ProConfig struct {
 	// reads as unpaced: a spent network's reads are never refused.
 	EvsUnpaidReadRate ByteCount
 
+	// EnforceSessionCap gates the session cap (pro.yml enforce_session_cap):
+	// while false no session mint is refused at the live cap or the retained
+	// cap, and each mint that would have been is counted. MaxSessions is the
+	// live cap (pro.yml max_sessions); read it through SessionCapPolicy, which
+	// treats a value of zero or less as no cap.
+	EnforceSessionCap bool
+	MaxSessions       int
+
 	Free ProTier
 	Pro  ProTier
 
@@ -202,13 +347,25 @@ type ProConfig struct {
 	ReferredBonus  ByteCount
 	ReferralPeriod time.Duration
 	MaxReferrals   int
+	// when a new referral pays: once its referred network claims it by app use
+	// within the claim window (network_referral_terms.go)
+	ReferralTerms ReferralTermsSettings
 
 	// seekerDataMultiplier scales a Seeker/Saga holder's free + referral data grants;
 	// read it via SeekerDataMultiplier(), which defaults a missing/zero value to 1.
 	seekerDataMultiplier float64
 
 	DataCodeDuration time.Duration
-	DataCodeSkus     []ProDataCodeSku
+	// DataCodeSkus are the data packs in pro.yml order, each with its id and
+	// rails (normalizeDataCodeSku). Read them through DataCodeSku and
+	// DataCodeSkusOn.
+	DataCodeSkus []ProDataCodeSku
+
+	// the data an admitted SN25 validator's network gets when the validator
+	// mints its rate class (pro.yml validator_grant,
+	// validator_data_grant_model.go). Zero when pro.yml is absent, which grants
+	// nothing.
+	ValidatorDataGrant ValidatorDataGrantSettings
 }
 
 func mustParseByteCount(s string) ByteCount {
@@ -337,12 +494,15 @@ func loadProConfig() *ProConfig {
 
 	skus := make([]ProDataCodeSku, 0, len(y.DataCode.Skus))
 	for _, s := range y.DataCode.Skus {
-		skus = append(skus, ProDataCodeSku{Data: mustParseByteCount(s.Data), PriceUsd: s.PriceUsd})
+		skus = append(skus, ProDataCodeSku{Sku: s.Sku, Data: mustParseByteCount(s.Data), PriceUsd: s.PriceUsd, Rails: s.Rails})
 	}
+	skus = normalizeDataCodeSkus(skus)
 
 	c := &ProConfig{
 		EnforceConcurrentClients: y.EnforceConcurrentClients,
 		EnforceFeatures:          y.EnforceFeatures,
+		EnforceSessionCap:        y.EnforceSessionCap,
+		MaxSessions:              y.MaxSessions,
 		Free:                     parseProTier(y.Free),
 		Pro:                      parseProTier(y.Pro),
 		priceTiers:               priceTiers,
@@ -350,9 +510,11 @@ func loadProConfig() *ProConfig {
 		ReferredBonus:            parseByteCountOrZero(y.Referral.ReferredBonus),
 		ReferralPeriod:           mustParseDuration(y.Referral.Period),
 		MaxReferrals:             y.Referral.MaxReferrals,
+		ReferralTerms:            parseReferralTerms(y.Referral),
 		seekerDataMultiplier:     y.Seeker.DataMultiplier,
 		DataCodeDuration:         mustParseDuration(y.DataCode.Duration),
 		DataCodeSkus:             skus,
+		ValidatorDataGrant:       parseValidatorDataGrant(y.ValidatorGrant),
 	}
 	parseProSidecarConfig(resource.Bytes(), c)
 	return c
@@ -374,6 +536,17 @@ func Testing_SetEnforceConcurrentClients(enforce bool) func() {
 	prev := c.EnforceConcurrentClients
 	c.EnforceConcurrentClients = enforce
 	return func() { c.EnforceConcurrentClients = prev }
+}
+
+// Testing_SetEnforceFeatures overrides the feature enforcement flag
+// (enforce_features) on the process's parsed config, returning a function that
+// restores the previous value. Same caveats as
+// Testing_SetEnforceConcurrentClients.
+func Testing_SetEnforceFeatures(enforce bool) func() {
+	c := Pro()
+	prev := c.EnforceFeatures
+	c.EnforceFeatures = enforce
+	return func() { c.EnforceFeatures = prev }
 }
 
 // Testing_SetProviderIntentShadowSampling makes every shadow slot decision
@@ -406,6 +579,8 @@ func Testing_SetConcurrentClientsLimit(free int, pro int) func() {
 // process's parsed config, returning a restore function. Same caveats as
 // Testing_SetEnforceConcurrentClients (mutates the shared config; defer the
 // return). For tests that buy a sku whatever the environment's pro.yml prices.
+// The skus follow pro.yml's rules (normalizeDataCodeSku): one with no id and
+// no rails is the 1 TiB or 10 TiB pack of a pro.yml from before rails.
 func Testing_SetSkuPrices(proMonthlyUsd float64, proData ByteCount, dataCodeSkus []ProDataCodeSku) func() {
 	c := Pro()
 	prevMonthlyUsd := c.Pro.PriceMonthlyUsd
@@ -413,10 +588,22 @@ func Testing_SetSkuPrices(proMonthlyUsd float64, proData ByteCount, dataCodeSkus
 	prevSkus := c.DataCodeSkus
 	c.Pro.PriceMonthlyUsd = proMonthlyUsd
 	c.Pro.Data = proData
-	c.DataCodeSkus = dataCodeSkus
+	c.DataCodeSkus = normalizeDataCodeSkus(dataCodeSkus)
 	return func() {
 		c.Pro.PriceMonthlyUsd = prevMonthlyUsd
 		c.Pro.Data = prevData
+		c.DataCodeSkus = prevSkus
+	}
+}
+
+// Testing_SetDataCodeSkus replaces only the data code skus, as pro.yml would
+// list them, returning a restore function. Same caveats as
+// Testing_SetSkuPrices.
+func Testing_SetDataCodeSkus(dataCodeSkus ...ProDataCodeSku) func() {
+	c := Pro()
+	prevSkus := c.DataCodeSkus
+	c.DataCodeSkus = normalizeDataCodeSkus(dataCodeSkus)
+	return func() {
 		c.DataCodeSkus = prevSkus
 	}
 }
@@ -498,6 +685,30 @@ func (c *ProConfig) PriceMonthlyUsd() float64 {
 
 func (c *ProConfig) PriceYearlyUsd() float64 {
 	return c.Pro.PriceYearlyUsd
+}
+
+// DataCodeSku is the data pack with the item id, whatever rails sell it, or
+// nil. A path that quotes a pack asks DataCodeSkusOn or SoldOn; a path that
+// credits a pack it already sold looks it up here.
+func (c *ProConfig) DataCodeSku(skuId string) *ProDataCodeSku {
+	for i := range c.DataCodeSkus {
+		if c.DataCodeSkus[i].Sku == skuId {
+			return &c.DataCodeSkus[i]
+		}
+	}
+	return nil
+}
+
+// DataCodeSkusOn are the data packs the rail sells, in pro.yml order. Each
+// still needs a usable price to be quoted.
+func (c *ProConfig) DataCodeSkusOn(rail string) []*ProDataCodeSku {
+	skus := []*ProDataCodeSku{}
+	for i := range c.DataCodeSkus {
+		if c.DataCodeSkus[i].SoldOn(rail) {
+			skus = append(skus, &c.DataCodeSkus[i])
+		}
+	}
+	return skus
 }
 
 // PriceTiers returns the regional Pro price tiers in pro.yml order; the first is
@@ -639,6 +850,14 @@ func (c *ProConfig) FeatureEnabled(pro bool, feature string) bool {
 	default:
 		return false
 	}
+}
+
+// ProOnlyFeature reports whether a feature is in the Pro plan and not in the
+// free plan: what an upgrade adds, and what enforcement takes from a network
+// without Pro. False for every feature when pro.yml is absent, since then no
+// plan lists any.
+func (c *ProConfig) ProOnlyFeature(feature string) bool {
+	return c.FeatureEnabled(true, feature) && !c.FeatureEnabled(false, feature)
 }
 
 // FeatureAllowed reports whether a tier may actually USE a proxy feature right

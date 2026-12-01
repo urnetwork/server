@@ -1,12 +1,78 @@
 package model
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/server"
 )
+
+// Pure: a pass reads a contract only once a contract that lives as long as
+// the longest normal contract has closed before the horizon, with margin for
+// an expiry close that runs late.
+func TestContractHorizonCloseSettleTimeCoversContractLife(t *testing.T) {
+	settings := DefaultContractHorizonSettings()
+	if settings.CloseSettleTime != 2*DefaultContractExpiration || settings.CloseSettleTime < CompanionOriginCloseLinger+30*time.Minute {
+		t.Fatalf("the close settle time %s does not cover the contract life %s with margin", settings.CloseSettleTime, DefaultContractExpiration)
+	}
+}
+
+// Pure: a pass that reached the horizon starts over weekly (owner,
+// 2026-11-16), no sooner than a recent payment stops keeping a contract, so
+// the next pass deletes what this one kept as payment_recent. The thirty days
+// before left those contracts three weeks past their payments' discharge.
+func TestContractHorizonRescansWeekly(t *testing.T) {
+	settings := DefaultContractHorizonSettings()
+	if settings.RescanInterval != 7*24*time.Hour || settings.RescanInterval < CompletedContractExpiration {
+		t.Fatalf("the rescan interval %s is not a week, or is shorter than a recent payment keeps a contract (%s)", settings.RescanInterval, CompletedContractExpiration)
+	}
+}
+
+// Pure: the cursor round trips through the task args with its skipped counts,
+// and a cursor a build from before 2026-11-15 stored, with only its id, pass
+// start and batch size, reads with no counts and keeps its pass start, which
+// decides whether it starts over.
+func TestContractHorizonCursorRoundTrips(t *testing.T) {
+	contractId := server.ContractIdFloor(time.Date(2026, time.October, 11, 20, 40, 23, 0, time.UTC))
+	stored, err := json.Marshal(map[string]any{
+		"contract_id":     contractId,
+		"pass_start_time": "2026-11-01T15:30:51Z",
+		"batch_size":      2000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var earlier ContractHorizonCursor
+	if err := json.Unmarshal(stored, &earlier); err != nil {
+		t.Fatal(err)
+	}
+	if earlier.ContractId != contractId || earlier.BatchSize != 2000 || earlier.SkippedReasonCounts != nil ||
+		!earlier.PassStartTime.Equal(time.Date(2026, time.November, 1, 15, 30, 51, 0, time.UTC)) ||
+		!earlier.PassStartTime.Before(contractHorizonSettledPassTime) {
+		t.Fatalf("a cursor from before does not read as a pass that began before reads were settled: %+v", earlier)
+	}
+
+	cursor := newContractHorizonPass(time.Date(2026, time.November, 15, 22, 0, 0, 0, time.UTC), 1500)
+	cursor.ContractId = contractId
+	cursor.addSkipped(map[string]int64{contractHorizonProtectedRecentClose: 2, contractHorizonProtectedOpen: 0})
+	cursor.addSkipped(map[string]int64{contractHorizonProtectedRecentClose: 1, contractHorizonProtectedPaymentHold: 4})
+	args, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read ContractHorizonCursor
+	if err := json.Unmarshal(args, &read); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{contractHorizonProtectedRecentClose: 3, contractHorizonProtectedPaymentHold: 4}
+	if read.ContractId != contractId || read.BatchSize != 1500 || !read.PassStartTime.Equal(cursor.PassStartTime) ||
+		!maps.Equal(read.SkippedReasonCounts, want) || read.PassStartTime.Before(contractHorizonSettledPassTime) {
+		t.Fatalf("the cursor did not round trip: %s read as %+v", args, read)
+	}
+}
 
 // Pure: the control turns the reaper on, off or to a dry run and slows it,
 // but never past the code settings, and a field that does not parse narrows
@@ -30,7 +96,8 @@ func TestNarrowContractHorizonControl(t *testing.T) {
 			mode: ContractHorizonModeOff, rate: 200, batchSize: 2000},
 		{name: "unparsable mode is off", fields: map[string]string{"mode": "yes"}, mutate: func(s *ContractHorizonSettings) { s.DefaultMode = ContractHorizonModeOn },
 			mode: ContractHorizonModeOff, rate: 200, batchSize: 2000},
-		{name: "rate raised to the ceiling", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "50000"}, mode: ContractHorizonModeOn, rate: 2000, batchSize: 2000},
+		{name: "rate raised to the ceiling", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "50000"}, mode: ContractHorizonModeOn, rate: 5000, batchSize: 2000},
+		{name: "rate raised inside the ceiling", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "3000"}, mode: ContractHorizonModeOn, rate: 3000, batchSize: 2000},
 		{name: "rate lowered", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "25.5"}, mode: ContractHorizonModeOn, rate: 25.5, batchSize: 2000},
 		{name: "zero rate is off", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "0"}, mode: ContractHorizonModeOff, rate: 0, batchSize: 2000},
 		{name: "negative rate is off", fields: map[string]string{"mode": "on", "maxRowsPerSecond": "-5"}, mode: ContractHorizonModeOff, rate: -5, batchSize: 2000},
@@ -72,7 +139,7 @@ func TestParseContractHorizonMode(t *testing.T) {
 }
 
 // Pure: the code's horizon is the owner's 91 days. A shorter setting applies
-// down to the reaper's 35-day floor and no closer, and the floor is the
+// down to the reaper's 14-day floor and no closer, and the floor is the
 // reaper's own: server.ContractRetention, which the partition drop and the
 // other retentions share, stays 91 days.
 func TestContractHorizonNeverBelowFloor(t *testing.T) {
@@ -89,11 +156,19 @@ func TestContractHorizonNeverBelowFloor(t *testing.T) {
 		t.Fatal("a 40-day horizon setting was not applied", settings.horizon())
 	}
 	settings.Horizon = 30 * 24 * time.Hour
-	if settings.horizon() != 35*24*time.Hour {
+	if settings.horizon() != 30*24*time.Hour {
+		t.Fatal("a 30-day horizon setting was not applied", settings.horizon())
+	}
+	settings.Horizon = 18 * 24 * time.Hour
+	if settings.horizon() != 18*24*time.Hour {
+		t.Fatal("an 18-day horizon setting was not applied", settings.horizon())
+	}
+	settings.Horizon = 13 * 24 * time.Hour
+	if settings.horizon() != 14*24*time.Hour {
 		t.Fatal("a horizon setting below the floor was not raised to it", settings.horizon())
 	}
 	settings.Horizon = 0
-	if settings.horizon() != 35*24*time.Hour {
+	if settings.horizon() != 14*24*time.Hour {
 		t.Fatal("a zero horizon setting was not raised to the floor", settings.horizon())
 	}
 	settings.Horizon = 120 * 24 * time.Hour

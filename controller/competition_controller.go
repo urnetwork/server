@@ -247,6 +247,9 @@ func (self *blobArtifactArchive) ArchiveAttempt(
 		manifest.Executor.RunId != competitionagent.RunId(job.JobId.String(), job.EvaluationCycle, job.AttemptCount)) {
 		return nil, errors.New("distributed archive lost its exact executor custody")
 	}
+	if err := validateCompetitionSecurityToolchainArchive(settings, job, manifest); err != nil {
+		return nil, err
+	}
 	artifacts := append([]evaluationArtifact(nil), manifest.Artifacts...)
 	workerArtifacts := []struct {
 		path   string
@@ -524,9 +527,19 @@ type Principal struct {
 	Environment   string
 	CompetitionId string
 	SeasonId      string
+	RoundId       server.Id
+	JobId         server.Id
+	ExpiresAt     time.Time
+	tokenSha256   string
 }
 
 func Authenticate(request *http.Request, settings *Settings) (*Principal, bool) {
+	return authenticateCompetitionAt(request, settings, server.NowUtc())
+}
+
+// A single authentication cut enforces scoped credential expiration without
+// changing legacy credentials, which have no expiry or job-level claims.
+func authenticateCompetitionAt(request *http.Request, settings *Settings, now time.Time) (*Principal, bool) {
 	if settings == nil {
 		return nil, false
 	}
@@ -554,13 +567,19 @@ func Authenticate(request *http.Request, settings *Settings) (*Principal, bool) 
 	}
 	// A revoked alias or a duplicate scope must not select a different capability
 	// merely because token configuration was reordered.
-	if matched == nil || matchCount != 1 || matched.Revoked || validateCompetitionTokenRole(*matched) != nil {
+	if matched == nil || matchCount != 1 || matched.Revoked || validateCompetitionTokenRole(*matched) != nil ||
+		!matched.ExpiresAt.IsZero() && !now.Before(matched.ExpiresAt) {
 		return nil, false
 	}
-	return &Principal{
+	principal := &Principal{
 		Id: matched.Name, Role: matched.Role, Environment: matched.Environment,
 		CompetitionId: matched.CompetitionId, SeasonId: matched.SeasonId,
-	}, true
+		RoundId: matched.RoundId, JobId: matched.JobId, ExpiresAt: matched.ExpiresAt,
+	}
+	if matched.Role == competitionOperatorPatchRetryRole {
+		principal.tokenSha256 = matched.Sha256
+	}
+	return principal, true
 }
 
 const (
@@ -580,8 +599,15 @@ var (
 )
 
 type Settings struct {
-	reevaluationRuntime          *model.CompetitionJobReevaluationRuntime
-	reevaluationRuntimeSha256    string
+	securityToolchainException          *competitionSecurityToolchainException
+	readinessSecurityToolchainException *competitionSecurityToolchainException
+	OfficialReviewImportSha256          string `yaml:"official_review_import_sha256,omitempty"`
+	reevaluationRuntime                 *model.CompetitionJobReevaluationRuntime
+	reevaluationRuntimeSha256           string
+	distributedReevaluationSettings     *competitionDistributedReevaluationSettings
+	// Isolated fixture scope only; never configurable or loaded from a document.
+	secondRecoveryJobIdForTest   server.Id
+	readinessHostConfig          *CompetitionHostQualificationConfig
 	AutomationPolicy             model.CompetitionAutomationPolicy       `yaml:"automation_policy"`
 	Enabled                      bool                                    `yaml:"enabled"`
 	CompetitionId                string                                  `yaml:"competition_id"`
@@ -626,12 +652,21 @@ type Settings struct {
 	executorSlotId               int
 	executorReconcileExpiredOnly bool
 	executorReconcileOnly        bool
-	distributedSourceCommits     map[string]string
+	// Existing custody is separate from admission; only a minted, short-lived
+	// native observation can authorize an attach without a fresh host check.
+	executorExistingWitness       *competitionExistingRunWitness
+	executorFreshOnly             bool
+	distributedSourceCommits      map[string]string
+	executorControlAmendment      *competitionExecutorControlAmendmentRecord
+	epochThreeRuntimeCorrection   *model.CompetitionEpochThreeRuntimeCorrection
+	executorExpiredControlWitness *competitionExpiredControlWitness
+	executorQualificationRecovery *competitionExecutorQualificationRecoveryRecord
 	// Non-serialized proof set only after exact retained runtime authentication.
 	runtimeIntentSha256 string
 }
 
 type settingsFile struct {
+	OfficialReviewImportSha256 string                              `yaml:"official_review_import_sha256,omitempty"`
 	AutomationPolicy           model.CompetitionAutomationPolicy   `yaml:"automation_policy"`
 	IntakeFirstPolicy          *model.CompetitionIntakeFirstPolicy `yaml:"intake_first_policy,omitempty"`
 	Enabled                    bool                                `yaml:"enabled"`
@@ -665,13 +700,16 @@ type secretsFile struct {
 }
 
 type Token struct {
-	Name          string `yaml:"name"`
-	Role          string `yaml:"role"`
-	Sha256        string `yaml:"sha256"`
-	Environment   string `yaml:"environment,omitempty"`
-	CompetitionId string `yaml:"competition_id,omitempty"`
-	SeasonId      string `yaml:"season_id,omitempty"`
-	Revoked       bool   `yaml:"revoked,omitempty"`
+	Name          string    `yaml:"name"`
+	Role          string    `yaml:"role"`
+	Sha256        string    `yaml:"sha256"`
+	Environment   string    `yaml:"environment,omitempty"`
+	CompetitionId string    `yaml:"competition_id,omitempty"`
+	SeasonId      string    `yaml:"season_id,omitempty"`
+	Revoked       bool      `yaml:"revoked,omitempty"`
+	RoundId       server.Id `yaml:"round_id,omitempty"`
+	JobId         server.Id `yaml:"job_id,omitempty"`
+	ExpiresAt     time.Time `yaml:"expires_at,omitempty"`
 }
 
 func LoadSettings() (*Settings, error) {
@@ -696,6 +734,7 @@ func LoadSettings() (*Settings, error) {
 		return nil, fmt.Errorf("seed_key_base64: %w", err)
 	}
 	s := &Settings{
+		OfficialReviewImportSha256: strings.TrimSpace(public.OfficialReviewImportSha256),
 		AutomationPolicy:           public.AutomationPolicy,
 		IntakeFirstPolicy:          public.IntakeFirstPolicy,
 		Enabled:                    public.Enabled,
@@ -798,14 +837,8 @@ func (self *Settings) Validate() error {
 	if err := model.ValidateCompetitionSourceGraphPolicy(p.SourceGraphPolicy); err != nil {
 		return err
 	}
-	if p.WorkCoveragePolicy != nil {
-		dependency := "model/competition_work_coverage_policy.go"
-		if self.PatchPolicy.PathBase == competitionMonoRootPathBase {
-			dependency = "server/" + dependency
-		}
-		if !slices.Contains(self.PatchPolicy.ForbiddenPaths, dependency) {
-			return errors.New("coverage instrument dependency must be explicitly protected by the new frozen patch policy")
-		}
+	if err := model.ValidateCompetitionWorkCoveragePatchPolicy(self.PatchPolicy, p.WorkCoveragePolicy); err != nil {
+		return err
 	}
 	if err := self.validateFutureEpochPolicy(); err != nil {
 		return err
@@ -1227,7 +1260,7 @@ func (self evaluationSecurity) passedFor(evalError *CompetitionError) bool {
 		self.ManagementMemoryReserved &&
 		self.NoProductionSecrets && self.StructuralPatchCheck &&
 		self.CleanupComplete && self.ImmutableReports
-	if evalError != nil && evalError.Kind == "submission" && evalError.Code == "candidate_build_failed" {
+	if isCompetitionBuildRejection(evalError) {
 		return buildBoundary
 	}
 	return buildBoundary && self.TemplateDatabaseReset && self.RedisReset &&
@@ -1243,35 +1276,47 @@ type evaluationArtifact struct {
 }
 
 type artifactManifest struct {
-	Executor               *competitionExecutorArtifactIdentity `json:"executor,omitempty"`
-	Schema                 int                                  `json:"schema"`
-	JobId                  string                               `json:"job_id"`
-	RoundId                string                               `json:"round_id"`
-	SourceEpoch            int                                  `json:"source_epoch"`
-	Attempt                int                                  `json:"attempt"`
-	EvaluatorImageDigest   string                               `json:"evaluator_image_digest"`
-	ApiImageDigest         string                               `json:"api_image_digest"`
-	WorkerImageDigest      string                               `json:"worker_image_digest"`
-	EvaluatorCommandSha256 string                               `json:"evaluator_command_sha256"`
-	RequestSha256          string                               `json:"request_sha256"`
-	PatchSha256            string                               `json:"patch_sha256"`
-	StderrSha256           string                               `json:"stderr_sha256"`
-	ResultSha256           string                               `json:"result_sha256"`
-	Security               evaluationSecurity                   `json:"security"`
-	Artifacts              []evaluationArtifact                 `json:"artifacts"`
-	Failure                *CompetitionError                    `json:"failure,omitempty"`
-	Retention              *artifactRetention                   `json:"retention,omitempty"`
+	SecurityToolchainException    *competitionSecurityToolchainException `json:"security_toolchain_exception,omitempty"`
+	ExecutionEvaluatorImageDigest string                                 `json:"execution_evaluator_image_digest,omitempty"`
+	Executor                      *competitionExecutorArtifactIdentity   `json:"executor,omitempty"`
+	Schema                        int                                    `json:"schema"`
+	JobId                         string                                 `json:"job_id"`
+	RoundId                       string                                 `json:"round_id"`
+	SourceEpoch                   int                                    `json:"source_epoch"`
+	Attempt                       int                                    `json:"attempt"`
+	EvaluatorImageDigest          string                                 `json:"evaluator_image_digest"`
+	ApiImageDigest                string                                 `json:"api_image_digest"`
+	WorkerImageDigest             string                                 `json:"worker_image_digest"`
+	EvaluatorCommandSha256        string                                 `json:"evaluator_command_sha256"`
+	RequestSha256                 string                                 `json:"request_sha256"`
+	PatchSha256                   string                                 `json:"patch_sha256"`
+	StderrSha256                  string                                 `json:"stderr_sha256"`
+	ResultSha256                  string                                 `json:"result_sha256"`
+	Security                      evaluationSecurity                     `json:"security"`
+	Artifacts                     []evaluationArtifact                   `json:"artifacts"`
+	Failure                       *CompetitionError                      `json:"failure,omitempty"`
+	Retention                     *artifactRetention                     `json:"retention,omitempty"`
 }
 
 func (self CommandEvaluator) SelfCheck(ctx context.Context, settings *Settings) (HostSelfCheck, error) {
+	if settings.readinessHostConfig != nil {
+		config := settings.readinessHostConfig
+		local := *settings
+		local.SelfCheckCommand, local.SelfCheckCommandSha256 = config.HostCheckCommand, config.HostCheckSha256
+		return qualificationHostSelfCheck(ctx, &local, config.HostConfig)
+	}
+	return runCompetitionHostSelfCheck(ctx, settings, []string{"--json"}, 30*time.Second)
+}
+
+func runCompetitionHostSelfCheck(ctx context.Context, settings *Settings, args []string, timeout time.Duration) (HostSelfCheck, error) {
 	if err := verifyPinnedExecutable(settings.SelfCheckCommand, settings.SelfCheckCommandSha256); err != nil {
 		return HostSelfCheck{}, err
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	checkCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	stdout := &boundedBuffer{limit: maxSelfCheckBytes}
 	stderr := &boundedBuffer{limit: maxSelfCheckBytes}
-	exitCode, err := runContainedCommand(checkCtx, settings.ArtifactRoot, settings.SelfCheckCommand, []string{"--json"}, stdout, stderr)
+	exitCode, err := runContainedCommand(checkCtx, settings.ArtifactRoot, settings.SelfCheckCommand, args, stdout, stderr)
 	if err != nil {
 		return HostSelfCheck{}, fmt.Errorf("self-check command: %w", err)
 	}
@@ -1622,7 +1667,7 @@ func validateRoundBaselineRecord(settings *Settings, round *roundRecord, baselin
 		baseline.EvaluatorImageDigest != settings.EvaluatorImageDigest ||
 		baseline.ScorerVersion != settings.scorerVersion() ||
 		baseline.HardwareId != settings.EvaluationPolicy.HardwareId ||
-		baseline.HostQualificationSha256 != settings.EvaluationPolicy.HostQualificationSha256 ||
+		baseline.HostQualificationSha256 != competitionBaselineQualification(settings, round.RoundId) ||
 		baseline.SourceJobId == (server.Id{}) || baseline.SourceAttempt <= 0 ||
 		!sha256Pattern.MatchString(baseline.SourceArtifactManifestSha256) || baseline.CreatedAt.IsZero() {
 		return errors.New("round baseline record identity is invalid")
@@ -1880,8 +1925,15 @@ func authenticateArtifacts(root string, declared []evaluationArtifact) ([]evalua
 	})
 }
 
+// A refusal before candidate execution has authenticated build evidence, but
+// cannot have measurement artifacts or a completed evaluation score.
+func isCompetitionBuildRejection(evalError *CompetitionError) bool {
+	return evalError != nil && evalError.Kind == "submission" &&
+		(evalError.Code == "candidate_build_failed" || evalError.Code == "patch_does_not_apply")
+}
+
 func authenticateResultArtifacts(root string, declared []evaluationArtifact, evalError *CompetitionError) ([]evaluationArtifact, error) {
-	if evalError != nil && evalError.Kind == "submission" && evalError.Code == "candidate_build_failed" {
+	if isCompetitionBuildRejection(evalError) {
 		return authenticateArtifactsRequired(root, declared, map[string]bool{
 			"baseline.json": false, "submission-error.json": false, "evaluation.complete.json": false,
 		})
@@ -3326,6 +3378,9 @@ func validateRepositoryPath(value string) error {
 }
 
 func pathAllowed(value string, policy PatchPolicy) bool {
+	if competitionWorkCoveragePathProtected(value, policy) {
+		return false
+	}
 	if policy.PathBase == competitionMonoRootPathBase {
 		if _, _, err := competitionRepositoryPath(value); err != nil || matchAny(policy.ForbiddenPaths, value) {
 			return false
@@ -3568,6 +3623,7 @@ func (self *Service) Ready(ctx context.Context) (ReadinessResult, *CompetitionEr
 	checks, err := self.readinessChecks(ctx, settings)
 	result.Checks = checks
 	if err != nil {
+		glog.Infof("[competition]readiness checks failed: %s\n", competitionLogError(err))
 		result.Checks["database"] = false
 		evalError := infrastructureError("readiness_failed", "competition dependencies did not pass readiness")
 		evalError.Readiness = &result
@@ -3576,6 +3632,7 @@ func (self *Service) Ready(ctx context.Context) (ReadinessResult, *CompetitionEr
 	result.Ready = allChecks(checks)
 	result.RuntimeStatus, err = self.competitionRuntimeStatus(ctx, settings, round, checks)
 	if err != nil {
+		glog.Infof("[competition]readiness hold status unavailable: %s\n", competitionLogError(err))
 		result.Ready = false
 		result.Checks["automation_hold_status"] = false
 		evalError := infrastructureError("readiness_failed", "competition hold status is unavailable")
@@ -3707,10 +3764,12 @@ func (self *Service) Info(ctx context.Context) (*InfoResult, *CompetitionError) 
 		}
 		checks, checkErr := self.readinessChecks(ctx, effective)
 		if checkErr != nil {
+			glog.Infof("[competition]intake readiness checks failed: %s\n", competitionLogError(checkErr))
 			return infrastructureError("readiness_failed", "competition intake status is unavailable")
 		}
 		result.RuntimeStatus, err = self.competitionRuntimeStatus(ctx, effective, round, checks)
 		if err != nil {
+			glog.Infof("[competition]intake hold status unavailable: %s\n", competitionLogError(err))
 			return infrastructureError("readiness_failed", "competition hold status is unavailable")
 		}
 		return nil
@@ -4098,6 +4157,7 @@ func (self *Service) getScoreWithDecisionContract(ctx context.Context, jobId ser
 	if v2 {
 		held, holdErr := self.competitionPublicationHeld(ctx, settings, &job.Round)
 		if holdErr != nil {
+			glog.Infof("[competition]score job publication hold status unavailable: %s\n", competitionLogError(holdErr))
 			return nil, http.StatusServiceUnavailable, infrastructureError("readiness_failed", "competition hold status is unavailable")
 		}
 		if held {
@@ -4147,6 +4207,7 @@ func (self *Service) roundViewContext(ctx context.Context, round *roundRecord) (
 	if competitionRoundUsesV2(round) {
 		held, holdErr := self.competitionPublicationHeld(ctx, self.settings, round)
 		if holdErr != nil {
+			glog.Infof("[competition]round publication hold status unavailable: %s\n", competitionLogError(holdErr))
 			return nil, infrastructureError("readiness_failed", "competition hold status is unavailable")
 		}
 		published = published && !held
@@ -4211,6 +4272,7 @@ func scoreJobEvaluationFailure(status string, evalError *CompetitionError) *Eval
 	known := false
 	switch evalError.Kind + "\x00" + evalError.Code {
 	case "submission\x00candidate_build_failed",
+		"submission\x00patch_does_not_apply",
 		"submission\x00incomplete_run",
 		"submission\x00outside_epoch_window",
 		"submission\x00resource_violation",
@@ -4239,6 +4301,7 @@ func scoreJobEvaluationFailure(status string, evalError *CompetitionError) *Eval
 		"infrastructure\x00evaluator_process_failed",
 		"infrastructure\x00evaluator_result_invalid",
 		"infrastructure\x00evaluator_result_missing",
+		"infrastructure\x00executor_process_failed",
 		"infrastructure\x00g2_volume_policy_mismatch",
 		"infrastructure\x00incomplete_run_manifest",
 		"infrastructure\x00invalid_accounting",
@@ -4444,6 +4507,9 @@ func decodeRoundPolicySnapshot(stored json.RawMessage) (*roundPolicySnapshot, er
 	if model.ValidateCompetitionSourceGraphPolicy(policy.EvaluationPolicy.SourceGraphPolicy) != nil || (policy.Schema == 1 && policy.EvaluationPolicy.SourceGraphPolicy != "") {
 		return nil, errors.New("round policy names a source graph no evaluator release was cut for")
 	}
+	if err := model.ValidateCompetitionWorkCoveragePatchPolicy(policy.PatchPolicy, policy.EvaluationPolicy.WorkCoveragePolicy); err != nil {
+		return nil, err
+	}
 	if policy.Schema == 1 {
 		if policy.EvaluatorCommand != "" || policy.EvaluatorCommandSha256 != "" {
 			return nil, errors.New("legacy round policy cannot carry an evaluator command pin")
@@ -4471,6 +4537,9 @@ func decodeRoundPolicySnapshot(stored json.RawMessage) (*roundPolicySnapshot, er
 // Freeze the command path as well as its bytes because it resolves sibling
 // helpers from its immutable release directory.
 func policySnapshot(settings *Settings) ([]byte, error) {
+	if err := model.ValidateCompetitionWorkCoveragePatchPolicy(settings.PatchPolicy, settings.EvaluationPolicy.WorkCoveragePolicy); err != nil {
+		return nil, err
+	}
 	var automationPolicy *model.CompetitionAutomationPolicy
 	if settings.AutomationPolicy.Enabled {
 		copyPolicy := settings.AutomationPolicy
@@ -5971,7 +6040,8 @@ const jobSelect = `
 	       j.eval_error_json, j.patch_bytes, j.attempt_count, COALESCE(j.lease_owner, ''),
 	       j.lease_expires_at, j.api_image_digest, COALESCE(j.worker_image_digest, ''),
 	       j.evaluation_cycle,j.cycle_attempt_offset,j.cycle_started_at,
-	       (SELECT receipt_json FROM competition_job_reevaluation recovery WHERE recovery.job_id=j.job_id),
+	       CASE WHEN j.evaluation_cycle=2 THEN to_jsonb(j)->'second_recovery_receipt_json'
+	        ELSE (SELECT receipt_json FROM competition_job_reevaluation recovery WHERE recovery.job_id=j.job_id) END,
 	       COALESCE(j.executor_host_id,''),COALESCE(j.executor_slot_id,0),COALESCE(j.executor_fencing_token,0),j.execution_deadline_at,
 	       r.competition_id, r.workload_commitment, r.seed_nonce,
 	       r.seed_ciphertext, r.providers_sha256, r.providers_path,
@@ -6013,7 +6083,7 @@ func scanJob(row pgx.Row, includePatch bool, now time.Time) (*queuedJob, error) 
 			return nil, err
 		}
 		if receipt.Cycle != job.EvaluationCycle || receipt.AttemptOffset != job.CycleAttemptOffset || receipt.JobId != job.JobId ||
-			receipt.RoundId != job.RoundId || receipt.PatchSha256 != job.PatchSha256 {
+			receipt.RoundId != job.RoundId || receipt.PatchSha256 != job.PatchSha256 || job.EvaluationCycle == 2 && len(receipt.DistributedProof) != 0 {
 			return nil, ErrConflict
 		}
 		receipt.StartedAt = job.CycleStartedAt
@@ -6096,6 +6166,10 @@ func (self PostgresStore) GetJob(ctx context.Context, settings *Settings, jobId 
 }
 
 func (self PostgresStore) Readiness(ctx context.Context, settings *Settings) (checks map[string]bool, err error) {
+	settings, err = self.competitionReadinessExecutionSettings(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
 	checks = map[string]bool{
 		"configuration":                true,
 		"frozen_policy":                true,
@@ -6153,7 +6227,7 @@ func (self PostgresStore) RegisterHost(ctx context.Context, settings *Settings, 
 					heartbeat_at = EXCLUDED.heartbeat_at
 			`, selfCheck.HostId, selfCheck.HardwareId, selfCheck.ImageDigest,
 				string(bytes), hex.EncodeToString(digest[:]), eligible, self.nowUtc()))
-		}, server.OptReadWrite(), &observation.phase, &observation.timing, observation.read)
+		}, server.OptReadWrite(), &observation.phase, &observation.timing, &observation.acquire, observation.read)
 	})
 }
 
@@ -6179,6 +6253,7 @@ func (self PostgresStore) Claim(ctx context.Context, settings *Settings, workerI
 		)
 	}
 	discarded := []server.Id{}
+	var stateErr error
 	discardError, marshalErr := json.Marshal(submissionError(
 		"outside_epoch_window",
 		"submission timestamp is outside the epoch admission window",
@@ -6189,13 +6264,19 @@ func (self PostgresStore) Claim(ctx context.Context, settings *Settings, workerI
 	err = captureDatabaseError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			// server.Tx can rerun the callback; every run starts from empty results.
-			job, discarded = nil, []server.Id{}
+			job, discarded, stateErr = nil, []server.Id{}, nil
 			if settings.AutomationPolicy.Enabled {
 				automationScopeLockInTx(ctx, tx, settings)
 				if settings.automationLease != nil {
 					server.Raise(self.requireAutomationLeaseInTx(ctx, tx, settings, *settings.automationLease))
 				}
-				server.Raise(ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"))
+				if holdErr := ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"); holdErr != nil {
+					if holdErr == ErrAutomationHeld {
+						stateErr = ErrAutomationHeld
+						return
+					}
+					server.Raise(holdErr)
+				}
 				server.RaisePgResult(tx.Exec(ctx, `SET LOCAL urnetwork.competition_v2_worker = 'on'`))
 			}
 			var slotWorker *string
@@ -6358,6 +6439,9 @@ func (self PostgresStore) Claim(ctx context.Context, settings *Settings, workerI
 	if err != nil {
 		return nil, err
 	}
+	if stateErr != nil {
+		return nil, stateErr
+	}
 	for _, jobId := range discarded {
 		if removeErr := removeCompetitionJobSignal(ctx, settings, jobId); removeErr != nil {
 			glog.Infof("[competition]discarded FIFO signal cleanup failed job=%s: %s\n", jobId, removeErr)
@@ -6371,8 +6455,11 @@ func (self PostgresStore) Claim(ctx context.Context, settings *Settings, workerI
 func (self PostgresStore) Heartbeat(ctx context.Context, settings *Settings, workerId string, jobId server.Id) error {
 	slotTable, slotId := competitionExecutionSlotTable(settings), competitionExecutorSlotId(settings)
 	return captureCompetitionHeartbeatDatabase(ctx, func(observation *competitionHeartbeatDatabaseObservation) {
-		if settings.AutomationPolicy.Enabled && settings.automationLease != nil && !competitionDistributedEnabled(settings) && self.beforeLeaseRowLockForTest == nil {
+		if settings.AutomationPolicy.Enabled && settings.automationLease != nil && self.beforeLeaseRowLockForTest == nil {
 			observation.sqlShape, observation.sqlValid = competitionHeartbeatLegacySlotShape, true
+			if competitionDistributedEnabled(settings) {
+				observation.sqlShape = competitionHeartbeatDistributedSlotShape
+			}
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			tx = observation.beginCallback(tx)
@@ -6468,7 +6555,7 @@ func (self PostgresStore) Heartbeat(ctx context.Context, settings *Settings, wor
 				updateJob()
 			}
 			observation.enterStep(competitionHeartbeatDatabaseCallbackReturn)
-		}, &observation.phase, &observation.timing, &observation.transaction)
+		}, &observation.phase, &observation.timing, &observation.acquire, &observation.transaction)
 	})
 }
 
@@ -6482,6 +6569,8 @@ type EvaluationOutcome struct {
 	// Set only by the coordinator after authenticated artifacts are retained.
 	distributedArchiveVerified   bool
 	distributedIntegrityRejected bool
+	// Creation custody is local-only and never serialized as score authority.
+	receiveCustody *competitionReceiveCustody
 }
 
 // Schedules an infrastructure retry only when it can begin before the one
@@ -6501,251 +6590,9 @@ func infrastructureRetrySchedule(
 // Completion locks both current authorities before recording a result. Any
 // lost authority or suppressed update rolls back the result, event and release.
 func (self PostgresStore) Complete(ctx context.Context, settings *Settings, workerId string, jobId server.Id, outcome EvaluationOutcome) (retry bool, err error) {
-	slotTable, slotId := competitionExecutionSlotTable(settings), competitionExecutorSlotId(settings)
 	err = captureDatabaseError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			// server.Tx can rerun the callback; every run starts from empty results.
-			retry = false
-			if settings.AutomationPolicy.Enabled {
-				automationScopeLockInTx(ctx, tx, settings)
-			}
-			var slotWorker *string
-			var slotJob *server.Id
-			var slotLease, jobLease *time.Time
-			if self.beforeLeaseRowLockForTest != nil {
-				self.beforeLeaseRowLockForTest("completion_slot")
-			}
-			loadError := tx.QueryRow(ctx, `SELECT worker_id,job_id,lease_expires_at
-			 FROM `+slotTable+` WHERE slot_id=$1 FOR UPDATE`, slotId).Scan(&slotWorker, &slotJob, &slotLease)
-			if errors.Is(loadError, pgx.ErrNoRows) {
-				panic(ErrLeaseLost)
-			}
-			server.Raise(loadError)
-			var state, owner string
-			var attempts, evaluationCycle, attemptOffset int
-			var cycleStartedAt *time.Time
-			var apiImageDigest, workerImageDigest string
-			var roundId server.Id
-			var roundEpoch int
-			var staging bool
-			var providersSha256 string
-			var policyJson []byte
-			var startedAt time.Time
-			var executionDeadline *time.Time
-			if self.beforeLeaseRowLockForTest != nil {
-				self.beforeLeaseRowLockForTest("completion_job")
-			}
-			loadError = tx.QueryRow(ctx, `
-				SELECT state, COALESCE(lease_owner, ''), attempt_count,
-				       api_image_digest, COALESCE(worker_image_digest, ''), started_at,evaluation_cycle,cycle_attempt_offset,cycle_started_at,
-				       job.round_id, round.epoch_number, round.staging, round.providers_sha256, round.policy_json, job.lease_expires_at,job.execution_deadline_at
-				FROM competition_job AS job
-				JOIN competition_round AS round ON round.round_id = job.round_id
-				WHERE job.job_id = $1 FOR UPDATE OF job
-			`, jobId).Scan(
-				&state, &owner, &attempts, &apiImageDigest, &workerImageDigest, &startedAt, &evaluationCycle, &attemptOffset, &cycleStartedAt,
-				&roundId, &roundEpoch, &staging, &providersSha256, &policyJson, &jobLease, &executionDeadline,
-			)
-			if errors.Is(loadError, pgx.ErrNoRows) {
-				panic(ErrLeaseLost)
-			}
-			server.Raise(loadError)
-			requireAuthority := func() time.Time {
-				server.Raise(requireCompetitionJobAuthorityInTx(ctx, tx, jobId, evaluationCycle, attempts))
-				server.Raise(requireCompetitionExecutorAuthorityInTx(ctx, tx, settings, jobId))
-				if settings.AutomationPolicy.Enabled {
-					if settings.automationLease != nil {
-						server.Raise(self.requireAutomationLeaseInTx(ctx, tx, settings, *settings.automationLease))
-					}
-					server.RaisePgResult(tx.Exec(ctx, `SET LOCAL urnetwork.competition_v2_worker = 'on'`))
-				}
-				now := self.nowUtc()
-				if state != "running" || owner != workerId || slotWorker == nil || *slotWorker != workerId ||
-					slotJob == nil || *slotJob != jobId || slotLease == nil || jobLease == nil ||
-					!now.Before(*slotLease) || !now.Before(*jobLease) || settings.automationLease != nil && roundId != settings.automationRoundId {
-					panic(ErrLeaseLost)
-				}
-				if evaluationCycle > 0 && (cycleStartedAt == nil || attempts <= attemptOffset) {
-					panic(ErrLeaseLost)
-				}
-				return now
-			}
-			now := requireAuthority()
-			if competitionDistributedEnabled(settings) {
-				if executionDeadline == nil {
-					panic(ErrLeaseLost)
-				}
-				if !now.Before(*executionDeadline) {
-					outcome.Score = nil
-					outcome.Error = terminalInfrastructureError("evaluation_time_budget_exhausted", "submission exhausted its total evaluation time budget")
-				}
-				if !outcome.distributedArchiveVerified && (outcome.Score != nil || outcome.Error == nil || outcome.Error.Code != "evaluation_time_budget_exhausted" || now.Before(*executionDeadline)) {
-					panic(errors.New("distributed outcome requires authenticated coordinator-retained artifacts"))
-				}
-				if outcome.distributedArchiveVerified {
-					server.RaisePgResult(tx.Exec(ctx, `SET LOCAL urnetwork.competition_executor_artifacts_verified = 'on'`))
-				}
-			}
-			if outcome.Score != nil && outcome.Error == nil {
-				policy, policyErr := decodeRoundPolicySnapshot(policyJson)
-				server.Raise(policyErr)
-				if !scoreMatchesFrozenG2Policy(outcome.Score, policy.EvaluationPolicy.G2VolumePolicy, policy.EvaluationPolicy.WorkCoveragePolicy) {
-					panic(errors.New("score g2 volume policy does not match the immutable round"))
-				}
-			}
-			if !imageDigestPattern.MatchString(apiImageDigest) || !imageDigestPattern.MatchString(workerImageDigest) {
-				panic(errors.New("competition job runtime image identity is invalid"))
-			}
-			manifestJson := []byte(outcome.ArtifactManifest)
-			manifestHash := any(nil)
-			manifestSha256 := ""
-			if len(manifestJson) != 0 {
-				if !json.Valid(manifestJson) {
-					panic(errors.New("artifact manifest is invalid JSON"))
-				}
-				h := sha256.Sum256(manifestJson)
-				manifestSha256 = hex.EncodeToString(h[:])
-				manifestHash = manifestSha256
-			}
-			// Every new scored result freezes its shared control atomically.
-			// Absence of that append-only row identifies legacy ranking policy.
-			if outcome.Score != nil && outcome.Error == nil &&
-				(len(outcome.RoundBaselineJson) == 0 || outcome.RoundBaselineSha256 == "") {
-				panic(errors.New("scored competition outcome requires its round baseline"))
-			}
-			if len(outcome.RoundBaselineJson) != 0 || outcome.RoundBaselineSha256 != "" {
-				if len(outcome.RoundBaselineJson) == 0 || !sha256Pattern.MatchString(outcome.RoundBaselineSha256) ||
-					manifestSha256 == "" {
-					panic(errors.New("round baseline outcome identity is incomplete"))
-				}
-				round := &roundRecord{
-					RoundResult: RoundResult{
-						RoundId: roundId, Epoch: roundEpoch, Staging: staging, ProvidersSha256: providersSha256,
-					},
-					PolicyJson: policyJson,
-				}
-				roundSettings, roundSettingsErr := settingsForFrozenRound(settings, round)
-				server.Raise(roundSettingsErr)
-				baselineSha256, baselineErr := validateRoundBaselineJson(roundSettings, round, outcome.RoundBaselineJson)
-				server.Raise(baselineErr)
-				if baselineSha256 != outcome.RoundBaselineSha256 {
-					panic(errors.New("round baseline outcome digest does not match its bytes"))
-				}
-				insertResult, insertErr := tx.Exec(ctx, `
-					INSERT INTO competition_round_baseline (
-						round_id, baseline_json, baseline_sha256, source_job_id,
-						source_attempt, source_artifact_manifest_sha256, base_sha,
-						providers_sha256, evaluator_image_digest, scorer_version,
-						hardware_id, host_qualification_sha256, created_at
-					) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-					ON CONFLICT (round_id) DO NOTHING
-				`, roundId, outcome.RoundBaselineJson, baselineSha256, jobId, attempts,
-					manifestSha256, settings.BaseSha, providersSha256, settings.EvaluatorImageDigest,
-					roundSettings.scorerVersion(), roundSettings.EvaluationPolicy.HardwareId,
-					settings.EvaluationPolicy.HostQualificationSha256, now)
-				server.Raise(insertErr)
-				if insertResult.RowsAffected() == 1 {
-					appendEvent(ctx, tx, jobId, now, "round_baseline_frozen", workerId, map[string]any{
-						"round_id": roundId.String(), "baseline_sha256": baselineSha256,
-						"source_attempt": attempts, "artifact_manifest_sha256": manifestSha256,
-					})
-				}
-				storedBaseline, storedErr := scanRoundBaseline(tx.QueryRow(ctx, `
-					SELECT round_id, baseline_json, baseline_sha256, source_job_id,
-					       source_attempt, source_artifact_manifest_sha256, base_sha,
-					       providers_sha256, evaluator_image_digest, scorer_version,
-					       hardware_id, host_qualification_sha256, created_at
-					FROM competition_round_baseline WHERE round_id = $1 FOR SHARE
-				`, roundId))
-				server.Raise(storedErr)
-				server.Raise(validateRoundBaselineRecord(roundSettings, round, storedBaseline))
-				if storedBaseline.Sha256 != baselineSha256 ||
-					!bytes.Equal(storedBaseline.Json, outcome.RoundBaselineJson) {
-					panic(errors.New("evaluator outcome conflicts with the immutable round baseline"))
-				}
-			}
-			if self.afterCompletionBaselineForTest != nil {
-				self.afterCompletionBaselineForTest()
-			}
-			// Baseline insertion/conflict and shared reads can wait after the first
-			// check. Revalidate before publishing any terminal or retry transition.
-			now = requireAuthority()
-			if competitionDistributedEnabled(settings) && !now.Before(*executionDeadline) {
-				outcome.Score = nil
-				outcome.Error = terminalInfrastructureError("evaluation_time_budget_exhausted", "submission exhausted its total evaluation time budget")
-			}
-			executionStartedAt := startedAt
-			if evaluationCycle > 0 {
-				executionStartedAt = *cycleStartedAt
-			}
-			cycleAttempts := attempts - attemptOffset
-			retryAt, retryBudgetAvailable := infrastructureRetrySchedule(settings, executionStartedAt, now, cycleAttempts)
-			retryableInfrastructure := outcome.Error != nil &&
-				outcome.Error.Kind == "infrastructure" && outcome.Error.Retriable
-			if retryableInfrastructure && cycleAttempts < settings.MaxInfrastructureAttempts && !retryBudgetAvailable {
-				outcome.Score = nil
-				outcome.Error = terminalInfrastructureError(
-					"evaluation_time_budget_exhausted",
-					"submission exhausted its total evaluation time budget",
-				)
-			}
-			if retryableInfrastructure && retryBudgetAvailable {
-				retry = true
-				updated, updateError := tx.Exec(ctx, `
-					UPDATE competition_job SET state = 'queued', available_at = $2,
-						lease_owner = NULL, lease_expires_at = NULL
-					WHERE job_id = $1
-				`, jobId, retryAt)
-				server.Raise(updateError)
-				if updated.RowsAffected() != 1 {
-					panic(ErrLeaseLost)
-				}
-				errorCode := "unknown_infrastructure_error"
-				if outcome.Error != nil {
-					errorCode = outcome.Error.Code
-				}
-				appendEvent(ctx, tx, jobId, now, "infrastructure_retry", workerId, competitionArtifactArchiveEventData(outcome, map[string]any{
-					"attempt": attempts, "error_code": errorCode,
-					"artifact_manifest_sha256": manifestHash,
-					"api_image_digest":         apiImageDigest, "worker_image_digest": workerImageDigest,
-				}))
-			} else {
-				if outcome.Error != nil && outcome.Error.Retriable {
-					terminalError := *outcome.Error
-					terminalError.Retriable = false
-					outcome.Error = &terminalError
-				}
-				scoreJson, errorJson := nullableJson(outcome.Score), nullableJson(outcome.Error)
-				terminal := "failed"
-				if outcome.Score != nil && outcome.Error == nil {
-					terminal = "succeeded"
-				}
-				updated, updateError := tx.Exec(ctx, `
-					UPDATE competition_job SET state = $2, completed_at = $3,
-						lease_owner = NULL, lease_expires_at = NULL,
-						score_json = $4::jsonb, eval_error_json = $5::jsonb,
-						artifact_manifest_json = $6::jsonb,
-						artifact_manifest_sha256 = $7
-					WHERE job_id = $1
-				`, jobId, terminal, now, scoreJson, errorJson, nullableBytes(manifestJson), manifestHash)
-				server.Raise(updateError)
-				if updated.RowsAffected() != 1 {
-					panic(ErrLeaseLost)
-				}
-				appendEvent(ctx, tx, jobId, now, terminal, workerId, competitionArtifactArchiveEventData(outcome, map[string]any{
-					"attempt": attempts, "api_image_digest": apiImageDigest,
-					"worker_image_digest": workerImageDigest,
-				}))
-			}
-			updated, updateError := tx.Exec(ctx, `
-				UPDATE `+slotTable+` SET worker_id = NULL, job_id = NULL,
-					lease_expires_at = NULL, heartbeat_at = $1
-				WHERE slot_id = $4 AND worker_id = $2 AND job_id = $3
-			`, now, workerId, jobId, slotId)
-			server.Raise(updateError)
-			if updated.RowsAffected() != 1 {
-				panic(ErrLeaseLost)
-			}
+			retry = self.completeCompetitionJobInTx(ctx, tx, settings, workerId, jobId, &outcome)
 		})
 	})
 	if err != nil {
@@ -6761,6 +6608,262 @@ func (self PostgresStore) Complete(ctx context.Context, settings *Settings, work
 		}
 	}
 	return retry, err
+}
+
+// The caller owns the transaction. Expired control reconciliation uses the same
+// authority and outcome rules without committing an intermediate custody lease.
+// Outcome reductions remain caller-owned across transaction callback retries.
+func (self PostgresStore) completeCompetitionJobInTx(ctx context.Context, tx server.PgTx, settings *Settings, workerId string, jobId server.Id, outcome *EvaluationOutcome) (retry bool) {
+	slotTable, slotId := competitionExecutionSlotTable(settings), competitionExecutorSlotId(settings)
+	if settings.AutomationPolicy.Enabled {
+		automationScopeLockInTx(ctx, tx, settings)
+	}
+	var slotWorker *string
+	var slotJob *server.Id
+	var slotLease, jobLease *time.Time
+	if self.beforeLeaseRowLockForTest != nil {
+		self.beforeLeaseRowLockForTest("completion_slot")
+	}
+	loadError := tx.QueryRow(ctx, `SELECT worker_id,job_id,lease_expires_at
+			 FROM `+slotTable+` WHERE slot_id=$1 FOR UPDATE`, slotId).Scan(&slotWorker, &slotJob, &slotLease)
+	if errors.Is(loadError, pgx.ErrNoRows) {
+		panic(ErrLeaseLost)
+	}
+	server.Raise(loadError)
+	var state, owner string
+	var attempts, evaluationCycle, attemptOffset int
+	var cycleStartedAt *time.Time
+	var apiImageDigest, workerImageDigest string
+	var roundId server.Id
+	var roundEpoch int
+	var staging bool
+	var providersSha256 string
+	var policyJson []byte
+	var startedAt time.Time
+	var executionDeadline *time.Time
+	if self.beforeLeaseRowLockForTest != nil {
+		self.beforeLeaseRowLockForTest("completion_job")
+	}
+	loadError = tx.QueryRow(ctx, `
+				SELECT state, COALESCE(lease_owner, ''), attempt_count,
+				       api_image_digest, COALESCE(worker_image_digest, ''), started_at,evaluation_cycle,cycle_attempt_offset,cycle_started_at,
+				       job.round_id, round.epoch_number, round.staging, round.providers_sha256, round.policy_json, job.lease_expires_at,job.execution_deadline_at
+				FROM competition_job AS job
+				JOIN competition_round AS round ON round.round_id = job.round_id
+				WHERE job.job_id = $1 FOR UPDATE OF job
+			`, jobId).Scan(
+		&state, &owner, &attempts, &apiImageDigest, &workerImageDigest, &startedAt, &evaluationCycle, &attemptOffset, &cycleStartedAt,
+		&roundId, &roundEpoch, &staging, &providersSha256, &policyJson, &jobLease, &executionDeadline,
+	)
+	if errors.Is(loadError, pgx.ErrNoRows) {
+		panic(ErrLeaseLost)
+	}
+	server.Raise(loadError)
+	requireAuthority := func() time.Time {
+		server.Raise(requireCompetitionJobAuthorityInTx(ctx, tx, jobId, evaluationCycle, attempts))
+		server.Raise(requireCompetitionExecutorAuthorityInTx(ctx, tx, settings, jobId))
+		if settings.AutomationPolicy.Enabled {
+			if settings.automationLease != nil {
+				server.Raise(self.requireAutomationLeaseInTx(ctx, tx, settings, *settings.automationLease))
+			}
+			server.RaisePgResult(tx.Exec(ctx, `SET LOCAL urnetwork.competition_v2_worker = 'on'`))
+		}
+		now := self.nowUtc()
+		if state != "running" || owner != workerId || slotWorker == nil || *slotWorker != workerId ||
+			slotJob == nil || *slotJob != jobId || slotLease == nil || jobLease == nil ||
+			!now.Before(*slotLease) || !now.Before(*jobLease) || settings.automationLease != nil && roundId != settings.automationRoundId {
+			panic(ErrLeaseLost)
+		}
+		if evaluationCycle > 0 && (cycleStartedAt == nil || attempts <= attemptOffset) {
+			panic(ErrLeaseLost)
+		}
+		return now
+	}
+	now := requireAuthority()
+	if competitionDistributedEnabled(settings) {
+		if executionDeadline == nil {
+			panic(ErrLeaseLost)
+		}
+		if !now.Before(*executionDeadline) {
+			outcome.Score = nil
+			outcome.Error = terminalInfrastructureError("evaluation_time_budget_exhausted", "submission exhausted its total evaluation time budget")
+		}
+		if !outcome.distributedArchiveVerified && (outcome.Score != nil || outcome.Error == nil || outcome.Error.Code != "evaluation_time_budget_exhausted" || now.Before(*executionDeadline)) {
+			panic(errors.New("distributed outcome requires authenticated coordinator-retained artifacts"))
+		}
+		if outcome.distributedArchiveVerified {
+			server.RaisePgResult(tx.Exec(ctx, `SET LOCAL urnetwork.competition_executor_artifacts_verified = 'on'`))
+		}
+	}
+	if outcome.Score != nil && outcome.Error == nil {
+		policy, policyErr := decodeRoundPolicySnapshot(policyJson)
+		server.Raise(policyErr)
+		if !scoreMatchesFrozenG2Policy(outcome.Score, policy.EvaluationPolicy.G2VolumePolicy, policy.EvaluationPolicy.WorkCoveragePolicy) {
+			panic(errors.New("score g2 volume policy does not match the immutable round"))
+		}
+	}
+	if !imageDigestPattern.MatchString(apiImageDigest) || !imageDigestPattern.MatchString(workerImageDigest) {
+		panic(errors.New("competition job runtime image identity is invalid"))
+	}
+	manifestJson := []byte(outcome.ArtifactManifest)
+	manifestHash := any(nil)
+	manifestSha256 := ""
+	if len(manifestJson) != 0 {
+		if !json.Valid(manifestJson) {
+			panic(errors.New("artifact manifest is invalid JSON"))
+		}
+		h := sha256.Sum256(manifestJson)
+		manifestSha256 = hex.EncodeToString(h[:])
+		manifestHash = manifestSha256
+	}
+	// Every new scored result freezes its shared control atomically.
+	// Absence of that append-only row identifies legacy ranking policy.
+	if outcome.Score != nil && outcome.Error == nil &&
+		(len(outcome.RoundBaselineJson) == 0 || outcome.RoundBaselineSha256 == "") {
+		panic(errors.New("scored competition outcome requires its round baseline"))
+	}
+	if len(outcome.RoundBaselineJson) != 0 || outcome.RoundBaselineSha256 != "" {
+		if len(outcome.RoundBaselineJson) == 0 || !sha256Pattern.MatchString(outcome.RoundBaselineSha256) ||
+			manifestSha256 == "" {
+			panic(errors.New("round baseline outcome identity is incomplete"))
+		}
+		round := &roundRecord{
+			RoundResult: RoundResult{
+				RoundId: roundId, Epoch: roundEpoch, Staging: staging, ProvidersSha256: providersSha256,
+			},
+			PolicyJson: policyJson,
+		}
+		roundSettings, roundSettingsErr := settingsForFrozenRound(settings, round)
+		server.Raise(roundSettingsErr)
+		baselineSha256, baselineErr := validateRoundBaselineJson(roundSettings, round, outcome.RoundBaselineJson)
+		server.Raise(baselineErr)
+		if baselineSha256 != outcome.RoundBaselineSha256 {
+			panic(errors.New("round baseline outcome digest does not match its bytes"))
+		}
+		readBaseline := func() (*roundBaselineRecord, error) {
+			return scanRoundBaseline(tx.QueryRow(ctx, `
+						SELECT round_id, baseline_json, baseline_sha256, source_job_id,
+						       source_attempt, source_artifact_manifest_sha256, base_sha,
+						       providers_sha256, evaluator_image_digest, scorer_version,
+						       hardware_id, host_qualification_sha256, created_at
+						FROM competition_round_baseline WHERE round_id = $1 FOR SHARE
+					`, roundId))
+		}
+		storedBaseline, storedErr := readBaseline()
+		if errors.Is(storedErr, pgx.ErrNoRows) {
+			// A prepared control is authenticated below, not republished by
+			// each candidate. Before-insert guards also run on conflict no-ops.
+			insertResult, insertErr := tx.Exec(ctx, `
+					INSERT INTO competition_round_baseline (
+						round_id, baseline_json, baseline_sha256, source_job_id,
+						source_attempt, source_artifact_manifest_sha256, base_sha,
+						providers_sha256, evaluator_image_digest, scorer_version,
+						hardware_id, host_qualification_sha256, created_at
+					) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+					ON CONFLICT (round_id) DO NOTHING
+				`, roundId, outcome.RoundBaselineJson, baselineSha256, jobId, attempts,
+				manifestSha256, settings.BaseSha, providersSha256, settings.EvaluatorImageDigest,
+				roundSettings.scorerVersion(), roundSettings.EvaluationPolicy.HardwareId,
+				settings.EvaluationPolicy.HostQualificationSha256, now)
+			server.Raise(insertErr)
+			if insertResult.RowsAffected() == 1 {
+				appendEvent(ctx, tx, jobId, now, "round_baseline_frozen", workerId, map[string]any{
+					"round_id": roundId.String(), "baseline_sha256": baselineSha256,
+					"source_attempt": attempts, "artifact_manifest_sha256": manifestSha256,
+				})
+			}
+			storedBaseline, storedErr = readBaseline()
+		}
+		server.Raise(storedErr)
+		server.Raise(validateRoundBaselineRecord(roundSettings, round, storedBaseline))
+		if storedBaseline.Sha256 != baselineSha256 ||
+			!bytes.Equal(storedBaseline.Json, outcome.RoundBaselineJson) {
+			panic(errors.New("evaluator outcome conflicts with the immutable round baseline"))
+		}
+	}
+	if self.afterCompletionBaselineForTest != nil {
+		self.afterCompletionBaselineForTest()
+	}
+	// Baseline insertion/conflict and shared reads can wait after the first
+	// check. Revalidate before publishing any terminal or retry transition.
+	now = requireAuthority()
+	if competitionDistributedEnabled(settings) && !now.Before(*executionDeadline) {
+		outcome.Score = nil
+		outcome.Error = terminalInfrastructureError("evaluation_time_budget_exhausted", "submission exhausted its total evaluation time budget")
+	}
+	executionStartedAt := startedAt
+	if evaluationCycle > 0 {
+		executionStartedAt = *cycleStartedAt
+	}
+	cycleAttempts := attempts - attemptOffset
+	retryAt, retryBudgetAvailable := infrastructureRetrySchedule(settings, executionStartedAt, now, cycleAttempts)
+	retryableInfrastructure := outcome.Error != nil &&
+		outcome.Error.Kind == "infrastructure" && outcome.Error.Retriable
+	if retryableInfrastructure && cycleAttempts < settings.MaxInfrastructureAttempts && !retryBudgetAvailable {
+		outcome.Score = nil
+		outcome.Error = terminalInfrastructureError(
+			"evaluation_time_budget_exhausted",
+			"submission exhausted its total evaluation time budget",
+		)
+	}
+	if retryableInfrastructure && retryBudgetAvailable {
+		retry = true
+		updated, updateError := tx.Exec(ctx, `
+					UPDATE competition_job SET state = 'queued', available_at = $2,
+						lease_owner = NULL, lease_expires_at = NULL
+					WHERE job_id = $1
+				`, jobId, retryAt)
+		server.Raise(updateError)
+		if updated.RowsAffected() != 1 {
+			panic(ErrLeaseLost)
+		}
+		errorCode := "unknown_infrastructure_error"
+		if outcome.Error != nil {
+			errorCode = outcome.Error.Code
+		}
+		appendEvent(ctx, tx, jobId, now, "infrastructure_retry", workerId, competitionArtifactArchiveEventData(*outcome, map[string]any{
+			"attempt": attempts, "error_code": errorCode,
+			"artifact_manifest_sha256": manifestHash,
+			"api_image_digest":         apiImageDigest, "worker_image_digest": workerImageDigest,
+		}))
+	} else {
+		if outcome.Error != nil && outcome.Error.Retriable {
+			terminalError := *outcome.Error
+			terminalError.Retriable = false
+			outcome.Error = &terminalError
+		}
+		scoreJson, errorJson := nullableJson(outcome.Score), nullableJson(outcome.Error)
+		terminal := "failed"
+		if outcome.Score != nil && outcome.Error == nil {
+			terminal = "succeeded"
+		}
+		updated, updateError := tx.Exec(ctx, `
+					UPDATE competition_job SET state = $2, completed_at = $3,
+						lease_owner = NULL, lease_expires_at = NULL,
+						score_json = $4::jsonb, eval_error_json = $5::jsonb,
+						artifact_manifest_json = $6::jsonb,
+						artifact_manifest_sha256 = $7
+					WHERE job_id = $1
+				`, jobId, terminal, now, scoreJson, errorJson, nullableBytes(manifestJson), manifestHash)
+		server.Raise(updateError)
+		if updated.RowsAffected() != 1 {
+			panic(ErrLeaseLost)
+		}
+		appendEvent(ctx, tx, jobId, now, terminal, workerId, competitionArtifactArchiveEventData(*outcome, map[string]any{
+			"attempt": attempts, "api_image_digest": apiImageDigest,
+			"worker_image_digest": workerImageDigest,
+		}))
+	}
+	updated, updateError := tx.Exec(ctx, `
+				UPDATE `+slotTable+` SET worker_id = NULL, job_id = NULL,
+					lease_expires_at = NULL, heartbeat_at = $1
+				WHERE slot_id = $4 AND worker_id = $2 AND job_id = $3
+			`, now, workerId, jobId, slotId)
+	server.Raise(updateError)
+	if updated.RowsAffected() != 1 {
+		panic(ErrLeaseLost)
+	}
+	return retry
 }
 
 func (self PostgresStore) HandBack(ctx context.Context, workerId string, jobId server.Id, reason string) error {
@@ -7023,7 +7126,7 @@ func (self HostSelfCheck) Eligible(settings *Settings) bool {
 	return self.commonContainmentEligible(settings) &&
 		self.QualificationSha256 == competitionExecutorQualificationSha256(settings) &&
 		(settings.executorHostId == "" || self.HostId == settings.executorHostId) &&
-		self.ImageDigest == settings.EvaluatorImageDigest &&
+		self.ImageDigest == competitionExecutionImageDigest(settings) &&
 		(!self.RebaselinePassed || self.RebaselineRoundId != nil) &&
 		allChecks(self.Checks)
 }
@@ -7094,6 +7197,8 @@ type Worker struct {
 	// Nil preserves final persistence; tests withdraw parent authority here.
 	evaluationCompletionForTest func()
 	heartbeatSettings           competitionHeartbeatSettings
+	// Nil retains the idle owner's defaults; tests own cleanup cancellation.
+	idleHeartbeatSettings *competitionIdleHostHeartbeatSettings
 	// Only a successful actual host registration can move this conservative
 	// freshness bound. Job lease acknowledgements never refresh it.
 	confirmedHostLeaseExpiresAt time.Time
@@ -7133,7 +7238,10 @@ func newWorkerWithImageDigest(
 	}, nil
 }
 
-func (self *Worker) Run(ctx context.Context) error {
+// Idle round/runtime/admission reads never own host-refresh progress. Each idle
+// child is joined before baseline preparation or the existing job heartbeat
+// takes over; no request manufactures containment or changes execution clocks.
+func (self *Worker) Run(ctx context.Context) (resultErr error) {
 	if err := requireConfiguredCompetitionRuntime(ctx, self.settings, self.store); err != nil {
 		return err
 	}
@@ -7141,23 +7249,42 @@ func (self *Worker) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	hostTicker := time.NewTicker(time.Duration(self.settings.WorkerHeartbeatSeconds) * time.Second)
-	defer hostTicker.Stop()
 	pollTicker := time.NewTicker(self.pollEvery)
 	defer pollTicker.Stop()
-	pollTick, hostTick := pollTicker.C, hostTicker.C
+	pollTick := pollTicker.C
 	if self.pollTickForTest != nil {
 		pollTick = self.pollTickForTest
 	}
-	if self.hostTickForTest != nil {
-		hostTick = self.hostTickForTest
+	workCtx, cancelWork := context.WithCancelCause(ctx)
+	defer cancelWork(nil)
+	var idle *competitionIdleHostHeartbeat
+	startIdle := func() error {
+		if idle != nil {
+			return nil
+		}
+		var err error
+		idle, err = newCompetitionIdleHostHeartbeat(workCtx, cancelWork, self, hostCheck, self.confirmedHostLeaseExpiresAt)
+		return err
 	}
+	stopIdle := func() error {
+		if idle == nil {
+			return nil
+		}
+		latest, confirmed, err := idle.stop()
+		idle = nil
+		hostCheck, self.confirmedHostLeaseExpiresAt = latest, confirmed
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, stopIdle()) }()
 
 	for {
-		if err := requireConfiguredCompetitionRuntime(ctx, self.settings, self.store); err != nil {
+		if err := startIdle(); err != nil {
 			return err
 		}
-		finished, err := self.finishEpoch(ctx)
+		if err := requireConfiguredCompetitionRuntime(workCtx, self.settings, self.store); err != nil {
+			return err
+		}
+		finished, err := self.finishEpoch(workCtx)
 		if err != nil && !errors.Is(err, ErrAutomationHeld) {
 			return fmt.Errorf("finish competition epoch: %w", err)
 		}
@@ -7166,7 +7293,13 @@ func (self *Worker) Run(ctx context.Context) error {
 		}
 		var job *queuedJob
 		if err == nil {
-			job, err = self.claimWithPreparedRoundBaseline(ctx, hostCheck)
+			hostCheck = idle.latest()
+			job, err = self.claimWithPreparedRoundBaselineOwned(workCtx, hostCheck, func() (HostSelfCheck, error) {
+				// Only a genuinely reserved producer transfers ownership. Ordinary
+				// polls retain one ticker even with a configured baseline profile.
+				err := stopIdle()
+				return hostCheck, err
+			})
 		}
 		// An authorized grading pause is idle, not worker death. Keep genuine
 		// self-check/host heartbeats alive without claiming or evaluating work.
@@ -7174,38 +7307,36 @@ func (self *Worker) Run(ctx context.Context) error {
 			return fmt.Errorf("claim competition job: %w", err)
 		}
 		if job != nil {
-			if err := self.evaluateOne(ctx, job, hostCheck); err != nil {
+			if err := stopIdle(); err != nil {
 				return err
 			}
-			fresh, checkErr := self.selfCheck(ctx)
+			if err := workCtx.Err(); err != nil {
+				return context.Cause(workCtx)
+			}
+			if err := self.evaluateOne(workCtx, job, hostCheck); err != nil {
+				return err
+			}
+			fresh, checkErr := self.selfCheck(workCtx)
 			if checkErr != nil {
-				if fresh.HostId != "" {
+				if competitionFailedHostCheckCanInvalidate(self.settings, fresh) {
 					_ = self.store.RegisterHost(context.WithoutCancel(ctx), self.settings, fresh)
 				}
 				return fmt.Errorf("competition evaluator lost self-check after job: %w", checkErr)
 			}
-			if err := self.registerHost(ctx, fresh); err != nil {
+			if err := self.registerHost(workCtx, fresh); err != nil {
 				return fmt.Errorf("refresh evaluator host after job: %w", err)
 			}
 			hostCheck = fresh
 			continue
 		}
+		if err := startIdle(); err != nil {
+			return err
+		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-workCtx.Done():
+			return context.Cause(workCtx)
 		case <-pollTick:
-		case <-hostTick:
-			fresh, checkErr := self.selfCheck(ctx)
-			if checkErr != nil {
-				if fresh.HostId != "" {
-					_ = self.store.RegisterHost(context.WithoutCancel(ctx), self.settings, fresh)
-				}
-				return fmt.Errorf("competition evaluator lost self-check: %w", checkErr)
-			}
-			if err := self.registerHost(ctx, fresh); err != nil {
-				return fmt.Errorf("refresh evaluator host: %w", err)
-			}
-			hostCheck = fresh
+		case <-idle.updated:
 		}
 	}
 }
@@ -7221,7 +7352,7 @@ func (self *Worker) Preflight(ctx context.Context) error {
 func (self *Worker) preflight(ctx context.Context) (HostSelfCheck, error) {
 	hostCheck, err := self.selfCheck(ctx)
 	if err != nil {
-		if hostCheck.HostId != "" {
+		if competitionFailedHostCheckCanInvalidate(self.settings, hostCheck) {
 			_ = self.store.RegisterHost(context.WithoutCancel(ctx), self.settings, hostCheck)
 		}
 		return hostCheck, fmt.Errorf("competition evaluator self-check: %w", err)
@@ -7312,6 +7443,12 @@ func (self *Worker) finishEpoch(ctx context.Context) (bool, error) {
 		if !ok {
 			return false, ErrUnsupportedDecisionMode
 		}
+		if poll, ok := self.store.(competitionAutomationEpochPollStore); ok {
+			ready, err := poll.automationEpochSealReady(ctx, self.settings, latest.RoundId)
+			if err != nil || !ready {
+				return false, err
+			}
+		}
 		_, err := store.SealAndElect(ctx, self.settings, latest.RoundId)
 		if errors.Is(err, ErrReviewNotReady) || errors.Is(err, ErrFinalizationHeld) {
 			return false, nil
@@ -7348,7 +7485,14 @@ func (self *Worker) finishEpoch(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
+// Fresh work retains its full host gate and ordinary evaluator entrypoint.
 func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostCheck HostSelfCheck) error {
+	return self.evaluateOneOwned(parent, job, hostCheck, nil)
+}
+
+// Both paths retain the original heartbeat/completion and cancellation owners.
+// Existing observations never invoke Evaluate or publish host eligibility.
+func (self *Worker) evaluateOneOwned(parent context.Context, job *queuedJob, hostCheck HostSelfCheck, existing *competitionExistingRunWitness) error {
 	parent = withCompetitionJobAuthority(parent, job)
 	startedAt := time.Now()
 	metricOutcome := "infrastructure_failed"
@@ -7356,7 +7500,7 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 		competitionEvaluationSeconds.Observe(time.Since(startedAt).Seconds())
 		competitionEvaluations.WithLabelValues(metricOutcome).Inc()
 	}()
-	if (!job.Staging || roundUsesAutomation(&job.Round)) && (!hostCheck.RebaselinePassed || hostCheck.RebaselineRoundId == nil || *hostCheck.RebaselineRoundId != job.RoundId) {
+	if existing == nil && (!job.Staging || roundUsesAutomation(&job.Round)) && (!hostCheck.RebaselinePassed || hostCheck.RebaselineRoundId == nil || *hostCheck.RebaselineRoundId != job.RoundId) {
 		metricOutcome = "rebaseline_mismatch"
 		_ = self.handBackJob(job, "round_rebaseline_mismatch")
 		return fmt.Errorf("competition evaluator host is not re-baselined for round %s", job.RoundId)
@@ -7381,6 +7525,9 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 		time.Duration(self.settings.EvaluationPolicy.ScoreTimeoutSeconds) * time.Second,
 	)
 	if !server.NowUtc().Before(executionDeadline) {
+		if existing != nil {
+			existing.evaluator.cancelExistingRun(self.settings, job, existing.identity.RunId)
+		}
 		outcome := EvaluationOutcome{
 			Error: terminalInfrastructureError(
 				"evaluation_time_budget_exhausted",
@@ -7405,8 +7552,13 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 	type evalReturn struct{ outcome EvaluationOutcome }
 	done := make(chan evalReturn, 1)
 	go func() {
-		done <- evalReturn{outcome: self.evaluator.Evaluate(evalCtx, self.settings, job)}
+		if existing != nil {
+			done <- evalReturn{outcome: existing.evaluator.finishExisting(evalCtx, self.settings, job, existing)}
+		} else {
+			done <- evalReturn{outcome: self.evaluator.Evaluate(evalCtx, self.settings, job)}
+		}
 	}()
+	joinPreservingReceive := func() { result := <-done; result.outcome.closeReceiveCustody() }
 	heartbeatTicker := time.NewTicker(time.Duration(self.settings.WorkerHeartbeatSeconds) * time.Second)
 	defer heartbeatTicker.Stop()
 	heartbeatTick := heartbeatTicker.C
@@ -7452,6 +7604,7 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 	// All result selections, including pre-dispatch probes, share the same
 	// parent/integrity/budget ordering and retain the one joined outcome.
 	finishEvaluation := func(outcome EvaluationOutcome) error {
+		defer outcome.closeReceiveCustody()
 		if self.evaluationResultForTest != nil {
 			self.evaluationResultForTest()
 		}
@@ -7533,7 +7686,7 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 		case <-heartbeatTick:
 			if parent.Err() != nil {
 				cancel()
-				<-done
+				joinPreservingReceive()
 				return handBackShutdown()
 			}
 			if observeBudget() {
@@ -7543,8 +7696,14 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 			}
 			// Metadata owns the live worker parent, not the scoring deadline.
 			// Its original per-call/total budgets and confirmed fences still win.
-			observation := newCompetitionHeartbeatOwnerObservation(parent, confirmedLeaseExpiresAt, self.confirmedHostLeaseExpiresAt)
-			attemptStartedAt, err := retryCompetitionJobHeartbeatOperationObserved(parent, confirmedLeaseExpiresAt, self.confirmedHostLeaseExpiresAt, self.heartbeatSettings, func(ctx context.Context) error {
+			hostExpiry := self.confirmedHostLeaseExpiresAt
+			if existing != nil {
+				// Existing custody is not positive fresh-work host eligibility.
+				// Keep only the original acquisition-safe retry predicate.
+				hostExpiry = time.Time{}
+			}
+			observation := newCompetitionHeartbeatOwnerObservation(parent, confirmedLeaseExpiresAt, hostExpiry)
+			attemptStartedAt, err := retryCompetitionJobHeartbeatOperationObserved(parent, confirmedLeaseExpiresAt, hostExpiry, self.heartbeatSettings, func(ctx context.Context) error {
 				if observeBudget() && probeReadyEvaluation(false) {
 					return evaluationReady
 				}
@@ -7559,11 +7718,11 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 			if err != nil {
 				if parent.Err() != nil {
 					cancel()
-					<-done
+					joinPreservingReceive()
 					return handBackShutdown()
 				}
 				cancel()
-				<-done
+				joinPreservingReceive()
 				err = withCompetitionHeartbeatOwner(err, observation)
 				_ = self.handBackJob(job, "heartbeat_failed", err)
 				return fmt.Errorf("heartbeat competition job %s: %w", job.JobId, safeCompetitionHeartbeatError(err))
@@ -7571,6 +7730,12 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 			// PostgreSQL computes renewal time after its lock/fence waits. The
 			// successful public operation's start is a conservative committed bound.
 			confirmedLeaseExpiresAt = attemptStartedAt.Add(time.Duration(self.settings.WorkerLeaseSeconds) * time.Second)
+			if existing != nil {
+				if self.evaluationHeartbeatForTest != nil {
+					self.evaluationHeartbeatForTest()
+				}
+				continue
+			}
 
 			if observeBudget() {
 				if probeReadyEvaluation(true) {
@@ -7592,11 +7757,11 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 			if err != nil {
 				if parent.Err() != nil {
 					cancel()
-					<-done
+					joinPreservingReceive()
 					return handBackShutdown()
 				}
 				cancel()
-				<-done
+				joinPreservingReceive()
 				_ = self.handBackJob(job, "host_heartbeat_failed", err)
 				return fmt.Errorf("refresh evaluator host during job %s: %w", job.JobId, safeCompetitionHeartbeatError(err))
 			}
@@ -7605,7 +7770,7 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 			}
 		case <-parent.Done():
 			cancel()
-			<-done
+			joinPreservingReceive()
 			return handBackShutdown()
 		}
 	}
@@ -7614,6 +7779,7 @@ func (self *Worker) evaluateOne(parent context.Context, job *queuedJob, hostChec
 // Persists the same finished outcome without another claim or evaluation. Its
 // detached, bounded metadata lifetime never renews expired authority or scoring.
 func (self *Worker) completeWithRetry(parent context.Context, job *queuedJob, leaseExpiresAt time.Time, outcome EvaluationOutcome) (bool, error) {
+	defer outcome.closeReceiveCustody()
 	var retry bool
 	_, err := retryCompetitionLeaseOperation(withCompetitionJobAuthority(context.WithoutCancel(parent), job), leaseExpiresAt, self.heartbeatSettings.CompletionRetry, func(ctx context.Context) error {
 		completedRetry, err := self.store.Complete(ctx, self.settings, self.workerId, job.JobId, outcome)
@@ -7622,6 +7788,13 @@ func (self *Worker) completeWithRetry(parent context.Context, job *queuedJob, le
 		}
 		return err
 	})
+	// Housekeeping cannot alter an acknowledged database result. Shutdown,
+	// late/ambiguous completion or changed custody only preserves local bytes.
+	if err == nil && parent.Err() == nil && outcome.receiveCustody != nil {
+		if cleanupErr := outcome.receiveCustody.cleanup(parent, self.heartbeatSettings.ReceiveCleanup, job, outcome); cleanupErr != nil {
+			competitionReceiveCleanupFailures.WithLabelValues("cleanup").Inc()
+		}
+	}
 	return err == nil && retry, err
 }
 

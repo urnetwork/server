@@ -9,6 +9,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/controller/giftcardassets"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/reengagement"
@@ -37,6 +38,15 @@ var removedTaskTargets = []string{
 	"github.com/urnetwork/server/taskworker/work.FlushLegacySettlements",
 	"github.com/urnetwork/server/model.ApplyLegacyPayerSettlements",
 	"github.com/urnetwork/server/model.ApplyLegacySourceSettlements",
+	// the capability probe retired once URL turns measured post-quantum and
+	// windows (FP2-PROTOCOL.md §12.4); a chain capability_probe.yml had not
+	// switched off yet leaves a row here
+	"github.com/urnetwork/server/taskworker/work.CapabilityProbe",
+	// USDC provider payouts ended (owner decisions 2026-11-12 and 2026-11-13):
+	// each payment's send and status check, under both of its names. Only a
+	// pending payment was ever scheduled, and none is left.
+	"github.com/urnetwork/server/controller.AdvancePayment",
+	"bringyour.com/bringyour/controller.AdvancePayment",
 }
 
 // Every statement of a startup scheduling or reap transaction ends on the
@@ -88,9 +98,13 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleWebSearchAnalytics(clientSession, tx)
 		work.ScheduleRemoveExpiredAuthCodes(clientSession, tx)
 		work.ScheduleMaintainNetworkSessions(clientSession, tx)
+		work.ScheduleSampleSessionLevels(clientSession, tx)
 		controller.ScheduleAppleOfferCodeTopUp(clientSession, tx, server.NowUtc().Add(1*time.Hour))
 		controller.ScheduleOnboardingResultsRollup(clientSession, tx, onboarding.NextRollupAt(server.NowUtc()))
 		controller.ScheduleOnboardingEmailTrackerSync(clientSession, tx, server.NowUtc())
+		// the onboarding campaign sweep: its first run repairs the rows whose E1
+		// was lost before E1 committed with the row
+		controller.ScheduleOnboardingCampaignSweep(clientSession, tx, server.NowUtc())
 		// the re-engagement scan (02:30 UTC; inert until reengagement.yml enables it)
 		controller.ScheduleReengagementScan(clientSession, tx, controller.NextReengagementScanAt(server.NowUtc()))
 		// the re-engagement results rollup (02:45 UTC, after the scan)
@@ -99,9 +113,18 @@ func initTaskSchedule(ctx context.Context) {
 		controller.ScheduleServiceReminders(clientSession, tx, controller.NextServiceRemindersAt(server.NowUtc()))
 		controller.ScheduleSubscriptionMetricsSync(clientSession, tx, server.NowUtc())
 		controller.ScheduleDeliverAccountMessages(clientSession, tx)
-		work.SchedulePayout(clientSession, tx)
-		work.ScheduleProcessPendingPayouts(clientSession, tx)
-		work.ScheduleCancelHungAccountPayments(clientSession, tx)
+		// the gift orders' retention (04:15 UTC): cards and personal data
+		// 30 days after an order's last email
+		controller.ScheduleGiftRetention(clientSession, tx, controller.NextGiftRetentionAt(server.NowUtc()))
+		// moves queued gift years up when the paid Pro ahead of them ends early (hourly)
+		controller.ScheduleRebaseQueuedGiftYears(clientSession, tx)
+		// the hourly Stripe dunning sweep: owes the payment-failed notices a
+		// webhook missed (controller/subscription_stripe_dunning_sweep.go)
+		controller.ScheduleSweepStripeDunning(clientSession, tx)
+		// the hourly abandoned payment sheet sweep: cancels the sheets left
+		// without a card for over a day
+		// (controller/subscription_stripe_abandoned_sheet_sweep.go)
+		controller.ScheduleSweepStripeAbandonedSheets(clientSession, tx)
 		// work.SchedulePopulateAccountWallets(clientSession, tx)
 		work.ScheduleOpenContractClosuresOnStartup(clientSession, tx)
 		work.ScheduleCloseContractDeadlines(clientSession, tx)
@@ -118,15 +141,20 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveRetiredHostedProxyClients(clientSession, tx)
 		work.ScheduleSweepProxyExits(clientSession, tx)
 		work.ScheduleRemoveGoneStClientKeyHistory(clientSession, tx)
+		work.ScheduleRemoveExpiredSessionState(clientSession, tx)
+		// the lingering origins' side table past its prune time
+		// (model/contract_origin_linger.go)
+		work.ScheduleRemoveExpiredContractOriginLinger(clientSession, tx)
 		work.ScheduleSweepOrphanNetworkClientData(clientSession, tx)
 		work.ScheduleSweepOrphanContractData(clientSession, tx)
 		task.ScheduleTaskCleanup(clientSession, tx)
 		work.ScheduleBackfillInitialTransferBalance(clientSession, tx)
 		work.ScheduleIndexSearchLocations(clientSession, tx)
-		// the three data grants run on three different schedules:
-		// free daily, pro monthly, referral every referral period
+		// the three data grants run on three different schedules: free
+		// daily, pro at each network's own subscription cycle (granted at
+		// renewal, swept hourly), referral every referral period
 		controller.ScheduleRefreshFreeTransferBalances(clientSession, tx)
-		controller.ScheduleRefreshProTransferBalances(clientSession, tx)
+		controller.ScheduleRefreshProCycleTransferBalances(clientSession, tx)
 		controller.ScheduleRefreshReferralTransferBalances(clientSession, tx)
 		controller.ScheduleRebuildPointsLeaderboard(clientSession, tx)
 		// the SN Top board: one snapshot per tempo (LEADERTOP.md §8)
@@ -140,6 +168,9 @@ func initTaskSchedule(ctx context.Context) {
 		// the prober shard generations past their retention; idle until the
 		// runtime control `{prober_retention}control` sets a mode
 		work.ScheduleRemoveProberShardGenerations(clientSession, tx)
+		// a settled prober pass's window clients an hour past its deadline,
+		// in the same control's mode
+		work.ScheduleRemoveProberShardWindows(clientSession, tx)
 		work.ScheduleReconcileNetEscrow(clientSession, tx)
 		work.ScheduleDbMaintenance(clientSession, tx, 0)
 		// seeded only when its chain has no task (PARTITION-MAINTENANCE-PLAN.md A4)
@@ -155,14 +186,20 @@ func initTaskSchedule(ctx context.Context) {
 		// (connect/GEOMAP.md D24), and a pending row drains through the
 		// registered task below without scheduling a successor
 		work.ScheduleProviderEgressProbeTasks(clientSession, tx)
-		// the modern provider gate's evidence (server/capprobe), apart from
-		// the URL probe's shards, quota and budget
-		work.ScheduleCapabilityProbe(clientSession, tx)
 		// active bandwidth samples in a shard of their own, apart from the
 		// URL probe's sampled-only quality tunnels
 		work.ScheduleProviderBandwidthProbe(clientSession, tx)
 		work.ScheduleRefreshEgressDestinations(clientSession, tx)
 		work.ScheduleRollupProviderEgressTallies(clientSession, tx)
+		// a URL TLS finding excludes its provider only once judged its own
+		// (model/provider_egress_tls_verdict.go)
+		work.ScheduleJudgeProviderEgressTlsFindings(clientSession, tx)
+		// a provider whose contracts carry nothing leaves every bucket and
+		// count until it carries again (model/provider_zero_carry.go)
+		work.ScheduleJudgeProviderZeroCarry(clientSession, tx)
+		// URL outcomes measured while our own platform was overloaded are
+		// recorded but not scored (model/provider_egress_url_overload.go)
+		work.ScheduleJudgeProviderEgressUrlOverload(clientSession, tx)
 		work.ScheduleExtenderProbe(clientSession, tx)
 		work.ScheduleExtenderPublish(clientSession, tx)
 		// the public seed bundle and its mirror check
@@ -324,6 +361,8 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRollupTransferAuditEvents(clientSession, tx)
 		work.ScheduleRemoveOldClientReliabilityStats(clientSession, tx)
 		work.ScheduleMaintainContractPartitions(clientSession, tx)
+		// the close evidence row retention, its own chain since 2026-11-23
+		work.ScheduleRemoveExpiredCloseEvidence(clientSession, tx)
 		// the partition registry's runway and retention chains (server/db_partition_registry.go)
 		work.ScheduleMaintainPartitionRunway(clientSession, tx)
 		work.ScheduleMaintainPartitionRetention(clientSession, tx)
@@ -335,6 +374,7 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveOldProvideKeyChanges(clientSession, tx)
 		work.ScheduleUpdateNetworkReliabilityWindow(clientSession, tx)
 		work.ScheduleRemoveOldClientLocationReliabilities(clientSession, tx)
+		work.ScheduleRefreshCountryReliabilityMultipliers(clientSession, tx)
 		work.ScheduleUpdateClientScores(clientSession, tx)
 		work.ScheduleRemoveOldNetworkReliabilityWindow(clientSession, tx)
 		work.ScheduleSyncInitialProductUpdates(clientSession, tx)
@@ -362,8 +402,18 @@ func initTaskSchedule(ctx context.Context) {
 		// unlink
 		work.ScheduleCryptoPaymentScans(clientSession, tx)
 		work.ScheduleCryptoPaymentUnlink(clientSession, tx)
+		// Pay with Gamma (controller/gamma_biller.go): the biller and the
+		// watcher, one chain
+		work.ScheduleGammaBiller(clientSession, tx)
 		// lag.dev guest expiry and result retention (lag.dev/PLAN.md A2, A5)
 		work.ScheduleSweepLag(clientSession, tx)
+		// lag.dev drift tests: runs completed past their report wait, the
+		// client_ip hashes of closed tokens, and retention
+		// (lag.dev/DRIFTTEST.md E5, K3, R1)
+		work.ScheduleSweepLagDrift(clientSession, tx)
+		// the drift model's weekly calibration: κ, σ₀ and the relay
+		// thresholds from lag.dev's tracks (lag.dev/DRIFTTEST.md V4)
+		work.ScheduleLagDriftCalibration(clientSession, tx)
 	}, server.TxReadCommitted)
 	work.ScheduleSettlementAccountingTasks(ctx)
 	// After the commit, in its own bounded transactions.
@@ -408,26 +458,24 @@ func reapRetiredTasks(ctx context.Context) {
 	})
 }
 
-// How often a production taskworker checks the capability probe's chain;
+// How often a production taskworker checks the bandwidth probe's chain;
 // replaced by tests.
-var capabilityProbeEnsureInterval = 10 * time.Minute
+var providerBandwidthProbeEnsureInterval = 10 * time.Minute
 
-// Every capabilityProbeEnsureInterval until ctx ends, schedules the
-// capability probe's chain again when it has no task row while this
-// taskworker's capability_probe.yml switches the probe on
-// (work.EnsureCapabilityProbe). The startup schedule covers the start; this
-// brings back a chain that a pass on a taskworker with an older config, or
-// maintenance, ended since.
-func ensureCapabilityProbeChain(ctx context.Context) {
-	interval := capabilityProbeEnsureInterval
+// Every providerBandwidthProbeEnsureInterval until ctx ends, schedules the
+// bandwidth probe's chain again when it has no task row while this
+// taskworker's settings switch the probe on
+// (work.EnsureProviderBandwidthProbe). The startup schedule covers the
+// start; this brings back a chain that a pass on a taskworker with an older
+// config, or maintenance, ended since.
+func ensureProviderBandwidthProbeChain(ctx context.Context) {
+	interval := providerBandwidthProbeEnsureInterval
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(interval):
 		}
-		server.HandleError(func() { work.EnsureCapabilityProbe(ctx) })
-		// the bandwidth probe's chain returns the same way
 		server.HandleError(func() { work.EnsureProviderBandwidthProbe(ctx) })
 	}
 }
@@ -450,6 +498,9 @@ func InitTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSettings, profile WorkloadProfile) *task.TaskWorker {
 	taskWorker := task.NewTaskWorker(ctx, taskWorkerSettingsForProfile(settings, profile))
 
+	// the gift cards' fonts and scenes, which link into the taskworker only
+	controller.InstallGiftCardAssets(giftcardassets.FS)
+
 	// 2024.11.15 migration from "bringyour.com" to new package
 
 	addProfileTargets(taskWorker, profile,
@@ -470,6 +521,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		),
 		work.NewMaintainNetworkSessionsTaskTarget(),
 		task.NewTaskTargetWithPost(
+			work.SampleSessionLevels,
+			work.SampleSessionLevelsPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.WebSearchAnalytics,
 			work.WebSearchAnalyticsPost,
 		),
@@ -478,7 +533,14 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RemoveExpiredAuthCodesPost,
 			"bringyour.com/service/taskworker/work.RemoveExpiredAuthCodes",
 		),
-		work.NewPayoutTaskTarget(),
+		// USDC provider payouts ended (owner decisions 2026-11-12 and
+		// 2026-11-13); a queued row of these runs once as a no-op
+		// (account_payment_work.go)
+		task.NewTaskTargetWithPost(
+			work.Payout,
+			work.PayoutPost,
+			"bringyour.com/service/taskworker/work.Payout",
+		),
 		task.NewTaskTargetWithPost(
 			work.ProcessPendingPayouts,
 			work.ProcessPendingPayoutsPost,
@@ -491,6 +553,29 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.DeliverAccountMessages,
 			controller.DeliverAccountMessagesPost,
+		),
+		// a paid gift order's cards, then its emails (gift_delivery.go)
+		task.NewTaskTargetWithPost(
+			controller.GiftRenderCards,
+			controller.GiftRenderCardsPost,
+		),
+		// the gift orders' daily retention
+		task.NewTaskTargetWithPost(
+			controller.GiftRetention,
+			controller.GiftRetentionPost,
+		),
+		// the gift year queue's hourly reconciliation (gift_requeue_task.go)
+		task.NewTaskTargetWithPost(
+			controller.RebaseQueuedGiftYears,
+			controller.RebaseQueuedGiftYearsPost,
+		),
+		task.NewTaskTargetWithPost(
+			controller.SweepStripeDunning,
+			controller.SweepStripeDunningPost,
+		),
+		task.NewTaskTargetWithPost(
+			controller.SweepStripeAbandonedSheets,
+			controller.SweepStripeAbandonedSheetsPost,
 		),
 		task.NewTaskTargetWithPost(
 			controller.PlaySubscriptionRenewal,
@@ -541,6 +626,14 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RemoveGoneStClientKeyHistoryPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.RemoveExpiredSessionState,
+			work.RemoveExpiredSessionStatePost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredContractOriginLinger,
+			work.RemoveExpiredContractOriginLingerPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.SweepOrphanNetworkClientData,
 			work.SweepOrphanNetworkClientDataPost,
 		),
@@ -583,20 +676,21 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.AwardOperatorBlockPoints,
 			controller.AwardOperatorBlockPointsPost,
 		),
+		// retired: consumes the calendar-month grant's pending row without
+		// granting or scheduling a successor
 		task.NewTaskTargetWithPost(
 			controller.RefreshProTransferBalances,
 			controller.RefreshProTransferBalancesPost,
 			"bringyour.com/bringyour/controller.RefreshProTransferBalances",
 		),
 		task.NewTaskTargetWithPost(
+			controller.RefreshProCycleTransferBalances,
+			controller.RefreshProCycleTransferBalancesPost,
+		),
+		task.NewTaskTargetWithPost(
 			controller.RefreshReferralTransferBalances,
 			controller.RefreshReferralTransferBalancesPost,
 			"bringyour.com/bringyour/controller.RefreshReferralTransferBalances",
-		),
-		task.NewTaskTargetWithPost(
-			controller.AdvancePayment,
-			controller.AdvancePaymentPost,
-			"bringyour.com/bringyour/controller.AdvancePayment",
 		),
 		task.NewTaskTargetWithPost(
 			controller.ProviderIntentCheck,
@@ -618,6 +712,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveProberShardGenerations,
 			work.RemoveProberShardGenerationsPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveProberShardWindows,
+			work.RemoveProberShardWindowsPost,
 		),
 		work.NewTransferDebitTaskTarget(),
 		task.NewTaskTargetWithPost(
@@ -668,12 +766,23 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		),
 		work.NewProviderEgressProbeTaskTarget(),
 		work.NewProviderEgressProbeDisabledTaskTarget(),
-		work.NewCapabilityProbeTaskTarget(),
 		work.NewProviderBandwidthProbeTaskTarget(),
 		task.NewTaskTargetWithPost(work.RollupProviderEgressTallies, work.RollupProviderEgressTalliesPost),
 		task.NewTaskTargetWithPost(
 			work.RefreshEgressDestinations,
 			work.RefreshEgressDestinationsPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.JudgeProviderEgressTlsFindings,
+			work.JudgeProviderEgressTlsFindingsPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.JudgeProviderZeroCarry,
+			work.JudgeProviderZeroCarryPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.JudgeProviderEgressUrlOverload,
+			work.JudgeProviderEgressUrlOverloadPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.ExtenderProbe,
@@ -988,6 +1097,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.MaintainContractPartitionsPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.RemoveExpiredCloseEvidence,
+			work.RemoveExpiredCloseEvidencePost,
+		),
+		task.NewTaskTargetWithPost(
 			work.MaintainPartitionRunway,
 			work.MaintainPartitionRunwayPost,
 		),
@@ -1024,6 +1137,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RemoveOldClientLocationReliabilitiesPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.RefreshCountryReliabilityMultipliers,
+			work.RefreshCountryReliabilityMultipliersPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.UpdateClientScores,
 			work.UpdateClientScoresPost,
 		),
@@ -1042,6 +1159,12 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.RemoveProductUpdates,
 			controller.RemoveProductUpdatesPost,
+		),
+		// the cleanup after an account deletion, queued by every deletion in
+		// its own transaction (owner 2026-11-16)
+		task.NewTaskTargetWithPost(
+			controller.RemoveDeletedNetworkData,
+			controller.RemoveDeletedNetworkDataPost,
 		),
 		// the onboarding email campaign: one task per network and step, and the
 		// daily App Store one-time offer code top-up
@@ -1062,6 +1185,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.OnboardingEmailTrackerSync,
 			controller.OnboardingEmailTrackerSyncPost,
+		),
+		// re-schedules running campaign rows whose next step lost its task
+		task.NewTaskTargetWithPost(
+			controller.OnboardingCampaignSweep,
+			controller.OnboardingCampaignSweepPost,
 		),
 		// the re-engagement program: the daily scan that opens episodes, and
 		// one task per network, episode and step
@@ -1153,6 +1281,16 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.StLedgerV2UsageStep,
 			work.StLedgerV2UsageStepPost,
 		),
+		// sn CAPTURETHEFLAG.md §4.2, §4.3
+		task.NewTaskTargetWithPost(
+			work.StCtfDataStep,
+			work.StCtfDataStepPost,
+		),
+		// sn CAPTURETHEFLAG.md §11.2
+		task.NewTaskTargetWithPost(
+			work.StCtfDriverStep,
+			work.StCtfDriverStepPost,
+		),
 		task.NewTaskTargetWithPost(
 			work.StV1Sweep,
 			work.StV1SweepPost,
@@ -1196,10 +1334,25 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.CryptoPaymentUnlink,
 			work.CryptoPaymentUnlinkPost,
 		),
+		// Pay with Gamma (controller/gamma_biller.go)
+		task.NewTaskTargetWithPost(
+			work.GammaBiller,
+			work.GammaBillerPost,
+		),
 		// lag.dev/PLAN.md A2, A5
 		task.NewTaskTargetWithPost(
 			work.SweepLag,
 			work.SweepLagPost,
+		),
+		// lag.dev/DRIFTTEST.md E5, K3, R1
+		task.NewTaskTargetWithPost(
+			work.SweepLagDrift,
+			work.SweepLagDriftPost,
+		),
+		// lag.dev/DRIFTTEST.md V4
+		task.NewTaskTargetWithPost(
+			work.LagDriftCalibration,
+			work.LagDriftCalibrationPost,
 		),
 		// the sidecar engines' jobs by name, evs's among them, each bound
 		// before the worker claims (evs_jobs.go)

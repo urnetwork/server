@@ -38,6 +38,10 @@ type monitorYaml struct {
 	AddressMode string            `yaml:"address_mode"`
 	Routers     []RouterSettings  `yaml:"routers"`
 	PublicUdp   PublicUdpSettings `yaml:"public_udp"`
+	// lbalt_status: the lb status enrollment (SIGNALS.md §16.10). The raw node
+	// keeps an absent block (off) apart from a present one that fails its
+	// strict decode (invalid).
+	LbAltStatus yaml.Node `yaml:"lbalt_status"`
 	// observer_overlay: the operator's observer route contract (SIGNALS.md §1.7)
 	ObserverOverlay ObserverOverlaySettings `yaml:"observer_overlay"`
 	// dns_canary: §12.6's dns canary at this monitor (SIGNALS.md §28.1)
@@ -140,10 +144,13 @@ type dnsAliasesYaml struct {
 // versions entry is the active warpctl configuration; older entries are
 // intentionally ignored because they retain historical interface identities.
 type servicesYaml struct {
-	Domain        string                `yaml:"domain"`
-	Domains       map[string]string     `yaml:"domains"`
-	ExposeAliases []string              `yaml:"expose_aliases"`
-	Versions      []servicesVersionYaml `yaml:"versions"`
+	Domain        string            `yaml:"domain"`
+	Domains       map[string]string `yaml:"domains"`
+	ExposeAliases []string          `yaml:"expose_aliases"`
+	// the lb's hidden route prefixes, whose first is the path of Route53's lb
+	// status check (warpctl dnsStatusPath). Private: never rendered.
+	LbHiddenPrefixes []string              `yaml:"lb_hidden_prefixes"`
+	Versions         []servicesVersionYaml `yaml:"versions"`
 }
 
 type servicesVersionYaml struct {
@@ -157,6 +164,26 @@ type servicesServiceYaml struct {
 	Blocks        []map[string]int `yaml:"blocks"`
 	ExposeAliases []string         `yaml:"expose_aliases"`
 	Hosts         []string         `yaml:"hosts"`
+	// per-host settings (warp services.HostOverride); the monitor reads only
+	// the lb interface a host-pinned service sits beside on an edge
+	// (proxy/UNIFYPROXY.md)
+	HostOverrides map[string]servicesHostOverrideYaml `yaml:"host_overrides"`
+}
+
+type servicesHostOverrideYaml struct {
+	Interface string `yaml:"interface"`
+}
+
+// The lb interface the service's host override places it beside on the host,
+// or "" when the host has none for the service.
+func (self servicesServiceYaml) hostInterface(host string) string {
+	host = strings.TrimSpace(host)
+	for configuredHost, hostOverride := range self.HostOverrides {
+		if strings.TrimSpace(configuredHost) == host {
+			return strings.TrimSpace(hostOverride.Interface)
+		}
+	}
+	return ""
 }
 
 type servicesLBYaml struct {
@@ -317,6 +344,7 @@ func loadSignalSettingsSnapshot() (SignalSettings, error) {
 	settings := SignalSettings{
 		Routers:                   cloneRouterSettings(y.Routers),
 		PublicUdp:                 clonePublicUdpSettings(y.PublicUdp),
+		LbAltStatus:               lbAltStatusSettingsFromNode(y.LbAltStatus, services.LbHiddenPrefixes),
 		ObserverOverlay:           cloneObserverOverlaySettings(y.ObserverOverlay),
 		Environment:               env,
 		PublicDomain:              strings.TrimSpace(services.Domain),
@@ -582,17 +610,28 @@ func activeProxyPathsFromServices(environment string, services servicesYaml) (ma
 	domainSuffix := "." + domain
 	for configuredHost := range placed {
 		interfaces := active.LB.Interfaces[configuredHost]
-		transparent := make([]string, 0, len(interfaces))
-		for interfaceName, configured := range interfaces {
-			if configured.Transparent {
-				transparent = append(transparent, interfaceName)
+		// the proxy's public interface: the one its host override places it
+		// beside on an edge (proxy/UNIFYPROXY.md), whose lb unit, lb_alt or
+		// nginx, keeps the interface's routing as a transparent one does;
+		// else the host's single transparent interface
+		interfaceName := proxy.hostInterface(configuredHost)
+		if interfaceName != "" {
+			if _, ok := interfaces[interfaceName]; !ok {
+				return nil, true, fmt.Errorf("services.yml: proxy host %q host override interface %q is not an lb interface of the host", configuredHost, interfaceName)
 			}
+		} else {
+			transparent := make([]string, 0, len(interfaces))
+			for interfaceName, configured := range interfaces {
+				if configured.Transparent {
+					transparent = append(transparent, interfaceName)
+				}
+			}
+			sort.Strings(transparent)
+			if len(transparent) != 1 {
+				return nil, true, fmt.Errorf("services.yml: proxy host %q has %d transparent interfaces and no host override interface, want exactly 1", configuredHost, len(transparent))
+			}
+			interfaceName = transparent[0]
 		}
-		sort.Strings(transparent)
-		if len(transparent) != 1 {
-			return nil, true, fmt.Errorf("services.yml: proxy host %q has %d transparent interfaces, want exactly 1", configuredHost, len(transparent))
-		}
-		interfaceName := transparent[0]
 		configured := interfaces[interfaceName]
 		block := configuredHost + "-" + interfaceName
 		table, ok := routingTables[block]
@@ -878,13 +917,12 @@ func loadCredentialRequirements(environment string, stConfiguredEnabled bool, se
 			},
 		},
 		{
-			key: "circle-payout", resource: "circle.yml", purpose: "Circle wallet and provider payout submission", required: required,
+			// USDC provider payouts ended (owner decisions 2026-11-12 and
+			// 2026-11-13), so the payout wallets' entity secret and wallet ids
+			// are no longer read
+			key: "circle-wallet", resource: "circle.yml", purpose: "Circle user-controlled wallets: balances and transfers out", required: required,
 			fields: []credentialFieldSpec{
 				field("circle.api_token", "circle", "api_token"),
-				field("circle.entity_secret", "circle", "entity_secret"),
-				field("circle.wallet_set_id", "circle", "wallet_set_id"),
-				field("circle.solana_wallet_id", "circle", "solana_wallet_id"),
-				field("circle.polygon_wallet_id", "circle", "polygon_wallet_id"),
 			},
 		},
 		{

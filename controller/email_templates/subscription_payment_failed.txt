@@ -1,15 +1,72 @@
-{{define "headline"}}{{if .Team}}YOUR TEAM'S PAYMENT DIDN'T GO THROUGH{{else}}YOUR PAYMENT DIDN'T GO THROUGH{{end}}{{end}}
-{{define "why"}}{{if .Team}}Sent to the sign-in email addresses of the owners and billing
+{{define "headline"}}{{if .ActionRequired}}{{if .Team}}CONFIRM YOUR TEAM'S PAYMENT{{else}}CONFIRM YOUR PAYMENT{{end}}{{else}}{{if .Team}}YOUR TEAM'S PAYMENT DIDN'T GO THROUGH{{else}}YOUR PAYMENT DIDN'T GO THROUGH{{end}}{{end}}{{end}}
+{{define "why"}}{{if .ActionRequired}}{{if .Team}}Sent to the sign-in email addresses of the owners and billing
+admins of {{.TeamNetwork}} when the card's bank needs a payment
+for the Team's subscription billed through Stripe confirmed. You get at
+most two of these for each payment: one when it first needs confirming,
+and one before the subscription ends.{{else}}Sent to the address on your URnetwork account when your bank needs
+you to confirm a UR Pro payment billed through Stripe. You get at most
+two of these for each payment: one when it first needs confirming, and
+one before the subscription ends.{{end}}{{else}}{{if .Team}}Sent to the sign-in email addresses of the owners and billing
 admins of {{.TeamNetwork}} when a renewal of the Team's
 subscription billed through Stripe doesn't go through. You get at most
 two of these for each payment: one when it first fails, and one before
 the subscription ends.{{else}}Sent to the address on your URnetwork account when a UR Pro
 renewal billed through Stripe doesn't go through. You get at most two of
 these for each payment: one when it first fails, and one before the
-subscription ends.{{end}}{{end}}
+subscription ends.{{end}}{{end}}{{end}}
 {{define "content"}}
 {{.Amount}} due
-{{if .Team}}{{if .Final}}
+{{if .ActionRequired}}{{if .Team}}{{if .Final}}
+The card's bank still needs the payment of {{.Amount}} for the
+subscription of {{.TeamNetwork}} confirmed. This is our last
+reminder: if the payment isn't confirmed, the Team's subscription will
+end.
+{{else}}
+The card's bank needs the payment of {{.Amount}} for the subscription
+of {{.TeamNetwork}} confirmed before it can go through. Confirm the
+payment to keep the Team's subscription.
+{{end}}{{if .HostedInvoiceUrl}}
+Confirm the payment: {{.HostedInvoiceUrl}}
+
+To pay with another card instead, update the Team's payment method,
+signed in to the Team:
+{{.UpdatePaymentUrl}}
+
+The invoice opens on Stripe, our payment processor, where the card's
+bank asks for the payment to be confirmed.
+{{else}}
+Confirm the payment, signed in to the Team: {{.UpdatePaymentUrl}}
+{{end}}
+To confirm the payment or update the Team's payment method, sign in at
+ur.io and switch to {{.TeamNetwork}} first, since Manage
+Subscription opens the billing of the network you're signed in to. If
+the payment is already confirmed, you can ignore this email. Questions?
+Contact support@ur.io.
+{{else}}{{if .Final}}
+Your bank still needs you to confirm the payment of {{.Amount}} for your
+UR Pro subscription. This is our last reminder: if the payment isn't
+confirmed, your UR Pro subscription will end.
+{{else}}
+Your bank needs you to confirm the payment of {{.Amount}} for your UR Pro
+subscription before it can go through. Confirm the payment to keep
+UR Pro.
+{{end}}{{if .HostedInvoiceUrl}}
+Confirm the payment: {{.HostedInvoiceUrl}}
+
+To pay with another card instead, update your payment method:
+{{.UpdatePaymentUrl}}
+
+The invoice opens on Stripe, our payment processor, where your bank
+asks you to confirm the payment.
+{{else}}
+Confirm the payment: {{.UpdatePaymentUrl}}
+
+Sign in at ur.io and open Manage Subscription to confirm the payment
+or update your payment method.
+{{end}}
+If you already confirmed the payment, you can ignore this email.
+Questions? Contact support@ur.io.
+{{end}}{{else}}{{if .Team}}{{if .Final}}
 We still couldn't collect {{.Amount}} for the renewal of
 {{.TeamNetwork}}. This is our last reminder: if the payment
 doesn't go through, the Team's subscription will end.{{if .NextAttemptDate}} The next
@@ -60,4 +117,4 @@ Update your payment method: {{.UpdatePaymentUrl}}
 To update your payment method, sign in at ur.io, open Manage
 Subscription and choose "Update payment method". If you already paid,
 you can ignore this email. Questions? Contact support@ur.io.
-{{end}}{{end}}
+{{end}}{{end}}{{end}}

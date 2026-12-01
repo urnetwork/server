@@ -25,29 +25,9 @@ import (
 // admission receipt remains inspectable and is never replayed or silently gc'd.
 var ErrManagedSshUnknown = errors.New("managed SSH control-service outcome remains unknown")
 
-// All session budgets are owned by one wrapper. Child caps are inside the
-// existing private aggregate, never another allowance outside the reserve.
-type ManagementSshSettings struct {
-	Agent           AgentSettings
-	MemoryBytes     int64         // Per-control child maximum; default 256 MiB requires separate native peak proof.
-	TasksMaximum    int64         // Per-control tasks; default 128 includes bounded native control helpers.
-	MaximumControls int           // Retained unknown sessions; a full registry refuses new admission.
-	MaximumRuntime  time.Duration // Full healthy RPC allowance, not a shorter framing or evaluation clock.
-	JoinTimeout     time.Duration // Finite stop/manager/client join owner after transport withdrawal.
-	PollInterval    time.Duration // Positive rate limit while monitoring the exact ephemeral unit.
-}
-
-// Framing/transfer/cleanup each retain their full allowance in addition to the
-// largest signed job lifetime. These defaults do not assert native readiness.
-func DefaultManagementSshSettings() ManagementSshSettings {
-	agent := DefaultAgentSettings()
-	maximum := DefaultLimits().MaximumJobDuration + agent.ControlTimeout + agent.SelfCheckTimeout + agent.InputTransferTimeout + agent.OutputTransferTimeout + agent.CleanupTimeout + agent.CancelGrace
-	return ManagementSshSettings{Agent: agent, MemoryBytes: 256 * 1024 * 1024, TasksMaximum: 128, MaximumControls: 128,
-		MaximumRuntime: maximum, JoinTimeout: agent.ControlTimeout + agent.ControlTimeout + agent.CancelGrace, PollInterval: agent.OwnerPollInterval}
-}
-
 // No peer can choose the unit, marker, executable, properties or clock.
 type managementSshPlan struct {
+	ExistingOnly     bool          `json:"existing_only,omitempty"`
 	Schema           int           `json:"schema"`
 	Id               string        `json:"id"`
 	UnitName         string        `json:"unit_name"`
@@ -87,6 +67,7 @@ type managementSshHost struct {
 	start              func(context.Context, *Config, managementSshPlan, string, []*os.File) (managementSshProcess, error)
 	observe            func(context.Context, *Config, *ManagementResourcePolicy, Pin, managementSshPlan) (managementSshUnit, error)
 	stop               func(context.Context, Pin, string) error
+	resetFailed        func(context.Context, Pin, string) error
 	empty              func(context.Context, string) (bool, error)
 	newId              func() (string, error)
 	joinContext        func(context.Context, time.Duration) (context.Context, context.CancelFunc)
@@ -123,7 +104,7 @@ func VerifyManagedControlPlacement(ctx context.Context, configPath string) error
 // The lifecycle is externally driven so the SSH parent joins all of its own
 // process/descriptor work before returning, including cancellation orderings.
 func (self *managementSshHost) serve(parent context.Context, configPath string, input io.Reader, output, diagnostic io.Writer) error {
-	if self == nil || self.settings.validate() != nil || self.load == nil || self.admit == nil || self.start == nil || self.observe == nil || self.stop == nil || self.empty == nil || self.newId == nil || self.joinContext == nil {
+	if self == nil || self.settings.validate() != nil || self.load == nil || self.admit == nil || self.start == nil || self.observe == nil || self.stop == nil || self.resetFailed == nil || self.empty == nil || self.newId == nil || self.joinContext == nil {
 		return errors.New("managed SSH has no finite concrete owner")
 	}
 	files, err := captureManagementSshFiles(input, output, diagnostic)
@@ -142,6 +123,16 @@ func (self *managementSshHost) serve(parent context.Context, configPath string, 
 	if err != nil {
 		return err
 	}
+	if self.settings.existingOnly {
+		lock, err := os.OpenFile(filepath.Join(config.StateDirectory, "existing-control.lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return errors.New("another existing control retains the independent observer allowance")
+		}
+	}
 	policy, manager, err := self.admit(parent, config)
 	if err != nil {
 		return err
@@ -151,7 +142,7 @@ func (self *managementSshHost) serve(parent context.Context, configPath string, 
 		return errors.New("managed SSH could not allocate its private control identity")
 	}
 	now := self.settings.Agent.Now().UTC()
-	plan := managementSshPlan{Schema: Schema, Id: id, UnitName: managementSshUnitName(id), ConfigSha256: config.configSha256, Agent: config.Agent,
+	plan := managementSshPlan{Schema: Schema, Id: id, UnitName: self.settings.unitName(id), ExistingOnly: self.settings.existingOnly, ConfigSha256: config.configSha256, Agent: config.Agent,
 		CreatedAt: now, ExpiresAt: now.Add(self.settings.MaximumRuntime), RuntimeMaximum: self.settings.MaximumRuntime,
 		MemoryBytes: self.settings.MemoryBytes, TasksMaximum: self.settings.TasksMaximum, ManagementCpuSet: policy.ManagementCpuSet}
 	if err := plan.validate(*config, *policy, self.settings); err != nil {
@@ -168,8 +159,8 @@ func (self *managementSshHost) serve(parent context.Context, configPath string, 
 	prior, priorErr := self.observe(parent, config, policy, manager, plan)
 	if priorErr != nil || prior.exists {
 		withdrawErr := registry.withdraw(plan.Id)
-		retireErr := registry.retire(plan.Id)
-		return errors.Join(errors.New("managed SSH nonce already has manager custody or cannot be checked"), withdrawErr, retireErr)
+		closeErr := registry.close(plan, "unknown", "")
+		return errors.Join(ErrManagedSshUnknown, errors.New("managed SSH nonce already has manager custody or cannot be checked"), priorErr, withdrawErr, closeErr)
 	}
 	marker := filepath.Join(registry.path, id+".admit")
 	monitorCtx, monitorCancel := context.WithDeadline(context.WithoutCancel(parent), plan.ExpiresAt)
@@ -260,6 +251,21 @@ func (self *managementSshHost) serve(parent context.Context, configPath string, 
 							closeErr := registry.close(plan, "unknown", invocation)
 							return errors.Join(ErrManagedSshUnknown, outcomeErr, waitErr, closeErr)
 						}
+						// Process join alone does not retire a loaded failed unit.
+						// Keep the original root plan until PID1 and the kernel
+						// positively agree that this exact nonce is gone.
+						if err := registry.withdraw(plan.Id); err != nil {
+							closeErr := registry.close(plan, "unknown", invocation)
+							return errors.Join(ErrManagedSshUnknown, outcomeErr, waitErr, err, closeErr)
+						}
+						if err := self.retireControl(ctx, config, policy, manager, plan, invocation); err != nil {
+							closeErr := registry.close(plan, "unknown", invocation)
+							return errors.Join(ErrManagedSshUnknown, outcomeErr, waitErr, err, closeErr)
+						}
+						if err := ctx.Err(); err != nil {
+							closeErr := registry.close(plan, "unknown", invocation)
+							return errors.Join(ErrManagedSshUnknown, outcomeErr, waitErr, err, closeErr)
+						}
 						if err := registry.close(plan, "joined", invocation); err != nil {
 							return err
 						}
@@ -309,6 +315,69 @@ func (self *managementSshHost) serve(parent context.Context, configPath string, 
 	}
 }
 
+// Admission is withdrawn and the exact stop/physical monitor join already
+// completed. Only this nonce may be reset, and only a stable inactive original
+// invocation without a queued job can precede that non-launching operation.
+// Lost acknowledgement never authorizes metadata deletion or a second reset.
+func (self *managementSshHost) retireControl(ctx context.Context, config *Config, policy *ManagementResourcePolicy, manager Pin, plan managementSshPlan, invocation string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	before, err := self.observe(ctx, config, policy, manager, plan)
+	if err != nil {
+		return err
+	}
+	if before.pendingJob || before.controlPid != 0 || before.exists && (!before.inactive || before.invocationId != invocation) {
+		return errors.New("managed SSH retirement lost its stopped invocation or acquired pending work")
+	}
+	empty, err := self.empty(ctx, plan.UnitName)
+	if err != nil || !empty {
+		return errors.Join(errors.New("managed SSH retirement has no positive native empty proof"), err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	confirmed, err := self.observe(ctx, config, policy, manager, plan)
+	if err != nil || confirmed.pendingJob || confirmed.controlPid != 0 || confirmed.exists && (!before.exists || !confirmed.inactive || confirmed.invocationId != invocation) {
+		return errors.Join(errors.New("managed SSH invocation changed around native empty proof"), err)
+	}
+	if confirmed.exists {
+		if err := self.resetFailed(ctx, manager, plan.UnitName); err != nil {
+			return err
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		after, err := self.observe(ctx, config, policy, manager, plan)
+		if err != nil {
+			return err
+		}
+		if after.pendingJob || after.controlPid != 0 || after.exists && (!after.inactive || after.invocationId != invocation) {
+			return errors.New("managed SSH retirement observed replacement or pending manager work")
+		}
+		if !after.exists {
+			empty, err := self.empty(ctx, plan.UnitName)
+			if err != nil || !empty {
+				return errors.Join(errors.New("retired managed SSH unit retains uncertain native work"), err)
+			}
+			// Bracket the native proof with fresh absence observations;
+			// reset success alone never proves collection or future denial.
+			final, err := self.observe(ctx, config, policy, manager, plan)
+			if err != nil || final.exists || final.pendingJob || final.controlPid != 0 {
+				return errors.Join(errors.New("managed SSH unit did not remain positively retired"), err)
+			}
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(self.settings.PollInterval):
+		}
+	}
+}
+
 // Only the exact nonce-derived service is ever managed by this owner.
 func managementSshUnitName(id string) string { return "urnetwork-subeval-control-" + id + ".service" }
 
@@ -317,13 +386,24 @@ func managementSshUnitName(id string) string { return "urnetwork-subeval-control
 func (self ManagementSshSettings) validate() error {
 	profile := DefaultManagementBoundarySettings()
 	minimum := DefaultLimits().MaximumJobDuration
-	for _, allowance := range []time.Duration{self.Agent.ControlTimeout, self.Agent.SelfCheckTimeout, self.Agent.InputTransferTimeout, self.Agent.OutputTransferTimeout, self.Agent.CleanupTimeout, self.Agent.CancelGrace} {
+	allowances := []time.Duration{self.Agent.ControlTimeout, self.Agent.SelfCheckTimeout, self.Agent.InputTransferTimeout, self.Agent.OutputTransferTimeout, self.Agent.CleanupTimeout, self.Agent.CancelGrace}
+	memoryMaximum, tasksMaximum := profile.PrivateMemoryBytes, profile.PrivateTasksMaximum
+	if self.existingOnly {
+		observer := defaultExistingControlSettings()
+		if self.MaximumControls != observer.MaximumControls || self.MemoryBytes != observer.MemoryBytes || self.TasksMaximum != observer.TasksMaximum {
+			return errors.New("existing control cannot expand or duplicate its fixed reservation")
+		}
+		minimum = 0
+		allowances = []time.Duration{self.Agent.ControlTimeout, self.Agent.OutputTransferTimeout, self.Agent.ControlTimeout, self.Agent.CancelGrace}
+		memoryMaximum, tasksMaximum = self.Agent.RecoveryMemoryHeadroomBytes, self.Agent.RecoveryTasksHeadroom
+	}
+	for _, allowance := range allowances {
 		if allowance <= 0 || minimum+allowance <= minimum {
 			return errors.New("managed SSH request lifetime is unbounded or overflowed")
 		}
 		minimum += allowance
 	}
-	if self.MemoryBytes <= 0 || self.MemoryBytes > profile.PrivateMemoryBytes || self.TasksMaximum <= 0 || self.TasksMaximum > profile.PrivateTasksMaximum ||
+	if self.MemoryBytes <= 0 || self.MemoryBytes > memoryMaximum || self.TasksMaximum <= 0 || self.TasksMaximum > tasksMaximum ||
 		self.MaximumControls <= 0 || self.MaximumControls > (int(^uint(0)>>1)-1)/4 || self.MaximumRuntime < minimum || self.JoinTimeout <= self.Agent.CancelGrace ||
 		self.PollInterval <= 0 || self.Agent.Now == nil || self.Agent.ConfigBytes <= 0 || self.Agent.DiagnosticBytes <= 0 || self.Agent.ManagementCpuQuotaPercent <= 0 ||
 		self.Agent.ConfigBytes == math.MaxInt64 || int64(self.Agent.ManagementCpuQuotaPercent) > math.MaxInt64/1000000 ||
@@ -336,7 +416,7 @@ func (self ManagementSshSettings) validate() error {
 // Cleanup can validate an expired session; expiry never proves a process join.
 func (self managementSshPlan) validate(config Config, policy ManagementResourcePolicy, settings ManagementSshSettings) error {
 	if settings.validate() != nil || ValidateManagementResourcePolicy(policy, DefaultManagementBoundarySettings()) != nil || self.Schema != Schema || !digestPattern.MatchString(self.Id) ||
-		self.UnitName != managementSshUnitName(self.Id) || !digestPattern.MatchString(self.ConfigSha256) || self.ConfigSha256 != config.configSha256 || self.Agent != config.Agent || self.CreatedAt.IsZero() ||
+		self.UnitName != settings.unitName(self.Id) || self.ExistingOnly != settings.existingOnly || !digestPattern.MatchString(self.ConfigSha256) || self.ConfigSha256 != config.configSha256 || self.Agent != config.Agent || self.CreatedAt.IsZero() ||
 		self.ExpiresAt.Sub(self.CreatedAt) != self.RuntimeMaximum || self.RuntimeMaximum != settings.MaximumRuntime || self.MemoryBytes != settings.MemoryBytes || self.TasksMaximum != settings.TasksMaximum ||
 		validateRuntimeBoundaryManagementCpuSet(self.ManagementCpuSet, policy.ManagementCpuSet) != nil {
 		return errors.New("managed SSH receipt differs from its protected role or original session lifetime")
@@ -400,10 +480,10 @@ func openManagementSshRegistry(config Config, settings ManagementSshSettings, pr
 		return nil, err
 	}
 	defer state.Close()
-	if err := mkdirRelativeNoFollow(state, "managed-controls", 0700); err != nil {
+	if err := mkdirRelativeNoFollow(state, settings.registryName(), 0700); err != nil {
 		return nil, err
 	}
-	directory, err := openRelativeNoFollow(state, "managed-controls", os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	directory, err := openRelativeNoFollow(state, settings.registryName(), os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +499,7 @@ func openManagementSshRegistry(config Config, settings ManagementSshSettings, pr
 		directory.Close()
 		return nil, errors.New("managed SSH registry is not private root custody")
 	}
-	return &managementSshRegistry{directory: directory, path: filepath.Join(config.StateDirectory, "managed-controls"), settings: settings, protected: protected}, nil
+	return &managementSshRegistry{directory: directory, path: filepath.Join(config.StateDirectory, settings.registryName()), settings: settings, protected: protected}, nil
 }
 
 // Ownership is synchronous; there is no registry cleanup goroutine to abandon.
@@ -568,7 +648,7 @@ func (self *managementSshRegistry) close(plan managementSshPlan, outcome, invoca
 	return self.write(plan.Id+".closed", closed)
 }
 
-// Only the caller's positively joined or never-issued exact nonce is removed.
+// Only the caller's positively retired or never-issued exact nonce is removed.
 // No prefix scan, recursive cleanup, expiry or remote input authorizes this.
 func (self *managementSshRegistry) retire(id string) error {
 	if !digestPattern.MatchString(id) {

@@ -108,6 +108,8 @@ type StripeWebhookArgs struct {
 	Id   string           `json:"id"`
 	Type string           `json:"type"`
 	Data *StripeEventData `json:"data"`
+	// when the event happened, unix seconds; 0 when the body does not say
+	Created int64 `json:"created,omitempty"`
 }
 
 type StripeEventData struct {
@@ -122,11 +124,18 @@ type StripeEventCheckoutCompleteObject struct {
 	PaymentStatus     string                                `json:"payment_status"`
 	ClientReferenceId string                                `json:"client_reference_id"`
 	Subscription      string                                `json:"subscription"`
-	// set by /pay/data/checkout (apply_to_network, network_id, network_name, item_id)
+	// the three-letter currency amount_total is in, lowercase; a gift order is
+	// fulfilled only for its total in usd (gift_checkout_controller.go)
+	Currency string `json:"currency,omitempty"`
+	// set by /pay/data/checkout (apply_to_network, network_id, network_name,
+	// item_id), and by /pay/gift/checkout (gift_order_id)
 	Metadata map[string]string `json:"metadata"`
 	// the payment intent of a payment-mode session: an id, or an object when
 	// expanded. Read only for the sales notice's payment method.
 	PaymentIntent json.RawMessage `json:"payment_intent,omitempty"`
+	// payment, subscription or setup; read only for the record of a failed
+	// delayed payment
+	Mode string `json:"mode,omitempty"`
 }
 
 // stripeAppliedNetworkName is the network a buy-data checkout was made FOR, from
@@ -152,9 +161,13 @@ type StripeEventInvoiceObject struct {
 	PeriodEnd   int    `json:"period_end"`
 	Customer    string `json:"customer"`
 	Currency    string `json:"currency"`
-	// subscription_create, subscription_cycle, ...; read only for the sales
-	// notice (new or renewal)
+	// subscription_create, subscription_cycle, ...; read for the sales notice
+	// (new or renewal) and by the trial card check, which only ever refuses a
+	// trial's first invoice (subscription_stripe_card_check.go)
 	BillingReason string `json:"billing_reason,omitempty"`
+	// unix seconds; read by the hourly reconcile, which leaves a $0 invoice
+	// alone after a day (stripeReconcileTrialInvoiceMaxAge)
+	Created int64 `json:"created,omitempty"`
 }
 
 type StripeEventDataObjectCustomerDetails struct {
@@ -186,6 +199,18 @@ type StripeEventChargeObject struct {
 	// embedded on older API versions' charge.refunded payloads; newer
 	// versions omit it and the refunds are listed by charge instead
 	Refunds *StripeEventChargeRefundList `json:"refunds"`
+	// false for an authorization that was never captured; nil when the
+	// payload does not say
+	Captured *bool `json:"captured"`
+}
+
+// Whether the charge is an authorization that was never captured, such as a
+// trial's card check released at once
+// (subscription_stripe_card_authorization.go): its "refund" is the hold's
+// release, and no money ever moved, so nothing it bought is clawed back and
+// no operator needs to look at it. A charge that does not say is a payment.
+func (self *StripeEventChargeObject) neverCaptured() bool {
+	return self.Captured != nil && !*self.Captured
 }
 
 // Whether the charge still holds part of its money with this refund of
@@ -207,6 +232,9 @@ type StripeEventDisputeObject struct {
 
 // The dispute status that gave the money back (charge.dispute.closed).
 const stripeDisputeStatusWon = "won"
+
+// The dispute status that kept the money from us (charge.dispute.closed).
+const stripeDisputeStatusLost = "lost"
 
 // The dispute statuses of an inquiry: warning_needs_response, warning_under_review
 // and warning_closed. No funds have left.
@@ -344,6 +372,39 @@ func StripeWebhook(
 			clientSession,
 		)
 
+	} else if stripeWebhook.Type == "checkout.session.async_payment_succeeded" && stripeWebhook.Data != nil {
+
+		/**
+		 * a checkout paid with a delayed method (a bank debit or transfer)
+		 * cleared: it is fulfilled now, through the same exactly-once code as
+		 * a payment that cleared at once (subscription_stripe_checkout_payment.go)
+		 */
+
+		glog.Infof("type: checkout.session.async_payment_succeeded")
+
+		var checkoutObject StripeEventCheckoutCompleteObject
+		if err := json.Unmarshal(stripeWebhook.Data.Object, &checkoutObject); err != nil {
+			return nil, fmt.Errorf("failed to parse checkout session: %v", err)
+		}
+
+		return stripeHandleCheckoutSessionCompleted(&checkoutObject, clientSession)
+
+	} else if stripeWebhook.Type == "checkout.session.async_payment_failed" && stripeWebhook.Data != nil {
+
+		/**
+		 * a checkout's delayed payment failed: nothing was fulfilled, and the
+		 * failure is recorded for support (subscription_stripe_checkout_payment.go)
+		 */
+
+		glog.Infof("type: checkout.session.async_payment_failed")
+
+		var checkoutObject StripeEventCheckoutCompleteObject
+		if err := json.Unmarshal(stripeWebhook.Data.Object, &checkoutObject); err != nil {
+			return nil, fmt.Errorf("failed to parse checkout session: %v", err)
+		}
+
+		return stripeHandleCheckoutSessionAsyncPaymentFailed(&checkoutObject, clientSession)
+
 	} else if stripeWebhook.Type == "invoice.paid" {
 
 		/**
@@ -382,6 +443,31 @@ func StripeWebhook(
 		glog.Infof("type: invoice.payment_failed")
 
 		return stripeHandleInvoicePaymentFailed(stripeWebhook.Data.Object, clientSession)
+
+	} else if stripeWebhook.Type == "invoice.payment_action_required" && stripeWebhook.Data != nil {
+
+		/**
+		 * a renewal (a trial's first charge among them) waits on the customer
+		 * to confirm the payment with their bank (3D Secure): ask the account to
+		 * confirm it, through the same notices (subscription_stripe_dunning.go)
+		 */
+
+		glog.Infof("type: invoice.payment_action_required")
+
+		return stripeHandleInvoicePaymentFailed(stripeWebhook.Data.Object, clientSession)
+
+	} else if (stripeWebhook.Type == "charge.failed" || stripeWebhook.Type == "setup_intent.setup_failed") && stripeWebhook.Data != nil {
+
+		/**
+		 * a card check failed: counted, and a burst of them for one owner is
+		 * the card testing the monitor pages on
+		 * (subscription_stripe_card_failures.go). Always 200.
+		 */
+
+		glog.Infof("type: %s", stripeWebhook.Type)
+
+		stripeCardFailures.record(clientSession.Ctx, stripeWebhook)
+		return &StripeWebhookResult{}, nil
 
 	} else if stripeWebhook.Type == "invoice.voided" && stripeWebhook.Data != nil {
 
@@ -474,7 +560,7 @@ func StripeWebhook(
 
 		/**
 		 * the payment sheet's card is attached: finalize the regional price
-		 * tier from the card's billing country before the trial ends and
+		 * tier with the card's billing country before the trial ends and
 		 * credit the held trial invoice (onboarding_stripe_controller.go)
 		 */
 
@@ -498,7 +584,9 @@ func StripeWebhook(
 
 		/**
 		 * the onboarding trial outcome: a subscription deleted within its
-		 * trial is trial.cancelled (onboarding_stripe_controller.go)
+		 * trial is trial.cancelled (onboarding_stripe_controller.go). Pro
+		 * follows within the hour: the reconciler ends a window no payment
+		 * paid for when Stripe cancels for non-payment (reconcileStripe)
 		 */
 
 		glog.Infof("type: customer.subscription.deleted")
@@ -515,6 +603,17 @@ func StripeWebhook(
 
 		return stripeHandleSubscriptionDeleted(stripeWebhook.Data.Object, clientSession)
 
+	} else if stripeWebhook.Type == "customer.subscription.trial_will_end" && stripeWebhook.Data != nil {
+
+		/**
+		 * Stripe posts this three days before a trial's first charge: the
+		 * trial-ending reminder for Stripe trials (service_reminders_controller.go)
+		 */
+
+		glog.Infof("type: customer.subscription.trial_will_end")
+
+		return stripeHandleSubscriptionTrialWillEnd(stripeWebhook.Data.Object, clientSession)
+
 	}
 	// else IGNORE the event and answer 200. This is load-bearing: the endpoint
 	// subscribes to the full event catalog, and a non-2xx on an unhandled type
@@ -524,6 +623,11 @@ func StripeWebhook(
 	return &StripeWebhookResult{}, nil
 }
 
+// Fulfils a checkout session whose payment cleared: checkout.session.completed
+// for a payment that cleared at once, checkout.session.async_payment_succeeded
+// for a delayed one, and the client's report (VerifyStripeCheckout). A session
+// that is not paid fulfils nothing (stripeCheckoutSessionPaid). Each line is
+// fulfilled once, keyed by its purchase event id, however many of these arrive.
 func stripeHandleCheckoutSessionCompleted(
 	checkoutComplete *StripeEventCheckoutCompleteObject,
 	clientSession *session.ClientSession,
@@ -532,6 +636,23 @@ func stripeHandleCheckoutSessionCompleted(
 	glog.Infof("Stripe stripeHandleCheckoutSessionCompleted")
 
 	stripeSessionId := checkoutComplete.Id
+
+	if !stripeCheckoutSessionPaid(checkoutComplete) {
+		// a delayed payment method (a bank debit or transfer) completes the
+		// session before its money arrives: async_payment_succeeded fulfils it
+		// once it clears, and async_payment_failed records it when it does not
+		glog.Infof("[sub]checkout %s is %q, not paid: nothing is fulfilled until its payment clears\n", stripeSessionId, checkoutComplete.PaymentStatus)
+		return &StripeWebhookResult{}, nil
+	}
+
+	// a gift order's checkout (metadata gift_order_id) fulfils its order's
+	// codes, never the data pack skus below (gift_checkout_controller.go)
+	if stripeGiftCheckout(checkoutComplete) {
+		if err := stripeFulfillGiftCheckout(clientSession.Ctx, checkoutComplete); err != nil {
+			return nil, err
+		}
+		return &StripeWebhookResult{}, nil
+	}
 
 	// need to make a second call to get the line items for the order
 	// https://stripe.com/docs/api/checkout/sessions/line_items
@@ -741,6 +862,10 @@ type StripeCustomerExpanded struct {
 }
 
 type StripeInvoiceExpanded struct {
+	Status string `json:"status"`
+	// in the currency's minor unit; 0 for a trial or a fully discounted invoice
+	// (stripeInvoiceTookPayment)
+	AmountPaid   int64                   `json:"amount_paid"`
 	Customer     *StripeCustomerExpanded `json:"customer"`
 	Lines        *StripeLineItems        `json:"lines"`
 	Subscription *struct {
@@ -814,10 +939,14 @@ type stripeInvoiceCredit struct {
 	networkId      server.Id
 	subscriptionId string
 	startTime      time.Time
-	endTime        time.Time
+	// the end of the period the invoice billed
+	paidEndTime time.Time
+	// the window's end: paidEndTime plus the grace of the invoice's payment
+	// (stripeGraceSettings)
+	endTime time.Time
 	// set for a Team subscription's invoice, which never credits as Pro's
-	// (team_stripe_events.go); startTime and endTime are then the base item's
-	// period with no grace, zero when the invoice has no base line
+	// (team_stripe_events.go); startTime, paidEndTime and endTime are then the
+	// base item's period with no grace, zero when the invoice has no base line
 	team *stripeTeamInvoice
 }
 
@@ -958,12 +1087,17 @@ func stripeResolveInvoiceCredit(
 			periodEnd:      periodEnd,
 		}
 	}
+	// in UTC, as the timestamp columns these reach hold it
+	paidEndTime := time.Unix(periodEnd, 0).UTC()
+	// a period that took payment keeps the manual-payment grace; a free trial
+	// gets a day (subscription_stripe_grace.go)
+	grace := stripeGraceSettingsFunc().periodGrace(stripeInvoiceTookPayment(fullInvoice.Status, fullInvoice.AmountPaid))
 	credit := &stripeInvoiceCredit{
 		networkId:      *networkId,
 		subscriptionId: subscriptionId,
-		// in UTC, as the timestamp columns these reach hold it
-		startTime: time.Unix(periodStart, 0).UTC(),
-		endTime:   time.Unix(periodEnd, 0).UTC().Add(manualPaymentGracePeriod),
+		startTime:      time.Unix(periodStart, 0).UTC(),
+		paidEndTime:    paidEndTime,
+		endTime:        paidEndTime.Add(grace),
 	}
 	if team {
 		teamInvoice, err := stripeTeamInvoiceOf(invoiceId, fullInvoice)
@@ -972,6 +1106,7 @@ func stripeResolveInvoiceCredit(
 		}
 		credit.team = teamInvoice
 		credit.startTime = teamInvoice.periodStart
+		credit.paidEndTime = teamInvoice.periodEnd
 		credit.endTime = teamInvoice.periodEnd
 	}
 	return credit, nil
@@ -1024,6 +1159,12 @@ func stripeCheckoutSessionNetworkId(ctx context.Context, subscriptionId string) 
 	return networkId, nil
 }
 
+// The fraction of a Stripe invoice's total the server keeps out of the net
+// revenue it records for a subscription period. The subscriptions dashboard's
+// revenue takes the same fraction off a Stripe price
+// (subscriptionMetricsStoreFeeFractions).
+const stripeInvoiceFeeFraction = 0.3
+
 // Credits through the same lifecycle and invoice ledger gate for webhook and
 // reconciliation delivery. Destination reads are shared with dry-run reports.
 func stripeHandleInvoicePaid(
@@ -1050,16 +1191,14 @@ func stripeHandleInvoicePaidInConn(connOwner server.PgConn,
 		// team balances and no supporter renewal
 		return stripeHandleTeamInvoicePaidInConn(connOwner, invoice, credit, clientSession)
 	}
-	feeFraction := 0.3
+	feeFraction := stripeInvoiceFeeFraction
 	netRevenue := model.UsdToNanoCents((1.0 - feeFraction) * float64(invoice.Total) / 100.0)
 
 	_, err = stripeCreditInvoicePaidInConn(connOwner,
 		clientSession.Ctx,
-		credit.networkId,
+		credit,
 		invoice,
 		netRevenue,
-		credit.startTime,
-		credit.endTime,
 	)
 	if err != nil {
 		glog.Infof("Error processing invoice paid: %v", err)
@@ -1130,6 +1269,9 @@ func stripeAcknowledgeUnresolvedInvoice(
 // credit are in the SAME tx: either both commit or neither does, and a
 // concurrent duplicate delivery blocks on the ledger row and then sees zero
 // rows affected. credited = false means this invoice was already credited.
+//
+// This form credits an invoice that took payment, whose window [startTime,
+// endTime) runs the manual-payment grace past its period.
 func stripeCreditInvoicePaid(
 	ctx context.Context,
 	networkId server.Id,
@@ -1138,22 +1280,26 @@ func stripeCreditInvoicePaid(
 	startTime time.Time,
 	endTime time.Time,
 ) (credited bool, returnErr error) {
-	return stripeCreditInvoicePaidInConn(nil, ctx, networkId, &StripeEventInvoiceObject{Id: invoiceId}, netRevenue, startTime, endTime)
+	credit := &stripeInvoiceCredit{
+		networkId:   networkId,
+		startTime:   startTime,
+		paidEndTime: endTime.Add(-stripeGraceSettingsFunc().periodGrace(true)),
+		endTime:     endTime,
+	}
+	return stripeCreditInvoicePaidInConn(nil, ctx, credit, &StripeEventInvoiceObject{Id: invoiceId}, netRevenue)
 }
 
 // Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 // invoice is the invoice as delivered; only its id is required.
 func stripeCreditInvoicePaidInConn(connOwner server.PgConn,
 	ctx context.Context,
-	networkId server.Id,
+	credit *stripeInvoiceCredit,
 	invoice *StripeEventInvoiceObject,
 	netRevenue model.NanoCents,
-	startTime time.Time,
-	endTime time.Time,
 ) (credited bool, returnErr error) {
 
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-		credited, returnErr = stripeCreditInvoicePaidInTx(tx, ctx, networkId, invoice, netRevenue, startTime, endTime)
+		credited, returnErr = stripeCreditInvoicePaidInTx(tx, ctx, credit, invoice, netRevenue)
 	}, server.TxReadCommitted)
 
 	if returnErr != nil {
@@ -1163,7 +1309,7 @@ func stripeCreditInvoicePaidInConn(connOwner server.PgConn,
 	if credited {
 		// the pro balance is committed -- refresh the entitlement cache so the
 		// upgrade is visible immediately rather than after ProCacheTtl
-		model.UpdateProNetworkInConn(connOwner, ctx, networkId)
+		model.UpdateProNetworkInConn(connOwner, ctx, credit.networkId)
 	}
 
 	return credited, nil
@@ -1171,16 +1317,18 @@ func stripeCreditInvoicePaidInConn(connOwner server.PgConn,
 
 // stripeCreditInvoicePaidInTx is one attempt of the credit, in the caller's
 // ReadCommitted transaction: the stripe_invoice ledger gate, then the renewal
-// and the pro balance, then the sales notice of the new payment.
+// and the pro balance, then the sales notice of the new payment. The credit's
+// window and paid period come from stripeResolveInvoiceCredit.
 func stripeCreditInvoicePaidInTx(
 	tx server.PgTx,
 	ctx context.Context,
-	networkId server.Id,
+	credit *stripeInvoiceCredit,
 	invoice *StripeEventInvoiceObject,
 	netRevenue model.NanoCents,
-	startTime time.Time,
-	endTime time.Time,
 ) (credited bool, returnErr error) {
+	networkId := credit.networkId
+	startTime := credit.startTime
+	endTime := credit.endTime
 	if err := model.LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
 		return false, err
 	}
@@ -1202,6 +1350,9 @@ func stripeCreditInvoicePaidInTx(
 		return false, nil
 	}
 
+	// the invoice's billing period; endTime runs the grace of its payment past
+	// it (stripeResolveInvoiceCredit)
+	paidEndTime := credit.paidEndTime
 	subscriptionRenewal := model.SubscriptionRenewal{
 		NetworkId:          networkId,
 		SubscriptionType:   model.SubscriptionTypeSupporter,
@@ -1210,6 +1361,7 @@ func stripeCreditInvoicePaidInTx(
 		NetRevenue:         netRevenue,
 		SubscriptionMarket: model.SubscriptionMarketStripe,
 		TransactionId:      invoiceId,
+		PaidEndTime:        &paidEndTime,
 	}
 
 	err := model.AddSubscriptionRenewalInTx(tx, ctx, &subscriptionRenewal)
@@ -1218,14 +1370,15 @@ func stripeCreditInvoicePaidInTx(
 		return false, err
 	}
 
-	// a supporter subscription -> carries the Pro entitlement
+	// a supporter subscription -> carries the Pro entitlement; the period's
+	// marker holds no data (SupporterPeriodTransferBalance)
 	transferBalance := &model.TransferBalance{
 		NetworkId:             networkId,
 		StartTime:             startTime,
 		EndTime:               endTime,
-		StartBalanceByteCount: RefreshSupporterTransferBalance,
+		StartBalanceByteCount: SupporterPeriodTransferBalance,
 		SubsidyNetRevenue:     netRevenue,
-		BalanceByteCount:      RefreshSupporterTransferBalance,
+		BalanceByteCount:      SupporterPeriodTransferBalance,
 		Pro:                   true,
 	}
 
@@ -1234,11 +1387,13 @@ func stripeCreditInvoicePaidInTx(
 		tx,
 		transferBalance,
 	)
+	// the period's data: the full Pro grant for the cycle it starts
+	model.GrantProCycleInTx(tx, ctx, networkId)
 
 	// the ledger row is new: this invoice is a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return stripeInvoiceSalesNotice(networkId, invoice, startTime, endTime)
+		return stripeInvoiceSalesNotice(networkId, invoice, startTime, paidEndTime)
 	})
 
 	return true, nil
@@ -1293,10 +1448,37 @@ func stripeFetchCharge(ctx context.Context, chargeId string) (*StripeEventCharge
 	)
 }
 
+// stripeCheckoutSessionIdForPaymentIntent is the checkout session a
+// single-charge purchase was paid through, "" when none is (a subscription's
+// invoice is not a session's).
+func stripeCheckoutSessionIdForPaymentIntent(ctx context.Context, paymentIntentId string) (string, error) {
+	url := fmt.Sprintf("%s/v1/checkout/sessions?payment_intent=%s", stripeApiBaseUrl, paymentIntentId)
+	sessions, err := server.HttpGetRequireStatusOk[*stripeCheckoutSessionList](
+		ctx,
+		url,
+		func(header http.Header) {
+			header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
+		},
+		server.ResponseJsonObject[*stripeCheckoutSessionList],
+	)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch checkout session for payment intent %s: %v", paymentIntentId, err)
+	}
+	if 0 < len(sessions.Data) {
+		return sessions.Data[0].Id, nil
+	}
+	return "", nil
+}
+
 func stripeHandleChargeRefunded(
 	charge *StripeEventChargeObject,
 	clientSession *session.ClientSession,
 ) (*StripeWebhookResult, error) {
+	if charge.neverCaptured() {
+		// a released authorization: nothing was paid, so nothing ends
+		glog.Infof("[sub]charge.refunded %s: an authorization released, never captured; nothing to claw back\n", charge.Id)
+		return &StripeWebhookResult{}, nil
+	}
 	refunds := []*StripeEventRefundObject{}
 	if charge.Refunds != nil && 0 < len(charge.Refunds.Data) {
 		refunds = charge.Refunds.Data
@@ -1356,6 +1538,11 @@ func stripeHandleRefundCreated(
 	charge, err := stripeFetchCharge(clientSession.Ctx, refund.Charge)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch charge %s: %v", refund.Charge, err)
+	}
+	if charge.neverCaptured() {
+		// a released authorization: nothing was paid, so nothing ends
+		glog.Infof("[sub]refund.created %s (charge %s): an authorization released, never captured; nothing to claw back\n", refund.Id, charge.Id)
+		return &StripeWebhookResult{}, nil
 	}
 	if err := stripeHandleRefund(
 		clientSession,
@@ -1437,16 +1624,48 @@ func stripeHandleDisputeClosed(
 		glog.Infof("[sub]charge.dispute.closed with no dispute/charge id; ignoring\n")
 		return &StripeWebhookResult{}, nil
 	}
+	ctx := clientSession.Ctx
+	if dispute.Status == stripeDisputeStatusLost {
+		// a gift order's lost dispute ends its redeemed years and refunds the
+		// order (gift_refund_controller.go); any other lost dispute's clawback
+		// stands as it is
+		paymentIntentId := dispute.PaymentIntent
+		if paymentIntentId == "" {
+			// an older payload: the charge names it
+			charge, err := stripeFetchCharge(ctx, dispute.Charge)
+			if err != nil {
+				return nil, fmt.Errorf("failed to fetch charge %s: %v", dispute.Charge, err)
+			}
+			if charge.Invoice != "" {
+				return &StripeWebhookResult{}, nil
+			}
+			paymentIntentId = charge.PaymentIntent
+		}
+		if giftOrderId, err := stripeGiftOrderIdForPaymentIntent(ctx, paymentIntentId); err != nil {
+			return nil, err
+		} else if giftOrderId != nil {
+			return stripeHandleGiftDisputeClosed(dispute, dispute.Charge, *giftOrderId, clientSession)
+		}
+		return &StripeWebhookResult{}, nil
+	}
 	if dispute.Status != stripeDisputeStatusWon {
 		return &StripeWebhookResult{}, nil
 	}
-	ctx := clientSession.Ctx
 	now := server.NowUtc()
 
 	// the store API reads, before the tx
 	charge, err := stripeFetchCharge(ctx, dispute.Charge)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch charge %s: %v", dispute.Charge, err)
+	}
+	// a gift order's won dispute restores exactly what the dispute voided
+	// (gift_refund_controller.go)
+	if charge.Invoice == "" {
+		if giftOrderId, err := stripeGiftOrderIdForPaymentIntent(ctx, charge.PaymentIntent); err != nil {
+			return nil, err
+		} else if giftOrderId != nil {
+			return stripeHandleGiftDisputeClosed(dispute, charge.Id, *giftOrderId, clientSession)
+		}
 	}
 	details := map[string]any{
 		"charge":     charge.Id,
@@ -1604,21 +1823,17 @@ func stripeHandleRefund(
 	} else if paymentIntentId != "" {
 		// a single-charge (data pack) purchase: the checkout session id keys
 		// the balance-code ledger
-		url := fmt.Sprintf("%s/v1/checkout/sessions?payment_intent=%s", stripeApiBaseUrl, paymentIntentId)
-		sessions, err := server.HttpGetRequireStatusOk[*stripeCheckoutSessionList](
-			ctx,
-			url,
-			func(header http.Header) {
-				header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
-			},
-			server.ResponseJsonObject[*stripeCheckoutSessionList],
-		)
+		sessionId, err := stripeCheckoutSessionIdForPaymentIntent(ctx, paymentIntentId)
 		if err != nil {
-			return fmt.Errorf("failed to fetch checkout session for payment intent %s: %v", paymentIntentId, err)
+			return err
 		}
-		if 0 < len(sessions.Data) {
-			stripeSessionId = sessions.Data[0].Id
-		}
+		stripeSessionId = sessionId
+	}
+	// a gift order's checkout: its refunds and disputes follow the gift's own
+	// rules, never the data pack clawback (gift_refund_controller.go)
+	var giftOrderId *server.Id
+	if stripeSessionId != "" {
+		giftOrderId = model.GetGiftOrderIdForStripeSession(ctx, stripeSessionId)
 	}
 
 	handled := false
@@ -1676,6 +1891,12 @@ func stripeHandleRefund(
 				eventAction = model.PaymentReconcileActionRefundUnmatched
 				details["reason"] = "invoice_not_credited"
 			}
+		} else if stripeSessionId != "" && giftOrderId != nil {
+			// a gift order's charge: a refund voids its unredeemed codes by the
+			// amount refunded, partial or not, and a dispute every unredeemed
+			// one; neither ends a redeemed code's year
+			details["checkout_session"] = stripeSessionId
+			eventAction = stripeGiftRefundInTx(tx, ctx, *giftOrderId, refundId, action, amount, details, now)
 		} else if stripeSessionId != "" {
 			details["checkout_session"] = stripeSessionId
 			if !keepsPaidAmount {
@@ -1803,6 +2024,27 @@ func StripeCreatePaymentIntent(
 		}
 	}
 
+	// two payment intents a card can be tried against: a network or address
+	// that a burst of declined cards held starts none, and they spend the
+	// purchase start's budgets with the Checkout sessions and the payment
+	// sheet, before anything of Stripe's (subscription_stripe_purchase_limit.go)
+	networkId := session.ByJwt.NetworkId
+	purchaseStart := newStripePurchaseStart(session, stripePurchaseEntryPaymentIntent, &networkId, false)
+	refused := func(refusal *stripePurchaseRefusal) *StripeCreatePaymentIntentResult {
+		return &StripeCreatePaymentIntentResult{
+			Error: &StripeCreatePaymentIntentArgsErr{
+				Code:    refusal.Code,
+				Message: refusal.Message,
+			},
+		}
+	}
+	if refusal := purchaseStart.holdRefusal(session.Ctx); refusal != nil {
+		return refused(refusal), nil
+	}
+	if refusal := purchaseStart.budgetRefusal(session.Ctx, stripePurchaseStartSettingsFunc()); refusal != nil {
+		return refused(refusal), nil
+	}
+
 	// check if user has a stripe customer id
 	stripeCustomerId, _ := model.GetStripeCustomer(session)
 
@@ -1923,6 +2165,8 @@ func StripeCreatePaymentIntent(
 			SubscriptionType: subPrice.Type,
 		})
 	}
+	// for a burst of the intents' declined cards to find
+	purchaseStart.recordOrigin(session.Ctx, "")
 
 	pk := stripePublishableKey()
 
@@ -2156,10 +2400,10 @@ const (
 
 type StripeCreateCheckoutSessionArgs struct {
 	ItemId string `json:"item_id"`
-	// the store's storefront country, when the caller knows it; resolves the
-	// regional price tier for the Pro items (else the Stripe billing country,
-	// else the client ip as an estimate; the charged tier is finalized from the
-	// card's billing country once it is attached)
+	// a store's storefront country. Stripe is not a store, so the Pro items'
+	// price tier is never taken from it: the tier is the one the server's
+	// country signals agree on (price_tier_signals.go), and the card's billing
+	// country joins them once it is attached
 	StorefrontCountry string `json:"storefront_country,omitempty"`
 	// "hosted" (default) or "embedded". Defaults to hosted so existing callers, which
 	// only ever read checkout_url, keep working unchanged.
@@ -2214,17 +2458,17 @@ func stripeCheckoutError(code string, message string) *StripeCreateCheckoutSessi
 // both sell exactly the same thing. A non-empty errMessage is customer-facing,
 // and errCode is its `PurchaseErrorCode*`.
 func stripeDataPackLineItems(itemId string) (lineItems []*stripe.CheckoutSessionLineItemParams, errCode string, errMessage string) {
-	byteCount, ok := stripeDataPackByteCount(itemId)
-	if !ok {
-		return nil, PurchaseErrorCodeInvalidRequest, "Unknown item."
+	byteCount, errCode, errMessage := stripeDataPackByteCount(itemId)
+	if errMessage != "" {
+		return nil, errCode, errMessage
 	}
 	productId, ok := stripeProductForByteCount(byteCount)
 	if !ok {
 		glog.Errorf("[stripe]no product configured for data pack %s\n", itemId)
 		return nil, PurchaseErrorCodeItemUnavailable, "That data pack is not available."
 	}
-	priceUsd, ok := stripeDataPackPriceUsd(byteCount)
-	if !ok || priceUsd <= 0 {
+	priceUsd, ok := dataPackPriceUsd(itemId, model.DataRailCard)
+	if !ok {
 		glog.Errorf("[stripe]no price in pro.yml for data pack %s\n", itemId)
 		return nil, PurchaseErrorCodeItemUnavailable, "That data pack is not available."
 	}
@@ -2240,15 +2484,20 @@ func stripeDataPackLineItems(itemId string) (lineItems []*stripe.CheckoutSession
 	}, "", ""
 }
 
-// stripeDataPackByteCount maps a data item id to the amount it grants, from pro.yml.
-func stripeDataPackByteCount(itemId string) (model.ByteCount, bool) {
-	switch itemId {
-	case StripeItemData1Tib:
-		return 1 * model.Tib, true
-	case StripeItemData10Tib:
-		return 10 * model.Tib, true
+// stripeDataPackByteCount is the amount a data pack sold by card grants, from
+// pro.yml. A pack pro.yml does not sell by card (the 256 GiB pack is x402 and
+// Gamma only) is refused with item_unavailable and where it is sold; an id
+// that names no pack is invalid_request. A non-empty errMessage is the
+// customer-facing refusal and errCode its `PurchaseErrorCode*`.
+func stripeDataPackByteCount(itemId string) (byteCount model.ByteCount, errCode string, errMessage string) {
+	sku, refusal := dataPackOnRail(itemId, model.DataRailCard)
+	if refusal != "" {
+		return 0, PurchaseErrorCodeItemUnavailable, refusal
 	}
-	return 0, false
+	if sku == nil || sku.Data <= 0 {
+		return 0, PurchaseErrorCodeInvalidRequest, "Unknown item."
+	}
+	return sku.Data, "", ""
 }
 
 // stripeProductForByteCount finds the Stripe product configured for a data amount, so
@@ -2264,17 +2513,6 @@ func stripeProductForByteCount(byteCount model.ByteCount) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// stripeDataPackPriceUsd is the price of a data amount, from pro.yml -- the same source
-// the site and the x402 skus quote from, so a customer is never shown two prices.
-func stripeDataPackPriceUsd(byteCount model.ByteCount) (float64, bool) {
-	for _, sku := range model.Pro().DataCodeSkus {
-		if sku.Data == byteCount {
-			return sku.PriceUsd, true
-		}
-	}
-	return 0, false
 }
 
 // stripeCheckoutUiMode normalizes the requested ui mode. Empty means hosted, so callers
@@ -2385,6 +2623,14 @@ func StripeCreateCheckoutSession(
 		), nil
 	}
 
+	// a data pack pro.yml does not sell by card (the 256 GiB pack) is refused
+	// before anything of Stripe's is touched, with where it is sold
+	if isDataPackItem(args.ItemId) {
+		if _, errCode, errMessage := stripeDataPackByteCount(args.ItemId); errMessage != "" {
+			return stripeCheckoutError(errCode, errMessage), nil
+		}
+	}
+
 	networkId := clientSession.ByJwt.NetworkId
 
 	params := &stripe.CheckoutSessionParams{
@@ -2401,6 +2647,27 @@ func StripeCreateCheckoutSession(
 		return stripeCheckoutError(PurchaseErrorCodeCheckoutUnavailable, "Checkout is not configured."), nil
 	}
 
+	if args.ItemId != StripeItemProMonthly && args.ItemId != StripeItemProYearly && !isDataPackItem(args.ItemId) {
+		// refused before it spends a purchase start
+		return stripeCheckoutError(PurchaseErrorCodeInvalidRequest, "Unknown item."), nil
+	}
+
+	// card testers run stolen cards through checkouts: a network or address
+	// that a burst of declined cards held, the address's budget the payment
+	// sheet spends, then the purchase start's budgets (the yearly plan starts
+	// the free trial), before anything of Stripe's
+	// (subscription_stripe_purchase_limit.go)
+	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryCheckout, &networkId, args.ItemId == StripeItemProYearly)
+	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
+		return stripeCheckoutError(refusal.Code, refusal.Message), nil
+	}
+	if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingOfferRateLimit); err != nil {
+		return nil, err
+	}
+	if refusal := purchaseStart.budgetRefusal(clientSession.Ctx, stripePurchaseStartSettingsFunc()); refusal != nil {
+		return stripeCheckoutError(refusal.Code, refusal.Message), nil
+	}
+
 	stripe.Key = stripeApiToken()
 
 	switch args.ItemId {
@@ -2411,9 +2678,9 @@ func StripeCreateCheckoutSession(
 		if existing, _ := model.GetStripeCustomer(clientSession); existing != nil {
 			customerId = *existing
 		}
-		if stripeNetworkHasActiveSubscription(clientSession, customerId) {
+		if refusal := stripeNewSubscriptionRefusal(clientSession, customerId); refusal != "" {
 			glog.Infof("[stripe]checkout: network %s already has an active subscription\n", networkId)
-			return stripeCheckoutError(PurchaseErrorCodeAlreadySubscribed, stripeAlreadySubscribedMessage), nil
+			return stripeCheckoutError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
 		}
 
 		// the caller's regional tier price, the welcome-offer coupon when the
@@ -2460,7 +2727,11 @@ func StripeCreateCheckoutSession(
 			params.SubscriptionData.TrialPeriodDays = stripe.Int64(StripeSubscriptionTrialDays)
 		}
 
-	case StripeItemData1Tib, StripeItemData10Tib:
+	default:
+		if !isDataPackItem(args.ItemId) {
+			return stripeCheckoutError(PurchaseErrorCodeInvalidRequest, "Unknown item."), nil
+		}
+		// a data pack pro.yml sells by card (refused above when it does not)
 		lineItems, errCode, errMessage := stripeDataPackLineItems(args.ItemId)
 		if errMessage != "" {
 			return stripeCheckoutError(errCode, errMessage), nil
@@ -2468,9 +2739,6 @@ func StripeCreateCheckoutSession(
 		// a one-time payment
 		params.Mode = stripe.String(string(stripe.CheckoutSessionModePayment))
 		params.LineItems = lineItems
-
-	default:
-		return stripeCheckoutError(PurchaseErrorCodeInvalidRequest, "Unknown item."), nil
 	}
 
 	checkoutSession, err := stripecheckout.New(params)
@@ -2478,6 +2746,8 @@ func StripeCreateCheckoutSession(
 		glog.Errorf("[stripe]could not create checkout session for %s: %s\n", args.ItemId, err)
 		return stripeCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil
 	}
+	// for a burst of the session's declined cards to find
+	purchaseStart.recordOrigin(clientSession.Ctx, checkoutSession.ID)
 
 	glog.Infof(
 		"[stripe]checkout session %s created for network %s item %s (%s)\n",

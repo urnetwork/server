@@ -3,7 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +39,7 @@ func TestStreamHopListenerCloseAndWaitJoinsAdmittedCallback(t *testing.T) {
 			time.Hour,
 			0,
 			GetStreamHops,
+			nil,
 		)
 		listener.afterCloseWaitForTest = func() {
 			select {
@@ -214,6 +215,7 @@ func TestStreamHopListenerPrunesInactiveAdjacentClients(t *testing.T) {
 			func(event *StreamHopEvent) { events <- event },
 			time.Hour,
 			0,
+			nil,
 		)
 		listener.Resync()
 		var initialEvent *StreamHopEvent
@@ -362,7 +364,7 @@ func TestStream(t *testing.T) {
 			sourceId := clientId
 			destinationId := server.NewId()
 			var intermediaryIds []server.Id
-			n := mathrand.Intn(16)
+			n := mathrand.IntN(16)
 			for range n {
 				intermediaryId := server.NewId()
 				intermediaryIds = append(intermediaryIds, intermediaryId)
@@ -374,7 +376,7 @@ func TestStream(t *testing.T) {
 			sourceId := server.NewId()
 			destinationId := clientId
 			var intermediaryIds []server.Id
-			n := mathrand.Intn(16)
+			n := mathrand.IntN(16)
 			for range n {
 				intermediaryId := server.NewId()
 				intermediaryIds = append(intermediaryIds, intermediaryId)
@@ -391,11 +393,11 @@ func TestStream(t *testing.T) {
 		keepKeys := map[string]int{}
 		for range contractCount {
 			contractId := server.NewId()
-			i := mathrand.Intn(len(keys))
+			i := mathrand.IntN(len(keys))
 			key := keys[i]
 			// usedKeys[key.String()] += 1
 			contractStreamKeys[contractId] = key
-			remove := mathrand.Intn(2) == 0
+			remove := mathrand.IntN(2) == 0
 			removeContracts[contractId] = remove
 			if !remove {
 				keepKeys[key.String()] += 1
@@ -410,7 +412,7 @@ func TestStream(t *testing.T) {
 				fmt.Printf("-")
 			},
 		)
-		l := newStreamHopListener(ctx, clientId, c.Event, 200*time.Millisecond, 5, GetStreamHops)
+		l := newStreamHopListener(ctx, clientId, c.Event, 200*time.Millisecond, 5, GetStreamHops, nil)
 		defer l.CloseAndWait()
 
 		var wg sync.WaitGroup
@@ -420,7 +422,7 @@ func TestStream(t *testing.T) {
 			go func() {
 				defer wg.Done()
 
-				addDelay := time.Duration(mathrand.Intn(int(delayMax/time.Millisecond))) * time.Millisecond
+				addDelay := time.Duration(mathrand.IntN(int(delayMax/time.Millisecond))) * time.Millisecond
 				select {
 				case <-ctx.Done():
 					return
@@ -436,7 +438,7 @@ func TestStream(t *testing.T) {
 				}()
 
 				if removeContracts[contractId] {
-					removeDelay := time.Duration(mathrand.Intn(int(delayMax/time.Millisecond))) * time.Millisecond
+					removeDelay := time.Duration(mathrand.IntN(int(delayMax/time.Millisecond))) * time.Millisecond
 					select {
 					case <-ctx.Done():
 						return
@@ -493,7 +495,7 @@ func TestStream(t *testing.T) {
 				removeCount.Add(1)
 			},
 		)
-		l2 := newStreamHopListener(ctx, clientId, c2.Event, 200*time.Millisecond, 5, GetStreamHops)
+		l2 := newStreamHopListener(ctx, clientId, c2.Event, 200*time.Millisecond, 5, GetStreamHops, nil)
 		defer l2.CloseAndWait()
 
 		// cover a full listener poll cycle (5s) so the assertion does not
@@ -673,7 +675,7 @@ func TestCompanionStreamCloseLifecycle(t *testing.T) {
 			func(hop StreamHop) {},
 			func(hop StreamHop) {},
 		)
-		l := newStreamHopListener(ctx, intermediaryId, c.Event, 200*time.Millisecond, 5, GetStreamHops)
+		l := newStreamHopListener(ctx, intermediaryId, c.Event, 200*time.Millisecond, 5, GetStreamHops, nil)
 		defer l.CloseAndWait()
 
 		originContractId := server.NewId()
@@ -751,6 +753,7 @@ func TestStreamHopCorrectiveReadRepairsMissedExpiry(t *testing.T) {
 			100*time.Millisecond,
 			1,
 			GetStreamHops,
+			nil,
 		)
 		defer listener.CloseAndWait()
 		listener.Resync()
@@ -880,7 +883,7 @@ func TestStreamHopFlushRecovery(t *testing.T) {
 			func(hop StreamHop) {},
 			func(hop StreamHop) {},
 		)
-		l := newStreamHopListener(ctx, clientId, c.Event, 200*time.Millisecond, 5, GetStreamHops)
+		l := newStreamHopListener(ctx, clientId, c.Event, 200*time.Millisecond, 5, GetStreamHops, nil)
 		defer l.CloseAndWait()
 
 		// a hop involving clientId; the listener syncs it

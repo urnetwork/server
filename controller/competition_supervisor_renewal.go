@@ -1,5 +1,5 @@
-// Supervisor renewal may recover wholly unadmitted or closed read-only
-// deadlines. Historical lock budgets, confirmed fencing and workers stay separate.
+// Supervisor renewal may recover wholly unadmitted, closed read-only, or exact
+// rolled-back writer deadlines. Historical budgets and confirmed fencing remain.
 package controller
 
 import (
@@ -16,6 +16,7 @@ import (
 type competitionSupervisorRenewObservation struct {
 	phase            server.DbPhaseObservation
 	timing           server.DbTiming
+	acquire          server.DbAcquireObservation
 	read             *server.DbReadObservation
 	transaction      server.DbTxObservation
 	step             competitionSupervisorRenewalStep
@@ -27,7 +28,7 @@ type competitionSupervisorRenewObservation struct {
 
 // Fresh cumulative counters cannot forget an earlier admitted inner attempt.
 func newCompetitionSupervisorRenewObservation() *competitionSupervisorRenewObservation {
-	return &competitionSupervisorRenewObservation{timing: server.DbTiming{Acquire: &server.DbAcquireObservation{}}, read: server.NewDbReadObservation(),
+	return &competitionSupervisorRenewObservation{read: server.NewDbReadObservation(),
 		readPrefix: competitionSupervisorReadPrefixSnapshot{valid: true}, readPrefixBypass: &competitionHeartbeatDatabaseObservation{}}
 }
 
@@ -64,7 +65,7 @@ func (self *competitionSupervisorRenewObservation) capture(run func()) error {
 	prefix := self.readPrefix
 	prefix.bypasses = self.readPrefixBypass.unknown
 	return competitionSupervisorRenewError{cause: competitionDatabasePhaseError{cause: err, phase: self.phase.Phase()},
-		phase: self.phase.Phase(), acquire: *self.timing.Acquire, read: self.read.Snapshot(), callbackEntered: self.callbackEntered,
+		phase: self.phase.Phase(), acquire: self.acquire, read: self.read.Snapshot(), callbackEntered: self.callbackEntered,
 		transaction: self.transaction.Snapshot(), step: self.step, callbacks: self.callbacks, readPrefix: prefix}
 }
 
@@ -166,7 +167,7 @@ func defaultCompetitionSupervisorRenewalSettings() competitionSupervisorRenewalS
 // its immediate predecessor. A lock error can never grant that continuation.
 func retryCompetitionSupervisorRenewal(ctx context.Context, leaseExpiresAt time.Time, settings competitionSupervisorRenewalSettings, operation func(context.Context) error) error {
 	return retryCompetitionAuthorityRenewal(ctx, leaseExpiresAt, settings, operation, func(err error) bool {
-		return competitionSupervisorUnadmittedDeadline(err) || competitionSupervisorReadLockDeadline(err)
+		return competitionSupervisorUnadmittedDeadline(err) || competitionSupervisorReadLockDeadline(err) || competitionSupervisorRolledBackUpdateDeadline(err)
 	})
 }
 
@@ -180,6 +181,21 @@ func retryCompetitionAuthorityRenewal(ctx context.Context, leaseExpiresAt time.T
 // Optional facts mark the selected return branch, never alter its decision,
 // clock reads, predicate input, error identity, timeout, cap or authority bound.
 func retryCompetitionAuthorityRenewalObserved(ctx context.Context, leaseExpiresAt time.Time, settings competitionSupervisorRenewalSettings, operation func(context.Context) error, completedDeadline func(error) bool, observation *competitionHeartbeatOwnerObservation) error {
+	return retryCompetitionAuthorityRenewalWithLockContinuation(ctx, leaseExpiresAt, settings, operation, completedDeadline, observation, nil)
+}
+
+// Only the job heartbeat supplies this narrower returned transaction proof.
+// The call ceiling is cumulative and the original total/authority never reset.
+type competitionAuthorityLockContinuation struct {
+	MaximumAttempts         int
+	Completed               func(error) bool
+	DeadlineMaximumAttempts int
+	CompletedDeadline       func(error) bool
+}
+
+// Historical callers supply no extension. An exact early read-only failure
+// may spend the already-owned reserve, not enlarge it or relax late ACK rules.
+func retryCompetitionAuthorityRenewalWithLockContinuation(ctx context.Context, leaseExpiresAt time.Time, settings competitionSupervisorRenewalSettings, operation func(context.Context) error, completedDeadline func(error) bool, observation *competitionHeartbeatOwnerObservation, continuation *competitionAuthorityLockContinuation) error {
 	defaults := defaultCompetitionSupervisorRenewalSettings()
 	if settings.LockRetry.Now == nil {
 		settings.LockRetry.Now = defaults.LockRetry.Now
@@ -325,8 +341,16 @@ func retryCompetitionAuthorityRenewalObserved(ctx context.Context, leaseExpiresA
 		// allowance; it cannot borrow the owned-deadline recovery reserve.
 		lockRetry := attemptError == nil && (competitionSupervisorLockTimeout(err) || competitionLivenessPoolerRefusal(err))
 		deadlineRetry := attemptError == context.DeadlineExceeded && completedDeadline != nil && completedDeadline(err)
+		scopeLockRetry := lockRetry && continuation != nil && continuation.Completed != nil && continuation.Completed(err)
+		maximumAttempts := settings.LockRetry.MaximumAttempts
+		if scopeLockRetry && maximumAttempts < continuation.MaximumAttempts {
+			maximumAttempts = continuation.MaximumAttempts
+		}
+		if deadlineRetry && continuation != nil && continuation.CompletedDeadline != nil && continuation.CompletedDeadline(err) && maximumAttempts < continuation.DeadlineMaximumAttempts {
+			maximumAttempts = continuation.DeadlineMaximumAttempts
+		}
 		if !lockRetry && !deadlineRetry || leaseExpiresAt.IsZero() || settings.Timeout <= 0 || settings.AttemptTimeout <= 0 ||
-			settings.LockRetry.Timeout <= 0 || settings.LockRetry.Interval <= 0 || attempt+1 >= settings.LockRetry.MaximumAttempts {
+			settings.LockRetry.Timeout <= 0 || settings.LockRetry.Interval <= 0 || attempt+1 >= maximumAttempts {
 			observation.returning(competitionHeartbeatOwnerStoreError, ctx, totalCtx)
 			return err
 		}
@@ -335,7 +359,7 @@ func retryCompetitionAuthorityRenewalObserved(ctx context.Context, leaseExpiresA
 			return ErrLeaseLost
 		}
 		totalExpired := totalCtx.Err() != nil || !now.Before(totalDeadline)
-		if totalExpired || lockRetry && !now.Before(lockDeadline) {
+		if totalExpired || lockRetry && !scopeLockRetry && !now.Before(lockDeadline) {
 			boundary := competitionHeartbeatOwnerLockAfterStore
 			if totalExpired {
 				boundary = competitionHeartbeatOwnerTotalAfterStore
@@ -343,7 +367,7 @@ func retryCompetitionAuthorityRenewalObserved(ctx context.Context, leaseExpiresA
 			observation.returning(boundary, ctx, totalCtx)
 			return err
 		}
-		lastError, deadlineRecovery = err, deadlineRetry
+		lastError, deadlineRecovery = err, deadlineRetry || scopeLockRetry
 		waitDeadline := totalDeadline
 		if !deadlineRecovery && lockDeadline.Before(waitDeadline) {
 			waitDeadline = lockDeadline

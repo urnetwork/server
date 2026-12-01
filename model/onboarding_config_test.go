@@ -261,8 +261,10 @@ func TestTemplateId(t *testing.T) {
 	connect.AssertEqual(t, 48, id)
 	id, _ = b.TemplateId("e1_connect", "default", "zh_HK")
 	connect.AssertEqual(t, 57, id)
+	// Traditional Chinese reads the store's Traditional zh-HK, not the
+	// Simplified zh (onboarding/retention evaluation 2026-11-10, T6)
 	id, _ = b.TemplateId("e1_connect", "default", "zh-TW")
-	connect.AssertEqual(t, 56, id)
+	connect.AssertEqual(t, 57, id)
 	id, _ = b.TemplateId("e1_connect", "default", "xx")
 	connect.AssertEqual(t, 30, id)
 	id, _ = b.TemplateId("e1_connect", "default", "")
@@ -342,6 +344,18 @@ func TestOnboardingRegistryFile(t *testing.T) {
 		connect.AssertEqual(t, 50.0, restart.Allocation["holdout"])
 		connect.AssertEqual(t, true, 0 < restart.BaseRate)
 	}
+	// the program-wide holdout, when present: 90/10 on its own surface,
+	// read on the pre-registered metric, and never running beside the 50/50
+	// sequence test it replaces
+	if program := byId["program_holdout_1"]; program != nil {
+		connect.AssertEqual(t, ExperimentSurfaceProgram, program.Surface)
+		connect.AssertEqual(t, 90.0, program.Allocation["control"])
+		connect.AssertEqual(t, 10.0, program.Allocation[ExperimentVariantHoldout])
+		connect.AssertEqual(t, "pro_start_d1_14d", program.PrimaryMetric)
+		if restart := byId["email_sequence_2"]; restart != nil && program.Active(server.NowUtc()) {
+			connect.AssertEqual(t, false, restart.Active(server.NowUtc()))
+		}
+	}
 	// two experiments on one surface may not run at once
 	now := server.NowUtc()
 	running := map[string]string{}
@@ -375,7 +389,8 @@ func TestOnboardingRegistryFile(t *testing.T) {
 }
 
 // TestReengagementConfigFile parses config/main/reengagement.yml, when there is
-// one: it ships inert, and every highlight's dates parse.
+// one: every highlight's dates parse, and the comeback offer keeps its
+// accepted shape.
 func TestReengagementConfigFile(t *testing.T) {
 	root := os.Getenv("URNETWORK_CONFIG_ROOT")
 	if root == "" {
@@ -398,8 +413,8 @@ func TestReengagementConfigFile(t *testing.T) {
 	}
 
 	// the comeback offer, once the config carries it: the accepted shape,
-	// shipped off, keeping the rule over every offer at every price tier of
-	// the shipped pro.yml against the shipped welcome offer
+	// keeping the rule over every offer at every price tier of the shipped
+	// pro.yml against the shipped welcome offer
 	w := c.WinbackOffer
 	if w.Plan == "" && !w.Enabled {
 		return
@@ -408,7 +423,15 @@ func TestReengagementConfigFile(t *testing.T) {
 	connect.AssertEqual(t, 50, w.PercentOff)
 	connect.AssertEqual(t, 14, w.ValidityDays)
 	connect.AssertEqual(t, "winback_monthly_50", w.StripeCouponId)
-	connect.AssertEqual(t, "winback-monthly-50", w.PlayOfferTag)
+	// a store's handle may be empty (no offer on that store: Google Play's
+	// waits for a Play release whose app selects the offer only when the plan
+	// response carries it); a set one is the store's offer
+	if w.PlayOfferTag != "" {
+		connect.AssertEqual(t, "winback-monthly-50", w.PlayOfferTag)
+	}
+	if w.AppleOfferId != "" {
+		connect.AssertEqual(t, "winback_monthly_50", w.AppleOfferId)
+	}
 	if w.AppleOfferUrl != "" {
 		connect.AssertEqual(t, w.AppleOfferUrl, c.WinbackAppleOfferUrl())
 	}
@@ -442,6 +465,39 @@ func TestReengagementConfigFile(t *testing.T) {
 	connect.AssertEqual(t, 80.0, winback.Allocation[reengagement.ArmControl]+winback.Allocation[reengagement.ArmOffer])
 }
 
+// Stream L stays 50/50 past 2026-12-02 (owner, 2026-11-15): the checked-in
+// reengagement.yml must still hand the 2026-12-02 02:30 UTC scan, and every
+// later one, to reengage_lapsed_1, split evenly. Until then the config gave
+// that scan to reengage_lapsed_2's 80/20. A scan that no running test covers
+// would mail the whole stream, so a later one must still find the test.
+func TestReengagementLapsedTestStaysEvenPastDecember2(t *testing.T) {
+	data := configRepoFile(t, filepath.Join("main", "reengagement.yml"))
+	var y reengagementYaml
+	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
+	c := newReengagementConfig(&y.Reengagement)
+	for _, at := range []time.Time{
+		time.Date(2026, 12, 2, 2, 30, 0, 0, time.UTC),
+		time.Date(2027, 2, 1, 2, 30, 0, 0, time.UTC),
+	} {
+		arms := map[string]int{}
+		const networks = 4000
+		for i := 0; i < networks; i++ {
+			a := c.AssignmentForSurface(server.NewId(), ExperimentSurfaceReengagementLapsed, at)
+			if a == nil {
+				t.Fatalf("no running test covers the lapsed scan at %s", at)
+			}
+			connect.AssertEqual(t, "reengage_lapsed_1", a.ExperimentId)
+			arms[a.Variant] += 1
+		}
+		// 50/50 by hash: each arm within 5 points of half
+		for _, arm := range []string{"control", ExperimentVariantHoldout} {
+			if share := float64(arms[arm]) / networks; share < 0.45 || 0.55 < share {
+				t.Fatalf("%s: %s holds %.3f of the lapsed scan, want half", at, arm, share)
+			}
+		}
+	}
+}
+
 func TestCountryCodeFromStorefront(t *testing.T) {
 	connect.AssertEqual(t, "US", CountryCodeFromStorefront("USA"))
 	connect.AssertEqual(t, "DE", CountryCodeFromStorefront("deu"))
@@ -462,6 +518,21 @@ func TestCountryCodeFromStorefront(t *testing.T) {
 		seen[alpha2] = alpha3
 	}
 	connect.AssertEqual(t, true, 245 <= len(countryAlpha3ToAlpha2))
+}
+
+// A country signal is a country: every ISO 3166-1 alpha-2 code and Kosovo's
+// XK, in any case, and no other two letters.
+func TestIsCountryCode(t *testing.T) {
+	for _, code := range []string{"US", "in", " br ", "XK", "gb"} {
+		connect.AssertEqual(t, true, IsCountryCode(code))
+	}
+	for _, code := range []string{"", "EU", "A1", "ZZ", "UK", "USA", "1A"} {
+		connect.AssertEqual(t, false, IsCountryCode(code))
+	}
+	for code := range isoCountryNames {
+		connect.AssertEqual(t, true, IsCountryCode(code))
+	}
+	connect.AssertEqual(t, len(isoCountryNames)+1, len(countryAlpha2Codes))
 }
 
 func TestAssignExperimentsPausedOverlay(t *testing.T) {
@@ -500,4 +571,59 @@ func TestAssignExperimentsPausedOverlay(t *testing.T) {
 	connect.AssertEqual(t, 25, tuned.EffectiveMinExposures())
 	connect.AssertEqual(t, 90, tuned.EffectiveRollupDays())
 	connect.AssertEqual(t, 7, tuned.EffectiveGuardrailDays())
+}
+
+// The program-wide holdout (owner, 2026-11-30, "Register now, read 12-09,
+// then 10%"): only a running entry on the program surface holds a network
+// out, its holdout share by the salted hash, about a tenth; a draft, the
+// mailed share and a paused holdout variant hold none out; and the entry
+// leaves every other surface's assignment as it was.
+func TestProgramHoldout(t *testing.T) {
+	SetPausedVariantsForTest(map[string]map[string]bool{})
+	defer SetPausedVariantsForTest(nil)
+	program := testExperiment("program_holdout_1", map[string]float64{"control": 90, ExperimentVariantHoldout: 10}, "control", ExperimentVariantHoldout)
+	program.Surface = ExperimentSurfaceProgram
+	program.Start, program.Stop = "2026-12-10", ""
+	sequence := testExperiment("email_sequence_test", map[string]float64{"control": 50, ExperimentVariantHoldout: 50}, "control", ExperimentVariantHoldout)
+	sequence.Surface = ExperimentSurfaceEmailSequence
+	sequence.Stop = ""
+	c := &OnboardingConfig{Experiments: []*OnboardingExperiment{program, sequence}}
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+
+	var heldOut, mailed server.Id
+	for heldOut == (server.Id{}) || mailed == (server.Id{}) {
+		networkId := server.NewId()
+		if program.Assign(networkId) == ExperimentVariantHoldout {
+			heldOut = networkId
+		} else {
+			mailed = networkId
+		}
+	}
+	a := c.ProgramHoldout(heldOut, now)
+	connect.AssertEqual(t, true, a != nil)
+	connect.AssertEqual(t, "program_holdout_1", a.ExperimentId)
+	connect.AssertEqual(t, ExperimentVariantHoldout, a.Variant)
+	connect.AssertEqual(t, true, c.ProgramHoldout(mailed, now) == nil)
+	// the sequence's own assignment is untouched by the program entry
+	connect.AssertEqual(t, "email_sequence_test", c.AssignmentForSurface(heldOut, ExperimentSurfaceEmailSequence, now).ExperimentId)
+	// before the start, and as a draft, it holds none out
+	connect.AssertEqual(t, true, c.ProgramHoldout(heldOut, time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)) == nil)
+	program.Status = ExperimentStatusDraft
+	connect.AssertEqual(t, true, c.ProgramHoldout(heldOut, now) == nil)
+	program.Status = ExperimentStatusRunning
+	// a paused holdout is served as control
+	SetPausedVariantsForTest(map[string]map[string]bool{"program_holdout_1": {ExperimentVariantHoldout: true}})
+	connect.AssertEqual(t, true, c.ProgramHoldout(heldOut, now) == nil)
+	SetPausedVariantsForTest(map[string]map[string]bool{})
+
+	held := 0
+	const networks = 10000
+	for i := 0; i < networks; i++ {
+		if c.ProgramHoldout(server.NewId(), now) != nil {
+			held += 1
+		}
+	}
+	if share := float64(held) / networks; share < 0.085 || 0.115 < share {
+		t.Fatalf("the program holdout holds out %.3f of networks, want about 0.10", share)
+	}
 }

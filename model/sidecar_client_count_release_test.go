@@ -38,7 +38,7 @@ func TestSidecarClientCountingWithoutMg0(t *testing.T) {
 
 		var count int
 		server.Tx(ctx, func(tx server.PgTx) {
-			count = countNetworkActiveTopLevelClients(ctx, tx, networkId, 100)
+			count = countNetworkActiveTopLevelClients(ctx, tx, networkId, 100, topLevelClientCountExamineBudget)
 		})
 		connect.AssertEqual(t, count, 2)
 		Testing_ClearNetworkPeersEnabledCache()

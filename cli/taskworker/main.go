@@ -68,6 +68,10 @@ Options:
 	if err != nil {
 		panic(err)
 	}
+	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
+	// single port on the rest (server db_pgbouncer_path_rollout.go); init-tasks,
+	// which returns above, keeps the single port
+	server.SetServicePgBouncerPath("taskworker")
 	// the process's Env, operator's global one, which sidecar/work reads
 	// (QD-1027), set before anything serves: over the smallest ServiceHost
 	// taskworker's own services fill, so the db, Redis, metrics, the service

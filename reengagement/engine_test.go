@@ -36,7 +36,7 @@ func TestGlobalExits(t *testing.T) {
 		for _, stream := range []string{StreamLapsed, StreamNeverActivated, StreamFix, StreamWinback} {
 			f := healthy(stream)
 			c.mutate(&f)
-			for _, step := range []string{StepR1, StepR2, StepR3, StepN1, StepF1, StepW1, StepEnd} {
+			for _, step := range []string{StepR1, StepR2, StepR3, StepN1, StepF1, StepW1} {
 				if d := Decide(step, f, DefaultSchedule); d.Action != ActionExit || d.ExitReason != c.want {
 					t.Errorf("%s/%s: got %+v, want exit %s", stream, step, d, c.want)
 				}
@@ -47,9 +47,6 @@ func TestGlobalExits(t *testing.T) {
 	f.SentLastYear = 6
 	if d := Decide(StepR2, f, DefaultSchedule); d.ExitReason != ExitCapped {
 		t.Errorf("yearly cap: %+v", d)
-	}
-	if d := Decide(StepEnd, f, DefaultSchedule); d.ExitReason == ExitCapped {
-		t.Errorf("the sunset check sends nothing and is never capped: %+v", d)
 	}
 }
 
@@ -67,19 +64,13 @@ func TestLapsedStream(t *testing.T) {
 	if d := Decide(StepR2, f, s); d.Action != ActionSend || d.Template != TemplateR2Reason || d.NextStep != StepR3 || d.NextDay != 30 {
 		t.Errorf("r2: %+v", d)
 	}
-	if d := Decide(StepR3, f, s); d.Action != ActionSend || d.Template != TemplateR3Keep || d.NextStep != StepEnd || d.NextDay != 60 {
+	// R3 is the episode's last email, the one-tap reconnect, once its
+	// template is uploaded: the episode ends with it
+	f.ReconnectTemplate = true
+	if d := Decide(StepR3, f, s); d.Action != ActionSend || d.Template != TemplateR3Reconnect || d.Variant != VariantLapsed || d.NextStep != "" || d.Suppress != "" {
 		t.Errorf("r3: %+v", d)
 	}
-	// silence ends in a sunset suppression
-	if d := Decide(StepEnd, f, s); d.ExitReason != ExitSunset || d.Suppress != SuppressSunset {
-		t.Errorf("end silent: %+v", d)
-	}
-	kept := f
-	kept.Kept = true
-	if d := Decide(StepEnd, kept, s); d.ExitReason != ExitKept || d.Suppress != "" {
-		t.Errorf("end kept: %+v", d)
-	}
-	// a click or an answer means a live reader: no keep-or-go, no sunset
+	// a click or an answer means a live reader: no R3
 	clicked := f
 	clicked.Clicked = true
 	if d := Decide(StepR3, clicked, s); d.ExitReason != ExitEngaged {
@@ -93,7 +84,7 @@ func TestLapsedStream(t *testing.T) {
 	// a connection ends it at any step, without suppressing
 	back := f
 	back.Reactivated = true
-	for _, step := range []string{StepR1, StepR2, StepR3, StepEnd} {
+	for _, step := range []string{StepR1, StepR2, StepR3} {
 		if d := Decide(step, back, s); d.ExitReason != ExitReactivated || d.Suppress != "" {
 			t.Errorf("%s reactivated: %+v", step, d)
 		}
@@ -103,6 +94,42 @@ func TestLapsedStream(t *testing.T) {
 	hold.Holdout = true
 	if d := Decide(StepR2, hold, s); d.Action != ActionVirtual || d.Template != TemplateR2Reason || d.NextStep != StepR3 {
 		t.Errorf("holdout: %+v", d)
+	}
+}
+
+// Nobody is removed from marketing for not answering R3 ("Should I keep
+// writing to you?"; owner, 2026-11-15). Until then R3 scheduled a sunset check
+// 30 days later that suppressed every mailed network that hadn't tapped "Keep
+// me posted", clicked or answered. R3 is now the episode's last step, mailed or
+// virtual, and a task left for the old "end" step exits done without a
+// suppression. The lapsed R3 is the one-tap reconnect since 2026-11-30
+// (reconnect.go); N's R3 is still r3_keep.
+func TestR3SilenceSuppressesNobody(t *testing.T) {
+	s := DefaultSchedule
+	for _, stream := range []string{StreamLapsed, StreamNeverActivated} {
+		for _, holdout := range []bool{false, true} {
+			f := healthy(stream)
+			f.Holdout = holdout
+			f.ReconnectTemplate = true
+			r3 := Decide(StepR3, f, s)
+			want := ActionSend
+			if holdout {
+				want = ActionVirtual
+			}
+			template := TemplateR3Keep
+			if stream == StreamLapsed {
+				template = TemplateR3Reconnect
+			}
+			if r3.Action != want || r3.Template != template || r3.NextStep != "" || r3.Suppress != "" {
+				t.Errorf("%s holdout=%t r3: %+v, want the last email of the episode", stream, holdout, r3)
+			}
+			if d := Decide("end", f, s); d.Action != ActionExit || d.ExitReason != ExitDone || d.Suppress != "" {
+				t.Errorf("%s holdout=%t legacy end step: %+v, want exit done without a suppression", stream, holdout, d)
+			}
+		}
+	}
+	if slices.Contains(LiftableSuppressions(), "sunset") {
+		t.Error("the program no longer applies a sunset suppression")
 	}
 }
 
@@ -119,14 +146,23 @@ func TestNeverActivatedStream(t *testing.T) {
 	if d := Decide(StepN1, f, s); d.Action != ActionExit || d.JoinFix != onboarding.ReasonNotWorking {
 		t.Errorf("n1 not working joins the fix list: %+v", d)
 	}
+	// no answer: the setup help, the episode's only email (owner,
+	// 2026-11-30: it replaced r3_keep, "Should I keep writing to you?");
+	// until its template is uploaded the episode ends without mail
+	// (TestNeverActivatedSetupHelp has the rest)
 	for _, reason := range []string{"", "other", "4"} {
 		f.OnboardingReason = reason
-		if d := Decide(StepN1, f, s); d.Action != ActionSend || d.Template != TemplateR3Keep || d.NextStep != StepEnd || d.NextDay != 30 {
-			t.Errorf("n1 %q goes straight to keep-or-go: %+v", reason, d)
+		f.SetupHelpTemplate = true
+		if d := Decide(StepN1, f, s); d.Action != ActionSend || d.Template != TemplateN1Nudge || d.Variant != VariantSetupHelp || d.NextStep != "" {
+			t.Errorf("n1 %q sends the setup help, the episode's last email: %+v", reason, d)
+		}
+		f.SetupHelpTemplate = false
+		if d := Decide(StepN1, f, s); d.Action != ActionExit || d.ExitReason != ExitSetupHelpNoTemplate {
+			t.Errorf("n1 %q without the setup help's template: %+v, want an exit without mail", reason, d)
 		}
 	}
 	f.OnboardingReason = "not_needed"
-	if d := Decide(StepR3, f, s); d.Template != TemplateR3Keep || d.NextStep != StepEnd || d.NextDay != 60 {
+	if d := Decide(StepR3, f, s); d.Template != TemplateR3Keep || d.NextStep != "" {
 		t.Errorf("n r3: %+v", d)
 	}
 	f.Reactivated = true
@@ -181,8 +217,26 @@ func TestRouteAnswer(t *testing.T) {
 	if AppReason(ReasonSlow) != onboarding.ReasonNotWorking || AppReason(ReasonSwitched) != onboarding.ReasonOther {
 		t.Error("app reasons")
 	}
-	if !LiftableSuppression(SuppressSunset) || LiftableSuppression("complained") {
+	if !LiftableSuppression(SuppressSwitched) || LiftableSuppression("complained") {
 		t.Error("liftable")
+	}
+}
+
+// A connection lifts only the program's own suppressions; an operator's
+// (sanctions, an automated sign-up cohort) stays for good.
+func TestOperatorSuppressionsAreNeverLiftable(t *testing.T) {
+	if !slices.Equal(OperatorSuppressions(), []string{SuppressSanctions, SuppressAutomatedSignup}) {
+		t.Fatal("operator suppressions", OperatorSuppressions())
+	}
+	for _, reason := range OperatorSuppressions() {
+		if LiftableSuppression(reason) || slices.Contains(LiftableSuppressions(), reason) {
+			t.Errorf("%s is liftable", reason)
+		}
+	}
+	for _, reason := range []string{SuppressSwitched} {
+		if !LiftableSuppression(reason) {
+			t.Errorf("%s is not liftable", reason)
+		}
 	}
 }
 
@@ -307,7 +361,8 @@ func TestParamsMatchManifests(t *testing.T) {
 	for _, tv := range [][2]string{
 		{TemplateR1News, VariantLapsed}, {TemplateR1News, VariantFixFollowup}, {TemplateR2Reason, VariantLapsed},
 		{TemplateR3Keep, VariantDefault}, {TemplateN1Nudge, VariantNotNeeded}, {TemplateN1Nudge, VariantTrust},
-		{TemplateW1Winback, VariantDefault}, {TemplateW1Winback, VariantOffer},
+		{TemplateN1Nudge, VariantSetupHelp},
+		{TemplateW1Winback, VariantDefault}, {TemplateW1Winback, VariantOffer}, {TemplateR3Reconnect, VariantLapsed},
 	} {
 		data, err := os.ReadFile(filepath.Join(root, tv[0], tv[1], "manifest.json"))
 		if err != nil {
@@ -336,7 +391,7 @@ func TestParamsMatchManifests(t *testing.T) {
 		}
 	}
 	p := BuildParams(ParamsInput{Template: TemplateR3Keep, Variant: VariantDefault, SiteUrl: "https://ur.io/", Token: "T", DailyDataGb: 30, Now: now})
-	if p["cta_url"] != "https://ur.io/o/keep?t=T" || p["daily_data_gb"] != "30 GB" {
+	if p["cta_url"] != "https://ur.io/o/keep?t=T" || p["daily_data_gb"] != "30 GiB" {
 		t.Errorf("keep params: %v", p)
 	}
 	p = BuildParams(ParamsInput{Template: TemplateR2Reason, Variant: VariantLapsed, SiteUrl: "https://ur.io", Token: "T", LastConnectAt: &last, Locale: "en", Now: now})

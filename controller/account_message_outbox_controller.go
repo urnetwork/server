@@ -57,8 +57,13 @@ var accountMessageTemplates = map[string]func() Template{
 	(&X402ReceiptTemplate{}).Name(): func() Template {
 		return &X402ReceiptTemplate{}
 	},
-	(&MissingWalletTemplate{}).Name(): func() Template {
-		return &MissingWalletTemplate{}
+	// Pay with Gamma (gamma_credit.go): the receipt of each credited intent,
+	// and the one notice of an automatic charge the chain skipped
+	(&GammaReceiptTemplate{}).Name(): func() Template {
+		return &GammaReceiptTemplate{}
+	},
+	(&GammaChargeSkippedTemplate{}).Name(): func() Template {
+		return &GammaChargeSkippedTemplate{}
 	},
 	// written by the model (model.AuthPasswordSetTemplateName)
 	(&AuthPasswordSetTemplate{}).Name(): func() Template {
@@ -92,6 +97,35 @@ var accountMessageTemplates = map[string]func() Template{
 	(&TrialEndingTemplate{}).Name(): func() Template {
 		return &TrialEndingTemplate{}
 	},
+	// a Stripe trial whose price a new card moved after its reminder went out
+	// (subscription_stripe_trial_tier.go)
+	(&TrialPriceChangedTemplate{}).Name(): func() Template {
+		return &TrialPriceChangedTemplate{}
+	},
+	// the trial end confirmations (trial_mail_controller.go): Pro started,
+	// the trial ended; and the dunning's notice of a failed first charge
+	// after a trial, in the reader's language
+	(&TrialConvertedTemplate{}).Name(): func() Template {
+		return &TrialConvertedTemplate{}
+	},
+	(&TrialEndedTemplate{}).Name(): func() Template {
+		return &TrialEndedTemplate{}
+	},
+	(&TrialPaymentFailedTemplate{}).Name(): func() Template {
+		return &TrialPaymentFailedTemplate{}
+	},
+	// a gift year ends in 14 days (email only; the mail policy decides who)
+	(&GiftEndingTemplate{}).Name(): func() Template {
+		return &GiftEndingTemplate{}
+	},
+	// a paid gift order's cards (gift_delivery.go): the buyer's now, each
+	// friend's on the buyer's date; each reads its order and card when sent
+	(&GiftCardsBuyerTemplate{}).Name(): func() Template {
+		return &GiftCardsBuyerTemplate{}
+	},
+	(&GiftCardFriendTemplate{}).Name(): func() Template {
+		return &GiftCardFriendTemplate{}
+	},
 	// §21.8's notice of an abuse action or lift, owed with the action
 	// (abuse_action_controller.go); email only
 	(&AbuseActionNoticeTemplate{}).Name(): func() Template {
@@ -100,7 +134,7 @@ var accountMessageTemplates = map[string]func() Template{
 }
 
 // Counts delivery outcomes by template and result (sent, retried, abandoned,
-// withheld, lease_lost).
+// lease_lost).
 var accountMessageDeliveryCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
@@ -140,8 +174,29 @@ type accountMessage struct {
 	networkId *server.Id
 	userAuth  string
 	template  Template
-	// a held message waits for its writer to release it
-	held bool
+	// nil is due at once; otherwise due at this time, at once when it has passed
+	deliverTime *time.Time
+}
+
+// A template that reads what it renders when it is sent instead of keeping it
+// in the outbox (a gift's order, codes and card PDF, so a PDF never sits in the
+// stored json). A load error is a failed attempt that says nothing about the
+// sender; errAccountMessageWithdrawn gives the message up at once.
+type accountMessageLoader interface {
+	LoadAccountMessage(ctx context.Context) error
+}
+
+// The state that owed a message no longer does (a refunded gift order): the
+// delivery gives the message up instead of retrying it.
+var errAccountMessageWithdrawn = errors.New("withdrawn")
+
+// A template that acts once its message is finished: sent, or given up after
+// it was decoded (a friend's gift email lets an unlinked crypto order forget
+// its buyer's address). It runs after the outcome is recorded and never
+// changes it; an error is logged, so the work must also be done elsewhere
+// for a message given up undecoded, or a run that stopped in between.
+type accountMessageFinisher interface {
+	AccountMessageFinished(ctx context.Context)
 }
 
 // The model's arguments for the message. The template must go through the
@@ -161,7 +216,7 @@ func (self *accountMessage) args() *model.AccountMessageArgs {
 		UserAuth:     self.userAuth,
 		TemplateName: templateName,
 		TemplateJson: string(templateJson),
-		Held:         self.held,
+		DeliverTime:  self.deliverTime,
 	}
 }
 
@@ -264,11 +319,7 @@ type accountMessageDelivery struct {
 	sentCount               int
 	retryCount              int
 	abandonCount            int
-	withheldCount           int
 	consecutiveFailureCount int
-
-	// the templates this run abandons unsent, by the reason it records
-	withheldTemplates map[string]string
 }
 
 // A run that sends with `sender` and reads time from `now`.
@@ -291,7 +342,6 @@ func newAccountMessageDelivery(
 // budget or the context ended the run; a run that stops after failed sends
 // leaves the rest to the next interval.
 func (self *accountMessageDelivery) Run() (more bool) {
-	self.withheldTemplates = withheldAccountMessageTemplates()
 	endTime := self.now().Add(self.settings.runBudget)
 	for {
 		select {
@@ -314,17 +364,6 @@ func (self *accountMessageDelivery) Run() (more bool) {
 	}
 }
 
-// The templates no delivery sends now, by the reason recorded on each message
-// it abandons. While wallet requests are off, a missing-wallet notice that was
-// already released is abandoned unsent.
-func withheldAccountMessageTemplates() map[string]string {
-	withheld := map[string]string{}
-	if !usdcWalletRequestsOn() {
-		withheld[(&MissingWalletTemplate{}).Name()] = "withheld: wallet requests are off (usdc_payout.yml)"
-	}
-	return withheld
-}
-
 // The wait before a message's next attempt, after `attemptCount` failed ones.
 func (self *accountMessageDelivery) retryDelay(attemptCount int) time.Duration {
 	delay := self.settings.retryBaseDelay
@@ -334,33 +373,32 @@ func (self *accountMessageDelivery) retryDelay(attemptCount int) time.Duration {
 	return min(delay, self.settings.retryMaxDelay)
 }
 
-// Sends one claimed message and records the outcome. A template about a network
-// is given its network's name first (nameAccountMessageNetwork). The record
-// runs on its own context (recordContext), made after the send, or after the
-// withheld check for a message withheld unsent. A message claimed more often
-// than the most attempts, each without a recorded outcome (a process that keeps
-// stopping in the send), is abandoned unsent.
+// Sends one claimed message and records the outcome. A template that reads what
+// it renders reads it first (accountMessageLoader), and a template about a
+// network is given its network's name (nameAccountMessageNetwork). The record
+// runs on its own context (recordContext), made after the send. A message
+// claimed more often than the most attempts, each without a recorded outcome (a
+// process that keeps stopping in the send), is abandoned unsent, and a withdrawn
+// one (errAccountMessageWithdrawn) at once.
 func (self *accountMessageDelivery) deliver(message *model.AccountMessage) {
 	templateLabel := accountMessageTemplateLabel(message.TemplateName)
-	if reason, ok := self.withheldTemplates[message.TemplateName]; ok {
-		recordCtx, recordCancel := self.recordContext()
-		defer recordCancel()
-		if !model.AbandonAccountMessage(recordCtx, message.MessageId, *message.ClaimId, self.now(), reason) {
-			self.reportLeaseLost(message)
-			return
-		}
-		self.withheldCount += 1
-		accountMessageDeliveryCounter.WithLabelValues(templateLabel, "withheld").Inc()
-		return
-	}
+	// nil until decoded
+	var template Template
 	err := func() error {
 		if self.settings.maxAttemptCount < message.AttemptCount {
 			return fmt.Errorf("claimed %d times without a recorded outcome", message.AttemptCount)
 		}
-		template, err := decodeAccountMessageTemplate(message.TemplateName, message.TemplateJson)
+		decoded, err := decodeAccountMessageTemplate(message.TemplateName, message.TemplateJson)
 		if err != nil {
 			// says nothing about the sender
 			return err
+		}
+		template = decoded
+		if loader, ok := template.(accountMessageLoader); ok {
+			// what the message renders, read now; says nothing about the sender
+			if err := loader.LoadAccountMessage(self.ctx); err != nil {
+				return err
+			}
 		}
 		// a notice about a network names it as it stands now (QD-1216)
 		if err := nameAccountMessageNetwork(self.ctx, message.NetworkId, template); err != nil {
@@ -383,6 +421,7 @@ func (self *accountMessageDelivery) deliver(message *model.AccountMessage) {
 		if model.CompleteAccountMessage(recordCtx, message.MessageId, *message.ClaimId, self.now()) {
 			self.sentCount += 1
 			accountMessageDeliveryCounter.WithLabelValues(templateLabel, "sent").Inc()
+			self.finished(template)
 		} else {
 			self.reportLeaseLost(message)
 		}
@@ -390,17 +429,21 @@ func (self *accountMessageDelivery) deliver(message *model.AccountMessage) {
 	}
 
 	failure := "failed"
-	if errors.Is(err, context.DeadlineExceeded) {
+	withdrawn := errors.Is(err, errAccountMessageWithdrawn)
+	if withdrawn {
+		failure = "withdrawn"
+	} else if errors.Is(err, context.DeadlineExceeded) {
 		failure = "timeout"
 	}
 	now := self.now()
-	if self.settings.maxAttemptCount <= message.AttemptCount {
+	if self.settings.maxAttemptCount <= message.AttemptCount || withdrawn {
 		if !model.AbandonAccountMessage(recordCtx, message.MessageId, *message.ClaimId, now, err.Error()) {
 			self.reportLeaseLost(message)
 			return
 		}
 		self.abandonCount += 1
 		accountMessageDeliveryCounter.WithLabelValues(templateLabel, "abandoned").Inc()
+		self.finished(template)
 		if suppressedCount, ok := accountMessageAbandonReports.Allow(now); ok {
 			glog.Infof(
 				"[outbox]abandoned account message %s (%s) after %d attempts: the last %s; %d more abandoned since the last report\n",
@@ -441,6 +484,21 @@ func (self *accountMessageDelivery) recordContext() (context.Context, context.Ca
 	return self.contextWithTimeout(context.WithoutCancel(self.ctx), self.settings.recordTimeout)
 }
 
+// Lets a template act on its message's recorded outcome
+// (accountMessageFinisher), within its own recordTimeout; nothing for a
+// template not decoded.
+func (self *accountMessageDelivery) finished(template Template) {
+	finisher, ok := template.(accountMessageFinisher)
+	if !ok {
+		return
+	}
+	ctx, cancel := self.recordContext()
+	defer cancel()
+	server.HandleError(func() {
+		finisher.AccountMessageFinished(ctx)
+	})
+}
+
 // Counts and reports a claim whose lease ended before its outcome was recorded.
 // Another attempt claimed the message, so it may be sent twice.
 func (self *accountMessageDelivery) reportLeaseLost(message *model.AccountMessage) {
@@ -462,10 +520,9 @@ type DeliverAccountMessagesArgs struct {
 
 // What one delivery run did.
 type DeliverAccountMessagesResult struct {
-	SentCount     int `json:"sent_count"`
-	RetryCount    int `json:"retry_count"`
-	AbandonCount  int `json:"abandon_count"`
-	WithheldCount int `json:"withheld_count"`
+	SentCount    int `json:"sent_count"`
+	RetryCount   int `json:"retry_count"`
+	AbandonCount int `json:"abandon_count"`
 	// due messages may be left; the next run starts at once
 	More bool `json:"more"`
 }
@@ -489,18 +546,12 @@ func scheduleDeliverAccountMessagesAt(clientSession *session.ClientSession, tx s
 	)
 }
 
-// Releases the missing-wallet notices a stopped payout run left held, delivers
-// the due account messages, then removes finished ones past their retention.
+// Delivers the due account messages, then removes finished ones past their
+// retention.
 func DeliverAccountMessages(
 	_ *DeliverAccountMessagesArgs,
 	clientSession *session.ClientSession,
 ) (*DeliverAccountMessagesResult, error) {
-	// a payout run that stopped before its release leaves its notices held
-	releaseMissingWalletNotices(
-		clientSession.Ctx,
-		server.NowUtc().Add(-defaultAccountPaymentSettings().missingWalletNoticeHoldTimeout),
-		configuredMissingWalletNoticeMinPayout,
-	)
 	settings := defaultAccountMessageDeliverySettings()
 	delivery := newAccountMessageDelivery(
 		clientSession.Ctx,
@@ -520,11 +571,10 @@ func DeliverAccountMessages(
 		)
 	}
 	return &DeliverAccountMessagesResult{
-		SentCount:     delivery.sentCount,
-		RetryCount:    delivery.retryCount,
-		AbandonCount:  delivery.abandonCount,
-		WithheldCount: delivery.withheldCount,
-		More:          more,
+		SentCount:    delivery.sentCount,
+		RetryCount:   delivery.retryCount,
+		AbandonCount: delivery.abandonCount,
+		More:         more,
 	}, nil
 }
 

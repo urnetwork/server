@@ -2,10 +2,8 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -31,19 +29,97 @@ func testInsertCloseEvidence(t testing.TB, ctx context.Context, contractId Id, a
 	return
 }
 
-// Exercises a maintenance pass on partitioned contract tables 20 weeks after
-// the cutover: partitions are created ahead, an expired week is dropped only
-// when nothing in it must stay, its usage proof is archived first, a blocked
-// week is reported with its reason, and expired close evidence is deleted
-// unless its contract is unresolved. A row left in the retired
-// legacy_settlement_intent table no longer blocks its week.
+// Deletes a contract with its closes, escrows, sweeps, extender parties and
+// close reports through the parents, dependents first, in one transaction, as
+// the contract horizon reaper does once its keep rules admit the contract. The
+// capture trigger archives a credit-bearing contract's usage.
+func testReapContract(t testing.TB, ctx context.Context, contractId Id) {
+	t.Helper()
+	Tx(ctx, func(tx PgTx) {
+		for _, table := range []string{"contract_close_report", "contract_close", "transfer_escrow", "transfer_escrow_sweep", "contract_extender", "transfer_contract"} {
+			RaisePgResult(tx.Exec(ctx, fmt.Sprintf(`DELETE FROM public.%s WHERE contract_id = $1`, quoteIdentifier(table)), contractId))
+		}
+	})
+}
+
+// Waits until a row deleted before the call is dead to every snapshot: vacuum
+// removes it, and CLUSTER copies it no more (Testing_WaitForSnapshotHorizon).
+// CLUSTER's horizon is the oldest transaction running anywhere on the server,
+// and the shared local test server runs other packages' tests in other
+// databases, which can hold a transaction open for seconds.
+func testWaitForContractHorizon(t testing.TB, ctx context.Context) {
+	t.Helper()
+	if err := Testing_WaitForSnapshotHorizon(ctx, 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The wait the S1 tests used before 2026-11-17: until no other backend of this
+// database holds a snapshot or a transaction id from a transaction that began
+// before the call. It returns while a transaction in another database, older
+// than a delete, keeps the deleted row recently dead to CLUSTER
+// (TestContractDayCompactionSeesTransactionsOfOtherDatabases); kept to show it.
+func testWaitForThisDatabaseHorizon(t testing.TB, ctx context.Context, timeout time.Duration) (holders string) {
+	t.Helper()
+	since := testContractPartitionScalar[time.Time](t, ctx, `SELECT clock_timestamp()`)
+	deadline := time.Now().Add(timeout)
+	for {
+		holders = testContractPartitionScalar[string](t, ctx, `
+			SELECT coalesce(string_agg(pid::text || ' ' || coalesce(backend_type, ''), ', '), '')
+			FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid()
+				AND (backend_xmin IS NOT NULL OR backend_xid IS NOT NULL) AND xact_start <= $1`, since)
+		if holders == "" || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// VACUUM (ANALYZE) of each leaf of the day r, as autovacuum runs after the
+// reaper's deletes: it removes the deleted rows from the heaps and keys, and
+// sets the row estimates. TRUNCATE false, as on Main (vacuum_truncate off).
+// It first waits until every snapshot sees those deletes.
+func testVacuumContractDay(t testing.TB, ctx context.Context, r PartitionRange) {
+	t.Helper()
+	testWaitForContractHorizon(t, ctx)
+	MaintenanceDb(ctx, func(conn PgConn) {
+		for _, leaf := range contractPartitionFamily.LeafNames(r) {
+			RaisePgResult(conn.Exec(ctx, fmt.Sprintf(`VACUUM (ANALYZE, TRUNCATE false) public.%s`, quoteIdentifier(leaf))))
+		}
+	})
+}
+
+// Every row a contract holds in the six tables, as text.
+func testContractRows(t testing.TB, ctx context.Context, contractId Id) (rows []string) {
+	t.Helper()
+	for _, table := range ContractPartitionTables {
+		rows = append(rows, testContractPartitionScalar[string](
+			t,
+			ctx,
+			fmt.Sprintf(`SELECT coalesce(string_agg(row_to_json(row)::text, ',' ORDER BY row_to_json(row)::text), '') FROM public.%s AS row WHERE contract_id = $1`, quoteIdentifier(table)),
+			contractId,
+		))
+	}
+	return
+}
+
+// Exercises a maintenance pass on partitioned contract tables 140 days after
+// the cutover (S1). Retirement deletes no row: the reaper alone does. A day
+// the reaper emptied is compacted and dropped in one pass, and a day that
+// never held a row is dropped as it is; days whose rows the reaper keeps (a
+// resolved contract in day 0, an unresolved one in day 2, and one with an
+// unsettled escrow in the legacy partition) are reported kept, every row in
+// place and none archived. The days ahead are created, closed days and the
+// parents analyzed, and expired close evidence is deleted unless its contract
+// is unresolved. Once the reaper deletes day 0's contract, day 0 drops too.
 func TestContractPartitionMaintenance(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := NowUtc()
 
-		// before the cutover week, so in the legacy partition
-		legacyContractId := testContractIdAt(ContractPartitionWeekStart(now).Add(-24 * time.Hour))
+		// before the cutover day, so in the legacy partition
+		legacyContractId := testContractIdAt(ContractPartitionDayStart(now).Add(-24 * time.Hour))
 		testInsertContractRows(t, ctx, legacyContractId, true)
 		// the legacy partition keeps an unsettled escrow
 		Tx(ctx, func(tx PgTx) {
@@ -51,52 +127,34 @@ func TestContractPartitionMaintenance(t *testing.T) {
 		})
 
 		Testing_PartitionContracts(ctx)
-		cutoverWeek := ContractPartitionWeekStart(now)
-		week := func(i int) time.Time {
-			return cutoverWeek.Add(time.Duration(i) * contractPartitionWeek)
+		cutoverDay := ContractPartitionDayStart(now)
+		day := func(i int) time.Time {
+			return cutoverDay.AddDate(0, 0, i)
 		}
+		// the cutover made days 0 to 3; day 4 is made as the runway makes it
+		created, err := contractPartitionFamily.EnsureRangeFor(ctx, day(4))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(created), len(ContractPartitionTables))
 
-		// week 0: a sweep of a pending payment
-		pendingContractId := testContractIdAt(week(0).Add(time.Hour))
-		testInsertContractRows(t, ctx, pendingContractId, true)
-		Tx(ctx, func(tx PgTx) {
-			paymentId := NewId()
-			RaisePgResult(tx.Exec(
-				ctx,
-				`
-				INSERT INTO account_payment (payment_id, payment_plan_id, wallet_id, payout_byte_count, payout_nano_cents, min_sweep_time)
-				VALUES ($1, $2, $3, 1, 1, now())
-				`,
-				paymentId, NewId(), NewId(),
-			))
-			RaisePgResult(tx.Exec(ctx, `UPDATE transfer_escrow_sweep SET payment_id = $2 WHERE contract_id = $1`, pendingContractId, paymentId))
-		})
-		// week 1: settled contracts only, so it retires
-		settledContractIds := []Id{
-			testContractIdAt(week(1).Add(time.Hour)),
-			testContractIdAt(week(1).Add(2 * time.Hour)),
+		// day 0: a contract the reaper keeps
+		keptContractId := testContractIdAt(day(0).Add(time.Hour))
+		testInsertContractRows(t, ctx, keptContractId, true)
+		// days 1 and 3: contracts the reaper deleted
+		reapedContractIds := []Id{
+			testContractIdAt(day(1).Add(time.Hour)),
+			testContractIdAt(day(1).Add(2 * time.Hour)),
+			testContractIdAt(day(3).Add(time.Hour)),
 		}
-		for _, contractId := range settledContractIds {
+		for _, contractId := range reapedContractIds {
 			testInsertContractRows(t, ctx, contractId, true)
+			testReapContract(t, ctx, contractId)
 		}
-		// week 2: an unresolved contract
-		unresolvedContractId := testContractIdAt(week(2).Add(time.Hour))
+		// day 2: an unresolved contract
+		unresolvedContractId := testContractIdAt(day(2).Add(time.Hour))
 		testInsertContractRows(t, ctx, unresolvedContractId, false)
-		Tx(ctx, func(tx PgTx) {
-			RaisePgResult(tx.Exec(ctx, `UPDATE transfer_escrow SET settled = true WHERE contract_id = $1`, unresolvedContractId))
-		})
-		// week 3: a row left in the retired legacy settlement queue, written
-		// by an older release; the week still retires
-		intentContractId := testContractIdAt(week(3).Add(time.Hour))
-		testInsertContractRows(t, ctx, intentContractId, true)
-		Tx(ctx, func(tx PgTx) {
-			RaisePgResult(tx.Exec(
-				ctx,
-				`INSERT INTO legacy_settlement_intent (contract_id, shard, outcome) VALUES ($1, get_byte(uuid_send($1), 15) % 16, 'settled')`,
-				intentContractId,
-			))
-		})
-		retiringContractIds := append(slices.Clone(settledContractIds), intentContractId)
+		for _, i := range []int{0, 1, 2, 3} {
+			testVacuumContractDay(t, ctx, contractPartitionFamily.RangeAt(day(i)))
+		}
 
 		// close evidence: expired and resolved, expired but unresolved, recent
 		expiredContractId := testContractIdAt(now.Add(-100 * 24 * time.Hour))
@@ -106,78 +164,82 @@ func TestContractPartitionMaintenance(t *testing.T) {
 		evidenceExists := func(clientId Id, reportId Id) bool {
 			return testContractPartitionScalar[bool](t, ctx, `SELECT EXISTS (SELECT 1 FROM contract_close_report_evidence WHERE client_id = $1 AND report_id = $2)`, clientId, reportId)
 		}
+		keptBefore := map[Id][]string{}
+		for _, contractId := range []Id{legacyContractId, keptContractId, unresolvedContractId} {
+			keptBefore[contractId] = testContractRows(t, ctx, contractId)
+		}
 
-		later := week(20).Add(time.Hour)
-
-		// without time to archive, the pass stops at the first retiring week
-		// and keeps its cursor
-		report, cursor := MaintainContractPartitions(ctx, later, ContractRetentionCursor{}, 0)
+		later := day(140).Add(time.Hour)
+		report, cursor := MaintainContractPartitions(ctx, later, ContractRetentionCursor{}, time.Minute)
 		connect.AssertEqual(t, report.Partitioned, true)
-		connect.AssertEqual(t, report.More, true)
-		connect.AssertEqual(t, cursor.ArchivePartition, ContractPartitionName("transfer_contract", week(1)))
-		connect.AssertEqual(t, *cursor.ArchiveCursor, ContractIdFloor(week(1)))
-		connect.AssertEqual(t, len(report.Dropped), 0)
-		// the weeks ahead exist anyway
-		connect.AssertEqual(t, report.FutureWeeks, ContractPartitionAheadWeeks)
-		for i := 20; i <= 20+ContractPartitionAheadWeeks; i += 1 {
+		// the days ahead exist
+		connect.AssertEqual(t, report.FutureDays, ContractPartitionAheadDays)
+		for i := 140; i <= 140+ContractPartitionAheadDays; i += 1 {
 			for _, table := range ContractPartitionTables {
-				connect.AssertEqual(t, slices.Contains(report.Created, ContractPartitionName(table, week(i))), true)
+				connect.AssertEqual(t, slices.Contains(report.Created, ContractPartitionName(table, day(i))), true)
 			}
 		}
-
-		report, cursor = MaintainContractPartitions(ctx, later, cursor, time.Minute)
-		connect.AssertEqual(t, report.Blocked[ContractLegacyPartitionName("transfer_contract")], "an unsettled escrow")
-		connect.AssertEqual(t, report.Blocked[ContractPartitionName("transfer_contract", week(0))], "a sweep of a pending payment")
-		connect.AssertEqual(t, report.Blocked[ContractPartitionName("transfer_contract", week(2))], "an unresolved contract")
-		connect.AssertEqual(t, len(report.Blocked), 3)
-		connect.AssertEqual(t, report.Archived, int64(len(retiringContractIds)))
-		connect.AssertEqual(t, cursor.ArchivePartition, "")
-		for _, i := range []int{1, 3, 4} {
+		connect.AssertEqual(t, len(report.Created), (ContractPartitionAheadDays+1)*len(ContractPartitionTables))
+		// the reaped days were emptied by compaction and dropped
+		for _, i := range []int{1, 3} {
 			for _, table := range ContractPartitionTables {
-				connect.AssertEqual(t, slices.Contains(report.Dropped, ContractPartitionName(table, week(i))), true)
+				leaf := ContractPartitionName(table, day(i))
+				connect.AssertEqual(t, slices.Contains(report.Compacted, leaf), true)
+				connect.AssertEqual(t, slices.Contains(report.Dropped, leaf), true)
+				connect.AssertEqual(t, testContractPartitionScalar[bool](t, ctx, `SELECT to_regclass('public.' || $1) IS NULL`, leaf), true)
 			}
 		}
-		connect.AssertEqual(t, len(report.Dropped), 3*len(ContractPartitionTables))
-		// the drop neither consulted nor removed the retired queue's row
-		connect.AssertEqual(t, testContractPartitionScalar[bool](t, ctx, `SELECT EXISTS (SELECT 1 FROM legacy_settlement_intent WHERE contract_id = $1)`, intentContractId), true)
-		for _, contractId := range retiringContractIds {
+		// day 4 never held a row and drops as it is
+		connect.AssertEqual(t, slices.Contains(report.Dropped, ContractPartitionName("transfer_contract", day(4))), true)
+		connect.AssertEqual(t, slices.Contains(report.Compacted, ContractPartitionName("transfer_contract", day(4))), false)
+		connect.AssertEqual(t, len(report.Blocked), 0)
+		// the days the reaper keeps rows of stay, every row in place
+		connect.AssertEqual(t, report.Kept[ContractLegacyPartitionName("transfer_contract")], int64(len(ContractPartitionTables)))
+		connect.AssertEqual(t, report.Kept[ContractPartitionName("transfer_contract", day(0))], int64(len(ContractPartitionTables)))
+		connect.AssertEqual(t, report.Kept[ContractPartitionName("transfer_contract", day(2))], int64(len(ContractPartitionTables)))
+		for contractId, rows := range keptBefore {
+			connect.AssertEqual(t, testContractRows(t, ctx, contractId), rows)
+			connect.AssertEqual(t, testContractPartitionScalar[bool](t, ctx, `SELECT EXISTS (SELECT 1 FROM st_provider_usage_archive WHERE contract_id = $1)`, contractId), false)
+		}
+		// only the reaper's deletes archived
+		for _, contractId := range reapedContractIds {
 			connect.AssertEqual(t, testContractPartitionScalar[bool](t, ctx, `SELECT EXISTS (SELECT 1 FROM st_provider_usage_archive WHERE contract_id = $1)`, contractId), true)
-			for _, table := range ContractPartitionTables {
-				connect.AssertEqual(t, testContractPartitionScalar[bool](t, ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM public.%s WHERE contract_id = $1)`, quoteIdentifier(table)), contractId), false)
-			}
 		}
-		// blocked weeks keep every row
-		for _, contractId := range []Id{legacyContractId, pendingContractId, unresolvedContractId} {
-			connect.AssertEqual(t, testContractPartitionScalar[bool](t, ctx, `SELECT EXISTS (SELECT 1 FROM transfer_contract WHERE contract_id = $1)`, contractId), true)
-		}
-		// the closed weeks and the parents were analyzed
-		connect.AssertEqual(t, slices.Contains(report.Analyzed, ContractPartitionName("transfer_contract", week(0))), true)
+		// the closed days and the parents were analyzed
+		connect.AssertEqual(t, slices.Contains(report.Analyzed, ContractPartitionName("transfer_contract", day(0))), true)
 		connect.AssertEqual(t, slices.Contains(report.Analyzed, "transfer_contract"), true)
-		connect.AssertEqual(t, cursor.AnalyzedWeek, ContractPartitionWeekStart(later).Format(time.DateOnly))
+		connect.AssertEqual(t, cursor.AnalyzedDay, ContractPartitionDayStart(later).Format(time.DateOnly))
 
+		// the close evidence is its own task's since 2026-11-23: this one
+		// leaves it, and that one deletes the expired report alone
+		connect.AssertEqual(t, evidenceExists(expiredClientId, expiredReportId), true)
+		removal, _, _ := RemoveExpiredCloseEvidence(ctx, later, CloseEvidenceRemovalCursor{}, time.Now().Add(time.Minute))
+		connect.AssertEqual(t, removal.Removed, int64(1))
 		connect.AssertEqual(t, evidenceExists(expiredClientId, expiredReportId), false)
 		connect.AssertEqual(t, evidenceExists(openClientId, openReportId), true)
 		connect.AssertEqual(t, evidenceExists(recentClientId, recentReportId), true)
-		connect.AssertEqual(t, report.EvidenceRemoved, int64(1))
 
-		// a later pass is idempotent: nothing more to create, analyze or drop
+		// a later pass is idempotent: nothing more to create, analyze,
+		// compact or drop
 		report, _ = MaintainContractPartitions(ctx, later, cursor, time.Minute)
 		connect.AssertEqual(t, len(report.Created), 0)
+		connect.AssertEqual(t, len(report.Compacted), 0)
 		connect.AssertEqual(t, len(report.Dropped), 0)
-		connect.AssertEqual(t, len(report.Blocked), 3)
+		connect.AssertEqual(t, len(report.Kept), 3)
 		connect.AssertEqual(t, slices.Contains(report.Analyzed, "transfer_contract"), false)
 
-		// once its payment completes, week 0 retires
-		Tx(ctx, func(tx PgTx) {
-			RaisePgResult(tx.Exec(ctx, `UPDATE account_payment SET completed = true, complete_time = now() WHERE payment_id = (SELECT payment_id FROM transfer_escrow_sweep WHERE contract_id = $1)`, pendingContractId))
-		})
+		// once the reaper deletes day 0's contract, day 0 is emptied and
+		// drops
+		testReapContract(t, ctx, keptContractId)
+		testWaitForContractHorizon(t, ctx)
 		report, _ = MaintainContractPartitions(ctx, later, cursor, time.Minute)
-		connect.AssertEqual(t, slices.Contains(report.Dropped, ContractPartitionName("transfer_contract", week(0))), true)
-		connect.AssertEqual(t, report.Archived, int64(1))
+		connect.AssertEqual(t, slices.Contains(report.Compacted, ContractPartitionName("transfer_contract", day(0))), true)
+		connect.AssertEqual(t, slices.Contains(report.Dropped, ContractPartitionName("transfer_contract", day(0))), true)
+		connect.AssertEqual(t, len(report.Kept), 2)
 	})
 }
 
-// A cutover prepared and not finalized 6 hours before its week is abandoned,
+// A cutover prepared and not finalized 6 hours before its day is abandoned,
 // so its legacy bound never refuses a contract.
 func TestContractPartitionAbandonsUnfinalizedCutover(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -185,75 +247,20 @@ func TestContractPartitionAbandonsUnfinalizedCutover(t *testing.T) {
 		if IsContractPartitioned(ctx) {
 			t.Skip("the cutover starts from plain contract tables")
 		}
-		cutoverWeek := ContractPartitionWeekStart(NowUtc()).Add(2 * contractPartitionWeek)
-		connect.AssertEqual(t, MigrateContractsToPartitions(ctx, ContractPartitionMigrateOptions{CutoverWeek: cutoverWeek, Logf: testContractPartitionLogf(t)}), nil)
+		cutoverDay := ContractPartitionDayStart(NowUtc()).AddDate(0, 0, 2)
+		connect.AssertEqual(t, MigrateContractsToPartitions(ctx, ContractPartitionMigrateOptions{CutoverDay: cutoverDay, Logf: testContractPartitionLogf(t)}), nil)
 
-		report, _ := MaintainContractPartitions(ctx, cutoverWeek.Add(-contractCutoverAbandonMargin-time.Minute), ContractRetentionCursor{}, time.Minute)
+		report, _ := MaintainContractPartitions(ctx, cutoverDay.Add(-contractCutoverAbandonMargin-time.Minute), ContractRetentionCursor{}, time.Minute)
 		connect.AssertEqual(t, report.AbandonedCutover, false)
-		_, prepared := preparedContractCutoverWeek(ctx)
+		_, prepared := preparedContractCutoverDay(ctx)
 		connect.AssertEqual(t, prepared, true)
 
-		report, _ = MaintainContractPartitions(ctx, cutoverWeek.Add(-contractCutoverAbandonMargin+time.Minute), ContractRetentionCursor{}, time.Minute)
+		report, _ = MaintainContractPartitions(ctx, cutoverDay.Add(-contractCutoverAbandonMargin+time.Minute), ContractRetentionCursor{}, time.Minute)
 		connect.AssertEqual(t, report.AbandonedCutover, true)
 		connect.AssertEqual(t, report.Partitioned, false)
-		_, prepared = preparedContractCutoverWeek(ctx)
+		_, prepared = preparedContractCutoverDay(ctx)
 		connect.AssertEqual(t, prepared, false)
-		// a contract of the cutover week is admitted again
-		testInsertContractRows(t, ctx, testContractIdAt(cutoverWeek.Add(time.Hour)), false)
-	})
-}
-
-// The relations a statement's plan reads.
-func testContractPlanRelations(t testing.TB, ctx context.Context, sql string, args ...any) (relations []string) {
-	var plan string
-	MaintenanceTx(ctx, func(tx PgTx) {
-		Raise(tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+sql, args...).Scan(&plan))
-	})
-	var walk func(node any)
-	walk = func(node any) {
-		switch value := node.(type) {
-		case map[string]any:
-			if name, ok := value["Relation Name"].(string); ok {
-				relations = append(relations, name)
-			}
-			for _, child := range value {
-				walk(child)
-			}
-		case []any:
-			for _, child := range value {
-				walk(child)
-			}
-		}
-	}
-	var decoded any
-	Raise(json.Unmarshal([]byte(plan), &decoded))
-	walk(decoded)
-	return
-}
-
-// A week's archive batch reads and deletes only that week's partition.
-func TestContractArchiveBatchPrunesToItsWeek(t *testing.T) {
-	DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		Testing_PartitionContracts(ctx)
-		weekStart := ContractPartitionWeekStart(NowUtc()).Add(contractPartitionWeek)
-		relations := testContractPlanRelations(
-			t,
-			ctx,
-			contractArchiveBatchSql,
-			ContractIdFloor(weekStart),
-			ContractIdFloor(weekStart.Add(contractPartitionWeek)),
-			contractArchiveBatchSize,
-		)
-		// the delete names the parent; every partition it reads is the week's
-		leaf := ContractPartitionName("transfer_contract", weekStart)
-		leaves := 0
-		for _, relation := range relations {
-			if strings.HasPrefix(relation, "transfer_contract_") {
-				connect.AssertEqual(t, relation, leaf)
-				leaves += 1
-			}
-		}
-		connect.AssertEqual(t, 0 < leaves, true)
+		// a contract of the cutover day is admitted again
+		testInsertContractRows(t, ctx, testContractIdAt(cutoverDay.Add(time.Hour)), false)
 	})
 }

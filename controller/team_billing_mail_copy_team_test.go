@@ -2,10 +2,11 @@
 
 package controller
 
-// A Team's billing and payout mail names the Team when it goes out (QD-1223), on Postgres with MG0, MG1 and MG6: the
-// failed-payment and missing-wallet notices through the account message outbox, whose delivery reads the Team's name
-// and whether the network is a Team, and the epoch earnings email and the USDC payout-sent notice, which read them
-// with their recipients. Each Team is team_billing_mail_test.go's, made by team-create, and each of its Owners and its
+// A Team's billing and earnings mail names the Team when it goes out (QD-1223), on Postgres with MG0, MG1 and MG6:
+// the failed-payment notice through the account message outbox, whose delivery reads the Team's name and whether the
+// network is a Team, and the epoch earnings email, which reads them with its recipients. The missing-wallet and USDC
+// payout-sent notices went with main's USDC close-out (d923f1505), and their tests with them. Each Team is
+// team_billing_mail_test.go's, made by team-create, and each of its Owners and its
 // Billing admin has a personal network of its own, which no Team mail names. A personal network's mail beside it
 // keeps its copy byte for byte. Before QD-1223 every one of these went to a Team's billing members in the copy written
 // for a personal network's owner, about its own account and UR Pro.
@@ -152,69 +153,6 @@ func TestTeamFailedPaymentEmailNamesTheTeamAsItIsCalledWhenSent(t *testing.T) {
 	})
 }
 
-// A Team's withheld payout notifies each of its Owners and its Billing admin naming the Team: its payout is withheld,
-// the reader is to connect the wallet signed in to the Team, and the notice went to the Team's owners and billing
-// admins. The outbox holds neither the name nor whether the network is a Team, held or released. A personal network's
-// notice in the same run is a personal network's, byte for byte.
-func TestTeamMissingWalletEmailSentNamesTheTeam(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		missingWalletTestRequestsOn(t)
-		ctx := context.Background()
-		_, restore := model.Testing_InMemoryNetworkNameSearch(ctx)
-		defer restore()
-		team := newTeamBillingMailTeam(t, ctx)
-		provider := newTeamBillingMailPerson(t, ctx, "provider")
-		providerNetworkId := provider.personal.ByJwt.NetworkId
-
-		server.Tx(ctx, func(tx server.PgTx) {
-			holdMissingWalletNoticesInTx(ctx, tx, missingWalletTestPlan(map[server.Id]model.NanoCents{
-				team.networkId:    model.UsdToNanoCents(2),
-				providerNetworkId: model.UsdToNanoCents(1.25),
-			}, nil))
-		})
-		for _, message := range teamBillingMailMessages(t, ctx, team.networkId, teamBillingMailMissingWalletTemplate) {
-			requireBillingMailFieldsHoldNoTeam(t, teamBillingMailMissingWalletTemplate, message.fields, team.name)
-		}
-		releaseMissingWalletNotices(ctx, server.NowUtc(), missingWalletTestMinPayout(model.UsdToNanoCents(1)))
-		for _, message := range teamBillingMailMessages(t, ctx, team.networkId, teamBillingMailMissingWalletTemplate) {
-			requireBillingMailFieldsHoldNoTeam(t, teamBillingMailMissingWalletTemplate, message.fields, team.name)
-		}
-
-		named := billingMailCopyTeam(team.name)
-		absent := append([]string{"You earned", "on your account", "while you have new"}, team.billingPersonalNetworkNames()...)
-		teamAddresses := []string{}
-		personalCount := 0
-		for _, send := range deliverTeamBillingMail(ctx, teamBillingMailMissingWalletTemplate) {
-			template := send.template.(*MissingWalletTemplate)
-			if !template.Team() {
-				personalCount += 1
-				if send.userAuth != provider.addresses[0] {
-					t.Fatalf("a personal network's notice went to %s", send.userAuth)
-				}
-				requirePersonalBillingMailCopy(t, template)
-				continue
-			}
-			teamAddresses = append(teamAddresses, send.userAuth)
-			subject, bodyHtml, bodyText := requireTeamBillingMail(t, template, team.name, absent)
-			if want := "Connect a Solana wallet to " + named + " to receive 2.00 USDC"; subject != want {
-				t.Fatalf("the notice to %s: subject %q, want %q", send.userAuth, subject, want)
-			}
-			requireBillingMailCopySays(t, template.Name(), map[string]string{"html": bodyHtml, "text": bodyText}, []string{
-				"The payout of " + named + " is withheld: the Team earned 2.00 USDC providing on URnetwork",
-				"sign in at ur.io and switch to " + named + " first, since a wallet is connected to the network you're signed in to",
-				"Sent to the sign-in email addresses of the owners and billing admins of " + named,
-			}, nil)
-		}
-		slices.Sort(teamAddresses)
-		if !slices.Equal(teamAddresses, team.billingAddresses()) {
-			t.Fatalf("the Team's notices went to %v, want %v", teamAddresses, team.billingAddresses())
-		}
-		if personalCount != 1 {
-			t.Fatalf("the personal network's notice went out %d times, want once", personalCount)
-		}
-	})
-}
-
 // A Team's epoch earnings email names the Team to each of its Owners and its Billing admin: "In epoch 7, your
 // URnetwork Team <name> earned ...", the Team's earnings and the claim, and the switch to the Team before claiming,
 // never your network. A personal network's email in the same epoch is a personal network's, byte for byte.
@@ -265,65 +203,6 @@ func TestTeamEpochEarningsEmailSentNamesTheTeam(t *testing.T) {
 		}
 		if personalCount != 1 {
 			t.Fatalf("the personal network's email went out %d times, want once", personalCount)
-		}
-	})
-}
-
-// `payouts usdc-sent-notice` sends a Team's notice naming the Team to each of its Owners and its Billing admin: "The
-// 428.86 USDC payout of your URnetwork Team <name> was sent", to the Team's wallet, and the switch to the Team before
-// claiming, never your network; the journal holds no name. A personal network's notice listed with it is a personal
-// network's, byte for byte.
-func TestTeamUsdcPayoutSentNoticeOfTheCommandNamesTheTeam(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		f := newUsdcSentNoticeTestFixture(t)
-		ctx := f.ctx
-		_, restore := model.Testing_InMemoryNetworkNameSearch(ctx)
-		defer restore()
-		team := newTeamBillingMailTeam(t, ctx)
-		person := newTeamBillingMailPerson(t, ctx, "personal")
-		teamPaymentId := f.completedPaymentOf(team.networkId, model.UsdToNanoCents(428.870284))
-		personalPaymentId := f.completedPaymentOf(person.personal.ByJwt.NetworkId, model.UsdToNanoCents(29.951303))
-
-		f.run(true, teamPaymentId, personalPaymentId)
-		named := billingMailCopyTeam(team.name)
-		absent := append([]string{"your network", "Your network", "this address administers", "Your earnings"}, team.billingPersonalNetworkNames()...)
-		teamAddresses := []string{}
-		personalCount := 0
-		for _, send := range f.sender.taken() {
-			if !send.template.Team() {
-				personalCount += 1
-				if send.userAuth != person.addresses[0] {
-					t.Fatalf("a personal network's notice went to %s", send.userAuth)
-				}
-				requirePersonalBillingMailCopy(t, send.template)
-				continue
-			}
-			teamAddresses = append(teamAddresses, send.userAuth)
-			subject, bodyHtml, bodyText := requireTeamBillingMail(t, send.template, team.name, absent)
-			if want := "The 428.86 USDC payout of " + named + " was sent"; subject != want {
-				t.Fatalf("the notice to %s: subject %q, want %q", send.userAuth, subject, want)
-			}
-			requireBillingMailCopySays(t, send.template.Name(), map[string]string{"html": bodyHtml, "text": bodyText}, []string{
-				"We sent 428.86 USDC to the Solana wallet of " + named + ", ending in WxYz, on",
-				"Sent to the sign-in email addresses of the owners and billing admins of " + named + ", which was owed a USDC payout.",
-				"The claim acts on the network you're signed in to: sign in at ur.io and switch to " + named + " first.",
-			}, nil)
-		}
-		slices.Sort(teamAddresses)
-		if !slices.Equal(teamAddresses, team.billingAddresses()) {
-			t.Fatalf("the Team's notices went to %v, want %v", teamAddresses, team.billingAddresses())
-		}
-		if personalCount != 1 {
-			t.Fatalf("the personal network's notice went out %d times, want once", personalCount)
-		}
-		for _, journal := range teamEarningsMailJournalOf(t, f, teamPaymentId) {
-			eventDetails, err := json.Marshal(journal.eventDetails)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(eventDetails), team.name) {
-				t.Fatalf("the journal holds the Team's name: %s", eventDetails)
-			}
 		}
 	})
 }

@@ -13,8 +13,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/connect"
 
@@ -43,6 +46,7 @@ func TestProviderUsageArchiveExportControlNarrows(t *testing.T) {
 	for _, fields := range []map[string]string{
 		{"mode": "ON"},
 		{"mode": "on", "closeTimeFloor": "next week"},
+		{"mode": "on", "closeTimeFloor": "Rolling"},
 		{"mode": "on", "maxWeeksPerPass": "0"},
 		{"mode": "on", "maxWeeksPerPass": "-1"},
 		{"mode": "on", "maxWeeksPerPass": "two"},
@@ -52,16 +56,41 @@ func TestProviderUsageArchiveExportControlNarrows(t *testing.T) {
 		}
 	}
 
-	// whatever the floor, no row closed within 70 days of now leaves
+	// whatever the floor, no row closed within 25 days of now leaves
 	now := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
 	late := NarrowProviderUsageArchiveExportControl(map[string]string{"mode": "on", "closeTimeFloor": "2027-01-01"}, settings)
-	connect.AssertEqual(t, late.EffectiveFloor(now), now.Add(-70*24*time.Hour))
+	connect.AssertEqual(t, late.EffectiveFloor(now), now.Add(-25*24*time.Hour))
 	connect.AssertEqual(t, on.EffectiveFloor(now), time.Date(2026, 8, 15, 0, 0, 0, 0, time.UTC))
+
+	// rolling sets no date: the floor in force is 25 days before now, at any
+	// now
+	rolling := NarrowProviderUsageArchiveExportControl(map[string]string{"mode": "on", "closeTimeFloor": "rolling"}, settings)
+	connect.AssertEqual(t, rolling.Invalid, "")
+	connect.AssertEqual(t, rolling.Mode, ProviderUsageArchiveExportModeOn)
+	for _, at := range []time.Time{now, time.Date(2026, 11, 21, 22, 30, 0, 0, time.UTC), time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)} {
+		connect.AssertEqual(t, rolling.EffectiveFloor(at), at.Add(-25*24*time.Hour))
+	}
 
 	// the brake hands out its weeks once
 	connect.AssertEqual(t, absent.takeWeek(), true)
 	connect.AssertEqual(t, absent.takeWeek(), false)
 	connect.AssertEqual(t, absent.weeksLeft(), false)
+}
+
+// The control's floor reads back as an operator writes it: rolling, or the
+// date.
+func TestProviderUsageArchiveExportControlFloorText(t *testing.T) {
+	settings := DefaultProviderUsageArchiveExportSettings()
+	for value, want := range map[string]string{
+		ProviderUsageArchiveExportRollingFloor: "rolling",
+		"2026-11-05":                           "2026-11-05",
+		"2026-11-05T12:00:00Z":                 "2026-11-05T12:00:00Z",
+	} {
+		control := NarrowProviderUsageArchiveExportControl(map[string]string{"mode": "on", "closeTimeFloor": value}, settings)
+		connect.AssertEqual(t, control.Invalid, "")
+		connect.AssertEqual(t, control.CloseTimeFloorText(), want)
+	}
+	connect.AssertEqual(t, NarrowProviderUsageArchiveExportControl(map[string]string{}, settings).CloseTimeFloorText(), "2026-09-01")
 }
 
 // Without an active control a week expires at its 52 weeks only; with one, a
@@ -85,13 +114,28 @@ func TestProviderUsageArchiveExportRangeExpiry(t *testing.T) {
 	connect.AssertEqual(t, family.IsExpired(on, now, august), true)
 	connect.AssertEqual(t, family.IsExpired(on, now, september), false)
 	connect.AssertEqual(t, family.IsExpired(ctxOf(map[string]string{"mode": "dry_run"}), now, june), true)
-	// 70 days before now caps any floor: on 11-03 the week ending 08-31 is
+	// 25 days before now caps any floor: on 09-20 the week ending 08-31 is
 	// within them, whatever the floor
-	earlier := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
+	earlier := time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 	connect.AssertEqual(t, family.IsExpired(on, earlier, august), false)
 	connect.AssertEqual(t, family.IsExpired(ctxOf(map[string]string{"mode": "on", "closeTimeFloor": "2027-01-01"}), earlier, august), false)
 	connect.AssertEqual(t, family.IsExpired(ctxOf(map[string]string{"mode": "on", "closeTimeFloor": "2027-01-01"}), now, september), true)
 	connect.AssertEqual(t, family.IsExpired(on, now, PartitionRange{Default: true}), false)
+
+	// rolling: on 11-21 22:30Z every week that ended by 10-27 22:30Z is due,
+	// the week of 10-19 (ended 10-26) among them, which 42 days kept until
+	// 12-07 and 70 days until 01-04; the week of 10-26 (ends 11-02) is not
+	rolling := ctxOf(map[string]string{"mode": "on", "closeTimeFloor": "rolling"})
+	at := time.Date(2026, 11, 21, 22, 30, 0, 0, time.UTC)
+	connect.AssertEqual(t, family.IsExpired(rolling, at, family.RangeAt(time.Date(2026, 9, 7, 0, 0, 0, 0, time.UTC))), true)
+	connect.AssertEqual(t, family.IsExpired(rolling, at, family.RangeAt(time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC))), true)
+	connect.AssertEqual(t, family.IsExpired(rolling, at, family.RangeAt(time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))), true)
+	connect.AssertEqual(t, family.IsExpired(rolling, at, family.RangeAt(time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC))), true)
+	connect.AssertEqual(t, family.IsExpired(rolling, at, family.RangeAt(time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC))), false)
+	// and it keeps rolling: on 2027-01-26 the week of 2026-12-07 (ends 12-14)
+	// is due, where the date of 2026-11-05 still holds it
+	connect.AssertEqual(t, family.IsExpired(rolling, time.Date(2027, 1, 26, 0, 0, 0, 0, time.UTC), family.RangeAt(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))), true)
+	connect.AssertEqual(t, family.IsExpired(ctxOf(map[string]string{"mode": "on", "closeTimeFloor": "2026-11-05"}), time.Date(2027, 1, 26, 0, 0, 0, 0, time.UTC), family.RangeAt(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))), false)
 }
 
 // A terminal contract of the week holding at, closed at closeTime, archived by
@@ -181,7 +225,7 @@ func TestProviderUsageArchiveExportMatchesTheRows(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		family := providerUsageArchivePartitionFamily
-		week := family.RangeAt(NowUtc().Add(-20 * contractPartitionWeek))
+		week := family.RangeAt(NowUtc().Add(-20 * testArchiveWeek))
 		_, err := family.EnsureRangeFor(ctx, week.Lower)
 		connect.AssertEqual(t, err, nil)
 		leaf := family.LeafName(testArchiveTable, week)
@@ -208,13 +252,18 @@ func TestProviderUsageArchiveExportMatchesTheRows(t *testing.T) {
 		if manifest.VerifiedTime == "" {
 			t.Fatal("the export was not verified")
 		}
-		// the digest PostgreSQL computes over the leaf is the manifest's
-		var rows int64
-		var digest string
+		// the digest PostgreSQL computes over the leaf, in batches and in one
+		// statement, is the manifest's
+		var rows, oneRows int64
+		var digest, oneDigest string
 		MaintenanceDb(ctx, func(conn PgConn) {
-			rows, digest, err = providerUsageArchiveLeafDigest(ctx, conn, leaf)
+			rows, digest, err = providerUsageArchiveLeafDigest(ctx, conn, leaf, ContractIdFloor(week.Lower).String(), ContractIdFloor(week.Upper).String())
 		})
 		connect.AssertEqual(t, err, nil)
+		oneRows, oneDigest, err = testOneStatementDigest(ctx, leaf)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, oneRows, int64(4))
+		connect.AssertEqual(t, oneDigest, manifest.RowDigest)
 		connect.AssertEqual(t, rows, int64(4))
 		connect.AssertEqual(t, digest, manifest.RowDigest)
 		reread, err := usagearchive.VerifyManifest(manifestPath)
@@ -257,7 +306,7 @@ func TestProviderUsageArchiveExportedWeekDropsOnlyWhenVerified(t *testing.T) {
 		ctx := t.Context()
 		family := providerUsageArchivePartitionFamily
 		now := NowUtc()
-		week := family.RangeAt(now.Add(-20 * contractPartitionWeek))
+		week := family.RangeAt(now.Add(-20 * testArchiveWeek))
 		_, err := family.EnsureRangeFor(ctx, week.Lower)
 		connect.AssertEqual(t, err, nil)
 		leaf := family.LeafName(testArchiveTable, week)
@@ -271,7 +320,7 @@ func TestProviderUsageArchiveExportedWeekDropsOnlyWhenVerified(t *testing.T) {
 			return testContractPartitionScalar[bool](t, ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, leaf)
 		}
 		settings := DefaultProviderUsageArchiveExportSettings()
-		floor := now.Add(-10 * contractPartitionWeek).Format(time.RFC3339)
+		floor := now.Add(-10 * testArchiveWeek).Format(time.RFC3339)
 		pass := func(mode string) *PartitionRetireReport {
 			control := NarrowProviderUsageArchiveExportControl(map[string]string{"mode": mode, "closeTimeFloor": floor}, settings)
 			report, _ := family.Retire(WithProviderUsageArchiveExportControlValue(ctx, control), NowUtc(), PartitionFamilyState{}, time.Now().Add(time.Minute))
@@ -292,13 +341,13 @@ func TestProviderUsageArchiveExportedWeekDropsOnlyWhenVerified(t *testing.T) {
 		report = pass("off")
 		connect.AssertEqual(t, len(report.Dropped)+len(report.Blocked), 0)
 		// on, but no copy is in the ledger
-		stays(pass("on"), "no verified export holds the week's 3 rows")
+		stays(pass("on"), "no verified export of the week is in the ledger")
 
 		dir := t.TempDir()
 		clock := testExportClock()
 		_, firstManifest := testExportWeek(t, ctx, leaf, dir, clock)
 		// a copy on disk that is not in the ledger drops nothing
-		stays(pass("on"), "no verified export holds the week's 3 rows")
+		stays(pass("on"), "no verified export of the week is in the ledger")
 		testRegisterExport(t, ctx, firstManifest)
 
 		// a ledger digest that differs from the rows keeps the week
@@ -369,6 +418,103 @@ func TestProviderUsageArchiveExportedWeekDropsOnlyWhenVerified(t *testing.T) {
 	})
 }
 
+// The statements a fixture's connections send, as PostgreSQL receives them.
+type testArchiveStatementObserver struct {
+	stateLock  sync.Mutex
+	statements []string
+}
+
+func (self *testArchiveStatementObserver) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.statements = append(self.statements, data.SQL)
+	return ctx
+}
+
+func (self *testArchiveStatementObserver) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func (self *testArchiveStatementObserver) taken() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.statements)
+}
+
+// A pass counts a week's rows only when the ledger holds an export of the
+// week: the count is there to find the export that holds as many rows, and to
+// match the digest against. A week no export is recorded for stays without a
+// read of its rows. On Main (2026-11-26) the 15-minute pass counted each of
+// the seven retained weeks, none of them exported, every pass: about 6.6M
+// block reads and 193M buffer hits a pass, to print the counts in the
+// blockers.
+func TestProviderUsageArchiveExportCountsOnlyAWeekWithAnExport(t *testing.T) {
+	env := DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		family := providerUsageArchivePartitionFamily
+		now := NowUtc()
+		week := family.RangeAt(now.Add(-20 * testArchiveWeek))
+		_, err := family.EnsureRangeFor(ctx, week.Lower)
+		connect.AssertEqual(t, err, nil)
+		leaf := family.LeafName(testArchiveTable, week)
+		closeTime := week.Lower.Add(2 * time.Hour)
+		for i := range 3 {
+			testExportArchiveContract(t, ctx, week.Lower.Add(time.Duration(i+1)*time.Hour), &closeTime, testArchiveUsage(int64(i+1)))
+		}
+		settings := DefaultProviderUsageArchiveExportSettings()
+		floor := now.Add(-10 * testArchiveWeek).Format(time.RFC3339)
+		quotedLeaf := "public." + quoteIdentifier(leaf)
+		// one pass: why the week stays, and the pass's statements that count
+		// the week's rows
+		pass := func(mode string) (string, []string) {
+			t.Helper()
+			observer := &testArchiveStatementObserver{}
+			scope, err := NewTestPgQueryScope(ctx, observer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := func() *PartitionRetireReport {
+				defer func() {
+					if err := scope.Close(); err != nil {
+						t.Error(err)
+					}
+				}()
+				control := NarrowProviderUsageArchiveExportControl(map[string]string{"mode": mode, "closeTimeFloor": floor}, settings)
+				report, _ := family.Retire(WithProviderUsageArchiveExportControlValue(ctx, control), NowUtc(), PartitionFamilyState{}, time.Now().Add(time.Minute))
+				return report
+			}()
+			connect.AssertEqual(t, len(report.Dropped), 0)
+			counts := []string{}
+			for _, statement := range observer.taken() {
+				if strings.Contains(statement, "count(*)") && strings.Contains(statement, quotedLeaf) {
+					counts = append(counts, statement)
+				}
+			}
+			return report.Blocked[leaf], counts
+		}
+
+		// no export in the ledger: the week stays, and its rows are not read
+		blocker, counts := pass("on")
+		if len(counts) != 0 {
+			t.Fatalf("the pass counted a week no export is recorded for: %q", counts)
+		}
+		connect.AssertEqual(t, blocker, "no verified export of the week is in the ledger")
+
+		// with its export in the ledger, the pass counts the week to match the
+		// export, and a dry run verifies it
+		_, manifestPath := testExportWeek(t, ctx, leaf, t.TempDir(), testExportClock())
+		testRegisterExport(t, ctx, manifestPath)
+		blocker, counts = pass("dry_run")
+		if len(counts) == 0 {
+			t.Fatal("the pass did not count a week its export is recorded for")
+		}
+		if !strings.Contains(blocker, "dry run: would drop, its 3 rows held by export") {
+			t.Fatalf("the exported week stays for %q", blocker)
+		}
+	})
+}
+
 // Rows that any SN epoch could read keep their week: a row without a close
 // time, and a row closed after the floor. The fence refuses a direct drop of
 // an exported week without the control on, after the floor, or past the
@@ -380,7 +526,7 @@ func TestProviderUsageArchiveExportKeepsWhatReadersNeed(t *testing.T) {
 		now := NowUtc()
 		weeks := []PartitionRange{}
 		for _, ago := range []int{24, 23, 22, 21} {
-			r := family.RangeAt(now.Add(-time.Duration(ago) * contractPartitionWeek))
+			r := family.RangeAt(now.Add(-time.Duration(ago) * testArchiveWeek))
 			_, err := family.EnsureRangeFor(ctx, r.Lower)
 			connect.AssertEqual(t, err, nil)
 			weeks = append(weeks, r)
@@ -392,7 +538,7 @@ func TestProviderUsageArchiveExportKeepsWhatReadersNeed(t *testing.T) {
 		}
 		testExportArchiveUndatedContract(t, ctx, undated.Lower.Add(2*time.Hour))
 		// closed after the floor (10 weeks ago): an epoch window may read it
-		lateClose := now.Add(-5 * contractPartitionWeek)
+		lateClose := now.Add(-5 * testArchiveWeek)
 		testExportArchiveContract(t, ctx, lateClosed.Lower.Add(2*time.Hour), &lateClose, testArchiveUsage(2))
 
 		dir := t.TempDir()
@@ -403,7 +549,7 @@ func TestProviderUsageArchiveExportKeepsWhatReadersNeed(t *testing.T) {
 		}
 		settings := DefaultProviderUsageArchiveExportSettings()
 		control := func(mode string) *ProviderUsageArchiveExportControl {
-			return NarrowProviderUsageArchiveExportControl(map[string]string{"mode": mode, "closeTimeFloor": now.Add(-10 * contractPartitionWeek).Format(time.RFC3339)}, settings)
+			return NarrowProviderUsageArchiveExportControl(map[string]string{"mode": mode, "closeTimeFloor": now.Add(-10 * testArchiveWeek).Format(time.RFC3339)}, settings)
 		}
 		leafExists := func(r PartitionRange) bool {
 			return testContractPartitionScalar[bool](t, ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, family.LeafName(testArchiveTable, r))
@@ -473,7 +619,7 @@ func TestProviderUsageArchiveExportRegistersStoredCopies(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		family := providerUsageArchivePartitionFamily
-		week := family.RangeAt(NowUtc().Add(-20 * contractPartitionWeek))
+		week := family.RangeAt(NowUtc().Add(-20 * testArchiveWeek))
 		_, err := family.EnsureRangeFor(ctx, week.Lower)
 		connect.AssertEqual(t, err, nil)
 		leaf := family.LeafName(testArchiveTable, week)

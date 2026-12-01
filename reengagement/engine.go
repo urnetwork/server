@@ -8,6 +8,7 @@
 package reengagement
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,16 +29,17 @@ const (
 	StreamWinback = "winback"
 )
 
-// Steps: the flow steps the tokens and events carry (onboarding/token.go), and
-// StepEnd, the sunset check that sends nothing.
+// Steps: the flow steps the tokens and events carry (onboarding/token.go). R3
+// is the last step of an episode. There is no sunset check after it: nobody is
+// removed from marketing for not answering R3 (owner, 2026-11-15). A task left
+// from before that, for the old "end" step, is an unknown step and exits done.
 const (
-	StepR1  = onboarding.StepR1
-	StepR2  = onboarding.StepR2
-	StepR3  = onboarding.StepR3
-	StepN1  = onboarding.StepN1
-	StepF1  = onboarding.StepF1
-	StepW1  = onboarding.StepW1
-	StepEnd = "end"
+	StepR1 = onboarding.StepR1
+	StepR2 = onboarding.StepR2
+	StepR3 = onboarding.StepR3
+	StepN1 = onboarding.StepN1
+	StepF1 = onboarding.StepF1
+	StepW1 = onboarding.StepW1
 )
 
 // Templates (mmm/reengagement/templates/<template>/<variant>), uploaded to
@@ -119,26 +121,46 @@ const (
 	// the reader answered and the answer routed it elsewhere (fix list,
 	// quiet, suppressed)
 	ExitAnswered = "answered"
-	// clicked or answered without reconnecting: the address is live, no
-	// keep-or-go needed
+	// clicked or answered without reconnecting before R3
 	ExitEngaged = "engaged"
-	ExitKept    = "kept"
-	ExitSunset  = "sunset"
 	ExitCapped  = "capped"
 	ExitDone    = "done"
 )
 
-// Suppression reasons this program applies (account_preferences.marketing_suppressed_reason).
+// Suppression reasons this program applies (account_preferences.marketing_suppressed_reason):
+// only the reader's own "I switched to another VPN" answer. Silence never
+// suppresses: the day-60 sunset after R3 was dropped (owner, 2026-11-15).
 const (
-	SuppressSunset   = "sunset"
 	SuppressSwitched = "switched"
 )
 
-// LiftableSuppression reports whether a connection lifts the suppression: the
-// program's own (silence, "switched"); never a bounce, complaint or
-// unsubscribe.
+// Suppression reasons an operator records with `bringyourctl reengagement
+// suppress`. No connection lifts them.
+const (
+	// the account holder said they are in a sanctioned country (factury
+	// support/RUN-MAIN.md §9; owner, 2026-11-13)
+	SuppressSanctions = "sanctions"
+	// the network belongs to a sign-up cohort that automation made
+	SuppressAutomatedSignup = "automated_signup"
+)
+
+// OperatorSuppressions are the reasons `bringyourctl reengagement suppress`
+// accepts.
+func OperatorSuppressions() []string {
+	return []string{SuppressSanctions, SuppressAutomatedSignup}
+}
+
+// LiftableSuppressions are the reasons a connection lifts: the program's own
+// ("switched"); never a bounce, complaint, unsubscribe or an operator's
+// suppression.
+func LiftableSuppressions() []string {
+	return []string{SuppressSwitched}
+}
+
+// LiftableSuppression reports whether a connection lifts the suppression
+// (LiftableSuppressions).
 func LiftableSuppression(reason string) bool {
-	return reason == SuppressSunset || reason == SuppressSwitched
+	return slices.Contains(LiftableSuppressions(), reason)
 }
 
 // Schedule holds the day offsets and limits (reengagement.yml `schedule`).
@@ -146,7 +168,6 @@ type Schedule struct {
 	DormantDays      int
 	R2AfterR1Days    int
 	R3Day            int
-	EndAfterR3Days   int
 	NeverActiveDay   int
 	NKeepAfterN1Days int
 	CooldownDays     int
@@ -158,15 +179,17 @@ type Schedule struct {
 	// at least this long on those stores (PLAN.md "Billing failures are not
 	// churn")
 	StoreRetryDays int
-	KeepDays       int
-	MinGapDays     int
-	MaxPerYear     int
-	SendHour       int
-	SendWindow     string
+	// how long a "Keep me posted" click is recorded as the reader's choice
+	// (network_reengagement.keep_until); no step decides on it
+	KeepDays   int
+	MinGapDays int
+	MaxPerYear int
+	SendHour   int
+	SendWindow string
 }
 
 // DefaultSchedule is PLAN.md's: lapse at 30 days, R2 a week after R1, R3 at
-// day 30, the sunset check 30 days later; never-activated at day 30 after
+// day 30 as the episode's last email; never-activated at day 30 after
 // sign-up; 180 days between episodes; W1 30 days after Pro ended (60 on the
 // stores, which retry failed renewals that long); a week between marketing
 // emails; six re-engagement emails a year at most.
@@ -174,7 +197,6 @@ var DefaultSchedule = Schedule{
 	DormantDays:      30,
 	R2AfterR1Days:    7,
 	R3Day:            30,
-	EndAfterR3Days:   30,
 	NeverActiveDay:   30,
 	NKeepAfterN1Days: 30,
 	CooldownDays:     180,
@@ -201,7 +223,6 @@ func (s Schedule) WithDefaults() Schedule {
 	s.DormantDays = pick(s.DormantDays, d.DormantDays)
 	s.R2AfterR1Days = pick(s.R2AfterR1Days, d.R2AfterR1Days)
 	s.R3Day = pick(s.R3Day, d.R3Day)
-	s.EndAfterR3Days = pick(s.EndAfterR3Days, d.EndAfterR3Days)
 	s.NeverActiveDay = pick(s.NeverActiveDay, d.NeverActiveDay)
 	s.NKeepAfterN1Days = pick(s.NKeepAfterN1Days, d.NKeepAfterN1Days)
 	s.CooldownDays = pick(s.CooldownDays, d.CooldownDays)
@@ -261,13 +282,22 @@ type Facts struct {
 	Reason string
 	// the onboarding feedback email's answer (onboarding.Reason*), for N1
 	OnboardingReason string
-	// a keep click inside the keep window
-	Kept bool
+	// N1's setup help (never_activated.go): it has a Brevo template; the
+	// stream's hard-bounce stop is latched; the reader's app is older than
+	// the release with the connection fixes, so the button is the update
+	SetupHelpTemplate bool
+	StreamStopped     bool
+	SetupUpdate       bool
 	// the "what changed" items that apply to the network now
 	Highlights []string
+	// the lapsed R3 template (r3_reconnect/lapsed) has Brevo ids: until the
+	// release uploads it, the lapsed R3 ends the episode without mail
+	ReconnectTemplate bool
 	// W1: the comeback offer may be issued for this network (store, country,
 	// once per 12 months, never for anyone who never paid)
 	OfferAllowed bool
+	// stream T's own facts (trial.go)
+	Trial TrialFacts
 }
 
 // Decision is what a step does.
@@ -279,7 +309,8 @@ type Decision struct {
 	NextStep   string
 	// days after the episode start
 	NextDay int
-	// apply this marketing suppression with the exit
+	// apply this marketing suppression with the exit (only an answer does:
+	// RouteAnswer's "switched")
 	Suppress string
 	// the network joins the fix list with this reason
 	JoinFix string
@@ -314,11 +345,14 @@ func GlobalExit(f Facts) string {
 
 // Decide applies the plan's table to one step of the network's stream.
 func Decide(step string, f Facts, s Schedule) Decision {
+	if f.Stream == StreamTrial {
+		return DecideTrial(step, f, s)
+	}
 	s = s.WithDefaults()
 	if reason := GlobalExit(f); reason != "" {
 		return Decision{Action: ActionExit, ExitReason: reason}
 	}
-	if step != StepEnd && 0 < s.MaxPerYear && s.MaxPerYear <= f.SentLastYear {
+	if 0 < s.MaxPerYear && s.MaxPerYear <= f.SentLastYear {
 		return Decision{Action: ActionExit, ExitReason: ExitCapped}
 	}
 	mail := func(template string, variant string, next string, nextDay int) Decision {
@@ -353,13 +387,21 @@ func Decide(step string, f Facts, s Schedule) Decision {
 			if f.Reason != "" || f.Clicked {
 				return exit(ExitEngaged)
 			}
-			return mail(TemplateR3Keep, VariantDefault, StepEnd, s.R3Day+s.EndAfterR3Days)
-		case StepEnd:
-			return sunset(f)
+			// the last email of the episode, which ends with it: the one-tap
+			// reconnect (reconnect.go), no permission ask. Never r3_keep, and
+			// never a send without a template, which would retry for ever
+			if !f.ReconnectTemplate {
+				return exit(ExitNoTemplate)
+			}
+			return mail(TemplateR3Reconnect, VariantLapsed, "", 0)
 		}
 	case StreamNeverActivated:
 		if f.Reactivated {
 			return exit(ExitReactivated)
+		}
+		// the stream's hard-bounce stop (never_activated.go), for both arms
+		if f.StreamStopped {
+			return exit(ExitStreamStopped)
 		}
 		switch step {
 		case StepN1:
@@ -371,15 +413,20 @@ func Decide(step string, f Facts, s Schedule) Decision {
 			case onboarding.ReasonNotWorking:
 				return Decision{Action: ActionExit, ExitReason: ExitAnswered, JoinFix: onboarding.ReasonNotWorking}
 			default:
-				return mail(TemplateR3Keep, VariantDefault, StepEnd, s.EndAfterR3Days)
+				// no answer: the setup help, the episode's only email. It
+				// replaced r3_keep, "Should I keep writing to you?" (owner,
+				// 2026-11-30). Until its template is uploaded the episode
+				// ends without mail, never a send that fails and retries
+				if !f.SetupHelpTemplate {
+					return exit(ExitSetupHelpNoTemplate)
+				}
+				return mail(TemplateN1Nudge, VariantSetupHelp, "", 0)
 			}
 		case StepR3:
 			if f.Clicked {
 				return exit(ExitEngaged)
 			}
-			return mail(TemplateR3Keep, VariantDefault, StepEnd, s.NKeepAfterN1Days+s.EndAfterR3Days)
-		case StepEnd:
-			return sunset(f)
+			return mail(TemplateR3Keep, VariantDefault, "", 0)
 		}
 	case StreamFix:
 		if step == StepF1 {
@@ -401,17 +448,6 @@ func Decide(step string, f Facts, s Schedule) Decision {
 		}
 	}
 	return exit(ExitDone)
-}
-
-// sunset is the end of an episode that asked "should I keep writing?".
-func sunset(f Facts) Decision {
-	switch {
-	case f.Kept:
-		return Decision{Action: ActionExit, ExitReason: ExitKept}
-	case f.Clicked || f.Reason != "":
-		return Decision{Action: ActionExit, ExitReason: ExitEngaged}
-	}
-	return Decision{Action: ActionExit, ExitReason: ExitSunset, Suppress: SuppressSunset}
 }
 
 // Answer is what an R2 reason does to the network (recorded when it is
@@ -550,18 +586,19 @@ func FixHighlights(highlights []*Highlight, platform string, country string, rea
 
 // ----- send time -----
 
-// SendAt places a step: `day` days after the episode start, at the schedule's
-// hour in the network's zone, clamped into the send window, and never in the
-// past.
+// SendAt places a step in a reader's own zone (SendAtZone).
 func SendAt(startedAt time.Time, day int, loc *time.Location, s Schedule, now time.Time) time.Time {
+	return SendAtZone(startedAt, day, onboarding.ZoneSendZone(loc), s, now)
+}
+
+// SendAtZone places a step: `day` days after the episode start, at the
+// schedule's hour in the zone's location, clamped into the send window as the
+// zone narrows it (a country's zone keeps the window inside every populated
+// zone of the country), and never in the past.
+func SendAtZone(startedAt time.Time, day int, zone onboarding.SendZone, s Schedule, now time.Time) time.Time {
 	s = s.WithDefaults()
-	if loc == nil {
-		loc = time.UTC
-	}
-	w, err := onboarding.ParseSendWindow(s.SendWindow)
-	if err != nil {
-		w = onboarding.DefaultSendWindow
-	}
+	loc := zone.Loc()
+	w := sendWindow(zone, s)
 	local := startedAt.In(loc)
 	anchor := time.Date(local.Year(), local.Month(), local.Day(), s.SendHour, 0, 0, 0, loc)
 	at := onboarding.SendAt(anchor, day, loc, w)
@@ -570,6 +607,75 @@ func SendAt(startedAt time.Time, day int, loc *time.Location, s Schedule, now ti
 		at = onboarding.DueSendAt(now, loc, w)
 	}
 	return at
+}
+
+// sendWindow is the schedule's send window as the zone narrows it.
+func sendWindow(zone onboarding.SendZone, s Schedule) onboarding.SendWindow {
+	w, err := onboarding.ParseSendWindow(s.SendWindow)
+	if err != nil {
+		w = onboarding.DefaultSendWindow
+	}
+	return zone.Window(w)
+}
+
+// ----- the one-email-a-week rule -----
+
+// A deferred step runs again no sooner than DeferRetryMin after the run that
+// deferred it, the wait doubling with each deferral in a row up to
+// DeferRetryMax (DeferBackoff).
+const (
+	DeferRetryMin = time.Minute
+	DeferRetryMax = 24 * time.Hour
+)
+
+// DeferBackoff is the least wait after a run that defers a step that was
+// already deferred `deferrals` times in a row: DeferRetryMin, doubling with
+// each deferral, at most DeferRetryMax.
+func DeferBackoff(deferrals int) time.Duration {
+	backoff := DeferRetryMin
+	for i := 0; i < deferrals && backoff < DeferRetryMax; i++ {
+		backoff *= 2
+	}
+	return min(backoff, DeferRetryMax)
+}
+
+// GapDeferral applies the one-email-a-week rule (MinGapDays, across both
+// programs) to a step about to mail at now, after the network's last
+// campaign email at lastSend (nil: none). While the gap runs, the step is
+// deferred, and at is when it runs again: the send hour on the day the gap
+// ends, as SendAtZone places it, or the gap's end when that is later, moved
+// to the window's next opening while the window is closed. The step then
+// runs again once, after the gap. at is also never sooner than
+// DeferBackoff(deferrals) after now, so a step that keeps finding the gap
+// running backs off. And it is never later than the window's first opening
+// one gap after now, so a last send stamped ahead of the clock cannot hold
+// the step for longer.
+//
+// The deferral took SendAtZone's placement alone. That lands inside the gap
+// whenever the gap ends later in the day than the send hour: on the gap's
+// last day the placement is the next window edge, a minute on, so the step
+// ran every minute until the gap ended.
+func GapDeferral(lastSend *time.Time, deferrals int, zone onboarding.SendZone, s Schedule, now time.Time) (at time.Time, deferred bool) {
+	if lastSend == nil {
+		return time.Time{}, false
+	}
+	s = s.WithDefaults()
+	gap := time.Duration(s.MinGapDays) * 24 * time.Hour
+	earliest := lastSend.Add(gap)
+	if !now.Before(earliest) {
+		return time.Time{}, false
+	}
+	at = SendAtZone(earliest, 0, zone, s, now)
+	if at.Before(earliest) {
+		at = earliest
+	}
+	if floor := now.Add(DeferBackoff(deferrals)); at.Before(floor) {
+		at = floor
+	}
+	if ceiling := now.Add(gap); ceiling.Before(at) {
+		at = ceiling
+	}
+	return sendWindow(zone, s).NextOpen(at, zone.Loc()), true
 }
 
 // ----- params -----
@@ -590,14 +696,25 @@ type ParamsInput struct {
 	LastConnectAt *time.Time
 	ReasonAt      *time.Time
 	ProEndedAt    *time.Time
+	// R3 reconnect: the reader's app is older than a change the email names,
+	// so the button opens the new version (ReconnectUpdate)
+	ReconnectUpdate bool
 	// the comeback offer's real expiry (W1 offer)
 	OfferExpiresAt *time.Time
 
 	Highlights []string
+	// N1's setup help (never_activated.go): the reader's device name in the
+	// template's language (onboarding.DeviceName), and whether the button
+	// is the update (onboarding.AppUpdateDue)
+	SetupPlatform string
+	SetupUpdate   bool
 	// the post-quantum fix is live (n1 trust)
 	PqReady bool
 	// Apple lists a win-back offer for the subscription (W1)
 	AppleOfferHint bool
+	// T1: the trial's free period end, and the Pro plan's hosted proxy cap
+	TrialEndAt *time.Time
+	ProProxies int
 }
 
 // CtaSlug is the landing slug of a template's button.
@@ -617,6 +734,9 @@ func CtaSlug(template string, variant string) string {
 		return onboarding.SlugConnect
 	case TemplateW1Winback:
 		return onboarding.SlugWinback
+	case TemplateR3Reconnect:
+		// connect; update when the app is out of date (ReconnectSlug)
+		return onboarding.SlugConnect
 	case TemplateR2Reason:
 		return onboarding.SlugFeedback
 	}
@@ -675,9 +795,18 @@ func BuildParams(in ParamsInput) map[string]string {
 		p["daily_data_gb"] = data
 	case TemplateN1Nudge:
 		p["cta_url"] = cta
-		if in.Variant == VariantTrust {
+		switch in.Variant {
+		case VariantTrust:
 			p["pq_ready"] = flag(in.PqReady)
-		} else {
+		case VariantSetupHelp:
+			// the onboarding campaign's setup help copy: Connect, or the
+			// update for an app older than the connection fixes. The landing
+			// page routes by the url's slug; the token keeps connect
+			p["cta_url"] = onboarding.SetupHelpCtaUrl(in.SiteUrl, in.Token, in.SetupUpdate)
+			p["daily_data_gb"] = data
+			p["platform"] = in.SetupPlatform
+			p["update"] = flag(in.SetupUpdate)
+		default:
 			p["daily_data_gb"] = data
 		}
 	case TemplateW1Winback:
@@ -693,6 +822,12 @@ func BuildParams(in ParamsInput) map[string]string {
 		} else {
 			p["apple_offer_hint"] = flag(in.AppleOfferHint)
 		}
+	case TemplateR3Reconnect:
+		reconnectParams(p, in)
+	case TemplateT1Pro:
+		p["cta_url"] = cta
+		p["daily_data_gb"] = data
+		trialParams(p, in)
 	}
 	return p
 }

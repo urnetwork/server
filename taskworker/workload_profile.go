@@ -150,6 +150,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RemoveRetiredHostedProxyClients), schedule: work.ScheduleRemoveRetiredHostedProxyClients},
 		{target: task.NewTaskTarget(work.SweepProxyExits), schedule: work.ScheduleSweepProxyExits},
 		{target: task.NewTaskTarget(work.RemoveGoneStClientKeyHistory), schedule: work.ScheduleRemoveGoneStClientKeyHistory},
+		{target: task.NewTaskTarget(work.RemoveExpiredSessionState), schedule: work.ScheduleRemoveExpiredSessionState},
+		{target: task.NewTaskTarget(work.RemoveExpiredContractOriginLinger), schedule: work.ScheduleRemoveExpiredContractOriginLinger},
 		{target: task.NewTaskTarget(work.SweepOrphanNetworkClientData), schedule: work.ScheduleSweepOrphanNetworkClientData},
 		{target: task.NewTaskTarget(model.RemoveNetworkClientsTask)},
 		// Queued by a removal or reap of a sidecar-bound client (§7.8's rev/);
@@ -195,6 +197,7 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RollupTransferAuditEvents), schedule: work.ScheduleRollupTransferAuditEvents},
 		{target: task.NewTaskTarget(work.RemoveOldClientReliabilityStats), schedule: work.ScheduleRemoveOldClientReliabilityStats},
 		{target: task.NewTaskTarget(work.MaintainContractPartitions), schedule: work.ScheduleMaintainContractPartitions},
+		{target: task.NewTaskTarget(work.RemoveExpiredCloseEvidence), schedule: work.ScheduleRemoveExpiredCloseEvidence},
 		{target: task.NewTaskTarget(work.RollupClientReliabilityStats), schedule: work.ScheduleRollupClientReliabilityStats},
 		{target: task.NewTaskTarget(work.RollupClientDataUsage), schedule: work.ScheduleRollupClientDataUsage},
 		// creates contracts too; seeded only while degraded.yml enables it
@@ -223,6 +226,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.StFinalizePoke)},
 		{target: task.NewTaskTarget(work.StLedgerV2Step)},
 		{target: task.NewTaskTarget(work.StLedgerV2UsageStep)},
+		{target: task.NewTaskTarget(work.StCtfDataStep)},
+		{target: task.NewTaskTarget(work.StCtfDriverStep)},
 		{target: task.NewTaskTarget(work.StV1Sweep)},
 		{target: task.NewTaskTarget(work.SnSyncFleetBindings), schedule: work.ScheduleSnSyncFleetBindings},
 		{target: task.NewTaskTarget(work.SnClaimRelay), schedule: work.ScheduleSnClaimRelay},

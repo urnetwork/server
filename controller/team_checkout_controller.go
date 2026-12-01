@@ -388,11 +388,11 @@ func TeamCheckout(
 
 	key := stripeApiToken()
 
-	// a network already paying for Pro keeps Pro's refusal, and one Stripe still bills for
-	// Team is never sold a second subscription
-	if stripeNetworkHasActiveSubscription(clientSession, "") {
+	// a network already paying for Pro keeps Pro's refusal, a renewing plan paid with Gamma
+	// included, and one Stripe still bills for Team is never sold a second subscription
+	if refusal := stripeNewSubscriptionRefusal(clientSession, ""); refusal != "" {
 		glog.Infof("[stripe][team]checkout: network %s already has an active subscription\n", networkId)
-		return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, stripeAlreadySubscribedMessage)
+		return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, refusal)
 	}
 	stripeCtx, cancel := context.WithTimeout(clientSession.Ctx, settings.StripeTimeout)
 	defer cancel()

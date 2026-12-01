@@ -112,7 +112,7 @@ func TestSidecarClientMarkExemptsWindowAndForwardingClients(t *testing.T) {
 		// the create cap counts the top-level clients alone: S and the app device
 		var count int
 		server.Tx(self.ctx, func(tx server.PgTx) {
-			count = countNetworkActiveTopLevelClients(self.ctx, tx, self.networkId, 100)
+			count = countNetworkActiveTopLevelClients(self.ctx, tx, self.networkId, 100, topLevelClientCountExamineBudget)
 		})
 		connect.AssertEqual(t, count, 2)
 

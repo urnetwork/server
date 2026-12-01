@@ -1,13 +1,14 @@
 package controller
 
-// The copy of the billing and payout mails that reach a Team's Owners and Billing admins (QD-1223). A Team's
-// failed-payment, missing-wallet, epoch earnings and USDC payout-sent mail names the Team, "your URnetwork Team
-// <name>"; says the Team, or the Team's subscription, where a personal network's says you, your network or UR Pro;
+// The copy of the billing and earnings mails that reach a Team's Owners and Billing admins (QD-1223). A Team's
+// failed-payment and epoch earnings mail names the Team, "your URnetwork Team <name>"; says the Team, or the Team's
+// subscription, where a personal network's says you, your network or UR Pro;
 // says in its footer that it went to the Team's owners and billing admins; and tells the reader to act signed in to
 // the Team, since the ur.io pages it links act on the network the reader is signed in to. A personal network's mail
 // renders byte for byte as the templates rendered it before QD-1223, which testdata/personal_billing_mail_copy keeps.
 // Whether the network is a Team, and its name, are read when the mail goes out and are never stored with it.
-// team_billing_mail_copy_team_test.go sends each of the four for a Team that team-create made, on Postgres with MG6.
+// team_billing_mail_copy_team_test.go sends each of them for a Team that team-create made, on Postgres with MG6.
+// The missing-wallet and USDC payout-sent mails went with main's USDC close-out (d923f1505).
 
 import (
 	"context"
@@ -26,7 +27,7 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// The four templates' subject, html and text files as they were before QD-1223: the copy a personal network's mail
+// The two templates' subject, html and text files as they were before QD-1223: the copy a personal network's mail
 // keeps. A deliberate change to a personal network's copy changes these with it.
 const personalBillingMailCopyDir = "testdata/personal_billing_mail_copy"
 
@@ -157,7 +158,7 @@ func requireBillingMailCopySays(t testing.TB, name string, parts map[string]stri
 	}
 }
 
-// Personal samples of the four mails, covering each branch of their personal copy.
+// Personal samples of the two mails, covering each branch of their personal copy.
 func personalBillingMailCopySamples() []Template {
 	nextAttempt := billingMailCopyTime.Add(3 * 24 * time.Hour)
 	return []Template{
@@ -165,7 +166,6 @@ func personalBillingMailCopySamples() []Template {
 		&SubscriptionPaymentFailedTemplate{Final: true, HostedInvoiceUrl: billingMailCopyHostedInvoiceUrl, AmountDue: 500, Currency: "usd"},
 		&SubscriptionPaymentFailedTemplate{AmountDue: 1999, Currency: "eur"},
 		&SubscriptionPaymentFailedTemplate{Final: true, AmountDue: 4000, Currency: "jpy", NextAttemptTime: &nextAttempt},
-		&MissingWalletTemplate{PaymentId: server.NewId(), Payout: model.UsdToNanoCents(5)},
 		&EpochEarningsTemplate{
 			Epoch: 42, Points: 1234.5, ShareBps: 71, Rank: 17, Total: 5210, Top200Eligible: true, Top200Rank: 143,
 			HasWallet: true, UnclaimedRao: big.NewInt(3_241_000_000), EpochEnd: billingMailCopyTime,
@@ -175,8 +175,6 @@ func personalBillingMailCopySamples() []Template {
 		&EpochEarningsTemplate{Epoch: 44, Points: 12.5, Rank: 3, Total: 100, HasWallet: true, EpochEnd: billingMailCopyTime},
 		// a share whose alpha was not read
 		&EpochEarningsTemplate{Epoch: 45, Points: 7, ShareBps: 12, HasWallet: true, EpochEnd: billingMailCopyTime},
-		&UsdcPayoutSentTemplate{Transfer: model.UsdToNanoCents(428.860284), WalletSuffix: "Wx<z", SentTime: billingMailCopyTime, TxHash: "5synthetictransactionhash"},
-		&UsdcPayoutSentTemplate{Transfer: model.UsdToNanoCents(29.94), WalletSuffix: "AbCd", SentTime: billingMailCopyTime},
 	}
 }
 
@@ -241,27 +239,6 @@ func TestTeamFailedPaymentNoticeNamesTheTeam(t *testing.T) {
 	}
 }
 
-// A Team's missing-wallet notice names the Team, says the Team's payout is withheld, says it went to the Team's
-// owners and billing admins, and tells the reader to connect the wallet signed in to the Team; it never says the
-// reader earned it or that a wallet is missing from the reader's account.
-func TestTeamMissingWalletNoticeNamesTheTeam(t *testing.T) {
-	team := billingMailCopyTeam(billingMailCopyTeamName)
-	template := namedTeamBillingMail(&MissingWalletTemplate{PaymentId: server.NewId(), Payout: model.UsdToNanoCents(5)}, billingMailCopyTeamName)
-	subject, bodyHtml, bodyText := renderBillingMailCopy(t, template)
-	if want := "Connect a Solana wallet to " + team + " to receive 5.00 USDC"; subject != want {
-		t.Fatalf("subject %q, want %q", subject, want)
-	}
-	absent := []string{"You earned", "you earned", "on your account", "while you have new"}
-	requireBillingMailCopySays(t, template.Name(), map[string]string{"html": bodyHtml, "text": bodyText}, []string{
-		team,
-		"5.00 USDC waiting",
-		"The payout of " + team + " is withheld: the Team earned 5.00 USDC providing on URnetwork, but it has no Solana wallet to send it to.",
-		"Connect it signed in to the Team: sign in at ur.io and switch to " + team + " first, since a wallet is connected to the network you're signed in to.",
-		"Sent to the sign-in email addresses of the owners and billing admins of " + team + " once per pay period while the Team has new USDC earnings",
-		"https://ur.io/app/account/earnings?wallet=solana",
-	}, absent)
-}
-
 // A Team's epoch earnings email names the Team, says the Team earned and the Team qualifies or holds its Top 200 spot,
 // says it went to the Team's owners and billing admins, and tells the reader to switch to the Team before claiming or
 // connecting a wallet; it never says your network: with a claim, with a bound head spot, with nothing to claim, and
@@ -305,37 +282,6 @@ func TestTeamEpochEarningsEmailNamesTheTeam(t *testing.T) {
 	}
 }
 
-// A Team's USDC payout-sent notice names the Team and its wallet, says it went to the Team's owners and billing
-// admins, and tells the reader to switch to the Team before claiming; it never says your network or that the address
-// administers a network: with and without the transaction's hash.
-func TestTeamUsdcPayoutSentNoticeNamesTheTeam(t *testing.T) {
-	team := billingMailCopyTeam(billingMailCopyTeamName)
-	for _, template := range []*UsdcPayoutSentTemplate{
-		{Transfer: model.UsdToNanoCents(428.860284), WalletSuffix: "WxYz", SentTime: billingMailCopyTime, TxHash: "5synthetictransactionhash"},
-		{Transfer: model.UsdToNanoCents(29.94), WalletSuffix: "AbCd", SentTime: billingMailCopyTime},
-	} {
-		namedTeamBillingMail(template, billingMailCopyTeamName)
-		subject, bodyHtml, bodyText := renderBillingMailCopy(t, template)
-		if want := "The " + template.AmountUsdc() + " USDC payout of " + team + " was sent"; subject != want {
-			t.Fatalf("subject %q, want %q", subject, want)
-		}
-		absent := []string{"your network", "Your network", "this address administers", "Your earnings", "your earnings"}
-		phrases := []string{
-			team,
-			"We sent " + template.AmountUsdc() + " USDC to the Solana wallet of " + team + ", ending in " + template.WalletSuffix + ", on October 30, 2026.",
-			"Sent to the sign-in email addresses of the owners and billing admins of " + team + ", which was owed a USDC payout.",
-			"The Team's earnings for providing on URnetwork now settle as SN25α. Connect a Bittensor wallet to the Team to claim them",
-			"The claim acts on the network you're signed in to: sign in at ur.io and switch to " + team + " first.",
-			"https://ur.io/app/account/claim",
-		}
-		if template.TxHash != "" {
-			phrases = append(phrases, "Solana transaction: "+template.TxHash)
-		}
-		requireBillingMailCopySays(t, template.Name(), map[string]string{"subject": subject}, []string{team}, absent)
-		requireBillingMailCopySays(t, template.Name(), map[string]string{"html": bodyHtml, "text": bodyText}, phrases, absent)
-	}
-}
-
 // A Team's name shows on one line in reading order, as a security notice shows a network's (control and format
 // characters count as space), is escaped in the html part, and a Team with no name to show is "your URnetwork Team".
 func TestBillingMailTeamNameShowsOnOneLine(t *testing.T) {
@@ -354,12 +300,12 @@ func TestBillingMailTeamNameShowsOnOneLine(t *testing.T) {
 		t.Fatal("the text part does not name the Team")
 	}
 
-	unnamed := namedTeamBillingMail(&MissingWalletTemplate{PaymentId: server.NewId(), Payout: model.UsdToNanoCents(2)}, "")
+	unnamed := namedTeamBillingMail(&SubscriptionPaymentFailedTemplate{AmountDue: 200, Currency: "usd"}, "")
 	subject, _, _, err = RenderEmailTemplate(unnamed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "Connect a Solana wallet to your URnetwork Team to receive 2.00 USDC"; subject != want {
+	if want := "The payment for your URnetwork Team didn't go through"; subject != want {
 		t.Fatalf("a Team with no name to show: subject %q, want %q", subject, want)
 	}
 }
@@ -375,10 +321,6 @@ func TestBillingMailNetworkIsNotStored(t *testing.T) {
 		{
 			unnamed: &SubscriptionPaymentFailedTemplate{HostedInvoiceUrl: billingMailCopyHostedInvoiceUrl, AmountDue: 14293, Currency: "usd", NextAttemptTime: &nextAttempt},
 			named:   namedTeamBillingMail(&SubscriptionPaymentFailedTemplate{HostedInvoiceUrl: billingMailCopyHostedInvoiceUrl, AmountDue: 14293, Currency: "usd", NextAttemptTime: &nextAttempt}, billingMailCopyTeamName),
-		},
-		{
-			unnamed: &MissingWalletTemplate{PaymentId: server.RequireIdFromBytes(make([]byte, 16)), Payout: model.UsdToNanoCents(2)},
-			named:   namedTeamBillingMail(&MissingWalletTemplate{PaymentId: server.RequireIdFromBytes(make([]byte, 16)), Payout: model.UsdToNanoCents(2)}, billingMailCopyTeamName),
 		},
 	} {
 		unnamedJson, err := json.Marshal(c.unnamed)
@@ -408,12 +350,11 @@ func TestBillingMailNetworkIsNotStored(t *testing.T) {
 	}
 }
 
-// A personal network's failed-payment and missing-wallet notices go out through the outbox with a personal
-// network's copy, byte for byte, though where MG6 is linked the delivery reads the network's name and whether it is
-// a Team; neither names the network.
+// A personal network's failed-payment notices go out through the outbox with a personal network's copy, byte for
+// byte, though where MG6 is linked the delivery reads the network's name and whether it is a Team; none names the
+// network.
 func TestPersonalBillingMailIsDeliveredUnchanged(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		missingWalletTestRequestsOn(t)
 		ctx := context.Background()
 		networkId := server.NewId()
 		networkName := securityNoticeTestNetworkName("billing-personal")
@@ -422,7 +363,6 @@ func TestPersonalBillingMailIsDeliveredUnchanged(t *testing.T) {
 		for _, template := range []Template{
 			&SubscriptionPaymentFailedTemplate{HostedInvoiceUrl: billingMailCopyHostedInvoiceUrl, AmountDue: 4000, Currency: "usd", NextAttemptTime: &nextAttempt},
 			&SubscriptionPaymentFailedTemplate{Final: true, AmountDue: 4000, Currency: "usd"},
-			&MissingWalletTemplate{PaymentId: server.NewId(), Payout: model.UsdToNanoCents(2)},
 		} {
 			server.Tx(ctx, func(tx server.PgTx) {
 				if !addAccountMessageInTx(ctx, tx, &accountMessage{
@@ -459,8 +399,8 @@ func TestPersonalBillingMailIsDeliveredUnchanged(t *testing.T) {
 				}
 			}
 		}
-		if sentCount != 3 {
-			t.Fatalf("sent %d billing notices, want 3", sentCount)
+		if sentCount != 2 {
+			t.Fatalf("sent %d billing notices, want 2", sentCount)
 		}
 	})
 }
@@ -482,7 +422,6 @@ func TestNameAccountMessageNetworkReturnsAFailedBillingRead(t *testing.T) {
 			TeamNetwork() string
 		}{
 			&SubscriptionPaymentFailedTemplate{AmountDue: 100, Currency: "usd"},
-			&MissingWalletTemplate{PaymentId: server.NewId(), Payout: model.UsdToNanoCents(2)},
 		} {
 			err := nameAccountMessageNetwork(canceledCtx, &networkId, template)
 			if server.SidecarMg6Linked() && err == nil {

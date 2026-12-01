@@ -91,15 +91,20 @@ func TestValidateClientEvent(t *testing.T) {
 
 func TestEventSchemaLists(t *testing.T) {
 	clientNames := ClientEventNames()
-	connect.AssertEqual(t, 15, len(clientNames))
+	// 15 onboarding events, the apps' 10 in-app re-engagement events, the
+	// welcome offer decision (offer.screen.eligible) and the paywall
+	// impression (paywall.shown)
+	connect.AssertEqual(t, 27, len(clientNames))
 	for _, name := range clientNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, false, spec.ServerOnly)
 		connect.AssertEqual(t, EventOwnerClient, spec.Owner)
 	}
 	serverNames := ServerEventNames()
-	// 15 onboarding events, feedback.tapped and the 12 reengage.* events
-	connect.AssertEqual(t, 28, len(serverNames))
+	// 15 onboarding events, feedback.tapped, the 12 reengage.* events, the
+	// two sign-up cohort events, the offer email exposure and the
+	// never-connected offer test's exposure
+	connect.AssertEqual(t, 32, len(serverNames))
 	for _, name := range serverNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, true, spec.ServerOnly)
@@ -139,4 +144,99 @@ func TestIsEventToken(t *testing.T) {
 	connect.AssertEqual(t, false, IsEventToken("a b", 64))
 	connect.AssertEqual(t, false, IsEventToken("é", 64))
 	connect.AssertEqual(t, false, IsEventToken("abc", 2))
+}
+
+// Every store the sdk names for a purchase is one the schema takes (sdk
+// client_events.go: a crypto purchase names its coin's market). Before the
+// TAO, Bitcoin and ETH coins, purchase and offer events naming bittensor,
+// bitcoin or ethereum were refused one at a time, and the rest of each batch
+// was kept. Every one-time crypto market and solana (USDC and native SOL)
+// must stay an event store.
+func TestEventStoresTakeEveryCryptoCoinsMarket(t *testing.T) {
+	stores := []string{"apple", "play", "stripe", "solana", "zcash", "monero", "bittensor", "bitcoin", "ethereum"}
+	stores = append(stores, SubscriptionMarketSolana)
+	stores = append(stores, SubscriptionOneTimeCryptoMarkets...)
+	for _, store := range stores {
+		for _, name := range []string{EventPurchaseStarted, EventPurchaseCompleted} {
+			_, err := ValidateClientEvent(name, map[string]any{"store": store})
+			connect.AssertEqual(t, err, nil)
+		}
+		_, err := ValidateClientEvent(EventOfferCtaTapped, map[string]any{"plan": "yearly", "store": store})
+		connect.AssertEqual(t, err, nil)
+		for _, name := range []string{EventTrialConverted, EventTrialCancelled, EventRefund} {
+			_, err := ValidateServerEvent(name, map[string]any{"store": store})
+			connect.AssertEqual(t, err, nil)
+		}
+	}
+	// a store no app sends is still refused
+	_, err := ValidateClientEvent(EventPurchaseStarted, map[string]any{"store": "litecoin"})
+	connect.AssertEqual(t, err != nil, true)
+}
+
+// The apps' in-app re-engagement events (the sdk's ReengageInApp): exactly
+// the props the sdk's constructors make, typed, with the closed answer and
+// auto-connect vocabularies.
+func TestValidateReengageInAppEvents(t *testing.T) {
+	props, err := ValidateClientEvent(EventReengageReminderScheduled, map[string]any{
+		"experiment": "reengage_reminder_1", "variant": "holdout", "day": float64(14),
+		"fire_in_s": float64(14 * 24 * 60 * 60), "permission": true, "enabled": true,
+		"highlight": "connection_fixes",
+	})
+	connect.AssertEqual(t, nil, err)
+	connect.AssertEqual(t, int64(14), props["day"])
+	connect.AssertEqual(t, int64(1209600), props["fire_in_s"])
+	// before any plan response the device has no arm, and the neutral line
+	// names nothing
+	_, err = ValidateClientEvent(EventReengageReminderScheduled, map[string]any{
+		"day": float64(30), "fire_in_s": float64(0), "permission": false, "enabled": false,
+	})
+	connect.AssertEqual(t, nil, err)
+
+	accepted := []struct {
+		name  string
+		props map[string]any
+	}{
+		{EventReengageReminderOpened, map[string]any{"day": float64(30)}},
+		{EventReengageReminderOpened, map[string]any{"day": float64(14), "highlight": "post_quantum"}},
+		{EventReengageReminderSettingChanged, map[string]any{"enabled": false}},
+		{EventReengageWelcomeBackShown, map[string]any{"quiet_days": float64(31), "highlights": float64(2)}},
+		{EventReengageWelcomeBackConnect, map[string]any{"quiet_days": float64(31)}},
+		{EventReengageWelcomeBackDismissed, map[string]any{"quiet_days": float64(400)}},
+		{EventReengageAutoConnectShown, map[string]any{"kind": "on_demand"}},
+		{EventReengageAutoConnectAccepted, map[string]any{"kind": "always_on"}},
+		{EventReengageAutoConnectDismissed, map[string]any{"kind": "launch_at_startup"}},
+	}
+	for _, reason := range ReengagementReasonValues {
+		accepted = append(accepted, struct {
+			name  string
+			props map[string]any
+		}{EventReengageReasonSubmitted, map[string]any{"reason": reason, "surface": "welcome_back"}})
+	}
+	for _, c := range accepted {
+		if _, err := ValidateClientEvent(c.name, c.props); err != nil {
+			t.Errorf("%s %v: %s", c.name, c.props, err)
+		}
+	}
+
+	refused := []struct {
+		name  string
+		props map[string]any
+	}{
+		{EventReengageReminderScheduled, map[string]any{"fire_in_s": float64(10)}},
+		{EventReengageReminderScheduled, map[string]any{"day": float64(14), "fire_in_s": float64(-1)}},
+		{EventReengageReminderScheduled, map[string]any{"day": float64(14), "fire_in_s": float64(1), "network": "x"}},
+		{EventReengageReminderSettingChanged, map[string]any{}},
+		{EventReengageReasonSubmitted, map[string]any{"reason": "too_slow"}},
+		{EventReengageReasonSubmitted, map[string]any{"reason": "slow", "surface": "email"}},
+		{EventReengageAutoConnectShown, map[string]any{"kind": "kill_switch"}},
+		{EventReengageWelcomeBackShown, map[string]any{"text": "free text"}},
+	}
+	for _, c := range refused {
+		if _, err := ValidateClientEvent(c.name, c.props); err == nil {
+			t.Errorf("%s %v: accepted", c.name, c.props)
+		}
+	}
+	// the server's own record of an answer stays the server's to write
+	_, err = ValidateClientEvent(EventReengageReason, map[string]any{"reason": "slow", "flow_step": "r2"})
+	connect.AssertEqual(t, true, err != nil)
 }

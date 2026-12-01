@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"net"
 	"os"
 	"runtime"
@@ -194,21 +194,28 @@ func recoverRedisReservationInTx(ctx context.Context, tx server.PgTx, balanceId 
 	return recoverRedisReservationWithFenceInTx(ctx, tx, balanceId, candidate)
 }
 
-// Caller already holds this contract's v2 advisory fence in the supplied
-// transaction, and retains it through Redis release or marker acknowledgement.
-func recoverRedisReservationWithFenceInTx(ctx context.Context, tx server.PgTx, balanceId server.Id, candidate redisReservationRecoveryCandidate) (bool, error) {
-	var contract, escrow, matching, terminal, debitPending bool
-	server.Raise(tx.QueryRow(ctx, `SELECT
+// recoverRedisReservationWithFenceInTx's read of the contract's state, every
+// contract table bound to the contract's day (contract_id_day_bound.go). The
+// escrow of the join is bound by its own column: the join's equality carries
+// the contract id to it, but not the bound.
+var redisReservationRecoveryStateSql = boundContractIdEqualities(boundContractIdEqualities(boundContractIdEqualities(`SELECT
 		EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1),
 		EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$1),
 		EXISTS(SELECT 1 FROM transfer_contract c JOIN transfer_escrow e USING(contract_id)
-			JOIN transfer_balance b USING(balance_id) WHERE c.contract_id=$1 AND e.balance_id=$2
+			JOIN transfer_balance b USING(balance_id) WHERE c.contract_id=$1 AND `+contractIdDaysBoundSql("e.contract_id")+` AND e.balance_id=$2
 			AND e.redis_reserved AND c.payer_network_id=b.network_id
 			AND (e.balance_byte_count=$3 OR (c.outcome IS NOT NULL AND EXISTS(
 				SELECT 1 FROM transfer_debit_journal j WHERE j.contract_id=$1 AND j.balance_id=$2
 				AND j.applied AND j.debit_byte_count=$3 AND j.debit_byte_count<=e.balance_byte_count)))),
 		EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1 AND outcome IS NOT NULL),
 		EXISTS(SELECT 1 FROM transfer_debit_journal WHERE contract_id=$1 AND balance_id=$2 AND NOT applied)`,
+	"contract_id=$1", 4), "c.contract_id=$1", 1), "j.contract_id=$1", 1)
+
+// Caller already holds this contract's v2 advisory fence in the supplied
+// transaction, and retains it through Redis release or marker acknowledgement.
+func recoverRedisReservationWithFenceInTx(ctx context.Context, tx server.PgTx, balanceId server.Id, candidate redisReservationRecoveryCandidate) (bool, error) {
+	var contract, escrow, matching, terminal, debitPending bool
+	server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisReservationRecoveryStateSql, candidate.contractId),
 		candidate.contractId, balanceId, candidate.amount).Scan(&contract, &escrow, &matching, &terminal, &debitPending))
 	// A relayed sidecar contract holds its reservation under its own id with
 	// no escrow row (DESIGN.md 20.6, relayed_contract_model.go): its token
@@ -266,7 +273,10 @@ type redisReservationCleanupContextKey struct{}
 // action returns a successful escrow only after its commit is acknowledged.
 // Only a known insufficient-balance refusal can retry after actual recovery;
 // success, ambiguous SQL, and a canceled caller are never replayed. The caller
-// waits for one bounded compensation pass, never for the cleanup budget.
+// waits for one bounded compensation pass, never for the cleanup budget. A
+// refusal its exhaustion proof decided runs the recovery page and rerun only
+// as its payer's first in a hold (subscription_redis_exhaustion.go); any other
+// returns at once, with no transaction.
 func runRedisContractAdmission(ctx context.Context, action func(context.Context) (*TransferEscrow, error)) (escrow *TransferEscrow, returnErr error) {
 	ctx = withRedisContractAdmission(ctx)
 	admission := redisAdmissionFromContext(ctx)
@@ -317,6 +327,14 @@ func runRedisContractAdmission(ctx context.Context, action func(context.Context)
 	}()
 	escrow, returnErr = action(ctx)
 	if errors.Is(returnErr, errRedisReservationInsufficient) && escrow == nil && ctx.Err() == nil {
+		// The proof reserved nothing, so nothing is left to compensate, and
+		// the payer's page in this hold already ran: neither the page nor its
+		// rerun runs for this refusal.
+		if payerNetworkId, proven := admission.provenExhaustion(); proven && !exhaustedRedisPayers.takeRecoveryPage(payerNetworkId, time.Now()) {
+			recoveryAttempted = true
+			redisContractReservationResults.WithLabelValues("recovery", "skipped").Inc()
+			return
+		}
 		compensatedCurrent = true
 		// The rerun needs this request's own tokens released first. A pass
 		// that leaves any of them returns the refusal without a rerun; the
@@ -388,14 +406,18 @@ func (self *redisContractAdmission) recoverRetainedPageWithPublication(page cont
 	// Discovery changes no token amount. Remaining candidates keep their SQL
 	// fence around every custody check and exact release/publication below.
 	type retainedCandidate struct {
-		balanceId server.Id
-		candidate redisReservationRecoveryCandidate
+		balanceId    server.Id
+		candidate    redisReservationRecoveryCandidate
+		ackAttempted bool
+		acknowledged bool
 	}
 	retained := make([]retainedCandidate, 0, redisReservationRecoveryBatch)
 	// This request's attempts have joined their transactions, so its own
-	// pending tokens pass to recovery with this page, as tokens reserved
-	// inside the transaction always did. An attempt of the same request still
-	// in flight keeps them pending.
+	// exact confirmed tokens can be acknowledged while still pending. Enrolling
+	// them first would expose them to every concurrent creator's SQL recovery
+	// page during the acknowledgement round trip. Failed acknowledgements and
+	// all other tokens retain ordinary recovery. Each early attempt consumes
+	// one of the same bounded page slots, including an uncertain reply.
 	self.retirePending(func(inFlight bool) error {
 		own := self.contractId.String()
 		if inFlight {
@@ -405,12 +427,44 @@ func (self *redisContractAdmission) recoverRetainedPageWithPublication(page cont
 			if len(retained) == redisReservationRecoveryBatch || page.Err() != nil {
 				break
 			}
+			ownCollected := false
+			if !inFlight && publication != nil && publication.ContractId == self.contractId {
+				for _, balance := range publication.Balances {
+					if balance == nil || balance.BalanceId != balanceId || balance.BalanceByteCount <= 0 {
+						continue
+					}
+					// A changed or absent token keeps the previous discovery and
+					// custody path. The script rechecks this amount atomically, so
+					// a debit between this read and acknowledgement cannot be lost.
+					var amount string
+					err := server.RedisWithDeadline(page, func(client server.RedisClient) error {
+						var err error
+						amount, err = client.HGet(page, redisContractReservationKeys(balanceId)[1], own).Result()
+						return err
+					}, server.OptRedisNoPreflight(), server.OptRedisKeepLateReplies())
+					if err == nil && amount == strconv.FormatInt(balance.BalanceByteCount, 10) {
+						_, ackErr := redisContractReservation(page, "published", balanceId, self.contractId, 0, balance.BalanceByteCount, redisContractReservationLease,
+							server.OptRedisKeepLateReplies())
+						retained = append(retained, retainedCandidate{balanceId: balanceId,
+							candidate:    redisReservationRecoveryCandidate{contractId: self.contractId, amount: balance.BalanceByteCount},
+							ackAttempted: true, acknowledged: ackErr == nil})
+						ownCollected = true
+					}
+					break
+				}
+			}
+			if len(retained) == redisReservationRecoveryBatch || page.Err() != nil {
+				break
+			}
 			candidates, err := redisReservationRecoveryPage(page, balanceId, own)
 			if err != nil {
 				redisContractReservationResults.WithLabelValues("recovery", "pending").Inc()
 				continue
 			}
 			for _, candidate := range candidates {
+				if ownCollected && candidate.contractId == self.contractId {
+					continue
+				}
 				if len(retained) == redisReservationRecoveryBatch || page.Err() != nil {
 					break
 				}
@@ -432,8 +486,8 @@ func (self *redisContractAdmission) recoverRetainedPageWithPublication(page cont
 			pending = append(pending, retained[index:]...)
 			break
 		}
-		acknowledged := false
-		if publication != nil && publication.ContractId == self.contractId && item.candidate.contractId == self.contractId {
+		acknowledged := item.acknowledged
+		if !item.ackAttempted && publication != nil && publication.ContractId == self.contractId && item.candidate.contractId == self.contractId {
 			for _, balance := range publication.Balances {
 				if balance != nil && balance.BalanceId == item.balanceId && balance.BalanceByteCount == item.candidate.amount {
 					_, err := redisContractReservation(page, "published", item.balanceId, item.candidate.contractId, 0, item.candidate.amount, redisContractReservationLease,

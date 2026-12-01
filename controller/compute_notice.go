@@ -158,7 +158,7 @@ func (self *ComputeServerNotifier) NoticeInTx(env operator.Env, ctx context.Cont
 
 // Owes notice to each billing contact in tx: the result to count.
 func (self *ComputeServerNotifier) oweInTx(ctx context.Context, tx server.PgTx, notice *sidecarcontroller.ComputeNotice) string {
-	emails, _ := stripePaymentFailedNoticeEmailsInTx(ctx, tx, notice.NetworkId)
+	emails, _ := stripePaymentFailedNoticeEmailsInTx(ctx, tx, notice.NetworkId, nil)
 	if len(emails) == 0 {
 		return "no_email"
 	}

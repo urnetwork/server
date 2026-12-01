@@ -46,6 +46,8 @@ type competitionHostMetricScreen struct {
 // The immutable retained receipt binds every host to this exact seed/workload,
 // source, image, local fixtures, full shared baseline and original no-op clock.
 type competitionExecutorEquivalenceReceipt struct {
+	RecoverySha256                    string                               `json:"recovery_sha256,omitempty"`
+	ControlAmendmentSha256            string                               `json:"control_amendment_sha256,omitempty"`
 	WorkCoveragePolicy                *model.CompetitionWorkCoveragePolicy `json:"work_coverage_policy,omitempty"`
 	Schema                            int                                  `json:"schema"`
 	Kind                              string                               `json:"kind"`
@@ -99,6 +101,7 @@ func qualifyCompetitionDistributedHosts(ctx context.Context, settings *Settings,
 	}
 	results := make(chan error, len(settings.DistributedEvaluationPolicy.Hosts))
 	for _, host := range settings.DistributedEvaluationPolicy.Hosts {
+		host = competitionExecutorControlHost(settings, host)
 		go func() {
 			results <- qualifyCompetitionDistributedHost(ctx, settings, store.PostgresStore, round, baseline, host)
 		}()
@@ -112,21 +115,34 @@ func qualifyCompetitionDistributedHosts(ctx context.Context, settings *Settings,
 	return errors.Join(failures...)
 }
 
-// A durable clock reservation precedes input preparation. Reconnects reconstruct
-// exactly the same signed manifest, never another no-op sample or later clock.
+// Readiness precedes the first durable clock; failed setup cannot spend a
+// measurement budget. Reconnects still return the original immutable clock.
+func reserveCompetitionReadyExecutorAdmission(ctx context.Context, roundId server.Id,
+	check func(context.Context) (HostSelfCheck, error),
+	reserve func(context.Context) (*competitionExecutorQualificationRun, error),
+) (HostSelfCheck, *competitionExecutorQualificationRun, error) {
+	hostCheck, err := check(ctx)
+	if err != nil || !hostCheck.RebaselinePassed || hostCheck.RebaselineRoundId == nil || *hostCheck.RebaselineRoundId != roundId {
+		return hostCheck, nil, errors.New("executor no-op admission requires genuine same-round containment readiness")
+	}
+	if err := ctx.Err(); err != nil {
+		return hostCheck, nil, err
+	}
+	run, err := reserve(ctx)
+	return hostCheck, run, err
+}
+
+// A durable clock reservation follows readiness and precedes input preparation.
+// Reconnects reconstruct the same signed manifest, never a later clock.
 func qualifyCompetitionDistributedHost(ctx context.Context, settings *Settings, store PostgresStore, round *roundRecord, baseline *roundBaselineRecord, host CompetitionExecutorHostPolicy) error {
 	qualified, err := store.distributedExecutorQualified(ctx, settings, round, baseline, host)
 	if err != nil || qualified {
 		return err
 	}
-	jobId := competitionExecutorQualificationJobId(round.RoundId, host.HostId, settings.DistributedEvaluationPolicy.ApprovalSha256)
-	run, err := store.reserveDistributedExecutorQualification(ctx, settings, round.RoundId, host.HostId, jobId)
-	if err != nil {
-		return err
+	if settings.securityToolchainException != nil {
+		return errors.New("security toolchain exception requires retained admission evidence; it cannot resample a host")
 	}
-	startedAt, deadlineAt := run.StartedAt, run.DeadlineAt
-	operationCtx, cancel := context.WithDeadline(ctx, deadlineAt)
-	defer cancel()
+	jobId := competitionExecutorQualificationJobId(round.RoundId, host.HostId, settings.DistributedEvaluationPolicy.ApprovalSha256)
 	selected := *settings
 	selected.executorHostId, selected.executorSlotId = host.HostId, host.SlotId
 	transport, err := competitionTransportForHost(&selected, host)
@@ -134,10 +150,19 @@ func qualifyCompetitionDistributedHost(ctx context.Context, settings *Settings, 
 		return err
 	}
 	evaluator := &competitionAgentEvaluator{host: host, transport: transport}
-	check, err := evaluator.SelfCheck(operationCtx, &selected)
-	if err != nil || !check.RebaselinePassed || check.RebaselineRoundId == nil || *check.RebaselineRoundId != round.RoundId {
-		return errors.New("executor no-op admission requires genuine same-round containment readiness")
+	check, run, err := reserveCompetitionReadyExecutorAdmission(ctx, round.RoundId,
+		func(probeCtx context.Context) (HostSelfCheck, error) { return evaluator.SelfCheck(probeCtx, &selected) },
+		func(reserveCtx context.Context) (*competitionExecutorQualificationRun, error) {
+			return store.reserveDistributedExecutorQualification(reserveCtx, settings, round.RoundId, host.HostId, jobId)
+		})
+	if err != nil {
+		return err
 	}
+	selected.executorQualificationRecovery = run.Recovery
+	jobId = run.JobId
+	startedAt, deadlineAt := run.StartedAt, run.DeadlineAt
+	operationCtx, cancel := context.WithDeadline(ctx, deadlineAt)
+	defer cancel()
 	if err := store.RegisterHost(operationCtx, &selected, check); err != nil {
 		return err
 	}
@@ -186,6 +211,7 @@ func qualifyCompetitionDistributedHost(ctx context.Context, settings *Settings, 
 		return nil
 	}
 	outcome := evaluator.Evaluate(operationCtx, &selected, job)
+	defer outcome.closeReceiveCustody()
 	if !screened || !outcome.distributedArchiveVerified || outcome.Error != nil {
 		return fmt.Errorf("executor %s did not pass retained full-R9 no-op admission", host.HostId)
 	}
@@ -313,13 +339,17 @@ func screenCompetitionExecutorNoop(settings *Settings, job *queuedJob, host Comp
 	policy := settings.DistributedEvaluationPolicy
 	manifestDigest := sha256.Sum256(outcome.ArtifactManifest)
 	receipt := &competitionExecutorEquivalenceReceipt{Schema: 1, Kind: "competition-executor-noop-admission/v1", RoundId: job.RoundId.String(), HostId: host.HostId,
-		WorkCoveragePolicy: settings.EvaluationPolicy.Clone().WorkCoveragePolicy,
-		BaselineSha256:     job.RoundBaseline.Sha256, SourceLockSha256: settings.AutomationPolicy.SourceLockSha256, ProvidersSha256: job.Round.ProvidersSha256,
+		ControlAmendmentSha256: competitionExecutorControlAmendmentSha256(settings),
+		WorkCoveragePolicy:     settings.EvaluationPolicy.Clone().WorkCoveragePolicy,
+		BaselineSha256:         job.RoundBaseline.Sha256, SourceLockSha256: settings.AutomationPolicy.SourceLockSha256, ProvidersSha256: job.Round.ProvidersSha256,
 		EvaluatorImageDigest: job.EvaluatorImageDigest, QualificationSha256: host.QualificationSha256, ConfigLocalSha256: settings.EvaluationPolicy.ConfigLocalSha256, VaultLocalSha256: settings.EvaluationPolicy.VaultLocalSha256,
 		PolicyApprovalSha256: policy.ApprovalSha256, QualificationJobId: job.JobId.String(), QualificationStartedAt: job.StartedAt.UTC(), QualificationDeadlineAt: job.ExecutionDeadline.UTC(),
 		Noop: true, Passed: true, Replicates: 9, ScreenKind: policy.EquivalencePolicy.ScreenKind, MaximumRawScoreRelativeDifference: policy.EquivalencePolicy.MaximumRawScoreRelativeDifference,
 		ConfidenceLevel: 0.95, StatisticalMethod: "two-sided-welch-t-run-level", StatisticalEquivalenceProven: false,
 		ArchiveManifestSha256: hex.EncodeToString(manifestDigest[:]), CreatedAt: server.NowUtc().Truncate(time.Microsecond)}
+	if recovery := settings.executorQualificationRecovery; recovery != nil {
+		receipt.RecoverySha256 = recovery.Sha256
+	}
 	for _, name := range competitionNoopMetricNames(settings) {
 		screen, err := compareCompetitionHostMetric(name, baselineValues[name], candidateValues[name])
 		if err != nil {
@@ -349,16 +379,52 @@ func competitionExecutorReceiptBytes(receipt *competitionExecutorEquivalenceRece
 
 // Existing receipts cannot be relabeled as evidence for a later seed or policy.
 func validateCompetitionExecutorReceipt(settings *Settings, round *roundRecord, baseline *roundBaselineRecord, host CompetitionExecutorHostPolicy, receipt *competitionExecutorEquivalenceReceipt) error {
-	if receipt == nil || receipt.Schema != 1 || receipt.Kind != "competition-executor-noop-admission/v1" || receipt.RoundId != round.RoundId.String() || receipt.HostId != host.HostId ||
+	return validateCompetitionExecutorReceiptWithException(settings, round, baseline, host, receipt, "")
+}
+
+// An explicit exact-document exception retains the failed throughput judgement;
+// all identities, samples, recomputed statistics and other screens stay strict.
+func validateCompetitionExecutorReceiptWithException(settings *Settings, round *roundRecord, baseline *roundBaselineRecord, host CompetitionExecutorHostPolicy, receipt *competitionExecutorEquivalenceReceipt, exceptionDocumentSha256 string) error {
+	exception := exceptionDocumentSha256 != ""
+	if exception && (receipt == nil || receipt.Passed || receipt.Retention == nil || !sha256Pattern.MatchString(exceptionDocumentSha256) || receipt.Retention.Sha256 != exceptionDocumentSha256) {
+		return errors.New("admission exception requires its exact retained failed document")
+	}
+	expectedJobId := competitionExecutorQualificationJobId(round.RoundId, host.HostId, settings.DistributedEvaluationPolicy.ApprovalSha256)
+	expectedRecovery := ""
+	if recovery := settings.executorQualificationRecovery; recovery != nil {
+		_, digest, err := competitionExecutorQualificationRecoveryBytes(recovery.Authorization)
+		if err != nil || digest != recovery.Sha256 || validateCompetitionExecutorQualificationRecovery(settings, round, recovery.Authorization) != nil || recovery.Authorization.HostId != host.HostId || recovery.Authorization.BaselineSha256 != baseline.Sha256 {
+			return errors.New("host receipt has invalid replacement authority")
+		}
+		expectedJobId, expectedRecovery = recovery.Authorization.ReplacementJobId, recovery.Sha256
+	}
+	goofeException := exception && isEpochThreeGoofeAdmissionReceipt(receipt)
+	if receipt != nil && receipt.QualificationSha256 != host.QualificationSha256 {
+		return errors.New("retained host admission receipt has a different host qualification identity")
+	}
+	if receipt != nil && receipt.QualificationJobId != expectedJobId.String() {
+		return errors.New("retained host admission receipt has a different qualification job identity")
+	}
+	if receipt == nil || receipt.Schema != 1 || receipt.Kind != "competition-executor-noop-admission/v1" || receipt.RoundId != round.RoundId.String() || receipt.HostId != host.HostId {
+		return errors.New("retained host admission receipt has a different scope")
+	}
+	if receipt.RecoverySha256 != expectedRecovery ||
+		receipt.ControlAmendmentSha256 != competitionExecutorControlAmendmentSha256(settings) ||
 		receipt.BaselineSha256 != baseline.Sha256 || receipt.SourceLockSha256 != settings.AutomationPolicy.SourceLockSha256 || receipt.ProvidersSha256 != round.ProvidersSha256 ||
-		receipt.EvaluatorImageDigest != settings.EvaluatorImageDigest || receipt.QualificationSha256 != host.QualificationSha256 || receipt.ConfigLocalSha256 != settings.EvaluationPolicy.ConfigLocalSha256 || receipt.VaultLocalSha256 != settings.EvaluationPolicy.VaultLocalSha256 ||
-		receipt.PolicyApprovalSha256 != settings.DistributedEvaluationPolicy.ApprovalSha256 || !receipt.Noop || !receipt.Passed || receipt.Replicates != 9 || receipt.StatisticalEquivalenceProven ||
-		receipt.ScreenKind != "operational-admission/v1" || receipt.MaximumRawScoreRelativeDifference != 0.05 || receipt.RawScoreRelativeDifference < 0 || receipt.RawScoreRelativeDifference > 0.05 || math.IsNaN(receipt.RawScoreRelativeDifference) || math.IsInf(receipt.RawScoreRelativeDifference, 0) || receipt.ConfidenceLevel != 0.95 ||
-		receipt.StatisticalMethod != "two-sided-welch-t-run-level" || !sha256Pattern.MatchString(receipt.ArchiveManifestSha256) || receipt.CreatedAt.After(receipt.QualificationDeadlineAt) || len(receipt.Metrics) != len(competitionNoopMetricNames(settings)) || !reflect.DeepEqual(receipt.WorkCoveragePolicy, settings.EvaluationPolicy.WorkCoveragePolicy) ||
-		receipt.QualificationJobId != competitionExecutorQualificationJobId(round.RoundId, host.HostId, settings.DistributedEvaluationPolicy.ApprovalSha256).String() || receipt.QualificationStartedAt.IsZero() ||
+		receipt.EvaluatorImageDigest != settings.EvaluatorImageDigest || receipt.ConfigLocalSha256 != settings.EvaluationPolicy.ConfigLocalSha256 || receipt.VaultLocalSha256 != settings.EvaluationPolicy.VaultLocalSha256 ||
+		receipt.PolicyApprovalSha256 != settings.DistributedEvaluationPolicy.ApprovalSha256 {
+		return errors.New("retained host admission receipt has different frozen inputs or authority")
+	}
+	if !receipt.Noop || (!receipt.Passed && !exception) || receipt.Replicates != 9 || receipt.StatisticalEquivalenceProven ||
+		receipt.ScreenKind != "operational-admission/v1" || receipt.MaximumRawScoreRelativeDifference != 0.05 || receipt.RawScoreRelativeDifference < 0 || (receipt.RawScoreRelativeDifference > 0.05 && (!goofeException || receipt.RawScoreRelativeDifference > 0.053)) || math.IsNaN(receipt.RawScoreRelativeDifference) || math.IsInf(receipt.RawScoreRelativeDifference, 0) || receipt.ConfidenceLevel != 0.95 ||
+		receipt.StatisticalMethod != "two-sided-welch-t-run-level" || len(receipt.Metrics) != len(competitionNoopMetricNames(settings)) || !reflect.DeepEqual(receipt.WorkCoveragePolicy, settings.EvaluationPolicy.WorkCoveragePolicy) {
+		return errors.New("retained host admission receipt has an invalid statistical screen")
+	}
+	if !sha256Pattern.MatchString(receipt.ArchiveManifestSha256) || receipt.CreatedAt.After(receipt.QualificationDeadlineAt) ||
+		receipt.QualificationStartedAt.IsZero() ||
 		!receipt.QualificationDeadlineAt.Equal(receipt.QualificationStartedAt.Add(3*time.Hour)) || receipt.CreatedAt.Before(receipt.QualificationStartedAt) ||
 		receipt.Retention == nil || receipt.Retention.Mode != "COMPLIANCE" || receipt.Retention.RetainUntil.Before(settings.RetainUntil) {
-		return errors.New("retained host admission receipt does not match the frozen round")
+		return errors.New("retained host admission receipt has an invalid evidence window or retention")
 	}
 	content, err := competitionExecutorReceiptBytes(receipt)
 	if err != nil {
@@ -395,6 +461,7 @@ func validateCompetitionExecutorReceipt(settings *Settings, round *roundRecord, 
 		}
 	}
 	seen := map[string]bool{}
+	excepted := false
 	for _, metric := range receipt.Metrics {
 		values, present := baselineValues[metric.Metric]
 		if !present || seen[metric.Metric] || len(metric.BaselineValues) != len(values) {
@@ -407,9 +474,12 @@ func validateCompetitionExecutorReceipt(settings *Settings, round *roundRecord, 
 			}
 		}
 		expected, err := compareCompetitionHostMetric(metric.Metric, metric.BaselineValues, metric.CandidateValues)
-		if err != nil || expected.SignificantShift {
+		allowShift := exception && (metric.Metric == "throughput_p50_bytes_per_s" ||
+			(goofeException && (metric.Metric == "throughput_p95_bytes_per_s" || metric.Metric == "ttfb_p50_ms")))
+		if err != nil || (expected.SignificantShift && !allowShift) {
 			return errors.New("host admission contains a significant or unavailable metric shift")
 		}
+		excepted = excepted || expected.SignificantShift
 		expected.BaselineWithinRunSe = baselineWithinSe[metric.Metric]
 		expected.CandidateWithinRunSe = metric.CandidateWithinRunSe
 		if len(expected.BaselineWithinRunSe) != len(metric.BaselineWithinRunSe) || len(expected.BaselineWithinRunSe) != len(metric.CandidateWithinRunSe) {
@@ -421,6 +491,12 @@ func validateCompetitionExecutorReceipt(settings *Settings, round *roundRecord, 
 				return errors.New("host admission changed within-run uncertainty records")
 			}
 		}
+		// math.Exp dispatches on CPU FMA support even within the same Go
+		// amd64 binary. Only bounded p-value roundoff may differ; the original
+		// canonical receipt and all recomputed admission decisions stay exact.
+		if competitionHostProbabilityRoundoffMatches(expected.TwoSidedPValue, metric.TwoSidedPValue) {
+			expected.TwoSidedPValue = metric.TwoSidedPValue
+		}
 		expectedBytes, expectedErr := json.Marshal(expected)
 		actualBytes, actualErr := json.Marshal(metric)
 		if expectedErr != nil || actualErr != nil || !bytes.Equal(expectedBytes, actualBytes) {
@@ -429,6 +505,9 @@ func validateCompetitionExecutorReceipt(settings *Settings, round *roundRecord, 
 		if metric.Metric == "raw_score" && (expected.BaselineMean <= 0 || receipt.RawScoreRelativeDifference != math.Abs(expected.Difference)/expected.BaselineMean) {
 			return errors.New("host admission changed its raw-score five-percent screen")
 		}
+	}
+	if exception && !excepted {
+		return errors.New("admission exception requires the declared failed throughput screen")
 	}
 	return nil
 }

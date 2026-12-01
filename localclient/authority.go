@@ -20,40 +20,86 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// One hosted parent owns its derived clients and notification publisher.
-// Credential state is locked only for a scalar copy; database/controller calls
-// run outside that lock. Close follows the hosted device's completed join.
+// One hosted parent owns its derived clients. Its contract origin
+// notifications are its owner's shared instance when the owner passes one
+// (AuthoritySettings), which the authority borrows and never closes, and
+// otherwise its own, which it closes with itself. Credential state is locked
+// only for a scalar copy; database/controller calls run outside that lock.
+// Close follows the hosted device's completed join.
 type Authority struct {
-	networkId     server.Id
-	userId        server.Id
-	clientId      server.Id
-	deviceId      server.Id
+	networkId server.Id
+	userId    server.Id
+	clientId  server.Id
+	deviceId  server.Id
+	// the parent credential's pro claim: whether its network had Pro when the
+	// credential was minted
+	pro           bool
 	apiUrl        string
 	stateLock     sync.Mutex
 	parentJwt     string
 	notifications *model.ContractOriginNotifications
-	cancel        context.CancelFunc
-	closeOnce     sync.Once
-	closed        atomic.Bool
+	// whether notifications were built for this authority alone, so Close
+	// closes them; a borrowed owner's instance outlives every authority
+	ownsNotifications bool
+	// cancels the context of owned notifications; a no-op for borrowed ones
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	closed    atomic.Bool
 	// the hosting process's appearance counter, nil when it has none; the
 	// process owns and closes it
 	appearances *model.ProviderAppearances
 	// the owner's concurrent registration bound; nil admits everything
 	mintAdmission *MintAdmission
+	// Whether the device can route a new flow (SetRoutable); unset reads as
+	// routable, which takes no reserved registration.
+	routable atomic.Pointer[func() bool]
+	// the reserved registrations left to this device (MintAdmission)
+	reservedMints atomic.Int64
 	// the owner's concurrent contract creation bound; nil admits everything
 	contractAdmission *ContractAdmission
+	// The exit class every discovery through this authority requires
+	// (SetExitClass); unset or empty requires none.
+	exitClass atomic.Pointer[string]
 
 	// Nil in production. Tests hold an admitted contract creation here, with
 	// its slot taken, before its credential is read.
 	afterContractAdmissionForTest func()
 }
 
-// Owner-supplied bounds. The owner constructs them once and shares them with
-// every authority it creates, and closes the contract creation bound once
-// those authorities have stopped; nil keeps the unbounded legacy behavior.
+// SetExitClass makes every find-providers2 request through this authority
+// require exitClass (model.FindProviders2Args.ExitClass), whatever the
+// request carries: a residential-locked hosted proxy's device sets it at
+// construction (model.ProxyDeviceConfig.ExitClass), before it discovers, so
+// none of its windows, named redials or modern confirmations can reach an
+// exit outside the class. Empty requires none.
+func (self *Authority) SetExitClass(exitClass string) {
+	self.exitClass.Store(&exitClass)
+}
+
+// The request with this authority's exit class, which a request cannot
+// remove or change.
+func (self *Authority) withExitClass(args *model.FindProviders2Args) {
+	if exitClass := self.exitClass.Load(); exitClass != nil && *exitClass != "" {
+		args.ExitClass = *exitClass
+	}
+}
+
+// Owner-supplied bounds and shared services. The owner constructs them once
+// and shares them with every authority it creates, and closes the contract
+// creation bound and the notifications once those authorities have stopped;
+// nil keeps the unbounded legacy behavior.
 type AuthoritySettings struct {
 	MintAdmission     *MintAdmission
 	ContractAdmission *ContractAdmission
+	// The owner's contract origin notifications, shared by all of its
+	// authorities instead of one instance (16 bucket and 2 publisher
+	// goroutines and a publish queue) per authority. Watches and route
+	// refusals are keyed by the (source, destination) pair, never by
+	// authority: a watch is registered and closed by its own request, and a
+	// refusal recorded through one authority is the right answer for an
+	// identical request through another. Nil builds one per authority, which
+	// the authority closes with itself.
+	ContractOriginNotifications *model.ContractOriginNotifications
 }
 
 // Signature, audience, current client and credential rotation are checked now
@@ -80,15 +126,79 @@ func NewWithSettings(ctx context.Context, token, apiUrl string, settings *Author
 		if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.Scheme != "http" && base.Scheme != "https" {
 			return nil, errors.New("local API origin is invalid")
 		}
-		publisherCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		return &Authority{networkId: claims.NetworkId, userId: claims.UserId, clientId: *claims.ClientId, deviceId: *claims.DeviceId, apiUrl: strings.TrimRight(apiUrl, "/"), parentJwt: token,
-			notifications: model.NewContractOriginNotifications(publisherCtx, model.DefaultContractOriginNotificationSettings()), appearances: model.GetProviderAppearances(ctx), mintAdmission: settings.MintAdmission, contractAdmission: settings.ContractAdmission, cancel: cancel}, nil
+		return newAuthority(ctx, claims, token, apiUrl, settings), nil
 	}, func(err error) (*Authority, error) { return nil, err })
 }
 
-// Must be called only after the hosted device has joined every control owner.
+// Builds a validated parent's authority: claims carries its client and device
+// ids, and settings is non-nil. Without the owner's shared notifications in
+// settings, the authority builds its own and owns them.
+func newAuthority(ctx context.Context, claims *session.ByJwt, token string, apiUrl string, settings *AuthoritySettings) *Authority {
+	notifications := settings.ContractOriginNotifications
+	ownsNotifications := notifications == nil
+	cancel := context.CancelFunc(func() {})
+	if ownsNotifications {
+		var publisherCtx context.Context
+		publisherCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+		notifications = model.NewContractOriginNotifications(publisherCtx, model.DefaultContractOriginNotificationSettings())
+	}
+	authority := &Authority{
+		networkId:         claims.NetworkId,
+		userId:            claims.UserId,
+		clientId:          *claims.ClientId,
+		deviceId:          *claims.DeviceId,
+		pro:               claims.Pro,
+		apiUrl:            strings.TrimRight(apiUrl, "/"),
+		parentJwt:         token,
+		notifications:     notifications,
+		ownsNotifications: ownsNotifications,
+		cancel:            cancel,
+		appearances:       model.GetProviderAppearances(ctx),
+		mintAdmission:     settings.MintAdmission,
+		contractAdmission: settings.ContractAdmission,
+	}
+	authority.reservedMints.Store(settings.MintAdmission.reservedCountPerDevice(claims.Pro))
+	return authority
+}
+
+// Whether the parent credential's network had Pro when the credential was
+// minted: its pro claim. A hosted device reads its plan from it once, at
+// construction. A hosted session is reused for up to two hours
+// (proxy hosted_session_reuse.go), so a plan change reaches the next device
+// built on a newly minted session.
+func (self *Authority) Pro() bool {
+	return self.pro
+}
+
+// Sets how the authority learns whether its device can route a new flow. While
+// it cannot, the device's registrations may take the owner's reserved slots
+// (MintAdmission). Set it before the device's windows start; the probe runs
+// only when the shared slots are full, outside every admission lock.
+func (self *Authority) SetRoutable(routable func() bool) {
+	if routable == nil {
+		self.routable.Store(nil)
+		return
+	}
+	self.routable.Store(&routable)
+}
+
+// Whether the device reported that it cannot route a new flow.
+func (self *Authority) noRoute() bool {
+	routable := self.routable.Load()
+	return routable != nil && !(*routable)()
+}
+
+// Must be called only after the hosted device has joined every control owner,
+// so none of its requests still holds a watch. The owner's shared
+// notifications stay open for its other authorities; only owned ones close.
 func (self *Authority) Close() {
-	self.closeOnce.Do(func() { self.closed.Store(true); self.cancel(); self.notifications.Close() })
+	self.closeOnce.Do(func() {
+		self.closed.Store(true)
+		self.cancel()
+		if self.ownsNotifications {
+			self.notifications.Close()
+		}
+	})
 }
 
 func (self *Authority) token() string {
@@ -193,11 +303,13 @@ func (self *Authority) AuthNetworkClient(ctx context.Context, args *connect.Auth
 		if self.closed.Load() {
 			return nil, context.Canceled
 		}
-		// refused before any credential or database read
-		if !self.mintAdmission.tryAcquire() {
-			return nil, mintAdmissionRefusedError()
+		// waits for a slot, and is refused, before any credential or database
+		// read
+		lane, err := self.mintAdmission.acquire(ctx, self.noRoute, &self.reservedMints)
+		if err != nil {
+			return nil, err
 		}
-		defer self.mintAdmission.release()
+		defer self.mintAdmission.release(lane)
 		claims, err := self.parseClaimsPreflight(ctx, self.token(), true)
 		if err != nil {
 			return nil, err
@@ -317,6 +429,7 @@ func (self *Authority) FindProviders2(ctx context.Context, token string, args *c
 		if err != nil {
 			return nil, err
 		}
+		self.withExitClass(request)
 		result, err := model.FindProviders2(request, s)
 		if err != nil {
 			return nil, err
@@ -434,6 +547,7 @@ func (self *Authority) Post(ctx context.Context, requestUrl string, body []byte,
 		case "/network/find-providers2":
 			var args model.FindProviders2Args
 			if err = json.Unmarshal(body, &args); err == nil {
+				self.withExitClass(&args)
 				result, err = model.FindProviders2(&args, s)
 			}
 		case "/network/find-provider-locations":

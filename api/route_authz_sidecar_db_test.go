@@ -486,7 +486,7 @@ func TestStrictExpBearerCannotPayOnAuthClient(t *testing.T) {
 		proof := bearer.proof()
 		w := self.serveEdited(http.MethodPost, "/network/auth-client", bearer.authorization(), map[string]any{"source_client_id": bearer.clientId, "description": "child"}, func(r *http.Request) {
 			proof(r)
-			r.Header.Set(controller.X402PaymentHeader, "c2lnbmVkLXBheW1lbnQ=")
+			r.Header.Set(controller.X402V1PaymentHeader, "c2lnbmVkLXBheW1lbnQ=")
 		})
 		if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != router.StrictExpCredentialRefusedMessage {
 			t.Fatalf("status = %d body = %q, want the sidecar refusal", w.Code, w.Body.String())

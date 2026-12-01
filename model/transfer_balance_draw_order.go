@@ -12,8 +12,9 @@ import (
 // sidecar billing makes: evs's bytes at a usage batch's apply (QUOTA-M2-05), which have no reservation,
 // leases (QUOTA-M2-07) and relayed reservations at CreateContract (QUOTA-M2-08). The order is
 // escrowDrawLess's (escrow_draw_order.go), the one order of a payer's balances: lexicographic on
-// (credit, end time, start time, balance id), false first, so a team_credit line pays only after every
-// other in-window balance. credit is the flag every loader selects, never the equality spelling, which
+// (credit, funds first, end time, start time, balance id), credit false first and funds first true
+// first (main's funding order, transfer_balance_funding_order.go), so a team_credit line pays only
+// after every other in-window balance. credit is the flag every loader selects, never the equality spelling, which
 // would sort older balances' NULL grant_kind after the line. These draws are sidecar billing's own and
 // read the flag whether or not escrow's sites follow the escrow_draw_order gate: until Team checkout
 // writes the first team_credit balance (QUOTA-M6-02, after the gate is on) the flag is false on every
@@ -31,6 +32,8 @@ type DrawOrderBalance struct {
 	EndTime   time.Time
 	// A team_credit line, drawn after every other balance.
 	Credit bool
+	// A paid Pro grant, which funds before the payer's other grants (transfer_balance_funding_order.go).
+	FundsFirst bool
 	// balance_byte_count: the grant less every debit applied. It may read below zero.
 	BalanceByteCount int64
 	// Debits journaled against the balance and not yet applied, in service_debit_journal and
@@ -43,8 +46,8 @@ func (self *DrawOrderBalance) RoomByteCount() int64 {
 	return max(0, self.BalanceByteCount-self.PendingByteCount)
 }
 
-// The draw order as a comparison: escrowDrawLess's keys, the credit line last, then by end time,
-// start time and balance id.
+// The draw order as a comparison: escrowDrawLess's keys, the credit line last, the paid Pro grants
+// first, then by end time, start time and balance id.
 func compareDrawOrderBalances(a *DrawOrderBalance, b *DrawOrderBalance) int {
 	return compareEscrowDrawKeys(a.drawKey(), b.drawKey())
 }
@@ -96,6 +99,7 @@ func loadDrawOrderBalancesWithQuery(ctx context.Context, query server.PgCanQuery
 				balance.start_time,
 				balance.end_time,
 				(balance.grant_kind IS NOT DISTINCT FROM 'team_credit'),
+				`+transferBalanceFundsFirstSqlOf("balance")+`,
 				balance.balance_byte_count,
 				`+servicePending+` + COALESCE((
 					SELECT SUM(transfer.debit_byte_count)
@@ -109,6 +113,7 @@ func loadDrawOrderBalancesWithQuery(ctx context.Context, query server.PgCanQuery
 				$2 < balance.end_time
 			ORDER BY
 				(balance.grant_kind IS NOT DISTINCT FROM 'team_credit'),
+				`+transferBalanceFundsFirstSqlOf("balance")+` DESC,
 				balance.end_time,
 				balance.start_time,
 				balance.balance_id
@@ -126,6 +131,7 @@ func loadDrawOrderBalancesWithQuery(ctx context.Context, query server.PgCanQuery
 				&balance.StartTime,
 				&balance.EndTime,
 				&balance.Credit,
+				&balance.FundsFirst,
 				&balance.BalanceByteCount,
 				&balance.PendingByteCount,
 			))

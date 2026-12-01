@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,9 +31,13 @@ func privateRegistrationRedis(t *testing.T) server.RedisClient {
 	if authority == "" {
 		t.Skip("requires the private resident-registration Redis runner")
 	}
-	host, _, err := net.SplitHostPort(authority)
+	host, portText, err := net.SplitHostPort(authority)
 	if err != nil || host != "127.0.0.1" || os.Getenv("WARP_ENV") != "local" {
 		t.Fatal("private Redis must have an exact local loopback endpoint")
+	}
+	// a production data tunnel forwards 6379-6427 to loopback
+	if port, err := strconv.ParseUint(portText, 10, 16); err != nil || server.Testing_LoopbackTunnelPort(uint16(port)) {
+		t.Fatalf("private Redis %s is on a production data tunnel port; use a disposable Redis on another port", authority)
 	}
 	server.RedisReset()
 	popVault := server.Vault.PushSimpleResource("redis.yml", []byte(fmt.Sprintf("authority: %q\npassword: \"\"\ndb: 0\ncluster: false\n", authority)))
@@ -134,7 +139,7 @@ func TestPrivateResidentRegistrationForwardCancellationAtLookupJoins(t *testing.
 			for _, body := range []string{"pending-at-cancel", "queued-at-cancel"} {
 				message := clientconnect.MessagePoolCopy([]byte(body))
 				witnesses = append(witnesses, retainResidentPoolWitness(message))
-				f.send <- message
+				f.send.sendForTest(message)
 			}
 			var releaseOnce sync.Once
 			release := func() { releaseOnce.Do(func() { close(barrier.release) }) }
@@ -291,7 +296,7 @@ func TestPrivateResidentRegistrationForwardReadsMustNotRenewOrphan(t *testing.T)
 	f := NewResidentForward(context.Background(), &Exchange{settings: s}, n.ClientId)
 	message := clientconnect.MessagePoolCopy([]byte("one pending payload after owner retirement"))
 	witness := retainResidentPoolWitness(message)
-	f.send <- message
+	f.send.sendForTest(message)
 	started := time.Now()
 	runDone, idleDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(runDone); privateRunResidentForward(t, f) }()
@@ -434,7 +439,7 @@ func TestPrivateResidentRegistrationForwardReplacementDeliversPendingFIFO(t *tes
 		message := clientconnect.MessagePoolCopy(body)
 		bodies = append(bodies, body)
 		witnesses = append(witnesses, retainResidentPoolWitness(message))
-		f.send <- message
+		f.send.sendForTest(message)
 	}
 	privateWait(t, time.Second, func() bool { return refused.Load() >= 2 }, "handoff did not start at refused old owner")
 	replacement := *n

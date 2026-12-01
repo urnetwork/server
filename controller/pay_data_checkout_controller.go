@@ -49,7 +49,7 @@ const (
 )
 
 type PayDataCheckoutArgs struct {
-	// "data_1tib" or "data_10tib"
+	// a pack pro.yml sells by card: "data_1tib" or "data_10tib"
 	ItemId string `json:"item_id"`
 	// "stripe"; empty means stripe
 	Provider string `json:"provider"`
@@ -204,20 +204,39 @@ func PayDataCheckout(
 		), nil
 	}
 
+	// a checkout made without signing in buys for no network of the buyer's:
+	// an address that a burst of declined cards held starts none, and it
+	// spends the address's daily card purchase starts
+	// (subscription_stripe_purchase_limit.go). The network it names only
+	// receives the data, so it is never held.
+	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryPayData, nil, false)
+	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
+		return payDataCheckoutError(refusal.Code, refusal.Message), nil
+	}
+
 	networkNameArg := strings.TrimSpace(args.NetworkName)
 	if networkNameArg != "" {
 		networkId, storedName := model.FindNetworkByName(clientSession.Ctx, networkNameArg)
 		if networkId == nil {
 			return payDataCheckoutError(PurchaseErrorCodeNetworkNotFound, fmt.Sprintf("No network named %s", networkNameArg)), nil
 		}
+		if refuseGuestDestination(clientSession.Ctx, *networkId) {
+			return payDataCheckoutError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestNetworkMessage), nil
+		}
 		target.NetworkId = networkId
 		target.NetworkName = storedName
 	}
 
-	checkoutUrl, errCode, errMessage := payDataStripeCheckout(target)
+	if refusal := purchaseStart.budgetRefusal(clientSession.Ctx, stripePurchaseStartSettingsFunc()); refusal != nil {
+		return payDataCheckoutError(refusal.Code, refusal.Message), nil
+	}
+
+	checkoutUrl, checkoutSessionId, errCode, errMessage := payDataStripeCheckout(target)
 	if errMessage != "" {
 		return payDataCheckoutError(errCode, errMessage), nil
 	}
+	// for a burst of the session's declined cards to find
+	purchaseStart.recordOrigin(clientSession.Ctx, checkoutSessionId)
 
 	glog.Infof(
 		"[paydata]%s checkout started for %s (network %v)\n",
@@ -236,9 +255,11 @@ func PayDataCheckout(
 // refusal is its `PurchaseErrorCode*` and its message.
 func payDataValidate(args *PayDataCheckoutArgs) (target payDataTarget, provider string, errCode string, errMessage string) {
 	itemId := strings.TrimSpace(args.ItemId)
-	byteCount, ok := stripeDataPackByteCount(itemId)
-	if !ok {
-		return target, "", PurchaseErrorCodeInvalidRequest, "Unknown item."
+	// a card checkout: a pack pro.yml does not sell by card is refused here,
+	// with where it is sold
+	byteCount, errCode, errMessage := stripeDataPackByteCount(itemId)
+	if errMessage != "" {
+		return target, "", errCode, errMessage
 	}
 
 	provider = strings.ToLower(strings.TrimSpace(args.Provider))
@@ -340,19 +361,19 @@ func payDataStripeSessionParams(
 	return params
 }
 
-// payDataStripeCheckout creates the hosted checkout and returns its url, or a
-// refusal: its `PurchaseErrorCode*` and its message.
-func payDataStripeCheckout(target payDataTarget) (checkoutUrl string, errCode string, errMessage string) {
+// payDataStripeCheckout creates the hosted checkout and returns its url and
+// session id, or a refusal: its `PurchaseErrorCode*` and its message.
+func payDataStripeCheckout(target payDataTarget) (checkoutUrl string, checkoutSessionId string, errCode string, errMessage string) {
 	urls := stripeCheckoutUrls()
 	if urls.SuccessUrl == "" || urls.CancelUrl == "" {
 		// refuse rather than hand a customer to Stripe with no way back
 		glog.Errorf("[paydata]stripe checkout urls are not configured\n")
-		return "", PurchaseErrorCodeCheckoutUnavailable, "Checkout is not configured."
+		return "", "", PurchaseErrorCodeCheckoutUnavailable, "Checkout is not configured."
 	}
 
 	lineItems, errCode, errMessage := stripeDataPackLineItems(target.ItemId)
 	if errMessage != "" {
-		return "", errCode, errMessage
+		return "", "", errCode, errMessage
 	}
 
 	params := payDataStripeSessionParams(target, urls, lineItems)
@@ -361,11 +382,11 @@ func payDataStripeCheckout(target payDataTarget) (checkoutUrl string, errCode st
 	checkoutSession, err := stripecheckout.New(params)
 	if err != nil {
 		glog.Errorf("[paydata]could not create stripe checkout session for %s: %s\n", target.ItemId, err)
-		return "", PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."
+		return "", "", PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."
 	}
 	if checkoutSession.URL == "" {
 		glog.Errorf("[paydata]stripe checkout session %s has no url\n", checkoutSession.ID)
-		return "", PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."
+		return "", "", PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."
 	}
-	return checkoutSession.URL, "", ""
+	return checkoutSession.URL, checkoutSession.ID, "", ""
 }

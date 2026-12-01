@@ -28,6 +28,10 @@ type RunOptions struct {
 	// Optional exact host/block diagnostic scope. Empty reads the optional
 	// startup Config resource; "disabled" explicitly installs no socket.
 	PrivateHeapProfileTarget string
+	// Serves pprof on a loopback port for the run (pprof_listener.go), unless
+	// CONNECT_PPROF turns it off. The connect command sets it; a process
+	// composing several runners and the tests leave it off.
+	LoopbackPprof bool
 	// Optional owners for a process composing multiple service runners.
 	WarpStatus       *router.WarpStatusState
 	StartStatsPusher func(context.Context) func()
@@ -66,9 +70,9 @@ func exchangeSettingsForRun(options RunOptions) *ExchangeSettings {
 	// `localForward` (LocalForwardDefault keeps them off until it names a
 	// block).
 	settings.EnableLocalForward = true
-	// The same for recycles of the stuck providers the api reports
-	// (client_recycle.go): StuckProviderRecycleDefault keeps them off until
-	// the control names a block, and alt's exchange keeps the ceiling off.
+	// The connect service recycles the stuck providers the api reports
+	// (client_recycle.go) on every block, with no runtime control; alt's
+	// exchange keeps the ceiling off.
 	settings.EnableStuckProviderRecycle = true
 	// §6.8's resident publishers, behind sidecar.yml's push switch as it reads
 	// now: only then does the exchange subscribe every client's {scp_<C>}n,
@@ -76,6 +80,9 @@ func exchangeSettingsForRun(options RunOptions) *ExchangeSettings {
 	// every pattern. A switch turned on applies at the next start; one turned
 	// off stops new publishers at the file's reread (sidecar_publisher.go).
 	settings.EnableSidecarPush = server.CurrentSidecarConfig().Push()
+	// The formats of the records it writes, from connect.yml: gob until the
+	// owner's config release turns each on (CPUOPT7.md §12).
+	settings.ExchangeRecordFormatSettings = *exchangeRecordFormatSettingsFromConfig()
 	if options.MemoryOwnerLedger {
 		settings.MemoryOwnerLedger = &connectcore.TransferMemoryOwnerLedger{}
 		settings.payloadOwnerLedger = &residentPayloadLedger{}
@@ -163,7 +170,35 @@ func runWithDnsEdge(
 	if err := validateRunListenIPv4(options, listenIPv4); err != nil {
 		return err
 	}
+	// the lb_alt front (LBALT-IMPL.md §2.8): its route file and every
+	// certificate load before /status first answers, and a failure fails the
+	// start. Without WARP_LBALT_ROUTE_FILE it is nil and nothing changes.
+	publicFront, frontErr := newFrontServerFromEnv()
+	if frontErr != nil {
+		return fmt.Errorf("load the lb_alt front: %w", frontErr)
+	}
 	ConfigureMessagePools()
+	settings := exchangeSettingsForRun(options)
+	// counts the process's runtime timer changes by site and horizon
+	// (timer_census.go, CPUOPT7 §11) for its whole life, as the pprof
+	// listener below profiles it
+	stopTimerCensus, timerCensusErr := startTimerCensus(&settings.TimerCensus)
+	if timerCensusErr != nil {
+		// Optional diagnostics must not gate serving.
+		glog.Errorf("[connect]timer census unavailable (%s); continuing primary startup\n", timerCensusErr)
+	} else {
+		defer stopTimerCensus()
+	}
+	if options.LoopbackPprof {
+		// up before readiness, so a stuck start can be profiled, and closed
+		// last, after the drain
+		pprofListener, err := newPprofListenerFromEnv(defaultPprofListenerSettings(), prometheus.DefaultRegisterer)
+		if err != nil {
+			// Optional diagnostics must not gate serving.
+			glog.Errorf("[connect]loopback pprof unavailable (%s); continuing primary startup\n", err)
+		}
+		defer pprofListener.Close()
+	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -172,15 +207,13 @@ func runWithDnsEdge(
 	stopStartup := context.AfterFunc(ctx, cancel)
 	defer stopStartup()
 	routes := []*router.Route{}
-	statusHandler := options.WarpStatus.Handler
+	statusHandler := frontStatusHandler(publicFront, options.WarpStatus)
 	var exchange *Exchange
 	// §12.6's edge role (owner decision 808), built before the exchange so its dns listeners hand dnsedge the
 	// zone's queries from their first datagram; connect's readiness never waits on it serving
 	var dnsEdge *connectDnsEdge
-	var settings *ExchangeSettings
 	startErr := readiness(runCtx)
 	if startErr == nil {
-		settings = exchangeSettingsForRun(options)
 		dnsEdge, startErr = startDnsEdge(runCtx, &settings.ConnectHandlerSettings)
 		if startErr != nil {
 			// a dnsedge that cannot start refuses the block's start, so a deploy reverts (§12.6)
@@ -224,9 +257,9 @@ func runWithDnsEdge(
 			return fmt.Errorf("initialize Connect ingress: %w", err)
 		}
 		statusHandler = connectStatusWithDnsEdge(dnsEdge, func(w http.ResponseWriter, r *http.Request) {
-			connectRouter.statusWithWarpStatus(w, r, options.WarpStatus)
+			connectRouter.statusWithWarpStatus(w, r, options.WarpStatus, publicFront)
 		})
-		routes = append(routes, router.NewRoute("GET", "/", connectRouter.Connect))
+		routes = append(routes, newConnectRoutes(connectRouter.Connect)...)
 		privateProfile, privateProfileErr := startPrivateHeapProfile(runCtx, options.PrivateHeapProfileTarget, exchange, connectRouter.connectHandler)
 		if privateProfileErr != nil {
 			// Optional diagnostics must not gate serving or expose private paths.
@@ -234,6 +267,14 @@ func runWithDnsEdge(
 		}
 		defer privateProfile.Close()
 		server.Warmup(connectWarmupTargets()...)
+		if publicFront != nil {
+			// every public socket is bound before the private listener below
+			// first answers /status
+			if err := publicFront.startWithRouter(runCtx, connectRouter); err != nil {
+				return fmt.Errorf("start the lb_alt front: %w", err)
+			}
+			defer publicFront.close()
+		}
 		// Only admitted candidates publish a process-identity metrics cohort.
 		flushStats = startStatsPusher(runCtx)
 	}
@@ -241,22 +282,35 @@ func runWithDnsEdge(
 	stopStartup()
 
 	draining := make(chan struct{})
+	drainDone := make(chan struct{})
 	go func() {
+		defer close(drainDone)
 		select {
 		case <-ctx.Done():
-			options.WarpStatus.SetDrainingIfReady()
-			if exchange != nil {
-				exchange.Drain()
-			}
-			// the zone answers until the exchange has drained
-			if dnsEdge != nil {
-				dnsEdge.Drain()
-			}
-			cancel()
+			// D12's order, with the front draining alongside the exchange
+			// while its transports can still send (front_drain.go)
+			drainConnect(options.WarpStatus, publicFront, func() {
+				if exchange != nil {
+					timeout := exchange.settings.DrainAllTimeout
+					if publicFront != nil {
+						if frontTimeout := publicFront.settings.drainDeadlineTimeout(); 0 < frontTimeout {
+							timeout = min(timeout, frontTimeout)
+						}
+					}
+					exchange.drainFor(timeout)
+				}
+				// the zone answers until the exchange has drained
+				if dnsEdge != nil {
+					dnsEdge.Drain()
+				}
+			}, cancel)
 		case <-draining:
 		}
 	}()
-	defer close(draining)
+	defer func() {
+		close(draining)
+		<-drainDone
+	}()
 
 	go server.HandleError(func() {
 		for {

@@ -33,40 +33,115 @@ var ErrStLedgerV2WindowClipped = errors.New("st ledger v2: the cutoff_utc clips 
 // of an active fleet binding at either boundary. The selected wallets'
 // resolutions are retained as v1 retains them, before the rows are recorded.
 func stLedgerV2NewEpochRows(ctx context.Context, epoch uint64) ([]protocol.LedgerUsageRow, error) {
+	rows, _, _, err := stLedgerV2NewAmendedEpochRows(ctx, epoch, model.StExtenderAmendment{}, nil)
+	return rows, err
+}
+
+// An epoch's rows as stLedgerV2NewEpochRows builds them, under the SN25
+// extender amendment (sn WHITEPAPER.md §8.6.2). For an epoch the amendment
+// covers, the rows hold the contracts' hop shares less the ones it pools (a
+// platform endpoint's, and those on a contract's origin network), the pool
+// returned is the epoch's extender pool: Z and its parts, the contracts of
+// declared measurement and test networks left out, and the relay returned is
+// the bytes its extenders relayed (model.GetStEpochExtenderRelay), read in the
+// default slices. For any other epoch the rows are exactly
+// stLedgerV2NewEpochRows's and the pool and relay are nil. pool is the
+// extender pool's configuration, needed only when the amendment covers the
+// epoch. The usage is read in the build's checkpointed slices
+// (stLedgerV2BuildSlicing), so a build cut short resumes, and one the
+// precompute prepared reads only what it has not read.
+func stLedgerV2NewAmendedEpochRows(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
+	return stLedgerV2AmendedEpochRows(ctx, epoch, amendment, pool, true, stLedgerV2BuildSlicing(ctx, epoch), model.DefaultStEpochRelaySettings())
+}
+
+// As stLedgerV2NewAmendedEpochRows, retaining the selected wallets'
+// resolutions only when retain is set: a shadow report reads an epoch without
+// recording anything (st_ledger_v2_extender_shadow.go). slicing cuts the read
+// into short snapshots (model.GetStEpochAmendedUsageInSlices), to the same
+// totals, with checkpoints for a root's build; its zero value reads the epoch
+// in one snapshot. relay walks the
+// epoch's relay bytes with its settings; nil reads none, for a caller that
+// compares rows only.
+func stLedgerV2AmendedEpochRows(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig, retain bool, slicing model.StEpochUsageSlices, relay *model.StEpochRelaySettings) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
+	return stLedgerV2AmendedEpochRowsAt(ctx, epoch, amendment, pool, retain, slicing, relay, StEpoch8LateBindingValidatorReleaseBlock)
+}
+
+// As stLedgerV2AmendedEpochRows, with the epoch 8 late-binding window's
+// provider pool credit (st_late_binding_epoch8.go) cut at the validator
+// release live from releaseBlock: StEpoch8LateBindingValidatorReleaseBlock,
+// or a test's own. On the SN25 mainnet coordinator, epoch 8 is refused while
+// it is unset, before any usage is read, and its rows give a device bound
+// only through the window its usage before the release, not head excluded.
+// Every other epoch and deployment ignores it.
+func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig, retain bool, slicing model.StEpochUsageSlices, relay *model.StEpochRelaySettings, releaseBlock uint64) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
 	cfg, client, err := stRequire()
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	authority, err := client.PayoutEpochAuthority(ctx, epoch)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if authority == nil || authority.Epoch != epoch || authority.PolicyHash != cfg.PolicyHash {
-		return nil, fmt.Errorf("st ledger v2: the payout authority of epoch %d is absent or differs", epoch)
+		return nil, nil, nil, fmt.Errorf("st ledger v2: the payout authority of epoch %d is absent or differs", epoch)
+	}
+	// nil for every epoch but epoch 8 of the SN25 mainnet coordinator, which
+	// refuses here while the validator release block is unset
+	credit, err := stEpoch8LateBindingPoolCreditAt(ctx, cfg, client, epoch, authority, releaseBlock)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	transition, err := server.LoadProviderPayoutEarningPolicy(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if start, _ := transition.SnWindow(authority.StartTime, authority.EndTime); !start.Equal(authority.StartTime) {
-		return nil, fmt.Errorf("%w: epoch %d starts at %s, before %s", ErrStLedgerV2WindowClipped, epoch, authority.StartTime.Format(time.RFC3339), transition.Cutoff.Format(time.RFC3339))
+		return nil, nil, nil, fmt.Errorf("%w: epoch %d starts at %s, before %s", ErrStLedgerV2WindowClipped, epoch, authority.StartTime.Format(time.RFC3339), transition.Cutoff.Format(time.RFC3339))
 	}
-	// the census is canonical: one usage per client, in client id order
-	usages, err := model.GetStEpochProviderUsageAtEpoch(ctx, epoch, authority.StartTime, authority.EndTime)
+	var measurementNetworkIds map[server.Id]bool
+	if amendment.InForce(epoch) {
+		if pool == nil {
+			return nil, nil, nil, fmt.Errorf("st ledger v2: epoch %d is covered by the extender amendment without the extender pool's configuration", epoch)
+		}
+		measurementNetworkIds = stExtenderPoolMeasurementNetworks(ctx, pool)
+	}
+	// the census is canonical: one usage per client, in client id order; with
+	// the credit, the read is cut at the validator release, and before holds
+	// each client's usage up to it
+	var usages, before []*model.StProviderUsage
+	var extenders *model.StEpochExtenderPool
+	if credit != nil {
+		usages, before, extenders, err = model.GetStEpochAmendedUsageSplitInSlices(ctx, epoch, authority.StartTime, authority.EndTime, credit.Split, amendment, measurementNetworkIds, slicing)
+	} else {
+		usages, extenders, err = model.GetStEpochAmendedUsageInSlices(ctx, epoch, authority.StartTime, authority.EndTime, amendment, measurementNetworkIds, slicing)
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
+	// the relay bytes, over the same window, payers and amendment, before
+	// anything is retained
+	var relayed *model.StEpochExtenderRelay
+	if relay != nil && extenders != nil {
+		relayed, err = model.GetStEpochExtenderRelay(ctx, epoch, authority.StartTime, authority.EndTime, amendment, measurementNetworkIds, relay)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	// the rows: the roster's provider universe when one is signed, the
+	// wallets, and the head flags. With retain, the selected wallets'
+	// resolutions are retained, as v1 retains them, before the rows are
+	// recorded.
 	// a signed roster, when one is configured, fixes the provider universe
 	work, workConfigured, err := stLoadProviderWorkAuthority(ctx, cfg, authority)
 	if err == nil {
 		usages, err = stProviderWorkUsages(ctx, work, usages)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	resolutions, err := stLedgerV2Wallets(ctx, cfg, work, workConfigured, authority, usages)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	rows := make([]protocol.LedgerUsageRow, 0, len(usages))
 	clientIds := make([][16]byte, 0, len(usages))
@@ -84,19 +159,28 @@ func stLedgerV2NewEpochRows(ctx context.Context, epoch uint64) ([]protocol.Ledge
 	}
 	excluded, err := stHeadExcludedClients(ctx, cfg, client, epoch, authority.Start.Block, authority.End.Block, clientIds)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	for i := range rows {
-		rows[i].HeadExcluded = excluded[rows[i].ClientID] != nil
+	if credit != nil {
+		if rows, err = stEpoch8LateBindingPoolRows(rows, before, excluded); err != nil {
+			return nil, nil, nil, err
+		}
+	} else {
+		for i := range rows {
+			rows[i].HeadExcluded = excluded[rows[i].ClientID] != nil
+		}
+	}
+	if !retain {
+		return rows, extenders, relayed, nil
 	}
 	retained := make([]*model.StPayoutWalletResolution, 0, len(resolutions))
 	for _, resolution := range resolutions {
 		retained = append(retained, resolution)
 	}
 	if err := model.AddStPayoutWalletResolutionsBatched(ctx, cfg.DeploymentKey(), epoch, cfg.NoId, retained); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	return rows, nil
+	return rows, extenders, relayed, nil
 }
 
 // stLedgerV2Wallets selects each provider's earning wallet as v1 does, in

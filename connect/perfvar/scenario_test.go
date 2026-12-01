@@ -1887,15 +1887,6 @@ func TestPerfvarCellEdgeScenarioDefaults(t *testing.T) {
 		cellEdge1mDown250kUpName:  256 * 1024,
 		cellEdge256kDown64kUpName: 64 * 1024,
 	}
-	// The product MTU bounded by the device link's inner MTU, as for every path
-	// (TestFullTunProductMtu1280Defaults): the 5 Mbit/s link's 1400-byte outer
-	// MTU leaves 1320 bytes inside, room for the product's 1280, while the two
-	// slower links' 1280-byte outer MTU leaves 1200.
-	wantApplicationMtus := map[string]int{
-		cellEdge5mDown1mUpName:    clientconnect.DefaultMtu,
-		cellEdge1mDown250kUpName:  1200,
-		cellEdge256kDown64kUpName: 1200,
-	}
 	if len(scenarios) != 2*len(wantPayloadByteCounts) {
 		t.Fatalf("cell-edge scenario count=%d want=%d", len(scenarios), 2*len(wantPayloadByteCounts))
 	}
@@ -1916,12 +1907,16 @@ func TestPerfvarCellEdgeScenarioDefaults(t *testing.T) {
 				wantPayloadByteCount,
 			)
 		}
-		if wantApplicationMtu := wantApplicationMtus[scenario.Profile.Name]; scenario.ApplicationMtu != wantApplicationMtu {
+		// The application TUN advertises the product packet MTU unless the
+		// profile's own inner MTU is smaller; a smaller path remains bounded.
+		wantApplicationMtu := min(clientconnect.DefaultMtu, scenario.Profile.InnerMtu)
+		if scenario.ApplicationMtu != wantApplicationMtu {
 			t.Errorf(
-				"profile %q application MTU=%d want=%d",
+				"profile %q application MTU=%d want min(product default=%d, inner=%d)",
 				scenario.Profile.Name,
 				scenario.ApplicationMtu,
-				wantApplicationMtu,
+				clientconnect.DefaultMtu,
+				scenario.Profile.InnerMtu,
 			)
 		}
 		directionalRateBitsPerSecond := scenario.Profile.Forward.RateBitsPerSecond

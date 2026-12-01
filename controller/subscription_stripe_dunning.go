@@ -35,10 +35,34 @@
 //     and are not told. A withdrawal reads which addresses an invoice's notices
 //     still wait for, so a member that has left the Team since is withdrawn
 //     too.
-//   - an account with no email (a wallet, seedphrase or phone account), or a
-//     Team none of whose billing members has one, gets no email. The open row
-//     is the in-app past-due notice (SubscriptionBalanceResult.PaymentPastDue)
-//     every app shows, with the same link.
+//   - a personal account with no email (a wallet, seedphrase or phone account)
+//     gets the notices at the email on the failing invoice instead (owner,
+//     2026-11-30): customer_email, which Stripe copies from the customer when
+//     it finalizes the invoice, so the address the payer typed at Stripe
+//     Checkout, read from the invoice the dunning already fetched. It must be
+//     valid as a sign-in email is (model.NormalUserAuth), and the account's
+//     own email always wins (stripeDunningRecipientInTx). The notice is the
+//     one the account's email would get, in the same language: the renewal's
+//     in English, the trial's in the language of the network's reader
+//     (trialMailReader). With neither address no email goes out. A Team's
+//     notices go to its billing members alone, so a Team none of whose billing
+//     members has an email gets none. Either way the open row is the in-app
+//     past-due notice
+//     (SubscriptionBalanceResult.PaymentPastDue) every app shows, with the
+//     same link.
+//   - a renewal whose payment waits on the customer to confirm it with their
+//     bank (3D Secure: the invoice's PaymentIntent requires action) is
+//     followed the same way, on invoice.payment_action_required as well as
+//     invoice.payment_failed, and before Stripe counts a failed attempt
+//     (attempt_count 0, which the dunning used to skip: two trial conversions
+//     that waited on 3D Secure in the 30 days to 2026-11-13 lapsed without an
+//     email). Its notices ask the customer to confirm the payment on the
+//     invoice's Stripe-hosted page, where the bank's check runs, instead of
+//     saying it was declined (owner, 2026-11-13).
+//   - an hourly taskworker sweep (subscription_stripe_dunning_sweep.go) runs
+//     the backfill's send over every subscription Stripe is retrying, so a
+//     notice that a lost, failed or mishandled webhook left unowed is owed
+//     within the hour (owner, 2026-11-13: "send now + schedule").
 //
 // The billing portal opens for the caller's own network only
 // (stripeCustomerIdForNetwork): the customer is found from what the server
@@ -50,10 +74,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stripe/stripe-go/v82"
 
 	"github.com/urnetwork/glog"
 
@@ -104,8 +131,10 @@ type stripeDunningSettings struct {
 	FinalNoticeLead time.Duration
 	// How long after its latest recorded failure an open failure still shows the
 	// in-app past-due notice. Every failure and every resolution arrives by
-	// webhook; this ends the notice when an event that would resolve it never
-	// arrived. Stripe retries a few days apart at most.
+	// webhook, and the sweep records each failure again while Stripe still
+	// retries its subscription; this ends the notice when the subscription
+	// left the retries without an event that resolves the failure. Stripe
+	// retries a few days apart at most.
 	PastDueNoticeMaxAge time.Duration
 	// Bounds each Stripe API read the dunning makes.
 	StripeReadTimeout time.Duration
@@ -115,6 +144,16 @@ type stripeDunningSettings struct {
 	ListPageSize int
 	// Where the billing portal returns the customer.
 	PortalReturnUrl string
+	// The wait between two runs of the sweep (SweepStripeDunning), and before
+	// the first run a startup schedules. A notice falls due only when Stripe
+	// attempts the invoice again, days apart, and the final notice is due
+	// FinalNoticeLead before the retries run out, so an hour owes a notice a
+	// webhook missed well inside both, at about four Stripe reads per retrying
+	// subscription a run. Must be positive.
+	SweepInterval time.Duration
+	// The sweep's task max time: a run that has not finished by then is
+	// canceled, and the next run owes what it left. Must be positive.
+	SweepMaxTime time.Duration
 }
 
 func defaultStripeDunningSettings() *stripeDunningSettings {
@@ -126,6 +165,8 @@ func defaultStripeDunningSettings() *stripeDunningSettings {
 		StripeReadTimeout:   15 * time.Second,
 		ListPageSize:        100,
 		PortalReturnUrl:     StripeUpdatePaymentMethodUrl,
+		SweepInterval:       1 * time.Hour,
+		SweepMaxTime:        30 * time.Minute,
 	}
 }
 
@@ -154,7 +195,15 @@ type stripeDunningInvoice struct {
 	Currency           string          `json:"currency"`
 	Created            int64           `json:"created"`
 	Customer           json.RawMessage `json:"customer"`
+	// the customer's email as Stripe copied it when it finalized the invoice
+	// (the address typed at Stripe Checkout); null when the customer had none.
+	// The notices go there when the account has no email (customerEmail)
+	CustomerEmail string `json:"customer_email"`
 	stripeInvoiceSubscriptionRef
+	// its payment waits on the customer to confirm it with their bank (3D
+	// Secure). Not a field of Stripe's invoice: read from the invoice's
+	// payments (stripeDunningInvoiceActionRequired).
+	PaymentActionRequired bool `json:"-"`
 }
 
 // The next automatic attempt, or nil when there is none.
@@ -166,6 +215,27 @@ func (self *stripeDunningInvoice) nextAttemptTime() *time.Time {
 	return &t
 }
 
+// The customer's email on the invoice, normalized as a sign-in email is
+// (model.NormalUserAuth), or "" when it is not one email address: none, a
+// phone number, a list.
+func (self *stripeDunningInvoice) customerEmail() string {
+	normalEmail, userAuthType := model.NormalUserAuth(self.CustomerEmail)
+	if userAuthType != model.UserAuthTypeEmail || normalEmail == "" {
+		return ""
+	}
+	return normalEmail
+}
+
+// The address the invoice's notices go to, read on the caller's transaction:
+// the account's email (model.GetAccountEmailInTx), else the customer's email
+// on the invoice. "" when there is neither: the in-app notice only.
+func stripeDunningRecipientInTx(ctx context.Context, tx server.PgTx, networkId server.Id, invoice *stripeDunningInvoice) string {
+	if email := model.GetAccountEmailInTx(ctx, tx, networkId); email != "" {
+		return email
+	}
+	return invoice.customerEmail()
+}
+
 // The fields of a Stripe subscription the dunning reads.
 type stripeDunningSubscription struct {
 	Id       string            `json:"id"`
@@ -174,6 +244,10 @@ type stripeDunningSubscription struct {
 	Metadata map[string]string `json:"metadata"`
 	// Unix seconds; 0 when Stripe gives none. A Team's row reads it (team_stripe_events.go).
 	BillingCycleAnchor int64 `json:"billing_cycle_anchor"`
+	// unix seconds; 0 for a subscription that never had a trial. Its first
+	// charge after the trial gets the trial's notice
+	// (stripeDunningTrialFirstCharge)
+	TrialEnd int64 `json:"trial_end"`
 }
 
 // Whether Stripe is retrying a failed renewal of the subscription: past_due
@@ -223,6 +297,132 @@ func stripeDunningFetchSubscription(ctx context.Context, subscriptionId string, 
 		return nil, fmt.Errorf("subscription %s: Stripe returned another or a malformed subscription", subscriptionId)
 	}
 	return sub, nil
+}
+
+// The status of a PaymentIntent that waits on the customer, here to confirm
+// the payment with their bank (3D Secure).
+const stripePaymentIntentStatusRequiresAction = "requires_action"
+
+// A payment intent as GET /v1/payment_intents/{id} gives it, or expanded.
+type stripeDunningPaymentIntent struct {
+	Id     string `json:"id"`
+	Status string `json:"status"`
+}
+
+// The invoice's payments as GET /v1/invoice_payments lists them: each attempt
+// to pay the invoice, with its payment intent (an id, or an object when
+// expanded).
+type stripeDunningInvoicePaymentList struct {
+	Data []*struct {
+		// open, paid or canceled
+		Status  string `json:"status"`
+		Payment *struct {
+			// payment_intent, charge or payment_record
+			Type          string          `json:"type"`
+			PaymentIntent json.RawMessage `json:"payment_intent"`
+		} `json:"payment"`
+	} `json:"data"`
+}
+
+// The read's authorization, with the API version pinned to the one the
+// server's stripe-go speaks (stripe.APIVersion), so the read's shape does not
+// depend on the account's default version, which the dunning's other reads
+// use.
+func stripePinnedVersionHeader(header http.Header) {
+	stripeAuthHeader(header)
+	header.Set("Stripe-Version", stripe.APIVersion)
+}
+
+// Whether Stripe refused a read for good (a 4xx other than a rate limit): no
+// retry of the same read changes the answer.
+func stripeReadRefused(err error) bool {
+	var statusErr *server.HttpStatusError
+	return errors.As(err, &statusErr) &&
+		http.StatusBadRequest <= statusErr.StatusCode &&
+		statusErr.StatusCode < http.StatusInternalServerError &&
+		statusErr.StatusCode != http.StatusTooManyRequests
+}
+
+// Whether the invoice's payment waits on the customer to confirm it with
+// their bank (3D Secure): an open payment of the invoice whose PaymentIntent
+// requires action. An invoice lists its payments from API version 2025-03-31
+// on, and these reads are pinned to such a version (stripePinnedVersionHeader).
+// The payment intents are expanded in the list; a list Stripe refuses with the
+// expansion is read once more without it, and each payment intent it names is
+// read on its own. A read Stripe refuses for good leaves the answer unknown,
+// which reads as no: the notice then says the payment did not go through, as it
+// always did. Another failure is an error, and the webhook is delivered again.
+func stripeDunningInvoiceActionRequired(ctx context.Context, invoiceId string, settings *stripeDunningSettings) (bool, error) {
+	readList := func(expand bool) (*stripeDunningInvoicePaymentList, error) {
+		query := url.Values{
+			"invoice": []string{invoiceId},
+			"status":  []string{"open"},
+			"limit":   []string{"100"},
+		}
+		if expand {
+			query.Set("expand[]", "data.payment.payment_intent")
+		}
+		readCtx, cancel := context.WithTimeout(ctx, settings.StripeReadTimeout)
+		defer cancel()
+		return server.HttpGetRequireStatusOk[*stripeDunningInvoicePaymentList](
+			readCtx,
+			fmt.Sprintf("%s/v1/invoice_payments?%s", stripeApiBaseUrl, query.Encode()),
+			stripePinnedVersionHeader,
+			server.ResponseJsonObject[*stripeDunningInvoicePaymentList],
+		)
+	}
+	list, err := readList(true)
+	if err != nil && stripeReadRefused(err) {
+		list, err = readList(false)
+	}
+	if err != nil {
+		if stripeReadRefused(err) {
+			glog.Warningf("[stripe]dunning: invoice %s: its payments could not be read, so it reads as not waiting on a confirmation: %s\n", invoiceId, err)
+			return false, nil
+		}
+		return false, fmt.Errorf("invoice %s payments: %w", invoiceId, err)
+	}
+	if list == nil {
+		return false, fmt.Errorf("invoice %s payments: no list", invoiceId)
+	}
+	for _, payment := range list.Data {
+		if payment == nil || payment.Status != "open" || payment.Payment == nil || payment.Payment.Type != "payment_intent" {
+			continue
+		}
+		var paymentIntent stripeDunningPaymentIntent
+		if err := json.Unmarshal(payment.Payment.PaymentIntent, &paymentIntent); err != nil || paymentIntent.Status == "" {
+			// not expanded: read the payment intent itself
+			paymentIntentId := stripeIdFromRaw(payment.Payment.PaymentIntent)
+			if paymentIntentId == "" {
+				continue
+			}
+			read, err := func() (*stripeDunningPaymentIntent, error) {
+				readCtx, cancel := context.WithTimeout(ctx, settings.StripeReadTimeout)
+				defer cancel()
+				return server.HttpGetRequireStatusOk[*stripeDunningPaymentIntent](
+					readCtx,
+					fmt.Sprintf("%s/v1/payment_intents/%s", stripeApiBaseUrl, url.PathEscape(paymentIntentId)),
+					stripePinnedVersionHeader,
+					server.ResponseJsonObject[*stripeDunningPaymentIntent],
+				)
+			}()
+			if err != nil {
+				if stripeReadRefused(err) {
+					glog.Warningf("[stripe]dunning: invoice %s: payment intent %s could not be read: %s\n", invoiceId, paymentIntentId, err)
+					continue
+				}
+				return false, fmt.Errorf("invoice %s payment intent %s: %w", invoiceId, paymentIntentId, err)
+			}
+			if read == nil || read.Id != paymentIntentId {
+				return false, fmt.Errorf("invoice %s payment intent %s: Stripe returned another payment intent", invoiceId, paymentIntentId)
+			}
+			paymentIntent = *read
+		}
+		if paymentIntent.Status == stripePaymentIntentStatusRequiresAction {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // The network the subscription bills, by the rules that credit its renewals
@@ -289,15 +489,17 @@ func stripePaymentFailedNoticeDue(
 }
 
 // Why the invoice is not a failing renewal the dunning follows, or "" when it
-// is: an off-session renewal, still open after a failed attempt, whose
-// subscription Stripe is still retrying.
+// is: an off-session renewal, still open after a failed attempt or waiting on
+// the customer to confirm its payment, whose subscription Stripe is still
+// retrying. A payment that waits on the bank's check can have no attempt Stripe
+// counts as failed yet.
 func stripeDunningFailingReason(invoice *stripeDunningInvoice, sub *stripeDunningSubscription) string {
 	switch {
 	case invoice.BillingReason != stripeBillingReasonSubscriptionCycle:
 		return "not a renewal: billing reason " + invoice.BillingReason
 	case invoice.Status != "open":
 		return "invoice is " + invoice.Status
-	case invoice.AttemptCount < 1:
+	case invoice.AttemptCount < 1 && !invoice.PaymentActionRequired:
 		return "no failed attempt"
 	case sub == nil:
 		return "no subscription"
@@ -369,19 +571,26 @@ func stripePaymentFailedTeamNoticeKey(invoiceId string, notice stripePaymentFail
 }
 
 // The email addresses the network's failed-payment notice goes to, read in tx,
-// and whether the network is a Team. A personal network's goes to its
-// account's email alone, as it always did (model.GetAccountEmailInTx). A
-// Team's goes to each of its billing recipients
+// and whether the network is a Team. A personal network's goes to one address:
+// its account's email, else the email on the failing invoice
+// (stripeDunningRecipientInTx), or with no invoice (a compute notice) its
+// account's email alone. A Team's goes to each of its billing recipients
 // (model.GetTeamBillingRecipientsInTx, QD-1219), the Owners and Billing admins
 // who can pay the invoice or change the payment method, Owners first: its
 // admin is its owner of record, which never signs in (D-TEAM-2), so a Team's
 // notice used to find no address and went to nobody. None when nobody has an
 // email.
-func stripePaymentFailedNoticeEmailsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (emails []string, team bool) {
+func stripePaymentFailedNoticeEmailsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, invoice *stripeDunningInvoice) (emails []string, team bool) {
 	if teamEmails, ok := model.GetTeamBillingRecipientsInTx(ctx, tx, []server.Id{networkId})[networkId]; ok {
 		return teamEmails, true
 	}
-	if email := model.GetAccountEmailInTx(ctx, tx, networkId); email != "" {
+	email := ""
+	if invoice == nil {
+		email = model.GetAccountEmailInTx(ctx, tx, networkId)
+	} else {
+		email = stripeDunningRecipientInTx(ctx, tx, networkId, invoice)
+	}
+	if email != "" {
 		return []string{email}, false
 	}
 	return []string{}, false
@@ -397,10 +606,13 @@ type stripeDunningOutcome struct {
 	Currency       string
 	AttemptCount   int
 	NextAttemptAt  *time.Time
+	// the payment waits on the customer to confirm it with their bank (3D
+	// Secure), so the notice asks them to confirm it
+	PaymentActionRequired bool
 	// the notice owed now (or, in a dry run, that would be)
 	Notice stripePaymentFailedNotice
-	// the account has an email, or a Team's billing recipients have one, so
-	// the notice goes to the outbox
+	// the notice has an address (the account's email, else the invoice's, or a
+	// Team's billing recipients'), so it goes to the outbox
 	HasEmail bool
 	// the addresses the notice goes to: a personal network's one, or each of
 	// a Team's billing recipients' (stripePaymentFailedNoticeEmailsInTx)
@@ -461,6 +673,15 @@ func stripeDunningProcessInvoice(
 		outcome.CustomerId = stripeIdFromRaw(sub.Customer)
 	}
 	outcome.Team = stripeTeamMarked(sub.Metadata)
+	if invoice.Status == "open" && stripeSubscriptionRetrying(sub.Status) {
+		// a payment waiting on the bank's check owes a notice before Stripe
+		// counts a failed attempt, and the notice asks for the confirmation
+		invoice.PaymentActionRequired, err = stripeDunningInvoiceActionRequired(ctx, invoiceId, settings)
+		if err != nil {
+			return nil, err
+		}
+		outcome.PaymentActionRequired = invoice.PaymentActionRequired
+	}
 	if skip := stripeDunningFailingReason(invoice, sub); skip != "" {
 		outcome.Skip = skip
 		return outcome, nil
@@ -476,6 +697,9 @@ func stripeDunningProcessInvoice(
 		return outcome, nil
 	}
 	outcome.NetworkId = networkId
+	// the first charge after a free trial owes the trial's notice instead of
+	// the renewal's (trial_mail_controller.go; owner 2026-11-30 decision 1)
+	trialFirstCharge := stripeDunningTrialFirstCharge(ctx, invoice, sub, *networkId)
 
 	failure := &model.StripeInvoicePaymentFailure{
 		InvoiceId:        invoiceId,
@@ -496,7 +720,7 @@ func stripeDunningProcessInvoice(
 		recorded := model.GetStripeInvoicePaymentFailure(ctx, invoiceId)
 		outcome.Notice = stripePaymentFailedNoticeDue(invoice, recorded, settings)
 		server.Tx(ctx, func(tx server.PgTx) {
-			emails, _ := stripePaymentFailedNoticeEmailsInTx(ctx, tx, *networkId)
+			emails, _ := stripePaymentFailedNoticeEmailsInTx(ctx, tx, *networkId, invoice)
 			outcome.HasEmail = 0 < len(emails)
 			outcome.EmailCount = len(emails)
 		}, server.TxReadCommitted)
@@ -548,14 +772,21 @@ func stripeDunningProcessInvoice(
 		}
 		outcome.Notice = notice
 
-		emails, team := stripePaymentFailedNoticeEmailsInTx(ctx, tx, recorded.NetworkId)
+		emails, team := stripePaymentFailedNoticeEmailsInTx(ctx, tx, recorded.NetworkId, invoice)
 		if len(emails) == 0 {
-			// a wallet, seedphrase or phone account, or a Team none of whose
-			// billing members has an email: the in-app notice only
+			// a wallet, seedphrase or phone account whose invoice carries no
+			// valid email, or a Team none of whose billing members has an
+			// email: the in-app notice only
 			return
 		}
 		outcome.HasEmail = true
 		outcome.EmailCount = len(emails)
+		if !team && trialFirstCharge != nil && recorded.NetworkId == *networkId {
+			// a personal account's first charge after its trial: the trial's
+			// notice, to the one address
+			addAccountMessageInTx(ctx, tx, trialFirstCharge.message(recorded.NetworkId, emails[0], notice, invoice, failure.HostedInvoiceUrl))
+			return
+		}
 		messages := []*accountMessage{}
 		for _, email := range emails {
 			key := stripePaymentFailedNoticeKey(invoiceId, notice)
@@ -568,6 +799,7 @@ func stripeDunningProcessInvoice(
 				userAuth:  email,
 				template: &SubscriptionPaymentFailedTemplate{
 					Final:            notice == stripePaymentFailedNoticeFinal,
+					ActionRequired:   invoice.PaymentActionRequired,
 					HostedInvoiceUrl: failure.HostedInvoiceUrl,
 					AmountDue:        invoice.AmountDue,
 					Currency:         invoice.Currency,
@@ -665,14 +897,29 @@ func stripeWithdrawPaymentFailedNoticesInTx(ctx context.Context, tx server.PgTx,
 		now,
 		"withdrawn: the failed invoice is "+reason,
 	)
+	// a trial's first charge owes its notices under the trial's template
+	// (stripeDunningTrialFirstCharge)
+	model.WithdrawAccountMessagesInTx(
+		ctx,
+		tx,
+		(&TrialPaymentFailedTemplate{}).Name(),
+		[]string{
+			stripePaymentFailedNoticeKey(invoiceId, stripePaymentFailedNoticeFirst),
+			stripePaymentFailedNoticeKey(invoiceId, stripePaymentFailedNoticeFinal),
+		},
+		now,
+		"withdrawn: the failed invoice is "+reason,
+	)
 }
 
 // ----- webhooks -----
 
-// invoice.payment_failed: an attempt to charge the invoice failed. Only the
-// invoice id is taken from the event; the handler reads the current state.
-// Always 200 except when Stripe or the database cannot be read, so Stripe
-// delivers the event again.
+// invoice.payment_failed (an attempt to charge the invoice failed) and
+// invoice.payment_action_required (the charge waits on the customer to confirm
+// it with their bank, 3D Secure). Only the invoice id is taken from the event;
+// the handler reads the current state, so either event of one invoice decides
+// on the same ledger row. Always 200 except when Stripe or the database cannot
+// be read, so Stripe delivers the event again.
 func stripeHandleInvoicePaymentFailed(object json.RawMessage, clientSession *session.ClientSession) (*StripeWebhookResult, error) {
 	var invoice struct {
 		Id            string `json:"id"`
@@ -709,6 +956,14 @@ func stripeHandleInvoicePaymentFailed(object json.RawMessage, clientSession *ses
 
 // invoice.voided and invoice.marked_uncollectible: the invoice will not be
 // collected, so its failure is over. Always 200 unless the database fails.
+//
+// With the dashboard's "mark the invoice uncollectible" final action, Stripe
+// marks the last failed renewal uncollectible as it cancels the subscription,
+// so this can arrive before or after customer.subscription.deleted, and again.
+// Whichever comes first resolves the failure, and the rest find nothing open.
+// Neither touches Pro: an uncollectible invoice credited nothing, and the
+// window the subscription paid for is the reconciler's (reconcileStripe). If
+// the customer pays the invoice later, invoice.paid credits its period.
 func stripeHandleInvoiceResolved(object json.RawMessage, reason string, clientSession *session.ClientSession) (*StripeWebhookResult, error) {
 	var invoice struct {
 		Id string `json:"id"`
@@ -742,20 +997,23 @@ func stripeDunningLogOutcome(outcome *stripeDunningOutcome) {
 		networkId = outcome.NetworkId.String()
 	}
 	if outcome.Notice == stripePaymentFailedNoticeNone {
-		glog.Infof("[stripe]dunning: invoice %s (network %s, attempt %d): no notice: %s\n", outcome.InvoiceId, networkId, outcome.AttemptCount, outcome.Skip)
+		glog.Infof("[stripe]dunning: invoice %s (network %s, attempt %d, action required %t): no notice: %s\n", outcome.InvoiceId, networkId, outcome.AttemptCount, outcome.PaymentActionRequired, outcome.Skip)
 		return
 	}
 	glog.Infof(
-		"[stripe]dunning: invoice %s (network %s, attempt %d): %s notice owed, email=%t to %d addresses\n",
-		outcome.InvoiceId, networkId, outcome.AttemptCount, outcome.Notice, outcome.HasEmail, outcome.EmailCount,
+		"[stripe]dunning: invoice %s (network %s, attempt %d, action required %t): %s notice owed, email=%t to %d addresses\n",
+		outcome.InvoiceId, networkId, outcome.AttemptCount, outcome.PaymentActionRequired, outcome.Notice, outcome.HasEmail, outcome.EmailCount,
 	)
 }
 
 // ----- the in-app past-due notice -----
 
-// A store could not collect a renewal and is retrying it
-// (SubscriptionBalanceResult.PaymentPastDue). Apps show the past-due notice
-// while it is present, with an action that opens UpdatePaymentUrl.
+// A store could not collect a payment and is retrying it: a renewal, or a free
+// trial's first charge (SubscriptionBalanceResult.PaymentPastDue). Apps show
+// the payment failed notice while it is present (the sdk's
+// PaymentFailedNotice), with Retry payment opening PaymentUrl when there is
+// one, Update payment method opening UpdatePaymentUrl, and Pay with crypto
+// where the app sells crypto (owner, 2026-11-30: "Card check + Radar").
 type PaymentPastDue struct {
 	// stripe
 	Store string `json:"store"`
@@ -763,6 +1021,13 @@ type PaymentPastDue struct {
 	FailTime time.Time `json:"fail_time"`
 	// ur.io's Manage Subscription, where the customer updates the payment method
 	UpdatePaymentUrl string `json:"update_payment_url"`
+	// the failing invoice's Stripe-hosted page, where the same or another card
+	// pays it at once; "" when none is on file (only Stripe's
+	// stripeHostedInvoiceUrlPrefix pages are given)
+	PaymentUrl string `json:"payment_url,omitempty"`
+	// the failing payment is the network's first Stripe charge: a free trial's
+	// first period, not the renewal of a period it paid for
+	FirstCharge bool `json:"first_charge,omitempty"`
 }
 
 // The network's past-due notice, or nil: an open failed renewal whose latest
@@ -779,11 +1044,22 @@ func paymentPastDueForNetwork(ctx context.Context, networkId server.Id, now time
 	if failure == nil {
 		return nil
 	}
-	return &PaymentPastDue{
+	return paymentPastDueFromFailure(failure, model.NetworkHasPaidStripeRenewal(ctx, networkId))
+}
+
+// The past-due notice of an open failed payment. paidBefore: a Stripe window
+// of the network took money before, so the failure is a renewal's.
+func paymentPastDueFromFailure(failure *model.StripeInvoicePaymentFailure, paidBefore bool) *PaymentPastDue {
+	pastDue := &PaymentPastDue{
 		Store:            model.SubscriptionMarketStripe,
 		FailTime:         failure.FirstFailTime,
 		UpdatePaymentUrl: StripeUpdatePaymentMethodUrl,
+		FirstCharge:      !paidBefore,
 	}
+	if strings.HasPrefix(failure.HostedInvoiceUrl, stripeHostedInvoiceUrlPrefix) {
+		pastDue.PaymentUrl = failure.HostedInvoiceUrl
+	}
+	return pastDue
 }
 
 // ----- the billing portal customer -----
@@ -844,6 +1120,9 @@ type StripeDunningReportRow struct {
 	AttemptCount int
 	// nil when Stripe will not retry again
 	NextAttemptTime *time.Time
+	// the payment waits on the customer to confirm it with their bank (3D
+	// Secure), and the notice asks them to confirm it
+	PaymentActionRequired bool
 	// first, final, or "" when nothing is owed now
 	Notice string
 	// why nothing is owed, when nothing is
@@ -858,9 +1137,12 @@ func (self *StripeDunningReportRow) Amount() string {
 // Lists every subscription Stripe is retrying (past_due and unpaid) with what
 // the dunning owes its latest invoice now. With send it owes it: each invoice
 // goes through stripeDunningProcessInvoice, the processing of
-// invoice.payment_failed, so this run and the webhook decide on the same ledger
-// row and an invoice never gets more than its two notices. Without send nothing
-// is written; Stripe and the database are only read.
+// invoice.payment_failed, so this run, the webhook and the hourly sweep (which
+// runs this send) decide on the same ledger row and an invoice never gets more
+// than its two notices. A send logs each notice it owes; the rows carry what
+// owed nothing, which an hourly run would otherwise log for every retrying
+// subscription. Without send nothing is written; Stripe and the database are
+// only read.
 func StripeDunningReport(ctx context.Context, send bool) ([]*StripeDunningReportRow, error) {
 	settings := stripeDunningSettingsFunc()
 	rows := []*StripeDunningReportRow{}
@@ -891,9 +1173,10 @@ func StripeDunningReport(ctx context.Context, send bool) ([]*StripeDunningReport
 			row.Currency = outcome.Currency
 			row.AttemptCount = outcome.AttemptCount
 			row.NextAttemptTime = outcome.NextAttemptAt
+			row.PaymentActionRequired = outcome.PaymentActionRequired
 			row.Notice = string(outcome.Notice)
 			row.Skip = outcome.Skip
-			if send {
+			if send && outcome.Notice != stripePaymentFailedNoticeNone {
 				stripeDunningLogOutcome(outcome)
 			}
 		}

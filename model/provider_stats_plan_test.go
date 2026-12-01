@@ -73,9 +73,7 @@ func TestStatsQueryPlans(t *testing.T) {
 
 			assertStatsIndexPlan(t, ctx, conn, "02_transfer_list", providerStatsTransferBytesSQL, five, w24)
 
-			assertStatsIndexPlan(t, ctx, conn, "03_contracts_clients_list", `
-				SELECT destination_id, COUNT(*), COUNT(DISTINCT source_id)
-				FROM transfer_contract WHERE destination_id = ANY($1::uuid[]) AND create_time >= $2 GROUP BY destination_id`, five, w24)
+			assertStatsIndexPlan(t, ctx, conn, "03_contracts_clients_list", providerStatsContractsSQL, five, w24, providerStatsCreatedFromContractId(w24))
 
 			assertStatsIndexPlan(t, ctx, conn, "04_payout_list", providerPayoutStatsSql, networkId, w24, now)
 
@@ -111,10 +109,9 @@ func TestStatsQueryPlans(t *testing.T) {
 				FROM transfer_contract tc INNER JOIN contract_close cc ON cc.contract_id = tc.contract_id AND cc.party = 'destination'
 				WHERE tc.destination_id = $1 AND tc.close_time >= $2 GROUP BY tc.source_id, day`, providerId0, w72)
 
-			assertStatsIndexPlan(t, ctx, conn, "13_overview_transfer_day", `
-				SELECT to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
-				FROM transfer_contract tc INNER JOIN contract_close cc ON cc.contract_id = tc.contract_id AND cc.party = 'destination'
-				WHERE tc.destination_id = ANY($1::uuid[]) AND tc.close_time >= $2 GROUP BY day`, all, w72)
+			assertStatsIndexPlan(t, ctx, conn, "13_overview_transfer_day", providerStatsOverviewTransferBytesSQL, all, w72)
+
+			assertStatsIndexPlan(t, ctx, conn, "13_overview_contracts_day", providerStatsOverviewContractsSQL, all, w72, providerStatsCreatedFromContractId(w72))
 
 			assertStatsIndexPlan(t, ctx, conn, "14_overview_connections", `
 				SELECT client_id, connect_time, disconnect_time, connected
@@ -225,7 +222,10 @@ SELECT count(*),count(*) FILTER(WHERE client_id=ANY($1::uuid[])),
  (SELECT COALESCE(sum(admits),0)::bigint FROM admission_batches),(SELECT count(*) FROM admission_batches),
  (SELECT COALESCE(max(clients),0) FROM admission_batches),(SELECT COALESCE(max(admits),0) FROM admission_batches)
 FROM network_client_connection`, providers).Scan(&connections, &providerConnections, &heads, &admitted, &transactions, &maximumClients, &maximumAdmits))
-	if connections != statsPlanProviderN+statsPlanBackground || providerConnections != statsPlanProviderN || heads != int64(len(providers)+statsPlanBackground) || admitted != connections || transactions != 313 || maximumClients > 512 || maximumAdmits > 512 {
+	// the journal holds provider clients only: the providers' connections, in
+	// their batches; the background clients hold no provide key
+	providerBatches := int64((statsPlanProviderN + populationFixtureBatchSize - 1) / populationFixtureBatchSize)
+	if connections != statsPlanProviderN+statsPlanBackground || providerConnections != statsPlanProviderN || heads != int64(len(providers)) || admitted != providerConnections || transactions != providerBatches || maximumClients > 512 || maximumAdmits > 512 {
 		t.Fatalf("stats plan fixture lost complete bounded session population: connections=%d provider_connections=%d heads=%d admitted=%d transactions=%d maximum_clients=%d maximum_admits=%d", connections, providerConnections, heads, admitted, transactions, maximumClients, maximumAdmits)
 	}
 

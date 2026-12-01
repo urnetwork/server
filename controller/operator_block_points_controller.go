@@ -3,7 +3,9 @@ package controller
 // The daily operator block points task (model/operator_block_points.go):
 // every completed operator block past the provider earning boundary gets the
 // points of its traffic, in parallel with the SN pool that pays for it. Owner
-// decision 2026-10-28.
+// decision 2026-10-28. Since 2026-11-13 the payout points follow the bytes
+// served, paid or unpaid, with no revenue term (owner decision 2026-11-13);
+// the first block the task awards after that change gets the new rule.
 
 import (
 	"time"
@@ -20,8 +22,9 @@ type AwardOperatorBlockPointsArgs struct {
 	// The block that was open when the task was first scheduled. Before the
 	// first award, the task awards the blocks from it on, so the blocks that
 	// completed earlier wait for the backfill and its explicit go
-	// (bringyourctl account-points backfill-blocks). Zero, for a run a payout
-	// queued before any was scheduled: only the latest due block.
+	// (bringyourctl account-points backfill-blocks). Zero, for a run the weekly
+	// USDC payout queued before any was scheduled (the payout ended, owner
+	// decision 2026-11-12, and queues none now): only the latest due block.
 	FromBlock int64 `json:"from_block,omitempty"`
 }
 
@@ -32,10 +35,12 @@ type AwardOperatorBlockPointsResult struct {
 const awardOperatorBlockPointsKey = "award_operator_block_points"
 
 // The daily run. A block closes Sunday 00:00 UTC and its traffic is read after
-// model.OperatorBlockPointsSettleTime; the Sunday payout also asks for a run.
+// model.OperatorBlockPointsSettleTime, so a block is awarded the Sunday it
+// closes.
 const operatorBlockPointsHourUtc = 12
 
-// After a taskworker starts, so a deploy picks up a missed run promptly.
+// After a taskworker starts, for a chain with no task, so a deploy picks up a
+// missed run promptly.
 const operatorBlockPointsStartupDelay = 15 * time.Minute
 
 // A block's reads take about an hour on Main; a run that catches up several
@@ -52,24 +57,28 @@ func nextOperatorBlockPointsTime(now time.Time) time.Time {
 	return next
 }
 
-// ScheduleAwardOperatorBlockPoints seeds the daily task at startup. A pending
-// run keeps its arguments and runs no later than it was due.
+// ScheduleAwardOperatorBlockPoints seeds the daily task at startup, only when no
+// task is pending under its key. A pending run keeps its time and arguments: a
+// run-once schedule merges into it at the earliest requested time, which pulled
+// the next 12:00 UTC run forward to 15 minutes after every taskworker start, and
+// queued a second run behind a run in flight. A run already due runs at the
+// next claim. The pending run takes this binary's maximum run time, as the
+// merge gave it.
 func ScheduleAwardOperatorBlockPoints(clientSession *session.ClientSession, tx server.PgTx) {
 	now := server.NowUtc()
-	scheduleAwardOperatorBlockPoints(
-		clientSession,
+	runOnce := task.RunOnce(awardOperatorBlockPointsKey)
+	task.ScheduleTaskInTxIfAbsent(
 		tx,
+		AwardOperatorBlockPoints,
 		&AwardOperatorBlockPointsArgs{
 			FromBlock: int64(model.SubnetBlockNumber(now)),
 		},
-		now.Add(operatorBlockPointsStartupDelay),
+		clientSession,
+		runOnce,
+		task.RunAt(now.Add(operatorBlockPointsStartupDelay)),
+		task.MaxTime(operatorBlockPointsMaxTime),
 	)
-}
-
-// TriggerAwardOperatorBlockPointsInTx asks for a run now: a payout run's
-// points are due when it runs. The run is its own task, with its own retries.
-func TriggerAwardOperatorBlockPointsInTx(clientSession *session.ClientSession, tx server.PgTx) {
-	scheduleAwardOperatorBlockPoints(clientSession, tx, &AwardOperatorBlockPointsArgs{}, server.NowUtc())
+	task.RaiseRunOnceMaxTimeInTx(clientSession.Ctx, tx, runOnce, operatorBlockPointsMaxTime)
 }
 
 func scheduleAwardOperatorBlockPoints(
@@ -91,7 +100,9 @@ func scheduleAwardOperatorBlockPoints(
 
 // AwardOperatorBlockPoints awards every due operator block the task owns
 // (model.AwardDueOperatorBlockPoints) and re-ranks the points leaderboard when
-// it awarded any.
+// it awarded any. A block past its client_reliability retention deadline is
+// recorded expired and passed over; any other error ends the run, and the
+// task's retry starts again at the block that failed.
 func AwardOperatorBlockPoints(
 	args *AwardOperatorBlockPointsArgs,
 	clientSession *session.ClientSession,

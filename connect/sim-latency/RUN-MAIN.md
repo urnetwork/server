@@ -53,18 +53,29 @@ Use the exported purpose labels literally:
   and immutable same-round scoring baseline are authenticated together.
 
 `ActivatedAt` alone never establishes these purposes. The exporter lists Go
-`1.27.3` as the compiler requirement; `compiler_verified` remains false unless
+`1.27.4` as the compiler requirement; `compiler_verified` remains false unless
 independently authenticated compiler evidence exists. An absent baseline is
 printed as not established, never copied from an old or planned control. These
 new capability/command paths remain prepared release work until qualified and
 deployed; they do not assert that current production already supports them.
 
-Before production activation, start with
+When assuming operational control, start with
 [`launch/current-state.json`](launch/current-state.json), the compact preparation
-checkpoint, then verify its live process/session and linked evidence. It is a
-dated operator snapshot, not score/runtime authority or permission to restart an
+checkpoint. On the coordinator, read its referenced root-private operator record,
+then verify the live process/session and linked evidence. The repository checkpoint
+must not disclose per-job eligibility, scores, review findings or candidate progress
+before authorized finalization; those belong in protected operational storage.
+These are dated operator snapshots, not score/runtime authority or permission to restart an
 active qualification. Live season state remains authoritative in the API,
 database and the supervisor's state directory described below.
+
+Keep that file limited to public-safe control status, verified release, pending
+deployments, next actions and the protected record's path/digest. Public-safe
+superseded preparation/incident snapshots belong in the linked
+`old/CURRENT-STATE-HISTORY-*` files, with their original bytes and digest retained.
+Do not copy private per-job snapshots into repository history.
+Open history only for a specific investigation; its readiness, hold and next-action
+fields are not current instructions.
 
 ### Prepared epoch-one to epoch-two operator handoff
 
@@ -156,10 +167,10 @@ regardless of numerical floor headroom.
 
 ## Agent model roles
 
-Go 1.27.3 is mandatory for competition builds and tests. Select the actual
-installed 1.27.3 toolchain before invoking launchers and set `GOTOOLCHAIN=local`;
+Go 1.27.4 is mandatory for competition builds and tests. Select the actual
+installed 1.27.4 toolchain before invoking launchers and set `GOTOOLCHAIN=local`;
 do not rely on a newer toolchain being downloaded or automatically selected.
-Evaluator images and promoted binary metadata must bind exactly Go 1.27.3.
+Evaluator images and promoted binary metadata must bind exactly Go 1.27.4.
 
 Use Sol 6.1 (`gpt-6.1-sol`) with low reasoning for all test execution,
 including preflight, submission validation, post-promotion smoke tests, and
@@ -180,25 +191,83 @@ and non-SQL passes do not qualify a skipped SQL body. Retain each attempt's
 pre/post container inventory and owned cleanup evidence; preserve failed or
 skipped attempts without relabeling them as accepted qualification.
 
-The prospective production policy uses Snow's two reviewers:
-`qwen3.8-27b` (`xhigh`) and `gemma-4-26b-a4b` (`high`).
-Run them serially because Snow has one resident
-model at a time; allow model-swap latency inside the original shared deadline.
-Both must approve. Retain the union of all attributed findings; a concrete
-substantiated rejection rejects, while missing, malformed, unavailable or
-uncertain evidence holds progression without inventing approval or dishonesty.
-Snow replaces external model calls for automated test attestations too: the
-prescribed deterministic Go suite runs once, and both models attest to
-the same authenticated result. Models do not choose commands or rerun tests.
-The selected endpoint requires no API key. Qualification, fixed egress,
-immutable settings, member journals and protected evidence are still mandatory.
-Historical Mini and Sol records retain their original provider identities.
+Use GPT-6.2 Astra at `max` for competition code review and honesty/safety
+review. Review the authenticated patch and frozen evidence, including useful
+traffic preservation and production-client benefit. Record the actual reviewer
+model and reasoning effort. Missing evidence holds progression; it is not an
+approval or a finding of dishonesty.
+
+Qwen/Gemma rollout is no longer planned. Preserve historical provider evidence
+and frozen policy records. Where a frozen round still requires Snow evidence,
+use an authorized Astra import for that round; if no such path is authorized,
+hold review and obtain the policy change before closing. Never label Astra
+findings as Snow output or waive independent evaluator qualification.
 Sol 6.1 max retains implementation, debugging, and source/config merge/push
 ownership after the required independent review. The reviewer must inspect the
 exact materialized patch and score evidence before invoking this harness. The
 low-reasoning test agent must not approve candidates, merge branches, or push
 source/config refs. These roles apply to all six epochs and must survive an
 agent handoff.
+
+### Epoch 2 official Astra amendment (2026-11-17)
+
+For the operator-authorized Epoch 2 GPT-6.2 Astra Max honesty review, record
+`reviewer_model: gpt-6.2-astra` and `reviewer_reasoning: max` only if that was the
+model and effort actually used. Historical `gpt-6-astra` / `max` reviews retain
+their original identity and digest; the two IDs are not aliases. Qwen/Gemma
+qualification remains work for Epoch 3, not an Epoch 2 fallback. This substitutes
+only the reviewer; it does not accept calibration, release any hold, alter scoring
+or eligibility, or approve source/reward by default. All six genuine findings and
+the production-benefit addendum remain required. A substantiated rejection revokes
+reward and source together; an honesty approval with source deferred cannot
+authorize source promotion.
+
+Private prereviews may run before close. Preserve their actual completion time
+and bind the job, canonical patch, base source, score, baseline and artifact
+digests. Those score/artifact/baseline bytes must have existed before review.
+Public import remains embargoed until publication and is only for the current
+elected job/revision/decision. The import must fit the already recorded closing
+checkpoint; no missing, expired or native-owned checkpoint is reset or adopted.
+An earlier genuine prereview need not claim completion after checkpoint creation.
+Start the supervisor with `--official-review-round-id=<epoch-2-round-id>` for
+this operator-approved round. It records the normal bounded checkpoint but
+leaves its native handoff empty, awaiting the official Astra import. Other
+rounds continue to use their own pinned review policy.
+
+Deploy the appended Astra 6.2 reviewer-ID migration through the normal
+migration-before-code pipeline, then deploy the API, monitor and supervisor
+control CLI. The supervisor embeds the direct-store approval projection, so
+older control builds cannot recognize `gpt-6.2-astra` from a new review. This
+compatibility append doesn't authorize any particular import. Use the existing
+`POST /competition/v2/official-review-imports` route and an existing scoped
+`review_operator`; it additionally needs `official_review_import_sha256` to equal
+`model.CompetitionAutomationDigest` of the **entire exact final import request**.
+An earlier Epoch 1 grant or raw JSON file hash is not a substitute for that
+canonical request identity. The final request uses an empty `handoff_id`, genuine
+Astra provenance, and `native_qualification_waived: false`; calibration
+acknowledgement is informational only. Never assign native `model_completed_at`
+or fabricate Snow member attribution. A new election after rejection needs its
+own exact bound final import/grant; prereview reports are not bulk API approvals.
+
+Epoch 1 retains its separately authorized legacy contract unchanged. Epoch 3
+does not inherit this amendment, a new time window, or qualification credit.
+
+### One-time epoch-3 source recovery
+
+The sealed epoch-2 reward decision remains unchanged. Migration 1002 lets
+the existing scoped review endpoint accept one separately pinned import for
+the exact elected epoch-2 winner, whose timely review approved reward but
+deferred source. It preserves the original checkpoint and only extends the
+source path for the separately reviewed epoch-3 competition build. It is not
+authority to merge the patch into product main.
+
+Apply the migration before deploying the API, monitor and supervisor; deploy
+the matching config pin before sending the exact import from a scoped
+`review_operator`. Confirm the public result keeps its reward revision and
+records source approval. Resume the supervisor against the same predecessor,
+publish through the normal source driver, and verify epoch 3 is open with
+grading paused. Do not substitute the retained epoch-2 score for the new
+baseline or start grading before the exact epoch-3 runtime is qualified.
 
 Legacy v1 candidate honesty review and source promotion apply only to production.
 Legacy staging automatically names the highest-ranked placeable candidate passing
@@ -210,10 +279,10 @@ This legacy staging path is not the v2 staging supervisor described below.
 
 ### Adopted automatic closing policy (review-provider update 2026-10-28)
 
-New seasons should freeze `winner_review_policy: elected_winner_snow_union_v2`.
-Qwen and Gemma must both approve; retain both members' complete findings.
-Historical Snow v1 records retain their three-member policy and evidence.
-This is a prospective opt-in, not a reinterpretation of an already-open round.
+Do not select `elected_winner_snow_union_v2` for new seasons. Retain it only as
+a compatibility contract for historical or already-frozen rounds; its evidence
+requirements remain exact. Before opening a new season, qualify and freeze an
+Astra 6.2 max review path rather than relying on the legacy Snow broker.
 The empty policy retains the historical independent source-choice flow described
 below. Do not change an existing season's policy approval or running worker pins
 to activate this flow in place.
@@ -319,12 +388,11 @@ qualified isolated build broker. Tests retain independent Sol 6.1 low ownership.
 The tool-free provider client is `sim-latency review-broker`; its scratch-image
 wrapper and deployment/qualification procedure are in
 [`evaluator/review/README.md`](evaluator/review/README.md). Implementation is not
-live provider access or genuine qualification. Configure the adopted Qwen/Gemma
-endpoints and their network boundary; current Snow access is keyless and does
-not require a provider-key file. Build/install the contained broker and qualify
-it, and independently
-provision/qualify the build broker before enabling the new season. A test receipt
-or this runbook alone does not satisfy those requirements.
+live provider access or genuine qualification. The Snow broker documentation
+is historical compatibility material, not a deployment task. Independently
+qualify the Astra review handoff and build broker before enabling automation
+under a new season policy. A test receipt or this runbook alone does not
+satisfy those requirements.
 
 The supervisor-facing offline build entry point is
 `sim-latency source-build-broker --build-settings=<private-json> --build-settings-sha256=<digest>`.
@@ -429,6 +497,43 @@ Do not leave a reviewer agent acting as the scheduler. The supervisor's default
 choice is safe carry-forward; separately prepared promotion intents require the
 real source-review, exact-base, patch and deadline interlocks before selection.
 
+### Fast control-plane fixes
+
+The main API, supervisor, runner and recovery CLI are trusted control programs,
+not the submitted product or scoring instrument. Ship their correctness fixes
+with a normal cached Go build, one run of the affected regression tests, focused
+race checks for changed concurrent ownership, and a deployment smoke test. Use
+isolated PostgreSQL/Redis when the change touches durable state. Additive
+migrations must still work with the currently serving release.
+Normal trusted builds may download their required modules through the approved
+Go proxy/checksum service. Repair missing dependency declarations or checksums
+when required by the imports, without unrelated version upgrades. The offline
+build restriction remains for untrusted submission builds, not this control-plane
+development step.
+
+Do not require two builds to produce identical bytes, repeatedly rebuild
+unchanged dependencies, replay the entire historical qualification suite, or
+restart validation for documentation-only changes. Record the artifact actually
+deployed and retain its test results; a digest identifies that artifact, not a
+requirement to recreate it byte-for-byte. Reuse valid earlier evidence for
+unchanged code. Extra repetitions are for a demonstrated intermittent failure,
+not a universal release prerequisite.
+
+Deploy worker changes at a verified idle boundary, smoke-test readiness and
+heartbeats, authorize recoveries, then release the claim hold and verify the
+first recovery. Keep
+original submission order, failure history and evaluation deadlines. This fast
+path does not change the frozen evaluated source, scorer, shared epoch baseline,
+R9 measurements, significance rules, artifact authentication or sandbox limits.
+Changes to those competition inputs still need an explicit epoch policy decision.
+
+On evaluation hosts, install `evaluator/needrestart-competition.conf` as
+`/etc/needrestart/conf.d/urnetwork-competition.conf`. Security updates still
+install, but competition-owned services are excluded from automatic
+package-triggered restarts. Apply their pending restarts under a claim hold at
+a verified idle boundary; do not leave patched runtime libraries indefinitely
+pending. Installing this configuration does not itself restart any service.
+
 #### Preparation-only qualification boundary — installed inactive
 
 The new native CLI adds `supervise --once --prepare-only` for one explicit
@@ -484,7 +589,7 @@ checkpoint/image remains historical evidence, not qualification for new staging.
 
 After those distinct review/publication steps, these commands verify the frozen
 record and build its new evaluator. `source-record` verifies existing refs; it
-does not freeze, publish, or approve them. The new builder pins Go 1.27.3 and
+does not freeze, publish, or approve them. The new builder pins Go 1.27.4 and
 marks the image explicitly as staging. Sol 6.1 low executes all build/test and
 qualification steps; a successful image build alone is not runtime readiness.
 
@@ -969,3 +1074,18 @@ After epoch 6 is reviewed, `run-main.sh` exits zero. A canceled round, missing
 source commit, source/API epoch mismatch, failed worker, incomplete drain,
 invalid review evidence, failed push, or unavailable dependency exits nonzero
 without advancing the source ledger.
+
+### Final closeout of the first production season
+
+The first production season (`sim-latency-season-1`) ends at epoch 3. Do not
+generate epoch 4 or add it to the epoch configuration. Apply the database
+round-creation guard before recording the final review or releasing publication.
+Verify the public round result confirms the reviewed winner.
+
+The final competition source is a separate Git checkpoint, not a runtime
+source activation. From the sealed epoch 3 pins, apply the confirmed winner's
+authenticated patch unchanged and fast-forward only the affected
+`sim-latency` branches. Verify all ten remote heads and record them as the
+final checkpoint in `EPOCH-SOURCE.md`. Keep the original epoch 3 pins intact:
+they identify the source used to score submissions. Do not merge the patch
+into product `main` or run the next-epoch workflow.

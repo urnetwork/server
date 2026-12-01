@@ -94,6 +94,36 @@ func TestPanicOwnerLongErrorRetainsPrivateSafeDiscriminator(t *testing.T) {
 	}
 }
 
+// These six independent synthetic operations each produce one diagnostic.
+// The aggregate keeps the first owner's sample and the other owner pages at five.
+func TestPanicLogRateCountsDiagnosticsAcrossOwners(t *testing.T) {
+	tailer := newLogTailer("api", nil)
+	for index, owner := range []string{"First", "Second", "Second", "Second", "Second", "Second"} {
+		errorText := fmt.Sprintf("synthetic operation %d", index)
+		tailer.classify(panicOwnerTestLine(t, errorText, "github.com/urnetwork/server/model."+owner))
+	}
+	alerts := panicOwnerTestAlerts(t, tailer)
+	if len(alerts) != 2 {
+		t.Fatal("six diagnostics across two owners must page the service and its five-line owner")
+	}
+	for _, test := range []struct {
+		frame string
+		owner string
+		rate  string
+	}{
+		{"", "server/model.First", "rate=6/min"},
+		{"server/model.Second", "server/model.Second", "rate=5/min"},
+	} {
+		alert := alerts[test.frame]
+		if !strings.Contains(alert.Observed, test.rate) || !strings.Contains(alert.Evidence, "sample: panic owner="+test.owner+" ") {
+			t.Fatal("aggregate or owner count and first sample changed")
+		}
+		if !strings.Contains(alert.Baseline, "panic-shaped diagnostic lines") || strings.Contains(alert.Markdown(), "volume is retry amplification") {
+			t.Fatal("panic baseline assigns retries to independent diagnostic lines")
+		}
+	}
+}
+
 // Independent owner thresholds cannot split the original service-wide page.
 func TestPanicOwnerMixedThreePlusTwoPreservesAggregate(t *testing.T) {
 	tailer := newLogTailer("api", nil)
@@ -596,9 +626,6 @@ func TestLogErrorsSignalSyntheticStructuredProblemClasses(t *testing.T) {
 		{"escrow mirror write", "[netescrow]mirror write failed after reservation: i/o timeout", "netescrow-mirror-write"},
 		{"PostgreSQL client slots", "Unexpected error: FATAL: server login has been failing, cached error: sorry, too many clients already (server_login_retry)", "pg-client-capacity"},
 		{"panic", "panic: synthetic crash frame", "panic"},
-		{"payout wallet", "asset amount owned by the wallet is insufficient", "payout-wallet-insufficient"},
-		{"invalid payout destination", `Bad status: 400 Bad Request {"code":155219,"message":"Invalid destination address."}`, "payout-invalid-destination"},
-		{"payment processor rate limit", `Bad status: 429 Too Many Requests {"code":5,"message":"API rate limit error"}`, "payment-processor-rate-limit"},
 		{"net escrow ttl", `[redis][ttl]"expireat" key="{escrow_019c640e-f467-4fa7-177f-d7ca43c33b6f}net" ttl 3139393191s-from-now exceeds 9600h0m0s`, "redis-netescrow-ttl"},
 		{"redis ttl", "[redis][ttl] suspicious ttl on key", "redis-ttl-suspect"},
 		{"HTTP drain hard cut", "[http]drain deadline after 1m10.25s: 2 connection(s) cut", "http-drain-cut"},
@@ -1145,9 +1172,9 @@ func TestLogErrorsSignalExplainsLegacyDatabaseMaintenanceReindex(t *testing.T) {
 		"transfer_escrow",
 		"transfer_escrow_sweep",
 		"transfer_contract_legacy",
-		"transfer_escrow_w20261026",
+		"transfer_escrow_p20261026",
 		"contract_close_report_legacy",
-		"contract_extender_w20261102",
+		"contract_extender_p20261102",
 	} {
 		for _, prefix := range []string{"[db]maintenance reindex[1/22] ", "[db]maintenance table[1/22] reindex "} {
 			line := prefix + tableName
@@ -1173,7 +1200,10 @@ func TestLogErrorsSignalExplainsLegacyDatabaseMaintenanceReindex(t *testing.T) {
 		`[db]maintenance table[1/22] reindex contract_extender`,
 		`[db]maintenance table[1/22] cleanup-before transfer_contract_legacy`,
 		`[db]maintenance priority index[1/2] reindex transfer_contract_outcome_null_l`,
-		`[db]maintenance table[1/22] reindex transfer_contract_w2026102`,
+		`[db]maintenance table[1/22] reindex transfer_contract_p2026102`,
+		// the weekly leaf names the contract tables never took (daily since
+		// 2026-11-17)
+		`[db]maintenance table[1/22] reindex transfer_contract_w20261026`,
 		// network_client_connection is back in the rotation (2026-10-24), and
 		// the churn tables' hourly index pass is the bounded one
 		`[db]maintenance table[1/22] reindex network_client_connection`,
@@ -1590,336 +1620,6 @@ func TestLogErrorsSignalExplainsLokiTailBackendEOF(t *testing.T) {
 	if legacyAlert.Frame != "" || strings.Contains(legacyAlert.Observed, "frame=") ||
 		!strings.Contains(legacyAlert.Observed, "target=grafana") {
 		t.Fatalf("legacy Loki EOF should remain service-attributed without an invented backend frame:\n%s", legacyMarkdown)
-	}
-}
-
-func TestLogErrorsSignalExplainsInvalidPayoutDestination(t *testing.T) {
-	paymentID := "019f77ae-de17-db98-b22d-2642f6f67594"
-	taskID := "01a0088a-3260-06db-9376-227cbd7c4691"
-	response := `Bad status: 400 Bad Request {"code":155219,"message":"Invalid destination address."}`
-	providerLine := `[edge-3][taskworker][g2][cid:test][I][2026-08-31T16:51:58.100000Z][circle_client_controller.go:142][circlec]error sending payment ` + paymentID + `: ` + response
-	evaluatorLine := `[edge-3][taskworker][g2][cid:test][I][2026-08-31T16:51:58.200000Z][task.go:1930][` + taskID + `]eval error = AdvancePayment({"payment_id":"` + paymentID + `"}) = ` + response
-	source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "ls" {
-			return "repo names synthetic-taskworker", nil
-		}
-		// Exact replay of the evaluator line remains diagnostically visible but
-		// must not manufacture a second logical processor event.
-		return providerLine + "\n" + evaluatorLine + "\n" + evaluatorLine + "\n", nil
-	}}
-	alerts, err := NewLogErrorsSignal().Run(context.Background(), syntheticSettings(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown := requireAlertClass(t, alerts, "payout-invalid-destination").Markdown()
-	for _, detail := range []string{
-		"does not prove typed rejection, current chain compatibility, or guarded-reset outcome",
-		"HTTP 400 with parsed code 155219 or the exact normalized invalid-address message",
-		"safely releases only that pre-chain submit attempt",
-		"when its guarded reset succeeds",
-		"select the same invalid payout_wallet configuration",
-		"Historical bounded controls on a pre-dispersion taskworker",
-		"same six payments recurring at the same minute",
-		"not a statement about the currently deployed artifact",
-		"does not infer runtime provenance from a historical version",
-		"Retry dispersion cannot repair wallet data",
-		"separate payout-retry-microburst finding",
-		"supported account API",
-		"account-owner/operations action only",
-		"do not redeploy taskworker solely from this invalid-destination alert",
-		"Do not edit account_payment or pending_task rows",
-		"invalid_destination_events=1",
-		"diagnostic_lines=3",
-		"canonical_source=exact-replay-deduplicated-task-evaluator",
-		"logical event count: 1 exact-replay-deduplicated task evaluator line(s) from 3 diagnostic line(s)",
-		"within 90 minutes plus log-ingestion delay",
-	} {
-		if !strings.Contains(markdown, detail) {
-			t.Fatalf("invalid-destination alert missing %q:\n%s", detail, markdown)
-		}
-	}
-	for _, staleDeploymentClaim := range []string{
-		"2026.8.31-outerwerld+1033655820",
-		"source 1d8f01e5",
-		"deploy taskworker commit 70b0d269",
-	} {
-		if strings.Contains(markdown, staleDeploymentClaim) {
-			t.Fatalf("invalid-destination alert retained stale deployment claim %q:\n%s", staleDeploymentClaim, markdown)
-		}
-	}
-	for _, id := range []string{paymentID, taskID} {
-		if strings.Contains(markdown, id) {
-			t.Fatalf("invalid-destination alert leaked id %s:\n%s", id, markdown)
-		}
-	}
-	if requireAlertClassCount(alerts, "payout-invalid-destination-reset-failed") != 0 {
-		t.Fatal("ordinary invalid-destination control produced a reset-failure alert")
-	}
-}
-
-func TestLogErrorsSignalSeparatesInvalidDestinationResetFailure(t *testing.T) {
-	const paymentId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-	const taskId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-	line := `[synthetic-host][taskworker][synthetic-block][cid:fixture][I][2026-09-01T12:00:00Z][task.go:1930][` + taskId + `]eval error = AdvancePayment({"payment_id":"` + paymentId + `"}) = [` + paymentId + `]Payment create transaction error: Bad status: 400 Bad Request {"code":155219,"message":"Invalid destination address."}; invalid destination reset error: private.fixture.example dial tcp 192.0.2.83:5432 i/o timeout wallet=2001:db8::83 goroutine 123 [synthetic.Stack]`
-	source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "ls" {
-			return "repo names synthetic-taskworker", nil
-		}
-		return line + "\n" + line + "\n", nil
-	}}
-	alerts, err := NewLogErrorsSignal().Run(context.Background(), syntheticSettings(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	alert := requireAlertClass(t, alerts, "payout-invalid-destination-reset-failed")
-	for _, want := range []string{
-		"failed guarded attempt reset", "Concurrent, terminal, or on-chain payment state",
-		"Preserve the existing idempotency key", "Do not infer unchanged wallet configuration",
-		"invalid_destination_reset_failed_events=1", "diagnostic_lines=2",
-		"frame=phase=guarded-reset", "without duplicate transfers",
-	} {
-		if !strings.Contains(alert.Markdown(), want) {
-			t.Errorf("reset-failure log alert missing %q", want)
-		}
-	}
-	requireAlertOmits(t, alert, paymentId, taskId, "private.fixture.example", "192.0.2.83", "2001:db8::83", "synthetic.Stack", "selects the same invalid", "account-owner/operations action only")
-	for _, class := range []string{"payout-invalid-destination", "dial-io-timeout", "panic"} {
-		if requireAlertClassCount(alerts, class) != 0 {
-			t.Errorf("reset failure was also attributed to %q", class)
-		}
-	}
-}
-
-func TestInvalidDestinationResetLogRequiresExactComposedMarker(t *testing.T) {
-	var resetClass *logClass
-	for i := range logClasses {
-		if logClasses[i].name == "payout-invalid-destination-reset-failed" {
-			resetClass = &logClasses[i]
-			break
-		}
-	}
-	if resetClass == nil {
-		t.Fatal("missing reset-failure log class")
-	}
-	for _, line := range []string{
-		"Bad status: 400 Bad Request Invalid destination address.",
-		"Payment create transaction error = Invalid destination address.; invalid destination reset error: synthetic",
-		"Payment create transaction error = Invalid destination address.; invalid destination reset error = ",
-		"unrelated failure; invalid destination reset error = synthetic",
-	} {
-		if resetClass.re.MatchString(line) {
-			t.Errorf("non-composed control matched reset-failure class: %q", line)
-		}
-	}
-	for _, line := range []string{
-		"Payment create transaction error = Invalid destination address.; invalid destination reset error = Invalid payment.",
-		"Payment create transaction error = processor code 155219; invalid destination reset error = context canceled",
-	} {
-		if !resetClass.re.MatchString(line) {
-			t.Errorf("owned reset-failure marker was not classified: %q", line)
-		}
-	}
-}
-
-func TestLogErrorsSignalHealthyWindowHasNoResetFailure(t *testing.T) {
-	source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "ls" {
-			return "repo names synthetic-taskworker", nil
-		}
-		return "", nil
-	}}
-	alerts, err := NewLogErrorsSignal().Run(context.Background(), syntheticSettings(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if requireAlertClassCount(alerts, "payout-invalid-destination-reset-failed") != 0 {
-		t.Fatal("healthy log window produced a reset-failure alert")
-	}
-}
-
-func TestLogErrorsSignalExplainsPayoutWalletInsufficiency(t *testing.T) {
-	lines := []string{}
-	for attempt := 100; attempt < 105; attempt++ {
-		processorLine, evaluatorLine := payoutAttemptLogLines("2026-08-31T14:00:48", attempt)
-		lines = append(lines, processorLine, evaluatorLine)
-	}
-	source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "ls" {
-			return "repo names synthetic-taskworker", nil
-		}
-		return strings.Join(lines, "\n") + "\n", nil
-	}}
-	alerts, err := NewLogErrorsSignal().Run(context.Background(), syntheticSettings(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown := requireAlertClass(t, alerts, "payout-wallet-insufficient").Markdown()
-	for _, detail := range []string{
-		"source wallet lacks enough token balance",
-		"one-hour nominal cap",
-		"disperses saturated retries across 30–90 minutes",
-		"older code used only two seconds of jitter",
-		"N parked rows still produce roughly N canonical task attempts per hour on average",
-		"both a Circle-client diagnostic and a task-evaluator line",
-		"line rate measures diagnostic amplification",
-		"wallet_insufficient_events=5",
-		"diagnostic_lines=10",
-		"logical event count: 5 exact-replay-deduplicated task evaluator line(s) from 10 diagnostic line(s)",
-		"operational liquidity boundary",
-		"software release cannot fund",
-		"Do not delete or manually replay pending_task rows",
-		"First use §8.12 to verify every taskworker block's source/digest identity",
-		"intentional local checkout containing current-main marker-capable server commit 928abfca",
-		"earlier 66525afc baseline alone does not provide the gauge or marker",
-		"§2.14 to prove complete admission-observable and activity metrics",
-		"fewer than four exact pre-POST admission markers/second",
-		"allow the same window plus ingestion delay",
-		"duplicate Circle transfers",
-		"<id>",
-	} {
-		if !strings.Contains(markdown, detail) {
-			t.Fatalf("payout-wallet alert missing %q:\n%s", detail, markdown)
-		}
-	}
-	for attempt := 100; attempt < 105; attempt++ {
-		id := fmt.Sprintf("019f77ae-de17-db98-b22d-%012x", attempt)
-		if strings.Contains(markdown, id) {
-			t.Fatalf("payout-wallet alert leaked wallet/task id %s:\n%s", id, markdown)
-		}
-	}
-	if strings.Contains(markdown, "The observed value is outside the SIGNALS.md healthy band") ||
-		strings.Contains(markdown, "Follow SIGNALS.md §4") {
-		t.Fatalf("payout-wallet alert retained generic guidance:\n%s", markdown)
-	}
-}
-
-func TestLogErrorsSignalRendersOnlyBoundedAdmissionBurstEvidence(t *testing.T) {
-	lines := []string{}
-	for admission := 0; admission < 4; admission++ {
-		lines = append(lines, payoutAdmissionLogLine("2026-09-12T19:13:00", admission))
-	}
-	// This resembles the fixed prefix but appends provider-controlled text.
-	// The strict grammar must neither count it nor retain it in evidence.
-	lines = append(lines,
-		payoutAdmissionLogLine("2026-09-12T19:13:00", 4)+" arbitrary_private_field=synthetic-value",
-	)
-	source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "ls" {
-			return "repo names synthetic-taskworker", nil
-		}
-		return strings.Join(lines, "\n") + "\n", nil
-	}}
-
-	alerts, err := NewLogErrorsSignal().Run(context.Background(), syntheticSettings(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown := requireAlertClass(t, alerts, "payout-retry-microburst").Markdown()
-	for _, want := range []string{
-		"peak_admitted_submissions_per_second=4",
-		"admitted_submissions=4",
-		"exact-replay-deduplicated pre-POST admission markers",
-		"absent markers are unknown rather than zero",
-		"§2.14 admission-observable capability",
-	} {
-		if !strings.Contains(markdown, want) {
-			t.Fatalf("admission-burst Markdown lacks %q:\n%s", want, markdown)
-		}
-	}
-	for _, forbidden := range []string{
-		"worker-a.invalid",
-		"cid:synthetic",
-		"arbitrary_private_field",
-		"synthetic-value",
-	} {
-		if strings.Contains(markdown, forbidden) {
-			t.Fatalf("admission-burst Markdown retained %q:\n%s", forbidden, markdown)
-		}
-	}
-}
-
-func TestLogErrorsSignalExplainsPaymentProcessorRateLimit(t *testing.T) {
-	line := `[edge-3][taskworker][g2][cid:test][I][2026-08-31T15:46:23Z][task.go:1930][019f77ae-de17-db98-b22d-2642f6f67594]eval error = Bad status: 429 Too Many Requests {"code":5,"message":"API rate limit error"}`
-	lines := []string{}
-	for attempt := 300; attempt < 305; attempt++ {
-		_, evaluatorLine := payoutAttemptLogLines("2026-08-31T15:46:23", attempt)
-		lines = append(lines, evaluatorLine)
-	}
-	lines = append(lines, line)
-	source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "ls" {
-			return "repo names synthetic-taskworker", nil
-		}
-		return strings.Join(lines, "\n") + "\n", nil
-	}}
-	alerts, err := NewLogErrorsSignal().Run(context.Background(), syntheticSettings(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown := requireAlertClass(t, alerts, "payment-processor-rate-limit").Markdown()
-	for _, detail := range []string{
-		"short-window request limit",
-		"diagnostic line rate is not a unique-submit rate",
-		"post-jitter recurrence at 07:12:48Z",
-		"four of those five rejections were on exact executables already proven to contain proportional jitter",
-		"Independent random retry times",
-		"Circle documents a default five POST requests/second",
-		"ambiguous submit outcome",
-		"idempotency key must be retained",
-		"joins exact-replay-deduplicated evaluator records by normalized source second",
-		"latest error",
-		"not a general Circle outage",
-		"correlated_source_seconds=1",
-		"correlated_cohort_seconds=1",
-		"coincident_wallet_attempts=5",
-		"peak_coincident_wallet_attempts_per_second=5",
-		"source-second correlation: 1/1 payment-processor-rate-limit source second(s)",
-		"Do not manually retry",
-		"marker-capable server commit 928abfca",
-		"earlier 66525afc baseline can expose the activity/error collectors without the capability gauge or exact marker",
-		"fleet-wide Redis-time transfer gate",
-		"conservative three-per-second ceiling",
-		"§2.14 admission-observable capability plus all five activity families",
-		"exact pre-POST admission markers stay below four/second",
-		"full 90-minute retry window",
-		"account's authoritative quota",
-		"processor-rate-limit events stay zero",
-		"[<id>]eval error",
-	} {
-		if !strings.Contains(markdown, detail) {
-			t.Fatalf("payment-processor-rate-limit alert missing %q:\n%s", detail, markdown)
-		}
-	}
-	if strings.Contains(markdown, "019f77ae-de17-db98-b22d-2642f6f67594") {
-		t.Fatalf("payment-processor-rate-limit alert leaked the payment id:\n%s", markdown)
-	}
-}
-
-func TestLogErrorsSignalExplainsCircleAdmissionFailClosed(t *testing.T) {
-	line := `[edge-1][taskworker][g2][cid:test][I][2026-09-01T08:10:00Z][circle_transfer_limiter.go:225][circlec][transfer-admission] failed closed after 2 deferral(s), wait=1.5s: redis: i/o timeout`
-	source := &syntheticSource{localFn: func(_ string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "ls" {
-			return "repo names synthetic-taskworker", nil
-		}
-		return line + "\n", nil
-	}}
-	alerts, err := NewLogErrorsSignal().Run(context.Background(), syntheticSettings(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown := requireAlertClass(t, alerts, "circle-transfer-admission-failed").Markdown()
-	for _, want := range []string{
-		"deliberately returned before the financial POST",
-		"Fail-closed behavior prevents an uncounted, ambiguous transfer submit",
-		"deploy drain can cancel a waiter once",
-		"durable Circle idempotency key is retained",
-		"§2.14 admission-error metrics",
-		"do not manually replay the payment",
-		"three-per-second ceiling",
-	} {
-		if !strings.Contains(markdown, want) {
-			t.Fatalf("Circle admission failure alert missing %q:\n%s", want, markdown)
-		}
 	}
 }
 

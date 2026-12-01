@@ -85,23 +85,24 @@ func noticeRecipientsByRule(ctx context.Context, networkId server.Id) (authority
 	return
 }
 
-// Selects a new wallet as the team's payout wallet with the session, and returns its address.
-func setTestTeamPayoutWallet(t testing.TB, team *keyNoticeTeam, person *keyNoticePerson) string {
+// Removes the team's payout wallet with the session, which owes the payout wallet notice with no new wallet: a new
+// wallet, recorded as the payout wallet as a selection made while USDC payouts ran left it (testingSelectPayoutWallet;
+// since main's USDC close-out nothing selects one, and a removal promotes none), then removed.
+func removeTestTeamPayoutWallet(t testing.TB, team *keyNoticeTeam, person *keyNoticePerson) {
 	t.Helper()
-	address := testSolanaAddress(t)
 	walletId := CreateAccountWalletExternal(person.teamSession, &CreateAccountWalletExternalArgs{
 		NetworkId:        team.networkId,
 		Blockchain:       SOL.String(),
-		WalletAddress:    address,
+		WalletAddress:    testSolanaAddress(t),
 		DefaultTokenType: "USDC",
 	})
 	if walletId == nil {
 		t.Fatal("the team's wallet was not created")
 	}
-	if err := SetPayoutWallet(person.teamSession.Ctx, team.networkId, *walletId); err != nil {
-		t.Fatal(err)
+	testingSelectPayoutWallet(person.teamSession.Ctx, team.networkId, *walletId)
+	if removed := RemoveWallet(*walletId, person.teamSession); !removed.Success {
+		t.Fatalf("the payout wallet's removal: %+v", removed)
 	}
-	return address
 }
 
 // A team of one Owner signing in at four addresses, eight Admins and eight Billing admins at one address each, every
@@ -146,10 +147,10 @@ func TestTeamNoticesReachTheOwnerAtEveryAddressThenEachMemberInTurn(t *testing.T
 		createTestAuthKey(t, owner.teamSession, &CreateAuthKeyArgs{DurationSeconds: 3600, MaxUses: 1}, server.NowUtc())
 		requireKeyNoticeRecipients(t, ctx, team.networkId, testAuthKeyNoticeTemplate, SecurityAuthKeyCreated, 1, sortedNoticeEmails(authorityWant))
 
-		address := setTestTeamPayoutWallet(t, team, owner)
+		removeTestTeamPayoutWallet(t, team, owner)
 		requireWalletNoticeRecipients(t, ctx, team.networkId, sortedNoticeEmails(billingWant), walletNoticeChange{
 			destination: SecurityWalletDestinationUsdc,
-			newWallet:   testMasked(address),
+			newWallet:   "",
 		})
 	})
 }
@@ -234,8 +235,8 @@ func TestTeamKeyNoticePastItsPeopleBoundCutsWholeAdminsNeverAnOwner(t *testing.T
 }
 
 // Past its people bound a team's payout notices cut whole Billing admins likewise: both Owners, the one that joined
-// last included, and each Billing admin but the last to join, at both its addresses, hear of a payout wallet the
-// Owner selects, and the last Billing admin hears of nothing.
+// last included, and each Billing admin but the last to join, at both its addresses, hear of the payout wallet the
+// Owner removes, and the last Billing admin hears of nothing.
 func TestTeamPayoutNoticePastItsPeopleBoundCutsWholeBillingAdminsNeverAnOwner(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -248,10 +249,10 @@ func TestTeamPayoutNoticePastItsPeopleBoundCutsWholeBillingAdminsNeverAnOwner(t 
 		requireRecipientOrder(t, billing, want)
 		requireNoticeCut(t, billing, cut)
 
-		address := setTestTeamPayoutWallet(t, team.keyNoticeTeam, team.owner)
+		removeTestTeamPayoutWallet(t, team.keyNoticeTeam, team.owner)
 		requireWalletNoticeRecipients(t, ctx, team.networkId, sortedNoticeEmails(want), walletNoticeChange{
 			destination: SecurityWalletDestinationUsdc,
-			newWallet:   testMasked(address),
+			newWallet:   "",
 		})
 	})
 }

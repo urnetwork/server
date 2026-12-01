@@ -164,6 +164,7 @@ func (self *keyEventSubscriber) patterns(db int) []string {
 	patterns := []string{
 		model.NetworkPeerKeyEventPattern(db),
 		sessionEventPattern(db),
+		sessionRevocationEventPattern(db),
 		model.StreamHopsKeyEventPattern(db),
 		model.ClientRemovedKeyEventPattern(db),
 		model.ClientCloseKeyEventPattern(db),
@@ -463,7 +464,9 @@ func (self *keyEventSubscriber) resyncAll() {
 // `event` is the command class name (the message payload).
 func (self *keyEventSubscriber) dispatch(channel string, event string) {
 	if event == "expire" {
-		// a ttl refresh (heartbeat), not a visible change
+		// a ttl refresh (heartbeat), not a visible change. The subscription's
+		// node drains already discard these before its bounded merge
+		// (server.RedisKeyEventSubscriptionSettings.IgnoredKeyspaceEvents).
 		return
 	}
 	if self.sidecarPushPattern {
@@ -479,7 +482,14 @@ func (self *keyEventSubscriber) dispatch(channel string, event string) {
 		}
 	}
 	if networkId, ok := parseSessionEvent(channel); ok {
-		self.kickSession(networkId)
+		self.kickSessionHints(networkId)
+		return
+	}
+	if networkId, ok := parseSessionRevocationEvent(channel); ok {
+		// the increment is the report; its ttl's expiry is not
+		if event == "incrby" {
+			self.recheckSessionListeners(networkId)
+		}
 		return
 	}
 	if clientId, ok := model.ParseClientRemovedKeyEvent(channel); ok {

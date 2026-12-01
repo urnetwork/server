@@ -199,6 +199,12 @@ func CompetitionJobReevaluationSnapshotDigest(content json.RawMessage) (string, 
 // Only the privileged local CLI binds a separately pinned qualification. This
 // is not inferred from version strings, old image receipts or a successful Go run.
 func BindCompetitionJobReevaluationRuntime(settings *Settings, proof model.CompetitionJobReevaluationRuntime, digest string) error {
+	if proof.Kind == model.CompetitionOperatorRequestedPatchRetryRuntimeKind || proof.Capability == model.CompetitionOperatorRequestedPatchRetryCapability {
+		return bindCompetitionOperatorRequestedPatchRetryRuntime(settings, proof, digest)
+	}
+	if proof.Schema == 2 || proof.Kind == model.CompetitionDistributedJobReevaluationRuntimeKind {
+		return bindCompetitionDistributedReevaluationRuntime(settings, proof, digest)
+	}
 	if settings == nil || proof.Schema != 1 || proof.Kind != model.CompetitionJobReevaluationRuntimeKind || !proof.Accepted ||
 		proof.Capability != model.CompetitionJobReevaluationCapability || !proof.ApiCompatible || !proof.WorkerCompatible ||
 		!gitShaPattern.MatchString(proof.SourceCommit) || !imageDigestPattern.MatchString(proof.ApiImageDigest) ||
@@ -208,7 +214,7 @@ func BindCompetitionJobReevaluationRuntime(settings *Settings, proof model.Compe
 	}
 	seen := map[string]bool{}
 	for _, class := range proof.IncidentClasses {
-		if seen[class] || (class != model.CompetitionJobReevaluationHeartbeatBudget && class != model.CompetitionJobReevaluationBackingService) {
+		if seen[class] || (class != model.CompetitionJobReevaluationHeartbeatBudget && class != model.CompetitionJobReevaluationBackingService && class != model.CompetitionJobReevaluationOperatorInterruption) {
 			return ErrConflict
 		}
 		seen[class] = true
@@ -270,7 +276,7 @@ func validateCompetitionReevaluationRequest(settings *Settings, principal *Princ
 		return ErrAutomationDisabled
 	}
 	if !tokenNamePattern.MatchString(request.IdempotencyKey) || !sha256Pattern.MatchString(request.AuthorizationSha256) ||
-		a.Schema != 1 || a.Kind != model.CompetitionJobReevaluationAuthorizationKind ||
+		a.Schema != 1 || a.Kind != model.CompetitionJobReevaluationAuthorizationKind || a.Distributed != nil || a.SecondRecovery != nil ||
 		a.Environment != settings.AutomationPolicy.Environment || a.CompetitionId != settings.CompetitionId || a.SeasonId != settings.AutomationPolicy.SeasonId ||
 		a.JobId == (server.Id{}) || a.RoundId == (server.Id{}) || a.ExpectedCycle != 0 || a.ExpectedAttemptCount < 1 || !a.SingleUse ||
 		a.AuthorizedAt.IsZero() || !a.AuthorizedAt.Before(a.ExpiresAt) || !sha256Pattern.MatchString(a.EvidenceSha256) ||
@@ -295,10 +301,17 @@ func validateCompetitionReevaluationRequest(settings *Settings, principal *Princ
 		if validateCompetitionReevaluationBackingServiceShape(settings, a) != nil {
 			return ErrConflict
 		}
+	case model.CompetitionJobReevaluationOperatorInterruption:
+		if validateCompetitionReevaluationOperatorInterruptionShape(a) != nil {
+			return ErrConflict
+		}
 	default:
 		return ErrConflict
 	}
 	if a.IncidentClass != model.CompetitionJobReevaluationBackingService && a.BackingServiceEvidence != nil {
+		return ErrConflict
+	}
+	if a.IncidentClass != model.CompetitionJobReevaluationOperatorInterruption && a.OperatorInterruptionEvidence != nil {
 		return ErrConflict
 	}
 	if err := validateCompetitionReevaluationPostCloseApproval(a); err != nil {
@@ -317,11 +330,12 @@ func validateCompetitionReevaluationRequest(settings *Settings, principal *Princ
 // Current deployment proof gates a new grant, never exact committed replay.
 func validateCompetitionReevaluationRuntime(settings *Settings, a model.CompetitionJobReevaluationAuthorization) error {
 	proof := settings.reevaluationRuntime
-	if proof == nil || settings.reevaluationRuntimeSha256 != a.RuntimeQualificationSha256 || proof.SourceCommit != a.FixedSourceCommit ||
+	if proof == nil || proof.Schema != 1 || proof.Kind != model.CompetitionJobReevaluationRuntimeKind || proof.Capability != model.CompetitionJobReevaluationCapability ||
+		settings.reevaluationRuntimeSha256 != a.RuntimeQualificationSha256 || proof.SourceCommit != a.FixedSourceCommit ||
 		proof.WorkerSha256 != a.FixedWorkerSha256 || proof.WorkerImageDigest != a.FixedWorkerImageDigest || proof.ApiImageDigest != a.ApiImageDigest {
 		return ErrConflict
 	}
-	if (a.IncidentClass == model.CompetitionJobReevaluationHeartbeatBudget || a.IncidentClass == model.CompetitionJobReevaluationBackingService) &&
+	if (a.IncidentClass == model.CompetitionJobReevaluationHeartbeatBudget || a.IncidentClass == model.CompetitionJobReevaluationBackingService || a.IncidentClass == model.CompetitionJobReevaluationOperatorInterruption) &&
 		!slices.Contains(proof.IncidentClasses, a.IncidentClass) {
 		return ErrConflict
 	}
@@ -339,7 +353,7 @@ func readCompetitionReevaluationReceipt(ctx context.Context, settings *Settings,
 		server.Db(ctx, func(conn server.PgConn) {
 			var key, digest string
 			var content []byte
-			loadErr := conn.QueryRow(ctx, `SELECT idempotency_key,request_sha256,receipt_json FROM competition_job_reevaluation WHERE job_id=$1`, request.Authorization.JobId).Scan(&key, &digest, &content)
+			loadErr := conn.QueryRow(ctx, competitionRecoveryReceiptQuery(request.Authorization), request.Authorization.JobId).Scan(&key, &digest, &content)
 			if errors.Is(loadErr, pgx.ErrNoRows) {
 				return
 			}
@@ -350,6 +364,7 @@ func readCompetitionReevaluationReceipt(ctx context.Context, settings *Settings,
 			var result model.CompetitionJobReevaluationReceipt
 			server.Raise(decodeFailureEvidenceJson(content, &result))
 			server.Raise(model.ValidateCompetitionJobReevaluationCycle(&result.CompetitionJobReevaluationCycle))
+			server.Raise(validateCompetitionDistributedRecoveryReceipt(&result))
 			receipt = &result
 		})
 	})
@@ -377,6 +392,18 @@ func validateCompetitionReevaluationIncidentInTx(ctx context.Context, tx server.
 	}
 	if json.Unmarshal(payload, &event) != nil || digest != auth.IncidentEventSha256 || at.Before(started) || completed.Before(at) {
 		return ErrConflict
+	}
+	if auth.IncidentClass == model.CompetitionJobReevaluationOperatorInterruption {
+		if eventType != "failed" || event.Attempt != auth.ExpectedAttemptCount || event.Failure != nil || !at.Equal(completed) {
+			return ErrConflict
+		}
+		if len(event.ErrorCode) != 0 {
+			var code string
+			if json.Unmarshal(event.ErrorCode, &code) != nil || code != "evaluation_time_budget_exhausted" {
+				return ErrConflict
+			}
+		}
+		return validateCompetitionReevaluationOperatorInterruptionInTx(ctx, tx, auth, started, completed)
 	}
 	if auth.IncidentClass == model.CompetitionJobReevaluationHeartbeatBudget {
 		if eventType != "handed_back" || (event.Reason != "heartbeat_failed" && event.Reason != "host_heartbeat_failed") ||
@@ -431,6 +458,10 @@ func validateCompetitionReevaluationIncidentInTx(ctx context.Context, tx server.
 // One transaction records the complete old terminal projection before a
 // narrowly guarded queue transition. Exact replay is receipt-only, not a reset.
 func (self PostgresStore) AuthorizeJobReevaluation(ctx context.Context, settings *Settings, principal *Principal, request model.CompetitionJobReevaluationRequest) (receipt *model.CompetitionJobReevaluationReceipt, err error) {
+	if request.Authorization.Schema == 2 || request.Authorization.Kind == model.CompetitionDistributedJobReevaluationAuthorizationKind ||
+		request.Authorization.Kind == model.CompetitionOperatorRequestedPatchRetryAuthorizationKind {
+		return self.authorizeDistributedJobReevaluation(ctx, settings, principal, request, competitionTransportForHost)
+	}
 	if err := validateCompetitionReevaluationRequest(settings, principal, request); err != nil {
 		return nil, err
 	}
@@ -542,7 +573,7 @@ func (self PostgresStore) AuthorizeJobReevaluation(ctx context.Context, settings
 				panic(ErrConflict)
 			}
 			cycleReceipt := model.CompetitionJobReevaluationCycle{Schema: 1, Environment: a.Environment, CompetitionId: a.CompetitionId, SeasonId: a.SeasonId, JobId: a.JobId, RoundId: a.RoundId, PatchSha256: "", RoundPolicySha256: a.RoundPolicySha256, BaselineSha256: a.BaselineSha256, Cycle: 1, AuthorizationSha256: request.AuthorizationSha256, EvidenceSha256: a.EvidenceSha256, PreviousTerminalSha256: a.ExpectedTerminalSha256, PreviousFailure: model.CompetitionEvaluationFailure{Kind: failure.Kind, Code: failure.Code, Retriable: false}, RuntimeQualificationSha256: a.RuntimeQualificationSha256, FixedSourceCommit: a.FixedSourceCommit, FixedWorkerSha256: a.FixedWorkerSha256, FixedWorkerImageDigest: a.FixedWorkerImageDigest, ApiImageDigest: a.ApiImageDigest, AuthorizedAt: now, ExecutionTimeoutSeconds: settings.EvaluationPolicy.ScoreTimeoutSeconds}
-			if a.IncidentClass == model.CompetitionJobReevaluationHeartbeatBudget || a.IncidentClass == model.CompetitionJobReevaluationBackingService {
+			if a.IncidentClass == model.CompetitionJobReevaluationHeartbeatBudget || a.IncidentClass == model.CompetitionJobReevaluationBackingService || a.IncidentClass == model.CompetitionJobReevaluationOperatorInterruption {
 				cycleReceipt.IncidentClass = a.IncidentClass
 			}
 			server.Raise(tx.QueryRow(ctx, `SELECT patch_sha256 FROM competition_job WHERE job_id=$1`, a.JobId).Scan(&cycleReceipt.PatchSha256))

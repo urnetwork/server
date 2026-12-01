@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"regexp"
 	"slices"
@@ -15,37 +16,40 @@ import (
 
 // The zero-copy cutover (CONTRACT-PARTITION.md "Cutover"). Each contract table
 // becomes the first partition, "<table>_legacy", of a new parent partitioned by
-// contract_id; new contracts go to weekly partitions from the cutover week C.
+// contract_id; new contracts go to daily partitions from the cutover day C.
 //
 //   - prepare (default): stage the empty parents "<table>_p" with every index of
-//     the table and the weekly partitions C..C+4, then add and validate the check
-//     contract_id < contract_id_floor(C). Validation scans under SHARE UPDATE
-//     EXCLUSIVE, so reads and writes continue. Resumable; completed steps are
-//     skipped.
+//     the table and the daily partitions C..C+ContractPartitionAheadDays, then
+//     add and validate the check contract_id < contract_id_floor(C). Validation
+//     scans under SHARE UPDATE EXCLUSIVE, so reads and writes continue.
+//     Resumable; completed steps are skipped.
 //   - finalize: one transaction swaps all six tables (seconds of catalog work).
 //     The validated check proves the legacy bound, so ATTACH skips its scan, and
 //     every legacy index attaches to its matching parent index without a build.
-//   - rollback: before any weekly partition holds a row, undo the swap.
+//   - rollback: before any daily partition holds a row, undo the swap.
 //   - abort: before finalize, drop the staged parents and the legacy checks.
 //
 // The prepared check refuses ids from C on, so finalize must run before C. A
 // cutover still unfinalized 6 hours before C is abandoned by the maintenance
 // task (MaintainContractPartitions) before it can refuse a contract.
 type ContractPartitionMigrateOptions struct {
-	// the Monday 00:00 UTC from which new contracts go to weekly partitions
-	// (prepare only)
-	CutoverWeek time.Time
-	DryRun      bool
-	Finalize    bool
-	Rollback    bool
-	Abort       bool
-	Logf        func(string, ...any)
+	// the 00:00 UTC from which new contracts go to daily partitions (prepare
+	// only)
+	CutoverDay time.Time
+	DryRun     bool
+	Finalize   bool
+	Rollback   bool
+	Abort      bool
+	Logf       func(string, ...any)
 	// nil uses the default rollback lock and retry budgets.
 	RollbackSettings *ContractPartitionRollbackSettings
+	// nil uses DefaultContractPartitionCutoverSettings for prepare, finalize
+	// and abort.
+	CutoverSettings *ContractPartitionCutoverSettings
 }
 
 // The foreign key that the cutover drops for good (owner decision
-// 2026-10-23): a week's reports are dropped with its contracts. Rollback
+// 2026-10-23): a day's reports are dropped with its contracts. Rollback
 // restores it.
 const contractCloseReportForeignKeyName = "contract_close_report_contract_id_fkey"
 const contractCloseReportForeignKeyDefinition = "FOREIGN KEY (contract_id) REFERENCES transfer_contract(contract_id) ON DELETE CASCADE"
@@ -76,15 +80,22 @@ func MigrateContractsToPartitions(ctx context.Context, options ContractPartition
 	if 1 < actions {
 		return errors.New("choose one of finalize, rollback and abort")
 	}
+	settings := options.CutoverSettings
+	if settings == nil {
+		settings = DefaultContractPartitionCutoverSettings()
+	}
+	if err := settings.validate(); err != nil {
+		return err
+	}
 	switch {
 	case options.Finalize:
-		return finalizeContractPartitionCutover(ctx, options.DryRun, logf)
+		return finalizeContractPartitionCutover(ctx, options.DryRun, logf, settings)
 	case options.Rollback:
 		return rollbackContractPartitionCutover(ctx, options.DryRun, logf, options.RollbackSettings)
 	case options.Abort:
-		return abortContractPartitionCutover(ctx, options.DryRun, logf)
+		return abortContractPartitionCutover(ctx, options.DryRun, logf, settings)
 	default:
-		return prepareContractPartitionCutover(ctx, options.CutoverWeek, options.DryRun, logf)
+		return prepareContractPartitionCutover(ctx, options.CutoverDay, options.DryRun, logf, settings)
 	}
 }
 
@@ -114,7 +125,33 @@ func contractPartitionExec(ctx context.Context, statements []string) error {
 // A lock wait that timed out or lost a deadlock can succeed on a later try.
 func contractPartitionLockBusy(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01")
+	var lockStatementTimeout *contractLockStatementTimeoutError
+	return errors.As(err, &lockStatementTimeout) || errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01")
+}
+
+// The swap's or rollback's LOCK TABLE statement ran out of its bound as a
+// whole (its statement_timeout): as busy as a lock timeout, and retried.
+type contractLockStatementTimeoutError struct {
+	err error
+}
+
+func (self *contractLockStatementTimeoutError) Error() string {
+	return fmt.Sprintf("the LOCK TABLE statement ran out of its bound: %v", self.err)
+}
+
+func (self *contractLockStatementTimeoutError) Unwrap() error {
+	return self.err
+}
+
+// Runs a LOCK TABLE statement bounded by a statement_timeout: a timeout is a
+// busy table (contractLockStatementTimeoutError), not a failure.
+func contractExecLockStatement(ctx context.Context, tx PgTx, statement string) {
+	tag, err := tx.Exec(ctx, statement)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "57014" {
+		err = &contractLockStatementTimeoutError{err: err}
+	}
+	RaisePgResult(tag, err)
 }
 
 // Admission policy for operations that take exclusive contract table locks.
@@ -130,8 +167,10 @@ func DefaultContractPartitionLockSettings() *ContractPartitionLockSettings {
 	}
 }
 
-// The transactions that would stall an ACCESS EXCLUSIVE request on the contract
-// tables: older than maxTransactionAge and holding a lock on one.
+// The transactions older than maxTransactionAge that hold a lock on one of the
+// contract tables' parents or staged parents. The cutover's steps and the
+// daily retirement use contractLockAdmission, which also counts autovacuum
+// workers and the locks of partitions.
 func contractTablesBusy(ctx context.Context, maxTransactionAge time.Duration) (busy int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -150,44 +189,55 @@ func contractTablesBusy(ctx context.Context, maxTransactionAge time.Duration) (b
 
 // Runs statements in one transaction, retrying while their locks are busy.
 func contractPartitionExecRetry(ctx context.Context, statements []string, attempts int, wait time.Duration, logf func(string, ...any)) error {
-	return contractPartitionExecRetryWhen(ctx, false, statements, attempts, wait, logf)
-}
-
-// As contractPartitionExecRetry, for statements that take ACCESS EXCLUSIVE on
-// a contract table: each attempt first waits for the tables to be free of long
-// transactions, so the lock request never queues traffic behind one.
-func contractPartitionExecQuietRetry(ctx context.Context, statements []string, attempts int, wait time.Duration, logf func(string, ...any)) error {
-	return contractPartitionExecRetryWhen(ctx, true, statements, attempts, wait, logf)
-}
-
-func contractPartitionExecRetryWhen(ctx context.Context, quiet bool, statements []string, attempts int, wait time.Duration, logf func(string, ...any)) error {
-	var lockSettings *ContractPartitionLockSettings
-	if quiet {
-		lockSettings = DefaultContractPartitionLockSettings()
-	}
-	return contractPartitionRetryWhen(ctx, lockSettings, func() error {
+	return contractPartitionRetryWhen(ctx, nil, func() error {
 		return contractPartitionExec(ctx, statements)
 	}, attempts, wait, logf)
 }
 
+// As contractPartitionExecRetry, for statements that lock the scope's live
+// contract tables: each attempt first waits until no autovacuum and no long
+// transaction holds a lock there (contractLockAdmission), so the lock request
+// never queues traffic behind one and never cancels a vacuum.
+func contractPartitionExecQuietRetry(ctx context.Context, scope *contractLockScope, statements []string, attempts int, wait time.Duration, logf func(string, ...any)) error {
+	return contractPartitionRetryWhen(ctx, scope, func() error {
+		return contractPartitionExec(ctx, statements)
+	}, attempts, wait, logf)
+}
+
+// A retry waits between one and two times its interval, at random, so that
+// attempts do not fall into step with periodic work that holds the tables,
+// such as the provider list's fill, which reads transfer_contract for up to
+// two minutes.
+func contractRetryWait(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return interval
+	}
+	return interval + rand.N(interval)
+}
+
 // Repeats the entire operation so each attempt can read authoritative state
 // after taking its locks, rather than reusing a previously checked catalog.
-func contractPartitionRetryWhen(ctx context.Context, lockSettings *ContractPartitionLockSettings, run func() error, attempts int, wait time.Duration, logf func(string, ...any)) (err error) {
+// With a scope, each attempt first reads the scope's admission and waits while
+// it is busy; a run that ends busy returns ContractPartitionBusyError.
+func contractPartitionRetryWhen(ctx context.Context, scope *contractLockScope, run func() error, attempts int, wait time.Duration, logf func(string, ...any)) (err error) {
 	for attempt := 1; attempt <= attempts; attempt += 1 {
-		busy := 0
-		if lockSettings != nil {
-			var busyErr error
-			if busy, busyErr = contractTablesBusy(ctx, lockSettings.MaxTransactionAge); busyErr != nil {
-				return busyErr
+		var blockers []string
+		if scope != nil {
+			var admissionErr error
+			if blockers, admissionErr = contractLockAdmission(ctx, scope); admissionErr != nil {
+				return admissionErr
 			}
 		}
-		if 0 < busy {
-			logf("%d transaction(s) older than %s hold contract table locks (attempt %d/%d)", busy, lockSettings.MaxTransactionAge, attempt, attempts)
-			err = fmt.Errorf("%d long transaction(s) hold contract table locks", busy)
+		if 0 < len(blockers) {
+			logf("not queueing behind (attempt %d/%d): %s", attempt, attempts, strings.Join(blockers, "; "))
+			err = &ContractPartitionBusyError{Blockers: blockers}
+			if attempt == attempts {
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(wait):
+			case <-time.After(contractRetryWait(wait)):
 			}
 			continue
 		}
@@ -196,10 +246,13 @@ func contractPartitionRetryWhen(ctx context.Context, lockSettings *ContractParti
 			return
 		}
 		logf("lock busy (attempt %d/%d): %v", attempt, attempts, err)
+		if attempt == attempts {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(wait):
+		case <-time.After(contractRetryWait(wait)):
 		}
 	}
 	return
@@ -229,10 +282,11 @@ func contractTableName(table string) string {
 
 // A partition of a contract table with its bounds.
 type contractPartition struct {
-	name      string
-	legacy    bool
-	weekStart time.Time
-	// the legacy partition's upper bound, the cutover week
+	name     string
+	legacy   bool
+	dayStart time.Time
+	// the upper bound: the next day's start, or the legacy partition's, the
+	// cutover day
 	upper time.Time
 }
 
@@ -263,12 +317,12 @@ func listContractPartitionsInConn(ctx context.Context, conn contractCatalogQueri
 			var name string
 			var bound string
 			Raise(result.Scan(&name, &bound))
-			_, weekStart, legacy, ok := ParseContractPartitionName(name)
+			_, dayStart, legacy, ok := ParseContractPartitionName(name)
 			if !ok {
 				err = fmt.Errorf("unexpected partition %s of %s", name, parent)
 				return
 			}
-			partition := contractPartition{name: name, legacy: legacy, weekStart: weekStart}
+			partition := contractPartition{name: name, legacy: legacy, dayStart: dayStart}
 			if legacy {
 				groups := contractPartitionUpperPattern.FindStringSubmatch(bound)
 				if groups == nil {
@@ -282,7 +336,7 @@ func listContractPartitionsInConn(ctx context.Context, conn contractCatalogQueri
 				}
 				partition.upper = ContractIdTime(upper)
 			} else {
-				partition.upper = weekStart.Add(contractPartitionWeek)
+				partition.upper = ContractPartitionGranularity.NextRangeStart(dayStart)
 			}
 			partitions = append(partitions, partition)
 		}
@@ -445,7 +499,7 @@ func stageContractParent(ctx context.Context, shape *contractTableShape) error {
 // The swap's ATTACH must adopt a valid legacy index for every parent index; a
 // parent index without a match is built on the whole table under the swap's
 // lock. An empty clone of the table has the same index trees (LIKE), so attach
-// one to the staged parent just below the cutover week, in a transaction that
+// one to the staged parent just below the cutover day, in a transaction that
 // is rolled back, and check that every parent index adopted one of the clone's
 // indexes instead of building its own.
 func probeContractLegacyAttach(ctx context.Context, table string, floor Id) (problems []string) {
@@ -504,13 +558,13 @@ func probeContractLegacyAttach(ctx context.Context, table string, floor Id) (pro
 	return
 }
 
-// The statements that create table's partition for weekStart under parent: an
-// empty table with parentShape's columns and checks, the given storage
-// settings and TRUNCATE guards, then ATTACH. ATTACH takes only SHARE UPDATE
-// EXCLUSIVE on the parent, builds the parent's indexes on the empty table and
-// clones the parent's row triggers.
-func contractWeekPartitionSql(parent string, parentShape *contractTableShape, table string, weekStart time.Time, reloptions []string, guards *contractTableShape, guardsFrom string) (statements []string, err error) {
-	name := ContractPartitionName(table, weekStart)
+// The statements that create table's partition for the day starting at
+// dayStart under parent: an empty table with parentShape's columns and checks,
+// the given storage settings and TRUNCATE guards, then ATTACH. ATTACH takes
+// only SHARE UPDATE EXCLUSIVE on the parent, builds the parent's indexes on the
+// empty table and clones the parent's row triggers.
+func contractDayPartitionSql(parent string, parentShape *contractTableShape, table string, dayStart time.Time, reloptions []string, guards *contractTableShape, guardsFrom string) (statements []string, err error) {
+	name := ContractPartitionName(table, dayStart)
 	leaf := &contractTableShape{
 		table:      name,
 		columns:    parentShape.columns,
@@ -526,18 +580,19 @@ func contractWeekPartitionSql(parent string, parentShape *contractTableShape, ta
 		}
 		statements = append(statements, guardStatements...)
 	}
+	day := ContractPartitionGranularity.RangeOf(dayStart)
 	statements = append(statements, fmt.Sprintf(
 		"ALTER TABLE public.%s ATTACH PARTITION public.%s FOR VALUES FROM (%s) TO (%s)",
 		quoteIdentifier(parent),
 		quoteIdentifier(name),
-		contractIdLiteral(ContractIdFloor(weekStart)),
-		contractIdLiteral(ContractIdFloor(weekStart.Add(contractPartitionWeek))),
+		contractIdLiteral(ContractIdFloor(day.Lower)),
+		contractIdLiteral(ContractIdFloor(day.Upper)),
 	))
 	return
 }
 
-// The cutover week of a prepared legacy bound check.
-func (self *contractTableShape) legacyBoundWeek() (cutoverWeek time.Time, err error) {
+// The cutover day of a prepared legacy bound check.
+func (self *contractTableShape) legacyBoundDay() (cutoverDay time.Time, err error) {
 	groups := contractLegacyBoundPattern.FindStringSubmatch(self.legacyBound.definition)
 	if groups == nil {
 		return time.Time{}, fmt.Errorf("%s has an unexpected %s: %s", self.table, self.legacyBound.name, self.legacyBound.definition)
@@ -549,31 +604,63 @@ func (self *contractTableShape) legacyBoundWeek() (cutoverWeek time.Time, err er
 	return ContractIdTime(floor), nil
 }
 
-func prepareContractPartitionCutover(ctx context.Context, cutoverWeek time.Time, dryRun bool, logf func(string, ...any)) error {
-	if cutoverWeek.IsZero() {
-		return errors.New("the cutover week is required to prepare")
+func prepareContractPartitionCutover(ctx context.Context, cutoverDay time.Time, dryRun bool, logf func(string, ...any), settings *ContractPartitionCutoverSettings) error {
+	if cutoverDay.IsZero() {
+		return errors.New("the cutover day is required to prepare")
 	}
-	if cutoverWeek.Before(NowUtc().Add(24 * time.Hour)) {
-		return fmt.Errorf("the cutover week %s must start at least 24h from now, to leave time for validation and the swap", cutoverWeek.UTC().Format(time.DateOnly))
+	if cutoverDay.Before(NowUtc().Add(24 * time.Hour)) {
+		return fmt.Errorf("the cutover day %s must start at least 24h from now, to leave time for validation and the swap", cutoverDay.UTC().Format(time.DateOnly))
 	}
-	return prepareContractPartitionCutoverForWeek(ctx, cutoverWeek, dryRun, logf)
+	return prepareContractPartitionCutoverForDay(ctx, cutoverDay, dryRun, logf, settings)
 }
 
-func prepareContractPartitionCutoverForWeek(ctx context.Context, cutoverWeek time.Time, dryRun bool, logf func(string, ...any)) error {
+// The statement that adds table's legacy bound, NOT VALID: a brief ACCESS
+// EXCLUSIVE lock, without a scan.
+func contractLegacyBoundAddSql(table string, floor Id) string {
+	return fmt.Sprintf(
+		"ALTER TABLE public.%s ADD CONSTRAINT %s CHECK (contract_id < %s) NOT VALID",
+		quoteIdentifier(table),
+		quoteIdentifier(contractLegacyBoundName(table)),
+		contractIdLiteral(floor),
+	)
+}
+
+// Runs one prepare step on table's lock scope: up to StepAttempts admission
+// reads, then the statements once under their own lock timeout. A scope that
+// stays busy, or a lock wait that times out, defers the step to the next run
+// (the reason is returned, nothing changed); any other failure is an error.
+func contractPreparedStep(ctx context.Context, scope *contractLockScope, statements []string, settings *ContractPartitionCutoverSettings, logf func(string, ...any)) (deferred string, err error) {
+	err = contractPartitionRetryWhen(ctx, scope, func() error {
+		return contractPartitionExec(ctx, statements)
+	}, settings.StepAttempts, settings.StepRetryInterval, logf)
+	var busy *ContractPartitionBusyError
+	switch {
+	case err == nil:
+		return "", nil
+	case errors.As(err, &busy):
+		return strings.Join(busy.Blockers, "; "), nil
+	case contractPartitionLockBusy(err):
+		return err.Error(), nil
+	default:
+		return "", err
+	}
+}
+
+func prepareContractPartitionCutoverForDay(ctx context.Context, cutoverDay time.Time, dryRun bool, logf func(string, ...any), settings *ContractPartitionCutoverSettings) error {
 	if IsContractPartitioned(ctx) {
 		return errors.New("the contract tables are already partitioned")
 	}
-	cutoverWeek = cutoverWeek.UTC()
-	if !ContractPartitionWeekStart(cutoverWeek).Equal(cutoverWeek) {
-		return fmt.Errorf("the cutover week must start Monday 00:00 UTC: %s", cutoverWeek)
+	cutoverDay = cutoverDay.UTC()
+	if !ContractPartitionDayStart(cutoverDay).Equal(cutoverDay) {
+		return fmt.Errorf("the cutover day must start at 00:00 UTC: %s", cutoverDay)
 	}
-	floor := ContractIdFloor(cutoverWeek)
-	if err := checkContractIdFloorFunction(ctx, cutoverWeek, floor); err != nil {
+	floor := ContractIdFloor(cutoverDay)
+	if err := checkContractIdFloorFunction(ctx, cutoverDay, floor); err != nil {
 		return err
 	}
-	logf("cutover week %s: contract ids below %s stay in the legacy partitions", cutoverWeek.Format(time.DateOnly), floor)
+	logf("cutover day %s: contract ids below %s stay in the legacy partitions", cutoverDay.Format(time.DateOnly), floor)
 	logf("finalize must complete before %s; unfinished preparation is then abandoned",
-		cutoverWeek.Add(-contractCutoverAbandonMargin).Format(time.RFC3339),
+		cutoverDay.Add(-contractCutoverAbandonMargin).Format(time.RFC3339),
 	)
 
 	shapes := readContractShapes(ctx, contractTableName)
@@ -587,10 +674,10 @@ func prepareContractPartitionCutoverForWeek(ctx context.Context, cutoverWeek tim
 		}
 		problems = append(problems, shape.cutoverProblems()...)
 		if shape.legacyBound != nil {
-			if week, err := shape.legacyBoundWeek(); err != nil {
+			if day, err := shape.legacyBoundDay(); err != nil {
 				problems = append(problems, err.Error())
-			} else if !week.Equal(cutoverWeek) {
-				problems = append(problems, fmt.Sprintf("%s is prepared for the cutover week %s; abort it first", table, week.Format(time.DateOnly)))
+			} else if !day.Equal(cutoverDay) {
+				problems = append(problems, fmt.Sprintf("%s is prepared for the cutover day %s; abort it first", table, day.Format(time.DateOnly)))
 			}
 		}
 		if stagedShape := staged[table]; stagedShape != nil {
@@ -604,6 +691,8 @@ func prepareContractPartitionCutoverForWeek(ctx context.Context, cutoverWeek tim
 		return fmt.Errorf("%d problem(s) block the cutover", len(problems))
 	}
 
+	// table: why its legacy bound waits for the next run
+	var deferred []string
 	for _, table := range ContractPartitionTables {
 		shape := shapes[table]
 		stagedName := contractStagedParentName(table)
@@ -638,13 +727,13 @@ func prepareContractPartitionCutoverForWeek(ctx context.Context, cutoverWeek tim
 				existing[partition.name] = true
 			}
 		}
-		for week := 0; week <= ContractPartitionAheadWeeks; week += 1 {
-			weekStart := cutoverWeek.Add(time.Duration(week) * contractPartitionWeek)
-			name := ContractPartitionName(table, weekStart)
+		for day := 0; day <= ContractPartitionAheadDays; day += 1 {
+			dayStart := ContractPartitionGranularity.AddRanges(cutoverDay, day)
+			name := ContractPartitionName(table, dayStart)
 			if existing[name] {
 				continue
 			}
-			statements, err := contractWeekPartitionSql(stagedName, stagedShape, table, weekStart, shape.reloptions, shape, table)
+			statements, err := contractDayPartitionSql(stagedName, stagedShape, table, dayStart, shape.reloptions, shape, table)
 			if err != nil {
 				return err
 			}
@@ -659,19 +748,23 @@ func prepareContractPartitionCutoverForWeek(ctx context.Context, cutoverWeek tim
 		}
 
 		bound := contractLegacyBoundName(table)
+		// Neither step queues behind an autovacuum or a long transaction on
+		// the table: a busy table is deferred to the next run, and the other
+		// tables go on.
 		if shape.legacyBound == nil {
-			statement := fmt.Sprintf(
-				"ALTER TABLE public.%s ADD CONSTRAINT %s CHECK (contract_id < %s) NOT VALID",
-				quoteIdentifier(table),
-				quoteIdentifier(bound),
-				contractIdLiteral(floor),
-			)
+			statement := contractLegacyBoundAddSql(table, floor)
 			if dryRun {
 				logf("would add %s: %s", bound, statement)
 			} else {
-				// a brief ACCESS EXCLUSIVE lock, without a scan
-				if err := contractPartitionExecQuietRetry(ctx, []string{`SET LOCAL lock_timeout = '5s'`, statement}, 60, 10*time.Second, logf); err != nil {
+				scope := &contractLockScope{relations: []string{"public." + table}, request: contractLockAccessExclusive, settings: settings.LockSettings}
+				reason, err := contractPreparedStep(ctx, scope, []string{contractLockTimeoutSql(settings.LockTimeout), statement}, settings, logf)
+				if err != nil {
 					return fmt.Errorf("add %s: %w", bound, err)
+				}
+				if reason != "" {
+					logf("deferred adding %s to the next run: %s", bound, reason)
+					deferred = append(deferred, fmt.Sprintf("%s: %s", table, reason))
+					continue
 				}
 				logf("added %s", bound)
 			}
@@ -684,18 +777,27 @@ func prepareContractPartitionCutoverForWeek(ctx context.Context, cutoverWeek tim
 			}
 			logf("validating %s: scans %s under SHARE UPDATE EXCLUSIVE; reads and writes continue", bound, table)
 			validateStart := time.Now()
-			err := contractPartitionExecRetry(ctx, []string{`SET LOCAL lock_timeout = '60s'`, `SET LOCAL statement_timeout = 0`, liftTransactionTimeoutInTxSql, statement}, 10, 30*time.Second, logf)
+			scope := &contractLockScope{relations: []string{"public." + table}, request: contractLockShareUpdateExclusive, settings: settings.LockSettings}
+			reason, err := contractPreparedStep(ctx, scope, []string{contractLockTimeoutSql(settings.ValidateLockTimeout), `SET LOCAL statement_timeout = 0`, liftTransactionTimeoutInTxSql, statement}, settings, logf)
 			if err != nil {
 				return fmt.Errorf("validate %s: %w", bound, err)
+			}
+			if reason != "" {
+				logf("deferred validating %s to the next run: %s", bound, reason)
+				deferred = append(deferred, fmt.Sprintf("%s: %s", table, reason))
+				continue
 			}
 			logf("validated %s in %s", bound, time.Since(validateStart).Round(time.Second))
 		}
 	}
 	if dryRun {
 		logf("dry run: nothing changed")
-	} else {
-		logf("prepared; run --finalize before %s", cutoverWeek.Add(-contractCutoverAbandonMargin).Format(time.RFC3339))
+		return nil
 	}
+	if 0 < len(deferred) {
+		return &ContractPartitionDeferredError{Deferred: deferred}
+	}
+	logf("prepared; run --finalize before %s", cutoverDay.Add(-contractCutoverAbandonMargin).Format(time.RFC3339))
 	return nil
 }
 
@@ -785,12 +887,32 @@ func contractExternalForeignKeys(shapes map[string]*contractTableShape) (externa
 	return
 }
 
+// The swap transaction with the default lock timeout.
+func contractSwapSql(shapes map[string]*contractTableShape, staged map[string]*contractTableShape, floor Id) (statements []string) {
+	return contractSwapSqlWithin(shapes, staged, floor, DefaultContractPartitionCutoverSettings().SwapLockTimeout)
+}
+
+// The relations the swap locks: every table and its staged parent (with the
+// staged daily partitions below it), and the tables of outside foreign keys.
+func contractSwapLockRelations(shapes map[string]*contractTableShape) (relations []string) {
+	for _, table := range ContractPartitionTables {
+		relations = append(relations, "public."+table, "public."+contractStagedParentName(table))
+	}
+	external, _ := contractExternalForeignKeys(shapes)
+	for _, foreignKey := range external {
+		relations = append(relations, "public."+foreignKey.table)
+	}
+	return
+}
+
 // The swap transaction. Every table is locked first, in table order, so the
 // renames and attaches see no concurrent statement.
-func contractSwapSql(shapes map[string]*contractTableShape, staged map[string]*contractTableShape, floor Id) (statements []string) {
-	// catalog work only: a statement that would scan or build is cut short,
-	// and a lock wait queues traffic for at most a few seconds
-	statements = append(statements, `SET LOCAL lock_timeout = '3s'`, `SET LOCAL statement_timeout = '30s'`)
+func contractSwapSqlWithin(shapes map[string]*contractTableShape, staged map[string]*contractTableShape, floor Id, lockTimeout time.Duration) (statements []string) {
+	// The LOCK TABLE statement waits at most lockTimeout as a whole: while it
+	// waits, application statements on the tables queue behind it and give up
+	// after PgLockTimeout. After it, catalog work only: a statement that would
+	// scan or build is cut short.
+	statements = append(statements, contractLockTimeoutSql(lockTimeout), contractStatementTimeoutSql(lockTimeout))
 	external, internal := contractExternalForeignKeys(shapes)
 	locked := []string{}
 	for _, table := range ContractPartitionTables {
@@ -799,7 +921,7 @@ func contractSwapSql(shapes map[string]*contractTableShape, staged map[string]*c
 	for _, foreignKey := range external {
 		locked = append(locked, "public."+quoteIdentifier(foreignKey.table))
 	}
-	statements = append(statements, fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", strings.Join(locked, ", ")))
+	statements = append(statements, fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", strings.Join(locked, ", ")), `SET LOCAL statement_timeout = '30s'`)
 	for _, foreignKey := range append(internal, external...) {
 		statements = append(statements, fmt.Sprintf(
 			"ALTER TABLE public.%s DROP CONSTRAINT %s",
@@ -870,18 +992,18 @@ func contractTriggerEnabledSql(table string, trigger contractTrigger) []string {
 	return []string{fmt.Sprintf("ALTER TABLE public.%s %s %s", quoteIdentifier(table), mode, quoteIdentifier(trigger.name))}
 }
 
-func finalizeContractPartitionCutover(ctx context.Context, dryRun bool, logf func(string, ...any)) error {
-	return finalizeContractPartitionCutoverWithDeadline(ctx, true, dryRun, logf)
+func finalizeContractPartitionCutover(ctx context.Context, dryRun bool, logf func(string, ...any), settings *ContractPartitionCutoverSettings) error {
+	return finalizeContractPartitionCutoverWithDeadline(ctx, true, dryRun, logf, settings)
 }
 
-func finalizeContractPartitionCutoverWithDeadline(ctx context.Context, deadline bool, dryRun bool, logf func(string, ...any)) error {
+func finalizeContractPartitionCutoverWithDeadline(ctx context.Context, deadline bool, dryRun bool, logf func(string, ...any), settings *ContractPartitionCutoverSettings) error {
 	if IsContractPartitioned(ctx) {
 		return errors.New("the contract tables are already partitioned")
 	}
 	shapes := readContractShapes(ctx, contractTableName)
 	staged := readContractShapes(ctx, contractStagedParentName)
 	var problems []string
-	var cutoverWeek time.Time
+	var cutoverDay time.Time
 	var syncStatements []string
 	for _, table := range ContractPartitionTables {
 		shape := shapes[table]
@@ -894,15 +1016,15 @@ func finalizeContractPartitionCutoverWithDeadline(ctx context.Context, deadline 
 			problems = append(problems, fmt.Sprintf("%s is not prepared: its legacy bound is missing or not validated", table))
 			continue
 		}
-		week, err := shape.legacyBoundWeek()
+		day, err := shape.legacyBoundDay()
 		if err != nil {
 			problems = append(problems, err.Error())
 			continue
 		}
-		if cutoverWeek.IsZero() {
-			cutoverWeek = week
-		} else if !week.Equal(cutoverWeek) {
-			problems = append(problems, fmt.Sprintf("%s is prepared for %s, not %s", table, week.Format(time.DateOnly), cutoverWeek.Format(time.DateOnly)))
+		if cutoverDay.IsZero() {
+			cutoverDay = day
+		} else if !day.Equal(cutoverDay) {
+			problems = append(problems, fmt.Sprintf("%s is prepared for %s, not %s", table, day.Format(time.DateOnly), cutoverDay.Format(time.DateOnly)))
 		}
 		stagedShape := staged[table]
 		if stagedShape == nil {
@@ -919,9 +1041,9 @@ func finalizeContractPartitionCutoverWithDeadline(ctx context.Context, deadline 
 			continue
 		}
 		if !slices.ContainsFunc(partitions, func(partition contractPartition) bool {
-			return partition.weekStart.Equal(week)
+			return !partition.legacy && partition.dayStart.Equal(day)
 		}) {
-			problems = append(problems, fmt.Sprintf("%s has no partition for the cutover week", contractStagedParentName(table)))
+			problems = append(problems, fmt.Sprintf("%s has no partition for the cutover day", contractStagedParentName(table)))
 		}
 	}
 	if 0 < len(problems) {
@@ -930,8 +1052,8 @@ func finalizeContractPartitionCutoverWithDeadline(ctx context.Context, deadline 
 		}
 		return fmt.Errorf("%d problem(s) block the swap", len(problems))
 	}
-	if deadline && !NowUtc().Before(cutoverWeek.Add(-contractCutoverFinalizeMargin)) {
-		return fmt.Errorf("too close to the cutover week %s; abort and prepare a later week", cutoverWeek.Format(time.DateOnly))
+	if deadline && !NowUtc().Before(cutoverDay.Add(-contractCutoverFinalizeMargin)) {
+		return fmt.Errorf("too close to the cutover day %s; abort and prepare a later day", cutoverDay.Format(time.DateOnly))
 	}
 
 	if 0 < len(syncStatements) {
@@ -946,7 +1068,7 @@ func finalizeContractPartitionCutoverWithDeadline(ctx context.Context, deadline 
 		}
 	}
 
-	floor := ContractIdFloor(cutoverWeek)
+	floor := ContractIdFloor(cutoverDay)
 	for _, table := range ContractPartitionTables {
 		problems = append(problems, probeContractLegacyAttach(ctx, table, floor)...)
 	}
@@ -958,20 +1080,35 @@ func finalizeContractPartitionCutoverWithDeadline(ctx context.Context, deadline 
 	}
 	logf("probed the swap: every parent index adopts a legacy index")
 
-	statements := contractSwapSql(shapes, staged, floor)
+	statements := contractSwapSqlWithin(shapes, staged, floor, settings.SwapLockTimeout)
+	scope := &contractLockScope{relations: contractSwapLockRelations(shapes), request: contractLockAccessExclusive, settings: settings.SwapLockSettings}
 	if dryRun {
+		if blockers, err := contractLockAdmission(ctx, scope); err != nil {
+			return err
+		} else if 0 < len(blockers) {
+			logf("the swap would wait now, without queueing, for: %s", strings.Join(blockers, "; "))
+		} else {
+			logf("the swap would be admitted now: no autovacuum and no transaction older than %s holds a lock on the contract tables", settings.SwapLockSettings.MaxTransactionAge)
+		}
 		logf("would swap in one transaction:\n%s", strings.Join(statements, ";\n"))
 		logf("would preserve extended statistics under the swap locks: rename originals for rollback, then copy their definitions and metadata to the published parents")
 		logf("dry run: nothing changed")
 		return nil
 	}
 	swapStart := time.Now()
-	if err := contractPartitionRetryWhen(ctx, DefaultContractPartitionLockSettings(), func() error {
-		return contractPartitionSwap(ctx, statements)
-	}, 60, 10*time.Second, logf); err != nil {
+	var timing contractSwapTiming
+	if err := contractPartitionRetryWhen(ctx, scope, func() error {
+		return contractPartitionSwap(ctx, statements, &timing)
+	}, settings.SwapAttempts, settings.SwapRetryInterval, logf); err != nil {
 		return fmt.Errorf("swap: %w", err)
 	}
-	logf("swapped the contract tables in %s; contracts from %s go to weekly partitions", time.Since(swapStart).Round(time.Millisecond), cutoverWeek.Format(time.DateOnly))
+	logf(
+		"swapped the contract tables in %s: the swap waited %s for its locks and held them %s (catalog work and commit); contracts from %s go to daily partitions",
+		time.Since(swapStart).Round(time.Millisecond),
+		timing.lockWait.Round(time.Millisecond),
+		timing.held.Round(time.Millisecond),
+		cutoverDay.Format(time.DateOnly),
+	)
 
 	external, _ := contractExternalForeignKeys(shapes)
 	return analyzeAndValidateContractParents(ctx, external, logf)
@@ -1004,7 +1141,7 @@ func contractPartitionRollbackSqlInConn(ctx context.Context, conn contractCatalo
 	parents := readContractShapesInConn(ctx, conn, contractTableName)
 	legacies := readContractShapesInConn(ctx, conn, ContractLegacyPartitionName)
 	var problems []string
-	weekly := map[string][]string{}
+	daily := map[string][]string{}
 	for _, table := range ContractPartitionTables {
 		if parents[table] == nil || parents[table].relkind != "p" {
 			problems = append(problems, fmt.Sprintf("%s is not partitioned", table))
@@ -1033,7 +1170,7 @@ func contractPartitionRollbackSqlInConn(ctx context.Context, conn contractCatalo
 			if !empty {
 				problems = append(problems, fmt.Sprintf("%s holds rows; the swap can no longer be undone", partition.name))
 			}
-			weekly[table] = append(weekly[table], partition.name)
+			daily[table] = append(daily[table], partition.name)
 		}
 	}
 	if 0 < len(problems) {
@@ -1058,7 +1195,7 @@ func contractPartitionRollbackSqlInConn(ctx context.Context, conn contractCatalo
 		for _, trigger := range parent.triggers {
 			statements = append(statements, fmt.Sprintf("DROP TRIGGER %s ON public.%s", quoteIdentifier(trigger.name), quoteIdentifier(table)))
 		}
-		for _, name := range weekly[table] {
+		for _, name := range daily[table] {
 			statements = append(statements,
 				fmt.Sprintf("ALTER TABLE public.%s DETACH PARTITION public.%s", quoteIdentifier(table), quoteIdentifier(name)),
 				fmt.Sprintf("DROP TABLE public.%s", quoteIdentifier(name)),
@@ -1107,8 +1244,8 @@ func contractPartitionRollbackSqlInConn(ctx context.Context, conn contractCatalo
 	return statements, external, nil
 }
 
-// The prepared cutover week, if a cutover is prepared and not finalized.
-func preparedContractCutoverWeek(ctx context.Context) (cutoverWeek time.Time, prepared bool) {
+// The prepared cutover day, if a cutover is prepared and not finalized.
+func preparedContractCutoverDay(ctx context.Context) (cutoverDay time.Time, prepared bool) {
 	shapes := readContractShapes(ctx, contractTableName)
 	staged := readContractShapes(ctx, contractStagedParentName)
 	for _, table := range ContractPartitionTables {
@@ -1117,15 +1254,17 @@ func preparedContractCutoverWeek(ctx context.Context) (cutoverWeek time.Time, pr
 		}
 		if shape := shapes[table]; shape != nil && shape.relkind == "r" && shape.legacyBound != nil {
 			prepared = true
-			if week, err := shape.legacyBoundWeek(); err == nil && (cutoverWeek.IsZero() || week.Before(cutoverWeek)) {
-				cutoverWeek = week
+			if day, err := shape.legacyBoundDay(); err == nil && (cutoverDay.IsZero() || day.Before(cutoverDay)) {
+				cutoverDay = day
 			}
 		}
 	}
 	return
 }
 
-func abortContractPartitionCutover(ctx context.Context, dryRun bool, logf func(string, ...any)) error {
+// Drops each table's staged parent and legacy bound, one table at a time: each
+// table waits only for its own quiet moment (contractLockAdmission).
+func abortContractPartitionCutover(ctx context.Context, dryRun bool, logf func(string, ...any), settings *ContractPartitionCutoverSettings) error {
 	if IsContractPartitioned(ctx) {
 		return errors.New("the contract tables are partitioned; use rollback")
 	}
@@ -1138,7 +1277,12 @@ func abortContractPartitionCutover(ctx context.Context, dryRun bool, logf func(s
 			logf("would run:\n%s", strings.Join(statements, ";\n"))
 			continue
 		}
-		if err := contractPartitionExecQuietRetry(ctx, append([]string{`SET LOCAL lock_timeout = '5s'`}, statements...), 24, 5*time.Second, logf); err != nil {
+		scope := &contractLockScope{
+			relations: []string{"public." + table, "public." + contractStagedParentName(table)},
+			request:   contractLockAccessExclusive,
+			settings:  settings.LockSettings,
+		}
+		if err := contractPartitionExecQuietRetry(ctx, scope, append([]string{contractLockTimeoutSql(settings.LockTimeout)}, statements...), settings.AbortAttempts, settings.AbortRetryInterval, logf); err != nil {
 			return fmt.Errorf("abort %s: %w", table, err)
 		}
 		logf("aborted the cutover of %s", table)
@@ -1158,13 +1302,32 @@ func testContractPartitions() bool {
 }
 
 // Cuts a freshly migrated, empty test database over to partitioned contract
-// tables from the current week: earlier ids go to the legacy partitions and
-// current ones to the weekly partitions, as in production after the cutover.
+// tables from the current day: earlier ids go to the legacy partitions and
+// current ones to the daily partitions, as in production after the cutover.
 func Testing_PartitionContracts(ctx context.Context) {
 	if IsContractPartitioned(ctx) {
 		return
 	}
-	cutoverWeek := ContractPartitionWeekStart(NowUtc())
-	Raise(prepareContractPartitionCutoverForWeek(ctx, cutoverWeek, false, func(string, ...any) {}))
-	Raise(finalizeContractPartitionCutoverWithDeadline(ctx, false, false, func(string, ...any) {}))
+	cutoverDay := ContractPartitionDayStart(NowUtc())
+	Raise(prepareContractPartitionCutoverForDay(ctx, cutoverDay, false, func(string, ...any) {}, DefaultContractPartitionCutoverSettings()))
+	Raise(finalizeContractPartitionCutoverWithDeadline(ctx, false, false, func(string, ...any) {}, DefaultContractPartitionCutoverSettings()))
+}
+
+// Cuts a test database over at cutoverDay, which may have passed, as the
+// layout stands that many days after a cutover: each day from cutoverDay
+// through ContractPartitionAheadDays after the current one has its partitions,
+// made as the maintenance task makes them. Rows of the days before cutoverDay
+// go to the legacy partitions; the database must hold none from cutoverDay on.
+func Testing_PartitionContractsFrom(ctx context.Context, cutoverDay time.Time) {
+	if IsContractPartitioned(ctx) {
+		return
+	}
+	cutoverDay = ContractPartitionDayStart(cutoverDay)
+	Raise(prepareContractPartitionCutoverForDay(ctx, cutoverDay, false, func(string, ...any) {}, DefaultContractPartitionCutoverSettings()))
+	Raise(finalizeContractPartitionCutoverWithDeadline(ctx, false, false, func(string, ...any) {}, DefaultContractPartitionCutoverSettings()))
+	last := ContractPartitionGranularity.AddRanges(ContractPartitionDayStart(NowUtc()), ContractPartitionAheadDays)
+	for day := cutoverDay; !last.Before(day); day = ContractPartitionGranularity.NextRangeStart(day) {
+		_, err := contractPartitionFamily.EnsureRangeFor(ctx, day)
+		Raise(err)
+	}
 }

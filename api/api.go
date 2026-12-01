@@ -4,7 +4,6 @@ import (
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/scim"
 	"time"
@@ -43,8 +42,9 @@ func DefaultRouteSettings() *RouteSettings {
 //
 // What the routes run on, the gate cache and what reads it, §21's effects and
 // standing, the device grant and certs among it, a process installs before it
-// serves them, through controller.InstallApiRoutes, as api's and alt's mains
-// both do; the routes of a process that installs none answer closed.
+// serves them, through controller.InstallApiRoutes, as api's main does (alt's
+// did until main retired alt for connect's lb_alt front); the routes of a
+// process that installs none answer closed.
 func Routes() []*router.Route {
 	return routesWithReservedAttemptUpload(nil, routeOwners{})
 }
@@ -97,6 +97,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/status", router.WarpStatus),
 		router.NewRoute("GET", "/clock", handlers.Clock),
 		router.NewRoute("GET", "/health", handlers.Health),
+		// the blocker's signed list for the apps' network updates
+		router.NewRoute("GET", "/blocker/update", handlers.BlockerUpdate),
 		// The sim-latency competition is a separate, fail-closed security
 		// domain served by this API process. Its health and published policy
 		// are public; round control and scoring use role-scoped opaque tokens.
@@ -122,6 +124,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/competition/v2/source/([^/]+)/readiness", handlers.CompetitionV2SourceReadiness),
 		router.NewRoute("POST", "/competition/v2/holds", handlers.CompetitionV2Hold),
 		router.NewRoute("POST", "/competition/v2/source-handoffs", handlers.CompetitionV2SourceHandoff),
+		router.NewRoute("POST", "/competition/v2/review-handoff-imports", handlers.CompetitionV2ReviewHandoffImport),
+		router.NewRoute("POST", "/competition/v2/official-review-imports", handlers.CompetitionV2OfficialReviewImport),
 		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/incidents", handlers.CompetitionV2Incident),
 		// /stats/last-90 stays up: it serves a redis-exported blob and does not
 		// touch the db.
@@ -160,8 +164,14 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/auth/apple/callback", handlers.AuthAppleOAuthCallback),
 		router.NewRoute("GET", "/auth/apple/callback", handlers.AuthAppleOAuthCallback),
 		router.NewRoute("GET", "/auth/google/callback", handlers.AuthGoogleOAuthCallback),
+		router.NewRoute("GET", "/auth/microsoft/start", handlers.AuthMicrosoftOAuthStart),
+		router.NewRoute("GET", "/auth/microsoft/callback", handlers.AuthMicrosoftOAuthCallback),
 		router.NewRoute("POST", "/auth/add-auth", handlers.AuthAdd),
 		router.NewRoute("POST", "/auth/remove-auth", handlers.AuthRemove),
+		router.NewRoute("GET", "/auth/email-change", handlers.AuthEmailChangeStatus),
+		router.NewRoute("POST", "/auth/email-change", handlers.AuthEmailChange),
+		router.NewRoute("POST", "/auth/email-change/confirm", handlers.AuthEmailChangeConfirm),
+		router.NewRoute("POST", "/auth/email-change/cancel", handlers.AuthEmailChangeCancel),
 		router.NewRoute("POST", "/auth/regenerate-seedphrase", handlers.AuthRegenerateSeedphrase),
 		router.NewRoute("POST", "/auth/generate-seedphrase", handlers.AuthGenerateSeedphrase),
 		router.NewRoute("POST", "/network/auth-client", handlers.AuthNetworkClient),
@@ -303,6 +313,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/pay/circle", handlers.CircleWebhook), // todo - deprecate this
 		router.NewRoute("POST", "/pay/play", handlers.PlayWebhook),
 		router.NewRoute("POST", "/pay/solana", handlers.HeliusWebhook),
+		// the Alchemy webhook (ETH Address Activity; Bitcoin has none, its
+		// scanner reads every block), routed by its webhook id: a fast path
+		// that only brings ETH's chain read forward
+		// (controller/crypto_pay_alchemy.go)
+		router.NewRoute("POST", "/pay/alchemy", handlers.AlchemyWebhook),
 		router.NewRoute("POST", "/solana/payment-intent", handlers.CreateSolanaPaymentIntent),
 		router.NewRoute("POST", "/solana/payment-transaction", handlers.CreateSolanaPaymentTransaction),
 		router.NewRoute("POST", "/stripe/payment-intent", handlers.CreateStripePaymentIntent),
@@ -312,13 +327,36 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/pay/data/network-lookup", handlers.PayDataNetworkLookup),
 		router.NewRoute("POST", "/pay/data/solana-intent", handlers.PayDataSolanaIntent),
 		router.NewRoute("POST", "/pay/data/solana-status", handlers.PayDataSolanaStatus),
-		// crypto payments (docs/CRYPTO-PAY-API.md): Zcash, Monero and USDC on
-		// one invoice API; the Solana routes above stay for shipped clients
+		// crypto payments (docs/CRYPTO-PAY-API.md): USDC on Solana, Zcash,
+		// Monero, TAO, Bitcoin, ETH and SOL on one invoice API; the Solana
+		// routes above stay for shipped clients
 		router.NewRoute("GET", "/pay/crypto/assets", handlers.CryptoPaymentAssets),
+		router.NewRoute("POST", "/pay/crypto/quote", handlers.CryptoPaymentQuote),
 		router.NewRoute("POST", "/pay/crypto/intent", handlers.CryptoPaymentIntent),
 		router.NewRoute("POST", "/pay/data/crypto-intent", handlers.PayDataCryptoIntent),
 		router.NewRoute("POST", "/pay/crypto/status", handlers.CryptoPaymentStatus),
 		router.NewRoute("POST", "/pay/crypto/requote", handlers.CryptoPaymentRequote),
+		// gift codes, a year of Pro each (controller/gift_checkout_controller.go,
+		// mmm/GIFTOFPRIVACY.md §10.2): by card or with a coin, without signing
+		// in, or with Gamma, from the signed-in network's deposit
+		router.NewRoute("GET", "/pay/gift/config", handlers.GiftConfig),
+		router.NewRoute("POST", "/pay/gift/checkout", handlers.GiftCheckout),
+		router.NewRoute("POST", "/pay/gift/crypto-intent", handlers.GiftCryptoIntent),
+		router.NewRoute("POST", "/pay/gift/gamma-intent", handlers.GiftGammaIntent),
+		router.NewRoute("POST", "/pay/gift/gamma-cancel", handlers.GiftGammaCancel),
+		router.NewRoute("POST", "/pay/gift/order", handlers.GiftOrder),
+		router.NewRoute("POST", "/pay/gift/cards\\.pdf", handlers.GiftCardsPdf),
+		router.NewRoute("POST", "/pay/gift/check-code", handlers.GiftCheckCode),
+		// Pay with Gamma (controller/gamma_controller.go, mmm/BTCPAY.md §18):
+		// SN25 gamma deposits, charged by our spender; all by API
+		router.NewRoute("GET", "/pay/gamma/services.json", handlers.GammaServices),
+		router.NewRoute("GET", "/pay/gamma/terms", handlers.GammaTerms),
+		router.NewRoute("POST", "/pay/gamma/intent", handlers.GammaPaymentIntent),
+		router.NewRoute("POST", "/pay/gamma/status", handlers.GammaPaymentStatus),
+		router.NewRoute("GET", "/pay/gamma/settings", handlers.GammaSettings),
+		router.NewRoute("POST", "/pay/gamma/settings", handlers.GammaSetSettings),
+		router.NewRoute("POST", "/pay/gamma/claim/challenge", handlers.GammaClaimChallenge),
+		router.NewRoute("POST", "/pay/gamma/claim", handlers.GammaClaim),
 		router.NewRoute("GET", "/wallet/balance", handlers.WalletBalance),
 		router.NewRoute("POST", "/wallet/validate-address", handlers.WalletValidateAddress),
 		router.NewRoute("POST", "/wallet/circle-init", handlers.WalletCircleInit),
@@ -359,8 +397,13 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// gates as the webhooks and the payment reconciler
 		router.NewRoute("POST", "/subscription/verify-play-purchase", handlers.SubscriptionVerifyPlayPurchase),
 		router.NewRoute("POST", "/subscription/verify-apple-transaction", handlers.SubscriptionVerifyAppleTransaction),
-		// x402: agents pay inline (HTTP 402 + X-PAYMENT). Both 404 while x402 is
-		// not configured/enabled -- see vault/<env>/x402.yml.
+		// a card payment, reported when the checkout or the payment sheet
+		// finishes: read back from Stripe and credited through the webhooks'
+		// own code, so a late webhook no longer delays Pro
+		router.NewRoute("POST", "/subscription/verify-stripe-checkout", handlers.SubscriptionVerifyStripeCheckout),
+		// x402: agents pay inline (HTTP 402 + PAYMENT-SIGNATURE in v2, X-PAYMENT in
+		// v1). Both 404 while x402 is not configured/enabled -- see
+		// vault/<env>/x402.yml.
 		router.NewRoute("GET", "/x402/skus", handlers.X402Skus),
 		router.NewRoute("POST", "/x402/purchase", handlers.X402Purchase),
 		router.NewRoute("POST", "/device/add", handlers.DeviceAdd),
@@ -404,6 +447,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sn/wallet/hotkey-delegation/history", handlers.SnHotkeyNetworkDelegationHistory),
 		router.NewRoute("GET", "/sn/wallet", handlers.SnGetWallet),
 		router.NewRoute("POST", "/sn/wallet/validate", handlers.SnValidateWallet),
+		router.NewRoute("POST", "/sn/wallet/disconnect-code", handlers.SnWalletDisconnectCode),
+		router.NewRoute("POST", "/sn/wallet/disconnect", handlers.SnWalletDisconnect),
 		router.NewRoute("GET", "/sn/head", handlers.SnHead),
 		// the SN Top board (LEADERTOP.md §7): public with optional auth, and
 		// the caller's detail
@@ -423,11 +468,22 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/sn/artifact", handlers.SnArtifact),
 		router.NewRoute("GET", "/sn/ledger/object", handlers.SnLedgerObject),
 		router.NewRoute("GET", "/sn/ledger/account", handlers.SnLedgerAccount),
+		// capture the flag (sn CAPTURETHEFLAG.md §9.1) and the document of
+		// these routes, sn/api/operator.yml
+		router.NewRoute("GET", "/sn/ctf", handlers.SnCtf),
+		router.NewRoute("GET", "/sn/ctf/here", handlers.SnCtfHere),
+		router.NewRoute("GET", "/sn/ctf/client", handlers.SnCtfClient),
+		router.NewRoute("GET", "/sn/ctf/top", handlers.SnCtfTop),
+		router.NewRoute("GET", "/sn/ctf/country/([^/]+)", handlers.SnCtfCountry),
+		router.NewRoute("GET", "/sn/ctf/epoch/([^/]+)", handlers.SnCtfEpoch),
+		router.NewRoute("GET", "/sn/openapi\\.yml", handlers.SnOpenApi),
 		// the claim relay (apple BTEASY.md): what is pending and why, and Claim now
 		router.NewRoute("GET", "/sn/claim-relay", handlers.SnClaimRelay),
 		router.NewRoute("POST", "/sn/claim-relay/claim-now", handlers.SnClaimRelayClaimNow),
 		router.NewRoute("GET", "/sn/attempt-artifact", handlers.SnAttemptArtifact),
+		router.NewRoute("HEAD", "/sn/attempt-artifact", handlers.SnAttemptArtifactHead),
 		router.NewRoute("POST", "/sn/attempt-artifact", handlers.SnUploadAttemptArtifactWithReserved(reserved)),
+		router.NewRoute("POST", "/sn/validator-class", handlers.SnValidatorClassWithReserved(reserved)),
 		router.NewRoute("POST", "/sn/head-summary", handlers.SnUploadHeadSummary),
 		router.NewRoute("GET", "/sn/artifacts", handlers.SnArtifactHistory),
 		router.NewRoute("GET", "/sn/evidence", handlers.SnEvidence),
@@ -585,6 +641,14 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/lag/extenders", handlers.LagExtenders),
 		router.NewRoute("POST", "/lag/track", handlers.LagTrack),
 		router.NewRoute("POST", "/network/extender-lag-report", handlers.ExtenderLagReport),
+		// lag.dev drift tests (lag.dev/DRIFTTEST.md P1): an Embed network
+		// allocates and reads them with its credential, and the widget starts,
+		// finishes and reads runs with the token alone
+		router.NewRoute("POST", "/lag/drift-test", handlers.LagDriftTestAllocate),
+		router.NewRoute("GET", "/lag/drift-test", handlers.LagDriftTestGet),
+		router.NewRoute("POST", "/lag/drift-test/start", handlers.LagDriftTestStart),
+		router.NewRoute("POST", "/lag/drift-test/finish", handlers.LagDriftTestFinish),
+		router.NewRoute("POST", "/lag/drift-test/result", handlers.LagDriftTestResult),
 		router.NewRoute("POST", "/updates/brevo", handlers.BrevoWebhook),
 		router.NewRoute("POST", "/log/([^/]+)/upload", handlers.LogUpload),
 	}
@@ -616,5 +680,5 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 	// no state, so a SCIM request reads the column and answers 503 only while the binary does not link MG6
 	scim.SetBearerSource(scim.NetworkTeamBearerSource())
 	routes = append(routes, scim.Routes()...)
-	return applyRouteAccess(append(routes, oauth.Routes()...))
+	return applyRouteAccess(append(routes, oauthRoutes()...))
 }

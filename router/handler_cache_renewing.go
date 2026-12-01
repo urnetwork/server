@@ -2,11 +2,62 @@ package router
 
 import (
 	"context"
+	"errors"
+	"runtime/debug"
 	"time"
+
+	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
+
+// How long a renewing key's last published value stays answerable after its
+// own lifetime ends. A miss whose refresh is slower than its wait answers with
+// it instead of 503 (cacheJsonWithRenewingFill). It covers the pollers seen on
+// 2026-11-18, which come back every 1 and every ~5 minutes; the provider list's
+// created_time says how old the answer is.
+const handlerCacheLastGoodTtl = 15 * time.Minute
+
+// A renewing key's fresh value lives longer the longer its fill took:
+// handlerCacheRenewingValueTtlFactor times the fill, and never shorter than
+// the key's own ttl. It stays within handlerCacheRenewingValueTtlLimit, and at
+// least one fill budget inside the last good value's lifetime, so a refresh
+// that starts when the value expires can run its whole budget while the last
+// good value still answers (cacheJsonWithRenewingFill).
+//
+// Before 2026-11-18 every value lived the key's ttl (30 s for the provider
+// list) however long its fill took, and a once-a-minute poller started a new
+// fill on every request: for the largest networks, a fill of a minute or more
+// of database reads, back to back.
+const (
+	handlerCacheRenewingValueTtlFactor = 4
+	handlerCacheRenewingValueTtlLimit  = 5 * time.Minute
+)
+
+// The lifetime of a value its fill took fillDuration to produce. A fill
+// that takes a quarter of the ttl or less keeps the ttl unchanged.
+func renewingHandlerCacheValueTtl(ttl time.Duration, fillTimeout time.Duration, fillDuration time.Duration) time.Duration {
+	limit := min(handlerCacheRenewingValueTtlLimit, handlerCacheLastGoodTtl-fillTimeout)
+	return max(ttl, min(handlerCacheRenewingValueTtlFactor*fillDuration, limit))
+}
+
+// How long a fill that ran its whole budget fences its key: as long as a value
+// from a fill of that length would have lived (renewingHandlerCacheValueTtl),
+// 5 minutes for the provider list. A key whose fill cannot finish inside its
+// budget then fills no more often than a key whose fill just finishes, once
+// per budget and fence, and a miss inside the fence answers the key's last
+// good value, or 503 without one, without a fill.
+//
+// Before 2026-11-28 such a fill left the short failure fence
+// (handlerCacheFailureFenceTtl, 5 s) like any failed fill. The provider lists
+// of the largest networks ran past their 2-minute budget on every fill, so no
+// fill published, and the next once-a-minute poll started the next one: about
+// 24 fills an hour from 2026-11-26, each holding its database reads to the
+// budget, with the list answering 503 throughout.
+func renewingHandlerCacheBudgetFenceTtl(ttl time.Duration, fillTimeout time.Duration) time.Duration {
+	return renewingHandlerCacheValueTtl(ttl, fillTimeout, fillTimeout)
+}
 
 // Only explicitly selected expensive handlers renew their fill ownership.
 // Ordinary cache callers retain their existing lease-expiry behavior.
@@ -47,6 +98,14 @@ type handlerCacheRenewingAttempt struct {
 	key   string
 	token string
 	ttl   time.Duration
+	// the key's own value ttl and fill budget, and how long this attempt's
+	// fill took; a fill that did not run leaves it zero
+	valueTtl     time.Duration
+	fillTimeout  time.Duration
+	fillDuration time.Duration
+	// whether this attempt's fill ran to the end of its budget, which fences
+	// the key for renewingHandlerCacheBudgetFenceTtl (fence)
+	fillBudgetEnded bool
 }
 
 func (self *handlerCacheRenewingAttempt) acquire(
@@ -57,6 +116,48 @@ func (self *handlerCacheRenewingAttempt) acquire(
 ) (bool, error) {
 	self.key, self.token, self.ttl = key, token, ttl
 	return self.handlerCacheRenewingStore.acquire(ctx, key, token, ttl)
+}
+
+// A publication also keeps its value as the key's last good answer. That write
+// is best effort: losing it leaves the previous last good answer in place. The
+// value lives as long as its fill's cost allows (renewingHandlerCacheValueTtl),
+// with the same jitter as the key's own ttl.
+func (self *handlerCacheRenewingAttempt) publish(
+	ctx context.Context,
+	keys handlerCacheKeys,
+	token string,
+	value string,
+	ttl time.Duration,
+) (bool, error) {
+	if grown := renewingHandlerCacheValueTtl(self.valueTtl, self.fillTimeout, self.fillDuration); self.valueTtl < grown {
+		ttl = max(ttl, handlerCacheValueTtl(grown))
+	}
+	published, err := self.handlerCacheRenewingStore.publish(ctx, keys, token, value, ttl)
+	if err == nil && published {
+		_ = self.handlerCacheRenewingStore.set(ctx, keys.last, value, handlerCacheLastGoodTtl, false)
+	}
+	return published, err
+}
+
+// The fence of an attempt whose fill ran its whole budget lasts
+// renewingHandlerCacheBudgetFenceTtl instead of the short failure fence. A
+// fence only shortens a lease, so the lease is first renewed to that length;
+// when the renewal does not apply (a lost lease, Redis), the short fence is
+// left as before. Every other failure leaves the short fence.
+func (self *handlerCacheRenewingAttempt) fence(
+	ctx context.Context,
+	key string,
+	token string,
+	ttl time.Duration,
+) (bool, error) {
+	if self.fillBudgetEnded {
+		if budgetTtl := renewingHandlerCacheBudgetFenceTtl(self.valueTtl, self.fillTimeout); ttl < budgetTtl {
+			if renewed, err := self.handlerCacheRenewingStore.renew(ctx, key, token, budgetTtl); err == nil && renewed {
+				ttl = budgetTtl
+			}
+		}
+	}
+	return self.handlerCacheRenewingStore.fence(ctx, key, token, ttl)
 }
 
 // Renew within both the old lease's conservative lifetime and a short Redis
@@ -149,12 +250,16 @@ func renewingHandlerCacheFill[R any](
 		}
 	}
 	defer stop()
-	value, fillErr := fill(fillCtx)
+	fillStarted := time.Now()
+	value, fillErr := callRenewingHandlerCacheFill(fillCtx, fill)
+	attempt.fillDuration = time.Since(fillStarted)
 	stop()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if fillCtx.Err() == context.DeadlineExceeded {
+		attempt.fillBudgetEnded = true
+		glog.Infof("[h]renewing cache fill ended at its %s budget; the key is fenced for %s\n", fillTimeout, renewingHandlerCacheBudgetFenceTtl(attempt.valueTtl, fillTimeout))
 		return nil, context.DeadlineExceeded
 	}
 	if renewalErr != nil {
@@ -163,6 +268,56 @@ func renewingHandlerCacheFill[R any](
 	return value, fillErr
 }
 
+// The db layer ends work whose context has ended by raising its done stop
+// (server.DbContextDoneError) instead of returning an error. When the fill's
+// own context has ended (the owner budget, or the cancel of a lost renewal),
+// that raise is this owner's own stop, which renewingHandlerCacheFill
+// classifies, and the fill returns the context's error. Any other raise, and
+// a done stop while the fill context is live (a narrower context of the
+// fill's own), is raised again unchanged.
+//
+// Before 2026-11-18 the stop escaped as a panic: the largest network's
+// provider list ran into its 2-minute budget in the database every ~3
+// minutes, and each time the api logged "[h]renewing cache fill panic: Done"
+// with a stack, and a caller still waiting had the panic raised in it.
+func callRenewingHandlerCacheFill[R any](
+	fillCtx context.Context,
+	fill func(context.Context) (*R, error),
+) (value *R, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			stop, ok := recovered.(error)
+			ended := fillCtx.Err()
+			if !ok || ended == nil || !(errors.Is(stop, server.DbContextDoneError) || errors.Is(stop, ended)) {
+				panic(recovered)
+			}
+			value, err = nil, ended
+		}
+	}()
+	return fill(fillCtx)
+}
+
+// A miss of a renewing key is answered from a fill its caller cannot cancel.
+//
+// The coordinated attempt (cacheJson: take the lease, or wait for its holder)
+// runs on its own goroutine under the caller's context without its
+// cancellation, and an owner's fill keeps the owner budget (fillTimeout) and
+// lease renewal of renewingHandlerCacheFill. The caller waits for that outcome
+// until its own end; when it leaves first, the fill still publishes and the
+// next request of the key finds the value.
+//
+// A miss that has no answer after handlerCacheFillWaitLimit, or whose attempt
+// ends unavailable (a failure fence, a lost lease, Redis, the fill budget),
+// answers the key's last published value while one is kept
+// (handlerCacheLastGoodTtl) instead of 503. A fill that answers within the
+// wait is answered fresh, as before, and other fill errors keep their status.
+//
+// Before 2026-11-18 the fill ran under its caller's context. A provider list
+// slower than its callers' patience (the lb cuts an upstream at 30 s; clients
+// give up after about 10 s) was canceled with each caller and never
+// published, so every request of that network answered 503 or nothing. One
+// client's list took 2 s to fill on 2026-11-14 and more than 10 s from the
+// evening of 11-16, and none of its requests succeeded after that.
 func cacheJsonWithRenewingFill[R any](
 	ctx context.Context,
 	store handlerCacheRenewingStore,
@@ -174,15 +329,93 @@ func cacheJsonWithRenewingFill[R any](
 	if handlerCacheFillLeaseTtl(ttl) < time.Second || fillTimeout <= 0 {
 		return nil, &handlerCacheUnavailableError{}
 	}
-	attempt := &handlerCacheRenewingAttempt{handlerCacheRenewingStore: store}
-	return cacheJson(ctx, attempt, key, ttl, func() (*R, error) {
+	keys := newHandlerCacheKeys(key)
+	if cachedValue, ok, err := getCachedJson[R](ctx, store, keys.value); err != nil {
+		return nil, &handlerCacheUnavailableError{}
+	} else if ok {
+		return cachedValue, nil
+	}
+
+	outcomes := make(chan handlerCacheRenewingOutcome[R])
+	abandoned := make(chan struct{})
+	defer close(abandoned)
+	go runRenewingHandlerCacheAttempt(context.WithoutCancel(ctx), store, key, ttl, fillTimeout, fill, outcomes, abandoned)
+
+	wait := time.NewTimer(handlerCacheFillWaitLimit)
+	defer wait.Stop()
+	waitDone := wait.C
+	for {
+		select {
+		case outcome := <-outcomes:
+			if outcome.panicked {
+				panic(outcome.panicValue)
+			}
+			if outcome.err != nil && handlerCacheRenewingUnavailable(outcome.err) {
+				if lastGood, ok, err := getCachedJson[R](ctx, store, keys.last); err == nil && ok {
+					return lastGood, nil
+				}
+			}
+			return outcome.value, outcome.err
+		case <-waitDone:
+			waitDone = nil
+			if lastGood, ok, err := getCachedJson[R](ctx, store, keys.last); err == nil && ok {
+				return lastGood, nil
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// One coordinated attempt's result, or the panic that ended it.
+type handlerCacheRenewingOutcome[R any] struct {
+	value      *R
+	err        error
+	panicked   bool
+	panicValue any
+}
+
+// Runs one coordinated attempt and hands its outcome to the caller while the
+// caller waits. A panic is logged with its own stack and handed over to be
+// raised again in the caller; once the caller has left, it is only logged.
+func runRenewingHandlerCacheAttempt[R any](
+	ctx context.Context,
+	store handlerCacheRenewingStore,
+	key string,
+	ttl time.Duration,
+	fillTimeout time.Duration,
+	fill func(context.Context) (*R, error),
+	outcomes chan<- handlerCacheRenewingOutcome[R],
+	abandoned <-chan struct{},
+) {
+	var outcome handlerCacheRenewingOutcome[R]
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			glog.Errorf("[h]renewing cache fill panic: %v\n%s", recovered, debug.Stack())
+			outcome = handlerCacheRenewingOutcome[R]{panicked: true, panicValue: recovered}
+		}
+		select {
+		case outcomes <- outcome:
+		case <-abandoned:
+		}
+	}()
+	attempt := &handlerCacheRenewingAttempt{handlerCacheRenewingStore: store, valueTtl: ttl, fillTimeout: fillTimeout}
+	outcome.value, outcome.err = cacheJson(ctx, attempt, key, ttl, func() (*R, error) {
 		return renewingHandlerCacheFill(ctx, attempt, fillTimeout, fill)
 	})
+}
+
+// An attempt that ended without an answer: a fence, a lost lease or a Redis
+// failure (503), or the owner budget. A fill's own refusal is not one.
+func handlerCacheRenewingUnavailable(err error) bool {
+	var unavailable *handlerCacheUnavailableError
+	return errors.As(err, &unavailable) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // Opt-in ownership for an expensive network-scoped cache fill. Response TTL,
 // key scope and failure policy match CacheWithNetworkAuth. A lease loss cancels
 // only the copied session's fill context; it cannot mutate the caller session.
+// The fill's context does not end with the caller (cacheJsonWithRenewingFill).
 func CacheWithNetworkAuthRenewingFill[R any](
 	impl ImplFunction[*R],
 	key string,

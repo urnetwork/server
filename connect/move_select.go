@@ -296,6 +296,20 @@ func moveTargets(
 	if !fleet.hasMean() {
 		return nil
 	}
+	return moveTargetsBelow(fleet, fleet.mean, ownHost, targetMaxCpu, inventory, breakerOpen)
+}
+
+// The hosts that may receive moves while their load stays below limit, sorted
+// by host, each with the residents it lacks to reach limit as its deficit; the
+// other tests are moveTargets'.
+func moveTargetsBelow(
+	fleet *moveFleetLoad,
+	limit float64,
+	ownHost string,
+	targetMaxCpu float64,
+	inventory map[string]MoveInventoryHost,
+	breakerOpen func(netip.Addr) bool,
+) []*moveTarget {
 	hosts := make([]string, 0, len(fleet.hosts))
 	for host := range fleet.hosts {
 		hosts = append(hosts, host)
@@ -308,7 +322,7 @@ func moveTargets(
 		if host == ownHost || hostLoad.evacuating {
 			continue
 		}
-		if !(hostLoad.load < fleet.mean) {
+		if !(hostLoad.load < limit) {
 			continue
 		}
 		if hostLoad.cpuBusy < 0 || !(hostLoad.cpuBusy < targetMaxCpu) {
@@ -320,7 +334,7 @@ func moveTargets(
 		}
 		target := &moveTarget{
 			host:    host,
-			deficit: fleet.mean*hostLoad.capacity - float64(hostLoad.residents),
+			deficit: limit*hostLoad.capacity - float64(hostLoad.residents),
 		}
 		// interfaces in name order, so a draw over them is reproducible
 		interfaces := slices.Clone(inventoryHost.Interfaces)

@@ -72,6 +72,10 @@ const (
 	// under all of what is left (connect#230). A udp carrier gives no answer
 	// to fail fast on, so one that never answers waits out the budget, but it
 	// waits beside the others rather than before them, and loses only itself.
+	// The webrtc test that runs in place of a tcp path that failed has a
+	// budget of this length of its own, ending no later than
+	// ExtenderActivateSettings.TcpChallengeTimeout past this one
+	// (connect/EXTENDER.md S8), so an activation probes for at most the two.
 	ExtenderActivateProbeTimeout = 10 * time.Second
 
 	// The service label of the family api hosts an activation is posted to
@@ -118,24 +122,29 @@ type ExtenderActivateSettings struct {
 	// doubling (connect/net_extender_activate.go), so a client that keeps
 	// failing posts three a family in its first hour and fewer after
 	ClientRateLimit int
-	// activations per caller address per family per window, over every client
-	// and every account: the address is what the probe dials. The address is
-	// the /32 of an ipv4 caller and the /64 of an ipv6 one, kept only as a
-	// keyed hash. One client's whole budget, so a host posting alone never
-	// meets it; a shared address, a NAT or a relay, does, and an extender
-	// behind NAT cannot pass activation anyway.
-	AddressRateLimit          int
+	// activations per caller address per window, over every client and every
+	// account, each family with its own limit: the address is what the probe
+	// dials. The address is the /32 of an ipv4 caller and the /64 of an ipv6
+	// one, kept only as a keyed hash. The default is one client's whole
+	// budget, so a host posting alone never meets it; a shared address, a NAT
+	// or a relay, does, and an extender behind NAT cannot pass activation
+	// anyway. The operator's config sets each family's limit and prefix
+	// (extender_activate_config.go), so an ipv6 /64, a subnet that can hold
+	// many hosts, can have a limit apart from an ipv4 /32's.
+	AddressIpv4RateLimit      int
+	AddressIpv6RateLimit      int
 	AddressIpv4PrefixBitCount int
 	AddressIpv6PrefixBitCount int
-	// activations per family per window of a key its network already proved
-	// at the caller's address, which spend this budget, kept for that key at
-	// that address, rather than the address's (connect#230). A public
-	// extender relays posts to the api from its own address, so other
-	// accounts' posts through it spend the address's budget; its own
-	// re-activation spends one no other post can. Proved means the key's
-	// last pass on the family was from the same /32 or /64, at most
-	// ProvenHostMaxAge ago.
-	ProvenAddressRateLimit int
+	// activations per window of a key its network already proved at the
+	// caller's address, each family with its own limit, which spend this
+	// budget, kept for that key at that address, rather than the address's
+	// (connect#230). A public extender relays posts to the api from its own
+	// address, so other accounts' posts through it spend the address's
+	// budget; its own re-activation spends one no other post can. Proved
+	// means the key's last pass on the family was from the same /32 or /64,
+	// at most ProvenHostMaxAge ago.
+	ProvenAddressIpv4RateLimit int
+	ProvenAddressIpv6RateLimit int
 	// the floor of the account's activations per family per window, over all
 	// of its clients: a new account's limit. A client refused by its own
 	// budget does not spend this one, and a client refused by this one does
@@ -179,9 +188,36 @@ type ExtenderActivateSettings struct {
 	// and account's rows (connect#230). A second is far below every budget's
 	// hour. Non-positive records the spend's time.
 	BudgetAttemptTimeSpread time.Duration
+	// the wait a refusal by the account's budget asks for while none of the
+	// account's hosts has passed activation on the family within
+	// ProvenHostMaxAge (unprovenAccountRetryAfter): the window for the
+	// account's first window's worth of attempts of the family over the last
+	// UnprovenAccountAttemptLookback, twice as long for each window's worth
+	// more, and at most UnprovenAccountRetryAfterMax. An account whose hosts
+	// never pass spends its floor on probes that fail, hour after hour, and
+	// every other post of its fleet is refused; told to come back when the
+	// floor had room again, the fleet came back every hour, and two such
+	// accounts were refused about 96,000 posts a day (research
+	// extender-health-2026-11-11 §1.2). An account any of whose hosts has
+	// passed keeps the wait until its budget has room. Non-positive
+	// UnprovenAccountRetryAfterMax answers every account that way.
+	//
+	// What an activator does with the wait (connect/net_extender_activate.go):
+	// from connect 3a826e16 (2026-11-01) it holds the refused family that long,
+	// at least its MinRetryAfter of a minute and at most its MaxBackoff of six
+	// hours, and leaves its backoff as it was; a restart, a network change or
+	// a revocation still posts at once. One from before, which is every
+	// release up to v2026.10.30, has no retry_after_seconds field and drops
+	// it: it holds its whole loop on its own backoff, ten minutes doubling to
+	// six hours, and shows the refusal's words, so for it nothing changes but
+	// the words, which start as they always did.
+	UnprovenAccountRetryAfterMax   time.Duration
+	UnprovenAccountAttemptLookback time.Duration
 
 	// activations the api process probes at once (connect#230). Each holds a
-	// handler for up to the 10 s probe budget, so a fleet restarting at once
+	// handler for up to the 10 s probe budget, or 15 s when the webrtc test
+	// runs in place of a tcp path that failed (TcpChallengeTimeout), so a
+	// fleet restarting at once
 	// could otherwise hold thousands. One over it is refused as busy before
 	// it spends any budget, with a `retry_after_seconds`. Non-positive refuses
 	// every activation as busy.
@@ -190,6 +226,52 @@ type ExtenderActivateSettings struct {
 	// the activations refused together do not all come back together
 	BusyRetryAfterMin time.Duration
 	BusyRetryAfterMax time.Duration
+
+	// how long the tcp carrier's challenge has, in an activation that offers
+	// the webrtc carrier beside tcp, before the tcp path is judged failed and
+	// the webrtc test runs in its place (C2a, connect/EXTENDER.md S8). The
+	// webrtc test runs only where the tcp path failed or was not offered, and
+	// never beside a tcp test that may still pass (owner, 2026-11-12). A tcp
+	// port that answers passes its challenge in a second or two; one a home
+	// router black-holes never answers, and the webrtc test after it, which a
+	// host behind nat is accepted on, then has a budget of
+	// ExtenderActivateProbeTimeout of its own. So such an activation probes
+	// for at most this plus ExtenderActivateProbeTimeout, the uptime probe's
+	// address budget (taskworker ExtenderProbeAddressTimeout). An activation
+	// that offers tcp without webrtc gives tcp the whole budget, as it always
+	// did. Non-positive gives the tcp challenge no time, so every such
+	// activation is tried on webrtc.
+	TcpChallengeTimeout time.Duration
+	// the most addresses the operator accepts on the webrtc carrier without
+	// tcp (connect/EXTENDER.md S8): active addresses of active extenders that
+	// list webrtc and not tcp (model.ExtenderAddressWebRtcOnly,
+	// model.CountActiveWebRtcOnlyNetworkExtenderAddresses), the unit the
+	// uptime pass probes: an extender on both families holds two, and every
+	// extender on a shared ip holds one of its own. The activating key's
+	// address on the activating family is left out, since the activation
+	// replaces it, so an extender already counted activates that family
+	// again, and one that adds its other family takes room for one more. Past
+	// it an activation whose tcp path failed or was not offered is refused
+	// before the webrtc test runs, and its refusal names the cap. A safety
+	// limit against runaway load, not a target (owner, 2026-11-16: as many
+	// extenders as possible; 2026-11-29: count addresses, 4,000): every such
+	// address costs each uptime pass a relayed offer and an ICE join, and a
+	// webrtc probe that fails holds a worker for the whole address budget, so
+	// the uptime task probes these addresses on a pool sized to their number
+	// (taskworker ExtenderProbeSettings), which fits a pass at the cap inside
+	// its cadence. It counted extenders until 2026-11-29, and a cap in
+	// extenders bounds the probes only by assuming two addresses for each.
+	// Raising it past what that pool's bound fits fails the taskworker's test
+	// of the two. Read only when the webrtc test is to run. Non-positive
+	// accepts none on webrtc without tcp.
+	MaxWebRtcOnlyAddresses int
+
+	// the largest share of an activation's bootstrap one network holds while
+	// other networks can fill it (model.ExtenderSampleSettings): of
+	// ExtenderBootstrapCount records, a network holds this share rounded up,
+	// and more only when too few other networks have candidates.
+	// Non-positive takes no account of networks
+	BootstrapMaxNetworkShare float64
 
 	// where every activation's outcome and probe step times are counted
 	// (extender_activation_metrics.go). Nil counts nothing, which is what a
@@ -260,6 +342,80 @@ func (self *ExtenderActivateSettings) provenHostCount(
 	return provenHostCount
 }
 
+// Whether any of an account's hosts has passed activation on one family, among
+// its proven host candidates (connect#230). An activation is stored only once
+// its required test passed (C2a), and the candidates are the network's hosts
+// that activated the family since a read reaching ProvenHostMaxAge back, less
+// at most the reuse of the read (readProvenHostCandidates), so any candidate
+// of the family is a pass within ProvenHostMaxAge. Unlike a
+// proven host it has no least age and no block cap: a host that passed a
+// minute ago is the account's hosts showing they can pass, and a fleet that
+// is ramping up keeps the answers of any account. A first pass inside the
+// minute a process reuses its read (ProvenHostCountTimeout) is seen at its
+// next read; reading on every refused post instead would read for each post
+// of a fleet that never passes, which is what the reuse is for.
+func (self *ExtenderActivateSettings) accountPassed(
+	candidates []*model.NetworkExtenderProvenHostCandidate,
+	ipVersion int,
+) bool {
+	for _, candidate := range candidates {
+		if server.IpVersionForAddr(candidate.Ip.Unmap()) == ipVersion {
+			return true
+		}
+	}
+	return false
+}
+
+// The wait a refusal by the account's budget asks for while none of the
+// account's hosts has passed activation on the family (connect#230), given
+// `attemptCount`, the account's attempts of the family over the last
+// UnprovenAccountAttemptLookback, each a probe that failed: the window for the
+// first window's worth of them, twice as long for each window's worth more,
+// and at most UnprovenAccountRetryAfterMax. With the defaults, an hour, then
+// two, four, and six hours from four windows' worth on. Zero when the longer
+// wait is off.
+func (self *ExtenderActivateSettings) unprovenAccountRetryAfter(attemptCount int) time.Duration {
+	if self.UnprovenAccountRetryAfterMax <= 0 || self.RateLimitWindow <= 0 {
+		return 0
+	}
+	windowCount := max(1, attemptCount/max(1, self.AccountRateLimit))
+	retryAfter := self.RateLimitWindow
+	for range windowCount - 1 {
+		if self.UnprovenAccountRetryAfterMax <= retryAfter {
+			break
+		}
+		retryAfter *= 2
+	}
+	return min(retryAfter, self.UnprovenAccountRetryAfterMax)
+}
+
+// The most attempts unprovenAccountRetryAfter reads: the windows' worth at
+// which its wait reaches UnprovenAccountRetryAfterMax, so the count of an
+// account that has spent its floor all day reads no further than that. Zero
+// when the longer wait is off.
+func (self *ExtenderActivateSettings) unprovenAccountAttemptCountLimit() int {
+	if self.UnprovenAccountRetryAfterMax <= 0 || self.RateLimitWindow <= 0 {
+		return 0
+	}
+	windowCount := 1
+	for retryAfter := self.RateLimitWindow; retryAfter < self.UnprovenAccountRetryAfterMax; retryAfter *= 2 {
+		windowCount += 1
+	}
+	return windowCount * max(1, self.AccountRateLimit)
+}
+
+// The words of a lookback in a refusal: "7 days" for whole days, else the
+// words of a wait ("23 hours").
+func extenderActivateLookbackText(lookback time.Duration) string {
+	if day := 24 * time.Hour; day <= lookback && lookback%day == 0 {
+		if lookback == day {
+			return "day"
+		}
+		return fmt.Sprintf("%d days", lookback/day)
+	}
+	return model.AccountActionRetryText(lookback)
+}
+
 // The id the address budget of a caller address is recorded under
 // (connect#230): the peppered hash of its /32 or /64, as the activation history
 // keeps an address, cut to an id. No address is stored, and an ipv4-mapped
@@ -273,8 +429,56 @@ func (self *ExtenderActivateSettings) addressBudgetId(clientIp netip.Addr) serve
 	return server.Id([16]byte(addressHash[:16]))
 }
 
+// The limit of a caller address's budget on one family
+// (AddressIpv4RateLimit, AddressIpv6RateLimit).
+func (self *ExtenderActivateSettings) addressRateLimit(ipVersion int) int {
+	if ipVersion == 6 {
+		return self.AddressIpv6RateLimit
+	}
+	return self.AddressIpv4RateLimit
+}
+
+// The limit of the budget of a key its network proved at the caller's address
+// on one family (ProvenAddressIpv4RateLimit, ProvenAddressIpv6RateLimit).
+func (self *ExtenderActivateSettings) provenAddressRateLimit(ipVersion int) int {
+	if ipVersion == 6 {
+		return self.ProvenAddressIpv6RateLimit
+	}
+	return self.ProvenAddressIpv4RateLimit
+}
+
+// The budget of the caller's address an activation of one family spends
+// (connect#230): the address's own, with the family's limit, or, for a key its
+// network already proved at the address (`provenAtAddress`,
+// keyProvenAtAddress), that key's at the address, with the family's limit for
+// a proven key.
+func (self *ExtenderActivateSettings) addressBudget(
+	clientIp netip.Addr,
+	ipVersion int,
+	publicKey []byte,
+	provenAtAddress bool,
+) model.AccountActionBudget {
+	if provenAtAddress {
+		return model.AccountActionBudget{
+			Id:                self.provenAddressBudgetId(clientIp, publicKey),
+			Action:            extenderActivateProvenAddressRateLimitAction(ipVersion),
+			Limit:             self.provenAddressRateLimit(ipVersion),
+			Window:            self.RateLimitWindow,
+			AttemptTimeSpread: self.BudgetAttemptTimeSpread,
+		}
+	}
+	_, addressRateLimitAction, _ := extenderActivateRateLimitActions(ipVersion)
+	return model.AccountActionBudget{
+		Id:                self.addressBudgetId(clientIp),
+		Action:            addressRateLimitAction,
+		Limit:             self.addressRateLimit(ipVersion),
+		Window:            self.RateLimitWindow,
+		AttemptTimeSpread: self.BudgetAttemptTimeSpread,
+	}
+}
+
 // The action of the budget of a key its network proved at the caller's
-// address (ProvenAddressRateLimit).
+// address (ProvenAddressIpv4RateLimit, ProvenAddressIpv6RateLimit).
 func extenderActivateProvenAddressRateLimitAction(ipVersion int) string {
 	if ipVersion == 6 {
 		return model.AccountActionExtenderActivateProvenAddressV6
@@ -283,9 +487,9 @@ func extenderActivateProvenAddressRateLimitAction(ipVersion int) string {
 }
 
 // The id the budget of one key at one caller address is recorded under
-// (ProvenAddressRateLimit): the hash of the address's peppered hash and the
-// key, cut to an id, so it is the key's at that /32 or /64 alone and holds no
-// address.
+// (ProvenAddressIpv4RateLimit, ProvenAddressIpv6RateLimit): the hash of the
+// address's peppered hash and the key, cut to an id, so it is the key's at
+// that /32 or /64 alone and holds no address.
 func (self *ExtenderActivateSettings) provenAddressBudgetId(clientIp netip.Addr, publicKey []byte) server.Id {
 	addressHash := server.ClientIpHashForAddrPrefix(
 		clientIp.WithZone(""),
@@ -299,7 +503,7 @@ func (self *ExtenderActivateSettings) provenAddressBudgetId(clientIp netip.Addr,
 }
 
 // Whether a post of a key from `clientIp` by `networkId` is the network's own
-// extender re-activating where it proved itself (ProvenAddressRateLimit): the
+// extender re-activating where it proved itself (addressBudget): the
 // key's network is the caller's, its last pass on the family was from the
 // same /32 or /64, and that pass was at most ProvenHostMaxAge ago.
 func (self *ExtenderActivateSettings) keyProvenAtAddress(
@@ -359,13 +563,17 @@ func extenderActivateHostIpVersion(host string) int {
 	}
 }
 
+// The settings an activation is judged by where the operator's config sets
+// none of them (EnvExtenderActivateSettings).
 func DefaultExtenderActivateSettings() *ExtenderActivateSettings {
 	return &ExtenderActivateSettings{
 		ClientRateLimit:                   6,
-		AddressRateLimit:                  6,
+		AddressIpv4RateLimit:              6,
+		AddressIpv6RateLimit:              6,
 		AddressIpv4PrefixBitCount:         32,
 		AddressIpv6PrefixBitCount:         64,
-		ProvenAddressRateLimit:            6,
+		ProvenAddressIpv4RateLimit:        6,
+		ProvenAddressIpv6RateLimit:        6,
 		AccountRateLimit:                  60,
 		AccountRateLimitPerProvenHost:     6,
 		AccountRateLimitCeiling:           1200,
@@ -378,13 +586,32 @@ func DefaultExtenderActivateSettings() *ExtenderActivateSettings {
 		ProvenHostCountTimeout:            1 * time.Minute,
 		BudgetRetryAfterJitter:            1 * time.Minute,
 		BudgetAttemptTimeSpread:           1 * time.Second,
-		MaxConcurrentProbes:               64,
+		// an hour, two, four, then six: the activator holds a family at most
+		// its MaxBackoff of six hours whatever it is told
+		// (connect/net_extender_activate.go), so a longer wait would be cut
+		// there. The lookback is half the attempts' retention
+		// (model.AccountActionAttemptRetention), so every attempt it counts is
+		// still kept
+		UnprovenAccountRetryAfterMax:   6 * time.Hour,
+		UnprovenAccountAttemptLookback: 24 * time.Hour,
+		MaxConcurrentProbes:            64,
 		// the activator holds a retry at least a minute whatever it is told
 		// (connect/net_extender_activate.go), and three minutes spreads a
 		// fleet's refused posts over three rounds of the guard
 		BusyRetryAfterMin: 1 * time.Minute,
 		BusyRetryAfterMax: 3 * time.Minute,
-		metrics:           defaultExtenderActivationMetrics,
+		// the uptime probe's address budget less the activation's
+		TcpChallengeTimeout: 5 * time.Second,
+		// 4,000 addresses, which the uptime pass's webrtc pool probes on 250
+		// workers in four minutes when every probe waits out its 15 s budget,
+		// inside the five-minute cadence beside the tcp addresses (taskworker
+		// ExtenderProbeSettings): about 3,300 extenders at the 1.2 addresses
+		// each they held on 2026-11-29. The 2,000 extenders of 2026-11-16
+		// assumed two addresses for each; the hundred of 2026-11-12 filled on
+		// 11-14 and refused about 1,300 activations a day
+		MaxWebRtcOnlyAddresses:   4000,
+		BootstrapMaxNetworkShare: model.DefaultExtenderSampleSettings().MaxNetworkShare,
+		metrics:                  defaultExtenderActivationMetrics,
 	}
 }
 
@@ -581,15 +808,19 @@ type ExtenderActivateResult struct {
 	DnsPorts []int `json:"dns_ports,omitempty"`
 	// the optional carriers that were offered and did not answer, each dns
 	// port that did not, in the order offered, with the port, the probe's
-	// error and its timing (C2a). They are left out of the stored address and
+	// error and its timing (C2a); and tcp, when its path failed and the
+	// activation passed on the webrtc test that ran in its place
+	// (connect/EXTENDER.md S8). They are left out of the stored address and
 	// the signed record, so the extender is published on the carriers that
-	// answered and no others. Empty on a refusal, which probes no optional
-	// carrier.
+	// answered and no others. A carrier that was never probed is in neither
+	// list: webrtc, offered beside a tcp path that passed, is not tested. Empty
+	// on a refusal, which probes no optional carrier.
 	RefusedCarriers []*ExtenderCarrierRefusal `json:"refused_carriers,omitempty"`
 	// every probe step the activation ran -- the tcp challenge and the forward
-	// through it, in the order run, then each dns port and quic, which run
+	// through it, in the order run, then the webrtc test when it ran in place
+	// of a failed tcp path or alone, then each dns port and quic, which run
 	// together and are listed in that order -- with how long it ran, how much
-	// of the probe budget was left when it started, and how it ended (C2). A
+	// of its budget was left when it started, and how it ended (C2). A
 	// refusal's last step is the one that refused it.
 	// Empty when the activation was refused before anything was probed.
 	ProbeSteps []*ExtenderProbeStep `json:"probe_steps,omitempty"`
@@ -620,6 +851,12 @@ type ExtenderActivateResult struct {
 	// extender makes a key of its network's own. Left out on every other
 	// answer; an extender that predates it reads `error` alone.
 	Refusal string `json:"refusal,omitempty"`
+	// true on every answer: this operator keeps each address's ports
+	// (connect/EXTENDER.md S10), storing the ports a post offers with that
+	// family's address alone and signing them per address, so an extender may
+	// offer each family its own ports. An extender that reads it does so only
+	// while the operator's last answer said it; one that predates it skips it.
+	AddressPorts bool `json:"address_ports,omitempty"`
 }
 
 // The wire form of a wait (`retry_after_seconds`): whole seconds, rounded up
@@ -665,7 +902,9 @@ type ExtenderProbeStep struct {
 	// started. The optional carriers start together, so each has the same.
 	BudgetLeftMs int64 `json:"budget_left_ms"`
 	// ok; error, the step failed before its budget ran out; or timeout, its
-	// budget ran out before it answered
+	// budget ran out before it answered. A step cut off when the activation's
+	// caller left is canceled, which only the answer to a caller that has
+	// already gone carries
 	Outcome string `json:"outcome"`
 }
 
@@ -679,6 +918,10 @@ func extenderCarrierConnectMode(carrier string) (connect.ExtenderConnectMode, bo
 		return connect.ExtenderConnectModeQuic, true
 	case connect.ExtenderCarrierDns:
 		return connect.ExtenderConnectModeDns, true
+	case connect.ExtenderCarrierWebRtc:
+		// no ip:port probe: reached through the exchange signaling
+		// (extender_webrtc_controller.go)
+		return connect.ExtenderConnectModeWebRtc, true
 	default:
 		return "", false
 	}
@@ -693,9 +936,12 @@ func extenderCarrierConnectMode(carrier string) (connect.ExtenderConnectMode, bo
 // the same record.
 //
 // The dns ports are the union of what the addresses answered on (L2),
-// ascending, because the record names one extender's ports and not one
-// address's, and a client dials the lowest first. DnsPort stays the extender's
-// configured port, which is what a reader that predates the list dials.
+// ascending, because the record's own ports are one extender's, and a client
+// dials the lowest first. DnsPort stays the extender's configured port, which
+// is what a reader that predates the list dials. The tcp and udp ports are the
+// extender's latest activation's. An address whose ports are not the record's
+// -- one family a router forwards on other ports (connect/EXTENDER.md S10) --
+// names its own beside them, which a reader that predates the fields skips.
 //
 // The country, and the continent with it, is the extender's derived location's
 // while it has one, else the one it activated from (connect/GEOMAP.md §6,
@@ -723,6 +969,17 @@ func SignExtenderRecord(
 		}
 	}
 	slices.Sort(dnsPorts)
+	// the rendezvous of the webrtc carrier (connect/EXTENDER.md S3, S8): the
+	// client id the extender's device is reachable under on the exchange,
+	// which a dialer signals its offer to, the client that activated last.
+	// Only a record whose address lists the carrier carries it.
+	var webRtcClientId []byte
+	for _, address := range addresses {
+		if slices.Contains(address.Carriers, connect.ExtenderCarrierWebRtc) {
+			webRtcClientId = extender.ClientId.Bytes()
+			break
+		}
+	}
 	countryCode := extender.RecordCountryCode()
 	directoryTier := extender.DirectoryTier
 	if extender.CanaryChannel != "" {
@@ -730,14 +987,15 @@ func SignExtenderRecord(
 		directoryTier = connect.ExtenderDirectoryTierGated
 	}
 	body := &protocol.ExtenderRecordBody{
-		PublicKey:   extender.PublicKey,
-		Addresses:   recordAddresses,
-		TcpPort:     uint32(extender.TcpPort),
-		UdpPort:     uint32(extender.UdpPort),
-		DnsPort:     uint32(extender.DnsPort),
-		DnsPorts:    dnsPorts,
-		DnsTld:      extender.DnsTld,
-		CountryCode: countryCode,
+		PublicKey:      extender.PublicKey,
+		WebRtcClientId: webRtcClientId,
+		Addresses:      recordAddresses,
+		TcpPort:        uint32(extender.TcpPort),
+		UdpPort:        uint32(extender.UdpPort),
+		DnsPort:        uint32(extender.DnsPort),
+		DnsPorts:       dnsPorts,
+		DnsTld:         extender.DnsTld,
+		CountryCode:    countryCode,
 		// the same mapping and the same country the geo dns sets use, so
 		// "close" means one thing on both paths (connect/DESIGNNOTES4.md §2)
 		ContinentCode: model.ContinentCodeForCountry(countryCode),
@@ -755,6 +1013,29 @@ func SignExtenderRecord(
 		// while the posting network holds the key (connect/EXTENDER.md P6,
 		// phase 14b); nil when it posted none
 		RealityPublicKey: extenderRecordRealityPublicKey(extender),
+	}
+	// an address's own ports where they are not the record's: a router's
+	// mapping forwards one family's carriers on ports it picks while the other
+	// family answers on the bound ones (connect/EXTENDER.md S10). An address on
+	// the record's ports names none, so the record of an extender whose
+	// addresses share their ports is the record it always was, and a reader
+	// that predates the fields dials every address on the record's
+	for i, address := range addresses {
+		recordAddress := recordAddresses[i]
+		if tcpPort := address.DialTcpPort(extender); tcpPort != extender.TcpPort {
+			recordAddress.TcpPort = uint32(tcpPort)
+		}
+		if udpPort := address.DialUdpPort(extender); udpPort != extender.UdpPort {
+			recordAddress.UdpPort = uint32(udpPort)
+		}
+		addressDnsPorts := []uint32{}
+		for _, dnsPort := range address.DnsPorts {
+			addressDnsPorts = append(addressDnsPorts, uint32(dnsPort))
+		}
+		slices.Sort(addressDnsPorts)
+		if 0 < len(addressDnsPorts) && !slices.Equal(addressDnsPorts, body.DnsPorts) {
+			recordAddress.DnsPorts = addressDnsPorts
+		}
 	}
 	// what a client must declare before a release hands the record out
 	// (connect/EXTENDER-UPDATE2.md §3.2), decided from the body as signed, so
@@ -901,20 +1182,23 @@ func newExtenderActivateService(settings *ExtenderActivateSettings) *extenderAct
 }
 
 // The proven hosts of one family of a network (connect#230), read in the
-// caller's transaction, which is the budget spend's (provenHostCount).
+// caller's transaction, which is the budget spend's (provenHostCount), and
+// whether any of its hosts has passed activation on the family
+// (accountPassed), from the same candidates.
 func (self *extenderActivateService) provenHostCountInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	networkId server.Id,
 	ipVersion int,
-) int {
-	return self.provenHostCount(
+) (provenHostCount int, passed bool) {
+	candidates, now := self.readProvenHostCandidates(
 		networkId,
 		ipVersion,
 		func(minActivateTime time.Time) []*model.NetworkExtenderProvenHostCandidate {
 			return model.GetNetworkExtenderProvenHostCandidatesInTx(ctx, tx, networkId, ipVersion, minActivateTime)
 		},
 	)
+	return self.settings.provenHostCount(candidates, ipVersion, now), self.settings.accountPassed(candidates, ipVersion)
 }
 
 // The proven hosts of one family of a network at this read's own time, from
@@ -936,6 +1220,18 @@ func (self *extenderActivateService) provenHostCount(
 	ipVersion int,
 	readCandidates func(minActivateTime time.Time) []*model.NetworkExtenderProvenHostCandidate,
 ) int {
+	candidates, now := self.readProvenHostCandidates(networkId, ipVersion, readCandidates)
+	return self.settings.provenHostCount(candidates, ipVersion, now)
+}
+
+// The proven host candidates of one family of a network that provenHostCount
+// counts, and the time it counts them at: those `readCandidates` reads since a
+// time, or those this process read within ProvenHostCountTimeout.
+func (self *extenderActivateService) readProvenHostCandidates(
+	networkId server.Id,
+	ipVersion int,
+	readCandidates func(minActivateTime time.Time) []*model.NetworkExtenderProvenHostCandidate,
+) ([]*model.NetworkExtenderProvenHostCandidate, time.Time) {
 	key := extenderProvenHostCountKey{
 		networkId: networkId,
 		ipVersion: ipVersion,
@@ -974,7 +1270,48 @@ func (self *extenderActivateService) provenHostCount(
 			}()
 		}
 	}
-	return self.settings.provenHostCount(candidates, ipVersion, now)
+	return candidates, now
+}
+
+// The answer to a spend one of its budgets refused (connect#230): what the
+// refusal is counted as, the wait it asks for, and its words. A budget asks
+// for the moment it has room, and up to BudgetRetryAfterJitter past it
+// (budgetRetryAfter), so the hosts it refuses together are spread over the
+// minute after rather than told the same second. The account's budget asks
+// for longer while none of the account's hosts has passed activation on the
+// family (`accountUnproven`): the wait unprovenAccountRetryAfter makes of the
+// account's attempts over the last UnprovenAccountAttemptLookback, which
+// `countAccountAttempts` counts, is counted as unproven_account and says why.
+// The words a refusal of each budget had before are kept as its start, which
+// is what an activator that predates the longer wait shows.
+func (self *extenderActivateService) budgetRefusalAnswer(
+	refusal model.AccountActionBudgetRefusal,
+	ipVersion int,
+	accountUnproven bool,
+	countAccountAttempts func(minTime time.Time, maxCount int) int,
+) (outcome string, retryAfter time.Duration, message string) {
+	settings := self.settings
+	outcome = extenderActivationBudgetOutcome(refusal.Action)
+	unproven := accountUnproven && 0 < settings.UnprovenAccountRetryAfterMax
+	retryAfter = refusal.RetryAfter
+	if unproven {
+		outcome = extenderActivationOutcomeUnprovenAccount
+		attemptCount := countAccountAttempts(
+			self.now().Add(-settings.UnprovenAccountAttemptLookback),
+			settings.unprovenAccountAttemptCountLimit(),
+		)
+		retryAfter = max(retryAfter, settings.unprovenAccountRetryAfter(attemptCount))
+	}
+	refusal.RetryAfter = self.budgetRetryAfter(retryAfter)
+	message = refusal.Error()
+	if unproven {
+		message += fmt.Sprintf(
+			" None of your account's extenders has passed activation over IPv%d in the last %s, so its hosts are asked to wait longer between tries. An extender passes once the internet can reach it on its TCP port, 443 by default.",
+			ipVersion,
+			extenderActivateLookbackText(settings.ProvenHostMaxAge),
+		)
+	}
+	return outcome, refusal.RetryAfter, message
 }
 
 // The wait a budget refusal asks for: the moment the budget has room, and up
@@ -996,8 +1333,11 @@ func (self *extenderActivateService) busyRetryAfter() time.Duration {
 	return retryAfterMin + mathrand.N(retryAfterMax-retryAfterMin+1)
 }
 
+// The process's service, under the settings of the operator's config as the
+// process first read them, at its first activation
+// (EnvExtenderActivateSettings).
 var defaultExtenderActivateService = sync.OnceValue(func() *extenderActivateService {
-	return newExtenderActivateService(DefaultExtenderActivateSettings())
+	return newExtenderActivateService(EnvExtenderActivateSettings())
 })
 
 // ExtenderActivate under other settings, on a service of its own.
@@ -1034,9 +1374,10 @@ func (self *extenderActivateService) activate(
 			probeSteps,
 		)
 		return &ExtenderActivateResult{
-			Activated:  false,
-			Error:      message,
-			ProbeSteps: probeSteps,
+			Activated:    false,
+			Error:        message,
+			ProbeSteps:   probeSteps,
+			AddressPorts: true,
 		}, nil
 	}
 	// a refusal that judged nothing about the caller -- a busy api, a spent
@@ -1079,10 +1420,12 @@ func (self *extenderActivateService) activate(
 	if len(carriers) == 0 {
 		return refuse("an activation must offer at least one carrier")
 	}
-	// the forward probe runs over tcp, so an extender that does not serve tcp
-	// cannot be proved to forward at all
-	if !slices.Contains(carriers, connect.ExtenderCarrierTcp) {
-		return refuse("an activation must offer the tcp carrier")
+	// the forward is proved over a required path (C2a): public tcp, or the
+	// peer-to-peer webrtc carrier of a host behind nat (connect/EXTENDER.md
+	// S8), so an extender that serves neither cannot be proved to forward at
+	// all
+	if !slices.Contains(carriers, connect.ExtenderCarrierTcp) && !slices.Contains(carriers, connect.ExtenderCarrierWebRtc) {
+		return refuse("an activation must offer the tcp carrier or the webrtc carrier")
 	}
 
 	tcpPort := args.TcpPort
@@ -1242,34 +1585,31 @@ func (self *extenderActivateService) activate(
 	// refusal says when the budget that refused has room again, which the
 	// activator waits out (`retry_after_seconds`).
 	stage = extenderActivationStageBudget
-	clientRateLimitAction, addressRateLimitAction, accountRateLimitAction := extenderActivateRateLimitActions(ipVersion)
-	addressBudget := model.AccountActionBudget{
-		Id:                settings.addressBudgetId(clientIp),
-		Action:            addressRateLimitAction,
-		Limit:             settings.AddressRateLimit,
-		Window:            settings.RateLimitWindow,
-		AttemptTimeSpread: settings.BudgetAttemptTimeSpread,
-	}
-	// a key its network already proved at this address is the network's own
-	// extender re-activating where it lives. A public extender relays posts
-	// to the api from its own address, so any account's posts through it
-	// spend the address's budget; the key's own posts there spend a budget
-	// of their own, which no other post can, so others cannot hold its
-	// re-activation off (connect#230)
-	if settings.keyProvenAtAddress(
-		model.GetNetworkExtenderKeyAddress(clientSession.Ctx, publicKey, ipVersion),
-		networkId,
+	clientRateLimitAction, _, accountRateLimitAction := extenderActivateRateLimitActions(ipVersion)
+	// the address's budget, with the family's limit. A key its network
+	// already proved at this address is the network's own extender
+	// re-activating where it lives. A public extender relays posts to the api
+	// from its own address, so any account's posts through it spend the
+	// address's budget; the key's own posts there spend a budget of their
+	// own, which no other post can, so others cannot hold its re-activation
+	// off (connect#230)
+	addressBudget := settings.addressBudget(
 		clientIp,
-		server.NowUtc(),
-	) {
-		addressBudget = model.AccountActionBudget{
-			Id:                settings.provenAddressBudgetId(clientIp, publicKey),
-			Action:            extenderActivateProvenAddressRateLimitAction(ipVersion),
-			Limit:             settings.ProvenAddressRateLimit,
-			Window:            settings.RateLimitWindow,
-			AttemptTimeSpread: settings.BudgetAttemptTimeSpread,
-		}
-	}
+		ipVersion,
+		publicKey,
+		settings.keyProvenAtAddress(
+			model.GetNetworkExtenderKeyAddress(clientSession.Ctx, publicKey, ipVersion),
+			networkId,
+			clientIp,
+			server.NowUtc(),
+		),
+	)
+	// whether the account's limit past its floor was read, and whether any of
+	// its hosts had passed activation on the family when it was
+	// (accountPassed). The spend reads its budgets again under the locks, and
+	// the last read is the one that decided
+	accountLimitRead := false
+	accountPassed := false
 	if err := model.CheckAndRecordAccountActionBudgets(
 		clientSession.Ctx,
 		model.AccountActionBudget{
@@ -1289,7 +1629,10 @@ func (self *extenderActivateService) activate(
 			// past the floor the account's limit is what its proven hosts
 			// raised it to (connect#230)
 			ExtendLimitInTx: func(ctx context.Context, tx server.PgTx) int {
-				return settings.accountRateLimit(self.provenHostCountInTx(ctx, tx, networkId, ipVersion))
+				provenHostCount, passed := self.provenHostCountInTx(ctx, tx, networkId, ipVersion)
+				accountLimitRead = true
+				accountPassed = passed
+				return settings.accountRateLimit(provenHostCount)
 			},
 		},
 	); err != nil {
@@ -1310,14 +1653,30 @@ func (self *extenderActivateService) activate(
 		}
 		var budgetRefusal *model.AccountActionBudgetRefusal
 		if errors.As(err, &budgetRefusal) {
-			stageOutcome = extenderActivationBudgetOutcome(budgetRefusal.Action)
-			// the hosts a budget refuses together are spread over the
-			// minute after it has room, rather than told the same second
-			jitteredRefusal := *budgetRefusal
-			jitteredRefusal.RetryAfter = self.budgetRetryAfter(budgetRefusal.RetryAfter)
-			return refuseWithRetryAfter(jitteredRefusal.Error(), jitteredRefusal.RetryAfter)
+			// the account's budget, refusing an account none of whose hosts
+			// has passed on the family, asks for the longer wait its attempts
+			// make (unprovenAccountRetryAfter)
+			accountUnproven := budgetRefusal.Action == accountRateLimitAction && accountLimitRead && !accountPassed
+			outcome, retryAfter, message := self.budgetRefusalAnswer(
+				*budgetRefusal,
+				ipVersion,
+				accountUnproven,
+				func(minTime time.Time, maxCount int) int {
+					return model.CountAccountActionAttempts(
+						clientSession.Ctx,
+						clientSession.ByJwt.UserId,
+						accountRateLimitAction,
+						minTime,
+						maxCount,
+					)
+				},
+			)
+			stageOutcome = outcome
+			return refuseWithRetryAfter(message, retryAfter)
 		}
-		stageOutcome = extenderActivationOutcomeAccount
+		// the budget check failed rather than refused: counted as the error
+		// it is, never as a refusal by the account's budget
+		stageOutcome = extenderActivationOutcomeError
 		return refuse(err.Error())
 	}
 
@@ -1362,14 +1721,41 @@ func (self *extenderActivateService) activate(
 				extenderForwardProbeTlsConfig(),
 			)
 		},
+		// signaled to the client the posting jwt names, which is the client
+		// the record will name as the rendezvous, and to no other
+		webRtc: func(ctx context.Context) (string, error) {
+			return probeExtenderWebRtcActivation(
+				ctx,
+				*clientSession.ByJwt.ClientId,
+				publicKey,
+				ipVersion,
+				clientIp,
+				config.ApiUrl,
+				extenderForwardProbeTlsConfig(),
+			)
+		},
 	}
 	if self.testProbes != nil {
 		probes = self.testProbes(clientIp, ipVersion)
+	}
+	if probes.webRtcOnlyRoom == nil {
+		// the operator's cap on addresses accepted on webrtc without tcp,
+		// whatever probes run: read only when the webrtc test is to run, and
+		// never counting the address this activation replaces, the activating
+		// key's on its family
+		maxWebRtcOnlyAddresses := settings.MaxWebRtcOnlyAddresses
+		probes.webRtcOnlyRoom = func(ctx context.Context) error {
+			return extenderWebRtcOnlyRoom(
+				maxWebRtcOnlyAddresses,
+				model.CountActiveWebRtcOnlyNetworkExtenderAddresses(ctx, publicKey, ipVersion),
+			)
+		}
 	}
 	outcome := probeExtenderActivation(
 		clientSession.Ctx,
 		newExtenderActivationClock(),
 		probes,
+		settings.TcpChallengeTimeout,
 		carriers,
 		tcpPort,
 		udpPort,
@@ -1524,9 +1910,12 @@ func (self *extenderActivateService) activate(
 	}
 
 	bootstrap := []string{}
-	for _, other := range model.GetRandomActiveNetworkExtenders(
+	// no network holds more than its quota of the sample while others can
+	// fill it (model.ExtenderSampleSettings)
+	for _, other := range model.GetRandomActiveNetworkExtendersUnderNetworkQuota(
 		clientSession.Ctx,
 		ExtenderBootstrapCount,
+		model.ExtenderSampleNetworkQuota(ExtenderBootstrapCount, settings.BootstrapMaxNetworkShare),
 		activated.Extender.ExtenderId,
 	) {
 		// the sample is signed now rather than replayed from the publish
@@ -1569,6 +1958,7 @@ func (self *extenderActivateService) activate(
 		AllowedHosts:    config.AllowedHosts(),
 		Record:          recordBase64,
 		Bootstrap:       bootstrap,
+		AddressPorts:    true,
 	}, nil
 }
 
@@ -1580,6 +1970,42 @@ func (self *extenderActivateService) activate(
 type extenderActivationProbes struct {
 	carrier func(ctx context.Context, connectMode connect.ExtenderConnectMode, port int) error
 	forward func(ctx context.Context) (string, error)
+	// the webrtc test (C2a, connect/EXTENDER.md S8): one dial over the
+	// carrier through the signaling relay to the activating client, which
+	// verifies the key and then the `GET /hello` through it, answering the
+	// caller address the api saw. Nil is an operator with no signaling path.
+	webRtc func(ctx context.Context) (string, error)
+	// whether the operator takes another address on the webrtc carrier
+	// without tcp (ExtenderActivateSettings.MaxWebRtcOnlyAddresses), asked
+	// just before the webrtc test runs, which is only where the tcp path
+	// failed or was not offered: nil when it does, an error wrapping
+	// ErrExtenderWebRtcOnlyCap past the cap, any other error when the count
+	// could not be read, either of which refuses the webrtc path untried.
+	// Nil asks nothing, which is a test's.
+	webRtcOnlyRoom func(ctx context.Context) error
+}
+
+// ErrExtenderWebRtcOnlyCap is the refusal of the webrtc test of an activation
+// whose tcp path failed or was not offered, once the operator has as many
+// addresses on the webrtc carrier without tcp as it takes for now
+// (ExtenderActivateSettings.MaxWebRtcOnlyAddresses, connect/EXTENDER.md S8).
+var ErrExtenderWebRtcOnlyCap = errors.New("the operator accepts no more extenders on the webrtc carrier without tcp for now")
+
+// Whether one more address may be accepted on the webrtc carrier without tcp,
+// given the cap and how many addresses the operator has, the one the
+// activation replaces left out: nil while there is room, else the cap's
+// refusal, which says how many there are, in addresses, and that an extender
+// the internet reaches on tcp is still accepted.
+func extenderWebRtcOnlyRoom(maxCount int, count int) error {
+	if count < maxCount {
+		return nil
+	}
+	return fmt.Errorf(
+		"%w (%d addresses accepted, the cap is %d addresses); an extender whose tcp port the internet reaches is accepted on tcp",
+		ErrExtenderWebRtcOnlyCap,
+		count,
+		max(0, maxCount),
+	)
 }
 
 // The clock the probes of one activation run on (C2): the time each step is
@@ -1615,6 +2041,12 @@ const (
 	extenderProbeStepOutcomeError = "error"
 	// its budget ran out before it answered
 	extenderProbeStepOutcomeTimeout = "timeout"
+	// the activation's caller left before it answered: the caller's context
+	// was canceled, as the api's request context is when the lb closes the
+	// upstream connection because its own client went away. It says nothing
+	// about the extender, and no answer reaches anyone. A deadline of the
+	// caller's own is a budget, which a step times out against
+	extenderProbeStepOutcomeCanceled = "canceled"
 )
 
 // How the required test of an activation refused it (C2a), for the outcome
@@ -1680,20 +2112,28 @@ func (self *extenderProbeStepRun) withinText() string {
 // The refusal of a step of the required test that did not pass (C2a). One
 // that timed out says how much time it had, so an extender that answers late
 // can tell that from one that does not answer at all (connect#230); one that
-// failed on its own says when, and makes no claim about the budget.
+// failed on its own says when, and makes no claim about the budget; one the
+// caller's departure cut off says that, and claims nothing about the extender.
 func (self *extenderProbeStepRun) refusal(subject string) string {
-	if self.step.Outcome == extenderProbeStepOutcomeTimeout {
+	switch self.step.Outcome {
+	case extenderProbeStepOutcomeTimeout:
 		return fmt.Sprintf("the %s did not answer %s: %s", subject, self.withinText(), self.err)
+	case extenderProbeStepOutcomeCanceled:
+		return fmt.Sprintf("the %s was cut off after %s, when the activation's caller left: %s", subject, extenderProbeSecondsText(self.elapsed), self.err)
 	}
 	return fmt.Sprintf("the %s failed after %s: %s", subject, extenderProbeSecondsText(self.elapsed), self.err)
 }
 
 // Why an optional carrier, or a dns port, was left out (C2a): the probe's own
-// error, and for a probe whose budget ran out first, how much time it had.
+// error, and for a probe whose budget ran out first, how much time it had, or
+// for one the caller's departure cut off, that.
 func (self *extenderProbeStepRun) carrierRefusal(carrier string, port int) *ExtenderCarrierRefusal {
 	errorText := self.err.Error()
-	if self.step.Outcome == extenderProbeStepOutcomeTimeout {
+	switch self.step.Outcome {
+	case extenderProbeStepOutcomeTimeout:
 		errorText = fmt.Sprintf("no answer %s: %s", self.withinText(), self.err)
+	case extenderProbeStepOutcomeCanceled:
+		errorText = fmt.Sprintf("cut off when the activation's caller left: %s", self.err)
 	}
 	return &ExtenderCarrierRefusal{
 		Carrier:      carrier,
@@ -1713,54 +2153,106 @@ func extenderProbeSecondsText(d time.Duration) string {
 
 // Judges one activation by the acceptance rule of C2a.
 //
-// The required test runs first: the challenge on the tcp carrier, the
-// verified forward through it, and the family the forward arrived on (A7). If
-// any of those fails, the activation is refused with that failure named, and
-// nothing else is probed. Only then are the optional carriers probed, when
-// they were offered. One that does not answer is left out and listed; it
-// never refuses an activation the required test passed (connect#230). The
-// order is part of the rule: a udp carrier gives no answer to fail fast on, so
-// an optional carrier probed before the forward could spend the budget the
-// forward needs and gate the activation after all.
+// Two paths are required tests, and an activation must pass one it offered:
+// public tcp -- the challenge on the tcp carrier, the verified forward through
+// it, and the family the forward arrived on (A7) -- and peer-to-peer webrtc --
+// one dial over the carrier through the exchange signaling, which challenges
+// the extender and verifies its key, then the verified forward through it and
+// the same family check (connect/EXTENDER.md S8). The webrtc test runs only
+// where the tcp path failed or was not offered, and never beside a tcp test
+// that may still pass (owner, 2026-11-12): an extender the operator reaches on
+// tcp is accepted on tcp, its device is sent no offer, and webrtc is neither
+// stored for it nor listed as refused. An activation that passes no required
+// path it ran is refused with the failure of each named, and nothing else is
+// probed. Only once a required path has passed are the optional carriers
+// probed, when they were offered. One that does not answer is left out and
+// listed; it never refuses an activation a required path passed
+// (connect#230). The order is part of the rule: a udp carrier gives no answer
+// to fail fast on, so an optional carrier probed before the forward could
+// spend the budget the forward needs and gate the activation after all.
+//
+// An activation that offers tcp without webrtc is judged exactly as it always
+// was: the tcp path under the whole shared budget, then the optional
+// carriers. One that offers webrtc without tcp runs the webrtc test under the
+// whole shared budget. One that offers both runs the tcp path first with its
+// challenge cut at tcpChallengeTimeout (ExtenderActivateSettings), since a
+// host behind nat that binds tcp 443 gets no answer on it, and a challenge
+// that waited out the shared budget would leave the webrtc test none; when the
+// tcp path fails, at the challenge or after it, the webrtc test runs in its
+// place under a budget of its own, ExtenderActivateProbeTimeout long and
+// ending no later than tcpChallengeTimeout past the shared one, and the failed
+// tcp path is listed with the refused carriers. Before the webrtc test runs the
+// operator's cap is asked (ExtenderActivateSettings.MaxWebRtcOnlyAddresses),
+// which refuses it untried once the operator has as many addresses on webrtc
+// without tcp as it takes for now.
 //
 // The optional carriers -- each offered dns port and quic -- are probed all at
-// once, each until it answers or the shared budget ends (connect#230). A udp
-// port with nothing bound waits out the budget, and probed one after the
-// other, each port under a window of its own (L2), a dead port spent the
-// time of every carrier after it, while a live one that answered after its
-// window was left out as if nothing listened on it: an extender whose first
-// reply came 2.4-4.3 s after the hello passed the tcp test and lost its dns
-// and quic carriers. Probed together, no carrier waits on another, every one
-// has all of what is left of the budget after the required test, and the
-// activation still ends with the budget, never later.
+// once, each until it answers or the budget of the required path that passed
+// ends (connect#230). A udp port with nothing bound waits out the budget, and
+// probed one after the other, each port under a window of its own (L2), a dead
+// port spent the time of every carrier after it, while a live one that
+// answered after its window was left out as if nothing listened on it: an
+// extender whose first reply came 2.4-4.3 s after the hello passed the tcp
+// test and lost its dns and quic carriers. Probed together, no carrier waits
+// on another, every one has all of what is left of the budget after the
+// required test, and the activation still ends with the budget, never later.
 //
 // Every step runs on the clock: the shared budget ends
 // ExtenderActivateProbeTimeout after the judging starts. Each step is timed,
 // and the outcome lists every step with how long it ran and what was left of
-// the shared budget when it started. A step whose budget ran out before it
-// answered timed out, and its refusal says how much time it had; a late
-// answer and no answer were the same "context deadline exceeded" before
-// (connect#230).
+// its budget when it started: the tcp path's, then the webrtc test's, then the
+// optional carriers'. A step whose budget ran out before it answered timed
+// out, and its refusal says how much time it had; a late answer and no answer
+// were the same "context deadline exceeded" before (connect#230).
+//
+// `ctx` is the caller's: a caller that leaves cancels it, and with it every
+// step's context. A step it cuts off is canceled, never an error of the
+// extender's, and the activation ends where the caller left it. The webrtc
+// path does not run in place of a tcp path the caller left: its cap was read
+// on the canceled context, which every database read refuses, and an
+// extender whose caller gave up on it as the tcp challenge ran was counted as
+// refused at the webrtc stage with an error, no webrtc test run, and the
+// read's failure logged with its stack, about 4,000 a day by 2026-11-25.
 func probeExtenderActivation(
 	ctx context.Context,
 	clock *extenderActivationClock,
 	probes *extenderActivationProbes,
+	tcpChallengeTimeout time.Duration,
 	carriers []string,
 	tcpPort int,
 	udpPort int,
 	dnsPorts []int,
 	ipVersion int,
 ) *extenderActivationOutcome {
-	probeDeadline := clock.now().Add(ExtenderActivateProbeTimeout)
+	startTime := clock.now()
+	probeDeadline := startTime.Add(ExtenderActivateProbeTimeout)
 	probeCtx, probeCancel := clock.withDeadline(ctx, probeDeadline)
 	defer probeCancel()
 
-	steps := []*ExtenderProbeStep{}
-	// times one step under stepCtx, which ends at the shared budget or sooner.
-	// A step that failed once its context had reached its deadline timed out;
-	// any other failure is the step's own. It records nothing, so the optional
+	// A budget steps run under: its context, which ends at its deadline, and
+	// the deadline. The shared budget, and the webrtc test's own when it runs
+	// in place of a tcp path that failed.
+	type probeBudget struct {
+		ctx      context.Context
+		deadline time.Time
+	}
+	sharedBudget := &probeBudget{
+		ctx:      probeCtx,
+		deadline: probeDeadline,
+	}
+
+	// whether the activation's caller has left (extenderProbeStepOutcomeCanceled)
+	callerLeft := func() bool {
+		return errors.Is(ctx.Err(), context.Canceled)
+	}
+
+	// times one step under stepCtx, which ends at the budget's deadline or
+	// sooner. A step that failed once its context had reached its deadline
+	// timed out; one that failed once the caller had left was cut off; any
+	// other failure is the step's own. It records nothing, so the optional
 	// carriers can be timed together and listed in a fixed order.
 	timeStep := func(
+		budget *probeBudget,
 		stepCtx context.Context,
 		name string,
 		port int,
@@ -1776,81 +2268,262 @@ func probeExtenderActivation(
 				IpVersion:    ipVersion,
 				Port:         port,
 				ElapsedMs:    elapsed.Milliseconds(),
-				BudgetLeftMs: max(0, probeDeadline.Sub(stepStart)).Milliseconds(),
+				BudgetLeftMs: max(0, budget.deadline.Sub(stepStart)).Milliseconds(),
 				Outcome:      extenderProbeStepOutcomeOk,
 			},
 			elapsed:      elapsed,
 			allowance:    max(0, stepDeadline.Sub(stepStart)),
-			sharedBudget: !stepDeadline.Before(probeDeadline),
+			sharedBudget: !stepDeadline.Before(budget.deadline),
 			err:          err,
 		}
 		if err != nil {
 			run.step.Outcome = extenderProbeStepOutcomeError
 			if errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
 				run.step.Outcome = extenderProbeStepOutcomeTimeout
+			} else if callerLeft() {
+				run.step.Outcome = extenderProbeStepOutcomeCanceled
 			}
 		}
 		return run
 	}
-	// times one step and records it, for the required test, which runs in
-	// order
+
+	// One required path as it ran: its steps in order, and, when it failed,
+	// why, at which step and how, and the refusal listed for it when the
+	// other path passed in its place.
+	type requiredPathRun struct {
+		steps          []*ExtenderProbeStep
+		refusal        string
+		refusalStep    string
+		refusalOutcome string
+		refusedCarrier *ExtenderCarrierRefusal
+	}
+	// times one step of a required path and records it, in order
 	runStep := func(
+		path *requiredPathRun,
+		budget *probeBudget,
 		stepCtx context.Context,
 		name string,
 		port int,
 		probe func(ctx context.Context) error,
 	) *extenderProbeStepRun {
-		run := timeStep(stepCtx, name, port, probe)
-		steps = append(steps, run.step)
+		run := timeStep(budget, stepCtx, name, port, probe)
+		path.steps = append(path.steps, run.step)
 		return run
 	}
-	refuse := func(run *extenderProbeStepRun, refusal string, refusalOutcome string) *extenderActivationOutcome {
+	fail := func(
+		path *requiredPathRun,
+		run *extenderProbeStepRun,
+		carrier string,
+		port int,
+		refusal string,
+		refusalOutcome string,
+	) {
+		path.refusal = refusal
+		path.refusalStep = run.step.Name
+		path.refusalOutcome = refusalOutcome
+		path.refusedCarrier = &ExtenderCarrierRefusal{
+			Carrier:      carrier,
+			Port:         port,
+			Error:        refusal,
+			ElapsedMs:    run.step.ElapsedMs,
+			BudgetLeftMs: run.step.BudgetLeftMs,
+		}
+	}
+
+	offersWebRtc := slices.Contains(carriers, connect.ExtenderCarrierWebRtc)
+	// without webrtc the tcp path is the required test, whatever the list
+	// says, as it always was; the list only says what may be stored
+	runsTcp := slices.Contains(carriers, connect.ExtenderCarrierTcp) || !offersWebRtc
+
+	// the tcp path (C2a): the challenge on the tcp carrier, the forward through
+	// it, and the family the forward arrived on, under the shared budget
+	probeTcpPath := func(path *requiredPathRun) {
+		// the webrtc test waits on this path, so a challenge nothing answers
+		// must not take its budget: it has its share alone (above)
+		challengeCtx := probeCtx
+		if offersWebRtc {
+			var challengeCancel context.CancelFunc
+			challengeCtx, challengeCancel = clock.withDeadline(probeCtx, startTime.Add(tcpChallengeTimeout))
+			defer challengeCancel()
+		}
+		tcpRun := runStep(path, sharedBudget, challengeCtx, connect.ExtenderCarrierTcp, tcpPort, func(ctx context.Context) error {
+			return probes.carrier(ctx, connect.ExtenderConnectModeTcpTls, tcpPort)
+		})
+		if tcpRun.err != nil {
+			fail(path, tcpRun, connect.ExtenderCarrierTcp, tcpPort, tcpRun.refusal(connect.ExtenderCarrierTcp+" carrier"), tcpRun.step.Outcome)
+			return
+		}
+		var forwardClientAddress string
+		// the forward runs over the tcp carrier, so it is the tcp port it dials
+		forwardRun := runStep(path, sharedBudget, probeCtx, extenderProbeStepForward, tcpPort, func(ctx context.Context) error {
+			var err error
+			forwardClientAddress, err = probes.forward(ctx)
+			return err
+		})
+		if forwardRun.err != nil {
+			fail(path, forwardRun, connect.ExtenderCarrierTcp, tcpPort, forwardRun.refusal(extenderProbeStepForward), forwardRun.step.Outcome)
+			return
+		}
+		// an extender must egress on the family it was reached on (A7); a
+		// forward that arrives on the other family would publish an address
+		// that does not carry the traffic the record promises
+		if forwardIpVersion := server.ClientAddressIpVersion(forwardClientAddress); forwardIpVersion != ipVersion {
+			// the forward answered, but not as the required test needs
+			forwardRun.step.Outcome = extenderProbeStepOutcomeError
+			fail(
+				path,
+				forwardRun,
+				connect.ExtenderCarrierTcp,
+				tcpPort,
+				fmt.Sprintf(
+					"the forward arrived on ipv%d, not ipv%d, after %s",
+					forwardIpVersion,
+					ipVersion,
+					extenderProbeSecondsText(forwardRun.elapsed),
+				),
+				extenderProbeRefusalOtherFamily,
+			)
+		}
+	}
+
+	// the webrtc path (C2a, connect/EXTENDER.md S8): the operator's cap, then
+	// one dial over the carrier, which proves the key and then the forward
+	// through it, and the family the forward arrived on, under budget. The
+	// carrier dials no port, so the step names none. A cap that refuses it, or
+	// cannot be read, sends the extender nothing and lists no step, and so
+	// does a caller that has left, whose cap is not read at all.
+	probeWebRtcPath := func(path *requiredPathRun, budget *probeBudget) {
+		untried := func(reason string, refusalOutcome string) {
+			path.refusal = fmt.Sprintf("the %s carrier was not tried: %s", connect.ExtenderCarrierWebRtc, reason)
+			path.refusalStep = connect.ExtenderCarrierWebRtc
+			path.refusalOutcome = refusalOutcome
+		}
+		if callerLeft() {
+			untried("the activation's caller left", extenderActivationOutcomeCanceled)
+			return
+		}
+		if err := askExtenderWebRtcOnlyRoom(budget.ctx, ctx, probes); err != nil {
+			refusalOutcome := extenderActivationOutcomeError
+			if errors.Is(err, ErrExtenderWebRtcOnlyCap) {
+				refusalOutcome = extenderActivationOutcomeCap
+			} else if callerLeft() {
+				// the count the caller's departure stopped, which is no
+				// failure of the count's
+				refusalOutcome = extenderActivationOutcomeCanceled
+			}
+			untried(err.Error(), refusalOutcome)
+			return
+		}
+		var forwardClientAddress string
+		webRtcRun := runStep(path, budget, budget.ctx, connect.ExtenderCarrierWebRtc, 0, func(ctx context.Context) error {
+			var err error
+			forwardClientAddress, err = probeRequiredWebRtc(ctx, probes)
+			return err
+		})
+		if webRtcRun.err != nil {
+			fail(path, webRtcRun, connect.ExtenderCarrierWebRtc, 0, webRtcRun.refusal(connect.ExtenderCarrierWebRtc+" carrier"), webRtcRun.step.Outcome)
+			return
+		}
+		// the extender's forward follows the family of the ice pair it was
+		// reached on (A7), which the probe pins to the activation's family
+		if forwardIpVersion := server.ClientAddressIpVersion(forwardClientAddress); forwardIpVersion != ipVersion {
+			webRtcRun.step.Outcome = extenderProbeStepOutcomeError
+			fail(
+				path,
+				webRtcRun,
+				connect.ExtenderCarrierWebRtc,
+				0,
+				fmt.Sprintf(
+					"the webrtc forward arrived on ipv%d, not ipv%d, after %s",
+					forwardIpVersion,
+					ipVersion,
+					extenderProbeSecondsText(webRtcRun.elapsed),
+				),
+				extenderProbeRefusalOtherFamily,
+			)
+		}
+	}
+
+	tcpPath := &requiredPathRun{}
+	webRtcPath := &requiredPathRun{}
+	// the required paths that ran, in the order they ran
+	requiredPaths := []*requiredPathRun{}
+	// the budget of the required path that passed, which the optional
+	// carriers run under; nil while none has
+	var passedBudget *probeBudget
+	if runsTcp {
+		requiredPaths = append(requiredPaths, tcpPath)
+		probeTcpPath(tcpPath)
+		if tcpPath.refusal == "" {
+			passedBudget = sharedBudget
+		}
+	}
+	// webrtc only where the tcp path failed or was not offered, and while the
+	// caller is there
+	webRtcRan := false
+	if offersWebRtc && passedBudget == nil && runsTcp && callerLeft() {
+		// the caller left as the tcp path ran, which may have failed only
+		// because the departure cut it off: nothing the webrtc path finds
+		// reaches anyone, so no cap is read and no offer is signaled, and the
+		// activation ends at the tcp path's step, canceled
+		tcpPath.refusal += fmt.Sprintf("; the %s carrier was not tried: the activation's caller left", connect.ExtenderCarrierWebRtc)
+		tcpPath.refusalOutcome = extenderActivationOutcomeCanceled
+	} else if offersWebRtc && passedBudget == nil {
+		webRtcRan = true
+		requiredPaths = append(requiredPaths, webRtcPath)
+		webRtcBudget := sharedBudget
+		if runsTcp {
+			// in place of the tcp path that failed: a budget of its own, as
+			// long as the shared one and ending no later than the challenge's
+			// share past it, so the activation's probes end within both
+			webRtcDeadline := clock.now().Add(ExtenderActivateProbeTimeout)
+			if latestDeadline := probeDeadline.Add(max(0, tcpChallengeTimeout)); latestDeadline.Before(webRtcDeadline) {
+				webRtcDeadline = latestDeadline
+			}
+			webRtcCtx, webRtcCancel := clock.withDeadline(ctx, webRtcDeadline)
+			defer webRtcCancel()
+			webRtcBudget = &probeBudget{
+				ctx:      webRtcCtx,
+				deadline: webRtcDeadline,
+			}
+		}
+		probeWebRtcPath(webRtcPath, webRtcBudget)
+		if webRtcPath.refusal == "" {
+			passedBudget = webRtcBudget
+		}
+	}
+	steps := []*ExtenderProbeStep{}
+	for _, path := range requiredPaths {
+		steps = append(steps, path.steps...)
+	}
+	if passedBudget == nil {
+		// every required path that ran failed: refused with each failure
+		// named, at the last one's step
+		refusals := []string{}
+		for _, path := range requiredPaths {
+			refusals = append(refusals, path.refusal)
+		}
+		last := requiredPaths[len(requiredPaths)-1]
 		return &extenderActivationOutcome{
-			refusal:        refusal,
-			refusalStep:    run.step.Name,
-			refusalOutcome: refusalOutcome,
+			refusal:        strings.Join(refusals, "; "),
+			refusalStep:    last.refusalStep,
+			refusalOutcome: last.refusalOutcome,
 			steps:          steps,
 		}
 	}
 
-	tcpRun := runStep(probeCtx, connect.ExtenderCarrierTcp, tcpPort, func(ctx context.Context) error {
-		return probes.carrier(ctx, connect.ExtenderConnectModeTcpTls, tcpPort)
-	})
-	if tcpRun.err != nil {
-		return refuse(tcpRun, tcpRun.refusal(connect.ExtenderCarrierTcp+" carrier"), tcpRun.step.Outcome)
-	}
-	var forwardClientAddress string
-	// the forward runs over the tcp carrier, so it is the tcp port it dials
-	forwardRun := runStep(probeCtx, extenderProbeStepForward, tcpPort, func(ctx context.Context) error {
-		var err error
-		forwardClientAddress, err = probes.forward(ctx)
-		return err
-	})
-	if forwardRun.err != nil {
-		return refuse(forwardRun, forwardRun.refusal(extenderProbeStepForward), forwardRun.step.Outcome)
-	}
-	// an extender must egress on the family it was reached on (A7); a forward
-	// that arrives on the other family would publish an address that does not
-	// carry the traffic the record promises
-	if forwardIpVersion := server.ClientAddressIpVersion(forwardClientAddress); forwardIpVersion != ipVersion {
-		// the forward answered, but not as the required test needs
-		forwardRun.step.Outcome = extenderProbeStepOutcomeError
-		return refuse(
-			forwardRun,
-			fmt.Sprintf(
-				"the forward arrived on ipv%d, not ipv%d, after %s",
-				forwardIpVersion,
-				ipVersion,
-				extenderProbeSecondsText(forwardRun.elapsed),
-			),
-			extenderProbeRefusalOtherFamily,
-		)
-	}
-
-	answered := map[string]bool{
-		connect.ExtenderCarrierTcp: true,
-	}
+	answered := map[string]bool{}
 	refusals := map[string][]*ExtenderCarrierRefusal{}
+	if runsTcp && tcpPath.refusal == "" {
+		answered[connect.ExtenderCarrierTcp] = true
+	}
+	if webRtcRan && webRtcPath.refusal == "" {
+		answered[connect.ExtenderCarrierWebRtc] = true
+		// the tcp path it ran in place of, left out and listed
+		if tcpPath.refusedCarrier != nil {
+			refusals[connect.ExtenderCarrierTcp] = append(refusals[connect.ExtenderCarrierTcp], tcpPath.refusedCarrier)
+		}
+	}
 
 	// the optional carriers to probe, in the order their steps are listed:
 	// each offered dns port, then quic
@@ -1880,16 +2553,16 @@ func probeExtenderActivation(
 			port:        udpPort,
 		})
 	}
-	// all at once, each under the shared budget (connect#230): none waits on
-	// another, so a carrier with nothing bound costs only itself, and a live
-	// one that is slow has all of what is left. Each probe ends with the
-	// shared budget at the latest, so this waits no longer than the budget.
+	// all at once, each under the passed path's budget (connect#230): none
+	// waits on another, so a carrier with nothing bound costs only itself, and
+	// a live one that is slow has all of what is left. Each probe ends with
+	// that budget at the latest, so this waits no longer than the budget.
 	var optionalProbesDone sync.WaitGroup
 	for _, optional := range optionalProbes {
 		optionalProbesDone.Add(1)
 		go func() {
 			defer optionalProbesDone.Done()
-			optional.run = timeStep(probeCtx, optional.carrier, optional.port, func(ctx context.Context) error {
+			optional.run = timeStep(passedBudget, passedBudget.ctx, optional.carrier, optional.port, func(ctx context.Context) error {
 				return probeOptionalExtenderCarrier(ctx, probes, optional.connectMode, optional.port)
 			})
 		}()
@@ -1930,6 +2603,45 @@ func probeExtenderActivation(
 		outcome.refusedCarriers = append(outcome.refusedCarriers, refusals[carrier]...)
 	}
 	return outcome
+}
+
+// Asks the operator's cap on extenders accepted on webrtc without tcp
+// (extenderActivationProbes.webRtcOnlyRoom) under the webrtc test's budget,
+// just before the test would run. A count that panics, a database read that
+// failed, is an error, which refuses the webrtc test untried rather than
+// probing past a cap it could not read. No question asks nothing. A read the
+// departure of the activation's caller stopped (`callerCtx`) is refused the
+// same way, but it is no failure of the database's, so only a read that
+// failed while the caller was there is logged.
+func askExtenderWebRtcOnlyRoom(ctx context.Context, callerCtx context.Context, probes *extenderActivationProbes) (err error) {
+	if probes.webRtcOnlyRoom == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if !server.IsDoneError(r) || !errors.Is(callerCtx.Err(), context.Canceled) {
+				glog.Errorf("[extender]activation webrtc cap could not be read: %s\n", server.ErrorJson(r, debug.Stack()))
+			}
+			err = fmt.Errorf("the operator could not count its extenders on webrtc without tcp: %v", r)
+		}
+	}()
+	return probes.webRtcOnlyRoom(ctx)
+}
+
+// The webrtc test of one activation (probeExtenderActivation). A probe that
+// panics fails that path alone, as an optional carrier's does
+// (probeOptionalExtenderCarrier). No probe is a path with no signaling.
+func probeRequiredWebRtc(ctx context.Context, probes *extenderActivationProbes) (forwardClientAddress string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			glog.Errorf("[extender]activation probe webrtc panicked: %s\n", server.ErrorJson(r, debug.Stack()))
+			err = fmt.Errorf("the probe failed: %v", r)
+		}
+	}()
+	if probes.webRtc == nil {
+		return "", ErrExtenderWebRtcSignalingUnavailable
+	}
+	return probes.webRtc(ctx)
 }
 
 // One optional carrier's probe, which runs in a goroutine of its own

@@ -46,11 +46,23 @@ func TestSubevaluationArgumentsRejectExpandedRoles(t *testing.T) {
 		{"--docker-probe", "--", "info", "--format", "{{.CgroupVersion}}"},
 		{"--config", "/synthetic/agent.json", "--docker-probe"},
 		{"--config", "/synthetic/agent.json", "--docker-probe", "--serve", "--", "info", "--format", "{{.CgroupVersion}}"},
+		{"--start-private-engine"},
+		{"--config", "/synthetic/agent.json", "--start-private-engine", "--serve"},
+		{"--config", "/synthetic/agent.json", "--start-private-engine", "--docker-probe", "--", "engine-profile"},
+		{"--config", "/synthetic/agent.json", "--start-private-engine", "/bin/sh"},
 	}
 	for _, args := range cases {
 		if _, err := parseArguments(args, &bytes.Buffer{}); err == nil {
 			t.Fatalf("accepted expanded or incomplete role: %q", args)
 		}
+	}
+}
+
+// Startup cannot accept a caller-selected program or another authority role.
+func TestSubevaluationArgumentsAcceptOnlyFixedPrivateEngineStartup(t *testing.T) {
+	parsed, err := parseArguments([]string{"--config", "/synthetic/agent.json", "--start-private-engine"}, &bytes.Buffer{})
+	if err != nil || !parsed.startPrivateEngine || parsed.configPath != "/synthetic/agent.json" || len(parsed.dockerArguments) != 0 {
+		t.Fatal("fixed engine startup role was not retained", err)
 	}
 }
 
@@ -129,8 +141,26 @@ func TestSubevaluationArgumentsAcceptOnlyClosedRecoveryRole(t *testing.T) {
 	}
 }
 
-// Only the installed forced wrapper selects the managed transport. It cannot
-// append a remote command, pick another lifecycle role or recurse into itself.
+// Legacy closure is a separate local role, never an extra execution argument.
+func TestSubevaluationArgumentsKeepLegacyClosureSeparateFromOtherRoles(t *testing.T) {
+	parsed, err := parseArguments([]string{"--config", "/synthetic/authorization.json", "--close-legacy-prelaunch"}, &bytes.Buffer{})
+	if err != nil || !parsed.closeLegacyPrelaunch || parsed.recoverActive || parsed.serve || parsed.cleanupRunId != "" || parsed.configPath != "/synthetic/authorization.json" {
+		t.Fatal("explicit local operator role was not retained", err)
+	}
+	for _, args := range [][]string{
+		{"--close-legacy-prelaunch"},
+		{"--config", "/synthetic/authorization.json", "--close-legacy-prelaunch", "arbitrary-command"},
+		{"--config", "/synthetic/authorization.json", "--close-legacy-prelaunch", "--recover-active"},
+		{"--config", "/synthetic/authorization.json", "--close-legacy-prelaunch", "--serve"},
+		{"--config", "/synthetic/authorization.json", "--close-legacy-prelaunch", "--execute=" + strings.Repeat("a", 64)},
+	} {
+		if _, err := parseArguments(args, &bytes.Buffer{}); err == nil {
+			t.Fatal("operator closure accepted remote execution or extra authority", args)
+		}
+	}
+}
+
+// Managed transport retains its original fixed role and descriptor boundary.
 func TestSubevaluationArgumentsAcceptOnlyClosedManagedServeRole(t *testing.T) {
 	parsed, err := parseArguments([]string{"--config", "/synthetic/agent.json", "--serve-managed"}, &bytes.Buffer{})
 	if err != nil || !parsed.serveManaged || parsed.serve || parsed.configPath != "/synthetic/agent.json" || parsed.recoverActive {

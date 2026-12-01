@@ -224,14 +224,25 @@ cleanup() {
         rm -rf -- "$build_context"
     fi
 }
-trap cleanup EXIT INT TERM
+trusted_patch_conflict=false
+cleanup_on_exit() {
+    local status=$?
+    cleanup
+    if [ "$status" -eq 42 ] && [ "$trusted_patch_conflict" != true ]; then
+        exit 2
+    fi
+}
+trap cleanup_on_exit EXIT
+trap cleanup INT TERM
 if [[ "$subevaluation_scoped" = true ]]; then
     trap 'exit 2' INT TERM
 fi
 
 install -m 0400 "$patch_path" "$build_context/canonical.patch"
 install -m 0400 "$policy_path" "$build_context/policy.json"
-install -m 0555 "$trusted_validator" "$build_context/competitionpatch"
+if [[ "$subevaluation_scoped" != true ]]; then
+    install -m 0555 "$trusted_validator" "$build_context/competitionpatch"
+fi
 printf '%s\n' "$builder_identity" > "$build_context/builder-identity.json"
 
 # Authenticate the freshly materialized checkout independently of the
@@ -317,6 +328,10 @@ if [[ ${patch_path_base:-} == mono_root_v1 || "$subevaluation_scoped" = true ]];
         :
     else
         application_status=$?
+        if [[ "$application_status" == 42 ]]; then
+            trusted_patch_conflict=true
+            exit 42
+        fi
         [[ "$application_status" == 1 ]] || infrastructure_failure "trusted multi-repository source application failed"
         exit 1
     fi
@@ -392,6 +407,9 @@ jq -S --argjson candidate_commits "$candidate_commits_json" --arg patch_sha256 "
 mv -f -- "$source_identity.new" "$source_identity"
 chmod 0400 "$source_identity"
 candidate_source_identity_sha256="$(sha256sum "$source_identity" | awk '{print $1}')"
+if [[ "$subevaluation_scoped" = true ]]; then
+    evaluation_seal_build_source "$source_root" || infrastructure_failure "candidate source could not be sealed for the remapped compiler"
+fi
 
 image_key="$(printf '%s\000%s\000%s\000%s' \
     "$base_image_id" "$patch_sha256" "$policy_sha256" "$builder_sha256" | sha256sum | awk '{print $1}')"
@@ -459,10 +477,7 @@ if [[ "$subevaluation_scoped" = true ]]; then
     candidate_source_mount_args=(--mount "type=bind,src=$source_root,dst=/workspace,readonly")
 fi
 runtime_identity="$(evaluation_docker run --rm \
-    --network none \
-    --read-only \
-    --cap-drop ALL \
-    --security-opt no-new-privileges:true \
+    "${subevaluation_legacy_probe_args[@]}" \
     "${candidate_source_mount_args[@]}" "${subevaluation_probe_args[@]}" "${subevaluation_docker_args[@]}" "$image_id" identity)"
 validate_submission_runtime_identity "$runtime_identity" || {
         printf 'candidate runtime identity does not authenticate build inputs\n' >&2

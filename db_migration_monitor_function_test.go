@@ -5,6 +5,7 @@ package server_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/urnetwork/server"
@@ -39,6 +40,26 @@ func TestPublishedMigrationMonitorCompetitionFunctionArtifacts(t *testing.T) {
 			}
 		}
 
+		postClose := server.CompetitionReevaluationPostCloseMigrationVersion()
+		distributed := server.CompetitionDistributedReevaluationMigrationVersion()
+		// Each successor inherits both the baseline and append-only guards.
+		guardOwnerVersions := []int{
+			server.CompetitionDistributedEvaluationMigrationVersion(),
+			server.CompetitionIntakeFirstMigrationVersion(),
+			server.CompetitionReviewHandoffMigrationVersion(),
+			server.CompetitionOfficialReviewMigrationVersion(),
+			server.CompetitionExecutorControlAmendmentMigrationVersion(),
+			server.CompetitionExecutorQualificationRecoveryMigrationVersion(),
+			server.CompetitionExecutorAdmissionExceptionMigrationVersion(),
+			server.CompetitionExecutorAdmissionClaimMigrationVersion(),
+			distributed,
+			server.CompetitionOperatorRequestedPatchRetryMigrationVersion(),
+			server.CompetitionSecondRecoveryMigrationVersion(),
+			server.CompetitionOfficialReviewEpochTwoMigrationVersion(),
+			server.CompetitionOfficialReviewEpochTwoAstra62MigrationVersion(),
+			server.CompetitionSilleStorageRecoveryMigrationVersion(),
+			server.CompetitionEpochThreeSourceRecoveryMigrationVersion(),
+		}
 		for _, version := range []int{588, 589, 592, 593, 661, 675, 676, 677, 678, 720, 721, 841, 842, 843, 844, 845, 846, 847, 921, 922, server.MigrationCount()} {
 			server.ApplyDbMigrationsUpTo(ctx, version)
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
@@ -50,14 +71,17 @@ func TestPublishedMigrationMonitorCompetitionFunctionArtifacts(t *testing.T) {
 
 			baselineMissing := []int{676}
 			appendOnlyMissing := []int{676}
-			// Staging approvals, sealed evaluation custody, holds/incidents,
-			// source abandonment and job reevaluation share the baseline's
-			// append-only guard. Its rename must report every published
-			// dependent artifact, while historical heads must not report
-			// dependencies introduced later.
-			for _, dependencyVersion := range []int{721, 842, 843, 845, 922} {
-				if version >= dependencyVersion {
-					appendOnlyMissing = append(appendOnlyMissing, dependencyVersion)
+			// A guard fault belongs to each published artifact that still
+			// checks the function at this schema version.
+			for _, dependency := range []struct{ version, retiredAt int }{
+				{version: 721}, {version: 842}, {version: 843}, {version: 845},
+				{version: server.CompetitionJobReevaluationMigrationVersion(), retiredAt: postClose},
+				{version: server.CompetitionFinalizationHoldMigrationVersion()},
+				{version: postClose, retiredAt: distributed},
+				{version: server.CompetitionEpochThreeRuntimeCorrectionMigrationVersion()},
+			} {
+				if dependency.version <= version && (dependency.retiredAt == 0 || version < dependency.retiredAt) {
+					appendOnlyMissing = append(appendOnlyMissing, dependency.version)
 				}
 			}
 			var reviewMissing []int
@@ -66,6 +90,13 @@ func TestPublishedMigrationMonitorCompetitionFunctionArtifacts(t *testing.T) {
 			} else if version >= 678 {
 				baselineMissing = append(baselineMissing, 678)
 				reviewMissing = []int{678}
+			}
+			for _, ownerVersion := range slices.Backward(guardOwnerVersions) {
+				if ownerVersion <= version {
+					baselineMissing = append(baselineMissing, ownerVersion)
+					appendOnlyMissing = append(appendOnlyMissing, ownerVersion)
+					break
+				}
 			}
 			for _, fault := range []struct {
 				name    string

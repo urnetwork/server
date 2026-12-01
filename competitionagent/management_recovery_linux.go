@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -104,30 +105,115 @@ func recoveryServiceTimeout(settings AgentSettings) (time.Duration, error) {
 	return total, nil
 }
 
-// Pinned unit text is closed as well as hashed. Extra programs, command prefixes,
-// environment files, namespaces and reverse dependency hooks cannot hide in it.
-func validateRecoveryServiceText(content []byte, config Config, policy *ManagementResourcePolicy, settings AgentSettings) error {
-	if policy == nil || int64(len(content)) > settings.ConfigBytes {
-		return errors.New("recovery service text exceeds its fixed role")
+// One owner supplies exact argv quoting, duration precision and resource values
+// to both provisioning and admission. Rendering proves no native readiness.
+func recoveryServiceTextProperties(config Config, policy *ManagementResourcePolicy, settings AgentSettings) (map[string]string, error) {
+	return recoveryServiceTextPropertiesForRole(config, policy, settings, "--recover-active")
+}
+
+// Only the ordinary recovery role and the separately authorized legacy closure
+// share this independent service; neither accepts an arbitrary executable role.
+func recoveryServiceTextPropertiesForRole(config Config, policy *ManagementResourcePolicy, settings AgentSettings, role string) (map[string]string, error) {
+	if role != "--recover-active" && role != "--close-legacy-prelaunch" {
+		return nil, errors.New("unknown independent recovery role")
+	}
+	if policy == nil || !recoveryAuthorityPath(config.Agent.Path) || !recoveryAuthorityPath(config.configPath) ||
+		settings.ConfigBytes <= 0 || settings.ManagementCpuQuotaPercent <= 0 || settings.ContainmentCpuPeriodMicros <= 0 {
+		return nil, errors.New("recovery service omitted exact role or bounded settings")
 	}
 	timeout, err := recoveryServiceTimeout(settings)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	memory, tasks, err := recoveryServiceLimits(config, role)
+	if err != nil {
+		return nil, err
 	}
 	expected := map[string]string{
 		"Unit.Description": "Independent subevaluation recovery outside ordinary management ancestry",
 		"Unit.Requires":    managementCleanupSliceName, "Unit.After": managementCleanupSliceName, "Unit.StartLimitIntervalSec": "0",
 		"Service.Type": "oneshot", "Service.User": "root", "Service.Group": "root", "Service.Slice": managementCleanupSliceName,
-		"Service.ExecStart": systemdCommandWord(config.Agent.Path) + " --config " + systemdCommandWord(config.configPath) + " --recover-active",
+		"Service.ExecStart": systemdCommandWord(config.Agent.Path) + " --config " + systemdCommandWord(config.configPath) + " " + role,
 		"Service.Restart":   "no", "Service.KillMode": "control-group", "Service.OOMPolicy": "kill", "Service.LimitCORE": "0", "Service.UMask": "0077",
-		"Service.MemoryMax": strconv.FormatInt(DefaultManagementBoundarySettings().CleanupMemoryBytes, 10), "Service.MemorySwapMax": "0",
-		"Service.TasksMax": strconv.FormatInt(DefaultManagementBoundarySettings().CleanupTasksMaximum, 10), "Service.CPUQuota": strconv.Itoa(settings.ManagementCpuQuotaPercent) + "%",
+		"Service.MemoryMax": strconv.FormatInt(memory, 10), "Service.MemorySwapMax": "0",
+		"Service.TasksMax": strconv.FormatInt(tasks, 10), "Service.CPUQuota": strconv.Itoa(settings.ManagementCpuQuotaPercent) + "%",
 		"Service.CPUQuotaPeriodSec": strconv.FormatInt(settings.ContainmentCpuPeriodMicros, 10) + "us",
 		"Service.AllowedCPUs":       policy.ManagementCpuSet, "Service.CPUAffinity": policy.ManagementCpuSet,
 		"Service.TimeoutStartSec": strconv.FormatFloat(timeout.Seconds(), 'f', 6, 64) + "s", "Service.TimeoutStopSec": strconv.FormatFloat(settings.CancelGrace.Seconds(), 'f', 6, 64) + "s",
 		"Service.StandardInput": "null", "Service.StandardOutput": "null", "Service.StandardError": "null",
 		"Service.PrivateNetwork": "no", "Service.PrivateUsers": "no", "Service.PrivateMounts": "no",
 		"Service.Environment": "\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\" \"LANG=C\" \"LC_ALL=C\"",
+	}
+	return expected, nil
+}
+
+// Generates inert unit bytes from the same closed contract admission checks.
+// No file is written, service started, host inspected or qualification granted.
+func RenderRecoveryService(agentPath, configPath string, policy ManagementResourcePolicy, settings AgentSettings) ([]byte, error) {
+	return renderRecoveryServiceForRole(agentPath, configPath, policy, settings, "--recover-active")
+}
+
+// Inert provisioning for the explicit matching companion; ordinary rendering
+// and legacy closure keep their original full recovery limits.
+func RenderExistingRecoveryService(agentPath, configPath string, policy ManagementResourcePolicy, settings AgentSettings) ([]byte, error) {
+	return renderRecoveryServiceConfig(Config{Agent: Pin{Path: agentPath}, configPath: configPath, ExistingRecoveryProfile: existingRecoveryCapacityProfile}, policy, settings, "--recover-active")
+}
+
+// The authorization document replaces the ordinary config argument only for
+// the explicit operator closure role. Rendering grants no native permission.
+func RenderLegacyPrelaunchRecoveryService(agentPath, authorizationPath string, policy ManagementResourcePolicy, settings AgentSettings) ([]byte, error) {
+	return renderRecoveryServiceForRole(agentPath, authorizationPath, policy, settings, "--close-legacy-prelaunch")
+}
+
+// Both closed roles use identical resource and independent-placement limits.
+func renderRecoveryServiceForRole(agentPath, configPath string, policy ManagementResourcePolicy, settings AgentSettings, role string) ([]byte, error) {
+	return renderRecoveryServiceConfig(Config{Agent: Pin{Path: agentPath}, configPath: configPath}, policy, settings, role)
+}
+
+// Rendering and strict admission consume the same authenticated profile values.
+func renderRecoveryServiceConfig(config Config, policy ManagementResourcePolicy, settings AgentSettings, role string) ([]byte, error) {
+	if err := ValidateManagementResourcePolicy(policy, DefaultManagementBoundarySettings()); err != nil {
+		return nil, err
+	}
+	expected, err := recoveryServiceTextPropertiesForRole(config, &policy, settings, role)
+	if err != nil {
+		return nil, err
+	}
+	var content strings.Builder
+	for _, section := range []string{"Unit", "Service"} {
+		content.WriteString("[" + section + "]\n")
+		keys := []string{}
+		for key := range expected {
+			if strings.HasPrefix(key, section+".") {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			content.WriteString(strings.TrimPrefix(key, section+".") + "=" + expected[key] + "\n")
+		}
+		content.WriteByte('\n')
+	}
+	if int64(content.Len()) > settings.ConfigBytes {
+		return nil, errors.New("rendered recovery service exceeds its owner document bound")
+	}
+	return []byte(content.String()), nil
+}
+
+// Pinned unit text is closed as well as hashed. Extra programs, command prefixes,
+// environment files, namespaces and reverse dependency hooks cannot hide in it.
+func validateRecoveryServiceText(content []byte, config Config, policy *ManagementResourcePolicy, settings AgentSettings) error {
+	return validateRecoveryServiceTextForRole(content, config, policy, settings, "--recover-active")
+}
+
+// The role is selected by native code, never by a signed evaluator request.
+func validateRecoveryServiceTextForRole(content []byte, config Config, policy *ManagementResourcePolicy, settings AgentSettings, role string) error {
+	if int64(len(content)) > settings.ConfigBytes {
+		return errors.New("recovery service text exceeds its fixed role")
+	}
+	expected, err := recoveryServiceTextPropertiesForRole(config, policy, settings, role)
+	if err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	section := ""
@@ -156,6 +242,15 @@ func validateRecoveryServiceText(content []byte, config Config, policy *Manageme
 // Manager ExecStart rendering is unquoted strv_join; authority paths are
 // deliberately whitespace-free so exact argv boundaries remain unambiguous.
 func validateRecoveryExecStart(value string, config Config, current bool) error {
+	return validateRecoveryExecStartForRole(value, config, current, "--recover-active")
+}
+
+// The legacy role is an explicit new authority, not a changed interpretation
+// of the ordinary recovery command's missing-unit guard.
+func validateRecoveryExecStartForRole(value string, config Config, current bool, role string) error {
+	if role != "--recover-active" && role != "--close-legacy-prelaunch" {
+		return errors.New("unknown independent recovery executable role")
+	}
 	if !strings.HasPrefix(value, "{ ") || !strings.HasSuffix(value, " }") {
 		return errors.New("recovery manager omitted exact executable metadata")
 	}
@@ -167,7 +262,7 @@ func validateRecoveryExecStart(value string, config Config, current bool) error 
 		}
 		fields[key] = value
 	}
-	if len(fields) != 8 || fields["path"] != config.Agent.Path || fields["argv[]"] != strings.Join([]string{config.Agent.Path, "--config", config.configPath, "--recover-active"}, " ") || fields["ignore_errors"] != "no" {
+	if len(fields) != 8 || fields["path"] != config.Agent.Path || fields["argv[]"] != strings.Join([]string{config.Agent.Path, "--config", config.configPath, role}, " ") || fields["ignore_errors"] != "no" {
 		return errors.New("recovery manager executable differs from the closed pinned role")
 	}
 	pid, err := strconv.ParseUint(fields["pid"], 10, 32)
@@ -191,6 +286,11 @@ func validateRecoveryExecStart(value string, config Config, current bool) error 
 // Exact fields/allowed boot dependencies refuse a target which would die with
 // the ordinary engine, management aggregate or another run's evaluator.
 func validateRecoveryServiceProjection(content []byte, config Config, policy *ManagementResourcePolicy, settings AgentSettings, current bool) error {
+	return validateRecoveryServiceProjectionForRole(content, config, policy, settings, current, "--recover-active")
+}
+
+// Placement stays identical for both finite recovery-only roles.
+func validateRecoveryServiceProjectionForRole(content []byte, config Config, policy *ManagementResourcePolicy, settings AgentSettings, current bool, role string) error {
 	values := map[string]string{}
 	if int64(len(content)) > settings.DiagnosticBytes {
 		return errors.New("recovery service projection exceeds its bound")
@@ -262,7 +362,11 @@ func validateRecoveryServiceProjection(content []byte, config Config, policy *Ma
 			return errors.New("recovery target omitted independent slice lifetime ordering")
 		}
 	}
-	for key, want := range map[string]int64{"MemoryMax": DefaultManagementBoundarySettings().CleanupMemoryBytes, "MemorySwapMax": 0, "TasksMax": DefaultManagementBoundarySettings().CleanupTasksMaximum} {
+	memory, tasks, err := recoveryServiceLimits(config, role)
+	if err != nil {
+		return err
+	}
+	for key, want := range map[string]int64{"MemoryMax": memory, "MemorySwapMax": 0, "TasksMax": tasks} {
 		got, err := strconv.ParseInt(values[key], 10, 64)
 		if err != nil || strconv.FormatInt(got, 10) != values[key] || got != want {
 			return errors.New("recovery target resource ceiling differs from its explicit class")
@@ -283,7 +387,7 @@ func validateRecoveryServiceProjection(content []byte, config Config, policy *Ma
 			return errors.New("recovery target owner timeout or CPU quota differs")
 		}
 	}
-	return validateRecoveryExecStart(values["ExecStart"], config, current)
+	return validateRecoveryExecStartForRole(values["ExecStart"], config, current, role)
 }
 
 // Arming verifies the independent target and role natively, without starting it
@@ -315,6 +419,12 @@ func (self *Agent) verifyRecoveryPlacement(ctx context.Context, current bool) er
 // Both protected documents and manager/kernel proof are sampled afresh. A
 // changed config/pin or manager role invalidates the old admission receipt.
 func verifyRecoveryService(ctx context.Context, config Config, settings AgentSettings, protected, current bool, boundary func(context.Context, *ManagementResourcePolicy, Pin, AgentSettings, bool, bool) error, command func(context.Context, Pin, []string, AgentSettings) ([]byte, error)) error {
+	return verifyRecoveryServiceForRole(ctx, config, settings, protected, current, boundary, command, "--recover-active")
+}
+
+// Original config and service authority remain untouched; the legacy role
+// supplies its separately pinned operator authorization as its config argument.
+func verifyRecoveryServiceForRole(ctx context.Context, config Config, settings AgentSettings, protected, current bool, boundary func(context.Context, *ManagementResourcePolicy, Pin, AgentSettings, bool, bool) error, command func(context.Context, Pin, []string, AgentSettings) ([]byte, error), role string) error {
 	if settings.ControlTimeout <= 0 || boundary == nil || command == nil {
 		return errors.New("recovery proof has no bounded concrete owner")
 	}
@@ -324,12 +434,21 @@ func verifyRecoveryService(ctx context.Context, config Config, settings AgentSet
 	if validateFilePin(configPin, settings.ConfigBytes, protected) != nil {
 		return errors.New("recovery role configuration changed before manager proof")
 	}
+	settings, err := recoverySettingsForConfig(config, settings)
+	if err != nil {
+		return err
+	}
+	if current && protected && config.ExistingRecoveryProfile != "" {
+		if err := managementSshSelfExecutable(config.Agent); err != nil {
+			return err
+		}
+	}
 	policy, err := loadManagementResourcePolicy(config.ManagementPolicy, DefaultManagementBoundarySettings(), settings.ConfigBytes, protected)
 	if err != nil {
 		return err
 	}
 	content, err := readRecoveryAuthority(config.RecoveryService, settings.ConfigBytes, protected)
-	if err != nil || validateRecoveryServiceText(content, config, policy, settings) != nil {
+	if err != nil || validateRecoveryServiceTextForRole(content, config, policy, settings, role) != nil {
 		return errors.New("recovery service is not the closed protected template")
 	}
 	manager, err := recoverySystemctlPin(config, settings, protected)
@@ -341,7 +460,7 @@ func verifyRecoveryService(ctx context.Context, config Config, settings AgentSet
 	if err != nil {
 		return err
 	}
-	if err := validateRecoveryServiceProjection(projection, config, policy, settings, current); err != nil {
+	if err := validateRecoveryServiceProjectionForRole(projection, config, policy, settings, current, role); err != nil {
 		return err
 	}
 	if err := boundary(ctx, policy, manager, settings, protected, current); err != nil {

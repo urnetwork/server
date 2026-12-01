@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	// "strconv"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -183,6 +183,36 @@ func configurePgPoolReadOnly(config *pgxpool.Config) {
 	}
 }
 
+// Set only by an operator process that names its direct sessions, so that an
+// operator can find exactly that process's backends in pg_stat_activity (for
+// example to cancel them after stopping the process).
+var pgDirectApplicationName atomic.Value
+
+// Every session this process opens directly with the maintenance resource
+// (pg_maintenance.yml: the maintenance pool, and every pool of a read-only
+// process) carries the name as its application_name, so a backend with the
+// name is this process's own. PostgreSQL keeps 63 bytes of it. Sessions on
+// the default resource keep the driver's default: they may reach PostgreSQL
+// through PgBouncer, whose server connections serve other clients in turn, and
+// a cancel by the name could reach another client's statement. Pools opened
+// earlier are reset.
+func SetPgDirectApplicationName(name string) {
+	pgDirectApplicationName.Store(name)
+	PgReset()
+}
+
+// An ordinary process's sessions, and every session on the default resource,
+// keep the driver's default.
+func configurePgPoolApplicationName(config *pgxpool.Config, direct bool) {
+	if !direct {
+		return
+	}
+	if name, ok := pgDirectApplicationName.Load().(string); ok && name != "" {
+		config.ConnConfig.RuntimeParams["application_name"] = name
+		glog.Infof("[db]direct session application_name = %s\n", name)
+	}
+}
+
 const DefaultPgVaultResourceName = "pg.yml"
 const DefaultPgConfigResourceName = "db.yml"
 
@@ -255,6 +285,14 @@ type safePgPool struct {
 // are the defaults, and it reads its service's own role file ahead of pg.yml
 // (see pgServiceVaultResourceName).
 func (self *safePgPool) resolveResources() (vaultKeys *SimpleResource, configKeys *SimpleResource) {
+	vaultKeys, _, configKeys = self.resolveResourcesDirect()
+	return
+}
+
+// resolveResources, and whether the sessions connect with the maintenance
+// resource, which reaches PostgreSQL directly rather than through PgBouncer.
+// A block's own role file goes through PgBouncer as pg.yml does.
+func (self *safePgPool) resolveResourcesDirect() (vaultKeys *SimpleResource, direct bool, configKeys *SimpleResource) {
 	if self.vaultResourceName == DefaultPgVaultResourceName {
 		// a block's own restricted role, where it mounts one, and nothing else of the vault's (QD-992)
 		serviceVaultKeys, err := pgServiceVaultResource()
@@ -263,7 +301,7 @@ func (self *safePgPool) resolveResources() (vaultKeys *SimpleResource, configKey
 			panic(err)
 		}
 		if serviceVaultKeys != nil {
-			return serviceVaultKeys, self.resolveConfigResource()
+			return serviceVaultKeys, false, self.resolveConfigResource()
 		}
 	}
 	vaultKeys = Vault.RequireSimpleResource(DefaultPgVaultResourceName)
@@ -277,6 +315,7 @@ func (self *safePgPool) resolveResources() (vaultKeys *SimpleResource, configKey
 	if vaultResourceName != DefaultPgVaultResourceName {
 		if r, err := Vault.SimpleResource(vaultResourceName); err == nil {
 			vaultKeys = r
+			direct = true
 		}
 	}
 	configKeys = self.resolveConfigResource()
@@ -302,7 +341,7 @@ func (self *safePgPool) open() *pgxpool.Pool {
 	if self.pool == nil {
 		// Logger().Printf("Db init\n")
 
-		dbKeys, dbConfigKeys := self.resolveResources()
+		dbKeys, direct, dbConfigKeys := self.resolveResourcesDirect()
 
 		minConnections := dbConfigKeys.RequireInt("min_connections")
 		maxConnections := dbConfigKeys.RequireInt("max_connections")
@@ -380,6 +419,10 @@ func (self *safePgPool) open() *pgxpool.Pool {
 			panic(fmt.Sprintf("Unable to parse url: %s", err))
 		}
 		configurePgPoolReadOnly(config)
+		configurePgPoolApplicationName(config, direct)
+		// a direct session's locks must not outlive a vanished client by the
+		// operating system's two-hour keepalive (db_direct_keepalive.go)
+		configurePgPoolDirectKeepalive(config, direct)
 		glog.Infof("[db]statement_tag = %s\n", processPgStatementTag())
 		self.startupMetrics = configurePgPoolLiveness(config)
 		configurePgPoolWriteTracking(config)
@@ -388,6 +431,11 @@ func (self *safePgPool) open() *pgxpool.Pool {
 			configurePgPoolNotices(config)
 		}
 		configurePgTestEnvDial(currentTestEnvDialGuard(), config.ConnConfig)
+		if self.vaultResourceName == DefaultPgVaultResourceName {
+			// after the guard, which then checks each instance address. The
+			// maintenance pool's sessions bypass PgBouncer.
+			configurePgBouncerPath(config, currentPgBouncerPath(), DefaultPgBouncerDirectSettings())
+		}
 		configurePgPoolDirectSession(config, self.vaultResourceName == MaintenancePgVaultResourceName)
 
 		self.pool, err = pgxpool.NewWithConfig(self.ctx, config)
@@ -401,9 +449,13 @@ func (self *safePgPool) open() *pgxpool.Pool {
 // Pins a local process's connection to its launcher attestation: lookups may
 // return only attested addresses and every socket, cancel requests included,
 // goes to an attested endpoint (test_env_dial_guard.go). Every other process
-// has a nil guard and keeps the configuration untouched.
+// has a nil guard: a service keeps the configuration untouched, and a test
+// binary's dial refuses loopback tunnel ports.
 func configurePgTestEnvDial(guard *testEnvDialGuard, config *pgx.ConnConfig) {
 	if guard == nil {
+		if testEnvGuardlessDialRefusesTunnelPorts.Load() {
+			config.DialFunc = testEnvGuardlessTestDial(config.DialFunc, net.DefaultResolver.LookupNetIP)
+		}
 		return
 	}
 	config.LookupFunc = guard.lookupFunc("postgres", config.LookupFunc)
@@ -541,7 +593,7 @@ func (self *retryBackoff) NextRetryTimeout() time.Duration {
 		return self.retryMinTimeout
 	}
 	return self.retryMinTimeout + time.Duration(
-		mathrand.Int63n(int64(backoff-self.retryMinTimeout)),
+		mathrand.Int64N(int64(backoff-self.retryMinTimeout)),
 	)
 }
 
@@ -816,6 +868,7 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 	rwOptions := OptReadOnly()
 	var timing *DbTiming
 	phase := dbPhaseObservation(options)
+	var acquireObservation *DbAcquireObservation
 	var readObservation *DbReadObservation
 	var txObservation *DbTxObservation
 	var ownedConnection *pgOwnedConnection
@@ -829,6 +882,8 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 			rwOptions = v
 		case *DbTiming:
 			timing = v
+		case *DbAcquireObservation:
+			acquireObservation = v
 		case *DbReadObservation:
 			readObservation = v
 		case *DbTxObservation:
@@ -863,7 +918,6 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 		connectionRetrySafe := false
 		phase.enter(DbOperationAcquire)
 		acquireStarted := timing.start()
-		acquireObservation := timing.acquireObservation()
 		acquireObservation.begin(ctx)
 		pgPool := pool.open()
 		acquireObservation.opened(ctx, pgPool)
@@ -911,9 +965,12 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 				needsCleanup := discard || physical.IsClosed() || physical.IsBusy() || physical.TxStatus() != 'I'
 				lifecycle.beginRelease()
 				txObservation.releaseEntered()
+				poolReturned := false
 				if discard {
 					discardPgConnection(ctx, conn)
 					conn = nil
+				} else if releasePolicyKnown {
+					poolReturned = conn.ReleaseWithIdleReturn()
 				} else {
 					conn.Release()
 				}
@@ -925,7 +982,7 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 						disposition = DbTxReleaseDestroyTransferred
 					}
 				}
-				txObservation.releaseReturned(disposition, cleanup)
+				txObservation.releaseReturned(disposition, cleanup, poolReturned)
 			}()
 			defer func() {
 				if err := recover(); err != nil {

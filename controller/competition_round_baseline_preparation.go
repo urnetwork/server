@@ -53,6 +53,7 @@ type roundBaselinePreparationPin struct {
 }
 
 type roundBaselinePreparationConfig struct {
+	ReleaseKind        string                               `json:"release_kind,omitempty"`
 	G2VolumePolicy     model.CompetitionG2VolumePolicy      `json:"g2_volume_policy,omitempty"`
 	WorkCoveragePolicy *model.CompetitionWorkCoveragePolicy `json:"work_coverage_policy,omitempty"`
 	SourceGraphPolicy  model.CompetitionSourceGraphPolicy   `json:"source_graph_policy,omitempty"`
@@ -283,14 +284,23 @@ func roundBaselinePreparationContext(settings *Settings, job *queuedJob) (string
 	if settings == nil || job == nil || job.JobId == (server.Id{}) || job.RoundId != job.Round.RoundId {
 		return "", errors.New("baseline preparation requires an exact round/job identity")
 	}
+	var correctedQualificationSha256 string
+	if qualification := competitionBaselineQualification(settings, job.RoundId); qualification != settings.EvaluationPolicy.HostQualificationSha256 {
+		if job.WorkerImageDigest != settings.epochThreeRuntimeCorrection.WorkerImageDigest {
+			return "", errors.New("baseline producer image differs from the approved runtime correction")
+		}
+		correctedQualificationSha256 = qualification
+	}
 	content, err := json.Marshal(struct {
 		JobId, RoundId                                                              server.Id
 		PatchSha256, ProvidersSha256, Commitment, BaseSha, Image, Evaluator, Worker string
 		Policy                                                                      json.RawMessage
+		CorrectedQualificationSha256                                                string `json:",omitempty"`
 	}{JobId: job.JobId, RoundId: job.RoundId, PatchSha256: job.PatchSha256,
 		ProvidersSha256: job.Round.ProvidersSha256, Commitment: job.Round.WorkloadCommitment,
 		BaseSha: settings.BaseSha, Image: settings.EvaluatorImageDigest,
-		Evaluator: settings.EvaluatorCommandSha256, Worker: job.WorkerImageDigest, Policy: job.Round.PolicyJson})
+		Evaluator: settings.EvaluatorCommandSha256, Worker: job.WorkerImageDigest, Policy: job.Round.PolicyJson,
+		CorrectedQualificationSha256: correctedQualificationSha256})
 	if err != nil {
 		return "", err
 	}
@@ -326,7 +336,7 @@ func ConfigureCompetitionRoundBaselinePreparation(settings *Settings, path, expe
 			config.SourceGraphPolicy != settings.futureSourceGraphPolicy()) {
 		return errors.New("baseline preparation policy is neither current nor explicitly staged for a future epoch")
 	}
-	expectedDependencies, expectedProgram, err := roundBaselinePreparationReleaseDependencies(config.SourceGraphPolicy, config.G2VolumePolicy, config.WorkCoveragePolicy)
+	expectedDependencies, expectedProgram, err := roundBaselinePreparationConfiguredDependencies(config)
 	if err != nil {
 		return err
 	}
@@ -384,6 +394,12 @@ func ConfigureCompetitionRoundBaselinePreparation(settings *Settings, path, expe
 // The ordinary Claim starts the submission clock. A cold round instead owns
 // one separate producer first; publication and the real first Claim are atomic.
 func (self *Worker) claimWithPreparedRoundBaseline(ctx context.Context, host HostSelfCheck) (*queuedJob, error) {
+	return self.claimWithPreparedRoundBaselineOwned(ctx, host, nil)
+}
+
+// A configured profile alone never resets idle liveness. Only a real reserved
+// producer transfers and joins the idle owner before its own heartbeat begins.
+func (self *Worker) claimWithPreparedRoundBaselineOwned(ctx context.Context, host HostSelfCheck, beforeProducer func() (HostSelfCheck, error)) (*queuedJob, error) {
 	if competitionDistributedEnabled(self.settings) {
 		// Qualification proves this runtime class, not that an earlier remote
 		// run has joined. Read physical custody before every fresh FIFO claim;
@@ -398,6 +414,7 @@ func (self *Worker) claimWithPreparedRoundBaseline(ctx context.Context, host Hos
 		}
 		selected := *self.settings
 		selected.executorReconcileOnly = !available
+		selected.executorFreshOnly = competitionExistingControlEnabled(self.settings)
 		return self.store.Claim(ctx, &selected, self.workerId, self.workerImageDigest)
 	}
 	if self.settings.roundBaselinePreparation == nil {
@@ -431,6 +448,13 @@ func (self *Worker) claimWithPreparedRoundBaseline(ctx context.Context, host Hos
 		_ = store.ReleaseRoundBaselinePreparation(cleanupCtx, preparation)
 	}
 	defer cleanup()
+	if beforeProducer != nil {
+		var err error
+		host, err = beforeProducer()
+		if err != nil {
+			return nil, err
+		}
+	}
 	hold := func(stage string, cause error) (*queuedJob, error) {
 		holdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policy.CleanupTimeout)
 		defer cancel()

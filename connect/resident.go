@@ -4,21 +4,20 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
-	"encoding/gob"
 	"errors"
 	"fmt"
+	"io"
 	"math"
-	"slices"
-	// "io"
-	"math/rand"
+	"math/rand/v2"
 	"net"
+	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	// "errors"
-	// mathrand "math/rand"
-	"bytes"
+	// mathrand "math/rand/v2"
 	cryptorand "crypto/rand"
 	// "slices"
 
@@ -26,6 +25,7 @@ import (
 
 	"maps"
 
+	"github.com/pion/webrtc/v4"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/urnetwork/glog"
 
@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/sidecar/pushservice"
 
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/internal/timersweep"
 	"github.com/urnetwork/server/model"
 )
 
@@ -156,14 +157,18 @@ func recordReceiveQueueDrop(boundary string, byteCount int) {
 // in connect and must not create per-peer or per-client series. The op label
 // is the connection's exchange operation, which measures the transport share
 // that in-process delivery takes off the sockets (resident_local_transport.go).
+// The peer label is where the other end of the socket runs, as the dialing end
+// knows it from the resident record it dialed (exchangeIOPeer): same_host
+// stays off the LAN, other_host crosses it. In-process delivery, the same
+// block, is exchange_local_bytes_total.
 var exchangeIOFramesCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "exchange_io_frames_total",
-		Help:      "Completed exchange protocol frames, partitioned by exchange operation, I/O direction and frame kind",
+		Help:      "Completed exchange protocol frames, partitioned by exchange operation, I/O direction, frame kind and peer: same_host or other_host as the dialing end of the socket counts them, accepted as the accepting end counts the same frames",
 	},
-	[]string{"op", "direction", "kind"},
+	[]string{"op", "direction", "kind", "peer"},
 )
 
 var exchangeIOBytesCounter = prometheus.NewCounterVec(
@@ -171,9 +176,25 @@ var exchangeIOBytesCounter = prometheus.NewCounterVec(
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "exchange_io_bytes_total",
-		Help:      "Bytes in completed exchange protocol frames, including each 4-byte frame header, partitioned by exchange operation, I/O direction and frame kind",
+		Help:      "Bytes in completed exchange protocol frames, including each 4-byte frame header, partitioned by exchange operation, I/O direction, frame kind and peer: same_host or other_host as the dialing end of the socket counts them, accepted as the accepting end counts the same bytes",
 	},
-	[]string{"op", "direction", "kind"},
+	[]string{"op", "direction", "kind", "peer"},
+)
+
+// The exchange's socket calls, by operation and direction (LBALTOPT2.md R21).
+// A sent call is one write or one writev, of one frame or of a batch; a
+// received call is one read by a link's buffered reader, which takes what the
+// socket holds, up to its buffer. Over exchange_io_frames_total, the frames a
+// call carries. A call that finds the socket full or empty waits in the
+// runtime's poller and is still one call.
+var exchangeIOCallsCounter = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Namespace: "urnetwork",
+		Subsystem: "connect",
+		Name:      "exchange_io_calls_total",
+		Help:      "Socket calls of exchange links, by exchange operation and I/O direction: sent, each write or writev of one or more frames; received, each read by a link's buffered reader; frames over calls is the frames a call carries",
+	},
+	[]string{"op", "direction"},
 )
 
 var exchangeActiveConnectionsGauge = prometheus.NewGaugeVec(
@@ -232,6 +253,36 @@ func exchangeIOOpOf(op ExchangeOp) exchangeIOOp {
 	}
 }
 
+// Where the other end of an exchange socket runs. Only the dialing end knows:
+// it dialed the host its resident record names, and a record names the host of
+// the exchange that nominated it (nominateLocalResident). The accepting end
+// reads no host from the header, so it counts its frames as accepted; each of
+// them is also counted, under same_host or other_host, by the dialing end,
+// which counts its connection both ways.
+type exchangeIOPeer uint8
+
+const (
+	// the accepting end, the zero value: an accepted buffer is never told
+	exchangeIOPeerAccepted exchangeIOPeer = iota
+	// the dialing end of a socket to an exchange on its own host, which stays
+	// off the LAN
+	exchangeIOPeerSameHost
+	// the dialing end of a socket to an exchange on another host, which
+	// crosses the LAN
+	exchangeIOPeerOtherHost
+	exchangeIOPeerCount
+)
+
+var exchangeIOPeerLabels = [exchangeIOPeerCount]string{"accepted", "same_host", "other_host"}
+
+// The peer of a socket that an exchange on localHost dials to remoteHost.
+func exchangeIOPeerOf(localHost string, remoteHost string) exchangeIOPeer {
+	if localHost == remoteHost {
+		return exchangeIOPeerSameHost
+	}
+	return exchangeIOPeerOtherHost
+}
+
 type exchangeIOCollectors struct {
 	frames prometheus.Counter
 	bytes  prometheus.Counter
@@ -239,10 +290,13 @@ type exchangeIOCollectors struct {
 
 // Pre-bind every label combination once rather than performing a CounterVec
 // lookup for every frame on this multi-billion-call path.
-var exchangeIOCollectorsByLabel [exchangeIOOpCount][exchangeIODirectionCount][exchangeIOFrameKindCount]exchangeIOCollectors
+var exchangeIOCollectorsByLabel [exchangeIOPeerCount][exchangeIOOpCount][exchangeIODirectionCount][exchangeIOFrameKindCount]exchangeIOCollectors
 
-func recordExchangeIO(op exchangeIOOp, direction exchangeIODirection, kind exchangeIOFrameKind, payloadByteCount int) {
-	collectors := &exchangeIOCollectorsByLabel[op][direction][kind]
+// The calls counter of each label combination, bound once as the frames'.
+var exchangeIOCallsByLabel [exchangeIOOpCount][exchangeIODirectionCount]prometheus.Counter
+
+func recordExchangeIO(peer exchangeIOPeer, op exchangeIOOp, direction exchangeIODirection, kind exchangeIOFrameKind, payloadByteCount int) {
+	collectors := &exchangeIOCollectorsByLabel[peer][op][direction][kind]
 	collectors.frames.Inc()
 	collectors.bytes.Add(float64(exchangeIOFrameHeaderByteCount + payloadByteCount))
 }
@@ -374,6 +428,7 @@ func init() {
 	prometheus.MustRegister(receiveQueueDroppedBytesCounter)
 	prometheus.MustRegister(exchangeIOFramesCounter)
 	prometheus.MustRegister(exchangeIOBytesCounter)
+	prometheus.MustRegister(exchangeIOCallsCounter)
 	prometheus.MustRegister(exchangeActiveConnectionsGauge)
 	prometheus.MustRegister(residentClientsGauge)
 	prometheus.MustRegister(residentLazyForwardIngressEnabledGauge)
@@ -390,18 +445,26 @@ func init() {
 
 	for op := exchangeIOOp(0); op < exchangeIOOpCount; op++ {
 		for direction := exchangeIODirection(0); direction < exchangeIODirectionCount; direction++ {
+			exchangeIOCallsByLabel[op][direction] = exchangeIOCallsCounter.WithLabelValues(
+				exchangeIOOpLabels[op],
+				exchangeIODirectionLabels[direction],
+			)
 			for kind := exchangeIOFrameKind(0); kind < exchangeIOFrameKindCount; kind++ {
-				exchangeIOCollectorsByLabel[op][direction][kind] = exchangeIOCollectors{
-					frames: exchangeIOFramesCounter.WithLabelValues(
-						exchangeIOOpLabels[op],
-						exchangeIODirectionLabels[direction],
-						exchangeIOFrameKindLabels[kind],
-					),
-					bytes: exchangeIOBytesCounter.WithLabelValues(
-						exchangeIOOpLabels[op],
-						exchangeIODirectionLabels[direction],
-						exchangeIOFrameKindLabels[kind],
-					),
+				for peer := exchangeIOPeer(0); peer < exchangeIOPeerCount; peer++ {
+					exchangeIOCollectorsByLabel[peer][op][direction][kind] = exchangeIOCollectors{
+						frames: exchangeIOFramesCounter.WithLabelValues(
+							exchangeIOOpLabels[op],
+							exchangeIODirectionLabels[direction],
+							exchangeIOFrameKindLabels[kind],
+							exchangeIOPeerLabels[peer],
+						),
+						bytes: exchangeIOBytesCounter.WithLabelValues(
+							exchangeIOOpLabels[op],
+							exchangeIODirectionLabels[direction],
+							exchangeIOFrameKindLabels[kind],
+							exchangeIOPeerLabels[peer],
+						),
+					}
 				}
 			}
 		}
@@ -568,6 +631,14 @@ type ExchangeSettings struct {
 	// fit the exchange and minimum supported client carrier limits.
 	// Framers below the control sender's 4 KiB envelope leave requests pending.
 	ClientCloseBatchSize int
+	// The most transport addresses one ObservedAddresses frame carries
+	// (resident_observed_addresses.go). 16, the most a client keeps: a client
+	// has a few transports, each seen from one address per family.
+	// Non-positive uses the default.
+	ObservedAddressesMaxCount int
+	// the residents' half of the webrtc extender carrier's signaling relay
+	// (extender_webrtc_relay.go): its bounds per exchange process
+	ExtenderWebRtcRelay ExtenderWebRtcRelaySettings
 
 	ExchangeResidentWaitTimeout time.Duration
 	ExchangeResidentPollTimeout time.Duration
@@ -635,6 +706,11 @@ type ExchangeSettings struct {
 	// to the cache through SetAclGate. Off: the contract gate that hosts it
 	// is ACL-M4-01's.
 	EnableAclGate bool
+	// the process's census of its runtime timer changes (timer_census.go),
+	// which the connect service starts with its exchange
+	TimerCensus server.TimerCensusSettings
+
+	ExchangeRecordFormatSettings
 }
 
 // Reports one exchange writer ping timer arm to a test.
@@ -727,7 +803,9 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 			TopologyRefreshInterval: 60 * time.Second,
 			ResyncSpreadTimeout:     30 * time.Second,
 		},
-		ClientCloseBatchSize: 512,
+		ClientCloseBatchSize:      512,
+		ObservedAddressesMaxCount: 16,
+		ExtenderWebRtcRelay:       *DefaultExtenderWebRtcRelaySettings(),
 
 		ExchangeResidentWaitTimeout: exchangeResidentWaitTimeout,
 		ExchangeResidentPollTimeout: 15 * time.Second,
@@ -764,6 +842,9 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		ExchangeStuckProviderRecycleSettings: *DefaultExchangeStuckProviderRecycleSettings(),
 
 		ExchangeSidecarPushSettings: *DefaultExchangeSidecarPushSettings(),
+		TimerCensus:                 *server.DefaultTimerCensusSettings(),
+
+		ExchangeRecordFormatSettings: *DefaultExchangeRecordFormatSettings(),
 	}
 }
 
@@ -819,7 +900,13 @@ type Exchange struct {
 	// the edge inventory moves target; nil while moves are disabled
 	edgeInventory *EdgeInventory
 
-	settings              *ExchangeSettings
+	settings *ExchangeSettings
+	// the process's logical timers: the residents' idle watches and
+	// registration refreshes, the forwards' idle watches, and the timers of
+	// the handler's announcements and authorization leases. Nil in an
+	// exchange a test builds without newExchange, which gives each such timer
+	// a sweep of its own (LBALTOPT2.md §8.1).
+	timerSweep            *timersweep.Sweep
 	memoryOwnerLedger     *connect.TransferMemoryOwnerLedger
 	payloadOwnerLedger    *residentPayloadLedger
 	sdkPayloadOwnerLedger *connect.TransferPayloadOwnerLedger
@@ -851,6 +938,16 @@ type Exchange struct {
 	// Nil in production; tests wait for a retired resident's cleanup, its
 	// registrations and its sidecar entry removed, to observe what it left.
 	afterResidentCleanupForTest func(*Resident)
+	// Nil in production; registration tests refuse a client's nominations, as
+	// a draining exchange or a failed nomination would, while its connection
+	// stays open, until it returns false.
+	refuseNominationForTest func(clientId server.Id) bool
+	// Nil in production; registration tests wait for a resident's teardown,
+	// its peer registration cleanup included, to finish.
+	afterResidentTeardownForTest func(*Resident)
+	// Nil in production; refresh tests replace a resident's registration
+	// refresh and observe when each one comes.
+	refreshResidentRegistrationForTest func(*Resident) bool
 	// Nil in production; local transport tests hold an attach after its
 	// generation check, a pump after it takes a batch's first message and
 	// after it gathers the batch, and a pump before it waits on a delivery
@@ -880,6 +977,12 @@ type Exchange struct {
 	// KeyEventDelivery.Enabled
 	keyEventSubscriber          *keyEventSubscriber
 	contractOriginNotifications *model.ContractOriginNotifications
+	// the webrtc extender carrier offers this exchange's residents relay at
+	// once, over all of them (ExtenderWebRtcRelaySettings.MaxConcurrentRelays)
+	extenderWebRtcRelaySlots chan struct{}
+	// the wakes of the residents' relays: this process's own offer channel,
+	// set exactly when keyEventSubscriber is (extender_webrtc_offer_wakes.go)
+	extenderWebRtcOfferWakes *extenderWebRtcOfferWakes
 
 	// what resident publishers read and the ack they raise, over server.Redis;
 	// nil while EnableSidecarPush is off (sidecar_publisher.go)
@@ -998,6 +1101,7 @@ func newExchange(
 		hostToServicePorts:    hostToServicePorts,
 		routes:                routes,
 		settings:              settings,
+		timerSweep:            timersweep.New(timersweep.DefaultTick),
 		memoryOwnerLedger:     settings.MemoryOwnerLedger,
 		payloadOwnerLedger:    settings.payloadOwnerLedger,
 		sdkPayloadOwnerLedger: settings.SDKPayloadOwnerLedger,
@@ -1006,6 +1110,10 @@ func newExchange(
 		residentChanges:       map[server.Id]chan struct{}{},
 		connections:           map[server.Id]map[server.Id]context.CancelFunc{},
 		drainedClients:        map[server.Id]struct{}{},
+		extenderWebRtcRelaySlots: make(
+			chan struct{},
+			max(0, settings.ExtenderWebRtcRelay.MaxConcurrentRelays),
+		),
 	}
 
 	if settings.KeyEventDelivery.Enabled {
@@ -1013,6 +1121,15 @@ func newExchange(
 		// residents register their listeners with it in `Resident.Run`
 		exchange.keyEventSubscriber = newKeyEventSubscriber(cancelCtx, &settings.KeyEventDelivery, settings.EnableStuckProviderRecycle, settings.EnableSidecarPush, settings.EnableAclGate)
 		exchange.keyEventSubscriber.SetClientRemoved(exchange.handleClientRemoved)
+		// the residents' webrtc offers wake this process on its own channel,
+		// the one its resident registrations name (connect/EXTENDER.md S8)
+		exchange.extenderWebRtcOfferWakes = newExtenderWebRtcOfferWakes(
+			cancelCtx,
+			model.ExtenderWebRtcOfferChannel(host, service, block),
+			server.DefaultRedisShardSubscriptionSettings(),
+			nil,
+			settings.KeyEventDelivery.ResyncSpreadTimeout,
+		)
 	}
 	if settings.EnableSidecarPush {
 		exchange.sidecarPushRedis = model.NewSidecarPushRedis(nil)
@@ -1022,7 +1139,7 @@ func newExchange(
 	exchange.localForward = newExchangeLocalTransport(cancelCtx, settings, block, ExchangeOpForward)
 	// flags arrive only as key events
 	if exchange.keyEventSubscriber != nil {
-		exchange.stuckProviderRecycle = newExchangeStuckProviderRecycle(cancelCtx, settings, block, exchange.recycleStuckProvider)
+		exchange.stuckProviderRecycle = newExchangeStuckProviderRecycle(cancelCtx, settings, exchange.recycleStuckProvider)
 		if exchange.stuckProviderRecycle != nil {
 			exchange.keyEventSubscriber.SetClientRecycle(exchange.handleClientRecycle)
 		}
@@ -1233,6 +1350,10 @@ func (self *Exchange) nominateLocalResident(
 		return false, false
 	}
 
+	if refuse := self.refuseNominationForTest; refuse != nil && refuse(clientId) {
+		return false, false
+	}
+
 	// Refuse to nominate a resident for a client that would push the network past
 	// its limit, which keeps the client from becoming active. An intent provider
 	// is judged by its provider intent check and a re-nomination of an
@@ -1286,11 +1407,12 @@ func (self *Exchange) nominateLocalResident(
 	// Cleanup also covers an ambiguous canceled Redis command whose write may
 	// already have succeeded. Generation comparison preserves replacements.
 	abandonedNomination = nomination
-	nominated := model.NominateResident(
+	nominated := model.NominateResidentWithFormat(
 		admissionCtx,
 		residentIdToReplace,
 		nomination,
 		self.settings.ExchangeResidentTtl,
+		self.settings.residentRecordFormat(),
 	)
 	if !nominated {
 		if admissionCtx.Err() == nil {
@@ -1355,6 +1477,9 @@ func (self *Exchange) nominateLocalResident(
 				clientId,
 				resident.residentId,
 			)
+			if afterTeardown := self.afterResidentTeardownForTest; afterTeardown != nil {
+				defer afterTeardown(resident)
+			}
 			// RemoveNetworkPeer no-ops (no publish) when this resident never
 			// registered, so churny residents that died before announcing
 			// emit nothing here.
@@ -1362,8 +1487,8 @@ func (self *Exchange) nominateLocalResident(
 			// entirely: the member registration ttl converts a non-returning
 			// client to a disconnect anyway, and a returning client refreshes
 			// the entry with no visible blip (CONNECTDRAIN2.md §3.2, MOVE.md
-			// §5.7)
-			if self.settings.EnableNetworkPeers && resident.peerNetworkId != nil && !resident.drained.Load() && !resident.moved.Load() {
+			// §5.7). So does a replaced resident's (residentReplaced).
+			if self.settings.EnableNetworkPeers && resident.peerNetworkId != nil && !resident.drained.Load() && !resident.moved.Load() && !residentReplaced(cleanupCtx, clientId, resident.residentId) {
 				if resident.peerCategory == model.NetworkPeerCategoryProxy {
 					model.RemoveNetworkProxyPeer(
 						cleanupCtx,
@@ -1416,20 +1541,8 @@ func (self *Exchange) nominateLocalResident(
 		}
 	})
 	go server.HandleError(resident.runIdleWatcher)
-	// poll the resident the same as exchange connections
 	go server.HandleError(func() {
-		defer resident.Cancel()
-		for {
-			select {
-			case <-resident.Done():
-				return
-			case <-time.After(self.settings.ExchangeResidentTtl / 4):
-			}
-
-			if !self.refreshResidentRegistration(resident) {
-				return
-			}
-		}
+		self.runResidentRegistrationRefresh(resident)
 	})
 	if afterStarted := self.afterResidentWorkersStartedForTest; afterStarted != nil {
 		afterStarted(resident)
@@ -1437,6 +1550,51 @@ func (self *Exchange) nominateLocalResident(
 	self.notifyResidentArrival(resident)
 
 	return true, false
+}
+
+// residentReplaced reports whether another resident now serves the client: a
+// nomination replaced this one, in this process or on another host. The
+// client's peer registration is the replacement's then, though it may still
+// name this resident: registration happens once per connection, at announce,
+// and the replacement re-registers it under its own id only at its first
+// heartbeat (refreshResidentRegistration). Removing it here would leave the
+// connected client uncounted until that heartbeat, up to ExchangeResidentTtl/4,
+// and let one more client past the network's concurrent client limit. Kept,
+// the registration counts the client; if the client leaves before the
+// replacement's heartbeat, the member ttl converts it to a disconnect, as for
+// a drained or moved resident.
+func residentReplaced(ctx context.Context, clientId server.Id, residentId server.Id) bool {
+	return server.HandleErrorWithReturn(func() bool {
+		current := model.GetResidentForClient(ctx, clientId, 0)
+		return current != nil && current.ResidentId != residentId
+	})
+}
+
+// Polls the resident the same as exchange connections: refreshes its
+// registration every ExchangeResidentTtl/4 after the last refresh ends, until
+// the resident ends or a refresh finds it replaced. The wait is on the
+// exchange's timer sweep, so a refresh may come one sweep tick late, against a
+// registration ttl four refreshes long (LBALTOPT2.md §8.1).
+func (self *Exchange) runResidentRegistrationRefresh(resident *Resident) {
+	defer resident.Cancel()
+	refreshTimer := self.timerSweep.NewTimer(self.settings.ExchangeResidentTtl / 4)
+	defer refreshTimer.Stop()
+	for {
+		select {
+		case <-resident.Done():
+			return
+		case <-refreshTimer.C:
+		}
+
+		refresh := self.refreshResidentRegistration
+		if self.refreshResidentRegistrationForTest != nil {
+			refresh = self.refreshResidentRegistrationForTest
+		}
+		if !refresh(resident) {
+			return
+		}
+		refreshTimer.Reset(self.settings.ExchangeResidentTtl / 4)
+	}
 }
 
 // Refreshes metadata for one resident. Transport cancellation must not change
@@ -1839,7 +1997,10 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 			sendBuffer.setIOOp(header.Op)
 			pinger := newExchangePinger(self.settings)
 			defer pinger.stop()
-			batch := make([][]byte, 0, self.settings.ExchangeWriteBatchCount)
+			// grown by append to the largest batch the link writes: the
+			// gather's condition bounds it, so a sparse link keeps a few
+			// slots, not ExchangeWriteBatchCount (6 KiB) from its first write
+			var batch [][]byte
 			// gather pending messages into `batch` without blocking, bounded by
 			// the write batch limits, and write them with a single writev.
 			// returns false to end the send loop (closed channel or write error).
@@ -1952,7 +2113,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				sendResult := sendPooledReceive(
 					handleCtx.Done(),
 					nil,
-					receive,
+					pooledMessageChannel(receive),
 					message,
 					connect.CarrierReliabilityReliable,
 				)
@@ -2062,7 +2223,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				sendResult := sendPooledReceive(
 					handleCtx.Done(),
 					nil,
-					forward,
+					pooledMessageChannel(forward),
 					message,
 					connect.CarrierReliabilityReliable,
 				)
@@ -2336,7 +2497,7 @@ func (self *Exchange) broadcastResidentMigrates(
 				}
 				migrateTime := startTime
 				if jitterWindow := migrateEndTime.Sub(startTime); 0 < jitterWindow {
-					migrateTime = migrateTime.Add(time.Duration(rand.Int63n(int64(jitterWindow))))
+					migrateTime = migrateTime.Add(time.Duration(rand.Int64N(int64(jitterWindow))))
 				}
 				results <- migrateResult{
 					clientId: resident.clientId,
@@ -2452,11 +2613,16 @@ func (self *Exchange) drainClientCountLocked() int {
 //
 // The whole drain is bounded by `DrainAllTimeout`.
 func (self *Exchange) Drain() {
+	self.drainFor(self.settings.DrainAllTimeout)
+}
+
+// Uses the caller's shutdown budget for migrations and the straggler sweep.
+func (self *Exchange) drainFor(timeout time.Duration) {
 	self.draining.Store(true)
 	if self.settings.EnableDrainCoordination {
 		self.wakeResidentWaiters()
 	}
-	drainEndTime := time.Now().Add(self.settings.DrainAllTimeout)
+	drainEndTime := time.Now().Add(timeout)
 
 	residents, connectionOnlyClientIds := func() ([]*Resident, []server.Id) {
 		self.stateLock.Lock()
@@ -2637,8 +2803,8 @@ func (self *Exchange) Close() {
 // WaitForIdle waits until every admitted resident, listener, accepted
 // connection, and in-process transport and forward link has completed
 // teardown, with the local transport's and local forward's control loops and
-// pacers and the stuck provider recycle's control loop and recycles. Close
-// must be called first so no wait group can receive another admission.
+// pacers and the stuck provider recycle's workers. Close must be called first
+// so no wait group can receive another admission.
 func (self *Exchange) WaitForIdle(ctx context.Context) bool {
 	done := make(chan struct{})
 	go func() {
@@ -2675,12 +2841,14 @@ type exchangeDeadline struct {
 }
 
 // Gives this operation its entire budget, retaining native I/O completion
-// semantics even if its goroutine resumes after the deadline.
-func (self *exchangeDeadline) refresh(conn net.Conn, timeout time.Duration, set func(time.Time) error) error {
+// semantics even if its goroutine resumes after the deadline. The deadline is
+// counted at site in the timer census.
+func (self *exchangeDeadline) refresh(conn net.Conn, timeout time.Duration, set func(time.Time) error, site server.TimerCensusSite) error {
 	deadline := time.Now().Add(timeout)
 	if self.conn == conn && self.deadline.Equal(deadline) {
 		return nil
 	}
+	server.CountTimerDeadlineAfter(site, timeout)
 	if err := set(deadline); err != nil {
 		return err
 	}
@@ -2747,6 +2915,32 @@ func (self *exchangePinger) stop() {
 	self.timer.Stop()
 }
 
+// The socket of an exchange buffer, counting each write call in
+// exchange_io_calls_total under the buffer's op. The framer writes through
+// it; a writev of a batch counts itself. A buffer owns one, so passing it to
+// the framer allocates nothing.
+type exchangeIOCountingWriter struct {
+	buffer *ExchangeBuffer
+	conn   net.Conn
+}
+
+func (self *exchangeIOCountingWriter) Write(b []byte) (int, error) {
+	exchangeIOCallsByLabel[self.buffer.ioOp][exchangeIODirectionSent].Inc()
+	return self.conn.Write(b)
+}
+
+// The socket under an exchange buffer's buffered reader, counting each read
+// call in exchange_io_calls_total under the buffer's op.
+type exchangeIOCountingReader struct {
+	buffer *ExchangeBuffer
+	conn   net.Conn
+}
+
+func (self *exchangeIOCountingReader) Read(b []byte) (int, error) {
+	exchangeIOCallsByLabel[self.buffer.ioOp][exchangeIODirectionReceived].Inc()
+	return self.conn.Read(b)
+}
+
 // each call overwrites the internal buffer
 type ExchangeBuffer struct {
 	settings *ExchangeSettings
@@ -2766,6 +2960,8 @@ type ExchangeBuffer struct {
 	// buffer writes from a single goroutine, so the backing is reused across
 	// batches instead of allocating one per flush.
 	writeBuffers net.Buffers
+	// the copy of writeBuffers a writev consumes, empty between writes
+	writevBuffers net.Buffers
 	// The single writer allocates this only for a non-empty message that fits.
 	// Receive-only, idle, and oversized-only senders retain no payload scratch.
 	writeStorage []byte
@@ -2778,6 +2974,13 @@ type ExchangeBuffer struct {
 	// the op label of the frames this buffer records. An accepted
 	// connection's buffer learns it from the header it reads.
 	ioOp exchangeIOOp
+	// the peer label of the frames this buffer records: set by the dialing
+	// end (setIOPeer), and accepted, the zero value, on the accepting end
+	ioPeer exchangeIOPeer
+	// the socket the framer writes to and the reader reads from, each
+	// counting its calls (exchange_io_calls_total)
+	countingWriter exchangeIOCountingWriter
+	countingReader exchangeIOCountingReader
 
 	// Test-only scalar observation after the real native writev returns.
 	afterWritevForTest func(messageCount int, writtenByteCount int64, writeErr error)
@@ -2801,35 +3004,54 @@ func (self *ExchangeBuffer) setIOOp(op ExchangeOp) {
 	self.ioOp = exchangeIOOpOf(op)
 }
 
+// Labels the frames this buffer records with where its peer runs. Only the
+// dialing end calls it.
+func (self *ExchangeBuffer) setIOPeer(peer exchangeIOPeer) {
+	self.ioPeer = peer
+}
+
 func (self *ExchangeBuffer) connReader(conn net.Conn) *bufio.Reader {
 	if self.readerConn != conn {
 		readBufferByteCount := self.settings.ExchangeReadBufferByteCount
 		if 0 < self.readBufferLimit {
 			readBufferByteCount = min(readBufferByteCount, self.readBufferLimit)
 		}
-		self.reader = bufio.NewReaderSize(conn, readBufferByteCount)
+		self.countingReader = exchangeIOCountingReader{buffer: self, conn: conn}
+		self.reader = bufio.NewReaderSize(&self.countingReader, readBufferByteCount)
 		self.readerConn = conn
 	}
 	return self.reader
 }
 
+// The socket as the framer writes to it, counting each write call.
+func (self *ExchangeBuffer) connWriter(conn net.Conn) io.Writer {
+	if self.countingWriter.buffer != self || self.countingWriter.conn != conn {
+		self.countingWriter = exchangeIOCountingWriter{buffer: self, conn: conn}
+	}
+	return &self.countingWriter
+}
+
+// Writes the header in the format of the buffer's settings
+// (TypedExchangeHeaders, exchange_header_codec.go).
 func (self *ExchangeBuffer) WriteHeader(ctx context.Context, conn net.Conn, header *ExchangeHeader) error {
-	b := bytes.NewBuffer(nil)
-	e := gob.NewEncoder(b)
-	e.Encode(header)
-	headerBytes := b.Bytes()
+	headerBytes := encodeExchangeHeader(self.settings.TypedExchangeHeaders, header)
 
 	if err := conn.SetWriteDeadline(time.Now().Add(self.settings.ExchangeWriteHeaderTimeout)); err != nil {
 		return err
 	}
 	self.writeDeadline.reset()
-	if err := self.framer.Write(conn, headerBytes); err != nil {
+	// One write of the whole frame: the header's gob is about 380 bytes, past
+	// the framer's split threshold, so a plain Write sent it in two (R21).
+	storage := connect.MessagePoolGet(len(headerBytes) + exchangeIOFrameHeaderByteCount)
+	defer connect.MessagePoolReturn(storage)
+	if err := self.framer.WriteBatchWithStorage(self.connWriter(conn), [][]byte{headerBytes}, storage); err != nil {
 		return err
 	}
-	recordExchangeIO(self.ioOp, exchangeIODirectionSent, exchangeIOFrameKindHandshake, len(headerBytes))
+	recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionSent, exchangeIOFrameKindHandshake, len(headerBytes))
 	return nil
 }
 
+// Reads a header in either format (exchange_header_codec.go).
 func (self *ExchangeBuffer) ReadHeader(ctx context.Context, conn net.Conn) (*ExchangeHeader, error) {
 	if err := conn.SetReadDeadline(time.Now().Add(self.settings.ExchangeReadHeaderTimeout)); err != nil {
 		return nil, err
@@ -2841,20 +3063,16 @@ func (self *ExchangeBuffer) ReadHeader(ctx context.Context, conn net.Conn) (*Exc
 	}
 	defer connect.MessagePoolReturn(headerBytes)
 
-	var header ExchangeHeader
-
-	b := bytes.NewBuffer(headerBytes)
-	e := gob.NewDecoder(b)
-	err = e.Decode(&header)
+	header, err := decodeExchangeHeader(headerBytes)
 	// an accepted connection's buffer learns its operation from the header
 	if err == nil && self.ioOp == exchangeIOOpUnknown {
 		self.setIOOp(header.Op)
 	}
-	recordExchangeIO(self.ioOp, exchangeIODirectionReceived, exchangeIOFrameKindHandshake, len(headerBytes))
+	recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionReceived, exchangeIOFrameKindHandshake, len(headerBytes))
 	if err != nil {
 		return nil, err
 	}
-	return &header, nil
+	return header, nil
 }
 
 // FIXME resident transport can have write backpressure timeout
@@ -2870,17 +3088,26 @@ func (self *ExchangeBuffer) WriteMessage(conn net.Conn, transferFrameBytes []byt
 		}
 		self.writeStorage = make([]byte, storageByteCount)
 	}
-	if err := self.writeDeadline.refresh(conn, self.settings.WriteTimeout, conn.SetWriteDeadline); err != nil {
+	if err := self.writeDeadline.refresh(conn, self.settings.WriteTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
 		connect.MessagePoolReturn(transferFrameBytes)
 		return err
 	}
+	if len(self.writeStorage) < exchangeIOFrameHeaderByteCount+len(transferFrameBytes) &&
+		0 < len(transferFrameBytes) &&
+		len(transferFrameBytes) <= self.settings.FramerSettings.MaxMessageLen &&
+		len(transferFrameBytes) <= math.MaxUint16 {
+		// A frame larger than the singleton scratch: its length header and
+		// body in one writev, without a copy, where the framer would split it
+		// into two writes (R21).
+		return self.writevFrames(conn, [][]byte{transferFrameBytes})
+	}
 	err := self.framer.WriteBatchWithStorage(
-		conn,
+		self.connWriter(conn),
 		[][]byte{transferFrameBytes},
 		self.writeStorage,
 	)
 	if err == nil {
-		recordExchangeIO(self.ioOp, exchangeIODirectionSent, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
+		recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionSent, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
 	}
 	connect.MessagePoolReturn(transferFrameBytes)
 	return err
@@ -2915,13 +3142,19 @@ func (self *ExchangeBuffer) WriteMessages(conn net.Conn, transferFrameBytesBatch
 		}
 	}
 
-	if err := self.writeDeadline.refresh(conn, self.settings.WriteTimeout, conn.SetWriteDeadline); err != nil {
+	if err := self.writeDeadline.refresh(conn, self.settings.WriteTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
 		for _, message := range transferFrameBytesBatch {
 			connect.MessagePoolReturn(message)
 		}
 		return err
 	}
+	return self.writevFrames(conn, transferFrameBytesBatch)
+}
 
+// Writes frames whose lengths were checked, under a refreshed deadline, with
+// one writev: a length header iovec and a body iovec for each. Returns every
+// message to the pool, and records each frame the writev completed.
+func (self *ExchangeBuffer) writevFrames(conn net.Conn, transferFrameBytesBatch [][]byte) error {
 	headers := connect.MessagePoolGet(exchangeIOFrameHeaderByteCount * len(transferFrameBytesBatch))
 	defer connect.MessagePoolReturn(headers)
 
@@ -2933,10 +3166,14 @@ func (self *ExchangeBuffer) WriteMessages(conn net.Conn, transferFrameBytesBatch
 		self.writeBuffers = append(self.writeBuffers, header, transferFrameBytes)
 	}
 
-	// WriteTo drains its receiver, so write through a local copy; self.writeBuffers
-	// keeps its backing for the next batch.
-	buffers := self.writeBuffers
-	n, err := buffers.WriteTo(conn)
+	// WriteTo drains its receiver, so write through a copy; self.writeBuffers
+	// keeps its backing for the next batch. The copy is a field: a local one
+	// escaped to the heap through the socket's writev, an allocation a batch.
+	// The socket itself, so that the batch is one writev.
+	self.writevBuffers = self.writeBuffers
+	exchangeIOCallsByLabel[self.ioOp][exchangeIODirectionSent].Inc()
+	n, err := self.writevBuffers.WriteTo(conn)
+	self.writevBuffers = nil
 	if callback := self.afterWritevForTest; callback != nil {
 		callback(len(transferFrameBytesBatch), n, err)
 	}
@@ -2950,7 +3187,7 @@ func (self *ExchangeBuffer) WriteMessages(conn net.Conn, transferFrameBytesBatch
 	for _, transferFrameBytes := range transferFrameBytesBatch {
 		frameByteCount := int64(exchangeIOFrameHeaderByteCount + len(transferFrameBytes))
 		if frameByteCount <= n {
-			recordExchangeIO(self.ioOp, exchangeIODirectionSent, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
+			recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionSent, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
 			n -= frameByteCount
 		} else {
 			// No later frame belongs to the completed prefix, even if it is
@@ -2963,14 +3200,14 @@ func (self *ExchangeBuffer) WriteMessages(conn net.Conn, transferFrameBytesBatch
 }
 
 func (self *ExchangeBuffer) ReadMessage(conn net.Conn) ([]byte, error) {
-	if err := self.readDeadline.refresh(conn, self.settings.ExchangeReadTimeout, conn.SetReadDeadline); err != nil {
+	if err := self.readDeadline.refresh(conn, self.settings.ExchangeReadTimeout, conn.SetReadDeadline, server.TimerCensusSiteExchangeReadDeadline); err != nil {
 		return nil, err
 	}
 	transferFrameBytes, err := self.framer.Read(self.connReader(conn))
 	if err != nil {
 		return nil, err
 	}
-	recordExchangeIO(self.ioOp, exchangeIODirectionReceived, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
+	recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionReceived, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
 	return transferFrameBytes, nil
 }
 
@@ -3017,6 +3254,9 @@ type ExchangeHeader struct {
 	Carrier             ResidentCarrier
 	IpFamily            uint8
 	ProvideIntent       bool
+	// the edge's ClientIp, invalid when it has none. Gob encodes it with its
+	// MarshalBinary, and the header stays comparable.
+	ClientIp netip.Addr
 }
 
 func (self ExchangeHeader) transferCarrierProperties() connect.TransferCarrierProperties {
@@ -3029,12 +3269,16 @@ func (self ExchangeHeader) transferCarrierProperties() connect.TransferCarrierPr
 }
 
 func (self ExchangeHeader) transportEdge() ResidentTransportEdge {
-	return ResidentTransportEdge{
+	edge := ResidentTransportEdge{
 		ResidentMoveVersion: self.ResidentMoveVersion,
 		Carrier:             self.Carrier,
 		IpFamily:            self.IpFamily,
 		ProvideIntent:       self.ProvideIntent,
 	}
+	if self.ClientIp.IsValid() {
+		edge.ClientIp = self.ClientIp.Unmap()
+	}
+	return edge
 }
 
 type ExchangeConnection struct {
@@ -3045,8 +3289,8 @@ type ExchangeConnection struct {
 	conn          net.Conn
 	sendBuffer    *ExchangeBuffer
 	receiveBuffer *ExchangeBuffer
-	send          chan []byte
-	receive       chan []byte
+	send          *messageQueue
+	receive       *messageQueue
 	settings      *ExchangeSettings
 
 	header ExchangeHeader
@@ -3096,8 +3340,24 @@ func exchangeListenConfig(keepAlive net.KeepAliveConfig) net.ListenConfig {
 	}
 }
 
+// NewExchangeConnection dialed from this process's host (server.Host).
 func NewExchangeConnection(
 	ctx context.Context,
+	header ExchangeHeader,
+	host string,
+	port int,
+	routes map[string]string,
+	settings *ExchangeSettings,
+) (*ExchangeConnection, error) {
+	localHost, _ := server.Host()
+	return newExchangeConnectionFrom(ctx, localHost, header, host, port, routes, settings)
+}
+
+// Dials the exchange on host from an exchange on localHost, whose frames carry
+// where host runs relative to localHost (exchangeIOPeerOf).
+func newExchangeConnectionFrom(
+	ctx context.Context,
+	localHost string,
 	header ExchangeHeader,
 	host string,
 	port int,
@@ -3140,10 +3400,13 @@ func NewExchangeConnection(
 		}
 	}()
 
+	peer := exchangeIOPeerOf(localHost, host)
 	sendBuffer := NewDefaultExchangeBuffer(settings)
 	sendBuffer.setIOOp(header.Op)
+	sendBuffer.setIOPeer(peer)
 	receiveBuffer := NewReceiveOnlyExchangeBuffer(settings)
 	receiveBuffer.setIOOp(header.Op)
+	receiveBuffer.setIOPeer(peer)
 	receiveQueueSize := settings.ExchangeBufferSize
 	if header.Op == ExchangeOpForward {
 		// Forward endpoints only read pings and discard unexpected payloads.
@@ -3179,8 +3442,8 @@ func NewExchangeConnection(
 		conn:              conn,
 		sendBuffer:        sendBuffer,
 		receiveBuffer:     receiveBuffer,
-		send:              make(chan []byte, settings.ExchangeBufferSize),
-		receive:           make(chan []byte, receiveQueueSize),
+		send:              newMessageQueue(settings.ExchangeBufferSize),
+		receive:           newMessageQueue(receiveQueueSize),
 		settings:          settings,
 		header:            header,
 		host:              host,
@@ -3212,8 +3475,8 @@ func (self *ExchangeConnection) Run() {
 		self.conn.Close()
 		self.sendAdmission.wait()
 		workers.Wait()
-		returnReadyPooledMessages(self.send)
-		returnReadyPooledMessages(self.receive)
+		returnQueuedPooledMessages(self.send)
+		returnQueuedPooledMessages(self.receive)
 		if self.trackActiveMetric {
 			exchangeActiveConnectionsGauge.WithLabelValues("outbound", exchangeOpMetricLabel(self.header.Op)).Dec()
 		}
@@ -3226,7 +3489,7 @@ func (self *ExchangeConnection) Run() {
 		startWorker(func() {
 			defer func() {
 				self.cancel()
-				close(self.receive)
+				self.receive.close()
 			}()
 
 			for {
@@ -3272,7 +3535,7 @@ func (self *ExchangeConnection) Run() {
 		})
 	case ExchangeOpForward:
 		// nothing to receive, but time out on missing pings
-		close(self.receive)
+		self.receive.close()
 
 		startWorker(func() {
 			defer self.cancel()
@@ -3303,31 +3566,27 @@ func (self *ExchangeConnection) Run() {
 
 		pinger := newExchangePinger(self.settings)
 		defer pinger.stop()
-		batch := make([][]byte, 0, self.settings.ExchangeWriteBatchCount)
+		// grown by append to the largest batch the link writes: the gather's
+		// condition bounds it, so a sparse link keeps a few slots, not
+		// ExchangeWriteBatchCount (6 KiB) from its first write
+		var batch [][]byte
 		// gather pending messages into `batch` without blocking, bounded by the
 		// write batch limits, and write them with a single writev.
-		// returns false to end the send loop (closed channel or write error).
+		// returns false to end the send loop (closed queue or write error).
 		writeBatch := func(message []byte, ok bool) bool {
 			if !ok {
 				return false
 			}
-			open := true
-			batch = append(batch[:0], message)
-			batchByteCount := ByteCount(len(message))
-		gather:
-			for open && len(batch) < self.settings.ExchangeWriteBatchCount && batchByteCount < self.settings.ExchangeWriteBatchByteCount {
-				select {
-				case next, nextOk := <-self.send:
-					if !nextOk {
-						open = false
-					} else {
-						batch = append(batch, next)
-						batchByteCount += ByteCount(len(next))
-					}
-				default:
-					break gather
-				}
-			}
+			// the gather takes ready messages under one lock of the queue
+			var drained bool
+			batch, _, drained = self.send.tryReceiveBatch(
+				append(batch[:0], message),
+				ByteCount(len(message)),
+				self.settings.ExchangeWriteBatchCount,
+				self.settings.ExchangeWriteBatchByteCount,
+				nil,
+			)
+			open := !drained
 			self.notifySendDequeuedForTest()
 			var trace []h1RelayLineageSpan
 			if h1RelayLineageTraceEnabled {
@@ -3359,18 +3618,20 @@ func (self *ExchangeConnection) Run() {
 			select {
 			case <-self.ctx.Done():
 				return
-			case message, ok := <-self.send:
-				if !writeBatch(message, ok) {
+			default:
+			}
+			if message, result := self.send.tryReceive(); result != messageQueueEmpty {
+				if !writeBatch(message, result == messageQueueReceived) {
 					return
 				}
 				continue
-			default:
 			}
 
 			select {
 			case <-self.ctx.Done():
 				return
-			case message, ok := <-self.send:
+			case message, ok := <-self.send.head():
+				self.send.received()
 				if !writeBatch(message, ok) {
 					return
 				}
@@ -3454,8 +3715,8 @@ func (self *ExchangeConnection) Close() {
 	self.conn.Close()
 	self.sendAdmission.wait()
 	<-self.done
-	returnReadyPooledMessages(self.send)
-	returnReadyPooledMessages(self.receive)
+	returnQueuedPooledMessages(self.send)
+	returnQueuedPooledMessages(self.receive)
 }
 
 func (self *ExchangeConnection) Cancel() {
@@ -3478,8 +3739,8 @@ type ResidentTransport struct {
 
 	routes map[string]string
 
-	send    chan []byte
-	receive chan []byte
+	send    *messageQueue
+	receive *messageQueue
 
 	beforeReliableReceiveWaitForTest func()
 }
@@ -3572,11 +3833,12 @@ func waitForWorkerGroup(ctx context.Context, workers *sync.WaitGroup, name strin
 }
 
 // sendPooledMessage sends one pooled message or returns it when ownership
-// cannot transfer. A nil peerDone disables the peer-lifecycle arm.
+// cannot transfer. A nil peerDone disables the peer-lifecycle arm. A closed
+// destination queue is a completed lifecycle.
 func sendPooledMessage(
 	ctxDone <-chan struct{},
 	peerDone <-chan struct{},
-	destination chan<- []byte,
+	destination pooledMessageDestination,
 	message []byte,
 	timer *time.Timer,
 	timeout time.Duration,
@@ -3593,31 +3855,27 @@ func sendPooledMessage(
 	default:
 	}
 
-	select {
-	case <-ctxDone:
-		connect.MessagePoolReturn(message)
-		return pooledMessageSendDone
-	case <-peerDone:
-		connect.MessagePoolReturn(message)
-		return pooledMessageSendDone
-	case destination <- message:
+	switch destination.trySend(message) {
+	case messageQueueSent:
 		return pooledMessageSendDelivered
-	default:
+	case messageQueueClosed:
+		connect.MessagePoolReturn(message)
+		return pooledMessageSendDone
 	}
 
+	// in a P's heap only while a send waits, so a Reset moves it when the last
+	// wait left it there as a zombie (timer census)
+	server.CountTimerReset(server.TimerCensusSiteForwardWriteTimer, timeout)
 	timer.Reset(timeout)
-	select {
-	case <-ctxDone:
-		connect.MessagePoolReturn(message)
-		return pooledMessageSendDone
-	case <-peerDone:
-		connect.MessagePoolReturn(message)
-		return pooledMessageSendDone
-	case destination <- message:
+	switch destination.sendWait(message, ctxDone, peerDone, timer.C) {
+	case messageQueueSent:
 		return pooledMessageSendDelivered
-	case <-timer.C:
+	case messageQueueTimedOut:
 		connect.MessagePoolReturn(message)
 		return pooledMessageSendDropped
+	default:
+		connect.MessagePoolReturn(message)
+		return pooledMessageSendDone
 	}
 }
 
@@ -3625,10 +3883,11 @@ func sendPooledMessage(
 // the physical lane's delivery contract. Reliable framed lanes propagate
 // bounded queue backpressure to their socket reader; a true datagram lane
 // refuses immediately so its reader can continue draining the packet socket.
+// A closed destination queue is a completed lifecycle.
 func sendPooledReceive(
 	ctxDone <-chan struct{},
 	peerDone <-chan struct{},
-	destination chan<- []byte,
+	destination pooledMessageDestination,
 	message []byte,
 	reliability connect.CarrierReliability,
 	beforeReliableWaitForTest ...func(),
@@ -3643,32 +3902,23 @@ func sendPooledReceive(
 	default:
 	}
 
-	select {
-	case <-ctxDone:
-		connect.MessagePoolReturn(message)
-		return pooledMessageSendDone
-	case <-peerDone:
-		connect.MessagePoolReturn(message)
-		return pooledMessageSendDone
-	case destination <- message:
+	switch destination.trySend(message) {
+	case messageQueueSent:
 		return pooledMessageSendDelivered
-	default:
+	case messageQueueClosed:
+		connect.MessagePoolReturn(message)
+		return pooledMessageSendDone
 	}
 
 	if reliability == connect.CarrierReliabilityReliable {
 		if 0 < len(beforeReliableWaitForTest) && beforeReliableWaitForTest[0] != nil {
 			beforeReliableWaitForTest[0]()
 		}
-		select {
-		case <-ctxDone:
-			connect.MessagePoolReturn(message)
-			return pooledMessageSendDone
-		case <-peerDone:
-			connect.MessagePoolReturn(message)
-			return pooledMessageSendDone
-		case destination <- message:
+		if destination.sendWait(message, ctxDone, peerDone, nil) == messageQueueSent {
 			return pooledMessageSendDelivered
 		}
+		connect.MessagePoolReturn(message)
+		return pooledMessageSendDone
 	}
 
 	connect.MessagePoolReturn(message)
@@ -3677,7 +3927,7 @@ func sendPooledReceive(
 
 // returnReadyPooledMessages returns every pooled message currently queued on
 // a channel. The channel may be open or closed and may have another receiver
-// during teardown.
+// during teardown. returnQueuedPooledMessages does the same for a queue.
 func returnReadyPooledMessages(messages <-chan []byte) {
 	for {
 		select {
@@ -3783,6 +4033,7 @@ func NewResidentTransportWithEdge(
 		Carrier:                               edge.Carrier,
 		IpFamily:                              edge.IpFamily,
 		ProvideIntent:                         edge.ProvideIntent,
+		ClientIp:                              edge.ClientIp,
 	}
 	transport := newResidentTransport(ctx, exchange, header, clientId, instanceId)
 	transport.admission = admission
@@ -3804,8 +4055,8 @@ func newResidentTransport(
 		header:     header,
 		clientId:   clientId,
 		instanceId: instanceId,
-		send:       make(chan []byte, exchange.settings.ExchangeBufferSize),
-		receive:    make(chan []byte, exchange.settings.ExchangeBufferSize),
+		send:       newMessageQueue(exchange.settings.ExchangeBufferSize),
+		receive:    newMessageQueue(exchange.settings.ExchangeBufferSize),
 	}
 	return transport
 }
@@ -3823,9 +4074,9 @@ func (self *ResidentTransport) runWithResidentLookup(
 		self.sendAdmission.close()
 		self.cancel()
 		self.sendAdmission.wait()
-		close(self.receive)
-		returnReadyPooledMessages(self.send)
-		returnReadyPooledMessages(self.receive)
+		self.receive.close()
+		returnQueuedPooledMessages(self.send)
+		returnQueuedPooledMessages(self.receive)
 	}()
 
 	handle := func(connection *ExchangeConnection) {
@@ -3860,35 +4111,34 @@ func (self *ResidentTransport) runWithResidentLookup(
 				writeTimer := time.NewTimer(0)
 				defer writeTimer.Stop()
 				for {
-					select {
-					case <-handleCtx.Done():
+					message, result := self.send.receiveWait(handleCtx.Done())
+					switch result {
+					case messageQueueReceiveCanceled:
 						return
-					case message, ok := <-self.send:
-						if !ok {
-							// transport closed
-							self.cancel()
-							return
-						}
-						messageByteCount := len(message)
-						var trace h1RelayLineageSpan
-						if h1RelayLineageTraceEnabled {
-							trace = beginH1RelayLineage("resident_transport_dequeue", self.clientId, self.instanceId, message, len(self.send), cap(self.send))
-						}
-						sendResult := connection.sendMessage(
-							handleCtx.Done(),
-							message,
-							writeTimer,
-							self.exchange.settings.WriteTimeout,
-						)
-						if h1RelayLineageTraceEnabled {
-							trace.end("resident_transport_socket_admit", sendResult == pooledMessageSendDelivered, len(connection.send), cap(connection.send))
-						}
-						if sendResult == pooledMessageSendDropped {
-							recordReceiveQueueDrop(receiveQueueBoundaryExchangeTransportSend, messageByteCount)
-						}
-						if !pooledMessageSendKeepsGeneration(sendResult) {
-							return
-						}
+					case messageQueueDrained:
+						// transport closed
+						self.cancel()
+						return
+					}
+					messageByteCount := len(message)
+					var trace h1RelayLineageSpan
+					if h1RelayLineageTraceEnabled {
+						trace = beginH1RelayLineage("resident_transport_dequeue", self.clientId, self.instanceId, message, self.send.len(), self.send.capacity())
+					}
+					sendResult := connection.sendMessage(
+						handleCtx.Done(),
+						message,
+						writeTimer,
+						self.exchange.settings.WriteTimeout,
+					)
+					if h1RelayLineageTraceEnabled {
+						trace.end("resident_transport_socket_admit", sendResult == pooledMessageSendDelivered, connection.send.len(), connection.send.capacity())
+					}
+					if sendResult == pooledMessageSendDropped {
+						recordReceiveQueueDrop(receiveQueueBoundaryExchangeTransportSend, messageByteCount)
+					}
+					if !pooledMessageSendKeepsGeneration(sendResult) {
+						return
 					}
 				}
 			})
@@ -3897,32 +4147,31 @@ func (self *ResidentTransport) runWithResidentLookup(
 			// fixed queue backpressure instead of creating an invisible sequence
 			// gap between the edge carrier and the resident Transfer receiver.
 			for {
-				select {
-				case <-handleCtx.Done():
+				message, result := connection.receive.receiveWait(handleCtx.Done())
+				switch result {
+				case messageQueueReceiveCanceled:
 					return
-				case message, ok := <-connection.receive:
-					if !ok {
-						// need a new connection
-						return
-					}
-					messageByteCount := len(message)
-					sendResult := sendPooledReceive(
-						handleCtx.Done(),
-						connection.Done(),
-						self.receive,
-						message,
-						connect.CarrierReliabilityReliable,
+				case messageQueueDrained:
+					// need a new connection
+					return
+				}
+				messageByteCount := len(message)
+				sendResult := sendPooledReceive(
+					handleCtx.Done(),
+					connection.Done(),
+					self.receive,
+					message,
+					connect.CarrierReliabilityReliable,
+				)
+				if sendResult == pooledMessageSendDone {
+					return
+				}
+				if sendResult == pooledMessageSendDropped {
+					recordReceiveQueueDrop(
+						receiveQueueBoundaryExchangeToResident,
+						messageByteCount,
 					)
-					if sendResult == pooledMessageSendDone {
-						return
-					}
-					if sendResult == pooledMessageSendDropped {
-						recordReceiveQueueDrop(
-							receiveQueueBoundaryExchangeToResident,
-							messageByteCount,
-						)
-						return
-					}
+					return
 				}
 			}
 		}
@@ -3966,9 +4215,10 @@ func (self *ResidentTransport) runWithResidentLookup(
 					continue
 				}
 			} else {
-				port := resident.ResidentInternalPorts[rand.Intn(len(resident.ResidentInternalPorts))]
-				exchangeConnection, err := NewExchangeConnection(
+				port := resident.ResidentInternalPorts[rand.IntN(len(resident.ResidentInternalPorts))]
+				exchangeConnection, err := newExchangeConnectionFrom(
 					self.ctx,
+					self.exchange.host,
 					headerCopy,
 					resident.ResidentHost,
 					port,
@@ -4091,7 +4341,7 @@ func (self *ResidentTransport) Close() {
 	self.sendAdmission.close()
 	self.cancel()
 	self.sendAdmission.wait()
-	returnReadyPooledMessages(self.send)
+	returnQueuedPooledMessages(self.send)
 }
 
 func (self *ResidentTransport) Cancel() {
@@ -4107,11 +4357,20 @@ type ResidentForward struct {
 
 	clientId server.Id
 
-	send chan []byte
+	send *messageQueue
 
 	// activity is tracked with an atomic, not a mutex, so UpdateActivity is
 	// lock-free on the per-frame forward path
 	lastActivityNanos atomic.Int64
+
+	// What the mover's affinity reads (move_affinity.go): the host of the
+	// destination's exchange this forward last reached over a socket, nil
+	// before its first socket and while it delivers in process; the payload
+	// bytes it has delivered to sockets; and that count as the last affinity
+	// read saw it. Atomics, so the per-frame path takes no lock.
+	socketHost          atomic.Pointer[string]
+	socketByteCount     atomic.Uint64
+	socketByteCountSeen atomic.Uint64
 }
 
 func NewResidentForward(
@@ -4125,7 +4384,7 @@ func NewResidentForward(
 		cancel:   cancel,
 		exchange: exchange,
 		clientId: clientId,
-		send:     make(chan []byte, exchange.settings.ForwardBufferSize),
+		send:     newMessageQueue(exchange.settings.ForwardBufferSize),
 	}
 	transport.lastActivityNanos.Store(time.Now().UnixNano())
 	return transport
@@ -4181,15 +4440,11 @@ func (self *ResidentForward) runWithResidentLookup(
 			if hasPending {
 				message, pending, hasPending = pending, nil, false
 			} else {
-				select {
-				case <-handleCtx.Done():
+				next, result := self.send.receiveWait(handleCtx.Done())
+				if result != messageQueueReceived {
 					return
-				case next, ok := <-self.send:
-					if !ok {
-						return
-					}
-					message = next
 				}
+				message = next
 			}
 			// Capture the scalar charge while this stage still owns the frame.
 			// sendMessage consumes this exact owner on every outcome.
@@ -4204,6 +4459,9 @@ func (self *ResidentForward) runWithResidentLookup(
 			)
 			if ledger != nil {
 				ledger.update(residentPayloadForwardOutput, self.clientId[15], charge, false)
+			}
+			if sendResult == pooledMessageSendDelivered {
+				self.socketByteCount.Add(uint64(messageByteCount))
 			}
 			if sendResult == pooledMessageSendDropped {
 				recordReceiveQueueDrop(receiveQueueBoundaryExchangeForwardSend, messageByteCount)
@@ -4220,22 +4478,18 @@ func (self *ResidentForward) runWithResidentLookup(
 	initialLookup := true
 	for {
 		if !hasPending {
-			select {
-			case <-self.ctx.Done():
+			message, result := self.send.receiveWait(self.ctx.Done())
+			if result != messageQueueReceived {
 				return
-			case message, ok := <-self.send:
-				if !ok {
-					return
-				}
-				pending, hasPending = message, true
 			}
+			pending, hasPending = message, true
 		}
 		// A ready queue must not win over a completed owner and start fresh I/O.
 		if self.ctx.Err() != nil {
 			return
 		}
 		reconnect := connect.NewReconnect(self.exchange.settings.ExchangeReconnectAfterErrorTimeout)
-		resident := defaultResidentForwardLookupMetrics.observe(initialLookup, hasPending || len(self.send) > 0, func() *model.NetworkClientResident {
+		resident := defaultResidentForwardLookupMetrics.observe(initialLookup, hasPending || self.send.len() > 0, func() *model.NetworkClientResident {
 			// Pending traffic must not prolong a departed registration.
 			return lookup(self.ctx, self.clientId, 0)
 		})
@@ -4250,6 +4504,8 @@ func (self *ResidentForward) runWithResidentLookup(
 			// process, with the accept path's checks, instead of a socket back
 			// into this process (resident_local_forward.go).
 			if link := self.exchange.attachLocalForward(self.ctx, header); link != nil {
+				// in process: nothing for the affinity to move toward
+				self.socketHost.Store(nil)
 				if self.runLocal(link, &pending, &hasPending) == localTransportDetachDisabled {
 					// The switch detached a link to a resident that still serves:
 					// the next message dials it over the exchange, with no
@@ -4260,9 +4516,10 @@ func (self *ResidentForward) runWithResidentLookup(
 				if beforeDial := self.exchange.beforeForwardDialForTest; beforeDial != nil {
 					beforeDial(header)
 				}
-				port := resident.ResidentInternalPorts[rand.Intn(len(resident.ResidentInternalPorts))]
-				exchangeConnection, err := NewExchangeConnection(
+				port := resident.ResidentInternalPorts[rand.IntN(len(resident.ResidentInternalPorts))]
+				exchangeConnection, err := newExchangeConnectionFrom(
 					self.ctx,
+					self.exchange.host,
 					header,
 					resident.ResidentHost,
 					port,
@@ -4275,6 +4532,8 @@ func (self *ResidentForward) runWithResidentLookup(
 					}
 				}
 				if err == nil {
+					socketHost := resident.ResidentHost
+					self.socketHost.Store(&socketHost)
 					c := func() {
 						handle(exchangeConnection)
 					}
@@ -4295,6 +4554,22 @@ func (self *ResidentForward) runWithResidentLookup(
 		case <-reconnect.After():
 		}
 	}
+}
+
+// The payload bytes this forward delivered to exchange sockets since the last
+// call, and the host it last reached over a socket, which is empty when it has
+// reached none or now delivers in process. The mover's snapshot is the one
+// caller (Resident.moveCandidate), once a tick.
+func (self *ResidentForward) takeSocketAffinity() (host string, byteCount uint64) {
+	count := self.socketByteCount.Load()
+	seen := self.socketByteCountSeen.Swap(count)
+	if count <= seen {
+		return "", 0
+	}
+	if socketHost := self.socketHost.Load(); socketHost != nil {
+		host = *socketHost
+	}
+	return host, count - seen
 }
 
 func (self *ResidentForward) UpdateActivity() bool {
@@ -4323,9 +4598,11 @@ func (self *ResidentForward) CancelIfIdle() bool {
 }
 
 // Owns idle expiry independently from socket liveness. Forward activity is
-// payload admission; exchange keepalives do not extend this deadline.
+// payload admission; exchange keepalives do not extend this deadline. The
+// wait is on the exchange's timer sweep, so expiry comes at the idle deadline
+// or at most one sweep tick after it, never before (LBALTOPT2.md §8.1).
 func (self *ResidentForward) runIdleWatcher(sourceId server.Id) {
-	timer := time.NewTimer(self.exchange.settings.ForwardIdleTimeout)
+	timer := self.exchange.timerSweep.NewTimer(self.exchange.settings.ForwardIdleTimeout)
 	defer timer.Stop()
 	for {
 		if self.CancelIfIdle() {
@@ -4414,6 +4691,9 @@ type Resident struct {
 	stateLock sync.RWMutex
 
 	transports map[*clientTransport]bool
+	// a coalesced signal that the transports changed, for the observed
+	// addresses listener (resident_observed_addresses.go)
+	observedAddressesKick chan struct{}
 
 	// destination id -> forward
 	forwards map[server.Id]*ResidentForward
@@ -4565,6 +4845,7 @@ func newResidentDuringAdmission(
 		residentContractManager: residentContractManager,
 		residentController:      residentController,
 		transports:              map[*clientTransport]bool{},
+		observedAddressesKick:   make(chan struct{}, 1),
 		forwards:                map[server.Id]*ResidentForward{},
 		controlLimiter:          newLimiter(cancelCtx, exchange.settings.ControlMinTimeout),
 		createTime:              time.Now(),
@@ -4888,6 +5169,16 @@ func streamHopsToReset(hops []model.StreamHop) *protocol.StreamReset {
 
 func (self *Resident) Run() {
 	defer self.cancel()
+	// the addresses the client's transports connect from
+	// (resident_observed_addresses.go); a transport attached before Run left
+	// its kick in the signal's buffer
+	observedAddressesListener := newResidentObservedAddressesListener(
+		self.ctx,
+		self.observedAddresses,
+		self.sendListenerFrame,
+		self.observedAddressesKick,
+	)
+	defer observedAddressesListener.CloseAndWait()
 	if self.exchange.keyEventSubscriber != nil && self.sessionNetworkId != nil {
 		networkId := *self.sessionNetworkId
 		hints := make(chan *protocol.NetworkSessionsChanged, 1)
@@ -4941,7 +5232,7 @@ func (self *Resident) Run() {
 			default:
 			}
 		}
-	}, self.exchange.streamHopsPollInterval(), self.exchange.listenerFullReadEvery())
+	}, self.exchange.streamHopsPollInterval(), self.exchange.listenerFullReadEvery(), self.timerSweep())
 
 	if self.afterStreamHopListenerStartForTest != nil {
 		self.afterStreamHopListenerStartForTest(streamHopListener)
@@ -4978,6 +5269,24 @@ func (self *Resident) Run() {
 		// a sidecar's client hears its hints (§6.8), until the resident ends
 		stopSidecarPublisher := self.startSidecarPublisher()
 		defer stopSidecarPublisher()
+		// the webrtc extender carrier's offers the prober relays to the
+		// client (connect/EXTENDER.md S8, extender_webrtc_relay.go), woken on
+		// this process's offer channel. An offer added before this
+		// registration had no listener, so it takes once now; the listener
+		// holds no goroutine while it has nothing to relay
+		relayListener := newExtenderWebRtcRelayListener(
+			self.ctx,
+			self.clientId,
+			&self.exchange.settings.ExtenderWebRtcRelay,
+			self.exchange.extenderWebRtcRelaySlots,
+			extenderWebRtcRelayRedisStore{},
+			self.exchangeExtenderWebRtcOffer,
+			time.Now,
+		)
+		defer relayListener.CloseAndWait()
+		removeRelayListener := self.exchange.extenderWebRtcOfferWakes.AddListener(self.clientId, relayListener)
+		defer removeRelayListener()
+		relayListener.Kick()
 	}
 
 	// only top-level client-category peers get network peer updates.
@@ -4995,6 +5304,7 @@ func (self *Resident) Run() {
 			self.handleNetworkPeerEvent,
 			self.exchange.networkPeersPollInterval(),
 			self.exchange.listenerFullReadEvery(),
+			self.timerSweep(),
 		)
 		defer networkPeerListener.CloseAndWait()
 		if self.exchange.keyEventSubscriber != nil {
@@ -5122,6 +5432,19 @@ func (self *Resident) recheckNetworkPeerAcl(listener *model.NetworkPeerListener,
 		case <-tick:
 		}
 	}
+}
+
+// Exchanges one relayed webrtc extender carrier offer with the resident
+// client (connect/EXTENDER.md S8): the internal client, whose id is the
+// control id, sends it as a flagged `ExchangeSignals`, the way a peers update
+// reaches the client, and waits under the offer's stream id for the answer of
+// this client alone. The control id is a no-contract peer of every client,
+// so neither direction needs a contract.
+func (self *Resident) exchangeExtenderWebRtcOffer(
+	ctx context.Context,
+	offer webrtc.SessionDescription,
+) (webrtc.SessionDescription, error) {
+	return self.client.WebRtcManager().ExtenderCarrierExchanger(connect.Id(self.clientId)).ExchangeOffer(ctx, offer)
 }
 
 // Sends one listener-produced control frame to the resident client. A failed
@@ -5412,29 +5735,32 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 		select {
 		case <-forward.Done():
 			return false
-		case forward.send <- transferFrameBytes:
+		default:
+		}
+		switch forward.send.trySend(transferFrameBytes) {
+		case messageQueueSent:
 			messageOwned = false
 			outputAccepted = true
 			// Refused offers must not renew a full destination queue's idle
 			// allowance. Only an accepted payload is forward activity.
 			forward.UpdateActivity()
 			return true
-		default:
+		case messageQueueClosed:
+			return false
 		}
 
 		// Forwards are nonblocking in production. A test may let this owned
 		// sender worker wait for deterministic delivery over a zero-size buffer;
 		// that wait never propagates into the Client receive callback.
 		if 0 < self.exchange.settings.ForwardTimeout {
-			select {
-			case <-forward.Done():
-				return false
-			case forward.send <- transferFrameBytes:
+			switch forward.send.sendWait(transferFrameBytes, forward.Done(), nil, time.After(self.exchange.settings.ForwardTimeout)) {
+			case messageQueueSent:
 				messageOwned = false
 				outputAccepted = true
 				forward.UpdateActivity()
 				return true
-			case <-time.After(self.exchange.settings.ForwardTimeout):
+			case messageQueueCanceled, messageQueueClosed:
+				return false
 			}
 		}
 
@@ -5562,6 +5888,7 @@ func (self *Resident) addTransportWithEdge(
 		defer self.stateLock.Unlock()
 		self.transports[transport] = true
 	}()
+	self.kickObservedAddresses()
 
 	closeTransport = func() {
 		routeManager := self.client.RouteManager()
@@ -5573,6 +5900,7 @@ func (self *Resident) addTransportWithEdge(
 			defer self.stateLock.Unlock()
 			delete(self.transports, transport)
 		}()
+		self.kickObservedAddresses()
 		if move := self.move.Load(); move != nil {
 			move.notifyTransportClosed()
 		}
@@ -5707,9 +6035,12 @@ func (self *Resident) CancelIfIdle() bool {
 // between timer wakes must not round that deadline up by another whole TTL.
 // Activity can move the deadline after arming; rechecking on wake preserves
 // that activity's full allowance without changing accepted control teardown.
+//
+// The wait is on the exchange's timer sweep: retirement comes at the idle
+// deadline or at most one sweep tick after it, never before.
 func (self *Resident) runIdleWatcher() {
 	defer self.Cancel()
-	timer := time.NewTimer(self.exchange.settings.ExchangeResidentTtl)
+	timer := self.exchange.timerSweep.NewTimer(self.exchange.settings.ExchangeResidentTtl)
 	defer timer.Stop()
 	for {
 		if self.CancelIfIdle() {
@@ -5741,6 +6072,15 @@ func (self *Resident) IsDone() bool {
 
 func (self *Resident) Done() <-chan struct{} {
 	return self.ctx.Done()
+}
+
+// The exchange's timer sweep. A resident a test builds without an exchange
+// gives each of its timers a sweep of its own.
+func (self *Resident) timerSweep() *timersweep.Sweep {
+	if self.exchange == nil {
+		return nil
+	}
+	return self.exchange.timerSweep
 }
 
 func (self *Resident) Cancel() {

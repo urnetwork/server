@@ -30,7 +30,19 @@ func TestRegistryAssignmentKindUsesMeasuredTokens(t *testing.T) {
 		{"HOSTING-AND-DSL", []string{"business DSL and hosting"}, "other"},
 		{"ACME-CUSTOMERS", []string{"Hosting customers"}, "hosting"},
 		{"CORP-LAN", []string{"Head office"}, "other"},
-		{"SERVERS-NET", []string{"colocation servers"}, "other"},
+		// Colocation and datacentre names, measured inside eyeball origins
+		// on 2026-11-28 (registryHostingTokens).
+		{"SERVERS-NET", []string{"colocation servers"}, "hosting"},
+		{"NL-ISP-COLO3", nil, "hosting"},
+		{"BTNI-Data-Centre", nil, "hosting"},
+		{"RSAWEB", []string{"Network resources DATACENTRE1"}, "hosting"},
+		{"CUST-BLOCK", []string{"WHS DATA CENTER2"}, "hosting"},
+		{"DATA-CENTERS-EAST", nil, "hosting"},
+		// Whole words only, and both words in one value.
+		{"COLORADO-SPRINGS-RES", nil, "other"},
+		{"DATACOM-CENTRAL", nil, "other"},
+		{"DATA", []string{"CENTER of town"}, "other"},
+		{"COLO-FTTH-POOL", nil, "other"},
 		{"datacenter-1", nil, "hosting"},
 		{"CLOUD01", nil, "hosting"},
 		{"MOBILE-4G", nil, "access"},

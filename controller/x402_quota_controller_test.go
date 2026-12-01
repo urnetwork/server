@@ -95,7 +95,7 @@ func TestWriteX402QuotaRefusalQuotesAProMonth(t *testing.T) {
 		t.Fatal(err)
 	}
 	accepts, _ := body["accepts"].([]any)
-	if body["x402Version"] != float64(X402Version) || len(accepts) != 1 {
+	if body["x402Version"] != float64(X402VersionV1) || len(accepts) != 1 {
 		t.Fatalf("terms %v", body)
 	}
 	accept, _ := accepts[0].(map[string]any)

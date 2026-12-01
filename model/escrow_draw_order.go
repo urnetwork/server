@@ -15,18 +15,22 @@ import (
 
 // DESIGN.md 20.9's draw order (D-QUOTA-9) and its gate. One comparator, escrowDrawLess, orders
 // every draw of a payer's transfer balances and, reversed, every return: lexicographic on
-// (isCredit, end time, start time, balance id), false first, so a team_credit line pays only
-// after every other in-window balance of the payer has nothing available (E-a), and a
-// settlement that keeps bytes in this order returns the rest in reverse (E-b). isCredit is
-// grant_kind IS NOT DISTINCT FROM 'team_credit' in every loader. grant_kind is NULL on older
-// balances, and the equality spelling would read those as NULL, which an ascending ORDER BY
-// sorts after the line, so that spelling is banned in this package
-// (TestDrawOrderSitesShareOneOrder).
+// (isCredit, fundsFirst, end time, start time, balance id), isCredit false first and fundsFirst
+// true first, so a team_credit line pays only after every other in-window balance of the payer
+// has nothing available (E-a), and a settlement that keeps bytes in this order returns the rest
+// in reverse (E-b). fundsFirst is main's funding order (transfer_balance_funding_order.go): a
+// payer's paid Pro grants fund before its other grants. A team_credit line is never one, so the
+// line still comes last. isCredit is grant_kind IS NOT DISTINCT FROM 'team_credit' in every
+// loader. grant_kind is NULL on older balances, and the equality spelling would read those as
+// NULL, which an ascending ORDER BY sorts after the line, so that spelling is banned in this
+// package (TestDrawOrderSitesShareOneOrder).
 //
 // The sites switch to the comparator on sidecar.yml's escrow_draw_order gate (§19.11, D-OPS-10),
-// which EscrowDrawOrderEnabled reads. Off, every query is today's byte for byte, no loader
-// selects the flag, isCredit stays false on every balance, and the comparator orders exactly
-// as today's sorts by end time, start time and balance id did, so main is unchanged. The gate
+// which EscrowDrawOrderEnabled reads. Off, every query is main's byte for byte, no loader
+// selects the credit flag, isCredit stays false on every balance, and the comparator orders
+// exactly as main's funding order (compareTransferBalanceFunding) does, so main is unchanged.
+// On, each funding phase reads its pages flag first, and a funding page orders the flag after
+// fundsFirst, which no team_credit line has, so both give the comparator's order. The gate
 // is false in a binary that does not link MG6, whose index the keyset pages need
 // (QUOTA-M4-02). Once on, it never turns off while a team_credit balance is in window, or E-a
 // fails: a file that says off then reads as on, and the refusal alarms through
@@ -47,36 +51,45 @@ const escrowDrawCreditSql = `(grant_kind IS NOT DISTINCT FROM 'team_credit')`
 
 // A balance's place in draw order.
 type escrowDrawKey struct {
-	isCredit  bool
-	endTime   time.Time
-	startTime time.Time
-	balanceId server.Id
+	isCredit   bool
+	fundsFirst bool
+	endTime    time.Time
+	startTime  time.Time
+	balanceId  server.Id
 }
 
 func (self *escrowTransferBalance) drawKey() escrowDrawKey {
 	return escrowDrawKey{
-		isCredit:  self.isCredit,
-		endTime:   self.endTime,
-		startTime: self.startTime,
-		balanceId: self.balanceId,
+		isCredit:   self.isCredit,
+		fundsFirst: self.fundsFirst,
+		endTime:    self.endTime,
+		startTime:  self.startTime,
+		balanceId:  self.balanceId,
 	}
 }
 
 func (self *DrawOrderBalance) drawKey() escrowDrawKey {
 	return escrowDrawKey{
-		isCredit:  self.Credit,
-		endTime:   self.EndTime,
-		startTime: self.StartTime,
-		balanceId: self.BalanceId,
+		isCredit:   self.Credit,
+		fundsFirst: self.FundsFirst,
+		endTime:    self.EndTime,
+		startTime:  self.StartTime,
+		balanceId:  self.BalanceId,
 	}
 }
 
 // The one order of a payer's balances as a comparison: false before true on isCredit, then
-// earlier end time, earlier start time and lower balance id, byte by byte, as PostgreSQL
-// orders uuids.
+// true before false on fundsFirst (main's funding order), then earlier end time, earlier start
+// time and lower balance id, byte by byte, as PostgreSQL orders uuids.
 func compareEscrowDrawKeys(a escrowDrawKey, b escrowDrawKey) int {
 	if a.isCredit != b.isCredit {
 		if !a.isCredit {
+			return -1
+		}
+		return 1
+	}
+	if a.fundsFirst != b.fundsFirst {
+		if a.fundsFirst {
 			return -1
 		}
 		return 1
@@ -102,9 +115,9 @@ func escrowDrawCompare(a *escrowTransferBalance, b *escrowTransferBalance) int {
 }
 
 // The escrow loaders' read of a payer's in-window active balances with the flag, the gate-on
-// shape of escrowTransferBalanceSql. Its scans read the flag last.
+// shape of escrowTransferBalanceSql: its columns and then the flag, which its scans read last.
 const escrowTransferBalanceDrawOrderSql = `
-	SELECT balance_id, paid, balance_byte_count, start_time, end_time, ` + escrowDrawCreditSql + `
+	SELECT balance_id, paid, balance_byte_count, start_time, end_time, ` + transferBalanceFundsFirstSql + ` AS funds_first, ` + escrowDrawCreditSql + ` AS is_credit
 	FROM transfer_balance
 	WHERE network_id = $1 AND active AND start_time <= $2 AND $2 < end_time
 `
@@ -130,14 +143,34 @@ func (self escrowBalanceRead) sql() string {
 	return escrowTransferBalanceSql
 }
 
-// Scans one row of sql() into balance.
+// Scans one row of sql(), or of fundingPageSql(), into balance.
 func (self escrowBalanceRead) scan(rows pgx.Rows, balance *escrowTransferBalance) error {
 	if self.drawOrder {
 		return rows.Scan(&balance.balanceId, &balance.paid, &balance.balanceByteCount,
-			&balance.startTime, &balance.endTime, &balance.isCredit)
+			&balance.startTime, &balance.endTime, &balance.fundsFirst, &balance.isCredit)
 	}
 	return rows.Scan(&balance.balanceId, &balance.paid, &balance.balanceByteCount,
-		&balance.startTime, &balance.endTime)
+		&balance.startTime, &balance.endTime, &balance.fundsFirst)
+}
+
+// The first `limit` of the payer's ($1) current ($2) grants in the comparator's order, in one
+// statement, for reads inside a contract transaction: main's transferBalanceFundingPageSql with
+// the gate off; on, the same two funding phases, the later one read flag first, and the page
+// ordered by fundsFirst, then the flag (a funds-first grant is never a team_credit line).
+func (self escrowBalanceRead) fundingPageSql(limit string) string {
+	if !self.drawOrder {
+		return transferBalanceFundingPageSql(limit)
+	}
+	return `
+	SELECT balance_id, paid, balance_byte_count, start_time, end_time, funds_first, is_credit
+	FROM (
+		(` + escrowTransferBalanceDrawOrderSql + transferBalanceFundsFirstPhaseSql + ` AND EXISTS (` + transferBalanceHoldsFundsFirstSql + `)
+			ORDER BY end_time, start_time, balance_id LIMIT ` + limit + `)
+		UNION ALL
+		(` + escrowTransferBalanceDrawOrderSql + transferBalanceFundsLaterPhaseSql + escrowDrawOrderBySql + ` LIMIT ` + limit + `)
+	) AS funding
+	ORDER BY funds_first DESC, is_credit, end_time, start_time, balance_id
+	LIMIT ` + limit
 }
 
 // The order of a payer's escrow balances in a keyset page with the gate on, flag first, as MG6's
@@ -147,10 +180,11 @@ const escrowDrawOrderBySql = ` ORDER BY ` + escrowDrawCreditSql + `,end_time,sta
 
 // One keyset page of a payer's in-window active balances, as the Redis admission census and its
 // exhaustion proof read them: the proof says it reads "as the census's keyset pages read them",
-// so both build their pages here. Off, today's text, by end time, start time and balance id; on,
-// flag first, with the cursor comparing all four keys. A nil cursor reads the first page.
-func (self escrowBalanceRead) censusPage(payerNetworkId server.Id, now time.Time, cursor *escrowTransferBalance, count int) (string, []any) {
-	sql := self.sql()
+// so both build their pages here, within one funding phase (transferBalanceFundingPhases; ""
+// reads every grant). Off, main's text, by end time, start time and balance id; on, flag first,
+// with the cursor comparing all four keys. A nil cursor reads the first page.
+func (self escrowBalanceRead) censusPage(payerNetworkId server.Id, now time.Time, phase string, cursor *escrowTransferBalance, count int) (string, []any) {
+	sql := self.sql() + phase
 	args := []any{payerNetworkId, now}
 	if self.drawOrder {
 		if cursor == nil {
@@ -172,9 +206,9 @@ func (self escrowBalanceRead) censusPage(payerNetworkId server.Id, now time.Time
 	return sql, args
 }
 
-// settlementEscrowReadSql in draw order: the flag, end time, start time and balance id, so
-// contractSettlementSweepPayouts keeps bytes on the line last and returns the rest to it
-// first (E-b).
+// settlementEscrowReadSql in draw order: the flag, main's funds-first flag, end time, start time
+// and balance id, so contractSettlementSweepPayouts keeps bytes on the line last and returns the
+// rest to it first (E-b).
 const settlementEscrowDrawOrderReadSql = `
     SELECT
         selected_escrow.balance_id,
@@ -190,12 +224,13 @@ const settlementEscrowDrawOrderReadSql = `
     ) AS selected_escrow
     CROSS JOIN LATERAL (
         SELECT start_balance_byte_count, net_revenue_nano_cents, end_time, start_time,
-            ` + escrowDrawCreditSql + ` AS is_credit
+            ` + escrowDrawCreditSql + ` AS is_credit,
+            ` + transferBalanceFundsFirstSql + ` AS funds_first
         FROM transfer_balance
         WHERE balance_id = selected_escrow.balance_id
         OFFSET 0
     ) AS selected_balance
-    ORDER BY selected_balance.is_credit, selected_balance.end_time, selected_balance.start_time, selected_escrow.balance_id
+    ORDER BY selected_balance.is_credit, selected_balance.funds_first DESC, selected_balance.end_time, selected_balance.start_time, selected_escrow.balance_id
 `
 
 // The settlement read the gate gives now.

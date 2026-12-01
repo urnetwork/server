@@ -170,10 +170,13 @@ var routeAccessNetworkTables = []string{
 	"st_fleet_binding_signature",
 	"test_balance_drain",
 	"stripe_customer",
+	"gamma_account",
 	// sign-in session revocation (session/REVOKE.md): a served revoke
 	// prepares an operation row and queues the network's index review
 	"network_session_operation",
 	"network_session_index_outbox",
+	// a served drift test allocation (lag.dev/DRIFTTEST.md P2)
+	"lag_drift_test",
 }
 
 var routeAccessUserTables = []string{
@@ -282,6 +285,10 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"GET /network/client-data-caps":           {path: "/network/client-data-caps?limit=100"},
 		"GET /network/embed":                      {path: "/network/embed"},
 		"POST /network/client-acl-group":          {path: "/network/client-acl-group", body: map[string]any{"client_id": victimClientId, "acl_group": "default"}},
+		"POST /lag/drift-test":                    {path: "/lag/drift-test", body: map[string]any{"client_ip": "198.51.100.42"}},
+		"GET /lag/drift-test":                     {path: "/lag/drift-test?drift_test_id=" + server.NewId().String()},
+		"GET /pay/gamma/settings":                 {path: "/pay/gamma/settings"},
+		"POST /pay/gamma/settings":                {path: "/pay/gamma/settings", body: map[string]any{"auto_renew": false, "auto_topup": false}},
 		"GET /wallet/balance":                     {path: "/wallet/balance"},
 		"POST /wallet/circle-init":                {path: "/wallet/circle-init"},
 		"POST /wallet/circle-transfer-out":        {path: "/wallet/circle-transfer-out", body: map[string]any{"to_address": "attacker", "amount_usdc_nano_cents": 1, "terms": true}},
@@ -301,6 +308,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /sn/wallet/network-consent":         {path: "/sn/wallet/network-consent", body: map[string]any{"coldkey_ss58": "attacker"}},
 		"POST /sn/wallet/hotkey-consent":          {path: "/sn/wallet/hotkey-consent", body: map[string]any{"coldkey_ss58": "attacker"}},
 		"POST /sn/wallet/hotkey-delegation":       {path: "/sn/wallet/hotkey-delegation", body: map[string]any{"coldkey_ss58": "attacker"}},
+		"POST /sn/wallet/disconnect-code":         {path: "/sn/wallet/disconnect-code", body: map[string]any{}},
+		"POST /sn/wallet/disconnect":              {path: "/sn/wallet/disconnect", body: map[string]any{"code": "000000"}},
 		"GET /sn/fleet/claim":                     {path: "/sn/fleet/claim"},
 		"POST /sn/fleet/authorization":            {path: "/sn/fleet/authorization", body: map[string]any{"message": "attacker", "signature": "00"}},
 		"POST /sn/fleet/hotkey-signatures":        {path: "/sn/fleet/hotkey-signatures", body: map[string]any{"signatures": []any{}}},
@@ -351,9 +360,13 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/dns/custom-host-add":    {path: "/network/dns/custom-host-add", body: map[string]any{"host": "www.attacker.example", "owner": "www"}},
 		"POST /network/dns/custom-host-remove": {path: "/network/dns/custom-host-remove", body: map[string]any{"host": "www.attacker.example"}},
 		// the network's direct MX (§15.15) and a recheck of its send halts (§14.8)
-		"POST /mail/direct-mx":   {path: "/mail/direct-mx", body: map[string]any{"receivers": []any{map[string]any{"receiver_sidecar_id": server.NewId(), "address": "192.0.2.1"}}}},
-		"DELETE /mail/direct-mx": {path: "/mail/direct-mx"},
-		"POST /smtp/appeal":      {path: "/smtp/appeal", body: map[string]any{"halt_id": server.NewId()}},
+		"POST /mail/direct-mx":            {path: "/mail/direct-mx", body: map[string]any{"receivers": []any{map[string]any{"receiver_sidecar_id": server.NewId(), "address": "192.0.2.1"}}}},
+		"DELETE /mail/direct-mx":          {path: "/mail/direct-mx"},
+		"POST /smtp/appeal":               {path: "/smtp/appeal", body: map[string]any{"halt_id": server.NewId()}},
+		"GET /auth/email-change":          {path: "/auth/email-change"},
+		"POST /auth/email-change":         {path: "/auth/email-change", body: map[string]any{"new_email": "attacker@example.com"}},
+		"POST /auth/email-change/confirm": {path: "/auth/email-change/confirm", body: map[string]any{"current_code": "000000", "new_code": "000000"}},
+		"POST /auth/email-change/cancel":  {path: "/auth/email-change/cancel", body: map[string]any{}},
 		// app admin
 		"POST /auth/network-delete":               {path: "/auth/network-delete"},
 		"POST /auth/code-create":                  {path: "/auth/code-create", body: map[string]any{"uses": 1, "duration_minutes": 60}},

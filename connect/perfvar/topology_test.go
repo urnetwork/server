@@ -186,6 +186,7 @@ type fullTunPath struct {
 	carrierMeasurementEnd             *perfvarCarrierBoundary
 	activePackFailureFloor            *perfvarPackFailureCounts
 	allowProviderDatagramPackFailures bool
+	allowDeviceNativeAckPressure      bool
 	carrierFencePackets               int
 	readinessAppFence                 atomic.Bool
 	readinessObservation              fullTunRouteReadinessObservation
@@ -201,6 +202,7 @@ type fullTunPath struct {
 	downloadCompletionPhaseForTest      func(fullTunDownloadCompletionEvent)
 	beforeDownloadCompletionForTest     func(context.Context) error
 	beforeDownloadCompletionReadForTest func(context.Context) error
+	joinDownloadCompletionBeforeClose   bool
 	readinessProbePayloadForTest        []byte
 	beforeReadinessClientWriteForTest   func()
 	readinessClientConnectionForTest    func(net.Conn)
@@ -802,14 +804,15 @@ func (self *fullTunPath) activePackFailureFloorSnapshot() (
 	*perfvarPackFailureCounts,
 	bool,
 	bool,
+	bool,
 ) {
 	self.measurementLock.Lock()
 	defer self.measurementLock.Unlock()
 	if self.activePackFailureFloor == nil {
-		return nil, false, self.allowProviderDatagramPackFailures
+		return nil, false, self.allowProviderDatagramPackFailures, self.allowDeviceNativeAckPressure
 	}
 	packFailureFloor := *self.activePackFailureFloor
-	return &packFailureFloor, true, self.allowProviderDatagramPackFailures
+	return &packFailureFloor, true, self.allowProviderDatagramPackFailures, self.allowDeviceNativeAckPressure
 }
 
 // A successful boundary accounts every failure through that exact carrier
@@ -838,6 +841,16 @@ func (self *fullTunPath) setAllowProviderDatagramPackFailures(allow bool) bool {
 	defer self.measurementLock.Unlock()
 	previous := self.allowProviderDatagramPackFailures
 	self.allowProviderDatagramPackFailures = allow
+	return previous
+}
+
+// Only the native duplicate-ACK diagnostic accepts proven ready-only
+// pure ACK refusals and detached ACK retries superseded before serialization.
+func (self *fullTunPath) setAllowDeviceNativeAckPressure(allow bool) bool {
+	self.measurementLock.Lock()
+	defer self.measurementLock.Unlock()
+	previous := self.allowDeviceNativeAckPressure
+	self.allowDeviceNativeAckPressure = allow
 	return previous
 }
 
@@ -3202,6 +3215,65 @@ func (self *fixedMultiHopApiGenerator) NextDestinationsWithIpFamilyContext(
 	return self.NextDestinationsWithIpFamily(count, excludeDestinations, rankMode, ipFamily)
 }
 
+// Capability-aware window discovery retains the same fixed path and legacy
+// family evidence; the fixture makes no selector-mode platform request.
+func (self *fixedMultiHopApiGenerator) NextDestinationsWithCapabilities(
+	count int,
+	excludeDestinations []clientconnect.MultiHopId,
+	rankMode string,
+	ipFamily clientconnect.IpFamilyFilter,
+	providerSelect clientconnect.FindProvidersSelect,
+) (map[clientconnect.MultiHopId]clientconnect.DestinationStats, bool, error) {
+	_ = providerSelect
+	destinations, err := self.NextDestinationsWithIpFamily(count, excludeDestinations, rankMode, ipFamily)
+	return destinations, false, err
+}
+
+// Cooperative demand discovery observes caller cancellation before fixed enumeration.
+func (self *fixedMultiHopApiGenerator) NextDestinationsWithCapabilitiesContext(
+	ctx context.Context,
+	count int,
+	excludeDestinations []clientconnect.MultiHopId,
+	rankMode string,
+	ipFamily clientconnect.IpFamilyFilter,
+	providerSelect clientconnect.FindProvidersSelect,
+) (map[clientconnect.MultiHopId]clientconnect.DestinationStats, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	return self.NextDestinationsWithCapabilities(count, excludeDestinations, rankMode, ipFamily, providerSelect)
+}
+
+// A sticky lookup may redial only this topology's provider through its full path.
+func (self *fixedMultiHopApiGenerator) NextDestinationsForClientId(
+	clientId clientconnect.Id,
+	excludeDestinations []clientconnect.MultiHopId,
+	rankMode string,
+) (map[clientconnect.MultiHopId]clientconnect.DestinationStats, error) {
+	_, destinationId := self.destination.SplitTail()
+	if clientId != destinationId {
+		return map[clientconnect.MultiHopId]clientconnect.DestinationStats{}, nil
+	}
+	return self.NextDestinations(1, excludeDestinations, rankMode)
+}
+
+// Named capability lookup cannot fall through to the embedded direct-provider API.
+func (self *fixedMultiHopApiGenerator) NextDestinationsForClientIdWithCapabilities(
+	clientId clientconnect.Id,
+	excludeDestinations []clientconnect.MultiHopId,
+	rankMode string,
+	providerSelect clientconnect.FindProvidersSelect,
+) (map[clientconnect.MultiHopId]clientconnect.DestinationStats, bool, error) {
+	_ = providerSelect
+	destinations, err := self.NextDestinationsForClientId(clientId, excludeDestinations, rankMode)
+	return destinations, false, err
+}
+
+// Fixed enumeration has no platform selector answer or capability labels to advertise.
+func (self *fixedMultiHopApiGenerator) SelectorMode() (bool, bool) {
+	return false, false
+}
+
 // One explicit path uses the same single quality window as a fixed provider.
 func (self *fixedMultiHopApiGenerator) FixedDestinationSize() (int, bool) {
 	return 1, true
@@ -3298,7 +3370,6 @@ func fullTunPlatformSettings(
 		settings.ReadTimeout = max(settings.ReadTimeout, allowance)
 		settings.InactiveDrainTimeout = max(settings.InactiveDrainTimeout, allowance)
 	}
-	settings.QuicTlsConfig.InsecureSkipVerify = true
 	settings.H3Port = h3Port
 	settings.DnsPort = 0
 	settings.H3PacketConnFactory = func(ctx context.Context) (net.PacketConn, error) {
@@ -3951,6 +4022,14 @@ func tryNewFullTunPathWithTopologyHooks(
 	if err := afterStage(fullTunConstructionStageProviderClient); err != nil {
 		return nil, err
 	}
+	providerH3Roots, err := environment.platformTrust[environment.providerEdgeName].h3Roots(platformMode)
+	if err != nil {
+		return nil, fmt.Errorf("load full-TUN provider H3 roots: %w", err)
+	}
+	deviceH3Roots, err := environment.platformTrust[environment.deviceEdgeName].h3Roots(platformMode)
+	if err != nil {
+		return nil, fmt.Errorf("load full-TUN device H3 roots: %w", err)
+	}
 	providerPlatformBudget := newFullTunEndpointPlatformBudget()
 	providerPlatformSettings := fullTunPlatformSettings(
 		environment.providerH3Port,
@@ -3959,6 +4038,7 @@ func tryNewFullTunPathWithTopologyHooks(
 		path.providerPlatformReceiveStats,
 		providerPlatformBudget,
 	)
+	providerPlatformSettings.QuicTlsConfig.RootCAs = providerH3Roots
 	providerPlatformSettings.H3DatagramStats = path.providerH3DatagramStats
 	path.providerProgressTrace.configurePlatform(providerPlatformSettings)
 	if hooks != nil && hooks.configureProviderPlatformSettings != nil {
@@ -4130,6 +4210,7 @@ func tryNewFullTunPathWithTopologyHooks(
 			path.devicePlatformReceiveStats,
 			devicePlatformBudget,
 		)
+		settings.QuicTlsConfig.RootCAs = deviceH3Roots
 		settings.H3DatagramStats = path.deviceH3DatagramStats
 		path.deviceProgressTrace.configurePlatform(settings)
 		if hooks != nil && hooks.configureDevicePlatformSettings != nil {
@@ -5402,15 +5483,14 @@ func (self *fullTunPath) joinSourcePackCarrierBoundary(
 }
 
 // A measured interval rejects terminal failures newer than its exact
-// workload-local start unless the exact native input owner proves successful
-// final admission after an enqueue refusal, or the provider's enclosing TCP
-// state retains the exact bytes or can regenerate the control packet.
-// Setup candidate failures remain before the floor; UDP outside an explicitly
-// lossy probe, public callbacks, and unclassified failures remain fatal.
+// workload-local start. Exact native admission recovery, fixture-scoped ACK
+// pressure and retry supersession, and provider TCP recovery each have a
+// separate receipt. Setup candidate failures remain before the floor, and
+// provider UDP loss requires an explicitly lossy probe scope.
 func (self *fullTunPath) validateMeasuredPackFailures(
 	carrierEnd perfvarCarrierBoundary,
 ) error {
-	packFailureFloor, active, allowProviderDatagramFailures :=
+	packFailureFloor, active, allowProviderDatagramFailures, allowNativeAckPressure :=
 		self.activePackFailureFloorSnapshot()
 	if !active {
 		return nil
@@ -5418,6 +5498,8 @@ func (self *fullTunPath) validateMeasuredPackFailures(
 	packFailures := carrierEnd.packFailures
 	if packFailures.deviceFailureCount < packFailureFloor.deviceFailureCount ||
 		packFailures.deviceRecoveredAdmissionFailureCount < packFailureFloor.deviceRecoveredAdmissionFailureCount ||
+		packFailures.deviceNativeReadyPureAckRefusalCount < packFailureFloor.deviceNativeReadyPureAckRefusalCount ||
+		packFailures.deviceNativeAckRetrySupersededCount < packFailureFloor.deviceNativeAckRetrySupersededCount ||
 		packFailures.providerFailureCount < packFailureFloor.providerFailureCount ||
 		packFailures.providerRecoverableFailureCount <
 			packFailureFloor.providerRecoverableFailureCount ||
@@ -5435,10 +5517,21 @@ func (self *fullTunPath) validateMeasuredPackFailures(
 		packFailureFloor.deviceFailureCount
 	deviceRecoveredAdmissionFailureCount := packFailures.deviceRecoveredAdmissionFailureCount -
 		packFailureFloor.deviceRecoveredAdmissionFailureCount
+	deviceNativeReadyPureAckRefusalCount := packFailures.deviceNativeReadyPureAckRefusalCount -
+		packFailureFloor.deviceNativeReadyPureAckRefusalCount
+	deviceNativeAckRetrySupersededCount := packFailures.deviceNativeAckRetrySupersededCount -
+		packFailureFloor.deviceNativeAckRetrySupersededCount
 	if deviceRecoveredAdmissionFailureCount > deviceFailureCount {
 		return fmt.Errorf("device recovered admission failures exceeded all failures: start=%+v end=%+v", *packFailureFloor, packFailures)
 	}
 	deviceUnrecoveredFailureCount := deviceFailureCount - deviceRecoveredAdmissionFailureCount
+	if deviceNativeReadyPureAckRefusalCount > deviceUnrecoveredFailureCount ||
+		deviceNativeAckRetrySupersededCount > deviceUnrecoveredFailureCount-deviceNativeReadyPureAckRefusalCount {
+		return fmt.Errorf("device admission and ACK outcomes exceeded raw failures: start=%+v end=%+v", *packFailureFloor, packFailures)
+	}
+	if allowNativeAckPressure {
+		deviceUnrecoveredFailureCount -= deviceNativeReadyPureAckRefusalCount + deviceNativeAckRetrySupersededCount
+	}
 	providerFailureCount := packFailures.providerFailureCount -
 		packFailureFloor.providerFailureCount
 	providerRecoverableFailureCount :=
@@ -5475,6 +5568,11 @@ func (self *fullTunPath) validateMeasuredPackFailures(
 	providerUnrecoverableFailureCount :=
 		providerFailureCount - providerAllowedFailureCount
 	if deviceUnrecoveredFailureCount == 0 && providerUnrecoverableFailureCount == 0 {
+		if allowNativeAckPressure && self.t != nil {
+			self.t.Logf("[perfvar] measured Pack accounting raw-device=%d recovered-admission=%d native-ready-pure-ack-refusals=%d native-ack-retry-superseded=%d admitted-or-unknown-device-failures=%d raw-provider=%d provider-unrecoverable=%d start=%+v end=%+v",
+				deviceFailureCount, deviceRecoveredAdmissionFailureCount, deviceNativeReadyPureAckRefusalCount, deviceNativeAckRetrySupersededCount,
+				deviceUnrecoveredFailureCount, providerFailureCount, providerUnrecoverableFailureCount, *packFailureFloor, packFailures)
+		}
 		if !self.advanceActivePackFailureFloor(*packFailureFloor, packFailures) {
 			return fmt.Errorf(
 				"Pack failure floor changed while validating: start=%+v end=%+v",
@@ -5493,11 +5591,14 @@ func (self *fullTunPath) validateMeasuredPackFailures(
 		providerFailureSamples = self.providerPackSends.workloadFailureSnapshot()
 	}
 	return fmt.Errorf(
-		"measured Pack terminal failures device=%d provider=%d device-recovered-admission=%d device-unrecovered=%d provider-recoverable=%d provider-datagram=%d provider-overlap=%d allow-provider-datagram=%t provider-unrecoverable=%d start=%+v end=%+v lifetime-device-samples=%+v lifetime-provider-samples=%+v",
+		"measured Pack terminal failures device=%d provider=%d device-recovered-admission=%d device-unrecovered=%d native-ready-pure-ack-refusals=%d native-ack-retry-superseded=%d allow-native-ack-pressure=%t provider-recoverable=%d provider-datagram=%d provider-overlap=%d allow-provider-datagram=%t provider-unrecoverable=%d start=%+v end=%+v lifetime-device-samples=%+v lifetime-provider-samples=%+v",
 		deviceFailureCount,
 		providerFailureCount,
 		deviceRecoveredAdmissionFailureCount,
 		deviceUnrecoveredFailureCount,
+		deviceNativeReadyPureAckRefusalCount,
+		deviceNativeAckRetrySupersededCount,
+		allowNativeAckPressure,
 		providerRecoverableFailureCount,
 		providerDatagramFailureCount,
 		providerRecoverableDatagramFailureCount,
@@ -7236,12 +7337,7 @@ func measureFullTunDownloadWithWarmupAndStartHook(
 					return err
 				}
 			}
-			ack := make([]byte, 1)
-			readCount, readErr := io.ReadFull(connection, ack)
-			path.observeDownloadCompletionForTest(fullTunDownloadCompletionEvent{
-				Phase: "server-read", Count: int64(readCount), Value: ack[0], Err: readErr,
-			})
-			return readErr
+			return path.readDownloadCompletion(ctx, connection, deadline)
 		},
 		path.workloadFlowServerSettingsForTest,
 	)

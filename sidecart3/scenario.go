@@ -2,7 +2,7 @@ package sidecart3
 
 // §22.7's scenarios on T3 (TEST-M2-11; D-TEST-5): sidecartest's runner on a T3 Net, its stores captured whole
 // (CaptureStores, CC3), the keys written through its host given to the schema guard, and §7.4's route allowlist taken from
-// server's own route table, the routes api.Routes and oauth.Routes serve with no strict_exp refusal, so the T2 list
+// server's own route table, the routes api.Routes serves, oauth's among them, with no strict_exp refusal, so the T2 list
 // the fake api holds a scenario to and the one server enforces are the same list, or a run shows where they part.
 // What the runner checks is sidecartest's (scenario.go); this adds T3's stores and table and no mechanism.
 
@@ -17,7 +17,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/api"
-	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 )
 
@@ -30,7 +29,7 @@ type t3SidecarRoute struct {
 // server's allowlist, read once from its route tables.
 var t3SidecarRoutes = sync.OnceValue(func() []*t3SidecarRoute {
 	routes := []*t3SidecarRoute{}
-	for _, route := range slices.Concat(api.Routes(), oauth.Routes()) {
+	for _, route := range api.Routes() {
 		if route.RefusesStrictExpCredentials() {
 			continue
 		}

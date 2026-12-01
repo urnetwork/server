@@ -56,6 +56,9 @@ func runCompetitionDistributedCoordinator(ctx context.Context, settings *Setting
 		if baseline != nil {
 			break
 		}
+		if settings.securityToolchainException != nil {
+			return errors.New("security toolchain exception requires the existing baseline; it cannot prepare a replacement")
+		}
 		if _, err := bootstrap.claimWithPreparedRoundBaseline(ctx, hostCheck); err != nil && !errors.Is(err, ErrAutomationHeld) {
 			return err
 		}
@@ -67,6 +70,16 @@ func runCompetitionDistributedCoordinator(ctx context.Context, settings *Setting
 			return ctx.Err()
 		case <-time.After(settings.distributedCoordinator.Config.Settings.PollInterval):
 		}
+	}
+	round, err := store.GetRound(ctx, settings, store.roundId)
+	if err != nil {
+		return err
+	}
+	if err := validateCompetitionSecurityToolchainScope(settings, round, baseline); err != nil {
+		return err
+	}
+	if err := store.PostgresStore.recordCompetitionSecurityToolchainException(ctx, settings, round, baseline); err != nil {
+		return err
 	}
 	if err := qualifyCompetitionDistributedHosts(ctx, settings, store, baseline); err != nil {
 		return err
@@ -83,6 +96,7 @@ func runCompetitionDistributedCoordinator(ctx context.Context, settings *Setting
 	}
 	children := []executorChild{}
 	for _, host := range settings.DistributedEvaluationPolicy.Hosts {
+		host = competitionExecutorControlHost(settings, host)
 		childSettings := *settings
 		childSettings.executorHostId, childSettings.executorSlotId = host.HostId, host.SlotId
 		childSettings.roundBaselinePreparation, childSettings.distributedPreparationOnly = nil, false
@@ -131,9 +145,9 @@ func validateCompetitionDistributedBaselineHost(settings *Settings, check HostSe
 	return errors.New("baseline producer has no frozen local physical host")
 }
 
-// A failed preflight or acknowledgement cannot permanently strand an expired
-// remote run. Only already-owned, deadline-expired work can bypass host health;
-// fresh FIFO work still requires the genuine agent self-check.
+// A separately provisioned native witness can recover already-started custody
+// before fresh preflight. Historical roles retain deadline-only cleanup, and
+// every fresh FIFO clock still requires the complete genuine host admission.
 func runCompetitionExecutorWorker(ctx context.Context, worker *Worker, evaluator *competitionAgentEvaluator) error {
 	integrityRejected := false
 	for {
@@ -141,10 +155,42 @@ func runCompetitionExecutorWorker(ctx context.Context, worker *Worker, evaluator
 		if finished {
 			return nil
 		}
-		if err == nil && !integrityRejected {
-			err = worker.Run(ctx)
-			if err == nil {
-				return nil
+		// A grading pause is an idle worker state, not a reason to skip the
+		// preflight and heartbeat owner on a held coordinator restart.
+		if (err == nil || errors.Is(err, ErrAutomationHeld)) && !integrityRejected {
+			bridged, bridgeErr := worker.reconcileExpiredControl(ctx, evaluator)
+			if bridged {
+				if bridgeErr == nil {
+					continue
+				}
+				err = bridgeErr
+			} else if bridgeErr != nil {
+				err = bridgeErr
+			}
+			if bridged || bridgeErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(worker.settings.distributedCoordinator.Config.Settings.PollInterval):
+				}
+				continue
+			}
+			occupied, attachErr := worker.attachExisting(ctx, evaluator)
+			if occupied {
+				if attachErr == nil {
+					continue
+				}
+				err = attachErr
+			} else if attachErr != nil {
+				err = attachErr
+			} else {
+				err = worker.Run(ctx)
+				if err == nil {
+					return nil
+				}
 			}
 		}
 		if ctx.Err() != nil {
@@ -154,20 +200,22 @@ func runCompetitionExecutorWorker(ctx context.Context, worker *Worker, evaluator
 			integrityRejected = true
 		}
 		competitionExecutorTransportFailures.WithLabelValues(evaluator.host.HostId).Inc()
-		expiredSettings := *worker.settings
-		expiredSettings.executorReconcileExpiredOnly = true
-		job, claimErr := worker.store.Claim(ctx, &expiredSettings, worker.workerId, worker.workerImageDigest)
-		if claimErr == nil && job != nil {
-			if job.ExecutionDeadline == nil || server.NowUtc().Before(*job.ExecutionDeadline) {
-				return errors.New("executor expired-only claim returned unexpired work")
+		if !competitionExistingControlEnabled(worker.settings) {
+			expiredSettings := *worker.settings
+			expiredSettings.executorReconcileExpiredOnly = true
+			job, claimErr := worker.store.Claim(ctx, &expiredSettings, worker.workerId, worker.workerImageDigest)
+			if claimErr == nil && job != nil {
+				if job.ExecutionDeadline == nil || server.NowUtc().Before(*job.ExecutionDeadline) {
+					return errors.New("executor expired-only claim returned unexpired work")
+				}
+				evaluator.cancelExpiredRun(worker.settings, job, competitionagent.RunId(job.JobId.String(), job.EvaluationCycle, job.AttemptCount))
+				outcome := EvaluationOutcome{Error: terminalInfrastructureError("evaluation_time_budget_exhausted", "submission exhausted its total evaluation time budget")}
+				lease := time.Time{}
+				if job.LeaseExpiresAt != nil {
+					lease = *job.LeaseExpiresAt
+				}
+				_, _ = worker.completeWithRetry(withCompetitionJobAuthority(ctx, job), job, lease, outcome)
 			}
-			evaluator.cancelExpiredRun(worker.settings, job, competitionagent.RunId(job.JobId.String(), job.EvaluationCycle, job.AttemptCount))
-			outcome := EvaluationOutcome{Error: terminalInfrastructureError("evaluation_time_budget_exhausted", "submission exhausted its total evaluation time budget")}
-			lease := time.Time{}
-			if job.LeaseExpiresAt != nil {
-				lease = *job.LeaseExpiresAt
-			}
-			_, _ = worker.completeWithRetry(withCompetitionJobAuthority(ctx, job), job, lease, outcome)
 		}
 		select {
 		case <-ctx.Done():

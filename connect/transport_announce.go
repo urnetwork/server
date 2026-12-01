@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	// "fmt"
 	"math"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"net/netip"
 	"runtime"
 	"sync"
@@ -20,6 +20,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/internal/timersweep"
 	"github.com/urnetwork/server/model"
 )
 
@@ -103,6 +104,11 @@ func DefaultConnectionAnnounceSettings() *ConnectionAnnounceSettings {
 		// NewConnectHandler (must equal the heartbeat refresh ttl or
 		// disconnect detection is delayed); this default is a placeholder.
 		PeerRegisterTtl: 300 * time.Second,
+		// a client admitted after its announce: looked for from 100 ms,
+		// doubling to 2 s, for up to 30 s (registerWhenResident)
+		PeerRegisterResidentPollTimeout:    100 * time.Millisecond,
+		PeerRegisterResidentPollMaxTimeout: 2 * time.Second,
+		PeerRegisterResidentWait:           30 * time.Second,
 		// overridden in NewConnectHandler from ExchangeSettings.EnableNetworkPeers
 		// (the single source of truth); this default is only the pre-wiring value.
 		EnableNetworkPeers:       false,
@@ -118,6 +124,8 @@ func DefaultConnectionAnnounceSettings() *ConnectionAnnounceSettings {
 		// aligned with the `bytesPerSecondCutoff` used by provider ranking
 		SyntheticSpeedBytesPerSecond: 4 * model.Mib,
 		SyntheticSpeedTimeout:        60 * time.Second,
+
+		Batch: *DefaultConnectionAnnounceBatchSettings(),
 	}
 }
 
@@ -130,6 +138,13 @@ type ConnectionAnnounceSettings struct {
 	LocationRetryTimeout time.Duration
 	// ttl for the network peer registration made at announce
 	PeerRegisterTtl time.Duration
+	// for a connection whose announce found no resident yet: how soon it looks
+	// again, the backoff's bound, and how long it keeps looking before the
+	// resident's heartbeat is left to register the client
+	// (registerWhenResident)
+	PeerRegisterResidentPollTimeout    time.Duration
+	PeerRegisterResidentPollMaxTimeout time.Duration
+	PeerRegisterResidentWait           time.Duration
 	// set from ExchangeSettings.EnableNetworkPeers in NewConnectHandler (the
 	// single network-peers switch); gates the announce-time peer registration
 	EnableNetworkPeers bool
@@ -159,6 +174,12 @@ type ConnectionAnnounceSettings struct {
 	SyntheticSpeedBytesPerSecond ByteCount
 	SyntheticSpeedTimeout        time.Duration
 
+	// the batcher the handler makes from these settings, which commits the
+	// announcements' sync round reads and stats writes, verify egress lease
+	// refreshes and measurement writes in groups
+	// (transport_announce_batch.go)
+	Batch ConnectionAnnounceBatchSettings
+
 	// LifecycleStarted and LifecycleDone are optional, nonblocking observers
 	// for test fixtures that must join asynchronous connection cleanup. They
 	// are nil in production.
@@ -168,6 +189,12 @@ type ConnectionAnnounceSettings struct {
 	reliabilityStatsRecordedForTest func(server.Id, model.ClientReliabilityStats)
 	// Runs after the fresh connection identity and initial samples are admitted.
 	connectionRegisteredForTest func(*ConnectionAnnounce)
+	// Runs after the announce looked up the client's resident for its peer
+	// registration, with whether it found one.
+	peerRegisterLookedUpForTest func(found bool)
+	// Runs when registerWhenResident found the client's resident, with whether
+	// it registered the client.
+	peerRegisterResidentFoundForTest func(registered bool)
 	// Runs after the final model cleanup with the connection and the result of
 	// its disconnect.
 	connectionDisconnectedForTest func(server.Id, error)
@@ -177,6 +204,21 @@ type ConnectionAnnounceSettings struct {
 	livenessLeaseWrittenForTest func(outcome string)
 	// Replaces the process's lease writer.
 	livenessLeaseWriterForTest *providerLivenessLeaseWriter
+	// Observe each arm and fire of the announcement's sweep timers, by kind:
+	// announceTimerWindow, announceTimerSync, announceTimerTest and
+	// announceTimerVerify. An arm is reported just before it is made.
+	announceTimerArmedForTest func(kind string, timeout time.Duration)
+	announceTimerFiredForTest func(kind string)
+
+	// the process's timer sweep, set from the exchange in NewConnectHandler.
+	// The announce window, the sync rounds, the test schedule, the verify
+	// egress refreshes and the passive samples wait on it, each firing at its
+	// deadline or at most one sweep tick after it (LBALTOPT2.md §8.1). Nil
+	// gives each of those timers a sweep of its own.
+	timerSweep *timersweep.Sweep
+	// the handler's batcher, made from Batch in NewConnectHandler. Nil, as
+	// for an announcement a test builds, uses the process's default batcher.
+	batcher *connectionAnnounceBatcher
 }
 
 type LatencyTest struct {
@@ -429,10 +471,17 @@ func (self *ConnectionAnnounce) run() {
 	}()
 	if 0 < self.announceTimeout {
 		model.SetPendingNetworkClientConnection(self.ctx, self.clientId, self.announceTimeout+5*time.Second)
+		// both halves of the window on the sweep: the registration comes at
+		// most two ticks after the window, well inside the pending marker's
+		// five seconds of slack
+		self.announceTimerArmedForTest(announceTimerWindow, self.announceTimeout/2)
+		announceWait := self.settings.timerSweep.NewTimer(self.announceTimeout / 2)
+		defer announceWait.Stop()
 		select {
 		case <-self.ctx.Done():
 			return
-		case <-time.After(self.announceTimeout / 2):
+		case <-announceWait.C:
+			self.announceTimerFiredForTest(announceTimerWindow)
 		}
 
 		if self.testConfig.AllowLatency() || self.testConfig.AllowSpeed() {
@@ -461,10 +510,13 @@ func (self *ConnectionAnnounce) run() {
 			}
 		}
 
+		self.announceTimerArmedForTest(announceTimerWindow, self.announceTimeout/2)
+		announceWait.Reset(self.announceTimeout / 2)
 		select {
 		case <-self.ctx.Done():
 			return
-		case <-time.After(self.announceTimeout / 2):
+		case <-announceWait.C:
+			self.announceTimerFiredForTest(announceTimerWindow)
 		}
 	}
 
@@ -562,7 +614,14 @@ func (self *ConnectionAnnounce) run() {
 		feedFailureCount := 0
 		feed := func() {
 			if feedErr := self.recoverLiveCall(func() {
-				model.FeedVerifyConnectionEgress(self.ctx, self.clientId, connectionId, verifyEgressIp, verifySettings)
+				// The lease refresh goes out with the process's other due
+				// refreshes, in one batch.
+				self.batcher().feedVerifyEgress(self.ctx, model.VerifyConnectionEgressFeed{
+					ClientId:     self.clientId,
+					ConnectionId: connectionId,
+					Ip:           verifyEgressIp,
+					Settings:     verifySettings,
+				})
 			}); feedErr != nil {
 				feedFailureCount += 1
 				defaultLiveFailureLog.record(liveFailureOperationVerifyEgressLease, feedFailureCount, feedErr)
@@ -571,19 +630,31 @@ func (self *ConnectionAnnounce) run() {
 			feedFailureCount = 0
 		}
 		feed()
-		// only this worker feeds from here on
+		// only this worker feeds from here on. A refresh may come a sweep
+		// tick late, against a lease ttl several refreshes long.
+		feedTimeout := func() time.Duration {
+			timeout := verifySettings.EgressRefreshInterval
+			if 0 < feedFailureCount {
+				timeout = min(timeout, self.retryTimeout(feedFailureCount))
+			}
+			return timeout
+		}
 		self.startWorker(func() {
+			timeout := feedTimeout()
+			self.announceTimerArmedForTest(announceTimerVerify, timeout)
+			feedTimer := self.settings.timerSweep.NewTimer(timeout)
+			defer feedTimer.Stop()
 			for {
-				timeout := verifySettings.EgressRefreshInterval
-				if 0 < feedFailureCount {
-					timeout = min(timeout, self.retryTimeout(feedFailureCount))
-				}
 				select {
 				case <-self.ctx.Done():
 					return
-				case <-time.After(timeout):
+				case <-feedTimer.C:
+					self.announceTimerFiredForTest(announceTimerVerify)
 				}
 				feed()
+				timeout = feedTimeout()
+				self.announceTimerArmedForTest(announceTimerVerify, timeout)
+				feedTimer.Reset(timeout)
 			}
 		})
 	}
@@ -643,10 +714,20 @@ func (self *ConnectionAnnounce) run() {
 		} else if peersEnabled && topLevel && peerCategory == model.NetworkPeerCategoryClient && peerProfile != nil {
 			// ttl 0: read-only lookup — extending the resident record's expiry
 			// is the resident keepalive's job, not the announce's
-			if resident := model.GetResidentForClient(self.ctx, self.clientId, 0); resident != nil {
-				model.AddNetworkPeer(self.ctx, peerNetworkId, peerProfile, resident.ResidentId, self.settings.PeerRegisterTtl)
+			resident := model.GetResidentForClient(self.ctx, self.clientId, 0)
+			if lookedUp := self.settings.peerRegisterLookedUpForTest; lookedUp != nil {
+				lookedUp(resident != nil)
 			}
-			// no resident nominated yet: the resident heartbeat registers it
+			if resident != nil {
+				model.AddNetworkPeer(self.ctx, peerNetworkId, peerProfile, resident.ResidentId, self.settings.PeerRegisterTtl)
+			} else {
+				// no resident nominated yet: the transport nominates at its
+				// own pace, a reconnect interval after a refused or failed
+				// first nomination, so register once it exists
+				// (registerWhenResident) rather than leave the admitted client
+				// uncounted until the resident's first heartbeat
+				self.startWorker(self.registerWhenResident)
+			}
 		}
 	}
 	// nothing is written toward sidecar_clients here: the resident's nomination
@@ -681,7 +762,7 @@ func (self *ConnectionAnnounce) run() {
 			self.nextSpeed()
 		}
 		timeout = self.settings.MinTestTimeout + time.Duration(
-			mathrand.Int63n(int64(self.settings.MaxTestTimeout-self.settings.MinTestTimeout)),
+			mathrand.Int64N(int64(self.settings.MaxTestTimeout-self.settings.MinTestTimeout)),
 		)
 		nextTestTime = server.NowUtc().Add(timeout)
 		return timeout
@@ -693,25 +774,38 @@ func (self *ConnectionAnnounce) run() {
 	syncFailureCount := 0
 	// One timer for the next test and one for the next sync round, each re-armed
 	// only after it fires. A time.After for both on every round left the one
-	// that did not fire in the timer heap, the test's for 12 to 24 hours.
-	testTimer := time.NewTimer(nextTest())
+	// that did not fire in the timer heap, the test's for 12 to 24 hours. Both
+	// wait on the sweep, outside the runtime's timer heaps: a round may start
+	// a sweep tick late, and its stats cover the time from the last round's
+	// end to its own, so no time is lost.
+	testTimeout := nextTest()
+	self.announceTimerArmedForTest(announceTimerTest, testTimeout)
+	testTimer := self.settings.timerSweep.NewTimer(testTimeout)
 	defer testTimer.Stop()
-	syncTimer := time.NewTimer(self.retryTimeout(syncFailureCount))
+	syncTimeout := self.retryTimeout(syncFailureCount)
+	self.announceTimerArmedForTest(announceTimerSync, syncTimeout)
+	syncTimer := self.settings.timerSweep.NewTimer(syncTimeout)
 	defer syncTimer.Stop()
 	// a fired sync timer is re-armed after the round, for its outcome
 	syncTimerFired := false
 	for {
 		if syncTimerFired {
-			syncTimer.Reset(self.retryTimeout(syncFailureCount))
+			syncTimeout = self.retryTimeout(syncFailureCount)
+			self.announceTimerArmedForTest(announceTimerSync, syncTimeout)
+			syncTimer.Reset(syncTimeout)
 			syncTimerFired = false
 		}
 		select {
 		case <-self.ctx.Done():
 			return
 		case <-testTimer.C:
-			testTimer.Reset(nextTest())
+			self.announceTimerFiredForTest(announceTimerTest)
+			testTimeout = nextTest()
+			self.announceTimerArmedForTest(announceTimerTest, testTimeout)
+			testTimer.Reset(testTimeout)
 		case <-syncTimer.C:
 			syncTimerFired = true
+			self.announceTimerFiredForTest(announceTimerSync)
 			roundEndTime := server.NowUtc()
 
 			// FIXME need events to support kicking off connections from the model
@@ -728,7 +822,8 @@ func (self *ConnectionAnnounce) run() {
 			var changedCount int
 			var currentProvideModes map[model.ProvideMode]bool
 			if readErr := self.recoverLiveCall(func() {
-				changedCount, currentProvideModes = model.GetProvideKeyChanges(self.ctx, self.clientId, nextStartTime)
+				// with the process's other due rounds, in one batch
+				changedCount, currentProvideModes = self.batcher().getProvideKeyChanges(self.ctx, self.clientId, nextStartTime)
 			}); readErr != nil {
 				syncFailureCount += 1
 				defaultLiveFailureLog.record(liveFailureOperationSyncRead, syncFailureCount, readErr)
@@ -837,21 +932,42 @@ func (self *ConnectionAnnounce) run() {
 				// record to redis only (never pg): the per-sync stats of every
 				// connected provider were the single largest statement load on
 				// the database. RollupClientReliabilityStats drains the redis
-				// counters into `client_reliability` per block.
-				model.RecordClientReliabilityStatsRange(
-					self.ctx,
-					self.networkId,
-					self.clientId,
-					clientAddressHash,
-					startTime,
-					nextStartTime,
-					stats,
-				)
+				// counters into `client_reliability` per block. With the
+				// process's other due rounds, in one batch.
+				self.batcher().recordReliabilityStats(self.ctx, model.ClientReliabilityStatsRecord{
+					NetworkId:         self.networkId,
+					ClientId:          self.clientId,
+					ClientAddressHash: clientAddressHash,
+					StatsStartTime:    startTime,
+					StatsEndTime:      nextStartTime,
+					Stats:             *stats,
+				})
 				if recorded := self.settings.reliabilityStatsRecordedForTest; recorded != nil {
 					recorded(self.clientId, *stats)
 				}
 			}
 		}
+	}
+}
+
+// The kinds of the announcement's sweep timers, as its test observers name
+// them.
+const (
+	announceTimerWindow = "window"
+	announceTimerSync   = "sync"
+	announceTimerTest   = "test"
+	announceTimerVerify = "verify"
+)
+
+func (self *ConnectionAnnounce) announceTimerArmedForTest(kind string, timeout time.Duration) {
+	if armed := self.settings.announceTimerArmedForTest; armed != nil {
+		armed(kind, timeout)
+	}
+}
+
+func (self *ConnectionAnnounce) announceTimerFiredForTest(kind string) {
+	if fired := self.settings.announceTimerFiredForTest; fired != nil {
+		fired(kind)
 	}
 }
 
@@ -886,6 +1002,51 @@ func (self *ConnectionAnnounce) recoverLiveCall(call func()) (callErr error) {
 	}()
 	call()
 	return nil
+}
+
+// registerWhenResident registers the client once its resident exists, for a
+// connection whose announce found none: its transport's first nomination was
+// refused or failed (a draining exchange, a nomination race), or is still in
+// flight. The resident's own heartbeat would register it, but only at its
+// first refresh, ExchangeResidentTtl/4 (75 s) after it starts, and until then
+// the admitted client was uncounted, so the network's concurrent client limit
+// let one more client in. It looks with a backoff from
+// PeerRegisterResidentPollTimeout, doubling up to PeerRegisterResidentPollMaxTimeout,
+// for at most PeerRegisterResidentWait; past that the heartbeat registers it.
+// It ends with the connection.
+//
+// When the resident exists it reads the client's profile again, as the
+// heartbeat's re-add does, and registers only an active top-level client: a
+// device removed from the network (or isolated) while this waited stays
+// unregistered, though a nomination may still admit it until the removal's
+// close reaches its transport (releaseRemovedClientSlot's rule that a removed
+// client is never added back).
+func (self *ConnectionAnnounce) registerWhenResident() {
+	deadline := time.Now().Add(self.settings.PeerRegisterResidentWait)
+	poll := self.settings.PeerRegisterResidentPollTimeout
+	for {
+		select {
+		case <-self.ctx.Done():
+			return
+		case <-time.After(poll):
+		}
+		if resident := model.GetResidentForClient(self.ctx, self.clientId, 0); resident != nil {
+			registered := false
+			peerNetworkId, topLevel, peerCategory, peerProfile, peersEnabled := model.GetNetworkPeerProfile(self.ctx, self.clientId)
+			if peersEnabled && topLevel && peerCategory == model.NetworkPeerCategoryClient && peerProfile != nil {
+				model.AddNetworkPeer(self.ctx, peerNetworkId, peerProfile, resident.ResidentId, self.settings.PeerRegisterTtl)
+				registered = true
+			}
+			if found := self.settings.peerRegisterResidentFoundForTest; found != nil {
+				found(registered)
+			}
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		poll = min(2*poll, self.settings.PeerRegisterResidentPollMaxTimeout)
+	}
 }
 
 // The wait before the next attempt after failureCount consecutive failures:
@@ -1231,8 +1392,10 @@ func connectionMeasurementAverage(previous, sample, sampleCount uint64, sampleWi
 // and their count fence makes a replay idempotent, so nothing is lost.
 func (self *ConnectionAnnounce) runMeasurementPublisher() {
 	// one timer for the passive samples, re-armed after each fires: a
-	// time.After per sample created a timer every window for each connection
-	passiveSampleTimer := time.NewTimer(self.settings.PassiveSpeedWindowDuration)
+	// time.After per sample created a timer every window for each connection.
+	// It waits on the sweep, so a window may run a sweep tick long; the sample
+	// divides by the window's measured length.
+	passiveSampleTimer := self.settings.timerSweep.NewTimer(self.settings.PassiveSpeedWindowDuration)
 	defer passiveSampleTimer.Stop()
 	// consecutive failed writes; while a retry waits, no write is attempted
 	writeFailureCount := 0
@@ -1274,7 +1437,14 @@ func (self *ConnectionAnnounce) runMeasurementPublisher() {
 			}()
 			if pending {
 				if writeErr := self.recoverLiveCall(func() {
-					self.writeMeasurements(measurements)
+					if self.beforeMeasurementWriteForTest != nil {
+						// a test holds this connection's own transaction
+						self.writeMeasurements(measurements)
+					} else {
+						// with the process's other pending snapshots, in one
+						// batch
+						self.batcher().writeMeasurements(self.ctx, measurements)
+					}
 				}); writeErr != nil {
 					writeFailureCount += 1
 					defaultLiveFailureLog.record(liveFailureOperationMeasurementWrite, writeFailureCount, writeErr)
@@ -1304,12 +1474,19 @@ func (self *ConnectionAnnounce) runMeasurementPublisher() {
 // fence makes replay after an ambiguous transaction result idempotent and
 // prevents an older snapshot from regressing either metric independently.
 func (self *ConnectionAnnounce) writeMeasurements(measurements connectionMeasurements) {
-	server.Tx(self.ctx, func(tx server.PgTx) {
-		if self.beforeMeasurementWriteForTest != nil {
-			self.beforeMeasurementWriteForTest()
+	writeConnectionMeasurements(self.ctx, measurements, self.beforeMeasurementWriteForTest)
+}
+
+// One snapshot's write in its own transaction, writeMeasurements' and a
+// batch's for a snapshot that cannot share its statements. beforeWrite, nil
+// in production, runs inside the transaction before its statements.
+func writeConnectionMeasurements(ctx context.Context, measurements connectionMeasurements, beforeWrite func()) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		if beforeWrite != nil {
+			beforeWrite()
 		}
 		if measurements.latency {
-			server.RaisePgResult(tx.Exec(self.ctx, `
+			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO network_client_latency (connection_id, latency_ms, sample_count)
 				VALUES ($1, $2, $3)
 				ON CONFLICT (connection_id) DO UPDATE
@@ -1318,7 +1495,7 @@ func (self *ConnectionAnnounce) writeMeasurements(measurements connectionMeasure
 			`, measurements.connectionId, measurements.latencyMillis, measurements.latencySampleCount))
 		}
 		if measurements.speed {
-			server.RaisePgResult(tx.Exec(self.ctx, `
+			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO network_client_speed (connection_id, bytes_per_second, sample_count)
 				VALUES ($1, $2, $3)
 				ON CONFLICT (connection_id) DO UPDATE
@@ -1327,4 +1504,12 @@ func (self *ConnectionAnnounce) writeMeasurements(measurements connectionMeasure
 			`, measurements.connectionId, measurements.bytesPerSecond, measurements.speedSampleCount))
 		}
 	})
+}
+
+// The announcement's batcher: its handler's, or the process's default.
+func (self *ConnectionAnnounce) batcher() *connectionAnnounceBatcher {
+	if self.settings.batcher != nil {
+		return self.settings.batcher
+	}
+	return defaultConnectionAnnounceBatcher
 }

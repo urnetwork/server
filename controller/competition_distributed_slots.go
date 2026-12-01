@@ -76,12 +76,36 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 	if settings.automationLease == nil || settings.automationRoundId == (server.Id{}) {
 		return nil, ErrLeaseLost
 	}
+	witness := settings.executorExistingWitness
+	expiredWitness := settings.executorExpiredControlWitness
+	if witness != nil && expiredWitness != nil {
+		return nil, ErrLeaseLost
+	}
+	if expiredWitness != nil && !expiredWitness.consume(settings) {
+		return nil, ErrLeaseLost
+	}
+	if witness != nil && (witness.evaluator == nil || witness.slotFence <= 0 || witness.slotId != settings.executorSlotId || witness.identity.HostId != settings.executorHostId ||
+		!sameCompetitionAgentIdentity(&witness.manifest.Identity, &witness.identity) || !witness.consumed.CompareAndSwap(false, true)) {
+		return nil, ErrLeaseLost
+	}
+	var stateErr error
 	resultErr = captureDatabaseError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			job = nil
+			job, stateErr = nil, nil
 			automationScopeLockInTx(ctx, tx, settings)
 			server.Raise(self.requireAutomationLeaseInTx(ctx, tx, settings, *settings.automationLease))
-			server.Raise(ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"))
+			if expiredWitness != nil {
+				server.Raise(expiredWitness.requireHeldInTx(ctx, tx, settings))
+			}
+			if witness == nil && expiredWitness == nil {
+				if holdErr := ensureAutomationNotHeldInTx(ctx, tx, settings, "evaluation"); holdErr != nil {
+					if holdErr == ErrAutomationHeld {
+						stateErr = ErrAutomationHeld
+						return
+					}
+					server.Raise(holdErr)
+				}
+			}
 			server.RaisePgResult(tx.Exec(ctx, `SET LOCAL urnetwork.competition_v2_worker = 'on'`))
 			var legacyWorker *string
 			var legacyJob *server.Id
@@ -121,7 +145,17 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 			if hostId != settings.executorHostId {
 				panic(ErrConflict)
 			}
-			if (settings.executorReconcileExpiredOnly || settings.executorReconcileOnly) && slotJob == nil {
+			if expiredWitness != nil && !expiredWitness.slotMatches(hostId, slotJob, slotWorker, slotLease, slotFence) {
+				panic(ErrLeaseLost)
+			}
+			if witness != nil && (slotJob == nil || slotJob.String() != witness.identity.JobId || slotWorker == nil || *slotWorker != witness.leaseOwner ||
+				slotLease == nil || !slotLease.Equal(witness.leaseExpiresAt) || slotFence != witness.slotFence) {
+				panic(ErrLeaseLost)
+			}
+			if (settings.executorReconcileExpiredOnly || settings.executorReconcileOnly || expiredWitness != nil) && slotJob == nil {
+				return
+			}
+			if settings.executorFreshOnly && slotJob != nil {
 				return
 			}
 			now := self.nowUtc().Truncate(time.Microsecond)
@@ -134,7 +168,14 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 				self.beforeLeaseRowLockForTest("distributed_job")
 			}
 			if reconcile {
-				job, scanErr = scanJob(tx.QueryRow(ctx, jobSelect+` WHERE j.job_id=$1 FOR UPDATE OF j`, *slotJob), true, now)
+				if expiredWitness != nil {
+					query, err := competitionExpiredControlJobSelect(expiredWitness.record.Identity.Cycle)
+					server.Raise(err)
+					job, scanErr = scanCompetitionExpiredControlJob(tx.QueryRow(ctx, query+` WHERE j.job_id=$1 AND j.evaluation_cycle=$2 FOR UPDATE OF j`,
+						*slotJob, expiredWitness.record.Identity.Cycle), expiredWitness.record.Identity.Cycle, now)
+				} else {
+					job, scanErr = scanJob(tx.QueryRow(ctx, jobSelect+` WHERE j.job_id=$1 FOR UPDATE OF j`, *slotJob), true, now)
+				}
 			} else {
 				// The scope lock serializes these short claims across hosts. Do not
 				// skip a locked oldest row and invert the admission's true FIFO.
@@ -150,6 +191,9 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 				return
 			}
 			server.Raise(scanErr)
+			if witness != nil && (!reconcile || !witness.matches(settings, job, now)) {
+				panic(ErrLeaseLost)
+			}
 			if job.RoundId != settings.automationRoundId || !roundUsesAutomation(&job.Round) {
 				panic(ErrLeaseLost)
 			}
@@ -162,6 +206,8 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 			server.Raise(baselineErr)
 			server.Raise(validateRoundBaselineRecord(settings, &job.Round, baseline))
 			job.RoundBaseline = baseline
+			server.Raise(validateCompetitionSecurityToolchainScope(settings, &job.Round, baseline))
+			server.Raise(requireCompetitionSecurityToolchainDecisionInTx(ctx, tx, settings, baseline))
 			if settings.roundBaselinePreparation != nil {
 				allowed, gateErr := self.allowPreparedRoundBaselineClaimInTx(ctx, tx, settings, job, baseline)
 				server.Raise(gateErr)
@@ -171,19 +217,20 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 				}
 			}
 			var qualified bool
-			server.Raise(tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM jsonb_array_elements(r.policy_json->'distributed_evaluation_policy'->'hosts') host
-			 WHERE NOT EXISTS(SELECT 1 FROM competition_executor_equivalence e WHERE e.round_id=r.round_id AND e.host_id=host->>'host_id'
-			 AND e.baseline_sha256=$2 AND e.receipt_json->>'policy_approval_sha256'=r.policy_json->'distributed_evaluation_policy'->>'approval_sha256'
-			 AND COALESCE((e.receipt_json->>'passed')::boolean,false))) FROM competition_round r WHERE r.round_id=$1`, job.RoundId, baseline.Sha256).Scan(&qualified))
+			server.Raise(tx.QueryRow(ctx, `SELECT competition_executor_control_hosts_ready($1)`, job.RoundId).Scan(&qualified))
 			if !qualified {
 				job = nil
 				return
 			}
-			allowed, gateErr := competitionIntakeFirstCandidateClaimInTx(ctx, tx, settings, job.RoundId)
-			server.Raise(gateErr)
-			if !allowed {
-				job = nil
-				return
+			if witness == nil && expiredWitness == nil {
+				// This gate authorizes a fresh candidate clock, and includes the
+				// claim-only hold. Existing native custody already has that clock.
+				allowed, gateErr := competitionIntakeFirstCandidateClaimInTx(ctx, tx, settings, job.RoundId)
+				server.Raise(gateErr)
+				if !allowed {
+					job = nil
+					return
+				}
 			}
 			executionWorkerImageDigest := workerImageDigest
 			if reconcile {
@@ -196,6 +243,20 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 			// claim's clock starts only after those waits and a fresh parent fence.
 			server.Raise(self.requireAutomationLeaseInTx(ctx, tx, settings, *settings.automationLease))
 			now = self.nowUtc().Truncate(time.Microsecond)
+			if expiredWitness != nil {
+				server.Raise(expiredWitness.requireHeldInTx(ctx, tx, settings))
+				if !expiredWitness.matches(settings, job, now) {
+					panic(ErrLeaseLost)
+				}
+			}
+			if job.EvaluationCycle > 0 && job.Reevaluation != nil && (job.Reevaluation.Schema == 2 || job.Reevaluation.Schema == 3) {
+				var clockErr error
+				now, clockErr = competitionDistributedRecoveryDatabaseTime(ctx, tx)
+				server.Raise(clockErr)
+				if now.Before(job.Reevaluation.AuthorizedAt) {
+					panic(ErrLeaseLost)
+				}
+			}
 			if reconcile && job.ExecutionDeadline != nil && now.Before(*job.ExecutionDeadline) {
 				var rejected bool
 				server.Raise(tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM competition_job_event WHERE job_id=$1 AND event_type='execution_custody_released'
@@ -214,6 +275,12 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 				job.SlotFencingToken != slotFence || job.ExecutionDeadline == nil || job.LeaseExpiresAt == nil || now.Before(*job.LeaseExpiresAt)) {
 				panic(ErrLeaseLost)
 			}
+			if witness != nil && (!reconcile || !witness.matches(settings, job, now)) {
+				panic(ErrLeaseLost)
+			}
+			if expiredWitness != nil && (!reconcile || !expiredWitness.matches(settings, job, now)) {
+				panic(ErrLeaseLost)
+			}
 			fence := slotFence + 1
 			server.Raise(setCompetitionExecutorAuthorityInTx(ctx, tx, hostId, settings.executorSlotId, fence))
 			server.Raise(setCompetitionJobAuthorityInTx(ctx, tx, job.JobId, job.EvaluationCycle, job.AttemptCount))
@@ -221,8 +288,10 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 			deadline := job.ExecutionDeadline
 			if deadline == nil {
 				started := now
-				if job.EvaluationCycle > 0 && job.CycleStartedAt != nil {
-					started = *job.CycleStartedAt
+				if job.EvaluationCycle > 0 {
+					if job.CycleStartedAt != nil {
+						started = *job.CycleStartedAt
+					}
 				} else if job.StartedAt != nil {
 					started = *job.StartedAt
 				}
@@ -254,11 +323,25 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 			if reconcile {
 				eventType = "execution_reconciled"
 			}
-			appendEvent(ctx, tx, job.JobId, now, eventType, workerId, map[string]any{
+			eventPayload := map[string]any{
 				"attempt": job.AttemptCount + increment, "worker_image_digest": executionWorkerImageDigest,
 				"executor_host_id": hostId, "executor_slot_id": settings.executorSlotId,
 				"executor_fencing_token": fence, "execution_deadline_at": *deadline,
-			})
+			}
+			if witness != nil {
+				// No seed or signing credential occurs in this signed envelope.
+				eventPayload["existing_native_observation"] = witness.response
+				eventPayload["existing_observation_started_at"] = witness.observedAt
+				eventPayload["existing_observation_expires_at"] = witness.expiresAt
+			}
+			if expiredWitness != nil {
+				proof := expiredWitness.eventPayload(fence, workerId, leaseUntil)
+				if proof == nil {
+					panic(ErrLeaseLost)
+				}
+				eventPayload["expired_control_bridge"] = proof
+			}
+			appendEvent(ctx, tx, job.JobId, now, eventType, workerId, eventPayload)
 			job.State, job.LeaseOwner, job.LeaseExpiresAt = "running", workerId, &leaseUntil
 			job.AttemptCount += increment
 			job.WorkerImageDigest, job.ExecutorHostId, job.SlotId, job.SlotFencingToken, job.ExecutionDeadline = executionWorkerImageDigest, hostId, settings.executorSlotId, fence, deadline
@@ -269,10 +352,24 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 			if job.EvaluationCycle > 0 && job.CycleStartedAt == nil {
 				job.CycleStartedAt, job.Reevaluation.StartedAt = &now, &now
 			}
+			if expiredWitness != nil {
+				// Reconcile and expire atomically. A missing commit acknowledgement
+				// cannot leave a new database lease behind the old native fence.
+				server.Raise(expiredWitness.requireHeldInTx(ctx, tx, settings))
+				outcome := EvaluationOutcome{Error: terminalInfrastructureError("evaluation_time_budget_exhausted", "submission exhausted its total evaluation time budget")}
+				if self.completeCompetitionJobInTx(withCompetitionJobAuthority(ctx, job), tx, settings, workerId, job.JobId, &outcome) {
+					panic(ErrLeaseLost)
+				}
+				server.Raise(expiredWitness.requireHeldInTx(ctx, tx, settings))
+				job.State, job.LeaseOwner, job.LeaseExpiresAt = "failed", "", nil
+			}
 		})
 	})
 	if resultErr != nil {
 		return nil, resultErr
+	}
+	if stateErr != nil {
+		return nil, stateErr
 	}
 	return job, nil
 }

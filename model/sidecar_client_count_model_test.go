@@ -130,7 +130,7 @@ func TestSidecarClientCountTable(t *testing.T) {
 		// ordinary occupant; no child and no declared client
 		var count int
 		server.Tx(ctx, func(tx server.PgTx) {
-			count = countNetworkActiveTopLevelClients(ctx, tx, kinds.networkId, 100)
+			count = countNetworkActiveTopLevelClients(ctx, tx, kinds.networkId, 100, topLevelClientCountExamineBudget)
 		})
 		connect.AssertEqual(t, count, 3)
 

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/internal/timersweep"
 	"github.com/urnetwork/server/session"
 )
 
@@ -677,6 +678,12 @@ func networkPeerCategory(isProxy bool, isProvider bool, declaresNoEgress bool, i
 // no-egress sidecar never counts toward the create cap or the peer valve
 // (DESIGN.md 20.8). Empty on a release leg, which has no owner table.
 func notDeclaredNoEgressSql() string {
+	return notDeclaredNoEgressClientSql("network_client.client_id")
+}
+
+// notDeclaredNoEgressSql for a query whose client id is clientIdColumn, a
+// column name of the caller's own query, never input.
+func notDeclaredNoEgressClientSql(clientIdColumn string) string {
 	if !server.SidecarMg0Linked() {
 		return ""
 	}
@@ -684,7 +691,7 @@ func notDeclaredNoEgressSql() string {
 						NOT EXISTS (
 							SELECT 1 FROM network_client_owner
 							WHERE
-								network_client_owner.client_id = network_client.client_id AND
+								network_client_owner.client_id = ` + clientIdColumn + ` AND
 								network_client_owner.declares_no_egress
 						)`
 }
@@ -1257,6 +1264,38 @@ func RemoveNetworkPeer(
 	})
 }
 
+// releaseRemovedClientSlot drops a removed client from the network's connected
+// registries at once, so the slot it held of the concurrent client limit is free
+// for the next connection: the device a user adds by removing this one (the
+// apps' device list), or the one a sign-out makes room for. The removal closes
+// the client's transports (CLIENTCLOSE.md), but its resident ends only at its
+// idle ttl, and its registration expired up to ExchangeResidentTtl after its
+// last refresh. Until then the slot stayed taken, and the added device's dial
+// was refused again into a new hold of 15 minutes or more.
+//
+// A removed client is inactive and can no longer connect, so no registration of
+// it is a live one to keep: its peer registration goes whatever resident made
+// it, under the client's mutation fence and with the disconnect marker the peer
+// list reads, and its hosted proxy, isolated and provider registrations go from
+// their zsets. A client peer is not added back, since a refresh re-adds only an
+// active client. A hosted proxy or provider heartbeat that raced the removal can
+// add its registration back until the transport close stops its resident's
+// heartbeats; it then expires on its own, as every registration did before.
+func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId server.Id) {
+	operationId := server.NewId()
+	retryNetworkPeerMutation(ctx, func() bool {
+		state := getNetworkPeerMutationState(ctx, networkId, clientId)
+		meta, err := loadNetworkPeerMeta(state.metaBytes)
+		server.Raise(err)
+		if meta == nil {
+			return true
+		}
+		return removeNetworkPeerAtMutationState(ctx, networkId, clientId, state, operationId)
+	})
+	RemoveNetworkProxyPeer(ctx, networkId, clientId)
+	RemoveNetworkProviderPeer(ctx, networkId, clientId)
+}
+
 // AddNetworkProxyPeer registers a connected hosted proxy client. Proxy clients
 // count toward the network's connected total but never appear in the peer list
 // and emit no events; they live in a separate zset (see
@@ -1570,17 +1609,12 @@ func isNetworkPeerConnected(ctx context.Context, networkId server.Id, clientId s
 // While enforcement is dark this returns false IMMEDIATELY, with no redis and no db
 // lookup, so shipping the gate costs nothing on the auth hot path -- the cost only
 // arrives with the rollout. Exempt intent providers are not counted, and Pro is
-// read live (never from the jwt's stale claim). This is the client-creation gate;
+// read live (never from the jwt's stale claim). This is the client-creation gate
+// (AuthNetworkClient refuses with networkConcurrentClientLimitRefusal, which
+// decides the same and says whether an upgrade lifts the limit);
 // CanConnectNetworkPeer is the connection-activation gate.
 func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) bool {
-	// dark, or no pro.yml at all -> no limit, and no i/o to find that out
-	if !Pro().EnforceConcurrentClients {
-		return false
-	}
-
-	limit := networkConcurrentClientLimit(ctx, networkId)
-	connectedCount := GetNetworkEnforceableConnectedCount(ctx, networkId)
-	return concurrentClientLimitExceeded(limit, connectedCount)
+	return networkConcurrentClientLimitRefusal(ctx, networkId) != nil
 }
 
 // CanConnectNetworkPeer reports whether `clientId` may become a connected
@@ -2239,6 +2273,10 @@ type NetworkPeerListener struct {
 	callback      func(*NetworkPeerEvent)
 	pollInterval  time.Duration
 	fullReadEvery int
+	readPeers     func(context.Context, server.Id) (int64, []*NetworkPeer)
+	// the corrective poll's timer waits here, off the runtime's timer heaps
+	// (CPUOPT7 §11). Nil gives the timer a sweep of its own.
+	timerSweep *timersweep.Sweep
 
 	// key-event inputs (PEERSSTREAMS2.md). `deltas` carries per-peer key
 	// events; `resync` forces the next tick to full-read. Both are fed
@@ -2255,6 +2293,9 @@ type NetworkPeerListener struct {
 	// Nil outside package tests. The callback runs after the listener worker
 	// has joined and immediately before CloseAndWait returns.
 	afterCloseWaitForTest func()
+	// Nil outside package tests. Called with each deadline the poll timer is
+	// armed for, before the wait. Set at construction, before run reads it.
+	afterPollArmForTest func(deadline time.Time)
 }
 
 // NewNetworkPeerListener polls the network's peer version counter every
@@ -2262,13 +2303,32 @@ type NetworkPeerListener struct {
 // list whenever the counter moved (PEERS2.md). Every `fullReadEvery`-th tick
 // full-reads unconditionally as insurance against a missed bump. There are
 // no subscriptions and no standing connections: the reader polls at its own
-// rate, and a slow or failing reader accumulates no state anywhere.
+// rate, and a slow or failing reader accumulates no state anywhere. The
+// poll's timer waits on timerSweep, the process's sweep, and fires at its
+// deadline or at most one sweep tick after it, never before; a nil timerSweep
+// gives it a sweep of its own.
 func NewNetworkPeerListener(
 	ctx context.Context,
 	networkId server.Id,
 	callback func(*NetworkPeerEvent),
 	pollInterval time.Duration,
 	fullReadEvery int,
+	timerSweep *timersweep.Sweep,
+) *NetworkPeerListener {
+	return newNetworkPeerListener(ctx, networkId, callback, pollInterval, fullReadEvery, GetNetworkPeers, timerSweep, nil)
+}
+
+// Constructs a listener with an injectable full read, and an observer of each
+// poll deadline it arms, for deterministic lifecycle tests.
+func newNetworkPeerListener(
+	ctx context.Context,
+	networkId server.Id,
+	callback func(*NetworkPeerEvent),
+	pollInterval time.Duration,
+	fullReadEvery int,
+	readPeers func(context.Context, server.Id) (int64, []*NetworkPeer),
+	timerSweep *timersweep.Sweep,
+	afterPollArm func(deadline time.Time),
 ) *NetworkPeerListener {
 	cancelCtx, cancel := context.WithCancel(ctx)
 
@@ -2280,9 +2340,13 @@ func NewNetworkPeerListener(
 		callback:      callback,
 		pollInterval:  pollInterval,
 		fullReadEvery: fullReadEvery,
+		readPeers:     readPeers,
+		timerSweep:    timerSweep,
 		deltas:        make(chan *NetworkPeerDelta, 32),
 		resync:        make(chan struct{}, 1),
 		snapshotReady: make(chan struct{}, 1),
+
+		afterPollArmForTest: afterPollArm,
 	}
 	go func() {
 		defer close(npl.done)
@@ -2394,7 +2458,7 @@ func (self *NetworkPeerListener) run() {
 		}
 	}
 	reset := func() {
-		resetEventId, resetPeers := GetNetworkPeers(self.ctx, self.networkId)
+		resetEventId, resetPeers := self.readPeers(self.ctx, self.networkId)
 		applyReset(PrepareNetworkPeerSnapshot(resetEventId, resetPeers))
 	}
 
@@ -2456,8 +2520,16 @@ func (self *NetworkPeerListener) run() {
 	consecutiveErrors := 0
 	tick := 0
 	// the poll deadline is absolute so a stream of deltas cannot starve the
-	// corrective poll (PEERSSTREAMS2.md §5.4)
+	// corrective poll (PEERSSTREAMS2.md §5.4). Its one timer waits on the
+	// sweep, which a delta or snapshot leaves armed: a time.After per pass
+	// left a runtime timer in a P's heap as a zombie after each one
+	// (CPUOPT7 §11).
 	nextPollTime := time.Now().Add(jitterInterval(0))
+	pollTimer := self.timerSweep.NewTimer(time.Until(nextPollTime))
+	defer pollTimer.Stop()
+	if self.afterPollArmForTest != nil {
+		self.afterPollArmForTest(nextPollTime)
+	}
 	for {
 		select {
 		case <-self.ctx.Done():
@@ -2487,7 +2559,7 @@ func (self *NetworkPeerListener) run() {
 			}
 			continue
 		case <-self.resync:
-		case <-time.After(time.Until(nextPollTime)):
+		case <-pollTimer.C:
 		}
 
 		tick += 1
@@ -2516,7 +2588,13 @@ func (self *NetworkPeerListener) run() {
 		} else {
 			consecutiveErrors = 0
 		}
+		// a resync's full read counts as the poll, so it moves the deadline
+		// too, and a fire not yet received is discarded
 		nextPollTime = time.Now().Add(jitterInterval(consecutiveErrors))
+		pollTimer.Reset(time.Until(nextPollTime))
+		if self.afterPollArmForTest != nil {
+			self.afterPollArmForTest(nextPollTime)
+		}
 	}
 }
 

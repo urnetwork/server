@@ -129,6 +129,18 @@ type NetworkCreateArgs struct {
 	// as the body of its HTTP status (401), instead of the plain text message
 	// older clients expect; the status stays a refusal either way
 	ResultErrors bool `json:"result_errors,omitempty"`
+	// TimeZone is the device's or browser's IANA zone and Locales its
+	// languages, most preferred first (BCP 47): the campaign emails are
+	// placed in the reader's day and written in their language from them
+	// (controller/mail_context.go). Optional; kept only as the network's
+	// latest values, never with the request.
+	TimeZone string   `json:"time_zone,omitempty"`
+	Locales  []string `json:"locales,omitempty"`
+	// where the sign-up came from, as the client saw it first: optional,
+	// first-party and allowlisted (network_acquisition_model.go). Kept once
+	// for the created network; a malformed value decodes as empty and never
+	// refuses the sign-up. Not in the network-create audit.
+	Acquisition *NetworkAcquisitionArgs `json:"acquisition,omitempty"`
 }
 
 type NetworkCreateResult struct {
@@ -142,6 +154,10 @@ type NetworkCreateResult struct {
 	// identities can authenticate immediately without causing verification or
 	// welcome-message sends from production infrastructure.
 	SuppressAccountMessages bool `json:"-"`
+	// GiftRedemption is server-internal: the Pro gift the create redeemed
+	// (`balance_code`), which the caller finishes after linking the sign-up's
+	// own referral code (FinishGiftRedemption).
+	GiftRedemption *GiftRedemption `json:"-"`
 }
 
 type NetworkCreateResultNetwork struct {
@@ -156,6 +172,9 @@ type NetworkCreateResultVerification struct {
 	// set when no code was sent for this verification (rate limited or the
 	// send failed). Clients that predate the field ignore it.
 	SendError *AuthVerifySendError `json:"send_error,omitempty"`
+	// the user whose password this sign-up set, for the code it sends
+	// (AuthVerifyCreateCodeArgs.PasswordUserId). Never sent to the client.
+	PasswordUserId *server.Id `json:"-"`
 }
 
 type NetworkCreateResultError struct {
@@ -230,7 +249,7 @@ func networkCreateAuthShapeError(networkCreate NetworkCreateArgs) *NetworkCreate
 			message = "Authentication type is required."
 		case strings.TrimSpace(*networkCreate.AuthJwt) == "":
 			message = "Authentication token is required."
-		case AuthType(*networkCreate.AuthJwtType) != AuthTypeApple && AuthType(*networkCreate.AuthJwtType) != AuthTypeGoogle:
+		case !isSsoAuthType(*networkCreate.AuthJwtType):
 			message = "Unsupported authentication type."
 		}
 	case networkCreate.WalletAuth != nil:
@@ -276,7 +295,8 @@ func NetworkCreate(
 			return result, nil
 		}
 
-		// rate limit: max 5 seedphrase accounts per IP per day
+		// the source's budgets: 5 seedphrase accounts per address bucket per
+		// day, and its /24 or /48 network's (network_create_source_limit.go)
 		if err := CheckNetworkCreateRateLimit(clientSession.Ctx, clientSession); err != nil {
 			return nil, err
 		}
@@ -301,7 +321,8 @@ func NetworkCreate(
 		if resultNetworkCreate.Created {
 			auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, clientSession)
 
-			isPro := false
+			// Pro only with a gift code redeemed at sign-up
+			isPro := resultNetworkCreate.IsPro
 			byJwt := session.NewByJwt(
 				resultNetworkCreate.NetworkId,
 				resultNetworkCreate.UserId,
@@ -322,6 +343,7 @@ func NetworkCreate(
 					NetworkId:   resultNetworkCreate.NetworkId,
 					IsPro:       resultNetworkCreate.IsPro,
 				},
+				GiftRedemption: resultNetworkCreate.giftRedemption,
 			}
 			return result, nil
 		} else {
@@ -480,18 +502,25 @@ func NetworkCreate(
 					},
 					UserAuth:                userAuth,
 					SuppressAccountMessages: testAuthPolicy.SuppressAccountMessages,
+					GiftRedemption:          resultNetworkCreate.giftRedemption,
 				}, nil
 			}
 
+			createdUserId := resultNetworkCreate.UserId
 			result := &NetworkCreateResult{
 				VerificationRequired: &NetworkCreateResultVerification{
 					UserAuth: *userAuth,
+					// this sign-up set the password, for the code it sends
+					PasswordUserId: &createdUserId,
 				},
 				Network: &NetworkCreateResultNetwork{
 					NetworkName: networkCreate.NetworkName,
 					NetworkId:   resultNetworkCreate.NetworkId,
 					IsPro:       resultNetworkCreate.IsPro,
 				},
+				// the network and its gift are committed; only sign-in waits
+				// on the verification
+				GiftRedemption: resultNetworkCreate.giftRedemption,
 			}
 			return result, nil
 		} else {
@@ -554,7 +583,8 @@ func NetworkCreate(
 						NetworkId:   resultNetworkCreate.NetworkId,
 						IsPro:       resultNetworkCreate.IsPro,
 					},
-					UserAuth: &authJwt.UserAuth,
+					UserAuth:       &authJwt.UserAuth,
+					GiftRedemption: resultNetworkCreate.giftRedemption,
 				}
 				return result, nil
 			} else {
@@ -659,16 +689,9 @@ func NetworkCreate(
 
 			SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
 
-			/**
-			 * Create new payout wallet
-			 */
-
+			// the sign-in wallet of a Solana or Polygon sign-up is the
+			// network's first wallet
 			if networkCreate.WalletAuth.Blockchain == SOL.String() || networkCreate.WalletAuth.Blockchain == MATIC.String() {
-				/**
-				 * since we only support payouts on solana and polygon for now
-				 * only create payout wallets for those blockchains
-				 */
-
 				walletId := CreateAccountWalletExternal(
 					clientSession,
 					&CreateAccountWalletExternalArgs{
@@ -678,21 +701,11 @@ func NetworkCreate(
 						DefaultTokenType: "USDC",
 					},
 				)
-
-				/**
-				 * Set the payout wallet for the network
-				 */
-				if walletId != nil {
-					err := SetPayoutWallet(
-						clientSession.Ctx,
-						networkCreateResult.NetworkId,
-						*walletId,
-					)
-					if err != nil {
-						glog.Errorf("[net]could not set payout wallet for network %s: %s\n", networkCreateResult.NetworkId, err)
-					}
-				} else {
-					glog.Errorf("[net]could not create payout wallet for network %s\n", networkCreateResult.NetworkId)
+				// USDC provider payouts ended (owner decisions 2026-11-12 and
+				// 2026-11-13), so the wallet is recorded and never becomes
+				// the payout wallet
+				if walletId == nil {
+					glog.Errorf("[net]could not create the sign-in wallet for network %s\n", networkCreateResult.NetworkId)
 				}
 			}
 
@@ -718,6 +731,7 @@ func NetworkCreate(
 					NetworkId:   networkCreateResult.NetworkId,
 					IsPro:       networkCreateResult.IsPro,
 				},
+				GiftRedemption: networkCreateResult.giftRedemption,
 			}
 			return result, nil
 		} else {
@@ -748,6 +762,8 @@ type networkCreateResult struct {
 	UserId      server.Id
 	Seedphrase  string
 	IsPro       bool
+	// a Pro gift the create redeemed (networkCreateRedeemBalanceCodeInTx)
+	giftRedemption *GiftRedemption
 	// Created=false alone also covers internal helper failures; only a
 	// completed existing-account/name check establishes a client refusal.
 	refusalStatus  int
@@ -773,6 +789,7 @@ func networkCreateWalletAuth(
 	var createdNetworkId server.Id
 	var createdUserId server.Id
 	isPro := false
+	var giftRedemption *GiftRedemption
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		// a rerun starts over
@@ -780,6 +797,7 @@ func networkCreateWalletAuth(
 		refusalStatus = 0
 		refusalMessage = ""
 		isPro = false
+		giftRedemption = nil
 		var userId *server.Id
 
 		result, err := tx.Query(
@@ -886,7 +904,7 @@ func networkCreateWalletAuth(
 
 		CreateNetworkReferralCodeInTx(ctx, tx, createdNetworkId)
 
-		isPro = networkCreateRedeemBalanceCodeInTx(
+		isPro, giftRedemption = networkCreateRedeemBalanceCodeInTx(
 			networkCreate,
 			createdNetworkId,
 			ctx,
@@ -902,6 +920,7 @@ func networkCreateWalletAuth(
 		NetworkName:    networkCreate.NetworkName,
 		UserId:         createdUserId,
 		IsPro:          isPro,
+		giftRedemption: giftRedemption,
 		refusalStatus:  refusalStatus,
 		refusalMessage: refusalMessage,
 	}, nil
@@ -927,6 +946,7 @@ func networkCreateAuthJwt(
 	var createdNetworkId server.Id
 	var createdUserId server.Id
 	isPro := false
+	var giftRedemption *GiftRedemption
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		// a rerun starts over
@@ -934,35 +954,21 @@ func networkCreateAuthJwt(
 		refusalStatus = 0
 		refusalMessage = ""
 		isPro = false
-		var userId *server.Id
-
-		result, err := tx.Query(
-			ctx,
-			`
-				SELECT user_id FROM network_user WHERE user_auth = $1
-			`,
-			normalizedUserAuth,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&userId))
-			}
-		})
-
-		if userId != nil {
-			// server.Logger().Printf("User already exists\n")
-			refusalStatus = http.StatusConflict
-			return
-		}
+		giftRedemption = nil
 
 		createdUserId = server.NewId()
 		createdNetworkId = server.NewId()
 
-		// Another user can hold the identity in a child table only, without it
-		// on their network_user row (a sign-in or an email added to an existing
-		// account). addSsoAuthInTx would refuse it after the user is written,
-		// so it is refused here, before anything is written.
-		if validateUserAuthAvailability(ctx, tx, normalizedUserAuth, createdUserId) != nil {
+		// Another user can hold the identity: as the email its account was
+		// created with (network_user.user_auth), or in a child table only (a
+		// sign-in or an email added to an existing account). The verified
+		// token proves the email, so a hold that is only an unverified claim
+		// yields to it and is released below; any other is refused here,
+		// before anything is written (claimUserAuthInTx). An unverified claim
+		// used to refuse the email's owner, or Google or Apple sign-in joined
+		// the claimant's account instead.
+		released, err := userAuthClaimInTx(ctx, tx, normalizedUserAuth, createdUserId, true)
+		if err != nil {
 			refusalStatus = http.StatusConflict
 			return
 		}
@@ -974,6 +980,8 @@ func networkCreateAuthJwt(
 			refusalMessage = networkNameNotAvailableMessage
 			return
 		}
+
+		releaseUserAuthHoldsInTx(ctx, tx, normalizedUserAuth, released)
 
 		_, err = tx.Exec(
 			ctx,
@@ -1003,6 +1011,7 @@ func networkCreateAuthJwt(
 				AuthJwt:       *networkCreate.AuthJwt,
 				ParsedAuthJwt: parsedAuthJwt,
 				AuthJwtType:   SsoAuthType(*networkCreate.AuthJwtType),
+				Proven:        true,
 			},
 		))
 
@@ -1025,7 +1034,7 @@ func networkCreateAuthJwt(
 
 		CreateNetworkReferralCodeInTx(ctx, tx, createdNetworkId)
 
-		isPro = networkCreateRedeemBalanceCodeInTx(
+		isPro, giftRedemption = networkCreateRedeemBalanceCodeInTx(
 			networkCreate,
 			createdNetworkId,
 			ctx,
@@ -1041,6 +1050,7 @@ func networkCreateAuthJwt(
 		NetworkName:    networkCreate.NetworkName,
 		UserId:         createdUserId,
 		IsPro:          isPro,
+		giftRedemption: giftRedemption,
 		refusalStatus:  refusalStatus,
 		refusalMessage: refusalMessage,
 	}
@@ -1066,6 +1076,7 @@ func networkCreateUserAuth(
 	var createdNetworkId server.Id
 	var createdUserId server.Id
 	isPro := false
+	var giftRedemption *GiftRedemption
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		// a rerun starts over
@@ -1073,37 +1084,22 @@ func networkCreateUserAuth(
 		refusalStatus = 0
 		refusalMessage = ""
 		isPro = false
-		var result server.PgResult
+		giftRedemption = nil
 		var err error
-
-		var userId *server.Id
-
-		result, err = tx.Query(
-			ctx,
-			`
-				SELECT user_id FROM network_user WHERE user_auth = $1
-			`,
-			userAuth,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&userId))
-			}
-		})
-
-		if userId != nil {
-			refusalStatus = http.StatusConflict
-			return
-		}
 
 		createdUserId = server.NewId()
 		createdNetworkId = server.NewId()
 
-		// Another user can hold the user auth in a child table only, without it
-		// on their network_user row (an auth added to an existing account).
-		// addUserAuthInTx would refuse it after the user is written, so it is
-		// refused here, before anything is written.
-		if validateUserAuthAvailability(ctx, tx, *userAuth, createdUserId) != nil {
+		// Another user can hold the user auth: as the identity its account was
+		// created with (network_user.user_auth), or in a child table only (an
+		// auth added to an existing account). A sign-up is a claim, not a
+		// proof: only an unverified claim older than
+		// UnverifiedUserAuthClaimTimeout yields to it, and is released below.
+		// Any other hold is refused here, before anything is written
+		// (claimUserAuthInTx). An unverified sign-up used to keep its address's
+		// owner out for good.
+		released, claimErr := userAuthClaimInTx(ctx, tx, *userAuth, createdUserId, false)
+		if claimErr != nil {
 			refusalStatus = http.StatusConflict
 			return
 		}
@@ -1115,6 +1111,8 @@ func networkCreateUserAuth(
 			refusalMessage = networkNameNotAvailableMessage
 			return
 		}
+
+		releaseUserAuthHoldsInTx(ctx, tx, *userAuth, released)
 
 		passwordSalt := createPasswordSalt()
 		passwordHash := computePasswordHashV1([]byte(*networkCreate.Password), passwordSalt)
@@ -1167,7 +1165,7 @@ func networkCreateUserAuth(
 
 		CreateNetworkReferralCodeInTx(ctx, tx, createdNetworkId)
 
-		isPro = networkCreateRedeemBalanceCodeInTx(
+		isPro, giftRedemption = networkCreateRedeemBalanceCodeInTx(
 			networkCreate,
 			createdNetworkId,
 			ctx,
@@ -1183,6 +1181,7 @@ func networkCreateUserAuth(
 		NetworkName:    networkCreate.NetworkName,
 		UserId:         createdUserId,
 		IsPro:          isPro,
+		giftRedemption: giftRedemption,
 		refusalStatus:  refusalStatus,
 		refusalMessage: refusalMessage,
 	}
@@ -1202,8 +1201,12 @@ func networkCreateSeedphrase(
 	var createdUserId server.Id
 	var seedphrase string
 	isPro := false
+	var giftRedemption *GiftRedemption
 
 	server.Tx(ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		isPro = false
+		giftRedemption = nil
 		createdUserId = server.NewId()
 		createdNetworkId = server.NewId()
 
@@ -1234,7 +1237,7 @@ func networkCreateSeedphrase(
 
 		CreateNetworkReferralCodeInTx(ctx, tx, createdNetworkId)
 
-		isPro = networkCreateRedeemBalanceCodeInTx(
+		isPro, giftRedemption = networkCreateRedeemBalanceCodeInTx(
 			networkCreate, createdNetworkId, ctx, tx,
 		)
 
@@ -1248,56 +1251,108 @@ func networkCreateSeedphrase(
 		UserId:      createdUserId,
 		Seedphrase:  seedphrase,
 		IsPro:       isPro,
+		// a gift redeemed at sign-up, for the caller once this commits
+		giftRedemption: giftRedemption,
 	}
 }
 
 /**
  * we use this in all flavors of network create to potentially redeem balance code
  */
+// isPro is true only for a Pro gift code, whose year starts now on a new
+// network: a data code adds data only, so it never makes the network Pro (nor
+// its token's pro claim). An unusable code leaves the network created without
+// it, as it always did. A redeemed gift is returned for the caller to finish
+// after the create commits (FinishGiftRedemption).
 func networkCreateRedeemBalanceCodeInTx(
 	networkCreate *NetworkCreateArgs,
 	createdNetworkId server.Id,
 	ctx context.Context,
 	tx server.PgTx,
-) bool {
-	isPro := false
+) (isPro bool, giftRedemption *GiftRedemption) {
 	if networkCreate.BalanceCode != nil {
 		balanceCode := &RedeemBalanceCodeArgs{
 			Secret:    *networkCreate.BalanceCode,
 			NetworkId: createdNetworkId,
 		}
 
-		// this will add transfer balance and mark the user as paid if successful
+		// a data code adds its data balance; a gift code adds its year of Pro
 		redeemBalanceCode, err := RedeemBalanceCodeInTx(balanceCode, ctx, tx)
 
-		if err == nil && redeemBalanceCode.Error == nil {
-			// successfully redeemed balance code
-			isPro = true
+		if err == nil && redeemBalanceCode.Error == nil && redeemBalanceCode.gift != nil {
+			giftRedemption = redeemBalanceCode.gift
+			isPro = !giftRedemption.Queued
 		}
 
 	}
-	return isPro
+	return
 }
 
-func auditNetworkCreate(
+// The sign-up request as the network-create audit stores it, under
+// `network_create` in audit_network_event.event_details: an allowlist of the
+// request fields that abuse correlation reads, copied one by one. A field added
+// to NetworkCreateArgs is not stored until it is added here, so a new credential
+// cannot reach the audit by default. The request's credentials are never
+// stored: the password, the sign-in token (`auth_jwt`), the balance code, and
+// the wallet's signature and signed message. The json names are the request's,
+// so these records read like the rows written before the allowlist, which held
+// the whole request until `bringyourctl db scrub-network-create-secrets`
+// removed the credentials from them.
+type auditNetworkCreateRequest struct {
+	UserName string `json:"user_name"`
+	// the email or phone number of a password sign-up, as the request sent it
+	UserAuth *string `json:"user_auth,omitempty"`
+	// the sign-in provider (apple or google) of a sign-in sign-up
+	AuthJwtType      *string `json:"auth_jwt_type,omitempty"`
+	NetworkName      string  `json:"network_name"`
+	Terms            bool    `json:"terms"`
+	VerifyUseNumeric bool    `json:"verify_use_numeric"`
+	ReferralCode     *string `json:"referral_code,omitempty"`
+	ProductUpdates   *bool   `json:"product_updates,omitempty"`
+	// the wallet of a wallet sign-up: its address and chain only
+	WalletAuth *auditNetworkCreateWallet `json:"wallet_auth,omitempty"`
+}
+
+// The wallet of a wallet sign-up as the audit stores it.
+type auditNetworkCreateWallet struct {
+	PublicKey  string `json:"wallet_address,omitempty"`
+	Blockchain string `json:"blockchain,omitempty"`
+}
+
+// The event details of a created network. The client address is the peppered
+// hash (server.ClientIpHash) and the port, never the raw ip:port: the hash
+// keeps the abuse-correlation value (same /29 or /56 bucket, same hash)
+// without holding the address. The rows are kept for
+// AuditNetworkEventExpiration (RemoveOldAuditNetworkEvents), longer than the
+// request, and backups keep them longer still. Rows written before the hash
+// were rewritten by migration_20260807_ScrubTaskAndAuditClientAddresses.
+func auditNetworkCreateDetails(
 	networkCreate NetworkCreateArgs,
-	networkId server.Id,
 	clientSession *session.ClientSession,
-) {
-	// The peppered address hash (server.ClientIpHash), never the raw ip:port.
-	// audit_network_event rows are permanent — there is no reaper — so a raw
-	// address stored here would outlive every retention promise we make. The
-	// hash keeps the abuse-correlation value (same /29 or /56 bucket ⇒ same
-	// hash) without holding the address itself. Rows written before this
-	// change are rewritten by migration_20260807_ScrubTaskAndAuditClientAddresses.
+) string {
 	type Details struct {
-		NetworkCreate     NetworkCreateArgs `json:"network_create"`
-		ClientAddressHash string            `json:"client_address_hash,omitempty"`
-		ClientPort        int               `json:"client_port,omitempty"`
+		NetworkCreate     auditNetworkCreateRequest `json:"network_create"`
+		ClientAddressHash string                    `json:"client_address_hash,omitempty"`
+		ClientPort        int                       `json:"client_port,omitempty"`
 	}
 
 	details := Details{
-		NetworkCreate: networkCreate,
+		NetworkCreate: auditNetworkCreateRequest{
+			UserName:         networkCreate.UserName,
+			UserAuth:         networkCreate.UserAuth,
+			AuthJwtType:      networkCreate.AuthJwtType,
+			NetworkName:      networkCreate.NetworkName,
+			Terms:            networkCreate.Terms,
+			VerifyUseNumeric: networkCreate.VerifyUseNumeric,
+			ReferralCode:     networkCreate.ReferralCode,
+			ProductUpdates:   networkCreate.ProductUpdates,
+		},
+	}
+	if networkCreate.WalletAuth != nil {
+		details.NetworkCreate.WalletAuth = &auditNetworkCreateWallet{
+			PublicKey:  networkCreate.WalletAuth.PublicKey,
+			Blockchain: networkCreate.WalletAuth.Blockchain,
+		}
 	}
 	if clientAddressHash, clientPort, err := clientSession.ClientAddressHashPort(); err == nil {
 		details.ClientAddressHash = hex.EncodeToString(clientAddressHash[:])
@@ -1308,7 +1363,16 @@ func auditNetworkCreate(
 	if err != nil {
 		panic(err)
 	}
-	detailsJsonString := string(detailsJson)
+	return string(detailsJson)
+}
+
+// Records the created network with its sign-up request's allowlisted fields.
+func auditNetworkCreate(
+	networkCreate NetworkCreateArgs,
+	networkId server.Id,
+	clientSession *session.ClientSession,
+) {
+	detailsJsonString := auditNetworkCreateDetails(networkCreate, clientSession)
 
 	auditNetworkEvent := NewAuditNetworkEvent(AuditEventTypeNetworkCreated)
 	auditNetworkEvent.NetworkId = networkId

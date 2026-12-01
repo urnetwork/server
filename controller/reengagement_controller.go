@@ -61,11 +61,18 @@ var reengagementWebhookEventsTotal = prometheus.NewCounterVec(prometheus.Counter
 	Help:      "Brevo transactional webhook events attributed to a re-engagement send, by event and template.",
 }, []string{"event", "template"})
 
+var reengagementWebhookUnattributedEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "urnetwork",
+	Subsystem: "reengagement",
+	Name:      "webhook_unattributed_events_total",
+	Help:      "Brevo transactional webhook events of re-engagement sends that name no recorded send, so no network records them, by event, template (from the send's tags) and reason: anonymous (Brevo's anonymous tracking posts clicks and spam reports with an an# message id and no email; opens are never recorded) or unknown_send (no send recorded the message id, as for a test send).",
+}, []string{"event", "template", "reason"})
+
 var reengagementContextSourcesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "reengagement",
 	Name:      "context_sources_total",
-	Help:      "Scan candidates by stream and where each part of their mail context came from: part is country, locale, platform or time_zone; source is onboarding, app_store, play, stripe, client_event, device or unknown.",
+	Help:      "Scan candidates by stream and where each part of their mail context came from: part is country, locale, platform or time_zone; source is onboarding, app_store, play, stripe, client_event, device, client (what the network's apps and browsers last reported), country (the country's zone or language), activity (the time of day of the last connection or sign-up) or unknown.",
 }, []string{"stream", "part", "source"})
 
 func init() {
@@ -74,6 +81,7 @@ func init() {
 		reengagementEmailsTotal,
 		reengagementExitsTotal,
 		reengagementWebhookEventsTotal,
+		reengagementWebhookUnattributedEventsTotal,
 		reengagementContextSourcesTotal,
 	)
 }
@@ -147,7 +155,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 
 	open := func(stream string, candidate *model.ReengagementCandidate, firstStep string, lastConnect *time.Time) {
 		result.Candidates[stream]++
-		mailContext := reengagementContext(ctx, candidate.NetworkId)
+		mailContext, reader := reengagementContextReader(ctx, candidate.NetworkId, lastConnect)
 		countReengagementContextSources(stream, mailContext)
 		if refusal := reengagementPolicyExit(ctx, candidate.NetworkId, stream, mailContext.Country, now); refusal != "" {
 			result.Refused[stream]++
@@ -158,7 +166,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 			reengagementEpisodesTotal.WithLabelValues(stream, "dry_run").Inc()
 			return
 		}
-		if openReengagementEpisode(clientSession, candidate.NetworkId, stream, firstStep, lastConnect, mailContext, now) {
+		if openReengagementEpisode(clientSession, candidate.NetworkId, stream, firstStep, lastConnect, mailContext, reader.SendZone, now) {
 			result.Opened[stream]++
 			reengagementEpisodesTotal.WithLabelValues(stream, "opened").Inc()
 		} else {
@@ -177,12 +185,18 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 	}
 	if cfg.StreamEnabled(reengagement.StreamNeverActivated) {
 		signupDay := today.Add(-time.Duration(s.NeverActiveDay) * day)
+		// the stream's gates (owner, 2026-11-30; reengagement_never_activated.go)
+		gates := neverActivatedScanGates(ctx, cfg, now, result.DryRun)
 		for _, c := range model.ListNeverActivatedReengagementCandidates(ctx, signupDay.Add(-catchUp), signupDay.Add(day), limit) {
 			if _, connected := model.NetworkConnectDays(ctx, c.NetworkId, time.Time{}); connected {
 				continue
 			}
+			if !gates.admit(ctx, c.NetworkId) {
+				continue
+			}
 			open(reengagement.StreamNeverActivated, c, reengagement.StepN1, nil)
 		}
+		gates.log()
 	}
 	if cfg.StreamEnabled(reengagement.StreamFix) {
 		answeredAfter := now.Add(-time.Duration(s.FixWindowDays) * day)
@@ -216,10 +230,11 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 			}
 		}
 	}
+	reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
 
 	if !result.DryRun {
 		// a connection renews the relationship a sunset or a "switched" ended
-		liftable := []string{reengagement.SuppressSunset, reengagement.SuppressSwitched}
+		liftable := reengagement.LiftableSuppressions()
 		for _, networkId := range model.ListLiftableSuppressedNetworksConnectedOn(ctx, today.Add(-day), today.Add(day), liftable, limit) {
 			if LiftNetworkMarketingSuppression(ctx, networkId, liftable) {
 				result.Lifted++
@@ -261,8 +276,8 @@ func reengagementPolicyExit(ctx context.Context, networkId server.Id, stream str
 }
 
 // openReengagementEpisode starts the episode in the network's resolved mail
-// context and schedules its first step.
-func openReengagementEpisode(clientSession *session.ClientSession, networkId server.Id, stream string, firstStep string, lastConnect *time.Time, mailContext ReengagementContext, now time.Time) bool {
+// context and schedules its first step in the context's send zone.
+func openReengagementEpisode(clientSession *session.ClientSession, networkId server.Id, stream string, firstStep string, lastConnect *time.Time, mailContext ReengagementContext, sendZone onboarding.SendZone, now time.Time) bool {
 	ctx := clientSession.Ctx
 	cfg := model.Reengagement()
 	s := cfg.ScheduleValue()
@@ -277,11 +292,14 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		Country:       mailContext.Country,
 		NextStep:      firstStep,
 	}
-	if a := cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceForStream(stream), now); a != nil {
+	// the program-wide holdout comes first (onboarding.yml's registry): a
+	// network it holds out runs the episode as virtual sends under it, and the
+	// stream's own test assigns only the networks it does not hold out
+	if a := reengagementEpisodeAssignment(model.Onboarding(), cfg, networkId, stream, now); a != nil {
 		row.ExperimentId = a.ExperimentId
 		row.Variant = a.Variant
 	}
-	at := reengagement.SendAt(now, 0, onboarding.LoadLocation(mailContext.TimeZone), s, now)
+	at := reengagement.SendAtZone(now, 0, sendZone, s, now)
 	row.NextSendAt = &at
 	cooldownBefore := now.Add(-time.Duration(s.CooldownDays) * day)
 	if !model.StartNetworkReengagement(ctx, row, cooldownBefore, now) {
@@ -304,9 +322,20 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 	}
 	WriteServerEventWithContext(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform)
 	server.Tx(ctx, func(tx server.PgTx) {
-		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, at)
+		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, 0, at)
 	})
 	return true
+}
+
+// reengagementEpisodeAssignment is the experiment and variant an episode of
+// `stream` opens with: the program-wide holdout's when it holds the network
+// out (model.OnboardingConfig.ProgramHoldout), else the stream's own test's,
+// else nil (no test covers the stream).
+func reengagementEpisodeAssignment(onboardingConfig *model.OnboardingConfig, cfg *model.ReengagementConfig, networkId server.Id, stream string, now time.Time) *model.ExperimentAssignment {
+	if a := onboardingConfig.ProgramHoldout(networkId, now); a != nil {
+		return a
+	}
+	return cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceForStream(stream), now)
 }
 
 // ----- the step task -----
@@ -315,6 +344,9 @@ type ReengagementStepArgs struct {
 	NetworkId server.Id `json:"network_id"`
 	Episode   int       `json:"episode"`
 	Step      string    `json:"step"`
+	// how many times in a row the one-email-a-week rule has deferred the
+	// step; another deferral backs off by it (reengagement.GapDeferral)
+	Deferrals int `json:"deferrals,omitempty"`
 }
 
 type ReengagementStepResult struct {
@@ -324,13 +356,15 @@ type ReengagementStepResult struct {
 	ExitReason string     `json:"exit_reason,omitempty"`
 	NextStep   string     `json:"next_step,omitempty"`
 	NextSendAt *time.Time `json:"next_send_at,omitempty"`
+	// a deferral's count, which the step's next run carries
+	Deferrals int `json:"deferrals,omitempty"`
 }
 
-func scheduleReengagementStepInTx(tx server.PgTx, clientSession *session.ClientSession, networkId server.Id, episode int, step string, at time.Time) {
+func scheduleReengagementStepInTx(tx server.PgTx, clientSession *session.ClientSession, networkId server.Id, episode int, step string, deferrals int, at time.Time) {
 	task.ScheduleTaskInTx(
 		tx,
 		ReengagementStep,
-		&ReengagementStepArgs{NetworkId: networkId, Episode: episode, Step: step},
+		&ReengagementStepArgs{NetworkId: networkId, Episode: episode, Step: step, Deferrals: deferrals},
 		clientSession,
 		task.RunOnce("reengagement_step", networkId, episode, step),
 		task.RunAt(at),
@@ -368,25 +402,25 @@ func ReengagementStep(args *ReengagementStepArgs, clientSession *session.ClientS
 		return result, nil
 	}
 
-	loc := onboarding.LoadLocation(row.TimeZone)
+	// the zone and the languages as of now: a device may have reported them
+	// since the episode opened
+	reader := reengagementMailReader(ctx, row)
 	if decision.Action == reengagement.ActionSend || decision.Action == reengagement.ActionVirtual {
-		// one campaign email a week across both programs, for both arms
-		if last := model.LastCampaignSendAt(ctx, row.NetworkId); last != nil {
-			if earliest := last.Add(time.Duration(s.MinGapDays) * day); now.Before(earliest) {
-				at := reengagement.SendAt(earliest, 0, loc, s, now)
-				reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "deferred").Inc()
-				server.Tx(ctx, func(tx server.PgTx) {
-					model.AdvanceNetworkReengagementInTx(tx, ctx, row.NetworkId, args.Step, nil, args.Step, &at, now)
-				})
-				return &ReengagementStepResult{Action: reengagement.ActionSkip, NextStep: args.Step, NextSendAt: &at}, nil
-			}
+		// one campaign email a week across both programs, for both arms: the
+		// step runs again once the gap after the last one has ended
+		if at, deferred := reengagement.GapDeferral(model.LastCampaignSendAt(ctx, row.NetworkId), args.Deferrals, reader.SendZone, s, now); deferred {
+			reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "deferred").Inc()
+			server.Tx(ctx, func(tx server.PgTx) {
+				model.AdvanceNetworkReengagementInTx(tx, ctx, row.NetworkId, args.Step, nil, args.Step, &at, now)
+			})
+			return &ReengagementStepResult{Action: reengagement.ActionSkip, NextStep: args.Step, NextSendAt: &at, Deferrals: args.Deferrals + 1}, nil
 		}
 	}
 
 	var sentAt *time.Time
 	switch decision.Action {
 	case reengagement.ActionSend:
-		outcome, sent, err := sendReengagementEmail(ctx, row, args.Step, decision, facts, now)
+		outcome, sent, err := sendReengagementEmail(ctx, row, reader, args.Step, decision, facts, now)
 		if err != nil {
 			reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "failed").Inc()
 			model.RecordNetworkReengagementSendFailure(ctx, row.NetworkId, err.Error())
@@ -410,7 +444,7 @@ func ReengagementStep(args *ReengagementStepArgs, clientSession *session.ClientS
 	}
 
 	if decision.NextStep != "" {
-		at := reengagement.SendAt(row.StartedAt, decision.NextDay, loc, s, now)
+		at := reengagement.SendAtZone(row.StartedAt, decision.NextDay, reader.SendZone, s, now)
 		result.NextSendAt = &at
 	} else {
 		reengagementExitsTotal.WithLabelValues(row.Stream, reengagement.ExitDone).Inc()
@@ -423,10 +457,10 @@ func ReengagementStep(args *ReengagementStepArgs, clientSession *session.ClientS
 }
 
 // ReengagementStepPost schedules the next step in the task's completion
-// transaction.
+// transaction, or the deferred step again under its own run-once key.
 func ReengagementStepPost(args *ReengagementStepArgs, result *ReengagementStepResult, clientSession *session.ClientSession, tx server.PgTx) error {
 	if result != nil && result.NextStep != "" && result.NextSendAt != nil {
-		scheduleReengagementStepInTx(tx, clientSession, args.NetworkId, args.Episode, result.NextStep, *result.NextSendAt)
+		scheduleReengagementStepInTx(tx, clientSession, args.NetworkId, args.Episode, result.NextStep, result.Deferrals, *result.NextSendAt)
 	}
 	return nil
 }
@@ -466,7 +500,6 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		PolicyExit:     reengagementPolicyExit(ctx, row.NetworkId, row.Stream, row.Country, now),
 		SentLastYear:   model.CountNetworkReengagementSendsSince(ctx, row.NetworkId, now.Add(-365*day)),
 		Reason:         row.Reason,
-		Kept:           row.KeepUntil != nil && now.Before(*row.KeepUntil),
 	}
 	if onb != nil {
 		f.Bounced = onb.Bounced
@@ -477,11 +510,18 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 	case reengagement.StreamNeverActivated:
 		_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, time.Time{})
 		f.OnboardingReason, _ = model.NetworkOnboardingAnswer(ctx, row.NetworkId)
+		// the setup help's template, the stream's latched stop and the
+		// update button (reengagement_never_activated.go)
+		f.SetupHelpTemplate = cfg.Brevo.HasTemplateVariant(reengagement.TemplateN1Nudge, reengagement.VariantSetupHelp)
+		f.StreamStopped = neverActivatedStopLatched(now)
+		f.SetupUpdate = setupHelpAppUpdateDue(ctx, row.NetworkId, row.Platform)
 	case reengagement.StreamLapsed:
 		_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, dayStart(row.StartedAt))
 		if row.LastConnectAt != nil {
 			f.Highlights = reengagement.NewsHighlights(cfg.ParsedHighlights(), row.Platform, row.Country, *row.LastConnectAt, now)
 		}
+		// R3, the one-tap reconnect, goes once the release uploaded it
+		f.ReconnectTemplate = cfg.Brevo.HasTemplateVariant(reengagement.TemplateR3Reconnect, reengagement.VariantLapsed)
 	case reengagement.StreamFix:
 		if row.FixReasonAt != nil {
 			_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, dayStart(*row.FixReasonAt).Add(day))
@@ -495,6 +535,8 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		// the comeback offer (Google Play and Stripe, the offer arm); the App
 		// Store's is decided at the send, where Apple is asked
 		f.OfferAllowed = winbackComebackOfferAllowed(winbackOfferFacts(ctx, row, now))
+	case reengagement.StreamTrial:
+		f.Trial = loadReengagementTrialFacts(ctx, row, now)
 	}
 	f.Clicked = model.NetworkHasEventSince(ctx, row.NetworkId, model.EventReengageLandingClicked, row.StartedAt)
 	return f
@@ -515,27 +557,42 @@ type ReengagementSendPlan struct {
 
 // reengagementProEndedAt is when Pro stopped for a win-back network: the end
 // of its last supporter window, which already carries our 30-day grace on the
-// markets that give one and the store's day of slack on the others.
+// markets that give one and the store's day of slack on the others. A gift
+// year redeemed after the network's last paid window held Pro until its own
+// end, so that is when Pro stopped.
 func reengagementProEndedAt(ctx context.Context, networkId server.Id) *time.Time {
 	end, _, ok := model.NetworkLastPaidWindow(ctx, networkId)
+	if giftEnd, giftOk := model.NetworkLastGiftWindowEnd(ctx, networkId); giftOk && (!ok || end.Before(giftEnd)) {
+		end, ok = giftEnd, true
+	}
 	if !ok {
 		return nil
 	}
 	return &end
 }
 
-// buildReengagementSendPlan resolves a send. offer is the win-back offer W1
+// buildReengagementSendPlan resolves a send, in the reader's language
+// (the first of their languages a template serves, else their country's,
+// else English) with dates in their zone. offer is the win-back offer W1
 // issued for this send; without one, an offer variant (a dry run, a preview)
 // shows the expiry an offer issued now would have.
-func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengagement, step string, decision reengagement.Decision, facts reengagement.Facts, offer *model.WinbackOffer, now time.Time) (*ReengagementSendPlan, error) {
+func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengagement, reader mailReader, step string, decision reengagement.Decision, facts reengagement.Facts, offer *model.WinbackOffer, now time.Time) (*ReengagementSendPlan, error) {
 	cfg := model.Reengagement()
-	templateId, locale, ok := cfg.Brevo.TemplateIdLocale(decision.Template, decision.Variant, row.Locale)
+	templateId, locale, _, ok := cfg.Brevo.TemplateIdForReader(decision.Template, decision.Variant, reader.Languages, model.Onboarding().EffectiveMailLanguageSettings())
 	if !ok || templateId <= 0 {
 		return nil, fmt.Errorf("no Brevo template for %s/%s/%s", decision.Template, decision.Variant, row.Locale)
 	}
+	// the landing page routes by the token's slug: R3's button opens the new
+	// version when the reader's app is older than the news it names
+	slug := reengagement.CtaSlug(decision.Template, decision.Variant)
+	reconnectUpdate := false
+	if decision.Template == reengagement.TemplateR3Reconnect {
+		reconnectUpdate = reengagementReconnectUpdate(ctx, row, facts.Highlights)
+		slug = reengagement.ReconnectSlug(reconnectUpdate)
+	}
 	token, err := onboarding.NewToken(&onboarding.TokenClaims{
 		NetworkId: row.NetworkId,
-		Step:      reengagement.CtaSlug(decision.Template, decision.Variant),
+		Step:      slug,
 		FlowStep:  step,
 		ExpiresAt: now.Add(30 * day).Unix(),
 	})
@@ -546,7 +603,7 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 		Template:      decision.Template,
 		Variant:       decision.Variant,
 		Locale:        locale,
-		Location:      onboarding.LoadLocation(row.TimeZone),
+		Location:      reader.SendZone.DisplayLocation(),
 		Now:           now,
 		SiteUrl:       cfg.EffectiveSiteUrl(),
 		Token:         token,
@@ -554,8 +611,16 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 		DailyDataGb:   float64(model.Pro().Free.Data) / float64(model.Gib),
 		LastConnectAt: row.LastConnectAt,
 		ReasonAt:      row.FixReasonAt,
-		Highlights:    facts.Highlights,
-		PqReady:       cfg.PqReady,
+		// R3 reconnect's button (reengagement.ReconnectUpdate)
+		ReconnectUpdate: reconnectUpdate,
+		Highlights:      facts.Highlights,
+		PqReady:         cfg.PqReady,
+	}
+	if decision.Template == reengagement.TemplateN1Nudge && decision.Variant == reengagement.VariantSetupHelp {
+		// the setup help's device name in the template's language, and its
+		// update button (reengagement_never_activated.go)
+		in.SetupPlatform = onboarding.DeviceName(row.Platform, locale)
+		in.SetupUpdate = facts.SetupUpdate
 	}
 	if decision.Template == reengagement.TemplateW1Winback {
 		in.ProEndedAt = reengagementProEndedAt(ctx, row.NetworkId)
@@ -571,6 +636,9 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 			in.OfferExpiresAt = &expiresAt
 		}
 	}
+	if decision.Template == reengagement.TemplateT1Pro {
+		reengagementTrialParams(&in, facts)
+	}
 	return &ReengagementSendPlan{
 		Step:       step,
 		Template:   decision.Template,
@@ -578,7 +646,7 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 		Locale:     locale,
 		TemplateId: templateId,
 		Params:     reengagement.BuildParams(in),
-		Tags:       []string{"reengagement", decision.Template, decision.Variant},
+		Tags:       onboarding.CampaignTags("reengagement", decision.Template, decision.Variant, row.ExperimentId, row.Variant),
 	}, nil
 }
 
@@ -605,13 +673,13 @@ func brevoSendReengagementTemplate(ctx context.Context, to string, plan *Reengag
 // win-back offer here, after the one-a-week deferral and right before the
 // send, so the offer's deadline starts with the email; a dry run issues
 // nothing.
-func sendReengagementEmail(ctx context.Context, row *model.NetworkReengagement, step string, decision reengagement.Decision, facts reengagement.Facts, now time.Time) (string, reengagement.Decision, error) {
+func sendReengagementEmail(ctx context.Context, row *model.NetworkReengagement, reader mailReader, step string, decision reengagement.Decision, facts reengagement.Facts, now time.Time) (string, reengagement.Decision, error) {
 	_, userAuth, ok := model.GetNetworkAdminUserAuth(ctx, row.NetworkId)
 	if !ok || !strings.Contains(userAuth, "@") {
 		return "", decision, fmt.Errorf("network %s has no admin email", row.NetworkId)
 	}
 	if !ReengagementEnabled() {
-		plan, err := buildReengagementSendPlan(ctx, row, step, decision, facts, nil, now)
+		plan, err := buildReengagementSendPlan(ctx, row, reader, step, decision, facts, nil, now)
 		if err != nil {
 			return "", decision, err
 		}
@@ -627,7 +695,7 @@ func sendReengagementEmail(ctx context.Context, row *model.NetworkReengagement, 
 			return "", decision, err
 		}
 	}
-	plan, err := buildReengagementSendPlan(ctx, row, step, decision, facts, offer, now)
+	plan, err := buildReengagementSendPlan(ctx, row, reader, step, decision, facts, offer, now)
 	if err != nil {
 		return "", decision, err
 	}
@@ -701,7 +769,11 @@ func reengagementEventForWebhook(event string) string {
 
 // handleReengagementBrevoWebhook records a delivery event against the send it
 // belongs to. A bounce or complaint suppresses every campaign; an
-// unsubscribe ends the episode (the caller turns product updates off).
+// unsubscribe ends the episode (the caller turns product updates off). An
+// event of a re-engagement send that names no recorded send is only counted
+// by template (urnetwork_reengagement_webhook_unattributed_events_total):
+// Brevo's anonymous clicks and spam reports, which are never looked up, and
+// ids that no send recorded.
 func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -712,8 +784,20 @@ func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs)
 	if name == "" {
 		return
 	}
+	if brevoWebhookAnonymous(args) {
+		if template, ok := brevoWebhookCampaignTemplate(args, "reengagement"); ok {
+			reengagementWebhookUnattributedEventsTotal.WithLabelValues(name, template, brevoWebhookUnattributedAnonymous).Inc()
+			if name == model.EventReengageEmailComplained {
+				reportAnonymousBrevoComplaint("reengagement", template)
+			}
+		}
+		return
+	}
 	email := model.GetNetworkReengagementEmail(ctx, args.MessageId)
 	if email == nil {
+		if template, ok := brevoWebhookCampaignTemplate(args, "reengagement"); ok {
+			reengagementWebhookUnattributedEventsTotal.WithLabelValues(name, template, brevoWebhookUnattributedUnknownSend).Inc()
+		}
 		return
 	}
 	at := server.NowUtc()
@@ -732,6 +816,11 @@ func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs)
 	case model.EventReengageEmailBounced:
 		SuppressNetworkMarketing(ctx, email.NetworkId, reengagement.ExitBounced, at)
 		applyReengagementExit(ctx, row, reengagement.ExitBounced, "", "", false, at)
+		if email.Step == reengagement.StepN1 {
+			// an N1 bounce may trip stream N's hard-bounce stop
+			// (reengagement_never_activated.go)
+			neverActivatedStreamStopped(ctx, server.NowUtc(), true)
+		}
 	case model.EventReengageEmailComplained:
 		SuppressNetworkMarketing(ctx, email.NetworkId, reengagement.ExitComplained, at)
 		applyReengagementExit(ctx, row, reengagement.ExitComplained, "", "", false, at)
@@ -761,17 +850,27 @@ func recordReengagementClick(clientSession *session.ClientSession, claims *onboa
 
 // recordReengagementAnswer records an R2 answer and routes the network.
 func recordReengagementAnswer(clientSession *session.ClientSession, claims *onboarding.TokenClaims, reason string) {
-	ctx := clientSession.Ctx
-	now := server.NowUtc()
 	WriteServerEvent(clientSession, claims.NetworkId, model.EventReengageReason, map[string]any{
 		"reason":    reason,
 		"flow_step": claims.FlowStep,
 	}, "")
-	row := model.GetNetworkReengagement(ctx, claims.NetworkId)
+	applyReengagementAnswer(clientSession.Ctx, claims.NetworkId, reason, server.NowUtc())
+}
+
+// applyReengagementAnswer records an answer on the network's episode and
+// routes it (reengagement.RouteAnswer): the R2 email's one-tap link and the
+// apps' welcome-back sheet (reengage.reason.submitted) give the same five
+// answers, with the same effect. A network that never had an episode keeps
+// only the event.
+func applyReengagementAnswer(ctx context.Context, networkId server.Id, reason string, now time.Time) {
+	if !reengagement.IsR2Reason(reason) {
+		return
+	}
+	row := model.GetNetworkReengagement(ctx, networkId)
 	if row == nil {
 		return
 	}
-	model.SetNetworkReengagementAnswer(ctx, claims.NetworkId, reason, now)
+	model.SetNetworkReengagementAnswer(ctx, networkId, reason, now)
 	answer := reengagement.RouteAnswer(reason)
 	if answer.ExitReason != "" {
 		applyReengagementExit(ctx, row, answer.ExitReason, answer.Suppress, answer.JoinFix, answer.Quiet, now)
@@ -787,15 +886,22 @@ type ReengagementStatus struct {
 	Facts     *reengagement.Facts               `json:"facts,omitempty"`
 	// the context a scan would open an episode in now, with its sources
 	Context ReengagementContext `json:"context"`
+	// what the network's apps and browsers last reported
+	MailContext *model.NetworkMailContext `json:"mail_context,omitempty"`
 }
 
 func ReengagementNetworkStatus(ctx context.Context, networkId server.Id) *ReengagementStatus {
 	status := &ReengagementStatus{
-		Row:       model.GetNetworkReengagement(ctx, networkId),
-		MailState: model.GetNetworkMailState(ctx, networkId),
-		Emails:    model.ListNetworkReengagementEmails(ctx, networkId),
-		Context:   reengagementContext(ctx, networkId),
+		Row:         model.GetNetworkReengagement(ctx, networkId),
+		MailState:   model.GetNetworkMailState(ctx, networkId),
+		Emails:      model.ListNetworkReengagementEmails(ctx, networkId),
+		MailContext: model.GetNetworkMailContext(ctx, networkId),
 	}
+	var lastConnect *time.Time
+	if status.Row != nil {
+		lastConnect = status.Row.LastConnectAt
+	}
+	status.Context = reengagementContext(ctx, networkId, lastConnect)
 	if status.Row != nil {
 		facts := loadReengagementFacts(ctx, status.Row, server.NowUtc())
 		status.Facts = &facts
@@ -821,7 +927,7 @@ func ReengagementNetworkPreview(ctx context.Context, networkId server.Id, step s
 	decision := reengagement.Decide(step, facts, model.Reengagement().ScheduleValue())
 	preview := &ReengagementPreview{Decision: decision}
 	if decision.Action == reengagement.ActionSend || decision.Action == reengagement.ActionVirtual {
-		plan, err := buildReengagementSendPlan(ctx, row, step, decision, facts, nil, now)
+		plan, err := buildReengagementSendPlan(ctx, row, reengagementMailReader(ctx, row), step, decision, facts, nil, now)
 		if err != nil {
 			preview.Error = err.Error()
 		} else {

@@ -103,8 +103,10 @@ throwaway store passwords use an explicit local-evaluator-only override. After
 candidate execution ends, the worker validates the tree, copies only the
 bounded evidence to durable storage, authenticates it, and seals it read-only.
 A compile/vet failure returns the terminal typed
-`candidate_build_failed` result with build-boundary evidence; it does not forge
-runtime reset or accounting claims for a measurement that never started.
+`candidate_build_failed` result. A confirmed conflict against the authenticated
+epoch source returns the terminal `patch_does_not_apply` submission rejection.
+Both retain build-boundary evidence without claiming runtime reset or
+accounting for a measurement that never started.
 
 Post-run checks validate PostgreSQL and Redis state as well as the runner:
 backing services must remain healthy, running, unrestarted, and free of OOM
@@ -171,13 +173,12 @@ release is qualified on the evaluator hosts, and the worker refuses the release
 until both are recorded. Nothing here builds an image or qualifies a host.
 
 `Dockerfile.base` builds with Go 1.27.4, the line server's module requires
-(QD-674, QD-1393). The index digest of its `golang:1.27.4-bookworm` image is
-recorded when the owner re-qualifies the evaluator on go1.27.4 (owner decision
-272); until then it is the all-zero digest and `build-base.sh` refuses to
-build. The guards that judge what the image compiles, such as
+(QD-674, QD-1393), from the `golang:1.27.4-bookworm` index digest main recorded
+when it moved the evaluator to go1.27.4 (b842a56e6). `build-base.sh` still
+refuses an unrecorded digest, the all-zero one included, before anything else.
+The guards that judge what the image compiles, such as
 `tracked-submission-build.sh`'s binary check, the reviewed-source sandbox and
-the host entrypoints, still require go1.27.3 and move with that
-re-qualification, so no evaluation runs on this tree's base before it.
+the host entrypoints, require go1.27.4 with it.
 
 ## Trust and data flow
 

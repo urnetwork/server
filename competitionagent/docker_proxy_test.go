@@ -62,9 +62,13 @@ func newDockerProxyTest(t *testing.T) *dockerProxyTest {
 	}
 	digest := sha256.Sum256(contents)
 	stockProfile, coreProfile := testCandidateCoreProfilePins(t, root)
+	workerSocket, buildSocket, err := dockerRunSocketPaths(filepath.Join(root, "clients"), scope.plan.RunId)
+	if err != nil {
+		t.Fatal(err)
+	}
 	plan := DockerProxyPlan{Schema: Schema, RunId: scope.plan.RunId, JobId: scope.plan.JobId, RoundId: scope.plan.RoundId, Attempt: scope.plan.Attempt,
-		DeadlineAt: time.Now().Add(time.Hour), BaseDirectory: root, StateDirectory: filepath.Join(root, "state", scope.plan.RunId, "docker-owner"), ScratchDirectory: filepath.Join(root, "scratch", scope.plan.RunId), SocketPath: filepath.Join(root, "clients", scope.plan.RunId, "docker.sock"),
-		BuildSocketPath: filepath.Join(root, "clients", scope.plan.RunId, "build.sock"), ContextRoot: contextRoot, UpstreamSocketPath: filepath.Join(root, "engine", "docker.sock"),
+		DeadlineAt: time.Now().Add(time.Hour), BaseDirectory: root, StateDirectory: filepath.Join(root, "state", scope.plan.RunId, "docker-owner"), ScratchDirectory: filepath.Join(root, "scratch", scope.plan.RunId), SocketPath: workerSocket,
+		BuildSocketPath: buildSocket, ContextRoot: contextRoot, UpstreamSocketPath: filepath.Join(root, "engine", "docker.sock"),
 		Docker: Pin{Path: filepath.Join(root, "docker"), Sha256: strings.Repeat("d", 64)}, Buildx: Pin{Path: filepath.Join(root, "docker-buildx"), Sha256: strings.Repeat("e", 64)},
 		Dockerfile: Pin{Path: dockerfile, Sha256: hex.EncodeToString(digest[:])}, BaseImageDigest: "sha256:" + strings.Repeat("3", 64),
 		StockSeccompProfile: stockProfile, CandidateCoreProfile: coreProfile,
@@ -609,6 +613,18 @@ func TestDockerProxyFrozenBaseAliasMatchesMinimumWorkBuilder(t *testing.T) {
 	if response.Code != http.StatusForbidden || calls.Load() != 1 {
 		t.Fatal("foreign base alias reached the daemon")
 	}
+	for _, repository := range []string{
+		"registry.example/urnetwork/sim-latency-evaluator-base-id",
+		"docker.io/foreign/sim-latency-evaluator-base-id",
+		"docker.io/urnetwork/sim-latency-evaluator-base",
+	} {
+		response = httptest.NewRecorder()
+		fixture.proxy.workerHandler(response, httptest.NewRequest(http.MethodPost,
+			strings.Replace(path, "repo=urnetwork/sim-latency-evaluator-base-id", "repo="+repository, 1), http.NoBody))
+		if response.Code != http.StatusForbidden || calls.Load() != 1 {
+			t.Fatalf("foreign normalized alias reached daemon: %s", repository)
+		}
+	}
 }
 
 // Only the established build flags/resources/source identity family is legal.
@@ -787,6 +803,85 @@ func TestDockerProxyAbruptProcessExitKeepsIssuedRecordHeld(t *testing.T) {
 	}
 	if err := recovered.Quiesce(context.Background()); !errors.Is(err, ErrDockerProxyUnknown) {
 		t.Fatalf("SIGKILL was certified as terminal: %v", err)
+	}
+}
+
+// The owner can die between forwarding a bodyless wait and saving its reply.
+// Recovery must close admission, keep the original journal bytes and reap.
+func TestDockerProxyRecoversIssuedContainerWait(t *testing.T) {
+	fixture := newDockerProxyTest(t)
+	operation := &dockerProxyOperation{
+		Schema: Schema, Id: strings.Repeat("a", 32), RunId: fixture.plan.RunId, Kind: "http",
+		Method: http.MethodPost, Uri: "/v1.45/containers/" + strings.Repeat("c", 64) + "/wait",
+		State: "issued", RequestSha256: digestDockerBytes(nil),
+	}
+	if err := fixture.proxy.storeOperation(operation); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(fixture.proxy.operationDirectory(), operation.Id+".json")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.proxy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := newDockerProxy(fixture.plan, fixture.settings, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	if snapshot := recovered.Snapshot(); !snapshot.AdmissionsClosed || snapshot.Operations != 1 || snapshot.UnknownOperations != 0 || snapshot.Quiesced {
+		t.Fatalf("recovered wait has wrong custody: %+v", snapshot)
+	}
+	if err := recovered.Quiesce(context.Background()); err != nil || !recovered.Snapshot().Quiesced {
+		t.Fatalf("read-only wait blocked cleanup: %v", err)
+	}
+	retained, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(original, retained) {
+		t.Fatalf("recovery rewrote the unresolved wait: %v", err)
+	}
+}
+
+// Mutations and ambiguous wait lookalikes retain the existing unknown barrier.
+func TestDockerProxyUncertainWaitLookalikesStillBlockCleanup(t *testing.T) {
+	containerPath := "/v1.45/containers/" + strings.Repeat("c", 64)
+	for _, test := range []struct {
+		name string
+		edit func(*dockerProxyOperation)
+	}{
+		{"mutation", func(op *dockerProxyOperation) { op.Uri = containerPath + "/start" }},
+		{"query", func(op *dockerProxyOperation) { op.Uri += "?condition=removed" }},
+		{"escaped path", func(op *dockerProxyOperation) { op.Uri = containerPath + "/%77ait" }},
+		{"body", func(op *dockerProxyOperation) { op.RequestBytes = 1 }},
+		{"bad request digest", func(op *dockerProxyOperation) { op.RequestSha256 = strings.Repeat("0", 64) }},
+		{"partial response", func(op *dockerProxyOperation) { op.StatusCode = http.StatusOK }},
+		{"unknown state", func(op *dockerProxyOperation) { op.State = "unknown" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newDockerProxyTest(t)
+			operation := &dockerProxyOperation{
+				Schema: Schema, Id: strings.Repeat("a", 32), RunId: fixture.plan.RunId, Kind: "http",
+				Method: http.MethodPost, Uri: containerPath + "/wait", State: "issued", RequestSha256: digestDockerBytes(nil),
+			}
+			test.edit(operation)
+			if err := fixture.proxy.storeOperation(operation); err != nil {
+				t.Fatal(err)
+			}
+			if err := fixture.proxy.Close(); err != nil {
+				t.Fatal(err)
+			}
+			recovered, err := newDockerProxy(fixture.plan, fixture.settings, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := recovered.Snapshot()
+			err = recovered.Quiesce(context.Background())
+			_ = recovered.Close()
+			if !snapshot.AdmissionsClosed || snapshot.UnknownOperations != 1 || !errors.Is(err, ErrDockerProxyUnknown) {
+				t.Errorf("unsafe cleanup: %+v, %v", snapshot, err)
+			}
+		})
 	}
 }
 

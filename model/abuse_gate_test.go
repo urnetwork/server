@@ -285,10 +285,6 @@ func TestDeriveNetworkAbuseStanding(t *testing.T) {
 	}
 }
 
-func ptrTime(t time.Time) *time.Time {
-	return &t
-}
-
 func banishedAge() time.Duration {
 	return 400 * testAbuseDay
 }

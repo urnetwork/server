@@ -30,56 +30,21 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
-// logBurst derives a short-window finding from one fixed log class. eventRe
-// selects exactly one bounded event line; exact-line fingerprints prevent a
-// tail-stream replay from inflating the peak. correlationOnly bursts retain
-// bounded source-second state for another class without emitting a finding.
-type logBurst struct {
-	name            string
-	eventRe         *regexp.Regexp
-	eventSecond     func(string) string
-	threshold       int
-	tier            string
-	metricName      string
-	eventLabel      string
-	sourceLabel     string
-	correlationOnly bool
-	meaning         string
-	mechanism       string
-	context         string
-	action          string
-	verify          string
-	playbook        string
-}
-
-// logCanonical counts one canonical line per logical provider event while the
-// parent class still retains every diagnostic line. Some client failures are
-// logged once at the provider boundary and again by the task evaluator; the
-// distinction prevents a 2/min diagnostic rate from being read as two remote
-// rejections.
+// logCanonical counts one canonical line per logical event while the parent
+// class still retains every diagnostic line. One event can be logged more than
+// once; the distinction prevents a 2/min diagnostic rate from being read as two
+// events. Some compatibility lines carry the class's evidence without the
+// canonical line, so an absent canonical line renders the count unknown, never
+// zero.
 type logCanonical struct {
 	eventRe *regexp.Regexp
 	name    string
-	// sourceToken and sourceLabel describe the selected canonical event. The
-	// defaults retain the task-evaluator wording used by payout classes.
+	// sourceToken and sourceLabel describe the canonical event.
 	sourceToken string
 	sourceLabel string
-	// Some legacy compatibility lines carry terminal evidence without the
-	// canonical source. Render that cardinality as unknown, never zero.
-	unknownWhenAbsent bool
-	// correlation optionally joins each canonical source second to canonical
-	// attempts already counted by another class's burst detector. This proves
-	// incident co-residency without treating a minute-wide rate as ordering or
-	// a provider quota.
-	correlation *logCanonicalCorrelation
-}
-
-type logCanonicalCorrelation struct {
-	burstClass string
-	eventName  string
-	threshold  int
 }
 
 // logClass is one row of the SIGNALS.md §4 taxonomy.
@@ -97,6 +62,8 @@ type logClass struct {
 	// left truncation would hide. It receives an already-redacted line and must
 	// return a bounded human-readable sample.
 	sample func(string) string
+	// An optional service that must be selected before using the sample formatter.
+	sampleService string
 	// frame optionally selects attribution from the first counted exemplar,
 	// without changing its service/class count. Empty means unknown and must
 	// not fall back to an unrelated address elsewhere in the line.
@@ -138,18 +105,13 @@ type logClass struct {
 	// exemplars do not become "novel" log errors, but alerting comes from a
 	// lossless counter rather than the sampled log volume.
 	metricOnly bool
-	// burst is an independently actionable per-second finding derived from
-	// this class's bounded event lines, or correlation-only state used by
-	// another class. It stays separate from the parent alert so an operational
-	// cause does not conceal or inherit an admission defect.
-	burst *logBurst
 	// canonical optionally exposes a de-duplicated logical event count next to
 	// the raw class line rate. The line-rate threshold remains fail-safe when a
 	// canonical evaluator line is absent from the observation stream.
 	canonical *logCanonical
 }
 
-type logReconcileQuery func(ctx context.Context, start time.Time, blocks []string) (string, error)
+type logReconcileQuery func(ctx context.Context, start, end time.Time, blocks []string) (string, error)
 
 var framerRejectRe = regexp.MustCompile(`\[framer\]\[reject\](?:read|write(?: batch)?) messageLen=[0-9]+ > MaxMessageLen=[0-9]+(?: \(maxFrameLen=[0-9]+\))?`)
 
@@ -199,32 +161,6 @@ func httpDrainCutLogSample(line string) string {
 		match[1],
 		match[2],
 	)
-}
-
-var circleTransferAdmissionObservedRe = regexp.MustCompile(
-	`\[circlec\]\[transfer-admission\] admitted observable=v1 redis_second=([0-9]{1,19}) sequence=[0-9]{1,20} deferrals=[0-9]{1,20} wait_ms=[0-9]{1,20}[[:space:]]*$`,
-)
-
-// Retain only the fixed, identifier-free admission suffix. The surrounding
-// Warp identity can contain host, generation, and correlation labels that are
-// irrelevant to the fleet ceiling and must not enter an alert artifact.
-func circleTransferAdmissionObservedSample(line string) string {
-	if sample := circleTransferAdmissionObservedRe.FindString(line); sample != "" {
-		return truncateLine(strings.TrimSpace(sample))
-	}
-	return "[circlec][transfer-admission] admitted (malformed fields omitted)"
-}
-
-func circleTransferAdmissionObservedSecond(line string) string {
-	match := circleTransferAdmissionObservedRe.FindStringSubmatch(line)
-	if len(match) != 2 {
-		return ""
-	}
-	second, err := strconv.ParseInt(match[1], 10, 64)
-	if err != nil || second <= 0 {
-		return ""
-	}
-	return time.Unix(second, 0).UTC().Format(time.RFC3339)
 }
 
 var (
@@ -461,6 +397,28 @@ var logClasses = []logClass{
 		action:    "Privately inspect one original loader reason, the configured webhook and its actual mounted generation before choosing a repair. Restore a proved missing or incompatible verification input only through the existing provider/Vault owner; verify provider agreement and the intended route outcome. Reconcile expired or unhandled events through the existing financial owner. Never disable verification or fabricate a secret to clear this page.",
 		verify:    "Require fresh complete log coverage with no matching refusals for two log-errors cadences after ingestion delay, independently successful verification and intended webhook handling, and the actual provider backlog/reconciliation outcome. Quiet logs, credential shape alone or an unrelated 2xx do not certify payment recovery.",
 	},
+	{name: "store-notification-refused", re: storeNotificationRefusedRe,
+		sample:        storeNotificationRefusedSample,
+		groupBy:       storeNotificationLogGroup(storeNotificationRefusedRe),
+		rateThreshold: 1, tier: tierPage, playbook: "SIGNALS.md §2.22c",
+		meaning:   "The diagnostic contains the displayed store and outcome. The producer stage for this combination is unknown.",
+		mechanism: "The producer records the store and outcome. Different inputs and processing results can share them. The emitting build and source-local reason determine the applicable branch.",
+		context:   "The rate counts matching diagnostic lines. Unique notifications, delivered HTTP responses, redeliveries and entitlement outcomes require independent receipts. The api counter groups by store and outcome. The separate store-notification-silent signal measures the age of acceptance while purchases continue.",
+		action:    "Match the emitting build and original attempt at the source. Reduce its reason to a fixed category. Check configuration with its owner if that category indicates a mismatch. Verify the appropriate entitlement decision against the matched delivery or reconciliation record.",
+		verify:    "Match the final disposition to the original attempt and compare a successful same-type delivery on the same release. Check two complete log-errors cadences after ingestion delay and the store's accepted outcomes.",
+	},
+	{name: "store-notification-unverified", re: storeNotificationUnverifiedRe,
+		sample: func(line string) string {
+			return "[store-notification]" + storeNotificationLogGroup(storeNotificationUnverifiedRe)(line)
+		},
+		groupBy:       storeNotificationLogGroup(storeNotificationUnverifiedRe),
+		rateThreshold: 5, tier: tierWarn, playbook: "SIGNALS.md §2.22c",
+		meaning:   "the api refused store notifications that did not verify: a Play push with no valid Google token of the configured publisher (refused_auth), an App Store JWS that does not verify against the pinned Apple roots (refused_signature), or a body that is not a notification (refused_malformed)",
+		mechanism: "Anyone can post to the notification routes, so a refusal of an unverified request alone is not an outage. A sustained rate is the store's own notifications failing to verify: Google signing the pushes for another service account than google.yml's publisher_email, or Apple signing with a chain our pinned roots do not hold.",
+		context:   "store-notification-silent (§2.22c) separates the two: it pages only when no notification was accepted for a day while purchases continue. urnetwork_store_notifications_total{store,outcome} counts the refusals on the api dashboard.",
+		action:    "Check whether accepted notifications of the store continue (the accepted outcome count, store_notification_flow). If they stopped, compare the push subscription's service account with google.yml webhook.publisher_email, or Apple's current certificate chain with the pinned roots, and correct ours through the vault owner or a release. If accepted ones continue, the refusals are not the store's; leave verification as it is.",
+		verify:    "The rate falls under the threshold for two log-errors cadences, and accepted notifications of the store continue.",
+	},
 	{name: "peerconn-teardown-stalled", re: peerConnectionTeardownStalledRe,
 		sample: func(line string) string {
 			return "[peerconn]teardown stalled stage=" + peerConnectionTeardownStalledStage(line) + " (peer identity omitted)"
@@ -474,24 +432,6 @@ var logClasses = []logClass{
 		verify:    "After complete artifact convergence, require zero stalled teardown headers for ten minutes through comparable connection churn, bounded diagnostic emission per watchdog, and two complete current-generation log reconciliations. Confirm resource release and provider progress separately.",
 		redactIDs: true,
 	},
-	// Preserve the controller-owned reset phase before its processor response
-	// or persistence suffix can match an ordinary destination/network class.
-	{name: "payout-invalid-destination-reset-failed", re: invalidDestinationResetErrorRe,
-		rateThreshold: 1, tier: tierWarn, playbook: "SIGNALS.md §1.2, §4, and §5.7",
-		canonical: &logCanonical{
-			eventRe: regexp.MustCompile(`\[task\.go:[0-9]+\]`),
-			name:    "invalid_destination_reset_failed_events",
-		},
-		sample: func(string) string {
-			return "AdvancePayment invalid-destination-reset-failed (private payment and persistence details omitted)"
-		},
-		groupBy:   func(string) string { return "phase=guarded-reset" },
-		meaning:   "AdvancePayment reported a failed guarded attempt reset after an invalid-destination rejection",
-		mechanism: "The controller reported a definitive pre-chain destination rejection followed by an unsuccessful guarded attempt reset. Concurrent, terminal, or on-chain payment state can prevent that reset, as can a persistence failure. The rejection does not prove that the configured wallet remains unchanged or that the idempotency key was released.",
-		context:   "This composed controller marker identifies the reset phase, not the persistence root cause. Diagnostic and exact-replay-deduplicated evaluator counts are not unique payment counts. A separate ordinary Circle-client rejection can still appear for the same attempt; it does not override this reset failure.",
-		action:    "Inspect current payment and processor state privately, distinguish concurrent or terminal progress from a persistence failure, and reconcile the existing attempt before any new submission. Preserve the existing idempotency key. Do not infer unchanged wallet configuration, change wallet data solely from this class, manually release attempts, or clear payment/task rows.",
-		verify:    "The guarded reset succeeds only for an eligible pre-chain attempt, or the existing attempt reaches a reconciled terminal outcome. Both invalid_destination_reset_failed_events and the durable invalid-destination-reset-failed cohort clear on natural retries without duplicate transfers; keys remain stable for ambiguous submissions. Observe the full 90-minute retry window plus ingestion delay after the authorized correction.",
-		redactIDs: true},
 	// Current Grafana fronts emit only a fixed rejected-batch schema. Keep the
 	// legacy body matcher during rollout, but never retain that body's contents.
 	// Order matters: all three fixed rejection classes precede generic network
@@ -628,20 +568,10 @@ var logClasses = []logClass{
 		sample: func(string) string {
 			return "outgoing TCP dial: i/o timeout (correlation metadata and other fields omitted)"
 		},
-		frame: func(line string) string {
-			// Combined errors cannot identify a single exemplar destination.
-			if strings.Count(line, "dial tcp ") != 1 {
-				return ""
-			}
-			match := dialIoTimeoutRe.FindStringSubmatch(line)
-			if len(match) != 2 {
-				return ""
-			}
-			return match[1]
-		},
+		frame:         dialTimeoutExemplar,
 		rateThreshold: 10, tier: tierPage, playbook: "SIGNALS.md §1.5, §4, and §5.2",
-		meaning:   "an otherwise-unclassified outgoing TCP connection attempt exceeded its deadline",
-		mechanism: "A dial timeout identifies an unfinished connection attempt, not the target service or cause. Remote listener saturation, packet loss, routing, local resource pressure, and scheduling remain alternatives until independently distinguished.",
+		meaning:   "the selected stream contained otherwise-unclassified TCP dial-timeout diagnostics",
+		mechanism: "The source can report or relay a dial timeout. Native socket and application outcomes require the original attempt. Remote listener saturation, packet loss, routing, deadline ownership and local resource pressure remain alternatives until independently distinguished.",
 		context:   "Service-specific signatures take precedence. Do not infer a Redis event-loop wedge or a persistent target outage from this generic text alone. The stable service target names the emitter; the count aggregates all matching service/class lines. The frame names only the first exemplar's textual dial destination, not every counted line's destination; multiple dial candidates leave it unknown.",
 		action:    "Resolve the exact target and original source path, then compare bounded same-window process, listener, TCP, and resource evidence. Use §5.2 only for an identified Redis node with a corroborating local PING hang and accept-path evidence. Do not restart an inferred service before attribution and authorization.",
 		verify:    "The original source path reaches the intended target, its owning health signal remains healthy, and this class stays below threshold for 10 minutes through the relevant lifecycle. Later reachability alone does not establish the earlier cause.",
@@ -650,6 +580,8 @@ var logClasses = []logClass{
 		match: func(line string) bool {
 			return !strings.Contains(line, "[family]dial tag=doh observable=") || parseDohDialObservation(line) != nil
 		},
+		sample:        extenderProbeRefusalSample,
+		sampleService: "taskworker",
 		rateThreshold: 10, tier: tierPage, playbook: "SIGNALS.md §1.5 and §4",
 		meaning:   "the selected log stream reported a TCP connection-refused diagnostic; the target listener state and operation outcome are unknown",
 		mechanism: "The classifier counts matching diagnostic lines, not native socket results. An original connect refusal is consistent with active rejection by the target or an intermediary; the matched text alone does not establish an absent listener. Service-specific signatures earlier in this taxonomy take precedence.",
@@ -902,6 +834,21 @@ var logClasses = []logClass{
 		action:    "Use privileged payment tooling to correlate the provider event with the retained balance code, then retry fulfillment only to its verified existing destination or make an authorized refund/support disposition. Preserve the code and purchase ledger; never expose its secret, invent a destination, or delete evidence to clear the page.",
 		verify:    "The original provider event completes idempotently or receives a documented authorized disposition, the retained code is consumed at most once, and no payment-balance-code-undelivered line recurs through two payment-failures cadences after log-ingestion delay.",
 	},
+	// controller/subscription_stripe_card_failures.go: one network, Stripe
+	// customer or checkout ran more failed card checks than its burst count
+	// within the burst window, the shape of card testing (owner, 2026-11-13)
+	{name: "payment-card-failure-burst", re: paymentCardFailureBurstRe,
+		sample: func(line string) string {
+			return "[stripe]card failure burst: failed card checks over the burst count for one " + paymentCardFailureBurstLogGroup(line) + " (count, owner and card details omitted)"
+		},
+		groupBy:       paymentCardFailureBurstLogGroup,
+		rateThreshold: 1, pageRateThreshold: 3, tier: tierWarn, playbook: "SIGNALS.md §2.22", redactIDs: true,
+		meaning:   "one network, Stripe customer or checkout session ran more failed card checks (setup_intent.setup_failed or charge.failed) than the api's burst count within its burst window: the shape of card testing, where a script runs stolen cards through a checkout to find the live ones",
+		mechanism: "The api counts every failed card check Stripe reports for its owner in a sliding Redis window keyed by the Stripe event id: the network the check names, else its Stripe customer, else the intent all attempts of one Checkout session share. A failure past the burst count logs this line once, and each further burst count of failures logs it again while the window stays full. The 2026-11 attacks ran 20 cards in 92 seconds through two Checkout sessions, and 22 attempts over three; the yearly plan's free trial checks a card for nothing (a $0 SetupIntent), the kind of check card testers prefer.",
+		context:   "A line is a burst of one owner, not a count of cards or customers; urnetwork_subscription_stripe_failures_total{kind,reason_class} on the api dashboard has the fleet's failures by kind and decline class, and urnetwork_subscription_stripe_failure_bursts_total{owner} the bursts. A customer whose own cards are declined a few times stays under the count. Stripe's own card testing defenses act inside each session and are not visible here. The network or customer id is in the api log line only; the alert omits it.",
+		action:    "Read the owner from the api log line and look it up in the Stripe dashboard: the Checkout sessions, payment attempts and Radar outcomes of that customer or intent, and for a network its account and how new it is. When it is card testing, remove the network or its sign-in and refund any payment that went through before it becomes a dispute. Check that Radar runs on cards saved for later (Radar settings: Use Radar on payment methods saved for future use) and consider a Radar rule for the pattern. Never refund or block on the count alone.",
+		verify:    "No further line for the owner through two log-errors cadences after log-ingestion delay, the api dashboard's failed card checks back to their usual rate, and the owner's sessions show no new attempts in Stripe. Quiet logs alone do not prove the attempts stopped if the api's Redis count was unavailable (its warning lines say so).",
+	},
 	{name: "tx-rollback-mask", re: txRollbackMaskRe,
 		sample: func(string) string {
 			return "txWithPool rollback cleanup replaced an existing transaction error (details omitted)"
@@ -919,7 +866,7 @@ var logClasses = []logClass{
 		rateThreshold: 5, tier: tierPage, playbook: "SIGNALS.md §4",
 		meaning:   "a panic-shaped diagnostic, including recovered failures; a recognized structured stack supplies its innermost owning application function",
 		mechanism: "The service-wide bucket retains every matching diagnostic. Recognized owners additionally have bounded per-owner buckets at the same threshold; these counts overlap and must not be summed as incidents. A recovered post-commit error is not proof of a failed primary operation or process crash.",
-		context:   "Only normalized function ownership, an allowlisted Go error type, and a PostgreSQL SQLSTATE may enter the sample. Unknown, malformed, oversized, or excess-cardinality stacks remain in the aggregate; an absent owner is not a healthy result.",
+		context:   "The sample retains normalized ownership, an allowlisted error type and SQLSTATE. A validated stack can also identify a finite provider-egress error class, the direct Redis caller and its operation, or the Redis adapter called by TakeClientCloseRequests in this sample. Unknown, malformed, oversized and excess-cardinality stacks still count in the aggregate.",
 		action:    "Correlate the framed owner with its source recovery boundary and exact running artifact before assigning impact or deploying. An ownership-admission wrapper alone leaves the business caller and cause unknown; inspect one bounded original structured stack and its error discriminator. A changed owner after parser correction is not recovery. For SQLSTATE 25006 at server/model.StampTopLevelClientContractTime, follow the contained post-commit write discriminator in §4; do not infer global database failure.",
 		verify:    "Require the owning regression and exact artifact convergence, then ten minutes below the unchanged service-wide and owner thresholds under comparable traffic with fresh log coverage. Verify the primary operation and any derived write independently; aggregate and owner alerts are overlapping views, not separate incident counts.",
 	},
@@ -935,87 +882,6 @@ var logClasses = []logClass{
 		rateThreshold: 500, tier: tierWarn, playbook: "SIGNALS.md §4",
 		meaning:    "companion contract creation cannot find its origin contract — a spike = companion-path regression (origin closed early or client sequence bug)",
 		metricOnly: true},
-	{name: "circle-transfer-admitted", re: circleTransferAdmissionObservedRe,
-		sample: circleTransferAdmissionObservedSample,
-		// This fixed info marker exists only to drive the independently
-		// actionable per-second invariant. Its minute rate is neither an error
-		// nor a provider quota, so keep the ordinary class below any practical
-		// alert threshold.
-		rateThreshold: 1 << 30, tier: tierWarn, playbook: "SIGNALS.md §1.2 and §2.14", redactIDs: true,
-		burst: &logBurst{
-			name:        "payout-retry-microburst",
-			eventRe:     circleTransferAdmissionObservedRe,
-			eventSecond: circleTransferAdmissionObservedSecond,
-			threshold:   4,
-			tier:        tierWarn,
-			metricName:  "admitted_submissions",
-			eventLabel:  "admitted submissions",
-			sourceLabel: "pre-POST admission markers",
-			meaning:     "four or more transfer submissions were admitted by the shared Redis gate in one normalized source second",
-			mechanism:   "Each exact marker carries the authoritative Redis TIME second from the atomic admission decision and is emitted before the processor POST begins. Four markers in one Redis second cannot fit under a three-admission rolling-second ceiling, so this is direct admission-boundary evidence rather than an inference from host clocks, logger scheduling, independent response completion, or task-evaluator timestamps.",
-			context:     "Interpret a quiet marker window only when §2.14 proves the admission-observable capability on every newest Taskworker and the standing-tail visibility checks are healthy. During mixed rollout or telemetry loss, absent markers are unknown rather than zero. Payout-wallet-insufficient remains a separate finance/operations condition, and payment-processor-rate-limit remains the provider response signal.",
-			action:      "First require complete §2.14 admission-observable coverage. If coverage is complete, preserve payment idempotency keys and the three-per-rolling-second ceiling while inspecting the Redis gate's atomic decision path and the active Taskworker artifacts that emitted the impossible markers. An uninstrumented Circle caller is instead a 429-source investigation because it cannot create this marker. Do not accelerate or manually replay payouts.",
-			verify:      "Every newest Taskworker exposes the §2.14 admission-observable capability and all five activity families; for a full 90-minute retry window, peak_admitted_submissions_per_second stays below 4, admission errors and processor 429s remain zero, and payment idempotency keys remain stable.",
-			playbook:    "SIGNALS.md §1.2, §2.14, and §5.7",
-		}},
-	{name: "circle-transfer-admission-failed", re: regexp.MustCompile(`\[circlec\]\[transfer-admission\] failed closed`),
-		rateThreshold: 1, tier: tierWarn, playbook: "SIGNALS.md §2.14", redactIDs: true,
-		meaning:   "the Taskworker could not obtain the shared Circle transfer admission and deliberately returned before the financial POST",
-		mechanism: "The Redis-time rolling gate failed or the task context ended while waiting. Fail-closed behavior prevents an uncounted, ambiguous transfer submit; bypassing the gate would recreate the fleet burst the limiter exists to contain.",
-		context:   "A deploy drain can cancel a waiter once. Repetition outside a drain implicates Redis liveness/latency or a task context exhausted by admission pressure. The durable Circle idempotency key is retained.",
-		action:    "Correlate §2.14 admission-error metrics with exact Taskworker drain state and Redis health. Repair that boundary while keeping the gate fail closed; do not manually replay the payment, pull its task forward, or loosen the three-per-second ceiling.",
-		verify:    "Admission-error metrics and this log class remain zero for two five-minute windows, Redis is healthy, payout idempotency keys are stable, and no Circle 429 occurs.",
-	},
-	// decoded from the taskworker novel class 2026-07-18: the payout wallet is
-	// out of funds — a finance action, not an api bug
-	{name: "payout-wallet-insufficient", re: regexp.MustCompile(`asset amount owned by the wallet is insufficient|insufficient token balance .* in wallet`),
-		rateThreshold: 5, tier: tierWarn, playbook: "SIGNALS.md §4",
-		meaning:   "the payout wallet balance cannot cover pending payouts (USDC); AdvancePayment remains pending until finance/ops restores liquidity or pauses payouts",
-		mechanism: "The payment processor rejected a submit because the configured source wallet lacks enough token balance. Each affected AdvancePayment row remains pending and retries on the task system's consecutive-error backoff with a one-hour nominal cap. Current task code disperses saturated retries across 30–90 minutes with a one-hour mean; older code used only two seconds of jitter and preserved outage-created waves. N parked rows still produce roughly N canonical task attempts per hour on average, but one attempt normally emits both a Circle-client diagnostic and a task-evaluator line.",
-		context:   "This is primarily an operational liquidity boundary, not an API or PostgreSQL defect. The displayed line rate measures diagnostic amplification; wallet_insufficient_events is the exact-replay-deduplicated logical-attempt count and still is not the number of unique payouts. Proportional capped jitter contains synchronized processor bursts but cannot create wallet liquidity; accelerating retries only increases noise and load. A software release cannot fund the custodial wallet, and deleting task rows would discard owed payouts.",
-		action:    "Finance/ops must fund the exact network/token payout wallet identified in protected source logs, or pause payouts using the supported operational control until it is funded. Do not delete or manually replay pending_task rows, rotate payment idempotency keys, or loosen the retry cap.",
-		verify:    "First use §8.12 to verify every taskworker block's source/digest identity. An artifact from an intentional local checkout containing current-main marker-capable server commit " + circleAdmissionMarkerBaselineCommit + " includes proportional retry jitter, the shared Circle transfer gate, the fail-closed activity/error path, the capability gauge, and the exact pre-POST marker; deploy it only to blocks that lack those runtime capabilities. The earlier " + circleAdmissionFailClosedBaselineCommit + " baseline alone does not provide the gauge or marker. Then use §2.14 to prove complete admission-observable and activity metrics, zero fail-closed errors, fewer than four exact pre-POST admission markers/second, and zero processor 429s for a full 90-minute retry window. After funding or an intentional pause/resume, allow the same window plus ingestion delay for AdvancePayment wallet-insufficient rows and this log rate to converge to zero without manual row changes or duplicate Circle transfers.",
-		redactIDs: true,
-		canonical: &logCanonical{
-			eventRe: regexp.MustCompile(`\[task\.go:[0-9]+\]`),
-			name:    "wallet_insufficient_events",
-		},
-		burst: &logBurst{
-			name:            "payout-wallet-completion-correlation",
-			eventRe:         regexp.MustCompile(`\[task\.go:[0-9]+\]`),
-			threshold:       4,
-			correlationOnly: true,
-		}},
-	{name: "payout-invalid-destination", re: regexp.MustCompile(`(?i)Bad status: 400 Bad Request.*invalid destination address`),
-		rateThreshold: 1, tier: tierWarn, playbook: "SIGNALS.md §1.2 and §5.7",
-		canonical: &logCanonical{
-			eventRe:           regexp.MustCompile(`\[task\.go:[0-9]+\]`),
-			name:              "invalid_destination_events",
-			unknownWhenAbsent: true,
-		},
-		meaning:   "The log reports an HTTP 400 invalid-destination response; text matching alone does not prove typed rejection, current chain compatibility, or guarded-reset outcome",
-		mechanism: "A Circle-client diagnostic precedes the controller's typed-error check and any guarded reset. In the inspected source, a reset is eligible only after a typed HTTP 400 with parsed code 155219 or the exact normalized invalid-address message; it safely releases only that pre-chain submit attempt when its guarded reset succeeds. Historical chain-blind validation admitted cross-chain wallet shapes. Only a current request/wallet join can establish whether an unchanged incompatible selection will select the same invalid payout_wallet configuration on retry.",
-		context:   "One failure is normally logged at the Circle client and again by the task evaluator, so diagnostic lines are not unique attempts. Without an evaluator line, the logical event count is unknown. Historical bounded controls on a pre-dispersion taskworker found the same six payments recurring at the same minute in each UTC hour. That history proves persistent invalid wallet selection after the safe typed reset, but it is not a statement about the currently deployed artifact and this alert intentionally does not infer runtime provenance from a historical version. Retry dispersion cannot repair wallet data; the separate payout-retry-microburst finding owns any remaining software-rollout diagnosis.",
-		action:    "Establish the typed rejection, emitting artifact, guarded-reset outcome, and current wallet selection before correcting a proven chain mismatch through the supported account API after a confirmed safe reset. Wallet correction is an account-owner/operations action only. If payout-invalid-destination-reset-failed also fires, resolve that persistence/reset boundary first; an ordinary Circle-client line is not proof of reset success. If payout-retry-microburst also fires, follow that separate finding's artifact-provenance and 90-minute observation gate; do not redeploy taskworker solely from this invalid-destination alert. Do not edit account_payment or pending_task rows, manually release attempts, rotate processor idempotency keys, or invent a replacement wallet without account-owner or operator authority.",
-		verify:    "After a confirmed safe reset and authorized wallet correction, the next natural retry selects the corrected wallet with a fresh key released only by the prior definitive rejection and completes without a duplicate transfer. Require complete current evaluator and durable-state observations, zero invalid_destination_events, and the durable processor-invalid-destination count converging to zero within 90 minutes plus log-ingestion delay; missing evaluator evidence remains unknown.",
-		redactIDs: true},
-	{name: "payment-processor-rate-limit", re: regexp.MustCompile(`Bad status: 429 Too Many Requests.*API rate limit error`),
-		rateThreshold: 1, tier: tierWarn, playbook: "SIGNALS.md §1.2 and §5.7",
-		canonical: &logCanonical{
-			eventRe: regexp.MustCompile(`\[task\.go:[0-9]+\]`),
-			name:    "processor_rate_limit_events",
-			correlation: &logCanonicalCorrelation{
-				burstClass: "payout-wallet-insufficient",
-				eventName:  "coincident_wallet_attempts",
-				threshold:  4,
-			},
-		},
-		meaning:   "Circle refused a payment API request because the shared processor identity crossed a short-window request limit",
-		mechanism: "One failed AdvancePayment attempt is normally logged once by the Circle client and again by the task evaluator, so this diagnostic line rate is not a unique-submit rate. Historical pre-jitter cohorts repeatedly placed five or six distinct wallet-insufficient attempts in one second with a 429. The decisive post-jitter recurrence at 07:12:48Z placed five wallet rejections and a sixth 429 in one source second; four of those five rejections were on exact executables already proven to contain proportional jitter. Independent random retry times reduce average synchronization but cannot enforce the processor's hard boundary.",
-		context:   "A 429 is an ambiguous submit outcome: it is not safe evidence that Circle created no transaction, so the existing payment idempotency key must be retained. Circle documents a default five POST requests/second for Wallets API endpoints, matching the observed sixth-request boundary without proving a private account override. The monitor joins exact-replay-deduplicated evaluator records by normalized source second and retains wallet cohort counts across its bounded reconciliation/drain boundary. This is not a general Circle outage diagnosis. The durable cause breakdown stores only each row's latest error, so its rate-limit count can fall while a different row receives a new 429.",
-		action:    "Do not manually retry, delete, or pull payment tasks forward. Use §8.12 to verify every taskworker's source/digest identity and deploy an artifact from an intentional local checkout containing current-main marker-capable server commit " + circleAdmissionMarkerBaselineCommit + " only to blocks that lack its fleet-wide Redis-time transfer gate and complete observation contract. The earlier " + circleAdmissionFailClosedBaselineCommit + " baseline can expose the activity/error collectors without the capability gauge or exact marker. If every block contains " + circleAdmissionMarkerBaselineCommit + ", inspect §2.14 fail-closed errors and admission pressure plus all other Circle request sources before changing the conservative three-per-second ceiling.",
-		verify:    "Every newest Taskworker contains current-main marker-capable server commit " + circleAdmissionMarkerBaselineCommit + " and exports the §2.14 admission-observable capability plus all five activity families; admission errors and processor-rate-limit events stay zero, exact pre-POST admission markers stay below four/second for a full 90-minute retry window, and retries preserve their original idempotency keys. Any remaining 429 must be correlated with all Circle request sources and the account's authoritative quota rather than inferred from a minute rate.",
-		redactIDs: true},
 	// A durable transfer balance can intentionally span decades, but its Redis
 	// escrow counter is a derived, reconciled mirror. The old creation path
 	// copied the durable end time into EXPIREAT and therefore retained a cache
@@ -1166,11 +1032,10 @@ var logClasses = []logClass{
 		action:    "Verify the emitting artifact's Connect source under §8.12, then correlate the exact window with provider-window progress, local contract acquisition and client setup (§2.19), explicit transport/framer/auth/rate-limit classes, and peer availability. Preserve the event and natural retry state; do not restart or deploy from the terminal bit alone.",
 		verify:    "No window_failed event or compatible failed=1 transition recurs for ten minutes under comparable provider-window traffic, affected windows add providers or emit their ordinary recovery transition, and the independently identified causal control remains healthy.",
 		canonical: &logCanonical{
-			eventRe:           windowFailedEventRe,
-			name:              "failed_window_events",
-			sourceToken:       "authoritative-window-failed-event",
-			sourceLabel:       "authoritative window_failed event",
-			unknownWhenAbsent: true,
+			eventRe:     windowFailedEventRe,
+			name:        "failed_window_events",
+			sourceToken: "authoritative-window-failed-event",
+			sourceLabel: "authoritative window_failed event",
 		},
 	},
 	{name: "window-stall", re: windowStallNonterminalRe,
@@ -1225,6 +1090,11 @@ var errorShapedRe = regexp.MustCompile(`(?i)\berror\b|\bfatal\b|\bpanic\b|\bfail
 // measurement that ran, judged by §2.19b and §2.23; the record is not an error
 // of the emitting process. The prober's "did not run" and "skipped" lines have
 // no ok= tally and stay novel-eligible.
+// h3= sums the HTTP/3 legs of URLs that declare h3 (egresshealth H3Summary)
+// and failure_stages= counts h3 for a load only its silent HTTP/3 leg failed;
+// ipv6= and ipv6_h3= sum a dual-stack provider's IPv6 legs (Ipv6Summary,
+// Ipv6H3Summary), and failure_stages= counts ipv6 for a load whose IPv4 legs
+// passed and whose IPv6 leg failed.
 // Only complete producer records are exempt from novelty. Unknown fields or
 // unsafe, unescaped destination names remain eligible; no outcome is inferred.
 var egressHealthResultRecordRe = regexp.MustCompile(
@@ -1234,7 +1104,10 @@ var egressHealthResultRecordRe = regexp.MustCompile(
 		`(?: table=[1-9][0-9]*)?(?: retried=[1-9][0-9]*)?(?: not_measured=[1-9][0-9]*)?` +
 		`(?: short=(?:dns|connectivity|cdn|site)(?:,(?:dns|connectivity|cdn|site))*)?` +
 		`(?: canary=(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*))?(?: exit=unobserved)?(?: tls_authentication_failure=true)?` +
-		`(?: failure_stages=(?:dial_dns|dial_tcp|dial_dns_or_socket|tls|policy|request_build|request_dns_timeout|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_canceled|request_eof|request_unknown|response_body|response_judgment|tunnel_unavailable|local_control_registration|local_contract_acquisition|local_transport_admission|run_ended|unknown):[1-9][0-9]*(?:,(?:dial_dns|dial_tcp|dial_dns_or_socket|tls|policy|request_build|request_dns_timeout|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_canceled|request_eof|request_unknown|response_body|response_judgment|tunnel_unavailable|local_control_registration|local_contract_acquisition|local_transport_admission|run_ended|unknown):[1-9][0-9]*)*)?` +
+		`(?: failure_stages=(?:dial_dns|dial_tcp|dial_dns_or_socket|tls|policy|request_build|request_dns_timeout|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_canceled|request_eof|request_unknown|response_body|response_judgment|h3|ipv6|tunnel_unavailable|local_control_registration|local_contract_acquisition|local_transport_admission|run_ended|unknown):[1-9][0-9]*(?:,(?:dial_dns|dial_tcp|dial_dns_or_socket|tls|policy|request_build|request_dns_timeout|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_canceled|request_eof|request_unknown|response_body|response_judgment|h3|ipv6|tunnel_unavailable|local_control_registration|local_contract_acquisition|local_transport_admission|run_ended|unknown):[1-9][0-9]*)*)?` +
+		`(?: h3=(?:ok|silent|skipped|not_measured|country_disabled|tls|quic|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*(?:,(?:ok|silent|skipped|not_measured|country_disabled|tls|quic|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*)*)?` +
+		`(?: ipv6=(?:ok|skipped|not_measured|no_url|dial_tcp|tls|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*(?:,(?:ok|skipped|not_measured|no_url|dial_tcp|tls|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*)*)?` +
+		`(?: ipv6_h3=(?:ok|silent|skipped|not_measured|country_disabled|tls|quic|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*(?:,(?:ok|silent|skipped|not_measured|country_disabled|tls|quic|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*)*)?` +
 		`(?: dns_timed=[1-9][0-9]* dns_ms=(?:0|[1-9][0-9]*)\.[0-9])?` +
 		`(?: first_byte=[1-9][0-9]* connect_ttfb_ms=(?:0|[1-9][0-9]*)\.[0-9] ttfb_ms=(?:0|[1-9][0-9]*)\.[0-9])?` +
 		`(?: failed=[A-Za-z0-9][A-Za-z0-9._-]*(?:,[A-Za-z0-9][A-Za-z0-9._-]*)*)?(?: not-measured=[A-Za-z0-9][A-Za-z0-9._-]*(?:,[A-Za-z0-9][A-Za-z0-9._-]*)*)?(?: canary-failed=[A-Za-z0-9][A-Za-z0-9._-]*(?:,[A-Za-z0-9][A-Za-z0-9._-]*)*)?` +
@@ -1362,10 +1235,13 @@ var panicLogSqlstateRe = regexp.MustCompile(`\(SQLSTATE ([0-9A-Z]{5})\)$`)
 
 // A fixed redacted projection; no raw error, source path or stack is retained.
 type panicLogObservation struct {
-	owner      string
-	errorType  string
-	sqlstate   string
-	errorClass string
+	owner          string
+	errorType      string
+	sqlstate       string
+	errorClass     string
+	redisCaller    string
+	redisOperation string
+	redisAdapter   string
 }
 
 // Accepts the exact bounded ErrorJson schema, including duplicate-key rejection.
@@ -1434,17 +1310,22 @@ func parsePanicLogObservation(line string) panicLogObservation {
 	case "*pgconn.PgError", "*errors.errorString", "*fmt.wrapError", "*fmt.wrapErrors", "runtime.errorString", "*runtime.TypeAssertionError", "string":
 		observation.errorType = errorType
 	}
+	// Match the standard library sentinel as rendered by ErrorJson. Wrapped
+	// errors and ordinary error strings can contain the same words.
+	if errorText == "context.deadlineExceededError=context deadline exceeded" {
+		observation.errorType = errorType
+	}
 	if errorType == "*pgconn.PgError" {
 		if match := panicLogSqlstateRe.FindStringSubmatch(strings.TrimSpace(errorText)); len(match) == 2 {
 			observation.sqlstate = match[1]
 		}
 	}
 	for index := 0; index < len(stack); index++ {
-		line := strings.TrimSpace(stack[index])
-		if !strings.HasPrefix(line, "github.com/urnetwork/") {
+		frame := strings.TrimSpace(stack[index])
+		if !strings.HasPrefix(frame, "github.com/urnetwork/") {
 			continue
 		}
-		match := panicLogFunctionRe.FindStringSubmatch(line)
+		match := panicLogFunctionRe.FindStringSubmatch(frame)
 		if len(match) != 3 || index+1 >= len(stack) || !panicLogSourceRe.MatchString(strings.TrimSpace(stack[index+1])) {
 			return observation
 		}
@@ -1478,10 +1359,86 @@ func parsePanicLogObservation(line string) panicLogObservation {
 		}
 		if len(owner) <= panicLogOwnerMaxBytes {
 			observation.owner = owner
+			if match[1] == "server/model" || match[1] == "server/v2026/model" {
+				switch match[2] {
+				case "proxyAdmissionRedis":
+					observation.redisCaller, observation.redisOperation = panicProxyAdmissionOperation(match[1], stack[index:])
+				case "TakeClientCloseRequests", "TakeClientCloseRequests.func1":
+					observation.redisAdapter = panicCloseRequestRedisAdapter(line, match[1], stack, index)
+				}
+			}
 		}
 		return observation
 	}
 	return observation
+}
+
+// The direct caller identifies the Redis access. A plan lookup or flush also
+// requires its own contiguous application frames from this same stack.
+func panicProxyAdmissionOperation(module string, frames []string) (string, string) {
+	if len(frames) < 4 || !panicSourceHasFile(frames[1], "proxy_admission_model.go") {
+		return "", ""
+	}
+	caller := panicLogFunctionRe.FindStringSubmatch(strings.TrimSpace(frames[2]))
+	if len(caller) != 3 || caller[1] != module {
+		return "", ""
+	}
+	switch caller[2] {
+	case "GetProxyDeviceConfig":
+		if panicSourceHasFile(frames[3], "network_client_proxy_model.go") {
+			return caller[2], "device_config_read"
+		}
+	case "getProNetworkCached", "setProNetworkCached":
+		if panicSourceHasFile(frames[3], "pro_model.go") {
+			return caller[2], panicProxyPlanOperation(module, caller[2], frames[4:])
+		}
+	}
+	return "", ""
+}
+
+// Each consumed pair must match both a fixed function and its source file.
+func panicProxyFrameIs(frames []string, module, function, file string) bool {
+	if len(frames) < 2 {
+		return false
+	}
+	match := panicLogFunctionRe.FindStringSubmatch(strings.TrimSpace(frames[0]))
+	return len(match) == 3 && match[1] == module && match[2] == function && panicSourceHasFile(frames[1], file)
+}
+
+// An interrupted entitlement lookup can belong to several application paths.
+// Only the concrete planner identifies feature-use accounting. Its immediate
+// flush lineage identifies the phase reached after markAll returned success.
+func panicProxyPlanOperation(module, caller string, frames []string) string {
+	if caller == "setProNetworkCached" {
+		for _, function := range []string{"storeProNetwork", "refreshProNetworkInConn", "refreshProNetwork"} {
+			if !panicProxyFrameIs(frames, module, function, "pro_model.go") {
+				return ""
+			}
+			frames = frames[2:]
+		}
+	}
+	const file = "proxy_feature_use_model.go"
+	// Older workers called IsProNetwork directly. Both forms require the
+	// same concrete planner as the immediately enclosing frame.
+	lookup := panicProxyFrameIs(frames, module, "lookupProNetwork", "pro_model.go") ||
+		panicProxyFrameIs(frames, module, "IsProNetwork", "pro_model.go")
+	if !lookup || !panicProxyFrameIs(frames[2:], module, "(*dbProxyFeatureUsePlans).plans", file) {
+		return ""
+	}
+	frames = frames[4:]
+	if panicProxyFrameIs(frames, module, "(*ProxyFeatureUses).countMarks.func1", file) &&
+		panicProxyFrameIs(frames[2:], strings.TrimSuffix(module, "/model"), "HandleError", "trace.go") &&
+		panicProxyFrameIs(frames[4:], module, "(*ProxyFeatureUses).countMarks", file) &&
+		panicProxyFrameIs(frames[6:], module, "(*ProxyFeatureUses).flush", file) {
+		return "feature_use_flush_plan"
+	}
+	return "feature_use_plan_lookup"
+}
+
+func panicSourceHasFile(line string, filename string) bool {
+	source := panicLogSourceRe.FindString(strings.TrimSpace(line))
+	file, location, ok := strings.Cut(strings.TrimPrefix(source, "/"), ":")
+	return ok && file == filename && location[0] != '0'
 }
 
 // An empty owner deliberately leaves malformed or unknown records aggregate-only.
@@ -1500,6 +1457,15 @@ func panicLogSample(line string) string {
 	if observation.errorClass != "unknown" {
 		sample += " error_class=" + observation.errorClass
 	}
+	if observation.redisCaller != "" {
+		sample += " redis_caller=" + observation.redisCaller
+	}
+	if observation.redisOperation != "" {
+		sample += " redis_operation=" + observation.redisOperation
+	}
+	if observation.redisAdapter != "" {
+		sample += " redis_adapter=" + observation.redisAdapter
+	}
 	return sample
 }
 
@@ -1510,23 +1476,92 @@ func panicLogSample(line string) string {
 // searches can truncate the exact burst that makes the severity actionable.
 const netEscrowNegativePageRate = 100
 
-// The generic dial class uses its own capture for exemplar attribution.
-var dialIoTimeoutRe = regexp.MustCompile(`dial tcp ([0-9.]+:[0-9]+).*i/o timeout`)
+// Go's dial error may include a local address before the destination. An API
+// process that already scrubbed the address still emits its destination port.
+const dialEndpointPattern = `(?:[0-9.]+|\[(?:scrubbed|[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)\]):[0-9]+`
+
+var dialIoTimeoutRe = regexp.MustCompile(`\bdial tcp(?:4|6)? (?:` + dialEndpointPattern + `->)?(` + dialEndpointPattern + `): (?:connect: )?i/o timeout\b`)
+
+// The reviewed Taskworker logger emits one active extender probe failure. Warp's
+// outer service and source frame must introduce the message directly. Refusal
+// text inside a relayed message is still counted by the generic class.
+const (
+	extenderProbeLogDuration = `(?:[0-9]+ms|(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]+)?s)`
+	extenderProbeLogNumber   = `(?:0|[1-9][0-9]{0,18})`
+	extenderProbeLogLabel    = `[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?`
+	// The HTTP admission/refused classes render only retry_after or status.
+	// Their producer detail cannot contain the generic TCP refusal phrase.
+	extenderProbeLogClass = `dial_timeout|dial_refused|dial_unreachable|dial_error|closed_before_tls|tls_no_answer|tls_identity|tls_error|challenge|closed|timeout|other`
+)
+
+var extenderProbeRefusalRecordRe = regexp.MustCompile(
+	`^\[[A-Za-z0-9._-]+\]\[taskworker\]\[g[0-9]+\]\[cid:[0-9a-f]{12}\]\[I\]` + logTimestampRe.String() +
+		`\[extender_probe_diagnostics\.go:[1-9][0-9]{0,5}\]\[extenderprobe\]diagnostic extender=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}` +
+		` ipv=([46]) class=(` + extenderProbeLogClass + `) detail=("(?:[^"\\\x00-\x1f]|\\[^\r\n])*") server_name=` + extenderProbeLogLabel + `(?:\.` + extenderProbeLogLabel + `)*\.?` +
+		` (?:elapsed=\? connect=\? server_bytes=\?|elapsed=` + extenderProbeLogDuration + ` connect=(?:none|` + extenderProbeLogDuration + `) server_bytes=` + extenderProbeLogNumber + `)` +
+		` (?:since_activation=\? since_uptime_ok=\? failures_before=\?|since_activation=-?` + extenderProbeLogDuration + ` since_uptime_ok=(?:never|-?` + extenderProbeLogDuration + `) failures_before=` + extenderProbeLogNumber + `)$`,
+)
+
+// Only the already-counted first exemplar gets the finite producer fields.
+// Generic and incomplete records preserve their existing bounded sample.
+func extenderProbeRefusalSample(line string) string {
+	// This covers the capped quoted detail, metadata, and the fixed schema.
+	if len(line) > 4096 {
+		return truncateLine(line)
+	}
+	fields := extenderProbeRefusalRecordRe.FindStringSubmatch(line)
+	if fields == nil {
+		return truncateLine(line)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, fields[1]); err != nil {
+		return truncateLine(line)
+	}
+	detail, err := strconv.Unquote(fields[4])
+	// Producer detail is a Go-quoted string, capped at 160 runes plus "...".
+	if err != nil || strconv.Quote(detail) != fields[4] || utf8.RuneCountInString(detail) > 163 ||
+		!strings.Contains(detail, "connect: connection refused") || strings.Contains(detail, "[extenderprobe]diagnostic") {
+		return truncateLine(line)
+	}
+	return "[extenderprobe]diagnostic exemplar ipv=" + fields[2] + " class=" + fields[3]
+}
+
+// A combined diagnostic has no single exemplar destination. Preserve the
+// existing IPv4 frame and expose only the port of scrubbed and IPv6 sources.
+func dialTimeoutExemplar(line string) string {
+	if strings.Count(line, "dial tcp") != 1 {
+		return ""
+	}
+	match := dialIoTimeoutRe.FindStringSubmatch(line)
+	if len(match) != 2 {
+		return ""
+	}
+	endpoint := match[1]
+	if port, scrubbed := strings.CutPrefix(endpoint, "[scrubbed]:"); scrubbed {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return ""
+		}
+		return endpoint
+	}
+	address, err := netip.ParseAddrPort(endpoint)
+	if err != nil {
+		return ""
+	}
+	if address.Addr().Is6() {
+		return fmt.Sprintf("[scrubbed]:%d", address.Port())
+	}
+	return endpoint
+}
 
 // Legacy ungrouped classes retain a first-address exemplar hint, which need
 // not identify the failing endpoint. Class-specific frames bypass this hint.
 var targetRe = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+`)
 
 // warpctl wraps the authoritative source timestamp in brackets and preserves
-// either Z or an explicit offset. Normalize equivalent instants to one UTC
-// second before grouping and rendering: an offset-free peak cannot be joined
-// safely to processor, database, or kernel evidence. Whole-second resolution
-// remains intentional because the incident discriminator is concurrent task
-// attempts inside the provider's short admission window, not log arrival time.
-var logTimestampSecondRe = regexp.MustCompile(`\[(20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2}))\]`)
+// either Z or an explicit offset.
+var logTimestampRe = regexp.MustCompile(`\[(20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2}))\]`)
 
 func parseLogTimestamp(line string) (time.Time, bool) {
-	match := logTimestampSecondRe.FindStringSubmatch(line)
+	match := logTimestampRe.FindStringSubmatch(line)
 	if len(match) < 2 {
 		return time.Time{}, false
 	}
@@ -1537,24 +1572,94 @@ func parseLogTimestamp(line string) (time.Time, bool) {
 	return observedAt, true
 }
 
-func logTimestampSecond(line string) string {
-	observedAt, ok := parseLogTimestamp(line)
-	if !ok {
-		return ""
-	}
-	return observedAt.UTC().Truncate(time.Second).Format(time.RFC3339)
-}
-
 var requiredVaultResourceRe = regexp.MustCompile(`Resource not found in vault \(([^\)]+\.yml)\)`)
 var requiredVaultRouteRe = regexp.MustCompile(`route ([A-Z]+) \^?([^$:\s]+)\$?:`)
 
 // subscription_handlers.go webhookVerifiable and the webhook body verifiers:
 // `[<webhook>]webhook refused, verification <secret|publisher|audience> unavailable: ...`
-var paymentWebhookRefusedRe = regexp.MustCompile(`\[(play|stripe|coinbase|helius)\]webhook refused, verification [a-z]+ unavailable`)
+var paymentWebhookRefusedRe = regexp.MustCompile(`\[(play|stripe|coinbase|helius|apple)\]webhook refused, verification [a-z]+ unavailable`)
+
+// controller/store_notification_flow.go RecordStoreNotificationOutcome: one
+// fixed line per refused or failed store notification,
+// `[store-notification]<google|apple> <outcome>`. A lookup or processing
+// error and the two claim refusals page. Malformed and unauthenticated
+// pushes warn at a rate.
+var storeNotificationRefusedRe = regexp.MustCompile(`\[store-notification\](google|apple) (refused_audience|refused_claims|error)\b`)
+var storeNotificationUnverifiedRe = regexp.MustCompile(`\[store-notification\](google|apple) (refused_auth|refused_signature|refused_malformed)\b`)
+
+// The producer establishes different stages for the same outcome across stores.
+func storeNotificationRefusalMeaning(frame, sample, fallback string) string {
+	switch frame {
+	case "store=apple outcome=error":
+		return "The App Store handler completed notification verification and processing returned an error. Transaction claims, product policy, account binding and a missing destination can share this outcome. The reason for this attempt is unknown."
+	case "store=apple outcome=refused_claims":
+		return "The App Store handler checked the outer signature and rejected decoded claims. Missing required data and mismatched app identities can share this outcome."
+	case "store=google outcome=error":
+		switch {
+		case strings.HasSuffix(sample, " stage=token_info"):
+			return "The sampled Play push failed while obtaining or decoding token information before publisher verification. The frame rate includes errors from either stage."
+		case strings.HasSuffix(sample, " stage=verified_processing"):
+			return "The sampled Play handler returned an error while processing a verified push. The frame rate includes errors from either stage."
+		}
+		return "The Play handler can record this error during token lookup before publisher verification or during processing of a verified push. The stage for this attempt is unknown."
+	case "store=google outcome=refused_audience":
+		return "The Play token matched the configured publisher and its audience differed from the configured audience."
+	}
+	return fallback
+}
+
+// Match the whole warning header. Another logger can quote the recorder's
+// complete line in its message. Warpctl may omit identity fields, and the
+// abbreviated bracket format omits the journal timestamp.
+var storeNotificationLogSite = regexp.MustCompile(`^(?:` +
+	`W[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ ` +
+	`|(?:\[[A-Za-z0-9._-]+\]){0,3}(?:\[cid:[0-9A-Fa-f]+\])?\[W\]` +
+	`(?:\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}(?:Z|[+-][0-9]{2}:[0-9]{2})\])?\[` +
+	`)store_notification_flow\.go:[1-9][0-9]*\] ?$`)
+
+// Only a complete, fixed suffix can add detail to the retained sample.
+func storeNotificationRefusedSample(line string) string {
+	sample := "[store-notification]" + storeNotificationLogGroup(storeNotificationRefusedRe)(line)
+	prefix, message, _ := strings.Cut(line, "[store-notification]")
+	if prefix != "" && !storeNotificationLogSite.MatchString(prefix) {
+		return sample
+	}
+	switch strings.TrimRight(message, " \t\r\n") {
+	case "google error stage=token_info":
+		return sample + " stage=token_info"
+	case "google error stage=verified_processing":
+		return sample + " stage=verified_processing"
+	}
+	return sample
+}
+
+// The store and outcome of a store notification line.
+func storeNotificationLogGroup(re *regexp.Regexp) func(string) string {
+	return func(line string) string {
+		if match := re.FindStringSubmatch(line); len(match) > 2 {
+			return "store=" + match[1] + " outcome=" + match[2]
+		}
+		return "unknown"
+	}
+}
 
 // The refused webhook's bounded name; the resource and field stay in the service log.
 func paymentWebhookRefusedLogGroup(line string) string {
 	if match := paymentWebhookRefusedRe.FindStringSubmatch(line); len(match) > 1 {
+		return match[1]
+	}
+	return "unknown"
+}
+
+// controller/subscription_stripe_card_failures.go stripeCardFailureBurstLine:
+// `[stripe]card failure burst: <count> failed card checks within <minutes>
+// minutes for <network|customer|intent> <id> (latest <kind> <class>)`.
+var paymentCardFailureBurstRe = regexp.MustCompile(`\[stripe\]card failure burst: [0-9]+ failed card checks within [0-9]+ minutes for (network|customer|intent) `)
+
+// What the burst's failures counted for: network, customer or intent. The id
+// after it stays in the service log.
+func paymentCardFailureBurstLogGroup(line string) string {
+	if match := paymentCardFailureBurstRe.FindStringSubmatch(line); len(match) > 1 {
 		return match[1]
 	}
 	return "unknown"
@@ -1570,7 +1675,7 @@ var warpLogIdentityRe = regexp.MustCompile(`^\[([^\]]+)\]\[([^\]]+)\]\[([^\]]+)\
 // partition as a whole, so only an older worker selects one.
 // network_client_connection is back in the rotation since 2026-10-24
 // (PARTITION-MAINTENANCE-PLAN.md A3), so its start line is ordinary.
-var dbMaintenanceLegacyReindexRe = regexp.MustCompile(`\[db\]maintenance (?:reindex\[[0-9]+/[0-9]+\] |table\[[0-9]+/[0-9]+\] reindex )(client_reliability(?:_p[0-9]{8})?|contract_close|network_client|network_client_location_reliability|transfer_contract|transfer_escrow|transfer_escrow_sweep|(?:transfer_contract|transfer_escrow|contract_close|transfer_escrow_sweep|contract_close_report|contract_extender)_(?:legacy|w[0-9]{8}))[[:space:]]*$`)
+var dbMaintenanceLegacyReindexRe = regexp.MustCompile(`\[db\]maintenance (?:reindex\[[0-9]+/[0-9]+\] |table\[[0-9]+/[0-9]+\] reindex )(client_reliability(?:_p[0-9]{8})?|contract_close|network_client|network_client_location_reliability|transfer_contract|transfer_escrow|transfer_escrow_sweep|(?:transfer_contract|transfer_escrow|contract_close|transfer_escrow_sweep|contract_close_report|contract_extender)_(?:legacy|p[0-9]{8}))[[:space:]]*$`)
 
 type warpLogIdentity struct {
 	host       string
@@ -1827,26 +1932,13 @@ type logTailer struct {
 	// class -> one sample line + one target from the window
 	classSamples map[string]string
 	classTargets map[string]string
-	// A configured burst counts canonical logical-event lines by their embedded
-	// log second. Exact-line hashes make a one-second stream replay idempotent.
-	// Retaining the immediately previous drain window covers a reconnect that
-	// straddles the cadence boundary without making this state grow forever.
-	burstSecondCounts map[string]int
-	burstPeaks        map[string]int
-	burstPeakSeconds  map[string]string
-	burstEventTotals  map[string]int
-	burstSamples      map[string]string
-	burstSeen         map[[sha256.Size]byte]struct{}
-	burstSeenPrevious map[[sha256.Size]byte]struct{}
-	// Recent burst seconds survive cadence drains so a provider result that is
-	// ingested or reconciled in the next minute can still join to the attempts
-	// that caused it. Entries remain bounded by the standing overlap retention.
-	burstRecentSecondCounts map[string]int
-	burstRecentSecondSeen   map[string]time.Time
-	canonicalCounts         map[string]int
-	canonicalSecondCounts   map[string]int
-	canonicalSeen           map[[sha256.Size]byte]struct{}
-	canonicalSeenPrevious   map[[sha256.Size]byte]struct{}
+	// A canonical class counts its logical-event lines. Exact-line hashes make
+	// a stream replay idempotent. Retaining the immediately previous drain
+	// window covers a reconnect that straddles the cadence boundary without
+	// making this state grow forever.
+	canonicalCounts       map[string]int
+	canonicalSeen         map[[sha256.Size]byte]struct{}
+	canonicalSeenPrevious map[[sha256.Size]byte]struct{}
 	// The WebSocket tail is an arrival stream, while the reconciliation query
 	// replays an overlapping source-time window. Retain fingerprints only for
 	// alert-relevant records long enough to make the two transports and
@@ -1880,6 +1972,7 @@ type logTailer struct {
 	lastReconcileError   string
 	// One local recording of the retained failure, never an HTTP response clock.
 	lastReconcileFailure logReconcileFailure
+	reconcileAttempt     logReconcileAttempt
 	// Bounded successful-query receipts belong only to this collector
 	// generation. Failure or cancellation invalidates the consecutive pair.
 	reconcileSuccesses [2]logReconcileSuccess
@@ -1898,42 +1991,33 @@ func newLogTailer(service string, env *probeEnv) *logTailer {
 	}
 	startedAt := clock()
 	tailer := &logTailer{
-		service:                 service,
-		env:                     env,
-		clock:                   clock,
-		startedAt:               startedAt,
-		classCounts:             map[string]int{},
-		classGroupCounts:        map[string]int{},
-		classSamples:            map[string]string{},
-		classTargets:            map[string]string{},
-		burstSecondCounts:       map[string]int{},
-		burstPeaks:              map[string]int{},
-		burstPeakSeconds:        map[string]string{},
-		burstEventTotals:        map[string]int{},
-		burstSamples:            map[string]string{},
-		burstSeen:               map[[sha256.Size]byte]struct{}{},
-		burstSeenPrevious:       map[[sha256.Size]byte]struct{}{},
-		burstRecentSecondCounts: map[string]int{},
-		burstRecentSecondSeen:   map[string]time.Time{},
-		canonicalCounts:         map[string]int{},
-		canonicalSecondCounts:   map[string]int{},
-		canonicalSeen:           map[[sha256.Size]byte]struct{}{},
-		canonicalSeenPrevious:   map[[sha256.Size]byte]struct{}{},
-		standingSeen:            map[[sha256.Size]byte]time.Time{},
-		novelCounts:             map[string]int{},
-		novelSamples:            map[string]string{},
-		transportRouteEvents:    map[string]tailTransportRouteEvent{},
+		service:               service,
+		env:                   env,
+		clock:                 clock,
+		startedAt:             startedAt,
+		classCounts:           map[string]int{},
+		classGroupCounts:      map[string]int{},
+		classSamples:          map[string]string{},
+		classTargets:          map[string]string{},
+		canonicalCounts:       map[string]int{},
+		canonicalSeen:         map[[sha256.Size]byte]struct{}{},
+		canonicalSeenPrevious: map[[sha256.Size]byte]struct{}{},
+		standingSeen:          map[[sha256.Size]byte]time.Time{},
+		novelCounts:           map[string]int{},
+		novelSamples:          map[string]string{},
+		transportRouteEvents:  map[string]tailTransportRouteEvent{},
 		// silence is measured from tailer start until the first line arrives
 		lastLineTime: startedAt,
 	}
 	if env != nil && env.runner != nil && env.cfg != nil {
 		tailer.blocks = append([]string(nil), env.cfg.logServiceBlocks[service]...)
-		tailer.reconcile = func(ctx context.Context, start time.Time, blocks []string) (string, error) {
+		tailer.reconcile = func(ctx context.Context, start, end time.Time, blocks []string) (string, error) {
 			args := []string{"logs", env.cfg.env, service}
 			args = append(args, blocks...)
 			args = append(
 				args,
 				"--since="+start.UTC().Format(time.RFC3339Nano),
+				"--until="+end.UTC().Format(time.RFC3339Nano),
 				fmt.Sprintf("--limit=%d", logReconcileLimit),
 			)
 			return env.runner.warpctl(ctx, args...)
@@ -2048,10 +2132,17 @@ var errLogReconcileIncomplete = errors.New("bounded overlap producer declared in
 
 // Every aggregate, block, and continuation page crosses this completion
 // boundary before parsing. Do not retain the producer's count or timestamp.
-func (self *logTailer) reconcilePage(ctx context.Context, start time.Time, blocks []string) (string, error) {
-	out, err := self.reconcile(ctx, start, blocks)
+func (self *logTailer) reconcilePage(ctx context.Context, start, end time.Time, blocks []string) (string, error) {
+	out, err := self.reconcile(ctx, start, end, blocks)
 	if err == nil && logReconcileIncompleteRe.MatchString(out) {
 		return "", errLogReconcileIncomplete
+	}
+	if err == nil && ctx.Err() == nil {
+		self.stateLock.Lock()
+		if self.reconcileAttempt.active {
+			self.reconcileAttempt.recordPage(self.clock().UTC())
+		}
+		self.stateLock.Unlock()
 	}
 	return out, err
 }
@@ -2089,7 +2180,7 @@ func reconcilePartitionLabel(service string, blocks []string) string {
 // closed because completeness cannot be proven.
 func (self *logTailer) completeReconcilePartition(
 	ctx context.Context,
-	start time.Time,
+	start, end time.Time,
 	blocks []string,
 	first []reconcileLine,
 ) ([]reconcileLine, error) {
@@ -2137,7 +2228,7 @@ func (self *logTailer) completeReconcilePartition(
 		}
 
 		pageStart = boundary
-		out, err := self.reconcilePage(ctx, pageStart, blocks)
+		out, err := self.reconcilePage(ctx, pageStart, end, blocks)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -2166,14 +2257,22 @@ func (self *logTailer) reconcileOnce(ctx context.Context) (retryAfter time.Time)
 		if ctx.Err() != nil {
 			self.stateLock.Lock()
 			self.reconcileSuccesses = [2]logReconcileSuccess{}
+			self.reconcileAttempt.finish()
 			self.stateLock.Unlock()
 		}
 	}()
 	if ctx.Err() != nil {
 		return
 	}
-	start := self.clock().Add(-logReconcileLookback)
-	out, err := self.reconcilePage(ctx, start, nil)
+	end := self.clock().UTC()
+	start := end.Add(-logReconcileLookback)
+	self.stateLock.Lock()
+	self.reconcileAttempt = logReconcileAttempt{
+		active: true, number: self.reconcileAttempt.number + 1,
+		startedAt: end,
+	}
+	self.stateLock.Unlock()
+	out, err := self.reconcilePage(ctx, start, end, nil)
 	if ctx.Err() != nil {
 		return
 	}
@@ -2184,7 +2283,7 @@ func (self *logTailer) reconcileOnce(ctx context.Context) (retryAfter time.Time)
 	lines := parseReconcileLines(out)
 	if len(lines) >= logReconcileLimit {
 		if len(self.blocks) <= 1 {
-			lines, err = self.completeReconcilePartition(ctx, start, nil, lines)
+			lines, err = self.completeReconcilePartition(ctx, start, end, nil, lines)
 			if ctx.Err() != nil {
 				return
 			}
@@ -2195,7 +2294,7 @@ func (self *logTailer) reconcileOnce(ctx context.Context) (retryAfter time.Time)
 			lines = nil
 			for _, block := range self.blocks {
 				blockPartition := []string{block}
-				out, err := self.reconcilePage(ctx, start, blockPartition)
+				out, err := self.reconcilePage(ctx, start, end, blockPartition)
 				if ctx.Err() != nil {
 					return
 				}
@@ -2205,6 +2304,7 @@ func (self *logTailer) reconcileOnce(ctx context.Context) (retryAfter time.Time)
 				blockLines, err := self.completeReconcilePartition(
 					ctx,
 					start,
+					end,
 					blockPartition,
 					parseReconcileLines(out),
 				)
@@ -2236,6 +2336,7 @@ func (self *logTailer) reconcileOnce(ctx context.Context) (retryAfter time.Time)
 func (self *logTailer) recordReconcile(start time.Time, err error) (retryAfter time.Time) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	self.reconcileAttempt.finish()
 	if err != nil {
 		retryAfter = warpctlLogRetryDeadline(err)
 		var logQueryError *warpctlLogQueryError
@@ -2257,7 +2358,7 @@ func (self *logTailer) recordReconcile(start time.Time, err error) (retryAfter t
 		self.reconcileSuccesses = [2]logReconcileSuccess{}
 		return
 	}
-	self.lastReconcileTime = self.clock()
+	self.lastReconcileTime = self.clock().UTC()
 	self.lastReconcileError = ""
 	self.lastReconcileFailure = logReconcileFailure{}
 	latest := logReconcileSuccess{start: start, completed: self.lastReconcileTime}
@@ -2430,10 +2531,10 @@ func (self *logTailer) healthSnapshot() (lastLine time.Time, restarts int, scanE
 	return self.lastLineTime, self.restartCount, self.scanErrorCount
 }
 
-func (self *logTailer) reconcileSnapshot() (enabled bool, startedAt time.Time, lastSuccess time.Time, lastError string) {
+func (self *logTailer) reconcileSnapshot() (enabled bool, startedAt time.Time, lastSuccess time.Time, latest logReconcileSuccess, lastError string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.reconcile != nil, self.startedAt, self.lastReconcileTime, self.lastReconcileError
+	return self.reconcile != nil, self.startedAt, self.lastReconcileTime, self.reconcileSuccesses[1], self.lastReconcileError
 }
 
 // classify folds one log line into the current window.
@@ -2506,12 +2607,12 @@ func (self *logTailer) classifyLocked(line string, deduplicate bool, count bool,
 			if c.aggregateWithGroup && key != c.name {
 				self.classCounts[c.name]++
 				if _, exists := self.classSamples[c.name]; !exists {
-					self.classSamples[c.name] = logClassSample(c, line)
+					self.classSamples[c.name] = logClassSample(c, self.service, line)
 				}
 			}
 			self.classCounts[key] += 1
 			if _, ok := self.classSamples[key]; !ok {
-				self.classSamples[key] = logClassSample(c, line)
+				self.classSamples[key] = logClassSample(c, self.service, line)
 				if attribution != "" {
 					self.classTargets[key] = attribution
 				} else if c.frame != nil && !c.aggregateWithGroup {
@@ -2527,33 +2628,6 @@ func (self *logTailer) classifyLocked(line string, deduplicate bool, count bool,
 				if !replayedCurrent && !replayedPrevious {
 					self.canonicalSeen[fingerprint] = struct{}{}
 					self.canonicalCounts[key] += 1
-					if second := logTimestampSecond(line); second != "" {
-						self.canonicalSecondCounts[key+"\x00"+second] += 1
-					}
-				}
-			}
-			if c.burst != nil && c.burst.eventRe.MatchString(line) {
-				second := logTimestampSecond(line)
-				if c.burst.eventSecond != nil {
-					second = c.burst.eventSecond(line)
-				}
-				if second != "" {
-					fingerprint := sha256.Sum256([]byte(key + "\x00" + line))
-					_, replayedCurrent := self.burstSeen[fingerprint]
-					_, replayedPrevious := self.burstSeenPrevious[fingerprint]
-					if !replayedCurrent && !replayedPrevious {
-						self.burstSeen[fingerprint] = struct{}{}
-						secondKey := key + "\x00" + second
-						self.burstSecondCounts[secondKey] += 1
-						self.burstRecentSecondCounts[secondKey] += 1
-						self.burstRecentSecondSeen[secondKey] = now
-						self.burstEventTotals[key] += 1
-						if self.burstPeaks[key] < self.burstSecondCounts[secondKey] {
-							self.burstPeaks[key] = self.burstSecondCounts[secondKey]
-							self.burstPeakSeconds[key] = second
-							self.burstSamples[key] = logClassSample(c, line)
-						}
-					}
 				}
 			}
 			return
@@ -2579,67 +2653,6 @@ func (self *logTailer) classifyLocked(line string, deduplicate bool, count bool,
 			self.novelSamples[shape] = novelLogSample(line)
 		}
 	}
-}
-
-func (self *logTailer) canonicalCorrelationLocked(c logClass, key string) (string, string) {
-	if c.canonical == nil || c.canonical.correlation == nil {
-		return "", ""
-	}
-	correlation := c.canonical.correlation
-	sourcePrefix := key + "\x00"
-	correlatedKey := correlation.burstClass
-	// A grouped canonical class can correlate only within the same frame. The
-	// current payout classes are service-wide, but retaining this suffix makes
-	// the helper safe for a future route- or host-framed class.
-	if separator := strings.IndexByte(key, '\x00'); separator >= 0 {
-		correlatedKey += key[separator:]
-	}
-
-	sourceSeconds := 0
-	qualifyingSeconds := 0
-	coincidentEvents := 0
-	peakCoincidentEvents := 0
-	for secondKey, count := range self.canonicalSecondCounts {
-		if count <= 0 || !strings.HasPrefix(secondKey, sourcePrefix) {
-			continue
-		}
-		second := strings.TrimPrefix(secondKey, sourcePrefix)
-		if second == "" {
-			continue
-		}
-		sourceSeconds++
-		coincident := self.burstRecentSecondCounts[correlatedKey+"\x00"+second]
-		coincidentEvents += coincident
-		peakCoincidentEvents = max(peakCoincidentEvents, coincident)
-		if correlation.threshold <= coincident {
-			qualifyingSeconds++
-		}
-	}
-
-	observed := fmt.Sprintf(
-		" correlated_source_seconds=%d correlated_cohort_seconds=%d %s=%d peak_%s_per_second=%d correlation_threshold=%d/s",
-		sourceSeconds,
-		qualifyingSeconds,
-		correlation.eventName,
-		coincidentEvents,
-		correlation.eventName,
-		peakCoincidentEvents,
-		correlation.threshold,
-	)
-	if sourceSeconds == 0 {
-		return observed, "\nsource-second correlation: no new canonical evaluator source second was present; diagnostic replay is not a new provider event"
-	}
-	evidence := fmt.Sprintf(
-		"\nsource-second correlation: %d/%d %s source second(s) shared at least %d canonical %s attempt(s); %d attempt(s) shared those seconds, peaking at %d/s",
-		qualifyingSeconds,
-		sourceSeconds,
-		c.name,
-		correlation.threshold,
-		correlation.burstClass,
-		coincidentEvents,
-		peakCoincidentEvents,
-	)
-	return observed, evidence
 }
 
 func (self *logTailer) standingReplayLocked(line string, now time.Time) bool {
@@ -2700,8 +2713,14 @@ func (self *logTailer) drainWindow() []finding {
 			broken = true
 			tier := c.tier
 			baseline := "healthy ~0/min for all classes; volume is retry amplification, not incident size (1.5)"
+			if c.name == "panic" {
+				baseline = "healthy ~0 panic-shaped diagnostic lines/minute. Retry and unique incident counts are unknown."
+			}
 			if c.name == "doh-dial-timeout" {
 				baseline = "healthy ~0/min; sampled outbound dial-leg lines are neither resolver-call failures nor user-request failures; fanout, hedging, and replacement ownership can add legs"
+			}
+			if c.name == "dial-io-timeout" {
+				baseline = "baseline ~0 matching diagnostic lines/minute. Unique attempts, retries and failed operations are unknown."
 			}
 			if c.name == "port-exhaustion" {
 				baseline = "baseline ~0 matching diagnostic lines/minute; counts do not prove retries, native allocation pressure or recovery"
@@ -2721,6 +2740,11 @@ func (self *logTailer) drainWindow() []finding {
 				}
 			}
 			attribution := self.classTargets[key]
+			meaning := c.meaning
+			if c.name == "store-notification-refused" {
+				meaning = storeNotificationRefusalMeaning(attribution, self.classSamples[key], meaning)
+				baseline = "baseline ~0 matching store notification diagnostic lines/minute. Retry count and purchase impact are unknown."
+			}
 			if c.observationOnly {
 				observed += fmt.Sprintf(" observation_service=%s affected_selector=unknown", self.service)
 			} else if c.groupBy != nil {
@@ -2738,15 +2762,7 @@ func (self *logTailer) drainWindow() []finding {
 			canonicalEvidence := ""
 			if c.canonical != nil {
 				canonicalCount := self.canonicalCounts[key]
-				sourceToken := c.canonical.sourceToken
-				if sourceToken == "" {
-					sourceToken = "task-evaluator"
-				}
-				sourceLabel := c.canonical.sourceLabel
-				if sourceLabel == "" {
-					sourceLabel = "task evaluator"
-				}
-				if c.canonical.unknownWhenAbsent && canonicalCount == 0 {
+				if canonicalCount == 0 {
 					observed += fmt.Sprintf(
 						" %s=unknown diagnostic_lines=%d canonical_source=absent",
 						c.canonical.name,
@@ -2754,7 +2770,7 @@ func (self *logTailer) drainWindow() []finding {
 					)
 					canonicalEvidence = fmt.Sprintf(
 						"\nlogical event count: unknown; no %s line was present among %d diagnostic line(s), so the diagnostic class retains fail-safe visibility",
-						sourceLabel,
+						c.canonical.sourceLabel,
 						count,
 					)
 				} else {
@@ -2763,18 +2779,15 @@ func (self *logTailer) drainWindow() []finding {
 						c.canonical.name,
 						canonicalCount,
 						count,
-						sourceToken,
+						c.canonical.sourceToken,
 					)
 					canonicalEvidence = fmt.Sprintf(
 						"\nlogical event count: %d exact-replay-deduplicated %s line(s) from %d diagnostic line(s)",
 						canonicalCount,
-						sourceLabel,
+						c.canonical.sourceLabel,
 						count,
 					)
 				}
-				correlationObserved, correlationEvidence := self.canonicalCorrelationLocked(c, key)
-				observed += correlationObserved
-				canonicalEvidence += correlationEvidence
 			}
 			symptom := fmt.Sprintf("service %s: %d/min lines of class %s (threshold %d/min)", self.service, count, c.name, c.rateThreshold)
 			if c.observationOnly {
@@ -2787,7 +2800,7 @@ func (self *logTailer) drainWindow() []finding {
 				baseline:  baseline,
 				observed:  observed,
 				mechanism: c.mechanism,
-				evidence:  "meaning: " + c.meaning + canonicalEvidence + "\nsample: " + self.classSamples[key],
+				evidence:  "meaning: " + meaning + canonicalEvidence + "\nsample: " + self.classSamples[key],
 				context:   c.context,
 				action:    c.action,
 				verify:    c.verify,
@@ -2806,70 +2819,10 @@ func (self *logTailer) drainWindow() []finding {
 			latest := self.reconcileSuccesses[1]
 			withholdHealthy = withholdHealthy || self.lastReconcileError != "" ||
 				!self.reconcileSuccesses[0].advancesTo(latest) ||
-				self.clock().Sub(latest.completed) >= 2*logReconcileInterval
+				!latest.freshAt(self.clock())
 		}
 		if !broken && !withholdHealthy {
 			findings = append(findings, healthyFinding("logs/"+c.name, c.tier, c.name, self.service))
-		}
-
-		if c.burst != nil && !c.burst.correlationOnly {
-			burstBroken := false
-			for _, key := range keys {
-				peak := self.burstPeaks[key]
-				if peak < c.burst.threshold {
-					continue
-				}
-				burstBroken = true
-				attribution := self.classTargets[key]
-				metricName := c.burst.metricName
-				if metricName == "" {
-					metricName = "task_attempts"
-				}
-				eventLabel := c.burst.eventLabel
-				if eventLabel == "" {
-					eventLabel = "task evaluator attempts"
-				}
-				sourceLabel := c.burst.sourceLabel
-				if sourceLabel == "" {
-					sourceLabel = "task evaluator lines"
-				}
-				observed := fmt.Sprintf(
-					"peak_%s_per_second=%d peak_source_second=%s threshold=%d/s %s=%d diagnostic_lines=%d",
-					metricName,
-					peak,
-					self.burstPeakSeconds[key],
-					c.burst.threshold,
-					metricName,
-					self.burstEventTotals[key],
-					self.classCounts[key],
-				)
-				if attribution != "" {
-					observed += " target=" + attribution
-				}
-				findings = append(findings, finding{
-					probeId: "logs/" + c.burst.name, tier: c.burst.tier,
-					class: c.burst.name, target: self.service, frame: attribution, sustain: 1,
-					symptom: fmt.Sprintf(
-						"service %s: %s peaked at %d distinct %s/s (threshold %d/s)",
-						self.service,
-						c.burst.name,
-						peak,
-						eventLabel,
-						c.burst.threshold,
-					),
-					baseline:  fmt.Sprintf("peak distinct %s < %d/s; minute volume alone does not prove a synchronized burst", eventLabel, c.burst.threshold),
-					observed:  observed,
-					mechanism: c.burst.mechanism,
-					evidence:  "meaning: " + c.burst.meaning + "\npeak source second: " + self.burstPeakSeconds[key] + " (authoritative Redis TIME second rendered in UTC; exact-replay-deduplicated " + sourceLabel + " grouped by the marker's admission bucket)\nsample from peak second: " + self.burstSamples[key],
-					context:   c.burst.context,
-					action:    c.burst.action,
-					verify:    c.burst.verify,
-					playbook:  c.burst.playbook,
-				})
-			}
-			if !burstBroken {
-				findings = append(findings, healthyFinding("logs/"+c.burst.name, c.burst.tier, c.burst.name, self.service))
-			}
 		}
 	}
 
@@ -2938,29 +2891,14 @@ func (self *logTailer) drainWindow() []finding {
 	self.classGroupCounts = map[string]int{}
 	self.classSamples = map[string]string{}
 	self.classTargets = map[string]string{}
-	self.burstSecondCounts = map[string]int{}
-	self.burstPeaks = map[string]int{}
-	self.burstPeakSeconds = map[string]string{}
-	self.burstEventTotals = map[string]int{}
-	self.burstSamples = map[string]string{}
-	self.burstSeenPrevious = self.burstSeen
-	self.burstSeen = map[[sha256.Size]byte]struct{}{}
 	self.canonicalCounts = map[string]int{}
-	self.canonicalSecondCounts = map[string]int{}
 	self.canonicalSeenPrevious = self.canonicalSeen
 	self.canonicalSeen = map[[sha256.Size]byte]struct{}{}
 	self.novelCounts = map[string]int{}
 	self.novelSamples = map[string]string{}
 	self.staleArrivalCount = 0
 	self.staleArrivalOldest = time.Time{}
-	now := self.clock()
-	self.pruneStandingSeenLocked(now)
-	for secondKey, seenAt := range self.burstRecentSecondSeen {
-		if !now.Before(seenAt.Add(logReconcileRetention)) {
-			delete(self.burstRecentSecondSeen, secondKey)
-			delete(self.burstRecentSecondCounts, secondKey)
-		}
-	}
+	self.pruneStandingSeenLocked(self.clock())
 
 	return findings
 }
@@ -2993,11 +2931,11 @@ func truncateLinePreservingSuffix(line string, suffix string) string {
 	return strings.TrimSpace(prefix) + separator + suffix
 }
 
-func logClassSample(class logClass, line string) string {
+func logClassSample(class logClass, service, line string) string {
 	if class.redactIDs {
 		line = logIDRe.ReplaceAllString(line, "<id>")
 	}
-	if class.sample != nil {
+	if class.sample != nil && (class.sampleService == "" || class.sampleService == service) {
 		return class.sample(line)
 	}
 	return truncateLine(line)
@@ -3024,6 +2962,7 @@ type logTailProbe struct {
 	// Successful overlap evidence stays in the existing diagnostic stream,
 	// separate from active Alerts. A sink failure must not affect findings.
 	reconcileDiagnostics io.Writer
+	activityDiagnostics  io.Writer
 }
 
 // tailerSilentThreshold: no line for this long means the monitor is blind to
@@ -3080,9 +3019,15 @@ func (self *logTailProbe) check(ctx context.Context, env *probeEnv) ([]finding, 
 		restartDelta := restarts - self.lastRestartCounts[i]
 		self.lastRestartCounts[i] = restarts
 		findings = append(findings, tailerHealthFindings(tailer.service, now, lastLine, restartDelta, scanErrors)...)
-		enabled, startedAt, lastSuccess, lastError := tailer.reconcileSnapshot()
+		enabled, startedAt, lastSuccess, latest, lastError := tailer.reconcileSnapshot()
 		if enabled {
-			findings = append(findings, tailerReconcileFinding(tailer.service, now, startedAt, lastSuccess, lastError))
+			observed := now
+			// A reconciliation can finish after the initial check clock and
+			// before this snapshot. Re-read its clock before judging freshness.
+			if latest.completed.After(observed) && tailer.clock != nil {
+				observed = tailer.clock()
+			}
+			findings = append(findings, tailerReconcileFinding(tailer.service, observed, startedAt, lastSuccess, latest, lastError))
 		}
 	}
 	monitorEvidence := tailTransportMonitorRouteEvidence{}
@@ -3445,9 +3390,9 @@ func tailTransportRouteFindings(
 	return findings
 }
 
-func tailerReconcileFinding(service string, now time.Time, startedAt time.Time, lastSuccess time.Time, lastError string) finding {
+func tailerReconcileFinding(service string, now time.Time, startedAt time.Time, lastSuccess time.Time, latest logReconcileSuccess, lastError string) finding {
 	target := "logs/" + service
-	stale := !lastSuccess.IsZero() && now.Sub(lastSuccess) >= 2*logReconcileInterval
+	stale := !lastSuccess.IsZero() && !latest.freshAt(now)
 	neverCompleted := lastSuccess.IsZero() && now.Sub(startedAt) >= 2*logReconcileInterval
 	if lastError == "" && !stale && !neverCompleted {
 		return healthyFinding("monitor/visibility", tierWarn, "tailer-reconcile", target)
@@ -3457,10 +3402,13 @@ func tailerReconcileFinding(service string, now time.Time, startedAt time.Time, 
 	if !lastSuccess.IsZero() {
 		observed = "last_success=" + lastSuccess.UTC().Format(time.RFC3339)
 	}
+	if !latest.start.IsZero() {
+		observed += " source_end=" + latest.end().UTC().Format(time.RFC3339Nano)
+	}
 	if lastError != "" {
 		observed += " error=" + lastError
 	} else if stale {
-		observed += " error=reconciliation has not completed on cadence"
+		observed += " error=completed reconciliation source window is stale, invalid, or unavailable"
 	} else {
 		observed += " error=initial reconciliation has not completed"
 	}

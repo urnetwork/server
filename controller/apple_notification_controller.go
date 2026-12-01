@@ -84,8 +84,14 @@ const appleUsdCurrency = "USD"
 var appleLegacySupporterProductIds = []string{"supporter", "supporter_yearly"}
 
 // appleProductAllowed reports whether a verified transaction's product is a
-// Pro subscription this server credits.
+// Pro subscription this server credits. The App Store sells UR Pro only: a
+// product named like a data pack (data_*) is never credited, whatever apple.yml
+// lists. The packs are sold on the rails pro.yml names (data_pack_rails.go),
+// and the stores are not one, so the 256 GiB pack cannot be sold here.
 func appleProductAllowed(allowedProductIds []string, productId string) bool {
+	if isDataPackItem(productId) {
+		return false
+	}
 	return slices.Contains(allowedProductIds, productId) ||
 		slices.Contains(appleLegacySupporterProductIds, productId)
 }
@@ -113,6 +119,9 @@ type validatedAppleTransaction struct {
 	// originalTransactionId names the subscription across renewals; an
 	// offer-code binding (apple_offer_code_binding) is keyed on it
 	originalTransactionId string
+	// originalPurchaseTime is when the subscription's first transaction was
+	// bought, zero when the claims do not say; read for the sales notice
+	originalPurchaseTime time.Time
 	// transactionReason is PURCHASE (the customer bought) or RENEWAL (the
 	// store renewed), "" when the claims do not say; read for the sales notice
 	transactionReason string
@@ -126,6 +135,17 @@ type validatedAppleTransaction struct {
 	// all (an offer-code redemption through the App Store redeem sheet or
 	// link). networkId is then zero until the binding resolves it.
 	unboundAccountToken bool
+	// revoked is set when the claims carry a revocationDate: Apple refunded
+	// the transaction or revoked its family sharing
+	revoked bool
+	// familyShared is set when the transaction is a family member's access to
+	// the purchaser's subscription (inAppOwnershipType FAMILY_SHARED), not a
+	// purchase of the account's own
+	familyShared bool
+	// movedFromNetworkId is the deleted network the appAccountToken names when
+	// networkId is the network the subscription moved to
+	// (apple_subscription_move_controller.go); nil otherwise
+	movedFromNetworkId *server.Id
 }
 
 // sandbox reports whether the transaction is a sandbox purchase: TestFlight,
@@ -133,6 +153,12 @@ type validatedAppleTransaction struct {
 func (self *validatedAppleTransaction) sandbox() bool {
 	return self.environment == appleEnvironmentSandbox
 }
+
+// The fraction of an App Store USD price the server keeps out of the net
+// revenue it records for a transaction. The subscriptions dashboard's revenue
+// takes the same fraction off an App Store price
+// (subscriptionMetricsStoreFeeFractions).
+const appleTransactionFeeFraction = 0.2
 
 // creditNetRevenue is the net revenue a credit records for the transaction:
 // zero for a sandbox purchase, which keeps its Pro entitlement but earned
@@ -171,6 +197,11 @@ func ProcessAppleNotification(
 	// validated the same way minus the entitlement fields a revocation payload
 	// need not carry.
 	revocation := notification.NotificationType == "REFUND" || notification.NotificationType == "REVOKE"
+	// REFUND_REVERSED: Apple reversed a refund, and the paid window the REFUND
+	// ended comes back for what is left of it (appleReverseRefund). It needs
+	// the transaction's paid window, so its claims are validated like a
+	// credit's.
+	reversal := notification.NotificationType == "REFUND_REVERSED"
 	var transaction *validatedAppleTransaction
 	// DID_FAIL_TO_RENEW in the billing grace period holds Pro to its end
 	// (appleHoldGraceEntitlementInTx). The hold needs the transaction's paid
@@ -178,7 +209,7 @@ func ProcessAppleNotification(
 	// nothing.
 	var graceTransaction *validatedAppleTransaction
 	if notification.TransactionInfo != nil {
-		transaction, err = validateAppleTransactionBound(ctx, notification, allowedProductIds, actionable)
+		transaction, err = validateAppleTransactionBound(ctx, notification, allowedProductIds, actionable || reversal)
 		if err != nil {
 			if actionable && errors.Is(err, errAppleAccountTokenInvalid) {
 				appleRecordUnownedTransaction(ctx, notification, "destination_unresolved", nil)
@@ -191,17 +222,19 @@ func ProcessAppleNotification(
 				graceTransaction = nil
 			}
 		}
-	} else if actionable || revocation || notification.NotificationType == "EXPIRED" {
+	} else if actionable || revocation || reversal || notification.NotificationType == "EXPIRED" {
 		return false, errors.New("missing verified transaction claims")
 	}
 
 	var revokedNetworkIds []server.Id
 	graceHeld := false
+	var restored *model.ReconcileSubscriptionRenewal
 	server.Tx(ctx, func(tx server.PgTx) {
 		processed = false
 		returnErr = nil
 		revokedNetworkIds = nil
 		graceHeld = false
+		restored = nil
 
 		if transaction != nil {
 			if !appleNetworkExistsInTx(tx, ctx, transaction.networkId) {
@@ -227,7 +260,12 @@ func ProcessAppleNotification(
 			notification.Subtype,
 			time.UnixMilli(notification.SignedDate).UTC(),
 		))
-		if notificationTag.RowsAffected() == 0 || !(actionable || revocation || graceTransaction != nil) {
+		if notificationTag.RowsAffected() == 0 || !(actionable || revocation || reversal || graceTransaction != nil) {
+			return
+		}
+
+		if reversal {
+			restored = appleReverseRefund(&appleRefundReversalDbTx{tx: tx, ctx: ctx}, transaction, notification, server.NowUtc())
 			return
 		}
 
@@ -289,6 +327,15 @@ func ProcessAppleNotification(
 		// the entitlement ended under the network -- make the downgrade visible
 		// immediately rather than after ProCacheTtl
 		model.UpdateProNetwork(ctx, networkId)
+	}
+	if restored != nil {
+		// a marker retention removed has no row to reopen; the repair's own
+		// checks make this a no-op when the marker came back with the window
+		if _, err := model.RepairReconciledProEntitlement(ctx, model.SubscriptionMarketApple, restored, server.NowUtc(), false); err != nil {
+			glog.Errorf("[sub]apple refund reversal of transaction %s: could not repair the Pro marker: %v\n", transaction.transactionId, err)
+		}
+		model.UpdateProNetwork(ctx, restored.NetworkId)
+		glog.Infof("[sub]apple refund reversal: restored transaction %s on network %s\n", transaction.transactionId, restored.NetworkId)
 	}
 	if actionable && errors.Is(returnErr, errAppleAccountNetworkMissing) {
 		appleRecordUnownedTransaction(ctx, notification, "destination_deleted", &transaction.networkId)
@@ -399,7 +446,7 @@ func appleRecordOnboardingOutcome(ctx context.Context, notificationType string, 
 		}
 	}()
 	now := server.NowUtc()
-	plan := planForProductId(transaction.productId)
+	plan := applePlanForProductId(transaction.productId)
 	switch notificationType {
 	case "DID_RENEW":
 		if processed {
@@ -443,18 +490,24 @@ func appleNetworkExistsInTx(tx server.PgTx, ctx context.Context, networkId serve
 // call committed a new entitlement. The caller must refresh the pro cache
 // (model.UpdateProNetwork) after commit when true.
 //
-// A sandbox purchase (TestFlight, App Review) is credited like any other, so
-// the tester keeps Pro, through the same ledger gate. It records no revenue
-// on the renewal or the balance, and posts no sales notice. The balance's
-// paid column is generated from its revenue, so the sandbox balance is
-// unpaid: its contracts carry unpaid priority and payout planning counts its
-// traffic as unpaid.
+// A sandbox purchase (TestFlight, App Review) is credited only for an
+// internal tester's network (apple_sandbox_testers.go); for any other network
+// nothing is written, not even the ledger row, and false is returned. A
+// tester's sandbox purchase is credited like any other, through the same
+// ledger gate. It records no revenue on the renewal or the balance, and posts
+// no sales notice. The balance's paid column is generated from its revenue,
+// so the sandbox balance is unpaid: its contracts carry unpaid priority and
+// payout planning counts its traffic as unpaid.
 func appleCreditSubscriptionTransactionInTx(
 	tx server.PgTx,
 	ctx context.Context,
 	notificationId server.Id,
 	transaction *validatedAppleTransaction,
 ) bool {
+	if appleSandboxCreditRefused(transaction, transaction.networkId) {
+		// a free purchase for a network that is not an internal tester
+		return false
+	}
 	if appleTransactionCreditedBeforeLedgerInTx(tx, ctx, transaction) {
 		// the pre-ledger handler already credited this paid window; a second
 		// credit would add another Pro balance for it
@@ -486,6 +539,7 @@ func appleCreditSubscriptionTransactionInTx(
 	}
 
 	endTime := transaction.expiresTime.Add(SubscriptionGracePeriod)
+	paidEndTime := transaction.expiresTime
 	renewal := &model.SubscriptionRenewal{
 		NetworkId:          transaction.networkId,
 		SubscriptionType:   model.SubscriptionTypeSupporter,
@@ -494,6 +548,7 @@ func appleCreditSubscriptionTransactionInTx(
 		NetRevenue:         transaction.creditNetRevenue(),
 		SubscriptionMarket: model.SubscriptionMarketApple,
 		TransactionId:      transaction.transactionId,
+		PaidEndTime:        &paidEndTime,
 	}
 	server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, renewal))
 	// the regional price tier (from the storefront) and the welcome offer (an
@@ -503,15 +558,18 @@ func appleCreditSubscriptionTransactionInTx(
 	// under its own savepoint
 	appleRecordWinbackInTx(tx, ctx, transaction)
 
+	// the period's Pro marker holds no data (SupporterPeriodTransferBalance)
 	model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
 		NetworkId:             transaction.networkId,
 		StartTime:             transaction.purchaseTime,
 		EndTime:               endTime,
-		StartBalanceByteCount: RefreshSupporterTransferBalance,
+		StartBalanceByteCount: SupporterPeriodTransferBalance,
 		SubsidyNetRevenue:     transaction.creditNetRevenue(),
-		BalanceByteCount:      RefreshSupporterTransferBalance,
+		BalanceByteCount:      SupporterPeriodTransferBalance,
 		Pro:                   true,
 	})
+	// the period's data: the full Pro grant for the cycle it starts
+	model.GrantProCycleInTx(tx, ctx, transaction.networkId)
 	if transaction.sandbox() {
 		// no payment was made, so there is no sale to post
 		return true
@@ -559,6 +617,10 @@ func appleHoldGraceEntitlementInTx(
 ) (held bool, returnErr error) {
 	endTime := graceExpires.Add(SubscriptionGracePeriod)
 	if !now.Before(endTime) || !transaction.expiresTime.Before(graceExpires) {
+		return false, nil
+	}
+	if appleSandboxCreditRefused(transaction, transaction.networkId) {
+		// a sandbox subscription's grace holds Pro only for an internal tester
 		return false, nil
 	}
 	server.RaisePgResult(tx.Exec(
@@ -692,6 +754,12 @@ func validateAppleTransactionAccount(
 	validated.offerDiscountType, _ = appleControllerStringClaim(transactionClaims, "offerDiscountType")
 	validated.transactionReason, _ = appleControllerStringClaim(transactionClaims, "transactionReason")
 	validated.environment, _ = appleControllerStringClaim(transactionClaims, "environment")
+	if revocationMillis, ok := appleControllerInt64Claim(transactionClaims, "revocationDate"); ok && 0 < revocationMillis {
+		validated.revoked = true
+	}
+	if ownership, _ := appleControllerStringClaim(transactionClaims, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
+		validated.familyShared = true
+	}
 	if !requireEntitlementFields {
 		return validated, nil
 	}
@@ -713,6 +781,9 @@ func validateAppleTransactionAccount(
 	// in UTC, as the timestamp columns these reach hold it
 	validated.purchaseTime = time.UnixMilli(purchaseMillis).UTC()
 	validated.expiresTime = time.UnixMilli(expiresMillis).UTC()
+	if originalMillis, ok := appleControllerInt64Claim(transactionClaims, "originalPurchaseDate"); ok && 0 < originalMillis {
+		validated.originalPurchaseTime = time.UnixMilli(originalMillis).UTC()
+	}
 	if !validated.expiresTime.After(validated.purchaseTime) ||
 		validated.expiresTime.Sub(validated.purchaseTime) > appleMaximumSubscriptionDuration ||
 		validated.purchaseTime.After(time.UnixMilli(notification.SignedDate).Add(appleTransactionPurchaseLead(validated))) {
@@ -729,7 +800,7 @@ func validateAppleTransactionAccount(
 	case validated.currency == appleUsdCurrency:
 		priceUsd := float64(priceMilliunits) / 1000
 		priceNanoCents := model.UsdToNanoCents(priceUsd)
-		validated.netRevenue = model.NanoCents(float64(priceNanoCents) * 0.8)
+		validated.netRevenue = model.NanoCents(float64(priceNanoCents) * (1 - appleTransactionFeeFraction))
 	default:
 		// A price in another currency, or with no currency, is not USD, and the
 		// server has no reliable rate to convert it. Record the same paid marker

@@ -90,6 +90,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /status":                                   routeAccessPublic,
 	"GET /clock":                                    routeAccessPublic,
 	"GET /health":                                   routeAccessPublic,
+	"GET /blocker/update":                           routeAccessPublic, // a signed public file, the same for every caller
 	"GET /competition/healthz":                      routeAccessPublic,
 	"GET /competition/readyz":                       routeAccessPublic,
 	"GET /competition/info":                         routeAccessPublic,
@@ -112,6 +113,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /competition/v2/source/([^/]+)/readiness": routeAccessPublic,
 	"POST /competition/v2/holds":                    routeAccessPublic,
 	"POST /competition/v2/source-handoffs":          routeAccessPublic,
+	"POST /competition/v2/review-handoff-imports":   routeAccessPublic,
+	"POST /competition/v2/official-review-imports":  routeAccessPublic,
 	"POST /competition/v2/rounds/([^/]+)/incidents": routeAccessPublic,
 	"GET /stats/last-90":                            routeAccessPublic,
 	"GET /stats/providers-map":                      routeAccessPublic,
@@ -126,7 +129,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /auth/login":                              routeAccessPublic,
 	"POST /auth/wallet-nonce":                       routeAccessPublic,
 	"POST /auth/login-with-password":                routeAccessPublic,
-	"POST /auth/verify":                             routeAccessPublic,
+	"POST /auth/verify":                             routeAccessPublic, // optional bearer: a live network token of the verified network renews its own session; any other bearer is served signed out (model.AuthVerify)
 	"POST /auth/wallet-challenge":                   routeAccessPublic,
 	"GET /auth/refresh":                             routeAccessClient,
 	"POST /auth/network-refresh":                    routeAccessNetwork, // renews the network credential: a client token must never obtain one (3b48aa3d made /auth/refresh client only for that reason)
@@ -141,8 +144,14 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /auth/apple/callback":                     routeAccessPublic,
 	"GET /auth/apple/callback":                      routeAccessPublic,
 	"GET /auth/google/callback":                     routeAccessPublic,
+	"GET /auth/microsoft/start":                     routeAccessPublic,
+	"GET /auth/microsoft/callback":                  routeAccessPublic,
 	"POST /auth/add-auth":                           routeAccessNetwork,   // adds a sign-in method (takeover); app admin until stage 2 is live
 	"POST /auth/remove-auth":                        routeAccessNetwork,   // removes a sign-in method (takeover); app admin until stage 2 is live
+	"GET /auth/email-change":                        routeAccessNetwork,   // the account's waiting email change
+	"POST /auth/email-change":                       routeAccessNetwork,   // starts a verified email change (takeover)
+	"POST /auth/email-change/confirm":               routeAccessNetwork,   // completes it with both codes (takeover)
+	"POST /auth/email-change/cancel":                routeAccessNetwork,   // ends the waiting email change
 	"POST /auth/regenerate-seedphrase":              routeAccessNetwork,   // returns a sign-in seedphrase (escalation); app admin until stage 2 is live
 	"POST /auth/generate-seedphrase":                routeAccessNetwork,   // returns a sign-in seedphrase (escalation); app admin until stage 2 is live
 	"POST /network/auth-client":                     routeAccessOwnClient, // mint/reissue client tokens
@@ -205,6 +214,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/circle":                              routeAccessPublic,
 	"POST /pay/play":                                routeAccessPublic,
 	"POST /pay/solana":                              routeAccessPublic,
+	"POST /pay/alchemy":                             routeAccessPublic, // each delivery verified by its webhook's signing key
 	"POST /solana/payment-intent":                   routeAccessClient,
 	"POST /solana/payment-transaction":              routeAccessClient,
 	"POST /stripe/payment-intent":                   routeAccessClient,
@@ -215,10 +225,27 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/data/solana-intent":                  routeAccessPublic,
 	"POST /pay/data/solana-status":                  routeAccessPublic,
 	"GET /pay/crypto/assets":                        routeAccessPublic,
+	"POST /pay/crypto/quote":                        routeAccessPublic, // optional bearer: the network's tier and welcome offer
 	"POST /pay/crypto/intent":                       routeAccessClient,
 	"POST /pay/data/crypto-intent":                  routeAccessPublic,
-	"POST /pay/crypto/status":                       routeAccessPublic,  // the invoice's status token is the credential
-	"POST /pay/crypto/requote":                      routeAccessPublic,  // the invoice's status token is the credential
+	"POST /pay/crypto/status":                       routeAccessPublic, // the invoice's status token is the credential
+	"POST /pay/crypto/requote":                      routeAccessPublic, // the invoice's status token is the credential
+	"GET /pay/gift/config":                          routeAccessPublic,
+	"POST /pay/gift/checkout":                       routeAccessPublic, // optional bearer: referral credit for the caller's network
+	"POST /pay/gift/crypto-intent":                  routeAccessPublic, // optional bearer: referral credit for the caller's network
+	"POST /pay/gift/gamma-intent":                   routeAccessClient, // as POST /pay/gamma/intent: paid from the caller's network's deposit
+	"POST /pay/gift/gamma-cancel":                   routeAccessPublic, // the order's token, in the body, is the credential
+	"POST /pay/gift/order":                          routeAccessPublic, // the order's token, in the body, is the credential
+	"POST /pay/gift/cards\\.pdf":                    routeAccessPublic, // the order's token, in the body, is the credential
+	"POST /pay/gift/check-code":                     routeAccessPublic,
+	"GET /pay/gamma/services.json":                  routeAccessPublic,
+	"GET /pay/gamma/terms":                          routeAccessPublic,
+	"POST /pay/gamma/intent":                        routeAccessClient,
+	"POST /pay/gamma/status":                        routeAccessPublic,  // the intent's status token is the credential
+	"GET /pay/gamma/settings":                       routeAccessNetwork, // the automatic charges' switches
+	"POST /pay/gamma/settings":                      routeAccessNetwork,
+	"POST /pay/gamma/claim/challenge":               routeAccessClient, // as POST /pay/gamma/intent: credits the caller's network
+	"POST /pay/gamma/claim":                         routeAccessClient,
 	"GET /wallet/balance":                           routeAccessNetwork, // Circle wallet balance
 	"POST /wallet/validate-address":                 routeAccessClient,
 	"POST /wallet/circle-init":                      routeAccessNetwork, // creates the Circle wallet
@@ -244,6 +271,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /subscription/create-payment-id":          routeAccessClient,
 	"POST /subscription/verify-play-purchase":       routeAccessClient,
 	"POST /subscription/verify-apple-transaction":   routeAccessClient,
+	"POST /subscription/verify-stripe-checkout":     routeAccessClient,
 	"GET /x402/skus":                                routeAccessPublic,
 	"POST /x402/purchase":                           routeAccessClient,
 	"POST /device/add":                              routeAccessNetwork, // device sharing/adoption into the network
@@ -282,6 +310,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sn/wallet/hotkey-delegation/history":     routeAccessPublic,
 	"GET /sn/wallet":                                routeAccessOwnClientPayout, // wallet read
 	"POST /sn/wallet/validate":                      routeAccessPublic,
+	"POST /sn/wallet/disconnect-code":               routeAccessNetwork, // the network owner's payout wallet disconnect code (re-auth)
+	"POST /sn/wallet/disconnect":                    routeAccessNetwork, // disconnects the network's payout wallet
 	"GET /sn/head":                                  routeAccessClient,
 	"GET /sn/top":                                   routeAccessPublic, // the public board; a token only adds the caller's own row
 	"GET /sn/top/me":                                routeAccessClient,
@@ -299,12 +329,21 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /sn/artifact":                              routeAccessPublic,
 	"GET /sn/ledger/object":                         routeAccessPublic,
 	"GET /sn/ledger/account":                        routeAccessPublic,
+	"GET /sn/ctf":                                   routeAccessPublic,
+	"GET /sn/ctf/here":                              routeAccessPublic,
+	"GET /sn/ctf/client":                            routeAccessClient, // the bearer's own client's wins, or its network's clients
+	"GET /sn/ctf/top":                               routeAccessPublic,
+	"GET /sn/ctf/country/([^/]+)":                   routeAccessPublic,
+	"GET /sn/ctf/epoch/([^/]+)":                     routeAccessPublic,
+	"GET /sn/openapi\\.yml":                         routeAccessPublic,
 	"GET /sn/claim-relay":                           routeAccessOwnClientPayout, // the network's own claim status
 	"POST /sn/claim-relay/claim-now":                routeAccessOwnClientPayout, // queues a claim to the network's own coldkey
 	"GET /sn/attempt-artifact":                      routeAccessPublic,
+	"HEAD /sn/attempt-artifact":                     routeAccessPublic,
 	"POST /sn/attempt-artifact":                     routeAccessClient,
 	// the validator's client token; its hotkey signature is the authority
 	"POST /sn/head-summary":                         routeAccessClient,
+	"POST /sn/validator-class":                      routeAccessClient, // the validator's client token; its VPK class consent is the authority
 	"GET /sn/artifacts":                             routeAccessPublic,
 	"GET /sn/evidence":                              routeAccessPublic,
 	"POST /sn/evidence":                             routeAccessPublic,
@@ -430,6 +469,11 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /lag/extenders":                            routeAccessClient,
 	"POST /lag/track":                               routeAccessClient,
 	"POST /network/extender-lag-report":             routeAccessClient,
+	"POST /lag/drift-test":                          routeAccessNetwork, // allocates a drift test; an Embed API (lag.dev/DRIFTTEST.md P1)
+	"GET /lag/drift-test":                           routeAccessNetwork, // a drift test's runs and verdict; an Embed API
+	"POST /lag/drift-test/start":                    routeAccessPublic,  // the drift test's token, in the body, is the credential
+	"POST /lag/drift-test/finish":                   routeAccessPublic,  // the drift test's token, in the body, is the credential
+	"POST /lag/drift-test/result":                   routeAccessPublic,  // the drift test's token, in the body, is the credential
 	"POST /updates/brevo":                           routeAccessPublic,
 	"POST /log/([^/]+)/upload":                      routeAccessClient,
 	"GET /\\.well-known/oauth-authorization-server": routeAccessPublic,
