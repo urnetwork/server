@@ -89,8 +89,7 @@ func closeContractWithReportUsage(ctx context.Context, report ContractCloseRepor
 		// Only an unfinished owner needs settlement resumed after a lost reply.
 		var pending bool
 		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_contract
- WHERE contract_id=$1 AND outcome IS NULL AND NOT dispute)`, report.ContractId).Scan(&pending))
+			server.Raise(conn.QueryRow(ctx, renderContractIdDays(contractCloseReportPendingSql, report.ContractId), report.ContractId).Scan(&pending))
 		})
 		if !pending {
 			return false, 0, nil
@@ -305,6 +304,22 @@ type contractCloseReportAdmission struct {
 	settlementUnready bool
 }
 
+// The close report admission's statements by the contract's id, each bound to
+// the contract's day (contract_id_day_bound.go).
+var (
+	// whether a report that was not applied still has a contract to settle
+	contractCloseReportPendingSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract
+ WHERE contract_id=$1 AND outcome IS NULL AND NOT dispute)`, "contract_id=$1", 1)
+	// the contract lock, unless the report's evidence is already retained
+	admitContractCloseReportLockSql = boundContractIdEqualities(`SELECT source_id,destination_id,outcome,dispute FROM transfer_contract
+ WHERE contract_id=$1 AND NOT EXISTS(SELECT 1 FROM contract_close_report_evidence WHERE client_id=$2 AND report_id=$3)
+ FOR UPDATE`, "contract_id=$1", 1)
+	// an increment an older writer accepted for the client's party
+	admitContractCloseReportLegacySql = boundContractIdEqualities(`SELECT used_transfer_byte_count,checkpoint FROM contract_close_report
+ WHERE contract_id=$1 AND report_id=$2 AND party=(SELECT CASE WHEN source_id=$3 THEN $4::text WHEN destination_id=$3 THEN $5::text END
+  FROM transfer_contract WHERE contract_id=$1)`, "contract_id=$1", 2)
+)
+
 // Admission takes three round trips: the locked reads, the reservation and the
 // increment. readKey supplies the original key registration where admission
 // consults it, after every refusal the locked reads decide.
@@ -325,9 +340,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	// finished, so both reads observe a report that committed while the lock
 	// waited. An exact retry whose original already committed locks nothing.
 	batch := &pgx.Batch{}
-	batch.Queue(`SELECT source_id,destination_id,outcome,dispute FROM transfer_contract
- WHERE contract_id=$1 AND NOT EXISTS(SELECT 1 FROM contract_close_report_evidence WHERE client_id=$2 AND report_id=$3)
- FOR UPDATE`, report.ContractId, report.ClientId, report.ReportId).QueryRow(func(row pgx.Row) error {
+	batch.Queue(renderContractIdDays(admitContractCloseReportLockSql, report.ContractId), report.ContractId, report.ClientId, report.ReportId).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(&sourceId, &destinationId, &outcome, &dispute)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -341,9 +354,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	})
 	// A rolling older writer may already have accepted this exact increment
 	// for the client's party.
-	batch.Queue(`SELECT used_transfer_byte_count,checkpoint FROM contract_close_report
- WHERE contract_id=$1 AND report_id=$2 AND party=(SELECT CASE WHEN source_id=$3 THEN $4::text WHEN destination_id=$3 THEN $5::text END
-  FROM transfer_contract WHERE contract_id=$1)`, report.ContractId, report.ReportId, report.ClientId, ContractPartySource, ContractPartyDestination).QueryRow(func(row pgx.Row) error {
+	batch.Queue(renderContractIdDays(admitContractCloseReportLegacySql, report.ContractId), report.ContractId, report.ReportId, report.ClientId, ContractPartySource, ContractPartyDestination).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(&legacyAcked, &legacyCheckpoint)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil

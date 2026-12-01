@@ -508,6 +508,10 @@ func reserveRedisTransferEscrowBeforeTx(ctx context.Context, sourceNetworkId, so
 	return context.WithValue(ctx, redisPendingReservationContextKey{}, reservation), finish, nil
 }
 
+// Whether the admitted contract id already has its contract, bound to the id's
+// day (contract_id_day_bound.go).
+var redisAdmissionPublishedSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1)`, "contract_id=$1", 1)
+
 // Publishes the attempt's pending reservation. Only SQL runs here: the
 // reservation preceded BEGIN, and its acknowledgement follows commit.
 func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admission *redisContractAdmission,
@@ -524,7 +528,7 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 		return nil, nil, err
 	}
 	var published bool
-	server.Raise(tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1)`, admission.contractId).Scan(&published))
+	server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisAdmissionPublishedSql, admission.contractId), admission.contractId).Scan(&published))
 	if published {
 		// This attempt's pending tokens are not the published contract's,
 		// whose tokens are no longer pending. Compensation releases them.
