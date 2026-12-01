@@ -838,33 +838,54 @@ func (self *Resident) moveCandidate() ResidentMoveCandidate {
 			candidate.Transports = append(candidate.Transports, transport.edge)
 		}
 		lastActivityNanos := int64(0)
-		// the socket payload since the last snapshot by destination host; a
-		// resident has about one forward, so this stays small
-		var hostByteCounts map[string]uint64
+		// the socket payload since the last snapshot by destination host, in
+		// slots on the stack: a resident has about one forward, and a fleet a
+		// few hosts. Payload to hosts past the last slot counts in the total
+		// only, which can only make the resident split.
+		var hosts [8]residentForwardSocketHost
+		hostCount := 0
 		for _, forward := range self.forwards {
 			lastActivityNanos = max(lastActivityNanos, forward.lastActivityNanos.Load())
-			if host, byteCount := forward.takeSocketAffinity(); 0 < byteCount {
-				candidate.ForwardSocketByteCount += byteCount
-				if host != "" {
-					if hostByteCounts == nil {
-						hostByteCounts = map[string]uint64{}
-					}
-					hostByteCounts[host] += byteCount
+			host, byteCount := forward.takeSocketAffinity()
+			if byteCount == 0 {
+				continue
+			}
+			candidate.ForwardSocketByteCount += byteCount
+			if host == "" {
+				continue
+			}
+			found := false
+			for i := range hostCount {
+				if hosts[i].host == host {
+					hosts[i].byteCount += byteCount
+					found = true
+					break
 				}
+			}
+			if !found && hostCount < len(hosts) {
+				hosts[hostCount] = residentForwardSocketHost{host: host, byteCount: byteCount}
+				hostCount += 1
 			}
 		}
 		if 0 < lastActivityNanos {
 			candidate.ForwardActivityTime = time.Unix(0, lastActivityNanos)
 		}
-		for host, byteCount := range hostByteCounts {
-			if candidate.ForwardSocketTopByteCount < byteCount ||
-				(candidate.ForwardSocketTopByteCount == byteCount && host < candidate.ForwardSocketTopHost) {
-				candidate.ForwardSocketTopHost = host
-				candidate.ForwardSocketTopByteCount = byteCount
+		for _, host := range hosts[:hostCount] {
+			if candidate.ForwardSocketTopByteCount < host.byteCount ||
+				(candidate.ForwardSocketTopByteCount == host.byteCount && host.host < candidate.ForwardSocketTopHost) {
+				candidate.ForwardSocketTopHost = host.host
+				candidate.ForwardSocketTopByteCount = host.byteCount
 			}
 		}
 	}()
 	return candidate
+}
+
+// The socket payload a resident's forwards delivered to one host, in a
+// snapshot (Resident.moveCandidate).
+type residentForwardSocketHost struct {
+	host      string
+	byteCount uint64
 }
 
 // The load of this process's residents, for the load table (MOVE.md §5.4):
