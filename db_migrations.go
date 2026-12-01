@@ -12011,6 +12011,13 @@ var migrations = []any{
 	newSqlMigration(proxyResidentialLockEgressClassColumnsSql),
 	newSqlMigration(proxyResidentialLockUniqueExitClassColumnSql),
 
+	// Where a sign-up came from (network_acquisition_schema.go,
+	// model/network_acquisition_model.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten, and the running release never reads it. Apply before
+	// deploying the api that writes it at network create.
+	networkAcquisitionMigration,
+
 	// transfer_contract's escrow revision trigger bounds its escrow read by
 	// the ids of the contracts it reads escrow for, planned with them known
 	// (db_net_escrow_revision_bounds.go), so a contract insert or outcome

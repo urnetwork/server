@@ -447,21 +447,34 @@ type ClientEventsSendResult struct {
 
 // ClientEventsSend stores a batch of client events after checking each one
 // against the closed schema. The network id comes from the jwt only; tier, path,
-// experiment and variant are stamped by the server.
+// experiment and variant are stamped by the server. Every event of the batch
+// is counted in urnetwork_onboarding_client_events_total
+// (onboarding_client_event_intake.go).
 func ClientEventsSend(
 	args *ClientEventsSendArgs,
 	clientSession *session.ClientSession,
 ) (*ClientEventsSendResult, error) {
+	intake := newClientEventIntake(args.Events)
 	if MaxClientEventsPerCall < len(args.Events) {
+		intake.recordFailed(clientEventReasonBatchSize)
 		return nil, fmt.Errorf("400 At most %d events per call.", MaxClientEventsPerCall)
 	}
 	if err := model.CheckOnboardingRateLimit(clientSession, model.ClientEventsRateLimit); err != nil {
+		intake.recordFailed(clientEventReasonRateLimit)
 		return nil, err
 	}
 	result := &ClientEventsSendResult{Rejected: []*ClientEventRejection{}}
 	if len(args.Events) == 0 {
 		return result, nil
 	}
+	recorded := false
+	defer func() {
+		// a store that raised: nothing of the batch was stored, and the
+		// client resends it
+		if !recorded {
+			intake.recordFailed(clientEventReasonStore)
+		}
+	}()
 
 	networkId := clientSession.ByJwt.NetworkId
 	now := server.NowUtc()
@@ -471,17 +484,21 @@ func ClientEventsSend(
 	assignments := planExperimentAssignments(networkId, now)
 
 	connectFirstSeen := false
+	// the surfaces whose welcome offer decision this batch stores
+	offerDecisionSurfaces := map[string]bool{}
 	events := []*model.OnboardingEvent{}
 	// the welcome-back sheet's answers, routed as R2 answers once stored
 	stopReasons := []string{}
 	for i, clientEvent := range args.Events {
 		if clientEvent == nil {
 			result.Rejected = append(result.Rejected, &ClientEventRejection{Index: i, Message: "missing event"})
+			intake.add(nil, clientEventOutcomeRejected, clientEventReasonMissingEvent)
 			continue
 		}
 		event, err := normalizeClientEvent(clientEvent, now)
 		if err != nil {
 			result.Rejected = append(result.Rejected, &ClientEventRejection{Index: i, Message: err.Error()})
+			intake.add(clientEvent, clientEventOutcomeRejected, clientEventRefusalReason(err))
 			continue
 		}
 		event.NetworkId = networkId
@@ -496,9 +513,21 @@ func ClientEventsSend(
 			// once per network: the client may resend it after a reinstall
 			if connectFirstSeen || model.HasOnboardingEvent(clientSession.Ctx, networkId, model.EventConnectFirst) {
 				result.Accepted += 1
+				intake.add(clientEvent, clientEventOutcomeDeduplicated, clientEventReasonNone)
 				continue
 			}
 			connectFirstSeen = true
+		}
+		if event.Name == model.EventOfferScreenEligible {
+			// once per network and surface: the first decision is the
+			// exposure; a flow that runs again, or a resend, adds nothing
+			surface, _ := event.Props["surface"].(string)
+			if offerDecisionSurfaces[surface] || model.HasOnboardingEventForSurface(clientSession.Ctx, networkId, model.EventOfferScreenEligible, surface) {
+				result.Accepted += 1
+				intake.add(clientEvent, clientEventOutcomeDeduplicated, clientEventReasonNone)
+				continue
+			}
+			offerDecisionSurfaces[surface] = true
 		}
 		if event.Name == model.EventReengageReasonSubmitted {
 			if reason, ok := event.Props["reason"].(string); ok {
@@ -507,12 +536,15 @@ func ClientEventsSend(
 		}
 		events = append(events, event)
 		result.Accepted += 1
+		intake.add(clientEvent, clientEventOutcomeAccepted, clientEventReasonNone)
 	}
 
 	if err := model.AddOnboardingEvents(clientSession.Ctx, events); err != nil {
 		glog.Errorf("[onboarding]could not store %d events for network %s: %s\n", len(events), networkId, err)
 		return nil, fmt.Errorf("Could not store events.")
 	}
+	recorded = true
+	intake.record()
 	for _, reason := range stopReasons {
 		applyReengagementAnswer(clientSession.Ctx, networkId, reason, now)
 	}
@@ -520,11 +552,12 @@ func ClientEventsSend(
 }
 
 // normalizeClientEvent validates one client event against the schema and returns
-// the row to store (without the server-stamped fields).
+// the row to store (without the server-stamped fields). A refusal is a
+// *clientEventRefusal with its reason class.
 func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.OnboardingEvent, error) {
 	props, err := model.ValidateClientEvent(clientEvent.Name, clientEvent.Props)
 	if err != nil {
-		return nil, err
+		return nil, clientEventSchemaRefused(clientEvent.Name, err)
 	}
 	platform := strings.ToLower(strings.TrimSpace(clientEvent.Platform))
 	platformOk := false
@@ -535,11 +568,11 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 		}
 	}
 	if !platformOk {
-		return nil, fmt.Errorf("platform must be one of %s", strings.Join(model.EventPlatforms, "|"))
+		return nil, clientEventRefused(clientEventReasonBadPlatform, "platform must be one of %s", strings.Join(model.EventPlatforms, "|"))
 	}
 	appVersion := strings.TrimSpace(clientEvent.AppVersion)
 	if appVersion != "" && !model.IsEventToken(appVersion, 64) {
-		return nil, fmt.Errorf("app_version must be a token of at most 64 characters")
+		return nil, clientEventRefused(clientEventReasonBadAppVersion, "app_version must be a token of at most 64 characters")
 	}
 	// one language: the Windows app sent MRT's Language qualifier, the user's
 	// languages separated by semicolons ("en-US;zh-Hans-CN"), and every event
@@ -555,11 +588,11 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 	}
 	locale = strings.TrimSpace(locale)
 	if locale != "" && !model.IsEventToken(locale, 32) {
-		return nil, fmt.Errorf("locale must be a token of at most 32 characters")
+		return nil, clientEventRefused(clientEventReasonBadLocale, "locale must be a token of at most 32 characters")
 	}
 	sessionId := strings.TrimSpace(clientEvent.Session)
 	if sessionId != "" && !model.IsEventToken(sessionId, 64) {
-		return nil, fmt.Errorf("session must be a token of at most 64 characters")
+		return nil, clientEventRefused(clientEventReasonBadSession, "session must be a token of at most 64 characters")
 	}
 	at := now
 	if clientEvent.At != nil {
@@ -594,9 +627,10 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 }
 
 // clientEventAssignment picks the experiment an event is an exposure of: an
-// offer.screen.shown event names its surface; the other offer.* events belong to
-// the in-app offer experiment; the apps' reengage.* events belong to the
-// in-app reminder test; everything else carries no experiment.
+// offer.screen.shown event and an offer.screen.eligible decision name their
+// surface; the other offer.* events belong to the in-app offer experiment;
+// the apps' reengage.* events belong to the in-app reminder test; everything
+// else carries no experiment.
 func clientEventAssignment(assignments map[string]*model.ExperimentAssignment, event *model.OnboardingEvent) *model.ExperimentAssignment {
 	if strings.HasPrefix(event.Name, "reengage.") {
 		return assignments[model.ExperimentSurfaceReengageReminder]
@@ -605,7 +639,7 @@ func clientEventAssignment(assignments map[string]*model.ExperimentAssignment, e
 		return nil
 	}
 	surface := model.ExperimentSurfaceOfferInApp
-	if event.Name == model.EventOfferScreenShown {
+	if event.Name == model.EventOfferScreenShown || event.Name == model.EventOfferScreenEligible {
 		if s, ok := event.Props["surface"].(string); ok && s != "" {
 			surface = "offer." + s
 		}

@@ -5210,6 +5210,52 @@
           "legendFormat": "{{host}} {{format}} {{result}}"
         }
       ]
+    },
+    {
+      "id": 225,
+      "type": "timeseries",
+      "title": "WireGuard alias-host peers and address collisions",
+      "description": "A host whose vault proxy_sizing.yml alias_hosts entry lists alias hosts also serves their WireGuard clients (model/network_client_proxy_alias_hosts.go). Peers: the alias hosts' clients registered on each process. Collisions: alias clients the last delivery or full sync could not register because the host's own client, or another alias client, holds the tunnel address; the own client keeps it. Both are gauges per process. A host without aliases reports none.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 367
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (block, host, instance) (urnetwork_proxy_wg_alias_peers{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+          "legendFormat": "peers {{host}} {{block}} {{instance}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (block, host, instance) (urnetwork_proxy_wg_alias_collisions{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+          "legendFormat": "collisions {{host}} {{block}} {{instance}}"
+        }
+      ]
     }
   ]
 }
