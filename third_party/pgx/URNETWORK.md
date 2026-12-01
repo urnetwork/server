@@ -3,12 +3,19 @@
 This directory is the unmodified source distribution of
 `github.com/jackc/pgx/v5 v5.10.0` (module zip
 `h1:VhSvgU2jSli8o3AqIEOTJr7rZwAEUVo4E4XhR94Zfr0=`), except for the narrowly
-scoped change in `pgconn/pgconn.go`, the added
-`pgconn/urnetwork_slow_write_timer_test.go`, and the removed upstream
-`.github/` directory and `CLAUDE.md` (upstream's CI and assistant
+scoped changes below, their added `urnetwork_*_test.go` files, and the removed
+upstream `.github/` directory and `CLAUDE.md` (upstream's CI and assistant
 instructions). The upstream MIT license and source headers are preserved.
 
-## The change
+The changes:
+
+- `pgconn/pgconn.go`: the slow write timer is armed anew for each write.
+- `pgxpool/pool.go`: a checkout's ping outlives a caller that stops.
+- `pgxpool/conn.go` and `pgxpool/pool.go`: `Conn.ReleaseWithIdleReturn`
+  reports a synchronous return to the open pool (server commit 139726e29; it
+  has no section here).
+
+## The slow write timer
 
 Before each flush that could deadlock against a server that is also writing,
 pgconn arms a 15ms timer that starts its background reader
@@ -32,22 +39,66 @@ write timer already active" bug is raised, as `Reset` left it.
 The constructors keep the timer's function in `slowWriteTimerFunc`. Nothing
 else changes: the background reader, its start and stop, and the 15ms delay.
 
+## The checkout ping
+
+`Pool.Acquire` pings a connection that `ShouldPing` picks before handing it
+out. Upstream runs that ping on the caller's context, bounded by
+`PingTimeout`. When the caller stops mid-ping, pgconn's context watcher sets a
+past deadline on the socket, the read fails, the healthy connection closes in
+the middle of a query, and the pool destroys it. The next checkout dials,
+authenticates and validates a replacement. Behind a transaction pooler, a ping
+that had already been given a server also costs that server: PgBouncer closes
+a server whose client disconnects before the server is ready. The ping waits
+in the pooler's queue like any query, so this happened most when the pooler
+was busiest. On Main on 2026-12-01 the connect service's pools were creating
+about 240 connections a second, none of them replacing a connection closed for
+its age or idle time.
+
+With a positive `PingTimeout`, `pingAcquired` runs the ping on
+`context.WithoutCancel(ctx)` bounded by `PingTimeout`, in its own goroutine:
+
+- if the ping finishes first, Acquire goes on as upstream does: a healthy
+  connection is handed out, a failed one destroyed and the next one tried;
+- if the caller stops first, Acquire returns the caller's context error at
+  once, and the ping finishes on its own. A healthy connection then goes back
+  to the pool (`Release`), and a failed one is destroyed, with a health check
+  triggered for `MinConns`.
+
+Until the detached ping finishes, the connection counts as acquired, at most
+`PingTimeout` longer than before. A caller already stopped when `ShouldPing`
+returns starts no ping; the connection goes back unused (`ReleaseUnused`, so its
+idle time still counts). Upstream instead pinged on the done context, which
+pgconn refuses before writing, and destroyed the healthy connection. Without a
+`PingTimeout` the ping runs on the caller's context, as upstream's does.
+
+Puddle counted the acquire as successful before the ping, so a caller that
+stops during a detached ping is not in `CanceledAcquireCount`.
+
 ## Tests
 
-`pgconn/urnetwork_slow_write_timer_test.go`, run with
-`go test ./pgconn/ -run '^TestUrnetwork'` in this directory (no database):
+Run in this directory, with no database:
 
-- the background reader starts at the same virtual instants with the new
-  arming as with upstream's `Reset`, over seeded writes that end before and
-  after 15ms with gaps shorter and longer than 15ms;
-- each write arms its own timer and leaves the last one stopped;
-- the bug path leaves the timer armed for 15ms from the second arming, as the
-  `Reset` did;
-- `BenchmarkUrnetworkTimerHeapScanReset` and `...New` measure what one avoided
-  heap scan saves, beside 32,768 timers spaced in memory on one P.
+- `go test ./pgconn/ -run '^TestUrnetwork'` (`pgconn/urnetwork_slow_write_timer_test.go`):
+  - the background reader starts at the same virtual instants with the new
+    arming as with upstream's `Reset`, over seeded writes that end before and
+    after 15ms with gaps shorter and longer than 15ms;
+  - each write arms its own timer and leaves the last one stopped;
+  - the bug path leaves the timer armed for 15ms from the second arming, as
+    the `Reset` did;
+  - `BenchmarkUrnetworkTimerHeapScanReset` and `...New` measure what one
+    avoided heap scan saves, beside 32,768 timers spaced in memory on one P.
+- `go test ./pgxpool/ -run '^TestUrnetwork'` (`pgxpool/urnetwork_checkout_ping_test.go`),
+  on an in-memory PostgreSQL peer in a fake clock bubble:
+  - a caller that stops mid-ping returns at once, and the same connection goes
+    back to the pool;
+  - a caller stopped before the ping sends none and keeps the connection;
+  - without a `PingTimeout` the ping still follows the caller.
+
+The server module's `db_checkout_ping_test.go` covers the same change through
+the server's pool configuration.
 
 The upstream suite needs a PostgreSQL server (`PGX_TEST_DATABASE`).
 
-Every main module that wants the change must replace
+Every main module that wants the changes must replace
 `github.com/jackc/pgx/v5` with this directory; Go does not inherit
 replacements. The server module does.

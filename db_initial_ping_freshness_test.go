@@ -1,8 +1,12 @@
 package server
 
 // Real pgx/Puddle and the existing in-memory protocol peer run in a Go fake
-// clock bubble. Slow startup and the one-second idle boundary are exact;
-// no wall-clock sleep, external pooler, or replacement idle policy is used.
+// clock bubble. Slow startup and the idle boundary are exact; no wall-clock
+// sleep or external pooler is used. A construction takes at most its lookup,
+// connect and initial Ping budgets (5 s each), less than PgIdlePingThreshold,
+// so the slow-constructor tests give the pool the same freshness policy with a
+// one-second threshold (`pgIdlePingPolicy(time.Second)`), which a slow initial
+// Ping can still outlast.
 
 import (
 	"context"
@@ -51,7 +55,7 @@ func TestPgSlowConstructorReusesInitialPing(t *testing.T) {
 				synctest.Sleep(2 * time.Second)
 			}
 			return true
-		}, nil, pgFreshnessFixtureConfig)
+		}, pgIdlePingPolicy(time.Second), pgFreshnessFixtureConfig)
 		conn, err := pool.open().Acquire(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +94,7 @@ func TestPgSlowConstructorAvoidsExpiredRedundantPing(t *testing.T) {
 				synctest.Sleep(2 * time.Second)
 			}
 			return true
-		}, nil, pgFreshnessFixtureConfig, func(_ *pgPoolWireFixture, config *pgxpool.Config) {
+		}, pgIdlePingPolicy(time.Second), pgFreshnessFixtureConfig, func(_ *pgPoolWireFixture, config *pgxpool.Config) {
 			dial := config.ConnConfig.DialFunc
 			config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				conn, err := dial(ctx, network, address)
@@ -140,7 +144,7 @@ func TestPgSlowConstructorAvoidsExpiredRedundantPing(t *testing.T) {
 	})
 }
 
-// Once actually idle for more than a second, a healthy connection still
+// Once actually idle past PgIdlePingThreshold, a healthy connection still
 // receives pgx's bounded liveness Ping and is then reused without redialing.
 func TestPgInitialPingFreshnessPreservesHealthyIdleCheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -151,7 +155,7 @@ func TestPgInitialPingFreshnessPreservesHealthyIdleCheck(t *testing.T) {
 		}
 		first := conn.Conn().PgConn()
 		conn.Release()
-		synctest.Sleep(time.Second + time.Nanosecond)
+		synctest.Sleep(PgIdlePingThreshold + time.Nanosecond)
 		conn, err = pool.open().Acquire(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -186,7 +190,7 @@ func TestPgInitialPingFreshnessPreservesFailedIdleCheck(t *testing.T) {
 		}
 		first := conn.Conn().PgConn()
 		conn.Release()
-		synctest.Sleep(time.Second + time.Nanosecond)
+		synctest.Sleep(PgIdlePingThreshold + time.Nanosecond)
 		conn, err = pool.open().Acquire(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -227,7 +231,7 @@ func TestPgInitialPingFreshnessExpiresAfterAbandonedAcquire(t *testing.T) {
 				}
 			}
 			return true
-		}, nil, pgFreshnessFixtureConfig)
+		}, pgIdlePingPolicy(time.Second), pgFreshnessFixtureConfig)
 		t.Cleanup(release)
 		caller, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
@@ -351,8 +355,8 @@ func TestPgInitialPingFreshnessUnknownDefaultsToIdleCheck(t *testing.T) {
 			if clearRecord {
 				clear(data)
 			}
-			if !policy(t.Context(), pgxpool.ShouldPingParams{Conn: conn.Conn(), IdleDuration: 2 * time.Second}) ||
-				policy(t.Context(), pgxpool.ShouldPingParams{Conn: conn.Conn(), IdleDuration: time.Second}) {
+			if !policy(t.Context(), pgxpool.ShouldPingParams{Conn: conn.Conn(), IdleDuration: PgIdlePingThreshold + time.Nanosecond}) ||
+				policy(t.Context(), pgxpool.ShouldPingParams{Conn: conn.Conn(), IdleDuration: PgIdlePingThreshold}) {
 				t.Fatal("unknown freshness did not preserve the original idle boundary")
 			}
 		}
