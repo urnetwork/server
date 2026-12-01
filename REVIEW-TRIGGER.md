@@ -1,8 +1,8 @@
 # transfer_contract's escrow revision trigger locked every escrow partition (incident 2026-12-01)
 
 Branch `fix/escrow-revision-trigger-bounds-1201`, from `fix/contract-partition-lock-fanout-1201`
-(333cc80b6, on main 2cea6c4c9). A new migration; **it needs the monitor developer before it ships**
-(Monitor, below).
+(333cc80b6, on main 2cea6c4c9), merged with main 1458d7887. A new migration, 1022 on that main;
+**it needs the monitor developer before it ships** (Monitor, below).
 
 ## Root cause
 
@@ -14,7 +14,7 @@ CROSS JOIN LATERAL (SELECT … FROM transfer_escrow WHERE contract_id = contract
 
 Those ids are values of the rows, not of the plan, so no plan prunes `transfer_escrow` by them. Every execution opened and locked every escrow partition, and every contract insert and outcome claim paid for it.
 
-The contract statement bounds (`fix/contract-partition-lock-fanout-1201`, REVIEW.md) left exactly this fan-out on the claim path. Their root-cause test logged 20 relations of other days' escrow partitions per outcome claim.
+The contract statement bounds (`fix/contract-partition-lock-fanout-1201`, CONTRACT-DAY-BOUNDS-REVIEW.md) left exactly this fan-out on the claim path. Their root-cause test logged 20 relations of other days' escrow partitions per outcome claim.
 
 ## The fix
 
@@ -44,7 +44,7 @@ Every filter, branch and result is the Redis body's.
 - **Default plan cache mode** also pruned in the benchmark, but only because PostgreSQL kept choosing custom plans. Once the cached generic plan wins its cost comparison, its plan keeps every partition and locks them all before pruning. The function's configuration rules that out.
 - **EXECUTE** parses every call and costs ~10% more.
 
-## Tests (local test env, PostgreSQL 18.6 at 10.213.0.1)
+## Tests (local test env, PostgreSQL 18.6)
 
 - **`TestEscrowRevisionTriggerLocksOnlyTheContractsDay`.** The database is cut over six days back, so each table has 11 partitions. Under the bounded body the migrations install (body and configuration checked), a contract insert and an outcome claim lock no `transfer_escrow` partition outside the contract's day. Under the Redis body, put back in the same database, both lock all 10 other partitions.
   - **Fail before:** with the migration out of the list, so the Redis body is installed, the contract insert locks `transfer_escrow_p20261204` … `_p20261126` and `_legacy`.
@@ -64,7 +64,7 @@ Every filter, branch and result is the Redis body's.
 
 ## Monitor: needed from the monitor developer, NOT verified here
 
-No monitor test or binary runs on this Mac (owner rule). The branch carries the contract changes, type-checked only (`go vet ./monitor/`):
+No monitor test or binary ran for this branch (owner rule: they run on the monitor's host). The branch carries the contract changes, type-checked only (`go vet ./monitor/`):
 
 - **`monitor/migration_net_escrow_revision_bounds.go`** (new): the new migration's contract, versioned by its position (`server.NetEscrowContractsBoundedRevisionMigrationVersion()`). It pins the function's body and `proconfig = {plan_cache_mode=force_custom_plan}`. It is registered at the end of `migrationCurrentSuffixContracts`.
 - **`monitor/migrations_net_escrow.go`**: `netEscrowRevisionArtifactQuery` accepts the bounded body from the new version on.
@@ -72,7 +72,7 @@ No monitor test or binary runs on this Mac (owner rule). The branch carries the 
 
 The monitor developer should run, on the monitor's host:
 - the catalog tests: `TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts`, `TestMigrationsCompiledHeadBeyondCatalogStaysUnknown`;
-- the net escrow and prober shard snapshot migration tests (`monitor/signal_migrations_net_escrow_test.go`, `monitor/signal_migrations_merge_test.go` — the latter replaces this function's body as a fault);
+- the net escrow and prober shard snapshot migration tests (`monitor/signal_migrations_net_escrow_test.go`, `monitor/signal_migrations_merge_test.go` — the latter replaces this function's body as a fault, and its restore puts back the Redis body without the configuration, which from the new version on is itself drift, so the restore likely needs the bounded body and `SET plan_cache_mode = force_custom_plan`);
 - a contract test for the new migration in the style of `migration_proxy_residential_lock_test.go`: it refuses the schema one version behind, admits its version's, and refuses a body or configuration fault.
 
 Without the contract change, the monitor would report migration drift on this function as soon as the migration is applied.
