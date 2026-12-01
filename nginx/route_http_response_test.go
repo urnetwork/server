@@ -562,8 +562,8 @@ func TestRouteHttpBeginDrainRefusesNewUpgrades(t *testing.T) {
 }
 
 // The access log never holds a client address, from the peer or a header,
-// or a hidden route prefix, wherever the client put it; it honors
-// no_access_log and no_success_access_log, and samples.
+// the client's User-Agent, or a hidden route prefix, wherever the client put
+// it; it honors no_access_log and no_success_access_log, and samples.
 func TestRouteHttpAccessLogKeepsAddressesAndPrefixesOut(t *testing.T) {
 	routeTable := loadTestRouteTable(t)
 	testRouteService(t, routeTable, "mcp").RoutePrefixes = []string{"/mcp-hidden"}
@@ -572,7 +572,7 @@ func TestRouteHttpAccessLogKeepsAddressesAndPrefixesOut(t *testing.T) {
 	https := testFront.front.HttpsHandler("eth1")
 	http80 := testFront.front.HttpHandler("eth1")
 
-	secrets := []string{"198.51.100.71", "40071", "203.0.113.9", "2001:db8::71", "hidden-example", "mcp-hidden"}
+	secrets := []string{"198.51.100.71", "40071", "203.0.113.9", "2001:db8::71", "agent/1", "hidden-example", "mcp-hidden"}
 	send := func(handler http.Handler, remoteAddr string, host string, target string, overTls bool) {
 		r := newTestRequestFrom(remoteAddr, "GET", host, target, overTls)
 		r.Header.Set("X-UR-Forwarded-For", "203.0.113.9:1")

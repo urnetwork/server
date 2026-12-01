@@ -327,8 +327,11 @@ func (self *Front) observe(exchange *routeHttpExchange) {
 		return
 	}
 	seconds := self.now().Sub(exchange.startTime).Seconds()
+	// no User-Agent: it describes the client's device and software, and
+	// service output holds no client details (owner 2026-12-01: no logs,
+	// full stop)
 	self.accessLog.write(fmt.Sprintf(
-		"access %s %q %q %d %d %.3f %s %s %q",
+		"access %s %q %q %d %d %.3f %s %s",
 		exchange.frontInterface.limits.name,
 		self.redact(host),
 		self.redact(exchange.r.Method+" "+path+" "+exchange.r.Proto),
@@ -337,7 +340,6 @@ func (self *Front) observe(exchange *routeHttpExchange) {
 		seconds,
 		service,
 		block,
-		self.redact(exchange.r.Header.Get("User-Agent")),
 	))
 }
 

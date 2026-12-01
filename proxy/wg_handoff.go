@@ -246,8 +246,11 @@ func (self *wgServer) driveHandshakeInitiations(
 	for {
 		for addr := range pending {
 			if err := self.wgProxy.InitiateHandshake(addr); err != nil {
+				// the error names the peer's tunnel address, or on a failed
+				// send its UDP endpoint, so neither it nor addr is logged
+				// (owner 2026-12-01: no logs, full stop)
 				if glog.V(1) {
-					glog.Infof("[wg]handoff initiate %s err=%s\n", addr, err)
+					glog.Infof("[wg]handoff initiate failed\n")
 				}
 			}
 		}
@@ -269,7 +272,9 @@ func (self *wgServer) driveHandshakeInitiations(
 					// re-established on this instance
 					delete(pending, addr)
 					reestablishedCount += 1
-					glog.Infof("[wg]handoff re-established %s in %s\n", addr, server.NowUtc().Sub(startTime).Round(time.Millisecond))
+					// the tunnel address names the peer, so it is not logged
+					// (owner 2026-12-01: no logs, full stop)
+					glog.Infof("[wg]handoff re-established in %s\n", server.NowUtc().Sub(startTime).Round(time.Millisecond))
 				}
 			}
 		}

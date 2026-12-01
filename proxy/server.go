@@ -500,8 +500,10 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 
 		addrPort, err := netip.ParseAddrPort(userAddr)
 		if err != nil {
+			// err echoes the address it could not parse, so neither is logged
+			// (owner 2026-12-01: no logs, full stop)
 			if glog.V(1) {
-				glog.Infof("[socks]user address %s err=%s\n", userAddr, err)
+				glog.Infof("[socks]user address does not parse\n")
 			}
 			return false
 		}
@@ -527,7 +529,7 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		}
 
 		if glog.V(1) {
-			glog.Infof("[socks]user valid %s (%s)\n", proxyId, addrPort)
+			glog.Infof("[socks]user valid %s\n", proxyId)
 		}
 
 		valid = self.proxyDeviceManager.checkCallerWithContext(ctx, proxyId, addrPort.Addr()) == nil
@@ -1136,7 +1138,7 @@ func (self *wgServer) validWgClients(proxyClients []*model.ProxyClient) (map[net
 			continue
 		}
 		if glog.V(1) {
-			glog.Infof("[wg][%s]add client %s %s\n", proxyClient.ProxyId, proxyClient.WgConfig.ClientPublicKey, proxyClient.WgConfig.ClientIpv4)
+			glog.Infof("[wg][%s]add client\n", proxyClient.ProxyId)
 		}
 		// the factory is called from wg device goroutines, which do not recover
 		// panics. Model calls raise on a canceled ctx (e.g. instance shutdown
@@ -1179,11 +1181,12 @@ func (self *wgServer) logClientCounts(op string, applied int, removed int, count
 	)
 }
 
-// logAppliedClientDetails retains the per-client diagnostic at V(1) without
-// making a full peer-table synchronization emit tens of thousands of default
-// info lines. The terminal logClientCounts summary and wgPeersGauge remain the
-// default authoritative fleet signals; an operator can temporarily enable V(1)
-// when one client's installation path needs exact attribution.
+// logAppliedClientDetails retains the per-client line at V(1) without making a
+// full peer-table synchronization emit tens of thousands of default info
+// lines. The line names no peer, neither its tunnel address nor its public
+// key: service output holds no client details (owner 2026-12-01: no logs,
+// full stop). The terminal logClientCounts summary and wgPeersGauge remain the
+// default authoritative fleet signals.
 func logAppliedClientDetails(
 	op string,
 	applied map[netip.Addr]*proxy.WgClient,
@@ -1193,8 +1196,8 @@ func logAppliedClientDetails(
 	if !enabled {
 		return
 	}
-	for addr, client := range applied {
-		logf("[wg]%s peer installed client_ipv4=%s public_key=%s\n", op, addr, client.PublicKey)
+	for range applied {
+		logf("[wg]%s peer installed\n", op)
 	}
 }
 
