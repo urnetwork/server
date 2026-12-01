@@ -1,5 +1,9 @@
-// Reverse companion fixtures must fund their destination payer against the
-// real database clock without changing the source payer's live reservations.
+// Reverse companion fixtures must fund their payer against the real database
+// clock without changing the payer's live neighbors' reservations. The reverse
+// companion is a reply carrier: its origin is itself a companion. Since
+// 905a74466 a reply carrier bills the network whose forward contract its chain
+// answers, here the source, which pays the origin and its return companion
+// too; before, it billed its destination.
 package model
 
 import (
@@ -14,6 +18,8 @@ import (
 
 // The existing renewal root and this proof use the same reverse-payer grant
 // constructor. Host-domain argument shifts never change PostgreSQL's clock.
+// The origin and its return companion hold the source's fixture grant whole,
+// so only the reverse-payer grant can fund the reply carrier.
 func TestContractExpirationReversePayerFixtureReservesWhenHostTimeLeadsDatabase(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -30,7 +36,7 @@ func TestContractExpirationReversePayerFixtureReservesWhenHostTimeLeadsDatabase(
 				ctx, cancel := context.WithTimeout(WithProviderWorkSessionSource(t.Context(), nil), 30*time.Second)
 				defer cancel()
 				fixture := newNetEscrowOrderingTestFixture(t, ctx)
-				origin := createRedisAdmissionTest(ctx, fixture, 100)
+				origin := createRedisAdmissionTest(ctx, fixture, 900)
 				companion, err := CreateCompanionTransferEscrow(ctx, fixture.destinationNetworkId, fixture.destinationId,
 					fixture.sourceNetworkId, fixture.sourceId, 100, time.Minute)
 				if err != nil || companion == nil || companion.CompanionContractId == nil ||
@@ -50,12 +56,19 @@ func TestContractExpirationReversePayerFixtureReservesWhenHostTimeLeadsDatabase(
 				server.Raise(err)
 				defer func() { server.Raise(scope.Close()) }()
 				shifted := context.WithValue(ctx, netEscrowFixtureClockContextKey{}, clock)
-				addContractExpirationReversePayerGrant(shifted, fixture.destinationNetworkId)
-				balances := GetActiveTransferBalances(shifted, fixture.destinationNetworkId)
-				if len(balances) != 1 {
-					t.Fatalf("%s: reverse payer did not discover its one host-current grant: %d", c.name, len(balances))
+				// the reply carrier's payer is the source, the payer of the forward origin
+				addContractExpirationReversePayerGrant(shifted, fixture.sourceNetworkId)
+				// the neighbors' fixture grant stays active until its own end
+				var grants []server.Id
+				for _, balance := range GetActiveTransferBalances(shifted, fixture.sourceNetworkId) {
+					if balance.BalanceId != fixture.balanceId {
+						grants = append(grants, balance.BalanceId)
+					}
 				}
-				balanceId := balances[0].BalanceId
+				if len(grants) != 1 {
+					t.Fatalf("%s: reverse payer did not discover its one host-current grant: %d", c.name, len(grants))
+				}
+				balanceId := grants[0]
 				reverse, admissionErr := server.HandleError2(func() (*TransferEscrow, error) {
 					return CreateCompanionTransferEscrow(shifted, fixture.sourceNetworkId, fixture.sourceId,
 						fixture.destinationNetworkId, fixture.destinationId, 100, time.Minute)
@@ -104,8 +117,8 @@ func TestContractExpirationReversePayerFixtureReservesWhenHostTimeLeadsDatabase(
 					t.Fatalf("%s: reverse clock proof did not traverse the exact grant/discovery/publication shapes: invalid=%t writes=%d active=%d spread=%d funding=%d publication=%d",
 						c.name, clock.invalidShape.Load(), clock.fixtureWrites.Load(), clock.activeReads.Load(), clock.spreadReads.Load(), clock.fundingReads.Load(), clock.publicationChecks.Load())
 				}
-				if neighbors != 2 || neighborBytes != 200 || !neighborsCurrent || sourceLegacyBytes != 0 || sourceNativeBytes != 200 ||
-					len(sourceTokenAmountKVs) != 2 || sourceTokenAmountKVs[origin.ContractId.String()] != "100" || sourceTokenAmountKVs[companion.ContractId.String()] != "100" {
+				if neighbors != 2 || neighborBytes != 1000 || !neighborsCurrent || sourceLegacyBytes != 0 || sourceNativeBytes != 1000 ||
+					len(sourceTokenAmountKVs) != 2 || sourceTokenAmountKVs[origin.ContractId.String()] != "900" || sourceTokenAmountKVs[companion.ContractId.String()] != "100" {
 					t.Fatalf("%s: reverse admission changed the source payer's live neighbors: rows=%d bytes=%d current=%t legacy=%d native=%d tokens=%d",
 						c.name, neighbors, neighborBytes, neighborsCurrent, sourceLegacyBytes, sourceNativeBytes, len(sourceTokenAmountKVs))
 				}
@@ -126,8 +139,8 @@ func TestContractExpirationReversePayerFixtureReservesWhenHostTimeLeadsDatabase(
  FROM transfer_contract AS contract JOIN transfer_escrow AS escrow USING(contract_id)
  WHERE contract.contract_id=$1 AND escrow.balance_id=$2`, reverse.ContractId, balanceId).
 							Scan(&payer, &parent, &source, &destination, &redisReserved))
-						if payer != fixture.destinationNetworkId || parent != companion.ContractId || source != fixture.sourceNetworkId || destination != fixture.destinationNetworkId || !redisReserved {
-							t.Fatalf("%s: published reverse companion changed destination-payer, parent or Redis custody", c.name)
+						if payer != fixture.sourceNetworkId || parent != companion.ContractId || source != fixture.sourceNetworkId || destination != fixture.destinationNetworkId || !redisReserved {
+							t.Fatalf("%s: published reverse companion changed its forward payer, parent or Redis custody", c.name)
 						}
 					})
 				} else if current || reverse != nil || admissionErr == nil || admissionErr.Error() != "selected Redis grant expired or changed before contract publication" ||
