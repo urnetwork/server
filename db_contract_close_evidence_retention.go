@@ -495,7 +495,11 @@ func (closeEvidenceRemovalStore) Targets(ctx context.Context, now time.Time) ([]
 }
 
 // The retention closeEvidenceRetentionIn computes, with the guard's body read
-// through readGuardBody.
+// through readGuardBody. A read that fails fails the step, and the run stops
+// with its cursor as it was. closeEvidenceRetentionIn keeps ContractRetention
+// on a failed read, as the weekly drops should, but a row retention run at 91
+// days ends a pass in progress above the 91-day bound and leaves its low water
+// there (incident 2026-11-30).
 func (self closeEvidenceRemovalStore) Retention(ctx context.Context) (retention time.Duration, err error) {
 	readGuardBody := self.readGuardBody
 	if readGuardBody == nil {
@@ -503,7 +507,9 @@ func (self closeEvidenceRemovalStore) Retention(ctx context.Context) (retention 
 	}
 	err = partitionRegistryRun(func() {
 		MaintenanceDb(ctx, func(conn PgConn) {
-			retention = max(CloseEvidenceRetention(ctx), closeEvidenceGuardFloorOf(readGuardBody(ctx, conn)))
+			body, readErr := readGuardBody(ctx, conn)
+			Raise(readErr)
+			retention = max(CloseEvidenceRetention(ctx), closeEvidenceGuardFloorOf(body, nil))
 		})
 	})
 	return

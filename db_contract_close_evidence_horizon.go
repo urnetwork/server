@@ -155,7 +155,9 @@ func CloseEvidenceRetention(ctx context.Context) time.Duration {
 // CloseEvidenceRetentionFloor when its body is the window guard's, the
 // horizon guard's 35 days when it is that one's, and ContractRetention for any
 // other body (857's, the move guard's, or one an operator restored to stop the
-// deletes). Read through conn, which may be the drop's own transaction.
+// deletes). Read through conn, which may be the drop's own transaction. A
+// read that fails admits ContractRetention here; the row retention reads the
+// body itself and stops instead (closeEvidenceRemovalStore.Retention).
 func closeEvidenceGuardFloor(ctx context.Context, conn PgQuerier) time.Duration {
 	return closeEvidenceGuardFloorOf(readCloseEvidenceGuardBody(ctx, conn))
 }
