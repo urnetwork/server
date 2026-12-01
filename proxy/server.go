@@ -1265,7 +1265,9 @@ func (self *wgServer) placeAliasWgClients(
 		if _, ok := clients[addr]; ok {
 			// an own client of the delivery, or an alias client placed first
 			collisions += 1
-			glog.Infof("[wg][%s]alias client not registered: its tunnel address %s is taken\n", aliasClient.proxyId, addr)
+			// the tunnel address names the peer, so it is not logged (owner
+			// 2026-12-01: no logs, full stop)
+			glog.Infof("[wg][%s]alias client not registered: its tunnel address is taken\n", aliasClient.proxyId)
 			continue
 		}
 		if addTime, ok := registered[addr]; ok {
@@ -1273,7 +1275,7 @@ func (self *wgServer) placeAliasWgClients(
 			replaced := !syncStartTime.IsZero() && addTime.Before(syncStartTime)
 			if !(aliasHeld && holder == aliasClient.proxyId) && !replaced {
 				collisions += 1
-				glog.Infof("[wg][%s]alias client not registered: another client holds its tunnel address %s\n", aliasClient.proxyId, addr)
+				glog.Infof("[wg][%s]alias client not registered: another client holds its tunnel address\n", aliasClient.proxyId)
 				continue
 			}
 		}
