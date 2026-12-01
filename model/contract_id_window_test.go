@@ -89,28 +89,38 @@ func TestStrandedGrantEscrowDaysHoldTheWindowsEnd(t *testing.T) {
 	}
 }
 
-// Rendering writes both bounds as uuid literals and leaves no placeholder;
-// the statement keeps the floor; and its text changes only when a day boundary
-// enters or leaves the window: twice a day, at 23:30 and at 01:30 UTC, so each
-// connection plans it afresh twice a day (weekly partitions changed it twice a
-// week, Sunday 23:30 and Monday 01:30).
+// Rendering writes both bounds as one-element uuid arrays of ALL comparisons
+// and leaves no placeholder, and no plain comparison of the column with a day
+// bound, which the planner would pair with the floor into a range
+// (contract_id_bound.go); the statement keeps the floor; and its text changes
+// only when a day boundary enters or leaves the window: twice a day, at 23:30
+// and at 01:30 UTC, so each connection plans it afresh twice a day (weekly
+// partitions changed it twice a week, Sunday 23:30 and Monday 01:30).
 func TestUnexpiredContractDaysRender(t *testing.T) {
 	midnight := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 	template := `SELECT 1 FROM transfer_contract WHERE ` + unexpiredContractIdBoundSql("contract_id")
 	morning := unexpiredContractDaysAt(midnight.Add(10 * time.Hour))
 	rendered := morning.render(template)
-	for _, placeholder := range []string{contractDaysLowerSql, contractDaysUpperSql} {
+	for _, placeholder := range []string{contractDaysLowerSql, contractDaysUpperSql, contractDaysLowerArraySql, contractDaysUpperArraySql} {
 		if strings.Contains(rendered, placeholder) {
 			t.Fatalf("rendered statement keeps %s: %s", placeholder, rendered)
 		}
 	}
 	for _, part := range []string{
 		"contract_id >= " + unexpiredContractIdFloorSql,
-		"contract_id >= '" + morning.lower.String() + "'::uuid",
-		"contract_id < '" + morning.upper.String() + "'::uuid",
+		"contract_id >= ALL (ARRAY['" + morning.lower.String() + "'::uuid])",
+		"contract_id < ALL (ARRAY['" + morning.upper.String() + "'::uuid])",
 	} {
 		if !strings.Contains(rendered, part) {
 			t.Fatalf("rendered statement lacks %s: %s", part, rendered)
+		}
+	}
+	for _, part := range []string{
+		"contract_id >= '" + morning.lower.String() + "'::uuid",
+		"contract_id < '" + morning.upper.String() + "'::uuid",
+	} {
+		if strings.Contains(rendered, part) {
+			t.Fatalf("rendered statement compares the column with a day bound as a plain literal, %s: %s", part, rendered)
 		}
 	}
 	if evening := unexpiredContractDaysAt(midnight.Add(22 * time.Hour)); evening.render(template) != rendered {
