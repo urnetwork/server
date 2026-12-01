@@ -12010,6 +12010,16 @@ var migrations = []any{
 	// before or after the deploy.
 	newSqlMigration(proxyResidentialLockEgressClassColumnsSql),
 	newSqlMigration(proxyResidentialLockUniqueExitClassColumnSql),
+
+	// transfer_contract's escrow revision trigger bounds its escrow read by
+	// the ids of the contracts it reads escrow for, planned with them known
+	// (db_net_escrow_revision_bounds.go), so a contract insert or outcome
+	// claim opens and locks the transfer_escrow partition of its own day
+	// instead of every one (incident 2026-12-01). CREATE OR REPLACE FUNCTION
+	// only: no scan, no rewrite, a catalog lock held for the statement.
+	// Apply before or after the deploy; every release runs the triggers it
+	// installs.
+	newSqlMigration(netEscrowContractsBoundedRevisionSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

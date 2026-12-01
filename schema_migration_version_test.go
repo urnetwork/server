@@ -40,6 +40,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "referral terms", sql: networkReferralTermsSchemaSql, version: NetworkReferralTermsSchemaMigrationVersion},
 		{name: "residential lock egress class columns", sql: proxyResidentialLockEgressClassColumnsSql, version: func() int { return ProxyResidentialLockMigrationVersion().EgressClassColumns }},
 		{name: "residential lock unique-exit class column", sql: proxyResidentialLockUniqueExitClassColumnSql, version: func() int { return ProxyResidentialLockMigrationVersion().UniqueExitClassColumn }},
+		{name: "escrow revision trigger bounded by its contracts", sql: netEscrowContractsBoundedRevisionSql, version: NetEscrowContractsBoundedRevisionMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {
