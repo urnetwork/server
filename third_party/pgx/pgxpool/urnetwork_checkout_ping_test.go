@@ -128,7 +128,6 @@ func TestUrnetworkCheckoutPingOutlivesCallerStop(t *testing.T) {
 		held, reply := make(chan struct{}), make(chan struct{})
 		var replyOnce sync.Once
 		release := func() { replyOnce.Do(func() { close(reply) }) }
-		t.Cleanup(release)
 		peer := &urnetworkPingPeer{onPing: func(ping int) bool {
 			if ping == 1 {
 				close(held)
@@ -138,6 +137,9 @@ func TestUrnetworkCheckoutPingOutlivesCallerStop(t *testing.T) {
 		}}
 		var ping atomic.Bool
 		pool := urnetworkPingPool(t, peer, 5*time.Second, ping.Load)
+		// after the pool's cleanup is registered, so it runs first and frees a
+		// held ping before the pool waits for the peer
+		t.Cleanup(release)
 		conn, err := pool.Acquire(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -230,7 +232,6 @@ func TestUrnetworkCheckoutPingWithoutTimeoutFollowsCaller(t *testing.T) {
 		held, reply := make(chan struct{}), make(chan struct{})
 		var replyOnce sync.Once
 		release := func() { replyOnce.Do(func() { close(reply) }) }
-		t.Cleanup(release)
 		peer := &urnetworkPingPeer{onPing: func(ping int) bool {
 			if ping == 1 {
 				close(held)
@@ -240,6 +241,9 @@ func TestUrnetworkCheckoutPingWithoutTimeoutFollowsCaller(t *testing.T) {
 		}}
 		var ping atomic.Bool
 		pool := urnetworkPingPool(t, peer, 0, ping.Load)
+		// after the pool's cleanup is registered, so it runs first and frees a
+		// held ping before the pool waits for the peer
+		t.Cleanup(release)
 		conn, err := pool.Acquire(t.Context())
 		if err != nil {
 			t.Fatal(err)
