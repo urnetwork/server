@@ -591,11 +591,13 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// a server with no proxy hosts refuses with nothing created, and the
 		// plan's features are read live, outside the transaction.
 		var serverProxyConfig ServerProxyConfig
+		var proxyAliasHosts ProxyAliasHosts
 		var proxyClientOptions CreateProxyClientOptions
 		if authClient.ProxyConfig != nil {
 			networkId := clientSession.ByJwt.NetworkId
 
 			serverProxyConfig = LoadServerProxyConfig()
+			proxyAliasHosts = LoadProxyAliasHosts()
 			if len(serverProxyConfig.Hosts) == 0 {
 				// Log the real cause. The message returned to the caller
 				// stays generic on purpose -- it crosses a trust boundary
@@ -1048,6 +1050,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					clientSession.Ctx,
 					tx,
 					serverProxyConfig,
+					proxyAliasHosts,
 					proxyDeviceConfig.ProxyId,
 					proxyDeviceConfig.ClientId,
 					proxyDeviceConfig.InstanceId,
