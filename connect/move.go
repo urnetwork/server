@@ -6,8 +6,8 @@
 //  1. Read the Redis move control and the load table, and compute the host
 //     loads and the fleet mean (move_select.go). The load gauges are exported
 //     in every mode, so the imbalance is visible before anything moves.
-//  2. Decide the tick's trigger: evacuation, emergency or balance, in that
-//     order (below).
+//  2. Decide the tick's trigger: evacuation, emergency, balance or affinity,
+//     in that order (below).
 //  3. Skip the tick while this process's Postgres pool acquire wait exceeds
 //     MoveDbWaitPauseThreshold: every arrival writes to the database.
 //  4. For each candidate, pick a target host with probability proportional to
@@ -25,6 +25,9 @@
 //   - balance: the own host is above the band. This process's share of the
 //     host's excess goes as advisory moves of balance candidates (D7),
 //     residents that just arrived first when arrival moves are on (D9).
+//   - affinity: none of the above. Advisory moves of clients whose forwards
+//     deliver most of their socket payload to one other host, to that host,
+//     the most bytes first, while it is within the band (move_affinity.go).
 //
 // Dry run does all of that except the cooldown and the send, and counts the
 // moves it would send. Off computes and exports only.
@@ -87,6 +90,19 @@ type MoveCandidate struct {
 	// A move of the resident is outstanding: no trigger sends another until
 	// it ends.
 	MoveOutstanding bool
+	// A transport of the client here declared provide intent. Affinity moves
+	// leave providers where they are: the clients they serve move to them.
+	ProvideIntent bool
+	// The payload bytes the resident's forwards delivered to exchange sockets
+	// since the last snapshot. Bytes delivered in process are not counted.
+	SocketByteCount uint64
+	// The inventory host of the destination exchanges that took most of
+	// SocketByteCount, when that is another host, and the bytes they took;
+	// empty and zero otherwise. An affinity move takes the resident there, so
+	// its forwards to those destinations no longer cross the LAN
+	// (move_affinity.go).
+	AffinityHost      string
+	AffinityByteCount uint64
 }
 
 // This process's residents. Implemented by the exchange.
@@ -165,6 +181,9 @@ const (
 	moveTriggerArrival    = "arrival"
 	moveTriggerEvacuation = "evacuation"
 	moveTriggerEmergency  = "emergency"
+	// a client whose forwards deliver most of their socket payload to one other
+	// host, moved there from a host the balance leaves alone (move_affinity.go)
+	moveTriggerAffinity = "affinity"
 )
 
 // The kind of a move, as the move metrics label it.
@@ -532,7 +551,12 @@ func (self *Mover) tickWithContext(ctx context.Context) string {
 		breakerStates[address] = open
 		return open
 	}
-	targets := moveTargets(fleet, self.identity.Host, settings.MoveTargetMaxCpu, inventory, breakerOpen)
+	var targets []*moveTarget
+	if plan.trigger == moveTriggerAffinity {
+		targets = affinityMoveTargets(fleet, self.identity.Host, control.Tolerance, settings.MoveTargetMaxCpu, inventory, breakerOpen)
+	} else {
+		targets = moveTargets(fleet, self.identity.Host, settings.MoveTargetMaxCpu, inventory, breakerOpen)
+	}
 	if len(targets) == 0 {
 		return moverTickNoTarget
 	}
@@ -644,7 +668,22 @@ func (self *Mover) plan(
 		return plan
 
 	default:
-		return nil
+		// a host the balance leaves alone moves clients toward their
+		// destinations (move_affinity.go)
+		if !settings.EnableAffinityMoves {
+			return nil
+		}
+		ordered := affinityMoveOrder(candidates, &settings.ExchangeMoverSettings, maxPerTick)
+		if len(ordered) == 0 {
+			return nil
+		}
+		return &movePlan{
+			trigger:       moveTriggerAffinity,
+			kind:          protocol.ResidentMoveKind_ResidentMoveKindAdvisory,
+			share:         maxPerTick,
+			candidates:    ordered,
+			checkCooldown: true,
+		}
 	}
 }
 
@@ -683,11 +722,19 @@ func (self *Mover) commit(
 		}
 	}
 
-	// A target for the candidate and its addresses. A compulsory move whose
+	// A target for the candidate and its addresses. An affinity move's target
+	// is the candidate's affinity host, or none. A compulsory move whose
 	// client uses no family a target offers goes to any target, and the
 	// client migrates by name.
 	chooseTarget := func(candidate *MoveCandidate) (*moveTarget, []netip.Addr) {
 		families := candidateMoveFamilies(candidate)
+		if plan.trigger == moveTriggerAffinity {
+			target := affinityMoveTarget(targets, candidate.AffinityHost, families)
+			if target == nil {
+				return nil, nil
+			}
+			return target, chooseMoveTargetAddresses(target, families, self.random)
+		}
 		target := chooseMoveTarget(targets, families, self.random)
 		if target == nil && compulsory {
 			families = moveFamilies{ipv4: true, ipv6: true}

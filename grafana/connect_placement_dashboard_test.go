@@ -71,7 +71,7 @@ func TestConnectPlacementDashboardShowsTheMover(t *testing.T) {
 			targets: []testTarget{
 				{Expr: perMinute("kind, trigger", "urnetwork_connect_moves_sent_total"), LegendFormat: "{{kind}} {{trigger}}"},
 			},
-			descriptionParts: []string{"advisory or compulsory", "balance", "arrival", "evacuation", "emergency", "Drain moves", "maxPerMinute"},
+			descriptionParts: []string{"advisory or compulsory", "balance", "arrival", "affinity", "evacuation", "emergency", "Drain moves", "maxPerMinute"},
 		},
 		{
 			id: 68, unit: "short",
