@@ -2611,7 +2611,7 @@
             "id": 67,
             "type": "timeseries",
             "title": "moves sent / min by kind and trigger",
-            "description": "Moves the movers sent, by kind (advisory or compulsory) and trigger: balance, a host above the band; arrival, a client that just arrived on a source host (EnableArrivalMoves, off by default); evacuation, a host listed in the control's evacuateHosts; emergency, a host whose CPU stayed at or above MoveEmergencyCpu. Drain moves are the drain's, not the mover's, and do not appear here. The fleet budget is MoveMaxPerMinute, at most what the control's maxPerMinute allows.",
+            "description": "Moves the movers sent, by kind (advisory or compulsory) and trigger: balance, a host above the band; arrival, a client that just arrived on a source host (EnableArrivalMoves, off by default); affinity, a client whose forwards deliver most of their socket payload to one other host, moved there from a host within the band so they stay off the LAN (connect/move_affinity.go); evacuation, a host listed in the control's evacuateHosts; emergency, a host whose CPU stayed at or above MoveEmergencyCpu. Drain moves are the drain's, not the mover's, and do not appear here. The fleet budget is MoveMaxPerMinute, at most what the control's maxPerMinute allows.",
             "gridPos": {
                 "h": 8,
                 "w": 12,

@@ -4233,6 +4233,15 @@ type ResidentForward struct {
 	// activity is tracked with an atomic, not a mutex, so UpdateActivity is
 	// lock-free on the per-frame forward path
 	lastActivityNanos atomic.Int64
+
+	// What the mover's affinity reads (move_affinity.go): the host of the
+	// destination's exchange this forward last reached over a socket, nil
+	// before its first socket and while it delivers in process; the payload
+	// bytes it has delivered to sockets; and that count as the last affinity
+	// read saw it. Atomics, so the per-frame path takes no lock.
+	socketHost          atomic.Pointer[string]
+	socketByteCount     atomic.Uint64
+	socketByteCountSeen atomic.Uint64
 }
 
 func NewResidentForward(
@@ -4322,6 +4331,9 @@ func (self *ResidentForward) runWithResidentLookup(
 			if ledger != nil {
 				ledger.update(residentPayloadForwardOutput, self.clientId[15], charge, false)
 			}
+			if sendResult == pooledMessageSendDelivered {
+				self.socketByteCount.Add(uint64(messageByteCount))
+			}
 			if sendResult == pooledMessageSendDropped {
 				recordReceiveQueueDrop(receiveQueueBoundaryExchangeForwardSend, messageByteCount)
 				if glog.V(1) {
@@ -4363,6 +4375,8 @@ func (self *ResidentForward) runWithResidentLookup(
 			// process, with the accept path's checks, instead of a socket back
 			// into this process (resident_local_forward.go).
 			if link := self.exchange.attachLocalForward(self.ctx, header); link != nil {
+				// in process: nothing for the affinity to move toward
+				self.socketHost.Store(nil)
 				if self.runLocal(link, &pending, &hasPending) == localTransportDetachDisabled {
 					// The switch detached a link to a resident that still serves:
 					// the next message dials it over the exchange, with no
@@ -4389,6 +4403,8 @@ func (self *ResidentForward) runWithResidentLookup(
 					}
 				}
 				if err == nil {
+					socketHost := resident.ResidentHost
+					self.socketHost.Store(&socketHost)
 					c := func() {
 						handle(exchangeConnection)
 					}
@@ -4409,6 +4425,22 @@ func (self *ResidentForward) runWithResidentLookup(
 		case <-reconnect.After():
 		}
 	}
+}
+
+// The payload bytes this forward delivered to exchange sockets since the last
+// call, and the host it last reached over a socket, which is empty when it has
+// reached none or now delivers in process. The mover's snapshot is the one
+// caller (Resident.moveCandidate), once a tick.
+func (self *ResidentForward) takeSocketAffinity() (host string, byteCount uint64) {
+	count := self.socketByteCount.Load()
+	seen := self.socketByteCountSeen.Swap(count)
+	if count <= seen {
+		return "", 0
+	}
+	if socketHost := self.socketHost.Load(); socketHost != nil {
+		host = *socketHost
+	}
+	return host, count - seen
 }
 
 func (self *ResidentForward) UpdateActivity() bool {

@@ -42,6 +42,11 @@ func (self *exchangeMoveDependencies) MoveCandidates() []*MoveCandidate {
 	candidates := make([]*MoveCandidate, 0, len(residentCandidates))
 	for _, residentCandidate := range residentCandidates {
 		ipv4, ipv6 := residentCandidate.IpFamilies()
+		affinityHost := self.affinityHost(residentCandidate.ForwardSocketTopHost)
+		affinityByteCount := uint64(0)
+		if affinityHost != "" {
+			affinityByteCount = residentCandidate.ForwardSocketTopByteCount
+		}
 		candidates = append(candidates, &MoveCandidate{
 			ClientId:          residentCandidate.ClientId,
 			ResidentStartTime: residentCandidate.CreateTime,
@@ -53,9 +58,32 @@ func (self *exchangeMoveDependencies) MoveCandidates() []*MoveCandidate {
 			Ipv6:              ipv6,
 			ArrivedByMove:     residentCandidate.ArrivedByMove,
 			MoveOutstanding:   residentCandidate.MoveOutstanding,
+			ProvideIntent:     residentCandidate.ProvideIntent(),
+			SocketByteCount:   residentCandidate.ForwardSocketByteCount,
+			AffinityHost:      affinityHost,
+			AffinityByteCount: affinityByteCount,
 		})
 	}
 	return candidates
+}
+
+// The inventory host of the destination exchanges on warpHost, a resident
+// record's host, for an affinity move; empty when that is this process's own
+// host, which the forwards already reach without the LAN, or a host the
+// inventory does not know, which no move can target.
+func (self *exchangeMoveDependencies) affinityHost(warpHost string) string {
+	if warpHost == "" || warpHost == self.exchange.host {
+		return ""
+	}
+	edgeInventory := self.exchange.EdgeInventory()
+	if edgeInventory == nil {
+		return ""
+	}
+	inventoryHost, ok := edgeInventory.WarpHost(warpHost)
+	if !ok || inventoryHost.Host == self.exchange.MoveHost() {
+		return ""
+	}
+	return inventoryHost.Host
 }
 
 // The exchange's counts, and whether it drains.

@@ -747,6 +747,23 @@ type ResidentMoveCandidate struct {
 	// the resident took over by a move intent; the mover never moves such an
 	// arrival again
 	ArrivedByMove bool
+	// the payload bytes the resident's forwards delivered to exchange sockets
+	// since the last snapshot (ResidentForward.takeSocketAffinity), in all, and
+	// the WARP host of the destination exchanges that took the most of them
+	// with what they took; empty when none did
+	ForwardSocketByteCount    uint64
+	ForwardSocketTopHost      string
+	ForwardSocketTopByteCount uint64
+}
+
+// Whether a transport of the client here declared provide intent.
+func (self ResidentMoveCandidate) ProvideIntent() bool {
+	for _, transport := range self.Transports {
+		if transport.ProvideIntent {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether the client honors move targets (an advisory move needs this).
@@ -821,11 +838,30 @@ func (self *Resident) moveCandidate() ResidentMoveCandidate {
 			candidate.Transports = append(candidate.Transports, transport.edge)
 		}
 		lastActivityNanos := int64(0)
+		// the socket payload since the last snapshot by destination host; a
+		// resident has about one forward, so this stays small
+		var hostByteCounts map[string]uint64
 		for _, forward := range self.forwards {
 			lastActivityNanos = max(lastActivityNanos, forward.lastActivityNanos.Load())
+			if host, byteCount := forward.takeSocketAffinity(); 0 < byteCount {
+				candidate.ForwardSocketByteCount += byteCount
+				if host != "" {
+					if hostByteCounts == nil {
+						hostByteCounts = map[string]uint64{}
+					}
+					hostByteCounts[host] += byteCount
+				}
+			}
 		}
 		if 0 < lastActivityNanos {
 			candidate.ForwardActivityTime = time.Unix(0, lastActivityNanos)
+		}
+		for host, byteCount := range hostByteCounts {
+			if candidate.ForwardSocketTopByteCount < byteCount ||
+				(candidate.ForwardSocketTopByteCount == byteCount && host < candidate.ForwardSocketTopHost) {
+				candidate.ForwardSocketTopHost = host
+				candidate.ForwardSocketTopByteCount = byteCount
+			}
 		}
 	}()
 	return candidate
