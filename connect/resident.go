@@ -153,14 +153,18 @@ func recordReceiveQueueDrop(boundary string, byteCount int) {
 // in connect and must not create per-peer or per-client series. The op label
 // is the connection's exchange operation, which measures the transport share
 // that in-process delivery takes off the sockets (resident_local_transport.go).
+// The peer label is where the other end of the socket runs, as the dialing end
+// knows it from the resident record it dialed (exchangeIOPeer): same_host
+// stays off the LAN, other_host crosses it. In-process delivery, the same
+// block, is exchange_local_bytes_total.
 var exchangeIOFramesCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "exchange_io_frames_total",
-		Help:      "Completed exchange protocol frames, partitioned by exchange operation, I/O direction and frame kind",
+		Help:      "Completed exchange protocol frames, partitioned by exchange operation, I/O direction, frame kind and peer: same_host or other_host as the dialing end of the socket counts them, accepted as the accepting end counts the same frames",
 	},
-	[]string{"op", "direction", "kind"},
+	[]string{"op", "direction", "kind", "peer"},
 )
 
 var exchangeIOBytesCounter = prometheus.NewCounterVec(
@@ -168,9 +172,9 @@ var exchangeIOBytesCounter = prometheus.NewCounterVec(
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "exchange_io_bytes_total",
-		Help:      "Bytes in completed exchange protocol frames, including each 4-byte frame header, partitioned by exchange operation, I/O direction and frame kind",
+		Help:      "Bytes in completed exchange protocol frames, including each 4-byte frame header, partitioned by exchange operation, I/O direction, frame kind and peer: same_host or other_host as the dialing end of the socket counts them, accepted as the accepting end counts the same bytes",
 	},
-	[]string{"op", "direction", "kind"},
+	[]string{"op", "direction", "kind", "peer"},
 )
 
 // The exchange's socket calls, by operation and direction (LBALTOPT2.md R21).
@@ -245,6 +249,36 @@ func exchangeIOOpOf(op ExchangeOp) exchangeIOOp {
 	}
 }
 
+// Where the other end of an exchange socket runs. Only the dialing end knows:
+// it dialed the host its resident record names, and a record names the host of
+// the exchange that nominated it (nominateLocalResident). The accepting end
+// reads no host from the header, so it counts its frames as accepted; each of
+// them is also counted, under same_host or other_host, by the dialing end,
+// which counts its connection both ways.
+type exchangeIOPeer uint8
+
+const (
+	// the accepting end, the zero value: an accepted buffer is never told
+	exchangeIOPeerAccepted exchangeIOPeer = iota
+	// the dialing end of a socket to an exchange on its own host, which stays
+	// off the LAN
+	exchangeIOPeerSameHost
+	// the dialing end of a socket to an exchange on another host, which
+	// crosses the LAN
+	exchangeIOPeerOtherHost
+	exchangeIOPeerCount
+)
+
+var exchangeIOPeerLabels = [exchangeIOPeerCount]string{"accepted", "same_host", "other_host"}
+
+// The peer of a socket that an exchange on localHost dials to remoteHost.
+func exchangeIOPeerOf(localHost string, remoteHost string) exchangeIOPeer {
+	if localHost == remoteHost {
+		return exchangeIOPeerSameHost
+	}
+	return exchangeIOPeerOtherHost
+}
+
 type exchangeIOCollectors struct {
 	frames prometheus.Counter
 	bytes  prometheus.Counter
@@ -252,13 +286,13 @@ type exchangeIOCollectors struct {
 
 // Pre-bind every label combination once rather than performing a CounterVec
 // lookup for every frame on this multi-billion-call path.
-var exchangeIOCollectorsByLabel [exchangeIOOpCount][exchangeIODirectionCount][exchangeIOFrameKindCount]exchangeIOCollectors
+var exchangeIOCollectorsByLabel [exchangeIOPeerCount][exchangeIOOpCount][exchangeIODirectionCount][exchangeIOFrameKindCount]exchangeIOCollectors
 
 // The calls counter of each label combination, bound once as the frames'.
 var exchangeIOCallsByLabel [exchangeIOOpCount][exchangeIODirectionCount]prometheus.Counter
 
-func recordExchangeIO(op exchangeIOOp, direction exchangeIODirection, kind exchangeIOFrameKind, payloadByteCount int) {
-	collectors := &exchangeIOCollectorsByLabel[op][direction][kind]
+func recordExchangeIO(peer exchangeIOPeer, op exchangeIOOp, direction exchangeIODirection, kind exchangeIOFrameKind, payloadByteCount int) {
+	collectors := &exchangeIOCollectorsByLabel[peer][op][direction][kind]
 	collectors.frames.Inc()
 	collectors.bytes.Add(float64(exchangeIOFrameHeaderByteCount + payloadByteCount))
 }
@@ -412,17 +446,21 @@ func init() {
 				exchangeIODirectionLabels[direction],
 			)
 			for kind := exchangeIOFrameKind(0); kind < exchangeIOFrameKindCount; kind++ {
-				exchangeIOCollectorsByLabel[op][direction][kind] = exchangeIOCollectors{
-					frames: exchangeIOFramesCounter.WithLabelValues(
-						exchangeIOOpLabels[op],
-						exchangeIODirectionLabels[direction],
-						exchangeIOFrameKindLabels[kind],
-					),
-					bytes: exchangeIOBytesCounter.WithLabelValues(
-						exchangeIOOpLabels[op],
-						exchangeIODirectionLabels[direction],
-						exchangeIOFrameKindLabels[kind],
-					),
+				for peer := exchangeIOPeer(0); peer < exchangeIOPeerCount; peer++ {
+					exchangeIOCollectorsByLabel[peer][op][direction][kind] = exchangeIOCollectors{
+						frames: exchangeIOFramesCounter.WithLabelValues(
+							exchangeIOOpLabels[op],
+							exchangeIODirectionLabels[direction],
+							exchangeIOFrameKindLabels[kind],
+							exchangeIOPeerLabels[peer],
+						),
+						bytes: exchangeIOBytesCounter.WithLabelValues(
+							exchangeIOOpLabels[op],
+							exchangeIODirectionLabels[direction],
+							exchangeIOFrameKindLabels[kind],
+							exchangeIOPeerLabels[peer],
+						),
+					}
 				}
 			}
 		}
@@ -2807,6 +2845,9 @@ type ExchangeBuffer struct {
 	// the op label of the frames this buffer records. An accepted
 	// connection's buffer learns it from the header it reads.
 	ioOp exchangeIOOp
+	// the peer label of the frames this buffer records: set by the dialing
+	// end (setIOPeer), and accepted, the zero value, on the accepting end
+	ioPeer exchangeIOPeer
 	// the socket the framer writes to and the reader reads from, each
 	// counting its calls (exchange_io_calls_total)
 	countingWriter exchangeIOCountingWriter
@@ -2832,6 +2873,12 @@ func NewReceiveOnlyExchangeBuffer(settings *ExchangeSettings) *ExchangeBuffer {
 // Labels the frames this buffer records with the connection's operation.
 func (self *ExchangeBuffer) setIOOp(op ExchangeOp) {
 	self.ioOp = exchangeIOOpOf(op)
+}
+
+// Labels the frames this buffer records with where its peer runs. Only the
+// dialing end calls it.
+func (self *ExchangeBuffer) setIOPeer(peer exchangeIOPeer) {
+	self.ioPeer = peer
 }
 
 func (self *ExchangeBuffer) connReader(conn net.Conn) *bufio.Reader {
@@ -2871,7 +2918,7 @@ func (self *ExchangeBuffer) WriteHeader(ctx context.Context, conn net.Conn, head
 	if err := self.framer.WriteBatchWithStorage(self.connWriter(conn), [][]byte{headerBytes}, storage); err != nil {
 		return err
 	}
-	recordExchangeIO(self.ioOp, exchangeIODirectionSent, exchangeIOFrameKindHandshake, len(headerBytes))
+	recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionSent, exchangeIOFrameKindHandshake, len(headerBytes))
 	return nil
 }
 
@@ -2892,7 +2939,7 @@ func (self *ExchangeBuffer) ReadHeader(ctx context.Context, conn net.Conn) (*Exc
 	if err == nil && self.ioOp == exchangeIOOpUnknown {
 		self.setIOOp(header.Op)
 	}
-	recordExchangeIO(self.ioOp, exchangeIODirectionReceived, exchangeIOFrameKindHandshake, len(headerBytes))
+	recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionReceived, exchangeIOFrameKindHandshake, len(headerBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -2931,7 +2978,7 @@ func (self *ExchangeBuffer) WriteMessage(conn net.Conn, transferFrameBytes []byt
 		self.writeStorage,
 	)
 	if err == nil {
-		recordExchangeIO(self.ioOp, exchangeIODirectionSent, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
+		recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionSent, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
 	}
 	connect.MessagePoolReturn(transferFrameBytes)
 	return err
@@ -3011,7 +3058,7 @@ func (self *ExchangeBuffer) writevFrames(conn net.Conn, transferFrameBytesBatch 
 	for _, transferFrameBytes := range transferFrameBytesBatch {
 		frameByteCount := int64(exchangeIOFrameHeaderByteCount + len(transferFrameBytes))
 		if frameByteCount <= n {
-			recordExchangeIO(self.ioOp, exchangeIODirectionSent, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
+			recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionSent, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
 			n -= frameByteCount
 		} else {
 			// No later frame belongs to the completed prefix, even if it is
@@ -3031,7 +3078,7 @@ func (self *ExchangeBuffer) ReadMessage(conn net.Conn) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	recordExchangeIO(self.ioOp, exchangeIODirectionReceived, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
+	recordExchangeIO(self.ioPeer, self.ioOp, exchangeIODirectionReceived, exchangeIOMessageKind(transferFrameBytes), len(transferFrameBytes))
 	return transferFrameBytes, nil
 }
 
@@ -3164,8 +3211,24 @@ func exchangeListenConfig(keepAlive net.KeepAliveConfig) net.ListenConfig {
 	}
 }
 
+// NewExchangeConnection dialed from this process's host (server.Host).
 func NewExchangeConnection(
 	ctx context.Context,
+	header ExchangeHeader,
+	host string,
+	port int,
+	routes map[string]string,
+	settings *ExchangeSettings,
+) (*ExchangeConnection, error) {
+	localHost, _ := server.Host()
+	return newExchangeConnectionFrom(ctx, localHost, header, host, port, routes, settings)
+}
+
+// Dials the exchange on host from an exchange on localHost, whose frames carry
+// where host runs relative to localHost (exchangeIOPeerOf).
+func newExchangeConnectionFrom(
+	ctx context.Context,
+	localHost string,
 	header ExchangeHeader,
 	host string,
 	port int,
@@ -3208,10 +3271,13 @@ func NewExchangeConnection(
 		}
 	}()
 
+	peer := exchangeIOPeerOf(localHost, host)
 	sendBuffer := NewDefaultExchangeBuffer(settings)
 	sendBuffer.setIOOp(header.Op)
+	sendBuffer.setIOPeer(peer)
 	receiveBuffer := NewReceiveOnlyExchangeBuffer(settings)
 	receiveBuffer.setIOOp(header.Op)
+	receiveBuffer.setIOPeer(peer)
 	receiveQueueSize := settings.ExchangeBufferSize
 	if header.Op == ExchangeOpForward {
 		// Forward endpoints only read pings and discard unexpected payloads.
@@ -4021,8 +4087,9 @@ func (self *ResidentTransport) runWithResidentLookup(
 				}
 			} else {
 				port := resident.ResidentInternalPorts[rand.IntN(len(resident.ResidentInternalPorts))]
-				exchangeConnection, err := NewExchangeConnection(
+				exchangeConnection, err := newExchangeConnectionFrom(
 					self.ctx,
+					self.exchange.host,
 					headerCopy,
 					resident.ResidentHost,
 					port,
@@ -4307,8 +4374,9 @@ func (self *ResidentForward) runWithResidentLookup(
 					beforeDial(header)
 				}
 				port := resident.ResidentInternalPorts[rand.IntN(len(resident.ResidentInternalPorts))]
-				exchangeConnection, err := NewExchangeConnection(
+				exchangeConnection, err := newExchangeConnectionFrom(
 					self.ctx,
+					self.exchange.host,
 					header,
 					resident.ResidentHost,
 					port,

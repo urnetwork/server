@@ -4771,6 +4771,56 @@
                     "legendFormat": "{{site}}"
                 }
             ]
+        },
+        {
+            "id": 123,
+            "type": "timeseries",
+            "title": "exchange data throughput by peer: same process, same host, other host",
+            "description": "Data bits that exchange links carried, both ways, each counted once and including the 4-byte frame header a socket carries. same process is in-process delivery (exchange_local), the same host and block: in-memory delivery. same_host and other_host are sockets, labeled by the dialing end with the host of the resident it dialed: same_host stays off the LAN switch, other_host crosses it. The accepting end counts the same frames under peer=accepted, which is left out here so nothing counts twice. A process from before the peer label reports no same_host or other_host series.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 445
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "bps",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true,
+                    "calcs": [
+                        "lastNotNull",
+                        "max"
+                    ]
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (op) (rate(urnetwork_connect_exchange_local_bytes_total{env=\"$env\",block=~\"$block\",host=~\"$host\",instance!=\"\",direction=\"sent\",kind=\"data\"}[$__rate_interval])) * 8",
+                    "legendFormat": "same process {{op}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (peer, op) (rate(urnetwork_connect_exchange_io_bytes_total{env=\"$env\",block=~\"$block\",host=~\"$host\",instance!=\"\",kind=\"data\",peer=~\"same_host|other_host\"}[$__rate_interval])) * 8",
+                    "legendFormat": "{{peer}} {{op}}"
+                }
+            ]
         }
     ]
 }

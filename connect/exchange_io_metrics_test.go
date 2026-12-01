@@ -58,10 +58,21 @@ func snapshotExchangeIO(direction string, kind string) exchangeIOMetricSnapshot 
 	return snapshot
 }
 
+// Sums the series of every peer.
 func snapshotExchangeIOOp(op string, direction string, kind string) exchangeIOMetricSnapshot {
+	var snapshot exchangeIOMetricSnapshot
+	for _, peer := range exchangeIOPeerLabels {
+		peerSnapshot := snapshotExchangeIOPeer(peer, op, direction, kind)
+		snapshot.frames += peerSnapshot.frames
+		snapshot.bytes += peerSnapshot.bytes
+	}
+	return snapshot
+}
+
+func snapshotExchangeIOPeer(peer string, op string, direction string, kind string) exchangeIOMetricSnapshot {
 	return exchangeIOMetricSnapshot{
-		frames: testutil.ToFloat64(exchangeIOFramesCounter.WithLabelValues(op, direction, kind)),
-		bytes:  testutil.ToFloat64(exchangeIOBytesCounter.WithLabelValues(op, direction, kind)),
+		frames: testutil.ToFloat64(exchangeIOFramesCounter.WithLabelValues(op, direction, kind, peer)),
+		bytes:  testutil.ToFloat64(exchangeIOBytesCounter.WithLabelValues(op, direction, kind, peer)),
 	}
 }
 
