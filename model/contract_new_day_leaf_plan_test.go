@@ -307,13 +307,15 @@ func TestUnexpiredContractReadsReadANewDaysUnanalyzedLeafByTheirEndpoints(t *tes
 			run(mode, 6)
 		}
 
-		// the new day's first minute, the client's contract in its first second
+		// the new day's first minute, the client's contracts in its first second
 		insertClientContracts(tomorrow.Add(500 * time.Millisecond))
 		slices.Sort(clientContracts)
 		insertNewDayLeafContracts(ctx, conn, tomorrow, time.Millisecond, newDayLeafNewContracts, 1)
 		if _, reltuples := leafState(); 0 <= reltuples {
 			t.Fatalf("%s was analyzed mid-test (reltuples %.0f)", newDayLeaf, reltuples)
 		}
+		var newDayContracts int64
+		server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM public.`+newDayLeaf).Scan(&newDayContracts))
 
 		witnessed := map[string]int64{}
 		for _, mode := range modes {
@@ -337,7 +339,7 @@ func TestUnexpiredContractReadsReadANewDaysUnanalyzedLeafByTheirEndpoints(t *tes
 				if newDayLeafExaminedLimit < examined[i] {
 					t.Fatalf(
 						"%s (%s) examined %d rows of %s, whose new day holds %d contracts; its generic plan scans the leaf by %v",
-						read.name, mode, examined[i], newDayLeaf, newDayLeafNewContracts+1,
+						read.name, mode, examined[i], newDayLeaf, newDayContracts,
 						newDayLeafGenericScans(t, ctx, conn, days.render(read.template), newDayLeaf),
 					)
 				}
@@ -346,8 +348,8 @@ func TestUnexpiredContractReadsReadANewDaysUnanalyzedLeafByTheirEndpoints(t *tes
 		// the root cause, against the read's own statement: with plain day
 		// bounds, a plan made over the new day's first minute reads every one of
 		// its contracts
-		if witnessed["force_custom_plan"] < newDayLeafNewContracts {
-			t.Fatalf("with plain day bounds the removed client's read examined %v rows of %s; the test no longer sees the root cause", witnessed, newDayLeaf)
+		if witnessed["force_custom_plan"] < newDayContracts {
+			t.Fatalf("with plain day bounds the removed client's read examined %v rows of %s, whose new day holds %d contracts; the test no longer sees the root cause", witnessed, newDayLeaf, newDayContracts)
 		}
 	})
 }
