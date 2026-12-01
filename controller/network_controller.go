@@ -49,6 +49,8 @@ func NetworkCreate(
 	}
 	// what the sign-up reported, before the enrollment that places E1 from it
 	recordNetworkCreateMailContextPostPrimary(result, &networkCreate, clientSession)
+	// where the sign-up came from (network_acquisition.go)
+	recordNetworkCreateAcquisitionPostPrimary(result, &networkCreate, clientSession)
 	enrollNetworkCreateOnboardingPostPrimary(result, clientSession)
 
 	// Every new network gets the day's free data (pro.yml free.data), and a
