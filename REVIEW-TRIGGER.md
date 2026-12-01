@@ -1,8 +1,10 @@
 # transfer_contract's escrow revision trigger locked every escrow partition (incident 2026-12-01)
 
 Branch `fix/escrow-revision-trigger-bounds-1201`, from `fix/contract-partition-lock-fanout-1201`
-(333cc80b6, on main 2cea6c4c9), merged with main 1458d7887. A new migration, 1022 on that main;
-**it needs the monitor developer before it ships** (Monitor, below).
+(333cc80b6, on main 2cea6c4c9), merged with main 1458d7887. A new migration, 1022 on that main.
+
+- **1022 is not its final number.** Another branch's migration lands on main first and takes 1022, so this one lands as 1023 or later (Landing, below).
+- **It needs the monitor developer before it ships** (Monitor, below).
 
 ## Root cause
 
@@ -76,6 +78,19 @@ The monitor developer should run, on the monitor's host:
 - a contract test for the new migration in the style of `migration_proxy_residential_lock_test.go`: it refuses the schema one version behind, admits its version's, and refuses a body or configuration fault.
 
 Without the contract change, the monitor would report migration drift on this function as soon as the migration is applied.
+
+## Landing: renumber to the next free version
+
+The migration is versioned by its position. 1022 is its number only on main 1458d7887: another branch's migration lands first and takes 1022, so this one will be 1023 or later. When landing:
+
+1. **Merge the then-current main** into this branch with `git merge --no-ff origin/main`. Don't rebase.
+2. **Renumber by keeping this branch's three entries last,** after whatever main holds:
+   - `newSqlMigration(netEscrowContractsBoundedRevisionSql)` at the end of `migrations` in `db_migrations.go`;
+   - its row at the end of the list in `schema_migration_version_test.go`;
+   - `netEscrowContractsBoundedRevisionMigrationContract` at the end of `migrationCurrentSuffixContracts` in `monitor/migration_current_suffix.go`.
+
+   It then takes the next free version after main's last migration. `NetEscrowContractsBoundedRevisionMigrationVersion()` and the monitor's version cases follow its position; no code names 1022.
+3. **Rerun the tests on the merged tree:** the schema version test and the monitor's catalog tests. Then land with `git merge --no-ff`.
 
 ## Rollout
 
