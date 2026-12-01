@@ -46,6 +46,16 @@ func contractExpirationDue(expirationTime *time.Time, created, lastReport, cutof
 	return !lastReport.After(cutoff) || !now.Before(deadline)
 }
 
+// validateCompanionContractExpirationInTx's reads of the origin contract, bound
+// to the origin's day (contract_id_day_bound.go).
+var (
+	companionContractUnexpiredSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract
+		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC')`, "contract_id=$1", 1)
+	// with the database clock the shard deadline is checked against
+	companionContractUnexpiredAtSql = boundContractIdEqualities(`SELECT count(*)=1,clock_timestamp() AT TIME ZONE 'UTC' FROM transfer_contract
+		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC'`, "contract_id=$1", 1)
+)
+
 // Origin selection precedes funding/client lock waits. Recheck its immutable
 // deadline after those waits, before publishing a new reverse reservation.
 // Missing deadlines use the same creation-based limit as cleanup. An early
@@ -58,12 +68,10 @@ func validateCompanionContractExpirationInTx(ctx context.Context, tx server.PgTx
 	var observedAt time.Time
 	var queryErr error
 	if shardDeadline == nil {
-		queryErr = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_contract
-		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC')`,
+		queryErr = tx.QueryRow(ctx, renderContractIdDays(companionContractUnexpiredSql, *originContractId),
 			*originContractId).Scan(&valid)
 	} else {
-		queryErr = tx.QueryRow(ctx, `SELECT count(*)=1,clock_timestamp() AT TIME ZONE 'UTC' FROM transfer_contract
-		WHERE contract_id=$1 AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC'`,
+		queryErr = tx.QueryRow(ctx, renderContractIdDays(companionContractUnexpiredAtSql, *originContractId),
 			*originContractId).Scan(&valid, &observedAt)
 	}
 	if queryErr != nil {
