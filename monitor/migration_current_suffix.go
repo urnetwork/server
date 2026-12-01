@@ -1138,6 +1138,10 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the residential exit lock's egress class and unique-exit class columns,
 	// each versioned by its position
 	proxyResidentialLockMigrationContracts,
+	// transfer_contract's escrow revision trigger with its escrow read
+	// bounded by the ids of its contracts, under custom plans, versioned by
+	// its position
+	[]snMainnetMigrationContract{netEscrowContractsBoundedRevisionMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

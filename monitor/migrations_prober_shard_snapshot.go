@@ -2,6 +2,7 @@
 package monitor
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/urnetwork/server"
@@ -57,8 +58,8 @@ var netEscrowContractPointRevisionArtifactQuery = `EXISTS (
 		AND actual.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
 		AND actual.prokind='f' AND actual.provolatile='v' AND actual.proparallel='u'
 		AND NOT actual.prosecdef AND NOT actual.proleakproof AND NOT actual.proisstrict
-		AND actual.proconfig IS NULL
-		AND actual.prosrc=CASE WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success')>=755 THEN '` + strings.ReplaceAll(server.NetEscrowContractsRedisRevisionFunctionBodySql, "'", "''") + `' ELSE '` + strings.ReplaceAll(server.NetEscrowContractsRevisionFunctionBodySql, "'", "''") + `' END
+		AND actual.proconfig IS NOT DISTINCT FROM CASE WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success')>=` + strconv.Itoa(server.NetEscrowContractsBoundedRevisionMigrationVersion()) + ` THEN ARRAY['` + server.NetEscrowContractsBoundedRevisionFunctionConfig + `']::text[] END
+		AND actual.prosrc=CASE WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success')>=` + strconv.Itoa(server.NetEscrowContractsBoundedRevisionMigrationVersion()) + ` THEN '` + strings.ReplaceAll(server.NetEscrowContractsBoundedRevisionFunctionBodySql, "'", "''") + `' WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success')>=755 THEN '` + strings.ReplaceAll(server.NetEscrowContractsRedisRevisionFunctionBodySql, "'", "''") + `' ELSE '` + strings.ReplaceAll(server.NetEscrowContractsRevisionFunctionBodySql, "'", "''") + `' END
 )`
 
 const netEscrowSnapshotArtifactQuery = `(
