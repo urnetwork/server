@@ -1141,6 +1141,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// where a sign-up came from, one row per network, versioned by its
 	// position
 	[]snMainnetMigrationContract{networkAcquisitionMigrationContract},
+	// the email answer a feedback carries, a nullable column on
+	// account_feedback, versioned by its position
+	[]snMainnetMigrationContract{accountFeedbackEmailReasonMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
