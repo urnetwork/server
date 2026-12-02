@@ -475,7 +475,9 @@ func createRelayedContractInTx(
 		).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&expirationTime)
 		})
-		batch.Queue(contractExtenderInsertSql, admission.contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+		// main's statement is bound to its contract's partition day, rendered per contract
+		batch.Queue(renderContractIdDays(contractExtenderInsertSql, admission.contractId), admission.contractId, sourceId, destinationId,
+			ContractPartySource, ContractPartyDestination)
 	})
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, admission.contractId)
