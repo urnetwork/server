@@ -1,7 +1,9 @@
 package server
 
 import (
+	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +119,87 @@ func TestActiveEdgeLbInterfacesSkipsNonEdgeHostsAndInterfaces(t *testing.T) {
 	}
 	if !reflect.DeepEqual(byHost, want) {
 		t.Fatalf("interfaces = %+v, want %+v", byHost, want)
+	}
+}
+
+// The sources an edge splits by port, and the sources connect's limits exempt,
+// are read from the active version alone, through yaml anchors; an entry that
+// is no prefix is left out, and a list of another shape is empty without
+// failing the inventory.
+func TestParseServicesLbInventoryReadsLocalFlowSources(t *testing.T) {
+	document := `
+domain: synthetic.example
+default_rate_limit: &default_rate_limit
+    requests_per_minute: 10
+    exclude_subnets:
+        - 192.0.2.0/27
+        - not a prefix
+        - "2001:db8:1::5/48"
+versions:
+-   lb:
+        lb_alt_port_hash_sources:
+            - 192.0.2.0/27
+            - 198.51.100.64/26
+        interfaces:
+            alpha-edge-0.synthetic.example:
+                eno1:
+                    ipv4: 192.0.2.11
+    services:
+        connect:
+            rate_limit: *default_rate_limit
+        api:
+            blocks:
+                - g1: 1
+-   lb:
+        lb_alt_port_hash_sources:
+            - 203.0.113.0/24
+`
+	inventory, err := ParseServicesLbInventory([]byte(document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/27"), netip.MustParsePrefix("198.51.100.64/26")}; !reflect.DeepEqual(inventory.PortHashSources, want) {
+		t.Fatalf("port hash sources = %v, want %v", inventory.PortHashSources, want)
+	}
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/27"), netip.MustParsePrefix("2001:db8:1::/48")}; !reflect.DeepEqual(inventory.ConnectRateLimitExcludes, want) {
+		t.Fatalf("rate limit excludes = %v, want %v", inventory.ConnectRateLimitExcludes, want)
+	}
+	for _, c := range []struct {
+		addr     string
+		portHash bool
+		exempt   bool
+	}{
+		{addr: "192.0.2.11", portHash: true, exempt: true},
+		{addr: "::ffff:192.0.2.11", portHash: true, exempt: true},
+		{addr: "192.0.2.40", portHash: false, exempt: false},
+		{addr: "198.51.100.70", portHash: true, exempt: false},
+		{addr: "2001:db8:1::9", portHash: false, exempt: true},
+		{addr: "203.0.113.1", portHash: false, exempt: false},
+	} {
+		addr := netip.MustParseAddr(c.addr)
+		if got := inventory.IsPortHashSource(addr); got != c.portHash {
+			t.Errorf("%s is a port hash source = %t, want %t", addr, got, c.portHash)
+		}
+		if got := inventory.IsConnectRateLimitExempt(addr); got != c.exempt {
+			t.Errorf("%s is exempt = %t, want %t", addr, got, c.exempt)
+		}
+	}
+
+	for name, odd := range map[string]string{
+		"a mapping of sources": strings.Replace(document, "        lb_alt_port_hash_sources:\n            - 192.0.2.0/27\n            - 198.51.100.64/26\n", "        lb_alt_port_hash_sources:\n            a: b\n", 1),
+		"a connect list":       strings.Replace(document, "        connect:\n            rate_limit: *default_rate_limit\n", "        connect:\n            - g1\n", 1),
+		"no lists":             servicesLbInventoryTestYaml,
+	} {
+		inventory, err := ParseServicesLbInventory([]byte(odd))
+		if err != nil {
+			t.Errorf("%s fails the inventory: %v", name, err)
+			continue
+		}
+		if len(inventory.Interfaces) == 0 {
+			t.Errorf("%s loses the interfaces", name)
+		}
+		if inventory.IsPortHashSource(netip.MustParseAddr("192.0.2.11")) && inventory.IsConnectRateLimitExempt(netip.MustParseAddr("192.0.2.11")) {
+			t.Errorf("%s: both lists still name the address", name)
+		}
 	}
 }

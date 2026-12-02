@@ -18,6 +18,11 @@
 // snapshot is older than `ModelMaxAge`. An address whose dial failed is held
 // for `FailHold` for every client of the process.
 //
+// A process that runs on an edge host and sets `LocalHost` places its clients
+// on that host while the balance allows it, and prefers the host's own address
+// for its dials of the api (local.go). The control's `localPlacement` turns
+// that off.
+//
 // Safe for concurrent use.
 package edgeplacement
 
@@ -25,6 +30,7 @@ import (
 	"context"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,6 +73,34 @@ type EdgePlacementSettings struct {
 	// dial per hold, and a repaired one is offered again soon. Non-positive
 	// holds none.
 	FailHold time.Duration
+
+	// The code switch of the local preference (local.go). The control's
+	// `localPlacement` can only turn it off.
+	EnableLocalPlacement bool
+	// The host this process runs on, its WARP_HOST, whose connect and api its
+	// clients prefer (local.go). Empty prefers none. Only for a process whose
+	// clients dial h1: the lb splits udp by address alone, so the h3 dials of
+	// one host to itself would land on one connect block.
+	LocalHost string
+	// The part of the fleet mean below the band's upper edge over which the
+	// local host's share of its process's arrivals falls from all to none.
+	// 0.02, a fifth of the band: in a simulation of the fleet of 2026-12-02 it
+	// ended a swing of up to 4% of a host's residents around the edge, and cost
+	// 2 to 5 points of local share where a host is full and none elsewhere.
+	// Non-positive has no taper.
+	LocalTaper float64
+	// How long the local host is not preferred after a dial to it failed.
+	// Thirty seconds: a restarted connect block is preferred again soon, and
+	// with the doubling below a lasting fault costs each process a dial every
+	// LocalFailHoldMax. Non-positive never holds it.
+	LocalFailHold time.Duration
+	// The longest hold: a failure soon after a hold doubles the next one up to
+	// this. Ten minutes: one failed dial in ten minutes is nothing to a
+	// process that makes one a second. Non-positive does not bound it.
+	LocalFailHoldMax time.Duration
+	// A failure this long after the last hold ended is a new fault, held for
+	// LocalFailHold. Ten minutes, the longest hold.
+	LocalFailHoldReset time.Duration
 }
 
 func DefaultEdgePlacementSettings() *EdgePlacementSettings {
@@ -80,6 +114,12 @@ func DefaultEdgePlacementSettings() *EdgePlacementSettings {
 		Tolerance:                0.10,
 		MaxCpu:                   0.8,
 		FailHold:                 2 * time.Minute,
+
+		EnableLocalPlacement: true,
+		LocalTaper:           0.02,
+		LocalFailHold:        30 * time.Second,
+		LocalFailHoldMax:     10 * time.Minute,
+		LocalFailHoldReset:   10 * time.Minute,
 	}
 }
 
@@ -88,10 +128,16 @@ type placementStore interface {
 	loads(ctx context.Context) ([]*model.ConnectMoveLoad, time.Time, error)
 	control(ctx context.Context, ceiling model.ConnectMoveControlCeiling) (*model.ConnectMoveControl, error)
 	inventory() (*server.ServicesLbInventory, error)
+	// the addresses of this host's own interfaces
+	ownAddresses() (map[netip.Addr]bool, error)
 }
 
 // The model in Redis and the vault.
 type modelPlacementStore struct{}
+
+func (modelPlacementStore) ownAddresses() (map[netip.Addr]bool, error) {
+	return interfaceAddresses()
+}
 
 func (modelPlacementStore) loads(ctx context.Context) ([]*model.ConnectMoveLoad, time.Time, error) {
 	return model.GetConnectMoveLoads(ctx)
@@ -132,7 +178,13 @@ type placementSnapshot struct {
 	placement bool
 	// the platform host of the inventory's domain, lowercase
 	platformHost string
-	fleet        *placementFleet
+	// the api host of the inventory's domain, lowercase
+	apiHost string
+	fleet   *placementFleet
+	// the local host (local.go), nil for a process without one
+	local *placementLocal
+	// the control's localPlacement
+	localPlacement bool
 }
 
 // Chooses the edge for platform-hosted clients. Implements
@@ -147,16 +199,22 @@ type EdgePlacement struct {
 
 	snapshot atomic.Pointer[placementSnapshot]
 
-	// owned by the loop: the last good inventory and when it is next reloaded
+	// owned by the loop: the last good inventory and when it is next reloaded,
+	// and the addresses of this host's interfaces, read with it
 	inventory         *server.ServicesLbInventory
 	nextInventoryTime time.Time
+	ownAddresses      map[netip.Addr]bool
 
 	stateLock sync.Mutex
 	// held address to the end of its hold
 	heldIps map[netip.Addr]time.Time
+	// the hold of the local preference
+	localHold placementLocalHold
 }
 
 var _ connect.PlatformPlacement = (*EdgePlacement)(nil)
+var _ connect.PlatformPlacementFallback = (*EdgePlacement)(nil)
+var _ connect.DialPreference = (*EdgePlacement)(nil)
 
 // Reads the model once before it returns, within LoadReadTimeout, so the
 // first clients are placed, then every LoadRefreshInterval until ctx ends or
@@ -220,6 +278,13 @@ func (self *EdgePlacement) tick() {
 		if loaded, err := self.store.inventory(); err == nil {
 			self.inventory = loaded
 			self.nextInventoryTime = now.Add(self.settings.InventoryRefreshInterval)
+			// a failed read keeps the addresses of the last one: none before
+			// the first, which prefers no address
+			if ownAddresses, err := self.store.ownAddresses(); err == nil {
+				self.ownAddresses = ownAddresses
+			} else if glog.V(1) {
+				glog.Infof("[placement]interface read failed; keeping the last (%s)\n", err)
+			}
 		} else {
 			placementReadsCounter.WithLabelValues(placementReadInventoryFailed).Inc()
 			if glog.V(1) {
@@ -238,8 +303,9 @@ func (self *EdgePlacement) refresh(inventory *server.ServicesLbInventory) {
 	readCtx, readCancel := context.WithTimeout(self.ctx, self.settings.LoadReadTimeout)
 	defer readCancel()
 	control, err := self.store.control(readCtx, model.ConnectMoveControlCeiling{
-		EnablePlacement: self.settings.EnablePlacement,
-		Tolerance:       self.settings.Tolerance,
+		EnablePlacement:      self.settings.EnablePlacement,
+		EnableLocalPlacement: self.settings.EnableLocalPlacement,
+		Tolerance:            self.settings.Tolerance,
 	})
 	if err != nil {
 		placementReadsCounter.WithLabelValues(placementReadControlFailed).Inc()
@@ -265,14 +331,19 @@ func (self *EdgePlacement) refresh(inventory *server.ServicesLbInventory) {
 		self.settings.Tolerance,
 	)
 	platformHost := ""
+	apiHost := ""
 	if inventory.Domain != "" {
 		platformHost = "connect." + strings.ToLower(inventory.Domain)
+		apiHost = "api." + strings.ToLower(inventory.Domain)
 	}
 	self.snapshot.Store(&placementSnapshot{
-		readTime:     self.now(),
-		placement:    control.Placement,
-		platformHost: platformHost,
-		fleet:        fleet,
+		readTime:       self.now(),
+		placement:      control.Placement,
+		platformHost:   platformHost,
+		apiHost:        apiHost,
+		fleet:          fleet,
+		local:          computePlacementLocal(fleet, inventory, self.settings.LocalHost, self.ownAddresses),
+		localPlacement: control.LocalPlacement,
 	})
 	placementReadsCounter.WithLabelValues(placementReadOk).Inc()
 	placementHostsGauge.Set(float64(len(fleet.hosts)))
@@ -291,27 +362,80 @@ func (self *EdgePlacement) heldWithLock(address netip.Addr, now time.Time) bool 
 	return true
 }
 
-// The fresh snapshot that places for `host`, or why there is none.
-func (self *EdgePlacement) placingSnapshot(host string, now time.Time) (*placementSnapshot, string) {
+// The fresh snapshot, or nil.
+func (self *EdgePlacement) freshSnapshot(now time.Time) *placementSnapshot {
 	snapshot := self.snapshot.Load()
 	if snapshot == nil {
-		return nil, placementMissModel
+		return nil
 	}
 	if 0 < self.settings.ModelMaxAge && self.settings.ModelMaxAge < now.Sub(snapshot.readTime) {
+		return nil
+	}
+	return snapshot
+}
+
+func normalizePlacementName(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
+// The fresh snapshot that places for `host`, or why there is none.
+func (self *EdgePlacement) placingSnapshot(host string, now time.Time) (*placementSnapshot, string) {
+	snapshot := self.freshSnapshot(now)
+	if snapshot == nil {
 		return nil, placementMissModel
 	}
 	if !snapshot.placement {
 		return nil, placementMissOff
 	}
-	normalizedHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if snapshot.platformHost == "" || normalizedHost != snapshot.platformHost {
+	if snapshot.platformHost == "" || normalizePlacementName(host) != snapshot.platformHost {
 		return nil, placementMissHost
 	}
 	return snapshot, ""
 }
 
+// The local host's addresses for an arrival, or why it takes none: one of the
+// placementLocal outcomes, empty for a process without a local host.
+func (self *EdgePlacement) localTargets(snapshot *placementSnapshot, now time.Time) ([]netip.Addr, string) {
+	local := snapshot.local
+	if local == nil {
+		return nil, ""
+	}
+	if !snapshot.localPlacement {
+		return nil, placementLocalOff
+	}
+	if local.miss != "" {
+		return nil, local.miss
+	}
+	if share, miss := local.share(snapshot.fleet, self.settings.MaxCpu, self.settings.LocalTaper); share <= 0 || share < 1 && share <= self.random.Float64() {
+		return nil, miss
+	}
+	targetIps, held := self.localAddresses(local, now)
+	if held {
+		return nil, placementLocalHeld
+	}
+	if len(targetIps) == 0 {
+		return nil, placementLocalAbsent
+	}
+	return targetIps, placementLocalTaken
+}
+
+// The local host's preferable addresses for one dial, at most one per family,
+// or that its preference is held.
+func (self *EdgePlacement) localAddresses(local *placementLocal, now time.Time) (targetIps []netip.Addr, held bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.localHold.held(now) {
+		return nil, true
+	}
+	return local.chooseAddresses(func(address netip.Addr) bool {
+		return self.heldWithLock(address, now)
+	}, self.random), false
+}
+
 // connect.PlatformPlacement: one host's addresses for an arrival, at most one
-// per family, or none.
+// per family, or none. The process's own host takes it while the local
+// preference allows (local.go), else the fleet's draw does (select.go), over
+// the other hosts while the local host's preference is held.
 func (self *EdgePlacement) PlatformPlacementTargets(host string) []netip.Addr {
 	now := self.now()
 	snapshot, miss := self.placingSnapshot(host, now)
@@ -319,13 +443,19 @@ func (self *EdgePlacement) PlatformPlacementTargets(host string) []netip.Addr {
 		placementMissesCounter.WithLabelValues(miss).Inc()
 		return nil
 	}
-	chosenHost, interfaces := func() (*placementHost, []placementInterface) {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		return choosePlacementHost(snapshot.fleet, self.settings.MaxCpu, func(address netip.Addr) bool {
-			return self.heldWithLock(address, now)
-		}, self.random)
-	}()
+	localIps, localOutcome := self.localTargets(snapshot, now)
+	if localOutcome != "" {
+		placementLocalCounter.WithLabelValues(localOutcome).Inc()
+	}
+	if 0 < len(localIps) {
+		placementsCounter.WithLabelValues(snapshot.local.host.host).Inc()
+		return localIps
+	}
+	fleet := snapshot.fleet
+	if localOutcome == placementLocalHeld {
+		fleet = fleet.without(snapshot.local.host)
+	}
+	chosenHost, interfaces := self.chooseHost(fleet, now)
 	if chosenHost == nil {
 		placementMissesCounter.WithLabelValues(placementMissNoHost).Inc()
 		return nil
@@ -339,13 +469,63 @@ func (self *EdgePlacement) PlatformPlacementTargets(host string) []netip.Addr {
 	return targetIps
 }
 
-// connect.PlatformPlacement: holds each address for FailHold.
+// A host of the fleet for one arrival and the interfaces it can be dialed on,
+// nil for none (choosePlacementHost).
+func (self *EdgePlacement) chooseHost(fleet *placementFleet, now time.Time) (*placementHost, []placementInterface) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return choosePlacementHost(fleet, self.settings.MaxCpu, func(address netip.Addr) bool {
+		return self.heldWithLock(address, now)
+	}, self.random)
+}
+
+// connect.PlatformPlacementFallback: for a dial of the process's own host, one
+// other host's addresses, drawn as an arrival's are. A dial of any other host
+// has no fallback and fails as before. A client that keeps its placement dials
+// the local host for hours, so the address is judged by the inventory, whether
+// or not the host takes arrivals now.
+func (self *EdgePlacement) PlatformPlacementFallbacks(host string, targetIps []netip.Addr) []netip.Addr {
+	now := self.now()
+	snapshot, _ := self.placingSnapshot(host, now)
+	if snapshot == nil || !snapshot.isLocal(targetIps) {
+		return nil
+	}
+	chosenHost, interfaces := self.chooseHost(snapshot.fleet.without(snapshot.local.host), now)
+	if chosenHost == nil {
+		return nil
+	}
+	return choosePlacementAddresses(interfaces, self.random)
+}
+
+// Whether any of the addresses is the process's own host's.
+func (self *placementSnapshot) isLocal(targetIps []netip.Addr) bool {
+	if self == nil || self.local == nil {
+		return false
+	}
+	return slices.ContainsFunc(targetIps, func(targetIp netip.Addr) bool {
+		return self.local.addresses[targetIp.Unmap()]
+	})
+}
+
+// connect.PlatformPlacementFallback: a dial of the local host reached its
+// fallback instead.
+func (self *EdgePlacement) PlatformPlacementFellBack(host string, targetIps []netip.Addr, err error) {
+	placementLocalFallbacksCounter.WithLabelValues(placementFailureCause(err)).Inc()
+	self.PlatformPlacementFailed(host, targetIps)
+}
+
+// connect.PlatformPlacement: holds each address for FailHold, and the local
+// preference when one is the local host's.
 func (self *EdgePlacement) PlatformPlacementFailed(host string, targetIps []netip.Addr) {
 	now := self.now()
 	snapshot := self.snapshot.Load()
+	local := snapshot.isLocal(targetIps)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		if local && self.localHold.failed(now, self.settings) {
+			placementLocalHoldsCounter.Inc()
+		}
 		if self.settings.FailHold <= 0 {
 			return
 		}
@@ -362,4 +542,48 @@ func (self *EdgePlacement) PlatformPlacementFailed(host string, targetIps []neti
 		}
 		placementFailuresCounter.WithLabelValues(failedHost).Inc()
 	}
+}
+
+// connect.DialPreference: the process's own host's address for a dial of the
+// api name, none for any other name. The api's requests are few and no load
+// record describes the api, so the balance rules do not apply; everything else
+// of the local preference does, the control and the hold included.
+func (self *EdgePlacement) PreferredDialAddrs(host string) []netip.Addr {
+	now := self.now()
+	snapshot := self.snapshot.Load()
+	if snapshot == nil || snapshot.local == nil || snapshot.apiHost == "" || normalizePlacementName(host) != snapshot.apiHost {
+		return nil
+	}
+	preferredIps, outcome := func() ([]netip.Addr, string) {
+		if self.freshSnapshot(now) == nil {
+			return nil, placementApiModel
+		}
+		if !snapshot.placement || !snapshot.localPlacement {
+			return nil, placementLocalOff
+		}
+		if snapshot.local.miss != "" {
+			return nil, snapshot.local.miss
+		}
+		preferredIps, held := self.localAddresses(snapshot.local, now)
+		if held {
+			return nil, placementLocalHeld
+		}
+		return preferredIps, ""
+	}()
+	if outcome != "" {
+		placementApiDialsCounter.WithLabelValues(outcome).Inc()
+	}
+	return preferredIps
+}
+
+// connect.DialPreference: counts a preferred api dial, and holds the local
+// preference, the windows' too, when it did not connect: one front serves both
+// names.
+func (self *EdgePlacement) PreferredDialEnded(host string, addr netip.Addr, err error) {
+	if err == nil {
+		placementApiDialsCounter.WithLabelValues(placementLocalTaken).Inc()
+		return
+	}
+	placementApiDialsCounter.WithLabelValues(placementFailureCause(err)).Inc()
+	self.PlatformPlacementFailed(host, []netip.Addr{addr})
 }
