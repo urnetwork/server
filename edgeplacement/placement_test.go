@@ -3,6 +3,7 @@ package edgeplacement
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"sync"
@@ -20,11 +21,22 @@ type testPlacementStore struct {
 	nodeTime       time.Time
 	controlFields  map[string]string
 	edgeInventory  *server.ServicesLbInventory
+	ownIps         map[netip.Addr]bool
 	loadErr        error
 	controlErr     error
 	inventoryErr   error
+	ownErr         error
 	controlReads   int
 	inventoryReads int
+}
+
+func (self *testPlacementStore) ownAddresses() (map[netip.Addr]bool, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.ownErr != nil {
+		return nil, self.ownErr
+	}
+	return maps.Clone(self.ownIps), nil
 }
 
 func (self *testPlacementStore) loads(ctx context.Context) ([]*model.ConnectMoveLoad, time.Time, error) {
