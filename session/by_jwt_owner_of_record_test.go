@@ -297,6 +297,12 @@ func TestTeamTaggedLineageOnTheRevocationRecord(t *testing.T) {
 		if err := ValidateByJwtState(ctx, looseClaims, true); !errors.Is(err, ErrByJwtInactive) {
 			t.Fatalf("the tagged client's credential without strict_exp: %v", err)
 		}
+		// the record reads that credential as rotated, a refusal main's
+		// confirmNetworkRevocation has SQL confirm: one state query
+		if queries := testingStateQueries(StateQueryConnectH1, true) - before; queries != 1 {
+			t.Errorf("the record's rotated refusal ran %.0f state queries, want its one confirmation", queries)
+		}
+		before = testingStateQueries(StateQueryConnectH1, true)
 		team.deactivate(ctx, tagged, window)
 		for _, removed := range []*ByJwt{tagged, window} {
 			if err := ValidateByJwtState(ctx, removed, true); !errors.Is(err, ErrByJwtInactive) {
@@ -304,7 +310,7 @@ func TestTeamTaggedLineageOnTheRevocationRecord(t *testing.T) {
 			}
 		}
 		if queries := testingStateQueries(StateQueryConnectH1, true) - before; queries != 0 {
-			t.Errorf("the record's refusals ran %.0f state queries", queries)
+			t.Errorf("the record's tombstone refusals ran %.0f state queries", queries)
 		}
 	})
 }
