@@ -53,8 +53,14 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /auth/generate-seedphrase":   model.RolePermissionAccount,
 	"POST /auth/regenerate-seedphrase": model.RolePermissionAccount,
 	"POST /auth/code-create":           model.RolePermissionAccount,
-	"POST /test/balance-drain":         model.RolePermissionAccount,
-	"POST /test/balance-restore":       model.RolePermissionAccount,
+	// main's verified change of the account's sign-in email, and the change
+	// waiting on its codes
+	"GET /auth/email-change":          model.RolePermissionAccount,
+	"POST /auth/email-change":         model.RolePermissionAccount,
+	"POST /auth/email-change/confirm": model.RolePermissionAccount,
+	"POST /auth/email-change/cancel":  model.RolePermissionAccount,
+	"POST /test/balance-drain":        model.RolePermissionAccount,
+	"POST /test/balance-restore":      model.RolePermissionAccount,
 
 	// the Owner's: deletion and the network's sessions
 	"POST /auth/network-delete": model.RolePermissionOwner,
@@ -170,6 +176,17 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /sn/wallet/hotkey-consent":      model.RolePermissionBilling,
 	"POST /sn/wallet/hotkey-delegation":   model.RolePermissionBilling,
 	"POST /sn/wallet/network-consent":     model.RolePermissionBilling,
+	// main's: the payout wallet's disconnect and its re-auth code, and Pay
+	// with Gamma's automatic charges
+	"POST /sn/wallet/disconnect-code": model.RolePermissionBilling,
+	"POST /sn/wallet/disconnect":      model.RolePermissionBilling,
+	"GET /pay/gamma/settings":         model.RolePermissionBilling,
+	"POST /pay/gamma/settings":        model.RolePermissionBilling,
+
+	// main's lag.dev drift test Embed API, the Owner's until §7.5 places it:
+	// the unmapped default, named
+	"POST /lag/drift-test": model.RolePermissionOwner,
+	"GET /lag/drift-test":  model.RolePermissionOwner,
 
 	// §21.16's appeal of an abuse action: an Owner or an Admin
 	"POST /abuse/appeal": model.RolePermissionAdmin,
