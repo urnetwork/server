@@ -306,12 +306,17 @@ func TestProInvoicePaidIsUnchangedBesideTeam(t *testing.T) {
 		connect.AssertEqual(t, renewals[0].endTime, end.Add(manualPaymentGracePeriod))
 		connect.AssertEqual(t, renewals[0].netRevenue, model.UsdToNanoCents(0.7*5))
 		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, networkId, model.SubscriptionTypeTeam)), 0)
+		// the renewal's balance and main's per-network Pro cycle grant, neither a Team's
 		balances := testTeamBalances(t, ctx, networkId)
-		connect.AssertEqual(t, len(balances), 1)
-		connect.AssertEqual(t, balances[0].pro, true)
-		connect.AssertEqual(t, balances[0].tier, "")
-		connect.AssertEqual(t, balances[0].grantKind != string(model.GrantKindTeam), true)
-		connect.AssertEqual(t, balances[0].grantKind != string(model.GrantKindTeamCredit), true)
+		connect.AssertEqual(t, len(balances), 2)
+		kinds := map[string]bool{}
+		for _, balance := range balances {
+			connect.AssertEqual(t, balance.pro, true)
+			connect.AssertEqual(t, balance.tier, "")
+			kinds[balance.grantKind] = true
+		}
+		connect.AssertEqual(t, kinds[""] && kinds[string(model.GrantKindPro)], true)
+		connect.AssertEqual(t, kinds[string(model.GrantKindTeam)] || kinds[string(model.GrantKindTeamCredit)], false)
 		connect.AssertEqual(t, model.NetworkTierOf(ctx, networkId), model.NetworkTierPro)
 	})
 }

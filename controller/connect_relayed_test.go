@@ -84,7 +84,8 @@ func TestRelayedPairReservesAndAnUnmarkedPairDoesNot(t *testing.T) {
 		connect.AssertEqual(t, payer != nil && *payer == networkId, true)
 		connect.AssertEqual(t, signed <= want, true)
 
-		// an unmarked pair of the same network: today's Network contract, unbilled
+		// an unmarked pair of the same network: main's Network contract, escrowed from the
+		// network as its source pays (main's owner decisions of 2026-11-10), never relayed
 		contractId, signed, _, _, _, err = newContract(ctx, clientIds[2], clientIds[3], nil, false, true,
 			MaxContractTransferByteCount, model.ProvideModeNetwork, false, 0, settings)
 		if err != nil {
@@ -92,7 +93,12 @@ func TestRelayedPairReservesAndAnUnmarkedPairDoesNot(t *testing.T) {
 		}
 		connect.AssertEqual(t, signed, MaxContractTransferByteCount)
 		payer, _ = relayedContractPayer(ctx, contractId)
-		connect.AssertEqual(t, payer == nil, true)
+		connect.AssertEqual(t, payer != nil && *payer == networkId, true)
+		var unmarkedEscrowCount int
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM transfer_escrow WHERE contract_id = $1`, contractId).Scan(&unmarkedEscrowCount))
+		})
+		connect.AssertEqual(t, 0 < unmarkedEscrowCount, true)
 
 		// friends and family is never relayed: a share's contract is escrowed from
 		// its dialer's network as Public (owner decision 11, ACL-M6-03), so it has

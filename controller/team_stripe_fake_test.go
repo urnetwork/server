@@ -397,9 +397,14 @@ func testTeamInvoiceLine(subscriptionId string, priceId string, amount int64, st
 }
 
 // Sets the subscription's invoice as Stripe reports it now. An open invoice has one failed
-// attempt and another to come.
+// attempt and another to come. A paid invoice took its total (amount_paid), which main's
+// grace reads to tell a paid period from a trial's (stripeInvoiceTookPayment).
 func (self *teamStripeTestEnv) setInvoice(invoiceId string, subscriptionId string, status string, billingReason string, total int64, lines ...map[string]any) {
 	created := server.NowUtc().Add(-time.Hour)
+	amountPaid := int64(0)
+	if status == "paid" {
+		amountPaid = total
+	}
 	invoice := map[string]any{
 		"id":                 invoiceId,
 		"object":             "invoice",
@@ -409,6 +414,7 @@ func (self *teamStripeTestEnv) setInvoice(invoiceId string, subscriptionId strin
 		"attempt_count":      0,
 		"hosted_invoice_url": "https://invoice.stripe.com/i/acct_synthetic/" + invoiceId,
 		"amount_due":         total,
+		"amount_paid":        amountPaid,
 		"total":              total,
 		"currency":           "usd",
 		"created":            created.Unix(),
