@@ -82,8 +82,11 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"NetworkRemove": {count: 1, class: adminUserIdMember, why: "deletion is the owner's: refused to every team member until TEAM-M6-03's Owner permission"},
 	},
 	"controller/product_updates_controller.go": {
-		"mirrorNetworkMarketingSuppressions":       {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
+		"mirrorProductUpdatesNetworkAdmins":        {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
 		"scheduleSyncProductUpdatesForNetworkInTx": {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
+	},
+	"controller/reengagement_suppress.go": {
+		"SuppressNetworksMarketing": {count: 1, class: adminUserIdOwner, why: "the account's marketing mail, suppressed"},
 	},
 	"db_migrations.go": {
 		"<decl>": {count: 5, class: adminUserIdOwner, why: "the column and its indexes"},
@@ -104,8 +107,11 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/account_model.go": {
 		"FindNetworksByName":              {count: 1, class: adminUserIdOwner, why: "an operator's search for the account"},
 		"FindNetworksByUserAuth":          {count: 1, class: adminUserIdNetwork, why: "the network a sign-in owns"},
-		"RemoveNetworkWithStoreSnapshot":  {count: 3, class: adminUserIdOwner, why: "the account's deletion"},
+		"RemoveNetworkWithRemovals":       {count: 3, class: adminUserIdOwner, why: "the account's deletion"},
 		"lockPaymentNetworkForRemoveInTx": {count: 3, class: adminUserIdOwner, why: "the account's deletion"},
+	},
+	"model/account_owner.go": {
+		"networkAdminInTx": {count: 1, class: adminUserIdMember, why: "main's email change and payout wallet disconnect, which the network's own sign-in alone may make: a team member's user never matches the owner of record, so both fail closed for a team"},
 	},
 	"model/account_preferences_model.go": {
 		"AccountProductUpdatesSetForEmail":         {count: 1, class: adminUserIdOwner, why: "the account's mail preferences"},
@@ -157,6 +163,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"networkCreateUserAuth":            {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 		"networkCreateWalletAuth":          {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 	},
+	"model/network_sign_in_model.go": {
+		"NetworkHasAnyAuthMethod": {count: 1, class: adminUserIdOwner, why: "main's guest purchase guard: whether the account a purchase is named for can sign in; a team's owner of record never does, so a purchase named for a team is refused as a guest network's"},
+	},
 	"model/network_rename_model.go": {
 		"networkRenamer.rename": {count: 1, class: adminUserIdMember, why: "the owner renames: refused to every team member until TEAM-M6-03's Admin permission"},
 	},
@@ -194,9 +203,11 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"GetProductUpdateUserEmailsForUser":         {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
 		"GetUserEmailsForProductUpdatesSync":        {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
 		"ListMarketingSuppressedNetworkAdmins":      {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
+		"ListNoMarketingCountryNetworkAdmins":       {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
 	},
 	"model/reengagement_model.go": {
-		"<decl>": {count: 1, class: adminUserIdOwner, why: "the account's reengagement mail"},
+		"<decl>":                        {count: 1, class: adminUserIdOwner, why: "the account's reengagement mail"},
+		"SuppressNetworksMarketingInTx": {count: 3, class: adminUserIdOwner, why: "the account's reengagement mail, suppressed"},
 	},
 	"model/security_notice_model.go": {
 		"<decl>":                    {count: 3, class: adminUserIdOwner, why: "security notices go to the account's sign-ins"},
@@ -226,6 +237,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"session/revocation_record.go": {
 		"RotateCredentialRecordsInTx": {count: 1, class: adminUserIdOwner, why: "the owner's records; member credentials stay on the query"},
 		"readRevocationRecordFacts":   {count: 1, class: adminUserIdMember, why: "an owner's record, in a team only a tagged lineage's client the state query took (QD-1194); a member credential never uses a record"},
+	},
+	"session/session_mint.go": {
+		"MintHostedSession": {count: 1, class: adminUserIdOwner, why: "main's hosted proxy lineage follows the account's credential cutoff past a password reset (main's owner decision 4); a timestamp, never an identity"},
 	},
 	"session/session_operation.go": {
 		"EnforceSessionOperation": {count: 1, class: adminUserIdMember, why: "an owner's operation: a member actor is cancelled, failing closed"},
