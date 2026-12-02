@@ -203,6 +203,8 @@ type latencySample struct {
 	random    *rand.Rand
 }
 
+// A benchmark's sample, seeded on purpose (connect/CODESTYLE.md, "Randomness"): two runs
+// of one mix keep the same reservoir, so their percentiles compare.
 func newLatencySample(limit int, seed uint64) *latencySample {
 	return &latencySample{limit: max(1, limit), random: rand.New(rand.NewPCG(seed, 0x1a7e))}
 }

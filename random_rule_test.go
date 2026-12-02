@@ -128,6 +128,10 @@ func TestRandomnessRule(t *testing.T) {
 			// identical to the frozen simulator that produced the baseline
 			// (TestGenerateSimLatencyWorkloadMatchesFrozenSimulator)
 			"controller/competition_sim_latency_controller.go",
+			// the sidecar's file cluster benchmark (DESIGN.md §22.8's nvme harness),
+			// whose seeded latency reservoirs let two runs of one mix keep the same
+			// samples
+			"cli/filecluster-bench/",
 		},
 	}
 
