@@ -103,35 +103,61 @@ func (self *Client) SubmitEgressHealth(
 	if body == nil {
 		return nil
 	}
+	if self.dnsEvidenceRefused.Load() {
+		body.UrlProbeEvidence = body.UrlProbeEvidence.WithoutDns()
+	}
+	undecoded, err := self.postEgressHealth(ctx, body)
+	if undecoded && body.UrlProbeEvidence.HasDns() {
+		// A server that predates the evidence's DNS phases refuses the whole
+		// body for a field it does not know, before it stores anything, so a
+		// prober deployed ahead of it would lose every outcome. The same run is
+		// sent once more without them, and once a server takes that, this
+		// client, the taskworker's for one pass, sends no more of them.
+		body.UrlProbeEvidence = body.UrlProbeEvidence.WithoutDns()
+		if _, err = self.postEgressHealth(ctx, body); err == nil {
+			self.dnsEvidenceRefused.Store(true)
+		}
+	}
+	return err
+}
+
+// What the server answers a body it can not decode with, unlike any other
+// refusal, and unlike a failure to store the run.
+const undecodedBodyMessage = "Bad request"
+
+// Posts one run. undecoded is whether the server refused it as a body it can
+// not decode, which is what it makes of a field it does not know.
+func (self *Client) postEgressHealth(ctx context.Context, body *EgressHealthSubmission) (undecoded bool, err error) {
 	buf, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	healthUrl := strings.TrimRight(self.ServerUrl, "/") + "/network/provider-egress-health"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, healthUrl, bytes.NewReader(buf))
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-UR-Operator-Secret", self.OperatorSecret)
 
 	resp, err := self.httpClient().Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		return nil
+		return false, nil
 	case http.StatusNotFound:
-		return egresshealth.ErrUnsupported
+		return false, egresshealth.ErrUnsupported
 	case http.StatusUnauthorized:
-		return ErrUnauthorized
+		return false, ErrUnauthorized
 	default:
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return RejectedError(resp.StatusCode, string(msg))
+		undecoded = resp.StatusCode == http.StatusBadRequest && strings.TrimSpace(string(msg)) == undecodedBodyMessage
+		return undecoded, RejectedError(resp.StatusCode, string(msg))
 	}
 }
 

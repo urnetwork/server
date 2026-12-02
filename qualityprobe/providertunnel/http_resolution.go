@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server/qualityprobe"
 )
 
 // One lookup of a record type and name: the answer, and whether it is
@@ -25,8 +27,19 @@ type providerUrlQuery = func(ctx context.Context, recordType string, host string
 // request resolves IPv4 alone, as before families were probed. This does not
 // change general Connect resolution.
 type providerUrlResolver struct {
-	waitRoute           func(context.Context) error
-	query               providerUrlQuery
+	waitRoute func(context.Context) error
+	// The lookups of the tunnel's own resolver, and whether it asks its
+	// servers over plain DNS rather than DNS over HTTPS.
+	query      providerUrlQuery
+	queryPlain bool
+	// The servers that delivered query's DNS over HTTPS answers, nil when not
+	// observed, and the tunnel's packets to its resolvers' servers, nil when
+	// not observed: the evidence of a request's DNS phase (url_dns.go).
+	answers *providerUrlDnsAnswers
+	dnsWire *providerDnsWire
+	// A resolver whose lookups race query's, nil for none
+	// (providerDnsResolvers).
+	race                *providerUrlDnsRace
 	dial                func(context.Context, string, string, []netip.Addr) (net.Conn, error)
 	observations        *DnsObservations
 	pathState           func() dnsPathState
@@ -49,6 +62,16 @@ func (self *providerUrlResolver) phaseSettings() *providerUrlPhaseSettings {
 		return defaultProviderUrlPhaseSettings()
 	}
 	return self.phases
+}
+
+// The lookup one wave makes: the tunnel's own resolver's, raced with the
+// other resolver's when there is one, their answers reported to phase.
+func (self *providerUrlResolver) waveQuery(phase *providerUrlDnsPhase) providerUrlQuery {
+	query := phase.observe(self.queryPlain, self.answers, self.query)
+	if self.race != nil {
+		query = raceProviderUrlQueries(query, phase.observe(self.race.plain, self.race.answers, self.race.query))
+	}
+	return query
 }
 
 // Whether a URL probe request of the family may be dialed to ip.
@@ -134,34 +157,55 @@ func (self *providerUrlResolver) resolve(ctx context.Context, address string, ob
 		recordType = "AAAA"
 	}
 	observation.observe(connect.TunDialDnsStarted)
+	settings := self.phaseSettings()
 	// One URL-only budget covers route waiting, all resolver waves and jitter.
 	// It must never become the target TCP/TLS/body deadline. The tunnel's first
 	// query is its first send, so that resolution's budget also carries the
 	// tunnel's first-sends hold (providerFirstSendsHold).
-	resolutionCtx, resolutionCancel := providerUrlPhaseContext(ctx, self.phaseSettings().DnsTimeout+self.firstSends.claim())
+	resolutionCtx, resolutionCancel := providerUrlPhaseContext(ctx, settings.DnsTimeout+self.firstSends.claim())
 	defer resolutionCancel()
-	const attempts = 3
+	waveCount := max(1, settings.DnsWaveCount)
 	var addrs []netip.Addr
 	var authoritative bool
+	// The phase's resolver evidence, for a request that records it, however
+	// the resolution returns. An answer the address policy refuses is one.
+	expired := false
+	phase := beginProviderUrlDnsPhase(ctx, self.dnsWire)
+	defer func() {
+		switch {
+		case 0 < len(addrs):
+			phase.finish(qualityprobe.UrlDnsOutcomeAnswer)
+		case authoritative:
+			phase.finish(qualityprobe.UrlDnsOutcomeAuthoritativeEmpty)
+		case errors.Is(ctx.Err(), context.Canceled):
+			phase.finish(qualityprobe.UrlDnsOutcomeCanceled)
+		case expired || ctx.Err() != nil || resolutionCtx.Err() != nil:
+			phase.finish(qualityprobe.UrlDnsOutcomeTimeout)
+		default:
+			// every wave was made: the last one's end
+			phase.finish("")
+		}
+	}()
 resolution:
-	for attempt := 0; attempt < attempts; attempt++ {
+	for wave := 0; wave < waveCount; wave++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if resolutionCtx.Err() != nil {
 			break
 		}
-		lookupTimeout := 10 * time.Second
+		lookupTimeout := settings.DnsWaveTimeout
 		if deadline, ok := ctx.Deadline(); ok {
 			// Share the actual request allowance, including a cold tunnel's
 			// longer establishment window. A fixed per-wave ceiling would
 			// exhaust retries while that window still has usable time left.
-			lookupTimeout = time.Until(deadline) / time.Duration(attempts-attempt+1)
+			lookupTimeout = time.Until(deadline) / time.Duration(waveCount-wave+1)
 		}
 		if deadline, ok := resolutionCtx.Deadline(); ok {
 			lookupTimeout = min(lookupTimeout, time.Until(deadline))
 		}
 		if lookupTimeout <= 0 {
+			expired = true
 			return nil, context.DeadlineExceeded
 		}
 		// Resolver-internal DoH HTTP/TCP traces must never impersonate progress
@@ -171,6 +215,7 @@ resolution:
 		if resolutionCtx.Err() != nil {
 			cancel()
 		}
+		phase.beginWave()
 		var waveStart, waveEnd time.Time
 		var before, after dnsRouteSnapshot
 		if self.observations != nil {
@@ -180,7 +225,7 @@ resolution:
 			waveStart = time.Now()
 		}
 		if self.waitRoute == nil || self.waitRoute(lookupCtx) == nil {
-			addrs, authoritative = self.query(lookupCtx, recordType, host)
+			addrs, authoritative = self.waveQuery(phase)(lookupCtx, recordType, host)
 		}
 		lookupErr := lookupCtx.Err()
 		if resolutionCtx.Err() != nil {
@@ -188,9 +233,7 @@ resolution:
 			addrs, authoritative = nil, false
 			lookupErr = resolutionCtx.Err()
 		}
-		if self.observations != nil {
-			waveEnd = time.Now()
-		}
+		waveEnd = time.Now()
 		// Snapshot before our own lookup cancellation can release a wait.
 		// This exact tunnel's monotonic write fence is owned by Connect;
 		// registration/admission and separate process counters cannot supply it.
@@ -207,18 +250,19 @@ resolution:
 			after = self.routeState()
 		}
 		addrs = addressesOfFamily(addrs, ipVersion)
+		result := dnsUnanswered
+		switch {
+		case ctx.Err() != nil:
+			result = dnsCanceled
+		case len(addrs) != 0:
+			result = dnsAnswer
+		case authoritative:
+			result = dnsAuthoritativeEmpty
+		case errors.Is(lookupErr, context.DeadlineExceeded):
+			result = dnsTimeout
+		}
+		phase.endWave(dnsResultOutcome(result, ctx.Err()), waveEnd)
 		if self.observations != nil {
-			result := dnsUnanswered
-			switch {
-			case ctx.Err() != nil:
-				result = dnsCanceled
-			case len(addrs) != 0:
-				result = dnsAnswer
-			case authoritative:
-				result = dnsAuthoritativeEmpty
-			case errors.Is(lookupErr, context.DeadlineExceeded):
-				result = dnsTimeout
-			}
 			path := dnsPathUnknown
 			if self.routeState != nil {
 				path = after.path
@@ -232,14 +276,18 @@ resolution:
 		if len(addrs) != 0 || authoritative {
 			break
 		}
-		if attempt+1 < attempts {
+		if wave+1 < waveCount {
+			retryDelay := max(0, settings.DnsRetryDelay)
+			if 0 < settings.DnsRetryJitter {
+				retryDelay += time.Duration(rand.Int64N(int64(settings.DnsRetryJitter)))
+			}
 			select {
 			case <-resolutionCtx.Done():
 				if ctx.Err() != nil {
 					return nil, context.Cause(ctx)
 				}
 				break resolution
-			case <-time.After(50*time.Millisecond + time.Duration(rand.Int64N(int64(150*time.Millisecond)))):
+			case <-time.After(retryDelay):
 			}
 		}
 	}
