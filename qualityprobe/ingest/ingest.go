@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -57,6 +58,10 @@ type Client struct {
 	// that predates them.
 	ShardIndex int
 	ShardCount int
+
+	// The server took a run only without its URL evidence's DNS phases
+	// (SubmitEgressHealth).
+	dnsEvidenceRefused atomic.Bool
 }
 
 // The wire body of a location submission, and the arguments an in-process
