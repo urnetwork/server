@@ -37,9 +37,8 @@ type Grants struct {
 //
 //   - The platform's own services hold the platform's Postgres role: api, taskworker, connect, gossip,
 //     mcp, monitor, proxy and competitionworker.
-//   - all runs api, connect and taskworker, and gossip when asked, in one process, and alt runs the
-//     connect node and the api: each sets one Env with the widest of its services' grants, which is
-//     api's.
+//   - all runs api, connect and taskworker, and gossip when asked, in one process: it sets one Env with
+//     the widest of its services' grants, which is api's.
 //   - Of sidecar's blocks, the dns API, mxedge's router and its platform listener (mxedge-platform, the
 //     router's binary in its own role) and smtpedge hold a pool, the router's under its own restricted
 //     role.
@@ -59,7 +58,7 @@ func ProcessGrants(process string) (*Grants, error) {
 	switch process {
 	case "api", "taskworker", "connect", "gossip", "mcp", "monitor", "proxy", "competitionworker":
 		return &Grants{Db: true}, nil
-	case "all", "alt":
+	case "all":
 		return &Grants{Db: true}, nil
 	case "dns", "mxedge", "mxedge-platform", "smtpedge":
 		return &Grants{Db: true}, nil
