@@ -136,7 +136,7 @@ func TestProviderReturnReceiverRecordsEveryReturn(t *testing.T) {
 	receive := providerReturnReceiver(func(packet []byte) (int, error) {
 		written = append(written, slices.Clone(packet))
 		return len(packet), nil
-	}, drain)
+	}, drain, nil)
 	packets := [][]byte{{0x45, 0x00, 0x01}, {0x45, 0x00, 0x02}}
 	for _, packet := range packets {
 		receive(connect.TransferPath{}, protocol.ProvideMode_Network, nil, packet)
