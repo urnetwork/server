@@ -333,7 +333,9 @@ func TestStrictExpMintAtAClientLimitCarriesNoCode(t *testing.T) {
 		self.pushPreview(t)
 		device := self.mint(t, self.root, &AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"})
 		defer Testing_SetEnforceConcurrentClients(true)()
-		defer Testing_SetConcurrentClientsLimit(1, 1)()
+		// Pro's limit above free's, so main's refusal asks the upgrade
+		// (concurrentClientLimitRefusal)
+		defer Testing_SetConcurrentClientsLimit(1, 2)()
 		sidecarArgs := &AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", AdminRefused: true, StrictExp: true}
 
 		// the top-level cap: an allowance of one, which the device fills
