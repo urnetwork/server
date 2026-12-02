@@ -322,13 +322,18 @@ var ErrPlainHttpRefused = errors.New("providertunnel: plain http refused; only h
 // none, is told the server that delivered each answer of the tun's own DNS
 // over HTTPS cache (url_dns.go).
 var createTun = func(ctx context.Context, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) (*connect.Tun, error) {
+	return connect.CreateTunWithResolver(ctx, ipv4TunSettings(dohResult), resolver)
+}
+
+// The settings createTun builds its tun with.
+func ipv4TunSettings(dohResult providerDohResultCallback) *connect.TunSettings {
 	settings := connect.DefaultTunSettings()
 	// Main's inner data-center routing is ipv4-only independently of the
 	// shared 1280-byte packet/link mtu. Keep this owner policy separate
 	// from the public/control-plane address family.
 	server.CapServerTunIPv4(settings)
 	settings.DohSettings = providerTunDohSettings(settings, dohResult)
-	return connect.CreateTunWithResolver(ctx, settings, resolver)
+	return settings
 }
 
 // The settings of a tun's own DNS over HTTPS cache, the ones it builds the
@@ -360,11 +365,16 @@ func providerTunDohSettings(settings *connect.TunSettings, dohResult providerDoh
 // keeps to IPv4 (providerResolverForFamily) and every other request resolves
 // IPv4 alone (providerUrlRequestFamily).
 var createDualStackTun = func(ctx context.Context, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) (*connect.Tun, error) {
+	return connect.CreateTunWithResolver(ctx, dualStackTunSettings(dohResult), resolver)
+}
+
+// The settings createDualStackTun builds its tun with.
+func dualStackTunSettings(dohResult providerDohResultCallback) *connect.TunSettings {
 	settings := connect.DefaultTunSettings()
 	settings.Mtu = min(settings.Mtu, connect.DefaultMtu)
 	settings.DisableIpv6 = false
 	settings.DohSettings = providerTunDohSettings(settings, dohResult)
-	return connect.CreateTunWithResolver(ctx, settings, resolver)
+	return settings
 }
 
 // The tun of a tunnel to a provider of the family: dual-stack when it

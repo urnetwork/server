@@ -908,10 +908,24 @@ func TestOpenPumpShowsResolverPackets(t *testing.T) {
 	}
 }
 
-// The tun's own cache is built as it is without a report of its answers.
+// Both tuns a tunnel may have, and the cache that races one's own, are built
+// to tell the server that delivered each of their answers, and nothing else of
+// them changes.
 func TestProviderTunDohSettingsAddOnlyTheAnswerReport(t *testing.T) {
 	if settings := providerTunDohSettings(connect.DefaultTunSettings(), nil); settings != nil {
 		t.Fatalf("no report changes the cache's settings: %+v", settings)
+	}
+	for name, tunSettings := range map[string]func(providerDohResultCallback) *connect.TunSettings{"IPv4": ipv4TunSettings, "dual-stack": dualStackTunSettings} {
+		reported := 0
+		settings := tunSettings(func(string, []netip.Addr, *connect.DohRoute) { reported++ })
+		if settings.DohSettings == nil || settings.DohSettings.DohResultCallback == nil {
+			t.Fatalf("%s tun: its cache reports no answers", name)
+		}
+		settings.DohSettings.DohResultCallback("", nil, nil)
+		settings.DohSettings = nil
+		if unreported := tunSettings(nil); reported != 1 || unreported.DohSettings != nil || !reflect.DeepEqual(settings, unreported) {
+			t.Fatalf("%s tun: %d answers reported, or its other settings change with the report", name, reported)
+		}
 	}
 	settings := connect.DefaultTunSettings()
 	reports := 0
