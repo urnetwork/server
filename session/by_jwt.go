@@ -1211,6 +1211,8 @@ func (self *ByJwt) clone() *ByJwt {
 	copy.ClientId = cloneId(self.ClientId)
 	copy.SessionId = cloneId(self.SessionId)
 	copy.RootClientId = cloneId(self.RootClientId)
+	copy.ApiKeyId = cloneId(self.ApiKeyId)
+	copy.MemberId = cloneId(self.MemberId)
 	copy.Roles = slices.Clone(self.Roles)
 	copy.ClientLimitUpgrade = cloneClientLimitUpgrade(self.ClientLimitUpgrade)
 	copy.Audience = slices.Clone(self.Audience)

@@ -74,7 +74,8 @@ func TestRevocationRecordVerdictTakesTheTaggedLineageMarkWithTheExceptionsClaims
 		{"its window client under a tombstoned root", window, network(map[string]any{windowField: windowMarked, rootField: revocationTombstone}), revocationNoActiveRow},
 		{"its window client, its root unread", window, network(map[string]any{windowField: windowMarked}), revocationMiss},
 		{"another user's record", tagged, otherUser, revocationNoActiveRow},
-		{"a deleted network", tagged, deleted, revocationNoActiveRow},
+		// main's verdict for a deleted network's mark, which SQL then confirms
+		{"a deleted network", tagged, deleted, revocationNetworkDeleted},
 		{"no network fields", tagged, map[string]any{taggedField: taggedMarked}, revocationMiss},
 	} {
 		if verdict := testOwnerOfRecordVerdict(c.credential, c.fields); verdict != c.verdict {
