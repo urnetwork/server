@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gagliardetto/solana-go"
 	"github.com/mr-tron/base58"
+	"github.com/solana-foundation/solana-go/v2"
 
 	"github.com/urnetwork/connect"
 

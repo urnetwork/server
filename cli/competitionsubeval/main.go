@@ -72,11 +72,7 @@ func run(ctx context.Context, args []string, input io.Reader, output, diagnostic
 		return errors.New("Docker host audit requires the fixed root role")
 	}
 	if parsed.dockerProbe {
-		config, err := competitionagent.LoadDockerProbeConfig(parsed.configPath)
-		if err != nil {
-			return err
-		}
-		return competitionagent.RunDockerProbe(ctx, config, parsed.dockerArguments, output)
+		return competitionagent.RunDockerProbeFromConfig(ctx, parsed.configPath, parsed.dockerArguments, output)
 	}
 	if parsed.recoverActive {
 		if os.Geteuid() != 0 {

@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/nyaruka/phonenumbers"
+	"github.com/nyaruka/phonenumbers/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
@@ -157,8 +157,9 @@ var accountSmsSendCaps = []smsSendCap{
 
 // The destination country of a number that names no one country: one that does
 // not parse, or one that matches no country of a calling code several countries
-// share. Such texts share the caps of this one country, "ZZ".
-const smsUnknownCountry = phonenumbers.UNKNOWN_REGION
+// share. Such texts share the caps of this one country, "ZZ": libphonenumber's
+// unknown region, which phonenumbers v2 no longer exports.
+const smsUnknownCountry = "ZZ"
 
 // A region code: two letters, or "001" for the non-geographic calling codes.
 var smsCountryPattern = regexp.MustCompile(`^(?:[A-Z]{2}|001)$`)
@@ -170,7 +171,7 @@ var smsCountryPattern = regexp.MustCompile(`^(?:[A-Z]{2}|001)$`)
 // a normal phone user auth is (model.NormalUserAuth): one without its calling
 // code names no country.
 func smsDestinationCountry(phoneNumber string) string {
-	number, err := phonenumbers.Parse(phoneNumber, phonenumbers.UNKNOWN_REGION)
+	number, err := phonenumbers.Parse(phoneNumber, smsUnknownCountry)
 	if err != nil {
 		return smsUnknownCountry
 	}

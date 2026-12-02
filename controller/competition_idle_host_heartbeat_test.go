@@ -661,7 +661,7 @@ func TestCompetitionIdleHostHeartbeatProducerTransferFailureReleasesReservation(
 		return nil, cause
 	}}}
 	calls := 0
-	job, err := worker.claimWithPreparedRoundBaselineOwned(t.Context(), host, func() (HostSelfCheck, error) { calls++; return host, cause })
+	job, err := worker.claimWithPreparedRoundBaselineOwned(t.Context(), host, nil, func() (HostSelfCheck, error) { calls++; return host, cause })
 	if job != nil || !errors.Is(err, cause) || calls != 1 || !store.released || store.claimed || preparation.SourceJob.StartedAt != nil || preparation.SourceJob.AttemptCount != 0 {
 		t.Fatal("producer transfer lost reservation cleanup or started a candidate")
 	}

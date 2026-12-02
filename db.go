@@ -832,6 +832,7 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 	retryOptions := OptRetryDefault()
 	rwOptions := OptReadOnly()
 	var timing *DbTiming
+	var releaseTiming *DbReleaseTiming
 	phase := dbPhaseObservation(options)
 	var acquireObservation *DbAcquireObservation
 	var readObservation *DbReadObservation
@@ -847,6 +848,8 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 			rwOptions = v
 		case *DbTiming:
 			timing = v
+		case *DbReleaseTiming:
+			releaseTiming = v
 		case *DbAcquireObservation:
 			acquireObservation = v
 		case *DbReadObservation:
@@ -926,6 +929,13 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 				// A stopped caller, or a deadline from other work, is a
 				// net.Error but no evidence against an idle, in-sync session.
 				// Retry and replay decisions still use the classified error.
+				if releaseTiming != nil {
+					started := time.Now()
+					defer func() {
+						releaseTiming.Count++
+						releaseTiming.Duration += time.Since(started)
+					}()
+				}
 				discard := connErr != nil && pgConnectionErrorDiscards(connErr, physical)
 				needsCleanup := discard || physical.IsClosed() || physical.IsBusy() || physical.TxStatus() != 'I'
 				lifecycle.beginRelease()

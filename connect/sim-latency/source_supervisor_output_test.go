@@ -91,8 +91,23 @@ func TestSourceSupervisorOutputHelperProcess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := fmt.Fprintln(os.Stderr, string(content)); err != nil {
+		report, err := controller.DecodeCompetitionWorkerFailureReport(content)
+		if err != nil {
 			t.Fatal(err)
+		}
+		// Wire enum values for completed failed store and retry-wait error.
+		report.WorkerFenceOwner = &controller.CompetitionWorkerFenceOwnerReport{Schema: 1, Boundary: 12, StoreCalls: 1, LastStoreOutcome: 3}
+		for _, rich := range []bool{false, true} {
+			if rich {
+				report.WorkerFenceOwner.StoreAttempts = []controller.CompetitionWorkerFenceStoreAttempt{{Outcome: 3, AcquireNs: 8_000_000_000}}
+			}
+			content, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprintln(os.Stderr, string(content)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		os.Exit(2)
 	}
@@ -111,6 +126,15 @@ func TestSourceSupervisorWorkerFailureSurvivesExitTwoAndLogOverflow(t *testing.T
 	if !errors.As(err, &status) || status.ExitCode() != 2 {
 		t.Fatal("worker status was lost", err)
 	}
+	var processFailure *sourceSupervisorProcessFailure
+	if !errors.As(err, &processFailure) {
+		t.Fatal("bounded worker diagnostics were lost", err)
+	}
+	attached := processFailure.CompetitionWorkerFailure()
+	if attached == nil || attached.WorkerFenceOwner == nil || len(attached.WorkerFenceOwner.StoreAttempts) != 1 {
+		t.Fatal("older fallback hid the final rich report")
+	}
+	attached.WorkerFenceOwner.StoreAttempts[0].AcquireNs = 1
 	content, marshalError := controller.MarshalCompetitionSupervisorReport("evaluation_blocked", err)
 	var report struct {
 		WorkerFailure *controller.CompetitionWorkerFailureReport `json:"worker_failure"`
@@ -118,6 +142,9 @@ func TestSourceSupervisorWorkerFailureSurvivesExitTwoAndLogOverflow(t *testing.T
 	if marshalError != nil || json.Unmarshal(content, &report) != nil || report.WorkerFailure == nil || report.WorkerFailure.Category != "deadline_exceeded" ||
 		strings.Contains(string(content), "synthetic-private-worker-error") || strings.Contains(string(content), "synthetic-private-log") || !strings.Contains(err.Error(), "stderr_sha256=") {
 		t.Fatal("exit-two diagnostics were discarded or raw stderr escaped", string(content), marshalError)
+	}
+	if owner := report.WorkerFailure.WorkerFenceOwner; owner == nil || len(owner.StoreAttempts) != 1 || owner.StoreAttempts[0].AcquireNs != 8_000_000_000 {
+		t.Fatal("stored attempt history was mutable or did not reach the supervisor")
 	}
 }
 
