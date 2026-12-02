@@ -23,7 +23,7 @@ func TestNetworkRemoveGammaChargeInFlightAsksForRetry(t *testing.T) {
 	if result == nil || result.Error == nil || !strings.Contains(result.Error.Message, "Gamma payment") || !strings.Contains(result.Error.Message, "try again") {
 		t.Fatalf("remove result = %+v, want the Gamma retry message", result)
 	}
-	if want := []string{"snapshot", "apple", "stripe", "play", "remove"}; !reflect.DeepEqual(fake.calls, want) {
+	if want := []string{"last-owner", "snapshot", "apple", "stripe", "play", "remove"}; !reflect.DeepEqual(fake.calls, want) {
 		t.Fatalf("steps = %v, want %v (no product-update removal)", fake.calls, want)
 	}
 }
