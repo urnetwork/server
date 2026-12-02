@@ -383,8 +383,9 @@ func (self *fs36World) awaitGroups() {
 	}
 }
 
-// Returns once count timers at at are pending on the sender's clock: its dispatcher waiting for a due, or
-// its readers in their backoff.
+// Returns once count timers in at's millisecond are pending on the sender's clock: its dispatcher waiting
+// for a due, which a queue entry carries in whole milliseconds and the dispatcher waits for itself
+// (QD-1425), or its readers in their backoff.
 func (self *fs36World) awaitTimers(at time.Time, count int) {
 	self.t.Helper()
 	guard := time.After(fs36Timeout)
@@ -392,7 +393,7 @@ func (self *fs36World) awaitTimers(at time.Time, count int) {
 		pending, added := self.clock.WatchTimers()
 		found := 0
 		for _, timer := range pending {
-			if timer.Equal(at) {
+			if timer.UnixMilli() == at.UnixMilli() {
 				found += 1
 			}
 		}
