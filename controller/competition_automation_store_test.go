@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -299,6 +301,57 @@ func TestCompetitionAutomationSealPublicationAndReplay(t *testing.T) {
 		}
 		if _, err := fixture.store.PrepareCandidateReview(context.Background(), fixture.settings, 1); !errors.Is(err, ErrUnsupportedDecisionMode) {
 			t.Fatalf("legacy review accepted v2: %v", err)
+		}
+	})
+}
+
+// A transaction-local test view returns one timestamp, then fails during
+// pgx's result drain. No concurrent query or production schema is involved.
+type competitionPublicationReadFault struct{}
+
+// Shadow only the timestamp read, after the genuine round has been loaded.
+func (self *competitionPublicationReadFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "SELECT publication_at FROM competition_evaluation_seal ") {
+		_, err := conn.PgConn().Exec(ctx, `
+			SET LOCAL max_parallel_workers_per_gather = 0;
+			CREATE TEMP VIEW competition_evaluation_seal AS
+			SELECT round_id, reveal_at AS publication_at FROM public.competition_round
+			UNION ALL
+			SELECT round_id, reveal_at + make_interval(secs => 1 / (epoch_number - epoch_number))
+			FROM public.competition_round
+		`).ReadAll()
+		server.Raise(err)
+	}
+	return ctx
+}
+
+// The transaction rollback removes the temporary view.
+func (self *competitionPublicationReadFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+// A future timestamp scanned before a database error must not mask that
+// error as a definitive embargo or let a result escape.
+func TestCompetitionAutomationPublicationReadFailureAfterTimestamp(t *testing.T) {
+	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(tb testing.TB) {
+		fixture := newCompetitionAutomationFixture(tb)
+		ctx := tb.Context()
+		if !fixture.now.Before(fixture.round.RevealAt) {
+			tb.Fatal("the synthetic publication timestamp must be in the future")
+		}
+		scope, err := server.NewTestPgQueryScope(ctx, &competitionPublicationReadFault{})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		defer func() {
+			if err := scope.Close(); err != nil {
+				tb.Error(err)
+			}
+		}()
+
+		result, err := fixture.store.AutomationResult(ctx, fixture.settings, fixture.round.RoundId)
+		var postgres *pgconn.PgError
+		if result != nil || !errors.As(err, &postgres) || postgres.Code != "22012" {
+			tb.Fatalf("publication read must fail closed with the original database error; result present=%t error=%v", result != nil, err)
 		}
 	})
 }

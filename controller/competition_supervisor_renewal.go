@@ -14,16 +14,17 @@ import (
 // One renewal invocation owns all observations, across every inner Tx retry.
 // Read them only after capture returns; no mutable observation escapes its owner.
 type competitionSupervisorRenewObservation struct {
-	phase            server.DbPhaseObservation
-	timing           server.DbTiming
-	acquire          server.DbAcquireObservation
-	read             *server.DbReadObservation
-	transaction      server.DbTxObservation
-	step             competitionSupervisorRenewalStep
-	callbacks        uint64
-	callbackEntered  bool
-	readPrefix       competitionSupervisorReadPrefixSnapshot
-	readPrefixBypass *competitionHeartbeatDatabaseObservation
+	phase                      server.DbPhaseObservation
+	timing                     server.DbTiming
+	acquire                    server.DbAcquireObservation
+	read                       *server.DbReadObservation
+	transaction                server.DbTxObservation
+	step                       competitionSupervisorRenewalStep
+	callbacks                  uint64
+	callbackEntered            bool
+	readPrefix                 competitionSupervisorReadPrefixSnapshot
+	readPrefixBypass           *competitionHeartbeatDatabaseObservation
+	workerFenceStatementTiming *time.Duration
 }
 
 // Fresh cumulative counters cannot forget an earlier admitted inner attempt.
