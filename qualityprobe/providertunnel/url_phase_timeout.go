@@ -17,19 +17,39 @@ const (
 )
 
 // The budgets of the phases a URL request's resolver bounds
-// (providerUrlResolver), each from the start of its phase.
+// (providerUrlResolver), each from the start of its phase, and the waves of
+// its DNS phase.
 type providerUrlPhaseSettings struct {
 	// Route waiting, every resolver wave and their jitter: five seconds.
 	DnsTimeout time.Duration
 	// The TCP connect to a resolved address: three seconds.
 	TcpTimeout time.Duration
+	// The resolver waves one DNS phase may make: three. A wave whose
+	// resolvers end unanswered before its deadline is followed by another.
+	// Each wave takes an equal share of what is left of the request's own
+	// deadline, keeping one more share for the connection, and none outlives
+	// DnsTimeout. Non-positive makes one wave.
+	DnsWaveCount int
+	// One wave's ceiling for a request without a deadline: ten seconds. It
+	// must be positive.
+	DnsWaveTimeout time.Duration
+	// The pause before every wave after the first: DnsRetryDelay, 50 ms,
+	// plus a random part of up to DnsRetryJitter, 150 ms, so the waves of
+	// requests that failed together do not retry together. Non-positive adds
+	// nothing.
+	DnsRetryDelay  time.Duration
+	DnsRetryJitter time.Duration
 }
 
 // A new value on every call.
 func defaultProviderUrlPhaseSettings() *providerUrlPhaseSettings {
 	return &providerUrlPhaseSettings{
-		DnsTimeout: 5 * time.Second,
-		TcpTimeout: 3 * time.Second,
+		DnsTimeout:     5 * time.Second,
+		TcpTimeout:     3 * time.Second,
+		DnsWaveCount:   3,
+		DnsWaveTimeout: 10 * time.Second,
+		DnsRetryDelay:  50 * time.Millisecond,
+		DnsRetryJitter: 150 * time.Millisecond,
 	}
 }
 
