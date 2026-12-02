@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -359,7 +358,9 @@ func readProviderWorkPriorOriginal(ctx context.Context, domain protocol.ClientKe
 	}
 	artifact, raw, err := startifact.Read(ctx, store, record.ContentHash)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		// MinIO opens a missing key and answers NoSuchKey at the first read; the
+		// local store reports a missing file at the open
+		if server.IsBlobNotFound(err) {
 			return result, errors.Join(payoutartifact.ErrClosedWorkUnavailable, err)
 		}
 		return result, err
