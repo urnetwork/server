@@ -549,7 +549,7 @@ func giftStripeSessionParams(order *model.GiftOrder, uiMode string) *stripe.Chec
 	case StripeUiModeEmbedded:
 		// stays in the dialog: Stripe calls the page's onComplete and never
 		// navigates, and the dialog follows the order by its token
-		params.UIMode = stripe.String(string(stripe.CheckoutSessionUIModeEmbedded))
+		params.UIMode = stripe.String(string(stripe.CheckoutSessionUIModeEmbeddedPage))
 		params.RedirectOnCompletion = stripe.String("never")
 	default:
 		params.SuccessURL = stripe.String(giftSuccessUrl(order))

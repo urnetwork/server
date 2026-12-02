@@ -2476,7 +2476,7 @@ func stripeCheckoutApplyUiMode(
 ) bool {
 	switch uiMode {
 	case StripeUiModeEmbedded:
-		params.UIMode = stripe.String(string(stripe.CheckoutSessionUIModeEmbedded))
+		params.UIMode = stripe.String(string(stripe.CheckoutSessionUIModeEmbeddedPage))
 		if redirectNever {
 			// fully inline: Stripe fires onComplete in the client and never navigates.
 			// Stripe rejects a session carrying BOTH return_url and "never", so the
