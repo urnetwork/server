@@ -63,9 +63,14 @@ type redisKeyEventMessage struct {
 // acknowledged, then gives messages until done closes; unsubscribe ends it.
 type redisKeyEventSubscribe func(ctx context.Context, topologyRefresh time.Duration, patterns ...string) (messages <-chan *redisKeyEventMessage, done <-chan struct{}, unsubscribe func(), err error)
 
-// server.SubscribeKeyEvents, its messages as the subscriber's.
+// server.SubscribeKeyEvents, its messages as the subscriber's, with every event a master fires: server's own default
+// drops expire for the flood of session ttl refreshes connect's families hold, while a callback here hears a key's
+// events as often as a master fires them (operator.Redis; sidecartest/redissuite), on the few families it names.
 func serverSubscribeKeyEvents(ctx context.Context, topologyRefresh time.Duration, patterns ...string) (<-chan *redisKeyEventMessage, <-chan struct{}, func(), error) {
-	messages, done, unsubscribe, err := server.SubscribeKeyEvents(ctx, topologyRefresh, patterns...)
+	settings := server.DefaultRedisKeyEventSubscriptionSettings()
+	settings.TopologyRefreshInterval = topologyRefresh
+	settings.IgnoredKeyspaceEvents = nil
+	messages, done, unsubscribe, err := server.SubscribeKeyEventsWithSettings(ctx, settings, patterns...)
 	if err != nil {
 		return nil, nil, nil, err
 	}
