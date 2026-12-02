@@ -130,13 +130,21 @@ const providerStatsProviderArraySql = `(SELECT $1::uuid[] AS destination_ids OFF
 // providerStatsCreatedFromContractId), so the partitions minted before it are
 // not read: a contract created in the window has an id of its creation
 // millisecond, within ContractIdCreateTimeMargin.
+//
+// The bound is a one-element ALL array, which prunes partitions as the plain
+// comparison does but is never an index condition (contract_id_bound.go). As
+// a plain comparison it was a range of each partition's primary key, and on a
+// new day's leaf before its first ANALYZE every plan, cached or fresh, added
+// that range to the destination index (a BitmapAnd), so each read read every
+// primary key entry the new day had made
+// (TestProviderStatsReadsReadANewDaysUnanalyzedLeafByTheirEndpoints).
 const providerStatsContractsSQL = `
 	SELECT contract.destination_id, COUNT(*), COUNT(DISTINCT contract.source_id)
 	FROM ` + providerStatsProviderArraySql + `
 	CROSS JOIN LATERAL (
 		SELECT destination_id, source_id
 		FROM transfer_contract
-		WHERE destination_id = ANY(provider.destination_ids) AND create_time >= $2 AND contract_id >= $3
+		WHERE destination_id = ANY(provider.destination_ids) AND create_time >= $2 AND contract_id >= ALL (ARRAY[$3::uuid])
 		OFFSET 0
 	) contract
 	GROUP BY contract.destination_id
@@ -167,11 +175,43 @@ const providerStatsOverviewContractsSQL = `
 	CROSS JOIN LATERAL (
 		SELECT create_time, source_id
 		FROM transfer_contract
-		WHERE destination_id = ANY(provider.destination_ids) AND create_time >= $2 AND contract_id >= $3
+		WHERE destination_id = ANY(provider.destination_ids) AND create_time >= $2 AND contract_id >= ALL (ARRAY[$3::uuid])
 		OFFSET 0
 	) contract
 	GROUP BY day
 `
+
+// A provider's settled transfer bytes per close day (StatsProvider), $1 the
+// provider client and $2 the window start. Apart so its plans can be tested
+// (TestProviderStatsReadsReadANewDaysUnanalyzedLeafByTheirEndpoints).
+const providerStatsClientTransferBytesSql = `
+			SELECT to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
+			FROM transfer_contract tc
+			INNER JOIN contract_close cc ON
+				cc.contract_id = tc.contract_id AND cc.party = 'destination'
+			WHERE tc.destination_id = $1 AND tc.close_time >= $2
+			GROUP BY day
+			`
+
+// A provider's contracts opened per day and the distinct clients they served
+// (StatsProvider), read as providerStatsClientTransferBytesSql is.
+const providerStatsClientContractsSql = `
+			SELECT to_char(create_time, 'YYYY-MM-DD') AS day, COUNT(*), COUNT(DISTINCT source_id)
+			FROM transfer_contract
+			WHERE destination_id = $1 AND create_time >= $2
+			GROUP BY day
+			`
+
+// A provider's settled transfer bytes per served client and close day
+// (StatsProvider), read as providerStatsClientTransferBytesSql is.
+const providerStatsClientDetailsSql = `
+			SELECT tc.source_id, to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
+			FROM transfer_contract tc
+			INNER JOIN contract_close cc ON
+				cc.contract_id = tc.contract_id AND cc.party = 'destination'
+			WHERE tc.destination_id = $1 AND tc.close_time >= $2
+			GROUP BY tc.source_id, day
+			`
 
 // The smallest contract id a contract created at or after windowStart has
 // (ContractIdCreateTimeRange).
@@ -559,14 +599,7 @@ func StatsProvider(
 		// transfer data (settled) per day
 		result, err = conn.Query(
 			clientSession.Ctx,
-			`
-			SELECT to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
-			FROM transfer_contract tc
-			INNER JOIN contract_close cc ON
-				cc.contract_id = tc.contract_id AND cc.party = 'destination'
-			WHERE tc.destination_id = $1 AND tc.close_time >= $2
-			GROUP BY day
-			`,
+			providerStatsClientTransferBytesSql,
 			clientId,
 			windowStart,
 		)
@@ -592,12 +625,7 @@ func StatsProvider(
 		// contracts + distinct served clients per day
 		result, err = conn.Query(
 			clientSession.Ctx,
-			`
-			SELECT to_char(create_time, 'YYYY-MM-DD') AS day, COUNT(*), COUNT(DISTINCT source_id)
-			FROM transfer_contract
-			WHERE destination_id = $1 AND create_time >= $2
-			GROUP BY day
-			`,
+			providerStatsClientContractsSql,
 			clientId,
 			windowStart,
 		)
@@ -644,14 +672,7 @@ func StatsProvider(
 		detailOrder := []server.Id{}
 		result, err = conn.Query(
 			clientSession.Ctx,
-			`
-			SELECT tc.source_id, to_char(tc.close_time, 'YYYY-MM-DD') AS day, COALESCE(SUM(cc.used_transfer_byte_count), 0)
-			FROM transfer_contract tc
-			INNER JOIN contract_close cc ON
-				cc.contract_id = tc.contract_id AND cc.party = 'destination'
-			WHERE tc.destination_id = $1 AND tc.close_time >= $2
-			GROUP BY tc.source_id, day
-			`,
+			providerStatsClientDetailsSql,
 			clientId,
 			windowStart,
 		)
