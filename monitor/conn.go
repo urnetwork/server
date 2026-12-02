@@ -233,7 +233,7 @@ type monitorConfig struct {
 	lbAltStatus LbAltStatusSettings
 	// the operator's observer overlay route contract (§1.7)
 	observerOverlay ObserverOverlaySettings
-	// §12.6's dns canary (SIGNALS.md §28.1), nil where monitor.yml has no dns_canary block
+	// §12.6's dns canary (SIGNALS.md §33.1), nil where monitor.yml has no dns_canary block
 	dnsCanary *DnsCanarySettings
 	// the sidecar's storage signals (SIGNALS.md §29), nil where monitor.yml has neither block
 	sidecarStorage *SidecarStorageSettings

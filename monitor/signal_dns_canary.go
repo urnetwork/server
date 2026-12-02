@@ -25,7 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/dnsservice"
 )
 
-// Signal dns-canary implements SIGNALS.md §28.1 (DNS-M5-17; §12.6's monitor, D-DNS-5, R-DNS-7, D-OPS-9,
+// Signal dns-canary implements SIGNALS.md §33.1 (DNS-M5-17; §12.6's monitor, D-DNS-5, R-DNS-7, D-OPS-9,
 // FS-50; plan-DNS-canary-route-state, decided by the owner). It runs at the site and on one outside
 // host, each minute, for each root dns.yml serves:
 //
@@ -64,14 +64,14 @@ import (
 // one.
 func NewDnsCanarySignal() Signal {
 	return &signalAdapter{
-		number: "28.1", key: "dns-canary", name: "DNS canary, nameservers and DNSKEY window",
+		number: "33.1", key: "dns-canary", name: "DNS canary, nameservers and DNSKEY window",
 		probe: dnsCanaryProbe{clean: newDnsCanaryCleanCounter(), gauges: defaultDnsCanaryGauges, edgeSerials: newDnsEdgeSerialHistory()},
 	}
 }
 
 const dnsCanaryProbeId = "dns/canary"
 
-// The canary's classes, SIGNALS.md §28.1's.
+// The canary's classes, SIGNALS.md §33.1's.
 const (
 	dnsCanaryClassSignature    = "dns-canary-signature"
 	dnsCanaryClassNsDown       = "dns-ns-down"
@@ -1041,7 +1041,7 @@ func writeDnsCanaryCleanFile(path string, runs map[string]*dnsCanaryCleanRun) er
 	return os.Rename(temporary.Name(), path)
 }
 
-// The clean-days series (SIGNALS.md §28.1).
+// The clean-days series (SIGNALS.md §33.1).
 const (
 	dnsCanaryCleanDaysMetricName = "urnetwork_dns_canary_clean_days"
 	dnsDsReadyMetricName         = "urnetwork_dns_ds_ready"

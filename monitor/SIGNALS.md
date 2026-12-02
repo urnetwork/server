@@ -50383,1064 +50383,6 @@ a signature error at the dns block's credentials, `Throttling` or
 `PriorRequestNotComplete` at another writer of the hosted zone. The extenders
 dashboard (`urnetwork-extenders`) shows what Route 53 accepted and each
 outcome's rate.
-## 28. Sidecar DNS — §12.6's monitor
-
-### 28.1 DNS canary, nameservers and the DNSKEY window
-
-Probe: `dns-canary`
-
-DNS-M5-17, §12.6's monitor (D-DNS-5, R-DNS-7, D-OPS-9, FS-50;
-plan-DNS-canary-route-state), with DNS-M7-04's DS step. One copy runs at the
-site and one on an outside host, each from monitor.yml's `dns_canary` block
-(`source: site|outside`, `api_url`, `bearer_file`, `unbound_host`,
-`public_resolvers`) beside config's dns.yml, whose roots, NS glue, trust
-anchors and `ds_published` (the roots whose DS the registrar holds) it reads.
-Each minute, for each root:
-
-- the site copy writes `canary.<root>` TXT, its value the writer's unix
-  milliseconds, through the dns API block's journal (`POST
-  /dns/internal/canary`); the outside copy writes nothing;
-- each NS is read directly over TCP, its SOA serial and the DNSKEY RRset's
-  signatures, and the canary is validated through that NS alone by
-  `unbound-host` with a stub zone at the NS and the KSK as its only trust
-  anchor, a second implementation checking what the edge signed;
-- the public resolvers check propagation only, until the DS, then validate:
-  once `ds_published` lists the root, an answer without AD warns, and a
-  SERVFAIL that the same question with checking disabled answers is the canary
-  failing for every validator, which pages as `dns-canary-signature`;
-- the verdict, ok only when every NS validated a value under 180 s old, goes
-  to `POST /dns/internal/canary-report`, which `GET /dns/ready` reads, so a bad
-  minute pauses certificate orders within the minute;
-- the clean-days counter (D-DNS-5): a minute with that verdict ok and no
-  signature failing extends the root's run of clean minutes, a signature
-  failing at an NS or, after the DS, at a public resolver ends it, and over
-  10 minutes with no clean minute (an NS down or behind, a blind check, the
-  monitor stopped) restarts it at the next clean one. Each copy keeps its own
-  run in its state directory (`dns-canary/clean-days.json`), so a restart
-  keeps it, and `monitor check-burn`'s one-shot run counts toward neither.
-  `urnetwork_dns_canary_clean_days{source,root}` is its whole days and
-  `urnetwork_dns_ds_ready{source,root}` turns 1 only at 30: the DS goes to
-  the registrar after that, by hand, and then into dns.yml's `ds_published`;
-- the site's scheduled copy also reads every connect block's report through
-  `GET /dns/internal/edges` (owner decisions 808 to 810): a block below the
-  serial the root had 60 s earlier (R-DNS-7), or silent past the API's
-  `edge_report_fresh_s`, and a host whose fresh blocks say its signer is down,
-  each warn after 10 minutes, since that edge could not take an NS. The copy
-  keeps each root's serial from the minutes before in memory, so its first
-  minute judges silence and signers alone; `monitor check-burn`'s one-shot run
-  reads no listing.
-
-Classes:
-
-- `dns-canary-signature` **PAGE**, sustained 2 minutes: an NS's canary does
-  not validate against the KSK (bogus or insecure), or, once the DS is out, a
-  public resolver refuses it as bogus. §19.8's rota at any hour from M5 (owner
-  decision 143); §12.6's runbook.
-- `dns-ns-down` **PAGE**, sustained 2 minutes: every NS fails its SOA read, its
-  validation or serves a canary over 180 s old.
-- `dns-ns-failing` **PAGE** in business hours, sustained an hour: one NS does.
-  plan-DNS-running-ns's business-hours page (QD-754): Slack carries it at once,
-  and the pager holds it until the business calendar opens, dropping it if the
-  NS recovers first; orders hold meanwhile, since ready waits on every running
-  NS.
-- `dns-ns-serial-divergence` **WARN**, sustained 3 minutes: the NS serve
-  different SOA serials.
-- `dns-key-window` **WARN**: the DNSKEY window an NS serves has 7 d or less
-  left; a ceremony's windows are due (DNS-M5-19).
-- `dns-canary-propagation` **WARN**, sustained 5 minutes: a public resolver
-  lacks a fresh canary, or, once the DS is out, answers it without AD.
-- `dns-edge-lag` **WARN**, sustained 10 minutes: a connect block's dnsedge,
-  named `<host>/<block>`, serves below the serial the root had a minute
-  earlier, or reports nothing; §12.6's runbook.
-- `dns-signer-down` **WARN**, sustained 10 minutes: an edge host's dnssigner is
-  down, as its blocks report: they answer from cached signatures and SERVFAIL
-  past them (owner decision 809); restart the signer.
-- `dns-canary-unobservable` (visibility): the check could not run, for no
-  trust anchor, no validator, or a write, a report or the blocks' listing the
-  block refused; while it lasts no other dns-canary incident clears. With no `dns_canary` block the
-  canary reports itself configured off.
-
-## 29. Sidecar storage — §19.6's file clusters, §11.13's write budget, D-OPS-18's dump
-
-EVSB-M3-01 (R-OPS-11, R-OPS-12, D-OPS-8, D-OPS-9, D-OPS-14, D-OPS-18, D-OPS-19,
-D-TRUST-7, FS-50, X13). monitor.yml's `file_clusters: {enabled: true}` block
-turns on §29.1-§29.5 and §29.7, and `sidecar_dump: {enabled: true}` turns on §29.6;
-without its block a signal reports itself configured off, which raises no
-incident (today's production has no file cluster). The clusters come from
-vault's `file-clusters-monitor.yml`, whose MinIO user holds admin reads alone
-(OPS-M2-04); a block whose vault file does not load reports the signals blind.
-The other inputs are one bounded loopback Mimir query per run through a
-services host. No series, finding or page names a network or repo: clusters,
-sets, hosts, devices and processes only. The page classes reach §19.8's rota
-at any hour from M3 through the pager (alert_pager.go). §19.8's business-hours
-pages (QD-754) are raised at page severity too, so Slack carries each at once,
-and the pager holds one until the business calendar opens, abuse.yml's
-`business_hours` (Monday to Friday 09:00 to 18:00 UTC by default), then pages
-the rota; one whose incident clears first is dropped and pages nobody.
-
-This monitor publishes these series, pushed with the process's registry under
-warp: `urnetwork_filecluster_set_state{cluster,set,state}` (§29.1), state one
-of `protected`, `degraded`, `at_risk` or `unknown`, 1 under the set's state and
-0 under the others; `urnetwork_filecluster_mrf_depth{cluster,set}`,
-`urnetwork_filecluster_mrf_dropped_total{cluster,set}` and
-`urnetwork_filecluster_unclean_starts_total{cluster,set}` (§29.1), each set's
-partial-write queue summed over its cluster's hosts;
-`urnetwork_filecluster_drive_rating_days{cluster}` (§29.4); and
-`urnetwork_filecluster_exhaustion_days{cluster,resource}` (§29.7).
-
-The minio fork's own series reach Mimir through a scrape of each cluster's
-node metrics on every storage host (xops's playbook-file-clusters.yml), which
-labels them `job="file_cluster_minio"` and `cluster="<cluster id>"`; MinIO
-labels each with its host, `server="<host:port>"`, the name the cluster's admin
-info lists the host under. §29.1 and §29.3 read them there.
-
-### 29.1 File-cluster protection states
-
-Probe: `filecluster-state`
-
-Every 30 s, each cluster's admin info and one Mimir query, by §19.6's table:
-protected (every drive online, no heal pending); degraded (a drive or host
-offline, a drive rebuilding, MinIO's partial-write queue above zero or entries
-it lost, or an outage no full heal has followed); at_risk (degraded and a
-further drive or host failing, or a host offline past the 4 h RTO). A rebuild
-alone stays degraded. A set leaves degraded on a full heal that began after its
-last failure, or, when nothing was offline, on the queue draining with nothing
-lost (g0-recheck-1-s11-degraded-write-debt); it leaves at_risk once repaired
-and such a full heal ends.
-
-The heal inputs are the minio fork's
-(evsb-m3-01-file-cluster-signal-sources), per host, pool and set:
-`urnetwork_filecluster_host_mrf_depth` (partial writes queued or healing),
-`urnetwork_filecluster_host_mrf_dropped_total` (entries the queue lost: never
-queued, or taken off without a heal that left every drive of the set holding
-the object), `urnetwork_filecluster_host_unclean_starts_total` (starts after a
-process that did not save its queue) and
-`urnetwork_filecluster_host_mrf_last_loss_seconds` (the set's last loss on
-that host); and per cluster `urnetwork_filecluster_full_heal_start_seconds`
-and `urnetwork_filecluster_full_heal_end_seconds`, the last full heal: `mc
-admin heal --recursive` of the whole cluster, or of its one bucket, that ran to
-its end and left every item on every drive of its set. A heal that ran with a
-drive offline is not recorded, so its end ends nothing.
-
-A set's heal debt is known only while every host its cluster's admin info
-lists shows all four queue series fresh and some host shows the full heal.
-Its depth is the hosts' sum, and it has lost entries while any host's last
-loss is at or after the last full heal's start. Otherwise the debt reads
-unknown, never zero: the set does not read protected, with every drive online
-it reads `unknown` and reports `filecluster-state-unobservable`, a set that
-was degraded or at_risk stays so, and its queue series are not published. A
-new cluster's first writes can miss a host still starting, so it can begin
-with lost entries, which one full heal clears. Memory is the process's: a
-host already offline when the watcher starts is dated from its first sight,
-and a watcher restarted after an outage it saw reads the set by its queue
-alone.
-
-Classes:
-
-- `filecluster-set-at-risk` **PAGE**, sustained 2 runs: §19.10's cold spare
-  within 1 h of the page, restored within 4 h.
-- `filecluster-set-degraded` **WARN**, sustained 2 runs.
-- `filecluster-heal-debt-lost` **WARN**: the queue lost entries with every
-  drive online; start one full heal (`mc admin heal --recursive <alias>`).
-- `filecluster-state-unobservable` (visibility): admin info did not read, or
-  a set's heal debt is unknown: Mimir did not read, a host shows no queue, or
-  no host shows the cluster's full heal.
-
-### 29.2 File-cluster write quorum and pools
-
-Probe: `filecluster-writes`
-
-Every 30 s, each cluster's admin info. A set with fewer drives online than its
-write quorum (N/2 + 1 of N: 5 of 8, 9 of 16), or a cluster showing other than
-one pool, which server.FileCluster refuses every write on, refuses writes.
-While the first metadata cluster refuses writes, every cluster's stop
-(§19.10), and its page says so.
-
-Classes:
-
-- `filecluster-refusing-writes` **PAGE**, sustained 2 runs.
-- `filecluster-multi-pool` **WARN**: more than one pool (owner decision 145,
-  FS-63).
-- `filecluster-writes-unobservable` (visibility): admin info did not read.
-
-### 29.3 File-cluster held keys and clocks
-
-Probe: `filecluster-settle`
-
-Every 30 s, from Mimir: each MinIO host's
-`urnetwork_filecluster_held_key_oldest_seconds` (the fork's node metrics,
-EVSB-M2-18), and every clock §19.6 bounds: each evs, gkm and taskworker
-process's `urnetwork_clock_offset_seconds` (+Inf while unknown), each Redis
-host's (`role="redis"`, -1 while unknown) and each MinIO host's
-`urnetwork_filecluster_clock_offset_seconds` beside
-`urnetwork_filecluster_clock_known`. The MinIO series are read as xops's scrape
-of each cluster's node metrics labels them, `job="file_cluster_minio"` and
-`cluster="<cluster id>"`. No evs, gkm or taskworker host constructs its clock
-check yet, so until one does this signal reports the process clocks blind.
-
-Classes:
-
-- `filecluster-key-held` **PAGE**: a key held past 1 min by a write that cannot
-  settle; §19.10's held-key row.
-- `filecluster-clock-offset` **WARN**, sustained 2 runs: a clock past 25 ms or
-  unknown.
-- `filecluster-settle-unobservable` (visibility): Mimir did not read, a
-  cluster has no MinIO settle series, or no process exports its clock.
-
-### 29.4 File-cluster drive writes and wear
-
-Probe: `filecluster-wear`
-
-Every 5 min, from Mimir: the busiest drive's
-`urnetwork_filecluster_drive_dwpd{cluster,window}` (the budget loop's), and
-each NVMe drive's hourly SMART log (`urnetwork_filecluster_smart_*`, xops's
-smart-textfile.sh). The SMART log rides the storage host's shared Fluent Bit,
-whose one `node_exporter_metrics` input reads it as a textfile and labels
-every series it ships `job="node"` (xops's files/fluent-bit/fluent-bit.conf;
-owner decisions 509 and 579), so the SMART series are read under `job="node"`
-beside the host's other node series. A drive joins its cluster where its
-filesystem's mountpoint (`node_filesystem_size_bytes`, a node series of the
-same `host`) is a drive path admin info lists for the cluster.
-`urnetwork_filecluster_drive_rating_days` is the days until the cluster's
-first drive's percentage used reaches 100 at its 30-day rate, +Inf while none
-wears; a drive without a reading 30 days old
-is not rated yet. P0's forgiven excess over the same 30 days is shown in
-drive-writes against the ~420 five years at the refill leave under the rating:
-`sum by (cluster) (increase(urnetwork_evs_budget_p0_forgiven_bytes_total[30d])) / 1.92e12`.
-
-Classes:
-
-- `filecluster-drive-dwpd-day` **WARN**: the busiest drive's last 24 h past
-  0.8 DWPD.
-- `filecluster-drive-dwpd-week` **WARN**: its 7-day mean over 0.5 DWPD.
-- `filecluster-drive-dwpd-business` **PAGE** in business hours (§19.8's
-  business row): its 7-day mean over 0.75 DWPD.
-- `filecluster-drive-media-errors` **WARN**: SMART counts media errors.
-- `filecluster-drive-spare-low` **WARN**: available spare under 10%.
-- `filecluster-drive-rating-short` **PAGE** in business hours (§19.8's
-  business row): at its 30-day rate the drive's whole rated endurance lasts
-  under five years of service.
-- `filecluster-wear-unobservable` (visibility): Mimir or admin info did not
-  read, a metadata cluster's loop publishes no drive writes, or its SMART log
-  under `job="node"` is missing: on the cluster when none of its drives has a
-  reading now (a reading 30 days old alone is no log), and on the drive
-  (`<host>/<device>`) when its filesystem joins it to a cluster whose other
-  drives report and it lacks its percentage used, available spare or media
-  errors. A drive whose SMART log cannot be found reads as missing, never as
-  healthy (§19.6's wear row), so its open alerts stay open.
-
-### 29.5 Write budget, P0 and HDD admission
-
-Probe: `write-budget`
-
-Each minute, from Mimir, per cluster: `urnetwork_evs_budget_p0_refill_ratio`,
-`urnetwork_evs_budget_bucket_bytes`, `urnetwork_evs_budget_shed_total`,
-`urnetwork_evs_hdd_admission_refused_total` and the segment upload route's
-`urnetwork_evs_requests_total`. P0 is never paced or refused (owner decision
-186); its page asks for capacity, placement and the networks (§19.10's P0
-row). The bucket's depth is the budget's own default, 1 h of the 0.768 DWPD
-refill of a 1.92 TB drive. P0's warn line is half the refill until D-TEST-11's
-nvme run measures its hourly share.
-
-Classes:
-
-- `write-budget-p0-past-refill` **PAGE**, sustained 2 runs: P0's bytes over
-  the last hour above that hour's refill.
-- `write-budget-p0-warn-line` **WARN**: P0 past its warn line for an hour.
-- `write-budget-bucket-empty` **WARN**: the bucket at zero for 5 minutes, P0's
-  excess forgiven.
-- `write-budget-bucket-low` **WARN**: the bucket under 25% of its depth.
-- `write-budget-shedding` **WARN**: P1 work refused as the heaviest network's.
-- `write-budget-hdd-refusals` **WARN**: HDD admission refused more than 0.1%
-  of the day's uploads.
-- `write-budget-unobservable` (visibility): Mimir did not read, or a metadata
-  cluster's loop publishes no bucket or ratio.
-
-### 29.6 Sidecar table dump and its off-site copy
-
-Probe: `sidecar-dump`
-
-Every 5 min, from Mimir: edge-6's `urnetwork_backup_onsite_*{archive="pg-sidecar"}`
-(bringyour-pg-sidecar-dump.sh through db-archive.py) and planetoid's
-`urnetwork_backup_archive_integrity_checked_timestamp_seconds{archive="pg-sidecar"}`,
-the newest generation it checked against the sha256 published beside it. A
-generation's age is the time its name carries.
-
-Classes:
-
-- `sidecar-dump-run-failed` **WARN**: the last run ended skipped, aborted,
-  refused, failed or interrupted, or none ended in 25 h; each costs a day of
-  RPO.
-- `sidecar-dump-offsite-stale` **WARN**: the newest verified off-site
-  generation is older than 26 h, or the newest checked did not verify.
-- `sidecar-dump-unobservable` (visibility): Mimir did not read, or either
-  side publishes nothing.
-
-### 29.7 File-cluster cohorts and their exhaustion
-
-Probe: `filecluster-cohort`
-
-EVSB-M3-02 (§19.9's cohorts, first and triggers rows, D-OPS-17, D-OPS-22,
-owner decisions 136 and 145, FS-119). A metadata cluster's repos keep growing
-after `place_new` moves on, and a placed repo never moves, so each cluster is
-projected from its own slopes and the estate's free space moves nothing. Every
-30 min, per metadata cluster: raw space and inodes now from admin info (the
-line evs's 507 CLUSTER_FULL reads, through the budget loop's `at_limit`), their
-30-day slopes from each listed drive's `node_filesystem_avail_bytes` and
-`node_filesystem_files_free` now and 30 days back, and the busiest drive's
-`urnetwork_filecluster_drive_dwpd{window="7d"}` now and 30 days back; the first
-cluster's control plane apart, `urnetwork_filecluster_control_plane_bytes`
-(the nightly start's count of place/, proj/, projrows/, rev/, hold/ and the
-per-sidecar gkm/ objects), with its slope. Per segment cluster:
-`urnetwork_filecluster_hdd_drive_ops` and its 30-day trend against half of
-`urnetwork_filecluster_hdd_capacity`. Copy load has no series yet and is not
-projected; each finding says so.
-
-This publishes `urnetwork_filecluster_exhaustion_days{cluster,resource}`
-(resource `raw`, `inodes`, `wear`, `hdd_ops`): the days until the resource
-reaches its line at its 30-day slope, 0 at or past it, +Inf while it does not
-grow, and no series without a reading 30 days old. Lead times are 26 weeks
-until §23.7 sets them (g0-recheck-0-hdd-trigger #3).
-
-Classes:
-
-- `filecluster-cohort-limit` **PAGE** in business hours (§19.8's business
-  row): the cluster stands at 80% raw or 70% inodes, and evs refuses its repos'
-  payload 507 CLUSTER_FULL.
-- `filecluster-cohort-exhaustion` **PAGE** in business hours (§19.8's business
-  row): the cluster's earliest exhaustion (80% raw, 70% inodes, a 0.75 DWPD 7-day mean)
-  falls inside the move tool's lead time; the finding names the estate's
-  earliest.
-- `filecluster-cohort-trigger` **WARN**: D-OPS-17's 50% raw or 40% inodes
-  reached, or any of its marks projected inside the next metadata cluster's
-  lead time (the 0.5 DWPD mark reached is §29.4's `filecluster-drive-dwpd-week`).
-- `filecluster-hdd-trigger` **PAGE** in business hours (§19.8's business
-  row): a segment cluster's projected drive operations reach half its measured
-  capacity inside the segment placement's lead time.
-- `filecluster-cohort-unobservable` (visibility): Mimir or admin info did not
-  read, no filesystem of a cluster's drives reached Mimir, or a cluster's
-  budget loop publishes no drive writes.
-
-
-### 29.8 evs format 2's purge and drop jobs
-
-Probe: `evs-format2`
-
-EVS2-M10-34 (§19.8's versionless and drop history rows, §19.10's drop rows,
-D-OPS-9, D-PHASE-10; QD-635, QD-855). Every 5 min, one Mimir query of the
-series format 2's purge, sweep and drop jobs push, summed across processes,
-none with a network or repo label, in these partitions:
-
-- `sweep_deleted` and `sweep_all`: evacuation's sweep DELETEs over the last
-  day, `urnetwork_evs_versionless_sweep_deletes_total{pass="evacuation",result}`,
-  the deleted ones and all. The sweep labels each DELETE with the pass that
-  judged it, `evacuation`, `hold_end` or `turn_on`; a hold's end and the turn-on
-  delete what a hold or observe mode kept on purpose, so only evacuation's count
-  toward the share.
-- `drop_refused`, `drop_entered` and `drop_left`: drop jobs' moves between
-  states over 7 days, `urnetwork_evs_drop_jobs{state}`.
-- `drop_scanned` and `drop_deleted`: the jobs' scan and delete progress over the
-  last hour, `urnetwork_evs_drop_scan_bytes_total` and
-  `urnetwork_evs_drop_deletes_total`.
-- `observed`: what observe mode kept over the last 14 days,
-  `urnetwork_evs_versionless_observed_total`, candidate ids the committing
-  processes' purge and the sweep each count as they keep them under
-  `format2.purge: observe` (a marked list counts one). It rises only while
-  observe keeps content.
-- `turn_on`: the turn-on pass's DELETEs over the same 14 days,
-  `urnetwork_evs_versionless_sweep_deletes_total{pass="turn_on"}`, either
-  result, since a rerun finds what an earlier one deleted absent.
-
-The other partitions take `increase()` over their window. `observed` and
-`turn_on` are counted per process series instead: each process pushes its own
-(its `instance` label), which never resets, so its count in the window is its
-largest value there less its value at the window's start, or less zero for a
-series born inside it. `increase()` reads a series born at its total as flat,
-and a turn-on pass short enough for one 15 s push to carry whole is one, so it
-would read as never run.
-
-A series no process has counted reads as zero, which is every series before
-format 2 runs. It runs under monitor.yml's `file_clusters` block, as §29.1 does.
-
-The turn-on row also reads `config/<env>/sidecar.yml` through server's loader,
-as every service and `sidecarctl evs purge-turn-on` read it: purge counts as on
-while `format2` is enabled with `purge: on`, the state the command needs to
-schedule the pass. How long it has read on is this watcher's memory, dated from
-its first read of on and forgotten at a read of off, so a restarted watcher
-warns up to a day late; a read that fails leaves the memory and is blind for the
-row. The turn-on pass's DELETEs are counted over the same 14 days as observe's
-keeps, not over the last day alone, so the row stays quiet after a pass that
-ran: observe stops keeping once purge reads on, and its keeps leave the window
-no later than the pass's DELETEs. Purge set back to observe and on again within
-14 days of a pass reads that pass as the turn-on until it leaves the window, so
-a second turn-on forgotten then warns late.
-
-§19.8 exempts a stalled job whose cluster is past 50% of capacity or whose
-candidates are young, and no series shows either yet, so a job waiting on one
-by design may warn; its finding says so.
-
-Classes:
-
-- `evs-drop-refused` **PAGE**: a drop job ended refused {verify} or {mismatch},
-  storage integrity, in the last 7 days; §19.10's drop rows.
-- `evs-sweep-deleted-share` **WARN**, sustained 2 runs: evacuation's sweep
-  `deleted` share of its DELETEs past 1% in a day.
-- `evs-drop-stalled` **WARN**, sustained 2 runs: more drops moved into executing
-  than out of it over 7 days, with no scan or delete progress in an hour.
-- `evs-purge-turn-on-missing` **WARN**, sustained 2 runs: §19.8's fourth
-  format-2 row (owner decision 206, QD-855). `format2.purge` has read on in the
-  env's sidecar.yml for a day, `observed` is above zero and `turn_on` is zero:
-  `sidecarctl evs purge-turn-on <env>` was not run, or its pass did no work (a
-  host still reading observe keeps everything; a pass whose every candidate a
-  hold keeps or the newest version names counts nothing). Run the command (xops
-  FILE-CLUSTERS.md's format 2 rollout, step 2); the pass is idempotent, and what
-  observe kept costs storage, never content. The warn clears once a turn-on
-  DELETE counts, or 14 days after observe's last keep.
-- `evs-format2-unobservable` (visibility): Mimir did not read, or the env's
-  sidecar.yml did not.
-
-## 30. Sidecar services — §19.8's SLOs, failures and the primary
-
-OPS-M3-02 (R-OPS-7, D-OPS-8, D-OPS-9, FS-50, owner decision 143). monitor.yml's
-`sidecar_services: {services: [evs, gkm]}` block names the services whose
-§19.8 SLO rows (`slo_table.go`) and failure warns this monitor reads, each row
-joining as its service does; without the block §30.1 and §30.2 report
-themselves configured off, which raises no incident, and with a service the
-table has no row for they report themselves blind. Their inputs are one
-bounded loopback Mimir query per run through a services host, every query
-summing its labels away, so no series, finding or page names a network, repo,
-client or route (D-OPS-8). The page classes reach §19.8's rota at any hour from
-M3 through the pager (alert_pager.go).
-
-`monitor check-burn --service=<svc>` reads §30.1's state for one service now
-and exits 0 clear, 1 burning (either line crossed) or unknown (an objective
-unobservable, a service not joined, or no settings); build/all's
-`warp_rollout_gate` runs it before every rollout wave, and an operator
-overrides a stop by naming the service in `ROLLOUT_STOP_OVERRIDE`
-(plan-OPS-small-readings #11). For `dns`, and for `connect`, whose blocks run
-dnsedge (owner decision 808), it also runs §28.1's canary once; connect has no
-row here, so the canary is its whole check. An unreachable authority, invalid
-signature or divergent serial stops the rollout (Q-OPS-5). While a release
-holds the zone (`DNSEDGE_ROLLOUT=1`), every connect wave after the first and
-every NS edge's signer waits on `DNS_ROLLOUT_CHECK`, set to `monitor check-burn`
-with a `--status-url=<private /status URL>` for each connect block behind the
-NS addresses (owner decision 810). The build supplies `--service=connect
---expected-version=<WARP_VERSION>`. The command reads every listed block's
-status first: each must read ready as connect, and one at least at the requested
-version. It then asks every configured nameserver address over TCP and UDP for a
-fresh random child of `canary.<root>` before and after the canary. Each signed
-denial carries the SOA, and the serials must agree. An interface splits its
-sources across its connect blocks, so some listed block must confirm each
-exchange's serial and exact signed denial from its process-local cache, on the
-private management route or tunnel. After the canary, some listed block must
-also confirm the signed, fresh canary TXT received over each public socket. Only
-then does it print `connect serving <version> tcp+udp dns-canary clear`. A block
-not listed, one not ready, a previous monitor without this receipt, or any
-missing proof holds the step.
-
-### 30.1 Sidecar SLO budget burn
-
-Probe: `slo-burn`
-
-Each minute, from Mimir, for each objective of each listed service's row: its
-events over 30 days, its bad events over the last hour and 6 h, whether its
-series is current, and whether it reaches back 30 days. An availability
-objective counts HTTP responses and 5xx errors. Latency objectives count
-observations over the threshold with a histogram bucket or a timed outcome.
-The budget is the observed event count multiplied by one minus the target.
-Each objective requires a current source, a source a full 30 days ago and
-observations in every intervening daily window. An absent outcome is zero
-only when its eligible counter was observed in the same burn window.
-
-EVS measures each subscribed head from its successful compare-and-swap until
-push accepts the hint, including heads covered by a coalesced notification.
-GKM times each newly committed epoch through its response. Sockets measures
-Find at 50 ms. TLS uses listener connection outcomes. For warm setup, set
-`sidecar_services.warm_tls` with `server_name`, `edge` and `direct`. The two
-IP:port addresses must reach the same published TLS origin. Each recurring
-observation warms both paths, verifies the same server name on both and
-measures the difference between the two following handshakes.
-
-The MX router measures splice outcomes and its pre-TLS dialog through the
-STARTTLS reply. The platform listener terminates mail locally, so its row
-measures eligible messages taken by its intake and its own STARTTLS dialog.
-SMTP uses outbound connection and preamble results. The result sets in
-`slo_table.go` exclude policy denials and quota refusals. The site DNS canary
-times its journal write until the exact new TXT value answers authoritatively
-at both configured nameservers. A missed 60-second deadline counts as bad.
-A canceled probe publishes no event. The TLS and DNS objectives require
-recent probe events as well as current scraped counters. Certs, wakes,
-projections and file clusters still require their respective source metrics.
-
-Classes:
-
-- `slo-burn-page` **PAGE**, sustained 2 runs: 2% of a 30-day budget burned
-  in 1 h. Roll back or switch off (D-OPS-10).
-- `slo-burn-warn` **WARN**, sustained 2 runs: 10% of it burned in 6 h, so a
-  slow burn only warns.
-- `slo-unobservable` (visibility): no current series, under 30 days of data,
-  no event in 30 days, a bound that is no bucket, an unpublished SLI, or
-  Mimir did not read. A budget is a share of 30 days' requests, so a service
-  younger than that has no denominator, and stops its rollout steps until an
-  operator names it.
-
-### 30.2 Sidecar service failures
-
-Probe: `sidecar-service-failures`
-
-Each minute, from Mimir, for each listed service: its requests and 5xx answers
-over the last 5 minutes from `urnetwork_<svc>_http_requests_total`, every route
-and block summed.
-
-Classes:
-
-- `sidecar-service-failure` **WARN**, sustained 2 runs: past 1% of the
-  service's requests answered 5xx, once the window holds 100.
-- `sidecar-service-failure-unobservable` (visibility): no current series, or
-  failures not published as http requests yet (the push sender, the edges,
-  dns and certs, until their owners publish theirs).
-
-### 30.3 PostgreSQL primary serving
-
-Probe: `postgres-primary`
-
-Every 30 s, the monitor's read-only session asks the pg-primary host's
-Postgres which host answered (`pg_primary_guard.go`) and whether it is in
-recovery.
-
-Classes:
-
-- `postgres-primary-down` **PAGE**, sustained 2 runs: psql reached the host
-  and its Postgres refused (connection refused, starting up, shutting down,
-  in recovery mode), or it answered in recovery, a replica where the primary
-  should be. The token exchange stops with it. Repair or restore (§19.10).
-- A host that cannot be reached, an answer from another host than the
-  inventory's primary, or a malformed answer is a `cannot-observe` visibility
-  alert: neither reads as healthy.
-
-## 31. Sidecar edge ingress — W1's SNI split
-
-OPS-M5-05 (§13.4's probes, W1, D-OPS-9, R-OPS-11, FS-50, owner decision 143).
-§19.8's M5 rows reach the rota at any hour through the pager (alert_pager.go):
-an interface's split probe failing (§31.1), both dns edges failing and the
-canary signature (§28.1), and §21.8's registrar, registry and law-enforcement
-notices. A notice is no signal: taskworker's abuse worker files it as a case
-and pages both rota members at once through `pager.PageNotice` under class
-`abuse-notice`, the page holding the notice's kind, the time and the case id
-alone. Monitor's page table carries the notice row too, so §19.8's table is
-whole in one place, and a row marked to page both at once does so from either
-path.
-
-### 31.1 lb interfaces' SNI split
-
-Probe: `lb-split-probe`
-
-Each minute, for each lb interface monitor.yml's `lb_split_probe` block says
-runs §13.4's split (`interfaces`, each `<host>-<interface>` as sidecar.yml's
-`drained` names it, or `"*"` for services.yml's whole lb inventory once every
-interface has flipped; `platform_name`, else services.yml's manager hostname;
-`families`, else both), on each family of its address, on 443 as a visitor
-reaches it:
-
-- a hello for `probe.edge.<root>`, for each root of services.yml's
-  `lb.tls_split`, passes only on tlsedge's answer: one plaintext fatal
-  `unrecognized_name` alert before any ServerHello. A ServerHello is the http
-  branch answering a user name, which is what a broken split looks like; any
-  other alert, a close or a reset with no answer, or bytes that are no TLS
-  record fail too;
-- the monitor's verified handshake for the platform name passes only on a
-  certificate that verifies for it: tlsedge's alert, or any alert, a close, a
-  reset or a certificate that does not verify fails.
-
-The `probe.edge.<root>` hello cannot test the custom-host map, since the
-`*.<root>` wildcard routes it whatever the map holds: the dns edges' route
-probes do, and a map-stale interface pages from M6. Interfaces come from
-`server.ParseServicesLbInventory`, and every finding names an interface by its
-block, never by an address (I-13).
-
-Classes:
-
-- `lb-split-probe-failing` **PAGE**, sustained 2 runs: an interface answered
-  either half wrongly. §19.8's rota at any hour from M5 (owner decision 143):
-  that interface's prior lb version (`warp/lb/SPLIT-ROLLOUT.md`'s rollback). If
-  every interface fails only the platform half alike, the certificate is the
-  cause (§18.2), not the split.
-- `lb-split-probe-unobservable` (visibility): a hello that could not run, for a
-  timeout or a connection that never opened, on an interface where nothing
-  failed; an interface with no address of a probed family; or settings that do
-  not read (no `lb.tls_split`, an inventory that does not parse, a name the
-  inventory lacks). While it lasts no lb-split-probe incident clears. With no
-  `lb_split_probe` block the probe reports itself configured off.
-
-### 31.2 lb interfaces' custom-host map
-
-Probe: `lb-map-stale`
-
-OPS-M6-01 (§13.4's custom-host map, W1, §19.8's M6 row, FS-50, FS-122). Each
-minute the monitor reads the map's state as the dns block keeps it, through its
-read-only session to the primary: `dns_custom_host_map`'s versions with their
-creation times, `dns_custom_host_map_applied`'s row for each lb interface (its
-reported version, last poll, last passing probe and the probes of the hosts its
-version added) and the map versions `network_dns_custom_host`'s active rows of
-dns.yml's root hold. It judges the state with dns.yml's `map` windows through
-`dnsservice.DnsMapSettings.Judge`, the judgment the dns block sets readiness
-from and the dns edges drop interfaces from user-name answers by (DNS-M6-03).
-An interface is named by its row, `<host>-<interface>` as lbmap reports it and
-sidecar.yml's `drained` names it, a version by its number; no finding names a
-custom host or an address (I-13).
-
-Classes:
-
-- `lb-map-stale` **PAGE**: an interface not current for the newest map
-  version older than `map.stale_after_s` (§13.4's 20 minutes), which the edges
-  leave out of user-name answers (never all of them). §19.8's rota at any hour
-  from M6: that interface's lbmap and nginx reload logs; else drain it (W1),
-  naming its custom hosts from the dns block's `GET /network/dns`.
-- `lb-map-host-pending` **PAGE**: a map version that active custom hosts hold
-  is not current on every interface `map.stale_after_s` after it was made: a
-  custom host pending past 20 minutes. The same row and action, the finding
-  naming the interfaces not current for it.
-- `lb-map-unobservable` (visibility): dns.yml does not read or names no root,
-  the query fails (a database before MG6 among the causes), or a row does not
-  read. While it lasts no lb-map incident clears. With no dns.yml in config the
-  signal reports itself configured off.
-
-## Shared provider-egress dashboard refresh
-
-Every Taskworker process starts its own stats collector. The provider-egress
-dashboard aggregate now shares one completed, policy-keyed Redis snapshot for
-300 seconds after the original source completion. Its elected refresher still
-runs the full `CountProviderEgress` path: ARIN and reliability evidence for its
-captured provider cohort, all bucket/index labels and exclusion reasons retain
-their existing meaning. Location/score refresh tasks, provider selection and admission do not
-use this dashboard cache. This removes duplicate stats work; it does not prove
-which caller produced a sampled query or what fraction of Main CPU it used.
-
-The winner has a 120-second source deadline and a 180-second token lease. Redis
-operations use the non-retrying deadline pool with a two-second operation
-budget. Publication atomically checks the lease token, installs the complete
-aggregate and releases that token. A failed source leaves the lease as a retry
-fence; it cannot publish partial counts. Losing collectors keep their prior
-gauges and retry the cache on later minute ticks, without moving other DB stats
-off their five-tick cadence. These intervals are nominal: earlier synchronous
-collector work can delay them. A successful fresh snapshot suppresses new fills
-for 300 seconds; failed fills can retry after the 180-second fence expires.
-
-`urnetwork_stats_provider_egress_refresh_available` is one only when the last
-attempt obtained a complete fresh snapshot. Missing Redis, a cold owner still
-working, malformed data or a failed source yields zero, not healthy zero
-providers. The count gauges and their last source times remain unchanged on
-failure. Legitimate complete all-zero counts remain valid. Compare
-`urnetwork_stats_provider_egress_source_started_seconds` and
-`urnetwork_stats_provider_egress_source_completed_seconds` with scrape time;
-cache hits never advance these times or renew the cache TTL. An old exported
-gauge or a missing availability series is not a current population proof.
-
-The cache key separates resolved count policy, including accepted probe-policy
-version and the conservative configuration-error selection. It is not a data
-generation marker: provider and evidence changes can appear on the next source
-refresh. Different worker policies can each refresh their own key during a
-mixed rollout. Verify actual worker adoption and later source completions before
-claiming runtime scan reduction; a deployment result alone is insufficient.
-
-
-## Queue ownership for settlement publication
-
-The prospective close-path protocol uses the complete stored `run_once_key`
-for pending ownership, or the exact task id for a non-deduplicated task. Required
-financial publications declare their queue keys with their financial keys before
-shared mutations. A refused attempt retains its durable input; publication is
-never silently omitted after money changes. Target completion declarations add
-all post-publication keys before the finishing transaction starts. Existing
-RunOnce generation/claim fences and the minimum of explicit requests after the
-active claim remain unchanged, including explicit transactional Post requests.
-
-Claims discover a bounded candidate prefix without row locks, then probe its
-canonical queue key on the same direct read-committed transaction before an
-exact `FOR UPDATE SKIP LOCKED` eligibility/identity recheck. Startup resource and
-backend-PID checks precede session execution locks. Administrative exact-id
-removal/release and exact-key kicks use the same queue owner. Removed-function
-startup cleanup is confined to deliberately absent targets; it does not cover
-live settlement functions. Finished retention admits at most 64 exact finished
-keys before its row locks, rechecks the existing age predicate, and skips busy
-groups or rows for a later sweep. Age alone does not exclude a live Post retry.
-Each cleanup run seeks from a keyset position carried in its arguments, stops
-starting groups after a 30 s budget inside its 2 min max time, and re-arms at
-once from that position; a completed sweep starts again at the oldest row after
-10 minutes, and a failed or timed-out run retries within one minute.
-
-The 2026-10-08 bounded private R44 readiness capture reported taskworker
-initialization failure `invalid database ownership maintenance resource`.
-The final accounting-task initializer enters the explicit session owner before
-runtime construction. Its original validator read raw YAML fields, whereas the
-maintenance pool resolves `SimpleResource.String` values, including singleton
-lists and `{{ env:... }}` templates. Source controls reproduce rejection of both
-supported forms. The corrected validator uses the same string normalization,
-requires one value per field, and preserves the explicit resource, checked-out
-host/port/database/user equality, backend identity and sanitized failure gates.
-
-A protected local Main deployment-resource observation found a scalar
-`authority` containing an environment template; `db` and `user` were scalars
-without templates. That shape supplies the source discriminator without
-recording credentials or resolved values. Equivalence to the running host's
-mounted resource remains unproved until a separate deployment-provenance join.
-The generic refusal alone does not identify which field or parsing check failed.
-The earlier `startup dependency checks pending` body is the initial readiness
-latch and cannot establish a database lock wait. Parser controls and the real
-both-profile startup regression retain one immediately due expiry sweep plus
-both accounting shard families after repeated initialization. The existing
-60-minute immutable deadline and NULL-deadline quiet-period policy are unchanged.
-
-Ready completion batches must have one ownership mode. A mixed owned/generic
-group falls back before opening a transaction, preserving each target's original
-backend and isolation policy. Homogeneous owned groups retain their batched move.
-
-`urnetwork_task_timestamp_lease_refresh_skipped_total` counts hints not refreshed
-because queue ownership or a row was busy, or the exact claim epoch no longer
-matched. A skip alone is not a lost task: the separately pinged session execution
-guard remains authoritative. Combine it with guard/session failures, pending
-age, and later successful handbacks. Heartbeats use nonblocking admission and
-exact-epoch row skipping; they must not wait behind their own task's financial
-marker transaction. Uncertain transaction replies retain existing no-replay and
-join/guard handback rules.
-
-This catalog entry is a source contract, not an observed zero-contention claim.
-Release requires every supported producer, target registration, account/grant
-writer, and worker generation to use the same keys and actual backend route.
-Old writers and unopted generic targets retain their former behavior. Verify
-complete financial/output custody, joined Run shutdown, wire SQL errors, actual
-transaction reruns/fallbacks, and full-work performance on the composed workload;
-lock-wait sampling or a quiet admission counter alone cannot certify exclusion.
-The direct maintenance pool must retain capacity beyond live execution guards
-for same-backend business owners; no pool or execution limit is raised here.
-
-
-### Legacy settlement execution without runtime index checks
-
-Payer execution, shard dispatch, missing-payer registration and the financial
-shard entry use their existing bounded ordinary SQL directly. Completed indexes
-are a deployment prerequisite. These entries no longer read the PostgreSQL
-catalog or a resource identity to decide index status, keep an index cache,
-refuse payer work after a 250ms check, or select a chronological fallback from
-that check. The ordinary 15-second financial budget, 5-second dispatcher budget
-with 2 seconds reserved for registration, SQL limits, ownership and settlement
-transactions remain in place. Initial payer tasks retain their 30-second
-collection window and earliest scheduling deadline.
-
-The retired `urnetwork_legacy_payer_index_readiness_total` counter is no longer
-emitted. Its absence in a new process is not a zero-error observation. Old
-serialized task results may contain `index_readiness`; the decoder ignores that
-field. A retained result with no `dispatch` still uses its original financial
-continuation in Post. New dispatcher results contain the normal dispatch result
-without manufactured readiness metadata.
-
-A deterministic catalog-query tripwire covers the actual payer entry, ordinary
-registration and discovery, the financial shard entry, and an empty payer.
-The real-payer and retained no-payer fixtures must complete through their normal
-financial owners, retain provider custody, and leave NULL financial payer
-metadata unchanged. Index schema qualification remains part of deployment and
-monitoring rather than a repeated settlement admission step.
-
-### Terminal execution error counters
-
-`urnetwork_taskworker_execution_errors_total` uses the existing execution
-terminal site and the same finite registered-task/attribution labels as
-`executions_total`. It counts each nonnil execution error once, including
-`drained` and `target_not_found`, before the result reaches the collector. Its
-sum therefore corresponds to all errored terminal outcomes, not only `failed`.
-No task id, arguments, raw error, SQLSTATE value or other dynamic cause becomes
-a label. Typed causes distinguish cancellation/deadline, the retained database
-context marker, fixed PostgreSQL lock/cancellation/serialization/deadlock/
-capacity/connection classes and other PostgreSQL errors. Differing typed leaves
-are `mixed`; malformed or incomplete bounded cause graphs are `unknown`.
-Other ordinary errors are `other`, including errors whose original cause was
-already converted to diagnostic text. Matching error text alone never supplies
-a typed cause, and a cancellation label does not identify its resource or stage.
-
-These counters are process-local execution observations. A business rollback
-still leaves its returned function error counted; an acknowledged financial
-commit followed by a later function error can also be counted. Task claim,
-completion transactions, Post retries and downstream accounting remain separate.
-The existing Info execution-error log is unconditional, while successful result
-logs require verbosity one. Collector delivery or a capped log tail can conceal
-those lines despite a terminal counter. The execution counter alone does not attribute
-an earlier failure rate or certify recovered payer throughput.
-
-
-### Finalization failure attempt counters
-
-`urnetwork_taskworker_finalization_errors_total{task,cause}` counts each distinct
-participating task once when its finalization invocation returns an error or
-panics. Single, batch, and cohort boundaries own the observation for both Run
-and finite EvalTasks. A cohort delegated to the batch owner is counted once.
-A failed shared transaction counts every participating member; if a known
-pre-commit rollback permits individual fallback, each individual call is a new
-attempt. Expected mixed-backend compatibility fallback occurs before a
-transaction and is excluded. Internal transaction retries that ultimately
-succeed emit no terminal finalization failure. A returned Post error that is
-successfully persisted as a durable retry also emits no finalization failure.
-
-Labels resolve only registered targets and aliases, with `unregistered` for
-unknown stored names. Causes reuse the bounded typed execution classifier;
-non-error panics use `non_error_panic`. No task ID, queue key, payer, argument,
-raw error or raw SQLSTATE is exported. A finalization deadline is not authority
-to label owner contention or a particular SQL phase.
-
-This is an attempt diagnostic, not a rollback or financial-failure counter.
-Unknown commit replies count as observed handback failures while their database
-outcomes remain unknown to the caller; metric instrumentation never replays
-work. Business success may precede a failed handback. Acknowledged lifecycle
-counters keep their existing transaction-bound rules and are not decremented.
-Function and finalization error populations overlap and must not be summed.
-The dashboard shows both separately at the top, by task and typed finalization
-cause. `finalizations_total` contains only acknowledged succeeded, rescheduled,
-and post_rescheduled outcomes, not failed handbacks or external Post errors.
-
-False-positive qualifier: a failed batch followed by successful individual
-fallback still records the failed attempt, and a lost reply can follow a real
-commit. Neither proves a failed settlement. False-negative qualifiers: old
-builds, missing scrapes, process exit before scrape, incomplete fleet coverage,
-and a stuck finalization that has not returned can conceal failure observations.
-Zero or absent counter rates and a ready worker are not proof of closure progress.
-
-### Finalization admission boundary counter
-
-`urnetwork_taskworker_finalization_admission_errors_total{task,stage,cause}`
-is the admission-only subset of failed finalization member attempts. It keeps
-registered target names and the existing bounded typed cause classifier. Stages
-are `precheck`, `probe`, `cleanup`, `acknowledged_busy_wait`, or `unknown`.
-`probe` includes the ownership Query, row decoding and final reply validation.
-`cleanup` means releasing acknowledged partial references before waiting.
-`acknowledged_busy_wait` is entered only after a complete known-busy reply and
-successful cleanup; it does not prove one key was continuously held. No key,
-backend identity or SQL text is exported, and known-busy TryOwnedTx false results
-are ordinary returns, not failed finalization attempts.
-
-A failed probe or cleanup can latch its original error on the retained session.
-A later finalization then fails during `preparation`, before another probe, and
-is excluded from this admission-only counter. A latched raw deadline can retain
-cause `deadline`; a generic uncertain-session marker has cause `other`. Existing
-phase/cause rates cannot join those separate attempts or identify their original
-owner. Use rate before summing across processes; absent or mixed-version series
-do not prove zero contention. Observation adds no SQL or change to ownership,
-transaction retry, admission timeout, minRunAt, or financial commit authority.
-
-### Task submission, completion and RunOnce conflict counters
-
-The Taskworker dashboard starts with `urnetwork_task_submitted_total`,
-`urnetwork_task_finished_total`, and `urnetwork_task_balked_total` time series.
-These three process-local, label-free counters use acknowledged transaction
-commit replies, not queue aggregate queries. Rate each process before summing
-all scraped producer services in the selected environment; dashboard worker
-host/block filters do not restrict this lifecycle row. Missing publishers remain
-no-data, and observed series do not prove complete fleet coverage.
-
-Submitted counts newly inserted pending rows, including continuations, durable
-post-retry tasks and materialized RunOnce successors. Finished counts the first
-pending-to-finished move, including completions whose optional post is retried.
-Function errors that merely reschedule the same row are neither event. Balked
-counts a submission that conflicts with an existing RunOnce key, including
-accepted metadata/wake coalescing and committed IfAbsent refusals. A conflict
-during active execution can still cause a later successor, counted as submitted
-when inserted. An internal wake that merges into a post-created successor is
-another coalesced submission. This is not an execution failure or lost-work rate.
-
-Single and batched producers/finalizers register events with their exact outer
-transaction. Failed required batches, body rollback and retried attempts do not
-publish; an unknown commit reply remains an observation gap. Optional posts run
-after publication. Counters reset with process lifetime and are not crash-durable
-history; no IDs, task names, args or private result text become labels.
-
-
-### 26 Current Proxy OTHER-stage occupancy
-
-Probe: `contract-stage-inflight`
-
-Source: `urnetwork_contract_creation_stage_inflight{job="proxy",stage="other",ingress="internal"|"http"}` and `urnetwork_contract_creation_stage_timing_enabled=1`, joined to the same current process start and original scrape timestamps. This is current synchronous exclusive stage occupancy, including unfinished calls; it does not depend on completed-call counters. Begin enters OTHER, nested stage entry moves one owner, and completion/cancellation/panic finalization releases it. Async work without the timing owner is outside this signal. §2.30 remains returned-stage means and §25.1 returned outcomes; neither replaces this current gauge.
-
-Policy: WARN `contract-stage-inflight-high` when internal+HTTP OTHER owners are strictly greater than **1000 calls per qualified Proxy process**, at **two consecutive fresh, distinct source-clock observations of that same process generation**. No PAGE band or escalation. This is Root's operational monitor-policy selection from the postmortem's authored 1000/process benchmark and rollout reference, not a claim of an already user-approved alert threshold. Calibration remains pending. `ContractStageInflightSettings.WarnCalls` is a whole positive call count; zero selects 1000, not disabled. `Sustain` is a source-observation count; zero selects 2 and values below 2 are invalid. Custom bands retain all source/coverage/recovery requirements.
-
-The nominal signal cadence is one minute; the production global minimum of **15 minutes** still applies. Two observations are not two minutes or continuous persistence, and cannot promise detection within the reported 300-second cancellation lag. Source-clock maturity is enforced by the owning reducer; a mature alert has generic gate Sustain=1 so the generic tick gate does not add a second two-run hold. A fresh new generation starts over. Missing/partial/stale/duplicate/reset/repeated clocks and ambiguous generation selection are UNKNOWN; they cannot mature or clear an incident. Repeated clocks break the high streak.
-
-The bounded one-vector query returns start, capability, both exact ingress cells and their original sample timestamps without aggregation across processes. All four timestamps must agree, be fresh within 90 seconds (future skew at most 30 seconds), and follow the process start; both counts must be exact finite nonnegative integers. Both ingress cells are exported even at zero. Expected active host/block slots come from the configured Proxy inventory; absent or mismatched scope is UNKNOWN. Every observed candidate is considered before newest-generation selection; equal newest starts or missing starts are UNKNOWN. Freshness does not independently prove that a process is still alive or inventory is complete.
-
-The query uses the existing byte-bounded Mimir gateway adapter: one vector, maximum 4 MiB, at most 4096 series, curl max-time 20 seconds and the existing signal/global owner budgets. No pool, producer, storage, application timeout, production probe floor or concurrency limit changes. Arbitrary response errors/labels and private process nonces are not rendered. Targets use inventory-owned slots. `contract-stage-inflight-unobservable` is visibility and prevents absence credit; positive complete sibling processes remain visible beside a gap. A first high sample silently holds the original class rather than granting absence. Fresh below-band complete scope permits the normal notifier complete-run recovery hold; replacement or unknown evidence cannot certify recovery.
-
-False positives: legitimate high turnover, uninstrumented synchronous work or a transient occupancy burst can exceed the band; two sampled observations do not establish an individual hung call. False negatives: per-process counts below the band can sum to a large fleet population; work in other instrumented stages, deferred async compensation or missing publishers is not measured as OTHER. Low OTHER does not prove compensation queues drained, healthy Redis/PG, low CPU or customer recovery. Correlate the same process generation and bounded owner/stage evidence before any repair. Do not raise pools or restart based on this gauge.
-
-Synthetic controls cover public constructor → bounded vector → source-clock reducer → actual cadence gate/in-memory notifier; strict count threshold and ingress sum; no completed calls; repeated/stale/missing/invalid source cells; equal/newer generation ambiguity; cancellation with no baseline commit; independent positive siblings; default/custom/invalid policy; fixed private-label omission; and unknown/replacement versus complete below-band recovery. No Main or network execution is required for those controls.
-
-## 32. Compute — DESIGN-COMPUTE §14.7's metrics and pages
-
-CSRV-M12-06 (DESIGN-COMPUTE §14.7, §14.10; owner decision 143). The compute
-broker (`computeservice` in `server/cli/compute`), taskworker's compute jobs
-(`sidecar/work`) and `searchsigner` publish the metrics below, every label an
-opaque id or a closed set (a provider's catalog id, a model's, a state, an
-outcome class, an alarm's kind), none a network, member, sidecar, agent or
-request (I-13; compute-11's counts carry none). monitor.yml's compute block
-names the families this monitor reads:
-
-```yaml
-compute:
-  families: [ledger, providers, policy, search, enclaves]
-```
-
-Without the block every family reports itself configured off, which raises no
-incident, so nothing pages before its service ships; a block naming a family
-twice or one §32 does not know reports each blind. Each family is one bounded
-loopback Mimir query a minute through a services host. An enabled family whose
-liveness series is not current reads its `compute-<family>-unobservable`
-visibility class, which holds its pages open, and a rule whose own series is
-absent reads unobservable too. A job's alarm, which `sidecar/work` cannot raise
-through the pager, reaches its page as `urnetwork_compute_alarms_total{kind}`,
-which the family reads over its alarm window (10 min). Every line below is a
-field of `ComputeMonitorSettings`, §14.7's figure its default. Each page's
-first action is the compute runbook's (xops' `COMPUTE-OPERATIONS.md`, the
-pages), on the two-person out-of-hours rota at any hour, the realized margin's
-in business hours.
-
-The metrics:
-
-- `urnetwork_compute_provider_calls_total{provider,model,outcome}` and
-  `urnetwork_compute_call_seconds{provider,model}`: calls, latency and outcome
-  (`ok`, `provider_error`, `timeout`, `refused`, `tee_unverified`).
-- `urnetwork_compute_attestations_total{provider,result}` and
-  `urnetwork_compute_attestation_failures_total{provider,reason}`.
-- `urnetwork_compute_holds`, `urnetwork_compute_settlement_lag_seconds` (the
-  oldest settled operation row not yet booked).
-- `urnetwork_compute_accounts{state}` by §9.9's state;
-  `urnetwork_compute_auto_renew_total{result}`;
-  `urnetwork_compute_promo_redemptions_total{result,code}`, by refusal code,
-  never the promotion code itself.
-- `urnetwork_compute_provider_balance_days{provider}`;
-  `urnetwork_compute_gamma_ops_total{kind}` (deposit, mint, spend).
-- `urnetwork_compute_enclaves{state}`.
-- `urnetwork_compute_disputes_total{provider}` and
-  `urnetwork_compute_dispute_networks{provider}`, how many networks disputed a
-  provider's calls today, a count and never which.
-- `urnetwork_compute_search_authorizations_total{outcome}` (authorized,
-  settled, lapsed) and `urnetwork_compute_search_outcomes_total{class}` (`ok`,
-  `provider_error`, `timeout`, `refused`), across all networks.
-- `urnetwork_compute_ops{state}` and `urnetwork_compute_op_oldest_seconds{state}`
-  (open, settled, applied).
-- `urnetwork_compute_projection_rebuilds_total{cause}` and
-  `urnetwork_compute_projection_rebuild_seconds{cause}`.
-- `urnetwork_compute_direct_absorbed_nano_usd_total{provider}`.
-- `urnetwork_compute_search_unattributed_nano_usd`,
-  `urnetwork_compute_search_settled_nano_usd` and
-  `urnetwork_compute_search_day_unbalanced`: the day's value, and 1 where the
-  day before does not balance.
-- `urnetwork_compute_signer_unsettled_nano_usd` and
-  `urnetwork_compute_signer_max_unsettled_nano_usd`;
-  `urnetwork_compute_search_float_days`;
-  `urnetwork_compute_search_screen_age_seconds`.
-- `urnetwork_compute_policy_expiry_seconds` and
-  `urnetwork_compute_ticket_horizon_seconds`, the seconds left to each.
-- `urnetwork_compute_reconcile_gap_ratio{provider}`,
-  `urnetwork_compute_canary_gap_ratio{provider}`,
-  `urnetwork_compute_margin_ratio{provider}` and
-  `urnetwork_compute_direct_worst_case_nano_usd{provider}`.
-- `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
-  `gamma_unknown_spend`, `search_payer_transfer`, `search_nonce_unknown`,
-  `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
-
-The broker's own route metrics (`urnetwork_compute_requests_total`,
-`urnetwork_compute_refusals_total`, `urnetwork_compute_request_seconds`) and
-its block's `urnetwork_compute_http_requests_total` feed §30's SLO and failure
-signals once monitor.yml's sidecar_services names `compute`; `searchsigner`'s
-row waits for its route metrics.
-
-### 32.1 Compute ledger
-
-Probe: `compute-ledger`
-
-Liveness: `urnetwork_compute_settlement_lag_seconds`.
-
-Classes:
-
-- `compute-settlement-lag` **PAGE**, sustained 2 runs: settlement lag over 60 s.
-- `compute-op-stale` **PAGE**: an operation row open past 24 hours, or settled
-  and unbooked past 60 s.
-- `compute-rollup-mismatch` **PAGE**: `compute_rollup_day`'s alarm
-  (`rollup_day`, `rollup_total`) within the alarm window.
-- `compute-direct-absorbed-high` **PAGE**: absorbed direct-call charges above
-  $50 in a day across networks.
-- `compute-ledger-unobservable` (visibility).
-
-### 32.2 Compute providers
-
-Probe: `compute-providers`
-
-Liveness: `urnetwork_compute_provider_calls_total`. Each provider is its own
-target, by its catalog id.
-
-Classes:
-
-- `compute-provider-failing` **PAGE**: a provider failing every call for 5
-  minutes.
-- `compute-attestation-failures` **PAGE**: attestation failures above 5% of a
-  provider's attestations for 10 minutes.
-- `compute-provider-balance-low` **PAGE**: a provider balance under a day.
-- `compute-gamma-unknown-spend` **PAGE**: `compute_gamma_watch`'s alarm.
-- `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
-- `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
-  0.5% of a provider's requests in a day.
-- `compute-canary-gap` **PAGE**: a canary gap over 2%.
-- `compute-margin-low` **PAGE**, business hours: a provider's realized margin
-  under 5% for a week.
-- `compute-direct-worst-case-rise` **PAGE**: a direct provider's costliest
-  worst case above its value an hour before.
-- `compute-providers-unobservable` (visibility).
-
-### 32.3 Compute policy
-
-Probe: `compute-policy`
-
-Liveness: `urnetwork_compute_policy_expiry_seconds`.
-
-Classes:
-
-- `compute-policy-expiring` **PAGE**: the policy within 14 days of `not_after`.
-- `compute-ticket-horizon` **PAGE**: the newest signed ticket within 7 days of
-  its horizon.
-- `compute-policy-unobservable` (visibility).
-
-### 32.4 Compute web search
-
-Probe: `compute-search`
-
-Liveness: `urnetwork_compute_search_authorizations_total`. From M13; no
-finding names a network.
-
-Classes:
-
-- `compute-search-lapses` **PAGE**: lapsed authorizations above 5% for 10
-  minutes.
-- `compute-search-float-low` **PAGE**: the payer float under one day of
-  searches.
-- `compute-search-failure-rate` **PAGE**: the search provider's failure rate
-  above 5% in an hour of at least 100 searches.
-- `compute-search-payer-transfer`, `compute-search-nonce-unknown`,
-  `compute-search-sanctions-record`, `compute-search-base-disagree`,
-  `compute-search-row-retained` **PAGE**: each its alarm within the window.
-- `compute-search-screen-stale` **PAGE**: the screen's lists unfetched for 24
-  hours.
-- `compute-search-unattributed` **PAGE**: a day's unattributed value above $10
-  or 1% of its settled value, or a day that does not balance.
-- `compute-search-unsettled-high` **PAGE**: the signer's value not yet final
-  past 80% of `max_unsettled`.
-- `compute-search-unobservable` (visibility).
-
-### 32.5 Compute enclaves
-
-Probe: `compute-enclaves`
-
-Liveness: `urnetwork_compute_enclaves`. §14.7 names no enclave page, so the
-family reports only whether the orchestrator publishes its states.
-
-Classes:
-
-- `compute-enclaves-unobservable` (visibility).
 ## 28. Extender health — release to clients, supply and the gossip mesh
 
 On 2026-11-11 the owner asked for extender health signals: "We especially
@@ -52318,3 +51260,1062 @@ ACTION:
 sum by (host, block) (increase(urnetwork_extender_webrtc_relay_offers_total{env="main",outcome="busy"}[1h]))
   / sum by (host, block) (increase(urnetwork_extender_webrtc_relay_offers_total{env="main"}[1h]))
 ```
+
+## 29. Sidecar storage — §19.6's file clusters, §11.13's write budget, D-OPS-18's dump
+
+EVSB-M3-01 (R-OPS-11, R-OPS-12, D-OPS-8, D-OPS-9, D-OPS-14, D-OPS-18, D-OPS-19,
+D-TRUST-7, FS-50, X13). monitor.yml's `file_clusters: {enabled: true}` block
+turns on §29.1-§29.5 and §29.7, and `sidecar_dump: {enabled: true}` turns on §29.6;
+without its block a signal reports itself configured off, which raises no
+incident (today's production has no file cluster). The clusters come from
+vault's `file-clusters-monitor.yml`, whose MinIO user holds admin reads alone
+(OPS-M2-04); a block whose vault file does not load reports the signals blind.
+The other inputs are one bounded loopback Mimir query per run through a
+services host. No series, finding or page names a network or repo: clusters,
+sets, hosts, devices and processes only. The page classes reach §19.8's rota
+at any hour from M3 through the pager (alert_pager.go). §19.8's business-hours
+pages (QD-754) are raised at page severity too, so Slack carries each at once,
+and the pager holds one until the business calendar opens, abuse.yml's
+`business_hours` (Monday to Friday 09:00 to 18:00 UTC by default), then pages
+the rota; one whose incident clears first is dropped and pages nobody.
+
+This monitor publishes these series, pushed with the process's registry under
+warp: `urnetwork_filecluster_set_state{cluster,set,state}` (§29.1), state one
+of `protected`, `degraded`, `at_risk` or `unknown`, 1 under the set's state and
+0 under the others; `urnetwork_filecluster_mrf_depth{cluster,set}`,
+`urnetwork_filecluster_mrf_dropped_total{cluster,set}` and
+`urnetwork_filecluster_unclean_starts_total{cluster,set}` (§29.1), each set's
+partial-write queue summed over its cluster's hosts;
+`urnetwork_filecluster_drive_rating_days{cluster}` (§29.4); and
+`urnetwork_filecluster_exhaustion_days{cluster,resource}` (§29.7).
+
+The minio fork's own series reach Mimir through a scrape of each cluster's
+node metrics on every storage host (xops's playbook-file-clusters.yml), which
+labels them `job="file_cluster_minio"` and `cluster="<cluster id>"`; MinIO
+labels each with its host, `server="<host:port>"`, the name the cluster's admin
+info lists the host under. §29.1 and §29.3 read them there.
+
+### 29.1 File-cluster protection states
+
+Probe: `filecluster-state`
+
+Every 30 s, each cluster's admin info and one Mimir query, by §19.6's table:
+protected (every drive online, no heal pending); degraded (a drive or host
+offline, a drive rebuilding, MinIO's partial-write queue above zero or entries
+it lost, or an outage no full heal has followed); at_risk (degraded and a
+further drive or host failing, or a host offline past the 4 h RTO). A rebuild
+alone stays degraded. A set leaves degraded on a full heal that began after its
+last failure, or, when nothing was offline, on the queue draining with nothing
+lost (g0-recheck-1-s11-degraded-write-debt); it leaves at_risk once repaired
+and such a full heal ends.
+
+The heal inputs are the minio fork's
+(evsb-m3-01-file-cluster-signal-sources), per host, pool and set:
+`urnetwork_filecluster_host_mrf_depth` (partial writes queued or healing),
+`urnetwork_filecluster_host_mrf_dropped_total` (entries the queue lost: never
+queued, or taken off without a heal that left every drive of the set holding
+the object), `urnetwork_filecluster_host_unclean_starts_total` (starts after a
+process that did not save its queue) and
+`urnetwork_filecluster_host_mrf_last_loss_seconds` (the set's last loss on
+that host); and per cluster `urnetwork_filecluster_full_heal_start_seconds`
+and `urnetwork_filecluster_full_heal_end_seconds`, the last full heal: `mc
+admin heal --recursive` of the whole cluster, or of its one bucket, that ran to
+its end and left every item on every drive of its set. A heal that ran with a
+drive offline is not recorded, so its end ends nothing.
+
+A set's heal debt is known only while every host its cluster's admin info
+lists shows all four queue series fresh and some host shows the full heal.
+Its depth is the hosts' sum, and it has lost entries while any host's last
+loss is at or after the last full heal's start. Otherwise the debt reads
+unknown, never zero: the set does not read protected, with every drive online
+it reads `unknown` and reports `filecluster-state-unobservable`, a set that
+was degraded or at_risk stays so, and its queue series are not published. A
+new cluster's first writes can miss a host still starting, so it can begin
+with lost entries, which one full heal clears. Memory is the process's: a
+host already offline when the watcher starts is dated from its first sight,
+and a watcher restarted after an outage it saw reads the set by its queue
+alone.
+
+Classes:
+
+- `filecluster-set-at-risk` **PAGE**, sustained 2 runs: §19.10's cold spare
+  within 1 h of the page, restored within 4 h.
+- `filecluster-set-degraded` **WARN**, sustained 2 runs.
+- `filecluster-heal-debt-lost` **WARN**: the queue lost entries with every
+  drive online; start one full heal (`mc admin heal --recursive <alias>`).
+- `filecluster-state-unobservable` (visibility): admin info did not read, or
+  a set's heal debt is unknown: Mimir did not read, a host shows no queue, or
+  no host shows the cluster's full heal.
+
+### 29.2 File-cluster write quorum and pools
+
+Probe: `filecluster-writes`
+
+Every 30 s, each cluster's admin info. A set with fewer drives online than its
+write quorum (N/2 + 1 of N: 5 of 8, 9 of 16), or a cluster showing other than
+one pool, which server.FileCluster refuses every write on, refuses writes.
+While the first metadata cluster refuses writes, every cluster's stop
+(§19.10), and its page says so.
+
+Classes:
+
+- `filecluster-refusing-writes` **PAGE**, sustained 2 runs.
+- `filecluster-multi-pool` **WARN**: more than one pool (owner decision 145,
+  FS-63).
+- `filecluster-writes-unobservable` (visibility): admin info did not read.
+
+### 29.3 File-cluster held keys and clocks
+
+Probe: `filecluster-settle`
+
+Every 30 s, from Mimir: each MinIO host's
+`urnetwork_filecluster_held_key_oldest_seconds` (the fork's node metrics,
+EVSB-M2-18), and every clock §19.6 bounds: each evs, gkm and taskworker
+process's `urnetwork_clock_offset_seconds` (+Inf while unknown), each Redis
+host's (`role="redis"`, -1 while unknown) and each MinIO host's
+`urnetwork_filecluster_clock_offset_seconds` beside
+`urnetwork_filecluster_clock_known`. The MinIO series are read as xops's scrape
+of each cluster's node metrics labels them, `job="file_cluster_minio"` and
+`cluster="<cluster id>"`. No evs, gkm or taskworker host constructs its clock
+check yet, so until one does this signal reports the process clocks blind.
+
+Classes:
+
+- `filecluster-key-held` **PAGE**: a key held past 1 min by a write that cannot
+  settle; §19.10's held-key row.
+- `filecluster-clock-offset` **WARN**, sustained 2 runs: a clock past 25 ms or
+  unknown.
+- `filecluster-settle-unobservable` (visibility): Mimir did not read, a
+  cluster has no MinIO settle series, or no process exports its clock.
+
+### 29.4 File-cluster drive writes and wear
+
+Probe: `filecluster-wear`
+
+Every 5 min, from Mimir: the busiest drive's
+`urnetwork_filecluster_drive_dwpd{cluster,window}` (the budget loop's), and
+each NVMe drive's hourly SMART log (`urnetwork_filecluster_smart_*`, xops's
+smart-textfile.sh). The SMART log rides the storage host's shared Fluent Bit,
+whose one `node_exporter_metrics` input reads it as a textfile and labels
+every series it ships `job="node"` (xops's files/fluent-bit/fluent-bit.conf;
+owner decisions 509 and 579), so the SMART series are read under `job="node"`
+beside the host's other node series. A drive joins its cluster where its
+filesystem's mountpoint (`node_filesystem_size_bytes`, a node series of the
+same `host`) is a drive path admin info lists for the cluster.
+`urnetwork_filecluster_drive_rating_days` is the days until the cluster's
+first drive's percentage used reaches 100 at its 30-day rate, +Inf while none
+wears; a drive without a reading 30 days old
+is not rated yet. P0's forgiven excess over the same 30 days is shown in
+drive-writes against the ~420 five years at the refill leave under the rating:
+`sum by (cluster) (increase(urnetwork_evs_budget_p0_forgiven_bytes_total[30d])) / 1.92e12`.
+
+Classes:
+
+- `filecluster-drive-dwpd-day` **WARN**: the busiest drive's last 24 h past
+  0.8 DWPD.
+- `filecluster-drive-dwpd-week` **WARN**: its 7-day mean over 0.5 DWPD.
+- `filecluster-drive-dwpd-business` **PAGE** in business hours (§19.8's
+  business row): its 7-day mean over 0.75 DWPD.
+- `filecluster-drive-media-errors` **WARN**: SMART counts media errors.
+- `filecluster-drive-spare-low` **WARN**: available spare under 10%.
+- `filecluster-drive-rating-short` **PAGE** in business hours (§19.8's
+  business row): at its 30-day rate the drive's whole rated endurance lasts
+  under five years of service.
+- `filecluster-wear-unobservable` (visibility): Mimir or admin info did not
+  read, a metadata cluster's loop publishes no drive writes, or its SMART log
+  under `job="node"` is missing: on the cluster when none of its drives has a
+  reading now (a reading 30 days old alone is no log), and on the drive
+  (`<host>/<device>`) when its filesystem joins it to a cluster whose other
+  drives report and it lacks its percentage used, available spare or media
+  errors. A drive whose SMART log cannot be found reads as missing, never as
+  healthy (§19.6's wear row), so its open alerts stay open.
+
+### 29.5 Write budget, P0 and HDD admission
+
+Probe: `write-budget`
+
+Each minute, from Mimir, per cluster: `urnetwork_evs_budget_p0_refill_ratio`,
+`urnetwork_evs_budget_bucket_bytes`, `urnetwork_evs_budget_shed_total`,
+`urnetwork_evs_hdd_admission_refused_total` and the segment upload route's
+`urnetwork_evs_requests_total`. P0 is never paced or refused (owner decision
+186); its page asks for capacity, placement and the networks (§19.10's P0
+row). The bucket's depth is the budget's own default, 1 h of the 0.768 DWPD
+refill of a 1.92 TB drive. P0's warn line is half the refill until D-TEST-11's
+nvme run measures its hourly share.
+
+Classes:
+
+- `write-budget-p0-past-refill` **PAGE**, sustained 2 runs: P0's bytes over
+  the last hour above that hour's refill.
+- `write-budget-p0-warn-line` **WARN**: P0 past its warn line for an hour.
+- `write-budget-bucket-empty` **WARN**: the bucket at zero for 5 minutes, P0's
+  excess forgiven.
+- `write-budget-bucket-low` **WARN**: the bucket under 25% of its depth.
+- `write-budget-shedding` **WARN**: P1 work refused as the heaviest network's.
+- `write-budget-hdd-refusals` **WARN**: HDD admission refused more than 0.1%
+  of the day's uploads.
+- `write-budget-unobservable` (visibility): Mimir did not read, or a metadata
+  cluster's loop publishes no bucket or ratio.
+
+### 29.6 Sidecar table dump and its off-site copy
+
+Probe: `sidecar-dump`
+
+Every 5 min, from Mimir: edge-6's `urnetwork_backup_onsite_*{archive="pg-sidecar"}`
+(bringyour-pg-sidecar-dump.sh through db-archive.py) and planetoid's
+`urnetwork_backup_archive_integrity_checked_timestamp_seconds{archive="pg-sidecar"}`,
+the newest generation it checked against the sha256 published beside it. A
+generation's age is the time its name carries.
+
+Classes:
+
+- `sidecar-dump-run-failed` **WARN**: the last run ended skipped, aborted,
+  refused, failed or interrupted, or none ended in 25 h; each costs a day of
+  RPO.
+- `sidecar-dump-offsite-stale` **WARN**: the newest verified off-site
+  generation is older than 26 h, or the newest checked did not verify.
+- `sidecar-dump-unobservable` (visibility): Mimir did not read, or either
+  side publishes nothing.
+
+### 29.7 File-cluster cohorts and their exhaustion
+
+Probe: `filecluster-cohort`
+
+EVSB-M3-02 (§19.9's cohorts, first and triggers rows, D-OPS-17, D-OPS-22,
+owner decisions 136 and 145, FS-119). A metadata cluster's repos keep growing
+after `place_new` moves on, and a placed repo never moves, so each cluster is
+projected from its own slopes and the estate's free space moves nothing. Every
+30 min, per metadata cluster: raw space and inodes now from admin info (the
+line evs's 507 CLUSTER_FULL reads, through the budget loop's `at_limit`), their
+30-day slopes from each listed drive's `node_filesystem_avail_bytes` and
+`node_filesystem_files_free` now and 30 days back, and the busiest drive's
+`urnetwork_filecluster_drive_dwpd{window="7d"}` now and 30 days back; the first
+cluster's control plane apart, `urnetwork_filecluster_control_plane_bytes`
+(the nightly start's count of place/, proj/, projrows/, rev/, hold/ and the
+per-sidecar gkm/ objects), with its slope. Per segment cluster:
+`urnetwork_filecluster_hdd_drive_ops` and its 30-day trend against half of
+`urnetwork_filecluster_hdd_capacity`. Copy load has no series yet and is not
+projected; each finding says so.
+
+This publishes `urnetwork_filecluster_exhaustion_days{cluster,resource}`
+(resource `raw`, `inodes`, `wear`, `hdd_ops`): the days until the resource
+reaches its line at its 30-day slope, 0 at or past it, +Inf while it does not
+grow, and no series without a reading 30 days old. Lead times are 26 weeks
+until §23.7 sets them (g0-recheck-0-hdd-trigger #3).
+
+Classes:
+
+- `filecluster-cohort-limit` **PAGE** in business hours (§19.8's business
+  row): the cluster stands at 80% raw or 70% inodes, and evs refuses its repos'
+  payload 507 CLUSTER_FULL.
+- `filecluster-cohort-exhaustion` **PAGE** in business hours (§19.8's business
+  row): the cluster's earliest exhaustion (80% raw, 70% inodes, a 0.75 DWPD 7-day mean)
+  falls inside the move tool's lead time; the finding names the estate's
+  earliest.
+- `filecluster-cohort-trigger` **WARN**: D-OPS-17's 50% raw or 40% inodes
+  reached, or any of its marks projected inside the next metadata cluster's
+  lead time (the 0.5 DWPD mark reached is §29.4's `filecluster-drive-dwpd-week`).
+- `filecluster-hdd-trigger` **PAGE** in business hours (§19.8's business
+  row): a segment cluster's projected drive operations reach half its measured
+  capacity inside the segment placement's lead time.
+- `filecluster-cohort-unobservable` (visibility): Mimir or admin info did not
+  read, no filesystem of a cluster's drives reached Mimir, or a cluster's
+  budget loop publishes no drive writes.
+
+
+### 29.8 evs format 2's purge and drop jobs
+
+Probe: `evs-format2`
+
+EVS2-M10-34 (§19.8's versionless and drop history rows, §19.10's drop rows,
+D-OPS-9, D-PHASE-10; QD-635, QD-855). Every 5 min, one Mimir query of the
+series format 2's purge, sweep and drop jobs push, summed across processes,
+none with a network or repo label, in these partitions:
+
+- `sweep_deleted` and `sweep_all`: evacuation's sweep DELETEs over the last
+  day, `urnetwork_evs_versionless_sweep_deletes_total{pass="evacuation",result}`,
+  the deleted ones and all. The sweep labels each DELETE with the pass that
+  judged it, `evacuation`, `hold_end` or `turn_on`; a hold's end and the turn-on
+  delete what a hold or observe mode kept on purpose, so only evacuation's count
+  toward the share.
+- `drop_refused`, `drop_entered` and `drop_left`: drop jobs' moves between
+  states over 7 days, `urnetwork_evs_drop_jobs{state}`.
+- `drop_scanned` and `drop_deleted`: the jobs' scan and delete progress over the
+  last hour, `urnetwork_evs_drop_scan_bytes_total` and
+  `urnetwork_evs_drop_deletes_total`.
+- `observed`: what observe mode kept over the last 14 days,
+  `urnetwork_evs_versionless_observed_total`, candidate ids the committing
+  processes' purge and the sweep each count as they keep them under
+  `format2.purge: observe` (a marked list counts one). It rises only while
+  observe keeps content.
+- `turn_on`: the turn-on pass's DELETEs over the same 14 days,
+  `urnetwork_evs_versionless_sweep_deletes_total{pass="turn_on"}`, either
+  result, since a rerun finds what an earlier one deleted absent.
+
+The other partitions take `increase()` over their window. `observed` and
+`turn_on` are counted per process series instead: each process pushes its own
+(its `instance` label), which never resets, so its count in the window is its
+largest value there less its value at the window's start, or less zero for a
+series born inside it. `increase()` reads a series born at its total as flat,
+and a turn-on pass short enough for one 15 s push to carry whole is one, so it
+would read as never run.
+
+A series no process has counted reads as zero, which is every series before
+format 2 runs. It runs under monitor.yml's `file_clusters` block, as §29.1 does.
+
+The turn-on row also reads `config/<env>/sidecar.yml` through server's loader,
+as every service and `sidecarctl evs purge-turn-on` read it: purge counts as on
+while `format2` is enabled with `purge: on`, the state the command needs to
+schedule the pass. How long it has read on is this watcher's memory, dated from
+its first read of on and forgotten at a read of off, so a restarted watcher
+warns up to a day late; a read that fails leaves the memory and is blind for the
+row. The turn-on pass's DELETEs are counted over the same 14 days as observe's
+keeps, not over the last day alone, so the row stays quiet after a pass that
+ran: observe stops keeping once purge reads on, and its keeps leave the window
+no later than the pass's DELETEs. Purge set back to observe and on again within
+14 days of a pass reads that pass as the turn-on until it leaves the window, so
+a second turn-on forgotten then warns late.
+
+§19.8 exempts a stalled job whose cluster is past 50% of capacity or whose
+candidates are young, and no series shows either yet, so a job waiting on one
+by design may warn; its finding says so.
+
+Classes:
+
+- `evs-drop-refused` **PAGE**: a drop job ended refused {verify} or {mismatch},
+  storage integrity, in the last 7 days; §19.10's drop rows.
+- `evs-sweep-deleted-share` **WARN**, sustained 2 runs: evacuation's sweep
+  `deleted` share of its DELETEs past 1% in a day.
+- `evs-drop-stalled` **WARN**, sustained 2 runs: more drops moved into executing
+  than out of it over 7 days, with no scan or delete progress in an hour.
+- `evs-purge-turn-on-missing` **WARN**, sustained 2 runs: §19.8's fourth
+  format-2 row (owner decision 206, QD-855). `format2.purge` has read on in the
+  env's sidecar.yml for a day, `observed` is above zero and `turn_on` is zero:
+  `sidecarctl evs purge-turn-on <env>` was not run, or its pass did no work (a
+  host still reading observe keeps everything; a pass whose every candidate a
+  hold keeps or the newest version names counts nothing). Run the command (xops
+  FILE-CLUSTERS.md's format 2 rollout, step 2); the pass is idempotent, and what
+  observe kept costs storage, never content. The warn clears once a turn-on
+  DELETE counts, or 14 days after observe's last keep.
+- `evs-format2-unobservable` (visibility): Mimir did not read, or the env's
+  sidecar.yml did not.
+
+## 30. Sidecar services — §19.8's SLOs, failures and the primary
+
+OPS-M3-02 (R-OPS-7, D-OPS-8, D-OPS-9, FS-50, owner decision 143). monitor.yml's
+`sidecar_services: {services: [evs, gkm]}` block names the services whose
+§19.8 SLO rows (`slo_table.go`) and failure warns this monitor reads, each row
+joining as its service does; without the block §30.1 and §30.2 report
+themselves configured off, which raises no incident, and with a service the
+table has no row for they report themselves blind. Their inputs are one
+bounded loopback Mimir query per run through a services host, every query
+summing its labels away, so no series, finding or page names a network, repo,
+client or route (D-OPS-8). The page classes reach §19.8's rota at any hour from
+M3 through the pager (alert_pager.go).
+
+`monitor check-burn --service=<svc>` reads §30.1's state for one service now
+and exits 0 clear, 1 burning (either line crossed) or unknown (an objective
+unobservable, a service not joined, or no settings); build/all's
+`warp_rollout_gate` runs it before every rollout wave, and an operator
+overrides a stop by naming the service in `ROLLOUT_STOP_OVERRIDE`
+(plan-OPS-small-readings #11). For `dns`, and for `connect`, whose blocks run
+dnsedge (owner decision 808), it also runs §33.1's canary once; connect has no
+row here, so the canary is its whole check. An unreachable authority, invalid
+signature or divergent serial stops the rollout (Q-OPS-5). While a release
+holds the zone (`DNSEDGE_ROLLOUT=1`), every connect wave after the first and
+every NS edge's signer waits on `DNS_ROLLOUT_CHECK`, set to `monitor check-burn`
+with a `--status-url=<private /status URL>` for each connect block behind the
+NS addresses (owner decision 810). The build supplies `--service=connect
+--expected-version=<WARP_VERSION>`. The command reads every listed block's
+status first: each must read ready as connect, and one at least at the requested
+version. It then asks every configured nameserver address over TCP and UDP for a
+fresh random child of `canary.<root>` before and after the canary. Each signed
+denial carries the SOA, and the serials must agree. An interface splits its
+sources across its connect blocks, so some listed block must confirm each
+exchange's serial and exact signed denial from its process-local cache, on the
+private management route or tunnel. After the canary, some listed block must
+also confirm the signed, fresh canary TXT received over each public socket. Only
+then does it print `connect serving <version> tcp+udp dns-canary clear`. A block
+not listed, one not ready, a previous monitor without this receipt, or any
+missing proof holds the step.
+
+### 30.1 Sidecar SLO budget burn
+
+Probe: `slo-burn`
+
+Each minute, from Mimir, for each objective of each listed service's row: its
+events over 30 days, its bad events over the last hour and 6 h, whether its
+series is current, and whether it reaches back 30 days. An availability
+objective counts HTTP responses and 5xx errors. Latency objectives count
+observations over the threshold with a histogram bucket or a timed outcome.
+The budget is the observed event count multiplied by one minus the target.
+Each objective requires a current source, a source a full 30 days ago and
+observations in every intervening daily window. An absent outcome is zero
+only when its eligible counter was observed in the same burn window.
+
+EVS measures each subscribed head from its successful compare-and-swap until
+push accepts the hint, including heads covered by a coalesced notification.
+GKM times each newly committed epoch through its response. Sockets measures
+Find at 50 ms. TLS uses listener connection outcomes. For warm setup, set
+`sidecar_services.warm_tls` with `server_name`, `edge` and `direct`. The two
+IP:port addresses must reach the same published TLS origin. Each recurring
+observation warms both paths, verifies the same server name on both and
+measures the difference between the two following handshakes.
+
+The MX router measures splice outcomes and its pre-TLS dialog through the
+STARTTLS reply. The platform listener terminates mail locally, so its row
+measures eligible messages taken by its intake and its own STARTTLS dialog.
+SMTP uses outbound connection and preamble results. The result sets in
+`slo_table.go` exclude policy denials and quota refusals. The site DNS canary
+times its journal write until the exact new TXT value answers authoritatively
+at both configured nameservers. A missed 60-second deadline counts as bad.
+A canceled probe publishes no event. The TLS and DNS objectives require
+recent probe events as well as current scraped counters. Certs, wakes,
+projections and file clusters still require their respective source metrics.
+
+Classes:
+
+- `slo-burn-page` **PAGE**, sustained 2 runs: 2% of a 30-day budget burned
+  in 1 h. Roll back or switch off (D-OPS-10).
+- `slo-burn-warn` **WARN**, sustained 2 runs: 10% of it burned in 6 h, so a
+  slow burn only warns.
+- `slo-unobservable` (visibility): no current series, under 30 days of data,
+  no event in 30 days, a bound that is no bucket, an unpublished SLI, or
+  Mimir did not read. A budget is a share of 30 days' requests, so a service
+  younger than that has no denominator, and stops its rollout steps until an
+  operator names it.
+
+### 30.2 Sidecar service failures
+
+Probe: `sidecar-service-failures`
+
+Each minute, from Mimir, for each listed service: its requests and 5xx answers
+over the last 5 minutes from `urnetwork_<svc>_http_requests_total`, every route
+and block summed.
+
+Classes:
+
+- `sidecar-service-failure` **WARN**, sustained 2 runs: past 1% of the
+  service's requests answered 5xx, once the window holds 100.
+- `sidecar-service-failure-unobservable` (visibility): no current series, or
+  failures not published as http requests yet (the push sender, the edges,
+  dns and certs, until their owners publish theirs).
+
+### 30.3 PostgreSQL primary serving
+
+Probe: `postgres-primary`
+
+Every 30 s, the monitor's read-only session asks the pg-primary host's
+Postgres which host answered (`pg_primary_guard.go`) and whether it is in
+recovery.
+
+Classes:
+
+- `postgres-primary-down` **PAGE**, sustained 2 runs: psql reached the host
+  and its Postgres refused (connection refused, starting up, shutting down,
+  in recovery mode), or it answered in recovery, a replica where the primary
+  should be. The token exchange stops with it. Repair or restore (§19.10).
+- A host that cannot be reached, an answer from another host than the
+  inventory's primary, or a malformed answer is a `cannot-observe` visibility
+  alert: neither reads as healthy.
+
+## 31. Sidecar edge ingress — W1's SNI split
+
+OPS-M5-05 (§13.4's probes, W1, D-OPS-9, R-OPS-11, FS-50, owner decision 143).
+§19.8's M5 rows reach the rota at any hour through the pager (alert_pager.go):
+an interface's split probe failing (§31.1), both dns edges failing and the
+canary signature (§33.1), and §21.8's registrar, registry and law-enforcement
+notices. A notice is no signal: taskworker's abuse worker files it as a case
+and pages both rota members at once through `pager.PageNotice` under class
+`abuse-notice`, the page holding the notice's kind, the time and the case id
+alone. Monitor's page table carries the notice row too, so §19.8's table is
+whole in one place, and a row marked to page both at once does so from either
+path.
+
+### 31.1 lb interfaces' SNI split
+
+Probe: `lb-split-probe`
+
+Each minute, for each lb interface monitor.yml's `lb_split_probe` block says
+runs §13.4's split (`interfaces`, each `<host>-<interface>` as sidecar.yml's
+`drained` names it, or `"*"` for services.yml's whole lb inventory once every
+interface has flipped; `platform_name`, else services.yml's manager hostname;
+`families`, else both), on each family of its address, on 443 as a visitor
+reaches it:
+
+- a hello for `probe.edge.<root>`, for each root of services.yml's
+  `lb.tls_split`, passes only on tlsedge's answer: one plaintext fatal
+  `unrecognized_name` alert before any ServerHello. A ServerHello is the http
+  branch answering a user name, which is what a broken split looks like; any
+  other alert, a close or a reset with no answer, or bytes that are no TLS
+  record fail too;
+- the monitor's verified handshake for the platform name passes only on a
+  certificate that verifies for it: tlsedge's alert, or any alert, a close, a
+  reset or a certificate that does not verify fails.
+
+The `probe.edge.<root>` hello cannot test the custom-host map, since the
+`*.<root>` wildcard routes it whatever the map holds: the dns edges' route
+probes do, and a map-stale interface pages from M6. Interfaces come from
+`server.ParseServicesLbInventory`, and every finding names an interface by its
+block, never by an address (I-13).
+
+Classes:
+
+- `lb-split-probe-failing` **PAGE**, sustained 2 runs: an interface answered
+  either half wrongly. §19.8's rota at any hour from M5 (owner decision 143):
+  that interface's prior lb version (`warp/lb/SPLIT-ROLLOUT.md`'s rollback). If
+  every interface fails only the platform half alike, the certificate is the
+  cause (§18.2), not the split.
+- `lb-split-probe-unobservable` (visibility): a hello that could not run, for a
+  timeout or a connection that never opened, on an interface where nothing
+  failed; an interface with no address of a probed family; or settings that do
+  not read (no `lb.tls_split`, an inventory that does not parse, a name the
+  inventory lacks). While it lasts no lb-split-probe incident clears. With no
+  `lb_split_probe` block the probe reports itself configured off.
+
+### 31.2 lb interfaces' custom-host map
+
+Probe: `lb-map-stale`
+
+OPS-M6-01 (§13.4's custom-host map, W1, §19.8's M6 row, FS-50, FS-122). Each
+minute the monitor reads the map's state as the dns block keeps it, through its
+read-only session to the primary: `dns_custom_host_map`'s versions with their
+creation times, `dns_custom_host_map_applied`'s row for each lb interface (its
+reported version, last poll, last passing probe and the probes of the hosts its
+version added) and the map versions `network_dns_custom_host`'s active rows of
+dns.yml's root hold. It judges the state with dns.yml's `map` windows through
+`dnsservice.DnsMapSettings.Judge`, the judgment the dns block sets readiness
+from and the dns edges drop interfaces from user-name answers by (DNS-M6-03).
+An interface is named by its row, `<host>-<interface>` as lbmap reports it and
+sidecar.yml's `drained` names it, a version by its number; no finding names a
+custom host or an address (I-13).
+
+Classes:
+
+- `lb-map-stale` **PAGE**: an interface not current for the newest map
+  version older than `map.stale_after_s` (§13.4's 20 minutes), which the edges
+  leave out of user-name answers (never all of them). §19.8's rota at any hour
+  from M6: that interface's lbmap and nginx reload logs; else drain it (W1),
+  naming its custom hosts from the dns block's `GET /network/dns`.
+- `lb-map-host-pending` **PAGE**: a map version that active custom hosts hold
+  is not current on every interface `map.stale_after_s` after it was made: a
+  custom host pending past 20 minutes. The same row and action, the finding
+  naming the interfaces not current for it.
+- `lb-map-unobservable` (visibility): dns.yml does not read or names no root,
+  the query fails (a database before MG6 among the causes), or a row does not
+  read. While it lasts no lb-map incident clears. With no dns.yml in config the
+  signal reports itself configured off.
+
+## Shared provider-egress dashboard refresh
+
+Every Taskworker process starts its own stats collector. The provider-egress
+dashboard aggregate now shares one completed, policy-keyed Redis snapshot for
+300 seconds after the original source completion. Its elected refresher still
+runs the full `CountProviderEgress` path: ARIN and reliability evidence for its
+captured provider cohort, all bucket/index labels and exclusion reasons retain
+their existing meaning. Location/score refresh tasks, provider selection and admission do not
+use this dashboard cache. This removes duplicate stats work; it does not prove
+which caller produced a sampled query or what fraction of Main CPU it used.
+
+The winner has a 120-second source deadline and a 180-second token lease. Redis
+operations use the non-retrying deadline pool with a two-second operation
+budget. Publication atomically checks the lease token, installs the complete
+aggregate and releases that token. A failed source leaves the lease as a retry
+fence; it cannot publish partial counts. Losing collectors keep their prior
+gauges and retry the cache on later minute ticks, without moving other DB stats
+off their five-tick cadence. These intervals are nominal: earlier synchronous
+collector work can delay them. A successful fresh snapshot suppresses new fills
+for 300 seconds; failed fills can retry after the 180-second fence expires.
+
+`urnetwork_stats_provider_egress_refresh_available` is one only when the last
+attempt obtained a complete fresh snapshot. Missing Redis, a cold owner still
+working, malformed data or a failed source yields zero, not healthy zero
+providers. The count gauges and their last source times remain unchanged on
+failure. Legitimate complete all-zero counts remain valid. Compare
+`urnetwork_stats_provider_egress_source_started_seconds` and
+`urnetwork_stats_provider_egress_source_completed_seconds` with scrape time;
+cache hits never advance these times or renew the cache TTL. An old exported
+gauge or a missing availability series is not a current population proof.
+
+The cache key separates resolved count policy, including accepted probe-policy
+version and the conservative configuration-error selection. It is not a data
+generation marker: provider and evidence changes can appear on the next source
+refresh. Different worker policies can each refresh their own key during a
+mixed rollout. Verify actual worker adoption and later source completions before
+claiming runtime scan reduction; a deployment result alone is insufficient.
+
+
+## Queue ownership for settlement publication
+
+The prospective close-path protocol uses the complete stored `run_once_key`
+for pending ownership, or the exact task id for a non-deduplicated task. Required
+financial publications declare their queue keys with their financial keys before
+shared mutations. A refused attempt retains its durable input; publication is
+never silently omitted after money changes. Target completion declarations add
+all post-publication keys before the finishing transaction starts. Existing
+RunOnce generation/claim fences and the minimum of explicit requests after the
+active claim remain unchanged, including explicit transactional Post requests.
+
+Claims discover a bounded candidate prefix without row locks, then probe its
+canonical queue key on the same direct read-committed transaction before an
+exact `FOR UPDATE SKIP LOCKED` eligibility/identity recheck. Startup resource and
+backend-PID checks precede session execution locks. Administrative exact-id
+removal/release and exact-key kicks use the same queue owner. Removed-function
+startup cleanup is confined to deliberately absent targets; it does not cover
+live settlement functions. Finished retention admits at most 64 exact finished
+keys before its row locks, rechecks the existing age predicate, and skips busy
+groups or rows for a later sweep. Age alone does not exclude a live Post retry.
+Each cleanup run seeks from a keyset position carried in its arguments, stops
+starting groups after a 30 s budget inside its 2 min max time, and re-arms at
+once from that position; a completed sweep starts again at the oldest row after
+10 minutes, and a failed or timed-out run retries within one minute.
+
+The 2026-10-08 bounded private R44 readiness capture reported taskworker
+initialization failure `invalid database ownership maintenance resource`.
+The final accounting-task initializer enters the explicit session owner before
+runtime construction. Its original validator read raw YAML fields, whereas the
+maintenance pool resolves `SimpleResource.String` values, including singleton
+lists and `{{ env:... }}` templates. Source controls reproduce rejection of both
+supported forms. The corrected validator uses the same string normalization,
+requires one value per field, and preserves the explicit resource, checked-out
+host/port/database/user equality, backend identity and sanitized failure gates.
+
+A protected local Main deployment-resource observation found a scalar
+`authority` containing an environment template; `db` and `user` were scalars
+without templates. That shape supplies the source discriminator without
+recording credentials or resolved values. Equivalence to the running host's
+mounted resource remains unproved until a separate deployment-provenance join.
+The generic refusal alone does not identify which field or parsing check failed.
+The earlier `startup dependency checks pending` body is the initial readiness
+latch and cannot establish a database lock wait. Parser controls and the real
+both-profile startup regression retain one immediately due expiry sweep plus
+both accounting shard families after repeated initialization. The existing
+60-minute immutable deadline and NULL-deadline quiet-period policy are unchanged.
+
+Ready completion batches must have one ownership mode. A mixed owned/generic
+group falls back before opening a transaction, preserving each target's original
+backend and isolation policy. Homogeneous owned groups retain their batched move.
+
+`urnetwork_task_timestamp_lease_refresh_skipped_total` counts hints not refreshed
+because queue ownership or a row was busy, or the exact claim epoch no longer
+matched. A skip alone is not a lost task: the separately pinged session execution
+guard remains authoritative. Combine it with guard/session failures, pending
+age, and later successful handbacks. Heartbeats use nonblocking admission and
+exact-epoch row skipping; they must not wait behind their own task's financial
+marker transaction. Uncertain transaction replies retain existing no-replay and
+join/guard handback rules.
+
+This catalog entry is a source contract, not an observed zero-contention claim.
+Release requires every supported producer, target registration, account/grant
+writer, and worker generation to use the same keys and actual backend route.
+Old writers and unopted generic targets retain their former behavior. Verify
+complete financial/output custody, joined Run shutdown, wire SQL errors, actual
+transaction reruns/fallbacks, and full-work performance on the composed workload;
+lock-wait sampling or a quiet admission counter alone cannot certify exclusion.
+The direct maintenance pool must retain capacity beyond live execution guards
+for same-backend business owners; no pool or execution limit is raised here.
+
+
+### Legacy settlement execution without runtime index checks
+
+Payer execution, shard dispatch, missing-payer registration and the financial
+shard entry use their existing bounded ordinary SQL directly. Completed indexes
+are a deployment prerequisite. These entries no longer read the PostgreSQL
+catalog or a resource identity to decide index status, keep an index cache,
+refuse payer work after a 250ms check, or select a chronological fallback from
+that check. The ordinary 15-second financial budget, 5-second dispatcher budget
+with 2 seconds reserved for registration, SQL limits, ownership and settlement
+transactions remain in place. Initial payer tasks retain their 30-second
+collection window and earliest scheduling deadline.
+
+The retired `urnetwork_legacy_payer_index_readiness_total` counter is no longer
+emitted. Its absence in a new process is not a zero-error observation. Old
+serialized task results may contain `index_readiness`; the decoder ignores that
+field. A retained result with no `dispatch` still uses its original financial
+continuation in Post. New dispatcher results contain the normal dispatch result
+without manufactured readiness metadata.
+
+A deterministic catalog-query tripwire covers the actual payer entry, ordinary
+registration and discovery, the financial shard entry, and an empty payer.
+The real-payer and retained no-payer fixtures must complete through their normal
+financial owners, retain provider custody, and leave NULL financial payer
+metadata unchanged. Index schema qualification remains part of deployment and
+monitoring rather than a repeated settlement admission step.
+
+### Terminal execution error counters
+
+`urnetwork_taskworker_execution_errors_total` uses the existing execution
+terminal site and the same finite registered-task/attribution labels as
+`executions_total`. It counts each nonnil execution error once, including
+`drained` and `target_not_found`, before the result reaches the collector. Its
+sum therefore corresponds to all errored terminal outcomes, not only `failed`.
+No task id, arguments, raw error, SQLSTATE value or other dynamic cause becomes
+a label. Typed causes distinguish cancellation/deadline, the retained database
+context marker, fixed PostgreSQL lock/cancellation/serialization/deadlock/
+capacity/connection classes and other PostgreSQL errors. Differing typed leaves
+are `mixed`; malformed or incomplete bounded cause graphs are `unknown`.
+Other ordinary errors are `other`, including errors whose original cause was
+already converted to diagnostic text. Matching error text alone never supplies
+a typed cause, and a cancellation label does not identify its resource or stage.
+
+These counters are process-local execution observations. A business rollback
+still leaves its returned function error counted; an acknowledged financial
+commit followed by a later function error can also be counted. Task claim,
+completion transactions, Post retries and downstream accounting remain separate.
+The existing Info execution-error log is unconditional, while successful result
+logs require verbosity one. Collector delivery or a capped log tail can conceal
+those lines despite a terminal counter. The execution counter alone does not attribute
+an earlier failure rate or certify recovered payer throughput.
+
+
+### Finalization failure attempt counters
+
+`urnetwork_taskworker_finalization_errors_total{task,cause}` counts each distinct
+participating task once when its finalization invocation returns an error or
+panics. Single, batch, and cohort boundaries own the observation for both Run
+and finite EvalTasks. A cohort delegated to the batch owner is counted once.
+A failed shared transaction counts every participating member; if a known
+pre-commit rollback permits individual fallback, each individual call is a new
+attempt. Expected mixed-backend compatibility fallback occurs before a
+transaction and is excluded. Internal transaction retries that ultimately
+succeed emit no terminal finalization failure. A returned Post error that is
+successfully persisted as a durable retry also emits no finalization failure.
+
+Labels resolve only registered targets and aliases, with `unregistered` for
+unknown stored names. Causes reuse the bounded typed execution classifier;
+non-error panics use `non_error_panic`. No task ID, queue key, payer, argument,
+raw error or raw SQLSTATE is exported. A finalization deadline is not authority
+to label owner contention or a particular SQL phase.
+
+This is an attempt diagnostic, not a rollback or financial-failure counter.
+Unknown commit replies count as observed handback failures while their database
+outcomes remain unknown to the caller; metric instrumentation never replays
+work. Business success may precede a failed handback. Acknowledged lifecycle
+counters keep their existing transaction-bound rules and are not decremented.
+Function and finalization error populations overlap and must not be summed.
+The dashboard shows both separately at the top, by task and typed finalization
+cause. `finalizations_total` contains only acknowledged succeeded, rescheduled,
+and post_rescheduled outcomes, not failed handbacks or external Post errors.
+
+False-positive qualifier: a failed batch followed by successful individual
+fallback still records the failed attempt, and a lost reply can follow a real
+commit. Neither proves a failed settlement. False-negative qualifiers: old
+builds, missing scrapes, process exit before scrape, incomplete fleet coverage,
+and a stuck finalization that has not returned can conceal failure observations.
+Zero or absent counter rates and a ready worker are not proof of closure progress.
+
+### Finalization admission boundary counter
+
+`urnetwork_taskworker_finalization_admission_errors_total{task,stage,cause}`
+is the admission-only subset of failed finalization member attempts. It keeps
+registered target names and the existing bounded typed cause classifier. Stages
+are `precheck`, `probe`, `cleanup`, `acknowledged_busy_wait`, or `unknown`.
+`probe` includes the ownership Query, row decoding and final reply validation.
+`cleanup` means releasing acknowledged partial references before waiting.
+`acknowledged_busy_wait` is entered only after a complete known-busy reply and
+successful cleanup; it does not prove one key was continuously held. No key,
+backend identity or SQL text is exported, and known-busy TryOwnedTx false results
+are ordinary returns, not failed finalization attempts.
+
+A failed probe or cleanup can latch its original error on the retained session.
+A later finalization then fails during `preparation`, before another probe, and
+is excluded from this admission-only counter. A latched raw deadline can retain
+cause `deadline`; a generic uncertain-session marker has cause `other`. Existing
+phase/cause rates cannot join those separate attempts or identify their original
+owner. Use rate before summing across processes; absent or mixed-version series
+do not prove zero contention. Observation adds no SQL or change to ownership,
+transaction retry, admission timeout, minRunAt, or financial commit authority.
+
+### Task submission, completion and RunOnce conflict counters
+
+The Taskworker dashboard starts with `urnetwork_task_submitted_total`,
+`urnetwork_task_finished_total`, and `urnetwork_task_balked_total` time series.
+These three process-local, label-free counters use acknowledged transaction
+commit replies, not queue aggregate queries. Rate each process before summing
+all scraped producer services in the selected environment; dashboard worker
+host/block filters do not restrict this lifecycle row. Missing publishers remain
+no-data, and observed series do not prove complete fleet coverage.
+
+Submitted counts newly inserted pending rows, including continuations, durable
+post-retry tasks and materialized RunOnce successors. Finished counts the first
+pending-to-finished move, including completions whose optional post is retried.
+Function errors that merely reschedule the same row are neither event. Balked
+counts a submission that conflicts with an existing RunOnce key, including
+accepted metadata/wake coalescing and committed IfAbsent refusals. A conflict
+during active execution can still cause a later successor, counted as submitted
+when inserted. An internal wake that merges into a post-created successor is
+another coalesced submission. This is not an execution failure or lost-work rate.
+
+Single and batched producers/finalizers register events with their exact outer
+transaction. Failed required batches, body rollback and retried attempts do not
+publish; an unknown commit reply remains an observation gap. Optional posts run
+after publication. Counters reset with process lifetime and are not crash-durable
+history; no IDs, task names, args or private result text become labels.
+
+
+### 26 Current Proxy OTHER-stage occupancy
+
+Probe: `contract-stage-inflight`
+
+Source: `urnetwork_contract_creation_stage_inflight{job="proxy",stage="other",ingress="internal"|"http"}` and `urnetwork_contract_creation_stage_timing_enabled=1`, joined to the same current process start and original scrape timestamps. This is current synchronous exclusive stage occupancy, including unfinished calls; it does not depend on completed-call counters. Begin enters OTHER, nested stage entry moves one owner, and completion/cancellation/panic finalization releases it. Async work without the timing owner is outside this signal. §2.30 remains returned-stage means and §25.1 returned outcomes; neither replaces this current gauge.
+
+Policy: WARN `contract-stage-inflight-high` when internal+HTTP OTHER owners are strictly greater than **1000 calls per qualified Proxy process**, at **two consecutive fresh, distinct source-clock observations of that same process generation**. No PAGE band or escalation. This is Root's operational monitor-policy selection from the postmortem's authored 1000/process benchmark and rollout reference, not a claim of an already user-approved alert threshold. Calibration remains pending. `ContractStageInflightSettings.WarnCalls` is a whole positive call count; zero selects 1000, not disabled. `Sustain` is a source-observation count; zero selects 2 and values below 2 are invalid. Custom bands retain all source/coverage/recovery requirements.
+
+The nominal signal cadence is one minute; the production global minimum of **15 minutes** still applies. Two observations are not two minutes or continuous persistence, and cannot promise detection within the reported 300-second cancellation lag. Source-clock maturity is enforced by the owning reducer; a mature alert has generic gate Sustain=1 so the generic tick gate does not add a second two-run hold. A fresh new generation starts over. Missing/partial/stale/duplicate/reset/repeated clocks and ambiguous generation selection are UNKNOWN; they cannot mature or clear an incident. Repeated clocks break the high streak.
+
+The bounded one-vector query returns start, capability, both exact ingress cells and their original sample timestamps without aggregation across processes. All four timestamps must agree, be fresh within 90 seconds (future skew at most 30 seconds), and follow the process start; both counts must be exact finite nonnegative integers. Both ingress cells are exported even at zero. Expected active host/block slots come from the configured Proxy inventory; absent or mismatched scope is UNKNOWN. Every observed candidate is considered before newest-generation selection; equal newest starts or missing starts are UNKNOWN. Freshness does not independently prove that a process is still alive or inventory is complete.
+
+The query uses the existing byte-bounded Mimir gateway adapter: one vector, maximum 4 MiB, at most 4096 series, curl max-time 20 seconds and the existing signal/global owner budgets. No pool, producer, storage, application timeout, production probe floor or concurrency limit changes. Arbitrary response errors/labels and private process nonces are not rendered. Targets use inventory-owned slots. `contract-stage-inflight-unobservable` is visibility and prevents absence credit; positive complete sibling processes remain visible beside a gap. A first high sample silently holds the original class rather than granting absence. Fresh below-band complete scope permits the normal notifier complete-run recovery hold; replacement or unknown evidence cannot certify recovery.
+
+False positives: legitimate high turnover, uninstrumented synchronous work or a transient occupancy burst can exceed the band; two sampled observations do not establish an individual hung call. False negatives: per-process counts below the band can sum to a large fleet population; work in other instrumented stages, deferred async compensation or missing publishers is not measured as OTHER. Low OTHER does not prove compensation queues drained, healthy Redis/PG, low CPU or customer recovery. Correlate the same process generation and bounded owner/stage evidence before any repair. Do not raise pools or restart based on this gauge.
+
+Synthetic controls cover public constructor → bounded vector → source-clock reducer → actual cadence gate/in-memory notifier; strict count threshold and ingress sum; no completed calls; repeated/stale/missing/invalid source cells; equal/newer generation ambiguity; cancellation with no baseline commit; independent positive siblings; default/custom/invalid policy; fixed private-label omission; and unknown/replacement versus complete below-band recovery. No Main or network execution is required for those controls.
+
+## 32. Compute — DESIGN-COMPUTE §14.7's metrics and pages
+
+CSRV-M12-06 (DESIGN-COMPUTE §14.7, §14.10; owner decision 143). The compute
+broker (`computeservice` in `server/cli/compute`), taskworker's compute jobs
+(`sidecar/work`) and `searchsigner` publish the metrics below, every label an
+opaque id or a closed set (a provider's catalog id, a model's, a state, an
+outcome class, an alarm's kind), none a network, member, sidecar, agent or
+request (I-13; compute-11's counts carry none). monitor.yml's compute block
+names the families this monitor reads:
+
+```yaml
+compute:
+  families: [ledger, providers, policy, search, enclaves]
+```
+
+Without the block every family reports itself configured off, which raises no
+incident, so nothing pages before its service ships; a block naming a family
+twice or one §32 does not know reports each blind. Each family is one bounded
+loopback Mimir query a minute through a services host. An enabled family whose
+liveness series is not current reads its `compute-<family>-unobservable`
+visibility class, which holds its pages open, and a rule whose own series is
+absent reads unobservable too. A job's alarm, which `sidecar/work` cannot raise
+through the pager, reaches its page as `urnetwork_compute_alarms_total{kind}`,
+which the family reads over its alarm window (10 min). Every line below is a
+field of `ComputeMonitorSettings`, §14.7's figure its default. Each page's
+first action is the compute runbook's (xops' `COMPUTE-OPERATIONS.md`, the
+pages), on the two-person out-of-hours rota at any hour, the realized margin's
+in business hours.
+
+The metrics:
+
+- `urnetwork_compute_provider_calls_total{provider,model,outcome}` and
+  `urnetwork_compute_call_seconds{provider,model}`: calls, latency and outcome
+  (`ok`, `provider_error`, `timeout`, `refused`, `tee_unverified`).
+- `urnetwork_compute_attestations_total{provider,result}` and
+  `urnetwork_compute_attestation_failures_total{provider,reason}`.
+- `urnetwork_compute_holds`, `urnetwork_compute_settlement_lag_seconds` (the
+  oldest settled operation row not yet booked).
+- `urnetwork_compute_accounts{state}` by §9.9's state;
+  `urnetwork_compute_auto_renew_total{result}`;
+  `urnetwork_compute_promo_redemptions_total{result,code}`, by refusal code,
+  never the promotion code itself.
+- `urnetwork_compute_provider_balance_days{provider}`;
+  `urnetwork_compute_gamma_ops_total{kind}` (deposit, mint, spend).
+- `urnetwork_compute_enclaves{state}`.
+- `urnetwork_compute_disputes_total{provider}` and
+  `urnetwork_compute_dispute_networks{provider}`, how many networks disputed a
+  provider's calls today, a count and never which.
+- `urnetwork_compute_search_authorizations_total{outcome}` (authorized,
+  settled, lapsed) and `urnetwork_compute_search_outcomes_total{class}` (`ok`,
+  `provider_error`, `timeout`, `refused`), across all networks.
+- `urnetwork_compute_ops{state}` and `urnetwork_compute_op_oldest_seconds{state}`
+  (open, settled, applied).
+- `urnetwork_compute_projection_rebuilds_total{cause}` and
+  `urnetwork_compute_projection_rebuild_seconds{cause}`.
+- `urnetwork_compute_direct_absorbed_nano_usd_total{provider}`.
+- `urnetwork_compute_search_unattributed_nano_usd`,
+  `urnetwork_compute_search_settled_nano_usd` and
+  `urnetwork_compute_search_day_unbalanced`: the day's value, and 1 where the
+  day before does not balance.
+- `urnetwork_compute_signer_unsettled_nano_usd` and
+  `urnetwork_compute_signer_max_unsettled_nano_usd`;
+  `urnetwork_compute_search_float_days`;
+  `urnetwork_compute_search_screen_age_seconds`.
+- `urnetwork_compute_policy_expiry_seconds` and
+  `urnetwork_compute_ticket_horizon_seconds`, the seconds left to each.
+- `urnetwork_compute_reconcile_gap_ratio{provider}`,
+  `urnetwork_compute_canary_gap_ratio{provider}`,
+  `urnetwork_compute_margin_ratio{provider}` and
+  `urnetwork_compute_direct_worst_case_nano_usd{provider}`.
+- `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
+  `gamma_unknown_spend`, `search_payer_transfer`, `search_nonce_unknown`,
+  `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
+
+The broker's own route metrics (`urnetwork_compute_requests_total`,
+`urnetwork_compute_refusals_total`, `urnetwork_compute_request_seconds`) and
+its block's `urnetwork_compute_http_requests_total` feed §30's SLO and failure
+signals once monitor.yml's sidecar_services names `compute`; `searchsigner`'s
+row waits for its route metrics.
+
+### 32.1 Compute ledger
+
+Probe: `compute-ledger`
+
+Liveness: `urnetwork_compute_settlement_lag_seconds`.
+
+Classes:
+
+- `compute-settlement-lag` **PAGE**, sustained 2 runs: settlement lag over 60 s.
+- `compute-op-stale` **PAGE**: an operation row open past 24 hours, or settled
+  and unbooked past 60 s.
+- `compute-rollup-mismatch` **PAGE**: `compute_rollup_day`'s alarm
+  (`rollup_day`, `rollup_total`) within the alarm window.
+- `compute-direct-absorbed-high` **PAGE**: absorbed direct-call charges above
+  $50 in a day across networks.
+- `compute-ledger-unobservable` (visibility).
+
+### 32.2 Compute providers
+
+Probe: `compute-providers`
+
+Liveness: `urnetwork_compute_provider_calls_total`. Each provider is its own
+target, by its catalog id.
+
+Classes:
+
+- `compute-provider-failing` **PAGE**: a provider failing every call for 5
+  minutes.
+- `compute-attestation-failures` **PAGE**: attestation failures above 5% of a
+  provider's attestations for 10 minutes.
+- `compute-provider-balance-low` **PAGE**: a provider balance under a day.
+- `compute-gamma-unknown-spend` **PAGE**: `compute_gamma_watch`'s alarm.
+- `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
+- `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
+  0.5% of a provider's requests in a day.
+- `compute-canary-gap` **PAGE**: a canary gap over 2%.
+- `compute-margin-low` **PAGE**, business hours: a provider's realized margin
+  under 5% for a week.
+- `compute-direct-worst-case-rise` **PAGE**: a direct provider's costliest
+  worst case above its value an hour before.
+- `compute-providers-unobservable` (visibility).
+
+### 32.3 Compute policy
+
+Probe: `compute-policy`
+
+Liveness: `urnetwork_compute_policy_expiry_seconds`.
+
+Classes:
+
+- `compute-policy-expiring` **PAGE**: the policy within 14 days of `not_after`.
+- `compute-ticket-horizon` **PAGE**: the newest signed ticket within 7 days of
+  its horizon.
+- `compute-policy-unobservable` (visibility).
+
+### 32.4 Compute web search
+
+Probe: `compute-search`
+
+Liveness: `urnetwork_compute_search_authorizations_total`. From M13; no
+finding names a network.
+
+Classes:
+
+- `compute-search-lapses` **PAGE**: lapsed authorizations above 5% for 10
+  minutes.
+- `compute-search-float-low` **PAGE**: the payer float under one day of
+  searches.
+- `compute-search-failure-rate` **PAGE**: the search provider's failure rate
+  above 5% in an hour of at least 100 searches.
+- `compute-search-payer-transfer`, `compute-search-nonce-unknown`,
+  `compute-search-sanctions-record`, `compute-search-base-disagree`,
+  `compute-search-row-retained` **PAGE**: each its alarm within the window.
+- `compute-search-screen-stale` **PAGE**: the screen's lists unfetched for 24
+  hours.
+- `compute-search-unattributed` **PAGE**: a day's unattributed value above $10
+  or 1% of its settled value, or a day that does not balance.
+- `compute-search-unsettled-high` **PAGE**: the signer's value not yet final
+  past 80% of `max_unsettled`.
+- `compute-search-unobservable` (visibility).
+
+### 32.5 Compute enclaves
+
+Probe: `compute-enclaves`
+
+Liveness: `urnetwork_compute_enclaves`. §14.7 names no enclave page, so the
+family reports only whether the orchestrator publishes its states.
+
+Classes:
+
+- `compute-enclaves-unobservable` (visibility).
+
+## 33. Sidecar DNS — §12.6's monitor
+
+### 33.1 DNS canary, nameservers and the DNSKEY window
+
+Probe: `dns-canary`
+
+DNS-M5-17, §12.6's monitor (D-DNS-5, R-DNS-7, D-OPS-9, FS-50;
+plan-DNS-canary-route-state), with DNS-M7-04's DS step. One copy runs at the
+site and one on an outside host, each from monitor.yml's `dns_canary` block
+(`source: site|outside`, `api_url`, `bearer_file`, `unbound_host`,
+`public_resolvers`) beside config's dns.yml, whose roots, NS glue, trust
+anchors and `ds_published` (the roots whose DS the registrar holds) it reads.
+Each minute, for each root:
+
+- the site copy writes `canary.<root>` TXT, its value the writer's unix
+  milliseconds, through the dns API block's journal (`POST
+  /dns/internal/canary`); the outside copy writes nothing;
+- each NS is read directly over TCP, its SOA serial and the DNSKEY RRset's
+  signatures, and the canary is validated through that NS alone by
+  `unbound-host` with a stub zone at the NS and the KSK as its only trust
+  anchor, a second implementation checking what the edge signed;
+- the public resolvers check propagation only, until the DS, then validate:
+  once `ds_published` lists the root, an answer without AD warns, and a
+  SERVFAIL that the same question with checking disabled answers is the canary
+  failing for every validator, which pages as `dns-canary-signature`;
+- the verdict, ok only when every NS validated a value under 180 s old, goes
+  to `POST /dns/internal/canary-report`, which `GET /dns/ready` reads, so a bad
+  minute pauses certificate orders within the minute;
+- the clean-days counter (D-DNS-5): a minute with that verdict ok and no
+  signature failing extends the root's run of clean minutes, a signature
+  failing at an NS or, after the DS, at a public resolver ends it, and over
+  10 minutes with no clean minute (an NS down or behind, a blind check, the
+  monitor stopped) restarts it at the next clean one. Each copy keeps its own
+  run in its state directory (`dns-canary/clean-days.json`), so a restart
+  keeps it, and `monitor check-burn`'s one-shot run counts toward neither.
+  `urnetwork_dns_canary_clean_days{source,root}` is its whole days and
+  `urnetwork_dns_ds_ready{source,root}` turns 1 only at 30: the DS goes to
+  the registrar after that, by hand, and then into dns.yml's `ds_published`;
+- the site's scheduled copy also reads every connect block's report through
+  `GET /dns/internal/edges` (owner decisions 808 to 810): a block below the
+  serial the root had 60 s earlier (R-DNS-7), or silent past the API's
+  `edge_report_fresh_s`, and a host whose fresh blocks say its signer is down,
+  each warn after 10 minutes, since that edge could not take an NS. The copy
+  keeps each root's serial from the minutes before in memory, so its first
+  minute judges silence and signers alone; `monitor check-burn`'s one-shot run
+  reads no listing.
+
+Classes:
+
+- `dns-canary-signature` **PAGE**, sustained 2 minutes: an NS's canary does
+  not validate against the KSK (bogus or insecure), or, once the DS is out, a
+  public resolver refuses it as bogus. §19.8's rota at any hour from M5 (owner
+  decision 143); §12.6's runbook.
+- `dns-ns-down` **PAGE**, sustained 2 minutes: every NS fails its SOA read, its
+  validation or serves a canary over 180 s old.
+- `dns-ns-failing` **PAGE** in business hours, sustained an hour: one NS does.
+  plan-DNS-running-ns's business-hours page (QD-754): Slack carries it at once,
+  and the pager holds it until the business calendar opens, dropping it if the
+  NS recovers first; orders hold meanwhile, since ready waits on every running
+  NS.
+- `dns-ns-serial-divergence` **WARN**, sustained 3 minutes: the NS serve
+  different SOA serials.
+- `dns-key-window` **WARN**: the DNSKEY window an NS serves has 7 d or less
+  left; a ceremony's windows are due (DNS-M5-19).
+- `dns-canary-propagation` **WARN**, sustained 5 minutes: a public resolver
+  lacks a fresh canary, or, once the DS is out, answers it without AD.
+- `dns-edge-lag` **WARN**, sustained 10 minutes: a connect block's dnsedge,
+  named `<host>/<block>`, serves below the serial the root had a minute
+  earlier, or reports nothing; §12.6's runbook.
+- `dns-signer-down` **WARN**, sustained 10 minutes: an edge host's dnssigner is
+  down, as its blocks report: they answer from cached signatures and SERVFAIL
+  past them (owner decision 809); restart the signer.
+- `dns-canary-unobservable` (visibility): the check could not run, for no
+  trust anchor, no validator, or a write, a report or the blocks' listing the
+  block refused; while it lasts no other dns-canary incident clears. With no `dns_canary` block the
+  canary reports itself configured off.

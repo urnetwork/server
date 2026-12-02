@@ -502,7 +502,7 @@ type SignalSettings struct {
 	// route to inventory overlay addresses (SIGNALS.md §1.7). Empty leaves
 	// overlay route attribution explicitly unknown.
 	ObserverOverlay ObserverOverlaySettings
-	// DnsCanary is §12.6's dns canary at this monitor (SIGNALS.md §28.1): monitor.yml's dns_canary block
+	// DnsCanary is §12.6's dns canary at this monitor (SIGNALS.md §33.1): monitor.yml's dns_canary block
 	// beside dns.yml. nil reports the canary configured off.
 	DnsCanary *DnsCanarySettings
 	// SidecarStorage is the sidecar's storage signals (SIGNALS.md §29): monitor.yml's file_clusters and

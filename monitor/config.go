@@ -44,7 +44,7 @@ type monitorYaml struct {
 	LbAltStatus yaml.Node `yaml:"lbalt_status"`
 	// observer_overlay: the operator's observer route contract (SIGNALS.md §1.7)
 	ObserverOverlay ObserverOverlaySettings `yaml:"observer_overlay"`
-	// dns_canary: §12.6's dns canary at this monitor (SIGNALS.md §28.1)
+	// dns_canary: §12.6's dns canary at this monitor (SIGNALS.md §33.1)
 	DnsCanary *dnsCanaryYaml `yaml:"dns_canary"`
 	// file_clusters: §19.6's file clusters and §11.13's write budget at this monitor (SIGNALS.md §29.1-§29.5)
 	FileClusters *fileClustersMonitorYaml `yaml:"file_clusters"`
@@ -1656,7 +1656,7 @@ func yamlString(v any) string {
 	return ""
 }
 
-// monitor.yml's dns_canary block (SIGNALS.md §28.1): which copy this is and where the dns API block and
+// monitor.yml's dns_canary block (SIGNALS.md §33.1): which copy this is and where the dns API block and
 // its bearer are. dns.yml gives the roots, the NS glue, the anchors and which roots' DS is published
 // (ds_published, DNS-M7-04), so both copies read the one file the anchors the DS names are in.
 type dnsCanaryYaml struct {

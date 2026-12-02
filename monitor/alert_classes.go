@@ -35,7 +35,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"write-budget-p0-past-refill": pageAlertClass,
 	// §19.8's M10 drop row (SIGNALS.md §29.8)
 	"evs-drop-refused": pageAlertClass,
-	// §19.8's M5 dns rows (SIGNALS.md §28.1)
+	// §19.8's M5 dns rows (SIGNALS.md §33.1)
 	"dns-canary-signature": pageAlertClass,
 	"dns-ns-down":          pageAlertClass,
 	// §19.8's M5 split row (SIGNALS.md §31.1); a probe that could not run holds the page open
@@ -47,7 +47,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"lb-map-unobservable": visibilityAlertClass,
 	// §19.8's notice row, paged by taskworker's abuse worker through pager.PageNotice, never a signal
 	"abuse-notice": pageAlertClass,
-	// §19.8's business row, paged once the business calendar opens (QD-754; SIGNALS.md §28.1, §29.4, §29.7)
+	// §19.8's business row, paged once the business calendar opens (QD-754; SIGNALS.md §33.1, §29.4, §29.7)
 	"dns-ns-failing":                  pageAlertClass,
 	"filecluster-cohort-exhaustion":   pageAlertClass,
 	"filecluster-cohort-limit":        pageAlertClass,
@@ -121,7 +121,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"sidecar-dump-run-failed":         incidentAlertClass,
 	"sidecar-dump-offsite-stale":      incidentAlertClass,
 	"sidecar-dump-unobservable":       visibilityAlertClass,
-	// SIGNALS.md §28.1's other dns findings; a blind check holds the rest open
+	// SIGNALS.md §33.1's other dns findings; a blind check holds the rest open
 	"dns-ns-serial-divergence": incidentAlertClass,
 	"dns-key-window":           incidentAlertClass,
 	"dns-canary-propagation":   incidentAlertClass,
