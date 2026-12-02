@@ -86,7 +86,9 @@ func TestAsyncDebitBusyAdmissionAdvancesFairCursor(t *testing.T) {
 }
 
 // Holds the first Redis release pipeline of one grant until resume closes:
-// the batch's apply has committed and its cleanup has not begun.
+// the batch's apply has committed and its cleanup has not begun. The flush
+// releases with release-debited, which keeps the sidecar's debited floor
+// (DESIGN-DETAILS 13.2.2), and release elsewhere.
 type asyncDebitPausedReleaseHook struct {
 	key     string
 	reached chan struct{}
@@ -105,7 +107,8 @@ func (self *asyncDebitPausedReleaseHook) ProcessPipelineHook(next redis.ProcessP
 			if command.Name() != "eval" || len(a) <= 3 {
 				continue
 			}
-			if keyCount, ok := a[2].(int); ok && 0 < keyCount && 3+keyCount < len(a) && a[3] == self.key && a[3+keyCount] == "release" {
+			if keyCount, ok := a[2].(int); ok && 0 < keyCount && 3+keyCount < len(a) && a[3] == self.key &&
+				(a[3+keyCount] == "release" || a[3+keyCount] == "release-debited") {
 				paused := false
 				self.once.Do(func() { paused = true; close(self.reached) })
 				if paused {

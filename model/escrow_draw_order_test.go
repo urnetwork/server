@@ -139,6 +139,20 @@ func TestDrawOrderSitesShareOneOrder(t *testing.T) {
 		"escrowDrawLess":           true,
 		"escrowDrawCompare":        true,
 		"compareDrawOrderBalances": true,
+		// main's funding order, the one order's keys with the gate off, which
+		// no site sorts by any more and main's tests still read
+		"compareTransferBalanceFunding": true,
+	}
+	// main's filters on a grant kind that is never the credit flag, compared
+	// with equality to a kind that is never NULL, each by its file and count:
+	// one more in such a file fails as any other file's would
+	equalityFilters := map[string]int{
+		// a payer's current paid Pro grant (the funds-first gate)
+		"transfer_balance_funding_order.go": 1,
+		// a network's calendar Pro grants, by the Pro kind
+		"pro_grant_cycle_model.go": 2,
+		// the validator data grant's own kind
+		"validator_data_grant_model.go": 1,
 	}
 	sortFunctions := map[string]bool{
 		"slices.SortFunc":         true,
@@ -203,8 +217,13 @@ func TestDrawOrderSitesShareOneOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if location := equality.FindIndex(data); location != nil {
-			t.Errorf("%s: %q spells the credit flag with equality, which sorts NULL grant_kind after the line; use IS NOT DISTINCT FROM", path, data[location[0]:location[1]])
+		if locations := equality.FindAllIndex(data, -1); len(locations) != equalityFilters[path] {
+			if len(locations) < equalityFilters[path] {
+				t.Errorf("%s holds %d equality filters on grant_kind, not %d: lower its equalityFilters count", path, len(locations), equalityFilters[path])
+			} else {
+				location := locations[len(locations)-1]
+				t.Errorf("%s: %q spells the credit flag with equality, which sorts NULL grant_kind after the line; use IS NOT DISTINCT FROM", path, data[location[0]:location[1]])
+			}
 		}
 		file, err := parser.ParseFile(fileSet, path, data, 0)
 		if err != nil {
@@ -287,10 +306,11 @@ func TestEscrowDrawOrderReadsGateOffAreTodays(t *testing.T) {
 	if !strings.Contains(on.sql(), escrowDrawCreditSql) {
 		t.Fatal("gate-on escrow read selects no flag")
 	}
-	if !strings.Contains(settlementEscrowReadSqlFor(true), "ORDER BY selected_balance.is_credit, selected_balance.end_time, selected_balance.start_time, selected_escrow.balance_id") {
+	// the line last, then main's funds-first grants, then times and id
+	if !strings.Contains(settlementEscrowReadSqlFor(true), "ORDER BY selected_balance.is_credit, selected_balance.funds_first DESC, selected_balance.end_time, selected_balance.start_time, selected_escrow.balance_id") {
 		t.Fatal("gate-on settlement read is not in draw order")
 	}
-	if !strings.Contains(deadlineEscrowRowsSqlFor(true), "ORDER BY (b.grant_kind IS NOT DISTINCT FROM 'team_credit'),b.end_time NULLS LAST,b.start_time NULLS LAST,e.balance_id") {
+	if !strings.Contains(deadlineEscrowRowsSqlFor(true), "ORDER BY (b.grant_kind IS NOT DISTINCT FROM 'team_credit'),COALESCE("+transferBalanceFundsFirstSqlOf("b")+",false) DESC,b.end_time NULLS LAST,b.start_time NULLS LAST,e.balance_id") {
 		t.Fatal("gate-on deadline read is not in draw order")
 	}
 }
