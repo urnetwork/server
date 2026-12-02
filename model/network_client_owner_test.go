@@ -288,7 +288,9 @@ func TestLegacyMintBodiesAreWhatTheyWere(t *testing.T) {
 
 		func() {
 			defer Testing_SetEnforceConcurrentClients(true)()
-			defer Testing_SetConcurrentClientsLimit(1, 1)()
+			// Pro's limit above free's: the refusal asks the upgrade only where
+			// Pro raises the limit
+			defer Testing_SetConcurrentClientsLimit(1, 2)()
 
 			// the top-level cap: an allowance of one, which the device fills
 			// unconnected
