@@ -15,7 +15,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -39,7 +38,10 @@ type stClientKeyAuthorityOwner struct {
 	artifactKey  *ecdsa.PrivateKey
 	client       *CoreStClient
 	rpcURLs      []string
-	store        server.BlobStore
+	// st.yml lists client_key_rpc_urls, and a current boundary is read by the
+	// endpoint rules (stClientKeyEndpoints)
+	endpointRules bool
+	store         server.BlobStore
 }
 
 // This is a scoped request/domain disagreement, never a caller-selected domain
@@ -51,12 +53,12 @@ var ErrStClientKeyDomain = errors.New("client-key enrollment domain differs from
 func newStClientKeyAuthorityOwner() (*stClientKeyAuthorityOwner, error) {
 	cfg := stConfig()
 	client, ok := stClient().(*CoreStClient)
-	if cfg == nil || !cfg.Enabled || cfg.Netuid == 0 || cfg.Netuid > math.MaxUint16 || !ok || client == nil || client.cfg == nil || client.cfg.ChainId != cfg.ChainId || client.cfg.ContractAddress != cfg.ContractAddress || len(cfg.RpcUrls) == 0 || len(cfg.RpcUrls) > 16 {
+	if cfg == nil || !cfg.Enabled || cfg.Netuid == 0 || cfg.Netuid > math.MaxUint16 || !ok || client == nil || client.cfg == nil || client.cfg.ChainId != cfg.ChainId || client.cfg.ContractAddress != cfg.ContractAddress || len(cfg.RpcUrls) == 0 || len(cfg.clientKeyRpcUrls()) > 16 {
 		return nil, errors.New("client-key authority requires the actual configured release operator and chain reader")
 	}
 	owner := &stClientKeyAuthorityOwner{
 		domain:       protocol.ClientKeyHistoryDomain{ChainID: cfg.ChainId, GenesisHash: cfg.GenesisHash, Netuid: uint16(cfg.Netuid), Coordinator: cfg.ContractAddress, SettlementVault: cfg.SettlementVault, DeploymentIDHash: sha256.Sum256([]byte(cfg.DeploymentId)), PolicyHash: cfg.PolicyHash, NoID: cfg.NoId},
-		deploymentID: cfg.DeploymentId, client: client, rpcURLs: slices.Clone(cfg.RpcUrls),
+		deploymentID: cfg.DeploymentId, client: client, rpcURLs: cfg.clientKeyRpcUrls(), endpointRules: 0 < len(cfg.ClientKeyRpcUrls),
 	}
 	if err := owner.domain.Validate(); err != nil {
 		return nil, err
@@ -105,17 +107,36 @@ func readStClientKeyAuthorityAt(ctx context.Context, client *ethclient.Client, d
 // one endpoint's finality or chain ID into another endpoint's root signer.
 // Each endpoint's attempt is bounded, so a stalled first endpoint cannot hold
 // every registration past the point where the next endpoint would answer.
+// With client_key_rpc_urls the endpoint rules apply too: one that failed is
+// tried after the others while it rests, and a read of the current boundary is
+// used only while it is fresh and no other endpoint contests it.
 func (self *stClientKeyAuthorityOwner) readBoundary(ctx context.Context, requested *protocol.ClientKeyEffectiveBoundary) (protocol.ClientKeyEffectiveBoundary, stabi.STCoordinatorOperatorVersion, error) {
 	if self == nil || self.client == nil || ctx == nil {
 		return protocol.ClientKeyEffectiveBoundary{}, stabi.STCoordinatorOperatorVersion{}, errors.New("client-key chain owner is absent")
 	}
 	var boundary protocol.ClientKeyEffectiveBoundary
 	var operator stabi.STCoordinatorOperatorVersion
-	err := self.client.eachRpcUrlsWithin(ctx, self.rpcURLs, self.client.clientKeyAuthorityAttemptBudget(), func(ctx context.Context, client *ethclient.Client) error {
+	read := func(ctx context.Context, client *ethclient.Client) error {
 		var err error
 		boundary, operator, err = readStClientKeyAuthorityAt(ctx, client, self.domain, requested)
 		return err
-	})
+	}
+	var err error
+	if self.endpointRules {
+		endpoints := self.client.clientKeyEndpoints()
+		err = self.client.eachRpcAttempt(ctx, func() []stRpcAttempt {
+			return endpoints.pass(self.rpcURLs)
+		}, func(ctx context.Context, url string, client *ethclient.Client) error {
+			if err := read(ctx, client); err != nil || requested != nil {
+				return err
+			}
+			return endpoints.admit(ctx, self.client, self.rpcURLs, url, client, self.domain, boundary)
+		}, func(url string, err error) {
+			endpoints.outcome(self.rpcURLs, url, requested != nil, err)
+		})
+	} else {
+		err = self.client.eachRpcUrlsWithin(ctx, self.rpcURLs, self.client.clientKeyAuthorityAttemptBudget(), read)
+	}
 	if err != nil {
 		return protocol.ClientKeyEffectiveBoundary{}, stabi.STCoordinatorOperatorVersion{}, err
 	}
