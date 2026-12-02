@@ -13,6 +13,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -133,6 +134,7 @@ func appleCountEvidenceEvents(t testing.TB, ctx context.Context, action string, 
 func TestPaymentReconcileAppleUnknownToStoreWithinRetryIsStatusError(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		env := newAppleSandboxReconcileTestEnv(t, "Production", "Sandbox")
 		now := server.NowUtc().Truncate(time.Millisecond)
@@ -144,6 +146,14 @@ func TestPaymentReconcileAppleUnknownToStoreWithinRetryIsStatusError(t *testing.
 			t, ctx, networkId, transactionId, "supporter_monthly",
 			now.Add(-1*time.Hour), now.Add(23*time.Hour),
 		)
+		paid := readReconcileTestEntitlement(t, ctx, networkId)
+		paid.assertCredit(t, "the credited renewal", reconcileTestCredit{
+			startTime:    now.Add(-1 * time.Hour),
+			paidEndTime:  now.Add(23 * time.Hour),
+			endTime:      now.Add(23 * time.Hour).Add(SubscriptionGracePeriod),
+			netRevenue:   model.UsdToNanoCents(4.0),
+			cycleEndTime: now.Add(-1 * time.Hour).Add(model.ProCycleMinDuration),
+		})
 		priorWatermark := now.Add(-6 * time.Hour)
 		connect.AssertEqual(t, model.SetPaymentReconcileWatermark(ctx, model.SubscriptionMarketApple, priorWatermark), nil)
 
@@ -174,8 +184,7 @@ func TestPaymentReconcileAppleUnknownToStoreWithinRetryIsStatusError(t *testing.
 			if !ok || !watermark.Equal(priorWatermark) {
 				t.Fatalf("environments %v: a retried not-found answer moved the App Store watermark", environments)
 			}
-			connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
-			connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, networkId)), 1)
+			assertReconcileTestKept(t, fmt.Sprintf("environments %v: a retried not-found answer", environments), ctx, networkId, paid)
 		}
 	})
 }
@@ -188,6 +197,7 @@ func TestPaymentReconcileAppleUnknownToStoreWithinRetryIsStatusError(t *testing.
 func TestPaymentReconcileAppleUnknownToStoreAfterRetryIsRecordedOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		env := newAppleSandboxReconcileTestEnv(t, "Production", "Sandbox")
 		now := server.NowUtc().Truncate(time.Millisecond)
@@ -199,6 +209,14 @@ func TestPaymentReconcileAppleUnknownToStoreAfterRetryIsRecordedOnce(t *testing.
 			t, ctx, networkId, transactionId, "supporter_monthly",
 			now.Add(-1*time.Hour), now.Add(23*time.Hour),
 		)
+		paid := readReconcileTestEntitlement(t, ctx, networkId)
+		paid.assertCredit(t, "the credited renewal", reconcileTestCredit{
+			startTime:    now.Add(-1 * time.Hour),
+			paidEndTime:  now.Add(23 * time.Hour),
+			endTime:      now.Add(23 * time.Hour).Add(SubscriptionGracePeriod),
+			netRevenue:   model.UsdToNanoCents(4.0),
+			cycleEndTime: now.Add(-1 * time.Hour).Add(model.ProCycleMinDuration),
+		})
 		appleSeedNotFoundErrors(t, ctx, networkId, transactionId, appleTestPriorNotFoundRuns, appleTestUnknownToStoreReason, false)
 		priorWatermark := now.Add(-6 * time.Hour)
 		connect.AssertEqual(t, model.SetPaymentReconcileWatermark(ctx, model.SubscriptionMarketApple, priorWatermark), nil)
@@ -251,9 +269,9 @@ func TestPaymentReconcileAppleUnknownToStoreAfterRetryIsRecordedOnce(t *testing.
 				t.Fatalf("run %d: the App Store watermark stayed in place", run)
 			}
 
-			// nothing was credited or ended from the store's not-found answer
-			connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
-			connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, networkId)), 1)
+			// nothing was credited, granted or ended from the store's not-found
+			// answer
+			assertReconcileTestKept(t, fmt.Sprintf("run %d", run), ctx, networkId, paid)
 		}
 	})
 }
