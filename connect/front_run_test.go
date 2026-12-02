@@ -45,14 +45,16 @@ func testFrontRunCalls(t *testing.T) map[string][]testFrontRunCall {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// runWithDependencies hands its body to runWithDnsEdge, which also takes
+	// the process's dnsedge starter (dnsedge.go), so the start is read there
 	var run *ast.FuncDecl
 	for _, declaration := range file.Decls {
-		if function, ok := declaration.(*ast.FuncDecl); ok && function.Name.Name == "runWithDependencies" {
+		if function, ok := declaration.(*ast.FuncDecl); ok && function.Name.Name == "runWithDnsEdge" {
 			run = function
 		}
 	}
 	if run == nil {
-		t.Fatal("no runWithDependencies")
+		t.Fatal("no runWithDnsEdge")
 	}
 	functionCalls := map[string][]testFrontRunCall{}
 	ancestors := []ast.Node{}
