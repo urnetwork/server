@@ -616,6 +616,29 @@ func TestUrlDnsPhaseTimesOutAtTheRequestsOwnDeadline(t *testing.T) {
 	})
 }
 
+// A phase whose budget ends in the pause before another wave timed out, while
+// the wave before the pause gave up on its servers.
+func TestUrlDnsPhaseTimesOutBetweenWaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := newDnsTestTunnelPath(t, dnsTestDohSettings(), nil)
+		phase, stage := path.phase(t.Context(), path.resolver(func(ctx context.Context, _, _ string) ([]netip.Addr, bool) {
+			path.sendSegment(dnsTestServerA, dnsTestSyn, 0, false)
+			<-time.After(4970 * time.Millisecond)
+			return nil, false
+		}), time.Minute)
+		if stage != "dial_dns" {
+			t.Fatalf("stage %s", stage)
+		}
+		assertDnsPhase(t, phase, qualityprobe.UrlDnsPhase{
+			Outcome: qualityprobe.UrlDnsOutcomeTimeout,
+			Waves:   1,
+			Attempts: []qualityprobe.UrlDnsAttempt{
+				{Server: dnsTestServerA.Addr().String(), Outcome: qualityprobe.UrlDnsAttemptError, Stage: qualityprobe.UrlDnsStageConnect, Elapsed: 4970 * time.Millisecond},
+			},
+		})
+	})
+}
+
 // Only packets that try a resolver server count: not the target's, another
 // protocol's or a malformed one, not the acknowledgement or the close of a
 // connection from before the phase, and not a server's that was not asked.
