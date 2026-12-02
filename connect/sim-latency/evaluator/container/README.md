@@ -172,6 +172,18 @@ this tree's bytes. It records no digest for the compiled patch validator
 release is qualified on the evaluator hosts, and the worker refuses the release
 until both are recorded. Nothing here builds an image or qualifies a host.
 
+One more step stands before that qualification (QD-1618). Main changed the ten's
+producers after the twelve's were cut and left their pins behind: e2de93bd7 made
+the builder's exit status 42 the terminal code `patch_does_not_apply` in all
+three, and 4e7f7ce5d and 7d44dc3c2 gave the work coverage producer and its
+preparation program the G7 helper's custody. The twelve's producers lack those
+lines. Once main settles its producers and their pins, cut the twelve's three
+producers and three preparation programs from them again, record the six new
+SHA-256 digests, and only then qualify the release. Until main settles them, its
+own seal tests fail, and so do the two that hold the ten's bytes for this
+release: `TestSourceGraphHistoricalProducersAndPinsAreUnchanged` (controller)
+and `TestSourceGraphHistoricalProducersStayByteForByte` (this command).
+
 `Dockerfile.base` builds with Go 1.27.4, the line server's module requires
 (QD-674, QD-1393), from the `golang:1.27.4-bookworm` index digest main recorded
 when it moved the evaluator to go1.27.4 (b842a56e6). `build-base.sh` still
