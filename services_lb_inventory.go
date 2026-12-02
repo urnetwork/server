@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,6 +21,14 @@ import (
 // `versions[0].lb.move_weights` optionally maps a configured host to its move
 // capacity weight (D3, D17). It sits beside `interfaces` rather than inside a
 // host's entry, where warp would read it as an interface.
+//
+// Two lists say how an edge treats a dial from the edge itself, whose source
+// address is the edge's own (edgeplacement local.go):
+// `versions[0].lb.lb_alt_port_hash_sources`, the sources whose new tcp flows
+// the lb splits over a host's connect blocks by port as well as address, and
+// `versions[0].services.connect.rate_limit.exclude_subnets`, the sources
+// connect's per-address limits exempt. They are optional, and one that does
+// not parse reads as empty, so neither ever fails the inventory.
 
 // warp's `dns_weight` when an interface sets none (warp services.DefaultDnsWeight)
 const ServicesLbDefaultDnsWeight = 100
@@ -49,6 +59,29 @@ type ServicesLbInventory struct {
 	Interfaces map[string][]ServicesLbInterface
 	// inventory host -> its configured move weight, for the hosts that set one
 	MoveWeights map[string]float64
+	// the sources whose new tcp flows an edge splits over its connect blocks by
+	// port as well as address
+	PortHashSources []netip.Prefix
+	// the sources connect's per-address limits exempt
+	ConnectRateLimitExcludes []netip.Prefix
+}
+
+// Whether an edge splits new tcp flows from addr over its connect blocks by
+// port. Without it every flow from addr lands on one block.
+func (self *ServicesLbInventory) IsPortHashSource(addr netip.Addr) bool {
+	return servicesLbPrefixesContain(self.PortHashSources, addr)
+}
+
+// Whether connect's per-address limits exempt addr.
+func (self *ServicesLbInventory) IsConnectRateLimitExempt(addr netip.Addr) bool {
+	return servicesLbPrefixesContain(self.ConnectRateLimitExcludes, addr)
+}
+
+func servicesLbPrefixesContain(prefixes []netip.Prefix, addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return slices.ContainsFunc(prefixes, func(prefix netip.Prefix) bool {
+		return prefix.Contains(addr)
+	})
 }
 
 // The narrow view of services.yml the inventory reads.
@@ -60,6 +93,34 @@ type servicesLbInventoryYaml struct {
 			MoveWeights map[string]float64                              `yaml:"move_weights"`
 		} `yaml:"lb"`
 	} `yaml:"versions"`
+}
+
+// The optional lists of services.yml that say how an edge treats a dial from
+// itself.
+type servicesLbLocalYaml struct {
+	Versions []struct {
+		Lb struct {
+			PortHashSources []string `yaml:"lb_alt_port_hash_sources"`
+		} `yaml:"lb"`
+		Services struct {
+			Connect struct {
+				RateLimit struct {
+					ExcludeSubnets []string `yaml:"exclude_subnets"`
+				} `yaml:"rate_limit"`
+			} `yaml:"connect"`
+		} `yaml:"services"`
+	} `yaml:"versions"`
+}
+
+// The prefixes of a list. An entry that is not a prefix is left out.
+func parseServicesLbPrefixes(entries []string) []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, entry := range entries {
+		if prefix, err := netip.ParsePrefix(strings.TrimSpace(entry)); err == nil {
+			prefixes = append(prefixes, prefix.Masked())
+		}
+	}
+	return prefixes
 }
 
 // The inventory name of a configured lb host: the configured name without the
@@ -131,9 +192,17 @@ func ParseServicesLbInventory(servicesYamlBytes []byte) (*ServicesLbInventory, e
 	for configuredHost, moveWeight := range active.MoveWeights {
 		moveWeights[ServicesLbHostName(services.Domain, configuredHost)] = moveWeight
 	}
-	return &ServicesLbInventory{
+	inventory := &ServicesLbInventory{
 		Domain:      strings.TrimSpace(services.Domain),
 		Interfaces:  interfaces,
 		MoveWeights: moveWeights,
-	}, nil
+	}
+	// apart from the document above, so a list of another shape leaves the
+	// lists empty and the inventory whole
+	var local servicesLbLocalYaml
+	if err := yaml.Unmarshal(servicesYamlBytes, &local); err == nil && 0 < len(local.Versions) {
+		inventory.PortHashSources = parseServicesLbPrefixes(local.Versions[0].Lb.PortHashSources)
+		inventory.ConnectRateLimitExcludes = parseServicesLbPrefixes(local.Versions[0].Services.Connect.RateLimit.ExcludeSubnets)
+	}
+	return inventory, nil
 }
