@@ -23,12 +23,15 @@ import (
 )
 
 // Calls callback with each keyspace event's key under {scp_*} until stop: one subscription for the
-// test, as a process's shared subscriber would hold it.
+// test, as a process's shared subscriber would hold it, with every event a master fires. The suite
+// counts each key's EXPIRE, which server's default subscription drops (IgnoredKeyspaceEvents).
 func testSidecarPushWatchKeys(ctx context.Context) func(callback func(key string)) (func(), error) {
 	return func(callback func(key string)) (func(), error) {
 		watchCtx, cancel := context.WithCancel(ctx)
 		pattern := strings.Replace(ScpHintKeyEventPattern(server.RedisDb()), "}n", "}*", 1)
-		messages, done, unsubscribe, err := server.SubscribeKeyEvents(watchCtx, 60*time.Second, pattern)
+		settings := server.DefaultRedisKeyEventSubscriptionSettings()
+		settings.IgnoredKeyspaceEvents = nil
+		messages, done, unsubscribe, err := server.SubscribeKeyEventsWithSettings(watchCtx, settings, pattern)
 		if err != nil {
 			cancel()
 			return nil, err
