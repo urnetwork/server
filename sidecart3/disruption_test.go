@@ -40,12 +40,10 @@ func TestLbFixtureKeepsWarpsDirectives(t *testing.T) {
 	for _, directive := range []string{
 		"keepalive_timeout 1m;",
 		"client_header_buffer_size 4k;",
-		"client_body_buffer_size 64k;",
 		"client_max_body_size 16m;",
 		"proxy_buffering off;",
 		"proxy_request_buffering on;",
 		"client_header_timeout 15s;",
-		"client_body_timeout 15s;",
 		"proxy_http_version 1.1;",
 		"proxy_socket_keepalive on;",
 		"proxy_next_upstream error timeout http_503 non_idempotent;",
@@ -69,6 +67,28 @@ func TestLbFixtureKeepsWarpsDirectives(t *testing.T) {
 		}
 		if !slices.Contains(fixtureLines, directive) {
 			t.Errorf("the fixture lacks warp's %q", directive)
+		}
+	}
+	// warp renders these two from its request body settings, since a route may set its own: the line in its source, the
+	// default it renders there, and the fixture's line
+	warpServices, err := os.ReadFile(warpDirectory + "/services/services.go")
+	if err != nil {
+		t.Fatalf("warp's services: %v", err)
+	}
+	warpSettings := strings.Join(strings.Fields(string(warpServices)), " ")
+	for _, rendered := range []struct {
+		warpLine       string
+		defaultSetting string
+		directive      string
+	}{
+		{"client_body_buffer_size {{.clientBodyBufferSize}};", "ClientBodyBufferSize: 64 * 1024,", "client_body_buffer_size 64k;"},
+		{"client_body_timeout {{.clientBodyTimeout}};", "ClientBodyTimeout: 15 * time.Second,", "client_body_timeout 15s;"},
+	} {
+		if !warpLines[rendered.warpLine] || !strings.Contains(warpSettings, rendered.defaultSetting) {
+			t.Errorf("warp no longer writes %q with %q, which the fixture copies", rendered.warpLine, rendered.defaultSetting)
+		}
+		if !slices.Contains(fixtureLines, rendered.directive) {
+			t.Errorf("the fixture lacks warp's %q", rendered.directive)
 		}
 	}
 	// large_client_header_buffers sits in warp's source with a trailing space
