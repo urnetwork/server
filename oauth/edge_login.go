@@ -412,6 +412,15 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	if args.RedirectUri != origin.RedirectUri() {
 		return nil, ErrInvalidRedirect
 	}
+	// A code names the membership that authorized it. Removal or a rejoin between
+	// authorization and redemption must not turn that code into a fresh session.
+	// Checked before the redemption too, so a gone membership's code is refused as
+	// a visitor's ahead of the redemption's credential check (credentialCurrentInTx),
+	// which finds no user behind it; checked again after, which a removal racing
+	// the redemption meets.
+	if userId, found := peekAuthorizationCodeUser(ctx, args.Code); found && !edgeCodeMembershipCurrent(ctx, userId, origin.NetworkId) {
+		return nil, ErrEdgeVisitorRefused
+	}
 	code, err := RedeemAuthorizationCode(ctx, args.Code, origin.Origin, args.RedirectUri, args.CodeVerifier, origin.Origin)
 	if err != nil {
 		return nil, err
@@ -419,15 +428,7 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	if code.NetworkId != origin.NetworkId {
 		return nil, ErrInvalidCode
 	}
-	// A code names the membership that authorized it. Removal or a rejoin between
-	// authorization and redemption must not turn that code into a fresh session.
-	userId := code.UserId
-	if member := model.GetNetworkMember(ctx, code.UserId); member != nil {
-		userId = member.UserId
-	}
-	signIn := model.ResolveNetworkSignIn(ctx, userId, origin.NetworkId, server.NowUtc())
-	if signIn == nil || (signIn.MemberId != nil && *signIn.MemberId != code.UserId) ||
-		(signIn.MemberId == nil && signIn.UserId != code.UserId) {
+	if !edgeCodeMembershipCurrent(ctx, code.UserId, origin.NetworkId) {
 		return nil, ErrEdgeVisitorRefused
 	}
 	settings := currentEdgeLoginSettings()
@@ -442,6 +443,41 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 		TokenType: "Bearer",
 		ExpiresIn: int(settings.IdTokenDuration / time.Second),
 	}, nil
+}
+
+// Whether the id an edge login's code names, a membership's or a personal
+// network owner's user's, still signs in to networkId as that same id.
+func edgeCodeMembershipCurrent(ctx context.Context, codeUserId server.Id, networkId server.Id) bool {
+	userId := codeUserId
+	if member := model.GetNetworkMember(ctx, codeUserId); member != nil {
+		userId = member.UserId
+	}
+	signIn := model.ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc())
+	if signIn == nil {
+		return false
+	}
+	if signIn.MemberId != nil {
+		return *signIn.MemberId == codeUserId
+	}
+	return signIn.UserId == codeUserId
+}
+
+// The id an unexpired code names, read without redeeming it; false for a code
+// that does not exist.
+func peekAuthorizationCodeUser(ctx context.Context, codeStr string) (userId server.Id, found bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `
+			SELECT user_id FROM oauth_authorization_code
+			WHERE code_hash = $1 AND redeem_time IS NULL AND $2 < expire_time
+		`, tokenHash(codeStr), server.NowUtc())
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&userId))
+				found = true
+			}
+		})
+	})
+	return
 }
 
 // An edge login's ID token for origin, signed by the id- key set at now.

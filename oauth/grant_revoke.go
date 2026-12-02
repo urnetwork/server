@@ -30,16 +30,30 @@ import (
 // still current: the user exists, and no credential rotation came after it.
 // The same rule refuses a token created before the rotation
 // (session.ValidateByJwtState).
+//
+// A team member's edge login names its membership, not its user (edge_login.go's
+// authorizeEdgeVisitor), so where MG6's network_member is linked an id that is a
+// membership's reads its user's rotation, as the member's own credential is
+// checked (session's validateMemberByJwtStateQuery). A removed membership names
+// no user, and its code is refused.
 func credentialCurrentInTx(ctx context.Context, tx server.PgTx, userId server.Id, credentialTime time.Time) bool {
 	var credentialChangeTime time.Time
 	found := false
-	result, err := tx.Query(
-		ctx,
-		`
+	query := `
 		SELECT credential_change_time
 		FROM network_user
 		WHERE user_id = $1
-		`,
+		`
+	if server.SidecarMg6Linked() {
+		query = `
+		SELECT credential_change_time
+		FROM network_user
+		WHERE user_id = COALESCE((SELECT user_id FROM network_member WHERE member_id = $1), $1)
+		`
+	}
+	result, err := tx.Query(
+		ctx,
+		query,
 		userId,
 	)
 	server.WithPgResult(result, err, func() {
