@@ -457,6 +457,10 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 	copied.LanSources = self.settings.MxLanSources
 	settings.MxEdge = &copied
 	mxEdge := settings.MxEdge
+	if self.settings.MailWakeHold > 0 {
+		mxEdge.WakeHold = true
+		mxEdge.WakeHoldTimeout = self.settings.MailWakeHold
+	}
 	source, endSource, err := self.edgeClientSource("mxedge", mxEdge.Clients)
 	if err != nil {
 		listeners.close()
@@ -500,6 +504,12 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 			if err != nil {
 				return nil, err
 			}
+			if ready := self.settings.mailWakeDialReady; ready != nil {
+				select {
+				case ready <- dialer:
+				default:
+				}
+			}
 			return dialer.Dial, nil
 		},
 		LookupPtr: func(ctx context.Context, sender netip.Addr) ([]string, error) {
@@ -511,6 +521,16 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 		StatusListener: listeners.status,
 		SmtpListener:   listeners.direct[worldSmtpPort],
 		LanListener:    listeners.direct[worldMxLanPort],
+	}
+	if self.settings.MailWakeHold > 0 {
+		resolver, err := server.NewSidecarIdentityClientsResolver(&server.SidecarIdentityClientsResolverArgs{
+			ApiUrl: self.apiOrigin(), Bearer: self.bearer(server.InternalGateCallerMxedge), HttpClient: self.apiClient(),
+		})
+		if err != nil {
+			listeners.close()
+			return err
+		}
+		deps.PushResolver = resolver
 	}
 	return mxedgehost.RunHost(ctx, mxedgehost.HostRoleRouter, settings, nil, deps, &mxedgehost.HostPorts{Smtp: worldSmtpPort, Lan: worldMxLanPort})
 }

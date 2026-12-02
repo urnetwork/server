@@ -20,7 +20,7 @@ package sidecart3
 //	limits    §7.9's append limits and §20.4's caps run, on the numbers SidecarLimits gives pro.yml's sidecar keys for
 //	          the world's life (§20.4's Community column by default), since the test stack's pro.yml carries none;
 //	          AdjustConfigLog may still take them off for a test that needs it
-//	oauth     the issuer is the sidecars' api origin and WARP_DOMAIN the world's domain while it runs, so a DPoP proof's
+//	oauth     the issuer is the sidecars' auth origin and WARP_DOMAIN the world's domain while it runs, so a DPoP proof's
 //	          htu and a service's origin are what server checks them against; the svc- key and the access tokens' key
 //	          are throwaways the world makes, never vault's, and every host the world builds verifies tokens and rev/
 //	          under its own verifier of the svc- key, as a block given HostDeps.ServiceTokens does, never the process's
@@ -392,6 +392,9 @@ func NewT3World(t testing.TB, settings *T3WorldSettings) (world *T3World, return
 	if sidecarSettings.ApiOrigin != "https://api."+settings.Domain {
 		return nil, fmt.Errorf("the api origin %q is not https://api.%s", sidecarSettings.ApiOrigin, settings.Domain)
 	}
+	if sidecarSettings.AuthOrigin != "" && sidecarSettings.AuthOrigin != "https://auth."+settings.Domain {
+		return nil, fmt.Errorf("the auth origin %q is not https://auth.%s", sidecarSettings.AuthOrigin, settings.Domain)
+	}
 	for _, service := range sidecarSettings.ServiceNames {
 		if origin := fmt.Sprintf(sidecarSettings.ServiceOriginFormat, service); origin != "https://"+service+"."+settings.Domain {
 			return nil, fmt.Errorf("the origin of %s, %q, is not https://%s.%s", service, origin, service, settings.Domain)
@@ -425,7 +428,7 @@ func NewT3World(t testing.TB, settings *T3WorldSettings) (world *T3World, return
 	}
 	self.net = sidecartest.NewNet(ctx, NetSettings(t, netSettings))
 	self.closes = append(self.closes, self.net.Close)
-	serviceTokens, pops, err := installT3WorldOauth(sidecarSettings.ApiOrigin)
+	serviceTokens, pops, err := installT3WorldOauth(sidecarSettings.authOrigin())
 	if err != nil {
 		return nil, err
 	}

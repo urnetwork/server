@@ -102,6 +102,8 @@ type dnsCertsStack struct {
 	desktopAcmeHttp *http.Client
 	// certs.yml as the api and the worker read it
 	certsYaml []byte
+	// The API's own PostgreSQL-backed abuse reader, for cases waiting on its standing to load.
+	apiCertsAbuse *model.NetworkAbuseGate
 }
 
 // A fresh internal bearer: 256 random bits, base64url, as each caller's vault file holds one.
@@ -118,12 +120,18 @@ func dnsCertsBearer() (string, error) {
 // start through the world's own composition (World.newBlock), the edge after the API it feeds from, so chaos restarts
 // them as any block. Then the resolver, the canary's first round, Pebble, api's certs install and the certs worker.
 func newDnsCertsStack(t testing.TB, settings *dnsCertsSettings) *dnsCertsStack {
-	worldSettings := DefaultWorldSettings()
-	hostsSettings := defaultE2eHostsSettings()
+	return newDnsCertsStackForWorld(t, settings, DefaultWorldSettings())
+}
+
+func newDnsCertsStackForWorld(t testing.TB, settings *dnsCertsSettings, worldSettings *WorldSettings) *dnsCertsStack {
+	worldSettingsCopy := *worldSettings
+	worldSettings = &worldSettingsCopy
+	hostsSettingsCopy := *worldSettings.Hosts
+	hostsSettings := &hostsSettingsCopy
 	hostsSettings.CaseTimeout = settings.CaseTimeout
 	worldSettings.Hosts = hostsSettings
 	worldSettings.NetworkCount = settings.NetworkCount
-	worldSettings.Blocks = slices.DeleteFunc(WorldBlockNames(), func(name string) bool {
+	worldSettings.Blocks = slices.DeleteFunc(slices.Clone(worldSettings.Blocks), func(name string) bool {
 		return name == WorldBlockDns || name == WorldBlockDnsedge
 	})
 	world := NewWorld(t, worldSettings)
@@ -275,6 +283,7 @@ func (self *dnsCertsStack) installApiCerts() error {
 		install.Close()
 		return fmt.Errorf("not installed: %s", strings.Join(logged, "; "))
 	}
+	self.apiCertsAbuse = abuse
 	world.T3().OnClose(install.Close)
 	return nil
 }

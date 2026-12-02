@@ -153,11 +153,12 @@ type s1Network struct {
 	closes    []func()
 }
 
-func newS1Network(ctx context.Context, t testing.TB, run *sidecartest.ScenarioRun) (*s1Network, error) {
+func newS1Network(ctx context.Context, t testing.TB, run *sidecartest.ScenarioRun, sidecarYamlLines ...string) (*s1Network, error) {
 	self := &s1Network{run: run, networkId: server.NewId(), userId: server.NewId()}
 	networkName := fmt.Sprintf("s1%s", strings.ReplaceAll(self.networkId.String(), "-", "")[:12])
 	model.Testing_CreateNetwork(ctx, self.networkId, networkName, self.userId)
-	self.closes = append(self.closes, server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", self.networkId)))
+	sidecarYaml := append([]string{"sidecar:", fmt.Sprintf("  preview_networks: [%q]", self.networkId)}, sidecarYamlLines...)
+	self.closes = append(self.closes, server.Testing_PushSidecarConfig(strings.Join(sidecarYaml, "\n")+"\n"))
 	cluster, err := run.Net.Host().Blobs.FirstCluster()
 	if err != nil {
 		self.close()
@@ -478,7 +479,10 @@ func TestScenarioS1GenesisOnT3(t *testing.T) {
 		RunScenario(t, &sidecartest.Scenario{Id: "S1", Run: func(ctx context.Context, run *sidecartest.ScenarioRun) error {
 			apiCtx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			network, err := newS1Network(apiCtx, t, run)
+			// The API is the fixture's only log-reading service. Advertise the same build's features as the first device.
+			features := strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ")
+			authFeatures := fmt.Sprintf("  auth_features: {%s: [%s]}", server.SidecarAuthFeatureServiceApi, features)
+			network, err := newS1Network(apiCtx, t, run, authFeatures)
 			if err != nil {
 				return err
 			}

@@ -532,7 +532,7 @@ func runEvsConcurrency(t testing.TB, settings *evsConcurrencySettings) {
 	worldSettings := DefaultWorldSettings()
 	worldSettings.NetworkCount = 1
 	worldSettings.ClientsPerNetwork = settings.ClientCount
-	worldSettings.SidecarYamlLines = []string{settings.Format2GateLine}
+	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, settings.Format2GateLine)
 	t3Settings := sidecart3.DefaultT3WorldSettings()
 	limits := *t3Settings.SidecarLimits
 	limits.LimitKeyValues = maps.Clone(limits.LimitKeyValues)

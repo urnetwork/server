@@ -1,0 +1,12 @@
+[Unit]
+Description=Nightly Sidecar integration tests
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=false
+Unit=sidecar-e2e@nightly.service
+
+[Install]
+WantedBy=timers.target

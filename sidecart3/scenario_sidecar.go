@@ -22,8 +22,8 @@ package sidecart3
 //     does (D-TRUST-3). Its service clients send on SidecarApi's transport, so each reaches the service a test serves at
 //     its origin.
 //
-// Time is real, as server's api and exchange keep it: a T3 sidecar's DPoP proofs and refreshes are judged on server's
-// clock, so it runs on sidecar.RealClock, never the Net's fake one.
+// A T3 sidecar uses real time by default. Server's api and exchange still judge DPoP proofs and refreshes on real
+// time if a scenario supplies a device clock.
 //
 // Not here: a T3 Net's AddSidecar, whose Net helpers are sidecartest's and stand on its fake api, which a T3 test
 // replaces with a T3World's networks (world_networks.go); and a sidecar's control over api's /connect/control route,
@@ -56,9 +56,10 @@ import (
 
 // What T3's sidecars run with.
 type T3SidecarSettings struct {
-	// The origin a T3 sidecar names for api and auth: a .example host nothing dials, since T3Api serves every request in
-	// process whatever its host.
+	// The origin a T3 sidecar names for api. T3Api serves its requests in process.
 	ApiOrigin string
+	// The OAuth issuer and token origin. Empty uses ApiOrigin, as in earlier T3 scenarios.
+	AuthOrigin string
 	// The origin it names for each service, the service's name in place of %s: .example hosts nothing dials, since
 	// T3Api serves each in process, through the handler a test serves it with (T3Api.ServeService).
 	ServiceOriginFormat string
@@ -75,11 +76,20 @@ type T3SidecarSettings struct {
 	StateTimeout time.Duration
 	// How long, in real time, closing a sidecar may take.
 	CloseTimeout time.Duration
+	// Optional device clock for a scenario that controls timers. Keep it close to real time for server authentication.
+	DeviceClock sidecar.Clock
 	// The keys of an answer's JSON whose string values are credentials.
 	SecretAnswerKeys []string
 	// Told each line a sidecar logs up to MaxLogLevel, with the sidecar's name, beside the capture: what a world keeps
 	// for a stalled phase's dump. nil tells nothing. Called on the logging goroutine, so it must not block.
 	LogTee func(name string, line string)
+}
+
+func (self *T3SidecarSettings) authOrigin() string {
+	if self.AuthOrigin != "" {
+		return self.AuthOrigin
+	}
+	return self.ApiOrigin
 }
 
 func DefaultT3SidecarSettings() *T3SidecarSettings {
@@ -573,13 +583,16 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	}
 	t3Settings := t3Api.settings
 	settings.ApiUrl = t3Settings.ApiOrigin
-	settings.AuthUrl = t3Settings.ApiOrigin
+	settings.AuthUrl = t3Settings.authOrigin()
 	settings.PlatformUrl = exchange.platform.platformUrl
 	settings.EvsUrl = t3Api.ServiceOrigin("evs")
 	settings.GkmUrl = t3Api.ServiceOrigin("gkm")
 	settings.SocketsUrl = t3Api.ServiceOrigin("sockets")
 	settings.DnsUrl = t3Api.ServiceOrigin("dns")
-	settings.Clock = sidecar.RealClock{}
+	settings.Clock = t3Settings.DeviceClock
+	if settings.Clock == nil {
+		settings.Clock = sidecar.RealClock{}
+	}
 	logger := &t3SidecarLogger{capture: net.Capture().Logger("sidecar " + name), maxLevel: t3Settings.MaxLogLevel}
 	if logTee := t3Settings.LogTee; logTee != nil {
 		logger.tee = func(line string) { logTee(name, line) }

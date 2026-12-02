@@ -534,7 +534,7 @@ type itBridgeChaos struct {
 // The case's world, made inside a TestEnv that applies the migrations: the World, its network of 1+S+H+C devices, the
 // destinations, the block its bootstrap drew and the document, and every device's bridge adopted at the tip. Closed at
 // t's end, or by Close. settings nil takes the defaults.
-func NewItBridgeWorld(t testing.TB, settings *ItBridgeSettings) *ItBridgeWorld {
+func NewItBridgeWorld(t testing.TB, settings *ItBridgeSettings) (result *ItBridgeWorld) {
 	t.Helper()
 	if settings == nil {
 		settings = DefaultItBridgeSettings()
@@ -568,6 +568,11 @@ func NewItBridgeWorld(t testing.TB, settings *ItBridgeSettings) *ItBridgeWorld {
 	exchangeSettings.Handler = &handlerSettings
 	worldSettings.T3.Exchange = &exchangeSettings
 	world := NewWorld(t, worldSettings)
+	defer func() {
+		if result == nil {
+			world.Close()
+		}
+	}()
 	return newItBridgeNetwork(t, world, settings, &exchangeSettings)
 }
 
@@ -593,7 +598,7 @@ func (self *ItBridgeWorld) AddPeer(t testing.TB, settings *ItBridgeSettings) *It
 
 // One network of the case on world (NewItBridgeWorld), its window clients dialing with exchangeSettings' strategy and
 // transport.
-func newItBridgeNetwork(t testing.TB, world *World, settings *ItBridgeSettings, exchangeSettings *sidecart3.ExchangeSettings) *ItBridgeWorld {
+func newItBridgeNetwork(t testing.TB, world *World, settings *ItBridgeSettings, exchangeSettings *sidecart3.ExchangeSettings) (result *ItBridgeWorld) {
 	t.Helper()
 	self := &ItBridgeWorld{
 		t:                 t,
@@ -605,6 +610,11 @@ func newItBridgeNetwork(t testing.TB, world *World, settings *ItBridgeSettings, 
 		transportSettings: exchangeSettings.Transport,
 	}
 	t.Cleanup(self.Close)
+	defer func() {
+		if result == nil {
+			self.Close()
+		}
+	}()
 	ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 	defer cancel()
 	if err := self.build(ctx); err != nil {

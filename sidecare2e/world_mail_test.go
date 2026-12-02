@@ -61,6 +61,10 @@ type WorldMailSettings struct {
 	DeliveryTimeout time.Duration
 	// The most entries one read of the mailbox lists.
 	ListEntryCount int
+	// Positive sets a local ingest bound for this device. A larger deposit remains available to other readers.
+	IngestDepositMaxByteCount int64
+	// A fixture receiver DNS over the same world. Nil uses the world's signed DNS.
+	ReceiverDoh sidecar.MailReceiverDoh
 }
 
 func DefaultWorldMailSettings() *WorldMailSettings {
@@ -114,10 +118,17 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 	mailSettings.CheckInterval = settings.CheckInterval
 	mailSettings.UnboundCheckInterval = settings.UnboundCheckInterval
 	mailSettings.Receive.Enabled = receive
+	if settings.IngestDepositMaxByteCount > 0 {
+		mailSettings.Ingest.DepositMaxByteCount = settings.IngestDepositMaxByteCount
+	}
 	// each receiver's resolver over the world's DNS, which holds no cache or admission of its own to share (CODESTYLE's
 	// DoH rule), so every receiver may ask it, and which nothing releases
+	doh := settings.ReceiverDoh
+	if doh == nil {
+		doh = self.dnssec
+	}
 	mailSettings.Receive.ResolverFactory = func() (*sidecar.MailReceiverResolver, error) {
-		return &sidecar.MailReceiverResolver{Doh: self.dnssec, Anchors: anchors}, nil
+		return &sidecar.MailReceiverResolver{Doh: doh, Anchors: anchors}, nil
 	}
 	receiver := mailSettings.Receive.Receiver
 	receiver.TlsaTtl = settings.TlsaTtl
