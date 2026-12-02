@@ -419,6 +419,7 @@ func StripePaymentSheet(
 		Customer:        stripe.String(customerId),
 		Items:           []*stripe.SubscriptionItemsParams{{Price: stripe.String(priceId)}},
 		PaymentBehavior: stripe.String("default_incomplete"),
+		BillingMode:     stripeClassicBillingMode(),
 		PaymentSettings: &stripe.SubscriptionPaymentSettingsParams{
 			SaveDefaultPaymentMethod: stripe.String(string(stripe.SubscriptionPaymentSettingsSaveDefaultPaymentMethodOnSubscription)),
 		},

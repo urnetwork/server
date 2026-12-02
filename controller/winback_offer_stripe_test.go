@@ -249,6 +249,8 @@ func TestStripePurchasePathsApplyWinbackOffer(t *testing.T) {
 		connect.AssertEqual(t, form.Get("metadata[winback_offer]"), offer.OfferId.String())
 		connect.AssertEqual(t, form.Get("customer"), winbackStripeTestCustomerId)
 		connect.AssertEqual(t, form.Get("items[0][price]"), "price_standard_monthly")
+		// as every existing subscription has it, whatever the API version's default
+		connect.AssertEqual(t, form.Get("billing_mode[type]"), "classic")
 
 		// the yearly plan: no win-back code (the welcome offer is not issued)
 		yearly := sheet(model.PlanYearly, "US")
@@ -302,6 +304,7 @@ func TestStripePurchasePathsApplyWinbackOffer(t *testing.T) {
 		connect.AssertEqual(t, checkoutForm.Get("customer"), winbackStripeTestCustomerId)
 		connect.AssertEqual(t, checkoutForm.Get("subscription_data[metadata][winback_offer]"), offer.OfferId.String())
 		connect.AssertEqual(t, checkoutForm.Get("line_items[0][price]"), "price_standard_monthly")
+		connect.AssertEqual(t, checkoutForm.Get("subscription_data[billing_mode][type]"), "classic")
 		checkoutForm = checkout(StripeItemProYearly, "US")
 		connect.AssertEqual(t, checkoutForm.Get("discounts[0][promotion_code]"), "")
 		connect.AssertEqual(t, checkoutForm.Get("subscription_data[metadata][winback_offer]"), "")

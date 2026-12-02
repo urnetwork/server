@@ -2017,6 +2017,7 @@ func StripeCreatePaymentIntent(
 				{Price: &subPrice.PriceId},
 			},
 			PaymentBehavior: stripe.String("default_incomplete"),
+			BillingMode:     stripeClassicBillingMode(),
 			// Save payment method for future renewals
 			PaymentSettings: &stripe.SubscriptionPaymentSettingsParams{
 				SaveDefaultPaymentMethod: stripe.String("on_subscription"),
@@ -2451,6 +2452,15 @@ func stripeCheckoutRedirectNever(uiMode string, redirectOnCompletion string) (bo
 	return false, false
 }
 
+// stripeClassicBillingMode is the billing mode of every subscription the server
+// makes, which existing ones have. From API version 2025-09-30 on a new
+// subscription is flexible unless it says otherwise.
+func stripeClassicBillingMode() *stripe.SubscriptionBillingModeParams {
+	return &stripe.SubscriptionBillingModeParams{
+		Type: stripe.String(string(stripe.SubscriptionBillingModeTypeClassic)),
+	}
+}
+
 // stripeCheckoutApplyUiMode sets the ui-mode-specific params, and reports whether this
 // env is configured for that mode at all.
 //
@@ -2625,6 +2635,9 @@ func StripeCreateCheckoutSession(
 		// network: it is acknowledged and recorded for support as a
 		// credit_unfulfillable event, never credited.
 		params.SubscriptionData = &stripe.CheckoutSessionSubscriptionDataParams{
+			BillingMode: &stripe.CheckoutSessionSubscriptionDataBillingModeParams{
+				Type: stripeClassicBillingMode().Type,
+			},
 			Metadata: map[string]string{
 				"network_id": networkId.String(),
 			},
