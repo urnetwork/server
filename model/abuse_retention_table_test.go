@@ -57,6 +57,8 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: RetentionTableSmtpHalt, row: "smtp-4", how: retentionSweepHonors, detail: "removeExpiredSmtpHaltsSql skips a network with a live part 0"},
 	{sweep: RetentionTableSmtpDkimKey, row: "smtp-6", how: retentionSweepHonors, detail: "removeExpiredSmtpDkimKeysSql skips a network with a live part 0"},
 
+	{sweep: "deleted network cleanup", row: "api-4", how: retentionSweepHonors, detail: "RemoveDeletedNetworkData and RemoveDeletedNetworksRows leave a network HeldNetworkIds names its clients, with what is keyed by them, its devices, API keys and auth codes"},
+
 	{sweep: "contract", row: "connect-1", how: retentionSweepHonors, detail: "the horizon and due-contract reapers and weekly drops wait for the placement copies of both clients' contract rows"},
 	{sweep: "close_evidence", row: "connect-1", how: retentionSweepHonors, detail: "the evidence reaper and its weekly drops wait for unfinished placement copies"},
 

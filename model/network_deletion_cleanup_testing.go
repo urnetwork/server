@@ -240,7 +240,7 @@ func Testing_CountDeletedNetworkFixtureRows(ctx context.Context, fixture *Testin
 	for _, table := range deletedClientHistoryTables {
 		queries = append(queries, countQuery{table: table.table, sql: table.countSql(), args: []any{clientIds}})
 	}
-	for _, table := range deletedClientTables {
+	for _, table := range deletedClientTableNames() {
 		queries = append(queries, countQuery{table: table, sql: fmt.Sprintf(`SELECT count(*) FROM %s WHERE client_id = ANY($1)`, table), args: []any{clientIds}})
 	}
 	for _, table := range deletedDeviceTables {

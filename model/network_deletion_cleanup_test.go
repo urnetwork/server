@@ -91,7 +91,7 @@ func TestDeletedNetworkCleanupRemovesEverythingButFinancialRows(t *testing.T) {
 			case "network_client", "device":
 			default:
 				if slices.ContainsFunc(deletedClientHistoryTables, func(t *deletedNetworkTable) bool { return t.table == table }) ||
-					slices.Contains(deletedClientTables, table) ||
+					slices.Contains(deletedClientTableNames(), table) ||
 					slices.ContainsFunc(deletedDeviceTables, func(t *deletedNetworkTable) bool { return t.table == table }) ||
 					table == "network_client_connection" || table == "network_client_latency" || table == "network_client_speed" {
 					// keyed by a client or device that waits
@@ -463,8 +463,9 @@ func TestEveryAccountTableIsClassified(t *testing.T) {
 			t.Fatalf("found only %d account tables", len(accountTables))
 		}
 		deletedTables := deletedNetworkDeletedTableNames()
+		keptTables := deletedNetworkKeptTableReasons()
 		for table := range accountTables {
-			_, kept := deletedNetworkKeptTables[table]
+			_, kept := keptTables[table]
 			switch {
 			case kept && deletedTables[table]:
 				t.Errorf("%s is both deleted from and kept", table)
@@ -477,7 +478,7 @@ func TestEveryAccountTableIsClassified(t *testing.T) {
 				t.Errorf("the cleanup deletes from %s, which does not exist", table)
 			}
 		}
-		for table := range deletedNetworkKeptTables {
+		for table := range keptTables {
 			if !allTables[table] {
 				t.Errorf("the kept table %s does not exist", table)
 			}

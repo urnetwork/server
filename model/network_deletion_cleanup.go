@@ -34,7 +34,13 @@
 // crypto purchases), the settlement and SN25 evidence (contracts, close
 // reports, signed keys and consents, provider work journal, epoch records),
 // and the audit and statistics rows other retention already ends. None is
-// read here.
+// read here. Where the sidecar's tables stand is
+// network_deletion_cleanup_sidecar.go's.
+//
+// A network a live preservation hold covers keeps what the hold covers until
+// it ends (sidecar DESIGN.md §21.9): its clients go inactive, and its API keys,
+// its auth codes, its clients with everything keyed by them and its devices
+// wait for a run after that (deletedNetworkHeldTables).
 //
 // Every run first checks that the network row is gone, and does nothing for
 // a network that exists; a user's rows go only once that user is gone. Each
@@ -101,6 +107,9 @@ type DeletedNetworkCleanupSettings struct {
 	CountStatementTimeout time.Duration
 	// how soon a run that stopped on its budget continues
 	ContinueInterval time.Duration
+	// how soon a network a live preservation hold covers is looked at again;
+	// non-positive looks again at the next run
+	HoldCheckInterval time.Duration
 	// how soon a run that failed is retried
 	RetryInterval time.Duration
 	// bounds a stranded claim of the cleanup task; well over RunBudget
@@ -117,8 +126,10 @@ func DefaultDeletedNetworkCleanupSettings() *DeletedNetworkCleanupSettings {
 		RunBudget:        2 * time.Minute,
 		LockTimeout:      5 * time.Second,
 		ContinueInterval: 1 * time.Minute,
-		RetryInterval:    10 * time.Minute,
-		TaskMaxTime:      15 * time.Minute,
+		// a hold stands 90 days or a year, and ends at its deadline
+		HoldCheckInterval: 24 * time.Hour,
+		RetryInterval:     10 * time.Minute,
+		TaskMaxTime:       15 * time.Minute,
 	}
 }
 
@@ -142,7 +153,8 @@ type DeletedNetworkCleanupResult struct {
 	// the run budget ended the run with work left
 	More bool `json:"more,omitempty"`
 	// the time the earliest remaining client becomes due, when the clients
-	// left wait for ClientReapAfterDeactivate
+	// left wait for ClientReapAfterDeactivate; for a held network, the next
+	// look at its hold
 	NextClientDueTime *time.Time `json:"next_client_due_time,omitempty"`
 }
 
@@ -362,7 +374,8 @@ const (
 )
 
 // Every table that names a network, user, client or device and keeps its rows
-// when the account is deleted, with why. Every other such table is deleted
+// when the account is deleted, with why, the sidecar's beside them
+// (deletedNetworkKeptTableReasons). Every other such table is deleted
 // from (deletedNetworkDeletedTableNames); TestEveryAccountTableIsClassified
 // checks the schema against both, so a new table must be classified.
 var deletedNetworkKeptTables = map[string]string{
@@ -514,11 +527,14 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 	for _, table := range deletedClientHistoryTables {
 		tables[table.table] = true
 	}
-	for _, table := range deletedClientTables {
+	for _, table := range deletedClientTableNames() {
 		tables[table] = true
 	}
 	for _, table := range deletedDeviceTables {
 		tables[table.table] = true
+	}
+	for _, table := range deletedNetworkSidecarTableNames(deletedNetworkSidecarGone) {
+		tables[table] = true
 	}
 	return tables
 }
@@ -783,6 +799,8 @@ func RemoveDeletedNetworkData(
 		return
 	}
 
+	held := HeldNetworkIds(ctx, now)[networkId]
+
 	// the network's and its users' own rows; the users the deletion handed
 	// over, and those the network's rows name, found before those rows go
 	userIds := append(slices.Clone(deletedNetwork.UserIds), deletedNetworkUserIds(ctx, []server.Id{networkId})...)
@@ -791,7 +809,7 @@ func RemoveDeletedNetworkData(
 			cleanupResult.More = true
 			return
 		}
-		full := removeDeletedNetworkRows(ctx, []server.Id{networkId}, userIds, settings, cleanupResult)
+		full := removeDeletedNetworkRows(ctx, []server.Id{networkId}, userIds, held, settings, cleanupResult)
 		if !full {
 			break
 		}
@@ -808,6 +826,12 @@ func RemoveDeletedNetworkData(
 		if batchCount < int64(settings.clientBatchCount()) {
 			break
 		}
+	}
+
+	if held {
+		checkTime := now.UTC().Add(settings.HoldCheckInterval)
+		cleanupResult.NextClientDueTime = &checkTime
+		return
 	}
 
 	// then the clients that are due, with everything keyed by them
@@ -911,8 +935,9 @@ func DeletedNetworksWithClientsOrDevices(ctx context.Context, networkIds []serve
 // past deletion left have no client or device left
 // (DeletedNetworksWithClientsOrDevices), only a few rows, so a pass for many
 // networks replaces many runs. The rows of the users their rows name go too
-// (deletedNetworkUserIds). Networks and users that exist are left alone.
-// Returns the rows deleted by table.
+// (deletedNetworkUserIds). Networks and users that exist are left alone, and
+// so is a network a live preservation hold covers. Returns the rows deleted by
+// table.
 func RemoveDeletedNetworksRows(
 	ctx context.Context,
 	networkIds []server.Id,
@@ -924,9 +949,13 @@ func RemoveDeletedNetworksRows(
 			countDeletedNetworkCleanupRows(table, count)
 		}
 	}()
+	heldNetworkIds := HeldNetworkIds(ctx, server.NowUtc())
+	networkIds = slices.DeleteFunc(slices.Clone(networkIds), func(networkId server.Id) bool {
+		return heldNetworkIds[networkId]
+	})
 	userIds := deletedNetworkUserIds(ctx, networkIds)
 	for {
-		full := removeDeletedNetworkRows(ctx, networkIds, userIds, settings, cleanupResult)
+		full := removeDeletedNetworkRows(ctx, networkIds, userIds, false, settings, cleanupResult)
 		if !full || ctx.Err() != nil {
 			break
 		}
@@ -982,12 +1011,13 @@ func execDeletedNetworkStatementsInTx(
 
 // One batch of each table of the networks and the gone users, in one
 // transaction and one round trip. Networks that exist and users that exist
-// are left alone. Returns true when some table filled its batch, so another
-// pass has work.
+// are left alone, and held leaves deletedNetworkHeldTables. Returns true when
+// some table filled its batch, so another pass has work.
 func removeDeletedNetworkRows(
 	ctx context.Context,
 	networkIds []server.Id,
 	userIds []server.Id,
+	held bool,
 	settings *DeletedNetworkCleanupSettings,
 	cleanupResult *DeletedNetworkCleanupResult,
 ) (full bool) {
@@ -1040,6 +1070,11 @@ func removeDeletedNetworkRows(
 				sql:     table.deleteSql(),
 				args:    []any{userIdStrings, rowBatchCount},
 				limited: true,
+			})
+		}
+		if held {
+			statements = slices.DeleteFunc(statements, func(statement *deletedNetworkStatement) bool {
+				return deletedNetworkHeldTables[statement.table]
 			})
 		}
 		full = execDeletedNetworkStatementsInTx(ctx, tx, statements, rowBatchCount, tableCounts)
@@ -1325,7 +1360,7 @@ func removeDeletedNetworkClients(
 				args: []any{lockedIdStrings},
 			},
 		}
-		for _, table := range deletedClientTables {
+		for _, table := range deletedClientTableNames() {
 			statements = append(statements, &deletedNetworkStatement{
 				table: table,
 				sql:   fmt.Sprintf(`DELETE FROM %s WHERE client_id = ANY($1)`, table),
@@ -1618,7 +1653,7 @@ func CountDeletedNetworkData(
 		for _, table := range deletedClientHistoryTables {
 			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE client_id IN (%s)`, table.table, clientIdsSql), networkIdStrings)
 		}
-		for _, table := range deletedClientTables {
+		for _, table := range deletedClientTableNames() {
 			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE client_id IN (%s)`, table, clientIdsSql), networkIdStrings)
 		}
 		count("network_client_connection", fmt.Sprintf(`SELECT count(*) FROM network_client_connection WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
