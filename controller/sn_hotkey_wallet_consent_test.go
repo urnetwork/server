@@ -832,7 +832,8 @@ func TestSnHotkeyWalletMappingConsentRefusesBeforeAnyRead(t *testing.T) {
 }
 
 // The submission bounds reach the client as their status and message, and
-// every other refusal keeps its own. Pure: no database.
+// every other refusal keeps its own, through the answer the route gives its
+// error: the router sends the text of no undeclared failure. Pure: no database.
 func TestSnHotkeyWalletMappingRefusalsAreCoded(t *testing.T) {
 	for _, c := range []struct {
 		err    error
@@ -842,7 +843,7 @@ func TestSnHotkeyWalletMappingRefusalsAreCoded(t *testing.T) {
 		{err: model.ErrHotkeyWalletMappingNewGenerations, status: http.StatusBadRequest},
 		{err: protocol.ErrWalletMappingIntegrity, status: http.StatusInternalServerError},
 	} {
-		refusal := snHotkeyWalletMappingRefusal(c.err)
+		refusal := snWalletMappingAnswer(snHotkeyWalletMappingRefusal(c.err))
 		recorder := httptest.NewRecorder()
 		router.RaiseHttpError(refusal, recorder)
 		if !errors.Is(refusal, c.err) || recorder.Code != c.status || strings.TrimSpace(recorder.Body.String()) != c.err.Error() {
