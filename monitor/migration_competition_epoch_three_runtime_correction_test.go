@@ -17,7 +17,9 @@ func TestMigrationsEpochThreeRuntimeCorrectionFunctionCustody(t *testing.T) {
 	correction := migrationCurrentSuffixTestContract(t, version)
 	source := migrationCurrentSuffixTestContract(t, 844)
 	intake := migrationCurrentSuffixTestContract(t, server.CompetitionEpochThreeSourceRecoveryMigrationVersion())
-	if source.artifact.removedVersion != 0 || intake.artifact.removedVersion != 0 || version <= intake.artifact.requiredVersion {
+	// MG0's permissive source step retires the intake owner and carries its
+	// whole custody on, at version zero while MG0 is pending
+	if source.artifact.removedVersion != 0 || intake.artifact.removedVersion != server.CompetitionSidecarSourceMigrationVersion() || version <= intake.artifact.requiredVersion {
 		t.Fatal("runtime correction retired or preceded an independent catalog owner")
 	}
 	bodies := server.CompetitionEpochThreeRuntimeCorrectionBodiesSql()
@@ -61,7 +63,8 @@ func TestMigrationsEpochThreeExecutorBuilderCorrectionCustody(t *testing.T) {
 	previous := snMainnetMigrationFunction(competitionExecutorAmendmentGuardSignature, "trigger", "plpgsql", "v", false, server.CompetitionExecutorControlAmendmentBodiesSql().AmendmentGuard)
 	next := snMainnetMigrationFunction(competitionExecutorAmendmentGuardSignature, "trigger", "plpgsql", "v", false, server.CompetitionEpochThreeExecutorBuilderCorrectionBodySql())
 	trigger := snMainnetMigrationTrigger("competition_executor_control_amendment", "competition_executor_control_amendment_identity", "competition_executor_control_amendment_guard", 7)
-	if version <= runtimeVersion || prior.artifact.removedVersion != 0 || migrationCurrentSuffixTestContract(t, runtimeVersion).artifact.removedVersion != 0 ||
+	// the prior owner's retirement is MG0's alone, as above
+	if version <= runtimeVersion || prior.artifact.removedVersion != server.CompetitionSidecarSourceMigrationVersion() || migrationCurrentSuffixTestContract(t, runtimeVersion).artifact.removedVersion != 0 ||
 		strings.Count(prior.query, previous) != 1 || !strings.Contains(prior.query, migrationCompetitionBefore(version, previous)) ||
 		!strings.Contains(prior.query, trigger) || next == previous || migrationCurrentSuffixTestContract(t, version).query != next {
 		t.Fatal("builder correction lost its exact function handoff or independent custody")

@@ -17,8 +17,10 @@ func competitionIntakeFirstCatalogTestQuery(t testing.TB) string {
 	return snMainnetMigrationProbePrefix(t) + "SELECT " + competitionIntakeFirstArtifactQuery()
 }
 
-// These published successors retain the intake predicate at each transfer.
-var competitionIntakeFirstCatalogSuccessors = []snMainnetMigrationContract{
+// These published successors retain the intake predicate at each transfer. A
+// binary that links MG0 holds one more, whose permissive source step widens the
+// two source guard bodies the predicate pins.
+var competitionIntakeFirstCatalogSuccessors = append([]snMainnetMigrationContract{
 	competitionReviewHandoffMigrationContract,
 	competitionOfficialReviewMigrationContract,
 	competitionExecutorControlAmendmentMigrationContract,
@@ -32,7 +34,7 @@ var competitionIntakeFirstCatalogSuccessors = []snMainnetMigrationContract{
 	competitionOfficialReviewEpochTwoAstra62MigrationContract,
 	competitionSilleStorageRecoveryMigrationContract,
 	competitionEpochThreeSourceRecoveryMigrationContract,
-}
+}, competitionSidecarSourceMigrationContracts()...)
 
 // Verify every retirement and its replacement query before selecting the owner.
 func competitionIntakeFirstCatalogTestPredicateAt(t testing.TB, head int) string {
