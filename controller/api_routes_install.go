@@ -1,11 +1,11 @@
 package controller
 
-// What api's route set runs on, installed in each process that serves the set: api's behind the lb, alt's, which
-// serves the same set over HTTP/3 on the proxy hosts with no lb in front (alt.Run mounts api.NewRouter; EXTENDER.md
-// L1), and all's, which runs api beside connect and taskworker in one process. Each route reads what it runs on from
-// what its process installed, so api's and alt's mains call InstallApiRoutes once, and all's main installs the same
-// parts with connect's and taskworker's (ApiRoutesInstallParts, InstallProcessParts), each over the ServiceHost it
-// set the process's Env with and before it serves, and a route answers alike through each front (§19.4's api row).
+// What api's route set runs on, installed in each process that serves the set: api's, behind the lb and behind
+// connect's lb_alt front, which forwards the HTTP/3 api requests it takes on the proxy hosts to api's blocks, and
+// all's, which runs api beside connect and taskworker in one process. Each route reads what it runs on from what its
+// process installed, so api's main calls InstallApiRoutes once, and all's main installs the same parts with connect's
+// and taskworker's (ApiRoutesInstallParts, InstallProcessParts), each over the ServiceHost it set the process's Env
+// with and before it serves, and a route answers alike through each front (§19.4's api row).
 // A process that serves the set without it answers each route as a process with nothing installed does, every one
 // of them closed: the smtp routes, the approval cancel, the authorization log's reads and writes, the exchange and
 // the /tls routes 503, the device grant temporarily_unavailable, a staff action owed to the worker's pass, and §21's

@@ -570,7 +570,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §14.14's smtpedge routes: a sidecar's DKIM selectors, the network's status and reports, and an admin's
 		// appeal of its halts; dark until MG9 (SMTP-M9-19). A publish's mail_send and the reports' read are §8's
 		// checks over api's gate cache, which the projection installs (model.SmtpApiGateOf) in each process that
-		// serves this set, api's and alt's, through controller.InstallApiRoutes; a process without it answers both 503
+		// serves this set, through controller.InstallApiRoutes; a process without it answers both 503
 		router.NewRoute("POST", "/smtp/dkim-keys", handlers.SmtpDkimKeys),
 		router.NewRoute("GET", "/smtp/status", handlers.GetSmtpStatus),
 		router.NewRoute("GET", "/smtp/reports", handlers.GetSmtpReports),
@@ -676,8 +676,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 	// task registers its handler (DESIGN-COMPUTE §14.3; sidecar_handler_mount.go, CSRV-M12-04)
 	routes = append(routes, computeApiRoutes()...)
 	// §7.6's SCIM 2.0 for a team's IdP, on the team's SCIM bearer (TEAM-M6-07), checked against the SHA-256
-	// network_team keeps (QD-828): whatever serves this route set, api and alt alike, installs that source, which holds
-	// no state, so a SCIM request reads the column and answers 503 only while the binary does not link MG6
+	// network_team keeps (QD-828): whatever serves this route set installs that source, which holds no state, so a
+	// SCIM request reads the column and answers 503 only while the binary does not link MG6
 	scim.SetBearerSource(scim.NetworkTeamBearerSource())
 	routes = append(routes, scim.Routes()...)
 	return applyRouteAccess(append(routes, oauthRoutes()...))

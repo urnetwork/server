@@ -59,7 +59,7 @@ func init() {
 type ExchangeSidecarPushSettings struct {
 	// sidecar.yml's push switch as the process read it at start, and the ceiling: false subscribes no
 	// {scp_*}n pattern, reads no mark and starts no publisher. Off by default; the connect service
-	// reads it from the file (run.go), and embedders such as alt keep it off.
+	// reads it from the file (run.go), and embedders keep it off.
 	EnableSidecarPush bool
 	// Each publisher's (§6.6).
 	SidecarPublisher pushservice.SidecarPublisherSettings

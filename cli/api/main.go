@@ -65,8 +65,8 @@ Options:
 	// worker, the projection's sequencer, gate cache and what reads it (the
 	// approval gate's states, the dns scopes, the smtp routes' checks, the
 	// edge logins, the contract gate and the exchange's scopes), ur-cli's
-	// device grant and the /tls routes. alt serves the same set and installs
-	// it through the same call, so the two answer every route alike
+	// device grant and the /tls routes. all's main installs the same parts,
+	// so the two answer every route alike
 	// (controller/api_routes_install.go)
 	defer controller.InstallApiRoutes(ctx, host, nil)()
 	if err := api.Run(ctx, api.RunOptions{Port: port}); err != nil {

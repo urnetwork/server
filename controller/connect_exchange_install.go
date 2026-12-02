@@ -14,8 +14,7 @@ package controller
 // In a process whose lists hold api's route set, api's parts cover both: api's standing's snapshot is the process's
 // hard deny, and api's projection installs the contract gate over api's own gate cache, read from the first metadata
 // cluster. Such a process has no other gate surface to follow either: its api's internal gate route answers from
-// that same cache, unavailable until it loads. alt, which runs a connect node beside api's route set, installs api's
-// alone for the same reason.
+// that same cache, unavailable until it loads.
 
 import (
 	"context"

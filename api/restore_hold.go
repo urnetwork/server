@@ -3,8 +3,8 @@ package api
 // §19.10's restore hold at api (plan-OPS-restore-hold, QD-076; OPS-M3-03): while sidecar.yml's restore_hold reads
 // true, every route but the status route answers 503 with Retry-After before any other gate or handler runs, the
 // token exchange (oauth's routes) among them, so nothing serves the restored rows until the api step has advanced
-// each network's head and re-applied every removal since the older dump. applyRouteAccess wraps each route, so api's
-// own front and alt's http3 front, which mounts the same table, both hold.
+// each network's head and re-applied every removal since the older dump. applyRouteAccess wraps each route, so every
+// process that mounts the table holds.
 
 import (
 	"time"
