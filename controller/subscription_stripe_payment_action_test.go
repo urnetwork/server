@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 )
 
 // A renewal at attempt 0 whose payment waits on the bank is a failing renewal

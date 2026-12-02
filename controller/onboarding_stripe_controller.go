@@ -18,13 +18,13 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	"github.com/stripe/stripe-go/v82/coupon"
-	"github.com/stripe/stripe-go/v82/customer"
-	"github.com/stripe/stripe-go/v82/ephemeralkey"
-	"github.com/stripe/stripe-go/v82/paymentmethod"
-	"github.com/stripe/stripe-go/v82/price"
-	"github.com/stripe/stripe-go/v82/subscription"
+	"github.com/stripe/stripe-go/v85"
+	"github.com/stripe/stripe-go/v85/coupon"
+	"github.com/stripe/stripe-go/v85/customer"
+	"github.com/stripe/stripe-go/v85/ephemeralkey"
+	"github.com/stripe/stripe-go/v85/paymentmethod"
+	"github.com/stripe/stripe-go/v85/price"
+	"github.com/stripe/stripe-go/v85/subscription"
 )
 
 // Stripe for the onboarding program: the inline payment sheet (the non-Play

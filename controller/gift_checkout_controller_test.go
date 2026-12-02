@@ -309,7 +309,7 @@ func TestGiftCheckoutStripeSessionParams(t *testing.T) {
 	connect.AssertEqual(t, params.RedirectOnCompletion == nil, true)
 
 	params = giftStripeSessionParams(order, StripeUiModeEmbedded)
-	connect.AssertEqual(t, *params.UIMode, "embedded")
+	connect.AssertEqual(t, *params.UIMode, "embedded_page")
 	connect.AssertEqual(t, *params.RedirectOnCompletion, "never")
 	// Stripe refuses an embedded session with the hosted pair, or with a
 	// return url beside "never"

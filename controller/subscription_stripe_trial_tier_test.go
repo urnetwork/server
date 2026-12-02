@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"

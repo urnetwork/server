@@ -51,8 +51,8 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	stripecheckout "github.com/stripe/stripe-go/v82/checkout/session"
+	"github.com/stripe/stripe-go/v85"
+	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
 )
 
 // The refusal codes of the gift purchase routes (§10.2), beside the shared

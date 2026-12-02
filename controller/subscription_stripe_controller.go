@@ -19,14 +19,14 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	"github.com/stripe/stripe-go/v82/customer"
-	"github.com/stripe/stripe-go/v82/ephemeralkey"
+	"github.com/stripe/stripe-go/v85"
+	"github.com/stripe/stripe-go/v85/customer"
+	"github.com/stripe/stripe-go/v85/ephemeralkey"
 
-	stripesession "github.com/stripe/stripe-go/v82/billingportal/session"
-	stripecheckout "github.com/stripe/stripe-go/v82/checkout/session"
-	"github.com/stripe/stripe-go/v82/subscription"
-	stripewebhook "github.com/stripe/stripe-go/v82/webhook"
+	stripesession "github.com/stripe/stripe-go/v85/billingportal/session"
+	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
+	"github.com/stripe/stripe-go/v85/subscription"
+	stripewebhook "github.com/stripe/stripe-go/v85/webhook"
 )
 
 // The key Stripe signs each webhook body with.
