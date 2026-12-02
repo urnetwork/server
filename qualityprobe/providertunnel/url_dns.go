@@ -17,6 +17,7 @@ package providertunnel
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -531,8 +532,8 @@ func (self *providerUrlDnsPhase) received(packet providerDnsPacket, at time.Time
 	}
 }
 
-// Ends the phase, its outcome outcome (qualityprobe.UrlDnsOutcome*), and
-// records it in its request's recorder.
+// Ends the phase, its outcome outcome (qualityprobe.UrlDnsOutcome*) or, when
+// that is empty, its last wave's, and records it in its request's recorder.
 func (self *providerUrlDnsPhase) finish(outcome string) {
 	if self == nil {
 		return
@@ -543,6 +544,12 @@ func (self *providerUrlDnsPhase) finish(outcome string) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.ended = true
+		if outcome == "" && 0 < len(self.waves) {
+			outcome = self.waves[len(self.waves)-1].outcome
+		}
+		if outcome == "" {
+			outcome = qualityprobe.UrlDnsOutcomeUnanswered
+		}
 		phase := qualityprobe.UrlDnsPhase{
 			Outcome:  outcome,
 			Waves:    len(self.waves),
@@ -636,8 +643,10 @@ func (self *providerUrlDnsPhase) attemptWithLock(server *providerUrlDnsServer, a
 	return attempt
 }
 
-// The evidence's outcome for a wave's (dnsResult).
-func dnsResultOutcome(result dnsResult) string {
+// The evidence's outcome for a wave's (dnsResult), whose request's context
+// ended with requestErr, nil while it runs: a request that reached its own
+// deadline timed out, and was not canceled.
+func dnsResultOutcome(result dnsResult, requestErr error) string {
 	switch result {
 	case dnsAnswer:
 		return qualityprobe.UrlDnsOutcomeAnswer
@@ -646,6 +655,9 @@ func dnsResultOutcome(result dnsResult) string {
 	case dnsTimeout:
 		return qualityprobe.UrlDnsOutcomeTimeout
 	case dnsCanceled:
+		if errors.Is(requestErr, context.DeadlineExceeded) {
+			return qualityprobe.UrlDnsOutcomeTimeout
+		}
 		return qualityprobe.UrlDnsOutcomeCanceled
 	default:
 		return qualityprobe.UrlDnsOutcomeUnanswered

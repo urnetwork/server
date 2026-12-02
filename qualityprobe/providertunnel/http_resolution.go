@@ -172,18 +172,19 @@ func (self *providerUrlResolver) resolve(ctx context.Context, address string, ob
 	expired := false
 	phase := beginProviderUrlDnsPhase(ctx, self.dnsWire)
 	defer func() {
-		outcome := qualityprobe.UrlDnsOutcomeUnanswered
 		switch {
 		case 0 < len(addrs):
-			outcome = qualityprobe.UrlDnsOutcomeAnswer
+			phase.finish(qualityprobe.UrlDnsOutcomeAnswer)
 		case authoritative:
-			outcome = qualityprobe.UrlDnsOutcomeAuthoritativeEmpty
+			phase.finish(qualityprobe.UrlDnsOutcomeAuthoritativeEmpty)
 		case errors.Is(ctx.Err(), context.Canceled):
-			outcome = qualityprobe.UrlDnsOutcomeCanceled
+			phase.finish(qualityprobe.UrlDnsOutcomeCanceled)
 		case expired || ctx.Err() != nil || resolutionCtx.Err() != nil:
-			outcome = qualityprobe.UrlDnsOutcomeTimeout
+			phase.finish(qualityprobe.UrlDnsOutcomeTimeout)
+		default:
+			// every wave was made: the last one's end
+			phase.finish("")
 		}
-		phase.finish(outcome)
 	}()
 resolution:
 	for wave := 0; wave < waveCount; wave++ {
@@ -260,7 +261,7 @@ resolution:
 		case errors.Is(lookupErr, context.DeadlineExceeded):
 			result = dnsTimeout
 		}
-		phase.endWave(dnsResultOutcome(result), waveEnd)
+		phase.endWave(dnsResultOutcome(result, ctx.Err()), waveEnd)
 		if self.observations != nil {
 			path := dnsPathUnknown
 			if self.routeState != nil {

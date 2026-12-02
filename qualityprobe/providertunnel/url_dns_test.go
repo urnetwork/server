@@ -577,6 +577,45 @@ func TestUrlDnsPhaseOutcomesWithoutAnAnswer(t *testing.T) {
 	})
 }
 
+// A request whose own deadline is shorter than the phase's budget times out,
+// whichever deadline ends it: each wave's own, as here, or the request's while
+// a wave's lookups outlive it.
+func TestUrlDnsPhaseTimesOutAtTheRequestsOwnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := newDnsTestTunnelPath(t, dnsTestDohSettings(), nil)
+		phase, stage := path.phase(t.Context(), path.resolver(func(ctx context.Context, _, _ string) ([]netip.Addr, bool) {
+			path.sendSegment(dnsTestServerA, dnsTestSyn, 0, false)
+			<-ctx.Done()
+			return nil, false
+		}), 2*time.Second)
+		if stage != "dial_dns" {
+			t.Fatalf("stage %s", stage)
+		}
+		assertDnsPhase(t, phase, qualityprobe.UrlDnsPhase{
+			Outcome: qualityprobe.UrlDnsOutcomeTimeout,
+			Waves:   3,
+			Attempts: []qualityprobe.UrlDnsAttempt{
+				{Server: dnsTestServerA.Addr().String(), Outcome: qualityprobe.UrlDnsAttemptTimeout, Stage: qualityprobe.UrlDnsStageConnect, Elapsed: 500 * time.Millisecond},
+			},
+		})
+	})
+	synctest.Test(t, func(t *testing.T) {
+		path := newDnsTestTunnelPath(t, dnsTestDohSettings(), nil)
+		phase, _ := path.phase(t.Context(), path.resolver(func(ctx context.Context, _, _ string) ([]netip.Addr, bool) {
+			path.sendSegment(dnsTestServerA, dnsTestSyn, 0, false)
+			<-time.After(3 * time.Second)
+			return nil, false
+		}), 2*time.Second)
+		assertDnsPhase(t, phase, qualityprobe.UrlDnsPhase{
+			Outcome: qualityprobe.UrlDnsOutcomeTimeout,
+			Waves:   1,
+			Attempts: []qualityprobe.UrlDnsAttempt{
+				{Server: dnsTestServerA.Addr().String(), Outcome: qualityprobe.UrlDnsAttemptTimeout, Stage: qualityprobe.UrlDnsStageConnect, Elapsed: 3 * time.Second},
+			},
+		})
+	})
+}
+
 // Only packets that try a resolver server count: not the target's, another
 // protocol's or a malformed one, not the acknowledgement or the close of a
 // connection from before the phase, and not a server's that was not asked.
