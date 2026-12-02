@@ -138,6 +138,7 @@ func newStClientKeyEndpointsOwnerTest(t *testing.T, clock *stClientKeyClockTest,
 		urls = append(urls, endpoint.url)
 	}
 	owner := newStClientKeyFallbackOwner(t, endpoints[0].fixture.domain, urls...)
+	owner.endpointRules = true
 	settings := defaultStClientKeyEndpointSettings()
 	settings.FailoverAfter = time.Second
 	settings.AttemptBudget = 2 * time.Second
@@ -516,6 +517,41 @@ func TestStClientKeyEndpointsAppendTheirOwnList(t *testing.T) {
 	}
 }
 
+// The rules come with the list. Without it a read that fails and one that
+// succeeds leave nothing behind, and an answer years old is used; with it the
+// same answer is refused. st_client_key_rpc_urls_alone_test.go has the read
+// without the list.
+func TestStClientKeyEndpointsRulesComeWithTheirOwnList(t *testing.T) {
+	down, endpoint := newStClientKeyRecordedEndpointTest(t), newStClientKeyRecordedEndpointTest(t)
+	down.down.Store(true)
+	owner, cfg := newStClientKeyRpcUrlsAloneOwnerTest(t, down, endpoint)
+	endpoints := newStClientKeyEndpoints(defaultStClientKeyEndpointSettings(), newStClientKeyEndpointMetrics(), time.Now)
+	owner.client.clientKeyChain = endpoints
+	for range 2 {
+		stClientKeyRpcUrlsAloneReadTest(t, owner, endpoint, nil)
+	}
+	if len(endpoints.urlRests) != 0 || len(endpoints.accepted) != 0 || testutil.CollectAndCount(endpoints.metrics.checks) != 0 || testutil.CollectAndCount(endpoints.metrics.finalizedBlock) != 0 {
+		t.Fatalf("a read without the list left %d rests and %d blocks", len(endpoints.urlRests), len(endpoints.accepted))
+	}
+	for _, result := range []string{stClientKeyChainReadOk, stClientKeyChainReadUnreachable, stClientKeyChainReadRefused, stClientKeyChainReadStale, stClientKeyChainReadContested} {
+		if endpoints.readsTest("0", result) != 0 || endpoints.readsTest("1", result) != 0 {
+			t.Fatal("a read without the list was counted as", result)
+		}
+	}
+
+	cfg.RpcUrls, cfg.ClientKeyRpcUrls = []string{down.url}, []string{endpoint.url}
+	owner, err := newStClientKeyAuthorityOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stClientKeyReadTest(t, owner); !errors.Is(err, errStClientKeyEndpointStale) {
+		t.Fatal("an answer years old was used with the list:", err)
+	}
+	if endpoints.readsTest("0", stClientKeyChainReadUnreachable) != 1 || endpoints.readsTest("1", stClientKeyChainReadStale) != 1 {
+		t.Fatal("the reads with the list were not counted by endpoint")
+	}
+}
+
 // The newest accepted blocks are remembered, each once.
 func TestStClientKeyEndpointsRememberABoundedChain(t *testing.T) {
 	settings := defaultStClientKeyEndpointSettings()
@@ -542,6 +578,7 @@ func TestStClientKeyEndpointsRememberABoundedChain(t *testing.T) {
 func TestStClientKeyEndpointsARegistrationSurvivesADeadPrimary(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		fixture, credential, cfg := newStClientKeyHistoryControllerFixture(tb)
+		fixture.blockTime = time.Now().Add(-36 * time.Second)
 		stalled, requests := newStClientKeyStalledEndpoint(tb)
 		cfg.RpcUrls, cfg.ClientKeyRpcUrls = []string{stalled}, cfg.RpcUrls
 		settings := defaultStClientKeyEndpointSettings()

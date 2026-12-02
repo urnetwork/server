@@ -18,6 +18,12 @@ import (
 const stReadOperationBudget = 300 * time.Second
 const stReadAttemptBudget = 60 * time.Second
 
+// Client-key authority reads gate interactive registrations and validator
+// observations. A healthy read is four small batched requests, so one stalled
+// endpoint may hold an attempt for at most this long before the next configured
+// endpoint is tried. The general settlement attempt budget above is unchanged.
+const stClientKeyAuthorityAttemptBudget = 10 * time.Second
+
 // Private per-client seams allow deterministic deadline/recovery tests without
 // process-global clocks or changing production timing based on test execution.
 type stRpcReadHooks struct {
@@ -190,6 +196,15 @@ func (self *CoreStClient) eachRpcAttempt(ctx context.Context, pass func() []stRp
 			return errors.Join(last, err)
 		}
 	}
+}
+
+// The per-endpoint bound for client-key authority reads. A test override only
+// shortens how long one endpoint may hold an attempt.
+func (self *CoreStClient) clientKeyAuthorityAttemptBudget() time.Duration {
+	if self != nil && 0 < self.clientKeyAttemptBudget {
+		return self.clientKeyAttemptBudget
+	}
+	return stClientKeyAuthorityAttemptBudget
 }
 
 // Ordered failover for the validator batch observation. An Http dial performs

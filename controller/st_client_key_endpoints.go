@@ -8,6 +8,10 @@
 // first endpoint again, for its whole bound, and whatever answered next was
 // used, a node whose finalized head had stopped or had left the chain included.
 //
+// The rules apply while st.yml lists client_key_rpc_urls. Without it a read tries
+// rpc_urls in order and uses the first answer that passes the read's own
+// verification, as it did before them (readBoundary).
+//
 // The rules:
 //   - Endpoints are tried in configured order: st.yml rpc_urls, then
 //     client_key_rpc_urls, which only these reads use. One that failed rests, and
@@ -145,7 +149,7 @@ func newStClientKeyEndpointMetrics() *stClientKeyEndpointMetrics {
 	metrics := &stClientKeyEndpointMetrics{
 		reads: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "urnetwork_client_key_chain_reads_total",
-			Help: "Client-key authority reads of the chain, by the endpoint's position (0 first, in st.yml's rpc_urls and then client_key_rpc_urls) and result: ok, unreachable (no answer within its bound), refused (an answer that failed verification), stale (its finalized block is too old, or dated ahead), contested (the endpoints, or the endpoint and what was accepted before, give one finalized block different hashes)",
+			Help: "Client-key authority reads of the chain while st.yml lists client_key_rpc_urls, by the endpoint's position (0 first, in rpc_urls and then client_key_rpc_urls) and result: ok, unreachable (no answer within its bound), refused (an answer that failed verification), stale (its finalized block is too old, or dated ahead), contested (the endpoints, or the endpoint and what was accepted before, give one finalized block different hashes)",
 		}, []string{"endpoint", "result"}),
 		checks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "urnetwork_client_key_chain_checks_total",

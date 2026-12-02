@@ -193,7 +193,7 @@ func testStClientKeyRegistrationReadinessRetry(t testing.TB, failPublication boo
 	if err != nil || len(objects) != startifact.ClientKeyEvidenceStoredObjects {
 		t.Fatal("registration retry changed the original content-only object census", len(objects), err)
 	}
-	if requests, methods := fixture.counts(); requests != 10 || methods != 42 {
+	if requests, methods := fixture.counts(); requests != 9 || methods != 41 {
 		t.Fatal("retry reused stale completed authority or bypassed original reads", requests, methods)
 	}
 }

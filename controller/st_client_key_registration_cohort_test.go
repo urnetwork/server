@@ -381,9 +381,8 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 			}
 			tb.Logf("actual operator=%d authenticated_members=500 Connect_dispatch_to_complete_Sql_and_publication_elapsed=%s", noId, time.Since(dispatchStarted))
 			requests, methods := fixture.counts()
-			// the cold dial, the read's four requests and the new block's header
-			if requests != 6 || methods != 22 {
-				tb.Fatalf("operator%d actual authority+cold dial=%d/%d, want6/22", noId, requests, methods)
+			if requests != 5 || methods != 21 {
+				tb.Fatalf("operator%d actual authority+cold dial=%d/%d, want5/21", noId, requests, methods)
 			}
 			authorityHttp += requests - 1
 			authorityMethods += methods - 1
@@ -402,8 +401,7 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 			if !bytes.Equal(original.EvidenceBytes, retried.EvidenceBytes) || !bytes.Equal(original.RegistrationBytes, retried.RegistrationBytes) {
 				tb.Fatal("same-key retry replaced original bytes")
 			}
-			// the same block again: the read's four requests alone
-			if requests, methods := fixture.counts(); requests != 10 || methods != 42 {
+			if requests, methods := fixture.counts(); requests != 9 || methods != 41 {
 				tb.Fatal("later retry reused completed boundary", requests, methods)
 			}
 			store, ok := server.LoadBlobStore()
@@ -422,7 +420,7 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 			}
 			cancel()
 		}
-		if authorityHttp != 10 || authorityMethods != 42 {
+		if authorityHttp != 8 || authorityMethods != 40 {
 			tb.Fatal("cross-operator cohort census differs", authorityHttp, authorityMethods)
 		}
 		tb.Logf("actual authenticated_clients=1000 operators=2 clients_per_operator=500 observed_pending_slots_per_operator=500 hard_slots_per_Core=1024 cohort_authority_http=8 cohort_authority_methods=40 cold_dial_http=2 cold_dial_methods=2 original_signed_rows=1000 immutable_content_and_history_objects=2000 separately_retried_clients=2 retry_http=8 retry_methods=40 elapsed=%s; logical ownership census, not heap peak or public paced startup latency", time.Since(started))

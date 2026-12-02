@@ -39,7 +39,7 @@ type stClientKeyHistoryRPCFixture struct {
 	boundary protocol.ClientKeyEffectiveBoundary
 	root     common.Address
 	fault    string
-	// the boundary's block's own time; zero is Finney's usual finality lag ago
+	// every block's own time; zero is one long past
 	blockTime time.Time
 	// the finalized blocks this endpoint has served, which it keeps answering for
 	served *stClientKeyServedBlocksTest
@@ -116,11 +116,11 @@ func (self *stClientKeyHistoryRPCFixture) GetBlockByNumber(_ context.Context, ta
 	if self.fault == "canonical" && tag != gethrpc.FinalizedBlockNumber && tag != 0 {
 		hash[1]++
 	}
-	blockTime := self.blockTime
-	if blockTime.IsZero() {
-		blockTime = time.Now().Add(-36 * time.Second)
+	timestamp := "0x65000000"
+	if !self.blockTime.IsZero() {
+		timestamp = hexutil.EncodeUint64(uint64(self.blockTime.Unix()))
 	}
-	return map[string]any{"number": hexutil.EncodeUint64(block), "hash": common.Hash(hash), "timestamp": hexutil.EncodeUint64(uint64(blockTime.Unix()))}, nil
+	return map[string]any{"number": hexutil.EncodeUint64(block), "hash": common.Hash(hash), "timestamp": timestamp}, nil
 }
 
 // Every authority field is encoded by the actual checked-in coordinator ABI.

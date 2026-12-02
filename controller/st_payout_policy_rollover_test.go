@@ -246,11 +246,6 @@ func newStPayoutPolicyFixture(t testing.TB, noId uint64) (*stPayoutPolicyRpcFixt
 	restart := func() *CoreStClient {
 		owned := cfg
 		client := &CoreStClient{cfg: &owned, coordinator: stabi.NewSTCoordinator(), clients: map[string]*ethclient.Client{}, clientKeyRegistrations: newStClientKeyRegistrationCohorts(0)}
-		// the synthetic chain's own time, at Finney's usual finality lag
-		client.clientKeyChain = newStClientKeyEndpoints(defaultStClientKeyEndpointSettings(), newStClientKeyEndpointMetrics(), func() time.Time {
-			current, _ := fixture.snapshot()
-			return stPayoutPolicyTime(current.boundary.Block).Add(36 * time.Second)
-		})
 		SetStConfig(&owned)
 		SetStClient(client)
 		t.Cleanup(func() {

@@ -170,9 +170,7 @@ func TestStClientKeyAuthorityReadFailsClosedWhenEveryEndpointStalls(t *testing.T
 	first, firstRequests := newStClientKeyStalledEndpoint(t)
 	second, secondRequests := newStClientKeyStalledEndpoint(t)
 	owner := newStClientKeyFallbackOwner(t, fixture.domain, first, second)
-	settings := defaultStClientKeyEndpointSettings()
-	settings.FailoverAfter, settings.AttemptBudget = 200*time.Millisecond, 200*time.Millisecond
-	owner.client.clientKeyChain = newStClientKeyEndpoints(settings, newStClientKeyEndpointMetrics(), time.Now)
+	owner.client.clientKeyAttemptBudget = 200 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	boundary, operator, err := owner.readBoundary(ctx, nil)

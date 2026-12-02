@@ -115,8 +115,7 @@ func TestStClientKeyRegistrationCohortLateArrivalUsesFreshBoundary(t *testing.T)
 		}
 		stClientKeyRegistrationAssertStored(tb, fixture, cfg, credential, key, initial)
 		stClientKeyRegistrationAssertStored(tb, fixture, cfg, later, key, next)
-		// each new block's header, and with the second the first block's
-		if requests, methods := fixture.counts(); requests != 11 || methods != 44 {
+		if requests, methods := fixture.counts(); requests != 9 || methods != 41 {
 			tb.Fatal("two real current observations plus cold dial differ", requests, methods)
 		}
 	})
@@ -172,7 +171,7 @@ func TestStClientKeyRegistrationCohortOneCancellationPreservesSurvivor(t *testin
 			tb.Fatal("first member canceled the surviving authority read", err)
 		}
 		stClientKeyRegistrationAssertStored(tb, fixture, cfg, survivor, key, fixture.snapshot().boundary)
-		if requests, methods := fixture.counts(); requests != 6 || methods != 22 {
+		if requests, methods := fixture.counts(); requests != 5 || methods != 21 {
 			tb.Fatal("cancellation caused a second or partial authority read", requests, methods)
 		}
 	})
@@ -286,7 +285,7 @@ func TestStClientKeyRegistrationCohortExactCapacityAndOneOver(t *testing.T) {
 		if !closed {
 			tb.Fatal("exact capacity was not fully released")
 		}
-		if requests, methods := fixture.counts(); requests != 6 || methods != 22 {
+		if requests, methods := fixture.counts(); requests != 5 || methods != 21 {
 			tb.Fatal("capacity refusal performed an extra read", requests, methods)
 		}
 		stClientKeyRegistrationAssertNoRow(tb, *credential.ClientId)
@@ -425,7 +424,7 @@ func TestStClientKeyRegistrationCohortFailedMemberPreservesSiblingPublication(t 
 		}
 		stClientKeyRegistrationAssertNoRow(tb, *credential.ClientId)
 		stClientKeyRegistrationAssertStored(tb, fixture, cfg, sibling, key, fixture.snapshot().boundary)
-		if requests, methods := fixture.counts(); requests != 6 || methods != 22 {
+		if requests, methods := fixture.counts(); requests != 5 || methods != 21 {
 			tb.Fatal("mixed member result changed shared source census", requests, methods)
 		}
 	})
