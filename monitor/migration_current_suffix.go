@@ -1096,7 +1096,11 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	[]snMainnetMigrationContract{
 		competitionOfficialReviewEpochTwoAstra62MigrationContract.removedAt(server.CompetitionSilleStorageRecoveryMigrationVersion()),
 		competitionSilleStorageRecoveryMigrationContract.removedAt(server.CompetitionEpochThreeSourceRecoveryMigrationVersion()),
-		competitionEpochThreeSourceRecoveryMigrationContract,
+		// the competition custody that holds at MG0's permissive step, which
+		// replaces the two source guard bodies it pins and republishes the rest
+		// (migration_competition_sidecar_source.go); never retired while the
+		// step is pending, its version zero
+		competitionEpochThreeSourceRecoveryMigrationContract.removedAt(server.CompetitionSidecarSourceMigrationVersion()),
 		competitionEpochThreeRuntimeCorrectionMigrationContract,
 		competitionEpochThreeExecutorBuilderCorrectionMigrationContract,
 		migrationCurrentSuffix(server.CompetitionEpochThreeGoofeAdmissionMigrationVersion(), "epoch-three exact Goofe retained admission exception",
@@ -1142,9 +1146,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// position
 	[]snMainnetMigrationContract{networkAcquisitionMigrationContract},
 	// MG0's permissive competition step, once this binary links MG0: the
-	// widened source guards with the intake-first custody, at the step's
-	// position among the pending groups. It stays last, so the list above keeps
-	// one contract per version in order.
+	// widened source guards with the epoch-three source recovery's custody, at
+	// the step's position among the pending groups. It stays last, so the list
+	// above keeps one contract per version in order.
 	competitionSidecarSourceMigrationContracts(),
 ))
 

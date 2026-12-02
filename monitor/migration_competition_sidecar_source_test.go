@@ -7,9 +7,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The successor's query is the intake-first custody with the two source guard
-// bodies replaced by the widened ones and nothing else: every other predicate
-// survives byte for byte, and neither registered body is still required.
+// The successor's query is the epoch-three source recovery's custody with the
+// two source guard bodies replaced by the widened ones and nothing else: every
+// other predicate survives byte for byte, and neither registered body is still
+// required.
 func TestMigrationsCompetitionSidecarSourceReplacesOnlyTheTwoGuardBodies(t *testing.T) {
 	registeredGraph, _ := server.CompetitionSourceRetirementBodiesSql()
 	_, _, registeredSource := server.CompetitionTrustedInstrumentBodiesSql()
@@ -17,7 +18,7 @@ func TestMigrationsCompetitionSidecarSourceReplacesOnlyTheTwoGuardBodies(t *test
 	if registeredGraph == widenedGraph || registeredSource == widenedSource {
 		t.Fatal("the permissive step changes no guard body")
 	}
-	predecessor := competitionIntakeFirstArtifactQuery()
+	predecessor := competitionEpochThreeSourceRecoveryMigrationContract.query
 	query := competitionSidecarSourceArtifactQuery()
 	if query != competitionSidecarSourceArtifactQuery() {
 		t.Fatal("the successor query is nondeterministic")
@@ -35,20 +36,21 @@ func TestMigrationsCompetitionSidecarSourceReplacesOnlyTheTwoGuardBodies(t *test
 		restored = strings.ReplaceAll(restored, widened, registered)
 	}
 	if restored != predecessor {
-		t.Fatal("the successor changes more of the intake-first custody than the two source guard bodies")
+		t.Fatal("the successor changes more of the source recovery custody than the two source guard bodies")
 	}
 }
 
 // The successor is registered exactly when this binary links MG0, at the
-// step's version, and the intake-first contract is retired there and not before.
+// step's version, and the epoch-three source recovery contract is retired there
+// and not before.
 func TestMigrationsCompetitionSidecarSourceFollowsItsRegistration(t *testing.T) {
 	version := server.CompetitionSidecarSourceMigrationVersion()
 	if (0 < version) != server.SidecarMg0Linked() {
 		t.Fatalf("the permissive step is at version %d in a binary where MG0 linked is %t", version, server.SidecarMg0Linked())
 	}
-	predecessor := migrationCurrentSuffixTestContract(t, server.CompetitionIntakeFirstMigrationVersion())
+	predecessor := migrationCurrentSuffixTestContract(t, server.CompetitionEpochThreeSourceRecoveryMigrationVersion())
 	if predecessor.artifact.removedVersion != version {
-		t.Fatalf("the intake-first contract is retired at %d, not %d", predecessor.artifact.removedVersion, version)
+		t.Fatalf("the source recovery contract is retired at %d, not %d", predecessor.artifact.removedVersion, version)
 	}
 	registered := 0
 	for _, contract := range migrationCurrentSuffixContracts {
