@@ -1218,7 +1218,8 @@ its `WARP_HOST`) places its clients on that host first
   a moment: the dial goes on to another edge, drawn as an arrival's is, and the
   client keeps the edge it reached. Without it, a refused placed dial is dialed
   again and again for the strategy's 15 s request timeout and counts against
-  the backend.
+  the backend. A refused credential is asked of the fallback too: one it takes
+  holds the local edge, and one both refuse holds neither.
 - **Held after a failure:** 30 s for the process, twice as long while it keeps
   failing, up to 10 min. The held process places on the other hosts.
 - **The api too:** `connect.ConnectSettings.DialPreference` names the local
