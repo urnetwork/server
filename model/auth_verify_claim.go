@@ -202,7 +202,8 @@ func retirePasswordInTx(ctx context.Context, tx server.PgTx, userId server.Id, u
 // codes, API keys and OAuth grants end; and every other sign-in method (an
 // unverified email or phone, a wallet, a seed phrase) is removed. The caller
 // retires the address's password and marks it verified. The account's admin
-// is owed the API key and sign-in notices, as for any such change.
+// is owed the API key and sign-in notices, as for any such change. The network's
+// auth keys end with them (endTakenOverKeysInTx).
 func takeOverAccountInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -239,6 +240,7 @@ func takeOverAccountInTx(
 
 	// an API key is a credential no rotation ends
 	type deletedApiKey struct {
+		apiKeyId   server.Id
 		name       string
 		createTime time.Time
 	}
@@ -248,19 +250,21 @@ func takeOverAccountInTx(
 		`
 			DELETE FROM account_api_key
 			WHERE network_id = $1
-			RETURNING COALESCE(name, ''), create_time
+			RETURNING api_key_id, COALESCE(name, ''), create_time
 		`,
 		networkId,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			var apiKey deletedApiKey
-			server.Raise(result.Scan(&apiKey.name, &apiKey.createTime))
+			server.Raise(result.Scan(&apiKey.apiKeyId, &apiKey.name, &apiKey.createTime))
 			deletedApiKeys = append(deletedApiKeys, apiKey)
 		}
 	})
+	deletedApiKeyIds := []server.Id{}
 	for _, apiKey := range deletedApiKeys {
 		oweSecurityApiKeyNoticeInTx(ctx, tx, networkId, newSecurityApiKeyChange(ctx, SecurityApiKeyDeleted, apiKey.name, &apiKey.createTime))
+		deletedApiKeyIds = append(deletedApiKeyIds, apiKey.apiKeyId)
 	}
 
 	// every other sign-in method
@@ -319,6 +323,9 @@ func takeOverAccountInTx(
 		changes = append(changes, newSecuritySignInChange(ctx, SecuritySignInRemoved, SecuritySignInMethodSeedphrase, ""))
 	}
 	watch.noticeInTx(ctx, tx, changes...)
+
+	// last, since the keys' admin events take the network's event chain
+	endTakenOverKeysInTx(ctx, tx, networkId, userId, deletedApiKeyIds, cutoff)
 	return
 }
 
