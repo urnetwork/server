@@ -199,8 +199,10 @@ func finishCompetitionWorkerObserved(err error, supervised bool, diagnostics io.
 		return
 	}
 	if supervised {
-		if content, reportErr := controller.MarshalCompetitionWorkerFailureReportObserved(err, observation); reportErr == nil {
-			fmt.Fprintln(diagnostics, string(content))
+		if lines, reportErr := controller.MarshalCompetitionWorkerFailureReportLinesObserved(err, observation); reportErr == nil {
+			for _, line := range lines {
+				fmt.Fprintln(diagnostics, string(line))
+			}
 		}
 		panic("competition worker failed; bounded diagnostics emitted")
 	}

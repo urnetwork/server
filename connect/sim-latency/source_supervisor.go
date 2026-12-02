@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -207,6 +208,11 @@ func (self *sourceSupervisorProcessFailure) CompetitionWorkerFailure() *controll
 		return nil
 	}
 	copy := *self.workerFailure
+	if copy.WorkerFenceOwner != nil {
+		owner := *copy.WorkerFenceOwner
+		owner.StoreAttempts = slices.Clone(owner.StoreAttempts)
+		copy.WorkerFenceOwner = &owner
+	}
 	return &copy
 }
 
