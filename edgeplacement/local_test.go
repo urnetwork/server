@@ -183,10 +183,49 @@ func TestEdgePlacementLocalGivesWayAtTheBandEdge(t *testing.T) {
 		t.Errorf("counted %v dials past the band, want %d", got, count)
 	}
 
-	store.loadRecords[0].Residents = 109000
+	store.loadRecords[0].Residents = 100000
 	placement.tick()
 	if counts := countTestTargets(placement, 100); counts[testLocalIpv4s[0]]+counts[testLocalIpv4s[1]] != 100 {
 		t.Fatalf("placements = %v once the local host is below the band edge, want all local", counts)
+	}
+}
+
+// Over the last part of the band the local host takes a share of its arrivals
+// in proportion to the headroom left, and the rest are drawn over the fleet and
+// counted as the band's; a placement without a taper takes them all up to the
+// edge.
+func TestEdgePlacementLocalTapersBelowTheBandEdge(t *testing.T) {
+	clock := &testPlacementClock{now: time.Now()}
+	store := newTestLocalStore(clock.Now())
+	// the mean is 1000 residents per core and the band edge 1100: the local
+	// host has 500 residents of headroom, and the taper is 2000
+	store.loadRecords = []*model.ConnectMoveLoad{
+		testPlacementLoad("test-edge-1", 109500, 100, 0.5, clock.Now()),
+		testPlacementLoad("test-edge-2", 80500, 100, 0.5, clock.Now()),
+		testPlacementLoad("test-edge-3", 105000, 100, 0.5, clock.Now()),
+		testPlacementLoad("test-edge-4", 105000, 100, 0.5, clock.Now()),
+	}
+	settings := testLocalSettings()
+	settings.LocalTaper = 0.02
+	placement := newTestLocalPlacement(t, settings, store, clock, rand.New(rand.NewPCG(33, 34)))
+	takenBefore := testutil.ToFloat64(placementLocalCounter.WithLabelValues(placementLocalTaken))
+	bandBefore := testutil.ToFloat64(placementLocalCounter.WithLabelValues(placementLocalBand))
+	count := 10000
+	countTestTargets(placement, count)
+	taken := testutil.ToFloat64(placementLocalCounter.WithLabelValues(placementLocalTaken)) - takenBefore
+	band := testutil.ToFloat64(placementLocalCounter.WithLabelValues(placementLocalBand)) - bandBefore
+	if taken+band != float64(count) {
+		t.Fatalf("counted %v local and %v band, want %d in all", taken, band, count)
+	}
+	if share := taken / float64(count); share < 0.23 || 0.27 < share {
+		t.Errorf("the local host took %.3f of its arrivals, want a quarter: 500 of the taper's 2000", share)
+	}
+
+	settings = testLocalSettings()
+	settings.LocalTaper = 0
+	untapered := newTestLocalPlacement(t, settings, store, clock, rand.New(rand.NewPCG(35, 36)))
+	if counts := countTestTargets(untapered, 500); counts[testLocalIpv4s[0]]+counts[testLocalIpv4s[1]] != 500 {
+		t.Errorf("without a taper, placements = %v, want all local", counts)
 	}
 }
 

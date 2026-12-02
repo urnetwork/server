@@ -82,6 +82,13 @@ type EdgePlacementSettings struct {
 	// clients dial h1: the lb splits udp by address alone, so the h3 dials of
 	// one host to itself would land on one connect block.
 	LocalHost string
+	// The part of the fleet mean below the band's upper edge over which the
+	// local host's share of its process's arrivals falls from all to none.
+	// 0.02, a fifth of the band: in a simulation of the fleet of 2026-12-02 it
+	// ended a swing of up to 4% of a host's residents around the edge, and cost
+	// 2 to 5 points of local share where a host is full and none elsewhere.
+	// Non-positive has no taper.
+	LocalTaper float64
 	// How long the local host is not preferred after a dial to it failed.
 	// Thirty seconds: a restarted connect block is preferred again soon, and
 	// with the doubling below a lasting fault costs each process a dial every
@@ -109,6 +116,7 @@ func DefaultEdgePlacementSettings() *EdgePlacementSettings {
 		FailHold:                 2 * time.Minute,
 
 		EnableLocalPlacement: true,
+		LocalTaper:           0.02,
 		LocalFailHold:        30 * time.Second,
 		LocalFailHoldMax:     10 * time.Minute,
 		LocalFailHoldReset:   10 * time.Minute,
@@ -398,7 +406,7 @@ func (self *EdgePlacement) localTargets(snapshot *placementSnapshot, now time.Ti
 	if local.miss != "" {
 		return nil, local.miss
 	}
-	if miss := local.balanceMiss(snapshot.fleet, self.settings.MaxCpu); miss != "" {
+	if share, miss := local.share(snapshot.fleet, self.settings.MaxCpu, self.settings.LocalTaper); share <= 0 || share < 1 && share <= self.random.Float64() {
 		return nil, miss
 	}
 	targetIps, held := self.localAddresses(local, now)

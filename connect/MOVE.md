@@ -1198,8 +1198,11 @@ its `WARP_HOST`) places its clients on that host first
 
 - **While the balance allows it:** the host is in the fleet, has headroom below
   the band's upper edge (mean × 1.1), and its CPU is below 0.8. Otherwise its
-  arrivals are drawn over the fleet as above. So the preference never makes its
-  host a balance source, and the mover (§5.5) sees nothing new.
+  arrivals are drawn over the fleet as above. Over the last 2% of the mean below
+  the edge (`LocalTaper`) its share falls from all to none, since the load table
+  is seconds old and an on-off rule would swing around the edge. So the
+  preference never makes its host a balance source, and the mover (§5.5) sees
+  nothing new.
 - **On addresses that are ready:** the kernel sources a flow to the host's own
   address from that address, so the address must be on the host's own
   interfaces, in `lb.lb_alt_port_hash_sources` (else every local flow lands on

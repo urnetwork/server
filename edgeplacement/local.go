@@ -13,7 +13,10 @@
 //     band's upper edge, and its CPU is below the ceiling. Above the band its
 //     arrivals are drawn over the fleet by headroom, as every other process's
 //     are, so the preference never makes its host a balance source and gives
-//     way as a host fills.
+//     way as a host fills. It gives way over the last `LocalTaper` of the mean
+//     below the edge, in proportion to the headroom left: the load table is
+//     seconds old, so a host that took all of its arrivals up to the edge and
+//     none past it would swing around the edge.
 //   - An address is preferred only when a flow from the host to it is safe.
 //     The kernel sources such a flow from the address itself, so the address
 //     must be on this host's own interfaces, the lb must split the address's
@@ -154,18 +157,23 @@ func computePlacementLocal(
 	return local
 }
 
-// Whether the local host takes its process's arrivals, by the balance rules:
-// headroom below the band's upper edge, and a measured CPU below maxCpu. The
-// reason when it does not.
-func (self *placementLocal) balanceMiss(fleet *placementFleet, maxCpu float64) string {
+// The share of its process's arrivals the local host takes by the balance
+// rules, in [0, 1], and the reason for the rest: headroom below the band's
+// upper edge, all of it above the last `taper` of the mean, and a measured CPU
+// below maxCpu.
+func (self *placementLocal) share(fleet *placementFleet, maxCpu float64, taper float64) (float64, string) {
 	headroom := placementHeadroom(fleet, self.host)
 	if !(0 < headroom) {
-		return placementLocalBand
+		return 0, placementLocalBand
 	}
 	if self.host.cpuBusy < 0 || !(self.host.cpuBusy < maxCpu) {
-		return placementLocalCpu
+		return 0, placementLocalCpu
 	}
-	return ""
+	taperHeadroom := taper * fleet.mean * self.host.capacity
+	if headroom < taperHeadroom {
+		return headroom / taperHeadroom, placementLocalBand
+	}
+	return 1, ""
 }
 
 // The preferable addresses for one dial, at most one per family: among the
