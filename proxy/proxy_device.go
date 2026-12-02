@@ -193,6 +193,12 @@ type ProxyDeviceManagerSettings struct {
 	// owns it; nil resolves the platform host.
 	PlatformPlacement connect.PlatformPlacement
 
+	// The address a dial of the api name tries first, the process's own edge
+	// host's (server edgeplacement local.go), for the api calls the devices do
+	// not make in process. The process owns it; nil resolves the name. A
+	// NetworkSpace of the caller's keeps its own settings.
+	DialPreference connect.DialPreference
+
 	// Closes the devices of a client removed through the api, on the
 	// client's removed flag (CLIENTCLOSE.md section 5). Nil leaves them to
 	// their idle timeout. It subscribes to Redis keyspace events, so the
@@ -365,7 +371,9 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 		// its goroutines park without I/O until a request registers a watch
 		manager.contractOriginNotifications = model.NewContractOriginNotifications(cancelCtx, settings.ContractOriginNotificationSettings)
 	}
-	manager.networkSpaceBuilder = newProxyDeviceManagerNetworkSpace
+	manager.networkSpaceBuilder = func(ctx context.Context) *sdk.NetworkSpace {
+		return newProxyDeviceManagerNetworkSpace(ctx, settings.DialPreference)
+	}
 	manager.networkSpaceCloser = func(networkSpace *sdk.NetworkSpace) {
 		networkSpace.Close()
 	}
@@ -402,17 +410,25 @@ func (self *ProxyDeviceManager) ReleaseWindowIdentityRestore() {
 // newProxyDeviceManagerNetworkSpace builds the one production NetworkSpace
 // owned by a manager. It is lazy so construction-only unit tests do not need
 // environment configuration.
-func newProxyDeviceManagerNetworkSpace(ctx context.Context) *sdk.NetworkSpace {
-	connectSettings := connect.DefaultConnectSettings()
-	// Embedded devices must be silent: this host runs thousands of clients.
-	connectSettings.Log = connect.NewNoopLogger()
-	forceIpv4ProxyDeviceTransport(connectSettings)
+func newProxyDeviceManagerNetworkSpace(ctx context.Context, dialPreference connect.DialPreference) *sdk.NetworkSpace {
 	return sdk.NewPlatformNetworkSpace(
 		ctx,
 		server.RequireEnv(),
 		server.RequireDomain(),
-		connectSettings,
+		newProxyDeviceConnectSettings(dialPreference),
 	)
+}
+
+// The connect settings of the hosted devices' space, which every device's own
+// strategy copies.
+func newProxyDeviceConnectSettings(dialPreference connect.DialPreference) *connect.ConnectSettings {
+	connectSettings := connect.DefaultConnectSettings()
+	// Embedded devices must be silent: this host runs thousands of clients.
+	connectSettings.Log = connect.NewNoopLogger()
+	forceIpv4ProxyDeviceTransport(connectSettings)
+	// after the wrapper, whose own dials it must not be asked for again
+	connectSettings.DialPreference = dialPreference
+	return connectSettings
 }
 
 // Main's hosted proxy clients use IPv4 for their API and Connect carriers.

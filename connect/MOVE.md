@@ -1181,6 +1181,64 @@ the provider quality and capability probes.
     `EdgePlacement` for its tunnels (`providertunnel.Config.PlatformPlacement`)
     and closes it when the pass ends.
 
+### 13.1 The process's own edge first (2026-12-02)
+
+**Problem.** The hosted proxy runs on the edges, beside connect and the api. The
+draw above sends a window wherever the fleet has headroom, so about four in
+five of an edge's windows dialed another edge. Each such connection crosses the
+LAN router or the routers in front of the edges in both directions for its
+whole life; a dial from an edge to one of its own lb addresses stays on
+loopback (`ip route get` answers `local … dev lo`, and the lb split DNATs it to
+one of the host's own blocks).
+
+**Rule (owner, 2026-12-02: "it should bias to use an ip on the host it is
+running").** A process that sets `EdgePlacementSettings.LocalHost` (the proxy,
+its `WARP_HOST`) places its clients on that host first
+(`edgeplacement/local.go`):
+
+- **While the balance allows it:** the host is in the fleet, has headroom below
+  the band's upper edge (mean × 1.1), and its CPU is below 0.8. Otherwise its
+  arrivals are drawn over the fleet as above. Over the last 2% of the mean below
+  the edge (`LocalTaper`) its share falls from all to none, since the load table
+  is seconds old and an on-off rule would swing around the edge. So the
+  preference never makes its host a balance source, and the mover (§5.5) sees
+  nothing new.
+- **On addresses that are ready:** the kernel sources a flow to the host's own
+  address from that address, so the address must be on the host's own
+  interfaces, in `lb.lb_alt_port_hash_sources` (else every local flow lands on
+  one connect block, LBALTOPT2.md R16) and in connect's
+  `rate_limit.exclude_subnets` (else connect admits 200 of them a minute). All
+  of it is read from services.yml and the interfaces; an address that is not
+  ready is not preferred. The preferable addresses are drawn alike, whatever
+  their DNS weights.
+- **h1 only:** the split hashes udp by address alone, so an h3 client must not
+  be given a local preference. Hosted devices are pinned to h1.
+- **With a fallback in the same dial** (connect `PlatformPlacementFallback`):
+  a local front that refuses, stalls, is over a limit or drains costs the dial
+  a moment: the dial goes on to another edge, drawn as an arrival's is, and the
+  client keeps the edge it reached. Without it, a refused placed dial is dialed
+  again and again for the strategy's 15 s request timeout and counts against
+  the backend. A refused credential is asked of the fallback too: one it takes
+  holds the local edge, and one both refuse holds neither.
+- **Held after a failure:** 30 s for the process, twice as long while it keeps
+  failing, up to 10 min. The held process places on the other hosts.
+- **The api too:** `connect.ConnectSettings.DialPreference` names the local
+  address for a dial of `api.<services domain>`, with the name's certificate
+  still verified. Hosted devices make their api calls in process (localclient),
+  so only the space's own few calls use it. The unique-exit echo goes through
+  the device's tunnel and never uses it.
+- **Control:** `{connect_move}control` gains `localPlacement` (true/false,
+  on/off), read every 10 s. It turns the preference off fleet-wide at once and
+  never on past the code switch (`EnableLocalPlacement`, default on).
+- **Elsewhere unchanged:** a process on no edge (crisp, fireside) and the
+  taskworker's probes place as before.
+
+**Metrics:** `urnetwork_edge_placement_local_total{outcome}` (local, or why
+not), `_local_fallbacks_total{cause}`, `_local_holds_total` and
+`_api_dials_total{outcome}`.
+
+**Rollback:** `HSET {connect_move}control localPlacement off`.
+
 **Tests.**
 - **connect `platform_placement_test.go`:** placed dial keeps the hostname;
   stickiness; placement without moves; failure → report, hold, name; a move
@@ -1188,7 +1246,14 @@ the provider quality and capability probes.
   separation.
 - **sdk `device_local_placement_test.go`:** window settings carry the device's
   placement.
+- **connect `platform_placement_fallback_test.go`, `net_dial_preference_test.go`:**
+  a refused, unanswered, stalled, limited or draining edge reaches the fallback
+  in one dial; the name's certificate on every address; the preferred address
+  and its fall to the name.
 - **server:**
+  - `edgeplacement/local_test.go`, `local_e2e_test.go`: the local preference,
+    its reasons, holds and recovery; and, over loopback, the share of local
+    windows, an outage, a drain, the recovery and the spread over the blocks.
   - `edgeplacement/*_test.go`: fleet as the mover reads it; headroom
     proportionality; balanced fleet by capacity; CPU ceiling; held addresses;
     DNS weights; platform-host match; freshness and aging; control off and
