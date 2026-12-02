@@ -779,6 +779,9 @@ func subtractH3FullTunRecovery(
 		ReliableAdmissionWaitDuration:               end.ReliableAdmissionWaitDuration - start.ReliableAdmissionWaitDuration,
 		ReliableAdmissionByteLimitMinimum:           end.ReliableAdmissionByteLimitMinimum,
 		UnreliableCarrierLastAckAge:                 end.UnreliableCarrierLastAckAge,
+		ReceiverLostWriteCount:                      end.ReceiverLostWriteCount - start.ReceiverLostWriteCount,
+		NothingDeliveredAckCount:                    end.NothingDeliveredAckCount - start.NothingDeliveredAckCount,
+		ResealWriteCount:                            end.ResealWriteCount - start.ResealWriteCount,
 	}
 	for index := range result.SelectiveGapWritesOfDeferredItems {
 		result.SelectiveGapWritesOfDeferredItems[index] = end.SelectiveGapWritesOfDeferredItems[index] - start.SelectiveGapWritesOfDeferredItems[index]
