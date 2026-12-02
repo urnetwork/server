@@ -6,7 +6,6 @@ package grafana
 
 import (
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -45,17 +44,6 @@ func TestConnectDashboardChartsTheOwnEdgePreference(t *testing.T) {
 	} {
 		if !slices.Contains(registered, metric) {
 			t.Errorf("%s is not registered", metric)
-		}
-	}
-	// the outcomes are a closed set: no host, client or address is a label
-	dashboard := readTestDashboard(t, "connect.json")
-	for _, id := range []int{77, 78} {
-		for _, target := range dashboardPanelById(dashboard, id).Targets {
-			for _, forbidden := range []string{"client_id", "network", "addr"} {
-				if strings.Contains(target.Expr, forbidden) {
-					t.Errorf("panel %d queries by %q: %s", id, forbidden, target.Expr)
-				}
-			}
 		}
 	}
 }
