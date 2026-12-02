@@ -155,7 +155,7 @@ func allocateWinnerHandoffStorage(directory string, paths []string, required int
 		return nil, err
 	}
 	storage := &winnerHandoffStorage{file: file, path: path, allocated: allocated, limit: required, blockSize: block, device: device}
-	if err := unix.Fallocate(int(file.Fd()), 0, 0, allocated); err != nil {
+	if err := winnerHandoffAllocateBlocks(int(file.Fd()), 0, allocated); err != nil {
 		file.Close()
 		os.Remove(path)
 		return nil, err
@@ -185,7 +185,7 @@ func (self *winnerHandoffStorage) Consume(bytes int64) error {
 	before := self.consumed / self.blockSize * self.blockSize
 	after := (self.consumed + bytes) / self.blockSize * self.blockSize
 	if after > before {
-		if err := unix.Fallocate(int(self.file.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, before, after-before); err != nil {
+		if err := winnerHandoffPunchBlocks(int(self.file.Fd()), before, after-before); err != nil {
 			return err
 		}
 	}
@@ -202,7 +202,7 @@ func (self *winnerHandoffStorage) Borrow(bytes int64) error {
 	before := self.consumed / self.blockSize * self.blockSize
 	after := (self.consumed + bytes) / self.blockSize * self.blockSize
 	if after > before {
-		if err := unix.Fallocate(int(self.file.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, before, after-before); err != nil {
+		if err := winnerHandoffPunchBlocks(int(self.file.Fd()), before, after-before); err != nil {
 			return err
 		}
 	}
@@ -219,7 +219,7 @@ func (self *winnerHandoffStorage) Restore() error {
 	before := self.consumed / self.blockSize * self.blockSize
 	after := (self.consumed + self.borrowed) / self.blockSize * self.blockSize
 	if after > before {
-		if err := unix.Fallocate(int(self.file.Fd()), 0, before, after-before); err != nil {
+		if err := winnerHandoffAllocateBlocks(int(self.file.Fd()), before, after-before); err != nil {
 			return err
 		}
 	}

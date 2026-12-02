@@ -147,7 +147,8 @@ func snapshotWinnerHandoffSpool(attemptRoot string, receipt *winnerMultipassCont
 		if !ok || info.Mode()&os.ModeSymlink != 0 || len(entries) >= limits.MaximumEntries {
 			return errors.New("spool local census has an alias or exceeds its bound")
 		}
-		entry := winnerHandoffSpoolEntry{Path: relative, Bytes: info.Size(), Device: uint64(stat.Dev), Inode: stat.Ino, Uid: stat.Uid, Gid: stat.Gid, Mode: uint32(info.Mode()), Links: uint64(stat.Nlink), Modified: stat.Mtim.Nano(), Changed: stat.Ctim.Nano()}
+		modified, changed := winnerHandoffStatTimes(stat)
+		entry := winnerHandoffSpoolEntry{Path: relative, Bytes: info.Size(), Device: uint64(stat.Dev), Inode: stat.Ino, Uid: stat.Uid, Gid: stat.Gid, Mode: uint32(info.Mode()), Links: uint64(stat.Nlink), Modified: modified, Changed: changed}
 		if info.IsDir() {
 			if relative != "." && relative != "member-state" || info.Mode().Perm() != 0700 || relative == "." && stat.Uid != uint32(os.Geteuid()) {
 				return errors.New("spool refuses an unknown directory or changed owner")
@@ -417,8 +418,11 @@ func checkWinnerHandoffSpoolLocal(commit winnerHandoffSpoolCommit, allowMissing 
 		}
 		entry, found := expected[relative]
 		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !found || !ok || stat.Ino != entry.Inode || uint64(stat.Dev) != entry.Device || stat.Uid != entry.Uid || stat.Gid != entry.Gid || uint32(info.Mode()) != entry.Mode ||
-			!info.IsDir() && (info.Size() != entry.Bytes || uint64(stat.Nlink) != entry.Links || stat.Mtim.Nano() != entry.Modified || stat.Ctim.Nano() != entry.Changed) {
+		if !found || !ok || stat.Ino != entry.Inode || uint64(stat.Dev) != entry.Device || stat.Uid != entry.Uid || stat.Gid != entry.Gid || uint32(info.Mode()) != entry.Mode {
+			return errors.New("spool refuses cleanup of an unknown or changed local entry")
+		}
+		modified, changed := winnerHandoffStatTimes(stat)
+		if !info.IsDir() && (info.Size() != entry.Bytes || uint64(stat.Nlink) != entry.Links || modified != entry.Modified || changed != entry.Changed) {
 			return errors.New("spool refuses cleanup of an unknown or changed local entry")
 		}
 		seen[relative] = true
@@ -529,7 +533,7 @@ func evictWinnerHandoffSpool(ctx context.Context, spool *winnerHandoffProtectedS
 			return err
 		}
 		kindMode := map[string]uint32{"directory": unix.S_IFDIR | 0700, "file": unix.S_IFREG | 0600, "fifo": unix.S_IFIFO | 0600}[entry.Kind]
-		if stat.Ino != entry.Inode || uint64(stat.Dev) != entry.Device || stat.Uid != entry.Uid || stat.Gid != entry.Gid || stat.Mode != kindMode ||
+		if stat.Ino != entry.Inode || uint64(stat.Dev) != entry.Device || stat.Uid != entry.Uid || stat.Gid != entry.Gid || uint32(stat.Mode) != kindMode ||
 			entry.Kind != "directory" && (uint64(stat.Nlink) != entry.Links || stat.Size != entry.Bytes || stat.Mtim.Nano() != entry.Modified || stat.Ctim.Nano() != entry.Changed) {
 			return errors.New("spool entry changed at the exact cleanup boundary")
 		}
