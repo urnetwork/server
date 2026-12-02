@@ -30,7 +30,7 @@ func newStClientKeyFallbackEndpoint(t *testing.T, fault string) (*stClientKeyHis
 		t.Fatal(err)
 	}
 	domain := protocol.ClientKeyHistoryDomain{ChainID: 945, GenesisHash: [32]byte{1}, Netuid: 521, Coordinator: common.Address{2}, SettlementVault: common.Address{3}, DeploymentIDHash: sha256.Sum256([]byte("key-history-test")), PolicyHash: [32]byte{4}, NoID: 1}
-	fixture := &stClientKeyHistoryRPCFixture{domain: domain, boundary: protocol.ClientKeyEffectiveBoundary{Block: 100, Hash: [32]byte{5}}, root: crypto.PubkeyToAddress(root.PublicKey), fault: fault}
+	fixture := &stClientKeyHistoryRPCFixture{domain: domain, boundary: protocol.ClientKeyEffectiveBoundary{Block: 100, Hash: [32]byte{5}}, root: crypto.PubkeyToAddress(root.PublicKey), fault: fault, served: &stClientKeyServedBlocksTest{}}
 	server := gethrpc.NewServer()
 	if err := server.RegisterName("eth", fixture); err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func newStClientKeyFallbackEndpoint(t *testing.T, fault string) (*stClientKeyHis
 
 // Accepts the connection and never answers until the caller gives up, like a
 // gateway whose upstream node or VPN path has stalled.
-func newStClientKeyStalledEndpoint(t *testing.T) (string, *atomic.Int32) {
+func newStClientKeyStalledEndpoint(t testing.TB) (string, *atomic.Int32) {
 	t.Helper()
 	requests := &atomic.Int32{}
 	release := make(chan struct{})
@@ -170,7 +170,9 @@ func TestStClientKeyAuthorityReadFailsClosedWhenEveryEndpointStalls(t *testing.T
 	first, firstRequests := newStClientKeyStalledEndpoint(t)
 	second, secondRequests := newStClientKeyStalledEndpoint(t)
 	owner := newStClientKeyFallbackOwner(t, fixture.domain, first, second)
-	owner.client.clientKeyAttemptBudget = 200 * time.Millisecond
+	settings := defaultStClientKeyEndpointSettings()
+	settings.FailoverAfter, settings.AttemptBudget = 200*time.Millisecond, 200*time.Millisecond
+	owner.client.clientKeyChain = newStClientKeyEndpoints(settings, newStClientKeyEndpointMetrics(), time.Now)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	boundary, operator, err := owner.readBoundary(ctx, nil)

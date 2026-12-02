@@ -142,7 +142,7 @@ func reportStKeys(report *stCheckReport, top map[string]any, loaderKeys []string
 		known[key] = true
 	}
 	// The connection keys server/st reads, for both profiles.
-	for _, key := range []string{"authority", "rpc_urls", "ws_url", "tls", "lightnode-authority", "lightnode-rpc_urls", "lightnode-ws_url"} {
+	for _, key := range []string{"authority", "rpc_urls", "client_key_rpc_urls", "ws_url", "tls", "lightnode-authority", "lightnode-rpc_urls", "lightnode-ws_url"} {
 		known[key] = true
 		known["testnet-"+key] = true
 	}

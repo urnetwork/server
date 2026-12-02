@@ -55,11 +55,16 @@ const EventLogBlockRange uint64 = 1000
 //     the ST contract — the explicit st.yml `rpc_urls` if set, else derived from
 //     the authority.
 //   - WsUrl is the substrate/EVM websocket url derived from the authority.
+//   - ClientKeyRpcUrls are further EVM JSON-RPC url(s), in order, that only the
+//     client-key authority reads fail over to (st.yml `client_key_rpc_urls`).
+//     Every other read and every transaction stay on RpcUrls: the mainnet plan
+//     keeps settlement on the approved archive.
 //   - Lightnode* are the equivalent optional endpoints for the warp-synced
 //     lightnode. They stay empty when st.yml does not configure one.
 type Connection struct {
 	Authority          string
 	RpcUrls            []string
+	ClientKeyRpcUrls   []string
 	WsUrl              string
 	LightnodeAuthority string
 	LightnodeRpcUrls   []string
@@ -152,6 +157,7 @@ func connectionFromResourceProfile(res stResource, profile string) (conn *Connec
 	return &Connection{
 		Authority:          primary.Authority,
 		RpcUrls:            primary.RpcUrls,
+		ClientKeyRpcUrls:   trimAll(res.StringList(profileKey(profile, "client_key_rpc_urls"))),
 		WsUrl:              primary.WsUrl,
 		LightnodeAuthority: lightnode.Authority,
 		LightnodeRpcUrls:   lightnode.RpcUrls,

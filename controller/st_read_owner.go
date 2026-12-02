@@ -18,12 +18,6 @@ import (
 const stReadOperationBudget = 300 * time.Second
 const stReadAttemptBudget = 60 * time.Second
 
-// Client-key authority reads gate interactive registrations and validator
-// observations. A healthy read is four small batched requests, so one stalled
-// endpoint may hold an attempt for at most this long before the next configured
-// endpoint is tried. The general settlement attempt budget above is unchanged.
-const stClientKeyAuthorityAttemptBudget = 10 * time.Second
-
 // Private per-client seams allow deterministic deadline/recovery tests without
 // process-global clocks or changing production timing based on test execution.
 type stRpcReadHooks struct {
@@ -107,7 +101,31 @@ func (self *CoreStClient) eachRpcUrls(ctx context.Context, urls []string, op fun
 // and chain identity probe, so a stalled endpoint cannot consume the time the
 // next configured endpoint needs. Every endpoint is still tried in order.
 func (self *CoreStClient) eachRpcUrlsWithin(ctx context.Context, urls []string, attemptBudget time.Duration, op func(context.Context, *ethclient.Client) error) error {
-	if self == nil || self.cfg == nil || len(urls) == 0 || op == nil || attemptBudget <= 0 {
+	if len(urls) == 0 || op == nil || attemptBudget <= 0 {
+		return errors.New("st: read endpoint or operation is absent")
+	}
+	attempts := make([]stRpcAttempt, len(urls))
+	for index, url := range urls {
+		attempts[index] = stRpcAttempt{url: url, budget: attemptBudget}
+	}
+	return self.eachRpcAttempt(ctx, func() []stRpcAttempt { return attempts }, func(ctx context.Context, _ string, client *ethclient.Client) error {
+		return op(ctx, client)
+	}, nil)
+}
+
+// One endpoint's turn in a pass over the endpoints, and the longest its complete
+// read may hold the pass.
+type stRpcAttempt struct {
+	url    string
+	budget time.Duration
+}
+
+// The pass is asked for again before each one, so its order may follow what the
+// passes before it found. The outcome, when there is one, learns every attempt
+// the endpoint itself ended: never one the caller, or the operation's own
+// budget, ended.
+func (self *CoreStClient) eachRpcAttempt(ctx context.Context, pass func() []stRpcAttempt, op func(context.Context, string, *ethclient.Client) error, outcome func(string, error)) error {
+	if self == nil || self.cfg == nil || pass == nil || op == nil {
 		return errors.New("st: read endpoint or operation is absent")
 	}
 	ctx, cancel, err := beginStRpcRead(ctx, self.readHooks)
@@ -124,19 +142,23 @@ func (self *CoreStClient) eachRpcUrlsWithin(ctx context.Context, urls []string, 
 		if !scope.hooks.now().Before(scope.deadline) {
 			return errors.Join(last, context.DeadlineExceeded)
 		}
-		failures := make([]error, 0, len(urls))
-		for _, url := range urls {
+		attempts := pass()
+		if len(attempts) == 0 {
+			return errors.New("st: read endpoint or operation is absent")
+		}
+		failures := make([]error, 0, len(attempts))
+		for _, attempt := range attempts {
 			remaining := scope.deadline.Sub(scope.hooks.now())
 			if remaining <= 0 {
 				return errors.Join(errors.Join(failures...), context.DeadlineExceeded)
 			}
-			attempt, stop := context.WithTimeout(ctx, min(attemptBudget, remaining))
-			client, err := self.client(attempt, url)
+			attemptCtx, stop := context.WithTimeout(ctx, min(attempt.budget, remaining))
+			client, err := self.client(attemptCtx, attempt.url)
 			if err == nil {
-				err = op(attempt, client)
+				err = op(attemptCtx, attempt.url, client)
 			}
 			if err == nil {
-				err = attempt.Err()
+				err = attemptCtx.Err()
 			}
 			stop()
 			if !scope.hooks.now().Before(scope.deadline) {
@@ -145,13 +167,16 @@ func (self *CoreStClient) eachRpcUrlsWithin(ctx context.Context, urls []string, 
 			if ownerErr := ctx.Err(); ownerErr != nil {
 				return errors.Join(err, ownerErr)
 			}
+			if outcome != nil {
+				outcome(attempt.url, err)
+			}
 			if err == nil {
 				return nil
 			}
 			if client != nil && retryableStRpcRead(err) {
-				self.dropClient(url, client)
+				self.dropClient(attempt.url, client)
 			}
-			failures = append(failures, fmt.Errorf("%s: %w", url, err))
+			failures = append(failures, fmt.Errorf("%s: %w", attempt.url, err))
 		}
 		last = errors.Join(failures...)
 		if !retryableStRpcRead(last) {
@@ -165,15 +190,6 @@ func (self *CoreStClient) eachRpcUrlsWithin(ctx context.Context, urls []string, 
 			return errors.Join(last, err)
 		}
 	}
-}
-
-// The per-endpoint bound for client-key authority reads. A test override only
-// shortens how long one endpoint may hold an attempt.
-func (self *CoreStClient) clientKeyAuthorityAttemptBudget() time.Duration {
-	if self != nil && 0 < self.clientKeyAttemptBudget {
-		return self.clientKeyAttemptBudget
-	}
-	return stClientKeyAuthorityAttemptBudget
 }
 
 // Ordered failover for the validator batch observation. An Http dial performs
