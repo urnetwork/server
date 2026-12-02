@@ -363,3 +363,68 @@ func TestStLedgerV2RecoveryRowsRecordedAheadAndTheBuildFitsItsWindow(t *testing.
 		}
 	})
 }
+
+// With the object store reporting a missing key at the first read, as MinIO's
+// GetObject does, the sync plans epoch 3's recovery precompute, ahead of
+// epochs 7 and 8, while its rows are not recorded; the chain records them, and
+// the next turn plans epoch 3 no more.
+func TestStLedgerV2PrecomputeSyncPlansTheRecoveryBehindLazyNotFound(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newLedgerV2RecoveryFixture(t)
+		withLedgerV2EpochReadSettings(t, &StLedgerV2EpochReadSettings{ReadSliceSpan: 5 * time.Minute, ReadSliceAttempts: 1,
+			PrecomputeLag: 5 * time.Minute, PrecomputeBatch: 10 * time.Minute, PrecomputeRunTime: time.Hour, PrecomputeEndedEpochs: 2, PrecomputeIdleDelay: time.Hour})
+		// the pool from epoch 7, with 100-block epochs and a 50-block window
+		v2 := newFakeLedgerV2Chain(&[]string{})
+		v2.firstEpoch, v2.epochBlocks, v2.window = 7, 100, 50
+		SetStLedgerV2Client(v2)
+		resetLedgerV2Caches()
+		t.Cleanup(func() {
+			SetStLedgerV2Client(nil)
+			resetLedgerV2Caches()
+		})
+		store, err := stLedgerV2Store()
+		if err != nil {
+			t.Fatal(err)
+		}
+		SetStLedgerV2ObjectStore(&lazyReadBlobStore{BlobStore: store})
+		// epoch 8, 80 blocks in, after the owner's assignment
+		now := ledgerV2BuildTime(880)
+		previousNow := stLedgerV2EpochReadNow
+		stLedgerV2EpochReadNow = func() time.Time { return now }
+		t.Cleanup(func() { stLedgerV2EpochReadNow = previousNow })
+		*f.chain.state = StEpochState{Epoch: 8, EpochStartBlock: 800, TEpochBlocks: 100, HeadBlock: 880, HeadBlockTime: now}
+		f.assign(1, 8, ledgerV2RecoverySurplus, 9_640_000, 0)
+
+		planned := func() []uint64 {
+			t.Helper()
+			steps, err := StLedgerV2PrecomputeSync(f.ctx, f.chain.state)
+			if err != nil {
+				t.Fatalf("the precompute sync: %v", err)
+			}
+			epochs := []uint64{}
+			for _, step := range steps {
+				epochs = append(epochs, step.Epoch)
+			}
+			return epochs
+		}
+		if epochs := planned(); !slices.Equal(epochs, []uint64{3, 7, 8}) {
+			t.Fatalf("the precompute sync planned epochs %v, want 3, 7 and 8", epochs)
+		}
+		var outcome *StPublishOutcome
+		for range 5 {
+			outcome = stLedgerV2RunPrecompute(f.ctx, f.cfg, f.chain, v2, 3)
+			if !outcome.Retry || outcome.RetryAt.After(server.NowUtc().Add(time.Minute)) {
+				break
+			}
+		}
+		if outcome.Status != model.StPublishStatusConfirmed || outcome.Retry || !strings.Contains(outcome.Reason, "recorded") {
+			t.Fatalf("epoch 3 precompute %+v", outcome)
+		}
+		if record, err := stLedgerV2ReadRecoveryRecord(f.ctx, f.cfg, 3); err != nil || record == nil || len(record.ProviderChunks) == 0 {
+			t.Fatalf("epoch 3's record %+v: %v", record, err)
+		}
+		if epochs := planned(); slices.Contains(epochs, 3) {
+			t.Fatalf("epoch 3 planned again once recorded: %v", epochs)
+		}
+	})
+}
