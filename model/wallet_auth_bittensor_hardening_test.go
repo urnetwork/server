@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/ChainSafe/go-schnorrkel"
-	"github.com/gagliardetto/solana-go"
 	"github.com/mr-tron/base58"
+	"github.com/solana-foundation/solana-go/v2"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 	"golang.org/x/crypto/blake2b"

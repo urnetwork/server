@@ -11,7 +11,7 @@ import (
 
 	// "github.com/urnetwork/glog"
 
-	"github.com/nyaruka/phonenumbers"
+	"github.com/nyaruka/phonenumbers/v2"
 	"github.com/urnetwork/server"
 	"golang.org/x/crypto/argon2"
 )
