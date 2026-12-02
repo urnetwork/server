@@ -12017,6 +12017,14 @@ var migrations = []any{
 	// or rewritten, and the running release never reads it. Apply before
 	// deploying the api that writes it at network create.
 	networkAcquisitionMigration,
+
+	// The answer a campaign email's feedback link carried, with the feedback
+	// it led to (account_feedback_email_reason_schema.go,
+	// model/account_feedback_model.go): one nullable column with no default,
+	// added only when absent under a five-second lock bound. No row is
+	// rewritten, and the running release never reads it. Apply before
+	// deploying the api that writes it.
+	accountFeedbackEmailReasonSchemaMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App
