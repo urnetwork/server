@@ -8112,6 +8112,101 @@
           "legendFormat": "since the last run"
         }
       ]
+    },
+    {
+      "id": 176,
+      "type": "row",
+      "title": "URL DNS phases by resolver server",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 577
+      },
+      "panels": []
+    },
+    {
+      "id": 177,
+      "type": "timeseries",
+      "title": "URL DNS attempts by resolver and outcome / min",
+      "description": "Resolver servers tried by the DNS phases of the measured legs of acknowledged URL turns (qualityprobe/egresshealth url_dns.go), by server and how the attempt ended, for the selected countries. Every lookup races the tunnel's default DNS over HTTPS servers through the provider, so an attempt is what that provider's exit let come back from that server. answer: its answer is the one the load used; beaten: another server answered first, which is no failure; timeout: the wave that asked it ended unanswered; reset: its connection was reset before it sent a byte; unsent: the tunnel took none of the packets to it, which is the platform's side; error: the resolver gave up on it before the deadline; empty: it replied that the name has no address. resolver plain is any server asked over plain DNS (the country's regional resolvers), other any server outside the defaults, and none a phase that tried no server: answered from the tunnel's cache, or ended before any was asked, as for want of a route to the provider. Each attempt's stage (connect, response, answer), its time and its server are in the history's url_probe_evidence.dns.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 578
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (resolver, outcome) (rate(urnetwork_url_probe_dns_attempts_total{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\"}[$__rate_interval])) * 60",
+          "legendFormat": "{{resolver}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 178,
+      "type": "timeseries",
+      "title": "resolver failure share by country (1h, top 15)",
+      "description": "Share of one resolver server's attempts, through the exits of one country, that failed over the last hour: timeout, reset or error. The attempts it is a share of include the beaten and the unsent, which are no failures. One resolver high where the others are low in the same country is that resolver, or the way to it from those exits; every resolver high together is the exits, or the route to them. Countries and resolvers with under 100 attempts in the hour are left out.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 578
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(15, (sum by (country, resolver) (increase(urnetwork_url_probe_dns_attempts_total{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\",resolver!=\"none\",outcome=~\"timeout|reset|error\"}[1h])) / clamp_min(sum by (country, resolver) (increase(urnetwork_url_probe_dns_attempts_total{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\",resolver!=\"none\"}[1h])), 1)) and sum by (country, resolver) (increase(urnetwork_url_probe_dns_attempts_total{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\",resolver!=\"none\"}[1h])) >= 100)",
+          "legendFormat": "{{country}} {{resolver}}"
+        }
+      ]
     }
   ]
 }
