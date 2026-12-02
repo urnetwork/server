@@ -27,7 +27,7 @@ RUN --network=none set -eu; \
     test "$(sha256sum "$identity" | awk '{print $1}')" = "${ORIGINAL_SOURCE_IDENTITY_SHA256}"; \
     root=/workspace; \
     branch="$(jq -er '.branch | select(. == "sim-latency" or . == "sim-latency-staging")' "$identity")"; \
-    for repository in server connect sdk proxy glog goidenticons userwireguard sn warp gvisor; do \
+    for repository in server connect sdk proxy glog goidenticons userwireguard sn warp gvisor sidecar operator-core; do \
         expected="$(jq -er --arg repository "$repository" '.repositories[$repository] | select(type == "string" and test("^[0-9a-f]{40}$"))' "$identity")"; \
         test "$(git -c safe.directory="$root/$repository" -C "$root/$repository" rev-parse HEAD)" = "$expected"; \
         if actual="$(git -c safe.directory="$root/$repository" -C "$root/$repository" symbolic-ref --quiet --short HEAD)"; then \
@@ -36,7 +36,7 @@ RUN --network=none set -eu; \
             test "$?" -eq 1; \
         fi; \
     done; \
-    for repository in server connect sdk proxy glog goidenticons userwireguard sn warp gvisor; do \
+    for repository in server connect sdk proxy glog goidenticons userwireguard sn warp gvisor sidecar operator-core; do \
         expected="$(jq -er --arg repository "$repository" '.repositories[$repository]' "$identity")"; \
         git -c safe.directory="$root/$repository" -c core.hooksPath=/dev/null -C "$root/$repository" update-ref --no-deref "refs/heads/$branch" "$expected"; \
         git -c safe.directory="$root/$repository" -c core.hooksPath=/dev/null -C "$root/$repository" symbolic-ref HEAD "refs/heads/$branch"; \

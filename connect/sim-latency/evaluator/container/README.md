@@ -159,8 +159,9 @@ twelve writes `source_graph_policy` into its completion receipt, which the
 worker compares with the frozen round.
 
 `build-base.sh`, `prepare-evaluation-source.sh`, `build-submission.sh`,
-`evaluator-subevaluation.sh` and `Dockerfile.base` in this directory hold the
-twelve repositories, so this tree builds and runs only the `sidecar/1` graph.
+`evaluator-subevaluation.sh`, `Dockerfile.base` and `Dockerfile.submission` in
+this directory hold the twelve repositories, so this tree builds and runs only
+the `sidecar/1` graph.
 A round of the ten runs from its own installed release, whose helpers are the
 bytes that release pinned.
 

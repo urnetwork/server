@@ -154,7 +154,7 @@ func roundBaselineSidecarProducer(policy model.CompetitionG2VolumePolicy, covera
 
 // The files a producer of the twelve-repository graph runs beside, at the
 // bytes of the release this tree holds. It shares no digest map with the
-// sealed v3 release: the two helpers that carry the repository list differ,
+// sealed v3 release: the three helpers that carry the repository list differ,
 // and the helpers of this tree read their Docker scope from
 // subevaluation-ownership.sh, which the v3 release did not hold.
 //
@@ -177,7 +177,7 @@ func roundBaselineSidecarDependencyDigests() map[string]string {
 		"submission-builder-identity.sh": "97281a179b680778c416f708b2d0abb95810eaa84ed15b87d2644b4467a86c49",
 		"prepare-evaluation-source.sh":   "ab38cfc4163c91856f598cb8a194b5a44e5c760a69913ead2d5322b9307386c8",
 		"subevaluation-ownership.sh":     "530360de7721995ee4dcf830a5ad1c3355562b6803d968475ed684771f4eca84",
-		"Dockerfile.submission":          "3cf1e3e7f5ddb036334106bc107468358c6c9800861d11125b4b1db7882f1c5f",
+		"Dockerfile.submission":          "a12d9e60e48f8e42a644b49dc82e43c7e43d2853eeae465a9278e6e1372a671f",
 		"competitionpatch":               "",
 		"competitionpatch.sha256":        "",
 	}
