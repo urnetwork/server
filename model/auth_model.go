@@ -24,7 +24,7 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/session"
 
-	"github.com/gagliardetto/solana-go"
+	"github.com/solana-foundation/solana-go/v2"
 	// "github.com/urnetwork/server/ulid"
 )
 

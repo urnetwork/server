@@ -36,8 +36,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gagliardetto/solana-go"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/solana-foundation/solana-go/v2"
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
