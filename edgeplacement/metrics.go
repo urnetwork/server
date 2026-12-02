@@ -47,7 +47,8 @@ const (
 	placementLocalUnsplit = "unsplit"
 	// connect's per-address limits do not exempt the host's own addresses
 	placementLocalLimited = "limited"
-	// at or above the band's upper edge
+	// at or above the band's upper edge, or the part of the arrivals that gives
+	// way below it
 	placementLocalBand = "band"
 	// at or above the CPU ceiling, or unmeasured
 	placementLocalCpu = "cpu"
