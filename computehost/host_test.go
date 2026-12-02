@@ -350,3 +350,27 @@ func TestComputeHostNamesTheProvidersEnv(t *testing.T) {
 		t.Fatalf("the block's registry runs in %q, want %q", got, wantEnv)
 	}
 }
+
+// The engine declares every series on server's own registry, as production's block does, which refuses at declaration
+// a label named for an identity (sidecarhost's metrics.go; D-OPS-8, I-13) where the fake metrics the other tests here use
+// do not: the evidence tunnel's series labelled by host made the block panic before it could serve (QD-1686).
+func TestComputeHostDeclaresItsSeriesOnServersRegistry(t *testing.T) {
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	var computeHost *Host
+	var err error
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				t.Fatalf("the block panicked declaring its series: %v", recovered)
+			}
+		}()
+		computeHost, err = NewHost(t.Context(), &sidecar.ServiceHost{Metrics: sidecarhost.NewMetrics(), Clock: clock}, nil, &HostDeps{
+			GroupLinked: func(group computeservice.ComputeMigrationGroup) bool { return true },
+			SecretFile:  func(name string) ([]byte, error) { return nil, os.ErrNotExist },
+		})
+	}()
+	if err != nil {
+		t.Fatal(err)
+	}
+	computeHost.Close()
+}
