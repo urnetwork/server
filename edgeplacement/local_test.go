@@ -227,6 +227,15 @@ func TestEdgePlacementLocalTapersBelowTheBandEdge(t *testing.T) {
 	if counts := countTestTargets(untapered, 500); counts[testLocalIpv4s[0]]+counts[testLocalIpv4s[1]] != 500 {
 		t.Errorf("without a taper, placements = %v, want all local", counts)
 	}
+	// the same mean, with the local host on the edge and past it
+	for _, residents := range []int{110000, 112000} {
+		store.loadRecords[0].Residents = residents
+		store.loadRecords[1].Residents = 190000 - residents
+		untapered.tick()
+		if counts := countTestTargets(untapered, 500); 0 < counts[testLocalIpv4s[0]]+counts[testLocalIpv4s[1]] {
+			t.Errorf("without a taper, placements with %d local residents = %v, want none local", residents, counts)
+		}
+	}
 }
 
 // The local host takes no arrivals of its own while its CPU is at the ceiling
