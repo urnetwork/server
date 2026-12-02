@@ -93,6 +93,12 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: "client_reliability", how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
 	{sweep: "provider_egress_health_history", how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
 	{sweep: "network_ping", how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
+	{sweep: RetentionTableProviderWorkSessionHead, how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
+	{sweep: RetentionTableNetworkClientLocationReliability, how: retentionSweepOutside, detail: "no §2.8 row: provider measurement"},
+	{sweep: RetentionTableAuditDeviceState, how: retentionSweepOutside, detail: "no §2.8 row: the public device counts' online state"},
+	{sweep: "audit_device_event", how: retentionSweepOutside, detail: "no §2.8 row: the public device counts' events"},
+	{sweep: RetentionTableContractOriginLinger, how: retentionSweepOutside, detail: "no §2.8 row: an access path to a contract closed before its deadline, gone at that deadline; the contract's own row is connect-1's, above"},
+	{sweep: "transfer_debit_journal", how: retentionSweepOutside, detail: "no §2.8 row: a contract's debits until the settlement worker applies and deletes them, seconds later; only an empty day drops"},
 }
 
 // The sweeps the table has no line for, and the lines that say nothing.

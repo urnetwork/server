@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -19,9 +20,13 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Sets one request field to a value that is not its zero value.
+// Sets one request field to a value that is not its zero value. A field no
+// request body can set, such as an enrollment, is set through its address.
 func legacyWindowMintTestSetField(t *testing.T, field reflect.Value, name string) {
 	t.Helper()
+	if !field.CanSet() {
+		field = reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
+	}
 	switch field.Kind() {
 	case reflect.String:
 		field.SetString("synthetic")
