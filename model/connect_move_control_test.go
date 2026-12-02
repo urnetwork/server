@@ -138,6 +138,42 @@ func TestConnectMoveControlNarrowsPlacement(t *testing.T) {
 	}
 }
 
+// The control's local placement switch (MOVE.md §13.1): absent keeps the
+// placing process's switch, the operator can turn the preference for a
+// process's own host off, never on past that switch, a value that does not
+// parse is off, and neither the mover's switches nor the placement's touch it.
+func TestConnectMoveControlNarrowsLocalPlacement(t *testing.T) {
+	placing := connectMoveTestCeiling()
+	placing.EnablePlacement = true
+	placing.EnableLocalPlacement = true
+	placingWithoutMoves := placing
+	placingWithoutMoves.EnableMove = false
+	notLocal := placing
+	notLocal.EnableLocalPlacement = false
+	cases := []struct {
+		name           string
+		fields         map[string]string
+		ceiling        ConnectMoveControlCeiling
+		localPlacement bool
+	}{
+		{name: "absent: the placing switch", fields: nil, ceiling: placing, localPlacement: true},
+		{name: "absent for the mover's ceiling", fields: nil, ceiling: connectMoveTestCeiling(), localPlacement: false},
+		{name: "other fields keep it", fields: map[string]string{"mode": "on", "placement": "on"}, ceiling: placing, localPlacement: true},
+		{name: "the operator turns it off", fields: map[string]string{"localPlacement": "off"}, ceiling: placing, localPlacement: false},
+		{name: "false", fields: map[string]string{"localPlacement": "false"}, ceiling: placing, localPlacement: false},
+		{name: "on keeps it on", fields: map[string]string{"localPlacement": "on"}, ceiling: placing, localPlacement: true},
+		{name: "on cannot widen past the placing switch", fields: map[string]string{"localPlacement": "on"}, ceiling: notLocal, localPlacement: false},
+		{name: "a value that does not parse is off", fields: map[string]string{"localPlacement": "here"}, ceiling: placing, localPlacement: false},
+		{name: "placement off is another switch", fields: map[string]string{"placement": "off"}, ceiling: placing, localPlacement: true},
+		{name: "moves off leave it on", fields: map[string]string{"mode": "on"}, ceiling: placingWithoutMoves, localPlacement: true},
+	}
+	for _, c := range cases {
+		if control := NarrowConnectMoveControl(c.fields, c.ceiling); control.LocalPlacement != c.localPlacement {
+			t.Errorf("%s: local placement = %t, want %t", c.name, control.LocalPlacement, c.localPlacement)
+		}
+	}
+}
+
 // The control's transport delay switch (connect DELAY.md §11): absent keeps
 // the connect handler's switch, the operator can turn the delay header off,
 // never on past that switch, a value that does not parse is off, and neither

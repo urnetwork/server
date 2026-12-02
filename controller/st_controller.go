@@ -113,6 +113,12 @@ const (
 //	enabled: true
 //	rpc_urls:                      # ordered failover list (§11.1)
 //	  - https://test.chain.opentensor.ai
+//	client_key_rpc_urls: []        # endpoints on other sites that only client-key
+//	                               # registration and observation, and wallet
+//	                               # consents, fail over to, after rpc_urls. With
+//	                               # any, an answer must be fresh and uncontested
+//	                               # (st_client_key_endpoints.go); with none,
+//	                               # those reads are rpc_urls in order
 //	chain_id: 945
 //	coordinator_address: "0x..."   # release-1.0 UUPS policy proxy
 //	settlement_vault_address: "0x..." # immutable custody/claims vault
@@ -147,6 +153,7 @@ type StConfig struct {
 	WalletAllowUnsigned    bool
 	PublicRpcUrl           string
 	RpcUrls                []string
+	ClientKeyRpcUrls       []string
 	ChainId                uint64
 	GenesisHash            [32]byte
 	DeploymentId           string
@@ -389,6 +396,7 @@ var stConfigFromVault = sync.OnceValue(func() (cfg *StConfig) {
 	if err != nil {
 		panic(err)
 	}
+	cfg.ClientKeyRpcUrls = conn.ClientKeyRpcUrls
 	if cfg.ReliabilityAMin <= 0 {
 		cfg.ReliabilityAMin = stDefaultReliabilityAMin
 	}
@@ -894,6 +902,10 @@ type CoreStClient struct {
 	// Zero selects stClientKeyAuthorityAttemptBudget. Tests shorten the bound
 	// on one endpoint's client-key read; it never changes what is verified.
 	clientKeyAttemptBudget time.Duration
+	// With client_key_rpc_urls: which endpoint answers client-key authority
+	// reads, and what it must show. Created on first use with the defaults
+	// (clientKeyEndpoints).
+	clientKeyChain *stClientKeyEndpoints
 	// Tests replace what pays for a demand deposit (st_demand.go), so a funding
 	// decision is exercised without its chains, the two steps before it that
 	// reach the database, settling the deposit key's earlier transactions and
