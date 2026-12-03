@@ -125,6 +125,11 @@ type GiftOrder struct {
 	BittensorFooter bool
 	// the signed-in giver's network, whose referral each redeemer becomes
 	ReferrerNetworkId *server.Id
+	// the order's gifts sell below a single gift's price, so its codes may
+	// not be redeemed by its buyer or by a network that was issued the
+	// welcome offer (gift_discount_redeem_rule.go). Set by CreateGiftOrder
+	// from the unit price; false for every order stored before the rule.
+	DiscountRedeemRule bool
 	// the combined PDF (part "all") is stored
 	PdfReady bool
 
@@ -180,6 +185,9 @@ func CreateGiftOrder(ctx context.Context, order *GiftOrder) error {
 	if season == "" {
 		season = Gift().Season
 	}
+	// a pack below a single gift's price follows the discounted packs'
+	// redeem rule (gift_discount_redeem_rule.go)
+	discountRedeemRule := giftOrderDiscountRedeemRule(order.UnitPriceCents, Gift().UnitPriceCents(1))
 	giftOrderId := server.NewId()
 	createTime := server.NowUtc()
 	var sendOn *time.Time
@@ -210,9 +218,10 @@ func CreateGiftOrder(ctx context.Context, order *GiftOrder) error {
 					language,
 					season,
 					bittensor_footer,
-					referrer_network_id
+					referrer_network_id,
+					discount_redeem_rule
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 			`,
 			giftOrderId,
 			giftOrderTokenHash(orderToken),
@@ -232,6 +241,7 @@ func CreateGiftOrder(ctx context.Context, order *GiftOrder) error {
 			season,
 			order.BittensorFooter,
 			order.ReferrerNetworkId,
+			discountRedeemRule,
 		))
 		for index, email := range recipients {
 			server.RaisePgResult(tx.Exec(
@@ -258,6 +268,7 @@ func CreateGiftOrder(ctx context.Context, order *GiftOrder) error {
 	order.PaidTime = nil
 	order.Season = season
 	order.SendOn = sendOn
+	order.DiscountRedeemRule = discountRedeemRule
 	order.PdfReady = false
 	return nil
 }
@@ -471,6 +482,7 @@ func getGiftOrder(ctx context.Context, query server.PgCanQuery, giftOrderId serv
 				season,
 				bittensor_footer,
 				referrer_network_id,
+				discount_redeem_rule,
 				EXISTS (
 					SELECT 1
 					FROM gift_order_pdf
@@ -512,6 +524,7 @@ func getGiftOrder(ctx context.Context, query server.PgCanQuery, giftOrderId serv
 				&order.Season,
 				&order.BittensorFooter,
 				&order.ReferrerNetworkId,
+				&order.DiscountRedeemRule,
 				&order.PdfReady,
 			))
 		}
@@ -1278,6 +1291,10 @@ type balanceCodeState struct {
 	cancelled         bool
 	// the order's redeem-by, for a gift code
 	orderRedeemBy *time.Time
+	// the order follows the discounted packs' redeem rule
+	// (gift_discount_redeem_rule.go); false for a data code and for an order
+	// stored before the rule
+	orderDiscountRedeemRule bool
 }
 
 func (self *balanceCodeState) isGift() bool {
@@ -1378,7 +1395,8 @@ func getBalanceCodeStateForSecret(ctx context.Context, query server.PgCanQuery, 
 				code.referrer_network_id,
 				code.redeem_balance_id IS NOT NULL,
 				code.cancel_time IS NOT NULL,
-				gift_order.redeem_by
+				gift_order.redeem_by,
+				COALESCE(gift_order.discount_redeem_rule, false)
 			FROM transfer_balance_code code
 			LEFT JOIN gift_order ON gift_order.gift_order_id = code.gift_order_id
 			WHERE code.balance_code_secret = $1
@@ -1403,6 +1421,7 @@ func getBalanceCodeStateForSecret(ctx context.Context, query server.PgCanQuery, 
 				&code.redeemed,
 				&code.cancelled,
 				&code.orderRedeemBy,
+				&code.orderDiscountRedeemRule,
 			))
 			code.proDuration = time.Duration(proDurationSeconds) * time.Second
 		}

@@ -2611,7 +2611,7 @@
             "id": 67,
             "type": "timeseries",
             "title": "moves sent / min by kind and trigger",
-            "description": "Moves the movers sent, by kind (advisory or compulsory) and trigger: balance, a host above the band; arrival, a client that just arrived on a source host (EnableArrivalMoves, off by default); evacuation, a host listed in the control's evacuateHosts; emergency, a host whose CPU stayed at or above MoveEmergencyCpu. Drain moves are the drain's, not the mover's, and do not appear here. The fleet budget is MoveMaxPerMinute, at most what the control's maxPerMinute allows.",
+            "description": "Moves the movers sent, by kind (advisory or compulsory) and trigger: balance, a host above the band; arrival, a client that just arrived on a source host (EnableArrivalMoves, off by default); affinity, a client whose forwards deliver most of their socket payload to one other host, moved there from a host within the band so they stay off the LAN (connect/move_affinity.go); evacuation, a host listed in the control's evacuateHosts; emergency, a host whose CPU stayed at or above MoveEmergencyCpu. Drain moves are the drain's, not the mover's, and do not appear here. The fleet budget is MoveMaxPerMinute, at most what the control's maxPerMinute allows.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -3022,7 +3022,7 @@
             "id": 77,
             "type": "timeseries",
             "title": "platform-hosted dials placed and left to DNS / min",
-            "description": "Edge placement (connect/MOVE.md 13, server/edgeplacement): the hosted proxy's windows (service proxy) and the URL and capability probes (service taskworker) run on the platform, so each of their dials to the platform host asks the load model the mover reads for an edge instead of leaving the edge to DNS. Placed: dials given an edge, by edge host; hosts are drawn by their headroom to the band edge. Left to DNS: dials answered none, by reason: model, no snapshot yet or the snapshot is older than its two-minute bound; off, the {connect_move}control placement is off; host, the dial is for a host other than the platform host; no_host, no host has an address that is not held after a failed dial. These processes are not connect's, so the host and block filters do not apply.",
+            "description": "Edge placement (connect/MOVE.md 13, server/edgeplacement): the hosted proxy's windows (service proxy) and the URL and capability probes (service taskworker) run on the platform, so each of their dials to the platform host asks the load model the mover reads for an edge instead of leaving the edge to DNS. Placed: dials given an edge, by edge host; hosts are drawn by their headroom to the band edge. Left to DNS: dials answered none, by reason: model, no snapshot yet or the snapshot is older than its two-minute bound; off, the {connect_move}control placement is off; host, the dial is for a host other than the platform host; no_host, no host has an address that is not held after a failed dial. Own edge: a hosted proxy on an edge host places its windows on that host while the balance allows it (connect/MOVE.md 13.1), and counts each dial as local or by why it was drawn over the fleet instead: band, the host is at or above the band's upper edge; cpu, at or above the CPU ceiling or unmeasured; held, a local dial failed within the hold; absent, the host takes no arrivals or is no edge; unbound, unsplit or limited, no address of the host is on its interfaces, split over its blocks by port, or exempt from connect's per-address limits; off, the {connect_move}control localPlacement is off. Api: the same processes' dials of the api name, local or by the same reasons or the failure that made them resolve the name. These processes are not connect's, so the host and block filters do not apply.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -3061,6 +3061,16 @@
                     "refId": "B",
                     "expr": "sum by (service, reason) (rate(urnetwork_edge_placement_misses_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
                     "legendFormat": "left to DNS {{service}} {{reason}}"
+                },
+                {
+                    "refId": "C",
+                    "expr": "sum by (service, outcome) (rate(urnetwork_edge_placement_local_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
+                    "legendFormat": "own edge {{service}} {{outcome}}"
+                },
+                {
+                    "refId": "D",
+                    "expr": "sum by (service, outcome) (rate(urnetwork_edge_placement_api_dials_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
+                    "legendFormat": "api {{service}} {{outcome}}"
                 }
             ]
         },
@@ -3068,7 +3078,7 @@
             "id": 78,
             "type": "timeseries",
             "title": "placed dials that failed / min by edge host",
-            "description": "Placed addresses whose dial failed, by the edge host the process's snapshot maps the address to (unknown: an address the snapshot does not know). The dialing client reports each failed placed address, and the process then holds it from all of its clients for two minutes (FailHold). Failures concentrated on one edge host point at that edge's interface or listener; failures spread over every host point at the dialing side.",
+            "description": "Placed addresses whose dial failed, by the edge host the process's snapshot maps the address to (unknown: an address the snapshot does not know). The dialing client reports each failed placed address, and the process then holds it from all of its clients for two minutes (FailHold). Failures concentrated on one edge host point at that edge's interface or listener; failures spread over every host point at the dialing side. Own edge: dials a hosted proxy placed on its own edge host that connected elsewhere within the same dial, by why its host did not carry them (refused, timeout, rate_limited, upgrade, tls, no_port, other), and the holds they began: the process places on the other hosts for 30 seconds, and twice as long each time up to 10 minutes while it keeps failing.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -3102,6 +3112,16 @@
                     "refId": "A",
                     "expr": "sum by (service, edge_host) (rate(urnetwork_edge_placement_dial_failures_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
                     "legendFormat": "{{service}} {{edge_host}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (service, cause) (rate(urnetwork_edge_placement_local_fallbacks_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
+                    "legendFormat": "own edge {{service}} {{cause}}"
+                },
+                {
+                    "refId": "C",
+                    "expr": "sum by (service) (rate(urnetwork_edge_placement_local_holds_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
+                    "legendFormat": "own edge holds {{service}}"
                 }
             ]
         },
@@ -4769,6 +4789,237 @@
                     "refId": "A",
                     "expr": "sum by (site) (rate(urnetwork_connect_timer_modifications_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\",horizon=\"stop\"}[$__rate_interval]))",
                     "legendFormat": "{{site}}"
+                }
+            ]
+        },
+        {
+            "id": 123,
+            "type": "timeseries",
+            "title": "exchange data throughput by peer: same process, same host, other host",
+            "description": "Data bits that exchange links carried, both ways, each counted once and including the 4-byte frame header a socket carries. same process is in-process delivery (exchange_local), the same host and block: in-memory delivery. same_host and other_host are sockets, labeled by the dialing end with the host of the resident it dialed: same_host stays off the LAN switch, other_host crosses it. The accepting end counts the same frames under peer=accepted, which is left out here so nothing counts twice. A process from before the peer label reports no same_host or other_host series.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 445
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "bps",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true,
+                    "calcs": [
+                        "lastNotNull",
+                        "max"
+                    ]
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (op) (rate(urnetwork_connect_exchange_local_bytes_total{env=\"$env\",block=~\"$block\",host=~\"$host\",instance!=\"\",direction=\"sent\",kind=\"data\"}[$__rate_interval])) * 8",
+                    "legendFormat": "same process {{op}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (peer, op) (rate(urnetwork_connect_exchange_io_bytes_total{env=\"$env\",block=~\"$block\",host=~\"$host\",instance!=\"\",kind=\"data\",peer=~\"same_host|other_host\"}[$__rate_interval])) * 8",
+                    "legendFormat": "{{peer}} {{op}}"
+                }
+            ]
+        },
+        {
+            "id": 124,
+            "type": "row",
+            "title": "client-key chain reads (controller/st_client_key_endpoints.go)",
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 453
+            }
+        },
+        {
+            "id": 125,
+            "type": "timeseries",
+            "title": "client-key chain reads / s by endpoint and result",
+            "description": "Complete reads of the operator's current finalized boundary, which every client-key registration makes first, counted while st.yml lists client_key_rpc_urls, by the endpoint's position (0 first, in rpc_urls and then client_key_rpc_urls) and result: ok, unreachable (no answer within its bound), refused (an answer that failed verification, on another chain or without the state), stale (its finalized block is too old, trails another endpoint's, or is dated ahead of the clock), contested (the endpoints, or the endpoint and what the process accepted before, give one finalized block different hashes). A failed endpoint rests for 5 seconds to a minute and is tried after the others meanwhile, so a dead first endpoint shows about a read a minute a process. Every service that registers client keys: the block and host filters do not apply.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 454
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (endpoint, result) (rate(urnetwork_client_key_chain_reads_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{endpoint}} {{result}}"
+                }
+            ]
+        },
+        {
+            "id": 126,
+            "type": "timeseries",
+            "title": "client-key chain cross-checks / s by endpoint and answer",
+            "description": "What an endpoint said about the finalized block another endpoint answered a client-key read with: confirmed (the same hash), contradicted (another hash), newer (it has finalized a block more than 2 minutes newer), unknown (it did not answer, is on another chain, or has not finalized the block). Asked once for each block a process has not accepted yet, about every 12 seconds. A contradicted block is refused unless more endpoints confirm it. Every service that registers client keys: the block and host filters do not apply.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 454
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (endpoint, result) (rate(urnetwork_client_key_chain_checks_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{endpoint}} {{result}}"
+                }
+            ]
+        },
+        {
+            "id": 127,
+            "type": "timeseries",
+            "title": "client-key chain endpoints: age of the finalized block",
+            "description": "How old the finalized block of each endpoint's last answer was, by the block's own timestamp: the youngest and the oldest over all processes. Finality lags about 40 seconds on Finney. An answer trailing another endpoint's by 2 minutes, or older than 30 minutes, is refused as stale. Every service that registers client keys: the block and host filters do not apply.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 462
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "min by (endpoint) (urnetwork_client_key_chain_finalized_age_seconds{env=\"$env\",instance!=\"\"})",
+                    "legendFormat": "{{endpoint}} youngest"
+                },
+                {
+                    "refId": "B",
+                    "expr": "max by (endpoint) (urnetwork_client_key_chain_finalized_age_seconds{env=\"$env\",instance!=\"\"})",
+                    "legendFormat": "{{endpoint}} oldest"
+                }
+            ]
+        },
+        {
+            "id": 128,
+            "type": "timeseries",
+            "title": "client-key chain endpoints: blocks behind the newest",
+            "description": "How many blocks each endpoint's newest finalized block is behind the newest any endpoint answered with, over all processes. Every service that registers client keys: the block and host filters do not apply.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 462
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "scalar(max(urnetwork_client_key_chain_finalized_block{env=\"$env\",instance!=\"\"})) - max by (endpoint) (urnetwork_client_key_chain_finalized_block{env=\"$env\",instance!=\"\"})",
+                    "legendFormat": "{{endpoint}}"
                 }
             ]
         }

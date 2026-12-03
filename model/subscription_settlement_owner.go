@@ -53,21 +53,30 @@ func readContractSettlementOwnerInTx(ctx context.Context, tx server.PgTx, contra
 	return resolveContractSettlementOwnerInTx(ctx, tx, contractId, owner)
 }
 
+// readContractSettlementRowsInTx's statements, bound to the contract's day
+// (contract_id_day_bound.go).
+var (
+	// the contract row, locked
+	contractSettlementRowsLockSql = boundContractIdEqualities(`SELECT source_network_id,source_id,destination_network_id,destination_id,
+        payer_network_id,companion_contract_id,stream_id,
+        usage_origin_is_source,outcome,transfer_byte_count,usage_unverified,provider_usage
+        FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, "contract_id=$1", 1)
+	// the parties' closes
+	contractSettlementClosesSql = boundContractIdEqualities(`SELECT party,used_transfer_byte_count,checkpoint FROM contract_close WHERE contract_id=$1`, "contract_id=$1", 1)
+)
+
 // The forced deadline owner also needs the original rows when payer metadata
 // is damaged. It reconciles that evidence without changing ordinary admission.
 func readContractSettlementRowsInTx(ctx context.Context, tx server.PgTx, contractId server.Id) (*contractSettlementOwner, error) {
 	owner := &contractSettlementOwner{}
 	batch := &pgx.Batch{}
-	batch.Queue(`SELECT source_network_id,source_id,destination_network_id,destination_id,
-        payer_network_id,companion_contract_id,stream_id,
-        usage_origin_is_source,outcome,transfer_byte_count,usage_unverified,provider_usage
-        FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contractId).QueryRow(func(row pgx.Row) error {
+	batch.Queue(renderContractIdDays(contractSettlementRowsLockSql, contractId), contractId).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&owner.participants.sourceNetworkId, &owner.participants.sourceId,
 			&owner.participants.destinationNetworkId, &owner.participants.destinationId,
 			&owner.participants.payerNetworkId, &owner.participants.companionContractId, &owner.participants.streamId,
 			&owner.usageOriginIsSource, &owner.priorOutcome, &owner.capacity, &owner.unverified, &owner.retained)
 	})
-	batch.Queue(`SELECT party,used_transfer_byte_count,checkpoint FROM contract_close WHERE contract_id=$1`, contractId).Query(func(rows pgx.Rows) error {
+	batch.Queue(renderContractIdDays(contractSettlementClosesSql, contractId), contractId).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var report contractSettlementReport
 			if err := rows.Scan(&report.party, &report.byteCount, &report.checkpoint); err != nil {

@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -99,9 +100,23 @@ func (self *competitionSupervisorReadPrefixTx) enter(kind, sql string) {
 	}
 }
 
+// Statement timing is separate from the closed proof's counters. QueryRow
+// dispatch and Scan both can do I/O, so both delegates contribute.
+func (self *competitionSupervisorRenewObservation) workerFenceStatementTimer() func() {
+	timing := self.workerFenceStatementTiming
+	if timing == nil {
+		return nil
+	}
+	start := time.Now()
+	return func() { *timing += time.Since(start) }
+}
+
 // Original arguments, context and reply are unchanged by observation.
 func (self *competitionSupervisorReadPrefixTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	self.enter("exec", sql)
+	if end := self.observation.workerFenceStatementTimer(); end != nil {
+		defer end()
+	}
 	result, err := self.tx.Exec(ctx, sql, args...)
 	self.observation.readPrefix.returned++
 	if err == nil {
@@ -113,6 +128,9 @@ func (self *competitionSupervisorReadPrefixTx) Exec(ctx context.Context, sql str
 // A lazy row cannot establish return or success before its actual Scan.
 func (self *competitionSupervisorReadPrefixTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	self.enter("row_scan", sql)
+	if end := self.observation.workerFenceStatementTimer(); end != nil {
+		defer end()
+	}
 	return &competitionSupervisorReadPrefixRow{Row: self.tx.QueryRow(ctx, sql, args...), observation: self.observation}
 }
 
@@ -129,6 +147,9 @@ func (self *competitionSupervisorReadPrefixRow) Scan(dest ...any) error {
 		self.observation.readPrefix.valid = false
 	}
 	self.returned = true
+	if end := self.observation.workerFenceStatementTimer(); end != nil {
+		defer end()
+	}
 	err := self.Row.Scan(dest...)
 	self.observation.readPrefix.returned++
 	if err == nil {

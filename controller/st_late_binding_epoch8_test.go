@@ -145,9 +145,10 @@ func newStLateBindingClient(t *testing.T, finalized uint64) *CoreStClient {
 }
 
 // Head exclusion for epoch 8, at its two boundaries, counts the bindings that
-// landed in the window as active, and only them, so the epoch 8 ledger, the
-// extender and capture the flag censuses and the draw leave them out of the
-// provider pool as the validator's audit expects.
+// landed in the window as active, and only them, so the extender and capture
+// the flag censuses and the draw leave them out as the validator's audit
+// expects. Epoch 8's provider rows keep them in the pool for their work before
+// the validator release (st_late_binding_epoch8_pool_test.go).
 func TestCoreStClientBindingsAtCountsEpoch8LateBindings(t *testing.T) {
 	client := newStLateBindingClient(t, 9_650_500)
 	clients := [][16]byte{stLateBindingLate, stLateBindingLast, stLateBindingBefore, stLateBindingAfter, stLateBindingNormal}

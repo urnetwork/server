@@ -129,6 +129,11 @@ type BlobProtection struct {
 type BlobLifecycleRule struct {
 	KeyPrefix string
 	TTL       time.Duration
+	// NoncurrentTTL, when positive, also expires the noncurrent versions that
+	// an expiry leaves behind on a versioned bucket, this long after they stop
+	// being current, so the bytes are reclaimed. Zero keeps them, as every
+	// rule before it did. The local backend keeps no versions and ignores it.
+	NoncurrentTTL time.Duration
 }
 
 // localReapInterval is how often the local backend scans for expired objects.
@@ -361,7 +366,7 @@ func defaultLocalBlobRoot() string {
 // local store is permitted only in WARP_ENV=local; elsewhere missing MinIO
 // configuration disables upload instead of filling the service host's disk.
 func LoadBlobStore() (store BlobStore, ok bool) {
-	// a test's stand-in (UseLocalBlobStoreForTest), never set in production
+	// a test's stand-in (UseBlobStoreForTest), never set in production
 	if standIn := blobStoreForTest.Load(); standIn != nil {
 		return *standIn, true
 	}
@@ -929,12 +934,17 @@ func (self *minioBlobStore) SetLifecycle(ctx context.Context, rules []BlobLifecy
 			days = 1
 		}
 		id := blobLifecycleRuleIdPrefix + strings.ReplaceAll(strings.Trim(rule.KeyPrefix, "/"), "/", "-")
-		owned = append(owned, lifecycle.Rule{
+		ownedRule := lifecycle.Rule{
 			ID:         id,
 			Status:     "Enabled",
 			RuleFilter: lifecycle.Filter{Prefix: rule.KeyPrefix},
 			Expiration: lifecycle.Expiration{Days: lifecycle.ExpirationDays(days)},
-		})
+		}
+		if 0 < rule.NoncurrentTTL {
+			noncurrentDays := max(1, int(math.Ceil(rule.NoncurrentTTL.Hours()/24)))
+			ownedRule.NoncurrentVersionExpiration = lifecycle.NoncurrentVersionExpiration{NoncurrentDays: lifecycle.ExpirationDays(noncurrentDays)}
+		}
+		owned = append(owned, ownedRule)
 	}
 	if len(owned) == 0 {
 		return nil

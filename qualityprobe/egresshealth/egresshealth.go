@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server/qualityprobe"
 )
 
 // Groups destinations so a partial failure is diagnosable: a provider
@@ -505,6 +507,11 @@ type CheckResult struct {
 	// AAAA comes and goes by resolver and place is the URL's fault, never the
 	// provider's (url_family.go).
 	AddressRecordMissing bool
+	// The DNS phase of a URL leg's final request, the one DnsLookupLatency
+	// times, as its transport's resolver recorded it: which resolver servers it
+	// tried and how each ended (url_dns.go). Nil when the transport records
+	// none, or the request needed no lookup. Diagnostic alone.
+	Dns *qualityprobe.UrlDnsPhase `json:"-"`
 }
 
 // Whether the IPv4 HTTPS (TCP) leg of the load passed, whatever its later

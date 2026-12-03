@@ -730,9 +730,11 @@ func findProviders2WithSelect(
 			}
 		}
 		if spec.BestAvailable {
-			homeLocationId, ok := countryCodeLocationIds()["us"]
+			// the US, until the caller's country is known: its own country
+			// may take the US's place (network_client_location_best_available.go)
+			usLocationId, ok := countryCodeLocationIds()["us"]
 			if ok {
-				locationIds[homeLocationId] = true
+				locationIds[usLocationId] = true
 			}
 		}
 	}
@@ -801,6 +803,12 @@ func findProviders2WithSelect(
 		}
 		observation.targetKind = findProviders2TargetKind(findProviders2, countryLocations, targetDirectory)
 
+		// a best-available spec reads the caller's own country in place of
+		// the US, which fills what it leaves
+		// (network_client_location_best_available.go)
+		bestAvailable := newFindProviders2BestAvailable(findProviders2.Specs, ipInfo.CountryCode, countryLocations, bestAvailableUsCountries)
+		locationIds = bestAvailable.firstLocationIds(locationIds)
+
 		var callerNetworkId server.Id
 		if session.ByJwt != nil {
 			callerNetworkId = session.ByJwt.NetworkId
@@ -808,6 +816,11 @@ func findProviders2WithSelect(
 
 		var fallback *findProviders2LocationFallback
 		match := LocationType("")
+		// the discovered providers of the request and how each was answered:
+		// a level the location fallback climbs from answered none, and a
+		// best-available US fill keeps those of the caller's country, so every
+		// count below is of the whole answer
+		clientIdAnswers := map[server.Id]*findProviders2SelectAnswer{}
 		for {
 			// what the level knows of each candidate, shared by its phases
 			drawPools := make(findProviders2DrawPools, 0, 3)
@@ -821,8 +834,9 @@ func findProviders2WithSelect(
 			evidence := findProviders2Evidence(requestSettings, findProviders2.ForceMinimum, filterTime)
 			validation := &providerQualityValidation{parent: session.Ctx}
 			defer validation.close()
-			// the discovered providers of the level and how each was answered
-			clientIdAnswers := map[server.Id]*findProviders2SelectAnswer{}
+			// a best-available US fill ranks after every provider of the
+			// caller's country, borrowed ones and demerits included
+			fillTierOffset := bestAvailable.tierOffset(backfillTierOffset)
 			loadDuration := time.Duration(0)
 			var mainClientScores map[server.Id]*ClientScore
 			directory := locationDirectory()
@@ -906,6 +920,11 @@ func findProviders2WithSelect(
 						exclusionReadClientIds[clientId] = true
 						return true
 					})
+				}
+				// the residential lock, as in legacy mode (proxy_exit_class_model.go)
+				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, incapableClientIds, exclusionReadClientIds, requestTime)
+				if err != nil {
+					return err
 				}
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
@@ -1286,7 +1305,7 @@ func findProviders2WithSelect(
 				// the tier of a provider in its band, plus the overflow band's
 				answer := func(clientScore *ClientScore, mode RankMode, tier int, band string) {
 					provider := findProvidersProviderFromClientScore(clientScore, mode, directory, match)
-					provider.Tier = tier
+					provider.Tier = tier + fillTierOffset
 					ip, protocol := clientScore.CapabilityLabels()
 					provider.Capabilities = &FindProvidersCapabilities{Ip: ip, Protocol: protocol}
 					if overflow {
@@ -1428,7 +1447,9 @@ func findProviders2WithSelect(
 					clientScore := otherClientScores[clientId]
 					answer(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, "borrowed")
 				}
-				if remainingCount() <= 0 {
+				// a best-available request's caller's country lends no Online
+				// provider: the US fill draws the rest first
+				if remainingCount() <= 0 || bestAvailable.homeLevel() {
 					return answered, nil
 				}
 
@@ -1518,6 +1539,12 @@ func findProviders2WithSelect(
 					if needCount <= 0 {
 						break
 					}
+					// a best-available request's caller's country leaves its
+					// overflow to the US fill, whose main pool ranks ahead of
+					// every overflow provider (§6.6)
+					if bestAvailable.homeLevel() && selection.overflowPool(pool) {
+						continue
+					}
 					if _, err := fill(pool, min(needCount, count-discoveredCount(allDiscovered)), selection.overflowPool(pool), true); err != nil {
 						return nil, err
 					}
@@ -1531,8 +1558,10 @@ func findProviders2WithSelect(
 			}
 			// 3. overflow, for a dualproto request the requested protocol
 			// cannot fill: held clients count toward the target, and so do
-			// the request's usable dualproto candidates (D7.3, D11.2)
-			if overflowClasses := selection.overflowClasses(); 0 < count && overflowClasses != 0 {
+			// the request's usable dualproto candidates (D7.3, D11.2). A
+			// best-available request's caller's country leaves it to the US
+			// fill, as above.
+			if overflowClasses := selection.overflowClasses(); 0 < count && overflowClasses != 0 && !bestAvailable.homeLevel() {
 				eligibleCount := discoveredCount(func(answer *findProviders2SelectAnswer, provider *FindProvidersProvider) bool {
 					return !answer.overflow
 				})
@@ -1565,6 +1594,28 @@ func findProviders2WithSelect(
 				}
 			}
 			discovered := discoveredCount(allDiscovered)
+
+			// Best available's US fill: the caller's own country answered
+			// fewer discovered providers than count, so the US draws the rest
+			// as one more level. The answers persist, so its draws count every
+			// provider the caller's country answered, which it never redraws.
+			if bestAvailable.homeFirst() {
+				levelClientIds := []server.Id{}
+				for _, provider := range providers {
+					if clientIdAnswers[provider.ClientId] != nil {
+						levelClientIds = append(levelClientIds, provider.ClientId)
+					}
+				}
+				if fillLocationIds, ok := bestAvailable.fill(levelClientIds, count); ok {
+					if fallback != nil {
+						fallback.record(observation.targetKind, match, 0 < discovered)
+						fallback = nil
+					}
+					locationIds, locationGroupIds, match = fillLocationIds, map[server.Id]bool{}, ""
+					specClientIds = nil
+					continue
+				}
+			}
 			if fallback != nil {
 				fallback.record(observation.targetKind, match, 0 < discovered)
 			}
@@ -1609,6 +1660,7 @@ func findProviders2WithSelect(
 				observation.drawable = drawPools.hasSurvivor(hardExcludedClientIds, offlineClientIds, incapableClientIds, qualityExcludedClientIds)
 			}
 			observation.discoveryReturned = discovered
+			bestAvailable.record(providers)
 			if modernPriorityIncomplete {
 				findProviders2ModernPriorityIncomplete.WithLabelValues(metricRankMode).Inc()
 			}
@@ -1656,6 +1708,10 @@ func findProviders2WithSelect(
 					hardExcludedClientIds[clientId] = true
 				}
 			}
+		}
+		// the residential lock, as in legacy mode
+		if _, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, slices.Clone(specClientIds), hardExcludedClientIds, nil, requestTime); err != nil {
+			return nil, err
 		}
 		if err := appendSpecProviders(hardExcludedClientIds); err != nil {
 			return nil, err

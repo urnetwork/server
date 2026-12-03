@@ -55,7 +55,7 @@ func TestStripeCardCvcFailed(t *testing.T) {
 // The refusal the purchase report answers, exactly as the apps are briefed
 // on it.
 func TestStripeCardCheckRefusalAnswer(t *testing.T) {
-	result := verifyStripeCardRefused()
+	result := verifyStripeCardRefused(stripeCardCheckCvcFailed)
 	if result.Status != VerifyPurchaseStatusInvalid || result.Error == nil ||
 		result.Error.Code != "incorrect_cvc" ||
 		result.Error.Message != "Your card's security code (CVC) didn't match. Check the card details and try again." {
@@ -315,10 +315,10 @@ func TestStripeRefuseTrialCardCountsOnce(t *testing.T) {
 		return testutil.ToFloat64(stripeCardCheckRefusalsTotal.WithLabelValues(stripeCardCheckFlowCheckout))
 	}
 	before := refusals()
-	if err := stripeRefuseTrialCard(first, first.DefaultPaymentMethod); err != nil {
+	if err := stripeRefuseTrialCard(first, first.DefaultPaymentMethod, stripeCardCheckCvcFailed); err != nil {
 		t.Fatal(err)
 	}
-	if err := stripeRefuseTrialCard(second, second.DefaultPaymentMethod); err != nil {
+	if err := stripeRefuseTrialCard(second, second.DefaultPaymentMethod, stripeCardCheckCvcFailed); err != nil {
 		t.Fatal(err)
 	}
 	if got := refusals() - before; got != 1 {

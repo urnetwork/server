@@ -87,9 +87,10 @@ const stripeAbandonedPaymentSheetAge = 24 * time.Hour
 const stripeAbandonedSheetSearchPageSize = 100
 
 // What the sweep counts a finalization as against its call budget: the
-// card's country, the customer's subscriptions, the attach, and the held
-// invoice's reads and credit.
-const stripeAbandonedSheetFinalizeCalls = 6
+// card's country, the customer's subscriptions, the card's authorization and
+// its release (subscription_stripe_card_authorization.go), the attach, and
+// the held invoice's reads and credit.
+const stripeAbandonedSheetFinalizeCalls = 8
 
 // The sweep's tunables.
 type stripeAbandonedSheetSettings struct {

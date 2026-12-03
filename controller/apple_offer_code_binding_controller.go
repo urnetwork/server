@@ -228,7 +228,25 @@ var appleOfferReferenceNameFunc = func() string {
 	return model.Onboarding().Offer.Apple.ReferenceName()
 }
 
+// appleOfferCodeProRefreshFunc runs once a redemption's credit has committed.
+// The binding's tx is RepeatableRead, where a concurrent report of the same
+// redemption is run again and answers already_credited; the period's Pro cycle
+// is not granted at that isolation (model.GrantProCycleInTx). So it is granted
+// here, in a tx of its own: a subscriber has the plan's data when the report is
+// answered, not at the next hourly sweep, which still grants a cycle this could
+// not. Tests replace it.
 var appleOfferCodeProRefreshFunc = func(ctx context.Context, networkId server.Id) {
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			if err := model.LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
+				// deleted since the credit
+				return
+			}
+			model.GrantProCycleInTx(tx, ctx, networkId)
+		}, server.TxReadCommitted)
+	}, func(err error) {
+		glog.Errorf("[sub]offer-code credit of network %s: could not grant the Pro cycle, leaving it to the sweep: %v\n", networkId, err)
+	})
 	model.UpdateProNetwork(ctx, networkId)
 }
 

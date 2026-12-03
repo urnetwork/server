@@ -134,7 +134,7 @@ func TestNewStatsPusherSendsBasicAuth(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := newStatsPusher(server.URL, "api", "writer", "secret").Push(); err != nil {
+	if err := newStatsPusher(server.URL, "api", "writer", "secret", prometheus.NewRegistry()).Push(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -166,7 +166,8 @@ func TestStatsPushRefusesReservedLabelNames(t *testing.T) {
 			"instance-test",
 			"writer",
 			"secret",
-		).Gatherer(registry).Push()
+			registry,
+		).Push()
 	}
 
 	for _, labelName := range StatsPushReservedLabelNames() {
@@ -205,7 +206,8 @@ func TestStatsPushReservedLabelNamesMatchGrouping(t *testing.T) {
 		"instance-test",
 		"writer",
 		"secret",
-	).Gatherer(prometheus.NewRegistry()).Push()
+		prometheus.NewRegistry(),
+	).Push()
 	if err != nil {
 		t.Fatal(err)
 	}

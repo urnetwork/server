@@ -77,6 +77,11 @@ type UrlProbeEvidence struct {
 	// Absent for a turn that opened none, so a server that predates it sees
 	// the same document it always did.
 	E2e *UrlProbeE2eEvidence `json:"e2e,omitempty"`
+	// The DNS phase of the IPv4 HTTPS leg's final request by resolver server
+	// (url_dns.go); every other leg carries its own. A server that predates it
+	// refuses the document, so the operator client drops it there
+	// (WithoutDns).
+	Dns *UrlProbeDnsEvidence `json:"dns,omitempty"`
 }
 
 // The bits of FailedLaterLegs: each is a later leg of a failed outcome that
@@ -184,6 +189,8 @@ type UrlProbeIpv6Evidence struct {
 	BodyFirstByteWaitMillis   float64             `json:"body_first_byte_wait_ms"`
 	BodyBitsPerSecond         float64             `json:"body_bits_per_second"`
 	H3                        *UrlProbeH3Evidence `json:"h3,omitempty"`
+	// the leg's DNS phase (url_dns.go)
+	Dns *UrlProbeDnsEvidence `json:"dns,omitempty"`
 }
 
 // The evidence of a load's IPv6 legs, or nil when it made none.
@@ -211,7 +218,8 @@ func urlProbeIpv6EvidenceOf(check *CheckResult) *UrlProbeIpv6Evidence {
 		DnsMillis: millis(check.DnsLookupLatency), TcpMillis: millis(check.TcpConnectLatency), TlsMillis: millis(check.TlsHandshakeLatency),
 		TtfbMillis: millis(check.RequestTimeToFirstByte), BodyMillis: millis(check.BodyDuration),
 		BodyFirstByteWaitMillis: millis(check.BodyFirstByteWait), BodyBitsPerSecond: check.BodyBytesPerSecond * 8,
-		H3: urlProbeH3EvidenceOf(check.H3),
+		H3:  urlProbeH3EvidenceOf(check.H3),
+		Dns: urlProbeDnsEvidenceOf(check.Dns),
 	}
 }
 
@@ -289,6 +297,8 @@ type UrlProbeH3Evidence struct {
 	BodyMillis                float64 `json:"body_ms"`
 	BodyFirstByteWaitMillis   float64 `json:"body_first_byte_wait_ms"`
 	BodyBitsPerSecond         float64 `json:"body_bits_per_second"`
+	// the leg's DNS phase (url_dns.go)
+	Dns *UrlProbeDnsEvidence `json:"dns,omitempty"`
 }
 
 // The evidence of one HTTP/3 leg, or nil when the load made none.
@@ -309,6 +319,7 @@ func urlProbeH3EvidenceOf(check *CheckResult) *UrlProbeH3Evidence {
 		DnsMillis: millis(check.DnsLookupLatency), HandshakeMillis: millis(check.TlsHandshakeLatency),
 		TtfbMillis: millis(check.RequestTimeToFirstByte), BodyMillis: millis(check.BodyDuration),
 		BodyFirstByteWaitMillis: millis(check.BodyFirstByteWait), BodyBitsPerSecond: check.BodyBytesPerSecond * 8,
+		Dns: urlProbeDnsEvidenceOf(check.Dns),
 	}
 }
 
@@ -415,7 +426,7 @@ func (self *UrlProbeEvidence) Validate() error {
 			return err
 		}
 	}
-	return nil
+	return self.Dns.validate("URL")
 }
 
 // Validates one HTTP/3 leg's record, in either family.
@@ -469,7 +480,7 @@ func (self *UrlProbeH3Evidence) validate(policy UrlProbePolicy, noun string) err
 	default:
 		return fmt.Errorf("%s verdict %q is unknown", noun, leg.Verdict)
 	}
-	return nil
+	return leg.Dns.validate(noun)
 }
 
 // Validates the IPv6 legs' record: bounds, a TCP classification that
@@ -527,7 +538,7 @@ func (self *UrlProbeIpv6Evidence) validate(policy UrlProbePolicy) error {
 	default:
 		return fmt.Errorf("URL IPv6 verdict %q is unknown", leg.Verdict)
 	}
-	return nil
+	return leg.Dns.validate("URL IPv6")
 }
 
 // Whether any leg of the outcome carries a place verdict, which only the

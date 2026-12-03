@@ -858,8 +858,8 @@
     {
       "id": 28,
       "type": "timeseries",
-      "title": "verify dead-hop probation",
-      "description": "Next hops assigned as probes to providers on dead-hop probation (no confirmation of at least 50 assignments in 24 h; one probe per provider every 4 h, so probes per 4 h roughly count the providers on probation), and probation refreshes from verify_provider_stats by result. A failed refresh keeps the last probation set. api and alt both draw next hops.",
+      "title": "verify dead-hop probes",
+      "description": "Per hour: next hops assigned as probes to providers on the dead-hop bench (at most 10% confirmed of at least 20 assignments in 24 h; one probe per provider every 8 h, the first 8 h after its bench), what became of them, and bench refreshes from verify_provider_stats by result. A confirmed probe ends the bench with a fresh count; a probe sent in an outage, or never recorded as an assignment, is returned, so the next one is due at once. An outcome is counted by a refresh up to 45 minutes after its probe. A failed refresh keeps the last bench.",
       "gridPos": {
         "h": 6,
         "w": 12,
@@ -874,12 +874,71 @@
         {
           "refId": "A",
           "expr": "sum(increase(urnetwork_verify_dead_hop_probes_total{env=\"$env\",service=~\"api|alt\",instance!=\"\"}[1h]))",
-          "legendFormat": "probes per hour"
+          "legendFormat": "probes"
         },
         {
           "refId": "B",
+          "expr": "sum by (outcome) (increase(urnetwork_verify_dead_hop_probe_outcomes_total{env=\"$env\",service=~\"api|alt\",instance!=\"\"}[1h]))",
+          "legendFormat": "probes {{outcome}}"
+        },
+        {
+          "refId": "C",
           "expr": "sum by (result) (increase(urnetwork_verify_dead_hop_refreshes_total{env=\"$env\",service=~\"api|alt\",instance!=\"\"}[1h]))",
-          "legendFormat": "refreshes {{result}} per hour"
+          "legendFormat": "refreshes {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 37,
+      "type": "timeseries",
+      "title": "verify dead-hop bench",
+      "description": "Providers on the dead-hop bench: all of them, the members of this epoch's cohort among them, and the most the cohort may have there, half of it. The cap reads 1 while it keeps in the draw a provider the rule would bench; held per hour counts each of them at each refresh. The outage guard reads 1 while the last two complete 15-minute periods are an outage (fewer than 50 draws of providers that confirmed in the day before, or under half of those confirmed): nobody goes on the bench, no probe is drawn, and those periods leave every provider's count.",
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 51
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(urnetwork_verify_dead_hop_benched{env=\"$env\",service=~\"api|alt\",instance!=\"\"})",
+          "legendFormat": "benched"
+        },
+        {
+          "refId": "B",
+          "expr": "max(urnetwork_verify_dead_hop_cohort_benched{env=\"$env\",service=~\"api|alt\",instance!=\"\"})",
+          "legendFormat": "benched in the cohort"
+        },
+        {
+          "refId": "C",
+          "expr": "max(urnetwork_verify_dead_hop_cohort_limit{env=\"$env\",service=~\"api|alt\",instance!=\"\"})",
+          "legendFormat": "the cohort's cap"
+        },
+        {
+          "refId": "D",
+          "expr": "max(urnetwork_verify_dead_hop_cap_reached{env=\"$env\",service=~\"api|alt\",instance!=\"\"})",
+          "legendFormat": "cap reached"
+        },
+        {
+          "refId": "E",
+          "expr": "sum(increase(urnetwork_verify_dead_hop_cap_held_total{env=\"$env\",service=~\"api|alt\",instance!=\"\"}[1h]))",
+          "legendFormat": "held by the cap per hour"
+        },
+        {
+          "refId": "F",
+          "expr": "max(urnetwork_verify_dead_hop_outage_guard_active{env=\"$env\",service=~\"api|alt\",instance!=\"\"})",
+          "legendFormat": "outage guard"
         }
       ],
       "fieldConfig": {

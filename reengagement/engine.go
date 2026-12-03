@@ -282,11 +282,22 @@ type Facts struct {
 	Reason string
 	// the onboarding feedback email's answer (onboarding.Reason*), for N1
 	OnboardingReason string
+	// N1's setup help (never_activated.go): it has a Brevo template; the
+	// stream's hard-bounce stop is latched; the reader's app is older than
+	// the release with the connection fixes, so the button is the update
+	SetupHelpTemplate bool
+	StreamStopped     bool
+	SetupUpdate       bool
 	// the "what changed" items that apply to the network now
 	Highlights []string
+	// the lapsed R3 template (r3_reconnect/lapsed) has Brevo ids: until the
+	// release uploads it, the lapsed R3 ends the episode without mail
+	ReconnectTemplate bool
 	// W1: the comeback offer may be issued for this network (store, country,
 	// once per 12 months, never for anyone who never paid)
 	OfferAllowed bool
+	// stream T's own facts (trial.go)
+	Trial TrialFacts
 }
 
 // Decision is what a step does.
@@ -334,6 +345,9 @@ func GlobalExit(f Facts) string {
 
 // Decide applies the plan's table to one step of the network's stream.
 func Decide(step string, f Facts, s Schedule) Decision {
+	if f.Stream == StreamTrial {
+		return DecideTrial(step, f, s)
+	}
 	s = s.WithDefaults()
 	if reason := GlobalExit(f); reason != "" {
 		return Decision{Action: ActionExit, ExitReason: reason}
@@ -373,12 +387,21 @@ func Decide(step string, f Facts, s Schedule) Decision {
 			if f.Reason != "" || f.Clicked {
 				return exit(ExitEngaged)
 			}
-			// the last email of the episode, which ends with it
-			return mail(TemplateR3Keep, VariantDefault, "", 0)
+			// the last email of the episode, which ends with it: the one-tap
+			// reconnect (reconnect.go), no permission ask. Never r3_keep, and
+			// never a send without a template, which would retry for ever
+			if !f.ReconnectTemplate {
+				return exit(ExitNoTemplate)
+			}
+			return mail(TemplateR3Reconnect, VariantLapsed, "", 0)
 		}
 	case StreamNeverActivated:
 		if f.Reactivated {
 			return exit(ExitReactivated)
+		}
+		// the stream's hard-bounce stop (never_activated.go), for both arms
+		if f.StreamStopped {
+			return exit(ExitStreamStopped)
 		}
 		switch step {
 		case StepN1:
@@ -390,8 +413,14 @@ func Decide(step string, f Facts, s Schedule) Decision {
 			case onboarding.ReasonNotWorking:
 				return Decision{Action: ActionExit, ExitReason: ExitAnswered, JoinFix: onboarding.ReasonNotWorking}
 			default:
-				// R3 is the episode's only and last email
-				return mail(TemplateR3Keep, VariantDefault, "", 0)
+				// no answer: the setup help, the episode's only email. It
+				// replaced r3_keep, "Should I keep writing to you?" (owner,
+				// 2026-11-30). Until its template is uploaded the episode
+				// ends without mail, never a send that fails and retries
+				if !f.SetupHelpTemplate {
+					return exit(ExitSetupHelpNoTemplate)
+				}
+				return mail(TemplateN1Nudge, VariantSetupHelp, "", 0)
 			}
 		case StepR3:
 			if f.Clicked {
@@ -569,11 +598,7 @@ func SendAt(startedAt time.Time, day int, loc *time.Location, s Schedule, now ti
 func SendAtZone(startedAt time.Time, day int, zone onboarding.SendZone, s Schedule, now time.Time) time.Time {
 	s = s.WithDefaults()
 	loc := zone.Loc()
-	w, err := onboarding.ParseSendWindow(s.SendWindow)
-	if err != nil {
-		w = onboarding.DefaultSendWindow
-	}
-	w = zone.Window(w)
+	w := sendWindow(zone, s)
 	local := startedAt.In(loc)
 	anchor := time.Date(local.Year(), local.Month(), local.Day(), s.SendHour, 0, 0, 0, loc)
 	at := onboarding.SendAt(anchor, day, loc, w)
@@ -582,6 +607,75 @@ func SendAtZone(startedAt time.Time, day int, zone onboarding.SendZone, s Schedu
 		at = onboarding.DueSendAt(now, loc, w)
 	}
 	return at
+}
+
+// sendWindow is the schedule's send window as the zone narrows it.
+func sendWindow(zone onboarding.SendZone, s Schedule) onboarding.SendWindow {
+	w, err := onboarding.ParseSendWindow(s.SendWindow)
+	if err != nil {
+		w = onboarding.DefaultSendWindow
+	}
+	return zone.Window(w)
+}
+
+// ----- the one-email-a-week rule -----
+
+// A deferred step runs again no sooner than DeferRetryMin after the run that
+// deferred it, the wait doubling with each deferral in a row up to
+// DeferRetryMax (DeferBackoff).
+const (
+	DeferRetryMin = time.Minute
+	DeferRetryMax = 24 * time.Hour
+)
+
+// DeferBackoff is the least wait after a run that defers a step that was
+// already deferred `deferrals` times in a row: DeferRetryMin, doubling with
+// each deferral, at most DeferRetryMax.
+func DeferBackoff(deferrals int) time.Duration {
+	backoff := DeferRetryMin
+	for i := 0; i < deferrals && backoff < DeferRetryMax; i++ {
+		backoff *= 2
+	}
+	return min(backoff, DeferRetryMax)
+}
+
+// GapDeferral applies the one-email-a-week rule (MinGapDays, across both
+// programs) to a step about to mail at now, after the network's last
+// campaign email at lastSend (nil: none). While the gap runs, the step is
+// deferred, and at is when it runs again: the send hour on the day the gap
+// ends, as SendAtZone places it, or the gap's end when that is later, moved
+// to the window's next opening while the window is closed. The step then
+// runs again once, after the gap. at is also never sooner than
+// DeferBackoff(deferrals) after now, so a step that keeps finding the gap
+// running backs off. And it is never later than the window's first opening
+// one gap after now, so a last send stamped ahead of the clock cannot hold
+// the step for longer.
+//
+// The deferral took SendAtZone's placement alone. That lands inside the gap
+// whenever the gap ends later in the day than the send hour: on the gap's
+// last day the placement is the next window edge, a minute on, so the step
+// ran every minute until the gap ended.
+func GapDeferral(lastSend *time.Time, deferrals int, zone onboarding.SendZone, s Schedule, now time.Time) (at time.Time, deferred bool) {
+	if lastSend == nil {
+		return time.Time{}, false
+	}
+	s = s.WithDefaults()
+	gap := time.Duration(s.MinGapDays) * 24 * time.Hour
+	earliest := lastSend.Add(gap)
+	if !now.Before(earliest) {
+		return time.Time{}, false
+	}
+	at = SendAtZone(earliest, 0, zone, s, now)
+	if at.Before(earliest) {
+		at = earliest
+	}
+	if floor := now.Add(DeferBackoff(deferrals)); at.Before(floor) {
+		at = floor
+	}
+	if ceiling := now.Add(gap); ceiling.Before(at) {
+		at = ceiling
+	}
+	return sendWindow(zone, s).NextOpen(at, zone.Loc()), true
 }
 
 // ----- params -----
@@ -602,14 +696,25 @@ type ParamsInput struct {
 	LastConnectAt *time.Time
 	ReasonAt      *time.Time
 	ProEndedAt    *time.Time
+	// R3 reconnect: the reader's app is older than a change the email names,
+	// so the button opens the new version (ReconnectUpdate)
+	ReconnectUpdate bool
 	// the comeback offer's real expiry (W1 offer)
 	OfferExpiresAt *time.Time
 
 	Highlights []string
+	// N1's setup help (never_activated.go): the reader's device name in the
+	// template's language (onboarding.DeviceName), and whether the button
+	// is the update (onboarding.AppUpdateDue)
+	SetupPlatform string
+	SetupUpdate   bool
 	// the post-quantum fix is live (n1 trust)
 	PqReady bool
 	// Apple lists a win-back offer for the subscription (W1)
 	AppleOfferHint bool
+	// T1: the trial's free period end, and the Pro plan's hosted proxy cap
+	TrialEndAt *time.Time
+	ProProxies int
 }
 
 // CtaSlug is the landing slug of a template's button.
@@ -629,6 +734,9 @@ func CtaSlug(template string, variant string) string {
 		return onboarding.SlugConnect
 	case TemplateW1Winback:
 		return onboarding.SlugWinback
+	case TemplateR3Reconnect:
+		// connect; update when the app is out of date (ReconnectSlug)
+		return onboarding.SlugConnect
 	case TemplateR2Reason:
 		return onboarding.SlugFeedback
 	}
@@ -687,9 +795,18 @@ func BuildParams(in ParamsInput) map[string]string {
 		p["daily_data_gb"] = data
 	case TemplateN1Nudge:
 		p["cta_url"] = cta
-		if in.Variant == VariantTrust {
+		switch in.Variant {
+		case VariantTrust:
 			p["pq_ready"] = flag(in.PqReady)
-		} else {
+		case VariantSetupHelp:
+			// the onboarding campaign's setup help copy: Connect, or the
+			// update for an app older than the connection fixes. The landing
+			// page routes by the url's slug; the token keeps connect
+			p["cta_url"] = onboarding.SetupHelpCtaUrl(in.SiteUrl, in.Token, in.SetupUpdate)
+			p["daily_data_gb"] = data
+			p["platform"] = in.SetupPlatform
+			p["update"] = flag(in.SetupUpdate)
+		default:
 			p["daily_data_gb"] = data
 		}
 	case TemplateW1Winback:
@@ -705,6 +822,12 @@ func BuildParams(in ParamsInput) map[string]string {
 		} else {
 			p["apple_offer_hint"] = flag(in.AppleOfferHint)
 		}
+	case TemplateR3Reconnect:
+		reconnectParams(p, in)
+	case TemplateT1Pro:
+		p["cta_url"] = cta
+		p["daily_data_gb"] = data
+		trialParams(p, in)
 	}
 	return p
 }

@@ -5254,6 +5254,17 @@ type FindProviders2Args struct {
 	// no overflow and no new fields. Present is selector mode
 	// (findProviders2WithSelect).
 	Select *FindProviders2Select `json:"select,omitempty"`
+	// ExitClass "residential" keeps only providers the residential lock
+	// admits (proxy_exit_class_model.go) in every draw of the request, named
+	// providers, Speed and Online borrowing included: a residential egress
+	// class observed within ResidentialExitSettings.ClassMaxAge, and a
+	// connection without an ARIN risk or non-Quality flag. Empty keeps the
+	// class-blind answer; any other value is refused with a 400. A
+	// residential-locked hosted proxy's device has it set by the platform on
+	// every discovery it makes (localclient.Authority.SetExitClass); over http
+	// it is a UR Pro feature, answered for the caller of the request's
+	// credential (FindProviders2ExitClassRefusal).
+	ExitClass string `json:"exit_class,omitempty"`
 }
 
 // The selectors of a selector-mode request (FP2-PROTOCOL.md §5.1), and the
@@ -5290,6 +5301,19 @@ type FindProviders2Result struct {
 	// filled (FP2-PROTOCOL.md §5.2). A client that finds no echo is talking
 	// to a server without selector mode. Absent in legacy mode.
 	Select *FindProviders2Select `json:"select,omitempty"`
+	// A refused request, answered with HTTP 200 and no providers, as
+	// auth-client answers its refusals. Only the api's http route sets it, for
+	// `exit_class` from a caller that is not on UR Pro
+	// (FindProviders2ExitClassRefusal). Absent otherwise.
+	Error *FindProviders2Error `json:"error,omitempty"`
+}
+
+// A refused find-providers2 request, in auth-client's refusal shape
+// (AuthNetworkClientError): the flag a client acts on, and a message.
+type FindProviders2Error struct {
+	// the request asked for a UR Pro feature and its caller is not on UR Pro
+	UpgradeRequired bool   `json:"upgrade_required,omitempty"`
+	Message         string `json:"message"`
 }
 
 // A provider's capability labels (FP2-PROTOCOL.md §3.1, §4.3), on every
@@ -6195,6 +6219,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply := newClientScoreSupply(manifestTime, locationClientScores, departedTargets, countryCodes)
 	supply.countryFloor = maps.Clone(countryFloor.countryCounts)
 	supply.countryFloorFleet = countryFloor.fleetCounts()
+	supply.pool = &clientScorePool{
+		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
+		reliabilityFailedCount: len(countFilter.reliabilityFailed),
+	}
 	if err := writeClientScoreTargetManifest(ctx, targetManifest, ttl); err != nil {
 		return fmt.Errorf("publish client score target manifest: %w", err)
 	}
@@ -6702,6 +6730,12 @@ func FindProviders2(
 ) (*FindProviders2Result, error) {
 	requestTime := server.NowUtc()
 	recordFindProviders2PostQuantumRequest(findProviders2)
+	// an exit class this server cannot enforce is refused before any read, in
+	// either mode: it must never widen to every exit. Over http it is a 400
+	// that names the accepted value.
+	if err := ValidateExitClass(findProviders2.ExitClass); err != nil {
+		return nil, fmt.Errorf("400 %w", err)
+	}
 	// a request that names capabilities is selector mode (FP2-PROTOCOL.md
 	// §6.2); every other request is answered below exactly as before
 	if findProviders2.Select != nil {
@@ -6766,9 +6800,11 @@ func FindProviders2(
 			}
 		}
 		if spec.BestAvailable {
-			homeLocationId, ok := countryCodeLocationIds()["us"]
+			// the US, until the caller's country is known: its own country
+			// may take the US's place (network_client_location_best_available.go)
+			usLocationId, ok := countryCodeLocationIds()["us"]
 			if ok {
-				locationIds[homeLocationId] = true
+				locationIds[usLocationId] = true
 			}
 		}
 	}
@@ -6835,12 +6871,22 @@ func FindProviders2(
 		}
 		observation.targetKind = findProviders2TargetKind(findProviders2, countryLocations, targetDirectory)
 
+		// a best-available spec reads the caller's own country in place of
+		// the US, which fills what it leaves
+		// (network_client_location_best_available.go)
+		bestAvailable := newFindProviders2BestAvailable(findProviders2.Specs, ipInfo.CountryCode, countryLocations, bestAvailableUsCountries)
+		locationIds = bestAvailable.firstLocationIds(locationIds)
+		// the borrowed providers of the caller's country, for the answer's
+		// metrics after a US fill
+		homeBorrowedCount := 0
+
 		// The request's own targets first. While every target read was
 		// published without an admitted provider, a city or region target is
 		// answered from its region, then its country
 		// (network_client_location_fallback.go). Each level is one more
 		// attempt under every filter of the request, and match is its level,
-		// "" for the request's own targets.
+		// "" for the request's own targets. A best-available request's US
+		// fill is one more level, after the levels of its own targets.
 		var fallback *findProviders2LocationFallback
 		match := LocationType("")
 		for {
@@ -6993,7 +7039,9 @@ func FindProviders2(
 				providers = slices.DeleteFunc(providers, func(provider *FindProvidersProvider) bool {
 					return hardExcludedClientIds[provider.ClientId] || offlineSelections[provider.ClientId] || incapableClientIds[provider.ClientId]
 				})
-				observation.explicitReturned = len(providers) - len(clientIds) - len(borrowedClientIds)
+				// the discovered providers of a best-available request's
+				// caller's country are no named ones either
+				observation.explicitReturned = len(providers) - len(clientIds) - len(borrowedClientIds) - bestAvailable.homeAnswered(providers)
 			}
 			readQuality := func(ids []server.Id, strict bool) error {
 				if len(ids) == 0 {
@@ -7048,6 +7096,13 @@ func FindProviders2(
 						exclusionReadClientIds[clientId] = true
 						return true
 					})
+				}
+				// A residential-locked request's candidates the lock does not
+				// admit leave every draw the same way, read once
+				// (proxy_exit_class_model.go).
+				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, incapableClientIds, exclusionReadClientIds, requestTime)
+				if err != nil {
+					return err
 				}
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
@@ -7507,10 +7562,16 @@ func FindProviders2(
 			observation.targetCountry = findProviders2TargetCountry(findProviders2, countryLocations, directory)
 			observation.enter("select")
 
+			// a best-available US fill ranks after every provider of the
+			// caller's country, borrowed ones and demerits included
+			fillTierOffset := bestAvailable.tierOffset(requestSettings.BackfillTierOffset)
+
 			// output in order of `clientIds`
 			for _, clientId := range clientIds {
 				clientScore := clientScores[clientId]
-				providers = append(providers, findProvidersProviderFromClientScore(clientScore, rankMode, directory, match))
+				provider := findProvidersProviderFromClientScore(clientScore, rankMode, directory, match)
+				provider.Tier += fillTierOffset
+				providers = append(providers, provider)
 			}
 
 			// Fill the requested bucket, then the other native bucket, then the
@@ -7522,7 +7583,7 @@ func FindProviders2(
 				}
 				borrow := func(clientScore *ClientScore, mode RankMode, tier int, online bool) {
 					provider := findProvidersProviderFromClientScore(clientScore, mode, directory, match)
-					provider.Tier = tier
+					provider.Tier = tier + fillTierOffset
 					providers = append(providers, provider)
 					borrowedClientIds = append(borrowedClientIds, clientScore.ClientId)
 					borrowedModernClientIds[clientScore.ClientId] = clientScore.Modern
@@ -7604,7 +7665,9 @@ func FindProviders2(
 					// Healthy native sources are exhausted before online fallback.
 					// An unavailable source instead uses degraded fallback, keeping
 					// its explicit unknown diagnosis without blocking connectivity.
-					if 0 < remainingCount() {
+					// A best-available request's caller's country lends no Online
+					// provider: the US fill draws the rest first.
+					if 0 < remainingCount() && !bestAvailable.homeLevel() {
 						answeredClientScores := map[server.Id]*ClientScore{}
 						for _, clientId := range clientIds {
 							answeredClientScores[clientId] = clientScores[clientId]
@@ -7687,31 +7750,59 @@ func FindProviders2(
 					continue
 				}
 			}
+
+			// each provider the level answered, by band and modern flag
+			recordAnsweredModern := func() {
+				for _, clientId := range clientIds {
+					recordFindProviders2AnsweredModern(rankMode, "native", clientScores[clientId] != nil && clientScores[clientId].Modern)
+				}
+				for _, clientId := range borrowedClientIds {
+					band := "borrowed"
+					if onlineBorrowedClientIds[clientId] {
+						band = "online"
+					}
+					recordFindProviders2AnsweredModern(rankMode, band, borrowedModernClientIds[clientId])
+				}
+			}
+
+			// Best available's US fill: the caller's own country answered
+			// fewer discovered providers than count, so the US draws only the
+			// rest, as one more level that keeps every provider this one
+			// answered and redraws none of them. The level's answer is counted
+			// before its scores are left behind.
+			if bestAvailable.homeFirst() {
+				if fillLocationIds, ok := bestAvailable.fill(append(slices.Clone(clientIds), borrowedClientIds...), count); ok {
+					if fallback != nil {
+						fallback.record(observation.targetKind, match, 0 < len(clientIds)+len(borrowedClientIds))
+						fallback = nil
+					}
+					recordAnsweredModern()
+					homeBorrowedCount = len(borrowedClientIds)
+					count -= len(clientIds) + len(borrowedClientIds)
+					locationIds, locationGroupIds, match = fillLocationIds, map[server.Id]bool{}, ""
+					specClientIds = nil
+					continue
+				}
+			}
 			if fallback != nil {
 				fallback.record(observation.targetKind, match, 0 < len(clientIds)+len(borrowedClientIds))
 			}
 
-			// the answer's metrics, once for the attempt that answered
+			// the answer's metrics, once for the attempt that answered, with
+			// the caller's country a best-available US fill followed
+			homeAnsweredCount := bestAvailable.homeAnswered(providers)
 			if _, ok := backfillRankMode(rankMode); (ok || rankMode == RankModeOnline) && !findProviders2.ForceMinimum {
 				// The online bucket holds every online provider: it borrows none.
-				findProviders2BackfillProviders.WithLabelValues(rankMode).Observe(float64(len(borrowedClientIds)))
-				findProviders2AnsweredProviders.WithLabelValues(rankMode).Add(float64(len(clientIds) + len(borrowedClientIds)))
+				findProviders2BackfillProviders.WithLabelValues(rankMode).Observe(float64(homeBorrowedCount + len(borrowedClientIds)))
+				findProviders2AnsweredProviders.WithLabelValues(rankMode).Add(float64(homeAnsweredCount + len(clientIds) + len(borrowedClientIds)))
 			}
 			chosenClientIds := append(slices.Clone(clientIds), borrowedClientIds...)
 			if len(providers) == 0 {
 				observation.drawable = drawPools.hasSurvivor(hardExcludedClientIds, offlineClientIds, incapableClientIds, qualityExcludedClientIds)
 			}
-			observation.discoveryReturned = len(chosenClientIds)
-			for _, clientId := range clientIds {
-				recordFindProviders2AnsweredModern(rankMode, "native", clientScores[clientId] != nil && clientScores[clientId].Modern)
-			}
-			for _, clientId := range borrowedClientIds {
-				band := "borrowed"
-				if onlineBorrowedClientIds[clientId] {
-					band = "online"
-				}
-				recordFindProviders2AnsweredModern(rankMode, band, borrowedModernClientIds[clientId])
-			}
+			observation.discoveryReturned = homeAnsweredCount + len(chosenClientIds)
+			recordAnsweredModern()
+			bestAvailable.record(providers)
 			if modernPriorityIncomplete {
 				findProviders2ModernPriorityIncomplete.WithLabelValues(findProviders2MetricRankMode(rankMode)).Inc()
 			}
@@ -7764,6 +7855,12 @@ func FindProviders2(
 					hardExcludedClientIds[clientId] = true
 				}
 			}
+		}
+		// a named provider the residential lock does not admit is not
+		// answered to a residential-locked request, as in discovery: a pinned
+		// exit that is no longer residential gets no route
+		if _, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, slices.Clone(specClientIds), hardExcludedClientIds, nil, requestTime); err != nil {
+			return nil, err
 		}
 		appendSpecProviders(hardExcludedClientIds)
 	}

@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -912,6 +914,29 @@ type wgServer struct {
 	// from the host and block's bounded pool (proxy_client_ipv4).
 	wgProxyIdsLock sync.Mutex
 	wgProxyIds     map[netip.Addr]server.Id
+
+	// The hosts whose WireGuard clients this host also serves, its aliases
+	// (proxy_alias_hosts.go). nil serves only the host's own clients.
+	aliasHosts map[string]bool
+	// The tunnel addresses whose registered client is an alias host's proxy,
+	// with that proxy. Guarded by wgProxyIdsLock.
+	wgAliasAddrs map[netip.Addr]server.Id
+	// With aliases, each delivery and full sync places and applies its clients
+	// alone, since placeAliasWgClients decides from the registered clients.
+	peerSetLock sync.Mutex
+}
+
+// Sets the hosts whose WireGuard clients this server also serves, before it
+// takes any client.
+func (self *wgServer) setAliasHosts(aliasHosts []string) {
+	if len(aliasHosts) == 0 {
+		self.aliasHosts = nil
+		return
+	}
+	self.aliasHosts = map[string]bool{}
+	for _, aliasHost := range aliasHosts {
+		self.aliasHosts[aliasHost] = true
+	}
 }
 
 func NewWgServer(
@@ -968,6 +993,9 @@ func NewWgServer(
 		proxyDeviceManager: proxyDeviceManager,
 		settings:           settings,
 		wgProxy:            wgProxy,
+	}
+	if aliasHosts := hostProxyAliasHosts(); 0 < len(aliasHosts) {
+		s.setAliasHosts(servedAliasHosts(aliasHosts, proxyOwnHosts()))
 	}
 
 	go s.runRuntimeMetrics()
@@ -1027,6 +1055,16 @@ type wgClientCounts struct {
 	invalidAuthToken  int
 	// dropped because the network's plan does not include WireGuard
 	notEntitled int
+	// the alias hosts' valid clients, and those not registered because
+	// their tunnel address is taken (placeAliasWgClients)
+	aliasClients    int
+	aliasCollisions int
+}
+
+// An alias host's valid client, waiting for its tunnel address.
+type wgAliasClient struct {
+	proxyId server.Id
+	client  *proxy.WgClient
 }
 
 // The manager's open as the WireGuard tun factory makes it, naming its path for
@@ -1097,12 +1135,21 @@ func wgTunFactory(opener wgProxyDeviceOpener, proxyId server.Id) func() (tun pro
 // fail validation. The drops are logged individually and tallied in the
 // returned counts.
 func (self *wgServer) validWgClients(proxyClients []*model.ProxyClient) (map[netip.Addr]*proxy.WgClient, *wgClientCounts) {
+	return self.validWgClientsForSync(proxyClients, time.Time{})
+}
+
+// validWgClients for a full sync that started at syncStartTime, or for a
+// delivery of new and changed clients when it is zero. The host's own clients
+// take their tunnel addresses first; the alias hosts' clients then take the
+// addresses they may (placeAliasWgClients).
+func (self *wgServer) validWgClientsForSync(proxyClients []*model.ProxyClient, syncStartTime time.Time) (map[netip.Addr]*proxy.WgClient, *wgClientCounts) {
 	serverConfig := model.LoadServerProxyConfig()
 
 	counts := &wgClientCounts{
 		total: len(proxyClients),
 	}
 	clients := map[netip.Addr]*proxy.WgClient{}
+	var aliasClients []*wgAliasClient
 	for _, proxyClient := range proxyClients {
 		if proxyClient.WgConfig == nil {
 			counts.noWgConfig += 1
@@ -1148,9 +1195,135 @@ func (self *wgServer) validWgClients(proxyClients []*model.ProxyClient) (map[net
 			ClientIpv4: proxyClient.WgConfig.ClientIpv4,
 			Tun:        tun,
 		}
+		if self.isAliasProxyClient(proxyClient) {
+			aliasClients = append(aliasClients, &wgAliasClient{proxyId: proxyClient.ProxyId, client: client})
+			continue
+		}
 		clients[proxyClient.WgConfig.ClientIpv4] = client
 	}
+	if 0 < len(aliasClients) {
+		counts.aliasClients = len(aliasClients)
+		counts.aliasCollisions = self.placeAliasWgClients(clients, aliasClients, syncStartTime)
+	}
 	return clients, counts
+}
+
+// Whether the proxy client's row names one of the alias hosts this host
+// serves, not the host itself.
+func (self *wgServer) isAliasProxyClient(proxyClient *model.ProxyClient) bool {
+	return 0 < len(self.aliasHosts) && self.aliasHosts[proxyClient.ProxyHost]
+}
+
+// Adds the alias hosts' clients to clients, which holds the delivery's own
+// clients, and returns how many it left out. The peer table is keyed by tunnel
+// address, and an alias host assigned its addresses apart from this host, so
+// the host's own client keeps an address an alias client also has. An alias
+// client takes its address only when no client of the delivery holds it and
+// the registered client there, if any, is itself, or is one the delivery
+// replaces: in a full sync (syncStartTime set), a client registered before the
+// sync started and missing from its set is removed by it, while one registered
+// after the start is kept, as SyncProxyClients keeps it. Outside a full sync a
+// registered client of another proxy always stays. Of alias clients sharing an
+// address, the registered one goes first, then the lower proxy id, so
+// successive syncs keep the same one.
+func (self *wgServer) placeAliasWgClients(
+	clients map[netip.Addr]*proxy.WgClient,
+	aliasClients []*wgAliasClient,
+	syncStartTime time.Time,
+) (collisions int) {
+	var registered map[netip.Addr]time.Time
+	if self.wgProxy != nil {
+		registered = self.wgProxy.Clients()
+	}
+	aliasHolders := map[netip.Addr]server.Id{}
+	func() {
+		self.wgProxyIdsLock.Lock()
+		defer self.wgProxyIdsLock.Unlock()
+		maps.Copy(aliasHolders, self.wgAliasAddrs)
+	}()
+
+	slices.SortFunc(aliasClients, func(a *wgAliasClient, b *wgAliasClient) int {
+		if c := a.client.ClientIpv4.Compare(b.client.ClientIpv4); c != 0 {
+			return c
+		}
+		holder, held := aliasHolders[a.client.ClientIpv4]
+		if held {
+			if a.proxyId == holder && b.proxyId != holder {
+				return -1
+			}
+			if b.proxyId == holder && a.proxyId != holder {
+				return 1
+			}
+		}
+		return a.proxyId.Cmp(b.proxyId)
+	})
+
+	for _, aliasClient := range aliasClients {
+		addr := aliasClient.client.ClientIpv4
+		if _, ok := clients[addr]; ok {
+			// an own client of the delivery, or an alias client placed first
+			collisions += 1
+			glog.Infof("[wg][%s]alias client not registered: its tunnel address %s is taken\n", aliasClient.proxyId, addr)
+			continue
+		}
+		if addTime, ok := registered[addr]; ok {
+			holder, aliasHeld := aliasHolders[addr]
+			replaced := !syncStartTime.IsZero() && addTime.Before(syncStartTime)
+			if !(aliasHeld && holder == aliasClient.proxyId) && !replaced {
+				collisions += 1
+				glog.Infof("[wg][%s]alias client not registered: another client holds its tunnel address %s\n", aliasClient.proxyId, addr)
+				continue
+			}
+		}
+		clients[addr] = aliasClient.client
+	}
+	return
+}
+
+// Records which registered tunnel addresses hold an alias host's client
+// (wgAliasAddrs) after a delivery or a sync applied its clients, forgets the
+// addresses the device no longer registers, and publishes the alias gauges.
+func (self *wgServer) noteAliasWgClients(
+	proxyClients []*model.ProxyClient,
+	applied map[netip.Addr]*proxy.WgClient,
+	counts *wgClientCounts,
+) {
+	if len(self.aliasHosts) == 0 {
+		return
+	}
+	var registered map[netip.Addr]time.Time
+	if self.wgProxy != nil {
+		registered = self.wgProxy.Clients()
+	}
+	self.wgProxyIdsLock.Lock()
+	defer self.wgProxyIdsLock.Unlock()
+	if self.wgAliasAddrs == nil {
+		self.wgAliasAddrs = map[netip.Addr]server.Id{}
+	}
+	for _, proxyClient := range proxyClients {
+		if proxyClient == nil || proxyClient.WgConfig == nil {
+			continue
+		}
+		addr := proxyClient.WgConfig.ClientIpv4
+		client, ok := applied[addr]
+		if !ok || client.PublicKey != proxyClient.WgConfig.ClientPublicKey {
+			continue
+		}
+		if self.isAliasProxyClient(proxyClient) {
+			self.wgAliasAddrs[addr] = proxyClient.ProxyId
+		} else {
+			delete(self.wgAliasAddrs, addr)
+		}
+	}
+	for addr := range self.wgAliasAddrs {
+		if _, ok := registered[addr]; !ok {
+			delete(self.wgAliasAddrs, addr)
+		}
+	}
+	wgAliasPeersGauge.Set(float64(len(self.wgAliasAddrs)))
+	if 0 < counts.aliasClients {
+		wgAliasCollisionsGauge.Set(float64(counts.aliasCollisions))
+	}
 }
 
 func (self *wgServer) logClientCounts(op string, applied int, removed int, counts *wgClientCounts) {
@@ -1161,7 +1334,7 @@ func (self *wgServer) logClientCounts(op string, applied int, removed int, count
 	devicePeerCount := self.wgProxy.PeerCount()
 	wgDevicePeersGauge.Set(float64(devicePeerCount))
 	glog.Infof(
-		"[wg]%s clients: %d/%d applied, %d removed (%d no wg config, %d key mismatch, %d bad auth token, %d not entitled), clients %d, device peers %d/%d\n",
+		"[wg]%s clients: %d/%d applied, %d removed (%d no wg config, %d key mismatch, %d bad auth token, %d not entitled, %d alias with %d address taken), clients %d, device peers %d/%d\n",
 		op,
 		applied,
 		counts.total,
@@ -1173,6 +1346,8 @@ func (self *wgServer) logClientCounts(op string, applied int, removed int, count
 		// other drop reasons on purpose: a client silently vanishing from the peer set
 		// is exactly the kind of thing that turns into an unexplainable support ticket.
 		counts.notEntitled,
+		counts.aliasClients,
+		counts.aliasCollisions,
 		peerCount,
 		devicePeerCount,
 		proxy.MaxClients,
@@ -1258,10 +1433,16 @@ func (self *wgServer) noteWgFeatureUses(statuses map[netip.Addr]*proxy.WgPeerSta
 }
 
 func (self *wgServer) AddProxyClients(proxyClients ...*model.ProxyClient) error {
+	if 0 < len(self.aliasHosts) {
+		self.peerSetLock.Lock()
+		defer self.peerSetLock.Unlock()
+	}
+
 	clients, counts := self.validWgClients(proxyClients)
 	self.indexWgProxyIds(proxyClients, clients)
 
 	if len(clients) == 0 {
+		self.noteAliasWgClients(proxyClients, nil, counts)
 		if 0 < counts.total {
 			self.logClientCounts("add", 0, 0, counts)
 		}
@@ -1273,6 +1454,7 @@ func (self *wgServer) AddProxyClients(proxyClients ...*model.ProxyClient) error 
 		glog.Infof("[wg]add clients err=%s\n", err)
 	}
 	self.logAppliedClients("add", applied)
+	self.noteAliasWgClients(proxyClients, applied, counts)
 	self.logClientCounts("add", len(applied), 0, counts)
 
 	if len(applied) == 0 {
@@ -1289,9 +1471,15 @@ func (self *wgServer) AddProxyClients(proxyClients ...*model.ProxyClient) error 
 // previous partial restore, and removes peers whose proxy client no longer
 // exists (e.g. reaped rows), keeping the device peer table bounded. Only peers
 // applied before syncStartTime are eligible for removal, so a client warmed up
-// concurrently with the db snapshot is never removed.
+// concurrently with the db snapshot is never removed. The set carries the
+// alias hosts' clients too, so their peers stay (placeAliasWgClients).
 func (self *wgServer) SyncProxyClients(proxyClients []*model.ProxyClient, syncStartTime time.Time) error {
-	clients, counts := self.validWgClients(proxyClients)
+	if 0 < len(self.aliasHosts) {
+		self.peerSetLock.Lock()
+		defer self.peerSetLock.Unlock()
+	}
+
+	clients, counts := self.validWgClientsForSync(proxyClients, syncStartTime)
 	self.indexWgProxyIds(proxyClients, clients)
 
 	applied, addErr := self.wgProxy.AddClients(clients)
@@ -1324,6 +1512,7 @@ func (self *wgServer) SyncProxyClients(proxyClients []*model.ProxyClient, syncSt
 		}
 		removed = peerCount - self.wgProxy.ClientCount()
 	}
+	self.noteAliasWgClients(proxyClients, applied, counts)
 	self.logClientCounts("sync", len(applied), removed, counts)
 
 	return errors.Join(addErr, removeErr)

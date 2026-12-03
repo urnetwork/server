@@ -193,6 +193,12 @@ type ProxyDeviceManagerSettings struct {
 	// owns it; nil resolves the platform host.
 	PlatformPlacement connect.PlatformPlacement
 
+	// The address a dial of the api name tries first, the process's own edge
+	// host's (server edgeplacement local.go), for the api calls the devices do
+	// not make in process. The process owns it; nil resolves the name. A
+	// NetworkSpace of the caller's keeps its own settings.
+	DialPreference connect.DialPreference
+
 	// Closes the devices of a client removed through the api, on the
 	// client's removed flag (CLIENTCLOSE.md section 5). Nil leaves them to
 	// their idle timeout. It subscribes to Redis keyspace events, so the
@@ -365,7 +371,9 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 		// its goroutines park without I/O until a request registers a watch
 		manager.contractOriginNotifications = model.NewContractOriginNotifications(cancelCtx, settings.ContractOriginNotificationSettings)
 	}
-	manager.networkSpaceBuilder = newProxyDeviceManagerNetworkSpace
+	manager.networkSpaceBuilder = func(ctx context.Context) *sdk.NetworkSpace {
+		return newProxyDeviceManagerNetworkSpace(ctx, settings.DialPreference)
+	}
 	manager.networkSpaceCloser = func(networkSpace *sdk.NetworkSpace) {
 		networkSpace.Close()
 	}
@@ -402,17 +410,25 @@ func (self *ProxyDeviceManager) ReleaseWindowIdentityRestore() {
 // newProxyDeviceManagerNetworkSpace builds the one production NetworkSpace
 // owned by a manager. It is lazy so construction-only unit tests do not need
 // environment configuration.
-func newProxyDeviceManagerNetworkSpace(ctx context.Context) *sdk.NetworkSpace {
-	connectSettings := connect.DefaultConnectSettings()
-	// Embedded devices must be silent: this host runs thousands of clients.
-	connectSettings.Log = connect.NewNoopLogger()
-	forceIpv4ProxyDeviceTransport(connectSettings)
+func newProxyDeviceManagerNetworkSpace(ctx context.Context, dialPreference connect.DialPreference) *sdk.NetworkSpace {
 	return sdk.NewPlatformNetworkSpace(
 		ctx,
 		server.RequireEnv(),
 		server.RequireDomain(),
-		connectSettings,
+		newProxyDeviceConnectSettings(dialPreference),
 	)
+}
+
+// The connect settings of the hosted devices' space, which every device's own
+// strategy copies.
+func newProxyDeviceConnectSettings(dialPreference connect.DialPreference) *connect.ConnectSettings {
+	connectSettings := connect.DefaultConnectSettings()
+	// Embedded devices must be silent: this host runs thousands of clients.
+	connectSettings.Log = connect.NewNoopLogger()
+	forceIpv4ProxyDeviceTransport(connectSettings)
+	// after the wrapper, whose own dials it must not be asked for again
+	connectSettings.DialPreference = dialPreference
+	return connectSettings
 }
 
 // Main's hosted proxy clients use IPv4 for their API and Connect carriers.
@@ -1459,6 +1475,9 @@ type ProxyDevice struct {
 	// The throughput share of a unique-exit proxy (proxy_unique_exit.go); nil
 	// for every other device. Set once at construction.
 	uniqueExitShare *uniqueExitShare
+	// The fail-closed gate of a strict unique-exit proxy (proxy_unique_exit.go);
+	// nil for every other device. Set once at construction.
+	uniqueExitGate *uniqueExitGate
 
 	// How the manager opened the device, and its setup-time observations
 	// (setup_metrics.go).
@@ -1520,6 +1539,10 @@ func NewProxyDevice(
 	// until the device can route, its window clients may take the manager's
 	// reserved registrations (proxy_device_route_priority.go)
 	localControl.SetRoutable(proxyDeviceRoutable(&activityDevice))
+	// a residential-locked proxy (model/proxy_exit_class_model.go): every
+	// discovery the device makes requires the class, set before the device
+	// exists, so its first window already draws under the lock
+	localControl.SetExitClass(proxyDeviceConfig.ExitClass)
 	deviceLocal, err := sdk.NewPlatformDeviceLocal(
 		nil,
 		networkSpace,
@@ -1653,7 +1676,7 @@ func NewProxyDevice(
 			providerClientId := server.RequireIdFromBytes(initialDeviceState.Location.ConnectLocationId.ClientId.Bytes())
 			initialProviderClientId = &providerClientId
 		}
-		proxyDevice.startUniqueExit(networkSpace.GetApiUrl(), initialProviderClientId)
+		proxyDevice.startUniqueExit(networkSpace.GetApiUrl(), initialProviderClientId, proxyDeviceConfig.UniqueExitStrict)
 	}
 
 	// the manager logs each construction's one line, with its caller
@@ -2275,12 +2298,18 @@ func (self *ProxyDevice) Tun() *connect.Tun {
 // are independently selected by destination address in Run, so starting a Tun
 // connection must not detach or interrupt an active WireGuard peer.
 func (self *ProxyDevice) DialContext(ctx context.Context, network string, addr string) (net.Conn, error) {
+	// a strict unique-exit proxy whose exit is not confirmed opens nothing:
+	// the request fails rather than leave through another address
+	if self.uniqueExitGate.isClosed() {
+		return nil, errUniqueExitGateClosed
+	}
 	conn, err := self.dialTun(ctx, network, addr)
 	if err != nil || self.uniqueExitShare == nil {
 		return conn, err
 	}
-	// a unique-exit proxy's connections are paced to its throughput share
-	return &uniqueExitShareConn{Conn: conn, ctx: self.ctx, share: self.uniqueExitShare}, nil
+	// a unique-exit proxy's connections are paced to its throughput share, and
+	// a strict one's end when its gate closes
+	return &uniqueExitShareConn{Conn: conn, ctx: self.ctx, share: self.uniqueExitShare, gate: self.uniqueExitGate}, nil
 }
 
 func (self *ProxyDevice) dialTun(ctx context.Context, network string, addr string) (net.Conn, error) {

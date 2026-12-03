@@ -227,8 +227,8 @@ func loadSubscriberOriginCatalog(path string) (subscriberOriginCatalog, error) {
 		if err := validateSubscriberEvidenceSource(source.countryEvidenceSource, seen); err != nil {
 			return catalog, err
 		}
-		if !slices.Contains(addressRiskFormats, source.Format) || !subscriberOriginNetworkUseRisk(source.Category) || strings.TrimSpace(source.Reason) == "" {
-			return catalog, errors.New("address risk source requires a supported list format, a virtual ISP, proxy, VPN or Tor category and a reason")
+		if !slices.Contains(addressRiskFormats, source.Format) || !slices.Contains(addressRiskCategories, source.Category) || strings.TrimSpace(source.Reason) == "" {
+			return catalog, errors.New("address risk source requires a supported list format, a virtual ISP, proxy, VPN, Tor or hijacked category and a reason")
 		}
 	}
 	for _, source := range catalog.RpkiSources {
@@ -826,6 +826,18 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 			data, err := augmentSubscriberRecord(record, evidence)
 			if err != nil {
 				return err
+			}
+			// A most-specific ARIN registration named for hosting
+			// (arinRegistrationNameKind) withholds the inference across this
+			// cell, as another registry's hosting-named object does at its
+			// own boundary.
+			if data["subscriber_evidence_kind"] == mmdbtype.String("isp_inferred") && record[registrationNameKindKey] == mmdbtype.String("hosting") {
+				data, err = augmentSubscriberRecord(record, withholdSubscriberOrigin(evidence, "registry-hosting-assignment"))
+				if err != nil {
+					return err
+				}
+				name, _ := record[registrationHostingNameKey].(mmdbtype.String)
+				data["registry_assignment_netname"], data["registry_assignment_source"] = name, mmdbtype.String(arinRegistryAssignmentSource)
 			}
 			prefix := origin.Prefix()
 			if prefix.Bits() < original.Prefix().Bits() {

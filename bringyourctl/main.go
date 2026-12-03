@@ -112,6 +112,7 @@ Usage:
     bringyourctl reengagement send-test --email=<email> --template=<template> [--variant=<variant>] [--locale=<locale>]
     bringyourctl reengagement mirror-suppressions
     bringyourctl reengagement suppress (--network_id=<network_id> | --network_ids_file=<path>) --reason=<reason> [(--apply --expect=<digest>)]
+    bringyourctl reengagement winback-backfill --ended-from=<date> --ended-to=<date> [--include-play] [--dry-run]
     bringyourctl payments reconcile [--dry-run] [--store=<store>]
     bringyourctl payments stripe-dunning [--send]
     bringyourctl crypto list [--asset=<asset>] [--state=<state>] [--limit=<n>]
@@ -580,6 +581,8 @@ func main() {
 			reengagementMirrorSuppressions(opts)
 		} else if suppress, _ := opts.Bool("suppress"); suppress {
 			os.Exit(reengagementSuppressCommand(opts))
+		} else if winbackBackfill, _ := opts.Bool("winback-backfill"); winbackBackfill {
+			os.Exit(reengagementWinbackBackfillCommand(opts, os.Stdout))
 		}
 	} else if onboarding_, _ := opts.Bool("onboarding"); onboarding_ {
 		if status, _ := opts.Bool("status"); status {
@@ -2016,8 +2019,9 @@ func sendPayoutEmail(opts docopt.Opts) {
 
 // paymentsStripeDunning lists every subscription Stripe is retrying (past_due,
 // unpaid) with what the failed-payment follow-up owes its latest invoice now
-// (controller/subscription_stripe_dunning.go): the network, whether the account
-// has an email, the invoice, the amount, the attempt count and the notice. It
+// (controller/subscription_stripe_dunning.go): the network, whether the notice
+// has an email address (the account's, else the one on the invoice), the
+// invoice, the amount, the attempt count and the notice. It
 // only reads Stripe and the database. --send owes those notices, through the
 // same processing as the invoice.payment_failed webhook, so an invoice the
 // webhook already noticed gets nothing more; the account message delivery task

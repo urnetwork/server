@@ -45,6 +45,8 @@ func TestExtenderHintPlacesTheCallerAddress(t *testing.T) {
 	// and its country, which picks the client's spoof list
 	connect.AssertEqual(t, result.CountryCode, "us")
 	connect.AssertEqual(t, result.CountryCode, ipInfo.CountryCode)
+	// and its point, rounded as the hint carries it (connect/EXTENDER.md E8)
+	connect.AssertEqual(t, result.Coordinates, extenderHintCoordinates(ipInfo.Latitude, ipInfo.Longitude))
 
 	// an ipv6 address is placed the same way (MaxMind test data as well)
 	clientSession.ClientAddress = net.JoinHostPort("2a02:ec80::1", "443")
@@ -89,19 +91,72 @@ func TestExtenderHintForLocationFillsTheCountry(t *testing.T) {
 			LocationType: model.LocationTypeCountry,
 			Country:      "Somewhere",
 			CountryCode:  c.countryCode,
-		})
+		}, nil)
 		connect.AssertEqual(t, result.ContinentCode, c.continentCode)
 		connect.AssertEqual(t, result.CountryCode, c.hintCountry)
 	}
 
 	// no location is no hint
-	result := extenderHintForLocation(nil)
+	result := extenderHintForLocation(nil, nil)
 	connect.AssertEqual(t, *result, ExtenderHintResult{})
 
 	// the wire names are the connect client's contract
-	resultJson, err := json.Marshal(extenderHintForLocation(&model.Location{CountryCode: "ru"}))
+	resultJson, err := json.Marshal(extenderHintForLocation(&model.Location{CountryCode: "ru"}, nil))
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, string(resultJson), `{"continent_code":"EU","country_code":"ru"}`)
+}
+
+// The hint carries the two points of the client's extender path weight
+// (connect/EXTENDER.md E8): the caller's, with its country only, and the
+// platform's, with or without a placed caller. Each is rounded to 0.01 degree
+// and omitted when there is none: (0, 0) is how GeoLite2 and the host
+// settings leave a point they do not have. No address and no database is
+// involved.
+func TestExtenderHintForLocationFillsThePoints(t *testing.T) {
+	platform := extenderHintCoordinates(37.5049, -121.9951)
+	connect.AssertEqual(t, *platform, connect.LocationCoordinates{Lat: 37.5, Lon: -122})
+
+	result := extenderHintForLocation(&model.Location{
+		LocationType: model.LocationTypeCity,
+		City:         "Somewhere",
+		CountryCode:  "ru",
+		Latitude:     43.1164,
+		Longitude:    131.8836,
+	}, platform)
+	connect.AssertEqual(t, result.CountryCode, "ru")
+	connect.AssertEqual(t, *result.Coordinates, connect.LocationCoordinates{Lat: 43.12, Lon: 131.88})
+	connect.AssertEqual(t, *result.PlatformCoordinates, connect.LocationCoordinates{Lat: 37.5, Lon: -122})
+
+	// the wire names are the connect client's contract
+	resultJson, err := json.Marshal(result)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(
+		t,
+		string(resultJson),
+		`{"continent_code":"EU","country_code":"ru","coordinates":{"lat":43.12,"lon":131.88},"platform_coordinates":{"lat":37.5,"lon":-122}}`,
+	)
+	// and the client reads them as its own hint
+	clientResult := &connect.ExtenderHintResult{}
+	connect.AssertEqual(t, json.Unmarshal(resultJson, clientResult), nil)
+	connect.AssertEqual(t, *clientResult.Coordinates, *result.Coordinates)
+	connect.AssertEqual(t, *clientResult.PlatformCoordinates, *result.PlatformCoordinates)
+
+	// a location with no point, or with no country, carries no caller point
+	result = extenderHintForLocation(&model.Location{CountryCode: "ru"}, platform)
+	connect.AssertEqual(t, result.Coordinates == nil, true)
+	result = extenderHintForLocation(&model.Location{Latitude: 43.1164, Longitude: 131.8836}, platform)
+	connect.AssertEqual(t, result.Coordinates == nil, true)
+
+	// an address placed nowhere still learns where the platform is
+	result = extenderHintForLocation(nil, platform)
+	connect.AssertEqual(t, *result, ExtenderHintResult{PlatformCoordinates: platform})
+
+	// no point, and what is not a wgs84 point, is none
+	for _, point := range [][2]float64{{0, 0}, {90.5, 0}, {0, -180.5}, {math.NaN(), 10}} {
+		connect.AssertEqual(t, extenderHintCoordinates(point[0], point[1]) == nil, true)
+	}
+	// a point on the equator or the prime meridian alone is a point
+	connect.AssertEqual(t, *extenderHintCoordinates(0, 10.004), connect.LocationCoordinates{Lat: 0, Lon: 10})
 }
 
 // A provider with a registered client key, and the attestor its probes sign

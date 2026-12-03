@@ -113,6 +113,12 @@ const (
 //	enabled: true
 //	rpc_urls:                      # ordered failover list (§11.1)
 //	  - https://test.chain.opentensor.ai
+//	client_key_rpc_urls: []        # endpoints on other sites that only client-key
+//	                               # registration and observation, and wallet
+//	                               # consents, fail over to, after rpc_urls. With
+//	                               # any, an answer must be fresh and uncontested
+//	                               # (st_client_key_endpoints.go); with none,
+//	                               # those reads are rpc_urls in order
 //	chain_id: 945
 //	coordinator_address: "0x..."   # release-1.0 UUPS policy proxy
 //	settlement_vault_address: "0x..." # immutable custody/claims vault
@@ -147,6 +153,7 @@ type StConfig struct {
 	WalletAllowUnsigned    bool
 	PublicRpcUrl           string
 	RpcUrls                []string
+	ClientKeyRpcUrls       []string
 	ChainId                uint64
 	GenesisHash            [32]byte
 	DeploymentId           string
@@ -389,6 +396,7 @@ var stConfigFromVault = sync.OnceValue(func() (cfg *StConfig) {
 	if err != nil {
 		panic(err)
 	}
+	cfg.ClientKeyRpcUrls = conn.ClientKeyRpcUrls
 	if cfg.ReliabilityAMin <= 0 {
 		cfg.ReliabilityAMin = stDefaultReliabilityAMin
 	}
@@ -759,6 +767,11 @@ type StFleetBindingState struct {
 	CleanedAtEpoch uint64
 	Uid            uint16
 	Cleaned        bool
+	// Epoch8Window: the coordinator answered the client unbound for epoch 8,
+	// and the binding is its epoch 8 late-binding window binding
+	// (stEpoch8BindingsAt), which epoch 8's provider rows treat apart
+	// (st_late_binding_epoch8.go).
+	Epoch8Window bool
 }
 
 // StClient is the single swappable interface behind which all subtensor
@@ -889,6 +902,10 @@ type CoreStClient struct {
 	// Zero selects stClientKeyAuthorityAttemptBudget. Tests shorten the bound
 	// on one endpoint's client-key read; it never changes what is verified.
 	clientKeyAttemptBudget time.Duration
+	// With client_key_rpc_urls: which endpoint answers client-key authority
+	// reads, and what it must show. Created on first use with the defaults
+	// (clientKeyEndpoints).
+	clientKeyChain *stClientKeyEndpoints
 	// Tests replace what pays for a demand deposit (st_demand.go), so a funding
 	// decision is exercised without its chains, the two steps before it that
 	// reach the database, settling the deposit key's earlier transactions and
@@ -2762,7 +2779,7 @@ func (self *CoreStClient) BindingsAt(ctx context.Context, clientIds [][16]byte, 
 		return bindings, nil
 	}
 	var bindings []*StFleetBindingState
-	err = self.eachRpc(ctx, func(ctx context.Context, client *ethclient.Client) error {
+	read := func(ctx context.Context, client *ethclient.Client) error {
 		startBindings, err := stReadBindingsAt(ctx, client, self.coordinator, self.cfg.ContractAddress, startBlock, clientIds, epoch)
 		if err != nil {
 			return err
@@ -2786,7 +2803,17 @@ func (self *CoreStClient) BindingsAt(ctx context.Context, clientIds [][16]byte, 
 			return err
 		}
 		return nil
-	})
+	}
+	err = self.eachRpc(ctx, read)
+	// endpoints without the epoch's history: the binding views at its two
+	// boundary blocks from the Finney archive (st_archive_fallback.go)
+	if stIsHistoricalChainReadMissing(err) {
+		configured := err
+		if err = stReadFromArchive(ctx, read); err != nil {
+			return nil, errors.Join(configured, err)
+		}
+		stLogArchiveRead("epoch %d bindingAt of %d clients at blocks %d and %d", epoch, len(clientIds), startBlock, closeBlock)
+	}
 	return bindings, err
 }
 

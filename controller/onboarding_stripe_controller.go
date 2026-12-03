@@ -353,15 +353,20 @@ func StripePaymentSheet(
 	if plan != model.PlanYearly && plan != model.PlanMonthly {
 		return stripePaymentSheetError(PurchaseErrorCodeInvalidRequest, "Unknown plan."), nil
 	}
+	networkId := clientSession.ByJwt.NetworkId
+	// each sheet is a new card check: a network or address that a burst of
+	// declined cards held starts none, and it spends the purchase start's
+	// budgets with the Checkout sessions, the yearly plan's a free trial's
+	// too (subscription_stripe_purchase_limit.go)
+	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryPaymentSheet, &networkId, plan == model.PlanYearly)
+	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
+		return stripePaymentSheetError(refusal.Code, refusal.Message), nil
+	}
 	if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingOfferRateLimit); err != nil {
 		return nil, err
 	}
-	networkId := clientSession.ByJwt.NetworkId
-	// each sheet is a new card check: it spends the network's purchase starts
-	// with the Checkout sessions (subscription_stripe_purchase_limit.go)
-	if refusal := stripeNetworkPurchaseStartRefusal(clientSession.Ctx, networkId, stripePurchaseStartSettingsFunc()); refusal != "" {
-		glog.Infof("[stripe]payment sheet: network %s has no purchase start left: %s\n", networkId, refusal)
-		return stripePaymentSheetError(PurchaseErrorCodeRateLimited, refusal), nil
+	if refusal := purchaseStart.budgetRefusal(clientSession.Ctx, stripePurchaseStartSettingsFunc()); refusal != nil {
+		return stripePaymentSheetError(refusal.Code, refusal.Message), nil
 	}
 	tier := ResolvePurchasePriceTier(clientSession, args.StorefrontCountry)
 
@@ -450,6 +455,8 @@ func StripePaymentSheet(
 		glog.Errorf("[stripe]payment sheet: could not create subscription for network %s: %s\n", networkId, err)
 		return stripePaymentSheetError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
 	}
+	// for a burst of the sheet's declined cards to find
+	purchaseStart.recordOrigin(clientSession.Ctx, "")
 
 	stripeVersion := strings.TrimSpace(args.StripeVersion)
 	if stripeVersion == "" {
@@ -823,7 +830,8 @@ func stripeCreditInvoiceWithOnboarding(
 		return nil, nil
 	case stripeTrialCardRefused:
 		glog.Infof("[stripe]invoice %s: the trial of subscription %s was refused for its card; not credited\n", invoice.Id, sub.ID)
-		return stripeCardCheckRefusalError(), err
+		// the stamp names why: the gate leaves it on sub when it refuses
+		return stripeCardCheckRefusalError(sub.Metadata[stripeMetadataCardCheck]), err
 	}
 	if err != nil {
 		return nil, err
@@ -1218,6 +1226,10 @@ type stripeFinalizeResult struct {
 	// the payment sheet subscriptions whose trial is refused for its card
 	// (subscription_stripe_card_check.go), by this call or an earlier one
 	Refused map[string]bool
+	// why each refused subscription was refused, its card_check stamp
+	// (stripeCardCheckCvcFailed, stripeCardCheckDeclined); "" when not known,
+	// which the report answers as a failed CVC check
+	RefusalReasons map[string]string
 	// the payment sheet subscriptions this call marked attached
 	Attached map[string]bool
 	// a trial's card could not be read, or its refusal not written: that
@@ -1240,13 +1252,14 @@ type stripeFinalizeResult struct {
 // never the customer's default: the sheet puts its card there, and an older
 // default judged before the new card lands would refuse a good card. It is
 // attached once that card passed the card check, which also clears the
-// refusal of an earlier card; a card whose CVC check failed is refused
-// instead (stripeRefuseTrialCard), unless the trial was credited before, whose
-// window runs out as it is. Idempotent, so any of the three webhooks, the
-// purchase report and the abandoned-sheet sweep may run it. stripe.Key must be
-// set.
+// refusal of an earlier card; a card whose CVC check failed, or whose bank
+// declined its authorization (subscription_stripe_card_authorization.go), is
+// refused instead (stripeRefuseTrialCard), unless the trial was credited
+// before, whose window runs out as it is. Idempotent, so any of the three
+// webhooks, the purchase report and the abandoned-sheet sweep may run it:
+// they share one authorization of a card. stripe.Key must be set.
 func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, customerId string, countryCode string) *stripeFinalizeResult {
-	result := &stripeFinalizeResult{Refused: map[string]bool{}, Attached: map[string]bool{}}
+	result := &stripeFinalizeResult{Refused: map[string]bool{}, RefusalReasons: map[string]string{}, Attached: map[string]bool{}}
 	networkId := model.GetStripeCustomerNetworkId(clientSession.Ctx, customerId)
 	if networkId == nil {
 		// not a customer of ours (a buy-data checkout customer, or a legacy one)
@@ -1280,6 +1293,8 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 		inTrial := sub.Status == stripe.SubscriptionStatusTrialing && 0 < sub.TrialEnd && now.Before(time.Unix(sub.TrialEnd, 0))
 
 		metadata := map[string]string{}
+		// the sheet's card, once it passed the card check
+		var sheetCard *stripe.PaymentMethod
 		if pending && sub.Status == stripe.SubscriptionStatusTrialing {
 			// a payment sheet's trial: the card on its own subscription is
 			// checked before the sheet is attached and the trial credited
@@ -1296,17 +1311,32 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 				// (or on a new card after a refused one)
 				if refused {
 					result.Refused[sub.ID] = true
+					result.RefusalReasons[sub.ID] = sub.Metadata[stripeMetadataCardCheck]
 				}
 				continue
 			}
+			refusal := ""
 			if stripeCardCvcFailed(card) {
-				if stripePaymentSheetTrialCredited(clientSession.Ctx, sub) {
-					// its trial was credited before (the reconcile once
-					// credited pending sheets): it runs out as it is
-					continue
-				}
+				refusal = stripeCardCheckCvcFailed
+			}
+			// a trial credited before (the reconcile once credited pending
+			// sheets) runs out as it is: never refused, and its card never
+			// authorized
+			credited := false
+			if refusal != "" || card.Type == stripe.PaymentMethodTypeCard {
+				credited = stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
+			}
+			if refusal != "" && credited {
+				continue
+			}
+			if refusal == "" && !credited && stripeTrialCardDeclined(sub, card, stripeCardCheckFlowPaymentSheet) {
+				// the card passed its CVC check, and its bank declined it
+				refusal = stripeCardCheckDeclined
+			}
+			if refusal != "" {
 				result.Refused[sub.ID] = true
-				if err := stripeRefuseTrialCard(sub, card); err != nil {
+				result.RefusalReasons[sub.ID] = refusal
+				if err := stripeRefuseTrialCard(sub, card, refusal); err != nil {
 					glog.Errorf("[stripe]card check: %s\n", err)
 					result.Err = err
 				}
@@ -1317,10 +1347,44 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 				// with the attach
 				metadata[stripeMetadataCardCheck] = ""
 			}
+			sheetCard = card
 		}
 
 		var items []*stripe.SubscriptionItemsParams
-		if code != "" && plan != "" && (inTrial || pending) {
+		// the card a trial's tier was locked to by this call, when it moved the
+		// tier after an earlier lock
+		movedAfterLockCard := ""
+		if sub.Status == stripe.SubscriptionStatusTrialing && plan != "" && (inTrial || pending) {
+			// a trial's tier is decided by its card when it starts, and moves
+			// only for a new card (subscription_stripe_trial_tier.go): never
+			// for an address or a re-sent event
+			card := sheetCard
+			if card == nil && !pending {
+				read, err := stripeSubscriptionCard(sub, true)
+				if err != nil {
+					glog.Errorf("[stripe]trial tier: %s\n", err)
+				}
+				card = read
+			}
+			decision := decideStripeTrialTier(sub.Metadata, card, pending)
+			if update := stripeTrialTierUpdate(sub, decision); update != nil {
+				for key, value := range update.Metadata {
+					metadata[key] = value
+				}
+				items = update.Items
+				if items != nil {
+					glog.Infof(
+						"[stripe]subscription %s for network %s moves from tier %s to %s (the trial's card, signals %v) before the trial ends\n",
+						sub.ID, networkId, currentTier, decision.Tier.Name, decision.Evidence.Signals,
+					)
+					if decision.MovedAfterLock {
+						movedAfterLockCard = decision.Lock
+					}
+				}
+			}
+		} else if code != "" && plan != "" && pending {
+			// a payment sheet's first period outside a trial (the monthly
+			// plan): priced by the billing country as before
 			tier, evidence := stripeFinalizedPriceTier(sub.Metadata, code)
 			if tier.Name != currentTier {
 				priceId, err := StripePriceIdForTier(tier, plan)
@@ -1357,6 +1421,10 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 		if err != nil {
 			glog.Errorf("[stripe]could not update subscription %s: %s\n", sub.ID, err)
 			continue
+		}
+		if movedAfterLockCard != "" {
+			// a new card moved a locked trial's price: told before any charge
+			stripeNoticeTrialPriceChanged(clientSession.Ctx, *networkId, updated, movedAfterLockCard)
 		}
 		if pending && metadata[stripeMetadataPaymentSheet] == stripePaymentSheetAttached {
 			result.Attached[sub.ID] = true

@@ -202,16 +202,42 @@ if [ -x "$IRQ_CONTROL" ]; then
 fi
 
 os_identity="$(. /etc/os-release 2>/dev/null; printf '%s-%s' "${ID:-unknown}" "${VERSION_ID:-unknown}")"
-docker_server_version="$(host_docker version --format '{{.Server.Version}}' 2>/dev/null || true)"
-docker_cgroup_version="$(host_docker info --format '{{.CgroupVersion}}' 2>/dev/null || true)"
-docker_security_options="$(host_docker info --format '{{json .SecurityOptions}}' 2>/dev/null | jq -cS . 2>/dev/null || true)"
 docker_daemon_config_secure=false
 docker_daemon_config_sha256=""
+docker_server_version=""
+docker_cgroup_version=""
+docker_security_options=""
+postgres_image_id=""
+redis_image_id=""
 # private_engine_profile_program_begin
 if [ "$private_runtime" = true ]; then
+    # One full protected-role verification covers all live Docker facts. A
+    # refused batch reports ineligible; it never falls back to separate probes.
+    private_engine_profile=""
+    if private_docker_audit="$(host_docker host-audit 2>/dev/null)" &&
+       [ -n "$private_docker_audit" ] &&
+       jq -e --arg host_digest "$(sha256sum <"$HOST_CONFIG" | awk '{print $1}')" \
+          --arg postgres "$expected_postgres_image" --arg redis "$expected_redis_image" '
+            .schema == 1 and .kind == "sim-latency-private-docker-host-audit/v1" and
+            (.host_check_configuration_sha256 | test("^[0-9a-f]{64}$")) and
+            .host_check_configuration_sha256 == $host_digest and
+            .postgres_image == $postgres and .redis_image == $redis and
+            (.server_version | type == "string") and
+            (.cgroup_version | type == "string") and
+            (.security_options | type == "array") and
+            (.engine_profile | type == "object") and
+            (.postgres_image_id | type == "string") and
+            (.redis_image_id | type == "string")' \
+            <<<"$private_docker_audit" >/dev/null 2>&1; then
+        docker_server_version="$(jq -er '.server_version' <<<"$private_docker_audit")"
+        docker_cgroup_version="$(jq -er '.cgroup_version' <<<"$private_docker_audit")"
+        docker_security_options="$(jq -cS '.security_options' <<<"$private_docker_audit")"
+        postgres_image_id="$(jq -er '.postgres_image_id' <<<"$private_docker_audit")"
+        redis_image_id="$(jq -er '.redis_image_id' <<<"$private_docker_audit")"
+        private_engine_profile="$(jq -c '.engine_profile' <<<"$private_docker_audit")"
+    fi
     # Same closed documents as native admission; legacy daemon flags describe
     # another runtime and must not invalidate this independently pinned class.
-    private_engine_profile="$(host_docker engine-profile 2>/dev/null || true)"
     if secure_host_path "$DOCKER_DAEMON_CONFIG" file; then
         docker_daemon_config_sha256="$(sha256sum <"$DOCKER_DAEMON_CONFIG" | awk '{print $1}')"
         if jq -e --arg engine_sha256 "$docker_daemon_config_sha256" \
@@ -225,6 +251,11 @@ if [ "$private_runtime" = true ]; then
     fi
 else
 # private_engine_profile_program_end
+docker_server_version="$(host_docker version --format '{{.Server.Version}}' 2>/dev/null || true)"
+docker_cgroup_version="$(host_docker info --format '{{.CgroupVersion}}' 2>/dev/null || true)"
+docker_security_options="$(host_docker info --format '{{json .SecurityOptions}}' 2>/dev/null | jq -cS . 2>/dev/null || true)"
+postgres_image_id="$(host_docker image inspect --format '{{.Id}}' "$expected_postgres_image" 2>/dev/null || true)"
+redis_image_id="$(host_docker image inspect --format '{{.Id}}' "$expected_redis_image" 2>/dev/null || true)"
 if [ -f "$DOCKER_DAEMON_CONFIG" ] && [ ! -L "$DOCKER_DAEMON_CONFIG" ] &&
    [ "$(stat -c %u "$DOCKER_DAEMON_CONFIG" 2>/dev/null)" = 0 ] &&
    [ $((8#$(stat -c %a "$DOCKER_DAEMON_CONFIG" 2>/dev/null) & 0022)) -eq 0 ] &&
@@ -292,8 +323,6 @@ elif [ -x "$DOCKER_ID_MAP" ] && [[ "$image_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; 
         docker_id_map_remapped="$(jq -er '.remapped' <<<"$docker_id_map_json")"
     fi
 fi
-postgres_image_id="$(host_docker image inspect --format '{{.Id}}' "$expected_postgres_image" 2>/dev/null || true)"
-redis_image_id="$(host_docker image inspect --format '{{.Id}}' "$expected_redis_image" 2>/dev/null || true)"
 somaxconn="$(cat /proc/sys/net/core/somaxconn 2>/dev/null || true)"
 port_range="$(tr '\t' '-' </proc/sys/net/ipv4/ip_local_port_range 2>/dev/null || true)"
 resource_boundary_json=""

@@ -39,6 +39,9 @@ func TestComputeOutcomesWindows(t *testing.T) {
 		AppOpen48h: true, Connect7d: true, Widget7d: true, Feedback7d: false,
 		PurchaseStarted7d: true, ProStart14d: true, TrialToPaid35d: true, Refund60d: true,
 		RetentionD7: true, RetentionD30: true, Unsubscribe: true, Complaint: false,
+		// the first Pro on day 3; no connection in days 7 to 21 (the
+		// day-6.5 connection's UTC day ends before day 7)
+		ProStartD1To14d: true, ConnectD7To21d: false,
 	}
 	if o != want {
 		t.Fatalf("matured outcomes = %+v, want %+v", o, want)

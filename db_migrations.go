@@ -11976,6 +11976,56 @@ var migrations = []any{
 	// about 48 MB. Apply before or after the deploy.
 	proxyExitAssignmentNetworkLiveIndexMigration,
 
+	newSqlMigration(competitionEpochThreeFinaleSql),
+	newSqlMigration(competitionEpochThreeFinaleReviewMigration()),
+
+	// Discounted gift packs' redeem rule (gift_discount_redeem_rule_schema.go):
+	// gift_order.discount_redeem_rule, added only when absent with a constant
+	// default (no rewrite), under a five-second lock bound. Apply before
+	// deploying the api and alt that sell and redeem gifts; every order
+	// stored before reads as sold without the rule.
+	giftDiscountRedeemRuleSchemaMigration,
+
+	// The decision metrics of two onboarding experiments
+	// (onboarding_results_decision_metrics_schema.go): pro_start_d1_14d,
+	// email_sequence_2's pre-registered metric, and connect_d7_21d,
+	// offer_never_connected_1's. Constant defaults: no table rewrite. Apply
+	// before deploying the api and taskworker that read and write them; the
+	// next nightly rollup fills them for its whole window.
+	newSqlMigration(onboardingResultsDecisionMetricsSql),
+
+	// The decision metrics of two re-engagement tests
+	// (reengagement_results_decision_metrics_schema.go): reactivation_14d,
+	// reengage_never_1's, and trial_to_paid_35d, reengage_trial_1's. Constant
+	// defaults: no table rewrite. Apply before deploying the api and
+	// taskworker that read and write them; the next nightly rollup fills them
+	// for its whole window.
+	newSqlMigration(reengagementResultsDecisionMetricsSql),
+
+	// The residential exit lock (db_proxy_residential_lock_schema.go,
+	// HOSTED-PROXY-RESIDENTIAL-LOCK.md): the class of each provider's probed
+	// egress address beside its keyed hash, and the class a unique-exit proxy
+	// requires. Columns with constant defaults under a two-second lock bound;
+	// nothing is rewritten, and the running release never reads them. Apply
+	// before or after the deploy.
+	newSqlMigration(proxyResidentialLockEgressClassColumnsSql),
+	newSqlMigration(proxyResidentialLockUniqueExitClassColumnSql),
+
+	// Where a sign-up came from (network_acquisition_schema.go,
+	// model/network_acquisition_model.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten, and the running release never reads it. Apply before
+	// deploying the api that writes it at network create.
+	networkAcquisitionMigration,
+
+	// The answer a campaign email's feedback link carried, with the feedback
+	// it led to (account_feedback_email_reason_schema.go,
+	// model/account_feedback_model.go): one nullable column with no default,
+	// added only when absent under a five-second lock bound. No row is
+	// rewritten, and the running release never reads it. Apply before
+	// deploying the api that writes it.
+	accountFeedbackEmailReasonSchemaMigration,
+
 	// Pro (Founder) (network_founder_schema.go, model/network_founder_model.go;
 	// owner, 2026-11-24): the table, created only when absent, which no
 	// running release reads or writes; then the cutoff, which fills it once

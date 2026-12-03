@@ -285,10 +285,14 @@ auth-code → JWT → `Authorization: Bearer` flow, which will stop working.
 
 ## 12. Deployment prerequisites
 
-- DNS for `auth.bringyour.com`
-- a TLS certificate covering it — it is **not** in the current SAN list, which
-  covers `api`, `app`, `connect`, `mcp`, `grafana` and several wildcards
-- a load-balancer route to whichever service serves the authorization endpoints
+- DNS for `auth.bringyour.com`: in place since 2026-11-29, a CNAME to
+  `api.bringyour.com`
+- a TLS certificate covering it: the current certificate's SAN list names
+  `auth.bringyour.com`
+- a load-balancer route to whichever service serves the authorization endpoints:
+  the load balancers send `auth.bringyour.com` to the api, which answers the
+  authorization server metadata with 200 and issuer `https://auth.bringyour.com`
+  on each IPv4 load balancer
 - at least one signer key generated, staged through `oauth.pending`, and listed
   in the env vault `auth.yml` (`warpctl oauth keygen` + `warpctl oauth promote`)
 

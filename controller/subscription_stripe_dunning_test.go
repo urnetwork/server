@@ -7,6 +7,7 @@ package controller
 // subscription_stripe_dunning_db_test.go.
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,36 @@ func TestStripeHostedInvoiceUrlAllowed(t *testing.T) {
 	} {
 		if got := stripeHostedInvoiceUrlAllowed(url); (got != "") != allowed || (allowed && got != url) {
 			t.Errorf("%q: %q, allowed %t", url, got, allowed)
+		}
+	}
+}
+
+// The email on an invoice as Stripe sends it, the notices' address when the
+// account has none: normalized as a sign-in email is, and no address unless
+// it is one email address.
+func TestStripeDunningInvoiceCustomerEmail(t *testing.T) {
+	for _, c := range []struct {
+		invoiceJson string
+		want        string
+	}{
+		{`{"id":"in_synthetic","customer_email":"payer@synthetic.example"}`, "payer@synthetic.example"},
+		{`{"id":"in_synthetic","customer_email":" Payer@Synthetic.Example "}`, "payer@synthetic.example"},
+		{`{"id":"in_synthetic","customer_email":"Payer <payer@synthetic.example>"}`, "payer@synthetic.example"},
+		{`{"id":"in_synthetic","customer_email":null}`, ""},
+		{`{"id":"in_synthetic"}`, ""},
+		{`{"id":"in_synthetic","customer_email":""}`, ""},
+		{`{"id":"in_synthetic","customer_email":"   "}`, ""},
+		{`{"id":"in_synthetic","customer_email":"not-an-email"}`, ""},
+		{`{"id":"in_synthetic","customer_email":"payer@"}`, ""},
+		{`{"id":"in_synthetic","customer_email":"+1 415 555 0100"}`, ""},
+		{`{"id":"in_synthetic","customer_email":"payer-one@synthetic.example, payer-two@synthetic.example"}`, ""},
+	} {
+		var invoice stripeDunningInvoice
+		if err := json.Unmarshal([]byte(c.invoiceJson), &invoice); err != nil {
+			t.Fatalf("%s: %v", c.invoiceJson, err)
+		}
+		if got := invoice.customerEmail(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.invoiceJson, got, c.want)
 		}
 	}
 }

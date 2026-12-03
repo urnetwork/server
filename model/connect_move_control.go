@@ -13,6 +13,10 @@
 //   - `placement`: whether platform-hosted clients dial the edge the load
 //     model chooses (server edgeplacement, MOVE.md §13); true or false. Read
 //     by the processes that place, not by the mover.
+//   - `localPlacement`: whether a platform-hosted process on an edge host
+//     places its clients on that host first (server edgeplacement local.go,
+//     MOVE.md §13.1); true or false. Read by the processes that place, not by
+//     the mover.
 //   - `transportDelay`: whether the connect handlers accept the per-message
 //     delay header on new connections (connect DELAY.md §11); true or false.
 //     Read by the connect handlers, not by the mover.
@@ -47,6 +51,8 @@
 //     more clients.
 //   - `drainMoves` can turn drain moves off, never on past `EnableDrainMoves`.
 //   - `placement` can turn placement off, never on past `EnablePlacement`.
+//   - `localPlacement` can turn the preference for the process's own host off,
+//     never on past `EnableLocalPlacement`.
 //   - `transportDelay` can turn the delay header off, never on past
 //     `EnableTransportDelay`.
 //   - `localTransport` chooses the blocks, never past `EnableLocalTransport`.
@@ -60,10 +66,10 @@
 //
 // A field that does not parse narrows as far as it can: mode off,
 // maxPerMinute 0, an infinite tolerance (no balance sources), drain moves off,
-// placement off, transport delay off. A `localTransport` or `localForward`
-// list names only the blocks it lists, so a value that is neither off nor all
-// and names no real block turns its switch off everywhere. A
-// `windowStrictHandover` that does not parse overrides nothing, as an absent
+// placement off, local placement off, transport delay off. A `localTransport`
+// or `localForward` list names only the blocks it lists, so a value that is
+// neither off nor all and names no real block turns its switch off everywhere.
+// A `windowStrictHandover` that does not parse overrides nothing, as an absent
 // one does: the field is an off switch whose default is each app's own
 // setting.
 // An absent key or field leaves the code default. A reader that cannot read
@@ -92,6 +98,7 @@ const (
 	ConnectMoveControlFieldEvacuateHosts  = "evacuateHosts"
 	ConnectMoveControlFieldDrainMoves     = "drainMoves"
 	ConnectMoveControlFieldPlacement      = "placement"
+	ConnectMoveControlFieldLocalPlacement = "localPlacement"
 	ConnectMoveControlFieldTransportDelay = "transportDelay"
 	ConnectMoveControlFieldLocalTransport = "localTransport"
 	ConnectMoveControlFieldLocalForward   = "localForward"
@@ -162,6 +169,10 @@ type ConnectMoveControlCeiling struct {
 	// The placing process's switch for edge placement. The mover leaves it
 	// false and ignores the control's placement.
 	EnablePlacement bool
+	// The placing process's switch for the preference for its own edge host.
+	// Every other reader leaves it false and ignores the control's
+	// localPlacement.
+	EnableLocalPlacement bool
 	// The connect handler's switch for the delay header,
 	// `EnableTransportDelay`. The mover and the placement leave it false and
 	// ignore the control's transportDelay.
@@ -198,6 +209,9 @@ type ConnectMoveControl struct {
 	DrainMoves bool
 	// Platform-hosted clients dial the edge the load model chooses.
 	Placement bool
+	// Platform-hosted processes on an edge host place their clients on that
+	// host first.
+	LocalPlacement bool
 	// Connect handlers accept the delay header on new connections that offer
 	// it.
 	TransportDelay bool
@@ -236,6 +250,7 @@ func NarrowConnectMoveControl(fields map[string]string, ceiling ConnectMoveContr
 		EvacuateHosts:  map[string]bool{},
 		DrainMoves:     ceiling.EnableDrainMoves,
 		Placement:      ceiling.EnablePlacement,
+		LocalPlacement: ceiling.EnableLocalPlacement,
 		TransportDelay: ceiling.EnableTransportDelay,
 	}
 
@@ -279,6 +294,11 @@ func NarrowConnectMoveControl(fields map[string]string, ceiling ConnectMoveContr
 	if value, ok := fields[ConnectMoveControlFieldPlacement]; ok {
 		placement, parsed := parseConnectMoveControlBool(value)
 		control.Placement = ceiling.EnablePlacement && parsed && placement
+	}
+
+	if value, ok := fields[ConnectMoveControlFieldLocalPlacement]; ok {
+		localPlacement, parsed := parseConnectMoveControlBool(value)
+		control.LocalPlacement = ceiling.EnableLocalPlacement && parsed && localPlacement
 	}
 
 	if value, ok := fields[ConnectMoveControlFieldTransportDelay]; ok {

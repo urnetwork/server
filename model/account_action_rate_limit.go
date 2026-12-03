@@ -48,6 +48,13 @@ const (
 	// payment sheet's subscription, budgeted by the network's id
 	// (controller/subscription_stripe_purchase_limit.go)
 	AccountActionStripePurchaseStart = "stripe_purchase_start"
+	// a network's free trial starts, the yearly plan's Checkout session or
+	// payment sheet, budgeted by the network's id; and the free trial starts
+	// and the card purchase starts of one address, budgeted by a keyed hash
+	// of the address (controller/subscription_stripe_purchase_limit.go)
+	AccountActionStripeTrialStart           = "stripe_trial_start"
+	AccountActionStripeTrialStartAddress    = "stripe_trial_start_address"
+	AccountActionStripePurchaseStartAddress = "stripe_purchase_start_address"
 )
 
 const (
@@ -94,6 +101,10 @@ var actionDisplayNames = map[string]string{
 	AccountActionExtenderLatencyReport:           "reporting extender latency",
 	AccountActionExtenderBlockReport:             "reporting a blocked extender",
 	AccountActionStripePurchaseStart:             "starting a card purchase",
+	AccountActionStripeTrialStart:                "starting a free trial",
+	AccountActionStripeTrialStartAddress:         "starting a free trial from your network address",
+	AccountActionStripePurchaseStartAddress:      "starting a card purchase from your network address",
+	AccountActionWalletDisconnectCodeSend:        "sending payout wallet disconnect codes",
 }
 
 // The display name of an action, "this action" for one that has none.

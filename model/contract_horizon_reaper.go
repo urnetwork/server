@@ -78,6 +78,12 @@
 // (contractHorizonSettledPassTime). The cursor also counts the contracts its
 // pass kept, by reason: what waits for the next pass.
 //
+// The pass is read by the control's count of workers, two by default since
+// 2026-11-28 (contract_horizon_reaper_workers.go): each owns a disjoint range
+// of the ids by their last byte and reads that range as the single pass reads
+// every id, with its own position, batch size, kept counts and rescan in the
+// cursor. One worker is the single pass of before.
+//
 // The runtime control, the Redis hash `{contract_horizon}control`, turns the
 // reaper on, off or to a dry run, slows it and shortens its horizon, without a
 // deploy. It never passes the code's bounds, and it is read before every batch:
@@ -94,6 +100,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -255,6 +262,16 @@ type ContractHorizonSettings struct {
 	IdleInterval time.Duration
 	// The task's claim bound.
 	TaskMaxTime time.Duration
+	// Workers of the horizon's pass while the control sets none
+	// (contract_horizon_reaper_workers.go). Each owns a disjoint range of the
+	// contract ids, by their last byte, which every id draws at random, and
+	// reads its own pass of them from its own cursor, with its own batch size
+	// and its own rescan, at its share of the rate. 1 is the single pass the
+	// reaper ran until 2026-11-28. Below 1 counts as 1, and past MaxWorkers as
+	// MaxWorkers.
+	Workers int
+	// The most workers the control can set, at most 256.
+	MaxWorkers int
 }
 
 func DefaultContractHorizonSettings() *ContractHorizonSettings {
@@ -293,12 +310,26 @@ func DefaultContractHorizonSettings() *ContractHorizonSettings {
 		ResumeInterval: 15 * time.Second,
 		IdleInterval:   5 * time.Minute,
 		TaskMaxTime:    30 * time.Minute,
+		// owner, 2026-11-28: "Parallel reaper". One worker deleted about
+		// 1,270 contracts a second against about 1,640 minted. Its batches
+		// keep about a core of edge-2 busy, mostly in the contracts delete's
+		// triggers, with no row two workers share, so two delete about twice
+		// as many.
+		Workers: 2,
+		// about 5,000 contracts a second, the rate ceiling (MaxRowsPerSecond)
+		MaxWorkers: 4,
 	}
 }
 
 // The code's horizon: never below the reaper's floor.
 func (self *ContractHorizonSettings) horizon() time.Duration {
 	return max(self.Horizon, ContractHorizonFloor)
+}
+
+// workers between 1 and the code's most, which is never past one range per
+// value of the ids' last byte.
+func (self *ContractHorizonSettings) boundWorkers(workers int) int {
+	return max(1, min(workers, self.MaxWorkers, contractHorizonRangeValues))
 }
 
 // The control hash. A singleton key on the `{contract_horizon}` slot.
@@ -318,16 +349,22 @@ const contractHorizonControlKey = "{contract_horizon}control"
 //     keeps its own window instead (server.CloseEvidenceRetention, since
 //     2026-11-23);
 //   - the zero-byte pass's `zeroByteMode`, `zeroByteMaxRowsPerSecond` and
-//     `zeroByteHorizonDays` (contract_horizon_zero_byte.go).
+//     `zeroByteHorizonDays` (contract_horizon_zero_byte.go);
+//   - `workers`: the workers of the horizon's pass, from 1 to the code's most
+//     (MaxWorkers). `maxRowsPerSecond` is their total, and `batchSize` bounds
+//     each one's batches. A change applies from the next run: a worker that
+//     reads a new count ends the run, and the next run splits the pass anew
+//     (contract_horizon_reaper_workers.go). 1 is the single pass of before.
 //
 // A field that does not parse narrows as far as it can: mode off, rate zero
 // (which is off), the minimum batch size, the code's horizon, the zero-byte
-// pass off.
+// pass off, one worker.
 const (
 	ContractHorizonControlFieldMode             = "mode"
 	ContractHorizonControlFieldMaxRowsPerSecond = "maxRowsPerSecond"
 	ContractHorizonControlFieldBatchSize        = "batchSize"
 	ContractHorizonControlFieldHorizonDays      = "horizonDays"
+	ContractHorizonControlFieldWorkers          = "workers"
 )
 
 // The effective control: the code settings as the Redis control narrowed them.
@@ -347,6 +384,8 @@ type ContractHorizonControl struct {
 	// How long past its creation and its close a zero-byte contract is kept:
 	// from ContractHorizonZeroByteFloor to Horizon.
 	ZeroByteHorizon time.Duration
+	// Workers of the horizon's pass, at least 1.
+	Workers int
 }
 
 // The control the fields narrow the settings to. Pure: fields is the control
@@ -358,6 +397,15 @@ func NarrowContractHorizonControl(fields map[string]string, settings *ContractHo
 		MaxRowsPerSecond: min(settings.DefaultMaxRowsPerSecond, settings.MaxRowsPerSecond),
 		BatchSize:        max(settings.MinBatchSize, settings.BatchSize),
 		Horizon:          settings.horizon(),
+		Workers:          settings.boundWorkers(settings.Workers),
+	}
+	if value, ok := fields[ContractHorizonControlFieldWorkers]; ok {
+		workers, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			// a value that does not parse is one worker, the narrowest
+			workers = 1
+		}
+		control.Workers = settings.boundWorkers(workers)
 	}
 	if value, ok := fields[ContractHorizonControlFieldMode]; ok {
 		// a value that does not parse is off
@@ -477,6 +525,14 @@ type ContractHorizonCursor struct {
 	// The zero-byte pass's adaptive batch size. Zero starts at the control's
 	// batch size.
 	ZeroByteBatchSize int `json:"zero_byte_batch_size,omitempty"`
+	// The horizon's pass by worker, when more than one reads it: each range of
+	// the ids' last byte with its own position, pass start, batch size and
+	// counts, in range order (contract_horizon_reaper_workers.go). Empty for
+	// one worker, whose pass is the fields above, as before 2026-11-28. With
+	// ranges, the fields above are what a build from before reads: the
+	// earliest range's id and pass start, so it skips nothing; the first
+	// range's batch size; and the sum of the ranges' counts.
+	Ranges []ContractHorizonRange `json:"ranges,omitempty"`
 }
 
 // The cursor of a new pass at the oldest contract, carrying the adaptive
@@ -490,7 +546,8 @@ func newContractHorizonPass(now time.Time, batchSize int) ContractHorizonCursor 
 
 // The cursor of a new pass of the horizon at the oldest contract, keeping the
 // adaptive batch size and the zero-byte pass's position, which never starts
-// over.
+// over. For one worker; each of several starts its own range's pass over
+// (ContractHorizonRange.startPass).
 func (self ContractHorizonCursor) startPass(now time.Time) ContractHorizonCursor {
 	next := newContractHorizonPass(now, self.BatchSize)
 	next.ZeroByteContractId = self.ZeroByteContractId
@@ -500,15 +557,7 @@ func (self ContractHorizonCursor) startPass(now time.Time) ContractHorizonCursor
 
 // Adds the contracts one committed batch kept, by reason.
 func (self *ContractHorizonCursor) addSkipped(protected map[string]int64) {
-	for reason, count := range protected {
-		if count <= 0 {
-			continue
-		}
-		if self.SkippedReasonCounts == nil {
-			self.SkippedReasonCounts = map[string]int64{}
-		}
-		self.SkippedReasonCounts[reason] += count
-	}
+	self.SkippedReasonCounts = addContractHorizonSkippedCounts(self.SkippedReasonCounts, protected)
 }
 
 // Why a run ended.
@@ -525,7 +574,24 @@ const (
 	contractHorizonStopCanceled = "canceled"
 	// a batch failed
 	contractHorizonStopError = "error"
+	// the control set another count of workers, which the next run applies
+	contractHorizonStopWorkers = "workers"
+	// a worker's only: another worker stopped the run, and this one stopped
+	// after its batch in flight committed
+	contractHorizonStopHalted = "halted"
 )
+
+// The run's stop from its workers' stops: the first of these that any worker
+// stopped for. A halted worker stopped for another's reason.
+var contractHorizonStopPrecedence = []string{
+	contractHorizonStopError,
+	contractHorizonStopCanceled,
+	contractHorizonStopControl,
+	contractHorizonStopOff,
+	contractHorizonStopWorkers,
+	contractHorizonStopBudget,
+	contractHorizonStopHorizon,
+}
 
 // Why a contract the pass read was kept.
 const (
@@ -615,6 +681,27 @@ type ContractHorizonReport struct {
 	// The zero-byte pass is on and stopped short of its horizon, so the next
 	// run has its work.
 	ZeroByteBehind bool
+
+	// What each worker of the horizon's pass did, in range order. The counts
+	// above are their sums; CaughtUp holds when every one reached its horizon.
+	Workers []ContractHorizonWorkerReport
+}
+
+// What one worker of a run did on its range of the horizon's pass.
+type ContractHorizonWorkerReport struct {
+	// Its range of the ids' last byte, [Low, High).
+	Low     int
+	High    int
+	Batches int
+	// Contracts of its range it read.
+	Scanned int64
+	// Contracts that passed every check. In on mode, the contracts deleted.
+	Eligible int64
+	// Its range reached the horizon.
+	CaughtUp bool
+	// Why it stopped: a run's stop, or halted when another worker stopped the
+	// run.
+	Stop string
 }
 
 // The run found nothing to do: the reaper is off or its control unreadable.
@@ -671,7 +758,7 @@ var (
 	}, []string{"reason"})
 	contractHorizonPassSkippedGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "urnetwork_contract_horizon_pass_skipped_contracts",
-		Help: "Contracts the contract horizon reaper's current pass committed past and kept, by reason: each waits for the next pass. It restarts with each pass",
+		Help: "Contracts the contract horizon reaper's current pass committed past and kept, by reason, summed over its workers' ranges: each waits for its range's next pass. A range's count restarts with its pass",
 	}, []string{"reason"})
 	contractHorizonBatchDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "urnetwork_contract_horizon_batch_duration_seconds",
@@ -680,11 +767,11 @@ var (
 	}, []string{"mode", "outcome"})
 	contractHorizonBatchSizeGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "urnetwork_contract_horizon_batch_size",
-		Help: "Contracts per batch the contract horizon reaper last used",
+		Help: "Contracts per batch the contract horizon reaper last used, in any worker",
 	})
 	contractHorizonCursorGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "urnetwork_contract_horizon_cursor_timestamp_seconds",
-		Help: "Mint time of the last contract id the contract horizon reaper's pass committed past",
+		Help: "Mint time of the last contract id the contract horizon reaper's pass committed past, the earliest of its workers' ranges",
 	})
 	contractHorizonHorizonGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "urnetwork_contract_horizon_horizon_timestamp_seconds",
@@ -696,11 +783,11 @@ var (
 	})
 	contractHorizonLagGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "urnetwork_contract_horizon_lag_seconds",
-		Help: "How far the contract horizon reaper's pass is behind its horizon; a caught-up pass holds it near the close settle time, since it reads a contract only once its mint time is that far past the horizon, and it restarts with each pass",
+		Help: "How far the contract horizon reaper's pass is behind its horizon, the furthest of its workers' ranges; a caught-up pass holds it near the close settle time, since it reads a contract only once its mint time is that far past the horizon, and it restarts with each pass",
 	})
 	contractHorizonPassStartGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "urnetwork_contract_horizon_pass_start_timestamp_seconds",
-		Help: "When the contract horizon reaper's current pass started",
+		Help: "When the contract horizon reaper's current pass started, the latest start of its workers' ranges, so that a new pass of any range shows",
 	})
 	contractHorizonModeGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "urnetwork_contract_horizon_mode",
@@ -724,14 +811,7 @@ func init() {
 		contractHorizonProtectedCounter.WithLabelValues(reason)
 		contractHorizonPassSkippedGauge.WithLabelValues(reason)
 	}
-	for _, stop := range []string{
-		contractHorizonStopHorizon,
-		contractHorizonStopBudget,
-		contractHorizonStopOff,
-		contractHorizonStopControl,
-		contractHorizonStopCanceled,
-		contractHorizonStopError,
-	} {
+	for _, stop := range contractHorizonStopPrecedence {
 		contractHorizonRunCounter.WithLabelValues(stop)
 	}
 	prometheus.MustRegister(
@@ -753,9 +833,16 @@ func init() {
 	)
 }
 
-// Observes each committed batch, after its commit. Nil in production; tests
-// use it to stop a run at an exact batch boundary.
+// Observes each committed batch of the horizon's pass, after its commit, on
+// the worker's goroutine. Nil in production; tests use it to stop a run of
+// one worker at an exact batch boundary.
 var contractHorizonBatchCommitted func(batch int, last server.Id)
+
+// Observes each committed batch of the horizon's pass with its worker and the
+// contracts it read, after its commit, on the worker's goroutine, so
+// concurrently while several workers run. Nil in production; tests check
+// through it which worker read which contracts.
+var contractHorizonWorkerBatchCommitted func(worker int, batch int, contractIds []server.Id, last server.Id)
 
 // Observes each batch that read contracts, inside its transaction, once its
 // settings are in place and before its checks. Nil in production; tests read
@@ -763,12 +850,17 @@ var contractHorizonBatchCommitted func(batch int, last server.Id)
 var contractHorizonBatchObserved func(ctx context.Context, tx server.PgTx)
 
 // One run: batches of the horizon's pass from cursor toward the horizon of
-// now, and of the zero-byte pass from its own cursor toward the zero-byte
-// horizon (contract_horizon_zero_byte.go), each paced to its own rate, until
-// both reach their horizons, or the budget, the mode or ctx stops it. When
-// both passes are due, the horizon's reads first. next is where the following
-// run resumes, also when err is set: every batch before the failed one
-// committed. A canceled run is not an error; its batch in flight rolled back.
+// now, by the control's count of workers, each on its own range of the ids
+// from its own position (contract_horizon_reaper_workers.go), and of the
+// zero-byte pass from its own cursor toward the zero-byte horizon
+// (contract_horizon_zero_byte.go) on the first worker, each paced to its own
+// rate, until every one reaches its horizon, or the budget, the mode or ctx
+// stops it. When both of the first worker's passes are due, the horizon's
+// reads first. A worker's failed batch, an unreadable control, the mode off
+// and a new count of workers stop every worker after its batch in flight.
+// next is where the following run resumes, also when err is set: every batch
+// before each worker's failed or last one committed. A canceled run is not an
+// error; its batches in flight rolled back.
 func RemoveContractsPastHorizon(
 	ctx context.Context,
 	now time.Time,
@@ -795,22 +887,33 @@ func RemoveContractsPastHorizon(
 		Stop: contractHorizonStopError,
 	}
 	next = cursor
-	// the pass's counts are its own, never the caller's map
+	// the pass's counts and ranges are its own, never the caller's
 	next.SkippedReasonCounts = maps.Clone(cursor.SkippedReasonCounts)
+	next.Ranges = cloneContractHorizonRanges(cursor.Ranges)
 	if next.PassStartTime.IsZero() {
 		next.PassStartTime = now.UTC()
 	}
-	reaper.observePass(next)
+	run := newContractHorizonRun(next.storedRanges(reaper.now))
+	run.observeRanges()
 	// the zero-byte pass is on and has contracts left to read
 	zeroBytePending := false
 	defer func() {
 		report.ZeroByteBehind = zeroBytePending
 		contractHorizonRunCounter.WithLabelValues(report.Stop).Inc()
 		if glog.V(1) {
+			workerStops := make([]string, len(report.Workers))
+			workerScanned := make([]int64, len(report.Workers))
+			for i, worker := range report.Workers {
+				workerStops[i] = worker.Stop
+				workerScanned[i] = worker.Scanned
+			}
 			glog.Infof(
-				"[contract_horizon]run mode=%s stop=%s batches=%d scanned=%d eligible=%d deleted=%v archived=%d protected=%v caught_up=%t horizon_days=%g horizon=%s pass_start=%s pass_skipped=%v zero_byte_mode=%s zero_byte_horizon_days=%g zero_byte_batches=%d zero_byte_scanned=%d zero_byte_eligible=%d zero_byte_deleted=%v zero_byte_archived=%d zero_byte_kept=%v zero_byte_caught_up=%t\n",
+				"[contract_horizon]run mode=%s stop=%s workers=%d worker_stops=%v worker_scanned=%v batches=%d scanned=%d eligible=%d deleted=%v archived=%d protected=%v caught_up=%t horizon_days=%g horizon=%s pass_start=%s pass_skipped=%v zero_byte_mode=%s zero_byte_horizon_days=%g zero_byte_batches=%d zero_byte_scanned=%d zero_byte_eligible=%d zero_byte_deleted=%v zero_byte_archived=%d zero_byte_kept=%v zero_byte_caught_up=%t\n",
 				report.Mode,
 				report.Stop,
+				len(report.Workers),
+				workerStops,
+				workerScanned,
 				report.Batches,
 				report.Scanned,
 				report.Eligible,
@@ -854,189 +957,119 @@ func RemoveContractsPastHorizon(
 		}
 	}
 
-	// A dry run reads ahead of the stored cursor without advancing it; an on
-	// batch always starts at the stored cursor, so switching modes mid-run
-	// skips nothing. The same holds for the zero-byte pass.
-	dryRunPosition := next.ContractId
-	zeroByteDryRunPosition := next.ZeroByteContractId
-	// When each pass may read its next batch, at its own rate, and whether it
-	// reached its horizon in this run: a pass that has stops reading until the
-	// next run.
-	var horizonDue, zeroByteDue time.Time
-	horizonDone, zeroByteDone := false, false
-	for {
-		select {
-		case <-ctx.Done():
-			report.Stop = contractHorizonStopCanceled
-			return
-		default:
-		}
-		if !time.Now().Before(reaper.runEnd) {
-			report.Stop = contractHorizonStopBudget
-			return
-		}
-		control, err := GetContractHorizonControl(ctx, settings)
-		if err != nil {
-			report.Stop = contractHorizonStopControl
-			glog.V(1).Infof("[contract_horizon]control unavailable, stopping: %s\n", err)
-			return
-		}
-		report.Mode = control.Mode
-		contractHorizonModeGauge.Set(float64(control.Mode))
-		reaper.setHorizon(control.Horizon)
-		report.HorizonTime = reaper.horizonTime
-		reaper.observeHorizon(next.ContractId)
-		reaper.setZeroByteHorizon(control.ZeroByteHorizon)
-		report.ZeroByteMode = control.ZeroByteMode
-		report.ZeroByteHorizonTime = reaper.zeroByteHorizonTime
-		reaper.observeZeroByteHorizon(control.ZeroByteMode, next.ZeroByteContractId)
-		if control.Mode == ContractHorizonModeOff {
-			report.Stop = contractHorizonStopOff
-			return
-		}
-		// A run whose clock is before that time, as a fixture's can be, never
-		// starts over: the new pass would begin before it too, and start over
-		// again at every batch.
-		if control.Mode == ContractHorizonModeOn && next.ContractId != (server.Id{}) &&
-			next.PassStartTime.Before(contractHorizonSettledPassTime) && !reaper.now.Before(contractHorizonSettledPassTime) {
-			// it read up to the horizon itself: revisit what it moved past
-			glog.Infof(
-				"[contract_horizon]the pass of %s read up to the horizon, through %s; a new pass starts at the oldest contract\n",
-				next.PassStartTime.Format(time.RFC3339),
-				server.ContractIdTime(next.ContractId).Format(time.RFC3339),
-			)
-			next = next.startPass(now)
-			dryRunPosition = next.ContractId
-			reaper.observePass(next)
-		}
-
-		zeroByte := !zeroByteDone && control.ZeroByteMode != ContractHorizonModeOff && reaper.zeroByteWindowOpen()
-		zeroBytePending = zeroByte && control.ZeroByteMode == ContractHorizonModeOn
-		if horizonDone && !zeroByte {
-			report.Stop = contractHorizonStopHorizon
-			return
-		}
-		// the pass due first; the horizon's on a tie
-		serveZeroByte := zeroByte && (horizonDone || zeroByteDue.Before(horizonDue))
-		due := horizonDue
-		if serveZeroByte {
-			due = zeroByteDue
-		}
-		if wait := time.Until(due); 0 < wait {
-			if !reaper.pace(ctx, wait) {
-				report.Stop = contractHorizonStopCanceled
-				return
-			}
-			// read the control again before the batch
-			continue
-		}
-
-		if serveZeroByte {
-			batchSize := next.ZeroByteBatchSize
-			if batchSize <= 0 || control.BatchSize < batchSize {
-				batchSize = control.BatchSize
-			}
-			start := next.ZeroByteContractId
-			if control.ZeroByteMode == ContractHorizonModeDryRun {
-				start = zeroByteDryRunPosition
-			}
-			batchStart := time.Now()
-			batch, err := reaper.removeZeroByteBatch(ctx, start, batchSize, control.ZeroByteMode)
-			batchDuration := time.Since(batchStart)
-			if err != nil {
-				contractHorizonBatchDuration.WithLabelValues(control.ZeroByteMode.String(), "error").Observe(batchDuration.Seconds())
-				if ctx.Err() != nil {
-					report.Stop = contractHorizonStopCanceled
-					return
-				}
-				report.Stop = contractHorizonStopError
-				returnErr = err
-				return
-			}
-			contractHorizonBatchDuration.WithLabelValues(control.ZeroByteMode.String(), "ok").Observe(batchDuration.Seconds())
-			report.addZeroByte(batch)
-			reaper.observeZeroByte(batch, control.ZeroByteMode)
-
-			if batch.scanned == 0 {
-				zeroByteDone = true
-				zeroBytePending = false
-				report.ZeroByteCaughtUp = true
-				if horizonDone {
-					report.Stop = contractHorizonStopHorizon
-					return
-				}
-				continue
-			}
-			if control.ZeroByteMode == ContractHorizonModeOn {
-				next.ZeroByteContractId = batch.lastId
-				zeroByteDryRunPosition = batch.lastId
-				reaper.observeZeroByteCursor(next.ZeroByteContractId)
-				if contractHorizonZeroByteBatchCommitted != nil {
-					contractHorizonZeroByteBatchCommitted(report.ZeroByteBatches, batch.lastId)
-				}
-			} else {
-				zeroByteDryRunPosition = batch.lastId
-			}
-			next.ZeroByteBatchSize = nextContractHorizonBatchSize(batchSize, batchDuration, control.BatchSize, settings)
-			zeroByteDue = time.Now().Add(contractHorizonPaceDelay(batch.scanned, control.ZeroByteMaxRowsPerSecond, batchDuration))
-			continue
-		}
-
-		batchSize := next.BatchSize
-		if batchSize <= 0 || control.BatchSize < batchSize {
-			batchSize = control.BatchSize
-		}
-		start := next.ContractId
-		if control.Mode == ContractHorizonModeDryRun {
-			start = dryRunPosition
-		}
-		batchStart := time.Now()
-		batch, err := reaper.removeBatch(ctx, start, batchSize, control.Mode)
-		batchDuration := time.Since(batchStart)
-		if err != nil {
-			contractHorizonBatchDuration.WithLabelValues(control.Mode.String(), "error").Observe(batchDuration.Seconds())
-			if ctx.Err() != nil {
-				report.Stop = contractHorizonStopCanceled
-				return
-			}
-			report.Stop = contractHorizonStopError
-			returnErr = err
-			return
-		}
-		contractHorizonBatchDuration.WithLabelValues(control.Mode.String(), "ok").Observe(batchDuration.Seconds())
-		report.add(batch)
-		reaper.observe(batch, control.Mode)
-
-		if batch.scanned == 0 {
-			report.CaughtUp = true
-			horizonDone = true
-			if control.Mode == ContractHorizonModeOn && settings.RescanInterval <= now.Sub(next.PassStartTime) {
-				// revisit what this pass kept, from the next run
-				next = next.startPass(now)
-				reaper.observePass(next)
-			}
-			if !zeroByte {
-				report.Stop = contractHorizonStopHorizon
-				return
-			}
-			continue
-		}
-		if control.Mode == ContractHorizonModeOn {
-			next.ContractId = batch.lastId
-			next.addSkipped(batch.protected)
-			dryRunPosition = batch.lastId
-			reaper.observeCursor(next.ContractId)
-			reaper.observePass(next)
-			if contractHorizonBatchCommitted != nil {
-				contractHorizonBatchCommitted(report.Batches, batch.lastId)
-			}
-		} else {
-			dryRunPosition = batch.lastId
-		}
-		next.BatchSize = nextContractHorizonBatchSize(batchSize, batchDuration, control.BatchSize, settings)
-		contractHorizonBatchSizeGauge.Set(float64(next.BatchSize))
-		horizonDue = time.Now().Add(contractHorizonPaceDelay(batch.scanned, control.MaxRowsPerSecond, batchDuration))
+	// The run's first control read, which each worker's first batch takes as
+	// its own: its count of workers splits the pass for the whole run.
+	select {
+	case <-ctx.Done():
+		report.Stop = contractHorizonStopCanceled
+		return
+	default:
 	}
+	if !time.Now().Before(reaper.runEnd) {
+		report.Stop = contractHorizonStopBudget
+		return
+	}
+	control, err := GetContractHorizonControl(ctx, settings)
+	if err != nil {
+		report.Stop = contractHorizonStopControl
+		glog.V(1).Infof("[contract_horizon]control unavailable, stopping: %s\n", err)
+		return
+	}
+	ranges := next.rangesFor(control.Workers, reaper.now)
+	run = newContractHorizonRun(ranges)
+	run.observeRanges()
+	workers := make([]*contractHorizonWorker, len(ranges))
+	for i, workerRange := range ranges {
+		workers[i] = &contractHorizonWorker{
+			index:   i,
+			workers: len(ranges),
+			// each its own copy, whose horizon follows its own control reads
+			reaper: *reaper,
+			state:  workerRange,
+			run:    run,
+			report: &ContractHorizonReport{
+				Deleted:         map[string]int64{},
+				Protected:       map[string]int64{},
+				ZeroByteKept:    map[string]int64{},
+				ZeroByteDeleted: map[string]int64{},
+			},
+		}
+	}
+	// the first worker also reads the zero-byte pass, whose position is the
+	// cursor's own
+	workers[0].zeroByteCursor = &next
+
+	var waitGroup sync.WaitGroup
+	defer func() {
+		// no worker outlives its run, also when the first one panics
+		run.stop()
+		waitGroup.Wait()
+	}()
+	for _, worker := range workers[1:] {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			worker.reapRecovered(ctx, control)
+		}()
+	}
+	workers[0].reap(ctx, control)
+	waitGroup.Wait()
+
+	workerRanges := make([]ContractHorizonRange, len(workers))
+	stops := map[string]bool{}
+	report.Workers = make([]ContractHorizonWorkerReport, len(workers))
+	report.CaughtUp = true
+	for i, worker := range workers {
+		workerRanges[i] = worker.state
+		stops[worker.stop] = true
+		if worker.err != nil && returnErr == nil {
+			returnErr = worker.err
+		}
+		report.Batches += worker.report.Batches
+		report.Scanned += worker.report.Scanned
+		report.Eligible += worker.report.Eligible
+		report.Archived += worker.report.Archived
+		for table, count := range worker.report.Deleted {
+			report.Deleted[table] += count
+		}
+		for reason, count := range worker.report.Protected {
+			report.Protected[reason] += count
+		}
+		report.CaughtUp = report.CaughtUp && worker.report.CaughtUp
+		report.Workers[i] = ContractHorizonWorkerReport{
+			Low:      worker.state.Low,
+			High:     worker.state.High,
+			Batches:  worker.report.Batches,
+			Scanned:  worker.report.Scanned,
+			Eligible: worker.report.Eligible,
+			CaughtUp: worker.report.CaughtUp,
+			Stop:     worker.stop,
+		}
+	}
+	// the first worker's control reads and its zero-byte pass
+	first := workers[0].report
+	report.Mode = first.Mode
+	report.HorizonTime = first.HorizonTime
+	report.ZeroByteMode = first.ZeroByteMode
+	report.ZeroByteHorizonTime = first.ZeroByteHorizonTime
+	report.ZeroByteBatches = first.ZeroByteBatches
+	report.ZeroByteScanned = first.ZeroByteScanned
+	report.ZeroByteEligible = first.ZeroByteEligible
+	report.ZeroByteKept = first.ZeroByteKept
+	report.ZeroByteDeleted = first.ZeroByteDeleted
+	report.ZeroByteArchived = first.ZeroByteArchived
+	report.ZeroByteCaughtUp = first.ZeroByteCaughtUp
+	zeroBytePending = workers[0].zeroBytePending
+	reaper.horizon = workers[0].reaper.horizon
+	reaper.zeroByteHorizon = workers[0].reaper.zeroByteHorizon
+	for _, stop := range contractHorizonStopPrecedence {
+		if stops[stop] {
+			report.Stop = stop
+			break
+		}
+	}
+	next = next.withRanges(workerRanges)
+	return
 }
 
 // The size of the batch after one of size that took duration: halved when it
@@ -1089,8 +1122,9 @@ type contractHorizonReaper struct {
 	runEnd               time.Time
 }
 
-// Waits delay, or until the run budget ends. False when ctx ended first.
-func (self *contractHorizonReaper) pace(ctx context.Context, delay time.Duration) bool {
+// Waits delay, or until the run budget ends or halt closes. False when ctx
+// ended first.
+func (self *contractHorizonReaper) pace(ctx context.Context, delay time.Duration, halt <-chan struct{}) bool {
 	delay = min(delay, time.Until(self.runEnd))
 	if delay <= 0 {
 		return true
@@ -1100,6 +1134,8 @@ func (self *contractHorizonReaper) pace(ctx context.Context, delay time.Duration
 	select {
 	case <-ctx.Done():
 		return false
+	case <-halt:
+		return true
 	case <-timer.C:
 		return true
 	}
@@ -1125,35 +1161,16 @@ func (self *contractHorizonReaper) setHorizon(horizon time.Duration) {
 	self.windowId = server.ContractIdFloor(self.horizonTime.Add(-max(0, self.settings.CloseSettleTime)))
 }
 
-// Publishes the pass's start and the contracts it kept, by reason.
-func (self *contractHorizonReaper) observePass(cursor ContractHorizonCursor) {
-	contractHorizonPassStartGauge.Set(float64(cursor.PassStartTime.Unix()))
-	for _, reason := range contractHorizonProtectedReasons {
-		contractHorizonPassSkippedGauge.WithLabelValues(reason).Set(float64(cursor.SkippedReasonCounts[reason]))
-	}
-}
-
-// Publishes the horizon a control read set, and the stored cursor's lag
-// behind it.
-func (self *contractHorizonReaper) observeHorizon(cursor server.Id) {
-	contractHorizonHorizonGauge.Set(float64(self.horizonTime.Unix()))
-	contractHorizonHorizonSecondsGauge.Set(self.horizon.Seconds())
-	if cursor != (server.Id{}) {
-		self.observeCursor(cursor)
-	}
-}
-
-func (self *contractHorizonReaper) observeCursor(contractId server.Id) {
-	cursorTime := server.ContractIdTime(contractId)
-	contractHorizonCursorGauge.Set(float64(cursorTime.Unix()))
-	contractHorizonLagGauge.Set(max(0, self.horizonTime.Sub(cursorTime).Seconds()))
-}
-
 // One batch's reads and deletes.
 type contractHorizonBatch struct {
-	// contracts read
-	scanned int64
-	// the last contract id read
+	// ids the window read, of every range: none once the range's pass reached
+	// the horizon
+	windowed int64
+	// contracts of the worker's range read
+	scanned     int64
+	contractIds []server.Id
+	// where the range's pass moved past: its last contract read, or the
+	// window's last id when the window held less than a batch of the range
 	lastId server.Id
 	// contracts that passed every check, deleted in on mode
 	eligibleIds []server.Id
@@ -1162,10 +1179,13 @@ type contractHorizonBatch struct {
 	archived    int64
 }
 
-// The next batchSize contract ids after start and below the window, in id
-// order: an index-only range of the primary key, which reads the heap only for
-// pages vacuum has not marked all-visible. $1 start, $2 the window id (the
-// horizon less CloseSettleTime), $3 the batch size.
+// The next contract ids after start and below the window, in id order, at
+// most a limit: an index-only range of the primary key, which reads the heap
+// only for pages vacuum has not marked all-visible. One worker's batch reads
+// a batch size of them; one of several reads a window of its share's size
+// (ContractHorizonRange.windowSize) and takes the ids of its range, so every
+// worker runs the single pass's statement and plan. $1 start, $2 the window
+// id (the horizon less CloseSettleTime), $3 the limit.
 const contractHorizonWindowSql = `
 	SELECT ARRAY(
 		SELECT contract_id
@@ -1344,10 +1364,12 @@ const contractHorizonDeleteContractsSql = `
 
 var errContractHorizonDeleteChanged = errors.New("contract horizon reaper deleted a different number of contracts than it locked")
 
-// One batch transaction. In dry run mode it reads only, in a read only
+// One batch transaction of a worker's range, at most batchSize of its
+// contracts after start. In dry run mode it reads only, in a read only
 // transaction, and takes no lock.
 func (self *contractHorizonReaper) removeBatch(
 	ctx context.Context,
+	workerRange ContractHorizonRange,
 	start server.Id,
 	batchSize int,
 	mode ContractHorizonMode,
@@ -1376,12 +1398,17 @@ func (self *contractHorizonReaper) removeBatch(
 			server.RaisePgResult(tx.Exec(ctx, `SET LOCAL plan_cache_mode = force_custom_plan`))
 
 			var windowIds []server.Id
-			server.Raise(tx.QueryRow(ctx, contractHorizonWindowSql, start, self.windowId, batchSize).Scan(&windowIds))
-			batch.scanned = int64(len(windowIds))
-			if batch.scanned == 0 {
+			server.Raise(tx.QueryRow(ctx, contractHorizonWindowSql, start, self.windowId, workerRange.windowSize(batchSize)).Scan(&windowIds))
+			batch.windowed = int64(len(windowIds))
+			if batch.windowed == 0 {
 				return
 			}
-			batch.lastId = windowIds[len(windowIds)-1]
+			batch.contractIds, batch.lastId = workerRange.take(windowIds, batchSize)
+			batch.scanned = int64(len(batch.contractIds))
+			if batch.scanned == 0 {
+				// only other ranges' ids: the range moves past them
+				return
+			}
 			for _, setting := range contractHorizonBitmapSettings {
 				server.RaisePgResult(tx.Exec(ctx, setting))
 			}
@@ -1395,7 +1422,7 @@ func (self *contractHorizonReaper) removeBatch(
 			}
 			var openCount, unresolvedCount, recentCloseCount, candidateCount int64
 			var heldIds []server.Id
-			server.Raise(tx.QueryRow(ctx, scanSql, windowIds, self.horizonTime).Scan(
+			server.Raise(tx.QueryRow(ctx, scanSql, batch.contractIds, self.horizonTime).Scan(
 				&openCount,
 				&unresolvedCount,
 				&recentCloseCount,

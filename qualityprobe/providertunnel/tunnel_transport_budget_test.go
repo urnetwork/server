@@ -34,7 +34,7 @@ func captureProbeTransportSettings(t *testing.T, configs []Config) []*connect.Ap
 		newApiMultiClientGenerator, createTun = originalGenerator, originalTun
 	}()
 	stopBeforeTun := errors.New("synthetic stop before tun construction")
-	createTun = func(context.Context, *connect.DnsResolverSettings) (*connect.Tun, error) {
+	createTun = func(context.Context, *connect.DnsResolverSettings, providerDohResultCallback) (*connect.Tun, error) {
 		return nil, stopBeforeTun
 	}
 	type captureIndex struct{}

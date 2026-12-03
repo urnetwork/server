@@ -38,6 +38,10 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "accounts deleted before their record, backfilled", sql: DeletedNetworkBackfillSql, version: DeletedNetworkBackfillMigrationVersion},
 		{name: "price tier evidence on the purchase intents", sql: priceTierEvidenceSchemaSql, version: PriceTierEvidenceSchemaMigrationVersion},
 		{name: "referral terms", sql: networkReferralTermsSchemaSql, version: NetworkReferralTermsSchemaMigrationVersion},
+		{name: "residential lock egress class columns", sql: proxyResidentialLockEgressClassColumnsSql, version: func() int { return ProxyResidentialLockMigrationVersion().EgressClassColumns }},
+		{name: "residential lock unique-exit class column", sql: proxyResidentialLockUniqueExitClassColumnSql, version: func() int { return ProxyResidentialLockMigrationVersion().UniqueExitClassColumn }},
+		{name: "where a sign-up came from", sql: networkAcquisitionSchemaSql, version: NetworkAcquisitionMigrationVersion},
+		{name: "the email answer a feedback carries", sql: accountFeedbackEmailReasonSchemaSql, version: AccountFeedbackEmailReasonSchemaVersion},
 		{name: "Pro (Founder) table", sql: networkFounderSchemaSql, version: NetworkFounderSchemaMigrationVersion},
 		{name: "Pro (Founder) cutoff", sql: NetworkFounderCutoffSql, version: NetworkFounderCutoffMigrationVersion},
 	} {

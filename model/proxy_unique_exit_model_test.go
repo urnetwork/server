@@ -226,7 +226,7 @@ func testExitProviders(ctx context.Context, addresses []string, stableProbes int
 // testExitSource answers draws from the providers in their order, as
 // find-providers2 answers from its rank, honoring the exclusions.
 func testExitSource(providers func() []*testExitProvider) UniqueExitCandidateSource {
-	return func(clientSession *session.ClientSession, specs []*ProviderSpec, excludeClientIds []server.Id, count int) ([]*FindProvidersProvider, error) {
+	return func(clientSession *session.ClientSession, specs []*ProviderSpec, excludeClientIds []server.Id, count int, exitClass string) ([]*FindProvidersProvider, error) {
 		excluded := map[server.Id]bool{}
 		for _, clientId := range excludeClientIds {
 			excluded[clientId] = true
@@ -410,7 +410,7 @@ func TestUniqueExitProxiesNeverShareAnExitWhereIndependentDrawsDo(t *testing.T) 
 		source := getUniqueExitCandidateSource()
 		independentKeys := [][]byte{}
 		for range 4 {
-			drawn, err := source(userSession, []*ProviderSpec{{BestAvailable: true}}, nil, 1)
+			drawn, err := source(userSession, []*ProviderSpec{{BestAvailable: true}}, nil, 1, "")
 			connect.AssertEqual(t, err, nil)
 			for _, provider := range providers {
 				if provider.clientId == drawn[0].ClientId {
@@ -770,14 +770,14 @@ func (self *testSweepClock) install(providers func() []*testExitProvider) func()
 		defer self.mutex.Unlock()
 		return self.now
 	})
-	restoreSource := Testing_SetUniqueExitCandidateSource(func(clientSession *session.ClientSession, specs []*ProviderSpec, excludeClientIds []server.Id, count int) ([]*FindProvidersProvider, error) {
+	restoreSource := Testing_SetUniqueExitCandidateSource(func(clientSession *session.ClientSession, specs []*ProviderSpec, excludeClientIds []server.Id, count int, exitClass string) ([]*FindProvidersProvider, error) {
 		func() {
 			self.mutex.Lock()
 			defer self.mutex.Unlock()
 			self.now = self.now.Add(self.drawCost)
 			self.draws += 1
 		}()
-		return source(clientSession, specs, excludeClientIds, count)
+		return source(clientSession, specs, excludeClientIds, count, exitClass)
 	})
 	return func() {
 		restoreSource()
@@ -1198,11 +1198,11 @@ func TestRotateProxyExitRefusesAProxyRemovedDuringTheRotate(t *testing.T) {
 		// the proxy is removed there
 		source := testExitSource(func() []*testExitProvider { return providers })
 		var once sync.Once
-		defer Testing_SetUniqueExitCandidateSource(func(clientSession *session.ClientSession, specs []*ProviderSpec, excludeClientIds []server.Id, count int) ([]*FindProvidersProvider, error) {
+		defer Testing_SetUniqueExitCandidateSource(func(clientSession *session.ClientSession, specs []*ProviderSpec, excludeClientIds []server.Id, count int, exitClass string) ([]*FindProvidersProvider, error) {
 			once.Do(func() {
 				testRemoveClient(t, userSession, proxyClientId)
 			})
-			return source(clientSession, specs, excludeClientIds, count)
+			return source(clientSession, specs, excludeClientIds, count, exitClass)
 		})()
 
 		rotated := testRotateExit(t, userSession, proxyClientId)

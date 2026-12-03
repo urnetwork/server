@@ -1529,6 +1529,48 @@ func upsertStEventsInTx(ctx context.Context, tx server.PgTx, key string, events 
 	}
 }
 
+// GetStEventsOfKind returns the mirrored events of one kind from minBlock on,
+// ordered, by the (deployment_key, kind, block_number, log_index) index.
+func GetStEventsOfKind(ctx context.Context, deploymentKey StDeploymentKey, kind string, minBlock uint64) []*StChainEvent {
+	key := requireStDeploymentKey(deploymentKey)
+	events := []*StChainEvent{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT
+					block_number,
+					block_hash,
+					log_index,
+					tx_hash,
+					data_json
+				FROM st_event
+				WHERE deployment_key = $1 AND kind = $2 AND $3 <= block_number
+				ORDER BY block_number ASC, log_index ASC
+			`,
+			key,
+			kind,
+			int64(minBlock),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				event := &StChainEvent{Kind: kind}
+				var blockNumber int64
+				server.Raise(result.Scan(
+					&blockNumber,
+					&event.BlockHash,
+					&event.LogIndex,
+					&event.TxHash,
+					&event.DataJson,
+				))
+				event.BlockNumber = uint64(blockNumber)
+				events = append(events, event)
+			}
+		})
+	})
+	return events
+}
+
 // GetStEvents returns mirrored events in [minBlock, maxBlock], ordered.
 func GetStEvents(ctx context.Context, deploymentKey StDeploymentKey, minBlock uint64, maxBlock uint64) []*StChainEvent {
 	key := requireStDeploymentKey(deploymentKey)

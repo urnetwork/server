@@ -71,26 +71,25 @@ func TestExtenderProbeWebRtcConcurrencySizing(t *testing.T) {
 }
 
 // The activation and the uptime probe agree on the cap: at the activation's
-// cap (controller ExtenderActivateSettings.MaxWebRtcOnlyExtenders), with one
-// address on each family, the most an extender holds, the webrtc pool fits a
-// pass whose every probe waits out its budget within its pass time, inside
-// the cadence and the pass's probe window, without reaching past its bound.
-// A cap raised past what the pool's bound fits fails here.
+// cap (controller ExtenderActivateSettings.MaxWebRtcOnlyAddresses), which
+// counts the addresses this pool probes, the webrtc pool fits a pass whose
+// every probe waits out its budget within its pass time, inside the cadence
+// and the pass's probe window, without reaching past its bound. A cap raised
+// past what the pool's bound fits fails here.
 func TestExtenderProbeWebRtcPoolCoversTheActivationCap(t *testing.T) {
 	settings := DefaultExtenderProbeSettings()
-	maxWebRtcOnlyExtenders := controller.DefaultExtenderActivateSettings().MaxWebRtcOnlyExtenders
-	addressCount := 2 * maxWebRtcOnlyExtenders
+	addressCount := controller.DefaultExtenderActivateSettings().MaxWebRtcOnlyAddresses
 	concurrency := settings.webRtcConcurrency(addressCount, ExtenderProbeAddressTimeout)
 	worstCase := extenderProbeWorstCaseDuration(addressCount, concurrency, ExtenderProbeAddressTimeout)
 	if settings.WebRtcPassTimeout < worstCase || settings.MaxWebRtcConcurrency < concurrency {
-		t.Fatalf("at the cap of %d extenders, %d addresses on %d workers take %s at worst, past the pass time %s",
-			maxWebRtcOnlyExtenders, addressCount, concurrency, worstCase, settings.WebRtcPassTimeout)
+		t.Fatalf("at the cap of %d addresses, %d workers take %s at worst, past the pass time %s",
+			addressCount, concurrency, worstCase, settings.WebRtcPassTimeout)
 	}
 	if ExtenderProbeTimeout <= settings.WebRtcPassTimeout || ExtenderProbeMaxTime-ExtenderProbeRecordReserve < settings.WebRtcPassTimeout {
 		t.Fatalf("the webrtc pass time %s is not inside the cadence %s and the probe window %s",
 			settings.WebRtcPassTimeout, ExtenderProbeTimeout, ExtenderProbeMaxTime-ExtenderProbeRecordReserve)
 	}
-	connect.AssertEqual(t, maxWebRtcOnlyExtenders, 2000)
+	connect.AssertEqual(t, addressCount, 4000)
 	connect.AssertEqual(t, concurrency, 250)
 }
 

@@ -96,6 +96,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"sync"
@@ -192,8 +193,16 @@ type ProviderUsageArchiveExportSettings struct {
 	MaxWeeksPerPass     int
 	// bounds the control read
 	ControlTimeout time.Duration
-	// bounds the digest a precondition computes over a leaf
-	DigestTimeout time.Duration
+	// The digest a precondition computes over a leaf reads it in batches of
+	// DigestBatchRows rows in contract_id order, each in a REPEATABLE READ
+	// transaction of its own that PostgreSQL ends past DigestBatchTimeout, so
+	// no snapshot of the digest outlives a batch: one statement over the week
+	// of 2026-10-26 (525M rows) would hold Main's vacuum horizon for about 25
+	// minutes. A pass reads batches for DigestTimeout at most, and the next
+	// pass in the same process continues the read (providerUsageArchiveDigests).
+	DigestTimeout      time.Duration
+	DigestBatchRows    int
+	DigestBatchTimeout time.Duration
 }
 
 func DefaultProviderUsageArchiveExportSettings() *ProviderUsageArchiveExportSettings {
@@ -202,6 +211,8 @@ func DefaultProviderUsageArchiveExportSettings() *ProviderUsageArchiveExportSett
 		MaxWeeksPerPass:     4,
 		ControlTimeout:      2 * time.Second,
 		DigestTimeout:       20 * time.Minute,
+		DigestBatchRows:     2_000_000,
+		DigestBatchTimeout:  4 * time.Minute,
 	}
 }
 
@@ -669,10 +680,21 @@ func providerUsageArchiveWeekBlocker(ctx context.Context, conn PgQuerier, r Part
 			return fmt.Sprintf("the export brake's %d weeks this pass are used", control.MaxWeeksPerPass)
 		}
 		if _, verified := providerUsageArchiveDigestVerified.Load(verifiedKey); !verified {
-			rows, digest, err := providerUsageArchiveLeafDigest(ctx, conn, leaf)
+			// a digest a pass left unfinished continues where it stopped
+			value, _ := providerUsageArchiveDigests.LoadOrStore(verifiedKey, newProviderUsageArchiveLeafDigest(leaf, ContractIdFloor(r.Lower).String(), ContractIdFloor(r.Upper).String()))
+			read := value.(*providerUsageArchiveLeafDigestRead)
+			settings := DefaultProviderUsageArchiveExportSettings()
+			passEnd := time.Now().Add(settings.DigestTimeout)
+			done, err := read.advance(ctx, conn, settings, func() bool { return !time.Now().Before(passEnd) })
 			if err != nil {
+				providerUsageArchiveDigests.Delete(verifiedKey)
 				return fmt.Sprintf("the week's digest: %s", err)
 			}
+			if !done {
+				return fmt.Sprintf("the week's digest has read %d rows in %d batches, up to %s; the next pass reads on", read.rows, read.batches, read.from)
+			}
+			providerUsageArchiveDigests.Delete(verifiedKey)
+			rows, digest := read.rows, read.digest.String()
 			if rows != figures.rows || digest != figures.exportDigest {
 				return fmt.Sprintf("the week's %d rows have digest %s, not export %s's %s", rows, digest, figures.exportFile, figures.exportDigest)
 			}
@@ -706,31 +728,111 @@ func providerUsageArchiveWeekBlocker(ctx context.Context, conn PgQuerier, r Part
 // id, row count and digest.
 var providerUsageArchiveDigestVerified sync.Map
 
-// The leaf's rows and row digest, read in a transaction of their own on the
-// connection, printed under the export's session settings.
-func providerUsageArchiveLeafDigest(ctx context.Context, conn PgQuerier, leaf string) (rows int64, digest string, returnErr error) {
+// The digests a pass left unfinished, by the same key, to continue in the
+// next pass of this process.
+var providerUsageArchiveDigests sync.Map
+
+// A leaf's rows and row digest, read in batches of rows in contract_id order,
+// each in a REPEATABLE READ READ ONLY transaction of its own: the batches'
+// counts and digests summed. The archive only grows, so the sum is the
+// leaf's digest when its count equals the leaf's count, which the drop's
+// transaction reads again after the detach; a row archived into a batch
+// already read leaves the sum short of the count, and the week stays.
+type providerUsageArchiveLeafDigestRead struct {
+	mutex   sync.Mutex
+	leaf    string
+	upper   string
+	from    string
+	done    bool
+	batches int64
+	rows    int64
+	digest  big.Int
+}
+
+func newProviderUsageArchiveLeafDigest(leaf string, lower string, upper string) *providerUsageArchiveLeafDigestRead {
+	return &providerUsageArchiveLeafDigestRead{leaf: leaf, upper: upper, from: lower}
+}
+
+// Reads the next batches, at least one, until the leaf is read or stop says
+// so between batches; reports whether the leaf is read.
+func (self *providerUsageArchiveLeafDigestRead) advance(ctx context.Context, conn PgQuerier, settings *ProviderUsageArchiveExportSettings, stop func() bool) (bool, error) {
 	pooled, ok := conn.(PgConn)
 	if !ok {
-		return 0, "", errors.New("the digest needs a maintenance connection")
+		return false, errors.New("the digest needs a maintenance connection")
 	}
-	settings := DefaultProviderUsageArchiveExportSettings()
-	tx, err := pooled.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	quoted := "public." + quoteIdentifier(self.leaf)
+	for read := 0; !self.done; read++ {
+		if 0 < read && stop() {
+			return false, nil
+		}
+		if err := self.batch(ctx, pooled, quoted, settings); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (self *providerUsageArchiveLeafDigestRead) batch(ctx context.Context, conn PgConn, quoted string, settings *ProviderUsageArchiveExportSettings) error {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return 0, "", err
+		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	for _, statement := range append(usagearchive.SessionSettingsSql(),
-		fmt.Sprintf(`SET LOCAL statement_timeout = %d`, settings.DigestTimeout.Milliseconds()),
-		liftTransactionTimeoutInTxSql,
+		fmt.Sprintf(`SET LOCAL statement_timeout = %d`, settings.DigestBatchTimeout.Milliseconds()),
+		transactionTimeoutInTxSql(settings.DigestBatchTimeout+time.Minute),
+		`SET LOCAL jit = off`,
 	) {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			return 0, "", err
+			return err
 		}
 	}
-	if err := tx.QueryRow(ctx, usagearchive.DigestSql("public."+quoteIdentifier(leaf))).Scan(&rows, &digest); err != nil {
+	to := self.upper
+	last := false
+	var next string
+	err = tx.QueryRow(ctx, usagearchive.BatchNextSql(quoted, self.from), settings.DigestBatchRows).Scan(&next)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		last = true
+	case err != nil:
+		return err
+	default:
+		if _, err := ParseId(next); err != nil || next <= self.from || self.upper < next {
+			return fmt.Errorf("the batch from %s ends at %q, outside the week", self.from, next)
+		}
+		to = next
+	}
+	var rows int64
+	var digest string
+	if err := tx.QueryRow(ctx, usagearchive.DigestRangeSql(quoted, self.from, to)).Scan(&rows, &digest); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	value, ok := new(big.Int).SetString(digest, 10)
+	if !ok {
+		return fmt.Errorf("the batch from %s has digest %q, not an integer", self.from, digest)
+	}
+	self.digest.Add(&self.digest, value)
+	self.rows += rows
+	self.batches++
+	self.from = to
+	self.done = last
+	return nil
+}
+
+// The leaf's rows and row digest, read to the end in batches
+// (providerUsageArchiveLeafDigestRead), printed under the export's session
+// settings.
+func providerUsageArchiveLeafDigest(ctx context.Context, conn PgQuerier, leaf string, lower string, upper string) (rows int64, digest string, returnErr error) {
+	read := newProviderUsageArchiveLeafDigest(leaf, lower, upper)
+	if _, err := read.advance(ctx, conn, DefaultProviderUsageArchiveExportSettings(), func() bool { return false }); err != nil {
 		return 0, "", err
 	}
-	return rows, digest, nil
+	return read.rows, read.digest.String(), nil
 }
 
 // The fence's branch for a week before its 52 weeks, in the drop transaction

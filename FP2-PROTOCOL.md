@@ -1000,6 +1000,22 @@ today's default (model/egress_index.go:208).
   demerits, as `BackfillTierOffset` does for borrowing.
 - Connect does not bound tiers.
 
+**Best available's US fill** (owner decision 2026-11-28,
+`model/network_client_location_best_available.go`), in both modes. A
+best-available spec reads the caller's own country as its first level, which
+answers only the requested protocol's natives and borrowed natives; the
+country's Online band and overflow wait. When that level answers fewer than
+`count`, a US level fills the rest with every band, its providers at
+2 × `BackfillTierOffset` more:
+- the caller's country ends at the borrowed band, 14, so 21 with demerits,
+  and the fill starts at 22;
+- the fill's main pool ends at its Online band, 22 + 22 = 44, so 51 with
+  demerits, and its overflow starts at 22 + 33 = 55.
+
+Every main-pool entry still ranks ahead of every overflow entry. A caller in
+the US, one without a country, and one in a country whose quality probe turns
+UDP probes off (cn, ir, ru, tm) read the US alone, at today's tiers.
+
 ## 7. Connect
 
 ### 7.1 Capability of a window client

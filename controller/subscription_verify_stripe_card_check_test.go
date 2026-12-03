@@ -87,14 +87,14 @@ func TestVerifyStripeCardRefusal(t *testing.T) {
 	env.setProCheckout("cs_test_refused", networkId, "complete", "in_checkout")
 	env.setInvoice("in_checkout", networkId, "paid", 0, "")
 	stripeVerifyCreditInvoiceFunc = func(invoice *StripeEventInvoiceObject, clientSession *session.ClientSession) (*OnboardingError, error) {
-		return stripeCardCheckRefusalError(), nil
+		return stripeCardCheckRefusalError(stripeCardCheckCvcFailed), nil
 	}
 	result, err = VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SessionId: "cs_test_refused"}, clientSession)
 	requireVerifyCardRefusal(t, "refused checkout", result, err)
 	// a step of the refusal left to retry (a cancel Stripe did not take) is
 	// still the refusal for the buyer
 	stripeVerifyCreditInvoiceFunc = func(invoice *StripeEventInvoiceObject, clientSession *session.ClientSession) (*OnboardingError, error) {
-		return stripeCardCheckRefusalError(), errors.New("synthetic cancel failure")
+		return stripeCardCheckRefusalError(stripeCardCheckCvcFailed), errors.New("synthetic cancel failure")
 	}
 	result, err = VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SessionId: "cs_test_refused"}, clientSession)
 	requireVerifyCardRefusal(t, "refused checkout, a step to retry", result, err)
@@ -111,5 +111,72 @@ func TestVerifyStripeCardRefusal(t *testing.T) {
 	}
 	if data, _ := json.Marshal(verifyStatusResult(VerifyPurchaseStatusPending)); string(data) != `{"status":"pending"}` {
 		t.Fatalf("a plain answer = %s", data)
+	}
+}
+
+// A trial refused because its card's bank declined the authorization
+// (subscription_stripe_card_authorization.go): the report answers
+// card_declined, whichever path refused it, and the exact JSON the apps read.
+func TestVerifyStripeCardDeclinedRefusal(t *testing.T) {
+	env := newStripeVerifyTestEnv(t)
+	networkId := server.NewId()
+	clientSession := stripeVerifyTestSession(networkId)
+	stamp := func(subscriptionId string) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		env.subscriptions[subscriptionId]["metadata"].(map[string]any)["card_check"] = "declined"
+	}
+	requireDeclined := func(name string, result *VerifyStorePurchaseResult, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: err = %v, want the decline", name, err)
+		}
+		if result == nil || result.Status != VerifyPurchaseStatusInvalid || result.Error == nil ||
+			result.Error.Code != PurchaseErrorCodeCardDeclined || result.Error.Message != purchaseCardDeclinedMessage {
+			t.Fatalf("%s: result = %+v, want invalid with card_declined", name, result)
+		}
+	}
+
+	// a webhook refused the sheet's card first, and no card since
+	env.setPaymentSheetSubscription("sub_declined", networkId, "trialing", "pending", "", "in_declined")
+	env.setInvoice("in_declined", networkId, "paid", 0, "")
+	stamp("sub_declined")
+	result, err := VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SubscriptionId: "sub_declined"}, clientSession)
+	requireDeclined("stamped sheet", result, err)
+
+	// the sheet was replaced since
+	env.setPaymentSheetSubscription("sub_declined_replaced", networkId, "canceled", "pending", "", "in_declined_replaced")
+	stamp("sub_declined_replaced")
+	result, err = VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SubscriptionId: "sub_declined_replaced"}, clientSession)
+	requireDeclined("replaced sheet", result, err)
+
+	// the report's own finalization refuses it
+	env.setPaymentSheetSubscription("sub_declined_fresh", networkId, "trialing", "pending", "pm_declined", "in_declined_fresh")
+	env.setInvoice("in_declined_fresh", networkId, "paid", 0, "")
+	stripeVerifyFinalizeCustomerFunc = func(clientSession *session.ClientSession, customerId string, countryCode string) *stripeFinalizeResult {
+		return &stripeFinalizeResult{
+			Refused:        map[string]bool{"sub_declined_fresh": true},
+			RefusalReasons: map[string]string{"sub_declined_fresh": stripeCardCheckDeclined},
+		}
+	}
+	result, err = VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SubscriptionId: "sub_declined_fresh"}, clientSession)
+	requireDeclined("refused by the report", result, err)
+
+	// checkout: the invoice.paid handler refuses it
+	env.setProCheckout("cs_test_declined", networkId, "complete", "in_checkout_declined")
+	env.setInvoice("in_checkout_declined", networkId, "paid", 0, "")
+	stripeVerifyCreditInvoiceFunc = func(invoice *StripeEventInvoiceObject, clientSession *session.ClientSession) (*OnboardingError, error) {
+		return stripeCardCheckRefusalError(stripeCardCheckDeclined), nil
+	}
+	result, err = VerifyStripeCheckout(&VerifyStripeCheckoutArgs{SessionId: "cs_test_declined"}, clientSession)
+	requireDeclined("refused checkout", result, err)
+
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"status":"invalid","error":{"code":"card_declined","message":"Your card was declined when we checked it with your bank, so the free trial didn't start. Try another card."}}`
+	if string(data) != want {
+		t.Fatalf("decline json = %s\nwant %s", data, want)
 	}
 }

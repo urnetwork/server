@@ -50,8 +50,39 @@ func MarshalCompetitionWorkerFailureReport(err error) ([]byte, error) {
 // An optional owned collector adds only this invocation's selected fence owner.
 // The original formatter and all error identity/decision paths remain unchanged.
 func MarshalCompetitionWorkerFailureReportObserved(err error, observation *CompetitionWorkerFailureObservation) ([]byte, error) {
+	report, reportErr := competitionWorkerFailureReportObserved(err, observation)
+	if reportErr != nil {
+		return nil, reportErr
+	}
+	return json.Marshal(report)
+}
+
+// MarshalCompetitionWorkerFailureReportLinesObserved preserves the existing
+// strict supervisor decoder: emit its known shape first, then the richer
+// document. The supervisor scans stderr backward for the last valid report.
+func MarshalCompetitionWorkerFailureReportLinesObserved(err error, observation *CompetitionWorkerFailureObservation) ([][]byte, error) {
+	report, reportErr := competitionWorkerFailureReportObserved(err, observation)
+	if reportErr != nil {
+		return nil, reportErr
+	}
+	content, marshalErr := json.Marshal(report)
+	if marshalErr != nil {
+		return nil, marshalErr
+	}
+	if report.WorkerFenceOwner == nil || len(report.WorkerFenceOwner.StoreAttempts) == 0 {
+		return [][]byte{content}, nil
+	}
+	report.WorkerFenceOwner.StoreAttempts = nil
+	legacy, marshalErr := json.Marshal(report)
+	if marshalErr != nil {
+		return nil, marshalErr
+	}
+	return [][]byte{legacy, content}, nil
+}
+
+func competitionWorkerFailureReportObserved(err error, observation *CompetitionWorkerFailureObservation) (CompetitionWorkerFailureReport, error) {
 	if err == nil {
-		return nil, errors.New("worker failure report requires an error")
+		return CompetitionWorkerFailureReport{}, errors.New("worker failure report requires an error")
 	}
 	detail := competitionHeartbeatFailureDetails(err)
 	report := CompetitionWorkerFailureReport{Schema: 1, Kind: "competition-worker-failure/v1", Category: detail.Category,
@@ -79,7 +110,7 @@ func MarshalCompetitionWorkerFailureReportObserved(err error, observation *Compe
 	report.RollbackAttempts, report.RollbackAcknowledged = transaction.RollbackAttempts, transaction.RollbackAcknowledged
 	report.ReleaseAttempts, report.ReleaseReturned = transaction.ReleaseAttempts, transaction.ReleaseReturned
 	report.ReleaseDisposition, report.CleanupComplete = transaction.LastRelease.Disposition, transaction.LastRelease.CleanupComplete
-	return json.Marshal(report)
+	return report, nil
 }
 
 // A finite schema is necessary even for a trusted process: arbitrary log

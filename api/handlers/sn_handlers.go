@@ -282,6 +282,12 @@ func SnEvidence(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Large evidence read busy.", http.StatusTooManyRequests)
 			return
 		}
+		// OpenEvidenceContent answers for the sharded key only; a remote store
+		// reports the legacy key it fell back to missing at this read
+		if server.IsBlobNotFound(readErr) {
+			http.Error(w, "Evidence not found.", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "Evidence read failed.", http.StatusBadGateway)
 		return
 	}
@@ -374,6 +380,11 @@ func SnEvidenceHistory(w http.ResponseWriter, r *http.Request) {
 		if readErr != nil {
 			if errors.Is(readErr, errSnEvidencePlanReadBusy) {
 				http.Error(w, "Large evidence history read busy.", http.StatusTooManyRequests)
+				return
+			}
+			// a remote store opens a missing key and reports it at the first read
+			if server.IsBlobNotFound(readErr) {
+				http.Error(w, "Evidence history object not found.", http.StatusNotFound)
 				return
 			}
 			http.Error(w, "Evidence history object unavailable.", http.StatusBadGateway)
@@ -538,6 +549,19 @@ func SnGetWallet(w http.ResponseWriter, r *http.Request) {
 // carries nothing per-account.
 func SnValidateWallet(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputNoAuth(controller.SnValidateWallet, w, r)
+}
+
+// SnWalletDisconnectCode backs `POST /sn/wallet/disconnect-code`: emails the
+// network owner the code that confirms a payout wallet disconnect. Network
+// credential only (route_authz.go); the controller refuses an API key.
+func SnWalletDisconnectCode(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.SnWalletDisconnectCode, w, r)
+}
+
+// SnWalletDisconnect backs `POST /sn/wallet/disconnect`: with the emailed
+// code, removes the network's payout wallet connected without a consent.
+func SnWalletDisconnect(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.SnWalletDisconnect, w, r)
 }
 
 // SnHead backs `GET /sn/head`: the caller network's Top 200 head-tier

@@ -38,7 +38,7 @@ func recoverContractPublicationDeadline(escrow **TransferEscrow, returnErr *erro
 
 // Consuming the insert's returning rows makes the aggregate clock follow its
 // actual write, including a zero-row insertion. It occupies the same batch slot.
-const contractExtenderInsertCompletionClockSql = `WITH inserted AS (` + contractExtenderInsertSql + ` RETURNING 1)
+var contractExtenderInsertCompletionClockSql = `WITH inserted AS (` + contractExtenderInsertSql + ` RETURNING 1)
 SELECT count(*), clock_timestamp() AT TIME ZONE 'UTC' FROM inserted`
 
 // Legacy positive admission already writes this projection after its extenders.
@@ -49,7 +49,7 @@ SELECT count(*), clock_timestamp() AT TIME ZONE 'UTC' FROM inserted`
 // shard reads its completion clock in that existing statement, without another
 // acquisition, statement, round trip or additional database lock.
 func queueContractExtenderPublication(batch server.PgBatch, contractId, sourceId, destinationId server.Id, deadline *time.Time) *time.Time {
-	return queueContractPublicationClock(batch, contractExtenderInsertSql, contractExtenderInsertCompletionClockSql, deadline,
+	return queueContractPublicationClock(batch, renderContractIdDays(contractExtenderInsertSql, contractId), renderContractIdDays(contractExtenderInsertCompletionClockSql, contractId), deadline,
 		contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
 }
 

@@ -10,6 +10,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -1042,12 +1043,16 @@ func TestCryptoReconcileLegs(t *testing.T) {
 }
 
 // The operator tools: void closes an open invoice (a later payment is held),
-// a manual credit after review grants it, and a refund ends the grant and
-// records the payout address.
+// a manual credit after review grants it, and a refund ends the grant, the
+// term's balance and its cycle's grant, and records the payout address. Every
+// refund destination is checked against OFAC's addresses first (mmm/BTCPAY.md
+// §17.3; owner, 2026-11-10): a listed one, or one that cannot be checked, records
+// nothing and ends nothing.
 func TestCryptoOperatorTools(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "cryptooperator")
 
@@ -1069,23 +1074,68 @@ func TestCryptoOperatorTools(t *testing.T) {
 		after := model.GetCryptoPaymentIntent(ctx, reviewed.IntentId)
 		// credited at what arrived: 98% of the price
 		connect.AssertEqual(t, *after.CreditedUsdNanoCents < reviewed.PriceUsdNanoCents, true)
+		paid := readReconcileTestEntitlement(t, ctx, networkId)
+		periods, grants := paid.proBalances()
+		connect.AssertEqual(t, len(periods), 1)
+		connect.AssertEqual(t, periods[0].byteCount, model.ByteCount(0))
+		connect.AssertEqual(t, len(grants), 1)
+		connect.AssertEqual(t, grants[0].byteCount, reconcileTestProByteCount)
 
-		_, err = CryptoOperatorRefund(clientSession, reviewed.IntentId, "not an address")
-		connect.AssertEqual(t, err != nil, true)
 		payout := "5" + fmt.Sprintf("%094d", 7)
+		listedAddress := "5" + fmt.Sprintf("%094d", 8)
+		// the refunds recorded for the invoice, to any address and to the payout
+		// address
+		refundEvents := func() (count int, toPayout int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`
+						SELECT count(*), count(*) FILTER (WHERE details::text LIKE '%' || $2 || '%')
+						FROM payment_reconciliation_event
+						WHERE action = 'refunded' AND evidence = $1
+					`,
+					reviewed.IntentId.String(),
+					payout,
+				).Scan(&count, &toPayout))
+			})
+			return
+		}
+		// refused before anything is recorded or ended: not an address, a listed
+		// address, and an address with no list to check it against
+		for _, refused := range []struct {
+			name        string
+			address     string
+			screenError error
+			want        string
+		}{
+			{"not an address", "not an address", nil, "does not look like"},
+			{"a listed address", listedAddress, nil, "is on the sanctions list"},
+			{"an address that cannot be checked", payout, errCryptoSanctionsListUnavailable, "could not be screened"},
+		} {
+			cryptoTestSanctions(t, map[string]bool{listedAddress: true}, refused.screenError)
+			_, err = CryptoOperatorRefund(clientSession, reviewed.IntentId, refused.address)
+			if err == nil || !strings.Contains(err.Error(), refused.want) {
+				t.Fatalf("%s: refund error %v, want one that says it %s", refused.name, err, refused.want)
+			}
+			connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, reviewed.IntentId).RefundedAt, (*time.Time)(nil))
+			recorded, _ := refundEvents()
+			connect.AssertEqual(t, recorded, 0)
+			assertReconcileTestKept(t, refused.name, ctx, networkId, paid)
+		}
+
+		cryptoTestSanctions(t, map[string]bool{listedAddress: true}, nil)
+		beforeRefund := server.NowUtc()
 		refund, err := CryptoOperatorRefund(clientSession, reviewed.IntentId, payout)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, len(refund.EndedNetworkIds), 1)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), false)
+		connect.AssertEqual(t, refund.EndedNetworkIds, []server.Id{networkId})
+		assertReconcileTestEnded(t, "the refunded term", ctx, networkId, paid, beforeRefund)
 		// once (mmm/ZCASH-CONTRACT.md §3.13.8)
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, reviewed.IntentId).RefundedAt != nil, true)
 		_, err = CryptoOperatorRefund(clientSession, reviewed.IntentId, payout)
-		connect.AssertEqual(t, err != nil, true)
-		var refundEvents int
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM payment_reconciliation_event WHERE action = 'refunded' AND evidence = $1`, reviewed.IntentId.String()).Scan(&refundEvents))
-		})
-		connect.AssertEqual(t, refundEvents, 1)
+		connect.AssertEqual(t, errors.Is(err, errCryptoRefundRefused), true)
+		recorded, recordedToPayout := refundEvents()
+		connect.AssertEqual(t, recorded, 1)
+		connect.AssertEqual(t, recordedToPayout, 1)
 
 		// a refund that would end nothing is refused, and not recorded
 		pack := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, StripeItemData1Tib, 3, 603)
@@ -1096,12 +1146,13 @@ func TestCryptoOperatorTools(t *testing.T) {
 		pack = model.GetCryptoPaymentIntent(ctx, pack.IntentId)
 		cryptoDbExec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, *pack.BalanceId, server.NowUtc().Add(-time.Hour))
 		_, err = CryptoOperatorRefund(clientSession, pack.IntentId, payout)
-		connect.AssertEqual(t, err != nil, true)
+		connect.AssertEqual(t, errors.Is(err, errCryptoRefundEndedNothing), true)
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt, (*time.Time)(nil))
 		// an unlinked invoice is refused
 		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET unlinked_at = $2 WHERE intent_id = $1`, pack.IntentId, server.NowUtc())
 		_, err = CryptoOperatorRefund(clientSession, pack.IntentId, payout)
-		connect.AssertEqual(t, err != nil, true)
+		connect.AssertEqual(t, err != nil && strings.Contains(err.Error(), "the invoice is unlinked"), true)
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt, (*time.Time)(nil))
 
 		// a voided invoice is never credited
 		_, err = CryptoOperatorCredit(clientSession, open.IntentId, false)

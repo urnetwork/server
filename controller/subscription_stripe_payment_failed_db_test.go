@@ -447,9 +447,9 @@ func TestStripeRenewalPaymentFailedNoEmailForPaidOrVoidedInvoice(t *testing.T) {
 	})
 }
 
-// An account without an email (a wallet or seedphrase account) gets no email,
-// and its apps show the past-due notice from the balance until the failure is
-// resolved.
+// An account without an email (a wallet or seedphrase account) whose invoice
+// carries none either gets no email, and its apps show the past-due notice
+// from the balance until the failure is resolved.
 func TestStripeRenewalPaymentFailedShowsPastDueInTheBalance(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

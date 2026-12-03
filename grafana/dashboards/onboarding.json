@@ -2249,6 +2249,181 @@
           "legendFormat": "{{store}} {{result}}"
         }
       ]
+    },
+    {
+      "type": "row",
+      "title": "client event intake (POST /client/events)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 152
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 101,
+      "type": "timeseries",
+      "title": "client events / h by platform and outcome",
+      "description": "Every event a POST /client/events batch carried over the last hour, by platform and outcome: accepted (stored), deduplicated (accepted, but the network already has it: connect.first, and the welcome offer decision per surface), rejected (refused for good: the answer is still 200 with the event in the rejected list, and the client never resends it) and failed (nothing stored: the batch was over the rate limit or the size bound, or its store failed, and the client resends). A platform whose events are all rejected, as the Windows app's were until server a026477fc, shows here as rejected instead of looking quiet. A series starts at a process's first count of its labels, which an increase cannot see, so a series that began within the hour reads its whole count.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 153
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (platform, outcome) ((increase(urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"}[1h]) and urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"} offset 1h) or urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"})",
+          "refId": "A",
+          "legendFormat": "{{platform}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "type": "timeseries",
+      "title": "rejected client events / h by platform, name and reason",
+      "description": "The rejections of the last hour by platform, event name and reason class: unknown_name, server_only (a name only the server writes), bad_prop (an unknown, missing or ill-typed prop), bad_platform, bad_app_version, bad_locale, bad_session and missing_event. A platform or name outside the schema reads unknown. A rejection is final, so a new app release whose event the schema refuses loses that event until the server or the app changes; the rejected list's message for each event is in the response, not here. A series that began within the hour reads its whole count.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 153
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (platform, name, reason) ((increase(urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"}[1h]) and urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"} offset 1h) or urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"})",
+          "refId": "A",
+          "legendFormat": "{{platform}} {{name}} {{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "type": "timeseries",
+      "title": "rejected share by platform, last 6 h",
+      "description": "Rejected events over every event a platform sent in the trailing 6 hours: what the warp alert ClientEventsRefusedShareHigh reads (it fires above 25% with at least 40 events). A platform with no events in the window has no line; ClientEventsIntakeStopped watches a platform whose accepted events stop.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 161
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (platform) ((increase(urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"}[6h]) and urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"} offset 6h) or urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"}) / sum by (platform) ((increase(urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"}[6h]) and urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"} offset 6h) or urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"})",
+          "refId": "A",
+          "legendFormat": "{{platform}}"
+        }
+      ]
     }
   ]
 }

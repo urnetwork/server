@@ -613,6 +613,32 @@ default on and ships with any build from main.
     0.5% of the table, which turned the generic chained origin selection on
     the plain table from its ordered pair index to
     `transfer_contract_open_source_id` and a sort.
+- **The day bounds as one-element arrays (2026-12-01).** From 2026-11-28 to
+  2026-11-30 Main saturated for 4 to 13 minutes after 00:00 UTC: the api's
+  mean request time reached 1.0-2.1 s, and rows returned rose from 2-7 to
+  about 200 million a second.
+  - From 23:30 UTC the hot reads name the next day's partitions, and the next
+    day's transfer_contract leaf reads never analyzed until its first ANALYZE
+    (`ClearEmptyLeafStatistics`, `AnalyzeOpenLeaves`).
+  - With no statistics PostgreSQL estimates a two-sided range at 0.5% of a
+    table, the same as an equality, and the floor and the plain upper day
+    literal were such a range on contract_id.
+  - The removed client's open contracts read binds one endpoint. The plans
+    made for it over the new day's first minutes added the range on that
+    leaf's primary key to its endpoint index (a BitmapAnd). Every contract of
+    the new day was in the range, so each execution read all of their primary
+    key entries, until the leaf's first ANALYZE (00:12:51, about 00:09 and
+    00:04:28 on those nights).
+  - The new leaves' primary keys returned 126, 88 and 31 billion entries on
+    those days.
+  - The day bounds are now written `contract_id >= ALL (ARRAY['…'::uuid])`
+    and `contract_id < ALL (ARRAY['…'::uuid])`. PostgreSQL prunes by them at
+    plan time as before, but they are not index conditions and do not pair
+    with the floor into a range. A never analyzed leaf's contract id bound is
+    then estimated as one-sided, and each read keeps the index of its
+    endpoints. With statistics the floor decides the estimate, as before.
+  - Test: `TestUnexpiredContractReadsReadANewDaysUnanalyzedLeafByTheirEndpoints`
+    (`model/contract_new_day_leaf_plan_test.go`).
 - **B3a, `strandedGrantPayersSql`.** Each grant's escrow probe reads only the
   ids of the grant's lifetime: `e.contract_id >= ContractIdCreatedFromSql(b.start_time)`
   (an escrow is published only while its grant is current), and below the end

@@ -37,8 +37,13 @@ func floorOnlyUnexpiredContractStatement(t testing.TB, template string) string {
 	for _, column := range unexpiredContractIdBoundColumns {
 		statement = strings.ReplaceAll(statement, unexpiredContractIdBoundSql(column), column+" >= "+unexpiredContractIdFloorSql)
 	}
-	if statement == template || strings.Contains(statement, contractDaysLowerSql) || strings.Contains(statement, contractDaysUpperSql) {
-		t.Fatalf("the statement has no bound, or keeps a placeholder: %s", statement)
+	if statement == template {
+		t.Fatalf("the statement has no bound: %s", statement)
+	}
+	for _, placeholder := range []string{contractDaysLowerSql, contractDaysUpperSql, contractDaysLowerArraySql, contractDaysUpperArraySql} {
+		if strings.Contains(statement, placeholder) {
+			t.Fatalf("the statement keeps a placeholder: %s", statement)
+		}
 	}
 	return statement
 }

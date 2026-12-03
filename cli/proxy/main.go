@@ -53,17 +53,30 @@ func configureProxyControlFamily() {
 // Couples the identity-restoration hold to the deployment handoff feature.
 // A plain manager used by tests remains immediately restorable; production
 // releases this hold through wg.CompleteDeploymentHandoff. Every hosted window
-// dials the edge `platformPlacement` chooses, and the devices of a client
-// removed through the api close on its removal (CLIENTCLOSE.md section 5).
+// dials the edge `platformPlacement` chooses, the devices' dials of the api
+// name try `dialPreference` first, and the devices of a client removed through
+// the api close on its removal (CLIENTCLOSE.md section 5).
 func newProxyDeviceManagerSettings(
 	settings *proxy.ProxySettings,
 	platformPlacement connect.PlatformPlacement,
+	dialPreference connect.DialPreference,
 ) *proxy.ProxyDeviceManagerSettings {
 	managerSettings := proxy.DefaultProxyDeviceManagerSettings()
 	managerSettings.HoldWindowIdentityRestore = settings.EnableWgHandoff
 	managerSettings.PlatformPlacement = platformPlacement
+	managerSettings.DialPreference = dialPreference
 	managerSettings.ClientRemoved = proxy.DefaultClientRemovedSettings()
 	return managerSettings
+}
+
+// The process's placement prefers the host it runs on (edgeplacement local.go):
+// a hosted window's connection to its own edge never leaves the host. The
+// devices are pinned to h1, which the local preference requires. A proxy on a
+// host that is no edge has nothing to prefer and places as before.
+func newProxyEdgePlacementSettings(localHost string) *edgeplacement.EdgePlacementSettings {
+	placementSettings := edgeplacement.DefaultEdgePlacementSettings()
+	placementSettings.LocalHost = localHost
+	return placementSettings
 }
 
 func main() {
@@ -153,13 +166,14 @@ Options:
 	proxyFeatureUses := model.NewProxyFeatureUses(ctx, model.DefaultProxyFeatureUseSettings())
 	defer proxyFeatureUses.Close()
 
-	// hosted windows dial the edge the platform's load model chooses, not the
-	// one DNS caches hand this host (connect/MOVE.md §13). Closed after the
-	// device manager, so no window is left to ask it.
-	edgePlacement := edgeplacement.NewEdgePlacement(ctx, edgeplacement.DefaultEdgePlacementSettings())
+	// hosted windows dial this process's own edge while the platform's load
+	// model allows it, else the edge the model chooses, not the one DNS caches
+	// hand this host (connect/MOVE.md §13). Closed after the device manager,
+	// so no window is left to ask it.
+	edgePlacement := edgeplacement.NewEdgePlacement(ctx, newProxyEdgePlacementSettings(server.RequireHost()))
 	defer edgePlacement.Close()
 
-	proxyDeviceManagerSettings := newProxyDeviceManagerSettings(settings, edgePlacement)
+	proxyDeviceManagerSettings := newProxyDeviceManagerSettings(settings, edgePlacement, edgePlacement)
 	proxyDeviceManagerSettings.FeatureUses = proxyFeatureUses
 	proxyDeviceManager := proxy.NewProxyDeviceManager(model.WithProviderAppearances(ctx, providerAppearances), proxyDeviceManagerSettings)
 	defer func() {

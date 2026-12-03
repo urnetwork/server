@@ -897,6 +897,84 @@ contract creation rate for 6 hours while its mode is on.
 `urnetwork_contract_horizon_{eligible,scanned}_contracts_total`, the weekly bloat run,
 and the backup runs' durations.
 
+**Since 2026-11-28** DbDiskRunwayCritical pages on the runway under 10 days again and
+keeps its hard floor, free space under 1 TiB whatever the trend (owner: "Parallel
+reaper + 12-07 fallback"); it no longer waits for 12-14. At 11-28 00:52Z the runway
+read 14.0 days: 4,579 GiB free, losing 328 GiB a day.
+
+### 5.7 The parallel horizon reaper (2026-11-28)
+
+The owner's decision "Parallel reaper + 12-07 fallback": one worker deleted about
+1,270 contracts a second (batches of 2,000 in about 1.6 s) while Main minted about
+1,640 (141.7M on 11-27), so the pass never reached its horizon and the disk did not
+settle. The target is 2,000 or more a second, live by 12-04, with 12-07 as the hard
+checkpoint.
+
+**What it does** (`model/contract_horizon_reaper_workers.go`). The run's workers are
+goroutines of the one task run that holds the chain. Worker k of n owns the contracts
+whose id's last byte is in [256k/n, 256(k+1)/n). The byte is random in every id, so
+each range has its share of every minute's contracts, also at the horizon, where the
+contracts that come due each minute split the same way: a split by mint time would
+leave one worker busy once the pass caught up. Each range has its own position, pass
+start, batch size and kept counts in the cursor, its own rescan a week after its pass
+began, and every rule of the single pass. A failed batch (a lock timeout, say), an
+unreadable control, the mode off and a new count of workers stop every worker after
+its batch in flight, and the retry gets every range's last committed position. The
+zero-byte pass stays on the first worker. `workers` 1 is the single pass of before,
+cursor for cursor.
+
+**Expected rate.** Most of a batch is the contracts delete (72% of the statement time
+on 11-28, about 640 ms a call), CPU-bound in the per-row usage archive capture and the
+per-statement escrow revision trigger, which touches no shared row for resolved
+contracts. Two workers should reach about 2,300 to 2,500 deletes a second. On the
+shared test database two workers deleted 1.54 times as fast as one (2,710 a second
+against 4,182).
+
+**Cost on edge-2.**
+
+| | One worker (now) | Two workers |
+|---|---|---|
+| Postgres CPU | about 0.7 to 0.9 of a core | about 1.5 to 1.8 cores of 96; load 0.75–0.87 rises by about 0.02 |
+| WAL | about 3.5 MB a batch (1.8 KB a contract), about 2.2 MB/s | about 4.5 MB/s, against Main's 45–55 MiB/s; recycled (no archiving, no slots) |
+| Dead tuples | the legacy leaves and the archive leaves | twice as fast. `transfer_contract_legacy`'s autovacuum already runs for hours (13 indexes) |
+| Usage archive | about 43 GiB a day | about 85–90 GiB a day while the backlog drains, then the inflow's, about 58 |
+
+The export of the archive restarts 11-29/11-30 and drops each exported week past the
+25-day close age, so the archive's growth comes back as the weeks go.
+
+**Projection** (the disk model of 11-28, its measured inputs): one worker reaches 1.5 TB
+free on 12-14 and 500 GiB on 12-17. With 2,500 deletes a second from 12-04 the lowest
+point is 1,417 GiB on 12-14, when the first contract day drops; 2,000 a second from
+12-04 bottoms at 1,354 GiB; from 12-07, 2,500 a second bottoms at 1,392 GiB and
+2,000 a second at 1,028 GiB on 12-17.
+
+**Roll.** After the merge, one taskworker build and roll under the settlement gate
+(`ST_QUIET_MIN=0`). No control change is needed: the code's two workers apply from the
+new build's first run. A mixed fleet during the roll is safe: an old build reads the
+cursor's fields, which are the earliest range's position and pass start, and hands on
+a single-pass cursor, which the next new run splits again.
+
+**Control** (`{contract_horizon}control`): `maxRowsPerSecond` is the total of all
+workers, each reading at most its share, so today's 5,000 leaves each of two at 2,500;
+`batchSize` bounds each worker's batches. The new `workers` field takes 1 to 4, absent
+being 2; a change applies at the next run (a worker that reads it ends the run, and the
+next starts 15 seconds later). To slow down, `maxRowsPerSecond` applies from the next
+batch, and `workers` 1 returns to the single pass. If 12-07 is at risk and edge-2
+allows it, `workers` 3.
+
+**Watch**, from the first run on:
+
+```promql
+sum by (worker) (rate(urnetwork_contract_horizon_worker_deleted_contracts_total{env="main",service="taskworker"}[10m]))
+max by (worker) (urnetwork_contract_horizon_worker_lag_seconds{env="main",service="taskworker"})
+histogram_quantile(0.9, sum by (worker, le) (rate(urnetwork_contract_horizon_worker_batch_duration_seconds_bucket{env="main",service="taskworker",outcome="ok"}[10m])))
+```
+
+Beside them: edge-2 CPU and WAL, `n_dead_tup` on the day's debit journal leaf, the
+debit lag (`urnetwork_transfer_debit_oldest_seconds`) and the taskworker's overdue
+tasks. Set `workers` 1 if the debit lag passes 300 s or the overdue tasks 60 s for
+long, as for the 11-27 vacuum stall.
+
 ## 6. Decisions
 
 **Decided on 11-15:**

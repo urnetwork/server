@@ -53,9 +53,8 @@ func TestDockerProbeEngineProfileRejectsAuthenticatedPolicyDrift(t *testing.T) {
 	}
 }
 
-// Execute the actual shell branch with authentic profile JSON. Only ownership
-// checks and the protected profile subprocess are replaced; SHA matching and
-// shell dispatch remain real, with no root or fleet access required.
+// Exercise the actual host script branch. The private helper must be invoked
+// once for the complete tuple, including refusal without a serial fallback.
 func TestPrivateHostAuditAcceptsPrivateEngineInsteadOfLegacyFlags(t *testing.T) {
 	fixture := newRuntimeBoundaryTest(t)
 	profile, err := readDockerEngineProfile(fixture.pin, fixture.scope, fixture.host, fixture.settings)
@@ -65,10 +64,18 @@ func TestPrivateHostAuditAcceptsPrivateEngineInsteadOfLegacyFlags(t *testing.T) 
 	root := t.TempDir()
 	enginePath := filepath.Join(root, "engine.json")
 	boundaryPath := filepath.Join(root, "boundary.json")
+	hostPath := filepath.Join(root, "host.json")
+	callsPath := filepath.Join(root, "calls.txt")
+	auditFixture := newDockerAuditFixture()
+	auditFixture.profile = profile
+	audit := auditFixture.collect(t.Context(), t)
 	if err = os.WriteFile(enginePath, fixture.host.documents[fixture.boundary.EngineConfig.Path], 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(boundaryPath, fixture.host.documents[fixture.pin.Path], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(hostPath, auditFixture.hostContent, 0600); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(filepath.Join("..", "connect", "sim-latency", "evaluator", "host-self-check.sh"))
@@ -83,7 +90,16 @@ func TestPrivateHostAuditAcceptsPrivateEngineInsteadOfLegacyFlags(t *testing.T) 
 	if start < 0 || finish <= start {
 		t.Fatal("host daemon-profile source boundary missing")
 	}
-	program := "secure_host_path(){ [[ -f \"$1\" && ! -L \"$1\" ]]; }\nstat(){ if [[ $1 == -c && $2 == %u ]]; then printf 0; elif [[ $1 == -c && $2 == %a ]]; then printf 600; else command stat \"$@\"; fi; }\nhost_docker(){ [[ $# == 1 && $1 == engine-profile ]] || return 2; printf '%s' \"$PROFILE\"; }\n" + source[start:finish] + "\n[[ $docker_daemon_config_secure == true ]]\n"
+	program := `secure_host_path(){ [[ -f "$1" && ! -L "$1" ]]; }
+stat(){ if [[ $1 == -c && $2 == %u ]]; then printf 0; elif [[ $1 == -c && $2 == %a ]]; then printf 600; else command stat "$@"; fi; }
+host_docker(){ printf '%s\n' "$*" >>"$AUDIT_CALLS"; [[ $# == 1 && $1 == host-audit ]] || return 2; printf '%s' "$AUDIT"; return "$AUDIT_EXIT"; }
+` + source[start:finish] + `
+[[ $docker_daemon_config_secure == true ]]
+if [[ $private_runtime == true ]]; then
+    [[ $docker_server_version == "$EXPECTED_VERSION" && $docker_cgroup_version == "$EXPECTED_CGROUP" ]]
+    [[ $docker_security_options == "$EXPECTED_OPTIONS" && $postgres_image_id == "$EXPECTED_POSTGRES_ID" && $redis_image_id == "$EXPECTED_REDIS_ID" ]]
+fi
+`
 	// The preserved legacy branch is the actual pre-fix predicate. Root
 	// ownership is supplied by the same seam, so its refusal is specifically
 	// the incompatible engine policy rather than this test user's uid.
@@ -102,27 +118,48 @@ func TestPrivateHostAuditAcceptsPrivateEngineInsteadOfLegacyFlags(t *testing.T) 
 	if output, err := oldCommand.CombinedOutput(); err == nil {
 		t.Fatal("pre-fix predicate did not reproduce private engine refusal", string(output))
 	}
-	encoded, err := json.Marshal(profile)
-	if err != nil {
-		t.Fatal(err)
+	env := append(controlEnvironment(), "DOCKER_DAEMON_CONFIG="+enginePath, "AUDIT_CALLS="+callsPath,
+		"private_boundary="+boundaryPath, "HOST_CONFIG="+hostPath,
+		"expected_postgres_image="+audit.PostgresImage, "expected_redis_image="+audit.RedisImage,
+		"EXPECTED_VERSION="+audit.ServerVersion, "EXPECTED_CGROUP="+audit.CgroupVersion, "EXPECTED_OPTIONS="+string(audit.SecurityOptions),
+		"EXPECTED_POSTGRES_ID="+audit.PostgresImageId, "EXPECTED_REDIS_ID="+audit.RedisImageId)
+	wrongEngine := *profile
+	wrongEngine.EngineSha256 = strings.Repeat("f", 64)
+	for _, c := range []struct {
+		name           string
+		edit           func(*dockerHostAudit)
+		helperExitCode string
+		wantSuccess    bool
+	}{
+		{name: "complete", helperExitCode: "0", wantSuccess: true},
+		{name: "helper exited nonzero", helperExitCode: "2"},
+		{name: "different engine", helperExitCode: "0", edit: func(audit *dockerHostAudit) { audit.EngineProfile = &wrongEngine }},
+		{name: "different host config", helperExitCode: "0", edit: func(audit *dockerHostAudit) { audit.HostCheckConfigurationSha256 = strings.Repeat("f", 64) }},
+		{name: "different image", helperExitCode: "0", edit: func(audit *dockerHostAudit) { audit.RedisImage = audit.PostgresImage }},
+	} {
+		copy := *audit
+		if c.edit != nil {
+			c.edit(&copy)
+		}
+		encoded, err := json.Marshal(copy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(callsPath, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command("bash", "-eu", "-c", program)
+		command.Env = append(append([]string(nil), env...), "private_runtime=true", "AUDIT="+string(encoded), "AUDIT_EXIT="+c.helperExitCode)
+		if output, err := command.CombinedOutput(); (err == nil) != c.wantSuccess {
+			t.Fatalf("incorrect private Docker audit result: %s: %v %s", c.name, err, output)
+		}
+		calls, err := os.ReadFile(callsPath)
+		if err != nil || string(calls) != "host-audit\n" {
+			t.Fatalf("private host check did not use one closed batch without fallback: %s: %q %v", c.name, calls, err)
+		}
 	}
 	command := exec.Command("bash", "-eu", "-c", program)
-	command.Env = append(controlEnvironment(), "private_runtime=true", "DOCKER_DAEMON_CONFIG="+enginePath, "private_boundary="+boundaryPath, "PROFILE="+string(encoded))
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatal("private profile refused by legacy daemon predicate", err, string(output))
-	}
-	profile.EngineSha256 = strings.Repeat("f", 64)
-	encoded, err = json.Marshal(profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	command = exec.Command("bash", "-eu", "-c", program)
-	command.Env = append(controlEnvironment(), "private_runtime=true", "DOCKER_DAEMON_CONFIG="+enginePath, "private_boundary="+boundaryPath, "PROFILE="+string(encoded))
-	if output, err := command.CombinedOutput(); err == nil {
-		t.Fatal("another engine's authenticated profile was accepted", string(output))
-	}
-	command = exec.Command("bash", "-eu", "-c", program)
-	command.Env = append(controlEnvironment(), "private_runtime=false", "DOCKER_DAEMON_CONFIG="+enginePath, "PROFILE=invalid-unused-private-data")
+	command.Env = append(append([]string(nil), env...), "private_runtime=false", "AUDIT=invalid-unused-private-data", "AUDIT_EXIT=0")
 	if output, err := command.CombinedOutput(); err == nil {
 		t.Fatal("private engine bypassed unchanged global-daemon policy", string(output))
 	}
@@ -131,7 +168,7 @@ func TestPrivateHostAuditAcceptsPrivateEngineInsteadOfLegacyFlags(t *testing.T) 
 		t.Fatal(err)
 	}
 	command = exec.Command("bash", "-eu", "-c", program)
-	command.Env = append(controlEnvironment(), "private_runtime=false", "DOCKER_DAEMON_CONFIG="+enginePath, "PROFILE=invalid-unused-private-data")
+	command.Env = append(append([]string(nil), env...), "private_runtime=false", "AUDIT=invalid-unused-private-data", "AUDIT_EXIT=0")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatal("historical global-daemon policy stopped working", err, string(output))
 	}

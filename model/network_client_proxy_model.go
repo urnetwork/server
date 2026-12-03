@@ -204,6 +204,15 @@ type ProxyDeviceConfig struct {
 	// (proxy_unique_exit_model.go): its device follows the proxy's exit
 	// assignment and confirms it through its own tunnel.
 	UniqueExit bool `json:"unique_exit,omitempty"`
+	// UniqueExitStrict marks a unique-exit proxy in strict mode: its device
+	// starts with its gate closed and carries traffic only while its last
+	// confirm matched the pinned address (proxy/proxy_unique_exit.go).
+	UniqueExitStrict bool `json:"unique_exit_strict,omitempty"`
+	// ExitClass is the class every exit of the proxy must have
+	// (proxy_exit_class_model.go): its device's local authority sets it on
+	// every discovery the device makes, so no window of the proxy can draw an
+	// exit outside it. Empty for any.
+	ExitClass string `json:"exit_class,omitempty"`
 }
 
 type ProxyDeviceState struct {
@@ -669,12 +678,14 @@ func CreateProxyClient(
 	returnErr error,
 ) {
 	serverProxyConfig := LoadServerProxyConfig()
+	proxyAliasHosts := LoadProxyAliasHosts()
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		proxyClient, returnErr = createProxyClientInTx(
 			ctx,
 			tx,
 			serverProxyConfig,
+			proxyAliasHosts,
 			proxyId,
 			clientId,
 			instanceId,
@@ -699,11 +710,13 @@ func CreateProxyClient(
 // that the proxy hosts poll. A block with no free ipv4 panics with
 // server.PgRetry, so the transaction retries with a new host, block and start.
 // An error returns before anything is written. The caller publishes the proxy
-// client after the commit (see publishProxyClient).
+// client after the commit (see publishProxyClient). proxyAliasHosts are the
+// alias hosts of the vault's proxy_sizing.yml (LoadProxyAliasHosts).
 func createProxyClientInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	serverProxyConfig ServerProxyConfig,
+	proxyAliasHosts ProxyAliasHosts,
 	proxyId server.Id,
 	clientId server.Id,
 	instanceId server.Id,
@@ -794,9 +807,7 @@ func createProxyClientInTx(
 
 		var clientIpv4 int64
 
-		result, err := tx.Query(
-			ctx,
-			`
+		query := `
 			SELECT
 				proxy_client_ipv4.client_ipv4
 			FROM proxy_client_ipv4
@@ -809,11 +820,43 @@ func createProxyClientInTx(
 				proxy_client.client_ipv4 IS NULL
 			ORDER BY proxy_client_ipv4.sequence_id
 			LIMIT 1
-			`,
+			`
+		args := []any{
 			proxyHost,
 			block,
-			mathrand.IntN((31*ProxyClientIpv4Count)/32),
-		)
+			mathrand.IntN((31 * ProxyClientIpv4Count) / 32),
+		}
+		// A host that also serves alias hosts (ProxyAliasHosts) holds its own
+		// and its aliases' clients in one WireGuard peer table keyed by tunnel
+		// address, so a new client of the host takes only an address no alias
+		// uses in the block. A host without aliases runs the plain query.
+		if aliasHosts := proxyAliasHosts.HostAliasHosts(proxyHost, ""); 0 < len(aliasHosts) {
+			query = `
+			SELECT
+				proxy_client_ipv4.client_ipv4
+			FROM proxy_client_ipv4
+			LEFT JOIN proxy_client ON
+				proxy_client.proxy_host = $1 AND
+				proxy_client.block = $2 AND
+				proxy_client.client_ipv4 = proxy_client_ipv4.client_ipv4
+			WHERE
+				$3 <= proxy_client_ipv4.sequence_id AND
+				proxy_client.client_ipv4 IS NULL AND
+				NOT EXISTS (
+					SELECT 1
+					FROM proxy_client alias_proxy_client
+					WHERE
+						alias_proxy_client.proxy_host = ANY($4) AND
+						alias_proxy_client.block = $2 AND
+						alias_proxy_client.client_ipv4 = proxy_client_ipv4.client_ipv4
+				)
+			ORDER BY proxy_client_ipv4.sequence_id
+			LIMIT 1
+			`
+			args = append(args, aliasHosts)
+		}
+
+		result, err := tx.Query(ctx, query, args...)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				server.Raise(result.Scan(&clientIpv4))
@@ -1005,6 +1048,59 @@ func GetProxyClientsSince(
 
 				var proxyClient ProxyClient
 				err := json.Unmarshal([]byte(*proxyClientJson), &proxyClient)
+				if err == nil {
+					proxyClients[proxyId] = &proxyClient
+				} else {
+					returnErr = errors.Join(returnErr, err)
+				}
+			}
+		})
+	})
+	return
+}
+
+// GetActiveProxyWgClients reads the WireGuard proxy clients of a (host,
+// block): the rows with a client ipv4 whose client is active. A host serving
+// an alias (ProxyAliasHosts) reads the alias's clients with it. An alias takes
+// no new clients, so its whole set is read instead of its change rows, which
+// also hold every client without WireGuard. The read uses the
+// (proxy_host, block, client_ipv4) unique index.
+func GetActiveProxyWgClients(
+	ctx context.Context,
+	proxyHost string,
+	block string,
+) (
+	proxyClients map[server.Id]*ProxyClient,
+	returnErr error,
+) {
+	proxyClients = map[server.Id]*ProxyClient{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT
+				proxy_client.proxy_id,
+				proxy_client.proxy_client_json
+			FROM proxy_client
+			INNER JOIN network_client ON
+				network_client.client_id = proxy_client.client_id AND
+				network_client.active
+			WHERE
+				proxy_client.proxy_host = $1 AND
+				proxy_client.block = $2 AND
+				proxy_client.client_ipv4 IS NOT NULL
+			`,
+			proxyHost,
+			block,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var proxyId server.Id
+				var proxyClientJson string
+				server.Raise(result.Scan(&proxyId, &proxyClientJson))
+
+				var proxyClient ProxyClient
+				err := json.Unmarshal([]byte(proxyClientJson), &proxyClient)
 				if err == nil {
 					proxyClients[proxyId] = &proxyClient
 				} else {

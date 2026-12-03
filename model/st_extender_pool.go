@@ -73,12 +73,24 @@ type stEpochAmendedUsage struct {
 	clientIdUsages        map[server.Id]*StProviderUsage
 	pool                  StEpochExtenderPool
 	payerNetworkIds       map[server.Id]bool
+	// plain reads an epoch the amendment does not cover exactly as
+	// GetStEpochProviderUsageAtEpoch does: the usage statement's rows, every
+	// provider share of each snapshot added to its provider, and no pool
+	plain bool
 }
 
 // A reader of one epoch under the amendment, with nothing counted yet.
 func newStEpochAmendedUsage(epoch uint64, amendment stExtenderAmendment, measurementNetworkIds map[server.Id]bool) *stEpochAmendedUsage {
 	return &stEpochAmendedUsage{epoch: epoch, amendment: amendment, measurementNetworkIds: measurementNetworkIds, clientIdUsages: map[server.Id]*StProviderUsage{}, payerNetworkIds: map[server.Id]bool{},
 		pool: StEpochExtenderPool{ClientIdPooledBytes: map[server.Id]ByteCount{}}}
+}
+
+// A reader of one epoch the amendment does not cover, with nothing counted
+// yet: it adds rows as GetStEpochProviderUsageAtEpoch's read adds them.
+func newStEpochPlainUsage(epoch uint64) *stEpochAmendedUsage {
+	reader := newStEpochAmendedUsage(epoch, stExtenderAmendment{}, map[server.Id]bool{})
+	reader.plain = true
+	return reader
 }
 
 // Adds bytes to a pool total, refusing a sum that would overflow.
@@ -97,6 +109,9 @@ func addStEpochPoolBytes(total *ByteCount, bytes ByteCount) error {
 // which only the live contract row holds. A zero-byte contract moves nothing,
 // so it is added exactly as the reader before the amendment adds it.
 func (self *stEpochAmendedUsage) add(row *stEpochUsageRow, snapshot *contractUsageSnapshot) error {
+	if self.plain {
+		return self.addProviders(snapshot.Providers)
+	}
 	if snapshot.ByteCount == 0 {
 		return self.addProviders(snapshot.Providers)
 	}
@@ -230,6 +245,12 @@ func scanStEpochAmendedUsageRow(rows pgx.Rows, row *stEpochUsageRow) error {
 	return rows.Scan(&row.contractId, &row.data, &row.closedAt, &row.duplicate, &row.live, &row.originNetworkId, &row.payerNetworkId, &row.createTime)
 }
 
+// Scans one row of the usage statement (stEpochProviderUsageSql) into row, as
+// the read of an epoch the amendment does not cover scans it.
+func scanStEpochPlainUsageRow(rows pgx.Rows, row *stEpochUsageRow) error {
+	return rows.Scan(&row.contractId, &row.data, &row.closedAt, &row.duplicate)
+}
+
 // Adds the totals of other, a reader of the same epoch and amendment over rows
 // this one has not read, as adding those rows here would: the same sums, and
 // the same refusal of a client with two networks or a total that overflows.
@@ -290,7 +311,8 @@ func (self *stEpochUsageRefusal) Unwrap() error { return self.err }
 // in statement order. exempt lifts the session's transaction_timeout for a
 // read that may run past it; without it the role's bound ends any snapshot that
 // would. It returns the rows read, and a refusal of a row as an
-// stEpochUsageRefusal.
+// stEpochUsageRefusal. A plain reader reads the usage statement itself
+// (stEpochProviderUsageSql), as GetStEpochProviderUsageAtEpoch does.
 func readStEpochAmendedUsageWindow(
 	ctx context.Context,
 	reader *stEpochAmendedUsage,
@@ -298,6 +320,15 @@ func readStEpochAmendedUsageWindow(
 	windowEnd time.Time,
 	exempt bool,
 ) (int, error) {
+	if hook := stEpochUsageWindowHook; hook != nil {
+		if err := hook(reader.epoch, windowStart, windowEnd); err != nil {
+			return 0, err
+		}
+	}
+	query, scan := stEpochAmendedUsageSql, scanStEpochAmendedUsageRow
+	if reader.plain {
+		query, scan = stEpochProviderUsageSql, scanStEpochPlainUsageRow
+	}
 	usageRows := 0
 	var returnErr error
 	check := func(row *stEpochUsageRow) (*contractUsageSnapshot, error) {
@@ -317,7 +348,7 @@ func readStEpochAmendedUsageWindow(
 		return nil
 	}
 	read := func(tx server.PgTx) {
-		rows, err := tx.Query(ctx, stEpochAmendedUsageSql, windowStart, windowEnd)
+		rows, err := tx.Query(ctx, query, windowStart, windowEnd)
 		if err != nil {
 			returnErr = fmt.Errorf("read epoch provider usage: %w", err)
 			return
@@ -325,7 +356,7 @@ func readStEpochAmendedUsageWindow(
 		defer rows.Close()
 		for rows.Next() {
 			var row stEpochUsageRow
-			if err := scanStEpochAmendedUsageRow(rows, &row); err != nil {
+			if err := scan(rows, &row); err != nil {
 				returnErr = err
 				return
 			}
@@ -345,7 +376,7 @@ func readStEpochAmendedUsageWindow(
 	readWhole := func(tx server.PgTx) {
 		queryCtx, cancelQuery := context.WithCancel(ctx)
 		defer cancelQuery()
-		rows, err := tx.Query(queryCtx, stEpochAmendedUsageSql, windowStart, windowEnd)
+		rows, err := tx.Query(queryCtx, query, windowStart, windowEnd)
 		if err != nil {
 			returnErr = fmt.Errorf("read epoch provider usage: %w", err)
 			return
@@ -355,7 +386,7 @@ func readStEpochAmendedUsageWindow(
 			if !rows.Next() {
 				return false, rows.Err()
 			}
-			if err := scanStEpochAmendedUsageRow(rows, row); err != nil {
+			if err := scan(rows, row); err != nil {
 				return false, err
 			}
 			usageRows++
@@ -471,6 +502,17 @@ type StEpochUsageSlices struct {
 	Attempts int
 	// Wait before a failed slice is read again.
 	RetryDelay time.Duration
+	// Checkpoints, when set with a positive span, keep the read's running
+	// totals after its slices, so that the next read of the same epoch and
+	// inputs resumes where this one stopped (st_epoch_usage_checkpoint.go). An
+	// epoch the amendment does not cover is then sliced too.
+	Checkpoints *StEpochUsageCheckpoints
+	// Pace, when set, is called by a checkpointed read after each slice is
+	// read and counted, with how long the slice's read took and its rows. An
+	// error stops the read there, its totals saved as when it is cut short.
+	// The usage precompute paces itself by it (controller
+	// st_ledger_v2_epoch_read.go); a root's build never does.
+	Pace func(sliceStart time.Time, elapsed time.Duration, rows int) error
 }
 
 // Called before each attempt of a slice of a sliced read is read, and again,
@@ -486,6 +528,20 @@ func Testing_SetStEpochUsageSliceHook(hook func(sliceStart time.Time, attempt in
 	return func() { stEpochUsageSliceHook = previous }
 }
 
+// Called before every read of an epoch's usage window in one snapshot, whole
+// or one slice of it, with the close-time window the statement reads: an error
+// fails that read. The tests' clock charges a statement by its window. A seam
+// the tests set; nil otherwise.
+var stEpochUsageWindowHook func(epoch uint64, windowStart time.Time, windowEnd time.Time) error
+
+// Sets the window read's seam for another package's test, and returns what
+// restores it.
+func Testing_SetStEpochUsageWindowHook(hook func(epoch uint64, windowStart time.Time, windowEnd time.Time) error) (restore func()) {
+	previous := stEpochUsageWindowHook
+	stEpochUsageWindowHook = hook
+	return func() { stEpochUsageWindowHook = previous }
+}
+
 // Reads an epoch's provider usage and extender pool as
 // GetStEpochAmendedUsageAtEpoch does, to the same totals, in close-time slices
 // of slicing.Span, each its own short REPEATABLE READ snapshot under the role's
@@ -498,6 +554,8 @@ func Testing_SetStEpochUsageSliceHook(hook func(sliceStart time.Time, attempt in
 // slicing.Attempts times, so a failed slice neither restarts the read nor counts
 // twice. A refused row fails the read at once. An epoch the amendment does not
 // cover, or a non-positive span, reads as GetStEpochAmendedUsageAtEpoch does.
+// With checkpoints and a positive span, every epoch is read in slices,
+// resumed from and saved to its checkpoints (GetStEpochUsageCheckpointed).
 func GetStEpochAmendedUsageInSlices(
 	ctx context.Context,
 	epoch uint64,
@@ -507,6 +565,13 @@ func GetStEpochAmendedUsageInSlices(
 	measurementNetworkIds map[server.Id]bool,
 	slicing StEpochUsageSlices,
 ) ([]*StProviderUsage, *StEpochExtenderPool, error) {
+	if slicing.Checkpoints != nil && 0 < slicing.Span {
+		read, err := GetStEpochUsageCheckpointed(ctx, &StEpochUsageSpec{Epoch: epoch, StartTime: startTime, Amendment: amendment, MeasurementNetworkIds: measurementNetworkIds}, endTime, slicing)
+		if err != nil {
+			return nil, nil, err
+		}
+		return read.Usages, read.Pool, nil
+	}
 	if !amendment.InForce(epoch) || slicing.Span <= 0 {
 		return GetStEpochAmendedUsageAtEpoch(ctx, epoch, startTime, endTime, amendment, measurementNetworkIds)
 	}

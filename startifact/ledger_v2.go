@@ -17,8 +17,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/minio/minio-go/v7"
-
 	"github.com/urnetwork/server"
 )
 
@@ -116,9 +114,10 @@ func GetLedgerObject(ctx context.Context, store server.BlobStore, ref string) ([
 	return b, nil
 }
 
-// The local backends report a missing key from open; MinIO from the first read.
+// The local backends report a missing key from open; MinIO from the first read,
+// joined with the close's error.
 func ledgerObjectReadError(ref string, err error) error {
-	if errors.Is(err, os.ErrNotExist) || minio.ToErrorResponse(err).Code == "NoSuchKey" {
+	if server.IsBlobNotFound(err) {
 		return fmt.Errorf("%w: %s", ErrLedgerObjectNotFound, ref)
 	}
 	return err

@@ -5,7 +5,9 @@ UR Pro free trial ends, as the trial screen said we would.{{end}}
 Your free UR Pro trial ends on {{.EndDate}}.
 
 {{.ChargeLine}}
-
+{{if .PriceLine}}
+{{.PriceLine}}
+{{end}}
 {{.CancelLine}}
 
 Questions? Contact support@ur.io.

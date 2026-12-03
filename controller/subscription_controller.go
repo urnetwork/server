@@ -24,6 +24,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
@@ -223,6 +224,11 @@ type SubscriptionBalanceResult struct {
 	WinbackOffer *WinbackOfferResult `json:"winback_offer,omitempty"`
 	// Experiments is the caller's variant per experiment surface.
 	Experiments map[string]*model.ExperimentAssignment `json:"experiments,omitempty"`
+	// ReengageHighlights are the dated "what changed" items, one entry per
+	// platform each reached (reengagement.yml `highlights`), from which the
+	// apps' local reminder and welcome-back sheet name a change since the
+	// device's last connection. Always a list; empty without highlights.
+	ReengageHighlights []*reengagement.AppHighlight `json:"reengage_highlights"`
 
 	// ----- crypto payments (crypto_pay_controller.go) -----
 	// CryptoAssets are the coins that can be paid with now and what each sells
@@ -244,10 +250,11 @@ type SubscriptionBalanceResult struct {
 	CryptoTerm *CryptoTerm `json:"crypto_term,omitempty"`
 
 	// ----- failed renewals (subscription_stripe_dunning.go) -----
-	// PaymentPastDue is set while a store retries a renewal whose payment did
-	// not go through. Apps show the past-due notice while it is present, with
-	// an action that opens its update_payment_url. Omitted otherwise, and from
-	// an older server.
+	// PaymentPastDue is set while a store retries a payment that did not go
+	// through: a renewal, or a free trial's first charge (first_charge). Apps
+	// show the payment failed notice while it is present, with Retry payment
+	// opening its payment_url when it has one, and Update payment method its
+	// update_payment_url. Omitted otherwise, and from an older server.
 	PaymentPastDue *PaymentPastDue `json:"payment_past_due,omitempty"`
 
 	// ----- the plan's name (model/network_founder_model.go) -----
@@ -402,6 +409,12 @@ const (
 	PurchaseErrorCodeNetworkNotFound = "network_not_found"
 	// too many attempts from this address; it may try again in a minute
 	PurchaseErrorCodeRateLimited = "rate_limited"
+	// too many card attempts, for longer than a minute: a burst of declined
+	// cards held the buyer's network or address for a day, or a daily cap on
+	// card purchase starts has no room (free trials by network and by
+	// address, card purchases by address). The message names the wait
+	// (subscription_stripe_purchase_limit.go)
+	PurchaseErrorCodeTooManyAttempts = "too_many_attempts"
 	// the payment could not be started (Stripe or the database failed); a
 	// retry may work
 	PurchaseErrorCodeStartFailed = "start_failed"
@@ -420,6 +433,13 @@ const (
 	// (subscription_stripe_card_check.go). Only the purchase report
 	// (/subscription/verify-stripe-checkout) answers it.
 	PurchaseErrorCodeIncorrectCvc = "incorrect_cvc"
+	// a Stripe trial's card was declined by its bank when the server
+	// authorized it (a hold released at once, never charged), so the trial did
+	// not start and the card is never charged; the buyer tries another card in
+	// a new payment sheet or checkout
+	// (subscription_stripe_card_authorization.go). Only the purchase report
+	// (/subscription/verify-stripe-checkout) answers it.
+	PurchaseErrorCodeCardDeclined = "card_declined"
 	// an App Store sandbox purchase (a TestFlight build, a sandbox tester) for
 	// a network that is not an internal tester: sandbox purchases are free, so
 	// they unlock nothing (apple_sandbox_testers.go). Only the App Store

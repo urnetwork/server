@@ -190,11 +190,12 @@ func TestCloseEvidenceRetentionBatchDeletesByCtid(t *testing.T) {
 	})
 }
 
-// The first pass of the day reads from the first key and leaves its low water:
-// the lowest contract of a row it kept for being accepted inside the
-// retention. Later passes that day start there, so a contract below it that
-// resolved since keeps its evidence until the next day's first pass takes it.
-// A run that ends inside a contract's rows resumes at the next row.
+// The retention's first pass reads from the first key and leaves its low
+// water: the lowest contract of a row it kept for being accepted inside the
+// retention. Every later pass starts there, whatever the day, so a contract
+// below it that resolved since keeps its evidence: since 2026-12-01 no pass
+// goes back from the first key for it (incident 2026-11-30). A run that ends
+// inside a contract's rows resumes at the next row.
 func TestCloseEvidenceRetentionStartsAtTheLowWater(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -226,7 +227,7 @@ func TestCloseEvidenceRetentionStartsAtTheLowWater(t *testing.T) {
 		}
 		today := now.UTC().Format(time.DateOnly)
 
-		// the day's first pass, stopped after its first batch by its pace: at a
+		// the retention's first pass, stopped after its first batch by its pace: at a
 		// row every ten seconds, the next batch would start past the run's
 		// 5-second deadline
 		slow := *settings
@@ -268,15 +269,17 @@ func TestCloseEvidenceRetentionStartsAtTheLowWater(t *testing.T) {
 		connect.AssertEqual(t, present(unresolved), true)
 		connect.AssertEqual(t, *cursor.LowWater, lateId)
 
-		// the next day's first pass takes it, and keeps the late report
+		// the next day's pass starts at the low water too, and leaves the
+		// contract below it with the late and the young reports
 		tomorrow := now.Add(day)
 		report, cursor, _ = removeExpiredCloseEvidenceWith(horizon, tomorrow, cursor, time.Now().Add(time.Minute), settings)
-		connect.AssertEqual(t, report.FullPass, true)
-		connect.AssertEqual(t, report.Removed, int64(1))
-		connect.AssertEqual(t, present(unresolved), false)
+		connect.AssertEqual(t, report.FullPass, false)
+		connect.AssertEqual(t, report.Removed, int64(0))
+		connect.AssertEqual(t, present(unresolved), true)
 		connect.AssertEqual(t, present(late), true)
 		connect.AssertEqual(t, present(young), true)
-		connect.AssertEqual(t, cursor.FullPassDay, tomorrow.UTC().Format(time.DateOnly))
+		connect.AssertEqual(t, *cursor.LowWater, lateId)
+		connect.AssertEqual(t, cursor.FullPassDay, today)
 	})
 }
 

@@ -17,6 +17,8 @@ import (
 	"time"
 	// "runtime/debug"
 	"encoding/binary"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -721,6 +723,69 @@ func closeH1AuthorizationSocket(writerDone <-chan struct{}, closeSocket func()) 
 func finishH3ConnectHandlerWorkers(workers *connectHandlerWorkers, stop func()) {
 	stop()
 	workers.wait()
+}
+
+// The connect connections of one QUIC transport, so that its close can first
+// send each of them theirs. Transport.Close sends none: a client whose
+// connection it destroys learns of it only from its own idle timeout. Safe for
+// concurrent use.
+type connectQuicConns struct {
+	stateLock sync.Mutex
+	conns     map[*quic.Conn]bool
+}
+
+// A set of no connection.
+func newConnectQuicConns() *connectQuicConns {
+	return &connectQuicConns{
+		conns: map[*quic.Conn]bool{},
+	}
+}
+
+// Adds a connection, until the returned remove.
+func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.conns[conn] = true
+	return func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		delete(self.conns, conn)
+	}
+}
+
+// Closes every connection together, as the handler closes one it stops
+// serving, with code 0 and no reason, and waits at most timeout for the closes
+// to leave. One that closed already keeps its close. Non-positive doesn't wait.
+func (self *connectQuicConns) close(timeout time.Duration) {
+	conns := func() []*quic.Conn {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.Collect(maps.Keys(self.conns))
+	}()
+	if len(conns) == 0 {
+		return
+	}
+	var closing sync.WaitGroup
+	for _, conn := range conns {
+		closing.Add(1)
+		go server.HandleError(func() {
+			defer closing.Done()
+			conn.CloseWithError(0, "")
+		})
+	}
+	if timeout <= 0 {
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		closing.Wait()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(timeout):
+		glog.Infof("[c]%d h3 connections did not close within %s\n", len(conns), timeout)
+	}
 }
 
 // Joins final connection registration cleanup before handler idle can expose
@@ -2450,6 +2515,9 @@ func (self *ConnectHandler) listenQuic(
 	defer packetConn.Close()
 	quicTransport := self.NewQuicTransport(packetConn)
 	defer quicTransport.Close()
+	// each connection's close leaves before the transport's
+	servedConns := newConnectQuicConns()
+	defer servedConns.close(self.settings.WriteTimeout)
 	listener, err := quicTransport.ListenEarly(tlsConfig, quicConfig)
 	if err != nil {
 		return &connectListenerError{stage: "listen_early", err: err}
@@ -2469,7 +2537,9 @@ func (self *ConnectHandler) listenQuic(
 		}
 
 		glog.Infof("[c]h3 accept connection %s\n", listenAddress)
+		removeServedConn := servedConns.add(conn)
 		if !self.startHandle(func() {
+			defer removeServedConn()
 			self.serveQuicConn(conn, listenAddress, residentCarrierForQuicListener(key.transport))
 		}) {
 			conn.CloseWithError(0, "")
@@ -3251,14 +3321,16 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		}
 
 		workers.start(func() {
-			defer handleCancel()
-			if streamSend != nil {
-				defer func() {
+			// The dispatcher closes streamSend only once the session ends, so a
+			// failed write ends the session before its queue is drained.
+			defer func() {
+				handleCancel()
+				if streamSend != nil {
 					for message := range streamSend {
 						releaseStreamMessage(message)
 					}
-				}()
-			}
+				}
+			}()
 			// Allocate the stream batch only when a large hybrid message actually
 			// selects it; a small-message-only connection retains DATAGRAM's
 			// bounded scratch profile.
