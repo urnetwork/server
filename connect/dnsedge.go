@@ -22,6 +22,11 @@ package connect
 //   - UR_DNS_URL names the dns API block it feeds from (QD-1458's thirteenth answer), and the class's one bearer,
 //     internal-dnsedge.yml, reads from connect's vault (owner decision 810).
 //
+// On a block whose connect fronts its lb interfaces (connect-alt, front*.go), the front hands dnsedge the same
+// queries from each public whodis group's decoder, and TCP 53's connections, the role's alone, from its dns
+// sockets (§19.5's W9; front_dns.go); the front refuses its start for a root over or under one of its route
+// table's whodis tlds, as this does for the trusted listener's.
+//
 // It builds a ServiceHost of its own with no Redis and no Postgres handle (I-12), and dnshost's edge host on it,
 // which signs through the host's signer, so with the core down it keeps serving and signing from its view. Its
 // reports name its host as the lb inventory does, WARP_HOST matched to the vault's services.yml as the mover's
@@ -37,6 +42,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/miekg/dns"
 
@@ -81,6 +87,8 @@ type connectDnsEdgeOptions struct {
 type connectDnsEdge struct {
 	edgeHost *dnshost.EdgeHost
 	host     *sidecar.ServiceHost
+	// dns.yml's roots, which the lb_alt front checks against its whodis tlds at its start (front_dns.go)
+	roots []string
 }
 
 // Refuses a served root that sits under or over one of WhoDis's tlds, a tld equal to a root included.
@@ -159,12 +167,24 @@ func newConnectDnsEdge(ctx context.Context, options *connectDnsEdgeOptions) (*co
 		engine.Close()
 		return nil, errors.New("dnsedge: the edge host is not an edge host")
 	}
-	return &connectDnsEdge{edgeHost: edgeHost, host: host}, nil
+	return &connectDnsEdge{edgeHost: edgeHost, host: host, roots: slices.Clone(options.dns.Roots)}, nil
 }
 
-// The decoder's handler for the UDP 53 socket conn: ConnectHandlerSettings.DnsOtherHandler.
+// The decoder's handler for the UDP 53 socket conn: ConnectHandlerSettings.DnsOtherHandler, and each lb_alt
+// whodis group's (front_dns.go).
 func (self *connectDnsEdge) DnsOtherHandler(conn net.PacketConn) func(query []byte, addr net.Addr) {
 	return self.edgeHost.DnsOtherHandler(conn)
+}
+
+// The zone's served roots, dns.yml's.
+func (self *connectDnsEdge) Roots() []string {
+	return slices.Clone(self.roots)
+}
+
+// Answers the lb_alt front's TCP 53 on listener until it closes or dnsedge closes (W9; front_dns.go): each
+// connection admitted under dns.yml's tcp caps and answered query by query.
+func (self *connectDnsEdge) ServeTcp(listener net.Listener) error {
+	return self.edgeHost.Serve(listener)
 }
 
 // The rollout proof the block's /status carries beside connect's own status (dnshost's RolloutStatusHeaders).

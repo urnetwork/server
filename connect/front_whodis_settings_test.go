@@ -46,7 +46,11 @@ func TestFrontWhodisSettingsDefaults(t *testing.T) {
 		env := newUnstartedTestFrontEnv(t, func(env *testFrontEnv) {
 			env.settings.WhodisWritePacketsPerSecond = pace
 		})
-		ptSettings := env.frontServer.whodisTranslationSettings()
+		// with no dnsedge the fan-in is never asked for its reply conn
+		ptSettings := env.frontServer.whodisTranslationSettings(nil)
+		if ptSettings.DnsOtherHandler != nil {
+			t.Fatal("the translation hands other queries on with no dnsedge")
+		}
 		if ptSettings.WritePacketsPerSecond != pace {
 			t.Fatalf("the translation's pace is %d, want the front's %d", ptSettings.WritePacketsPerSecond, pace)
 		}

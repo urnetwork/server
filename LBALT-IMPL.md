@@ -112,7 +112,8 @@ Field rules:
 - **`listen`** holds this generation's internal ports, from WARP_PORTS:
   - `http_port` is service port 80;
   - `https_port` and `quic_port` are both service port 443;
-  - `whodis_port` is service port 4053.
+  - `whodis_port` is service port 4053;
+  - `dns_port`, optional, is service port 4053 on tcp, so it has `whodis_port`'s number. warpctl writes it only while services.yml's `lb.lb_alt_dns_tcp` is on (sidecar DESIGN §19.5's W9), and leaves it out otherwise, so a file without it has the bytes, and the revision, it had before the field existed (2026-12-03, dns-edge-lbalt).
 - **`names`** in a service are the exact served names, after env aliases, expose_aliases and expose_domains, with nginx's server_name forms:
   - exact `a.b.c`;
   - leading wildcard `*.b.c`, which matches one or more labels, as nginx does.
@@ -158,8 +159,11 @@ The directory is removed when the container is removed.
 | 443 | udp | `listen.quic_port`: QUIC |
 | 4053 | udp | `listen.whodis_port`: whodis |
 | 53 | udp | `listen.whodis_port` |
+| 53 | tcp | `listen.dns_port`: the zone's edge role, `dnsedge`, alone; only while `lb.lb_alt_dns_tcp` is on (W9) |
 
-- Connect binds every (interface address, protocol, port) above. It uses N sockets each, with SO_REUSEPORT, N = 4, in both families when present.
+- Connect binds every (interface address, protocol, port) above. It uses N sockets each, with SO_REUSEPORT, N = 4, in both families when present. TCP 53 is the exception: connect binds it only when the route file names `listen.dns_port`, which warpctl renders only while `lb.lb_alt_dns_tcp` is on, and a block chain DNATs it only for a generation whose file names it.
+- On UDP 53 and 4053 the whodis decoder keeps a TXT question under `front.whodis_tlds` for WhoDis and hands every other well-formed query to `dnsedge` while sidecar.yml's `dnsedge` switch is on; with it off such a query is dropped, as before. TCP 53 is `dnsedge`'s alone: with the switch off, connect closes each connection at once. A served root under or over one of `front.whodis_tlds` refuses the front's start (sidecar DESIGN §12.6; server/connect/front_dns.go).
+- `lb.lb_alt_dns_tcp` adds TCP 53 to an lb_alt interface's public ports only where UDP 53 is one of them, and the lb unit carries it as `--lbaltdnstcp=true`, so turning it on or off restarts the lb_alt lb units. A block counts as ready for TCP 53 only where its chain DNATs it: a generation rendered before the switch keeps its buckets, its share of TCP 53 refused until its next generation, so the switch never takes a block's other ports down.
 - The trusted sockets on the warpservices address stay for the block's whole lifetime (§4.6): private H1 on service port 80, the PROXY-reading UDP 443 and 4053, the exchange, and `/status`.
 - Public sockets never use the PROXY reader.
 - connect's TCP 443 uses the same internal port as service port 443. warpctl allocates it as its own lb type (`"tcp"`), so the nginx http and stream generators ignore it.

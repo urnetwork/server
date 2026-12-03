@@ -268,6 +268,11 @@ func runWithDnsEdge(
 		defer privateProfile.Close()
 		server.Warmup(connectWarmupTargets()...)
 		if publicFront != nil {
+			if dnsEdge != nil {
+				// the front's whodis groups hand dnsedge the zone's queries, and
+				// its dns sockets TCP 53, from their first (W9; front_dns.go)
+				publicFront.setDnsEdge(dnsEdge)
+			}
 			// every public socket is bound before the private listener below
 			// first answers /status
 			if err := publicFront.startWithRouter(runCtx, connectRouter); err != nil {

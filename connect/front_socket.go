@@ -6,8 +6,10 @@ package connect
 //
 // Each socket has its own supervisor goroutine, so losing one touches no
 // sibling. A socket is lost when its serve returns while the front is still
-// serving: a udp socket whose reads fail leaves its group's transport, and a
-// tcp listener whose accept fails ends its Serve. The supervisor then releases
+// serving: a udp socket whose reads fail leaves its group's transport, a tcp
+// listener whose accept fails ends its Serve, and a dns listener's accept
+// loop, the zone's edge role's or the front's own refusing one (front_dns.go),
+// ends the same way. The supervisor then releases
 // the run, which reads as missing at once, and re-creates it: at once after a
 // healthy run, and otherwise after a wait that doubles from
 // SocketRestartInitialDelay up to SocketRestartMaxDelay, so a socket that keeps

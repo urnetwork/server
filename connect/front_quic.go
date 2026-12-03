@@ -10,7 +10,9 @@ package connect
 //     quic.ConnGroup, which reads and writes each socket through quic-go's
 //     own oob path, with batched reads, ECN, the DF bit and GSO. The whodis
 //     port's feed one decode53 translation, with the route table's tlds,
-//     through the whodis fan-in (front_whodis.go). So a flow the kernel
+//     through the whodis fan-in (front_whodis.go), which hands every query
+//     that is not WhoDis's to the zone's edge role while it runs
+//     (front_dns.go). So a flow the kernel
 //     moves to another socket of its group, when a socket is lost or
 //     re-created or a client's NAT rebinds, still reaches its connection;
 //   - one unvalidated-handshake limit stands behind every transport of the
@@ -199,7 +201,7 @@ func (self *frontServer) openQuicRun(group *frontQuicGroup) (*frontQuicRun, erro
 			translationCtx,
 			connect.PacketTranslationModeDecode53,
 			run.whodisFanIn,
-			self.whodisTranslationSettings(),
+			self.whodisTranslationSettings(run.whodisFanIn),
 		)
 		if err != nil {
 			translationCancel()
@@ -233,11 +235,18 @@ func (self *frontServer) openQuicRun(group *frontQuicGroup) (*frontQuicRun, erro
 }
 
 // The decode53 settings of a whodis group's translation: connect's, with the
-// route table's tlds and the front's pace.
-func (self *frontServer) whodisTranslationSettings() *connect.PacketTranslationSettings {
+// route table's tlds and the front's pace, and, while dnsedge runs, its
+// handler for every well-formed query that is not WhoDis's, which answers on
+// the group's sockets through fanIn (front_dns.go). With no dnsedge the
+// handler stays nil, and such a query is dropped, as before owner decision
+// 808.
+func (self *frontServer) whodisTranslationSettings(fanIn *frontWhodisFanIn) *connect.PacketTranslationSettings {
 	ptSettings := connect.DefaultPacketTranslationSettings()
 	ptSettings.DnsTlds = self.whodisTlds
 	ptSettings.WritePacketsPerSecond = self.settings.WhodisWritePacketsPerSecond
+	if self.dnsEdge != nil {
+		ptSettings.DnsOtherHandler = self.dnsEdge.DnsOtherHandler(fanIn.replyConn())
+	}
 	return ptSettings
 }
 
