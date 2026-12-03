@@ -355,7 +355,11 @@ func (self *contractLegacyExportPlan) check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	problems = append(problems, changes...)
+	if 0 < len(changes) {
+		// beside the check; the swap catches up with it, and judges what is left
+		// under its locks
+		settings.logf("%s: changed meanwhile: %s", step, strings.Join(changes, "; "))
+	}
 	if settings.MaxLockedCheck < duration {
 		problems = append(problems, fmt.Sprintf("the checks under the swap's locks take %s, past %s", duration.Round(time.Millisecond), settings.MaxLockedCheck))
 	}
@@ -377,12 +381,12 @@ func (self *contractLegacyExportPlan) check(ctx context.Context) error {
 	return nil
 }
 
-// The times check builds the kept leaves again before it refuses.
+// The times check builds the kept leaves again.
 const contractLegacyExportCatchUps = 3
 
 // Applies the log, and builds the kept leaves again for what changed since the
 // keep step: a kept contract that was written or reaped, or one that is to be
-// kept since. What still changes is refused.
+// kept since. What changes after that is the swap's to catch up with.
 func (self *contractLegacyExportPlan) catchUp(ctx context.Context, step string, at string) error {
 	for range contractLegacyExportCatchUps {
 		if _, err := self.applyLog(ctx, nil); err != nil {

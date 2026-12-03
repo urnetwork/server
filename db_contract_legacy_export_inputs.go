@@ -591,16 +591,14 @@ func (self *ContractLegacyExportInputs) mintShare(lower time.Time, upper time.Ti
 		switch {
 		case !bounds[0].Before(t):
 			return 0
-		case !t.Before(bounds[len(bounds)-1]):
+		case bounds[len(bounds)-1].Before(t):
 			return 1
 		}
+		// the first bucket that reaches t: a bucket of one instant holds rows at
+		// it, none before it
 		for i := 1; i < len(bounds); i += 1 {
-			if t.Before(bounds[i]) {
-				span := bounds[i].Sub(bounds[i-1]).Seconds()
-				part := float64(0)
-				if 0 < span {
-					part = t.Sub(bounds[i-1]).Seconds() / span
-				}
+			if !bounds[i].Before(t) {
+				part := t.Sub(bounds[i-1]).Seconds() / bounds[i].Sub(bounds[i-1]).Seconds()
 				return (float64(i-1) + part) / float64(len(bounds)-1)
 			}
 		}
