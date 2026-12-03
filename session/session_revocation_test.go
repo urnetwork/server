@@ -77,7 +77,7 @@ const sessionCapacityTestLive = 1000
 
 func TestSessionRedisCapacityHorizonAndAtomicRevoke(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: sessionCapacityTestLive, Retained: NetworkSessionRetainedLimit, Enforce: true})()
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: sessionCapacityTestLive, Retained: DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		now := server.NowUtc()
 		networkId := server.NewId()
@@ -291,7 +291,7 @@ func TestSessionResetCutoffKeepsOnlyNewNanosecondLineage(t *testing.T) {
 // refuses a new session rather than evicting a marker.
 func TestSessionRetainedCapacityDoesNotEvictAcceptedMarker(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Retained: NetworkSessionRetainedLimit, Enforce: true})()
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Retained: DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		now := server.NowUtc()
 		network := server.NewId()
@@ -300,7 +300,7 @@ func TestSessionRetainedCapacityDoesNotEvictAcceptedMarker(t *testing.T) {
 			t.Fatal(err)
 		}
 		server.Raise(server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
-			return r.Eval(ctx, `for i=1,tonumber(ARGV[2]) do redis.call('ZADD',KEYS[1],ARGV[1],'retained-'..i) end;return 1`, []string{SessionKey(network, "held")}, DeadlineMillis(existing.AcceptUntil().Add(SessionRetentionMargin)), NetworkSessionRetainedLimit).Err()
+			return r.Eval(ctx, `for i=1,tonumber(ARGV[2]) do redis.call('ZADD',KEYS[1],ARGV[1],'retained-'..i) end;return 1`, []string{SessionKey(network, "held")}, DeadlineMillis(existing.AcceptUntil().Add(SessionRetentionMargin)), DefaultNetworkSessionSettings().RetainedLimit).Err()
 		}))
 		if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now); err == nil {
 			t.Fatal("retained cap evicted reservation")

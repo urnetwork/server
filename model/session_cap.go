@@ -27,14 +27,50 @@ func init() {
 // SessionCapPolicy is the session cap pro.yml sets: max_sessions live
 // sessions per network (zero or less, or no pro.yml, is no cap), refused only
 // while enforce_session_cap is true. The retained marker cap is the server's
-// (session.NetworkSessionRetainedLimit), under the same switch.
+// (session.NetworkSessionSettings.RetainedLimit), under the same switch.
 func (self *ProConfig) SessionCapPolicy() session.SessionCapPolicy {
 	return session.SessionCapPolicy{
 		Live:     max(0, self.MaxSessions),
-		Retained: session.NetworkSessionRetainedLimit,
+		Retained: session.DefaultNetworkSessionSettings().RetainedLimit,
 		Enforce:  self.EnforceSessionCap,
 	}
 }
+
+// The session cap's settings on model's side: the exemption a top-level
+// client's mint reads, the mirror that records it after an intent write, and
+// the frees after a removal.
+type SessionCapSettings struct {
+	// How long a provider install's own session is exempt from its creation,
+	// before it has intent state: as long as a connection's intent presence
+	// lasts, after which its intent state decides. 6 min.
+	ProviderInstallExemptTimeout time.Duration
+	// How long a mirror entry is trusted; then the client's session is looked
+	// up again. 30 min.
+	MirrorEntryAge time.Duration
+	// The most clients the mirror remembers per process; a full mirror starts
+	// over. 65,536.
+	MirrorLimit int
+	// A presence refresh records the exemption again only when the recorded
+	// end is this close: half an intent presence, 3 min.
+	MirrorRenewMargin time.Duration
+	// How many networks' frees run at once after one commit: an idle reap
+	// batch marks up to 10,000 clients across as many networks, one script
+	// each, inside the post's bounded time. 16; less than one reads as one.
+	FreeConcurrency int
+}
+
+// The defaults, a fresh value each call.
+func DefaultSessionCapSettings() *SessionCapSettings {
+	return &SessionCapSettings{
+		ProviderInstallExemptTimeout: 6 * time.Minute,
+		MirrorEntryAge:               30 * time.Minute,
+		MirrorLimit:                  65536,
+		MirrorRenewMargin:            3 * time.Minute,
+		FreeConcurrency:              16,
+	}
+}
+
+var sessionCapSettings = DefaultSessionCapSettings()
 
 // Testing_SetEnforceSessionCap overrides enforce_session_cap on the process's
 // parsed config, returning a function that restores it. Same caveats as
@@ -66,9 +102,18 @@ func Testing_SetMaxSessions(maxSessions int) func() {
 // A provider install, a top-level client created with provide intent, skips
 // the creation gates of the client limits (AuthNetworkClientArgs.ProvideIntent)
 // before it has any intent state; its own session is exempt from its creation
-// for as long as a connection's intent presence lasts, after which its intent
+// for as long as a connection's intent presence lasts
+// (SessionCapSettings.ProviderInstallExemptTimeout), after which its intent
 // state decides.
-const providerInstallSessionExemptTimeout = 6 * time.Minute
+//
+// Where MG0 is linked the client limits also exempt a top-level client that
+// declares no egress (§20.8, owner decision 4), and the cap does too (QD-1622),
+// for the client's life: the declaration is a mark set at the mint and never
+// changed (clientMarks), and §20.8's own sidecar_clients limit bounds such
+// clients. The mint reads it from the client's owner row, one primary key
+// read, and answers session.ClientCapExemptForLife, so each mint of the
+// client's own session records the exemption until that session's horizon.
+// The client's removal frees the session.
 
 // The session mints' exemption (session.SetClientCapExemptUntilInTx): when the
 // top-level client's exemption from the client caps ends, or the zero time.
@@ -78,6 +123,14 @@ func clientCapSessionExemptUntilInTx(ctx context.Context, tx server.PgTx, networ
 	clientCapSessionMirror.stateLock.Lock()
 	delete(clientCapSessionMirror.entries, clientId)
 	clientCapSessionMirror.stateLock.Unlock()
+	// a declared no-egress client is exempt for its life, with no Redis read
+	declaresNoEgress, err := clientDeclaresNoEgressInTx(ctx, tx, clientId)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if declaresNoEgress {
+		return session.ClientCapExemptForLife(), nil
+	}
 	now := server.NowUtc()
 	// Within the mint budget, as the mint's registration: a Redis that does
 	// not answer is a mint Redis does not register, which falls back to an
@@ -102,10 +155,28 @@ func clientCapSessionExemptUntilInTx(ctx context.Context, tx server.PgTx, networ
 	if err != nil {
 		return time.Time{}, err
 	}
-	if end := createTime.Add(providerInstallSessionExemptTimeout); now.Before(end) {
+	if end := createTime.Add(sessionCapSettings.ProviderInstallExemptTimeout); now.Before(end) {
 		return end, nil
 	}
 	return time.Time{}, nil
+}
+
+// Whether the client's owner row declares no egress (§20.8): one primary key
+// read. False for a client with no owner row, and in a binary that does not
+// link MG0, which has no owner table.
+func clientDeclaresNoEgressInTx(ctx context.Context, tx server.PgTx, clientId server.Id) (bool, error) {
+	if !server.SidecarMg0Linked() {
+		return false, nil
+	}
+	var declaresNoEgress bool
+	err := tx.QueryRow(ctx, `SELECT declares_no_egress FROM network_client_owner WHERE client_id = $1`, clientId).Scan(&declaresNoEgress)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return declaresNoEgress, nil
 }
 
 // The own session of each top-level client whose intent state this process
@@ -114,8 +185,10 @@ func clientCapSessionExemptUntilInTx(ctx context.Context, tx server.PgTx, networ
 // what changes: a renewal before the recorded end lapses.
 type clientCapSessionMirrorEntry struct {
 	sessionId *server.Id
-	end       time.Time
-	at        time.Time
+	// the client declares no egress: exempt for its life, whatever its intent
+	declaresNoEgress bool
+	end              time.Time
+	at               time.Time
 }
 
 var clientCapSessionMirror = struct {
@@ -123,62 +196,72 @@ var clientCapSessionMirror = struct {
 	entries   map[server.Id]clientCapSessionMirrorEntry
 }{entries: map[server.Id]clientCapSessionMirrorEntry{}}
 
-// An entry is trusted this long; then the client's session is looked up again.
-const clientCapSessionMirrorEntryAge = 30 * time.Minute
-
-// The most clients the mirror remembers per process.
-const clientCapSessionMirrorLimit = 65536
-
-// A presence refresh records the exemption again only when the recorded end is
-// this close (half an intent presence).
-const clientCapSessionMirrorRenewMargin = providerInstallSessionExemptTimeout / 2
-
 // mirrorClientCapSessionExemption records a top-level client's exemption from
 // the client caps on its own session (session.UpdateSessionCapExemption) after
-// a write of its intent state: the same predicate, read after the write. An
-// observation (a presence refresh) records it only when the client's status
-// is exempt and the recorded end is near. Best effort: a failure leaves the
-// recorded end to lapse, and the client's next intent write or mint records it
-// again.
+// a write of its intent state: the same predicate, read after the write, so a
+// declared no-egress client stays exempt for its life whatever its intent
+// state says. An observation (a presence refresh) records it only when the
+// client's status is exempt and the recorded end is near. Best effort: a
+// failure leaves the recorded end to lapse, and the client's next intent write
+// or mint records it again.
 func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, clientId server.Id, observation bool, exemptStatus bool) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			glog.Infof("[session]client cap exemption of %s not recorded: %v\n", clientId, recovered)
 		}
 	}()
+	settings := sessionCapSettings
 	now := server.NowUtc()
 	clientCapSessionMirror.stateLock.Lock()
 	entry, cached := clientCapSessionMirror.entries[clientId]
 	clientCapSessionMirror.stateLock.Unlock()
-	if cached && now.Sub(entry.at) >= clientCapSessionMirrorEntryAge {
+	if cached && now.Sub(entry.at) >= settings.MirrorEntryAge {
 		cached = false
 	}
-	if observation && cached && (entry.sessionId == nil || !exemptStatus || clientCapSessionMirrorRenewMargin < entry.end.Sub(now)) {
+	if observation && cached && (entry.sessionId == nil || !exemptStatus || settings.MirrorRenewMargin < entry.end.Sub(now)) {
 		return
 	}
 	if !cached {
 		entry = clientCapSessionMirrorEntry{at: now}
+		// the owner row is MG0's: a binary without it reads no declaration
+		declaresNoEgressColumn, ownerJoin := "false", ""
+		if server.SidecarMg0Linked() {
+			declaresNoEgressColumn = "COALESCE(network_client_owner.declares_no_egress, false)"
+			ownerJoin = ` LEFT JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id`
+		}
 		server.Db(ctx, func(conn server.PgConn) {
 			err := conn.QueryRow(
 				ctx,
-				`SELECT session_id FROM network_client WHERE client_id = $1 AND network_id = $2 AND active AND source_client_id IS NULL`,
+				`
+					SELECT network_client.session_id, `+declaresNoEgressColumn+`
+					FROM network_client`+ownerJoin+`
+					WHERE
+						network_client.client_id = $1 AND
+						network_client.network_id = $2 AND
+						network_client.active AND
+						network_client.source_client_id IS NULL
+				`,
 				clientId,
 				networkId,
-			).Scan(&entry.sessionId)
+			).Scan(&entry.sessionId, &entry.declaresNoEgress)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				server.Raise(err)
 			}
 		})
 	}
 	if entry.sessionId != nil {
-		exemptUntil, err := ClientCapExemptUntil(ctx, networkId, clientId, now)
-		server.Raise(err)
+		exemptUntil := session.ClientCapExemptForLife()
+		if !entry.declaresNoEgress {
+			var err error
+			exemptUntil, err = ClientCapExemptUntil(ctx, networkId, clientId, now)
+			server.Raise(err)
+		}
 		server.Raise(session.UpdateSessionCapExemption(ctx, networkId, *entry.sessionId, exemptUntil))
 		entry.end = exemptUntil
 	}
 	clientCapSessionMirror.stateLock.Lock()
 	defer clientCapSessionMirror.stateLock.Unlock()
-	if clientCapSessionMirrorLimit <= len(clientCapSessionMirror.entries) {
+	if settings.MirrorLimit <= len(clientCapSessionMirror.entries) {
 		clear(clientCapSessionMirror.entries)
 	}
 	clientCapSessionMirror.entries[clientId] = entry
@@ -348,14 +431,10 @@ func queueClientSessionFreeInTx(ctx context.Context, tx server.PgTx, networkSess
 	return nil
 }
 
-// How many networks' frees run at once after one commit: an idle reap batch
-// marks up to 10,000 clients across as many networks, one script each, inside
-// the post's bounded time.
-const sessionFreeConcurrency = 16
-
-// Frees each network's sessions (session.FreeClientSessions), a bounded number
-// of networks at once. A free that fails or runs out of time leaves its
-// sessions listed until their horizon; the first error is returned.
+// Frees each network's sessions (session.FreeClientSessions), at most
+// SessionCapSettings.FreeConcurrency networks at once. A free that fails or
+// runs out of time leaves its sessions listed until their horizon; the first
+// error is returned.
 func freeClientSessions(ctx context.Context, free map[server.Id][]server.Id, path string) error {
 	type work struct {
 		networkId  server.Id
@@ -364,7 +443,7 @@ func freeClientSessions(ctx context.Context, free map[server.Id][]server.Id, pat
 	works := make(chan work)
 	errs := make(chan error, len(free))
 	var wait sync.WaitGroup
-	for range min(sessionFreeConcurrency, len(free)) {
+	for range min(max(1, sessionCapSettings.FreeConcurrency), len(free)) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()

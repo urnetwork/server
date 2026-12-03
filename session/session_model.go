@@ -15,13 +15,34 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The most retained revocation markers of a network: revoked sessions whose
-// horizon has not ended (held minus live). The live cap is pro.yml's
-// max_sessions (session_cap.go).
-const NetworkSessionRetainedLimit = 10000
+// The network session store's limits. The live cap is pro.yml's max_sessions
+// (session_cap.go).
+type NetworkSessionSettings struct {
+	// The most retained revocation markers of a network: revoked sessions
+	// whose horizon has not ended (held minus live). The default of the
+	// session cap's retained cap (SessionCapPolicy.Retained), under the same
+	// switch as the live cap. 10,000; zero or less is no cap.
+	RetainedLimit int
+	// The most rows one GET /network/sessions page returns, and its default
+	// size. 1,000.
+	PageLimit int
+	// The most sessions one free script handles (FreeClientSessions); more go
+	// in further scripts. 256; less than one reads as one.
+	FreeBatchSize int
+	// The most networks one pipeline of a level sample pass reads
+	// (SampleSessionLevels). 512; less than one reads as one.
+	LevelSamplePipelineSize int
+}
 
-// The most rows one GET /network/sessions page returns, and its default.
-const NetworkSessionsPageLimit = 1000
+// The defaults, a fresh value each call.
+func DefaultNetworkSessionSettings() *NetworkSessionSettings {
+	return &NetworkSessionSettings{
+		RetainedLimit:           10000,
+		PageLimit:               1000,
+		FreeBatchSize:           256,
+		LevelSamplePipelineSize: 512,
+	}
+}
 
 // Closed machine codes are safe to expose; storage details never cross the API.
 type SessionError struct {
@@ -76,16 +97,19 @@ type NetworkSession struct {
 	Current   bool      `json:"current"`
 	// how the session was created (the mint kind: password, sso, apple,
 	// google, wallet, verify, seedphrase, signup, lag, auth_code,
-	// api_key_client, hosted_proxy, legacy_proxy, device_adopt, legacy,
-	// restored, unknown); the apps label the sign-in method with it
+	// api_key_client, auth_key_client, hosted_proxy, legacy_proxy,
+	// device_adopt, legacy, restored, unknown); the apps label the sign-in
+	// method with it
 	Kind string `json:"kind"`
 	// signin, code or client (SessionKind*)
 	SessionKind string `json:"session_kind"`
-	// for a client session what owns it: hosted_proxy, api_key, device or
-	// legacy (ClientKind*); null for a sign-in or code session
+	// for a client session what owns it: hosted_proxy, api_key (an API key's,
+	// an MCP identity's or an auth key's client), device or legacy
+	// (ClientKind*); null for a sign-in or code session
 	ClientKind *string `json:"client_kind"`
 	// a client session whose client is exempt from the client caps (a
-	// declared, qualifying provider): the session cap does not count it
+	// declared, qualifying provider, or a top-level client that declares no
+	// egress, §20.8): the session cap does not count it
 	Provider        bool             `json:"provider"`
 	CreateTime      time.Time        `json:"create_time"`
 	LastMintTime    time.Time        `json:"last_mint_time"`
@@ -101,7 +125,8 @@ type NetworkSessionCounts struct {
 	Live int `json:"live"`
 	// the live sessions the session cap counts: all but the provider ones
 	Capped int `json:"capped"`
-	// client sessions whose client is exempt from the client caps
+	// client sessions whose client is exempt from the client caps (a
+	// qualifying provider, or a top-level client that declares no egress)
 	Provider    int `json:"provider"`
 	Signin      int `json:"signin"`
 	Code        int `json:"code"`
@@ -130,7 +155,7 @@ type NetworkSessionsResult struct {
 type NetworkSessionsArgs struct {
 	// next_cursor of the previous page, with the same filters
 	Cursor string
-	// rows per page, at most NetworkSessionsPageLimit
+	// rows per page, at most NetworkSessionSettings.PageLimit
 	Limit int
 	// signin, code or client: only sessions of that kind
 	SessionKind string
@@ -167,8 +192,8 @@ type SessionOperationResult struct {
 //	             the exemption's end and the session's acceptance horizon
 //	6 zi         live sign-in and code sessions; 7 zco live code sessions
 //	8 zh, 9 za, 10 zd, 11 zl  live client sessions of a hosted proxy, an API
-//	             key (or MCP) client, an adopted device and a per-client
-//	             legacy lineage
+//	             key (or MCP, or auth key enrollment) client, an adopted
+//	             device and a per-client legacy lineage
 //
 // Every class index is a subset of z with z's scores, pruned with it. classify
 // is session_cap.go's sessionClass.
@@ -208,7 +233,7 @@ local clientclass={hosted_proxy=8,api_key=9,device=10,legacy=11}
 local function classify(kind,network)
  if kind=='auth_code' then return 'code' end
  if kind=='legacy_proxy' or kind=='hosted_proxy' then return 'hosted_proxy' end
- if kind=='api_key_client' then return 'api_key' end
+ if kind=='api_key_client' or kind=='auth_key_client' then return 'api_key' end
  if kind=='device_adopt' then return 'device' end
  if kind=='legacy' and not network then return 'legacy' end
  return 'signin'
@@ -683,10 +708,11 @@ func GetNetworkSessionsPage(clientSession *ClientSession, args *NetworkSessionsA
 		groupNames[i] = strconv.Itoa(group)
 	}
 	groupList := strings.Join(groupNames, ",")
-	limit := NetworkSessionsPageLimit
+	pageLimit := DefaultNetworkSessionSettings().PageLimit
+	limit := pageLimit
 	var cursor *sessionPageCursor
 	if args != nil {
-		if args.Limit < 0 || NetworkSessionsPageLimit < args.Limit {
+		if args.Limit < 0 || pageLimit < args.Limit {
 			return nil, sessionError("invalid_request")
 		}
 		if 0 < args.Limit {

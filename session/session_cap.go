@@ -23,8 +23,9 @@ const (
 	SessionKindSignin = "signin"
 	// an auth code redemption
 	SessionKindCode = "code"
-	// owned by one client: a hosted proxy, a client an API key or an MCP
-	// identity created, an adopted device, and a per-client legacy lineage
+	// owned by one client: a hosted proxy, a client an API key, an MCP
+	// identity or an auth key's enrollment created, an adopted device, and a
+	// per-client legacy lineage
 	SessionKindClient = "client"
 )
 
@@ -32,9 +33,11 @@ const (
 // client_kind.
 const (
 	ClientKindHostedProxy = "hosted_proxy"
-	ClientKindApiKey      = "api_key"
-	ClientKindDevice      = "device"
-	ClientKindLegacy      = "legacy"
+	// a client an API key or an MCP identity created, or an auth key enrolled
+	// (POST /network/enroll, QD-1622)
+	ClientKindApiKey = "api_key"
+	ClientKindDevice = "device"
+	ClientKindLegacy = "legacy"
 )
 
 // The kinds a mint registers a new session with (the kind field of
@@ -44,22 +47,28 @@ const (
 	MintKindLegacyProxy  = "legacy_proxy"
 	MintKindHostedProxy  = "hosted_proxy"
 	MintKindApiKeyClient = "api_key_client"
-	MintKindDeviceAdopt  = "device_adopt"
-	MintKindLegacy       = "legacy"
+	// the session of a client an auth key enrolled (POST /network/enroll,
+	// §7.8): the client's own, as an API key's client's is
+	MintKindAuthKeyClient = "auth_key_client"
+	MintKindDeviceAdopt   = "device_adopt"
+	MintKindLegacy        = "legacy"
 )
 
 // The class a live session is indexed by, from the kind it was registered with
 // and whether a network credential (one without a client) was ever minted
 // with it. A legacy lineage that only client credentials carry is a
 // per-client lineage; the first network credential minted with it makes it a
-// sign-in. sessionLuaCommon's classify is the same function.
+// sign-in. An auth key's enrollment is its client's session, classed as an
+// API key's client's (QD-1622): a removal of the client frees it, and the cap
+// counts it only while the client lives. sessionLuaCommon's classify is the
+// same function.
 func sessionClass(kind string, network bool) string {
 	switch kind {
 	case MintKindAuthCode:
 		return SessionKindCode
 	case MintKindLegacyProxy, MintKindHostedProxy:
 		return ClientKindHostedProxy
-	case MintKindApiKeyClient:
+	case MintKindApiKeyClient, MintKindAuthKeyClient:
 		return ClientKindApiKey
 	case MintKindDeviceAdopt:
 		return ClientKindDevice
@@ -107,7 +116,7 @@ type SessionCapPolicy struct {
 // Without a policy source (model registers pro.yml's) there is no live cap,
 // and nothing is enforced.
 func defaultSessionCapPolicy() SessionCapPolicy {
-	return SessionCapPolicy{Retained: NetworkSessionRetainedLimit}
+	return SessionCapPolicy{Retained: DefaultNetworkSessionSettings().RetainedLimit}
 }
 
 var sessionCapPolicySource atomic.Pointer[func() SessionCapPolicy]
@@ -140,9 +149,19 @@ func Testing_SetSessionCapPolicy(policy SessionCapPolicy) func() {
 // time when it is not exempt now (model's one predicate,
 // ClientCapExemptUntil, owner decision 2026-11-18: declared provide intent,
 // pending or qualified, with a live intent presence; or a provider install
-// not yet connected). A top-level client's own session is excluded from the
-// session cap until then.
+// not yet connected; or, for its life, a declared no-egress client, §20.8 and
+// QD-1622, which ClientCapExemptForLife answers). A top-level client's own
+// session is excluded from the session cap until then.
 type ClientCapExemptUntilInTx func(ctx context.Context, tx server.PgTx, networkId server.Id, clientId server.Id) (time.Time, error)
+
+// The end a top-level client exempt from the client caps for its life answers
+// (ClientCapExemptUntilInTx): one past every session's acceptance horizon, so
+// each mint of the client's own session records the exemption until that
+// session's horizon (sessionMintLua's min), and only the client's removal,
+// which frees the session, ends it. A fixed date, not a limit.
+func ClientCapExemptForLife() time.Time {
+	return time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+}
 
 var clientCapExemptUntilInTx atomic.Pointer[ClientCapExemptUntilInTx]
 
@@ -237,18 +256,17 @@ if freed>0 then changed() end
 return cjson.encode({freed=freed})
 `
 
-// The most sessions one free script handles; more go in further scripts.
-const sessionFreeBatch = 256
-
 // FreeClientSessions frees the network's client sessions the caller's
 // committed removal left without an active client (sessionFreeLua), and counts
 // them by removal path. It takes no lifecycle lock and writes no journal: a
 // free that is lost leaves the session listed until its horizon, never an
-// unlisted credential. Returns how many it freed.
+// unlisted credential. Returns how many it freed. One script handles at most
+// NetworkSessionSettings.FreeBatchSize sessions; more go in further scripts.
 func FreeClientSessions(ctx context.Context, networkId server.Id, sessionIds []server.Id, path string) (int, error) {
+	batchSize := max(1, DefaultNetworkSessionSettings().FreeBatchSize)
 	freed := 0
-	for start := 0; start < len(sessionIds); start += sessionFreeBatch {
-		batch := sessionIds[start:min(len(sessionIds), start+sessionFreeBatch)]
+	for start := 0; start < len(sessionIds); start += batchSize {
+		batch := sessionIds[start:min(len(sessionIds), start+batchSize)]
 		keys := sessionSharedKeys(networkId)
 		args := []any{server.NowUtc().UnixMilli(), server.NewId().String(), len(batch)}
 		for _, sid := range batch {
@@ -296,9 +314,6 @@ func UpdateSessionCapExemption(ctx context.Context, networkId, sessionId server.
 	return sessionEval(ctx, sessionExemptLua, keys, []any{server.NowUtc().UnixMilli(), server.NewId().String(), sessionId.String(), sessionExemptArg(exemptUntil)}, nil)
 }
 
-// How many networks one pipeline of a sample pass reads.
-const sessionLevelPipeline = 512
-
 // SampleSessionLevels is one pass of the session level sample: every network
 // in the 32 maintenance index shards (session_maintenance.go), which hold
 // every network with session state, that has a live set is observed once in
@@ -308,7 +323,8 @@ const sessionLevelPipeline = 512
 // shard only, so a pass observes each network at most once. It only reads:
 // no script, no prune, no ttl. A pass the context ends is partial: the
 // networks it read were observed once and the rest not at all. Returns the
-// networks observed.
+// networks observed. One pipeline reads at most
+// NetworkSessionSettings.LevelSamplePipelineSize networks.
 func SampleSessionLevels(ctx context.Context, now time.Time) (observed int, complete bool, returnErr error) {
 	defer func() {
 		outcome := "complete"
@@ -317,6 +333,7 @@ func SampleSessionLevels(ctx context.Context, now time.Time) (observed int, comp
 		}
 		sessionLiveSamplePasses.WithLabelValues(outcome).Inc()
 	}()
+	pipelineSize := max(1, DefaultNetworkSessionSettings().LevelSamplePipelineSize)
 	liveFrom := "(" + strconv.FormatInt(now.UnixMilli(), 10)
 	for shard := 0; shard < SessionIndexShards; shard++ {
 		indexKey := fmt.Sprintf("{nsi_%02d}z", shard)
@@ -328,8 +345,8 @@ func SampleSessionLevels(ctx context.Context, now time.Time) (observed int, comp
 		}); err != nil {
 			return observed, false, err
 		}
-		for start := 0; start < len(members); start += sessionLevelPipeline {
-			batch := members[start:min(len(members), start+sessionLevelPipeline)]
+		for start := 0; start < len(members); start += pipelineSize {
+			batch := members[start:min(len(members), start+pipelineSize)]
 			networkIds := make([]server.Id, 0, len(batch))
 			for _, member := range batch {
 				if networkId, err := server.ParseId(member); err == nil {
