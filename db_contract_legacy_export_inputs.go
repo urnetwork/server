@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -624,7 +625,7 @@ func (self *ContractLegacyExportInputs) mintRows(lower time.Time, upper time.Tim
 	if share < 0 || rows < 0 {
 		return -1
 	}
-	return int64(share * float64(rows))
+	return int64(math.Round(share * float64(rows)))
 }
 
 // Why the statistics cannot say what the capture takes, so that the space floor
