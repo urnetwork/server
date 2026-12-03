@@ -21,8 +21,8 @@ package model
 //
 // A live hold copies each first: its tables are deletedNetworkSidecarHoldTables, which the deletion's copy at its start
 // takes with main's (copyHeldNetworkRowsBeforeRemovalInTx). The closed compute account, its lifetime totals and its
-// pruned sums stay owed: the ledger reads the closed row after the deletion (question
-// network-deletion-owed-rows-closed-compute-account).
+// pruned sums stay owed: the ledger reads the closed row after the deletion, and by the owner's answer QD-1700
+// compute_rollup_day deletes them once the network's last day row goes, which is not built yet.
 
 import (
 	"context"
@@ -47,7 +47,7 @@ const (
 	// the rows are financial records
 	deletedNetworkSidecarFinancial
 	// §2.8 deletes the rows with their network, and nothing deletes them yet: the closed compute account's, which the
-	// ledger reads after the deletion (question network-deletion-owed-rows-closed-compute-account)
+	// ledger reads after the deletion until compute_rollup_day deletes them (QD-1700, not built yet)
 	deletedNetworkSidecarOwed
 )
 
@@ -156,7 +156,9 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// "the account for the network's life" and the lifetime totals and pruned sums "deleted with the network"
 	// (compute-3): the closed account refuses a credit landing after the deletion (§9.5), books an operation settling
 	// after it, and is what compute_rollup_day walks to prune the network's day rows and hold its totals to them
-	// (§9.13), so they wait on question network-deletion-owed-rows-closed-compute-account
+	// (§9.13). By the owner's answer QD-1700 compute_rollup_day deletes the three once the network's last day row is
+	// pruned and no operation of it is open, skipping a held network, and compute-3's ttl says so; until that delete
+	// is built they are owed
 	{table: "compute_account", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	{table: "compute_charge_total", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	{table: "compute_charge_pruned", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},

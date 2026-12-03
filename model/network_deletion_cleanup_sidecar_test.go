@@ -6,7 +6,7 @@ package model
 // with it, and a live preservation hold keeps the rows it covers until it ends. QD-1621's rows go in the deletion's
 // own transaction: the custom hosts, moving the custom-host map's version; the ACME accounts, with their domains too;
 // and the compute rows of a closed account, a live hold copying each first, while an account not closed refuses the
-// deletion and the closed account's own rows stay (question network-deletion-owed-rows-closed-compute-account).
+// deletion and the closed account's own rows stay, until compute_rollup_day deletes them (QD-1700, not built yet).
 
 import (
 	"context"
@@ -157,7 +157,7 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 }
 
 // QD-1621's nine tables: those the deletion's own transaction now deletes from, and those the closed compute account
-// keeps until question network-deletion-owed-rows-closed-compute-account is answered.
+// keeps until compute_rollup_day deletes them once its last day row goes (QD-1700, not built yet).
 var (
 	deletedNetworkOwedGoneTables = []string{
 		"network_dns_custom_host", "network_tls_account",
@@ -298,11 +298,13 @@ func deletedNetworkCustomHostMap(t testing.TB, ctx context.Context, root string)
 // A deleted network's rows in the nine tables go in its deletion's own transaction (QD-1621): its custom hosts, the
 // active one leaving the custom-host map at a new version; its ACME accounts, its verified domain's and one a domain's
 // removal left; and its closed compute account's terms, auto-renew rows, operator's hold and mismatches. The closed
-// account, its lifetime total and its pruned sum stay, owed until question
-// network-deletion-owed-rows-closed-compute-account is answered, and the audit classifies those three alone as owed.
+// account, its lifetime total and its pruned sum stay, owed until compute_rollup_day deletes them (QD-1700, not built
+// yet), and the audit classifies those three alone as owed.
 // Another network's ACME account and compute rows stay.
 func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world, weak := newDeletedNetworkOwedWorld(t, ctx, sidecarmodel.ComputeAccountStateClosed)
 		liveId := server.NewId()
@@ -363,7 +365,9 @@ func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
 // ACME accounts and the compute rows, every column but a store plan's reference, then deletes them.
 func TestDeletedNetworkOwedRowsCopiedUnderAHold(t *testing.T) {
 	requireLegalHoldTables(t)
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world, weak := newDeletedNetworkOwedWorld(t, ctx, sidecarmodel.ComputeAccountStateClosed)
 		caseId := testRetentionHold(t, ctx, world.networkId, server.NowUtc().AddDate(0, 0, -1), server.NowUtc().AddDate(0, 0, 80))
@@ -426,7 +430,9 @@ func TestDeletedNetworkOwedRowsCopiedUnderAHold(t *testing.T) {
 // transaction raises sidecarmodel.ErrComputeNetworkOpen and leaves the network, its custom hosts, its ACME accounts
 // and its compute rows as they were, the custom-host map unmoved.
 func TestDeletedNetworkWithAnOpenComputeAccountIsRefused(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		world, weak := newDeletedNetworkOwedWorld(t, ctx, sidecarmodel.ComputeAccountStateActive)
 		before := countDeletedNetworkOwedRows(t, ctx, world.networkId)
@@ -457,7 +463,9 @@ func TestDeletedNetworkWithAnOpenComputeAccountIsRefused(t *testing.T) {
 // A domain's ACME account row goes with it (cert-1; QD-1621), at its removal and at its daily drop; another
 // domain's account of the same network stays.
 func TestRemovedDomainTakesItsTlsAccount(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		domains := newTestDomains()
 		networkId, ownerSession, _ := newTestVerifiedDomain(t, ctx, domains, "team.example")
@@ -499,7 +507,9 @@ func TestRemovedDomainTakesItsTlsAccount(t *testing.T) {
 // A hold copies every column of each table QD-1621's steps delete as the database has it, but a store plan's
 // reference, so a column added later is copied or left out by a decision, not by its absence from a list.
 func TestDeletedNetworkSidecarHoldTablesNameEveryColumn(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		left := map[string][]string{"compute_auto_renew": {"store_ref"}}
 		holdTables := deletedNetworkSidecarHoldTables()
