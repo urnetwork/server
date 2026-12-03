@@ -381,7 +381,7 @@ func PrepareContractLegacyExport(ctx context.Context, settings *ContractLegacyEx
 	}
 	return contractLegacyExportLocked(ctx, step, func() error {
 		problems = append(problems, settings.gateProblems(gates, false, plan.stageBytes())...)
-		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations())
+		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations(), false)
 		if err != nil {
 			return err
 		}
@@ -534,15 +534,15 @@ func (self *contractLegacyExportPlan) prepareSql() (statements []string) {
 func (self *contractLegacyExportPlan) abortSql() (live []contractLegacyExportLiveStatement, work []string) {
 	for _, leaf := range self.leaves {
 		quoted := "public." + quoteIdentifier(leaf.Leaf)
-		live = append(live, contractLegacyExportLiveStatement{relation: quoted, statement: fmt.Sprintf(
+		live = append(live, contractLegacyExportLiveStatement{relation: quoted, trigger: contractLegacyExportLogTrigger, statement: fmt.Sprintf(
 			"DROP TRIGGER IF EXISTS %s ON %s", contractLegacyExportLogTrigger, quoted,
-		)}, contractLegacyExportLiveStatement{relation: quoted, statement: fmt.Sprintf(
+		)}, contractLegacyExportLiveStatement{relation: quoted, check: contractLegacyExportBound, statement: fmt.Sprintf(
 			"ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s", quoted, contractLegacyExportBound,
 		)})
 	}
 	if self.inputs.Archive.DefaultLeaf != "" {
 		quoted := "public." + quoteIdentifier(self.inputs.Archive.DefaultLeaf)
-		live = append(live, contractLegacyExportLiveStatement{relation: quoted, statement: fmt.Sprintf(
+		live = append(live, contractLegacyExportLiveStatement{relation: quoted, check: contractLegacyExportBound, statement: fmt.Sprintf(
 			"ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s", quoted, contractLegacyExportBound,
 		)})
 	}
@@ -556,9 +556,23 @@ func (self *contractLegacyExportPlan) abortSql() (live []contractLegacyExportLiv
 	return
 }
 
+// A statement on a live relation, and the name of the trigger or the check it
+// removes.
 type contractLegacyExportLiveStatement struct {
 	relation  string
 	statement string
+	trigger   string
+	check     string
+}
+
+// Whether there is still something for the statement to remove.
+func (self contractLegacyExportLiveStatement) due(ctx context.Context, conn PgQuerier) (due bool) {
+	if self.trigger != "" {
+		Raise(conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass($1) AND tgname = $2)`, self.relation, self.trigger).Scan(&due))
+		return
+	}
+	Raise(conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass($1) AND conname = $2)`, self.relation, self.check).Scan(&due))
+	return
 }
 
 // The state's removal. The schemas are dropped without CASCADE: a relation the
@@ -577,6 +591,15 @@ func (self *contractLegacyExportPlan) abort(ctx context.Context) error {
 	settings := self.settings
 	live, work := self.abortSql()
 	for _, statement := range live {
+		due := false
+		if err := contractLegacyExportRead(ctx, func(conn PgConn) {
+			due = statement.due(ctx, conn)
+		}); err != nil {
+			return err
+		}
+		if !due {
+			continue
+		}
 		if err := settings.exclusiveStep(ctx, contractLockAccessExclusive, statement.relation, []string{statement.statement}); err != nil {
 			return fmt.Errorf("%s: %w", statement.statement, err)
 		}

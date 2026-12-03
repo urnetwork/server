@@ -169,12 +169,16 @@ type ContractLegacyExportSettings struct {
 	LockRetryWait time.Duration
 	// The swap's and the undo's locks: the wait, the work under them, and the
 	// most that the checks under them may take when rehearsed outside.
-	SwapLockTimeout  time.Duration
-	SwapWorkTimeout  time.Duration
-	MaxLockedCheck   time.Duration
-	SwapAttempts     int
-	SwapRetryWait    time.Duration
-	SnapshotWait     time.Duration
+	SwapLockTimeout time.Duration
+	SwapWorkTimeout time.Duration
+	MaxLockedCheck  time.Duration
+	SwapAttempts    int
+	SwapRetryWait   time.Duration
+	SnapshotWait    time.Duration
+	// The swap waits for this long without a row archived into the captured
+	// weeks: whatever deletes contracts (the reaper, the prober retention) must
+	// rest, since the swap copies nothing under its locks.
+	QuietTime        time.Duration
 	CancelRoutine    bool
 	DropWorkTimeout  time.Duration
 	MaxKeepDiffRows  int64
@@ -264,6 +268,7 @@ func DefaultContractLegacyExportSettings() *ContractLegacyExportSettings {
 		SwapAttempts:     contractSwapAttempts,
 		SwapRetryWait:    contractSwapRetryInterval,
 		SnapshotWait:     30 * time.Minute,
+		QuietTime:        10 * time.Second,
 		DropWorkTimeout:  10 * time.Second,
 		MaxKeepDiffRows:  20_000,
 		MaxOfficialBytes: 30 * gibibyte,
@@ -502,29 +507,51 @@ const contractLegacyExportActivitySql = `
 			WHERE activity.datname = current_database() AND activity.backend_type = 'client backend' AND activity.pid <> pg_backend_pid())
 `
 
-func (self *ContractLegacyExportSettings) databaseProblems(ctx context.Context, relations []string) (problems []string, err error) {
-	var replicas, backups, prepared, builds, xidAge int64
+// What the read found. Tests present what no test session can make.
+type contractLegacyExportActivity struct {
+	replicas int64
+	backups  int64
+	prepared int64
+	builds   int64
+	xidAge   int64
+	// the oldest client transaction
+	oldest time.Duration
+}
+
+// Sees what each read found, and returns what the gates judge. Nil in
+// production.
+var contractLegacyExportActivityObserved func(activity contractLegacyExportActivity) contractLegacyExportActivity
+
+// Why the database refuses a live step. A client transaction older than
+// MaxTransactionAge refuses only an exclusive one, whose copies every older
+// snapshot must have ended before.
+func (self *ContractLegacyExportSettings) databaseProblems(ctx context.Context, relations []string, exclusive bool) (problems []string, err error) {
+	var activity contractLegacyExportActivity
 	var oldest float64
 	err = contractLegacyExportRead(ctx, func(conn PgConn) {
-		Raise(conn.QueryRow(ctx, contractLegacyExportActivitySql, relations).Scan(&replicas, &backups, &prepared, &builds, &xidAge, &oldest))
+		Raise(conn.QueryRow(ctx, contractLegacyExportActivitySql, relations).Scan(&activity.replicas, &activity.backups, &activity.prepared, &activity.builds, &activity.xidAge, &oldest))
 	})
 	if err != nil {
 		return nil, err
 	}
-	if 0 < replicas || 0 < backups {
-		problems = append(problems, fmt.Sprintf("a backup or a replica reads the database (%d base backups, %d replication sessions)", backups, replicas))
+	activity.oldest = time.Duration(oldest * float64(time.Second))
+	if contractLegacyExportActivityObserved != nil {
+		activity = contractLegacyExportActivityObserved(activity)
 	}
-	if 0 < prepared {
-		problems = append(problems, fmt.Sprintf("%d prepared transactions", prepared))
+	if 0 < activity.replicas || 0 < activity.backups {
+		problems = append(problems, fmt.Sprintf("a backup or a replica reads the database (%d base backups, %d replication sessions)", activity.backups, activity.replicas))
 	}
-	if 0 < builds {
-		problems = append(problems, fmt.Sprintf("%d index builds on the export's relations", builds))
+	if 0 < activity.prepared {
+		problems = append(problems, fmt.Sprintf("%d prepared transactions", activity.prepared))
 	}
-	if self.DbXidAgeMax <= xidAge {
-		problems = append(problems, fmt.Sprintf("a database is %d transaction ids old, past %d", xidAge, self.DbXidAgeMax))
+	if 0 < activity.builds {
+		problems = append(problems, fmt.Sprintf("%d index builds on the export's relations", activity.builds))
 	}
-	if age := time.Duration(oldest * float64(time.Second)); self.MaxTransactionAge < age {
-		problems = append(problems, fmt.Sprintf("a client transaction is %s old, past %s", age.Round(time.Second), self.MaxTransactionAge))
+	if self.DbXidAgeMax <= activity.xidAge {
+		problems = append(problems, fmt.Sprintf("a database is %d transaction ids old, past %d", activity.xidAge, self.DbXidAgeMax))
+	}
+	if exclusive && self.MaxTransactionAge < activity.oldest {
+		problems = append(problems, fmt.Sprintf("a client transaction is %s old, past %s", activity.oldest.Round(time.Second), self.MaxTransactionAge))
 	}
 	return
 }

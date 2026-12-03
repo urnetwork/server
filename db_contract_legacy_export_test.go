@@ -79,6 +79,7 @@ func (self *testLegacyExport) newSettings() *ContractLegacyExportSettings {
 	// the shared test server's vacuums and transactions come and go
 	settings.LockAttempts = 200
 	settings.SwapAttempts = 200
+	settings.QuietTime = 0
 	settings.XidAgeMax = 2_000_000_000
 	settings.MxidAgeMax = 2_000_000_000
 	settings.DbXidAgeMax = 2_000_000_000
@@ -539,3 +540,187 @@ func TestContractLegacyExportEndToEnd(t *testing.T) {
 }
 
 var errTestLegacyExportKilled = errors.New("killed")
+
+// Runs a step and returns its failure, a panic of a test's hook included: the
+// hook stands for the process being killed there.
+func (self *testLegacyExport) attempt(step string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			killed, ok := r.(error)
+			if !ok || !errors.Is(killed, errTestLegacyExportKilled) {
+				panic(r)
+			}
+			err = killed
+		}
+	}()
+	return self.step(step)
+}
+
+// Kills the process at each named point of a step, inside its transactions and
+// between them: the first and the fourth time the point is reached.
+type testLegacyExportKiller struct {
+	reached map[string]int
+	kills   map[string]int
+	on      bool
+}
+
+func (self *testLegacyExport) killer() *testLegacyExportKiller {
+	killer := &testLegacyExportKiller{reached: map[string]int{}, kills: map[string]int{}, on: true}
+	at := func(point string) {
+		if !killer.on {
+			return
+		}
+		killer.reached[point] += 1
+		if reached := killer.reached[point]; reached == 1 || reached == 4 {
+			killer.kills[point] += 1
+			panic(fmt.Errorf("%w at %s", errTestLegacyExportKilled, point))
+		}
+	}
+	self.settings.Hooks.Committed = func(step string, count int) {
+		at("after " + step)
+	}
+	self.settings.Hooks.BeforeCommit = func(ctx context.Context, tx PgTx, step string) {
+		at("inside " + step)
+	}
+	self.settings.Hooks.UnderLock = func(ctx context.Context, tx PgTx, step string) {
+		at("locked " + step)
+	}
+	return killer
+}
+
+// Runs steps to their end, each again after every kill.
+func (self *testLegacyExport) runKilled(steps ...string) {
+	self.t.Helper()
+	for _, step := range steps {
+		for tries := 0; ; tries += 1 {
+			err := self.attempt(step)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, errTestLegacyExportKilled) {
+				var refusal *ContractLegacyExportRefusal
+				if errors.As(err, &refusal) && step == "finish" && self.stepNow() == "" {
+					// the run's row went before the kill: undo removes the rest
+					step = "undo"
+					continue
+				}
+				if errors.As(err, &refusal) && self.pastStep(step) {
+					// the kill came after the step's own commit
+					break
+				}
+				self.t.Fatalf("%s: %v\n%s", step, err, strings.Join(self.logs, "\n"))
+			}
+			if 400 < tries {
+				self.t.Fatalf("%s never ends: %v", step, err)
+			}
+		}
+	}
+}
+
+// Whether the run is past what step does.
+func (self *testLegacyExport) pastStep(step string) bool {
+	done := map[string]string{
+		"prepare": contractLegacyExportPrepared,
+		"swap":    contractLegacyExportSwapped,
+	}[step]
+	at := self.stepNow()
+	return done != "" && at != "" && contractLegacyExportStepAtLeast(at, done)
+}
+
+// Killed at every point of every step, inside its transactions and between
+// them, the export ends as one that never was: nothing lost, nothing doubled,
+// and the same shape.
+func TestContractLegacyExportResumesFromEveryKill(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		before := self.shape()
+		killer := self.killer()
+		self.runKilled("prepare", "capture", "keep", "check", "swap", "verify", "drop", "finish")
+		killer.on = false
+		self.check(world, true)
+		connect.AssertEqual(t, self.stepNow(), "")
+		if diff := testLegacyExportDiff(before, self.shape()); 0 < len(diff) {
+			t.Errorf("the export changed the shape:\n%s", strings.Join(diff, "\n"))
+		}
+		// every kind of point was reached, and killed at
+		for _, point := range []string{
+			"after state", "inside state", "after stage", "inside stage", "after log", "after bound", "after valid", "after leaf", "after default", "inside prepared", "after prepared", "inside exclusive",
+			"after batch_legacy", "inside batch_legacy", "after batch_archive", "inside batch_archive", "inside captured", "after captured",
+			"inside selected", "after selected", "inside removed", "after removed", "inside keep_create", "inside keep_copy", "after keep_copy", "inside keep_compare", "after kept_table", "inside kept", "after kept",
+			"inside checked", "after checked",
+			"locked swap", "inside swap", "after swapped",
+			"inside verify", "after verify", "inside tally", "after tally", "inside verified", "after verified",
+			"inside drop", "after dropped",
+			"after live", "after work",
+		} {
+			if killer.kills[point] == 0 {
+				t.Errorf("the export was never killed %s", point)
+			}
+		}
+	})
+}
+
+// Killed at a point of each step and then undone, the database is as it was:
+// every contract live with every row, the archive untouched, and the shape the
+// same. Undone after the swap, it goes forward again to the end.
+func TestContractLegacyExportUndoesEveryStep(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		before := self.shape()
+		steps := []string{"prepare", "capture", "keep", "check", "swap", "verify"}
+		undone := func(name string) {
+			t.Helper()
+			// the first undo after a swap undoes the swap, the next removes the rest
+			for self.stepNow() != "" {
+				if err := self.run("undo"); err != nil {
+					t.Fatalf("%s: undo: %v\n%s", name, err, strings.Join(self.logs, "\n"))
+				}
+				self.check(world, false)
+			}
+			if diff := testLegacyExportDiff(before, self.shape()); 0 < len(diff) {
+				t.Fatalf("%s: undo left the shape changed:\n%s", name, strings.Join(diff, "\n"))
+			}
+		}
+		for i, step := range steps {
+			// at the step's end
+			self.must(steps[:i+1]...)
+			undone("after " + step)
+		}
+		for _, point := range []struct {
+			step  string
+			point string
+		}{
+			{"prepare", "after state"}, {"prepare", "after stage"}, {"prepare", "after log"}, {"prepare", "after bound"}, {"prepare", "after valid"}, {"prepare", "after leaf"}, {"prepare", "after default"},
+			{"capture", "after batch_legacy"}, {"capture", "after batch_archive"},
+			{"keep", "after selected"}, {"keep", "after removed"}, {"keep", "after keep_copy"}, {"keep", "after kept_table"},
+			{"swap", "locked swap"}, {"swap", "inside swap"}, {"swap", "after swapped"},
+			{"verify", "after verify"}, {"verify", "after tally"},
+		} {
+			i := slices.Index(steps, point.step)
+			self.must(steps[:i]...)
+			killed := false
+			at := func(reached string) {
+				if !killed && reached == point.point {
+					killed = true
+					panic(fmt.Errorf("%w at %s", errTestLegacyExportKilled, reached))
+				}
+			}
+			self.settings.Hooks.Committed = func(step string, count int) { at("after " + step) }
+			self.settings.Hooks.BeforeCommit = func(ctx context.Context, tx PgTx, step string) { at("inside " + step) }
+			self.settings.Hooks.UnderLock = func(ctx context.Context, tx PgTx, step string) { at("locked " + step) }
+			if err := self.attempt(point.step); !errors.Is(err, errTestLegacyExportKilled) {
+				t.Fatalf("%s was not killed %s: %v", point.step, point.point, err)
+			}
+			self.settings.Hooks.Committed, self.settings.Hooks.BeforeCommit, self.settings.Hooks.UnderLock = nil, nil, nil
+			undone(point.step + " killed " + point.point)
+		}
+		// undone after the swap and the verify, then forward to the end
+		self.must(append(slices.Clone(steps), "undo", "keep", "check", "swap", "verify", "drop", "finish")...)
+		self.check(world, true)
+		if diff := testLegacyExportDiff(before, self.shape()); 0 < len(diff) {
+			t.Errorf("the export changed the shape:\n%s", strings.Join(diff, "\n"))
+		}
+	})
+}

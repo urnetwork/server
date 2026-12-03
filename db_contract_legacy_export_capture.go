@@ -161,7 +161,7 @@ func (self *contractLegacyExportPacer) pause(ctx context.Context) (string, error
 		return fmt.Sprintf("the free space attested less what was written, %d GiB, is under the %d GiB floor", free/gibibyte, settings.FloorBytes/gibibyte), nil
 	}
 	if self.checked.IsZero() || 5*time.Second <= time.Since(self.checked) {
-		problems, err := settings.databaseProblems(ctx, self.relations)
+		problems, err := settings.databaseProblems(ctx, self.relations, false)
 		if err != nil {
 			return "", err
 		}
@@ -216,7 +216,7 @@ func CaptureContractLegacyExport(ctx context.Context, settings *ContractLegacyEx
 			}
 		}
 		problems := settings.gateProblems(gates, false, remaining)
-		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations())
+		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations(), false)
 		if err != nil {
 			return err
 		}

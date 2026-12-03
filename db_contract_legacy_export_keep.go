@@ -408,7 +408,7 @@ func KeepContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 	}
 	return contractLegacyExportLocked(ctx, step, func() error {
 		problems := settings.gateProblems(gates, false, 0)
-		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations())
+		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations(), false)
 		if err != nil {
 			return err
 		}
@@ -429,12 +429,32 @@ func (self *contractLegacyExportPlan) keep(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if err := self.buildKeep(ctx, contractLegacyExportCaptured); err != nil {
+		return err
+	}
+	if err := settings.tx(ctx, func(tx PgTx) {
+		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+		setContractLegacyExportStep(ctx, tx, contractLegacyExportKept)
+		settings.beforeCommit(ctx, tx, "kept")
+	}); err != nil {
+		return err
+	}
+	settings.committed("kept", 0)
+	return self.logKept(ctx)
+}
+
+// The selection, the removal and the kept leaves, with the run at the step at
+// throughout. A build that stops leaves the kept leaves behind their records or
+// without one, which the swap's checks find; the next build starts over.
+func (self *contractLegacyExportPlan) buildKeep(ctx context.Context, at string) error {
+	const step = "keep"
+	settings := self.settings
 	contracts, err := self.selectKeep(ctx)
 	if err != nil {
 		return err
 	}
 	if err := settings.tx(ctx, func(tx PgTx) {
-		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+		requireContractLegacyExportRun(ctx, tx, step, at)
 		addContractLegacyExportKeep(ctx, tx, contracts)
 		settings.beforeCommit(ctx, tx, "selected")
 	}); err != nil {
@@ -443,7 +463,7 @@ func (self *contractLegacyExportPlan) keep(ctx context.Context) error {
 	settings.committed("selected", len(contracts))
 	for _, leaf := range self.leaves {
 		if err := settings.tx(ctx, func(tx PgTx) {
-			requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+			requireContractLegacyExportRun(ctx, tx, step, at)
 			for _, setting := range contractLegacyExportKeepPlanSql {
 				RaisePgResult(tx.Exec(ctx, setting))
 			}
@@ -456,19 +476,15 @@ func (self *contractLegacyExportPlan) keep(ctx context.Context) error {
 	}
 	for i := range self.inputs.Tables {
 		table := &self.inputs.Tables[i]
-		if err := self.keepTable(ctx, table); err != nil {
+		if err := self.keepTable(ctx, table, at); err != nil {
 			return fmt.Errorf("keep %s: %w", table.Leaf, err)
 		}
 		settings.committed("kept_table", i)
 	}
-	if err := settings.tx(ctx, func(tx PgTx) {
-		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
-		setContractLegacyExportStep(ctx, tx, contractLegacyExportKept)
-		settings.beforeCommit(ctx, tx, "kept")
-	}); err != nil {
-		return err
-	}
-	settings.committed("kept", 0)
+	return nil
+}
+
+func (self *contractLegacyExportPlan) logKept(ctx context.Context) error {
 	var kept int64
 	reasons := map[string]int64{}
 	if err := contractLegacyExportRead(ctx, func(conn PgConn) {
@@ -485,18 +501,18 @@ func (self *contractLegacyExportPlan) keep(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	settings.logf("kept %d contracts: %v", kept, reasons)
+	self.settings.logf("kept %d contracts: %v", kept, reasons)
 	return nil
 }
 
 // One kept leaf: created, filled in batches of contracts, compared with its
 // source, and recorded.
-func (self *contractLegacyExportPlan) keepTable(ctx context.Context, table *ContractLegacyExportTable) error {
+func (self *contractLegacyExportPlan) keepTable(ctx context.Context, table *ContractLegacyExportTable, at string) error {
 	const step = "keep"
 	settings := self.settings
 	name := contractLegacyExportTableName(contractLegacyExportSchema, table.Leaf)
 	if err := settings.tx(ctx, func(tx PgTx) {
-		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+		requireContractLegacyExportRun(ctx, tx, step, at)
 		RaisePgResult(tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", name)))
 		RaisePgResult(tx.Exec(ctx, `DELETE FROM contract_legacy_export.keep_table WHERE table_name = $1`, table.Table))
 		contractLegacyExportClone(ctx, tx, contractLegacyExportSchema, table.Leaf, self.keepTableSql(table), table.Indexes)
@@ -508,7 +524,7 @@ func (self *contractLegacyExportPlan) keepTable(ctx context.Context, table *Cont
 	for first := true; ; first = false {
 		var ids []Id
 		if err := settings.tx(ctx, func(tx PgTx) {
-			requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+			requireContractLegacyExportRun(ctx, tx, step, at)
 			for _, setting := range contractLegacyExportBitmapSql {
 				RaisePgResult(tx.Exec(ctx, setting))
 			}
@@ -541,7 +557,7 @@ func (self *contractLegacyExportPlan) keepTable(ctx context.Context, table *Cont
 		return err
 	}
 	return settings.tx(ctx, func(tx PgTx) {
-		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+		requireContractLegacyExportRun(ctx, tx, step, at)
 		source, copied := self.compareKept(ctx, tx, table)
 		if source != copied {
 			panic(fmt.Errorf("the kept rows of %s changed while they were copied (%s, then %s); run keep again", table.Leaf, copied, source))

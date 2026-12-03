@@ -249,6 +249,26 @@ func (self *contractLegacyExportPlan) rehearseAttach(ctx context.Context, parent
 	return
 }
 
+// Every attach of the swap, rehearsed.
+func (self *contractLegacyExportPlan) rehearseAttaches(ctx context.Context) (problems []string, err error) {
+	for i := range self.inputs.Tables {
+		table := &self.inputs.Tables[i]
+		attached, err := self.rehearseAttach(ctx, table.Table, table.Leaf, self.legacyBoundSql())
+		if err != nil {
+			return nil, fmt.Errorf("rehearse the attach of %s: %w", table.Leaf, err)
+		}
+		problems = append(problems, attached...)
+	}
+	for _, leaf := range self.leaves {
+		attached, err := self.rehearseAttach(ctx, "st_provider_usage_archive", leaf.Leaf, self.weekBoundSql(leaf))
+		if err != nil {
+			return nil, fmt.Errorf("rehearse the attach of %s: %w", leaf.Leaf, err)
+		}
+		problems = append(problems, attached...)
+	}
+	return
+}
+
 // Check: every batch committed, the log applied, the staged leaves equal to
 // what was written to them, every attach of the swap rehearsed and the checks
 // under its locks measured. Reads the staged leaves whole, in windows.
@@ -294,21 +314,11 @@ func (self *contractLegacyExportPlan) check(ctx context.Context) error {
 		}
 		settings.logf("the staged leaf %s holds %s", leaf.Leaf, staged)
 	}
-	for i := range self.inputs.Tables {
-		table := &self.inputs.Tables[i]
-		attached, err := self.rehearseAttach(ctx, table.Table, table.Leaf, self.legacyBoundSql())
-		if err != nil {
-			return fmt.Errorf("rehearse the attach of %s: %w", table.Leaf, err)
-		}
-		problems = append(problems, attached...)
+	attachProblems, err := self.rehearseAttaches(ctx)
+	if err != nil {
+		return err
 	}
-	for _, leaf := range self.leaves {
-		attached, err := self.rehearseAttach(ctx, "st_provider_usage_archive", leaf.Leaf, self.weekBoundSql(leaf))
-		if err != nil {
-			return fmt.Errorf("rehearse the attach of %s: %w", leaf.Leaf, err)
-		}
-		problems = append(problems, attached...)
-	}
+	problems = append(problems, attachProblems...)
 	duration, changes, err := self.rehearseLocked(ctx)
 	if err != nil {
 		return err
@@ -630,7 +640,7 @@ func SwapContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 	}
 	return contractLegacyExportLocked(ctx, step, func() error {
 		problems := settings.gateProblems(gates, true, 0)
-		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations())
+		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations(), true)
 		if err != nil {
 			return err
 		}
@@ -641,11 +651,44 @@ func SwapContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 	})
 }
 
+// Applies the log until no row has been archived into the captured weeks for
+// QuietTime.
+func (self *contractLegacyExportPlan) quiet(ctx context.Context) error {
+	settings := self.settings
+	const tries = 6
+	for range tries {
+		applied, err := self.applyLog(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if 0 < settings.QuietTime {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(settings.QuietTime):
+			}
+		}
+		var logged int64
+		if err := contractLegacyExportRead(ctx, func(conn PgConn) {
+			Raise(conn.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM contract_legacy_export.archive_log LIMIT 1) AS logged`).Scan(&logged))
+		}); err != nil {
+			return err
+		}
+		if logged == 0 {
+			return nil
+		}
+		settings.logf("rows are still archived into the captured weeks: %d applied, more since", applied)
+	}
+	return contractLegacyExportRefused("swap", fmt.Sprintf(
+		"rows are archived into the captured weeks every %s: stop what deletes contracts (the contract horizon reaper's mode, the prober retention) first", settings.QuietTime,
+	))
+}
+
 func (self *contractLegacyExportPlan) swap(ctx context.Context) error {
 	const step = "swap"
 	settings := self.settings
 	prepare := func() error {
-		if _, err := self.applyLog(ctx, nil); err != nil {
+		if err := self.quiet(ctx); err != nil {
 			return err
 		}
 		duration, changes, err := self.rehearseLocked(ctx)
@@ -654,13 +697,15 @@ func (self *contractLegacyExportPlan) swap(ctx context.Context) error {
 		}
 		if 0 < len(changes) {
 			// a contract changed since it was copied: the kept leaves are built
-			// again, and the swap checked again
+			// again, and the attempt starts over
 			settings.logf("%s: built again: %s", step, strings.Join(changes, "; "))
-			if err := self.keep(ctx); err != nil {
+			if err := self.buildKeep(ctx, contractLegacyExportChecked); err != nil {
 				return err
 			}
-			if err := self.check(ctx); err != nil {
+			if problems, err := self.rehearseAttaches(ctx); err != nil {
 				return err
+			} else if 0 < len(problems) {
+				return contractLegacyExportRefused(step, problems...)
 			}
 			return &contractLegacyExportChangedError{changes: changes}
 		}

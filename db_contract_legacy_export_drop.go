@@ -413,7 +413,7 @@ func DropContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 	}
 	return contractLegacyExportLocked(ctx, step, func() error {
 		problems := settings.gateProblems(gates, true, 0)
-		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations())
+		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations(), true)
 		if err != nil {
 			return err
 		}
