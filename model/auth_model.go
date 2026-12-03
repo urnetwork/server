@@ -1913,6 +1913,10 @@ func AuthPasswordSet(
 	var networkId server.Id
 	var networkName string
 	var hasPasswordAuth bool
+	// the user administers the network, its personal network; else the network
+	// is the team its own converted into in place (NetworkOfOwnSignInSql), where
+	// the reset is of the person's own account alone (QD-1716)
+	var admin bool
 
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -1926,14 +1930,15 @@ func AuthPasswordSet(
 					EXISTS (
 						SELECT 1 FROM network_user_auth_password
 						WHERE network_user_auth_password.user_id = network_user.user_id
-					) AS has_password_auth
+					) AS has_password_auth,
+					COALESCE(network.admin_user_id = network_user.user_id, false)
 				FROM network_user
 				INNER JOIN user_auth_reset ON
 					user_auth_reset.user_id = network_user.user_id AND
 					user_auth_reset.reset_code = $1 AND
 					used = false AND
 					now() - INTERVAL '1 seconds' * $2 <= user_auth_reset.reset_time
-				INNER JOIN network ON network.admin_user_id = network_user.user_id
+				INNER JOIN network ON network.network_id = `+NetworkOfOwnSignInSql("network_user.user_id")+`
 			`,
 			passwordSet.ResetCode,
 			resetValidSeconds,
@@ -1946,6 +1951,7 @@ func AuthPasswordSet(
 					&networkId,
 					&networkName,
 					&hasPasswordAuth,
+					&admin,
 				))
 			}
 		})
@@ -1988,8 +1994,16 @@ func AuthPasswordSet(
 		if !unused {
 			panic(errors.New("Invalid login."))
 		}
-		server.Raise(session.JournalSessionRetirementInTx(clientSession.Ctx, tx, networkId, operationId, "reset", cutoff))
-		server.RaisePgResult(tx.Exec(clientSession.Ctx, `UPDATE auth_code SET remaining_uses=0 WHERE network_id=$1 AND create_time<$2 AND active`, networkId, cutoff))
+		if admin {
+			server.Raise(session.JournalSessionRetirementInTx(clientSession.Ctx, tx, networkId, operationId, "reset", cutoff))
+			server.RaisePgResult(tx.Exec(clientSession.Ctx, `UPDATE auth_code SET remaining_uses=0 WHERE network_id=$1 AND create_time<$2 AND active`, networkId, cutoff))
+		} else {
+			// a team's sessions are its every member's, so the reset retires
+			// none of them: the credential_change_time below refuses each token
+			// of this person's, a member's among them, and only the person's
+			// own codes end (QD-1716)
+			server.RaisePgResult(tx.Exec(clientSession.Ctx, `UPDATE auth_code SET remaining_uses=0 WHERE network_id=$1 AND user_id=$3 AND create_time<$2 AND active`, networkId, cutoff, userId))
+		}
 		server.RaisePgResult(tx.Exec(
 			clientSession.Ctx,
 			`
@@ -2029,7 +2043,7 @@ func AuthPasswordSet(
 		RevokeUserGrantsInTx(clientSession.Ctx, tx, userId, cutoff)
 
 		// the password-changed notice commits with the change
-		addPasswordSetNoticeInTx(clientSession.Ctx, tx, networkId, *userAuthResetId)
+		addPasswordSetNoticeInTx(clientSession.Ctx, tx, networkId, admin, userId, *userAuthResetId)
 	}, server.TxReadCommitted)
 
 	SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)

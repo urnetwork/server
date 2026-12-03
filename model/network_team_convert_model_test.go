@@ -668,3 +668,108 @@ func TestTeamConvertSignInLandsInTheTeam(t *testing.T) {
 		}
 	})
 }
+
+// QD-1716: the person whose network converted into a team keeps its own
+// account there, as every member does: a sign-in change of its own is told at
+// its own addresses under the team, never to the team's admins; its auth code
+// logs in as its membership; its email changes; and its password reset ends its
+// own credentials and codes, none of another member's sessions, and tells its
+// own address.
+func TestTeamConvertedOwnerKeepsItsAccount(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		network := newTestConvertNetwork(t, ctx, "convert-account")
+		created := network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		ownerByJwt, err := session.ParseByJwt(ctx, created.ByJwt)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// another member, signed in to the team
+		_, memberUserId, _, _ := testTeamPersonalNetwork(t, ctx, "convert-account-member")
+		server.Tx(ctx, func(tx server.PgTx) {
+			_, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{NetworkId: network.networkId, UserId: memberUserId, Role: NetworkMemberRoleMember})
+			server.Raise(err)
+		})
+		memberSignIn := ResolveNetworkSignIn(ctx, memberUserId, network.networkId, server.NowUtc())
+		memberSigned, err := session.MintNetworkSession(ctx, NewNetworkSignInByJwt(memberSignIn, false), "password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		memberByJwt, err := session.ParseByJwt(ctx, memberSigned)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// a sign-in change's notice: under the team, at the person's own address
+		server.Tx(ctx, func(tx server.PgTx) {
+			networkId, admin := securityNoticeNetworkInTx(ctx, tx, network.userId)
+			if networkId == nil || *networkId != network.networkId || admin {
+				t.Fatalf("the person's notices go under %v, admin %t", networkId, admin)
+			}
+			recipients := securityNoticeAccountRecipientsInTx(ctx, tx, *networkId, admin, network.userId)
+			if !slices.Contains(recipients, strings.ToLower(network.userAuth)) {
+				t.Fatalf("the person's notices go to %v", recipients)
+			}
+			// the member's go to its own network, which it owns
+			memberNetworkId, memberAdmin := securityNoticeNetworkInTx(ctx, tx, memberUserId)
+			if memberNetworkId == nil || *memberNetworkId == network.networkId || !memberAdmin {
+				t.Fatalf("the member's notices go under %v, admin %t", memberNetworkId, memberAdmin)
+			}
+		})
+
+		// an auth code of the person's logs in as its membership
+		code, err := AuthCodeCreate(&AuthCodeCreateArgs{}, session.Testing_CreateClientSession(ctx, ownerByJwt))
+		if err != nil || code.Error != nil || code.AuthCode == "" {
+			t.Fatalf("the person's auth code: %v %+v", err, code)
+		}
+		login, err := AuthCodeLogin(&AuthCodeLoginArgs{AuthCode: code.AuthCode}, session.Testing_CreateClientSession(ctx, nil))
+		if err != nil || login.Error != nil || login.ByJwt == "" {
+			t.Fatalf("the person's code login: %v %+v", err, login)
+		}
+		codeByJwt, err := session.ParseByJwt(ctx, login.ByJwt)
+		if err != nil || codeByJwt.NetworkId != network.networkId || codeByJwt.MemberId == nil || *codeByJwt.MemberId != network.userId {
+			t.Fatalf("the code's login is %+v: %v", codeByJwt, err)
+		}
+
+		// the person's own email changes, as it did in its personal network
+		if _, err := StartEmailChange(ctx, DefaultEmailChangeSettings(), network.userId, network.networkId, "converted-owner-new@example.com"); errors.Is(err, ErrEmailChangeOwnerOnly) {
+			t.Fatalf("the person's email change was refused as no owner's: %v", err)
+		}
+		// a stranger's credential in the team changes no email there
+		_, strangerUserId, _, _ := testTeamPersonalNetwork(t, ctx, "convert-account-stranger")
+		if _, err := StartEmailChange(ctx, DefaultEmailChangeSettings(), strangerUserId, network.networkId, "convert-stranger-new@example.com"); !errors.Is(err, ErrEmailChangeOwnerOnly) {
+			t.Fatalf("a stranger's email change answered %v", err)
+		}
+
+		// the password reset
+		reset, err := AuthPasswordResetCreateCode(AuthPasswordResetCreateCodeArgs{UserAuth: network.userAuth}, session.Testing_CreateClientSession(ctx, nil))
+		if err != nil || reset.ResetCode == nil {
+			t.Fatalf("the reset code: %v %+v", err, reset)
+		}
+		set, err := AuthPasswordSet(AuthPasswordSetArgs{ResetCode: *reset.ResetCode, Password: "converted-owner-new-password"}, session.Testing_CreateClientSession(ctx, nil))
+		if err != nil || set.Error != nil || set.NetworkId != network.networkId {
+			t.Fatalf("the password reset: %v %+v", err, set)
+		}
+		session.Testing_ForgetStateRefusals()
+		for _, byJwt := range []*session.ByJwt{ownerByJwt, codeByJwt} {
+			if err := session.ValidateByJwtState(ctx, byJwt, false); !errors.Is(err, session.ErrByJwtInactive) {
+				t.Fatalf("the person's credential from before the reset: %v", err)
+			}
+		}
+		if err := session.ValidateByJwtState(ctx, memberByJwt, false); err != nil {
+			t.Fatalf("the other member's session ended with the person's reset: %v", err)
+		}
+		if count := testTeamCount(ctx, `SELECT count(*) FROM account_message_outbox WHERE network_id = $1 AND template_name = $2 AND user_auth = $3`,
+			network.networkId, AuthPasswordSetTemplateName, strings.ToLower(network.userAuth)); count != 1 {
+			t.Fatalf("the password-changed notice went to the person %d times", count)
+		}
+		// the new password signs in to the team
+		signIn, err := AuthLoginWithPassword(AuthLoginWithPasswordArgs{UserAuth: network.userAuth, Password: "converted-owner-new-password"}, session.Testing_CreateClientSession(ctx, nil))
+		if err != nil || signIn.Error != nil || signIn.Network == nil || signIn.Network.ByJwt == nil {
+			t.Fatalf("the sign-in with the new password: %v %+v", err, signIn)
+		}
+	})
+}

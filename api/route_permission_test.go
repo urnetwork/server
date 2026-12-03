@@ -51,28 +51,28 @@ func TestEveryAdminRouteHasTheRoleGate(t *testing.T) {
 	}
 }
 
-// Each role against each permission, as §7.5's table gives them; no role holds
-// the owner of record's account.
+// Each role against each permission, as §7.5's table gives them; every role
+// holds the person's own account (QD-1716).
 func TestEachRoleAgainstItsPermissions(t *testing.T) {
 	want := map[model.NetworkMemberRole][]model.RolePermission{
 		model.NetworkMemberRoleOwner: {
 			model.RolePermissionOwner, model.RolePermissionMembers, model.RolePermissionAdmin, model.RolePermissionDevices,
 			model.RolePermissionPolicy, model.RolePermissionKeys, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices,
-			model.RolePermissionBilling, model.RolePermissionRead, model.RolePermissionSelf,
+			model.RolePermissionBilling, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount,
 		},
 		model.NetworkMemberRoleAdmin: {
 			model.RolePermissionMembers, model.RolePermissionAdmin, model.RolePermissionDevices, model.RolePermissionPolicy,
 			model.RolePermissionKeys, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices, model.RolePermissionRead,
-			model.RolePermissionSelf,
+			model.RolePermissionSelf, model.RolePermissionAccount,
 		},
 		model.NetworkMemberRoleNetworkAdmin: {
 			model.RolePermissionPolicy, model.RolePermissionOwnedTagKeys, model.RolePermissionOwnDevices, model.RolePermissionRead,
-			model.RolePermissionSelf,
+			model.RolePermissionSelf, model.RolePermissionAccount,
 		},
-		model.NetworkMemberRoleItAdmin:      {model.RolePermissionDevices, model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf},
-		model.NetworkMemberRoleBillingAdmin: {model.RolePermissionBilling, model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf},
-		model.NetworkMemberRoleAuditor:      {model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf},
-		model.NetworkMemberRoleMember:       {model.RolePermissionOwnDevices, model.RolePermissionSelf},
+		model.NetworkMemberRoleItAdmin:      {model.RolePermissionDevices, model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount},
+		model.NetworkMemberRoleBillingAdmin: {model.RolePermissionBilling, model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount},
+		model.NetworkMemberRoleAuditor:      {model.RolePermissionOwnDevices, model.RolePermissionRead, model.RolePermissionSelf, model.RolePermissionAccount},
+		model.NetworkMemberRoleMember:       {model.RolePermissionOwnDevices, model.RolePermissionSelf, model.RolePermissionAccount},
 	}
 	for role, permissions := range want {
 		held := map[model.RolePermission]bool{}
@@ -84,8 +84,9 @@ func TestEachRoleAgainstItsPermissions(t *testing.T) {
 				t.Errorf("%s permits %s: %t, want %t", role, permission, role.Permits(permission), held[permission])
 			}
 		}
-		if role.Permits(model.RolePermissionAccount) {
-			t.Errorf("%s holds the owner of record's account", role)
+		// every person holds its own account in a team (QD-1716)
+		if !role.Permits(model.RolePermissionAccount) {
+			t.Errorf("%s does not hold the person's own account", role)
 		}
 	}
 	if model.NetworkMemberRole("superuser").Permits(model.RolePermissionRead) {

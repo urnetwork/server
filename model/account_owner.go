@@ -17,3 +17,22 @@ func networkAdminInTx(ctx context.Context, tx server.PgTx, userId server.Id, net
 	})
 	return
 }
+
+// Whether the user's own account may change from a credential of the network,
+// read in the caller's transaction: the user administers the network, its
+// personal network, or holds a live membership of it, no JIT pending one, since
+// a person's own account is the person's in a team as in a personal network
+// (QD-1716), the first Owner of a network converted into a team among them,
+// who holds no personal network. The change is to the user's own account alone,
+// its email sign-in, never the network's; a network change, such as a payout
+// wallet's disconnect, keeps networkAdminInTx.
+func networkAccountHolderInTx(ctx context.Context, tx server.PgTx, userId server.Id, networkId server.Id) bool {
+	if networkAdminInTx(ctx, tx, userId, networkId) {
+		return true
+	}
+	if !server.SidecarMg6Linked() {
+		return false
+	}
+	member := getNetworkMemberOfUserWithQuery(ctx, tx, networkId, userId)
+	return member != nil && !member.Pending
+}

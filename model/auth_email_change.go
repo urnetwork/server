@@ -205,7 +205,7 @@ func StartEmailChange(ctx context.Context, settings *EmailChangeSettings, userId
 		refuse := func(err error) {
 			panic(emailChangeAbort{cause: err})
 		}
-		if !networkAdminInTx(ctx, tx, userId, networkId) {
+		if !networkAccountHolderInTx(ctx, tx, userId, networkId) {
 			refuse(ErrEmailChangeOwnerOnly)
 		}
 		userAuth, verified, found := emailSignInForUpdateInTx(ctx, tx, userId)
@@ -337,7 +337,7 @@ func ConfirmEmailChange(ctx context.Context, settings *EmailChangeSettings, user
 func completeEmailChange(ctx context.Context, userId server.Id, networkId server.Id, state *EmailChangeState) (returnErr error) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		returnErr = nil
-		if !networkAdminInTx(ctx, tx, userId, networkId) {
+		if !networkAccountHolderInTx(ctx, tx, userId, networkId) {
 			returnErr = ErrEmailChangeOwnerOnly
 			return
 		}
