@@ -23179,6 +23179,63 @@ stalled top-up, demand above the daily batch, an empty pool in use and not in
 use, the offer switched off), the query contract and malformed aggregates; a
 database test runs the query against the migrated schema.
 
+### 2.22e Outbound campaigns held at their complaint stop line
+Probe: `reengagement-outbound`
+
+The re-engagement engine's outbound stream (QD-1482; mmm/outbound/PLAN.md §3
+to §5) mails two campaigns, the Team launch and the Burner and Bot relaunch,
+in daily waves. Its daily scan (02:30 UTC) reads Brevo's spam reports of every
+wave a campaign mailed within its lookback, by the wave's tag and anonymous
+reports included, over the sends Brevo was asked for, and opens none of the
+campaign's episodes once one wave, or its waves together, pass the campaign's
+stop line (`reengagement.yml` `outbound.<campaign>.stop_line`: 0.08% for the
+Team launch, the house line, and 0.1% for the relaunch). Counts that do not
+read hold the campaign too (fail closed). Opened episodes keep running their
+steps; team_3_reply has its own, lower line and no page.
+
+Every scan publishes its judgment of each campaign in the taskworker that ran
+it, whatever held the campaign (the stream or its first step off, its
+experiment, the day's batch done):
+`urnetwork_reengagement_outbound_stopped{campaign}` and
+`urnetwork_reengagement_outbound_complaints_unread{campaign}`, each 0 or 1,
+beside the scan's time,
+`urnetwork_reengagement_outbound_judged_timestamp_seconds{campaign}`. A
+judgment lives in its process, so the probe reads each process's last values
+within 26 h, the processes that have ended since included, and takes the
+newest judgment as the campaign's: a deploy forgets no judgment, and a process
+that judged days ago cannot outvote a newer scan. A judgment older than 26 h
+is no current scan's and holds nothing.
+
+- `reengagement-outbound-stopped` (PAGE, this probe, every 5 min, two
+  observations): the newest judgment held the campaign at its stop line. It
+  pages on Slack; it is not one of §19.8's sidecar rows, so it never reaches
+  the rota's pager. Read the taskworker's `[reengagement]outbound <campaign>
+  stopped` line, which names the wave's day and its spam reports over its
+  sends, and the wave's tag in Brevo, and find why readers complained before
+  another wave goes. End the campaign by switching its first step off or
+  ending its experiment; the next scan then reads it under the line and the
+  page clears. Move a stop line only on the owner's word.
+- `reengagement-outbound-complaints-unread` (WARN, two observations): the
+  newest judgment could not read Brevo's complaint counts
+  (`GET /v3/smtp/statistics/aggregatedReport`), so the campaign opens nothing.
+  The taskworker's `[reengagement]outbound <campaign> opens nothing today`
+  line carries the error: the Brevo key, its rate limits or an outage, or a
+  changed response shape. Repair the read; never switch the line off.
+- `reengagement-outbound-unobservable` (WARN, visibility): Mimir did not
+  answer, or the newest judgment came without a valid time or without its two
+  values, so a held campaign cannot be seen. It holds the other two open.
+
+No campaign judged within 26 h (the stream off, or no scan since) raises
+nothing. The series name campaigns and processes only: no network, address
+or reader.
+
+Implementation convention: SIGNALS.md §2.22e (`reengagement-outbound`) maps
+to `signal_reengagement_outbound.go` and `signal_reengagement_outbound_test.go`.
+Synthetic tests cover a stopped and an unread judgment, the newest of several
+processes' judgments winning either way, a judgment past 26 h, malformed and
+missing values, Mimir failing, and the query's contract; server's controller
+tests cover the scan publishing every campaign's judgment at every scan.
+
 ### 2.23 Provider egress probe outcome distribution
 Probe: `egress-outcomes`
 
@@ -28265,6 +28322,7 @@ Tier-0 (page):
 | arindb-cohort-shrink | Grafana rule on the published canary decision; monitor §2.9d | `max(urnetwork_stats_arindb_cohort_loss_ratio)` with a reference of at least 100, within 2h of `urnetwork_stats_arindb_pair_since_seconds` or with more than 1% of latest lookups failing (`urnetwork_arin_lookup_errors_total` over `urnetwork_arin_lookups_total`) | > 0.10 for 10m | cohort and its two-hour reference; pair age; latest lookup error share |
 | arindb-serving-flapping | Grafana rule on the published canary decision; monitor §2.9d | `max(urnetwork_stats_arindb_serving_changes)` | > 4 for 5m | serving changes in six hours |
 | arindb-decision-stalled | Grafana rule on the published canary decision; monitor §2.9d | `time() - max(urnetwork_stats_arindb_decision_seconds)` | > 5400 s | decision time |
+| reengagement-outbound-stopped | Mimir taskworker gauges; monitor §2.22e | the newest outbound scan judgment of each campaign: each process's last `urnetwork_reengagement_outbound_stopped` within 26 h beside its `urnetwork_reengagement_outbound_judged_timestamp_seconds` | the newest judgment stopped, for 2 probes; Slack only, outside §19.8's rota table | campaign; judgment time and age; judging processes |
 
 Tier-1 (warn):
 | id | source | check | threshold |

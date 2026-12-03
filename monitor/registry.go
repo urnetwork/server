@@ -128,6 +128,7 @@ func NewSignals() []Signal {
 		NewGammaWatcherSignal(),
 		NewStoreNotificationsSignal(),
 		NewAppleOfferCodesSignal(),
+		NewReengagementOutboundSignal(),
 		NewEgressOutcomesSignal(),
 		NewHMACCutoverSignal(),
 		NewProbeCleanupSignal(),

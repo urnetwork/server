@@ -2493,7 +2493,7 @@
     {
       "type": "timeseries",
       "title": "outbound campaigns stopped at their complaint line",
-      "description": "1 while a campaign's waves have passed its complaint stop line (Brevo's spam reports of a wave's tag; 0.08% for the Team launch, 0.1% for the relaunch) and its scan opens no more episodes; page on it. 0 after a scan found them under the line.",
+      "description": "The newest scan judgment of each campaign, as the monitor's reengagement-outbound signal (SIGNALS.md §2.22e) reads it and pages on it: each taskworker's last judgment within 26 h, ended processes included, the newest by its judged time. stopped is 1 while that judgment held the campaign at its complaint stop line (Brevo's spam reports of a wave's tag; 0.08% for the Team launch, 0.1% for the relaunch), so the scan opens no more of its episodes; complaints unread is 1 while that scan could not read Brevo's counts and so opened nothing for it. Every scan judges every campaign, 0 whatever else held it; no line means no scan judged it within 26 h.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2538,9 +2538,18 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "max by (campaign) (urnetwork_reengagement_outbound_stopped{env=\"$env\"})",
+          "expr": "max by (campaign) (last_over_time(urnetwork_reengagement_outbound_stopped{env=\"$env\",instance!=\"\"}[26h]) and on (campaign, host, instance) (max_over_time(urnetwork_reengagement_outbound_judged_timestamp_seconds{env=\"$env\",instance!=\"\"}[26h]) == on (campaign) group_left () max by (campaign) (max_over_time(urnetwork_reengagement_outbound_judged_timestamp_seconds{env=\"$env\",instance!=\"\"}[26h]))))",
           "refId": "A",
-          "legendFormat": "{{campaign}}"
+          "legendFormat": "{{campaign}} stopped"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (campaign) (last_over_time(urnetwork_reengagement_outbound_complaints_unread{env=\"$env\",instance!=\"\"}[26h]) and on (campaign, host, instance) (max_over_time(urnetwork_reengagement_outbound_judged_timestamp_seconds{env=\"$env\",instance!=\"\"}[26h]) == on (campaign) group_left () max by (campaign) (max_over_time(urnetwork_reengagement_outbound_judged_timestamp_seconds{env=\"$env\",instance!=\"\"}[26h]))))",
+          "refId": "B",
+          "legendFormat": "{{campaign}} complaints unread"
         }
       ]
     }

@@ -203,6 +203,10 @@ var alertClassKinds = map[string]alertClassKind{
 	"extender-dns-publish-failing":     incidentAlertClass,
 	"extender-gossip-stalled":          incidentAlertClass,
 	"extender-publishing-unobservable": visibilityAlertClass,
+	// SIGNALS.md §2.22e the outbound campaigns' stop line, a page on Slack outside §19.8's rota table; a blind read holds it open
+	"reengagement-outbound-stopped":           incidentAlertClass,
+	"reengagement-outbound-complaints-unread": incidentAlertClass,
+	"reengagement-outbound-unobservable":      visibilityAlertClass,
 	// unknown states
 	"drain-moves-not-deployed":                         visibilityAlertClass,
 	"drain-moves-telemetry-incomplete":                 visibilityAlertClass,
