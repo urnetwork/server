@@ -1,0 +1,614 @@
+// What the legacy export keeps (db_contract_legacy_export.go): the keep
+// selection, by the contract horizon reaper's rules, and the small legacy
+// leaves that replace the big ones.
+//
+// The reaper reads every contract it judges. The selection instead reads the
+// exceptions, each through the index that holds only them or their range: a
+// contract no rule names is one the reaper would delete, or the owner's
+// parameters drop (model's TestContractLegacyExportKeepsWhatTheReaperKeeps
+// holds the two to the same set). So it is cheap enough to repeat under the
+// swap's locks.
+package server
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A kept contract and the first rule that keeps it.
+type contractLegacyExportKeptContract struct {
+	contractId Id
+	reason     string
+}
+
+// One rule: a SELECT of (contract_id, reason), with $n its arguments.
+type contractLegacyExportKeepRule struct {
+	name string
+	sql  string
+	args []any
+}
+
+func contractLegacyExportLeafSql(table string) string {
+	return "ONLY public." + quoteIdentifier(ContractLegacyPartitionName(table))
+}
+
+// The rules, but the one by mint time below the captured weeks (selectBelow),
+// which reads its range in windows.
+func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule {
+	policy := self.settings.Policy
+	if policy == nil {
+		policy = &ContractLegacyExportPolicy{}
+	}
+	starts, ends := policy.BlockPointsWindowStarts, policy.BlockPointsWindowEnds
+	if starts == nil {
+		starts = []time.Time{}
+	}
+	if ends == nil {
+		ends = []time.Time{}
+	}
+	names := strings.NewReplacer(
+		"{contract}", contractLegacyExportLeafSql("transfer_contract"),
+		"{escrow}", contractLegacyExportLeafSql("transfer_escrow"),
+		"{sweep}", contractLegacyExportLeafSql("transfer_escrow_sweep"),
+		"{hold}", ContractPaymentRetentionHoldSql,
+		"{settled}", AccountPaymentRetentionSettledSql,
+	)
+	rules := []contractLegacyExportKeepRule{
+		{
+			// open, or under dispute: the partial index of unresolved contracts
+			name: "unresolved",
+			sql: names.Replace(`
+				SELECT contract_id, CASE WHEN dispute THEN 'unresolved' ELSE 'open' END AS reason
+				FROM {contract}
+				WHERE outcome IS NULL`),
+		},
+		{
+			// an unsettled escrow, also one whose contract is gone: the partial
+			// index of unsettled escrows
+			name: "unsettled",
+			sql: names.Replace(`
+				SELECT DISTINCT contract_id, 'unsettled' AS reason
+				FROM {escrow}
+				WHERE settled = false`),
+		},
+		{
+			// a sweep of a payment the reaper waits for: the distinct payments of
+			// the legacy's sweeps, one index probe each, then the held ones'
+			// sweeps. The conditions are contractHorizonHoldSql's
+			name: "payment",
+			sql: names.Replace(`
+				WITH RECURSIVE paid (payment_id) AS (
+					(SELECT sweep.payment_id FROM {sweep} AS sweep WHERE sweep.payment_id IS NOT NULL ORDER BY sweep.payment_id LIMIT 1)
+					UNION ALL
+					SELECT (SELECT sweep.payment_id FROM {sweep} AS sweep WHERE paid.payment_id < sweep.payment_id ORDER BY sweep.payment_id LIMIT 1)
+					FROM paid
+					WHERE paid.payment_id IS NOT NULL
+				), held AS MATERIALIZED (
+					SELECT paid.payment_id, CASE
+						WHEN account_payment.payment_id IS NOT NULL AND ({hold}) IS TRUE THEN 'payment_hold'
+						WHEN ({settled}) IS NOT TRUE THEN 'payment_incomplete'
+						WHEN account_payment.completed IS TRUE AND (account_payment.complete_time IS NULL OR $1 <= account_payment.complete_time) THEN 'payment_recent'
+						WHEN account_payment.completed IS TRUE AND account_payment.attribution_review_required IS TRUE THEN 'payment_review'
+					END AS reason
+					FROM paid
+					LEFT JOIN account_payment ON account_payment.payment_id = paid.payment_id
+					WHERE paid.payment_id IS NOT NULL
+				)
+				SELECT DISTINCT sweep.contract_id, held.reason
+				FROM held
+				JOIN {sweep} AS sweep ON sweep.payment_id = held.payment_id
+				WHERE held.reason IS NOT NULL`),
+			args: []any{policy.PaymentDischargeTime.UTC()},
+		},
+		{
+			// an unpaid sweep in an operator block whose points can still be
+			// awarded: the sweep time index, by window
+			name: "block_points",
+			sql: names.Replace(`
+				SELECT DISTINCT sweep.contract_id, 'block_points' AS reason
+				FROM unnest($1::timestamp[], $2::timestamp[]) AS pending (window_start, window_end)
+				JOIN {sweep} AS sweep ON pending.window_start <= sweep.sweep_time AND sweep.sweep_time < pending.window_end
+				WHERE sweep.payment_id IS NULL`),
+			args: []any{starts, ends},
+		},
+		{
+			// closed at or after the keep time: the index of resolved contracts
+			// by close time
+			name: "recent_close",
+			sql: names.Replace(`
+				SELECT contract_id, 'recent_close' AS reason
+				FROM {contract}
+				WHERE outcome IS NOT NULL AND $1 <= close_time`),
+			args: []any{self.keepCloseTime.UTC()},
+		},
+		{
+			// resolved without a close time: the same index's NULL end
+			name: "no_close_time",
+			sql: names.Replace(`
+				SELECT contract_id, 'no_close_time' AS reason
+				FROM {contract}
+				WHERE outcome IS NOT NULL AND close_time IS NULL`),
+		},
+	}
+	if self.keepMintId != (Id{}) {
+		rules = append(rules, contractLegacyExportKeepRule{
+			// minted inside the horizon (owner decision F4, not taken)
+			name: "not_reached",
+			sql: names.Replace(`
+				SELECT contract_id, 'not_reached' AS reason
+				FROM {contract}
+				WHERE $1 <= contract_id`),
+			args: []any{self.keepMintId},
+		})
+	}
+	return rules
+}
+
+// Read plans of the keep rules: each through its index.
+var contractLegacyExportKeepPlanSql = []string{
+	`SET LOCAL enable_seqscan = off`,
+	`SET LOCAL enable_hashjoin = off`,
+	`SET LOCAL enable_mergejoin = off`,
+	`SET LOCAL max_parallel_workers_per_gather = 0`,
+}
+
+// The contracts each rule keeps now, with the first rule that does. More than
+// the bound is refused: the keep set is copied, and compared under the swap's
+// locks.
+func (self *contractLegacyExportPlan) selectKeep(ctx context.Context) (contracts []contractLegacyExportKeptContract, err error) {
+	const step = "keep"
+	settings := self.settings
+	seen := map[Id]bool{}
+	add := func(rule string, kept []contractLegacyExportKeptContract) error {
+		for _, contract := range kept {
+			if !seen[contract.contractId] {
+				seen[contract.contractId] = true
+				contracts = append(contracts, contract)
+			}
+		}
+		if settings.MaxKeepContracts < int64(len(contracts)) {
+			return contractLegacyExportRefused(step, fmt.Sprintf(
+				"more than %d contracts to keep, at the rule %s: keep them out of the export (a later first week, or the reaper first), or raise the bound",
+				settings.MaxKeepContracts, rule,
+			))
+		}
+		return nil
+	}
+	for _, rule := range self.keepRules() {
+		var kept []contractLegacyExportKeptContract
+		if err = settings.tx(ctx, func(tx PgTx) {
+			for _, setting := range contractLegacyExportKeepPlanSql {
+				RaisePgResult(tx.Exec(ctx, setting))
+			}
+			kept = queryContractLegacyExportKept(ctx, tx, fmt.Sprintf("SELECT kept.contract_id, kept.reason FROM (%s) AS kept LIMIT %d", rule.sql, settings.MaxKeepContracts+1), rule.args...)
+		}); err != nil {
+			return nil, fmt.Errorf("the rule %s: %w", rule.name, err)
+		}
+		if err = add(rule.name, kept); err != nil {
+			return nil, err
+		}
+	}
+	err = self.selectBelow(ctx, func(kept []contractLegacyExportKeptContract) error {
+		return add("below_first_week", kept)
+	})
+	return
+}
+
+func queryContractLegacyExportKept(ctx context.Context, conn PgQuerier, sql string, args ...any) (kept []contractLegacyExportKeptContract) {
+	result, err := conn.Query(ctx, sql, args...)
+	WithPgResult(result, err, func() {
+		for result.Next() {
+			var contract contractLegacyExportKeptContract
+			Raise(result.Scan(&contract.contractId, &contract.reason))
+			kept = append(kept, contract)
+		}
+	})
+	return
+}
+
+// Every contract minted before the first captured week, in windows of mint time
+// from the oldest: the key of the range the reaper has emptied holds its dead
+// entries until a vacuum, so one walk of it would have no bound. A window that
+// runs past the statement bound is halved; a quick one doubles.
+func (self *contractLegacyExportPlan) selectBelow(ctx context.Context, take func([]contractLegacyExportKeptContract) error) error {
+	settings := self.settings
+	lower := Id{}
+	window := 24 * time.Hour
+	for lower.Less(self.from) {
+		upper := self.from
+		if at := ContractIdTime(lower); lower != (Id{}) {
+			if bound := ContractIdFloor(at.Add(window)); bound.Less(upper) {
+				upper = bound
+			}
+		} else {
+			// the oldest id, so the windows start there and not at the epoch
+			var oldest *Id
+			if err := settings.tx(ctx, func(tx PgTx) {
+				oldest = nil
+				result, err := tx.Query(ctx, fmt.Sprintf(`SELECT contract_id FROM %s ORDER BY contract_id LIMIT 1`, contractLegacyExportLeafSql("transfer_contract")))
+				WithPgResult(result, err, func() {
+					if result.Next() {
+						var id Id
+						Raise(result.Scan(&id))
+						oldest = &id
+					}
+				})
+			}); err != nil {
+				return fmt.Errorf("the oldest contract: %w", err)
+			}
+			if oldest == nil || !oldest.Less(self.from) {
+				return nil
+			}
+			lower = ContractIdFloor(ContractIdTime(*oldest))
+			continue
+		}
+		var kept []contractLegacyExportKeptContract
+		start := time.Now()
+		err := settings.tx(ctx, func(tx PgTx) {
+			RaisePgResult(tx.Exec(ctx, `SET LOCAL enable_seqscan = off`))
+			kept = queryContractLegacyExportKept(ctx, tx, fmt.Sprintf(
+				`SELECT contract_id, 'below_first_week' FROM %s WHERE $1 <= contract_id AND contract_id < $2 ORDER BY contract_id LIMIT %d`,
+				contractLegacyExportLeafSql("transfer_contract"), settings.MaxKeepContracts+1,
+			), lower, upper)
+		})
+		if err != nil {
+			if contractLegacyExportTimedOut(err) && time.Minute < window {
+				window /= 2
+				continue
+			}
+			return fmt.Errorf("contracts from %s to %s: %w", contractLegacyExportIdText(lower), contractLegacyExportIdText(upper), err)
+		}
+		if err := take(kept); err != nil {
+			return err
+		}
+		lower = upper
+		if time.Since(start) < settings.StatementTimeout/8 && window < 7*24*time.Hour {
+			window *= 2
+		}
+	}
+	return nil
+}
+
+// Adds contracts to the keep set. It never shrinks: a contract a rule named
+// once stays kept.
+func addContractLegacyExportKeep(ctx context.Context, tx PgTx, contracts []contractLegacyExportKeptContract) {
+	ids := make([]Id, 0, len(contracts))
+	reasons := make([]string, 0, len(contracts))
+	for _, contract := range contracts {
+		ids = append(ids, contract.contractId)
+		reasons = append(reasons, contract.reason)
+	}
+	RaisePgResult(tx.Exec(ctx, `
+		INSERT INTO contract_legacy_export.keep_contract (contract_id, reason)
+		SELECT * FROM unnest($1::uuid[], $2::text[])
+		ON CONFLICT (contract_id) DO NOTHING`, ids, reasons))
+}
+
+// A kept leaf: the legacy leaf's columns, checks, indexes, storage and TRUNCATE
+// guards, without its rows.
+func (self *contractLegacyExportPlan) keepTableSql(table *ContractLegacyExportTable) []string {
+	name := contractLegacyExportTableName(contractLegacyExportSchema, table.Leaf)
+	statements := []string{fmt.Sprintf(
+		"CREATE TABLE %s (LIKE public.%s INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING CONSTRAINTS INCLUDING INDEXES INCLUDING STORAGE INCLUDING COMPRESSION)",
+		name, quoteIdentifier(table.Leaf),
+	)}
+	for _, check := range table.Checks {
+		if !check.Valid {
+			statements = append(statements, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", name, quoteIdentifier(check.Name)))
+		}
+	}
+	if 0 < len(table.Reloptions) {
+		statements = append(statements, fmt.Sprintf("ALTER TABLE %s SET (%s)", name, strings.Join(table.Reloptions, ", ")))
+	}
+	for _, column := range table.Columns {
+		if 0 <= column.Statistics {
+			statements = append(statements, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET STATISTICS %d", name, quoteIdentifier(column.Name), column.Statistics))
+		}
+	}
+	for _, guard := range table.truncateGuards() {
+		if definition, ok := guard.onTable(table.Leaf, contractLegacyExportSchema, table.Leaf); ok {
+			statements = append(statements, definition)
+		}
+	}
+	return statements
+}
+
+// The legacy leaf's checks that are not valid, as they are, once the rows are in:
+// LIKE makes them valid, and a check that is not valid still judges a new row,
+// so a kept row from before it could not be copied.
+func (self *contractLegacyExportPlan) keepChecksSql(table *ContractLegacyExportTable) (statements []string) {
+	for _, check := range table.Checks {
+		if !check.Valid {
+			statements = append(statements, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s %s", contractLegacyExportTableName(contractLegacyExportSchema, table.Leaf), quoteIdentifier(check.Name), check.Definition))
+		}
+	}
+	return
+}
+
+// Copies the kept contracts' rows of one table, by a list of their ids ($1).
+func (self *contractLegacyExportPlan) keepCopySql(table *ContractLegacyExportTable) string {
+	return fmt.Sprintf(
+		"INSERT INTO %s (%s) SELECT %s FROM ONLY public.%s WHERE contract_id = ANY($1::uuid[]) ORDER BY %s",
+		contractLegacyExportTableName(contractLegacyExportSchema, table.Leaf),
+		table.insertColumns(),
+		table.insertColumns(),
+		quoteIdentifier(table.Leaf),
+		strings.Join(quoteIdentifiers(table.PrimaryKey), ", "),
+	)
+}
+
+func quoteIdentifiers(names []string) []string {
+	quoted := make([]string, 0, len(names))
+	for _, name := range names {
+		quoted = append(quoted, quoteIdentifier(name))
+	}
+	return quoted
+}
+
+// The rows of the kept contracts in relation, and their digest: every column of
+// every row, by its record text. relation is a FROM item.
+func contractLegacyExportKeptRowsSql(relation string) string {
+	return fmt.Sprintf(`
+		SELECT count(*), coalesce(sum(%s), 0)
+		FROM contract_legacy_export.keep_contract AS kept
+		JOIN %s AS source ON source.contract_id = kept.contract_id`,
+		contractLegacyExportRowDigestSql("source"), relation)
+}
+
+// Every row of a kept leaf, and its digest.
+func contractLegacyExportAllRowsSql(relation string) string {
+	return fmt.Sprintf(`SELECT count(*), coalesce(sum(%s), 0) FROM %s AS source`, contractLegacyExportRowDigestSql("source"), relation)
+}
+
+// The kept contracts that a staged leaf holds and that are live in the legacy:
+// removed, with the count and the digest of what went. A kept contract that is
+// live no more was reaped since a selection named it: it is archived, and the
+// log carries its archived row into the staged leaf.
+func (self *contractLegacyExportPlan) keepRemoveSql(leaf *ContractLegacyExportLeaf) string {
+	return fmt.Sprintf(`
+		WITH removed AS (
+			DELETE FROM %[1]s AS staged
+			USING contract_legacy_export.keep_contract AS kept
+			JOIN %[4]s AS live ON live.contract_id = kept.contract_id
+			WHERE staged.contract_id = kept.contract_id
+			RETURNING staged.contract_id, staged.outcome, staged.close_time, staged.provider_usage
+		), counted AS (
+			SELECT count(*) AS row_count, coalesce(sum(%[2]s), 0) AS digest FROM removed
+		)
+		UPDATE contract_legacy_export.week
+		SET removed_rows = removed_rows + counted.row_count, removed_digest = removed_digest + counted.digest
+		FROM counted
+		WHERE week.leaf = '%[3]s'`,
+		self.stage(leaf), contractLegacyExportArchiveDigestSql("removed"), leaf.Leaf, contractLegacyExportLeafSql("transfer_contract"))
+}
+
+// Keep: the selection again, the removal of the kept contracts from the staged
+// leaves, and the kept leaves built anew, each its own transaction. Resumable
+// by running again: the kept leaves are rebuilt from the keep set.
+func KeepContractLegacyExport(ctx context.Context, settings *ContractLegacyExportSettings, gates *ContractLegacyExportGates) error {
+	const step = "keep"
+	plan, run, err := contractLegacyExportPlanOfRun(ctx, step, settings)
+	if err != nil {
+		return err
+	}
+	if settings.DryRun {
+		for _, statement := range plan.keepSql() {
+			settings.logf("%s;", statement)
+		}
+		return nil
+	}
+	if run == nil {
+		return contractLegacyExportRefused(step, "nothing is prepared")
+	}
+	if settings.Policy == nil {
+		return contractLegacyExportRefused(step, "the reaper's payment and block rules were not read")
+	}
+	return contractLegacyExportLocked(ctx, step, func() error {
+		problems := settings.gateProblems(gates, false, 0)
+		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations())
+		if err != nil {
+			return err
+		}
+		if problems = append(problems, databaseProblems...); 0 < len(problems) {
+			return contractLegacyExportRefused(step, problems...)
+		}
+		return plan.keep(ctx)
+	})
+}
+
+func (self *contractLegacyExportPlan) keep(ctx context.Context) error {
+	const step = "keep"
+	settings := self.settings
+	if err := settings.tx(ctx, func(tx PgTx) {
+		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured, contractLegacyExportKept, contractLegacyExportChecked)
+		// until the leaves are built again, the run is not kept
+		setContractLegacyExportStep(ctx, tx, contractLegacyExportCaptured)
+	}); err != nil {
+		return err
+	}
+	contracts, err := self.selectKeep(ctx)
+	if err != nil {
+		return err
+	}
+	if err := settings.tx(ctx, func(tx PgTx) {
+		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+		addContractLegacyExportKeep(ctx, tx, contracts)
+		settings.beforeCommit(ctx, tx, "selected")
+	}); err != nil {
+		return err
+	}
+	settings.committed("selected", len(contracts))
+	for _, leaf := range self.leaves {
+		if err := settings.tx(ctx, func(tx PgTx) {
+			requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+			for _, setting := range contractLegacyExportKeepPlanSql {
+				RaisePgResult(tx.Exec(ctx, setting))
+			}
+			RaisePgResult(tx.Exec(ctx, self.keepRemoveSql(leaf)))
+			settings.beforeCommit(ctx, tx, "removed")
+		}); err != nil {
+			return fmt.Errorf("remove the kept contracts from %s: %w", leaf.Leaf, err)
+		}
+		settings.committed("removed", 0)
+	}
+	for i := range self.inputs.Tables {
+		table := &self.inputs.Tables[i]
+		if err := self.keepTable(ctx, table); err != nil {
+			return fmt.Errorf("keep %s: %w", table.Leaf, err)
+		}
+		settings.committed("kept_table", i)
+	}
+	if err := settings.tx(ctx, func(tx PgTx) {
+		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+		setContractLegacyExportStep(ctx, tx, contractLegacyExportKept)
+		settings.beforeCommit(ctx, tx, "kept")
+	}); err != nil {
+		return err
+	}
+	settings.committed("kept", 0)
+	var kept int64
+	reasons := map[string]int64{}
+	if err := contractLegacyExportRead(ctx, func(conn PgConn) {
+		result, err := conn.Query(ctx, `SELECT reason, count(*) FROM contract_legacy_export.keep_contract GROUP BY reason ORDER BY reason`)
+		WithPgResult(result, err, func() {
+			for result.Next() {
+				var reason string
+				var count int64
+				Raise(result.Scan(&reason, &count))
+				reasons[reason] = count
+				kept += count
+			}
+		})
+	}); err != nil {
+		return err
+	}
+	settings.logf("kept %d contracts: %v", kept, reasons)
+	return nil
+}
+
+// One kept leaf: created, filled in batches of contracts, compared with its
+// source, and recorded.
+func (self *contractLegacyExportPlan) keepTable(ctx context.Context, table *ContractLegacyExportTable) error {
+	const step = "keep"
+	settings := self.settings
+	name := contractLegacyExportTableName(contractLegacyExportSchema, table.Leaf)
+	if err := settings.tx(ctx, func(tx PgTx) {
+		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+		RaisePgResult(tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", name)))
+		RaisePgResult(tx.Exec(ctx, `DELETE FROM contract_legacy_export.keep_table WHERE table_name = $1`, table.Table))
+		contractLegacyExportClone(ctx, tx, contractLegacyExportSchema, table.Leaf, self.keepTableSql(table), table.Indexes)
+		settings.beforeCommit(ctx, tx, "keep_create")
+	}); err != nil {
+		return err
+	}
+	after := Id{}
+	for first := true; ; first = false {
+		var ids []Id
+		if err := settings.tx(ctx, func(tx PgTx) {
+			requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+			for _, setting := range contractLegacyExportBitmapSql {
+				RaisePgResult(tx.Exec(ctx, setting))
+			}
+			Raise(tx.QueryRow(ctx, `
+				SELECT coalesce(array_agg(kept.contract_id ORDER BY kept.contract_id), '{}'::uuid[])
+				FROM (SELECT contract_id FROM contract_legacy_export.keep_contract WHERE $1 OR $2 < contract_id ORDER BY contract_id LIMIT $3) AS kept`,
+				first, after, settings.KeepBatchContracts,
+			).Scan(&ids))
+			if len(ids) == 0 {
+				return
+			}
+			RaisePgResult(tx.Exec(ctx, self.keepCopySql(table), ids))
+			RaisePgResult(tx.Exec(ctx, contractLegacyExportCopiedSql))
+			settings.beforeCommit(ctx, tx, "keep_copy")
+		}); err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		after = ids[len(ids)-1]
+		settings.committed("keep_copy", len(ids))
+	}
+	if err := settings.tx(ctx, func(tx PgTx) {
+		for _, statement := range self.keepChecksSql(table) {
+			RaisePgResult(tx.Exec(ctx, statement))
+		}
+		RaisePgResult(tx.Exec(ctx, "ANALYZE "+name))
+	}); err != nil {
+		return err
+	}
+	return settings.tx(ctx, func(tx PgTx) {
+		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportCaptured)
+		source, copied := self.compareKept(ctx, tx, table)
+		if source != copied {
+			panic(fmt.Errorf("the kept rows of %s changed while they were copied (%s, then %s); run keep again", table.Leaf, copied, source))
+		}
+		RaisePgResult(tx.Exec(ctx, `INSERT INTO contract_legacy_export.keep_table (table_name, row_count, digest) VALUES ($1, $2, $3::numeric)`, table.Table, copied.rows, copied.digest))
+		settings.beforeCommit(ctx, tx, "keep_compare")
+	})
+}
+
+// A set of rows, by its count and digest.
+type contractLegacyExportSet struct {
+	rows   int64
+	digest string
+}
+
+func (self contractLegacyExportSet) String() string {
+	return fmt.Sprintf("%d rows, digest %s", self.rows, self.digest)
+}
+
+func queryContractLegacyExportSet(ctx context.Context, conn PgQuerier, sql string, args ...any) (set contractLegacyExportSet) {
+	Raise(conn.QueryRow(ctx, fmt.Sprintf("SELECT counted.row_count, counted.digest::text FROM (%s) AS counted (row_count, digest)", sql), args...).Scan(&set.rows, &set.digest))
+	return
+}
+
+// The kept contracts' rows in the legacy leaf and in its kept leaf, as one
+// snapshot each.
+func (self *contractLegacyExportPlan) compareKept(ctx context.Context, tx PgTx, table *ContractLegacyExportTable) (source contractLegacyExportSet, copied contractLegacyExportSet) {
+	for _, setting := range contractLegacyExportKeepPlanSql {
+		RaisePgResult(tx.Exec(ctx, setting))
+	}
+	source = queryContractLegacyExportSet(ctx, tx, contractLegacyExportKeptRowsSql(contractLegacyExportLeafSql(table.Table)))
+	copied = queryContractLegacyExportSet(ctx, tx, contractLegacyExportAllRowsSql(contractLegacyExportTableName(contractLegacyExportSchema, table.Leaf)))
+	return
+}
+
+// The keep step as statements, for a dry run.
+func (self *contractLegacyExportPlan) keepSql() (statements []string) {
+	for _, rule := range self.keepRules() {
+		statements = append(statements, contractLegacyExportInline(rule.sql, rule.args))
+	}
+	for _, leaf := range self.leaves {
+		statements = append(statements, contractLegacyExportInline(self.keepRemoveSql(leaf), nil))
+	}
+	for i := range self.inputs.Tables {
+		table := &self.inputs.Tables[i]
+		statements = append(statements, self.keepTableSql(table)...)
+		statements = append(statements, contractLegacyExportInline(self.keepCopySql(table), []any{"{<a batch of contract ids>}"}))
+		statements = append(statements, self.keepChecksSql(table)...)
+	}
+	return
+}
+
+// Contracts a rule keeps now that are not in the keep set, at most one a rule:
+// what the swap refuses on. The same rules, under the caller's locks.
+func (self *contractLegacyExportPlan) missingKeep(ctx context.Context, tx PgTx) (missing []string) {
+	for _, setting := range contractLegacyExportKeepPlanSql {
+		RaisePgResult(tx.Exec(ctx, setting))
+	}
+	for _, rule := range self.keepRules() {
+		kept := queryContractLegacyExportKept(ctx, tx, fmt.Sprintf(
+			`SELECT kept.contract_id, kept.reason FROM (%s) AS kept WHERE NOT EXISTS (SELECT 1 FROM contract_legacy_export.keep_contract AS known WHERE known.contract_id = kept.contract_id) LIMIT 1`,
+			rule.sql,
+		), rule.args...)
+		for _, contract := range kept {
+			missing = append(missing, fmt.Sprintf("%s is to be kept (%s) and is not in the keep set", contract.contractId, contract.reason))
+		}
+	}
+	slices.Sort(missing)
+	return
+}
