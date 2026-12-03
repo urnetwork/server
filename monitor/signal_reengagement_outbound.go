@@ -66,24 +66,31 @@ const (
 // is the only source of a default.
 type ReengagementOutboundSettings struct {
 	// How often the signal reads. The judgments move once a day, at the
-	// 02:30 UTC scan: 5 min pages within minutes of it.
+	// 02:30 UTC scan: 5 min pages within minutes of it. Must be positive:
+	// the registry refuses a signal without a cadence.
 	Cadence time.Duration
 	// How far back a judgment counts: the query's range over every process's
 	// pushed samples, and the judgment's own age. The daily scan judges each
 	// campaign every 24 h, and 26 h rides out a scan up to 2 h late. A
-	// judgment older than this is no current scan's and holds nothing.
+	// judgment older than this is no current scan's and holds nothing, so a
+	// non-positive age holds none and nothing pages.
 	JudgmentMaxAge time.Duration
 	// How far a judgment's time may run ahead of the monitor's clock before
-	// it reads as malformed: the hosts' clocks agree within it.
+	// it reads as malformed: the hosts' clocks agree within 5 min. Zero reads
+	// any judgment dated after the monitor's clock as malformed.
 	ClockSkewAllowance time.Duration
-	// How long one Mimir query may take: 15 s, as the storage signals'.
+	// How long one Mimir query may take, in whole seconds: 15 s, as the
+	// storage signals'. Under a second sends curl 0, its no limit, leaving
+	// the probe's own deadline.
 	MimirQueryTimeout time.Duration
 	// The most of one Mimir answer read, past which the query fails and the
 	// signal reads blind: 256 KiB, far over three series a campaign for each
-	// process that ran a scan within the range.
+	// process that ran a scan within the range. Non-positive refuses every
+	// answer, so the signal reads blind.
 	MimirResponseMaxByteCount int
 	// Consecutive observations before the page or the warn opens: 2, riding
-	// out one read caught between a scan's gauges.
+	// out one read caught between a scan's gauges. 1 or less opens at the
+	// first.
 	Sustain int
 }
 
