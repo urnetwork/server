@@ -44,6 +44,42 @@ func releaseGateSuiteAuthEnvironment(root, mode string) []string {
 		"WARP_ENV=local", "WARP_SERVICE=test", "WARP_DOMAIN=fixture.example", "WARP_HOST=fixture", "WARP_BLOCK=fixture", "RELEASE_GATE_SUITE_AUTH_CHILD="+mode)
 }
 
+// A fixed two minutes for the children fit an idle host and not a shared one:
+// at load 65 to 80 on 2026-11-30 the fixture command alone ran past them
+// (tip-check at sidecar 51feee81). The children follow the run's own deadline
+// instead, so a slow host gets the whole run, and a hung child still fails
+// here, with its output and the bound that stopped it, before the run's
+// timeout panics with neither.
+type releaseGateSuiteAuthChildSettings struct {
+	// How long before the run's deadline the children are killed, leaving the
+	// test time to report the failure and remove its directories. Non-positive
+	// leaves a hung child to the run's own timeout, which reports neither.
+	DeadlineMargin time.Duration
+	// The children's budget when the run has no deadline (-timeout 0).
+	// Non-positive stops them before they start.
+	FallbackBudget time.Duration
+}
+
+// The same margin and fallback as monitor's migration fixture budget, which
+// also follows the run's deadline.
+func defaultReleaseGateSuiteAuthChildSettings() releaseGateSuiteAuthChildSettings {
+	return releaseGateSuiteAuthChildSettings{
+		DeadlineMargin: 30 * time.Second,
+		FallbackBudget: 30 * time.Minute,
+	}
+}
+
+// Both children share one budget. Its cause names the bound, so a child it
+// stops is reported as stopped by it rather than as a bare kill.
+func releaseGateSuiteAuthChildContext(parent context.Context, runDeadline time.Time, runHasDeadline bool, settings releaseGateSuiteAuthChildSettings) (context.Context, context.CancelFunc) {
+	if runHasDeadline {
+		return context.WithDeadlineCause(parent, runDeadline.Add(-settings.DeadlineMargin),
+			fmt.Errorf("the children's budget, which ends %s before the run's deadline, ran out", settings.DeadlineMargin))
+	}
+	return context.WithTimeoutCause(parent, settings.FallbackBudget,
+		fmt.Errorf("the children's %s budget for a run without a deadline ran out", settings.FallbackBudget))
+}
+
 // The actual CLI creates all keys. The child then runs the existing server
 // loaders in a fresh process; no test callback supplies a successful verdict.
 func runReleaseGateSuiteAuthChild(t *testing.T, mode string, mutate func(string)) {
@@ -64,8 +100,16 @@ func runReleaseGateSuiteAuthChild(t *testing.T, mode string, mutate func(string)
 	if err := os.Chmod(parent, 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	runDeadline, runHasDeadline := t.Deadline()
+	ctx, cancel := releaseGateSuiteAuthChildContext(t.Context(), runDeadline, runHasDeadline, defaultReleaseGateSuiteAuthChildSettings())
 	defer cancel()
+	// a child the budget stopped says so beside its own output
+	budgetCause := func() string {
+		if ctx.Err() == nil {
+			return ""
+		}
+		return fmt.Sprintf(" (%v)", context.Cause(ctx))
+	}
 	command := server.ReleaseGateSuiteFixtureCommand(ctx, "--suite", "--parent", parent, "--server", serverSource,
 		"--postgres-authority", "127.0.0.1:35431", "--redis-authority", "127.0.0.1:36371", "--path-only")
 	command.Env = releaseGateSuiteAuthEnvironment(parent, "")
@@ -73,7 +117,7 @@ func runReleaseGateSuiteAuthChild(t *testing.T, mode string, mutate func(string)
 	command.Stderr = &stderr
 	output, err := command.Output()
 	if err != nil {
-		t.Fatalf("real complete fixture command: %v\n%s", err, stderr.Bytes())
+		t.Fatalf("real complete fixture command: %v%s\n%s", err, budgetCause(), stderr.Bytes())
 	}
 	root := strings.TrimSuffix(string(output), "\n")
 	if filepath.Dir(root) != parent || strings.Contains(root, "\n") {
@@ -90,7 +134,42 @@ func runReleaseGateSuiteAuthChild(t *testing.T, mode string, mutate func(string)
 	child.Dir = serverSource
 	child.Env = releaseGateSuiteAuthEnvironment(root, mode)
 	if output, err := child.CombinedOutput(); err != nil {
-		t.Fatalf("actual private authentication adapters: %v\n%s", err, output)
+		t.Fatalf("actual private authentication adapters: %v%s\n%s", err, budgetCause(), output)
+	}
+}
+
+// The children's budget is the run's, less the margin: tip-check's 20 minutes
+// give them far more than the two a loaded host overran, and the budget still
+// ends before the run's own timeout, saying why. A run whose deadline is
+// nearer than the margin leaves them none, and a run without a deadline gives
+// them the fallback.
+func TestReleaseGateServicesSuiteAuthChildBudgetFollowsTheRunDeadline(t *testing.T) {
+	settings := defaultReleaseGateSuiteAuthChildSettings()
+	runDeadline := time.Now().Add(20 * time.Minute)
+	ctx, cancel := releaseGateSuiteAuthChildContext(t.Context(), runDeadline, true, settings)
+	budgetEnd, ok := ctx.Deadline()
+	cancel()
+	if !ok || !budgetEnd.Equal(runDeadline.Add(-settings.DeadlineMargin)) {
+		t.Fatalf("children's budget ends %s, %t; the run's deadline is %s", budgetEnd, ok, runDeadline)
+	}
+
+	ctx, cancel = releaseGateSuiteAuthChildContext(t.Context(), time.Now().Add(settings.DeadlineMargin/2), true, settings)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("a run deadline nearer than the margin left the children a budget")
+	}
+	if cause := context.Cause(ctx); cause == nil || !strings.Contains(cause.Error(), "before the run's deadline") {
+		t.Fatalf("a spent budget does not say which bound stopped the children: %v", cause)
+	}
+
+	before := time.Now()
+	ctx, cancel = releaseGateSuiteAuthChildContext(t.Context(), time.Time{}, false, settings)
+	budgetEnd, ok = ctx.Deadline()
+	cancel()
+	if !ok || budgetEnd.Before(before.Add(settings.FallbackBudget)) || time.Now().Add(settings.FallbackBudget).Before(budgetEnd) {
+		t.Fatalf("children's budget without a run deadline ends %s, %t; want %s from now", budgetEnd, ok, settings.FallbackBudget)
 	}
 }
 
