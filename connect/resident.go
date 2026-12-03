@@ -595,10 +595,11 @@ type ExchangeSettings struct {
 
 	ExchangeResidentTtl time.Duration
 	// How long a nomination abandoned after its writes may spend removing them:
-	// its resident record, and the client's sidecar entry its gate added. Past
-	// it, each lapses by its own ttl (ExchangeResidentTtl). One second: each
-	// removal is one conditional Redis write, off any packet path. Zero or
-	// negative skips the removals, leaving both to their ttls.
+	// its resident record, and the client's concurrent client hold and sidecar
+	// entry its gates added. Past it, each lapses by its own ttl
+	// (ExchangeResidentTtl). One second: each removal is one conditional Redis
+	// write, off any packet path. Zero or negative skips the removals, leaving
+	// each to its ttl.
 	AbandonedNominationCleanupTimeout time.Duration
 
 	// Master switch for network peers, on the PEERS2 dirty-counter + poll
@@ -1273,7 +1274,7 @@ func (self *Exchange) NominateLocalResidentWithContext(
 // What a nomination carries beyond the resident to replace.
 type residentNominationArgs struct {
 	// the transport declared provide intent: its provider intent check decides
-	// the client limit (model.CanConnectNetworkPeer)
+	// the client limit (model.AdmitNetworkPeer)
 	provideIntent bool
 	// the move whose intent this nomination takes over by (MOVE.md §5.3);
 	// zero for an ordinary nomination
@@ -1311,6 +1312,7 @@ func (self *Exchange) nominateLocalResident(
 	self.residentWorkerLock.Unlock()
 	workerStarted := false
 	var abandonedNomination *model.NetworkClientResident
+	var peerAdmission *model.NetworkPeerAdmission
 	var sidecarAdmission *model.SidecarClientAdmission
 	defer func() {
 		if !workerStarted {
@@ -1324,6 +1326,17 @@ func (self *Exchange) nominateLocalResident(
 				if err := model.RemoveResidentForClientWithDeadline(cleanupCtx, clientId, abandonedNomination.ResidentId); err != nil {
 					glog.V(1).Infof("[r]abandoned nomination cleanup = %s\n", err)
 				}
+			}
+			if peerAdmission != nil && peerAdmission.Added {
+				// The concurrent client gate held a slot for a connection that
+				// never came: release it while the hold still holds the gate's
+				// expiry, with the same budget. A lost release holds the slot
+				// until the hold lapses, ExchangeResidentTtl after the gate.
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(admissionCtx), self.settings.AbandonedNominationCleanupTimeout)
+				defer cleanupCancel()
+				server.HandleError(func() {
+					model.ReleaseNetworkPeerAdmission(cleanupCtx, peerAdmission)
+				})
 			}
 			if sidecarAdmission != nil && sidecarAdmission.Added {
 				// The gate added the client's entry for a connection that never
@@ -1355,12 +1368,21 @@ func (self *Exchange) nominateLocalResident(
 	}
 
 	// Refuse to nominate a resident for a client that would push the network past
-	// its limit, which keeps the client from becoming active. An intent provider
-	// is judged by its provider intent check and a re-nomination of an
-	// already-connected client is not a new connection (see
-	// model.CanConnectNetworkPeer). This is a no-op while
-	// enforce_concurrent_clients is false in pro.yml.
-	if !model.CanConnectNetworkPeer(admissionCtx, clientId, args.provideIntent) {
+	// its limit, which keeps the client from becoming active. The gate counts the
+	// network's connected clients and adds this one, by a hold its registration
+	// takes over, in one step, so nominations racing for the network's last slots
+	// cannot each pass (QD-1480). An intent provider is judged by its provider
+	// intent check and a re-nomination of an already-counted client is not a new
+	// connection (see model.AdmitNetworkPeer). A nomination that fails from here
+	// releases the hold the gate added (the defer above). Peers off, nothing
+	// registers the client, so the gate holds nothing and only checks. This is a
+	// no-op, with no I/O, while enforce_concurrent_clients is false in pro.yml.
+	peerHoldTtl := time.Duration(0)
+	if self.settings.EnableNetworkPeers {
+		peerHoldTtl = self.settings.ExchangeResidentTtl
+	}
+	peerAdmission = model.AdmitNetworkPeer(admissionCtx, clientId, args.provideIntent, peerHoldTtl)
+	if !peerAdmission.Admitted {
 		nominationRefusedCounter.WithLabelValues("concurrent_client_limit").Inc()
 		if glog.V(1) {
 			glog.Infof(
@@ -1439,6 +1461,13 @@ func (self *Exchange) nominateLocalResident(
 		return false, false
 	}
 	resident.arrivedMoveId = args.arrivedMoveId
+	// The concurrent client hold the gate wrote or kept is the resident's from
+	// here until the client's registration takes it over: its close removes it
+	// while it still holds the gate's expiry.
+	if peerAdmission.NetworkId != nil && peerAdmission.HoldExpiryMs != 0 {
+		resident.peerHoldNetworkId = peerAdmission.NetworkId
+		resident.peerHoldExpiryMs = peerAdmission.HoldExpiryMs
+	}
 	// The entry the gate wrote is the resident's from here: its poll keeps it and
 	// its close removes it. A resident that does not count, sidecar clients having
 	// gone dark since the gate, leaves the entry to lapse.
@@ -1518,6 +1547,17 @@ func (self *Exchange) nominateLocalResident(
 						resident.residentId,
 					)
 				}
+			}
+			// the concurrent client hold goes with the resident when its client
+			// never registered, as a connection gone in its announce window,
+			// so the slot frees at once; but for a drain or a move, whose
+			// returning client's gate keeps it, and only while it holds this
+			// resident's gate's expiry: a newer resident's gate kept it later,
+			// and a registration took it over or wrote over it
+			if resident.peerHoldNetworkId != nil && !resident.drained.Load() && !resident.moved.Load() {
+				server.HandleError(func() {
+					model.RemoveNetworkPeerHold(cleanupCtx, *resident.peerHoldNetworkId, clientId, resident.peerHoldExpiryMs)
+				})
 			}
 			// the sidecar set's entry goes with the resident, but for a drain
 			// or a move, whose returning client refreshes it before its ttl,
@@ -3749,7 +3789,7 @@ type ResidentTransport struct {
 // network's concurrent client limit.
 type ResidentTransportAdmission struct {
 	// the connection declared provide intent: its provider intent check decides
-	// the client limit (model.CanConnectNetworkPeer)
+	// the client limit (model.AdmitNetworkPeer)
 	ProvideIntent bool
 	// called when a nomination is refused for the concurrent client limit, so
 	// the connection closes with the client limit exceeded signal. It must not
@@ -4679,6 +4719,13 @@ type Resident struct {
 	// entry lost before it and admits again one that lapsed, and the close
 	// removes the entry only while it still holds it
 	sidecarCountExpiryMs atomic.Int64
+	// the network whose hosted proxy registry holds the concurrent client hold
+	// this resident's nomination's gate wrote or kept (model.AdmitNetworkPeer),
+	// nil for none, and the hold's expiry, unix ms, as the gate left it. The
+	// close removes the hold only while it still holds that expiry. Set before
+	// the resident is published, then read only.
+	peerHoldNetworkId *server.Id
+	peerHoldExpiryMs  int64
 
 	// the client id in the resident is always `connect.ControlId`
 	client                  *connect.Client

@@ -699,6 +699,9 @@ func (self *ConnectionAnnounce) run() {
 	// announce and tears down the connection (announce's contract) — the
 	// panic propagates to run's HandleError cancel. Proxy clients do not pass
 	// through announce and register via the resident heartbeat alone.
+	// While the concurrent client limit is enforced, the client has counted
+	// since its nomination's gate, by a hold that each registration here takes
+	// over, so it counts once (model.AdmitNetworkPeer).
 	// EnableNetworkPeers: see ExchangeSettings — network peers are disabled
 	// 2026-07-15 pending a pubsub throughput redesign.
 	if self.settings.EnableNetworkPeers {
@@ -725,7 +728,8 @@ func (self *ConnectionAnnounce) run() {
 				// own pace, a reconnect interval after a refused or failed
 				// first nomination, so register once it exists
 				// (registerWhenResident) rather than leave the admitted client
-				// uncounted until the resident's first heartbeat
+				// unlisted, and counted only by its gate's hold, until the
+				// resident's first heartbeat
 				self.startWorker(self.registerWhenResident)
 			}
 		}
@@ -1009,8 +1013,10 @@ func (self *ConnectionAnnounce) recoverLiveCall(call func()) (callErr error) {
 // refused or failed (a draining exchange, a nomination race), or is still in
 // flight. The resident's own heartbeat would register it, but only at its
 // first refresh, ExchangeResidentTtl/4 (75 s) after it starts, and until then
-// the admitted client was uncounted, so the network's concurrent client limit
-// let one more client in. It looks with a backoff from
+// the admitted client was unlisted, and, before the concurrent client gate
+// held a slot for it from its nomination (model.AdmitNetworkPeer), uncounted,
+// so the network's concurrent client limit let one more client in. It looks
+// with a backoff from
 // PeerRegisterResidentPollTimeout, doubling up to PeerRegisterResidentPollMaxTimeout,
 // for at most PeerRegisterResidentWait; past that the heartbeat registers it.
 // It ends with the connection.
