@@ -1,6 +1,6 @@
-// When UpdateReliabilities runs again, and for how long it puts off its network
-// stage: the schedule on its own, and the bounds and the range the stage keeps
-// through the task.
+// When UpdateReliabilities runs again, and how long client scores refresh before
+// its network stage: the schedule on its own, and the bound and the range the
+// stage keeps through the task.
 package work
 
 import (
@@ -19,7 +19,7 @@ import (
 // scores can be judged, never sooner than MinRerunDelay.
 func TestUpdateReliabilitiesNextRunTime(t *testing.T) {
 	settings := DefaultUpdateReliabilitiesSettings()
-	if settings.RunInterval != 30*time.Minute || settings.MinRerunDelay != 2*time.Minute || settings.MaxNetworkDeferral != 2*time.Hour || settings.MaxTime != 2*time.Hour {
+	if settings.RunInterval != 30*time.Minute || settings.MinRerunDelay != 2*time.Minute || settings.MaxDisruptTime != 3*time.Hour || settings.MaxTime != 2*time.Hour {
 		t.Fatalf("settings %+v", settings)
 	}
 	completeTime := time.Unix(1_796_262_000, 0).UTC()
@@ -65,7 +65,7 @@ func TestUpdateReliabilitiesArgsKeepTheirForm(t *testing.T) {
 		}
 	}
 	var args UpdateReliabilitiesArgs
-	if err := json.Unmarshal([]byte(`{"min_time":"2026-12-03T01:40:00Z"}`), &args); err != nil || !args.MinTime.Equal(minTime) || !args.NetworkDeferTime.IsZero() {
+	if err := json.Unmarshal([]byte(`{"min_time":"2026-12-03T01:40:00Z"}`), &args); err != nil || !args.MinTime.Equal(minTime) || !args.DisruptTime.IsZero() {
 		t.Errorf("args of the earlier build read as %+v, %v", args, err)
 	}
 }
@@ -93,7 +93,7 @@ func TestUpdateReliabilitiesJudgedAcrossGapDefersTheNetworkStage(t *testing.T) {
 		}
 		var args UpdateReliabilitiesArgs
 		server.Raise(json.Unmarshal([]byte(successor.argsJson), &args))
-		if !args.MinTime.Equal(minTime) || args.NetworkDeferTime.Before(start) || successor.postEnd.Before(args.NetworkDeferTime) {
+		if !args.MinTime.Equal(minTime) || args.DisruptTime.Before(start) || successor.postEnd.Before(args.DisruptTime) {
 			t.Errorf("the successor's args %s", successor.argsJson)
 		}
 		if deferrals := testutil.ToFloat64(updateReliabilitiesNetworkDeferralsCounter) - deferralsBefore; deferrals != 1 {
@@ -102,43 +102,67 @@ func TestUpdateReliabilitiesJudgedAcrossGapDefersTheNetworkStage(t *testing.T) {
 	})
 }
 
-// The network stage waits for settled scores at most MaxNetworkDeferral from
-// the first run that put it off; then it runs with the scores still held, and
-// the next run still comes when they can be judged.
-func TestUpdateReliabilitiesNetworkDeferralIsBounded(t *testing.T) {
+// Client scores refresh first at most MaxDisruptTime from the first run in a
+// row that found them disrupted. Then the runs keep their usual stages and
+// schedule, with scores still held, and the chain remembers the first run until
+// a settled one, so the bound is of the whole disruption.
+func TestUpdateReliabilitiesRefreshFirstIsBounded(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newTestingReliabilityGap(t, 100, 2)
 		defer fixture.clientSession.Cancel()
 		fixture.setDrained(fixture.maxDrainedBlockNumber, 0)
 		settings := DefaultUpdateReliabilitiesSettings()
 		minTime := server.NowUtc().Add(-5 * time.Hour)
-
-		// put off again, from the same first run
-		deferTime := server.NowUtc().Add(-settings.MaxNetworkDeferral + 5*time.Minute)
-		successor := fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime, NetworkDeferTime: deferTime})
-		var args UpdateReliabilitiesArgs
-		server.Raise(json.Unmarshal([]byte(successor.argsJson), &args))
-		if !args.MinTime.Equal(minTime) || !args.NetworkDeferTime.Equal(deferTime) || fixture.networkMaxBlockNumber() != 0 {
-			t.Errorf("within the bound: args %s, network stage to block %d", successor.argsJson, fixture.networkMaxBlockNumber())
+		successorArgs := func(successor testingReliabilitySuccessor) (args UpdateReliabilitiesArgs) {
+			server.Raise(json.Unmarshal([]byte(successor.argsJson), &args))
+			return
 		}
 
-		// past it
-		deferTime = server.NowUtc().Add(-settings.MaxNetworkDeferral)
+		// within it, from the same first run
+		disruptTime := server.NowUtc().Add(-settings.MaxDisruptTime + 5*time.Minute)
+		successor := fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime, DisruptTime: disruptTime})
+		args := successorArgs(successor)
+		if !args.MinTime.Equal(minTime) || !args.DisruptTime.Equal(disruptTime) || fixture.networkMaxBlockNumber() != 0 {
+			t.Errorf("within the bound: args %s, network stage to block %d", successor.argsJson, fixture.networkMaxBlockNumber())
+		}
+		if wait := successor.runAt.Sub(successor.postEnd); 10*time.Minute < wait {
+			t.Errorf("within the bound the next run is in %s", wait)
+		}
+
+		// past it, a run of the same disruption
+		disruptTime = server.NowUtc().Add(-settings.MaxDisruptTime)
 		start := server.NowUtc()
-		successor = fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime, NetworkDeferTime: deferTime})
-		args = UpdateReliabilitiesArgs{}
-		server.Raise(json.Unmarshal([]byte(successor.argsJson), &args))
-		if args.MinTime.Before(start) || !args.NetworkDeferTime.IsZero() {
+		successor = fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime, DisruptTime: disruptTime})
+		successor.assertNormalSchedule(t, "past the bound")
+		args = successorArgs(successor)
+		if args.MinTime.Before(start) || !args.DisruptTime.Equal(disruptTime) {
 			t.Errorf("past the bound: args %s", successor.argsJson)
 		}
 		if maxBlockNumber := fixture.networkMaxBlockNumber(); maxBlockNumber != fixture.maxDrainedBlockNumber+1 {
 			t.Errorf("past the bound the network stage ended at %d, want %d", maxBlockNumber, fixture.maxDrainedBlockNumber+1)
 		}
 		if maxBlockNumber, _ := fixture.scores(1, 0); maxBlockNumber != 0 {
-			t.Errorf("the hour was judged, to block %d", maxBlockNumber)
+			t.Errorf("past the bound the hour was judged, to block %d", maxBlockNumber)
 		}
-		if wait := successor.runAt.Sub(successor.postEnd); 10*time.Minute < wait {
-			t.Errorf("past the bound the next run is in %s, with the hour held", wait)
+
+		// a stale rollup is part of the disruption, within the bound and past it
+		fixture.setDrained(fixture.maxDrainedBlockNumber, 11*time.Minute)
+		for _, c := range []struct {
+			disruptTime time.Time
+			minWait     time.Duration
+			maxWait     time.Duration
+		}{
+			{disruptTime: server.NowUtc().Add(-settings.MaxDisruptTime + 5*time.Minute), minWait: 8 * time.Minute, maxWait: 11 * time.Minute},
+			{disruptTime: server.NowUtc().Add(-settings.MaxDisruptTime), minWait: 29 * time.Minute, maxWait: 31 * time.Minute},
+		} {
+			successor = fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime, DisruptTime: c.disruptTime})
+			args = successorArgs(successor)
+			if wait := successor.runAt.Sub(successor.postEnd); wait < c.minWait || c.maxWait < wait {
+				t.Errorf("a stale rollup disrupted since %s: the next run is in %s", c.disruptTime, wait)
+			}
+			if !args.MinTime.Equal(minTime) || !args.DisruptTime.Equal(c.disruptTime) {
+				t.Errorf("a stale rollup disrupted since %s: args %s", c.disruptTime, successor.argsJson)
+			}
 		}
 	})
 }
@@ -155,7 +179,7 @@ func TestUpdateReliabilitiesDeferredNetworkStageKeepsItsRange(t *testing.T) {
 		deferred := fixture.run(&UpdateReliabilitiesArgs{MinTime: minTime})
 		var args UpdateReliabilitiesArgs
 		server.Raise(json.Unmarshal([]byte(deferred.argsJson), &args))
-		if !args.MinTime.Equal(minTime) || args.NetworkDeferTime.IsZero() {
+		if !args.MinTime.Equal(minTime) || args.DisruptTime.IsZero() {
 			t.Fatalf("the successor's args %s", deferred.argsJson)
 		}
 		// the gap leaves the hour: its blocks drain after all
@@ -164,7 +188,7 @@ func TestUpdateReliabilitiesDeferredNetworkStageKeepsItsRange(t *testing.T) {
 		settled.assertNormalSchedule(t, "settled")
 		var settledArgs UpdateReliabilitiesArgs
 		server.Raise(json.Unmarshal([]byte(settled.argsJson), &settledArgs))
-		if !settledArgs.NetworkDeferTime.IsZero() || settledArgs.MinTime.Before(deferred.postEnd) {
+		if !settledArgs.DisruptTime.IsZero() || settledArgs.MinTime.Before(deferred.postEnd) {
 			t.Errorf("the settled run's successor has args %s", settled.argsJson)
 		}
 		ctx := t.Context()

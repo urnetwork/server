@@ -165,16 +165,17 @@ func UpdateNetworkReliabilityWindowPost(
 }
 
 type UpdateReliabilitiesArgs struct {
+	// the start of the network stage's range
 	MinTime time.Time `json:"min_time"`
-	// the first of the runs in a row that deferred the network stage, whose
-	// range starts at MinTime; zero when the last run did it
-	NetworkDeferTime time.Time `json:"network_defer_time,omitzero"`
+	// the first of the runs in a row whose client scores were disrupted; zero
+	// when the last run's were not
+	DisruptTime time.Time `json:"disrupt_time,omitzero"`
 }
 
 type UpdateReliabilitiesResult struct {
-	MaxTime          time.Time `json:"max_time"`
-	NetworkDeferTime time.Time `json:"network_defer_time,omitzero"`
-	// when the scores this run held can be judged; zero when it held none
+	MaxTime     time.Time `json:"max_time"`
+	DisruptTime time.Time `json:"disrupt_time,omitzero"`
+	// when the scores this run held can be judged; zero for the usual schedule
 	JudgeableTime time.Time `json:"judgeable_time,omitzero"`
 }
 
@@ -188,11 +189,13 @@ type UpdateReliabilitiesSettings struct {
 	// than this after it completed, two rounds of the rollup: each run starts
 	// with a whole location pass.
 	MinRerunDelay time.Duration
-	// The network stage waits for settled client scores at most this long, so
-	// an environment that always has a gap in the hour (idle minutes) still
-	// updates its networks. Twice the hour a gap takes to leave it.
-	// Non-positive never defers.
-	MaxNetworkDeferral time.Duration
+	// Client scores refresh first, with the network stage put off and the next
+	// run early, for at most this long from the first run in a row that found
+	// them disrupted. One gap is an hour at most: past that, scores are held
+	// again and again, by a drain that keeps losing blocks or an environment
+	// with idle minutes, and the runs go back to their usual stages and
+	// schedule until one is settled. Non-positive never refreshes first.
+	MaxDisruptTime time.Duration
 	// The network windows are updated over the time since the last network
 	// stage and this overlap, at least MinNetworkWindow.
 	NetworkWindowOverlap time.Duration
@@ -205,7 +208,7 @@ func DefaultUpdateReliabilitiesSettings() *UpdateReliabilitiesSettings {
 	return &UpdateReliabilitiesSettings{
 		RunInterval:          30 * time.Minute,
 		MinRerunDelay:        2 * time.Minute,
-		MaxNetworkDeferral:   2 * time.Hour,
+		MaxDisruptTime:       3 * time.Hour,
 		NetworkWindowOverlap: 5 * time.Minute,
 		MinNetworkWindow:     1 * time.Hour,
 		MaxTime:              120 * time.Minute,
@@ -281,6 +284,12 @@ func UpdateReliabilities(
 		maxTime.Add(-settings.MinNetworkWindow),
 		updateReliabilities.MinTime.Add(-settings.NetworkWindowOverlap),
 	)
+	// as of this run, should it be disrupted
+	disruptTime := updateReliabilities.DisruptTime
+	if disruptTime.IsZero() {
+		disruptTime = maxTime
+	}
+	refreshFirst := maxTime.Sub(disruptTime) < settings.MaxDisruptTime
 
 	// the location reliabilities read the live connection tables, not the
 	// drained blocks, so they update regardless of the rollup state
@@ -291,12 +300,15 @@ func UpdateReliabilities(
 	// drift away from the present while the drain is down
 	if !model.ClientReliabilityRollupSynced(clientSession.Ctx, maxTime) {
 		glog.Infof("[ncr]reliability rollup is stale; waiting to update the reliability stats\n")
-		return &UpdateReliabilitiesResult{
-			MaxTime:          updateReliabilities.MinTime,
-			NetworkDeferTime: updateReliabilities.NetworkDeferTime,
+		result := &UpdateReliabilitiesResult{
+			MaxTime:     updateReliabilities.MinTime,
+			DisruptTime: disruptTime,
+		}
+		if refreshFirst {
 			// every score is held; look again once the drain could be back
-			JudgeableTime: maxTime.Add(model.ReliabilityRollupStaleAfter),
-		}, nil
+			result.JudgeableTime = maxTime.Add(model.ReliabilityRollupStaleAfter)
+		}
+		return result, nil
 	}
 
 	// Publish client admission/ranking inputs before unrelated long network work.
@@ -304,20 +316,16 @@ func UpdateReliabilities(
 	pass := model.UpdateClientReliabilityScoresCheckpointed(clientSession.Ctx, maxTime)
 
 	result := &UpdateReliabilitiesResult{
-		MaxTime:       maxTime,
-		JudgeableTime: pass.JudgeableTime(),
+		MaxTime: maxTime,
 	}
 	if pass.Disrupted() {
-		networkDeferTime := updateReliabilities.NetworkDeferTime
-		if networkDeferTime.IsZero() {
-			networkDeferTime = maxTime
-		}
-		if maxTime.Sub(networkDeferTime) < settings.MaxNetworkDeferral {
-			glog.Infof("[ncr]deferring the network reliability stage since %s: client scores refresh first\n", networkDeferTime.Format(time.RFC3339))
+		result.DisruptTime = disruptTime
+		if refreshFirst {
+			glog.Infof("[ncr]client scores disrupted since %s refresh before the network reliability stage\n", disruptTime.Format(time.RFC3339))
 			updateReliabilitiesNetworkDeferralsCounter.Inc()
 			// the network stage that runs later covers its whole range
 			result.MaxTime = updateReliabilities.MinTime
-			result.NetworkDeferTime = networkDeferTime
+			result.JudgeableTime = pass.JudgeableTime()
 			return result, nil
 		}
 	}
@@ -339,8 +347,8 @@ func UpdateReliabilitiesPost(
 		clientSession,
 		tx,
 		&UpdateReliabilitiesArgs{
-			MinTime:          updateReliabilitiesResult.MaxTime,
-			NetworkDeferTime: updateReliabilitiesResult.NetworkDeferTime,
+			MinTime:     updateReliabilitiesResult.MaxTime,
+			DisruptTime: updateReliabilitiesResult.DisruptTime,
 		},
 		settings,
 		settings.nextRunTime(server.NowUtc(), updateReliabilitiesResult),
