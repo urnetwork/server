@@ -1614,6 +1614,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	}
 	err, disconnect := rateLimit.Connect()
 	defer disconnect()
+	noteConnectRateLimitOpen(connectTransportH1, rateLimit.OpenErr())
 	if authCtx.Err() != nil {
 		if connectRequestCanceled(authCtx) {
 			// the client left during the delay; no one reads an answer
@@ -2854,6 +2855,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	}
 	err, disconnect := rateLimit.Connect()
 	defer disconnect()
+	noteConnectRateLimitOpen(connectTransportH3, rateLimit.OpenErr())
 	if err != nil {
 		glog.Infof("[t]rate limit err = %s\n", err)
 		return err

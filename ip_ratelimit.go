@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -86,6 +87,12 @@ type ConnectionRateLimitSettings struct {
 	MaxTotalConnectionCount int
 	TotalConnectionDelay    time.Duration
 	TotalExpiration         time.Duration
+
+	// How long an admission waits for its counters. One whose store fails or
+	// takes longer is admitted uncounted (ConnectionRateLimit.OpenErr). Well
+	// within the 5 s a client waits for its auth answer. Non-positive waits for
+	// as long as the store does.
+	StoreTimeout time.Duration
 }
 
 // Owns the counters for one Connect admission attempt.
@@ -94,6 +101,20 @@ type ConnectionRateLimit struct {
 	client    *RateLimitClient
 	handlerId Id
 	settings  *ConnectionRateLimitSettings
+	// set by Connect when it admits uncounted
+	openErr error
+}
+
+// The counters' store answered within no StoreTimeout.
+var ErrConnectionRateLimitStoreTimeout = errors.New("the connection rate limit store timed out")
+
+// One admission's charge of the counters, or why there is none.
+type connectionRateLimitCharge struct {
+	burstCount int64
+	totalCount int64
+	err        error
+	// what the Redis wrapper raised, for the admission's own goroutine
+	raised any
 }
 
 type rateLimitWindowCounter func(
@@ -168,6 +189,7 @@ func DefaultConnectionRateLimitSettings() *ConnectionRateLimitSettings {
 		MaxTotalConnectionCount: 200,
 		TotalConnectionDelay:    30 * time.Second,
 		TotalExpiration:         7 * 24 * time.Hour,
+		StoreTimeout:            2 * time.Second,
 	}
 }
 
@@ -657,11 +679,26 @@ func newConnectionRateLimit(
 	}
 }
 
+// Why Connect admitted its connection uncounted, or nil when it counted it: the
+// store failed, or did not answer within StoreTimeout.
+func (self *ConnectionRateLimit) OpenErr() error {
+	return self.openErr
+}
+
 // Records one Connect admission and returns its mandatory release callback.
 // Excluded infrastructure returns before touching Redis.
+//
+// A store that fails, or takes longer than StoreTimeout, admits the connection
+// uncounted: an address's connections are still bound by the front's own caps,
+// which need no store, and an outage of the store would otherwise refuse every
+// new connection whose counters it holds. Only a count past a limit refuses.
 func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 	disconnect = func() {}
 	if self.client.excluded {
+		return
+	}
+	// a connection that already ended charges nothing
+	if err = self.ctx.Err(); err != nil {
 		return
 	}
 
@@ -678,11 +715,7 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 		self.handlerId,
 	)
 
-	totalIncremented := false
-	disconnect = func() {
-		if !totalIncremented {
-			return
-		}
+	release := func() {
 		// Cleanup must survive cancellation of the admitted connection.
 		cleanupCtx := context.Background()
 		var cleanupErr error
@@ -717,35 +750,56 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 		}
 	}
 
-	var burstCount int64
-	var totalCount int64
-	Redis(self.ctx, func(r RedisClient) {
-		var burstCmd *redis.IntCmd
-		var totalCmd *redis.IntCmd
-		_, pipelineErr := r.TxPipelined(self.ctx, func(pipe redis.Pipeliner) error {
-			burstCmd = pipe.Incr(self.ctx, burstKey)
-			pipe.Expire(self.ctx, burstKey, self.settings.BurstDuration)
-
-			totalCmd = pipe.Incr(self.ctx, totalKey)
-			pipe.Expire(self.ctx, totalKey, self.settings.TotalExpiration)
-			return nil
+	charged := make(chan connectionRateLimitCharge, 1)
+	go func() {
+		charge := connectionRateLimitCharge{}
+		defer func() {
+			charge.raised = recover()
+			charged <- charge
+		}()
+		self.charge(burstKey, totalKey, &charge)
+	}()
+	// what the store charges once nothing waits for it is released when it has
+	releaseLate := func() {
+		go HandleError(func() {
+			if charge := <-charged; charge.raised == nil && charge.err == nil {
+				release()
+			}
 		})
-		if pipelineErr != nil {
-			err = pipelineErr
-			return
-		}
-		burstCount, err = burstCmd.Result()
-		if err != nil {
-			return
-		}
-		totalCount, err = totalCmd.Result()
-		if err == nil {
-			totalIncremented = true
-		}
-	})
-	if err != nil {
+	}
+	var storeTimeout <-chan time.Time
+	if 0 < self.settings.StoreTimeout {
+		storeTimeout = time.After(self.settings.StoreTimeout)
+	}
+	var charge connectionRateLimitCharge
+	select {
+	case charge = <-charged:
+	case <-storeTimeout:
+		releaseLate()
+		self.openErr = ErrConnectionRateLimitStoreTimeout
+		return
+	case <-self.ctx.Done():
+		releaseLate()
+		err = self.ctx.Err()
 		return
 	}
+	if err = self.ctx.Err(); err != nil {
+		// its store's failure is the end of its context
+		if charge.raised == nil && charge.err == nil {
+			disconnect = release
+		}
+		return
+	}
+	if charge.raised != nil {
+		panic(charge.raised)
+	}
+	if charge.err != nil {
+		self.openErr = charge.err
+		return
+	}
+	disconnect = release
+	burstCount := charge.burstCount
+	totalCount := charge.totalCount
 
 	if glog.V(1) {
 		glog.Infof(
@@ -797,6 +851,31 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 	}
 
 	return
+}
+
+// Charges both counters for one connection.
+func (self *ConnectionRateLimit) charge(burstKey string, totalKey string, charge *connectionRateLimitCharge) {
+	Redis(self.ctx, func(r RedisClient) {
+		var burstCmd *redis.IntCmd
+		var totalCmd *redis.IntCmd
+		_, pipelineErr := r.TxPipelined(self.ctx, func(pipe redis.Pipeliner) error {
+			burstCmd = pipe.Incr(self.ctx, burstKey)
+			pipe.Expire(self.ctx, burstKey, self.settings.BurstDuration)
+
+			totalCmd = pipe.Incr(self.ctx, totalKey)
+			pipe.Expire(self.ctx, totalKey, self.settings.TotalExpiration)
+			return nil
+		})
+		if pipelineErr != nil {
+			charge.err = pipelineErr
+			return
+		}
+		charge.burstCount, charge.err = burstCmd.Result()
+		if charge.err != nil {
+			return
+		}
+		charge.totalCount, charge.err = totalCmd.Result()
+	})
 }
 
 // Records and checks one caller against a fixed Redis window.
