@@ -127,7 +127,8 @@ type ContractLegacyExportGates struct {
 	DeployLock string
 	// how long the SN25 validator stays idle
 	ValidatorIdle time.Duration
-	// the owner's go for the drop: the words, when, and who relayed them
+	// the owner's go for the drop, or for an undo of the swap that waits for no
+	// window: the words, when, and who relayed them
 	OwnerGo string
 }
 
@@ -162,6 +163,8 @@ type ContractLegacyExportSettings struct {
 	MinBatchRows        int64
 	TargetBatchDuration time.Duration
 	MaxRowsPerSecond    float64
+	// Rows of the archive log applied per statement.
+	LogRows int64
 	// Kept contracts copied per statement.
 	KeepBatchContracts int64
 	// The id window a verify statement reads, by mint time.
@@ -197,9 +200,11 @@ type ContractLegacyExportSettings struct {
 	// Free space kept after the capture, and what one archived row takes.
 	FloorBytes  int64
 	BytesPerRow int64
-	// Gates
+	// Gates. The validator must be idle for MinValidatorIdle when an exclusive
+	// step starts, and for MinValidatorLeft at each attempt at its locks.
 	GatesMaxAge      time.Duration
 	MinValidatorIdle time.Duration
+	MinValidatorLeft time.Duration
 	// A leaf at or over XidAgeMax (or MxidAgeMax) is left to its vacuum: the
 	// swap waits for it, and no vacuum of it is cancelled.
 	XidAgeMax         int64
@@ -262,6 +267,7 @@ func DefaultContractLegacyExportSettings() *ContractLegacyExportSettings {
 		MinBatchRows:        1_000,
 		TargetBatchDuration: 8 * time.Second,
 		MaxRowsPerSecond:    30_000,
+		LogRows:             20_000,
 		KeepBatchContracts:  2_000,
 		VerifyWindow:        15 * time.Minute,
 		MinVerifyWindow:     time.Second,
@@ -291,6 +297,7 @@ func DefaultContractLegacyExportSettings() *ContractLegacyExportSettings {
 		BytesPerRow:      393,
 		GatesMaxAge:      10 * time.Minute,
 		MinValidatorIdle: 15 * time.Minute,
+		MinValidatorLeft: 2 * time.Minute,
 		// the rebuild rounds' gate (owner 2026-11-29: keep 400M, skip and retry)
 		XidAgeMax:         400_000_000,
 		MxidAgeMax:        200_000_000,
@@ -333,7 +340,7 @@ func (self *ContractLegacyExportSettings) Validate() error {
 	refuse(self.MinVerifyWindow <= 0 || self.VerifyWindow < self.MinVerifyWindow, "the verify windows %s and %s are out of order", self.MinVerifyWindow, self.VerifyWindow)
 	refuse(self.LockSettings.MaxTransactionAge <= 0 || self.LockAttempts < 1 || self.SwapAttempts < 1, "the admission's transaction age and attempts must be positive")
 	refuse(self.FloorBytes < 500*gibibyte, "the free space floor %d is below 500 GiB", self.FloorBytes)
-	refuse(self.BytesPerRow < 1 || self.KeepBatchContracts < 1 || self.MaxKeepDiffRows < 1, "a size is not positive")
+	refuse(self.BytesPerRow < 1 || self.LogRows < 1 || self.KeepBatchContracts < 1 || self.MaxKeepDiffRows < 1, "a size is not positive")
 	if 0 < len(problems) {
 		return errors.New(strings.Join(problems, "; "))
 	}
@@ -430,6 +437,19 @@ func (self *ContractLegacyExportSettings) gateProblems(gates *ContractLegacyExpo
 		if window := contractLegacyExportClosedWindow(now); window != "" {
 			problems = append(problems, "inside "+window)
 		}
+	}
+	return
+}
+
+// Why an attempt at an exclusive step's locks no longer goes: it may come an
+// hour after the gates were attested.
+func (self *ContractLegacyExportSettings) attemptProblems(gates *ContractLegacyExportGates) (problems []string) {
+	now := self.nowUtc()
+	if window := contractLegacyExportClosedWindow(now); window != "" {
+		problems = append(problems, "inside "+window)
+	}
+	if left := gates.At.Add(gates.ValidatorIdle).Sub(now); left < self.MinValidatorLeft {
+		problems = append(problems, fmt.Sprintf("the validator's idle time ends in %s, under %s", left.Round(time.Second), self.MinValidatorLeft))
 	}
 	return
 }

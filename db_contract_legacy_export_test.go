@@ -390,7 +390,10 @@ func (self *testLegacyExport) step(step string) error {
 	case "verify":
 		return VerifyContractLegacyExport(self.ctx, self.settings)
 	case "undo":
-		return UndoContractLegacyExport(self.ctx, self.settings, self.gates())
+		// without the owner's go, as an undo that waits
+		gates := self.gates()
+		gates.OwnerGo = ""
+		return UndoContractLegacyExport(self.ctx, self.settings, gates)
 	case "drop":
 		for _, drop := range self.drops() {
 			if err := DropContractLegacyExport(self.ctx, self.settings, self.gates(), drop); err != nil {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/urnetwork/connect"
 )
 
@@ -31,6 +32,105 @@ func (self *testLegacyExport) refused(name string, err error, texts ...string) {
 	}
 }
 
+// The gates are attested once, and an attempt at the locks may come an hour
+// later. One that would start inside a closed window, or past the validator's
+// idle time, ends the step; one beside a base backup waits. With the owner's go
+// an undo of the swap waits for neither.
+func TestContractLegacyExportAttemptsKeepTheirGates(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		self.must("prepare", "capture", "keep", "check")
+		wednesday := self.settings.Hooks.Now
+		payout := time.Date(2026, 12, 5, 22, 30, 0, 0, time.UTC)
+		// the first attempt ends under its lock, and the next comes at at
+		heldOff := func(at time.Time) {
+			self.settings.Hooks.Now = wednesday
+			self.settings.Hooks.UnderLock = func(ctx context.Context, tx PgTx, step string) {
+				self.settings.Hooks.Now = func() time.Time { return at }
+				self.settings.Hooks.UnderLock = nil
+				panic(&pgconn.PgError{Code: "55P03", Message: "held off"})
+			}
+		}
+		for _, test := range []struct {
+			at   time.Time
+			idle time.Duration
+			says string
+		}{
+			{payout, 400 * time.Hour, "weekly payout"},
+			{time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC), 400 * time.Hour, "nightly deploy"},
+			{time.Date(2026, 12, 2, 23, 45, 0, 0, time.UTC), 400 * time.Hour, "midnight"},
+			{time.Date(2026, 12, 2, 12, 57, 1, 0, time.UTC), time.Hour, "idle time ends in 1m59s"},
+			{time.Date(2026, 12, 2, 17, 0, 0, 0, time.UTC), time.Hour, "idle time ends in -"},
+		} {
+			heldOff(test.at)
+			gates := self.gates()
+			gates.ValidatorIdle = test.idle
+			self.refused("a late attempt at "+test.at.String(), SwapContractLegacyExport(self.ctx, self.settings, gates), test.says)
+			connect.AssertEqual(t, self.stepNow(), contractLegacyExportChecked)
+		}
+
+		// a base backup that begins between the attempts
+		backups := 0
+		contractLegacyExportActivityObserved = func(a contractLegacyExportActivity) contractLegacyExportActivity {
+			if 0 < backups {
+				backups -= 1
+				a.backups = 1
+			}
+			return a
+		}
+		waited := func() (count int) {
+			for _, line := range self.logs {
+				if strings.Contains(line, "waits: a backup or a replica") {
+					count += 1
+				}
+			}
+			return
+		}
+		// the last moment the validator leaves
+		heldOff(time.Date(2026, 12, 2, 12, 57, 0, 0, time.UTC))
+		underLock := self.settings.Hooks.UnderLock
+		self.settings.Hooks.UnderLock = func(ctx context.Context, tx PgTx, step string) {
+			backups = 2
+			underLock(ctx, tx, step)
+		}
+		self.must("swap")
+		connect.AssertEqual(t, waited(), 2)
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
+		self.check(world, true)
+
+		// the undo keeps to them
+		gates := self.gates()
+		gates.ValidatorIdle = 400 * time.Hour
+		gates.OwnerGo = ""
+		undo := func() error {
+			return UndoContractLegacyExport(self.ctx, self.settings, gates)
+		}
+		heldOff(payout)
+		self.refused("an undo's late attempt", undo(), "weekly payout")
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
+		// but not with the owner's go: beside a backup, a busy validator and the
+		// payout
+		gates.ValidatorIdle = 0
+		gates.At = payout
+		self.refused("an undo inside the payout", undo(), "weekly payout", "validator is idle")
+		gates.OwnerGo = "undo it now"
+		heldOff(payout)
+		self.settings.Hooks.Now = func() time.Time { return payout }
+		backups = 1000
+		if err := undo(); err != nil {
+			t.Fatal(err)
+		}
+		contractLegacyExportActivityObserved = nil
+		self.settings.Hooks.Now = wednesday
+		connect.AssertEqual(t, waited(), 2)
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportCaptured)
+		self.check(world, false)
+		self.must("keep", "check", "swap", "verify")
+		self.check(world, true)
+	})
+}
+
 // A capture that stopped, or whose chain of batches is not whole, is never taken
 // as complete: the run stays prepared, keep, check and swap refuse, and the next
 // capture goes on where it stopped.
@@ -39,6 +139,17 @@ func TestContractLegacyExportPartialCaptureIsNeverComplete(t *testing.T) {
 		self := newTestLegacyExport(t, t.Context())
 		world := self.populate()
 		self.must("prepare")
+
+		// a chain that ends short once every other one is whole
+		self.settings.Hooks.Committed = func(step string, count int) {
+			if step == "batch_archive" {
+				self.settings.Hooks.Committed = nil
+				self.exec(`DELETE FROM contract_legacy_export.batch WHERE (source, lower_id) IN (SELECT source, lower_id FROM contract_legacy_export.batch WHERE source = 'legacy' ORDER BY lower_id DESC LIMIT 1)`)
+			}
+		}
+		self.refused("a capture whose chain ends short", self.run("capture"), "are captured to")
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportPrepared)
+		self.must("undo", "prepare")
 
 		// paused by its duration, batch after batch
 		pauses := 0
@@ -280,7 +391,7 @@ func TestContractLegacyExportLiveAndArchivedRefuses(t *testing.T) {
 		// its week's leaf is not merged past the first batch
 		late := reaped(len(world.captured) - 60)
 		self.exec(fmt.Sprintf(`UPDATE %s SET provider_usage = provider_usage || '{"byte_count": -1}' WHERE contract_id = $1`, stageOf(late)), late)
-		self.refused("a merge of a row that differs", self.run("capture"), "differ from their captured copies")
+		self.refused("a merge of a row that differs", self.run("capture"), "the archive rows of", "differ from their captured copies")
 		self.exec(fmt.Sprintf(`UPDATE %s AS staged SET provider_usage = archived.provider_usage FROM st_provider_usage_archive AS archived WHERE archived.contract_id = staged.contract_id AND staged.contract_id = $1`, stageOf(late)), late)
 		self.must("capture", "keep")
 		logged := reaped(9)
@@ -694,6 +805,7 @@ func TestContractLegacyExportGatesRefuse(t *testing.T) {
 			run  func(gates *ContractLegacyExportGates) error
 		}{
 			{"undo", func(gates *ContractLegacyExportGates) error {
+				gates.OwnerGo = ""
 				return UndoContractLegacyExport(self.ctx, self.settings, gates)
 			}},
 			{"drop", func(gates *ContractLegacyExportGates) error {
@@ -985,6 +1097,40 @@ func TestContractLegacyExportPendingBlockPointsWait(t *testing.T) {
 	})
 }
 
+// Contracts below the first week that the reaper has yet to delete (Main on
+// 2026-12-03: millions it passed over while they were protected, deletable
+// since) are only counted before the capture, which never reads them. The keep
+// step refuses while more than the bound are left, and goes on once the reaper
+// deleted them; each reaped one is archived by the reaper, none kept.
+func TestContractLegacyExportWaitsForTheReaperBelowTheFirstWeek(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		behind := self.fill(self.fromWeek.Add(-3*testLegacyExportDay), self.fromWeek.Add(-testLegacyExportDay), 30, "settled")
+		self.settings.MaxKeepContracts = int64(len(world.kept)) + 20
+		self.must("prepare")
+		if !slices.ContainsFunc(self.logs, func(line string) bool {
+			return strings.Contains(line, fmt.Sprintf("more than %d contracts minted before the first week are live now", self.settings.MaxKeepContracts))
+		}) {
+			t.Errorf("prepare does not say what waits: %v", self.logs)
+		}
+		self.must("capture")
+		self.refused("a keep while the reaper is behind", self.run("keep"), "contracts to keep, at the rule below_first_week")
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportCaptured)
+		connect.AssertEqual(t, testLegacyExportQuery[int64](self, `SELECT count(*) FROM contract_legacy_export.keep_contract WHERE reason = 'below_first_week'`), int64(0))
+		// the reaper passes them, but for one it still holds
+		for _, id := range behind[1:] {
+			testReapContract(t, self.ctx, id)
+			world.reaped = append(world.reaped, id)
+		}
+		world.kept["behind"] = behind[0]
+		self.snapshot(world)
+		self.must("keep", "check", "swap", "verify")
+		connect.AssertEqual(t, testLegacyExportQuery[string](self, `SELECT reason FROM contract_legacy_export.keep_contract WHERE contract_id = $1`, behind[0]), "below_first_week")
+		self.check(world, true)
+	})
+}
+
 // A transaction whose snapshot predates the copies holds the swap back: after
 // the swap it would miss the kept rows, whose copies are newer than its
 // snapshot. It ends, and the swap goes on; its own reads stay whole.
@@ -1227,8 +1373,11 @@ func TestContractLegacyExportTakesRowsArchivedMeanwhile(t *testing.T) {
 				reap(world.captured[5])
 			}
 		}
+		// the log holds more than one statement takes
+		self.settings.LogRows = 1
 		self.must("capture")
 		self.settings.Hooks.Committed = nil
+		connect.AssertEqual(t, testLegacyExportQuery[int64](self, `SELECT count(*) FROM contract_legacy_export.archive_log`), int64(0))
 		reap(world.captured[7])
 		// a kept contract that stops being held, is reaped before the keep step,
 		// and one reaped after it

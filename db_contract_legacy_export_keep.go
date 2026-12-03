@@ -12,6 +12,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -160,8 +161,11 @@ func setContractLegacyExportKeepPlan(ctx context.Context, tx PgTx) {
 
 // The contracts each rule keeps now, with the first rule that does. More than
 // the bound is refused: the keep set is copied, and compared under the swap's
-// locks. Without lapsing the rules whose contracts are let go by the clock are
-// only counted: before the capture they name what may be free by the keep step.
+// locks. Without lapsing the rules whose contracts are let go by the clock, and
+// the contracts below the first week, which the reaper may yet delete, are only
+// counted: before the capture they name what may be gone by the keep step. No
+// capture reads a contract below the first week, so none of it must be
+// terminal before.
 func (self *contractLegacyExportPlan) selectKeep(ctx context.Context, lapsing bool) (contracts []contractLegacyExportKeptContract, err error) {
 	const step = "keep"
 	settings := self.settings
@@ -201,11 +205,29 @@ func (self *contractLegacyExportPlan) selectKeep(ctx context.Context, lapsing bo
 			return nil, err
 		}
 	}
+	if lapsing {
+		err = self.selectBelow(ctx, func(kept []contractLegacyExportKeptContract) error {
+			return add("below_first_week", kept)
+		})
+		return
+	}
+	below := int64(0)
 	err = self.selectBelow(ctx, func(kept []contractLegacyExportKeptContract) error {
-		return add("below_first_week", kept)
+		if below += int64(len(kept)); settings.MaxKeepContracts < below {
+			return errContractLegacyExportCounted
+		}
+		return nil
 	})
+	count := fmt.Sprint(below)
+	if errors.Is(err, errContractLegacyExportCounted) {
+		count, err = fmt.Sprintf("more than %d", settings.MaxKeepContracts), nil
+	}
+	settings.logf("%s contracts minted before the first week are live now; the keep step keeps those left then (the reaper's to delete before), and refuses past %d", count, settings.MaxKeepContracts)
 	return
 }
+
+// Ends a count past the bound.
+var errContractLegacyExportCounted = errors.New("counted past the bound")
 
 func queryContractLegacyExportKept(ctx context.Context, conn PgQuerier, sql string, args ...any) (kept []contractLegacyExportKeptContract) {
 	result, err := conn.Query(ctx, sql, args...)

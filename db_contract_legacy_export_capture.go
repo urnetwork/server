@@ -393,9 +393,6 @@ func (self *contractLegacyExportPlan) captureBatch(ctx context.Context, source s
 	return
 }
 
-// Rows of the log applied per statement.
-const contractLegacyExportLogRows = 20_000
-
 // The log's statement for one week: takes log rows, and copies the archived
 // rows they name into the staged leaf. A row staged already (captured, then
 // reaped) is compared. Only rows whose archived row the statement sees are
@@ -434,7 +431,7 @@ func (self *contractLegacyExportPlan) logSql(leaf *ContractLegacyExportLeaf) str
 				WHERE (archived.outcome, archived.close_time, archived.provider_usage) IS DISTINCT FROM (earlier.outcome, earlier.close_time, earlier.provider_usage)
 			),
 			(SELECT count(*) FROM archived JOIN %[6]s AS live ON live.contract_id = archived.contract_id)`,
-		leaf.Leaf, contractLegacyExportLogRows, quoteIdentifier(leaf.Leaf), self.stage(leaf), contractLegacyExportArchiveDigestSql("staged"), contractLegacyExportLeafSql("transfer_contract"),
+		leaf.Leaf, self.settings.LogRows, quoteIdentifier(leaf.Leaf), self.stage(leaf), contractLegacyExportArchiveDigestSql("staged"), contractLegacyExportLeafSql("transfer_contract"),
 	)
 }
 

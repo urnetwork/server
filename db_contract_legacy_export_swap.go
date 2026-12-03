@@ -609,9 +609,10 @@ func contractLegacyExportOverran(err error) bool {
 }
 
 // Runs an exclusive step of the whole tree, attempt by attempt: prepare before
-// each, the snapshots and the transaction id ages, the admission, and then the
-// step's transaction. A busy or changed attempt is tried again.
-func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string, work string, old string, prepare func() error, run func(tx PgTx)) error {
+// each, the gates again, the transaction id ages, the admission, and then the
+// step's transaction. A busy or changed attempt is tried again. Without gates
+// (an undo with the owner's go) only the ages and the admission hold it.
+func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string, gates *ContractLegacyExportGates, work string, old string, prepare func() error, run func(tx PgTx)) error {
 	settings := self.settings
 	scope := self.lockScope(work, old)
 	trip, err := contractLegacyExportRoundTrip(ctx)
@@ -645,6 +646,15 @@ func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string
 			last = err
 			continue
 		}
+		var waits []string
+		if gates != nil {
+			if problems := settings.attemptProblems(gates); 0 < len(problems) {
+				return contractLegacyExportRefused(step, problems...)
+			}
+			if waits, err = settings.databaseProblems(ctx, self.publicRelations(), true); err != nil {
+				return err
+			}
+		}
 		leaves := []string{}
 		for _, table := range self.inputs.Tables {
 			leaves = append(leaves, "public."+quoteIdentifier(table.Leaf))
@@ -653,9 +663,9 @@ func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string
 		if err != nil {
 			return err
 		}
-		if 0 < len(aged) {
-			last = contractLegacyExportRefused(step, aged...)
-			settings.logf("%s attempt %d/%d waits: %s", step, attempt, settings.SwapAttempts, strings.Join(aged, "; "))
+		if waits = append(waits, aged...); 0 < len(waits) {
+			last = contractLegacyExportRefused(step, waits...)
+			settings.logf("%s attempt %d/%d waits: %s", step, attempt, settings.SwapAttempts, strings.Join(waits, "; "))
 			continue
 		}
 		if settings.CancelRoutine {
@@ -745,7 +755,7 @@ func SwapContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 		if problems = append(problems, databaseProblems...); 0 < len(problems) {
 			return contractLegacyExportRefused(step, problems...)
 		}
-		return plan.swap(ctx)
+		return plan.swap(ctx, gates)
 	})
 }
 
@@ -782,7 +792,7 @@ func (self *contractLegacyExportPlan) quiet(ctx context.Context) error {
 	))
 }
 
-func (self *contractLegacyExportPlan) swap(ctx context.Context) error {
+func (self *contractLegacyExportPlan) swap(ctx context.Context, gates *ContractLegacyExportGates) error {
 	const step = "swap"
 	settings := self.settings
 	prepare := func() error {
@@ -812,7 +822,7 @@ func (self *contractLegacyExportPlan) swap(ctx context.Context) error {
 		}
 		return self.waitSnapshots(ctx)
 	}
-	if err := self.exclusive(ctx, step, contractLegacyExportSchema, "", prepare, func(tx PgTx) {
+	if err := self.exclusive(ctx, step, gates, contractLegacyExportSchema, "", prepare, func(tx PgTx) {
 		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportChecked)
 		if changes := self.lockedProblems(ctx, tx); 0 < len(changes) {
 			panic(&contractLegacyExportChangedError{changes: changes})
@@ -891,7 +901,8 @@ func (self *contractLegacyExportPlan) carryArchiveSql(leaf *ContractLegacyExport
 
 // Undo: before the swap, everything the tool made is removed (abort); after it,
 // the swap is undone and the run is captured again, with nothing lost, until
-// the first drop. Run again, it removes the rest.
+// the first drop. Run again, it removes the rest. With the owner's go, an undo
+// of the swap waits for no closed window, the validator or a backup.
 func UndoContractLegacyExport(ctx context.Context, settings *ContractLegacyExportSettings, gates *ContractLegacyExportGates) error {
 	const step = "undo"
 	run, err := contractLegacyExportRunNow(ctx)
@@ -939,23 +950,28 @@ func UndoContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 	if run != nil && run.Step == contractLegacyExportDropping {
 		return contractLegacyExportRefused(step, "a detached leaf was dropped: the swap can no longer be undone")
 	}
+	urgent := gates != nil && strings.TrimSpace(gates.OwnerGo) != ""
 	return contractLegacyExportLocked(ctx, step, func() error {
-		problems := settings.gateProblems(gates, swapped, 0)
+		problems := settings.gateProblems(gates, swapped && !urgent, 0)
 		if 0 < len(problems) {
 			return contractLegacyExportRefused(step, problems...)
 		}
 		if !swapped {
 			return plan.abort(ctx)
 		}
-		return plan.undoSwap(ctx)
+		if urgent {
+			settings.logf("%s with the owner's go, inside any window: %s", step, gates.OwnerGo)
+			return plan.undoSwap(ctx, nil)
+		}
+		return plan.undoSwap(ctx, gates)
 	})
 }
 
-func (self *contractLegacyExportPlan) undoSwap(ctx context.Context) error {
+func (self *contractLegacyExportPlan) undoSwap(ctx context.Context, gates *ContractLegacyExportGates) error {
 	const step = "undo"
 	settings := self.settings
 	var changed int64
-	if err := self.exclusive(ctx, step, "", contractLegacyExportOldSchema, func() error { return nil }, func(tx PgTx) {
+	if err := self.exclusive(ctx, step, gates, "", contractLegacyExportOldSchema, func() error { return nil }, func(tx PgTx) {
 		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportSwapped, contractLegacyExportVerified)
 		setContractLegacyExportKeepPlan(ctx, tx)
 		changed = 0
