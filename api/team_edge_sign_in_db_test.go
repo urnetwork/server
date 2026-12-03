@@ -209,16 +209,24 @@ func TestTeamMemberSignsInAtThePublishedOrigin(t *testing.T) {
 		redeem(publishedCode, origin, http.StatusBadRequest)
 		gate.snapshot = granted
 
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required=true WHERE network_id=$1`, team.networkId))
-		})
-		post("/oauth/consent", personal.rootToken, request, http.StatusForbidden)
-		post("/oauth/authorize", teamToken, request, http.StatusForbidden)
+		// a session the team's IdP signed in before the signed claim existed, which
+		// its kind alone tells, minted before the team took its IdP's sign-ins alone:
+		// a sign-in without the claim mints none after (session's
+		// RefuseOutsideTeamIdpInTx)
 		tracked := model.NewNetworkSignInByJwt(teamSignIn, false)
 		sid := server.NewId()
 		tracked.SessionId = &sid
 		legacySsoToken, err := session.MintNetworkSession(ctx, tracked, session.NetworkSsoSessionKind)
 		server.Raise(err)
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required=true WHERE network_id=$1`, team.networkId))
+		})
+		post("/oauth/consent", personal.rootToken, request, http.StatusForbidden)
+		post("/oauth/authorize", teamToken, request, http.StatusForbidden)
+		if _, err := session.MintNetworkSession(ctx, model.NewNetworkSignInByJwt(teamSignIn, false), session.NetworkSsoSessionKind); !session.IsTeamSsoRequired(err) {
+			t.Fatalf("a sign-in without the IdP's claim minted a session: %v", err)
+		}
 		consent(legacySsoToken)
 
 		defer session.Testing_SetSessionCreationEnabled(false)()
