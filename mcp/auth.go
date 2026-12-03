@@ -14,7 +14,11 @@ package mcp
 //
 // Scopes gate tools: `mcp:read` for lookups, `mcp:fetch` for the egress tool
 // that provisions billed clients. An insufficient scope is a 403 with a
-// challenge naming what is missing, so a client can step up.
+// challenge naming what is missing, so a client can step up. `mcp:fetch` is
+// taken only while the server's scope settings leave it live: once the Bot
+// launch retires it (oauth's mcp_scopes.go), a token's `mcp:fetch` is read as
+// absent and the protected resource metadata leaves it out, as the fetch tool
+// is no longer listed.
 
 import (
 	"context"
@@ -22,7 +26,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -51,8 +54,9 @@ func ProtectedResourceMetadataUrl() string {
 //
 // The audience is passed explicitly, so a token for another resource cannot
 // satisfy this check. The scopes come back on the TokenInfo for the per-tool
-// gate below.
-func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request) (*auth.TokenInfo, error) {
+// gate below, without those the server's scope settings retire, so no tool
+// sees a retired scope a token still carries.
+func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request, settings *McpServerSettings) (*auth.TokenInfo, error) {
 	claims, err := oauth.VerifyAccessToken(tokenStr, McpResource)
 	if err != nil {
 		if glog.V(1) {
@@ -68,7 +72,7 @@ func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request) 
 	}
 
 	return &auth.TokenInfo{
-		Scopes:     oauth.ParseScope(claims.Scope),
+		Scopes:     settings.Scopes.LiveScopes(oauth.ParseScope(claims.Scope)),
 		Expiration: expiry.Time,
 		// prevents session hijacking in the sdk's stateful paths; harmless
 		// under stateless, and correct if that ever changes
@@ -86,28 +90,29 @@ func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request) 
 // `mcp:read` is the floor: it is the least any tool needs, so a token without
 // it cannot do anything here and is better refused at the door with a
 // challenge that tells the client what to ask for.
-func requireAccessToken(handler http.Handler) http.Handler {
+func requireAccessToken(handler http.Handler, settings *McpServerSettings) http.Handler {
 	return auth.RequireBearerToken(
-		verifyAccessToken,
+		func(ctx context.Context, tokenStr string, req *http.Request) (*auth.TokenInfo, error) {
+			return verifyAccessToken(ctx, tokenStr, req, settings)
+		},
 		&auth.RequireBearerTokenOptions{
 			ResourceMetadataURL: ProtectedResourceMetadataUrl(),
 			Scopes:              []string{oauth.ScopeMcpRead},
-			// tokens from an authorization server whose clock runs slightly
-			// fast should not be refused at the boundary
-			ClockSkew: 30 * time.Second,
+			ClockSkew:           settings.AccessTokenClockSkew,
 		},
 	)(handler)
 }
 
 // Serves the rfc 9728 document that points clients at our authorization
-// server. This is what turns a 401 into a discoverable login.
-func protectedResourceMetadataHandler() http.Handler {
+// server. This is what turns a 401 into a discoverable login. Its scopes are
+// those the server takes, under its own scope settings.
+func protectedResourceMetadataHandler(settings *McpServerSettings) http.Handler {
 	metadata := oauth.McpProtectedResourceMetadata(McpResource)
 
 	return auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
 		Resource:               metadata.Resource,
 		AuthorizationServers:   metadata.AuthorizationServers,
-		ScopesSupported:        metadata.ScopesSupported,
+		ScopesSupported:        settings.Scopes.LiveScopes(metadata.ScopesSupported),
 		BearerMethodsSupported: metadata.BearerMethodsSupported,
 	})
 }

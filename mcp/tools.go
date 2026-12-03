@@ -7,6 +7,12 @@ package mcp
 // Each tool also checks the scope it needs -- the transport only enforces the
 // read scope, which is the floor.
 //
+// fetch is registered only while its scope is live under the server's
+// settings: the Bot launch retires the tool and `mcp:fetch` together (oauth's
+// mcp_scopes.go; Q-OB-23, QD-1498). Unregistered, it is absent from tools/list
+// and the sdk answers a call to it as an unknown tool, a jsonrpc invalid params
+// error, before any handler runs. providerLocations stays either way.
+//
 // Errors returned from a handler are embedded verbatim in the tool result by
 // the sdk, so handlers log internal error detail and return a generic
 // client-facing message instead.
@@ -25,8 +31,8 @@ import (
 	"github.com/urnetwork/server/oauth"
 )
 
-// Registers all tools with the mcp server.
-func registerTools(mcpServer *mcpsdk.Server) {
+// Registers the tools the settings leave live with the mcp server.
+func registerTools(mcpServer *mcpsdk.Server, settings *McpServerSettings) {
 	// the connectors directory requires a title and the applicable
 	// read-only/destructive annotation on every tool
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
@@ -40,6 +46,10 @@ func registerTools(mcpServer *mcpsdk.Server) {
 			OpenWorldHint:  boolPtr(false),
 		},
 	}, getProviderLocations)
+
+	if !settings.fetchLive() {
+		return
+	}
 
 	// fetch is not read-only: it provisions a billed egress client, and it
 	// issues whatever method the caller asks for. It is additive rather than
