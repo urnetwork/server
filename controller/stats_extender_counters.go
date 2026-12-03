@@ -81,24 +81,63 @@ type statsExtenderCounterSettings struct {
 	BaselineTimeout time.Duration
 	// The deadline of reading an hour.
 	ReadTimeout time.Duration
+	// How long an hour must have been over before it is counted. An insert
+	// whose transaction opened before the hour turned commits with a
+	// create_time inside it, so counting the instant the hour ends can miss it,
+	// and a miss is permanent: the hour is never counted again.
+	HourSettleTimeout time.Duration
+	// How far back one refresh walks. A fleet that was down for longer loses
+	// the hours before, and a counter's gap reads as a flat line rather than a
+	// false spike.
+	MaxCatchup time.Duration
 	// How long a process may hold an hour it has not added. The collector adds
 	// it at its next tick, which a slow database can hold back by minutes; a
 	// process that stops in between leaves the hour to the others after this.
 	LeaseTimeout time.Duration
-	// How long an added hour is remembered. Over statsHourBucketMaxCatchup, so
-	// no process can come to an hour that is forgotten.
+	// How long an added hour is remembered. Over MaxCatchup, so no process can
+	// come to an hour that is forgotten.
 	AddedTimeout time.Duration
 }
 
 func defaultStatsExtenderCounterSettings() *statsExtenderCounterSettings {
 	return &statsExtenderCounterSettings{
-		ActivityWindow:  90 * time.Minute,
-		MaxExtenders:    5000,
-		BaselineTimeout: 45 * time.Second,
-		ReadTimeout:     2 * time.Minute,
-		LeaseTimeout:    15 * time.Minute,
-		AddedTimeout:    48 * time.Hour,
+		ActivityWindow:    90 * time.Minute,
+		MaxExtenders:      5000,
+		BaselineTimeout:   45 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		HourSettleTimeout: 1 * time.Minute,
+		MaxCatchup:        24 * time.Hour,
+		LeaseTimeout:      15 * time.Minute,
+		AddedTimeout:      48 * time.Hour,
 	}
+}
+
+// closedHour is the newest hour that has closed and settled by now, named by
+// its start as the hour queries name it: the hour before the one now is in.
+// (Until 2026-12-03 it was the hour now is in: each hour was counted minutes
+// after it began and never again, and the counters of 2026-12-02 held 23% of
+// the day's pings.)
+func (self *statsExtenderCounterSettings) closedHour(now time.Time) time.Time {
+	currentHour := now.UTC().Truncate(time.Hour)
+	if now.UTC().Sub(currentHour) < self.HourSettleTimeout {
+		// the hour that just ended has not settled; the one before it has
+		return currentHour.Add(-2 * time.Hour)
+	}
+	return currentHour.Add(-time.Hour)
+}
+
+// closedHoursSince lists the hours after last that have closed and settled by
+// now, oldest first, at most MaxCatchup of them.
+func (self *statsExtenderCounterSettings) closedHoursSince(last time.Time, now time.Time) []time.Time {
+	closedHour := self.closedHour(now)
+	if oldest := closedHour.Add(-self.MaxCatchup); last.Before(oldest) {
+		last = oldest
+	}
+	hours := []time.Time{}
+	for hour := last.Add(time.Hour); !hour.After(closedHour); hour = hour.Add(time.Hour) {
+		hours = append(hours, hour)
+	}
+	return hours
 }
 
 // The extender_id of the extenders of an hour that have no series of their own
@@ -348,9 +387,9 @@ type statsExtenderPendingHour struct {
 // lost, when the process that marked it stops within the push interval after,
 // and never added twice.
 //
-// The walk is bounded by statsHourBucketMaxCatchup. A process starts at the
-// newest closed hour without adding it: the hour is another process's, or fell
-// in a time no process ran, and a counter's gap reads as a flat line.
+// The walk is bounded by MaxCatchup. A process starts at the newest closed hour
+// without adding it: the hour is another process's, or fell in a time no process
+// ran, and a counter's gap reads as a flat line.
 //
 // Set only from the collector goroutine.
 type statsExtenderSource struct {
@@ -431,13 +470,13 @@ func (self *statsExtenderSource) refresh(ctx context.Context, now time.Time) {
 	self.dropIdle(now)
 	if self.hour.IsZero() {
 		// seed without backfilling
-		self.hour = statsClosedHour(now)
+		self.hour = self.settings.closedHour(now)
 		return
 	}
 	if self.pending != nil && !self.addPending(ctx, now) {
 		return
 	}
-	for _, hour := range statsClosedHoursSince(self.hour, now) {
+	for _, hour := range self.settings.closedHoursSince(self.hour, now) {
 		keys := self.hourKeys(hour)
 		_, added, err := self.store.get(ctx, keys.value)
 		if err != nil {

@@ -163,7 +163,7 @@ func TestStatsExtenderSeriesStartAtZero(t *testing.T) {
 	store := newTestExtenderStore(testExtenderHour)
 	process := newTestExtenderProcess(store, func(time.Time) map[string]float64 { return map[string]float64{"x": 10} }, "p")
 	process.refresh(t, store)
-	store.clock = testExtenderHour.Add(time.Hour + statsHourBucketSettle)
+	store.clock = testExtenderHour.Add(time.Hour + defaultStatsExtenderCounterSettings().HourSettleTimeout)
 	process.refresh(t, store)
 	if total, exported := process.total(t, "x"); !exported || total != 0 {
 		t.Fatalf("an hour just read exports x = %v, %t, want a zero", total, exported)
@@ -612,8 +612,8 @@ func TestStatsExtenderSourcesAreTheContractsAndThePings(t *testing.T) {
 			keys[hourKeys.value] = true
 			keys[hourKeys.fill] = true
 		}
-		if source.settings.AddedTimeout <= statsHourBucketMaxCatchup+time.Hour {
-			t.Errorf("%s forgets an added hour after %s, within the catch-up of %s", source.name, source.settings.AddedTimeout, statsHourBucketMaxCatchup)
+		if source.settings.AddedTimeout <= defaultStatsExtenderCounterSettings().MaxCatchup+time.Hour {
+			t.Errorf("%s forgets an added hour after %s, within the catch-up of %s", source.name, source.settings.AddedTimeout, defaultStatsExtenderCounterSettings().MaxCatchup)
 		}
 		if source.settings.LeaseTimeout <= source.settings.BaselineTimeout+source.settings.ReadTimeout+statsCollectorInterval {
 			t.Errorf("%s holds an hour for %s, under a read and two ticks", source.name, source.settings.LeaseTimeout)

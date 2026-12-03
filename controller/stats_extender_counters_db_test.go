@@ -118,7 +118,7 @@ func TestStatsExtenderSourceNativeCountsTheClosedHourOnce(t *testing.T) {
 		// the hour runs, then closes and settles
 		refreshAll(hour.Add(10 * time.Minute))
 		refreshAll(hour.Add(59 * time.Minute))
-		refreshAll(hour.Add(time.Hour + statsHourBucketSettle - time.Second))
+		refreshAll(hour.Add(time.Hour + defaultStatsExtenderCounterSettings().HourSettleTimeout - time.Second))
 		for _, p := range processes {
 			connect.AssertEqual(t, p.reads, 0)
 		}
@@ -169,7 +169,7 @@ func TestStatsExtenderSourceNativeCountsTheClosedHourOnce(t *testing.T) {
 		keys := processes[0].source.hourKeys(hour)
 		var markTtl time.Duration
 		server.Redis(ctx, func(client server.RedisClient) { markTtl = client.PTTL(ctx, keys.value).Val() })
-		if markTtl <= statsHourBucketMaxCatchup || defaultStatsExtenderCounterSettings().AddedTimeout < markTtl {
+		if markTtl <= defaultStatsExtenderCounterSettings().MaxCatchup || defaultStatsExtenderCounterSettings().AddedTimeout < markTtl {
 			t.Errorf("the hour's mark lives %s", markTtl)
 		}
 		if _, exists, err := processes[0].source.store.get(ctx, keys.fill); err != nil || exists {

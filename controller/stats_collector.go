@@ -62,6 +62,9 @@ package controller
 //	urnetwork_stats_extenders_restarting_24h         extenders with 5 or more process runs started in the trailing 24 hours (db)
 //	urnetwork_stats_extenders_reporting_runs_24h     extenders with any run id in the trailing 24 hours, what the first is drawn from (db)
 //
+// the per-extender counters are internal, listed in stats_extender_counters.go
+// and read only by grafana/dashboards/extenders.json.
+//
 // the lag.dev gauges are internal (lag.dev/PLAN.md X9), listed in
 // stats_collector_lag.go and read only by grafana/dashboards/lag-dev.json.
 //
@@ -131,7 +134,8 @@ package controller
 // (cli/taskworker/main.go), so only taskworker registries export these
 // series. Most values are recomputed on each host's own clock; provider-egress
 // and hourly-contract aggregates share completed snapshots across hosts. The feed reads each
-// gauge with max across hosts. a gauge
+// gauge with max across hosts. The per-extender counters are not that: each hour
+// is in one process, and a reader sums them. a gauge
 // registers with the default registry (pushed by server.StartStatsPusher)
 // on its first set, so a stat that never has a value here (st disabled,
 // no netuid) is never exported at all rather than exported as 0.
@@ -669,47 +673,6 @@ var statsPingReasonNames = map[int]string{
 }
 
 const statsPingReasonOther = "other"
-
-// statsHourBucketSettle is how long an hour must have been over before its
-// rows are counted. An insert whose transaction opened before the hour turned
-// commits with a create_time inside it, so counting the instant the hour ends
-// can miss it -- and for a counter a miss is permanent, since the hour is
-// never revisited.
-const statsHourBucketSettle = 1 * time.Minute
-
-// statsHourBucketMaxCatchup bounds how far back one refresh will walk.
-const statsHourBucketMaxCatchup = 24 * time.Hour
-
-// statsClosedHour is the newest hour that has closed and settled by `now`,
-// named by its start as the hour queries name it: the hour before the one `now`
-// is in. (Until 2026-12-03 it was the hour `now` is in: each hour was counted
-// minutes after it began and never again, and the per-extender counters of
-// 2026-12-02 held 23% of the day's pings.)
-func statsClosedHour(now time.Time) time.Time {
-	currentHour := now.UTC().Truncate(time.Hour)
-	if now.UTC().Sub(currentHour) < statsHourBucketSettle {
-		// the hour that just ended has not settled; the one before it has
-		return currentHour.Add(-2 * time.Hour)
-	}
-	return currentHour.Add(-time.Hour)
-}
-
-// statsClosedHoursSince lists the hours after `last` that have closed and
-// settled by `now`, oldest first, so each is counted exactly once. The walk
-// is bounded: a collector that was down for a week does not issue a week of
-// queries in one refresh, the gap is lost rather than the refresh stalling,
-// and a counter gap reads as a flat line rather than a false spike.
-func statsClosedHoursSince(last time.Time, now time.Time) []time.Time {
-	closedHour := statsClosedHour(now)
-	if oldest := closedHour.Add(-statsHourBucketMaxCatchup); last.Before(oldest) {
-		last = oldest
-	}
-	hours := []time.Time{}
-	for hour := last.Add(time.Hour); !hour.After(closedHour); hour = hour.Add(time.Hour) {
-		hours = append(hours, hour)
-	}
-	return hours
-}
 
 // the ip family label values, in publication order. every family gauge
 // publishes all three on every refresh, so a family with no members is a zero
