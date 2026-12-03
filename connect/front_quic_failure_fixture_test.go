@@ -174,6 +174,20 @@ func (self *testFailureNetwork) remove(address netip.AddrPort, socket *testFailu
 	}
 }
 
+// Fails the writes of every socket at an address, or none.
+func (self *testFailureNetwork) failWrites(address netip.AddrPort, err error) {
+	self.stateLock.Lock()
+	sockets := slices.Clone(self.addrSockets[address])
+	self.stateLock.Unlock()
+	for _, socket := range sockets {
+		func() {
+			socket.stateLock.Lock()
+			defer socket.stateLock.Unlock()
+			socket.writeErr = err
+		}()
+	}
+}
+
 // The socket of an address that a source's flow reaches, or nil.
 func (self *testFailureNetwork) route(from netip.AddrPort, to netip.AddrPort) *testFailureSocket {
 	self.stateLock.Lock()
@@ -326,6 +340,8 @@ type testFailureSocket struct {
 	publicAddr netip.AddrPort
 	inbox      []testFailureDatagram
 	closed     bool
+	// fails every write while set
+	writeErr error
 	// closed and replaced whenever what a read waits for may have changed
 	wake         chan struct{}
 	readDeadline time.Time
@@ -441,13 +457,16 @@ func (self *testFailureSocket) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("the network has no address %s", addr)
 	}
-	closed := func() bool {
+	err := func() error {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		return self.closed
+		if self.closed {
+			return net.ErrClosed
+		}
+		return self.writeErr
 	}()
-	if closed {
-		return 0, net.ErrClosed
+	if err != nil {
+		return 0, err
 	}
 	addrPort := udpAddr.AddrPort()
 	self.network.send(self, netip.AddrPortFrom(addrPort.Addr().Unmap(), addrPort.Port()), p)
@@ -617,6 +636,8 @@ type testFailureOptions struct {
 	fakeNginx bool
 	// binds sockets quic-go sets the DF bit on
 	dontFragment bool
+	// the transports' stateless reset key, which the front sets none of
+	statelessResetKey *quic.StatelessResetKey
 }
 
 // A front served over the in-memory network.
@@ -645,6 +666,9 @@ type testFailureEnv struct {
 // its configuration, starts here, outside the bubble.
 func runTestFailure(t *testing.T, test func(t *testing.T, memoryRedis *testFailureRedis)) {
 	t.Helper()
+	// quic-go warns once when it can't size a real socket's buffers, as the
+	// option socket's
+	t.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	warmLocalTransportPool()
 	installTestFailureSigningKey(t)
 	t.Cleanup(session.Testing_SetRevocationRecordEnabled(true))
@@ -718,9 +742,10 @@ func newTestFailureEnv(t *testing.T, memoryRedis *testFailureRedis, options *tes
 		front = env.nginxFront
 	}
 	err := env.frontServer.start(env.ctx, front, &testFailureConnectQuic{
-		ConnectHandler: env.handler,
-		connContexts:   env.connContexts,
-		serveConnect:   options.serveConnect,
+		ConnectHandler:    env.handler,
+		connContexts:      env.connContexts,
+		serveConnect:      options.serveConnect,
+		statelessResetKey: options.statelessResetKey,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -734,8 +759,9 @@ func newTestFailureEnv(t *testing.T, memoryRedis *testFailureRedis, options *tes
 // whether the budget is returned.
 type testFailureConnectQuic struct {
 	*ConnectHandler
-	connContexts chan context.Context
-	serveConnect func(conn *quic.Conn, carrier ResidentCarrier) bool
+	connContexts      chan context.Context
+	serveConnect      func(conn *quic.Conn, carrier ResidentCarrier) bool
+	statelessResetKey *quic.StatelessResetKey
 }
 
 // frontConnectQuic
@@ -751,6 +777,7 @@ func (self *testFailureConnectQuic) HandleQuicConn(conn *quic.Conn, carrier Resi
 // frontConnectQuic
 func (self *testFailureConnectQuic) NewQuicTransport(conn net.PacketConn) *quic.Transport {
 	transport := self.ConnectHandler.NewQuicTransport(conn)
+	transport.StatelessResetKey = self.statelessResetKey
 	connContext := transport.ConnContext
 	transport.ConnContext = func(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
 		select {
@@ -899,6 +926,28 @@ func (self *testFailureEnv) dial(address string, portKind string, serverName str
 	return dial
 }
 
+// Dials the connect name on the quic port from a new client at address.
+func (self *testFailureEnv) dialConnect(address string) *testFailureDial {
+	self.t.Helper()
+	return self.dialConnectOn(frontPortQuic, address)
+}
+
+// Dials the connect name on a port from a new client at address, with DATAGRAM
+// support for the steps that negotiate it, and waits until the handler serves
+// the connection.
+func (self *testFailureEnv) dialConnectOn(portKind string, address string) *testFailureDial {
+	self.t.Helper()
+	quicConfig := testFailureClientConfig()
+	quicConfig.EnableDatagrams = true
+	dial := self.startDial(self.network.client(self.t, address), portKind, self.clientTlsConfig(testFrontConnectName, nil), quicConfig, nil)
+	<-dial.done
+	if dial.err != nil {
+		self.t.Fatalf("dial: %v", dial.err)
+	}
+	self.expectResult("the connect connection", testFailureServedResult(portKind, frontQuicResultConnect))
+	return dial
+}
+
 // The next value of a channel, which must come.
 func nextTestFailure[T any](t testing.TB, values <-chan T, what string) T {
 	t.Helper()
@@ -1027,23 +1076,41 @@ func (self *testFailureEnv) connectionCap() int {
 	return self.routeTable.Interfaces[0].RateLimit.NetConnections
 }
 
-// Fails unless an address holds no connection of either class under the real
-// nginx front's cap: the whole cap can be taken, and is given back.
-func (self *testFailureEnv) expectNoSlotHeld(what string, address string) {
+// How many connections of either class an address holds under the cap: with
+// the real nginx front, what is missing of the whole cap, which is taken and
+// given back; with the fake one, what it counts.
+func (self *testFailureEnv) slotsTaken(address string) int {
 	self.t.Helper()
-	for _, nameClass := range []nginx.NameClass{nginx.NameClassConnect, nginx.NameClassApi} {
+	if self.nginxFront == nil {
+		self.front.stateLock.Lock()
+		defer self.front.stateLock.Unlock()
 		taken := 0
-		for range self.connectionCap() {
+		for key, count := range self.front.connectionCounts {
+			if strings.Contains(key, " "+address+" ") {
+				taken += count
+			}
+		}
+		return taken
+	}
+	free := 0
+	for _, nameClass := range []nginx.NameClass{nginx.NameClassConnect, nginx.NameClassApi} {
+		for {
 			release, ok := self.nginxFront.AcquireQuicConnection(testFrontInterfaceA, netip.MustParseAddr(address), nameClass)
 			if !ok {
 				break
 			}
-			taken += 1
+			free += 1
 			defer release()
 		}
-		if taken != self.connectionCap() {
-			self.t.Fatalf("%s: %s still holds %d %s connections", what, address, self.connectionCap()-taken, nameClass)
-		}
+	}
+	return 2*self.connectionCap() - free
+}
+
+// Fails unless an address holds no connection of either class under the cap.
+func (self *testFailureEnv) expectNoSlotHeld(what string, address string) {
+	self.t.Helper()
+	if slots := self.slotsTaken(address); slots != 0 {
+		self.t.Fatalf("%s: %s still holds %d connections", what, address, slots)
 	}
 }
 
@@ -1269,14 +1336,23 @@ func installTestFailureRedis(t testing.TB) *testFailureRedis {
 	}
 	popVault := server.Vault.PushSimpleResource("redis.yml", []byte("cluster: false\nauthority: 192.0.2.1:6379\npassword: synthetic\ndb: 0\n"))
 	popConfig := server.Config.PushSimpleResource("redis.yml", []byte("min_connections: 0\nmax_connections: 8\n"))
-	server.RedisReset()
 	t.Cleanup(func() {
 		server.RedisReset()
 		popConfig()
 		popVault()
 	})
+	openTestFailureRedis(t, memoryRedis)
+	return memoryRedis
+}
+
+// Reopens the process's Redis pools with hook behind the one the rate limit and
+// the sessions use, and no Redis behind the authentication pool. No pool is left
+// without a hook of these, so nothing dials.
+func openTestFailureRedis(t testing.TB, hook redis.Hook) {
+	t.Helper()
+	server.RedisReset()
 	server.Redis(context.Background(), func(client server.RedisClient) {
-		client.AddHook(memoryRedis)
+		client.AddHook(hook)
 	})
 	err := server.RedisAuth(context.Background(), func(_ context.Context, client server.RedisClient) error {
 		client.AddHook(&testFailureAuthRedis{})
@@ -1285,7 +1361,6 @@ func installTestFailureRedis(t testing.TB) *testFailureRedis {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return memoryRedis
 }
 
 // Fails every command from now on, or none.
