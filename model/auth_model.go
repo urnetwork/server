@@ -188,7 +188,8 @@ func AuthLogin(
 	} else if login.Seedphrase != nil && *login.Seedphrase != "" {
 		result, err := LoginWithSeedphrase(clientSession.Ctx, *login.Seedphrase)
 		if err != nil {
-			if errors.Is(err, session.ErrAuthUnavailable) || errors.Is(err, session.ErrSessionStoreUnavailable) {
+			if errors.Is(err, session.ErrAuthUnavailable) || errors.Is(err, session.ErrSessionStoreUnavailable) ||
+				session.IsTeamSsoRequired(err) {
 				return nil, err
 			}
 			return &AuthLoginResult{
@@ -1476,6 +1477,7 @@ func signAuthVerifyInTx(ctx context.Context, tx server.PgTx, presented *session.
 		// session, as for a signed-out caller
 	}
 	server.Raise(session.ValidateByJwtStateInTx(ctx, tx, fresh, false))
+	server.Raise(session.RefuseOutsideTeamIdpInTx(ctx, tx, fresh))
 	signed, err := session.RegisterAndSignInTx(ctx, tx, fresh, "verify", nil, false)
 	server.Raise(err)
 	return signed, fresh

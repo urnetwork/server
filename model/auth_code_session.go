@@ -137,6 +137,7 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 				server.Raise(json.Unmarshal(saved, result))
 				return
 			}
+			server.Raise(session.RefuseOutsideTeamIdpInTx(ctx, tx, credential))
 			var codeId server.Id
 			var origin *server.Id
 			var uses int

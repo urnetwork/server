@@ -55,7 +55,12 @@ type SessionError struct {
 var sessionErrorMessages = map[string]string{
 	"session_limit_reached":           "Too many active sessions. Sign out of sessions you no longer use in Account → Sessions, then try again.",
 	"session_retention_limit_reached": "Too many recently signed-out sessions. Try again later.",
+	teamSsoRequiredCode:               "This team signs in only through its IdP.",
 }
+
+// The code of a sign-in refused because its team takes its IdP's alone
+// (RefuseOutsideTeamIdpInTx).
+const teamSsoRequiredCode = "team_sso_required"
 
 func (self *SessionError) Error() string { return fmt.Sprintf("%d %s", self.Status, self.Code) }
 func (self *SessionError) HttpErrorResultBody() any {
@@ -84,7 +89,7 @@ func sessionError(code string) error {
 		status = 401
 	case "session_quota_exceeded":
 		status = 429
-	case "network_credential_required":
+	case "network_credential_required", teamSsoRequiredCode:
 		status = 403
 	case "invalid_request":
 		status = 400

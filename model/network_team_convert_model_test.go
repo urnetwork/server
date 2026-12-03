@@ -773,3 +773,112 @@ func TestTeamConvertedOwnerKeepsItsAccount(t *testing.T) {
 		}
 	})
 }
+
+// §7.6's SSO-required holds for the person whose network converted: while the
+// team takes its IdP's sign-ins alone, the person's password, verification
+// code, seed phrase and auth code are each refused 403 team_sso_required, with
+// no code spent, while the IdP's sign-in mints and a session from before still
+// passes; once the team takes other sign-ins again, each signs in. Another
+// person's personal network is untouched.
+func TestTeamConvertSignInsMeetSsoRequired(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		network := newTestConvertNetwork(t, ctx, "convert-sso")
+		created := network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		ownerByJwt, err := session.ParseByJwt(ctx, created.ByJwt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedphrase, err := GenerateSeedphrase(ctx, network.userId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, err := AuthCodeCreate(&AuthCodeCreateArgs{}, session.Testing_CreateClientSession(ctx, ownerByJwt))
+		if err != nil || code.Error != nil || code.AuthCode == "" {
+			t.Fatalf("the person's auth code: %v %+v", err, code)
+		}
+		verify, err := AuthVerifyCreateCode(AuthVerifyCreateCodeArgs{UserAuth: network.userAuth}, session.Testing_CreateClientSession(ctx, nil))
+		if err != nil || verify.VerifyCode == nil {
+			t.Fatalf("the verification code: %v %+v", err, verify)
+		}
+		setSsoRequired := func(ssoRequired bool) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = $2 WHERE network_id = $1`, network.networkId, ssoRequired))
+			})
+		}
+		// each sign-in, nil error and a credential where it signed in
+		signIns := []struct {
+			name   string
+			signIn func() (string, error)
+		}{
+			{"password", func() (string, error) {
+				result, err := AuthLoginWithPassword(AuthLoginWithPasswordArgs{UserAuth: network.userAuth, Password: "password"}, session.Testing_CreateClientSession(ctx, nil))
+				if err != nil || result.Network == nil || result.Network.ByJwt == nil {
+					return "", err
+				}
+				return *result.Network.ByJwt, nil
+			}},
+			{"seed phrase", func() (string, error) {
+				result, err := AuthLogin(AuthLoginArgs{Seedphrase: &seedphrase}, session.Testing_CreateClientSession(ctx, nil))
+				if err != nil || result.Network == nil {
+					return "", err
+				}
+				return result.Network.ByJwt, nil
+			}},
+			{"verification code", func() (string, error) {
+				result, err := AuthVerify(AuthVerifyArgs{UserAuth: network.userAuth, VerifyCode: *verify.VerifyCode}, session.Testing_CreateClientSession(ctx, nil))
+				if err != nil || result.Network == nil {
+					return "", err
+				}
+				return result.Network.ByJwt, nil
+			}},
+			{"auth code", func() (string, error) {
+				result, err := AuthCodeLogin(&AuthCodeLoginArgs{AuthCode: code.AuthCode}, session.Testing_CreateClientSession(ctx, nil))
+				if err != nil || result.Error != nil {
+					return "", err
+				}
+				return result.ByJwt, nil
+			}},
+		}
+
+		setSsoRequired(true)
+		for _, each := range signIns {
+			signed, err := each.signIn()
+			var refusal *session.SessionError
+			if signed != "" || !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden || !session.IsTeamSsoRequired(err) {
+				t.Fatalf("the %s sign-in to an IdP-only team answered %t %v", each.name, signed != "", err)
+			}
+		}
+		// a switch is refused as before, and the team's own IdP signs in
+		if _, _, err := MintNetworkSignIn(ctx, network.userId, network.networkId, "switch", false); !errors.Is(err, ErrNetworkSsoRequired) {
+			t.Fatalf("a switch into an IdP-only team answered %v", err)
+		}
+		if signed, signIn, err := MintNetworkSignIn(ctx, network.userId, network.networkId, session.NetworkSsoSessionKind, true); err != nil || signIn == nil || signed == "" {
+			t.Fatalf("the IdP's sign-in: %v %+v", err, signIn)
+		}
+		// a session signed in before the rule stays, as any member's does
+		if err := session.ValidateByJwtState(ctx, ownerByJwt, false); err != nil {
+			t.Fatalf("the Owner's session from before the rule: %v", err)
+		}
+		// a personal network reads no such rule
+		_, _, otherUserAuth, _ := testTeamPersonalNetwork(t, ctx, "convert-sso-other")
+		if result, err := AuthLoginWithPassword(AuthLoginWithPasswordArgs{UserAuth: otherUserAuth, Password: "password"}, session.Testing_CreateClientSession(ctx, nil)); err != nil || result.Network == nil || result.Network.ByJwt == nil {
+			t.Fatalf("a personal network's sign-in: %v %+v", err, result)
+		}
+
+		// nothing was spent: each signs in once the rule ends
+		setSsoRequired(false)
+		for _, each := range signIns {
+			signed, err := each.signIn()
+			if err != nil || signed == "" {
+				t.Fatalf("the %s sign-in: %v", each.name, err)
+			}
+			byJwt, err := session.ParseByJwt(ctx, signed)
+			if err != nil || byJwt.NetworkId != network.networkId || byJwt.UserId != network.userId {
+				t.Fatalf("the %s sign-in's credential is %+v: %v", each.name, byJwt, err)
+			}
+		}
+	})
+}

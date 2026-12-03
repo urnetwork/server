@@ -253,6 +253,38 @@ func RegisterRestoredSessionInTx(ctx context.Context, tx server.PgTx, credential
 	return registered, nil
 }
 
+// Refuses a sign-in of a team's member that did not come through the team's
+// IdP, where the team takes no other (§7.6's SSO-required), in the sign-in's
+// mint and once the state check took its credential. The person whose network
+// converted into a team in place (owner decision 854) signs in to that team with
+// its own password, code, provider, wallet or seed phrase, as its state check
+// adopts the credential (convertedOwnerMemberSql), and an auth code signs in as
+// its maker's membership; without this each reached a team that takes its IdP
+// alone. A personal network's credential names no member and reads nothing, as
+// does one the IdP's sign-in minted. The refusal is 403 team_sso_required.
+func RefuseOutsideTeamIdpInTx(ctx context.Context, tx server.PgTx, credential *ByJwt) error {
+	if credential.MemberId == nil || credential.TeamSso || !server.SidecarMg6Linked() {
+		return nil
+	}
+	ssoRequired := false
+	result, err := tx.Query(ctx, `SELECT sso_required FROM network_team WHERE network_id = $1`, credential.NetworkId)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&ssoRequired))
+		}
+	})
+	if ssoRequired {
+		return sessionError(teamSsoRequiredCode)
+	}
+	return nil
+}
+
+// Whether err is RefuseOutsideTeamIdpInTx's refusal.
+func IsTeamSsoRequired(err error) bool {
+	var refusal *SessionError
+	return errors.As(err, &refusal) && refusal.Code == teamSsoRequiredCode
+}
+
 // Independent successful password/SSO/wallet/verification/seedphrase sign-ins.
 func MintNetworkSession(ctx context.Context, credential *ByJwt, kind string) (signed string, err error) {
 	PrepareSessionMint(credential, true)
@@ -261,6 +293,9 @@ func MintNetworkSession(ctx context.Context, credential *ByJwt, kind string) (si
 			return err
 		}
 		if err := ValidateByJwtStateInTx(ctx, tx, credential, false); err != nil {
+			return err
+		}
+		if err := RefuseOutsideTeamIdpInTx(ctx, tx, credential); err != nil {
 			return err
 		}
 		var err error
