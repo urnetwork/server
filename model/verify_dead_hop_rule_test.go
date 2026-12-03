@@ -251,6 +251,60 @@ func TestVerifyDeadHopOutageBenchesNobodyNew(t *testing.T) {
 	}
 }
 
+// What makes a pair of periods an outage: fewer than 50 draws of providers that
+// confirmed in the day before, or under half of them confirmed. A provider whose
+// last confirmation is older, one that never confirmed, one on the bench and the
+// running period say nothing.
+func TestVerifyDeadHopOutagePairs(t *testing.T) {
+	settings := DefaultVerifySettings()
+	period := settings.StatsPeriod
+	now := time.Date(2026, 12, 3, 12, 5, 0, 0, time.UTC)
+	// the last two complete periods, and the running one
+	first, second, running := now.Add(-35*time.Minute), now.Add(-20*time.Minute), now.Add(-5*time.Minute)
+	const established, former, unconfirmed, benched = 0, 1, 2, 3
+	type draws struct {
+		provider                   int
+		periodStart                time.Time
+		assignments, confirmations int64
+	}
+	for _, c := range []struct {
+		name   string
+		draws  []draws
+		outage bool
+	}{
+		{name: "50 draws, half of them confirmed", draws: []draws{{established, first, 20, 0}, {established, second, 30, 25}}},
+		{name: "50 draws, under half of them confirmed", draws: []draws{{established, first, 20, 0}, {established, second, 30, 24}}, outage: true},
+		{name: "49 draws, all confirmed", draws: []draws{{established, first, 20, 20}, {established, second, 29, 29}}, outage: true},
+		{name: "no draws", outage: true},
+		{name: "the running period fails", draws: []draws{{established, first, 30, 30}, {established, second, 30, 30}, {established, running, 600, 0}}},
+		{name: "the running period works", draws: []draws{{established, running, 600, 600}}, outage: true},
+		{name: "a period before them works", draws: []draws{{established, first.Add(-period), 600, 600}}, outage: true},
+		{name: "a provider that last confirmed over a day ago", draws: []draws{{former, second, 600, 600}}, outage: true},
+		{name: "a provider that never confirmed", draws: []draws{{unconfirmed, second, 600, 600}}, outage: true},
+		{name: "a provider that confirmed in the period before", draws: []draws{{unconfirmed, first, 10, 10}, {unconfirmed, second, 50, 50}}},
+		{name: "a benched provider's probes", draws: []draws{{benched, second, 600, 600}}, outage: true},
+		{name: "others miss, the established confirm", draws: []draws{{established, second, 50, 40}, {unconfirmed, second, 600, 0}, {former, second, 600, 0}, {benched, second, 600, 0}}},
+	} {
+		history := &verifyDeadHopHistory{confirmedIdTimes: map[server.Id]time.Time{
+			// the period that began a day before, and the one before that
+			testVerifyDeadHopId(established): second.Add(-settings.DeadHopWindow),
+			testVerifyDeadHopId(former):      second.Add(-settings.DeadHopWindow - period),
+			testVerifyDeadHopId(benched):     second.Add(-settings.DeadHopWindow),
+		}}
+		for _, d := range c.draws {
+			history.counts = append(history.counts, verifyDeadHopCount{clientId: testVerifyDeadHopId(d.provider), periodStart: d.periodStart, assignments: d.assignments, confirmations: d.confirmations})
+		}
+		bench := &verifyDeadHopBench{benchedIdTimes: map[server.Id]time.Time{testVerifyDeadHopId(benched): now.Add(-9 * time.Hour)}}
+		verdict := judgeVerifyDeadHop(now, history, bench, settings)
+		if verdict.outage != c.outage || verdict.outageUnixSeconds[second.Unix()] != c.outage {
+			t.Errorf("%s: outage %t, the period leaves the counts %t, want %t", c.name, verdict.outage, verdict.outageUnixSeconds[second.Unix()], c.outage)
+		}
+		if verdict.outageUnixSeconds[running.Unix()] {
+			t.Errorf("%s: the running period leaves the counts", c.name)
+		}
+	}
+}
+
 // Nobody confirmed in the day before: a deployment's first draws, or a day after
 // an outage began. Then no draw says whether trails work, and nobody is benched
 // until some provider has confirmed and got draws again.
