@@ -3,6 +3,8 @@ package work
 import (
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
@@ -164,39 +166,120 @@ func UpdateNetworkReliabilityWindowPost(
 
 type UpdateReliabilitiesArgs struct {
 	MinTime time.Time `json:"min_time"`
+	// the first of the runs in a row that deferred the network stage, whose
+	// range starts at MinTime; zero when the last run did it
+	NetworkDeferTime time.Time `json:"network_defer_time,omitzero"`
 }
 
 type UpdateReliabilitiesResult struct {
-	MaxTime time.Time `json:"max_time"`
+	MaxTime          time.Time `json:"max_time"`
+	NetworkDeferTime time.Time `json:"network_defer_time,omitzero"`
+	// when the scores this run held can be judged; zero when it held none
+	JudgeableTime time.Time `json:"judgeable_time,omitzero"`
+}
+
+// Settings of the reliability task.
+type UpdateReliabilitiesSettings struct {
+	// The next run comes this long after completion, not after start. Client
+	// windows are 5 minutes, 1 hour and 12 hours; a long network stage can
+	// still delay the next client refresh.
+	RunInterval time.Duration
+	// A run that held scores runs again once they can be judged, but no sooner
+	// than this after it completed, two rounds of the rollup: each run starts
+	// with a whole location pass.
+	MinRerunDelay time.Duration
+	// The network stage waits for settled client scores at most this long, so
+	// an environment that always has a gap in the hour (idle minutes) still
+	// updates its networks. Twice the hour a gap takes to leave it.
+	// Non-positive never defers.
+	MaxNetworkDeferral time.Duration
+	// The network windows are updated over the time since the last network
+	// stage and this overlap, at least MinNetworkWindow.
+	NetworkWindowOverlap time.Duration
+	MinNetworkWindow     time.Duration
+	// The task's execution bound.
+	MaxTime time.Duration
+}
+
+func DefaultUpdateReliabilitiesSettings() *UpdateReliabilitiesSettings {
+	return &UpdateReliabilitiesSettings{
+		RunInterval:          30 * time.Minute,
+		MinRerunDelay:        2 * time.Minute,
+		MaxNetworkDeferral:   2 * time.Hour,
+		NetworkWindowOverlap: 5 * time.Minute,
+		MinNetworkWindow:     1 * time.Hour,
+		MaxTime:              120 * time.Minute,
+	}
+}
+
+// The next run of a run that completes at completeTime: RunInterval later, or
+// as soon before that as the scores it held can be judged.
+func (self *UpdateReliabilitiesSettings) nextRunTime(completeTime time.Time, result *UpdateReliabilitiesResult) time.Time {
+	nextRunTime := completeTime.Add(self.RunInterval)
+	if result.JudgeableTime.IsZero() {
+		return nextRunTime
+	}
+	return server.MinTime(
+		nextRunTime,
+		server.MaxTime(completeTime.Add(self.MinRerunDelay), result.JudgeableTime),
+	)
+}
+
+var updateReliabilitiesNetworkDeferralsCounter = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "urnetwork_update_reliabilities_network_deferrals_total",
+	Help: "UpdateReliabilities runs that deferred the network stage because a gap in the drain left client scores to refresh first",
+})
+
+func init() {
+	prometheus.MustRegister(updateReliabilitiesNetworkDeferralsCounter)
 }
 
 func ScheduleUpdateReliabilities(clientSession *session.ClientSession, tx server.PgTx, minTime time.Time) {
+	settings := DefaultUpdateReliabilitiesSettings()
+	scheduleUpdateReliabilities(
+		clientSession,
+		tx,
+		&UpdateReliabilitiesArgs{MinTime: minTime},
+		settings,
+		server.NowUtc().Add(settings.RunInterval),
+	)
+}
+
+func scheduleUpdateReliabilities(
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+	args *UpdateReliabilitiesArgs,
+	settings *UpdateReliabilitiesSettings,
+	runAt time.Time,
+) {
 	task.ScheduleTaskInTx(
 		tx,
 		UpdateReliabilities,
-		&UpdateReliabilitiesArgs{
-			MinTime: minTime,
-		},
+		args,
 		clientSession,
 		task.RunOnce("update_reliabilities"),
-		// Thirty minutes after completion, not after start. Client windows are
-		// 5 minutes, 1 hour and 12 hours; a long network stage can still delay the
-		// next client refresh. Early client publication below removes the current
-		// run's network barrier but does not change this scheduling contract.
-		task.RunAt(server.NowUtc().Add(30*time.Minute)),
-		task.MaxTime(120*time.Minute),
+		task.RunAt(runAt),
+		task.MaxTime(settings.MaxTime),
 		task.Priority(task.TaskPriorityFastest),
 	)
 }
 
+// Updates the location reliabilities, the client scores and the network
+// reliabilities, in that order: one run at a time, so every score has one
+// writer. Client scores publish before the network stage, which can take an
+// hour. After a gap in the drain (model.ClientReliabilityPass) the network
+// stage waits: the run ends with the client scores, and the next one comes as
+// soon as the scores it held can be judged, so a long network stage never
+// stands between a held score and its refresh.
 func UpdateReliabilities(
 	updateReliabilities *UpdateReliabilitiesArgs,
 	clientSession *session.ClientSession,
 ) (*UpdateReliabilitiesResult, error) {
+	settings := DefaultUpdateReliabilitiesSettings()
 	maxTime := server.NowUtc()
 	minTime := server.MinTime(
-		maxTime.Add(-1*time.Hour),
-		updateReliabilities.MinTime.Add(-5*time.Minute),
+		maxTime.Add(-settings.MinNetworkWindow),
+		updateReliabilities.MinTime.Add(-settings.NetworkWindowOverlap),
 	)
 
 	// the location reliabilities read the live connection tables, not the
@@ -209,20 +292,40 @@ func UpdateReliabilities(
 	if !model.ClientReliabilityRollupSynced(clientSession.Ctx, maxTime) {
 		glog.Infof("[ncr]reliability rollup is stale; waiting to update the reliability stats\n")
 		return &UpdateReliabilitiesResult{
-			MaxTime: updateReliabilities.MinTime,
+			MaxTime:          updateReliabilities.MinTime,
+			NetworkDeferTime: updateReliabilities.NetworkDeferTime,
+			// every score is held; look again once the drain could be back
+			JudgeableTime: maxTime.Add(model.ReliabilityRollupStaleAfter),
 		}, nil
 	}
 
 	// Publish client admission/ranking inputs before unrelated long network work.
 	// Each running window remains checkpointed; all client scores commit together.
-	model.UpdateClientReliabilityScoresCheckpointed(clientSession.Ctx, maxTime)
+	pass := model.UpdateClientReliabilityScoresCheckpointed(clientSession.Ctx, maxTime)
+
+	result := &UpdateReliabilitiesResult{
+		MaxTime:       maxTime,
+		JudgeableTime: pass.JudgeableTime(),
+	}
+	if pass.Disrupted() {
+		networkDeferTime := updateReliabilities.NetworkDeferTime
+		if networkDeferTime.IsZero() {
+			networkDeferTime = maxTime
+		}
+		if maxTime.Sub(networkDeferTime) < settings.MaxNetworkDeferral {
+			glog.Infof("[ncr]deferring the network reliability stage since %s: client scores refresh first\n", networkDeferTime.Format(time.RFC3339))
+			updateReliabilitiesNetworkDeferralsCounter.Inc()
+			// the network stage that runs later covers its whole range
+			result.MaxTime = updateReliabilities.MinTime
+			result.NetworkDeferTime = networkDeferTime
+			return result, nil
+		}
+	}
 
 	model.UpdateNetworkReliabilityRunningCheckpointed(clientSession.Ctx, maxTime)
 	model.UpdateNetworkReliabilityWindow(clientSession.Ctx, minTime, maxTime, false)
 
-	return &UpdateReliabilitiesResult{
-		MaxTime: maxTime,
-	}, nil
+	return result, nil
 }
 
 func UpdateReliabilitiesPost(
@@ -231,7 +334,17 @@ func UpdateReliabilitiesPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	ScheduleUpdateReliabilities(clientSession, tx, updateReliabilitiesResult.MaxTime)
+	settings := DefaultUpdateReliabilitiesSettings()
+	scheduleUpdateReliabilities(
+		clientSession,
+		tx,
+		&UpdateReliabilitiesArgs{
+			MinTime:          updateReliabilitiesResult.MaxTime,
+			NetworkDeferTime: updateReliabilitiesResult.NetworkDeferTime,
+		},
+		settings,
+		settings.nextRunTime(server.NowUtc(), updateReliabilitiesResult),
+	)
 	return nil
 }
 
