@@ -6,9 +6,10 @@ package connect
 // (testFailureRedis), and, for what a hung Redis costs, against go-redis's own
 // sockets and timeouts over in-memory pipes (testFailureRedisWire).
 //
-// A store that fails or is late admits the connection uncounted. A client reads
-// every refusal as a close with application code 0 and no reason, as it reads
-// any drop, and redials.
+// A store that fails or is late admits the connection uncounted. A client over a
+// limit is closed with the front's connection cap code; it reads every other
+// one of these ends as a close with application code 0 and no reason, as it
+// reads any drop, and redials.
 
 import (
 	"bufio"
@@ -272,12 +273,12 @@ func TestConnectH3FailureRateLimitStoreWaitEndsWithItsConnection(t *testing.T) {
 	}
 }
 
-// An address over a limit waits out the limit's delay and is then closed: half
-// a second for each connection past the burst allowance, and for one past the
-// total allowance the whole auth budget, which the total's delay of 30 s
-// equals. Its own charge is released with it, so the address's total is what it
-// was.
-func TestConnectH3FailureRateLimitDelaysThenCloses(t *testing.T) {
+// An address over a limit is closed at once, whatever the limit and by how
+// much, with the code of the front's connection cap: its client waits on that
+// code before its next dial (connect transport_retry_after.go), where one left
+// without an answer times out on it and dials again. Its charge is released
+// with it, so the address's total is what it was.
+func TestConnectH3FailureRateLimitRefusesAtOnce(t *testing.T) {
 	settings := DefaultConnectionRateLimitSettings()
 	burst := int64(settings.BurstConnectionCount)
 	total := int64(settings.MaxTotalConnectionCount)
@@ -286,15 +287,12 @@ func TestConnectH3FailureRateLimitDelaysThenCloses(t *testing.T) {
 		preloadBurst int64
 		preloadTotal int64
 		admitted     bool
-		delay        time.Duration
 	}{
 		{what: "the last of the burst and the total", preloadBurst: burst - 1, preloadTotal: total - 1, admitted: true},
-		{what: "one past the burst", preloadBurst: burst, delay: settings.BurstConnectionDelay},
-		{what: "seven past the burst", preloadBurst: burst + 6, delay: 7 * settings.BurstConnectionDelay},
-		{what: "one past the total", preloadTotal: total, delay: settings.TotalConnectionDelay},
-		{what: "one past both", preloadBurst: burst, preloadTotal: total, delay: settings.TotalConnectionDelay},
-		// the budget ends the wait
-		{what: "a hundred past the burst", preloadBurst: burst + 99, delay: DefaultConnectHandlerSettings().ReadTimeout},
+		{what: "one past the burst", preloadBurst: burst},
+		{what: "one past the total", preloadTotal: total},
+		{what: "one past both", preloadBurst: burst, preloadTotal: total},
+		{what: "a hundred past the burst", preloadBurst: burst + 99},
 	}
 	for _, c := range cases {
 		runTestFailure(t, func(t *testing.T, memoryRedis *testFailureRedis) {
@@ -307,9 +305,9 @@ func TestConnectH3FailureRateLimitDelaysThenCloses(t *testing.T) {
 				env.openSession(dial, false)
 				dial.conn.CloseWithError(0, "")
 			} else {
-				expectTestFailureClose(t, c.what, dial.conn, 0, "")
-				if elapsed := time.Since(startTime); elapsed < c.delay-time.Second || c.delay+time.Second < elapsed {
-					t.Fatalf("%s: closed after %s, want %s", c.what, elapsed, c.delay)
+				expectTestFailureClose(t, c.what, dial.conn, frontQuicErrorCodeRateLimited, "too many connections")
+				if elapsed := time.Since(startTime); 2*testFailureLatency < elapsed {
+					t.Fatalf("%s: closed after %s, want at most a round trip", c.what, elapsed)
 				}
 			}
 			env.waitReleased(c.what, time.Minute)
@@ -325,50 +323,79 @@ func TestConnectH3FailureRateLimitDelaysThenCloses(t *testing.T) {
 	}
 }
 
-// A client that leaves while it waits out a limit's delay is let go at once,
-// its charge released and its slot under the address cap free, so a client
-// that redials can't pile up waits. A handler that closes lets it go too.
-func TestConnectH3FailureRateLimitDelayEndsWithItsConnection(t *testing.T) {
-	ends := []struct {
-		what string
-		end  func(env *testFailureEnv, dial *testFailureDial)
+// Refused dials hold nothing: however many an address over its total makes, one
+// after another, its slots under the front's cap are free, its total is what it
+// was and no wait of the handler is left, so they can't keep the address at its
+// limit, as a refusal that was kept waiting did.
+func TestConnectH3FailureRateLimitRefusalsHoldNothing(t *testing.T) {
+	runTestFailure(t, func(t *testing.T, memoryRedis *testFailureRedis) {
+		env := newTestFailureEnv(t, memoryRedis, &testFailureOptions{mutateHandler: testFailureSessionSettings})
+		goroutinesBefore := testFailureGoroutineCount(t)
+		memoryRedis.preload(0, int64(env.handler.settings.MaxTotalConnectionCount))
+		for i := range 8 {
+			dial := env.dialConnect(fmt.Sprintf("192.0.2.10:%d", 40000+i))
+			expectTestFailureClose(t, "a refused dial", dial.conn, frontQuicErrorCodeRateLimited, "too many connections")
+			dial.close()
+		}
+		env.waitReleased("the refused dials", 10*testFailureLatency)
+		env.expectNoSlotHeld("the refused dials", "192.0.2.10")
+		if charges := memoryRedis.chargeCount(); charges != 8 {
+			t.Fatalf("%d charges, want one for each dial", charges)
+		}
+		if goroutines := testFailureGoroutineCount(t); goroutines != goroutinesBefore {
+			t.Fatalf("%d goroutines, %d before the clients", goroutines, goroutinesBefore)
+		}
+	})
+}
+
+// Connect, which h1 uses, still keeps an address over a limit waiting the
+// limit's delay before it refuses it, or until its context ends; Admit refuses
+// it without a wait. Both charge and release alike.
+func TestConnectionRateLimitAdmitRefusesWhatConnectDelays(t *testing.T) {
+	settings := DefaultConnectionRateLimitSettings()
+	cases := []struct {
+		what         string
+		preloadBurst int64
+		preloadTotal int64
+		message      string
+		delay        time.Duration
 	}{
-		{
-			what: "its client leaves",
-			end: func(_ *testFailureEnv, dial *testFailureDial) {
-				dial.conn.CloseWithError(0x17, "leaving")
-			},
-		},
-		{
-			what: "the handler closes",
-			end: func(env *testFailureEnv, _ *testFailureDial) {
-				env.handler.Close()
-			},
-		},
+		{what: "past the burst", preloadBurst: int64(settings.BurstConnectionCount) + 6, message: "Burst connection count exceeded.", delay: 7 * settings.BurstConnectionDelay},
+		{what: "past the total", preloadTotal: int64(settings.MaxTotalConnectionCount), message: "Total connection count exceeded.", delay: settings.TotalConnectionDelay},
 	}
-	for _, end := range ends {
+	for _, c := range cases {
 		runTestFailure(t, func(t *testing.T, memoryRedis *testFailureRedis) {
-			env := newTestFailureEnv(t, memoryRedis, &testFailureOptions{mutateHandler: testFailureSessionSettings})
-			goroutinesBefore := testFailureGoroutineCount(t)
-			memoryRedis.preload(0, int64(env.handler.settings.MaxTotalConnectionCount))
-			dials := []*testFailureDial{}
-			for i := range 8 {
-				dials = append(dials, env.dialConnect(fmt.Sprintf("192.0.2.10:%d", 40000+i)))
+			memoryRedis.preload(c.preloadBurst, c.preloadTotal)
+			// each from a network of its own, whose counters are fresh
+			limit := func(ctx context.Context, address string) *ConnectionRateLimit {
+				rateLimit, err := NewConnectionRateLimit(ctx, address, server.NewId(), settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rateLimit
 			}
-			waitTestFailure(t, time.Second, "the charges", func() bool {
-				return memoryRedis.chargeCount() == int64(len(dials))
-			})
-			for _, dial := range dials {
-				end.end(env, dial)
+			startTime := time.Now()
+			err, disconnect := limit(t.Context(), "192.0.2.10:40000").Admit()
+			disconnect()
+			var limitErr *server.ConnectionRateLimitError
+			if !errors.As(err, &limitErr) || limitErr.Error() != c.message || limitErr.Delay != c.delay {
+				t.Fatalf("%s: Admit: %v", c.what, err)
 			}
-			env.waitReleased(end.what, 10*testFailureLatency)
-			env.expectNoSlotHeld(end.what, "192.0.2.10")
-			for _, dial := range dials {
-				<-dial.conn.Context().Done()
-				dial.close()
+			if elapsed := time.Since(startTime); elapsed != 0 {
+				t.Fatalf("%s: Admit waited %s", c.what, elapsed)
 			}
-			if goroutines := testFailureGoroutineCount(t); goroutines != goroutinesBefore {
-				t.Fatalf("%s: %d goroutines, %d before the clients", end.what, goroutines, goroutinesBefore)
+			err, disconnect = limit(t.Context(), "198.51.100.10:40000").Connect()
+			disconnect()
+			if err == nil || err.Error() != c.message || time.Since(startTime) != c.delay {
+				t.Fatalf("%s: Connect: %v after %s, want %s", c.what, err, time.Since(startTime), c.delay)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			startTime = time.Now()
+			err, disconnect = limit(ctx, "203.0.113.10:40000").Connect()
+			disconnect()
+			if err == nil || errors.As(err, &limitErr) || time.Since(startTime) != time.Second {
+				t.Fatalf("%s: Connect with its context ended: %v after %s", c.what, err, time.Since(startTime))
 			}
 		})
 	}
