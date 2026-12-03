@@ -181,8 +181,9 @@ func RemoveExpiredAbuseRows(ctx context.Context, now time.Time, settings *AbuseS
 // ----- a network's deletion under a hold -----
 
 // The in-scope rows model.RemoveNetwork deletes, each table with the columns a hold keeps (api-1, api-5,
-// network_acl_head; QD-008): every credential left out, a password's hash and salt, an SSO token, a seed phrase's
-// lookup, hash and salt, so a hold keeps who and when and never a way in.
+// network_acl_head; QD-008), and the custom hosts, ACME accounts and compute rows QD-1621 deletes with them
+// (deletedNetworkSidecarHoldTables): every credential left out, a password's hash and salt, an SSO token, a seed
+// phrase's lookup, hash and salt, so a hold keeps who and when and never a way in.
 type holdDeletionTable struct {
 	table string
 	// the column the deletion matches: the network, or a user it removes
@@ -194,7 +195,7 @@ type holdDeletionTable struct {
 
 func holdDeletionTables() []*holdDeletionTable {
 	always := func() bool { return true }
-	return []*holdDeletionTable{
+	return append([]*holdDeletionTable{
 		{table: "network", keyColumn: "network_id", columns: []string{"network_id", "network_name", "admin_user_id"}, linked: always},
 		{table: "network_user", keyColumn: "user_id", byUser: true, columns: []string{"user_id", "user_name", "auth_type", "user_auth", "verified", "wallet_address", "wallet_blockchain"}, linked: always},
 		{table: "network_user_auth_password", keyColumn: "user_id", byUser: true, columns: []string{"user_id", "user_auth", "auth_type", "verified", "create_time"}, linked: always},
@@ -203,7 +204,7 @@ func holdDeletionTables() []*holdDeletionTable {
 		{table: "network_user_auth_seedphrase", keyColumn: "user_id", byUser: true, columns: []string{"user_id", "create_time"}, linked: always},
 		{table: "sidecar_identity", keyColumn: "network_id", columns: []string{"sidecar_id", "network_id", "identity_public_key", "identity_alg", "status", "create_time", "revoke_time"}, linked: server.SidecarMg1Linked},
 		{table: "network_acl_head", keyColumn: "network_id", columns: []string{"network_id", "version", "chain", "has_document"}, linked: server.SidecarMg2Linked},
-	}
+	}, deletedNetworkSidecarHoldTables()...)
 }
 
 // A part kind: rows a network's own deletion removed under a hold.
