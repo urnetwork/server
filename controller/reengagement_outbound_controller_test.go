@@ -711,3 +711,41 @@ func TestOutboundGmailReaderIsNotInTheTeamAudience(t *testing.T) {
 func outboundTestScanTime() time.Time {
 	return dayStart(server.NowUtc()).Add(2*time.Hour + 30*time.Minute)
 }
+
+// A band waits on every band before it: with no reader lapsed 12 to 24
+// months, the over-24 band still waits two days after the under-12 band
+// last opened.
+func TestOutboundRelaunchWaitsOnEveryEarlierBand(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		f := newOutboundFixture(t, outboundTestConfig(outboundRelaunchTemplates()...))
+		now := outboundTestScanTime()
+		reader := func(name string, lastConnect *time.Time, created time.Time) server.Id {
+			networkId := f.reader(name, outboundTestRelaunchExperiment, "control", "")
+			f.device(networkId, "17.1 pixel 8 pro")
+			server.Tx(f.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(f.ctx, `UPDATE network SET create_time = $2 WHERE network_id = $1`, networkId, created))
+			})
+			if lastConnect != nil {
+				server.Raise(model.AddOnboardingEvent(f.ctx, &model.OnboardingEvent{NetworkId: networkId, Name: model.EventConnectDay, At: *lastConnect, ReceivedAt: now, Props: map[string]any{}}))
+			}
+			return networkId
+		}
+		twoMonths := now.AddDate(0, -2, 0)
+		recent := reader("under-12", &twoMonths, now.AddDate(-1, 0, 0))
+		old := reader("over-24", nil, now.AddDate(0, -30, 0))
+		f.scan(now)
+		if f.row(recent) == nil || f.row(old) != nil {
+			t.Fatal("day 0 opens the under-12 band alone")
+		}
+		f.scan(now.Add(24 * time.Hour))
+		if f.row(old) != nil {
+			t.Fatal("the over-24 band opened a day after the under-12 band")
+		}
+		f.scan(now.Add(2 * 24 * time.Hour))
+		if row := f.row(old); row == nil || row.Stream != reengagement.StreamOutbound {
+			t.Fatalf("day 2: %+v", row)
+		}
+	})
+}

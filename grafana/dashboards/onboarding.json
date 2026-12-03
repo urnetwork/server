@@ -2424,6 +2424,125 @@
           "legendFormat": "{{platform}}"
         }
       ]
+    },
+    {
+      "type": "row",
+      "title": "re-engagement outbound stream (QD-1482)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 169
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "outbound scan outcomes / day by campaign and result",
+      "description": "The outbound stream's daily scan per campaign (team, relaunch): opened, dry_run (the program is off, or the first step is on without a confirmation of its needs), policy, and what held a reader or the whole campaign back (audience, holdout_elsewhere, recent_mail, has_team, gmail_limit, band_gap, stopped, complaints_unread, step_off, no_template, the experiment's refusals and the rest).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 170
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (campaign, result) ((increase(urnetwork_reengagement_outbound_scan_total{env=\"$env\",instance!=\"\"}[1d]) and urnetwork_reengagement_outbound_scan_total{env=\"$env\",instance!=\"\"} offset 1d) or urnetwork_reengagement_outbound_scan_total{env=\"$env\",instance!=\"\"})",
+          "refId": "A",
+          "legendFormat": "{{campaign}} {{result}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "outbound campaigns stopped at their complaint line",
+      "description": "1 while a campaign's waves have passed its complaint stop line (Brevo's spam reports of a wave's tag; 0.08% for the Team launch, 0.1% for the relaunch) and its scan opens no more episodes; page on it. 0 after a scan found them under the line.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 170
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (campaign) (urnetwork_reengagement_outbound_stopped{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{campaign}}"
+        }
+      ]
     }
   ]
 }

@@ -1042,7 +1042,13 @@ func ReengagementSendTest(ctx context.Context, to string, template string, varia
 		locale = "en"
 	}
 	cfg := model.Reengagement()
-	templateId, matched, ok := cfg.Brevo.TemplateIdLocale(template, variant, locale)
+	brevo, companyLine, replyTo := &cfg.Brevo, cfg.EffectiveCompanyLine(), ""
+	if reengagement.IsOutboundTemplate(template) {
+		// the outbound stream's templates, with its own ids, footer and
+		// reply-to, so each version can be seen before its confirmation
+		brevo, companyLine, replyTo = &cfg.Outbound.Brevo, cfg.EffectiveOutboundCompanyLine(), cfg.EffectiveOutboundReplyTo()
+	}
+	templateId, matched, ok := brevo.TemplateIdLocale(template, variant, locale)
 	if !ok {
 		return "", fmt.Errorf("no Brevo template for %s/%s/%s", template, variant, locale)
 	}
@@ -1052,12 +1058,13 @@ func ReengagementSendTest(ctx context.Context, to string, template string, varia
 		Step: "test", Template: template, Variant: variant, Locale: matched, TemplateId: templateId,
 		Params: reengagement.BuildParams(reengagement.ParamsInput{
 			Template: template, Variant: variant, Locale: matched, Location: time.UTC, Now: now,
-			SiteUrl: cfg.EffectiveSiteUrl(), Token: "test", CompanyLine: cfg.EffectiveCompanyLine(),
+			SiteUrl: cfg.EffectiveSiteUrl(), Token: "test", CompanyLine: companyLine,
 			DailyDataGb:   float64(model.Pro().Free.Data) / float64(model.Gib),
 			LastConnectAt: &last, ReasonAt: &answered, ProEndedAt: &ended, OfferExpiresAt: &expires,
 			Highlights: reengagement.TemplateHighlights, PqReady: cfg.PqReady,
 		}),
-		Tags: []string{"reengagement", "test", template, variant},
+		Tags:    []string{"reengagement", "test", template, variant},
+		ReplyTo: replyTo,
 	}
 	return brevoSendReengagementTemplate(ctx, to, plan)
 }

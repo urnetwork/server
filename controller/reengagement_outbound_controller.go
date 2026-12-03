@@ -122,8 +122,15 @@ func reengagementScanOutbound(clientSession *session.ClientSession, cfg *model.R
 	}
 }
 
-// Reads the mailable networks page by page, within
-// the scan's page bounds.
+// The campaigns' one audience built: the readers behind mailable networks,
+// read page by page within the scan's page bounds.
+//
+// The seam for a second: the "Tell me when Team launches" box's sign-ups
+// (Q-OB-12; they get the general launch email under the same rules) have no
+// network, and where they are kept waits for the UI developer's
+// UI-REQUESTS.md ask (QD-1482). Such an audience would be read beside this
+// one, under each campaign's gates, and keep its own record of what it was
+// sent, since an episode here is a network's row; none is built.
 func listOutboundCandidates(ctx context.Context, settings *reengagement.OutboundSettings) []*model.OutboundCandidate {
 	all := []*model.OutboundCandidate{}
 	after := server.Id{}
@@ -388,15 +395,16 @@ func (self *outboundCampaignScan) run(candidates []*model.OutboundCandidate, ope
 }
 
 // Whether the relaunch may open a band today: the first band
-// always; a later one once the band before it last opened BandGapDays ago or
-// more, so its complaints are read first.
+// always; a later one once every band before it last opened BandGapDays ago
+// or more, so their complaints are read first (a band with no readers opens
+// nothing and holds nothing).
 func (self *outboundCampaignScan) bandMayOpen(band int) bool {
 	if band <= 0 {
 		return true
 	}
 	var last *time.Time
 	for _, wave := range self.waves {
-		if wave.Band == band-1 && (last == nil || last.Before(wave.Day)) {
+		if wave.Band < band && (last == nil || last.Before(wave.Day)) {
 			day := wave.Day
 			last = &day
 		}

@@ -346,18 +346,6 @@ func (c *ReengagementConfig) OutboundAssignment(campaign string, networkId serve
 	return &ExperimentAssignment{ExperimentId: e.Id, Variant: variant}
 }
 
-// The experiments the campaigns name, so a
-// reader's earlier episode in one is known for the campaign's own.
-func (c *ReengagementConfig) OutboundCampaignExperimentIds() []string {
-	ids := []string{}
-	for _, id := range []string{c.Outbound.Team.Experiment, c.Outbound.Relaunch.Experiment} {
-		if id = strings.TrimSpace(id); id != "" {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
 // The stream's footer company line, else the program's.
 func (c *ReengagementConfig) EffectiveOutboundCompanyLine() string {
 	if v := strings.TrimSpace(c.Outbound.Brevo.CompanyLine); v != "" {

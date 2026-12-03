@@ -179,6 +179,27 @@ func IsOutboundAnswer(answer string) bool {
 	return slices.Contains(OutboundAnswers(), answer)
 }
 
+// An answer's words as team_1_launch shows them in English, for the support
+// inbox's note of a call asked (launch-plan-call-yes-route) and for logs; ""
+// for no answer of the six.
+func OutboundAnswerWords(answer string) string {
+	switch answer {
+	case AnswerMachines:
+		return "My machines"
+	case AnswerDomain:
+		return "A service on my own domain"
+	case AnswerAgents:
+		return "My AI agents"
+	case AnswerFiles:
+		return "Files we share"
+	case AnswerSecurity:
+		return "Checking it for security"
+	case AnswerOther:
+		return "Something else"
+	}
+	return ""
+}
+
 // The team_2_follow version an answer picks (§3's table):
 // My machines the IT and operations version, A service on my own domain the
 // developers', My AI agents the product one, Checking it for security the

@@ -14,10 +14,7 @@ package model
 
 import (
 	"context"
-	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/onboarding"
@@ -468,56 +465,4 @@ func OutboundCampaignHad(starts []*ReengagementEpisodeStart, campaign string) bo
 		}
 	}
 	return false
-}
-
-// Reads rows for tests and tooling.
-func scanOutboundRows(result pgx.Rows) []*NetworkReengagement {
-	rows := []*NetworkReengagement{}
-	for result.Next() {
-		rows = append(rows, scanNetworkReengagement(result))
-	}
-	return rows
-}
-
-// Up to `limit` open outbound episodes, by
-// network id (bringyourctl's status and the tests).
-func ListOpenOutboundEpisodes(ctx context.Context, limit int) (rows []*NetworkReengagement) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT `+networkReengagementColumns+`
-				FROM network_reengagement
-				WHERE stream = $1 AND exited_at IS NULL
-				ORDER BY network_id
-				LIMIT $2
-			`,
-			reengagement.StreamOutbound,
-			limit,
-		)
-		server.WithPgResult(result, err, func() {
-			rows = scanOutboundRows(result)
-		})
-	})
-	return
-}
-
-// The answer's words as team_1_launch shows them, for
-// logs and the answer page's seam.
-func OutboundAnswerText(answer string) string {
-	switch answer {
-	case reengagement.AnswerMachines:
-		return "My machines"
-	case reengagement.AnswerDomain:
-		return "A service on my own domain"
-	case reengagement.AnswerAgents:
-		return "My AI agents"
-	case reengagement.AnswerFiles:
-		return "Files we share"
-	case reengagement.AnswerSecurity:
-		return "Checking it for security"
-	case reengagement.AnswerOther:
-		return "Something else"
-	}
-	return strings.TrimSpace(answer)
 }
