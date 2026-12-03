@@ -23225,9 +23225,12 @@ is no current scan's and holds nothing.
   answer, or the newest judgment came without a valid time or without its two
   values, so a held campaign cannot be seen. It holds the other two open.
 
-No campaign judged within 26 h (the stream off, or no scan since) raises
-nothing. The series name campaigns and processes only: no network, address
-or reader.
+A campaign no scan judged within 26 h (the daily scan has not run, or did not
+reach the outbound stream) raises nothing; with the stream or the program off,
+every scan judges both campaigns under their lines. A taskworker that ends
+between a scan and its next push loses that judgment, and the one before it
+stands until the next scan. The series name campaigns and processes only: no
+network, address or reader.
 
 Implementation convention: SIGNALS.md §2.22e (`reengagement-outbound`) maps
 to `signal_reengagement_outbound.go` and `signal_reengagement_outbound_test.go`.
