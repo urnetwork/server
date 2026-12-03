@@ -6219,6 +6219,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply := newClientScoreSupply(manifestTime, locationClientScores, departedTargets, countryCodes)
 	supply.countryFloor = maps.Clone(countryFloor.countryCounts)
 	supply.countryFloorFleet = countryFloor.fleetCounts()
+	supply.pool = &clientScorePool{
+		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
+		reliabilityFailedCount: len(countFilter.reliabilityFailed),
+	}
 	if err := writeClientScoreTargetManifest(ctx, targetManifest, ttl); err != nil {
 		return fmt.Errorf("publish client score target manifest: %w", err)
 	}
