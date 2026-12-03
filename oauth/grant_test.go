@@ -39,7 +39,7 @@ func createTestClient(t testing.TB, ctx context.Context, applicationType string,
 		ApplicationType: applicationType,
 		RedirectUris:    redirectUris,
 	}
-	saveClient(ctx, client, server.NowUtc().Add(AccessTokenDuration))
+	saveClient(ctx, client, server.NowUtc().Add(DefaultGrantTokenSettings().AccessTokenDuration))
 
 	loaded, err := GetClient(ctx, client.ClientId)
 	connect.AssertEqual(t, err, nil)
