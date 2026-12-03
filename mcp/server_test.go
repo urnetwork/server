@@ -3,6 +3,9 @@ package mcp
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/connect"
@@ -89,14 +93,15 @@ func startTestServer(t testing.TB, options ...mcpTestServerOptions) (string, fun
 }
 
 func TestMcpRequestBodyLimit(t *testing.T) {
+	settings := DefaultMcpServerSettings()
 	request := httptest.NewRequest(
 		http.MethodPost,
 		"/",
-		strings.NewReader(strings.Repeat("x", int(mcpMaxRequestBodyBytes)+1)),
+		strings.NewReader(strings.Repeat("x", int(settings.RequestBodyMaxByteCount)+1)),
 	)
 	recorder := httptest.NewRecorder()
 
-	newMcpHandlerFunc(newMcpServer()).ServeHTTP(recorder, request)
+	newMcpHandlerFunc(newMcpServer(settings), settings).ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusRequestEntityTooLarge)
 	}
@@ -616,4 +621,228 @@ func mcpResponseWithAuth(t testing.TB, serverUrl string, authorization string) *
 		t.Fatalf("Failed to send a request: %v", err)
 	}
 	return response
+}
+
+// Starts the routes of a server under settings, as startTestServer starts
+// Routes'.
+func startTestServerWithSettings(t testing.TB, settings *McpServerSettings) (string, func()) {
+	return startTestServer(t, mcpTestServerOptions{
+		createHandler: func(ctx context.Context) http.Handler {
+			return router.NewRouter(ctx, routesWithSettings(settings))
+		},
+	})
+}
+
+// Installs an issuer and a fresh mcp signer key in place of auth.yml's, so a
+// test mints and verifies its own tokens wherever it runs. Returns what puts
+// both back.
+func installMcpTestIssuer(t testing.TB) func() {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate a test signer key: %v", err)
+	}
+	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("thumbprint the test signer key: %v", err)
+	}
+	popIssuer := oauth.Testing_SetIssuer("https://auth.mcp.example")
+	popSignerKeys := oauth.Testing_SetSignerKeys(&oauth.SignerKey{
+		Kid:        oauth.SignerKeySetMcp.KidPrefix() + thumbprint,
+		Alg:        "ES256",
+		Set:        oauth.SignerKeySetMcp,
+		PrivateKey: privateKey,
+	})
+	return func() {
+		popSignerKeys()
+		popIssuer()
+	}
+}
+
+// The defaults with fetch live, as before the Bot launch, or retired, as the
+// launch sets them (oauth.McpScopeSettings; Q-OB-23, QD-1498).
+func fetchTestSettings(fetchEnabled bool) *McpServerSettings {
+	settings := DefaultMcpServerSettings()
+	settings.Scopes = &oauth.McpScopeSettings{FetchEnabled: fetchEnabled}
+	return settings
+}
+
+// The names of the tools the server lists.
+func listedToolNames(t testing.TB, ctx context.Context, clientSession *mcpsdk.ClientSession) map[string]bool {
+	toolsResult, err := clientSession.ListTools(ctx, nil)
+	connect.AssertEqual(t, err, nil)
+	toolNames := map[string]bool{}
+	for _, tool := range toolsResult.Tools {
+		toolNames[tool.Name] = true
+	}
+	return toolNames
+}
+
+// Fetch is on until the Bot launch, and a server follows the scope settings
+// its process installed, the issuer's, so the two never disagree.
+func TestMcpServerSettingsFollowTheProcessScopeSettings(t *testing.T) {
+	settings := DefaultMcpServerSettings()
+	connect.AssertEqual(t, settings.Scopes.FetchEnabled, true)
+	connect.AssertEqual(t, settings.fetchLive(), true)
+
+	restore := oauth.SetMcpScopeSettings(&oauth.McpScopeSettings{FetchEnabled: false})
+	defer restore()
+	retired := DefaultMcpServerSettings()
+	connect.AssertEqual(t, retired.fetchLive(), false)
+	// a copy: the server's settings do not move with a later install
+	restore()
+	connect.AssertEqual(t, retired.fetchLive(), false)
+	connect.AssertEqual(t, DefaultMcpServerSettings().fetchLive(), true)
+}
+
+// With the setting on, the server lists fetch beside providerLocations and
+// gives the fetch instructions, as before the Bot launch; a token's mcp:fetch
+// is taken, and the metadata names it.
+func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
+		settings := fetchTestSettings(true)
+		serverUrl, cleanup := startTestServerWithSettings(t, settings)
+		defer cleanup()
+
+		ctx := context.Background()
+		accessToken, _, _ := mintTestAccessToken(t, ctx, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+		clientSession := connectTestClientWithToken(t, ctx, serverUrl, accessToken)
+		defer clientSession.Close()
+
+		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), map[string]bool{
+			"providerLocations": true,
+			"fetch":             true,
+		})
+		connect.AssertEqual(t, clientSession.InitializeResult().Instructions, McpInstructions)
+
+		tokenInfo, err := verifyAccessToken(ctx, accessToken, nil, settings)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+	})
+}
+
+// With fetch retired, tools/list lacks fetch, even for a token that carries
+// mcp:fetch, and keeps providerLocations; the instructions say fetch went.
+func TestRetiredFetchIsNotListed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
+		serverUrl, cleanup := startTestServerWithSettings(t, fetchTestSettings(false))
+		defer cleanup()
+
+		ctx := context.Background()
+		clientSession := connectAuthedTestClient(t, ctx, serverUrl, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+		defer clientSession.Close()
+
+		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), map[string]bool{
+			"providerLocations": true,
+		})
+		instructions := clientSession.InitializeResult().Instructions
+		connect.AssertEqual(t, instructions, McpInstructionsWithoutFetch)
+		connect.AssertEqual(t, strings.Contains(instructions, oauth.ScopeMcpFetch), false)
+		connect.AssertEqual(t, strings.Contains(instructions, "signed_proxy_id"), false)
+	})
+}
+
+// With fetch retired, a token that carries mcp:fetch is read without it, and
+// the protected resource metadata no longer names it.
+func TestRetiredFetchScopeIsReadAsAbsent(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
+		settings := fetchTestSettings(false)
+		ctx := context.Background()
+		accessToken, _, _ := mintTestAccessToken(t, ctx, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+
+		tokenInfo, err := verifyAccessToken(ctx, accessToken, nil, settings)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead})
+		connect.AssertEqual(t, oauth.HasScope(tokenInfo.Scopes, oauth.ScopeMcpFetch), false)
+
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead})
+	})
+}
+
+// With fetch retired, a call to fetch is refused as the sdk refuses any tool it
+// does not have, before a handler runs, even for a token that carries
+// mcp:fetch.
+func TestRetiredFetchCallIsAnUnknownTool(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
+		serverUrl, cleanup := startTestServerWithSettings(t, fetchTestSettings(false))
+		defer cleanup()
+
+		ctx := context.Background()
+		clientSession := connectAuthedTestClient(t, ctx, serverUrl, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
+		defer clientSession.Close()
+
+		result, err := clientSession.CallTool(ctx, &mcpsdk.CallToolParams{
+			Name: "fetch",
+			Arguments: map[string]any{
+				"url": "https://example.com/",
+			},
+		})
+		connect.AssertEqual(t, result == nil, true)
+		wireErr := &jsonrpc.Error{}
+		connect.AssertEqual(t, errors.As(err, &wireErr), true)
+		connect.AssertEqual(t, wireErr.Code, int64(jsonrpc.CodeInvalidParams))
+		connect.AssertEqual(t, wireErr.Message, `unknown tool "fetch"`)
+
+		// any other name the server lacks is answered the same way
+		_, err = clientSession.CallTool(ctx, &mcpsdk.CallToolParams{
+			Name:      "noSuchTool",
+			Arguments: map[string]any{},
+		})
+		unknownErr := &jsonrpc.Error{}
+		connect.AssertEqual(t, errors.As(err, &unknownErr), true)
+		connect.AssertEqual(t, unknownErr.Code, wireErr.Code)
+		connect.AssertEqual(t, unknownErr.Message, `unknown tool "noSuchTool"`)
+	})
+}
+
+// With fetch retired, providerLocations still answers a token with mcp:read.
+func TestRetiredFetchKeepsProviderLocations(t *testing.T) {
+	// as TestProvidersList: lookups read the repository's synthetic GeoLite2
+	// database, which a config home may not have
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer installMcpTestIssuer(t)()
+		serverUrl, cleanup := startTestServerWithSettings(t, fetchTestSettings(false))
+		defer cleanup()
+
+		ctx := context.Background()
+		clientSession := connectAuthedTestClient(t, ctx, serverUrl, []string{oauth.ScopeMcpRead})
+		defer clientSession.Close()
+
+		model.UpdateClientLocations(ctx, 30*time.Minute)
+
+		result, err := clientSession.CallTool(ctx, &mcpsdk.CallToolParams{
+			Name: "providerLocations",
+			Arguments: map[string]any{
+				"query": "",
+			},
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.IsError, false)
+		// summary text plus the mirrored structured json
+		connect.AssertEqual(t, len(result.Content), 2)
+		textContent, ok := result.Content[0].(*mcpsdk.TextContent)
+		connect.AssertEqual(t, ok, true)
+		connect.AssertEqual(t, textContent.Text, MsgNoProviderLocations)
+		connect.AssertEqual(t, result.StructuredContent != nil, true)
+	})
+}
+
+// The scopes the protected resource metadata names under settings.
+func protectedResourceMetadataScopes(t testing.TB, settings *McpServerSettings) []string {
+	recorder := httptest.NewRecorder()
+	protectedResourceMetadataHandler(settings).ServeHTTP(
+		recorder,
+		httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil),
+	)
+	connect.AssertEqual(t, recorder.Code, http.StatusOK)
+	metadata := &oauth.ProtectedResourceMetadata{}
+	connect.AssertEqual(t, json.Unmarshal(recorder.Body.Bytes(), metadata), nil)
+	connect.AssertEqual(t, metadata.Resource, McpResource)
+	return metadata.ScopesSupported
 }

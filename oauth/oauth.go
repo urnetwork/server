@@ -26,21 +26,37 @@ import (
 	"github.com/urnetwork/server"
 )
 
-const (
-	// access tokens are short so that revoking a refresh token takes effect
-	// quickly; the refresh token is the long lived, revocable half
-	AccessTokenDuration = 1 * time.Hour
-	// sliding: each use extends the window
-	RefreshTokenDuration = 90 * 24 * time.Hour
-	// an authorization code is single use and redeemed immediately
-	AuthorizationCodeDuration = 1 * time.Minute
-	// id tokens are proof of an authentication event, not a session
-	IdTokenDuration = 1 * time.Hour
-)
+// Lifetimes of what the authorization code grant issues.
+type GrantTokenSettings struct {
+	// How long an access token lives. Short, so that revoking a refresh token
+	// takes effect quickly; the refresh token is the long lived, revocable
+	// half.
+	AccessTokenDuration time.Duration
+	// How long a refresh token lives past its last use. Sliding: each use
+	// extends the window.
+	RefreshTokenDuration time.Duration
+	// How long an authorization code waits for its exchange. A code is single
+	// use and redeemed immediately.
+	AuthorizationCodeDuration time.Duration
+	// How long an id token lives. An id token is proof of an authentication
+	// event, not a session.
+	IdTokenDuration time.Duration
+}
+
+// The defaults, a fresh value each call.
+func DefaultGrantTokenSettings() *GrantTokenSettings {
+	return &GrantTokenSettings{
+		AccessTokenDuration:       1 * time.Hour,
+		RefreshTokenDuration:      90 * 24 * time.Hour,
+		AuthorizationCodeDuration: 1 * time.Minute,
+		IdTokenDuration:           1 * time.Hour,
+	}
+}
 
 // Scopes. The set is deliberately minimal: one scope for reads, and a separate
 // one for the egress tool because that provisions billed clients, so a caller
-// can be granted lookups without being granted spend.
+// can be granted lookups without being granted spend. The egress tool's scope
+// is retired at the Bot launch (mcp_scopes.go).
 const (
 	ScopeOpenid = "openid"
 	// requests a refresh token. Never advertised in the protected resource
@@ -51,23 +67,25 @@ const (
 	ScopeMcpFetch = "mcp:fetch"
 )
 
-// The scopes a client may request at the authorization server.
+// The scopes a client may request at the authorization server: each one this
+// server defines but those the process's mcp scope settings retire
+// (mcp_scopes.go).
 func SupportedScopes() []string {
-	return []string{
+	return CurrentMcpScopeSettings().LiveScopes([]string{
 		ScopeOpenid,
 		ScopeOfflineAccess,
 		ScopeMcpRead,
 		ScopeMcpFetch,
-	}
+	})
 }
 
-// The scopes the mcp resource server advertises. `offline_access` is
-// deliberately absent.
+// The scopes the mcp resource server advertises, but those the process's mcp
+// scope settings retire. `offline_access` is deliberately absent.
 func McpResourceScopes() []string {
-	return []string{
+	return CurrentMcpScopeSettings().LiveScopes([]string{
 		ScopeMcpRead,
 		ScopeMcpFetch,
-	}
+	})
 }
 
 type signerKeyConfig struct {

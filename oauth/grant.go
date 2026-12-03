@@ -339,12 +339,17 @@ type issueTokensArgs struct {
 }
 
 func issueTokens(ctx context.Context, args *issueTokensArgs) (*TokenResponse, error) {
+	// a scope retired since its grant was approved, mcp:fetch once the Bot
+	// launch turns fetch off, is granted no more: it reaches neither the access
+	// token nor a new refresh token (mcp_scopes.go)
+	scopes := CurrentMcpScopeSettings().LiveScopes(args.Scopes)
+
 	accessToken, expiry, err := MintAccessToken(&MintAccessTokenArgs{
 		UserId:    args.UserId,
 		NetworkId: args.NetworkId,
 		ClientId:  args.ClientId,
 		Audience:  args.Resource,
-		Scopes:    args.Scopes,
+		Scopes:    scopes,
 		Principal: args.Principal,
 		Roles:     args.Roles,
 	})
@@ -356,10 +361,10 @@ func issueTokens(ctx context.Context, args *issueTokensArgs) (*TokenResponse, er
 		AccessToken: accessToken,
 		TokenType:   "Bearer",
 		ExpiresIn:   int(time.Until(expiry).Seconds()),
-		Scope:       FormatScope(args.Scopes),
+		Scope:       FormatScope(scopes),
 	}
 
-	if HasScope(args.Scopes, ScopeOpenid) {
+	if HasScope(scopes, ScopeOpenid) {
 		networkName := networkNameForNetwork(ctx, args.NetworkId)
 		idToken, err := MintIdToken(&MintIdTokenArgs{
 			UserId:      args.UserId,
@@ -376,13 +381,13 @@ func issueTokens(ctx context.Context, args *issueTokensArgs) (*TokenResponse, er
 		response.IdToken = idToken
 	}
 
-	if args.NewRefresh && HasScope(args.Scopes, ScopeOfflineAccess) {
+	if args.NewRefresh && HasScope(scopes, ScopeOfflineAccess) {
 		refreshToken, err := CreateRefreshToken(ctx, &RefreshToken{
 			ClientId:  args.ClientId,
 			UserId:    args.UserId,
 			NetworkId: args.NetworkId,
 			Resource:  args.Resource,
-			Scopes:    args.Scopes,
+			Scopes:    scopes,
 			Principal: args.Principal,
 			Roles:     args.Roles,
 			AuthTime:  args.AuthTime,

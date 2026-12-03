@@ -122,7 +122,7 @@ func insertAuthorizationCodeInTx(ctx context.Context, tx server.PgTx, codeStr st
 		string(rolesJson),
 		code.AuthTime,
 		now,
-		now.Add(AuthorizationCodeDuration),
+		now.Add(DefaultGrantTokenSettings().AuthorizationCodeDuration),
 	))
 }
 
@@ -528,7 +528,7 @@ func insertRefreshToken(ctx context.Context, refreshToken *RefreshToken) (string
 			string(rolesJson),
 			refreshToken.AuthTime,
 			now,
-			now.Add(RefreshTokenDuration),
+			now.Add(DefaultGrantTokenSettings().RefreshTokenDuration),
 		))
 	})
 
