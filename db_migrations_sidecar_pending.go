@@ -733,10 +733,12 @@ func sidecarMg5DnsMigrations() []any {
 }
 
 // MG5's §13 part: network_tls_* and tls_connection_*, the hourly partitioned
-// record among them (TLS-M5-12). Every column is one of §2.8's cert-1, tls-3
-// or tls-4 (I-18); states and reasons are varchar, never ENUM. No column holds
-// a client address (I-13): a visitor shows only as tls-3's keyed hash. Nothing
-// reads these tables unless the binary links MG5 (server.SidecarMg5Linked).
+// record among them (TLS-M5-12), and the signing-in client an edge login's
+// oauth_authorization_code carries (owner decision 811). Every column is one
+// of §2.8's cert-1, tls-3, tls-4, tls-5 or api-11 (I-18); states and reasons
+// are varchar, never ENUM. No column holds a client address (I-13): a visitor
+// shows only as tls-3's keyed hash. Nothing reads these tables or the column
+// unless the binary links MG5 (server.SidecarMg5Linked).
 func sidecarMg5TlsMigrations() []any {
 	return []any{
 		// §13.8's orders and certificates (cert-1), written before an order
@@ -1060,6 +1062,37 @@ func sidecarMg5TlsMigrations() []any {
 		// the retention's purge
 		newSqlMigration(`
 			CREATE INDEX network_tls_custom_challenge_expire_time ON network_tls_custom_challenge (expire_time)
+		`),
+
+		// §13.7's remembered sign-ins at the TLS edge (tls-5; owner decision 811; tls-signin-plan-remembered-sign-ins,
+		// QD-1507): one row a visitor's user and published origin, with the network the sign-in named, the client
+		// that signed in (NULL where the sign-in held none, tls-signin-plan-client-claim), the first and the last
+		// sign-in, and whether the last consented to accept_charge. A redemption upserts it, and it goes 90 days
+		// past its last sign-in (model.TlsSignInSettings.Retention). origin is the endpoint's as its client_id writes
+		// it, which names a published host, never a visitor's address (I-13).
+		newSqlMigration(`
+			CREATE TABLE network_tls_sign_in (
+				user_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				origin varchar(1024) NOT NULL,
+				ur_client_id uuid NULL,
+				first_time timestamp NOT NULL,
+				last_time timestamp NOT NULL,
+				accept_charge bool NOT NULL DEFAULT false,
+
+				PRIMARY KEY (user_id, origin)
+			)
+		`),
+		// the retention's purge
+		newSqlMigration(`
+			CREATE INDEX network_tls_sign_in_last_time ON network_tls_sign_in (last_time)
+		`),
+		// an edge login's code names the client that signed in until its redemption (api-11), NULL where the
+		// sign-in held none and for every other code. Catalog-only, but each authorization queues behind ADD
+		// COLUMN's lock, so its wait is bounded as MG0's are.
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE oauth_authorization_code ADD COLUMN ur_client_id uuid NULL
 		`),
 	}
 }

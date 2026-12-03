@@ -174,3 +174,52 @@ func TestTlsPublishedNamesOfJoinLabelsAliasesAndCustomHosts(t *testing.T) {
 		}
 	})
 }
+
+// tls-4's two fields (owner decisions 811 to 813): every name a grant is served under carries the grant's open_routes
+// and visitor_pays, an accounts or invited audience as well as the others, and a grant whose publishers disagree lists
+// none of them, as the state's agreement reads it.
+func TestTlsPublishedNamesOfCarriesOpenRoutesAndVisitorPays(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId := server.NewId()
+		accounts, invited := protocol.AclAudience_ACL_AUDIENCE_ACCOUNTS, protocol.AclAudience_ACL_AUDIENCE_INVITED
+		membersDevice := protocol.AclAudience_ACL_AUDIENCE_MEMBERS_DEVICE
+		ask, required := protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK, protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED
+		grants := []*sidecar.AclPublishedName{
+			{Host: "shop", Port: 443, Agreed: true, Audience: accounts, OpenRoutes: true, VisitorPays: ask},
+			{Host: "club", Port: 8443, Agreed: true, Audience: invited, VisitorPays: required},
+			// publishers that disagree: the closed audience, no open routes, no visitors-pay mode
+			{Host: "split", Port: 443, Agreed: false, Audience: membersDevice},
+		}
+		check := func(names []*TlsPublishedName) {
+			t.Helper()
+			for _, name := range names {
+				index := slices.IndexFunc(grants, func(grant *sidecar.AclPublishedName) bool {
+					return grant.Host == name.Host && grant.Port == name.Port
+				})
+				if index < 0 {
+					t.Fatalf("a name of no grant: %s", tlsServedTestName(name))
+				}
+				grant := grants[index]
+				if name.Audience != grant.Audience || name.OpenRoutes != grant.OpenRoutes || name.VisitorPays != grant.VisitorPays {
+					t.Errorf("%s: open routes %t, visitors pay %s", tlsServedTestName(name), name.OpenRoutes, name.VisitorPays)
+				}
+			}
+		}
+		bare := TlsPublishedNamesOf(ctx, networkId, grants)
+		if len(bare) != len(grants) {
+			t.Fatalf("listed %d names of %d grants with no name", len(bare), len(grants))
+		}
+		check(bare)
+		if !server.SidecarMg2Linked() {
+			return
+		}
+		tlsServedTestLabel(ctx, "ur.example.", "abcdefghij", networkId, DnsLabelKindLabel, DnsLabelStateLive)
+		tlsServedTestLabel(ctx, "ur.example.", "acme", networkId, DnsLabelKindAlias, DnsLabelStateLive)
+		served := TlsPublishedNamesOf(ctx, networkId, grants)
+		if len(served) != 2*len(grants) {
+			t.Fatalf("listed %d names of %d grants under two names", len(served), len(grants))
+		}
+		check(served)
+	})
+}
