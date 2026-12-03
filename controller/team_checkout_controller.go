@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -49,6 +51,16 @@ import (
 // (model.EscrowDrawOrderOpenForCredit), since the first invoice writes a team_credit line that
 // every draw site must already order last (D-QUOTA-9). Invoicing above 25 seats is Later: such a
 // team is granted by hand with market manual, and no route sells it.
+//
+// A network that converted into a team in place may still hold a Pro subscription (§20.5's
+// Becoming Team; owner decisions 831, 854): its unused time is credited to the Team plan, each
+// market's credit its track's. Stripe's is here. Checkout sells the Team subscription beside a Pro
+// subscription Stripe still bills for the network, naming it in the Team subscription's metadata
+// (stripeMetadataTeamProCredit), and the Team's first paid invoice ends it, Stripe crediting the
+// period it has left to the customer's balance, which the Team's next invoice takes
+// (stripeCreditTeamProSubscription), so an abandoned checkout leaves Pro as it was and the credit
+// lands once, with the one cancellation. A Pro bought in another market keeps Pro's refusal until
+// that market's credit is built.
 
 // The price ids of the Team subscription's items, config/<env>/stripe.yml's team_prices:
 //
@@ -79,6 +91,9 @@ var stripeTeamPrices = sync.OnceValue(func() StripeTeamPrices {
 // The mark of a Team subscription in its Stripe metadata, beside network_id.
 const stripeMetadataTeam = "team"
 const stripeTeamMark = "1"
+
+// The Pro subscription a Team subscription credits, by id, in the Team subscription's metadata.
+const stripeMetadataTeamProCredit = "pro_credit_subscription"
 
 // Whether the metadata is a Team subscription's.
 func stripeTeamMarked(metadata map[string]string) bool {
@@ -388,14 +403,20 @@ func TeamCheckout(
 
 	key := stripeApiToken()
 
+	stripeCtx, cancel := context.WithTimeout(clientSession.Ctx, settings.StripeTimeout)
+	defer cancel()
 	// a network already paying for Pro keeps Pro's refusal, a renewing plan paid with Gamma
-	// included, and one Stripe still bills for Team is never sold a second subscription
-	if refusal := stripeNewSubscriptionRefusal(clientSession, ""); refusal != "" {
+	// included, but for the Stripe Pro subscription the Team credits (the file header), and one
+	// Stripe still bills for Team is never sold a second subscription
+	proCredit, refusal, err := stripeTeamProCredit(stripeCtx, clientSession)
+	if err != nil {
+		glog.Errorf("[stripe][team]checkout: could not read the Pro subscription of network %s: %s\n", networkId, err)
+		return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again.")
+	}
+	if refusal != "" {
 		glog.Infof("[stripe][team]checkout: network %s already has an active subscription\n", networkId)
 		return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, refusal)
 	}
-	stripeCtx, cancel := context.WithTimeout(clientSession.Ctx, settings.StripeTimeout)
-	defer cancel()
 	billing, err := stripeTeamSubscriptionBilling(stripeCtx, networkId)
 	if err != nil {
 		glog.Errorf("[stripe][team]checkout: could not read the subscription of network %s: %s\n", networkId, err)
@@ -427,6 +448,10 @@ func TeamCheckout(
 	subParams.Context = stripeCtx
 	subs := customerSubscriptions.List(subParams)
 	for subs.Next() {
+		if proCredit != "" && subs.Subscription().ID == proCredit {
+			// the Pro subscription the Team credits
+			continue
+		}
 		if stripeSubscriptionBlocksNewPurchase(subs.Subscription()) {
 			return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, teamCheckoutAlreadySubscribedMessage)
 		}
@@ -501,6 +526,9 @@ func TeamCheckout(
 			stripeMetadataNetworkId: networkId.String(),
 			stripeMetadataTeam:      stripeTeamMark,
 		},
+	}
+	if proCredit != "" {
+		params.SubscriptionData.Metadata[stripeMetadataTeamProCredit] = proCredit
 	}
 
 	checkoutSession, err := checkouts.New(params)
@@ -591,4 +619,83 @@ func teamCheckoutFromSession(ctx context.Context, client stripecheckout.Client, 
 		result.CheckoutUrl = checkoutSession.URL
 	}
 	return result, nil
+}
+
+// The Stripe Pro subscription the network's Team checkout credits (the file header), and Pro's
+// refusal of a new purchase where the network pays for Pro some other way, as
+// stripeNewSubscriptionRefusal refuses it: a renewing Pro of any market but Stripe, Gamma's
+// renewing plan among them, refuses, and a Stripe Pro window whose subscription Stripe still bills
+// is credited, its subscription's id answered. err is Stripe's failure to say.
+func stripeTeamProCredit(ctx context.Context, clientSession *session.ClientSession) (proCredit string, refusal string, err error) {
+	networkId := clientSession.ByJwt.NetworkId
+	markets := model.GetActiveSubscriptionRenewalMarkets(ctx, networkId, model.SubscriptionTypeSupporter)
+	others := slices.DeleteFunc(slices.Clone(markets), func(market model.SubscriptionMarket) bool {
+		return market == model.SubscriptionMarketStripe
+	})
+	gammaRenews := slices.Contains(others, model.SubscriptionMarketGamma) &&
+		gammaAccountRenews(model.GetGammaAccount(ctx, networkId))
+	if subscriptionMarketsBlockNewPurchase(others, gammaRenews) {
+		if gammaRenews && !subscriptionMarketsBlockNewPurchase(others, false) {
+			// the renewing plan paid with gamma is all that is in the way
+			return "", stripeGammaRenewsMessage, nil
+		}
+		return "", stripeAlreadySubscribedMessage, nil
+	}
+	renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
+	if renewal == nil || renewal.TransactionId == "" {
+		return "", "", nil
+	}
+	sub, err := stripeSubscriptionFromInvoice(ctx, renewal.TransactionId)
+	if err != nil {
+		return "", "", err
+	}
+	if !stripeSubscriptionBilling(sub.Status) || stripeTeamMarked(sub.Metadata) {
+		// nothing renews, so nothing is left to credit
+		return "", "", nil
+	}
+	return sub.Id, "", nil
+}
+
+// Ends the Pro subscription a Team subscription credits, once an invoice of the Team is paid (the
+// file header): Stripe cancels it now and prorates the period it has left into a final invoice,
+// whose credit goes to the customer's balance, which the customer's next invoice, the Team's, takes.
+// A final invoice of proration items buys no Pro period, since a Pro credit reads a subscription
+// line (stripeResolveInvoiceCredit). Idempotent: a Pro subscription that has ended, by this or
+// otherwise, is left as it is, so the credit lands once whatever redelivers the Team's invoices.
+// A subscription the metadata names that is a Team's, or names another network, is refused and
+// nothing is canceled. An error leaves the Team's invoice to Stripe's redelivery.
+func stripeCreditTeamProSubscription(ctx context.Context, networkId server.Id, teamSub *stripeDunningSubscription) error {
+	proId := teamSub.Metadata[stripeMetadataTeamProCredit]
+	if proId == "" {
+		return nil
+	}
+	settings := stripeDunningSettingsFunc()
+	pro, err := stripeDunningFetchSubscription(ctx, proId, settings)
+	if err != nil {
+		return fmt.Errorf("the Pro subscription team subscription %s credits: %w", teamSub.Id, err)
+	}
+	if proNetworkId, named := pro.Metadata[stripeMetadataNetworkId]; stripeTeamMarked(pro.Metadata) || named && proNetworkId != networkId.String() {
+		return fmt.Errorf("team subscription %s credits %s, which is no Pro subscription of its network", teamSub.Id, proId)
+	}
+	if stripeSubscriptionTerminal(pro.Status) {
+		return nil
+	}
+	cancelCtx, cancel := context.WithTimeout(ctx, settings.StripeReadTimeout)
+	defer cancel()
+	canceled, err := server.HttpDelete[*stripeCustomerSubscription](
+		cancelCtx,
+		fmt.Sprintf("%s/v1/subscriptions/%s?prorate=true&invoice_now=true", stripeApiBaseUrl, url.PathEscape(proId)),
+		stripeAuthHeader,
+		server.HttpResponseRequireStatusOk[*stripeCustomerSubscription](
+			server.ResponseJsonObject[*stripeCustomerSubscription],
+		),
+	)
+	if err != nil {
+		return fmt.Errorf("the Pro subscription %s's cancellation: %w", proId, err)
+	}
+	if canceled == nil || canceled.Id != proId || canceled.Status != "canceled" {
+		return fmt.Errorf("the Pro subscription %s's cancellation: Stripe did not confirm it", proId)
+	}
+	glog.Infof("[stripe][team]network %s's Pro subscription %s ended for its team, its unused time credited\n", networkId, proId)
+	return nil
 }

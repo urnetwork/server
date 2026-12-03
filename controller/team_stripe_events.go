@@ -33,6 +33,10 @@ import (
 //	                               ended. A paid period the job never granted, because a failure
 //	                               stood open at its anchor, is granted here, or the job, which
 //	                               writes only the period after the newest renewal, never would.
+//	                               A paid invoice of a Team subscription that credits a Pro
+//	                               subscription ends that Pro subscription first, Stripe crediting
+//	                               its unused time to the customer's balance (§20.5's Becoming
+//	                               Team; stripeCreditTeamProSubscription)
 //	invoice.payment_failed         the dunning records the failure and owes its notices
 //	                               (subscription_stripe_dunning.go); the open failure stops the next
 //	                               grant, and the lines in window end, so overage refuses as an
@@ -146,6 +150,15 @@ func stripeHandleTeamInvoicePaidInConn(
 	subscriptionEnded := stripeSubscriptionTerminal(sub.Status)
 	now := stripeDunningNow()
 	subscription := stripeTeamSubscriptionOf(credit, invoice, sub)
+	// §20.5's Becoming Team: the Pro subscription the checkout credits ends once the Team is paid,
+	// its unused time credited to the customer's balance (team_checkout_controller.go). Before the
+	// invoice is credited, so a redelivery after a failed cancel cancels it then, and one after the
+	// cancel finds it ended and credits nothing again
+	if !subscriptionEnded {
+		if err := stripeCreditTeamProSubscription(ctx, credit.networkId, sub); err != nil {
+			return nil, err
+		}
+	}
 
 	var credited bool
 	var returnErr error

@@ -35,12 +35,14 @@ const (
 )
 
 type teamStripeTestEnv struct {
-	stateLock                sync.Mutex
-	prices                   map[string]map[string]any
-	invoices                 map[string]map[string]any
-	listedPaidInvoiceIds     []string
-	subscriptions            map[string]map[string]any
-	cancellations            map[string]int
+	stateLock            sync.Mutex
+	prices               map[string]map[string]any
+	invoices             map[string]map[string]any
+	listedPaidInvoiceIds []string
+	subscriptions        map[string]map[string]any
+	cancellations        map[string]int
+	// each cancellation's query, by subscription: a credited Pro's prorates
+	cancellationQueries      map[string][]url.Values
 	rejectNextCancellation   bool
 	checkoutForms            []url.Values
 	checkouts                []map[string]any
@@ -56,11 +58,12 @@ type teamStripeTestEnv struct {
 // matching Stripe prices under team_prices' ids, with storage overage unpriced as it ships.
 func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 	env := &teamStripeTestEnv{
-		prices:        map[string]map[string]any{},
-		invoices:      map[string]map[string]any{},
-		subscriptions: map[string]map[string]any{},
-		cancellations: map[string]int{},
-		checkoutKeys:  map[string]int{},
+		prices:              map[string]map[string]any{},
+		invoices:            map[string]map[string]any{},
+		subscriptions:       map[string]map[string]any{},
+		cancellations:       map[string]int{},
+		cancellationQueries: map[string][]url.Values{},
+		checkoutKeys:        map[string]int{},
 	}
 	writeJson := func(w http.ResponseWriter, status int, object any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -228,6 +231,7 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			return
 		}
 		env.cancellations[id]++
+		env.cancellationQueries[id] = append(env.cancellationQueries[id], r.URL.Query())
 		sub["status"] = "canceled"
 		writeJson(w, http.StatusOK, sub)
 	})
@@ -355,6 +359,20 @@ func (self *teamStripeTestEnv) confirmedCancellations() map[string]int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return maps.Clone(self.cancellations)
+}
+
+// The queries of the subscription's confirmed cancellations, in order.
+func (self *teamStripeTestEnv) cancellationQueriesOf(subscriptionId string) []url.Values {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return append([]url.Values{}, self.cancellationQueries[subscriptionId]...)
+}
+
+// Names the Pro subscription a Team subscription credits in its metadata, as checkout does.
+func (self *teamStripeTestEnv) setSubscriptionProCredit(subscriptionId string, proSubscriptionId string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.subscriptions[subscriptionId]["metadata"].(map[string]any)[stripeMetadataTeamProCredit] = proSubscriptionId
 }
 
 // Sets a subscription in `status`, with the network and, for a Team's, the team mark in its
