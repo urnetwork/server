@@ -40,6 +40,7 @@ func disableAllReconcileStores(t testing.TB) func() {
 	prevX402 := x402ReconcileHasCredentials
 	prevMonero := moneroReconcileHasCredentials
 	prevZcash := zcashReconcileHasCredentials
+	prevCryptoRail := cryptoRailReconcileHasCredentials
 	stripeReconcileHasCredentials = func() bool { return false }
 	appleReconcileHasCredentials = func() bool { return false }
 	playReconcileHasCredentials = func() bool { return false }
@@ -47,6 +48,7 @@ func disableAllReconcileStores(t testing.TB) func() {
 	x402ReconcileHasCredentials = func() bool { return false }
 	moneroReconcileHasCredentials = func() bool { return false }
 	zcashReconcileHasCredentials = func() bool { return false }
+	cryptoRailReconcileHasCredentials = func() bool { return false }
 	t.Cleanup(func() {
 		stripeReconcileHasCredentials = prevStripe
 		appleReconcileHasCredentials = prevApple
@@ -55,6 +57,7 @@ func disableAllReconcileStores(t testing.TB) func() {
 		x402ReconcileHasCredentials = prevX402
 		moneroReconcileHasCredentials = prevMonero
 		zcashReconcileHasCredentials = prevZcash
+		cryptoRailReconcileHasCredentials = prevCryptoRail
 	})
 	return closeScope
 }
@@ -254,8 +257,8 @@ func TestPaymentReconcileSkipsStripeWithSKUOnlyVault(t *testing.T) {
 
 // Credential checks run outside each store's panic-isolation block, so every
 // production checker must fail closed on malformed optional resources. This
-// exercises all four together through the real run orchestration (x402,
-// Monero and Zcash stay switched off by disableAllReconcileStores).
+// exercises all four together through the real run orchestration (x402 and
+// the crypto rails stay switched off by disableAllReconcileStores).
 func TestPaymentReconcileMalformedCredentialResourcesSkipAllStores(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -288,7 +291,7 @@ func TestPaymentReconcileMalformedCredentialResourcesSkipAllStores(t *testing.T)
 		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Errors, 0)
-		connect.AssertEqual(t, len(result.SkippedStores), 7)
+		connect.AssertEqual(t, result.SkippedStores, model.PaymentReconcileStores)
 		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
 		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketStripe, model.PaymentReconcileActionSkippedStore), 1)
 		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketApple, model.PaymentReconcileActionSkippedStore), 1)
@@ -598,7 +601,9 @@ func appleTestTransactionClaims(
 }
 
 // appleTestCredit seeds an already-credited apple subscriber through the SAME
-// ledger-gated shape the webhook uses.
+// ledger-gated shape the webhook uses, in a ReadCommitted tx as the webhook, the
+// client's report and the reconciler credit: the period's Pro cycle is granted
+// with it (model.GrantProCycleInTx grants nothing at another isolation).
 func appleTestCredit(
 	t testing.TB,
 	ctx context.Context,
@@ -619,7 +624,7 @@ func appleTestCredit(
 	credited := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		credited = appleCreditSubscriptionTransactionInTx(tx, ctx, server.NewId(), transaction)
-	})
+	}, server.TxReadCommitted)
 	connect.AssertEqual(t, credited, true)
 	model.UpdateProNetwork(ctx, networkId)
 }
@@ -708,18 +713,10 @@ func TestPaymentReconcileSkipsStoresWithoutCredentials(t *testing.T) {
 		connect.AssertEqual(t, result.Credited, 0)
 		connect.AssertEqual(t, result.Ended, 0)
 		connect.AssertEqual(t, result.Errors, 0)
-		connect.AssertEqual(t, len(result.SkippedStores), 7)
+		connect.AssertEqual(t, result.SkippedStores, model.PaymentReconcileStores)
 
 		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
-		for _, store := range []string{
-			model.SubscriptionMarketStripe,
-			model.SubscriptionMarketApple,
-			model.SubscriptionMarketGoogle,
-			model.SubscriptionMarketSolana,
-			model.SubscriptionMarketX402,
-			model.SubscriptionMarketMonero,
-			model.SubscriptionMarketZcash,
-		} {
+		for _, store := range model.PaymentReconcileStores {
 			connect.AssertEqual(t, countReconcileEvents(events, store, model.PaymentReconcileActionSkippedStore), 1)
 			// a skipped store never advances its watermark
 			_, ok := model.GetPaymentReconcileWatermark(ctx, store)
@@ -1289,10 +1286,12 @@ func TestPaymentReconcileStripeDryRunQualifiesDeletedDestination(t *testing.T) {
 // TestPaymentReconcileStripeCreditRacesLateWebhook pins §8 principle 1: the
 // reconciler credits through the SAME gate the webhook uses, so a reconcile
 // racing a late invoice.paid delivery for the same invoice produces exactly
-// one credit between them.
+// one credit between them: one renewal, one period's balance, and one cycle
+// with one grant.
 func TestPaymentReconcileStripeCreditRacesLateWebhook(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 
@@ -1301,14 +1300,16 @@ func TestPaymentReconcileStripeCreditRacesLateWebhook(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, networkId, "reconcilestriperace", userId)
 
 		invoiceId := "in_reconcile_race_1"
-		now := server.NowUtc()
+		now := server.NowUtc().Truncate(time.Second)
+		periodStart := now.Add(-1 * time.Hour)
+		periodEnd := now.Add(30 * 24 * time.Hour)
 		invoiceTotal := 1000
 		stripeEnv.listInvoices = []map[string]any{
 			{"id": invoiceId, "total": invoiceTotal},
 		}
 		stripeEnv.fullInvoices[invoiceId] = stripeTestFullInvoice(
 			invoiceId, "sub_reconcile_race_1", networkId,
-			now.Add(-1*time.Hour), now.Add(30*24*time.Hour),
+			periodStart, periodEnd,
 			"active", false,
 		)
 
@@ -1340,25 +1341,35 @@ func TestPaymentReconcileStripeCreditRacesLateWebhook(t *testing.T) {
 		connect.AssertEqual(t, raceErr1, nil)
 		connect.AssertEqual(t, raceErr2, nil)
 
-		// exactly one credit between the two paths
+		// exactly one credit between the two paths: the period's balance records
+		// the invoice's revenue, and the cycle's grant its share of it, all of it
+		// for a one-cycle month. The same float expression the credit path uses
+		// (stripeHandleInvoicePaid), so the comparison cannot drift by an ulp
+		netRevenue := model.UsdToNanoCents((1.0 - 0.3) * float64(invoiceTotal) / 100.0)
+		raced := readReconcileTestEntitlement(t, ctx, networkId)
+		raced.assertCredit(t, "the raced invoice", reconcileTestCredit{
+			startTime:    periodStart,
+			paidEndTime:  periodEnd,
+			endTime:      periodEnd.Add(manualPaymentGracePeriod),
+			netRevenue:   netRevenue,
+			cycleEndTime: periodEnd,
+		})
 		balances := model.GetActiveTransferBalances(ctx, networkId)
 		connect.AssertEqual(t, len(balances), 1)
-		var totalSubsidy model.NanoCents
-		server.Db(ctx, func(conn server.PgConn) {
-			result, err := conn.Query(
-				ctx,
-				`SELECT COALESCE(SUM(subsidy_net_revenue_nano_cents), 0) FROM transfer_balance WHERE network_id = $1`,
-				networkId,
-			)
-			server.WithPgResult(result, err, func() {
-				if result.Next() {
-					server.Raise(result.Scan(&totalSubsidy))
-				}
-			})
-		})
-		// the same float expression the credit path uses (stripeHandleInvoicePaid),
-		// so the comparison cannot drift by an ulp
-		connect.AssertEqual(t, totalSubsidy, model.UsdToNanoCents((1.0-0.3)*float64(invoiceTotal)/100.0))
+		connect.AssertEqual(t, balances[0].BalanceByteCount, reconcileTestProByteCount)
+
+		// neither a later run, a redelivery nor the hourly sweep credits or
+		// grants it again
+		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Credited, 0)
+		_, err = stripeHandleInvoicePaid(&StripeEventInvoiceObject{
+			Id:    invoiceId,
+			Total: invoiceTotal,
+		}, webhookSession)
+		connect.AssertEqual(t, err, nil)
+		model.Testing_GrantDueProCycles(ctx, server.NowUtc())
+		assertReconcileTestKept(t, "the raced invoice", ctx, networkId, raced)
 	})
 }
 
@@ -1366,11 +1377,13 @@ func TestPaymentReconcileStripeCreditRacesLateWebhook(t *testing.T) {
 // status fast path: a credited renewal whose balance lost Pro metadata used to
 // be accepted as healthy because Stripe still said active. The repair must add
 // only a zero-value entitlement marker, preserve the original bytes/revenue,
-// refresh the cache after commit, and be idempotent. A healthy sibling is the
-// negative control.
+// refresh the cache after commit, and be idempotent. The cycle's grant lost its
+// Pro metadata too: its data stays, and its cycle is never granted again. A
+// healthy sibling is the negative control.
 func TestPaymentReconcileStripeRepairsMissingProMetadata(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 		now := server.NowUtc().Truncate(time.Second)
@@ -1379,7 +1392,8 @@ func TestPaymentReconcileStripeRepairsMissingProMetadata(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, networkId, "reconcilestripemetadata", server.NewId())
 		invoiceId := "in_reconcile_metadata_1"
 		startTime := now.Add(-24 * time.Hour)
-		endTime := now.Add(29 * 24 * time.Hour)
+		periodEnd := now.Add(29 * 24 * time.Hour)
+		endTime := periodEnd.Add(manualPaymentGracePeriod)
 		credited, err := stripeCreditInvoicePaid(
 			ctx,
 			networkId,
@@ -1395,7 +1409,7 @@ func TestPaymentReconcileStripeRepairsMissingProMetadata(t *testing.T) {
 			"sub_reconcile_metadata_1",
 			networkId,
 			startTime,
-			endTime.Add(-SubscriptionGracePeriod),
+			periodEnd,
 			"active",
 			false,
 		)
@@ -1418,10 +1432,18 @@ func TestPaymentReconcileStripeRepairsMissingProMetadata(t *testing.T) {
 			"sub_reconcile_metadata_healthy_1",
 			healthyNetworkId,
 			startTime,
-			endTime.Add(-SubscriptionGracePeriod),
+			periodEnd,
 			"active",
 			false,
 		)
+		healthy := readReconcileTestEntitlement(t, ctx, healthyNetworkId)
+		healthy.assertCredit(t, "the healthy sibling", reconcileTestCredit{
+			startTime:    startTime,
+			paidEndTime:  periodEnd,
+			endTime:      endTime,
+			netRevenue:   model.UsdToNanoCents(7.0),
+			cycleEndTime: periodEnd,
+		})
 
 		mismatchedNetworkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, mismatchedNetworkId, "reconcilestripemetadatamismatch", server.NewId())
@@ -1441,7 +1463,7 @@ func TestPaymentReconcileStripeRepairsMissingProMetadata(t *testing.T) {
 			"sub_reconcile_metadata_mismatch_1",
 			mismatchedNetworkId,
 			startTime,
-			endTime.Add(-SubscriptionGracePeriod),
+			periodEnd,
 			"active",
 			false,
 		)
@@ -1475,7 +1497,7 @@ func TestPaymentReconcileStripeRepairsMissingProMetadata(t *testing.T) {
 			"sub_reconcile_metadata_window_1",
 			periodMismatchedNetworkId,
 			startTime.Add(time.Hour),
-			endTime.Add(-SubscriptionGracePeriod),
+			periodEnd,
 			"active",
 			false,
 		)
@@ -1553,7 +1575,17 @@ func TestPaymentReconcileStripeRepairsMissingProMetadata(t *testing.T) {
 		connect.AssertEqual(t, afterByteCount, beforeByteCount)
 		connect.AssertEqual(t, afterRevenue, beforeRevenue)
 		connect.AssertEqual(t, markerCount, 1)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, healthyNetworkId)), 1)
+		// what the credit wrote: the period's balance without data, and the
+		// cycle's grant; the repair's marker spans the period's window
+		connect.AssertEqual(t, beforeBalanceCount, 2)
+		connect.AssertEqual(t, beforeByteCount, reconcileTestProByteCount)
+		repaired := readReconcileTestEntitlement(t, ctx, networkId)
+		markers, _ := repaired.proBalances()
+		connect.AssertEqual(t, len(markers), 1)
+		connect.AssertEqual(t, markers[0].startTime.Equal(startTime), true)
+		connect.AssertEqual(t, markers[0].endTime.Equal(endTime), true)
+		connect.AssertEqual(t, len(repaired.cycles), 1)
+		assertReconcileTestKept(t, "the healthy sibling", ctx, healthyNetworkId, healthy)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, mismatchedNetworkId), false)
 		connect.AssertEqual(t, countProEntitlementRepairMarkers(ctx, mismatchedNetworkId), 0)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, periodMismatchedNetworkId), false)
@@ -1575,6 +1607,16 @@ func TestPaymentReconcileStripeRepairsMissingProMetadata(t *testing.T) {
 			})
 		})
 		connect.AssertEqual(t, afterBalanceCount, beforeBalanceCount+1)
+
+		// the running cycle had its grant, so the hourly sweep grants no other
+		// for it, on the repaired network or on one left for an operator
+		mismatched := readReconcileTestEntitlement(t, ctx, mismatchedNetworkId)
+		grantedNetworkIds, endedNetworkIds := model.Testing_GrantDueProCycles(ctx, server.NowUtc())
+		connect.AssertEqual(t, len(grantedNetworkIds), 0)
+		connect.AssertEqual(t, len(endedNetworkIds), 0)
+		assertReconcileTestKept(t, "the repaired network", ctx, networkId, repaired)
+		assertReconcileTestKept(t, "the healthy sibling", ctx, healthyNetworkId, healthy)
+		connect.AssertEqual(t, readReconcileTestEntitlement(t, ctx, mismatchedNetworkId), mismatched)
 	})
 }
 
@@ -1685,15 +1727,26 @@ func TestPaymentReconcileDeletedNetworkMakesNoProviderStatusRequest(t *testing.T
 
 // TestPaymentReconcileStripeEndsRevokedNotCancelAtPeriodEnd pins the stripe
 // end direction AND the cancelled ≠ expired rule: a subscription Stripe says
-// is already over (canceled) is ended at now, while cancel-at-period-end with
-// time remaining -- paid-through time -- is never touched.
+// is already over (canceled) is ended at now, with the period's balance and the
+// cycle's grant, while cancel-at-period-end with time remaining -- paid-through
+// time -- is never touched and keeps its cycle's data.
 func TestPaymentReconcileStripeEndsRevokedNotCancelAtPeriodEnd(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 
-		now := server.NowUtc()
+		now := server.NowUtc().Truncate(time.Second)
+		periodStart := now.Add(-24 * time.Hour)
+		periodEnd := now.Add(29 * 24 * time.Hour)
+		credit := reconcileTestCredit{
+			startTime:    periodStart,
+			paidEndTime:  periodEnd,
+			endTime:      periodEnd.Add(manualPaymentGracePeriod),
+			netRevenue:   model.UsdToNanoCents(7.0),
+			cycleEndTime: periodEnd,
+		}
 
 		// network A: store says the subscription is ALREADY over
 		revokedNetworkId := server.NewId()
@@ -1701,14 +1754,16 @@ func TestPaymentReconcileStripeEndsRevokedNotCancelAtPeriodEnd(t *testing.T) {
 		revokedInvoiceId := "in_reconcile_end_1"
 		credited, err := stripeCreditInvoicePaid(
 			ctx, revokedNetworkId, revokedInvoiceId,
-			model.UsdToNanoCents(7.0), now.Add(-24*time.Hour), now.Add(29*24*time.Hour),
+			credit.netRevenue, periodStart, credit.endTime,
 		)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, credited, true)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, revokedNetworkId), true)
+		revoked := readReconcileTestEntitlement(t, ctx, revokedNetworkId)
+		revoked.assertCredit(t, "the subscription that is over", credit)
 		stripeEnv.fullInvoices[revokedInvoiceId] = stripeTestFullInvoice(
 			revokedInvoiceId, "sub_reconcile_end_1", revokedNetworkId,
-			now.Add(-24*time.Hour), now.Add(29*24*time.Hour),
+			periodStart, periodEnd,
 			"canceled", false,
 		)
 
@@ -1718,33 +1773,38 @@ func TestPaymentReconcileStripeEndsRevokedNotCancelAtPeriodEnd(t *testing.T) {
 		cancelledInvoiceId := "in_reconcile_end_2"
 		credited, err = stripeCreditInvoicePaid(
 			ctx, cancelledNetworkId, cancelledInvoiceId,
-			model.UsdToNanoCents(7.0), now.Add(-24*time.Hour), now.Add(29*24*time.Hour),
+			credit.netRevenue, periodStart, credit.endTime,
 		)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, credited, true)
+		cancelled := readReconcileTestEntitlement(t, ctx, cancelledNetworkId)
+		cancelled.assertCredit(t, "the subscription cancelled at its period's end", credit)
 		stripeEnv.fullInvoices[cancelledInvoiceId] = stripeTestFullInvoice(
 			cancelledInvoiceId, "sub_reconcile_end_2", cancelledNetworkId,
-			now.Add(-24*time.Hour), now.Add(29*24*time.Hour),
+			periodStart, periodEnd,
 			"active", true,
 		)
 
+		beforeRun := server.NowUtc()
 		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Ended, 1)
 		connect.AssertEqual(t, result.Errors, 0)
 
 		// the revoked network's entitlement is over NOW
-		connect.AssertEqual(t, model.IsProNetwork(ctx, revokedNetworkId), false)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, revokedNetworkId)), 0)
-		active, _ := model.HasSubscriptionRenewal(ctx, revokedNetworkId, model.SubscriptionTypeSupporter)
-		connect.AssertEqual(t, active, false)
+		assertReconcileTestEnded(t, "the subscription that is over", ctx, revokedNetworkId, revoked, beforeRun)
 
 		// the cancel-at-period-end network keeps its paid-through time
-		connect.AssertEqual(t, model.IsProNetwork(ctx, cancelledNetworkId), true)
+		assertReconcileTestKept(t, "the subscription cancelled at its period's end", ctx, cancelledNetworkId, cancelled)
 		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, cancelledNetworkId)), 1)
 
 		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
 		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketStripe, model.PaymentReconcileActionEnded), 1)
+
+		// the ended cycle is never granted again, and the kept one only once
+		model.Testing_GrantDueProCycles(ctx, server.NowUtc())
+		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, revokedNetworkId)), 0)
+		assertReconcileTestKept(t, "the subscription cancelled at its period's end", ctx, cancelledNetworkId, cancelled)
 	})
 }
 
@@ -1752,87 +1812,98 @@ func TestPaymentReconcileStripeEndsRevokedNotCancelAtPeriodEnd(t *testing.T) {
 // payment-failed auto-cancel states, including legacy 24-hour credits. An
 // intentional cancel or a mismatched payment ledger ends the grant instead;
 // none of these states credits another invoice or transfer balance.
+//
+// The kept window is Pro through its period's own balance and starts no cycle:
+// the paid period's last cycle keeps its grant for the day past the period, and
+// from then until the charge recovers the network has the daily free data
+// (owner, 2026-11-11: "extend daily data in grace"). An end takes the last
+// cycle's grant even in that day.
 func TestPaymentReconcileStripePastDueVersusUnpaid(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 		now := server.NowUtc().Truncate(time.Second)
-		startTime := now.Add(-10 * 24 * time.Hour)
-		endTime := now.Add(29 * 24 * time.Hour)
+		// the paid month ended twelve hours ago, and its renewal failed
+		startTime := now.Add(-30 * 24 * time.Hour)
+		periodEnd := now.Add(-12 * time.Hour)
+		endTime := periodEnd.Add(manualPaymentGracePeriod)
+		credit := reconcileTestCredit{
+			startTime:    startTime,
+			paidEndTime:  periodEnd,
+			endTime:      endTime,
+			netRevenue:   model.UsdToNanoCents(7),
+			cycleEndTime: periodEnd,
+		}
 
-		pastDueNetworkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, pastDueNetworkId, "pastduegrace", server.NewId())
-		pastDueInvoiceId := "in_synthetic_past_due_grace"
-		credited, err := stripeCreditInvoicePaid(
-			ctx, pastDueNetworkId, pastDueInvoiceId,
-			model.UsdToNanoCents(7), startTime, endTime,
-		)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, credited, true)
-		stripeEnv.fullInvoices[pastDueInvoiceId] = stripeTestFullInvoice(
-			pastDueInvoiceId, "sub_synthetic_past_due_grace", pastDueNetworkId,
-			startTime, endTime.Add(-manualPaymentGracePeriod), "past_due", false,
-		)
+		// A network that paid for the month, as it stands now: the credit, and
+		// the cycle the credit granted when the month began.
+		paidNetwork := func(name string, invoiceId string, subscriptionStatus string, cancellationReason string) (server.Id, *reconcileTestEntitlement) {
+			networkId := server.NewId()
+			model.Testing_CreateNetwork(ctx, networkId, name, server.NewId())
+			credited, err := stripeCreditInvoicePaid(
+				ctx, networkId, invoiceId,
+				credit.netRevenue, startTime, endTime,
+			)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, credited, true)
+			server.Tx(ctx, func(tx server.PgTx) {
+				connect.AssertEqual(t, model.Testing_GrantProCycleInTx(tx, ctx, networkId, startTime), true)
+			}, server.TxReadCommitted)
+			model.UpdateProNetwork(ctx, networkId)
+			invoice := stripeTestFullInvoice(
+				invoiceId, "sub_"+invoiceId, networkId,
+				startTime, periodEnd, subscriptionStatus, false,
+			)
+			if cancellationReason != "" {
+				invoice["subscription"].(map[string]any)["cancellation_details"] = map[string]any{"reason": cancellationReason}
+			}
+			stripeEnv.fullInvoices[invoiceId] = invoice
+			paid := readReconcileTestEntitlement(t, ctx, networkId)
+			paid.assertCredit(t, name, credit)
+			return networkId, paid
+		}
 
-		unpaidNetworkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, unpaidNetworkId, "unpaidgraceend", server.NewId())
-		unpaidInvoiceId := "in_synthetic_unpaid_grace_end"
-		credited, err = stripeCreditInvoicePaid(
-			ctx, unpaidNetworkId, unpaidInvoiceId,
-			model.UsdToNanoCents(7), startTime, endTime,
-		)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, credited, true)
-		stripeEnv.fullInvoices[unpaidInvoiceId] = stripeTestFullInvoice(
-			unpaidInvoiceId, "sub_synthetic_unpaid_grace_end", unpaidNetworkId,
-			startTime, endTime.Add(-manualPaymentGracePeriod), "unpaid", false,
-		)
+		pastDueNetworkId, pastDue := paidNetwork("pastduegrace", "in_synthetic_past_due_grace", "past_due", "")
+		unpaidNetworkId, unpaid := paidNetwork("unpaidgraceend", "in_synthetic_unpaid_grace_end", "unpaid", "")
+		failedNetworkId, failed := paidNetwork("failedpaymentgrace", "in_synthetic_failed_payment_grace", "canceled", "payment_failed")
 
-		failedNetworkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, failedNetworkId, "failedpaymentgrace", server.NewId())
-		failedInvoiceId := "in_synthetic_failed_payment_grace"
-		credited, err = stripeCreditInvoicePaid(
-			ctx, failedNetworkId, failedInvoiceId,
-			model.UsdToNanoCents(7), startTime, endTime,
-		)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, credited, true)
-		stripeEnv.fullInvoices[failedInvoiceId] = stripeTestFullInvoice(
-			failedInvoiceId, "sub_synthetic_failed_payment_grace", failedNetworkId,
-			startTime, endTime.Add(-manualPaymentGracePeriod), "canceled", false,
-		)
-		failedSubscription := stripeEnv.fullInvoices[failedInvoiceId]["subscription"].(map[string]any)
-		failedSubscription["cancellation_details"] = map[string]any{"reason": "payment_failed"}
-
+		// The same month as it was credited before the manual-payment grace and
+		// the cycles: a window to a day past the period, no paid end, and the
+		// activation's own data.
 		legacyNetworkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, legacyNetworkId, "legacyunpaidgrace", server.NewId())
 		legacyInvoiceId := "in_synthetic_legacy_unpaid_grace"
-		legacyEndTime := now.Add(12 * time.Hour)
-		credited, err = stripeCreditInvoicePaid(
+		legacyEndTime := periodEnd.Add(SubscriptionGracePeriod)
+		credited, err := stripeCreditInvoicePaid(
 			ctx, legacyNetworkId, legacyInvoiceId,
-			model.UsdToNanoCents(7), startTime, legacyEndTime,
+			credit.netRevenue, startTime, legacyEndTime,
 		)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, credited, true)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE subscription_renewal SET paid_end_time = NULL WHERE network_id = $1`,
+				legacyNetworkId,
+			))
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE transfer_balance SET start_balance_byte_count = $2, balance_byte_count = $2 WHERE network_id = $1 AND pro`,
+				legacyNetworkId,
+				legacyActivationTestByteCount,
+			))
+		})
 		stripeEnv.fullInvoices[legacyInvoiceId] = stripeTestFullInvoice(
 			legacyInvoiceId, "sub_synthetic_legacy_unpaid_grace", legacyNetworkId,
-			startTime, legacyEndTime.Add(-SubscriptionGracePeriod), "unpaid", false,
+			startTime, periodEnd, "unpaid", false,
 		)
+		legacy := readReconcileTestEntitlement(t, ctx, legacyNetworkId)
+		connect.AssertEqual(t, len(legacy.cycles), 0)
 
-		unverifiedNetworkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, unverifiedNetworkId, "unverifiedunpaid", server.NewId())
 		unverifiedInvoiceId := "in_synthetic_unverified_unpaid"
-		credited, err = stripeCreditInvoicePaid(
-			ctx, unverifiedNetworkId, unverifiedInvoiceId,
-			model.UsdToNanoCents(7), startTime, endTime,
-		)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, credited, true)
-		stripeEnv.fullInvoices[unverifiedInvoiceId] = stripeTestFullInvoice(
-			unverifiedInvoiceId, "sub_synthetic_unverified_unpaid", unverifiedNetworkId,
-			startTime, endTime.Add(-manualPaymentGracePeriod), "unpaid", false,
-		)
+		unverifiedNetworkId, unverified := paidNetwork("unverifiedunpaid", unverifiedInvoiceId, "unpaid", "")
 		server.Tx(ctx, func(tx server.PgTx) {
 			// A renewal is not proof of payment if its immutable invoice ledger
 			// belongs to another network. Unpaid must not preserve that grant.
@@ -1844,41 +1915,45 @@ func TestPaymentReconcileStripePastDueVersusUnpaid(t *testing.T) {
 			))
 		})
 
-		canceledNetworkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, canceledNetworkId, "requestedcancel", server.NewId())
-		canceledInvoiceId := "in_synthetic_requested_cancel"
-		credited, err = stripeCreditInvoicePaid(
-			ctx, canceledNetworkId, canceledInvoiceId,
-			model.UsdToNanoCents(7), startTime, endTime,
-		)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, credited, true)
-		stripeEnv.fullInvoices[canceledInvoiceId] = stripeTestFullInvoice(
-			canceledInvoiceId, "sub_synthetic_requested_cancel", canceledNetworkId,
-			startTime, endTime.Add(-manualPaymentGracePeriod), "canceled", false,
-		)
-		canceledSubscription := stripeEnv.fullInvoices[canceledInvoiceId]["subscription"].(map[string]any)
-		canceledSubscription["cancellation_details"] = map[string]any{"reason": "cancellation_requested"}
+		canceledNetworkId, canceled := paidNetwork("requestedcancel", "in_synthetic_requested_cancel", "canceled", "cancellation_requested")
 
+		beforeRun := server.NowUtc()
 		result, err := RunPaymentReconciliationWithOptions(
 			reconcileTestSession(t, ctx),
 			&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketStripe}},
 		)
 		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Errors, 0)
 		connect.AssertEqual(t, result.Ended, 2)
 		connect.AssertEqual(t, result.Credited, 0)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, pastDueNetworkId), true)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, unpaidNetworkId), true)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, failedNetworkId), true)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, legacyNetworkId), true)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, unverifiedNetworkId), false)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, canceledNetworkId), false)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, pastDueNetworkId)), 1)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, unpaidNetworkId)), 1)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, failedNetworkId)), 1)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, legacyNetworkId)), 1)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, unverifiedNetworkId)), 0)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, canceledNetworkId)), 0)
+		connect.AssertEqual(t, result.EntitlementsRepaired, 0)
+		assertReconcileTestEnded(t, "an unpaid window with another network's payment", ctx, unverifiedNetworkId, unverified, beforeRun)
+		assertReconcileTestEnded(t, "a cancel the customer asked for, past the paid period", ctx, canceledNetworkId, canceled, beforeRun)
+
+		// the windows in grace are whole, and the hourly sweep starts no cycle in
+		// them: not now, in their last cycle's extra day, and not weeks later
+		for _, at := range []time.Time{now, now.Add(20 * 24 * time.Hour)} {
+			grantedNetworkIds, endedNetworkIds := model.Testing_GrantDueProCycles(ctx, at)
+			connect.AssertEqual(t, len(grantedNetworkIds), 0)
+			connect.AssertEqual(t, len(endedNetworkIds), 0)
+		}
+		for _, kept := range []struct {
+			name      string
+			networkId server.Id
+			before    *reconcileTestEntitlement
+			data      model.ByteCount
+		}{
+			{"past_due", pastDueNetworkId, pastDue, reconcileTestProByteCount},
+			{"unpaid", unpaidNetworkId, unpaid, reconcileTestProByteCount},
+			{"canceled for payment_failed", failedNetworkId, failed, reconcileTestProByteCount},
+			{"unpaid, credited before the manual-payment grace", legacyNetworkId, legacy, legacyActivationTestByteCount},
+		} {
+			assertReconcileTestKept(t, kept.name, ctx, kept.networkId, kept.before)
+			balances := model.GetActiveTransferBalances(ctx, kept.networkId)
+			if len(balances) != 1 || balances[0].BalanceByteCount != kept.data {
+				t.Fatalf("%s: the network's data is %+v, want the %d it had", kept.name, balances, kept.data)
+			}
+		}
 	})
 }
 
@@ -2144,15 +2219,24 @@ func TestPaymentReconcileAppleRepairsMissingProMetadata(t *testing.T) {
 
 // TestPaymentReconcileAppleEndsRevoked pins the apple end direction: the
 // store says the subscription is revoked (status 5), so the active
-// entitlement is ended at now -- while a subscriber in billing grace (status
-// 4, still entitled per Apple) is untouched.
+// entitlement is ended at now, with the period's balance and the cycle's grant
+// -- while a subscriber in billing grace (status 4, still entitled per Apple)
+// is untouched.
 func TestPaymentReconcileAppleEndsRevoked(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		appleEnv := newAppleReconcileTestEnv(t, []string{"supporter_monthly"})
 
-		now := server.NowUtc()
+		now := server.NowUtc().Truncate(time.Millisecond)
+		credit := reconcileTestCredit{
+			startTime:    now.Add(-24 * time.Hour),
+			paidEndTime:  now.Add(29 * 24 * time.Hour),
+			endTime:      now.Add(29 * 24 * time.Hour).Add(SubscriptionGracePeriod),
+			netRevenue:   model.UsdToNanoCents(4.0),
+			cycleEndTime: now.Add(29 * 24 * time.Hour),
+		}
 
 		// network A: revoked by the store, still active on our side
 		revokedNetworkId := server.NewId()
@@ -2163,6 +2247,8 @@ func TestPaymentReconcileAppleEndsRevoked(t *testing.T) {
 			now.Add(-24*time.Hour), now.Add(29*24*time.Hour),
 		)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, revokedNetworkId), true)
+		revoked := readReconcileTestEntitlement(t, ctx, revokedNetworkId)
+		revoked.assertCredit(t, "the revoked subscription", credit)
 		appleEnv.statuses[revokedTransactionId] = &appleSubscriptionStatusesResponse{
 			Data: []*appleSubscriptionGroup{
 				{
@@ -2189,6 +2275,8 @@ func TestPaymentReconcileAppleEndsRevoked(t *testing.T) {
 			t, ctx, graceNetworkId, graceTransactionId, "supporter_monthly",
 			now.Add(-24*time.Hour), now.Add(29*24*time.Hour),
 		)
+		grace := readReconcileTestEntitlement(t, ctx, graceNetworkId)
+		grace.assertCredit(t, "the subscription in billing grace", credit)
 		appleEnv.statuses[graceTransactionId] = &appleSubscriptionStatusesResponse{
 			Data: []*appleSubscriptionGroup{
 				{
@@ -2208,16 +2296,16 @@ func TestPaymentReconcileAppleEndsRevoked(t *testing.T) {
 			},
 		}
 
+		beforeRun := server.NowUtc()
 		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Ended, 1)
 		connect.AssertEqual(t, result.Credited, 0)
 		connect.AssertEqual(t, result.Errors, 0)
 
-		connect.AssertEqual(t, model.IsProNetwork(ctx, revokedNetworkId), false)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, revokedNetworkId)), 0)
+		assertReconcileTestEnded(t, "the revoked subscription", ctx, revokedNetworkId, revoked, beforeRun)
 
-		connect.AssertEqual(t, model.IsProNetwork(ctx, graceNetworkId), true)
+		assertReconcileTestKept(t, "the subscription in billing grace", ctx, graceNetworkId, grace)
 		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, graceNetworkId)), 1)
 	})
 }
@@ -2552,26 +2640,30 @@ func TestPaymentReconcileSolanaCreditsResolvedUnfulfilled(t *testing.T) {
 // write is suppressed -- no credit, no ended entitlement, no watermark
 // advance -- and each suppressed repair is a would_credit/would_end audit row
 // tagged dry_run. A real run through the SAME entry point then performs
-// exactly the repairs the dry run predicted.
+// exactly the repairs the dry run predicted: the credit with its cycle's grant,
+// and the end of the period's balance with its cycle's grant.
 func TestPaymentReconcileDryRunMakesNoWrites(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 
-		now := server.NowUtc()
+		now := server.NowUtc().Truncate(time.Second)
 
 		// network A: a paid invoice the webhook never delivered (credit
 		// direction)
 		missedNetworkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, missedNetworkId, "reconciledryrun1", server.NewId())
 		missedInvoiceId := "in_reconcile_dryrun_1"
+		missedPeriodStart := now.Add(-1 * time.Hour)
+		missedPeriodEnd := now.Add(30 * 24 * time.Hour)
 		stripeEnv.listInvoices = []map[string]any{
 			{"id": missedInvoiceId, "total": 1000},
 		}
 		stripeEnv.fullInvoices[missedInvoiceId] = stripeTestFullInvoice(
 			missedInvoiceId, "sub_reconcile_dryrun_1", missedNetworkId,
-			now.Add(-1*time.Hour), now.Add(30*24*time.Hour),
+			missedPeriodStart, missedPeriodEnd,
 			"active", false,
 		)
 
@@ -2580,15 +2672,25 @@ func TestPaymentReconcileDryRunMakesNoWrites(t *testing.T) {
 		revokedNetworkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, revokedNetworkId, "reconciledryrun2", server.NewId())
 		revokedInvoiceId := "in_reconcile_dryrun_2"
+		revokedPeriodStart := now.Add(-24 * time.Hour)
+		revokedPeriodEnd := now.Add(29 * 24 * time.Hour)
 		credited, err := stripeCreditInvoicePaid(
 			ctx, revokedNetworkId, revokedInvoiceId,
-			model.UsdToNanoCents(7.0), now.Add(-24*time.Hour), now.Add(29*24*time.Hour),
+			model.UsdToNanoCents(7.0), revokedPeriodStart, revokedPeriodEnd.Add(manualPaymentGracePeriod),
 		)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, credited, true)
+		revoked := readReconcileTestEntitlement(t, ctx, revokedNetworkId)
+		revoked.assertCredit(t, "the subscription that is over", reconcileTestCredit{
+			startTime:    revokedPeriodStart,
+			paidEndTime:  revokedPeriodEnd,
+			endTime:      revokedPeriodEnd.Add(manualPaymentGracePeriod),
+			netRevenue:   model.UsdToNanoCents(7.0),
+			cycleEndTime: revokedPeriodEnd,
+		})
 		stripeEnv.fullInvoices[revokedInvoiceId] = stripeTestFullInvoice(
 			revokedInvoiceId, "sub_reconcile_dryrun_2", revokedNetworkId,
-			now.Add(-24*time.Hour), now.Add(29*24*time.Hour),
+			revokedPeriodStart, revokedPeriodEnd,
 			"canceled", false,
 		)
 
@@ -2602,14 +2704,16 @@ func TestPaymentReconcileDryRunMakesNoWrites(t *testing.T) {
 		connect.AssertEqual(t, result.Ended, 1)
 		connect.AssertEqual(t, result.Errors, 0)
 
-		// no credit landed: no balance, no pro, no stripe_invoice ledger row
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, missedNetworkId)), 0)
+		// no credit landed: no renewal, no balance, no cycle, no pro, no
+		// stripe_invoice ledger row
+		readReconcileTestEntitlement(t, ctx, missedNetworkId).assertNone(t, "the missed invoice")
 		connect.AssertEqual(t, model.IsProNetwork(ctx, missedNetworkId), false)
 		_, invoiceCredited := model.GetStripeInvoiceNetworkId(ctx, missedInvoiceId)
 		connect.AssertEqual(t, invoiceCredited, false)
 
-		// no entitlement ended: network B keeps its balance and pro state
-		connect.AssertEqual(t, model.IsProNetwork(ctx, revokedNetworkId), true)
+		// no entitlement ended: network B keeps its renewal, its period's
+		// balance, its cycle's grant and pro state
+		assertReconcileTestKept(t, "the subscription that is over", ctx, revokedNetworkId, revoked)
 		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, revokedNetworkId)), 1)
 
 		// the watermark did not advance: the dry run must not eat the
@@ -2644,6 +2748,7 @@ func TestPaymentReconcileDryRunMakesNoWrites(t *testing.T) {
 
 		// a real run through the same entry point performs exactly what the
 		// dry run predicted
+		beforeRealRun := server.NowUtc()
 		realResult, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx), nil)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, realResult.DryRun, false)
@@ -2652,9 +2757,15 @@ func TestPaymentReconcileDryRunMakesNoWrites(t *testing.T) {
 		connect.AssertEqual(t, realResult.Errors, 0)
 
 		connect.AssertEqual(t, model.IsProNetwork(ctx, missedNetworkId), true)
+		readReconcileTestEntitlement(t, ctx, missedNetworkId).assertCredit(t, "the missed invoice", reconcileTestCredit{
+			startTime:    missedPeriodStart,
+			paidEndTime:  missedPeriodEnd,
+			endTime:      missedPeriodEnd.Add(manualPaymentGracePeriod),
+			netRevenue:   model.UsdToNanoCents((1.0 - 0.3) * float64(1000) / 100.0),
+			cycleEndTime: missedPeriodEnd,
+		})
 		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, missedNetworkId)), 1)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, revokedNetworkId), false)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, revokedNetworkId)), 0)
+		assertReconcileTestEnded(t, "the subscription that is over", ctx, revokedNetworkId, revoked, beforeRealRun)
 		_, watermarkSet = model.GetPaymentReconcileWatermark(ctx, model.SubscriptionMarketStripe)
 		connect.AssertEqual(t, watermarkSet, true)
 
@@ -2800,7 +2911,7 @@ func TestPaymentReconcileRunLockExcludesConcurrentRuns(t *testing.T) {
 		// lock released: the real run proceeds
 		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, len(result.SkippedStores), 7)
+		connect.AssertEqual(t, result.SkippedStores, model.PaymentReconcileStores)
 	})
 }
 

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +99,12 @@ func guardPaymentReconciliationConnections(t testing.TB) func() {
 // Even a no-credential run writes per-store disposition and a heartbeat. The
 // old run held the only connection and tried to acquire another for that first
 // audit write. The tracer makes that failure immediate, without a timeout race.
+//
+// Every store commits once on the run's session, and the heartbeat once: a
+// store without credentials its skip, and a store whose leg ran its watermark.
+// The x402 leg and the crypto rails' need no credentials, so they run in every
+// environment (TAO, Bitcoin and ETH since 2026-11-10); with nothing to check
+// they write no event.
 func TestPaymentReconciliationUsesOneSessionWithSingletonPools(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -107,20 +114,63 @@ func TestPaymentReconciliationUsesOneSessionWithSingletonPools(t *testing.T) {
 		server.PgReset()
 		defer func() { popMaintenance(); pop(); server.PgReset() }()
 		defer disableAllReconcileStores(t)()
-		owner := reconcileTestSession(t, t.Context())
-		result, err := RunPaymentReconciliation(owner)
-		if err != nil || result == nil || result.Errors != 0 || len(result.SkippedStores) != 7 {
-			t.Fatal("single-session reconciliation failed", result, err)
+		alwaysRun := []string{
+			model.SubscriptionMarketX402,
+			model.SubscriptionMarketMonero,
+			model.SubscriptionMarketZcash,
+			model.SubscriptionMarketBittensor,
+			model.SubscriptionMarketBitcoin,
+			model.SubscriptionMarketEthereum,
 		}
-		state := owner.Ctx.Value(paymentReconcileConnectionKey{}).(*paymentReconcileConnectionState)
-		state.mutex.Lock()
-		acquisitions, transactions, retained := state.acquisitions, state.transactions, state.owner != nil
-		state.mutex.Unlock()
-		if acquisitions != 1 || transactions != 8 || retained {
-			t.Fatal("run did not reuse and release its single session", acquisitions, transactions, retained)
-		}
-		if events := model.GetPaymentReconciliationEvents(t.Context(), result.RunId); len(events) != 8 {
-			t.Fatal("run acknowledged missing audit commits", len(events))
+		for _, c := range []struct {
+			name    string
+			skipped []string
+			ran     []string
+		}{
+			{"no store has credentials", model.PaymentReconcileStores, nil},
+			{"the legs that need no credentials", []string{
+				model.SubscriptionMarketStripe,
+				model.SubscriptionMarketApple,
+				model.SubscriptionMarketGoogle,
+				model.SubscriptionMarketSolana,
+			}, alwaysRun},
+		} {
+			legsRun := 0 < len(c.ran)
+			x402ReconcileHasCredentials = func() bool { return legsRun }
+			moneroReconcileHasCredentials = func() bool { return legsRun }
+			zcashReconcileHasCredentials = func() bool { return legsRun }
+			cryptoRailReconcileHasCredentials = func() bool { return legsRun }
+
+			owner := reconcileTestSession(t, t.Context())
+			result, err := RunPaymentReconciliation(owner)
+			if err != nil || result == nil || result.Errors != 0 || !slices.Equal(result.SkippedStores, c.skipped) {
+				t.Fatal(c.name, "single-session reconciliation failed", result, err)
+			}
+			state := owner.Ctx.Value(paymentReconcileConnectionKey{}).(*paymentReconcileConnectionState)
+			state.mutex.Lock()
+			acquisitions, transactions, retained := state.acquisitions, state.transactions, state.owner != nil
+			state.mutex.Unlock()
+			if acquisitions != 1 || transactions != len(model.PaymentReconcileStores)+1 || retained {
+				t.Fatal(c.name, "run did not reuse and release its single session", acquisitions, transactions, retained)
+			}
+			events := model.GetPaymentReconciliationEvents(t.Context(), result.RunId)
+			if len(events) != len(c.skipped)+1 {
+				t.Fatal(c.name, "run acknowledged missing audit commits", len(events))
+			}
+			for _, store := range c.skipped {
+				if countReconcileEvents(events, store, model.PaymentReconcileActionSkippedStore) != 1 {
+					t.Fatal(c.name, "a store without credentials left no skip", store)
+				}
+			}
+			if countReconcileEvents(events, model.PaymentReconcileStoreAll, model.PaymentReconcileActionHeartbeat) != 1 {
+				t.Fatal(c.name, "run left no heartbeat")
+			}
+			for _, store := range model.PaymentReconcileStores {
+				_, watermarked := model.GetPaymentReconcileWatermark(t.Context(), store)
+				if watermarked != slices.Contains(c.ran, store) {
+					t.Fatal(c.name, "a store's watermark does not say whether its leg ran", store, watermarked)
+				}
+			}
 		}
 	})
 }
