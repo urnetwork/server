@@ -1112,11 +1112,10 @@ func TestContractLegacyExportPendingBlockPointsWait(t *testing.T) {
 	})
 }
 
-// Contracts below the first week that the reaper has yet to delete (Main on
-// 2026-12-03: millions it passed over while they were protected, deletable
-// since) are only counted before the capture, which never reads them. The keep
-// step refuses while more than the bound are left, and goes on once the reaper
-// deleted them; each reaped one is archived by the reaper, none kept.
+// Contracts below the first week that the reaper has yet to delete are only
+// counted before the capture, which never reads them. The keep step refuses
+// while more than the bound are left, and goes on once the reaper deleted them;
+// each reaped one is archived by the reaper, none kept.
 func TestContractLegacyExportWaitsForTheReaperBelowTheFirstWeek(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestLegacyExport(t, t.Context())
