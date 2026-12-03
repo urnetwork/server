@@ -3251,14 +3251,16 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		}
 
 		workers.start(func() {
-			defer handleCancel()
-			if streamSend != nil {
-				defer func() {
+			// The dispatcher closes streamSend only once the session ends, so a
+			// failed write ends the session before its queue is drained.
+			defer func() {
+				handleCancel()
+				if streamSend != nil {
 					for message := range streamSend {
 						releaseStreamMessage(message)
 					}
-				}()
-			}
+				}
+			}()
 			// Allocate the stream batch only when a large hybrid message actually
 			// selects it; a small-message-only connection retains DATAGRAM's
 			// bounded scratch profile.
