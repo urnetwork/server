@@ -221,7 +221,12 @@ func startAuthorizationLeaseWithCheck(ctx context.Context, credential *ByJwt, cl
 	return startAuthorizationLeaseWithSweep(ctx, credential, closeTransport, publish, check, nil)
 }
 
+// The lease checks a copy of the credential: a check that adopts it as a
+// converted network's first Owner's membership names the member in it
+// (convertedOwnerMemberSql), in the lease's goroutine, while the connection
+// reads its own.
 func startAuthorizationLeaseWithSweep(ctx context.Context, credential *ByJwt, closeTransport func(int), publish func(context.Context, time.Time) error, check func(context.Context, *ByJwt) error, timerSweep *timersweep.Sweep) (*AuthorizationLease, error) {
+	credential = credential.clone()
 	start := time.Now()
 	terminal := credential.AcceptUntil()
 	if credential.SessionId == nil && credential.RootClientId == nil && !rejectExpired() {
