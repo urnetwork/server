@@ -622,10 +622,10 @@ func TestOutboundRelaunchOpensItsWavesByLapseAge(t *testing.T) {
 			}
 			return networkId
 		}
-		twoMonths, tenDays := now.AddDate(0, -2, 0), now.AddDate(0, 0, -10)
+		twoMonths, eighteenMonths, thirtyMonths, tenDays := now.AddDate(0, -2, 0), now.AddDate(0, -18, 0), now.AddDate(0, -30, 0), now.AddDate(0, 0, -10)
 		underYear := lapsedReader("under-12", &twoMonths, now.AddDate(-1, -6, 0))
-		midBand := lapsedReader("12-to-24", nil, now.AddDate(0, -18, 0))
-		oldBand := lapsedReader("over-24", nil, now.AddDate(0, -30, 0))
+		midBand := lapsedReader("12-to-24", &eighteenMonths, now.AddDate(-2, 0, 0))
+		oldBand := lapsedReader("over-24", &thirtyMonths, now.AddDate(-3, 0, 0))
 		active := lapsedReader("active", &tenDays, now.AddDate(-1, 0, 0))
 
 		opened := func(day int) []server.Id {
@@ -732,9 +732,9 @@ func TestOutboundRelaunchWaitsOnEveryEarlierBand(t *testing.T) {
 			}
 			return networkId
 		}
-		twoMonths := now.AddDate(0, -2, 0)
+		twoMonths, thirtyMonths := now.AddDate(0, -2, 0), now.AddDate(0, -30, 0)
 		recent := reader("under-12", &twoMonths, now.AddDate(-1, 0, 0))
-		old := reader("over-24", nil, now.AddDate(0, -30, 0))
+		old := reader("over-24", &thirtyMonths, now.AddDate(-3, 0, 0))
 		f.scan(now)
 		if f.row(recent) == nil || f.row(old) != nil {
 			t.Fatal("day 0 opens the under-12 band alone")
@@ -746,6 +746,37 @@ func TestOutboundRelaunchWaitsOnEveryEarlierBand(t *testing.T) {
 		f.scan(now.Add(2 * 24 * time.Hour))
 		if row := f.row(old); row == nil || row.Stream != reengagement.StreamOutbound {
 			t.Fatalf("day 2: %+v", row)
+		}
+	})
+}
+
+// A reader with no connection on record, RE's decision 4's legacy backlog,
+// is left out of the relaunch until its switch is on; on, the account's age
+// bounds its lapse and places its wave.
+func TestOutboundRelaunchLeavesLegacyReadersOutUnlessTurnedOn(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		f := newOutboundFixture(t, outboundTestConfig(outboundRelaunchTemplates()...))
+		now := outboundTestScanTime()
+		legacy := f.reader("legacy", outboundTestRelaunchExperiment, "control", "")
+		f.device(legacy, "17.1 pixel 8 pro")
+		server.Tx(f.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(f.ctx, `UPDATE network SET create_time = $2 WHERE network_id = $1`, legacy, now.AddDate(0, -18, 0)))
+		})
+		if result := f.scan(now); result.Opened["outbound.relaunch"] != 0 || f.row(legacy) != nil {
+			t.Fatalf("a legacy reader was opened while the switch is off: %v", result.Opened)
+		}
+		cfg := outboundTestConfig(outboundRelaunchTemplates()...)
+		cfg.Outbound.Relaunch.LegacyReaders = true
+		restore := model.Testing_SetReengagementConfig(cfg)
+		defer restore()
+		if result := f.scan(now); result.Opened["outbound.relaunch"] != 1 {
+			t.Fatalf("the switch on: opened %v", result.Opened)
+		}
+		starts := model.ListNetworkReengagementEpisodeStarts(f.ctx, legacy, 10)
+		if len(starts) != 1 || starts[0].Band != 1 {
+			t.Errorf("an account 18 months old is in the 12-to-24 band: %+v", starts)
 		}
 	})
 }

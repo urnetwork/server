@@ -77,6 +77,7 @@ const (
 	outboundScanOnboarding       = "onboarding"
 	outboundScanAudience         = "audience"
 	outboundScanNoDevice         = "no_device"
+	outboundScanLegacy           = "legacy"
 	outboundScanActive           = "active"
 	outboundScanHad              = "had"
 	outboundScanHoldoutElsewhere = "holdout_elsewhere"
@@ -440,6 +441,11 @@ func (self *outboundCampaignScan) refusal(candidate *model.OutboundCandidate) (s
 	case reengagement.OutboundCampaignRelaunch:
 		if !candidate.HasDevice {
 			return none(outboundScanNoDevice)
+		}
+		if candidate.LastConnectAt == nil && !self.c.LegacyReaders {
+			// no connection on record: RE's decision 4's legacy backlog, left
+			// out until the owner answers outbound-stream-relaunch-legacy
+			return none(outboundScanLegacy)
 		}
 		if !reengagement.OutboundLapsed(candidate.LastConnectAt, self.now, self.c.LapsedDays) {
 			return none(outboundScanActive)

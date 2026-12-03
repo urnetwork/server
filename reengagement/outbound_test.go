@@ -422,7 +422,7 @@ func TestDefaultOutboundSettings(t *testing.T) {
 	if s.Team.FollowAfterDays != 7 || s.Team.ReplyAfterDays != 14 || s.Relaunch.BotAfterDays != 7 || s.Relaunch.LapsedDays != 31 || !slices.Equal(s.Relaunch.BandMonths, []int{12, 24}) {
 		t.Error("days", s.Team, s.Relaunch)
 	}
-	if s.GmailDailyLimit <= 0 || 5000 <= s.GmailDailyLimit || s.Relaunch.WaiveCooldown {
+	if s.GmailDailyLimit <= 0 || 5000 <= s.GmailDailyLimit || s.Relaunch.WaiveCooldown || s.Relaunch.LegacyReaders {
 		t.Error("gmail limit or waiver", s.GmailDailyLimit, s.Relaunch.WaiveCooldown)
 	}
 	s.ConsumerDomains[0] = "changed.example"

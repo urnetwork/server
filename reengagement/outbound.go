@@ -289,6 +289,14 @@ type OutboundCampaignSettings struct {
 	// on. The Team launch is news, not a re-engagement, and is not held by
 	// the cooldown.
 	WaiveCooldown bool
+	// Whether the relaunch mails readers with no connection on record: the
+	// connect.day history starts in mid-September 2026, and RE's decision 4
+	// left that legacy backlog unmailed ("No stream mails it"), while §4's
+	// waves past 12 months can hold only such readers today. Off until the
+	// owner answers outbound-stream-relaunch-legacy. On, a legacy reader's
+	// lapse is bounded by its account's age, so it falls in no earlier wave
+	// than its lapse.
+	LegacyReaders bool
 }
 
 // The stream's tunables (QD-702).

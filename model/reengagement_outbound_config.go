@@ -31,6 +31,7 @@ package model
 //	    stop_line: 0.001
 //	    band_months: [12, 24]
 //	    waive_cooldown: false           # Q-OB-11 waives the 180-day cooldown once: the owner's switch
+//	    legacy_readers: false           # readers with no connection on record (RE decision 4): outbound-stream-relaunch-legacy
 //	  consumer_domains: [...]           # absent takes reengagement.DefaultOutboundConsumerDomains
 //	  gmail_daily_limit: 4500
 //
@@ -92,9 +93,13 @@ type ReengagementOutboundCampaignConfig struct {
 	BotAfterDays       int     `yaml:"bot_after_days"`
 	ReleaseWaitDays    int     `yaml:"release_wait_days"`
 	WaiveCooldown      bool    `yaml:"waive_cooldown"`
+	// the relaunch mails readers with no connection on record (RE's
+	// decision 4's legacy backlog); off until the owner answers
+	// outbound-stream-relaunch-legacy
+	LegacyReaders bool `yaml:"legacy_readers"`
 }
 
-// ReengagementOutboundStepConfig is one template version's switch, with the
+// One template version's switch, with the
 // record of a person's confirmation of its manifest's `needs` beside it
 // (mmm/outbound/templates/<template>/<variant>/manifest.json). A switch on
 // without both confirmed_by and a confirmed_at on or before now sends
@@ -151,6 +156,7 @@ func newReengagementOutboundSettings(c *ReengagementOutboundConfig) *reengagemen
 		pickInt(cc.BotAfterDays, &cs.BotAfterDays)
 		pickInt(cc.ReleaseWaitDays, &cs.ReleaseWaitDays)
 		cs.WaiveCooldown = cc.WaiveCooldown
+		cs.LegacyReaders = cc.LegacyReaders
 	}
 	campaign(s.Team, &c.Team)
 	campaign(s.Relaunch, &c.Relaunch)

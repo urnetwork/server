@@ -412,7 +412,7 @@ func reengagementStepAt(args *ReengagementStepArgs, clientSession *session.Clien
 		// a switch on without a person's confirmation of its needs sends
 		// nothing and says what it would have sent (the outbound stream, §5)
 		reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.UnconfirmedVariant, "unconfirmed").Inc()
-		glog.Infof("[reengagement]%s/%s is switched on without a confirmation of its needs: it would have gone to network %s at step %s, and nothing was sent\n",
+		glog.Infof("[reengagement]%s/%s is switched on without a confirmation of its needs: it would have gone to network %s at step %s, and it was not sent\n",
 			decision.Template, decision.UnconfirmedVariant, row.NetworkId, args.Step)
 	}
 

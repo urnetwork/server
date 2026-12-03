@@ -16,13 +16,13 @@ import (
 // itself, and absent values keep the defaults.
 func TestOutboundSettingsLayTheConfig(t *testing.T) {
 	cfg := NewReengagementConfigForTest(&ReengagementConfig{})
-	if s := cfg.OutboundSettings(); s.Team.StopLine != 0.0008 || s.Relaunch.MinHoldoutPercent != 20 || s.Relaunch.WaiveCooldown {
+	if s := cfg.OutboundSettings(); s.Team.StopLine != 0.0008 || s.Relaunch.MinHoldoutPercent != 20 || s.Relaunch.WaiveCooldown || s.Relaunch.LegacyReaders {
 		t.Fatalf("defaults: %+v %+v", s.Team, s.Relaunch)
 	}
 	consumer := []string{"consumer.example"}
 	cfg = NewReengagementConfigForTest(&ReengagementConfig{Outbound: ReengagementOutboundConfig{
 		Team:            ReengagementOutboundCampaignConfig{StopLine: 0.002, DailyBatch: 50},
-		Relaunch:        ReengagementOutboundCampaignConfig{StopLine: 0.004, ReplyComplaintLine: 0.0001, BandMonths: []int{6, 0, 3, 18}, WaiveCooldown: true},
+		Relaunch:        ReengagementOutboundCampaignConfig{StopLine: 0.004, ReplyComplaintLine: 0.0001, BandMonths: []int{6, 0, 3, 18}, WaiveCooldown: true, LegacyReaders: true},
 		ConsumerDomains: &consumer,
 		GmailDailyLimit: 100,
 		TokenDays:       60,
@@ -31,7 +31,7 @@ func TestOutboundSettingsLayTheConfig(t *testing.T) {
 	if s.Team.StopLine != 0.002 || s.Team.ReplyComplaintLine != 0.001 || s.Team.DailyBatch != 50 || s.Team.MinHoldoutPercent != 10 {
 		t.Errorf("team: %+v", s.Team)
 	}
-	if s.Relaunch.StopLine != 0.004 || s.Relaunch.ReplyComplaintLine != 0.0001 || !slices.Equal(s.Relaunch.BandMonths, []int{6, 18}) || !s.Relaunch.WaiveCooldown {
+	if s.Relaunch.StopLine != 0.004 || s.Relaunch.ReplyComplaintLine != 0.0001 || !slices.Equal(s.Relaunch.BandMonths, []int{6, 18}) || !s.Relaunch.WaiveCooldown || !s.Relaunch.LegacyReaders || s.Team.LegacyReaders {
 		t.Errorf("relaunch: %+v", s.Relaunch)
 	}
 	if !slices.Equal(s.ConsumerDomains, consumer) || s.GmailDailyLimit != 100 || s.TokenTtl != 60*24*time.Hour || len(s.GmailDomains) == 0 {
