@@ -11,12 +11,12 @@ import (
 // name "Pro (Founder)". New Pro gets 20.
 //
 // Two migrations in db_migrations.go: the table, then the cutoff that fills
-// it. The cutoff is NetworkFounderCutoffTime, 2026-12-03 00:00 UTC (owner,
-// 2026-11-25 "Dec 1 cutoff", moved on 2026-11-29: "Move cutoff to 12-03"):
-// the migration reads the renewals as of that time whenever it runs, and
-// refuses to run before it (networkFounderCutoffGuardSqlTemplate). It is the
-// only writer of new rows. Afterwards the model moves a row between its
-// states and never adds one:
+// it. The cutoff is NetworkFounderCutoffTime, 2026-12-06 00:00 UTC (owner,
+// 2026-11-25 "Dec 1 cutoff", moved on 2026-11-29, "Move cutoff to 12-03", and
+// on 2026-12-03, "Move the cutoff to 12-06"): the migration reads the renewals
+// as of that time whenever it runs, and refuses to run before it
+// (networkFounderCutoffGuardSqlTemplate). It is the only writer of new rows.
+// Afterwards the model moves a row between its states and never adds one:
 //   - active: a Founder (basis paid). It paid for Pro inside the 30 days
 //     before the cutoff: a paid period covers the cutoff, or ended in those 30
 //     days, its lapse clock running from there ("Back within 30 days", which
@@ -69,19 +69,19 @@ import (
 // first pays between the cutoff and the migration's run is new Pro, and the
 // run time decides nothing.
 
-// NetworkFounderCutoffTime is the Pro (Founder) cutoff, 2026-12-03 00:00 UTC:
-// the moment the new hosted proxy limits go live (owner, 2026-11-29: "Move
-// cutoff to 12-03", from 12-01, keeping the Founder email's four days'
-// notice). The cutoff migration reads the renewals as of this time and
-// writes it into every row's cutoff_time.
+// NetworkFounderCutoffTime is the Pro (Founder) cutoff, 2026-12-06 00:00 UTC:
+// the new hosted proxy limits go live with the first release after it (owner,
+// 2026-12-03: "Move the cutoff to 12-06", from 12-03, which the Founder emails
+// of 2026-11-29 name, and from 12-01 before that). The cutoff migration reads
+// the renewals as of this time and writes it into every row's cutoff_time.
 func NetworkFounderCutoffTime() time.Time {
 	return networkFounderCutoffTime
 }
 
-var networkFounderCutoffTime = time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+var networkFounderCutoffTime = time.Date(2026, time.December, 6, 0, 0, 0, 0, time.UTC)
 
 // The cutoff as a SQL timestamp literal, to the microsecond, without the
-// fraction when it has none: timestamp '2026-12-03 00:00:00'.
+// fraction when it has none: timestamp '2026-12-06 00:00:00'.
 func networkFounderTimestampSql(t time.Time) string {
 	return "timestamp '" + t.UTC().Format("2006-01-02 15:04:05.999999") + "'"
 }

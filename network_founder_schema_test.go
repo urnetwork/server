@@ -17,8 +17,8 @@ func TestNetworkFounderMigrationsAreAppendedInOrder(t *testing.T) {
 	if schemaVersion < 1 || cutoffVersion != schemaVersion+1 || len(migrations) < cutoffVersion {
 		t.Fatalf("Pro (Founder) migrations at %d and %d of %d", schemaVersion, cutoffVersion, len(migrations))
 	}
-	if PriceTierEvidenceSchemaMigrationVersion() >= schemaVersion {
-		t.Fatalf("Pro (Founder) table %d is not after the price tier evidence %d", schemaVersion, PriceTierEvidenceSchemaMigrationVersion())
+	if AccountFeedbackEmailReasonSchemaVersion() >= schemaVersion {
+		t.Fatalf("Pro (Founder) table %d is not after the feedback's email answer %d", schemaVersion, AccountFeedbackEmailReasonSchemaVersion())
 	}
 }
 
@@ -46,14 +46,14 @@ func TestNetworkFounderSchemaIsAdditive(t *testing.T) {
 	}
 }
 
-// The cutoff migration fills the table as of 2026-12-03 00:00 UTC (owner,
-// 2026-11-29: "Move cutoff to 12-03"), whenever it runs: the fill reads no
+// The cutoff migration fills the table as of 2026-12-06 00:00 UTC (owner,
+// 2026-12-03: "Move the cutoff to 12-06"), whenever it runs: the fill reads no
 // clock. Its one clock is the guard's, first, which refuses to run before that
 // time on a database that holds supporter renewals, so an early run writes
 // nothing.
-func TestNetworkFounderCutoffSqlPinsDecember3(t *testing.T) {
+func TestNetworkFounderCutoffSqlPinsDecember6(t *testing.T) {
 	sql := NetworkFounderCutoffSql
-	cutoff := `timestamp '2026-12-03 00:00:00'`
+	cutoff := `timestamp '2026-12-06 00:00:00'`
 	for _, marker := range []string{
 		`SELECT ` + cutoff + ` AS cutoff_time`,
 		`IF now() AT TIME ZONE 'utc' < ` + cutoff + ` AND EXISTS (`,
@@ -78,19 +78,19 @@ func TestNetworkFounderCutoffSqlPinsDecember3(t *testing.T) {
 	}
 }
 
-// The cutoff the migration is built from is 2026-12-03 00:00 UTC, and the
+// The cutoff the migration is built from is 2026-12-06 00:00 UTC, and the
 // migration's SQL is exactly the guard and the fill at it: the same SQL the
 // database tests run at their own cutoffs, but for the literal.
-func TestNetworkFounderCutoffTimeIsDecember3(t *testing.T) {
+func TestNetworkFounderCutoffTimeIsDecember6(t *testing.T) {
 	cutoffTime := NetworkFounderCutoffTime()
-	if cutoffTime.Format(time.RFC3339Nano) != "2026-12-03T00:00:00Z" || cutoffTime.Location() != time.UTC {
-		t.Fatalf("the Pro (Founder) cutoff is %s, want 2026-12-03T00:00:00Z", cutoffTime.Format(time.RFC3339Nano))
+	if cutoffTime.Format(time.RFC3339Nano) != "2026-12-06T00:00:00Z" || cutoffTime.Location() != time.UTC {
+		t.Fatalf("the Pro (Founder) cutoff is %s, want 2026-12-06T00:00:00Z", cutoffTime.Format(time.RFC3339Nano))
 	}
 	if NetworkFounderCutoffSql != networkFounderCutoffSqlAt(cutoffTime) {
 		t.Error("the Pro (Founder) cutoff migration is not the guard and the fill at NetworkFounderCutoffTime")
 	}
-	if NetworkFounderCutoffSql != Testing_NetworkFounderCutoffSqlAt(time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)) {
-		t.Error("the database tests' cutoff SQL at 2026-12-03 00:00 UTC is not the migration's")
+	if NetworkFounderCutoffSql != Testing_NetworkFounderCutoffSqlAt(time.Date(2026, time.December, 6, 0, 0, 0, 0, time.UTC)) {
+		t.Error("the database tests' cutoff SQL at 2026-12-06 00:00 UTC is not the migration's")
 	}
 	fill := Testing_NetworkFounderCutoffFillSqlAt(cutoffTime)
 	if !strings.HasSuffix(NetworkFounderCutoffSql, fill) || strings.Contains(fill, "RAISE EXCEPTION") || strings.Contains(fill, "now()") {
@@ -112,7 +112,7 @@ func TestNetworkFounderCutoffTimeIsDecember3(t *testing.T) {
 func TestNetworkFounderCutoffWritesOnceAndOnlyFounders(t *testing.T) {
 	sql := NetworkFounderCutoffSql
 	for _, marker := range []string{
-		`SELECT timestamp '2026-12-03 00:00:00' AS cutoff_time`,
+		`SELECT timestamp '2026-12-06 00:00:00' AS cutoff_time`,
 		`INSERT INTO network_founder (`,
 		`WHERE NOT EXISTS (SELECT 1 FROM network_founder)`,
 		`ON CONFLICT (network_id) DO NOTHING`,

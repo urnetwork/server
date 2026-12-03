@@ -12030,7 +12030,7 @@ var migrations = []any{
 	// owner, 2026-11-24): the table, created only when absent, which no
 	// running release reads or writes; then the cutoff, which fills it once
 	// with the networks paying for Pro and those in a free trial at
-	// NetworkFounderCutoffTime, 2026-12-03 00:00 UTC (owner, 2026-11-29). The
+	// NetworkFounderCutoffTime, 2026-12-06 00:00 UTC (owner, 2026-12-03). The
 	// fill reads the renewals as of that time whenever it runs, and its guard
 	// fails the migration before that time on a database with Pro customers,
 	// so apply it after the cutoff, then deploy the api and taskworker that
