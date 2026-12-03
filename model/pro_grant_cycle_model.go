@@ -472,7 +472,8 @@ func grantProCycleInTx(tx server.PgTx, ctx context.Context, networkId server.Id,
 		return false
 	}
 	if !isReadCommittedInTx(tx, ctx) {
-		// the App Store offer-code binding credits at RepeatableRead
+		// the App Store offer-code binding credits at RepeatableRead, and
+		// grants the cycle in a tx of its own once that commits
 		glog.Infof("[sub]the cycle grant for %s needs a ReadCommitted tx; leaving it to the sweep\n", networkId)
 		return false
 	}
