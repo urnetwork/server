@@ -27,7 +27,11 @@ package api
 // authenticates it: a refusal answers 403 at once, and a credential the gate
 // passes is still authenticated by the handler, so a forged claim gains
 // nothing. Only a member credential's role is read from Postgres, mirrored from
-// the config repo (model.MemberRole).
+// the config repo (model.MemberRole), and, where the binary links MG6, whether
+// a token naming no member names a team: one minted before its network
+// converted into a team in place is the first Owner's membership's, its
+// member_id the token's user (owner decision 854), and the gate reads that
+// role, as the handler's state check takes the token.
 
 import (
 	"net/http"
