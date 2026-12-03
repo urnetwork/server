@@ -132,8 +132,9 @@ func SidecarMgC1Linked() bool {
 }
 
 // Whether this binary links MG-C2, §14.4's providers (M12): PROV's compute_provider and compute_provider_price,
-// GAMMA's compute_provider_ledger, compute_gamma_deposit and compute_gamma_op, and SRCH's compute_search_outcome_hour
-// and compute_search_flag. The compute block's readiness requires it.
+// INFER's compute_catalog_version, GAMMA's compute_provider_ledger, compute_gamma_op and compute_payout (no deposit
+// table since QD-1636), and SRCH's compute_search_outcome_hour and compute_search_flag. The compute block's readiness
+// requires it.
 func SidecarMgC2Linked() bool {
 	return sidecarMgC2Linked()
 }

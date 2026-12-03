@@ -782,6 +782,55 @@ tables:
       exposure_time: compute-7
       published_time: compute-7
       version: compute-7
+  # DESIGN-COMPUTE §14.4's MG-C2, GAMMA's part (GAMMA-M12-01; CONTRACTS C-49), registered from sidecar/model's
+  # compute_gamma_schema.go: compute-7's provider balances and reconciliation's reviews, gamma's top-up steps, and the
+  # recorded payment, as the owner's QD-1636 to QD-1638 leave the treasury
+  compute_provider_ledger:
+    group: MG-C2
+    columns:
+      amount_nano_usd: compute-7
+      day: compute-7
+      entry_id: compute-7
+      entry_time: compute-7
+      kind: compute-7
+      note: compute-7
+      provider: compute-7
+      review_reference: compute-7
+      reviewed_time: compute-7
+  compute_gamma_op:
+    group: MG-C2
+    columns:
+      amount_nano_usd: compute-7
+      block_number: compute-7
+      coldkey: compute-7
+      extrinsic_hash: compute-7
+      gamma_units: compute-7
+      hotkey: compute-7
+      kind: compute-7
+      netuid: compute-7
+      op_id: compute-7
+      op_time: compute-7
+      payment_id: compute-7
+      price_nano_usd: compute-7
+      provider: compute-7
+      service: compute-7
+      tao_rao: compute-7
+      venue: compute-7
+      venue_ref: compute-7
+  compute_payout:
+    group: MG-C2
+    columns:
+      amount_nano_usd: compute-7
+      credited_nano_usd: compute-7
+      credited_time: compute-7
+      method: compute-7
+      paid_time: compute-7
+      payment_id: compute-7
+      provider: compute-7
+      reason: compute-7
+      record_time: compute-7
+      recorded_by: compute-7
+      reference: compute-7
   # DESIGN-COMPUTE §14.4's MG-C2, SRCH's part (SRCH-M13-08), registered from sidecar/model's compute_search.go: the
   # sanctions records under compute-10, the review's time and reference by the owner's answer QD-1374
   # (compute-plan-search-suspension-clear), and the hourly outcome counts across all networks under compute-11
