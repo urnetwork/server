@@ -29,6 +29,8 @@ type contractLegacyExportKeepRule struct {
 	name string
 	sql  string
 	args []any
+	// what it keeps is let go by the clock alone, hours or days later
+	lapses bool
 }
 
 func contractLegacyExportLeafSql(table string) string {
@@ -105,8 +107,10 @@ func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule
 		},
 		{
 			// an unpaid sweep in an operator block whose points can still be
-			// awarded: the sweep time index, by window
-			name: "block_points",
+			// awarded: the sweep time index, by window. A block's award or its
+			// expiry lets every one of it go
+			name:   "block_points",
+			lapses: true,
 			sql: names.Replace(`
 				SELECT DISTINCT sweep.contract_id, 'block_points' AS reason
 				FROM unnest($1::timestamp[], $2::timestamp[]) AS pending (window_start, window_end)
@@ -147,18 +151,18 @@ func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule
 	return rules
 }
 
-// Read plans of the keep rules: each through its index.
-var contractLegacyExportKeepPlanSql = []string{
-	`SET LOCAL enable_seqscan = off`,
-	`SET LOCAL enable_hashjoin = off`,
-	`SET LOCAL enable_mergejoin = off`,
-	`SET LOCAL max_parallel_workers_per_gather = 0`,
+// Read plans of the keep rules: each through its index. One round trip.
+const contractLegacyExportKeepPlanSql = `SET LOCAL enable_seqscan = off; SET LOCAL enable_hashjoin = off; SET LOCAL enable_mergejoin = off; SET LOCAL max_parallel_workers_per_gather = 0`
+
+func setContractLegacyExportKeepPlan(ctx context.Context, tx PgTx) {
+	RaisePgResult(tx.Exec(ctx, contractLegacyExportKeepPlanSql))
 }
 
 // The contracts each rule keeps now, with the first rule that does. More than
 // the bound is refused: the keep set is copied, and compared under the swap's
-// locks.
-func (self *contractLegacyExportPlan) selectKeep(ctx context.Context) (contracts []contractLegacyExportKeptContract, err error) {
+// locks. Without lapsing the rules whose contracts are let go by the clock are
+// only counted: before the capture they name what may be free by the keep step.
+func (self *contractLegacyExportPlan) selectKeep(ctx context.Context, lapsing bool) (contracts []contractLegacyExportKeptContract, err error) {
 	const step = "keep"
 	settings := self.settings
 	seen := map[Id]bool{}
@@ -180,12 +184,18 @@ func (self *contractLegacyExportPlan) selectKeep(ctx context.Context) (contracts
 	for _, rule := range self.keepRules() {
 		var kept []contractLegacyExportKeptContract
 		if err = settings.tx(ctx, func(tx PgTx) {
-			for _, setting := range contractLegacyExportKeepPlanSql {
-				RaisePgResult(tx.Exec(ctx, setting))
-			}
+			setContractLegacyExportKeepPlan(ctx, tx)
 			kept = queryContractLegacyExportKept(ctx, tx, fmt.Sprintf("SELECT kept.contract_id, kept.reason FROM (%s) AS kept LIMIT %d", rule.sql, settings.MaxKeepContracts+1), rule.args...)
 		}); err != nil {
 			return nil, fmt.Errorf("the rule %s: %w", rule.name, err)
+		}
+		if rule.lapses && !lapsing {
+			count := fmt.Sprint(len(kept))
+			if settings.MaxKeepContracts < int64(len(kept)) {
+				count = fmt.Sprintf("more than %d", settings.MaxKeepContracts)
+			}
+			settings.logf("the rule %s names %s contracts now; the keep step keeps those it names then, and refuses past %d", rule.name, count, settings.MaxKeepContracts)
+			continue
 		}
 		if err = add(rule.name, kept); err != nil {
 			return nil, err
@@ -287,8 +297,8 @@ func addContractLegacyExportKeep(ctx context.Context, tx PgTx, contracts []contr
 		ON CONFLICT (contract_id) DO NOTHING`, ids, reasons))
 }
 
-// A kept leaf: the legacy leaf's columns, checks, indexes, storage and TRUNCATE
-// guards, without its rows.
+// A kept leaf: the legacy leaf's columns, checks, indexes, storage, statistics
+// objects and TRUNCATE guards, without its rows.
 func (self *contractLegacyExportPlan) keepTableSql(table *ContractLegacyExportTable) []string {
 	name := contractLegacyExportTableName(contractLegacyExportSchema, table.Leaf)
 	statements := []string{fmt.Sprintf(
@@ -306,6 +316,17 @@ func (self *contractLegacyExportPlan) keepTableSql(table *ContractLegacyExportTa
 	for _, column := range table.Columns {
 		if 0 <= column.Statistics {
 			statements = append(statements, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET STATISTICS %d", name, quoteIdentifier(column.Name), column.Statistics))
+		}
+	}
+	for _, object := range table.StatisticsObjects {
+		// beside the leaf in the work schema, under its own name: the detached
+		// leaf's holds the name in the public schema until it is dropped
+		// (finishStatisticsSql)
+		if definition, ok := object.onTable(table.Leaf, contractLegacyExportSchema, table.Leaf); ok {
+			statements = append(statements, definition)
+			if 0 <= object.Target {
+				statements = append(statements, fmt.Sprintf("ALTER STATISTICS %s SET STATISTICS %d", contractLegacyExportTableName(contractLegacyExportSchema, object.Name), object.Target))
+			}
 		}
 	}
 	for _, guard := range table.truncateGuards() {
@@ -449,7 +470,7 @@ func (self *contractLegacyExportPlan) keep(ctx context.Context) error {
 func (self *contractLegacyExportPlan) buildKeep(ctx context.Context, at string) error {
 	const step = "keep"
 	settings := self.settings
-	contracts, err := self.selectKeep(ctx)
+	contracts, err := self.selectKeep(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -464,9 +485,7 @@ func (self *contractLegacyExportPlan) buildKeep(ctx context.Context, at string) 
 	for _, leaf := range self.leaves {
 		if err := settings.tx(ctx, func(tx PgTx) {
 			requireContractLegacyExportRun(ctx, tx, step, at)
-			for _, setting := range contractLegacyExportKeepPlanSql {
-				RaisePgResult(tx.Exec(ctx, setting))
-			}
+			setContractLegacyExportKeepPlan(ctx, tx)
 			RaisePgResult(tx.Exec(ctx, self.keepRemoveSql(leaf)))
 			settings.beforeCommit(ctx, tx, "removed")
 		}); err != nil {
@@ -558,6 +577,7 @@ func (self *contractLegacyExportPlan) keepTable(ctx context.Context, table *Cont
 	}
 	return settings.tx(ctx, func(tx PgTx) {
 		requireContractLegacyExportRun(ctx, tx, step, at)
+		setContractLegacyExportKeepPlan(ctx, tx)
 		source, copied := self.compareKept(ctx, tx, table)
 		if source != copied {
 			panic(fmt.Errorf("the kept rows of %s changed while they were copied (%s, then %s); run keep again", table.Leaf, copied, source))
@@ -585,9 +605,6 @@ func queryContractLegacyExportSet(ctx context.Context, conn PgQuerier, sql strin
 // The kept contracts' rows in the legacy leaf and in its kept leaf, as one
 // snapshot each.
 func (self *contractLegacyExportPlan) compareKept(ctx context.Context, tx PgTx, table *ContractLegacyExportTable) (source contractLegacyExportSet, copied contractLegacyExportSet) {
-	for _, setting := range contractLegacyExportKeepPlanSql {
-		RaisePgResult(tx.Exec(ctx, setting))
-	}
 	source = queryContractLegacyExportSet(ctx, tx, contractLegacyExportKeptRowsSql(contractLegacyExportLeafSql(table.Table)))
 	copied = queryContractLegacyExportSet(ctx, tx, contractLegacyExportAllRowsSql(contractLegacyExportTableName(contractLegacyExportSchema, table.Leaf)))
 	return
@@ -613,9 +630,6 @@ func (self *contractLegacyExportPlan) keepSql() (statements []string) {
 // Contracts a rule keeps now that are not in the keep set, at most one a rule:
 // what the swap refuses on. The same rules, under the caller's locks.
 func (self *contractLegacyExportPlan) missingKeep(ctx context.Context, tx PgTx) (missing []string) {
-	for _, setting := range contractLegacyExportKeepPlanSql {
-		RaisePgResult(tx.Exec(ctx, setting))
-	}
 	for _, rule := range self.keepRules() {
 		kept := queryContractLegacyExportKept(ctx, tx, fmt.Sprintf(
 			`SELECT kept.contract_id, kept.reason FROM (%s) AS kept WHERE NOT EXISTS (SELECT 1 FROM contract_legacy_export.keep_contract AS known WHERE known.contract_id = kept.contract_id) LIMIT 1`,

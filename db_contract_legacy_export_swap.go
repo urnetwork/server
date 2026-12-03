@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // What the caller's locks found changed since the copies: caught up and tried
@@ -87,6 +89,29 @@ func contractLegacyExportReplaceSql(parent string, name string, bound string, fr
 	}
 }
 
+// Freezes a detached leaf: any write to it is refused, by whoever.
+func contractLegacyExportFreezeSql(name string) []string {
+	detached := contractLegacyExportTableName(contractLegacyExportOldSchema, name)
+	return []string{
+		fmt.Sprintf("CREATE TRIGGER %s BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %s FOR EACH STATEMENT EXECUTE FUNCTION contract_legacy_export.frozen()", contractLegacyExportFrozenTrigger, detached),
+		fmt.Sprintf("ALTER TABLE %s ENABLE ALWAYS TRIGGER %s", detached, contractLegacyExportFrozenTrigger),
+	}
+}
+
+func (self *contractLegacyExportPlan) thawSql() (statements []string) {
+	names := []string{}
+	for _, table := range ContractPartitionTables {
+		names = append(names, ContractLegacyPartitionName(table))
+	}
+	for _, leaf := range self.leaves {
+		names = append(names, leaf.Leaf)
+	}
+	for _, name := range names {
+		statements = append(statements, fmt.Sprintf("DROP TRIGGER %s ON %s", contractLegacyExportFrozenTrigger, contractLegacyExportTableName(contractLegacyExportOldSchema, name)))
+	}
+	return
+}
+
 func (self *contractLegacyExportPlan) legacyBoundSql() string {
 	return fmt.Sprintf("FOR VALUES FROM (MINVALUE) TO (%s)", contractIdLiteral(self.inputs.cutover))
 }
@@ -111,10 +136,12 @@ func (self *contractLegacyExportPlan) swapSql() (statements []string) {
 	slices.Reverse(tables)
 	for _, table := range tables {
 		statements = append(statements, contractLegacyExportReplaceSql(table, ContractLegacyPartitionName(table), self.legacyBoundSql(), contractLegacyExportSchema, contractLegacyExportOldSchema)...)
+		statements = append(statements, contractLegacyExportFreezeSql(ContractLegacyPartitionName(table))...)
 	}
 	for _, leaf := range self.leaves {
 		public := "public." + quoteIdentifier(leaf.Leaf)
 		statements = append(statements, contractLegacyExportReplaceSql("st_provider_usage_archive", leaf.Leaf, self.weekBoundSql(leaf), contractLegacyExportSchema, contractLegacyExportOldSchema)...)
+		statements = append(statements, contractLegacyExportFreezeSql(leaf.Leaf)...)
 		for _, guard := range self.weekGuards(leaf) {
 			if definition, ok := guard.onTable(leaf.Leaf, "public", leaf.Leaf); ok {
 				statements = append(statements, definition)
@@ -172,6 +199,7 @@ func (self *contractLegacyExportPlan) lockedProblems(ctx context.Context, tx PgT
 	if 0 < logged {
 		changed("rows were archived into the captured weeks")
 	}
+	setContractLegacyExportKeepPlan(ctx, tx)
 	for _, missing := range self.missingKeep(ctx, tx) {
 		changed("%s", missing)
 	}
@@ -281,6 +309,9 @@ func CheckContractLegacyExport(ctx context.Context, settings *ContractLegacyExpo
 	if run == nil {
 		return contractLegacyExportRefused(step, "nothing is prepared")
 	}
+	if settings.Policy == nil {
+		return contractLegacyExportRefused(step, "the reaper's payment and block rules were not read")
+	}
 	return contractLegacyExportLocked(ctx, step, func() error {
 		return plan.check(ctx)
 	})
@@ -289,12 +320,13 @@ func CheckContractLegacyExport(ctx context.Context, settings *ContractLegacyExpo
 func (self *contractLegacyExportPlan) check(ctx context.Context) error {
 	const step = "check"
 	settings := self.settings
+	at := ""
 	if err := settings.tx(ctx, func(tx PgTx) {
-		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportKept, contractLegacyExportChecked)
+		at = requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportKept, contractLegacyExportChecked).Step
 	}); err != nil {
 		return err
 	}
-	if _, err := self.applyLog(ctx, nil); err != nil {
+	if err := self.catchUp(ctx, step, at); err != nil {
 		return err
 	}
 	var problems []string
@@ -342,6 +374,32 @@ func (self *contractLegacyExportPlan) check(ctx context.Context) error {
 	}
 	settings.committed("checked", 0)
 	settings.logf("checked: the swap's checks take %s", duration.Round(time.Millisecond))
+	return nil
+}
+
+// The times check builds the kept leaves again before it refuses.
+const contractLegacyExportCatchUps = 3
+
+// Applies the log, and builds the kept leaves again for what changed since the
+// keep step: a kept contract that was written or reaped, or one that is to be
+// kept since. What still changes is refused.
+func (self *contractLegacyExportPlan) catchUp(ctx context.Context, step string, at string) error {
+	for range contractLegacyExportCatchUps {
+		if _, err := self.applyLog(ctx, nil); err != nil {
+			return err
+		}
+		_, changes, err := self.rehearseLocked(ctx)
+		if err != nil {
+			return err
+		}
+		if len(changes) == 0 {
+			return nil
+		}
+		self.settings.logf("%s: built again: %s", step, strings.Join(changes, "; "))
+		if err := self.buildKeep(ctx, at); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -522,12 +580,43 @@ func (self *contractLegacyExportPlan) cancelRoutineVacuums(ctx context.Context) 
 	})
 }
 
+// The median round trip of a statement on a maintenance session.
+func contractLegacyExportRoundTrip(ctx context.Context) (trip time.Duration, err error) {
+	trips := []time.Duration{}
+	err = contractLegacyExportRead(ctx, func(conn PgConn) {
+		for range 5 {
+			var one int
+			start := time.Now()
+			Raise(conn.QueryRow(ctx, `SELECT 1`).Scan(&one))
+			trips = append(trips, time.Since(start))
+		}
+	})
+	if err != nil {
+		return 0, err
+	}
+	slices.Sort(trips)
+	return trips[len(trips)/2], nil
+}
+
+// A statement or a transaction that its own bound ended.
+func contractLegacyExportOverran(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "25P04")
+}
+
 // Runs an exclusive step of the whole tree, attempt by attempt: prepare before
 // each, the snapshots and the transaction id ages, the admission, and then the
 // step's transaction. A busy or changed attempt is tried again.
 func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string, work string, old string, prepare func() error, run func(tx PgTx)) error {
 	settings := self.settings
 	scope := self.lockScope(work, old)
+	trip, err := contractLegacyExportRoundTrip(ctx)
+	if err != nil {
+		return err
+	}
+	if settings.MaxRoundTrip < trip {
+		return contractLegacyExportRefused(step, fmt.Sprintf("a round trip to the database takes %s, past %s: run it from the database's own network", trip.Round(10*time.Microsecond), settings.MaxRoundTrip))
+	}
 	var last error
 	for attempt := 1; attempt <= settings.SwapAttempts; attempt += 1 {
 		if 1 < attempt {
@@ -596,6 +685,8 @@ func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string
 			contractExecLockStatement(ctx, tx, self.lockSql(work, old))
 			lockedAt = time.Now()
 			lockWait = lockedAt.Sub(start)
+			// from here on, the whole transaction
+			RaisePgResult(tx.Exec(ctx, transactionTimeoutInTxSql(settings.SwapWorkTimeout)))
 			RaisePgResult(tx.Exec(ctx, contractStatementTimeoutSql(settings.SwapWorkTimeout)))
 			if settings.Hooks != nil && settings.Hooks.UnderLock != nil {
 				settings.Hooks.UnderLock(ctx, tx, step)
@@ -612,6 +703,9 @@ func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string
 		}
 		var changed *contractLegacyExportChangedError
 		if !contractPartitionLockBusy(last) && !errors.As(last, &changed) {
+			if !lockedAt.IsZero() && contractLegacyExportOverran(last) {
+				return fmt.Errorf("%s: its work ran past %s under its locks, and nothing changed: %w", step, settings.SwapWorkTimeout, last)
+			}
 			return last
 		}
 		settings.logf("%s attempt %d/%d: %v", step, attempt, settings.SwapAttempts, last)
@@ -719,9 +813,8 @@ func (self *contractLegacyExportPlan) swap(ctx context.Context) error {
 		if changes := self.lockedProblems(ctx, tx); 0 < len(changes) {
 			panic(&contractLegacyExportChangedError{changes: changes})
 		}
-		for _, statement := range self.swapSql() {
-			RaisePgResult(tx.Exec(ctx, statement))
-		}
+		// one round trip
+		RaisePgResult(tx.Exec(ctx, strings.Join(self.swapSql(), ";\n")))
 		setContractLegacyExportStep(ctx, tx, contractLegacyExportSwapped)
 	}); err != nil {
 		return err
@@ -821,6 +914,7 @@ func UndoContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 		statements := []string{}
 		if swapped {
 			statements = append(statements, plan.lockSql("", contractLegacyExportOldSchema))
+			statements = append(statements, plan.thawSql()...)
 			for i := range inputs.Tables {
 				remove, add := plan.carryBackSql(&inputs.Tables[i])
 				statements = append(statements, contractLegacyExportInline(remove, nil), contractLegacyExportInline(add, nil))
@@ -859,10 +953,9 @@ func (self *contractLegacyExportPlan) undoSwap(ctx context.Context) error {
 	var changed int64
 	if err := self.exclusive(ctx, step, "", contractLegacyExportOldSchema, func() error { return nil }, func(tx PgTx) {
 		requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportSwapped, contractLegacyExportVerified)
-		for _, setting := range contractLegacyExportKeepPlanSql {
-			RaisePgResult(tx.Exec(ctx, setting))
-		}
+		setContractLegacyExportKeepPlan(ctx, tx)
 		changed = 0
+		RaisePgResult(tx.Exec(ctx, strings.Join(self.thawSql(), ";\n")))
 		for i := range self.inputs.Tables {
 			remove, add := self.carryBackSql(&self.inputs.Tables[i])
 			changed += RaisePgResult(tx.Exec(ctx, remove)).RowsAffected()
@@ -882,9 +975,7 @@ func (self *contractLegacyExportPlan) undoSwap(ctx context.Context) error {
 		// the detached leaf's own log trigger logs the carried rows again; both
 		// copies are in place, so neither entry says anything more
 		RaisePgResult(tx.Exec(ctx, `DELETE FROM contract_legacy_export.archive_log`))
-		for _, statement := range self.undoSql() {
-			RaisePgResult(tx.Exec(ctx, statement))
-		}
+		RaisePgResult(tx.Exec(ctx, strings.Join(self.undoSql(), ";\n")))
 		RaisePgResult(tx.Exec(ctx, `DELETE FROM contract_legacy_export.tally`))
 		RaisePgResult(tx.Exec(ctx, `DELETE FROM contract_legacy_export.verified`))
 		// the kept leaves may be behind the legacy from here on

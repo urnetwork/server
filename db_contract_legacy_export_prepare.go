@@ -153,6 +153,12 @@ const contractLegacyExportStateSql = `
 		RETURN NULL;
 	END
 	$archive_logged$;
+	CREATE FUNCTION contract_legacy_export.frozen() RETURNS trigger
+	LANGUAGE plpgsql AS $frozen$
+	BEGIN
+		RAISE EXCEPTION '%.% is detached: it is read until it is dropped or attached again', TG_TABLE_SCHEMA, TG_TABLE_NAME;
+	END
+	$frozen$;
 `
 
 // The state's statements, one transaction: the schemas, the state tables, the
@@ -332,16 +338,23 @@ func (self *ContractLegacyExportSettings) exclusiveStep(ctx context.Context, req
 	}, self.LockAttempts, self.LockRetryWait, self.logf)
 }
 
-// The bytes the capture still writes: the legacy's credit-bearing rows of the
-// captured weeks, and the rows their leaves already hold.
-func (self *contractLegacyExportPlan) stageBytes() int64 {
-	rows := int64(0)
+// The rows the capture takes from the legacy, and from the weeks' leaves, by the
+// statistics; and the bytes they take in the staged leaves. A leaf's rows take
+// no less than the leaf does.
+func (self *contractLegacyExportPlan) stageSize() (captureRows int64, mergeRows int64, bytes int64) {
 	for _, leaf := range self.leaves {
 		lower, upper := self.captureRange(leaf)
-		rows += max(0, self.inputs.mintRows(ContractIdTime(lower), ContractIdTime(upper)))
-		rows += max(0, leaf.LiveRows)
+		rows := max(0, self.inputs.mintRows(ContractIdTime(lower), ContractIdTime(upper)))
+		captureRows += rows
+		mergeRows += max(0, leaf.LiveRows)
+		bytes += rows*self.settings.BytesPerRow + max(leaf.HeapBytes+leaf.IndexBytes, max(0, leaf.LiveRows)*self.settings.BytesPerRow)
 	}
-	return rows * self.settings.BytesPerRow
+	return
+}
+
+func (self *contractLegacyExportPlan) stageBytes() int64 {
+	_, _, bytes := self.stageSize()
+	return bytes
 }
 
 // Prepare: see the file comment of db_contract_legacy_export.go. Resumable:
@@ -360,6 +373,9 @@ func PrepareContractLegacyExport(ctx context.Context, settings *ContractLegacyEx
 		return contractLegacyExportRefused(step, "the reaper's payment and block rules were not read")
 	}
 	var problems []string
+	if problem := inputs.statisticsProblem(); problem != "" {
+		problems = append(problems, problem)
+	}
 	for _, leaf := range plan.leaves {
 		if settings.MaxOfficialBytes < leaf.HeapBytes && !slices.ContainsFunc(leaf.Checks, func(check ContractLegacyExportCheck) bool {
 			return check.Name == contractLegacyExportBound && check.Valid
@@ -435,7 +451,7 @@ func (self *contractLegacyExportPlan) prepare(ctx context.Context) error {
 	}
 	// the first keep selection: every contract it leaves out is terminal from
 	// here on, so the capture reads it whole
-	contracts, err := self.selectKeep(ctx)
+	contracts, err := self.selectKeep(ctx, false)
 	if err != nil {
 		return fmt.Errorf("the keep selection: %w", err)
 	}
@@ -580,6 +596,7 @@ func (self contractLegacyExportLiveStatement) due(ctx context.Context, conn PgQu
 var contractLegacyExportDropStateSql = []string{
 	"DROP TABLE IF EXISTS contract_legacy_export.tally, contract_legacy_export.verified, contract_legacy_export.keep_table, contract_legacy_export.keep_contract, contract_legacy_export.archive_log, contract_legacy_export.batch, contract_legacy_export.week",
 	"DROP FUNCTION IF EXISTS contract_legacy_export.archive_logged()",
+	"DROP FUNCTION IF EXISTS contract_legacy_export.frozen()",
 	"DROP TABLE IF EXISTS contract_legacy_export.run",
 	"DROP SCHEMA IF EXISTS " + contractLegacyExportSchema,
 	"DROP SCHEMA IF EXISTS " + contractLegacyExportOldSchema,

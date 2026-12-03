@@ -85,16 +85,25 @@ func (self *contractLegacyExportPlan) batchSql(source string, leaf *ContractLega
 	)
 }
 
-// Rows of the ids [$1, $2) that the week's leaf and the staged leaf both hold
-// and that differ.
+// Of the ids [$1, $2): the rows that the week's leaf and the staged leaf both
+// hold and that differ, and the archived rows whose contract is still live in
+// the legacy. Deleting a contract archives it in the same transaction, so one
+// snapshot never sees both of a contract unless something else archived it.
 func (self *contractLegacyExportPlan) differSql(leaf *ContractLegacyExportLeaf) string {
 	return fmt.Sprintf(`
-		SELECT count(*)
-		FROM ONLY public.%s AS archived
-		JOIN %s AS staged ON staged.contract_id = archived.contract_id
-		WHERE $1 <= archived.contract_id AND archived.contract_id < $2
-			AND (archived.outcome, archived.close_time, archived.provider_usage) IS DISTINCT FROM (staged.outcome, staged.close_time, staged.provider_usage)`,
-		quoteIdentifier(leaf.Leaf), self.stage(leaf))
+		SELECT (
+			SELECT count(*)
+			FROM ONLY public.%[1]s AS archived
+			JOIN %[2]s AS staged ON staged.contract_id = archived.contract_id
+			WHERE $1 <= archived.contract_id AND archived.contract_id < $2
+				AND (archived.outcome, archived.close_time, archived.provider_usage) IS DISTINCT FROM (staged.outcome, staged.close_time, staged.provider_usage)
+		), (
+			SELECT count(*)
+			FROM ONLY public.%[1]s AS archived
+			JOIN %[3]s AS live ON live.contract_id = archived.contract_id
+			WHERE $1 <= archived.contract_id AND archived.contract_id < $2 AND $1 <= live.contract_id AND live.contract_id < $2
+		)`,
+		quoteIdentifier(leaf.Leaf), self.stage(leaf), contractLegacyExportLeafSql("transfer_contract"))
 }
 
 // The end of a week's chain of source, or its range's start: where the next
@@ -160,7 +169,7 @@ func (self *contractLegacyExportPacer) pause(ctx context.Context) (string, error
 	if free := self.gates.FreeBytes - self.written*settings.BytesPerRow; free < settings.FloorBytes {
 		return fmt.Sprintf("the free space attested less what was written, %d GiB, is under the %d GiB floor", free/gibibyte, settings.FloorBytes/gibibyte), nil
 	}
-	if self.checked.IsZero() || 5*time.Second <= time.Since(self.checked) {
+	if self.checked.IsZero() || settings.ActivityInterval <= time.Since(self.checked) {
 		problems, err := settings.databaseProblems(ctx, self.relations, false)
 		if err != nil {
 			return "", err
@@ -208,14 +217,18 @@ func CaptureContractLegacyExport(ctx context.Context, settings *ContractLegacyEx
 		return contractLegacyExportRefused(step, "nothing is prepared")
 	}
 	return contractLegacyExportLocked(ctx, step, func() error {
+		var problems []string
 		remaining := int64(0)
 		if run.Step == contractLegacyExportPrepared {
 			var err error
 			if remaining, err = plan.remainingBytes(ctx); err != nil {
 				return err
 			}
+			if problem := plan.inputs.statisticsProblem(); problem != "" {
+				problems = append(problems, problem)
+			}
 		}
-		problems := settings.gateProblems(gates, false, remaining)
+		problems = append(problems, settings.gateProblems(gates, false, remaining)...)
 		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations(), false)
 		if err != nil {
 			return err
@@ -354,10 +367,13 @@ func (self *contractLegacyExportPlan) captureBatch(ctx context.Context, source s
 			if source == contractLegacyExportSourceLegacy {
 				panic(fmt.Errorf("%w: %d contracts of %s are staged already", errContractLegacyExportLiveAndArchived, batch.sourceRows-batch.stagedRows, leaf.Leaf))
 			}
-			var differ int64
-			Raise(tx.QueryRow(ctx, self.differSql(leaf), batch.lower, batch.upper).Scan(&differ))
+			var differ, live int64
+			Raise(tx.QueryRow(ctx, self.differSql(leaf), batch.lower, batch.upper).Scan(&differ, &live))
 			if 0 < differ {
 				panic(fmt.Errorf("%d archived rows of %s differ from their captured copies", differ, leaf.Leaf))
+			}
+			if 0 < live {
+				panic(fmt.Errorf("%w: %d contracts of %s", errContractLegacyExportLiveAndArchived, live, leaf.Leaf))
 			}
 		}
 		RaisePgResult(tx.Exec(ctx,
@@ -416,8 +432,9 @@ func (self *contractLegacyExportPlan) logSql(leaf *ContractLegacyExportLeaf) str
 				FROM archived
 				JOIN %[4]s AS earlier ON earlier.contract_id = archived.contract_id
 				WHERE (archived.outcome, archived.close_time, archived.provider_usage) IS DISTINCT FROM (earlier.outcome, earlier.close_time, earlier.provider_usage)
-			)`,
-		leaf.Leaf, contractLegacyExportLogRows, quoteIdentifier(leaf.Leaf), self.stage(leaf), contractLegacyExportArchiveDigestSql("staged"),
+			),
+			(SELECT count(*) FROM archived JOIN %[6]s AS live ON live.contract_id = archived.contract_id)`,
+		leaf.Leaf, contractLegacyExportLogRows, quoteIdentifier(leaf.Leaf), self.stage(leaf), contractLegacyExportArchiveDigestSql("staged"), contractLegacyExportLeafSql("transfer_contract"),
 	)
 }
 
@@ -437,19 +454,22 @@ func (self *contractLegacyExportPlan) applyLog(ctx context.Context, pacer *contr
 					return applied, &ContractLegacyExportPaused{Reason: reason}
 				}
 			}
-			var taken, archived, staged, weeks, differ int64
+			var taken, archived, staged, weeks, differ, live int64
 			start := time.Now()
 			if err = settings.tx(ctx, func(tx PgTx) {
 				requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportPrepared, contractLegacyExportCaptured, contractLegacyExportKept, contractLegacyExportChecked)
 				RaisePgResult(tx.Exec(ctx, `SET LOCAL enable_seqscan = off`))
 				RaisePgResult(tx.Exec(ctx, `SET LOCAL enable_hashjoin = off`))
 				RaisePgResult(tx.Exec(ctx, `SET LOCAL enable_mergejoin = off`))
-				Raise(tx.QueryRow(ctx, self.logSql(leaf)).Scan(&taken, &archived, &staged, &weeks, &differ))
+				Raise(tx.QueryRow(ctx, self.logSql(leaf)).Scan(&taken, &archived, &staged, &weeks, &differ, &live))
 				if taken != archived {
 					panic(fmt.Errorf("%d rows logged on %s name %d archived rows", taken, leaf.Leaf, archived))
 				}
 				if 0 < differ {
 					panic(fmt.Errorf("%d archived rows of %s differ from their captured copies", differ, leaf.Leaf))
+				}
+				if 0 < live {
+					panic(fmt.Errorf("%w: %d contracts of %s", errContractLegacyExportLiveAndArchived, live, leaf.Leaf))
 				}
 				if 0 < staged {
 					RaisePgResult(tx.Exec(ctx, contractLegacyExportCopiedSql))

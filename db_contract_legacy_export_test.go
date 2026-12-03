@@ -60,6 +60,15 @@ func newTestLegacyExport(t testing.TB, ctx context.Context) *testLegacyExport {
 	); err != nil {
 		t.Fatal(err)
 	}
+	// what an operator sets on a leaf itself: options, a column's statistics
+	// target, a statistics object, a check that is not valid (as Main's)
+	self.exec(`
+		ALTER TABLE transfer_contract_legacy SET (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 50000000);
+		ALTER TABLE contract_close_legacy SET (autovacuum_vacuum_cost_limit = 200);
+		ALTER TABLE transfer_contract_legacy ALTER COLUMN outcome SET STATISTICS 300;
+		CREATE STATISTICS public.legacy_export_test_predicate_l ON (CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) FROM public.transfer_contract_legacy;
+		ALTER STATISTICS public.legacy_export_test_predicate_l SET STATISTICS 250;
+		CREATE STATISTICS public.legacy_export_test_kinds_l (ndistinct, dependencies) ON contract_id, party FROM public.contract_close_legacy`)
 	self.settings = self.newSettings()
 	return self
 }
@@ -84,8 +93,10 @@ func (self *testLegacyExport) newSettings() *ContractLegacyExportSettings {
 	settings.MxidAgeMax = 2_000_000_000
 	settings.DbXidAgeMax = 2_000_000_000
 	settings.MaxTransactionAge = time.Hour
+	settings.ActivityInterval = 0
 	settings.SwapWorkTimeout = 5 * time.Second
-	settings.MaxLockedCheck = 390 * time.Millisecond
+	settings.MaxLockedCheck = 700 * time.Millisecond
+	settings.MaxRoundTrip = 5 * time.Second
 	settings.Logf = func(format string, args ...any) {
 		self.logs = append(self.logs, fmt.Sprintf(format, args...))
 	}
@@ -262,8 +273,15 @@ func (self *testLegacyExport) populate() *testLegacyExportWorld {
 		testReapContract(self.t, self.ctx, id)
 		world.daysReaped = append(world.daysReaped, id)
 	}
+	self.analyze()
 	self.snapshot(world)
 	return world
+}
+
+// The statistics the export's space check counts by.
+func (self *testLegacyExport) analyze() {
+	self.t.Helper()
+	self.exec(`ANALYZE transfer_contract_legacy`)
 }
 
 func (self *testLegacyExport) closedAt(minted time.Time, closed time.Time) Id {
@@ -441,6 +459,15 @@ func (self *testLegacyExport) shape() (lines []string) {
 				UNION ALL
 				SELECT format('constraint %s on %s: %s, valid %s', conname, conrelid::regclass, pg_get_constraintdef(pg_constraint.oid), convalidated)
 				FROM pg_constraint JOIN pg_class ON pg_class.oid = conrelid WHERE relnamespace = 'public'::regnamespace AND contype IN ('c', 'p') AND (relname LIKE '%\_legacy' OR relname LIKE 'st\_provider\_usage\_archive%')
+				UNION ALL
+				SELECT format('constraint %s on %s: not null', conname, conrelid::regclass)
+				FROM pg_constraint JOIN pg_class ON pg_class.oid = conrelid WHERE relnamespace = 'public'::regnamespace AND contype = 'n' AND (relname LIKE '%\_legacy' OR relname LIKE 'st\_provider\_usage\_archive%')
+				UNION ALL
+				SELECT format('statistics %s.%s on %s: %s, target %s', stxnamespace::regnamespace, stxname, stxrelid::regclass, pg_get_statisticsobjdef(pg_statistic_ext.oid), coalesce(stxstattarget, -1))
+				FROM pg_statistic_ext JOIN pg_class ON pg_class.oid = stxrelid WHERE relnamespace = 'public'::regnamespace AND relname LIKE '%\_legacy'
+				UNION ALL
+				SELECT format('column %s of %s: %s, storage %s, compression %s, default %s, generated %s, statistics %s', attname, attrelid::regclass, format_type(atttypid, atttypmod), attstorage, attcompression, coalesce((SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = attrelid AND adnum = attnum), ''), attgenerated, coalesce(attstattarget, -1))
+				FROM pg_attribute JOIN pg_class ON pg_class.oid = attrelid WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND 0 < attnum AND NOT attisdropped AND (relname LIKE '%\_legacy' OR relname LIKE 'st\_provider\_usage\_archive%')
 				UNION ALL
 				SELECT format('options of %s: %s', oid::regclass, coalesce(reloptions::text, ''))
 				FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND (relname LIKE '%\_legacy' OR relname LIKE 'st\_provider\_usage\_archive%')

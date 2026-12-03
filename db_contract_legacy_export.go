@@ -46,9 +46,9 @@
 //	         what was captured, and the swap's attaches rehearsed
 //	swap     one transaction: the six legacy leaves out, the kept ones in, the
 //	         weeks' leaves out, the staged ones in, after a last comparison
-//	         under the locks
-//	verify   after the swap, over the detached leaves nothing writes: every
-//	         row counted, every captured row's digest compared
+//	         under the locks; a trigger freezes the detached leaves
+//	verify   after the swap, over the detached, frozen leaves: every row
+//	         counted, every captured row's digest compared
 //	drop     one detached table, by name, with the owner's go and the verified
 //	         row count typed
 //	finish   the tool's triggers, checks and schemas removed, after the drops
@@ -56,13 +56,14 @@
 //
 // # What stays, and why nothing is lost
 //
-// The keep set (contractLegacyExportKeepSql) is selected before the first
-// capture and again before the swap. A contract outside the first selection was
-// terminal before the capture began, and a terminal contract's outcome, close
-// time and usage never change (the contract usage guard), so the capture reads
-// it whole. Anything that becomes due to be kept since is in the second
-// selection, which the swap repeats under its locks and refuses on any
-// difference. The kept rows are compared with their copies under those locks,
+// The keep set (keepRules) is selected before the first capture and again before
+// the swap. A contract outside the first selection was terminal before the
+// capture began, and a terminal contract's outcome, close time and usage never
+// change (the contract usage guard), so the capture reads it whole. Anything
+// that becomes due to be kept since is in the second selection, which the swap
+// repeats under its locks and refuses on any difference. The first selection
+// only counts what a rule keeps until a set time (an operator block's points):
+// it is terminal, and may be free by the second. The kept rows are compared with their copies under those locks,
 // so no write between the copy and the swap is lost.
 //
 // The swap writes no row. It waits until every snapshot that predates its last
@@ -74,8 +75,11 @@
 // short read committed transaction. Nothing queues behind a vacuum or a
 // transaction older than the admission's age (db_contract_partition_admission.go):
 // a step that would waits and tries again, or reports why. The swap's and the
-// undo's ACCESS EXCLUSIVE locks are the C1 swap's bounded blip: a wait of at
-// most SwapLockTimeout and SwapWorkTimeout of work.
+// undo's ACCESS EXCLUSIVE locks are a bounded blip as the C1 swap's: a wait of
+// at most SwapLockTimeout, and at most SwapWorkTimeout under the locks (a
+// transaction_timeout), together under PgLockTimeout, so no application
+// statement that queues behind them fails. They run from the database's own
+// network (MaxRoundTrip): their checks are statements of their own.
 //
 // The work relations live in two schemas of their own. The maintenance task's
 // REINDEX rotation and the registry see the public schema only, so neither
@@ -104,6 +108,9 @@ const (
 	contractLegacyExportLogTrigger = "contract_legacy_export_log"
 	// the checks that prove a bound to ATTACH without a scan
 	contractLegacyExportBound = "contract_legacy_export_bound"
+	// on each detached leaf: refuses every write, so what verify read is what a
+	// drop removes or an undo attaches
+	contractLegacyExportFrozenTrigger = "contract_legacy_export_frozen"
 )
 
 // Serializes the steps: a session lock, so a killed run releases it.
@@ -167,14 +174,17 @@ type ContractLegacyExportSettings struct {
 	LockSettings  ContractPartitionLockSettings
 	LockAttempts  int
 	LockRetryWait time.Duration
-	// The swap's and the undo's locks: the wait, the work under them, and the
-	// most that the checks under them may take when rehearsed outside.
+	// The swap's and the undo's locks: the wait for them, the most they are held
+	// (the whole of it, not each statement), and the most that the checks under
+	// them may take when rehearsed outside.
 	SwapLockTimeout time.Duration
 	SwapWorkTimeout time.Duration
 	MaxLockedCheck  time.Duration
 	SwapAttempts    int
 	SwapRetryWait   time.Duration
 	SnapshotWait    time.Duration
+	// The most a round trip to the database may take for the swap and its undo.
+	MaxRoundTrip time.Duration
 	// The swap waits for this long without a row archived into the captured
 	// weeks: whatever deletes contracts (the reaper, the prober retention) must
 	// rest, since the swap copies nothing under its locks.
@@ -196,6 +206,8 @@ type ContractLegacyExportSettings struct {
 	MxidAgeMax        int64
 	DbXidAgeMax       int64
 	MaxTransactionAge time.Duration
+	// how often the capture reads what else runs on the database
+	ActivityInterval time.Duration
 
 	// Stops a capture between batches; zero runs to the end.
 	MaxDuration time.Duration
@@ -259,15 +271,15 @@ func DefaultContractLegacyExportSettings() *ContractLegacyExportSettings {
 		LockAttempts:        contractStepAttempts,
 		LockRetryWait:       contractStepRetryInterval,
 
-		// the C1 swap's bounds; the checks under the locks are a fraction of a
-		// second (MaxLockedCheck), so a queued statement waits under
-		// PgLockTimeout
-		SwapLockTimeout:  contractSwapLockWait,
-		SwapWorkTimeout:  time.Second,
-		MaxLockedCheck:   400 * time.Millisecond,
-		SwapAttempts:     contractSwapAttempts,
+		// as the C1 swap's bounds, with room for the checks under the locks: the
+		// wait and the work together stay under PgLockTimeout
+		SwapLockTimeout:  1200 * time.Millisecond,
+		SwapWorkTimeout:  700 * time.Millisecond,
+		MaxLockedCheck:   350 * time.Millisecond,
+		SwapAttempts:     2 * contractSwapAttempts,
 		SwapRetryWait:    contractSwapRetryInterval,
 		SnapshotWait:     30 * time.Minute,
+		MaxRoundTrip:     2 * time.Millisecond,
 		QuietTime:        10 * time.Second,
 		DropWorkTimeout:  10 * time.Second,
 		MaxKeepDiffRows:  20_000,
@@ -284,6 +296,7 @@ func DefaultContractLegacyExportSettings() *ContractLegacyExportSettings {
 		MxidAgeMax:        200_000_000,
 		DbXidAgeMax:       1_000_000_000,
 		MaxTransactionAge: 10 * time.Minute,
+		ActivityInterval:  5 * time.Second,
 	}
 }
 
@@ -312,8 +325,9 @@ func (self *ContractLegacyExportSettings) Validate() error {
 	refuse(self.SnAmendedFromEpoch < 0, "the amended epoch %d is negative", self.SnAmendedFromEpoch)
 	refuse(self.StatementTimeout <= 0 || contractLegacyExportMaxStatementTimeout < self.StatementTimeout, "the statement bound %s is outside (0, %s]", self.StatementTimeout, contractLegacyExportMaxStatementTimeout)
 	refuse(self.LockTimeout <= 0 || time.Second < self.LockTimeout, "the lock wait %s is outside (0, 1s]", self.LockTimeout)
-	refuse(self.SwapLockTimeout <= 0 || 2*time.Second <= self.SwapLockTimeout+self.MaxLockedCheck, "the swap's lock wait %s with its checks %s reaches the application's 2 s bound", self.SwapLockTimeout, self.MaxLockedCheck)
-	refuse(self.SwapWorkTimeout <= 0 || 5*time.Second < self.SwapWorkTimeout, "the swap's work bound %s is outside (0, 5s]", self.SwapWorkTimeout)
+	refuse(self.SwapLockTimeout <= 0 || PgLockTimeout <= self.SwapLockTimeout+self.MaxLockedCheck, "the swap's lock wait %s with its checks %s reaches the application's %s bound", self.SwapLockTimeout, self.MaxLockedCheck, PgLockTimeout)
+	refuse(self.SwapWorkTimeout <= self.MaxLockedCheck || 5*time.Second < self.SwapWorkTimeout, "the swap's work bound %s is outside (%s, 5s]", self.SwapWorkTimeout, self.MaxLockedCheck)
+	refuse(self.MaxLockedCheck <= 0 || self.MaxRoundTrip <= 0, "the bounds of the checks under the locks (%s) and of a round trip (%s) must be positive", self.MaxLockedCheck, self.MaxRoundTrip)
 	refuse(self.MinBatchRows < 1 || self.BatchRows < self.MinBatchRows, "the batch sizes %d and %d are out of order", self.MinBatchRows, self.BatchRows)
 	refuse(!(0 < self.MaxRowsPerSecond), "the rate %g is not positive", self.MaxRowsPerSecond)
 	refuse(self.MinVerifyWindow <= 0 || self.VerifyWindow < self.MinVerifyWindow, "the verify windows %s and %s are out of order", self.MinVerifyWindow, self.VerifyWindow)

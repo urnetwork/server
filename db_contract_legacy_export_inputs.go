@@ -59,8 +59,19 @@ type ContractLegacyExportTable struct {
 	Policies       int64                         `json:"policies"`
 	Publications   int64                         `json:"publications"`
 	DefaultLeaf    bool                          `json:"default_leaf"`
-	Statistics     []string                      `json:"statistics_objects"`
 	Partitions     int64                         `json:"partitions"`
+	// extended statistics of the leaf
+	StatisticsObjects []ContractLegacyExportStatisticsObject `json:"statistics_objects"`
+	// what the export does not carry over to a replacement
+	Unusual []string `json:"unusual"`
+}
+
+type ContractLegacyExportStatisticsObject struct {
+	Schema     string `json:"schema"`
+	Name       string `json:"name"`
+	Definition string `json:"definition"`
+	// -1 for the default
+	Target int `json:"target"`
 }
 
 type ContractLegacyExportColumn struct {
@@ -124,6 +135,7 @@ type ContractLegacyExportLeaf struct {
 	Checks     []ContractLegacyExportCheck   `json:"checks"`
 	Triggers   []ContractLegacyExportTrigger `json:"triggers"`
 	Exports    int64                         `json:"exports"`
+	Unusual    []string                      `json:"unusual"`
 	week       time.Time
 	lower      Id
 	upper      Id
@@ -195,6 +207,28 @@ func contractLegacyExportTriggersSql(oid string) string {
 	return fmt.Sprintf(`(SELECT coalesce(json_agg(json_build_object('name', tgname, 'definition', pg_get_triggerdef(oid), 'cloned', tgparentid <> 0, 'truncate', (tgtype & 32) <> 0, 'row', (tgtype & 1) <> 0, 'enabled', tgenabled, 'function', tgfoid::regprocedure::text) ORDER BY tgname), '[]'::json) FROM pg_trigger WHERE tgrelid = %s AND NOT tgisinternal)`, oid)
 }
 
+// What a replacement of the relation leaf, a pg_class alias, would lack: the
+// export refuses each. parent is its parent's alias, more further rows.
+func contractLegacyExportUnusualSql(leaf string, parent string, more string) string {
+	return strings.NewReplacer("{leaf}", leaf, "{parent}", parent, "{more}", more).Replace(`(
+		SELECT coalesce(json_agg(unusual.what ORDER BY unusual.what), '[]'::json)
+		FROM (VALUES
+			(CASE WHEN {leaf}.relowner <> {parent}.relowner THEN 'another owner than its parent' END),
+			(CASE WHEN {leaf}.relacl IS NOT NULL THEN 'grants' END),
+			(CASE WHEN {leaf}.relreplident <> 'd' THEN 'a replica identity' END),
+			(CASE WHEN {leaf}.reltablespace <> 0 THEN 'a tablespace' END),
+			(CASE WHEN {leaf}.relam <> (SELECT oid FROM pg_am WHERE amname = 'heap') THEN 'an access method' END),
+			(CASE WHEN {leaf}.relrowsecurity OR {leaf}.relforcerowsecurity THEN 'row security' END),
+			(CASE WHEN EXISTS (SELECT 1 FROM pg_class AS toast WHERE toast.oid = {leaf}.reltoastrelid AND toast.reloptions IS NOT NULL) THEN 'TOAST options' END),
+			(CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = {leaf}.oid AND attacl IS NOT NULL) THEN 'column grants' END),
+			(CASE WHEN EXISTS (SELECT 1 FROM pg_attribute CROSS JOIN LATERAL unnest(attoptions) AS option (value) WHERE attrelid = {leaf}.oid AND option.value NOT LIKE 'pg\_%') THEN 'column options' END),
+			(CASE WHEN EXISTS (SELECT 1 FROM pg_index AS index JOIN pg_attribute AS key ON key.attrelid = index.indexrelid WHERE index.indrelid = {leaf}.oid AND 0 <= key.attstattarget) THEN 'statistics targets of index columns' END),
+			(CASE WHEN EXISTS (SELECT 1 FROM pg_index AS index JOIN pg_class AS index_class ON index_class.oid = index.indexrelid WHERE index.indrelid = {leaf}.oid AND (index_class.reltablespace <> 0 OR index.indisclustered OR index.indisreplident)) THEN 'an index with a tablespace, a clustering or a replica identity' END){more}
+		) AS unusual (what)
+		WHERE unusual.what IS NOT NULL
+	)`)
+}
+
 // The SN epochs, as the archive's floor counts them: recorded by the same rule
 // (providerUsageArchiveSnFloorSql; TestContractLegacyExportEpochsMatchTheArchiveFloor
 // holds the two together), each with its window's placed start. A deployment is
@@ -256,6 +290,10 @@ func ContractLegacyExportInputsSql() string {
 		"{archive_triggers}", contractLegacyExportTriggersSql("archive.oid"),
 		"{archive_indexes}", contractLegacyExportIndexesSql("archive.oid"),
 		"{default_checks}", contractLegacyExportChecksSql("default_leaf.oid"),
+		"{leaf_unusual}", contractLegacyExportUnusualSql("leaf", "parent", ""),
+		"{week_unusual}", contractLegacyExportUnusualSql("week", "archive", `,
+			(CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = week.oid AND 0 < attnum AND 0 <= attstattarget) THEN 'column statistics targets' END),
+			(CASE WHEN EXISTS (SELECT 1 FROM pg_statistic_ext WHERE stxrelid = week.oid) THEN 'statistics objects' END)`),
 		"{week_indexes}", contractLegacyExportIndexesSql("week.oid"),
 		"{week_checks}", contractLegacyExportChecksSql("week.oid"),
 		"{week_triggers}", contractLegacyExportTriggersSql("week.oid"),
@@ -294,7 +332,8 @@ func ContractLegacyExportInputsSql() string {
 				'policies', (SELECT count(*) FROM pg_policy WHERE polrelid IN (leaf.oid, parent.oid)),
 				'publications', (SELECT count(*) FROM pg_publication_rel WHERE prrelid IN (leaf.oid, parent.oid)) + (SELECT count(*) FROM pg_publication WHERE puballtables),
 				'default_leaf', coalesce((SELECT partdefid <> 0 FROM pg_partitioned_table WHERE partrelid = parent.oid), false),
-				'statistics_objects', (SELECT coalesce(json_agg(stxname ORDER BY stxname), '[]'::json) FROM pg_statistic_ext WHERE stxrelid = leaf.oid),
+				'statistics_objects', (SELECT coalesce(json_agg(json_build_object('schema', stxnamespace::regnamespace::text, 'name', stxname, 'definition', pg_get_statisticsobjdef(oid), 'target', coalesce(stxstattarget, -1)) ORDER BY stxname), '[]'::json) FROM pg_statistic_ext WHERE stxrelid = leaf.oid),
+				'unusual', {leaf_unusual},
 				'partitions', (SELECT count(*) FROM pg_inherits WHERE inhparent = parent.oid)
 			) ORDER BY contract.position)
 			FROM (VALUES {tables}) AS contract (name, position)
@@ -324,6 +363,7 @@ func ContractLegacyExportInputsSql() string {
 						'indexes', {week_indexes},
 						'checks', {week_checks},
 						'triggers', {week_triggers},
+						'unusual', {week_unusual},
 						'exports', (SELECT count(*) FROM st_provider_usage_archive_export WHERE leaf_name = week.relname)
 					) ORDER BY week.relname), '[]'::json)
 					FROM pg_inherits AS inheritance
@@ -484,6 +524,42 @@ func (self ContractLegacyExportTrigger) onTable(fromTable string, schema string,
 	return strings.Replace(self.Definition, from, " ON "+contractLegacyExportTableName(schema, table)+" ", 1), true
 }
 
+// A leaf's statistics object as one of the same name in schema, on its table.
+func (self ContractLegacyExportStatisticsObject) onTable(fromTable string, schema string, table string) (string, bool) {
+	body, named := strings.CutPrefix(self.Definition, fmt.Sprintf("CREATE STATISTICS %s.%s ", self.Schema, self.Name))
+	if !named || (self.Schema != "public" && self.Schema != contractLegacyExportSchema) {
+		return "", false
+	}
+	for _, from := range []string{" FROM " + fromTable, " FROM public." + fromTable} {
+		if columns, ok := strings.CutSuffix(body, from); ok {
+			return fmt.Sprintf("CREATE STATISTICS %s %s FROM %s", contractLegacyExportTableName(schema, self.Name), columns, contractLegacyExportTableName(schema, table)), true
+		}
+	}
+	return "", false
+}
+
+// Why a leaf's own triggers cannot be carried over: the row triggers of its
+// parent are cloned by an attach, its TRUNCATE guards and the export's log are
+// made again, and nothing else is.
+func contractLegacyExportTriggerProblems(leaf string, triggers []ContractLegacyExportTrigger) (problems []string) {
+	for _, trigger := range triggers {
+		if trigger.Name == contractLegacyExportLogTrigger {
+			continue
+		}
+		switch {
+		case !trigger.Cloned && !trigger.Truncate:
+			problems = append(problems, fmt.Sprintf("trigger %s on the leaf itself, which no attach carries over", trigger.Name))
+		case trigger.Enabled != "O":
+			problems = append(problems, fmt.Sprintf("trigger %s is not enabled as it was created", trigger.Name))
+		case trigger.Truncate && !trigger.Cloned:
+			if _, ok := trigger.onTable(leaf, contractLegacyExportSchema, leaf); !ok {
+				problems = append(problems, fmt.Sprintf("trigger %s has an unexpected definition", trigger.Name))
+			}
+		}
+	}
+	return
+}
+
 // The weeks of the archive the export captures: from fromWeek through the week
 // of the last contract below the cutover.
 func (self *ContractLegacyExportInputs) weeks(fromWeek time.Time) (leaves []*ContractLegacyExportLeaf, missing []time.Time) {
@@ -532,13 +608,32 @@ func (self *ContractLegacyExportInputs) mintShare(lower time.Time, upper time.Ti
 	return max(0, below(upper)-below(lower))
 }
 
-func (self *ContractLegacyExportInputs) mintRows(lower time.Time, upper time.Time) int64 {
-	share := self.mintShare(lower, upper)
+// The legacy's contracts, by the larger of its counters and its last ANALYZE: a
+// reset of the statistics empties the counters.
+func (self *ContractLegacyExportInputs) contractRows() int64 {
 	contract := self.table(ContractPartitionTables[0])
-	if share < 0 || contract == nil || contract.LiveRows < 0 {
+	if contract == nil {
 		return -1
 	}
-	return int64(share * float64(contract.LiveRows))
+	return max(contract.LiveRows, int64(contract.Reltuples))
+}
+
+func (self *ContractLegacyExportInputs) mintRows(lower time.Time, upper time.Time) int64 {
+	share := self.mintShare(lower, upper)
+	rows := self.contractRows()
+	if share < 0 || rows < 0 {
+		return -1
+	}
+	return int64(share * float64(rows))
+}
+
+// Why the statistics cannot say what the capture takes, so that the space floor
+// could not count it.
+func (self *ContractLegacyExportInputs) statisticsProblem() string {
+	if len(self.Statistics.bounds) < 2 || self.contractRows() <= 0 {
+		return "the statistics do not say how many contracts the legacy holds and when they were minted, so the space the capture takes is unknown: ANALYZE transfer_contract_legacy first"
+	}
+	return ""
 }
 
 // The close time from which a contract's live row must stay for the SN epochs,
@@ -674,13 +769,15 @@ func (self *ContractLegacyExportInputs) shapeProblems(fromWeek time.Time) (probl
 			refuse(column.Identity != "", "identity column %s", column.Name)
 			refuse(table.Table == "transfer_escrow" && column.Name == "settled" && !column.NotNull, "settled is nullable: the unsettled rule reads only false")
 		}
-		for _, trigger := range table.Triggers {
-			refuse(trigger.Row && !trigger.Cloned && trigger.Name != contractLegacyExportLogTrigger, "row trigger %s on the leaf itself, which no attach carries over", trigger.Name)
-			refuse(trigger.Enabled != "O" && trigger.Enabled != "A", "trigger %s is not enabled", trigger.Name)
-			if trigger.Truncate && !trigger.Cloned {
-				_, ok := trigger.onTable(table.Leaf, contractLegacyExportSchema, table.Leaf)
-				refuse(!ok, "trigger %s has an unexpected definition", trigger.Name)
-			}
+		for _, problem := range contractLegacyExportTriggerProblems(table.Leaf, table.Triggers) {
+			refuse(true, "%s", problem)
+		}
+		for _, object := range table.StatisticsObjects {
+			_, ok := object.onTable(table.Leaf, contractLegacyExportSchema, table.Leaf)
+			refuse(!ok, "the statistics object %s.%s has an unexpected definition", object.Schema, object.Name)
+		}
+		for _, unusual := range table.Unusual {
+			refuse(true, "its legacy leaf has %s, which the export does not carry over", unusual)
 		}
 		bound := table.Table + "_legacy_bound"
 		refuse(!slices.ContainsFunc(table.Checks, func(check ContractLegacyExportCheck) bool {
@@ -709,16 +806,15 @@ func (self *ContractLegacyExportInputs) shapeProblems(fromWeek time.Time) (probl
 		if 0 < leaf.Exports {
 			problems = append(problems, fmt.Sprintf("%s: %d exports of the week are recorded; replacing the leaf would leave them short of its rows", leaf.Leaf, leaf.Exports))
 		}
-		guards := 0
-		for _, trigger := range leaf.Triggers {
-			if trigger.Truncate && !trigger.Cloned {
-				guards += 1
-				if _, ok := trigger.onTable(leaf.Leaf, contractLegacyExportSchema, leaf.Leaf); !ok {
-					problems = append(problems, fmt.Sprintf("%s: trigger %s has an unexpected definition", leaf.Leaf, trigger.Name))
-				}
-			}
+		for _, problem := range contractLegacyExportTriggerProblems(leaf.Leaf, leaf.Triggers) {
+			problems = append(problems, leaf.Leaf+": "+problem)
 		}
-		if guards == 0 {
+		for _, unusual := range leaf.Unusual {
+			problems = append(problems, fmt.Sprintf("%s has %s, which the export does not carry over", leaf.Leaf, unusual))
+		}
+		if !slices.ContainsFunc(leaf.Triggers, func(trigger ContractLegacyExportTrigger) bool {
+			return trigger.Truncate && !trigger.Cloned
+		}) {
 			problems = append(problems, fmt.Sprintf("%s has no TRUNCATE guard to carry over", leaf.Leaf))
 		}
 	}

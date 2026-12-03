@@ -482,11 +482,49 @@ func FinishContractLegacyExport(ctx context.Context, settings *ContractLegacyExp
 		if problems := settings.gateProblems(gates, false, 0); 0 < len(problems) {
 			return contractLegacyExportRefused(step, problems...)
 		}
-		if err := plan.abort(ctx); err != nil {
+		if err := plan.publishStatistics(ctx); err != nil {
 			return err
 		}
-		return nil
+		return plan.abort(ctx)
 	})
+}
+
+// The kept leaves' statistics objects that are still in the work schema.
+const contractLegacyExportStatisticsSql = `
+	SELECT quote_ident(object.stxname)
+	FROM pg_statistic_ext AS object
+	JOIN pg_class AS relation ON relation.oid = object.stxrelid
+	WHERE object.stxnamespace = to_regnamespace($1) AND relation.relnamespace = 'public'::regnamespace
+	ORDER BY object.stxname
+`
+
+// Moves the kept leaves' statistics objects into the public schema, under the
+// names that went with the dropped leaves'.
+func (self *contractLegacyExportPlan) publishStatistics(ctx context.Context) error {
+	settings := self.settings
+	names := []string{}
+	if err := contractLegacyExportRead(ctx, func(conn PgConn) {
+		result, err := conn.Query(ctx, contractLegacyExportStatisticsSql, contractLegacyExportSchema)
+		WithPgResult(result, err, func() {
+			for result.Next() {
+				var name string
+				Raise(result.Scan(&name))
+				names = append(names, name)
+			}
+		})
+	}); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := settings.tx(ctx, func(tx PgTx) {
+			RaisePgResult(tx.Exec(ctx, fmt.Sprintf("ALTER STATISTICS %s.%s SET SCHEMA public", contractLegacyExportSchema, name)))
+			settings.beforeCommit(ctx, tx, "statistics")
+		}); err != nil {
+			return fmt.Errorf("the statistics object %s: %w", name, err)
+		}
+		settings.committed("statistics", 0)
+	}
+	return nil
 }
 
 // Status: where a run stands, read only.
