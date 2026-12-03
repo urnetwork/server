@@ -124,3 +124,31 @@ Rollback: the taskworker first (expiry stops and the census is monotone again), 
 Pure (`model/verify_cohort_rolling_rule_test.go`, `model/verify_cohort_ranked_test.go`, `controller/verify_cohort_rolling_test.go`): the expiry horizon, exhaustively over boundary skew; when the rolling census starts; tier B's selection; the headroom from bindings; the summary's census and coverage.
 
 Test environment (`model/verify_cohort_rolling_test.go`): a full legacy census of idle members refuses a top-ranked network's representative until the rolling census starts, then frees the idle members, keeps the measured one and admits the representative (root cause); the interlock; a stale report; the headroom; an expiry racing a re-draw; a Redis restore. The existing cohort and rotation tests run unchanged.
+
+## The dead-hop bench
+
+**Status:** owner decisions 2026-11-04 (the first rule) and 2026-12-02 (this one, on the numbers of its replay). The rule is published in sn `VALIDATOR.md` §5.1; `model/verify_dead_hop.go` has it with its reasons.
+
+Every source of a draw leaves out providers on the bench: at most 10% confirmed of at least 20 assignments in 24 h. A benched provider gets one probe every 8 h, the first one 8 h after its bench, and its first confirmation after that returns it to the draw with a fresh count. Periods of an outage leave every count, bench nobody and spend no probe, and a probe that recorded no assignment (a poison trail's draw) is given back. At most half of this epoch's cohort is benched; one the cap held back when an epoch ended counts in the old cohort until the new one has admitted it.
+
+| | Before (2026-11-04) | Now |
+| --- | --- | --- |
+| In | no confirmation of at least 50 assignments in 24 h | at most 10% confirmed of at least 20 |
+| Probe | one every 4 h, the first at once | one every 8 h, the first after 8 h |
+| Out | any confirmation in the window | the first confirmation after the bench, with a fresh count |
+| No assignment in the window | leaves at once | stays, and is probed when it is back; leaves 30 days after its bench |
+| Outage | counts, so a day of it benches everyone | leaves every count; nobody is benched, no probe is spent |
+| Cap | none | half of the cohort, the fewest confirmations per assignment first |
+| New provider | judged at 50 assignments | judged at 20 |
+| New epoch | the set persists | the bench persists; the cap too |
+| Tier B | a representative on it is replaced at the next fold | the same |
+| Redis loss | the next refresh takes the providers whose rows still qualify | the same |
+| Refresh fails, or two run at once | the last set stands; the last writer wins | the last bench stands; one that read an older bench is refused |
+
+**State.** The set `verify_dead_hop` keeps its key and meaning, and every draw reads it. Beside it, in the same cluster slot, are the bench times, the release times and what the last refresh decided. No migration, no new verify.yml key.
+
+**Deploy.** The api draws; the taskworker's board fold only reads the set. They can roll in either order. The first refresh adopts the members the earlier release left, with the probe slots they hold. While both releases run, the earlier one refreshes the set by its own rule, and the next refresh of this one restores the bench from its times.
+
+**Rollback.** The earlier release reads the same set and, at its first refresh, drops the members with a confirmation in the window. It ignores the rest, which lapses after two days.
+
+**Watch.** The sn board chain dashboard's two dead-hop panels (the bench and its cap, probes and their outcomes, the outage guard) and the warp rules `verify-dead-hop-cap-reached` and `verify-dead-hop-outage-guard`.
