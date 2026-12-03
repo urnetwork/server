@@ -88,6 +88,15 @@ func TestContractLegacyExportAttemptsKeepTheirGates(t *testing.T) {
 			}
 			return
 		}
+		// every line of an attempt that waited or failed
+		attempts := func() (count int) {
+			for _, line := range self.logs {
+				if strings.Contains(line, "attempt ") && strings.Contains(line, "undo ") {
+					count += 1
+				}
+			}
+			return
+		}
 		// the last moment the validator leaves
 		heldOff(time.Date(2026, 12, 2, 12, 57, 0, 0, time.UTC))
 		underLock := self.settings.Hooks.UnderLock
@@ -124,12 +133,16 @@ func TestContractLegacyExportAttemptsKeepTheirGates(t *testing.T) {
 				a.backups = 1
 				return a
 			}
+			// they refuse it at once: no attempt at its locks is made or waited for
+			tried := attempts()
 			self.refused("an undo beside a base backup", undo(), "a backup or a replica")
+			connect.AssertEqual(t, attempts(), tried)
 			contractLegacyExportActivityObserved = func(a contractLegacyExportActivity) contractLegacyExportActivity {
 				a.oldest = self.settings.MaxTransactionAge + time.Second
 				return a
 			}
 			self.refused("an undo beside a long transaction", undo(), "client transaction")
+			connect.AssertEqual(t, attempts(), tried)
 			contractLegacyExportActivityObserved = nil
 			connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
 		}
