@@ -22,8 +22,11 @@ type FrontServerSettings struct {
 	// the nginx front's settings, passed to nginx.NewFront, which applies Http
 	// to every public HTTP server (nginx.Front.ConfigureServer). Http also
 	// bounds the rest here: KeepaliveTimeout and MaxRequestHeadersTotalBytes on
-	// the h3 api servers, DrainTimeout less DrainStopReserve on the drain, and
-	// ForcedCloseTimeout on the forced close that ends it.
+	// the h3 api servers, DrainTimeout less DrainStopReserve on the drain,
+	// ForcedCloseTimeout on the forced close that ends it, and SendTimeout on a
+	// write left without a deadline on any public tcp connection, the dns
+	// sockets' included (front_dns.go), whose other bounds are dns.yml's tcp
+	// caps and idle timeout.
 	Front *nginx.FrontSettings
 	// SO_REUSEPORT sockets bound for each (interface address, protocol,
 	// port), for receive parallelism within the block: N = 4 (D10, confirmed
@@ -117,9 +120,9 @@ type FrontServerSettings struct {
 	// ExtenderSettings.ListenPacket. The front owns and closes what it
 	// returns.
 	ListenPacket func(network string, address string) (net.PacketConn, error)
-	// binds one public tcp listener, when set, in place of listenFront's
-	// SO_REUSEPORT bind to the exact address, as ListenPacket. The front owns
-	// and closes what it returns.
+	// binds one public tcp listener, http, https or dns, when set, in place of
+	// listenFront's SO_REUSEPORT bind to the exact address, as ListenPacket.
+	// The front owns and closes what it returns.
 	Listen func(network string, address string) (net.Listener, error)
 
 	// Nil outside package tests. Called with each wait before a re-creation

@@ -992,6 +992,8 @@ func (self *testFrontEnv) bindAddress(address netip.Addr, portKind string) strin
 		port = self.routeTable.Listen.QuicPort
 	case frontPortWhodis:
 		port = self.routeTable.Listen.WhodisPort
+	case frontPortDns:
+		port = self.routeTable.Listen.DnsPort
 	}
 	return netip.AddrPortFrom(address, uint16(port)).String()
 }

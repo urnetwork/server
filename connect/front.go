@@ -8,9 +8,11 @@ package connect
 //
 //   - the sockets. For every route table interface and present family, the
 //     front binds listen.http_port and listen.https_port over tcp and
-//     listen.quic_port and listen.whodis_port over udp, each SocketsPerPort
-//     times with SO_REUSEPORT, on the interface's exact bridge address, never
-//     a wildcard (D10, D11). No PROXY reader ever wraps a public socket (§4.4).
+//     listen.quic_port and listen.whodis_port over udp, and listen.dns_port
+//     over tcp when the route table names one (sidecar DESIGN §19.5's W9),
+//     each SocketsPerPort times with SO_REUSEPORT, on the interface's exact
+//     bridge address, never a wildcard (D10, D11). No PROXY reader ever wraps
+//     a public socket (§4.4).
 //   - the dispatch. TCP 443 terminates TLS with the nginx front's one
 //     long-lived config and serves HTTP/1.1 and h2 through its HttpsHandler;
 //     TCP 80 serves its HttpHandler. QUIC dispatches each connection by its
@@ -20,7 +22,9 @@ package connect
 //     fails the TLS handshake; the per-address connection cap closes with
 //     0x1001, and one handshake admission limit stands behind every socket
 //     (§4.4.4). Whodis is the same dispatch under decode53, with the route
-//     table's tlds. Each udp group of SocketsPerPort sockets feeds one QUIC
+//     table's tlds, whose decoder hands every other well-formed query to the
+//     zone's edge role while it runs; TCP 53 is the role's alone
+//     (front_dns.go). Each udp group of SocketsPerPort sockets feeds one QUIC
 //     transport, so a flow the kernel moves between a group's sockets keeps
 //     its connection (D22 (b), LBALT-IMPL.md §8).
 //   - supervision (D13, D22). Each socket is supervised on its own: a lost one
@@ -248,6 +252,9 @@ const (
 	frontPortQuic = "quic"
 	// udp listen.whodis_port, behind public udp 4053 and 53
 	frontPortWhodis = "whodis"
+	// tcp listen.dns_port, behind public tcp 53: the zone's edge role's alone
+	// (sidecar DESIGN §19.5's W9; front_dns.go)
+	frontPortDns = "dns"
 )
 
 // Protocols and families of public sockets, as metric labels and the
@@ -330,6 +337,10 @@ type frontServer struct {
 	sockets []*frontSocket
 	// every udp group, in route table order, fixed at construction
 	quicGroups []*frontQuicGroup
+	// the zone's edge role the whodis and dns sockets hand their dns queries
+	// to (front_dns.go), or nil while dnsedge is off: set by setDnsEdge before
+	// start, and read-only from then on
+	dnsEdge frontDnsEdge
 
 	// set once by start, before started is published under stateLock
 	ctx           context.Context
@@ -408,17 +419,23 @@ func newFrontServer(load *frontLoad, settings *FrontServerSettings) (*frontServe
 }
 
 // Every expected socket of the route table: for each interface and present
-// family, each public port, socketsPerPort times.
+// family, each public port, socketsPerPort times. The dns port is the route
+// table's to name (listen.dns_port): without it no dns socket is expected, as
+// before W9.
 func newFrontSockets(routeTable *nginx.RouteTable, socketsPerPort int) ([]*frontSocket, error) {
-	ports := []struct {
+	type frontPort struct {
 		portKind string
 		protocol string
 		port     int
-	}{
+	}
+	ports := []frontPort{
 		{portKind: frontPortHttp, protocol: frontProtocolTcp, port: routeTable.Listen.HttpPort},
 		{portKind: frontPortHttps, protocol: frontProtocolTcp, port: routeTable.Listen.HttpsPort},
 		{portKind: frontPortQuic, protocol: frontProtocolUdp, port: routeTable.Listen.QuicPort},
 		{portKind: frontPortWhodis, protocol: frontProtocolUdp, port: routeTable.Listen.WhodisPort},
+	}
+	if routeTable.Listen.DnsPort != 0 {
+		ports = append(ports, frontPort{portKind: frontPortDns, protocol: frontProtocolTcp, port: routeTable.Listen.DnsPort})
 	}
 	sockets := []*frontSocket{}
 	for _, routeInterface := range routeTable.Interfaces {
@@ -510,8 +527,13 @@ func (self *frontServer) startWithConnect(ctx context.Context, connectHandler ht
 // Every socket is up when it returns, so the first answer of the private
 // /status already shows the complete set; a transport that can't be opened or
 // a socket that can't be bound fails the start, with everything opened so far
-// released. Runs at most once.
+// released. With dnsedge, a served root under or over one of the route
+// table's whodis tlds fails the start before anything opens (front_dns.go).
+// Runs at most once.
 func (self *frontServer) start(ctx context.Context, front nginxFront, connectQuic frontConnectQuic) error {
+	if err := self.checkDnsEdgeRoots(); err != nil {
+		return err
+	}
 	cancelCtx, cancel := context.WithCancel(ctx)
 	self.ctx = cancelCtx
 	self.cancel = cancel
@@ -626,9 +648,12 @@ func (self *frontServer) start(ctx context.Context, front nginxFront, connectQui
 // Binds one socket and readies it to serve.
 func (self *frontServer) openSocket(socket *frontSocket) (run frontSocketRun, err error) {
 	if r := server.HandleError(func() {
-		if socket.key.protocol == frontProtocolTcp {
+		switch {
+		case socket.key.portKind == frontPortDns:
+			run, err = self.openDnsSocket(socket)
+		case socket.key.protocol == frontProtocolTcp:
 			run, err = self.openTcpSocket(socket)
-		} else {
+		default:
 			run, err = self.openQuicSocket(socket)
 		}
 	}); r != nil {

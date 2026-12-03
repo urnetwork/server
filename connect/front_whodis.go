@@ -26,7 +26,9 @@ package connect
 //
 // The fan-in counts each datagram it wrote, the group's DNS responses, and
 // quic-go writes through frontWhodisTimedConn, which times how long each of
-// its writes waited on the translation.
+// its writes waited on the translation. The zone's edge role answers the
+// queries that are not WhoDis's through the same sockets, uncounted there
+// (frontWhodisReplyConn, front_dns.go).
 
 import (
 	"encoding/binary"
@@ -306,6 +308,12 @@ func (self *frontWhodisFanIn) ReadFrom(p []byte) (int, net.Addr, error) {
 // dropped, and once the fan-in is closed the write fails with net.ErrClosed.
 // Every other error is the socket's, unchanged.
 func (self *frontWhodisFanIn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	return self.writeTo(p, addr, self.responses)
+}
+
+// WriteTo's write, counting a datagram a socket wrote in written, or nowhere
+// for nil.
+func (self *frontWhodisFanIn) writeTo(p []byte, addr net.Addr, written prometheus.Counter) (int, error) {
 	members := *self.writeMembers.Load()
 	if len(members) != 0 {
 		first := int(self.hashAddr(addr) % uint64(len(members)))
@@ -315,8 +323,8 @@ func (self *frontWhodisFanIn) WriteTo(p []byte, addr net.Addr) (int, error) {
 			if errors.Is(err, net.ErrClosed) {
 				continue
 			}
-			if err == nil {
-				self.responses.Inc()
+			if err == nil && written != nil {
+				written.Inc()
 			}
 			return n, err
 		}
@@ -473,4 +481,57 @@ func (self *frontWhodisTimedConn) SetReadBuffer(byteCount int) error {
 // socket it is given.
 func (self *frontWhodisTimedConn) SetWriteBuffer(byteCount int) error {
 	return setFrontWriteBuffer(self.PacketConn, byteCount)
+}
+
+// The group's sockets as the zone's edge role answers on them (front_dns.go):
+// each answer goes out through the live socket a hash of its destination
+// picks, as the translation's responses do, and is not counted among WhoDis's
+// responses. It is never read, and closing it leaves the fan-in to its run.
+type frontWhodisReplyConn struct {
+	fanIn *frontWhodisFanIn
+}
+
+var _ net.PacketConn = (*frontWhodisReplyConn)(nil)
+
+// What a read of a reply conn returns: dnsedge only writes to it.
+var errFrontWhodisReplyConnRead = errors.New("the whodis reply conn is not read")
+
+// The fan-in's sockets for dnsedge's answers.
+func (self *frontWhodisFanIn) replyConn() *frontWhodisReplyConn {
+	return &frontWhodisReplyConn{fanIn: self}
+}
+
+// net.PacketConn: refused, since the translation reads the group's datagrams.
+func (self *frontWhodisReplyConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	return 0, nil, errFrontWhodisReplyConnRead
+}
+
+// net.PacketConn: the fan-in's write, uncounted.
+func (self *frontWhodisReplyConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	return self.fanIn.writeTo(p, addr, nil)
+}
+
+// net.PacketConn: nothing to close; the fan-in closes with its run.
+func (self *frontWhodisReplyConn) Close() error {
+	return nil
+}
+
+// net.PacketConn: the address every socket of the group is bound to.
+func (self *frontWhodisReplyConn) LocalAddr() net.Addr {
+	return self.fanIn.localAddr
+}
+
+// net.PacketConn: refused, as the fan-in's.
+func (self *frontWhodisReplyConn) SetDeadline(time.Time) error {
+	return errFrontWhodisFanInDeadline
+}
+
+// net.PacketConn: refused, as the fan-in's.
+func (self *frontWhodisReplyConn) SetReadDeadline(time.Time) error {
+	return errFrontWhodisFanInDeadline
+}
+
+// net.PacketConn: refused, as the fan-in's.
+func (self *frontWhodisReplyConn) SetWriteDeadline(time.Time) error {
+	return errFrontWhodisFanInDeadline
 }
