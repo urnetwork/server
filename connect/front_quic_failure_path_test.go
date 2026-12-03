@@ -4,6 +4,11 @@ package connect
 // port moves, as at a NAT rebinding or a change of network, or what its path
 // carries shrinks. The front's QUIC is quic-go's, and what it can't survive is
 // pinned here as it is today, each with the reason and what would fix it.
+//
+// Every move here reaches the front that has the connection. In production one
+// of the port alone does, since the host spreads UDP flows over its blocks by a
+// hash of the source address; one of the address reaches another block about
+// four times in five, which meets it as front_quic_failure_restart_test.go has.
 
 import (
 	"context"
