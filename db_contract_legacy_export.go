@@ -62,8 +62,10 @@
 // change (the contract usage guard), so the capture reads it whole. Anything
 // that becomes due to be kept since is in the second selection, which the swap
 // repeats under its locks and refuses on any difference. The first selection
-// only counts what a rule keeps until a set time (an operator block's points):
-// it is terminal, and may be free by the second. The kept rows are compared with their copies under those locks,
+// only counts what a rule keeps until a set time (an operator block's points),
+// and the contracts below the first week, which no batch captures and the
+// reaper may yet delete: each may be gone by the second, and the rest are kept
+// then. The kept rows are compared with their copies under those locks,
 // so no write between the copy and the swap is lost.
 //
 // The swap writes no row. It waits until every snapshot that predates its last

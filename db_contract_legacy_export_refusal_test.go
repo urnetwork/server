@@ -449,10 +449,13 @@ func TestContractLegacyExportPaymentHoldKeeps(t *testing.T) {
 		self.must("verify")
 		self.check(world, true)
 		connect.AssertEqual(t, testLegacyExportQuery[string](self, `SELECT reason FROM contract_legacy_export.keep_contract WHERE contract_id = $1`, lateId), "payment_hold")
-		// the bound: one contract fewer than the kept refuses
+		// the bound: one contract fewer than the kept refuses, at the keep step (the
+		// contracts below the first week are only counted before the capture)
 		self.must("undo", "undo")
 		self.settings.MaxKeepContracts = int64(len(world.kept) - 1)
-		self.refused("more kept than the bound", self.run("prepare"), "contracts to keep")
+		self.must("prepare", "capture")
+		self.refused("more kept than the bound", self.run("keep"), "contracts to keep")
+		self.must("undo")
 		self.settings.MaxKeepContracts = int64(len(world.kept))
 		self.must("prepare")
 	})
