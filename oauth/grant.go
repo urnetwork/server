@@ -54,6 +54,14 @@ type AuthorizationRequest struct {
 	// RFC 9396's authorization_details: ur-cli's one command and its consent
 	// code (urcli.go)
 	AuthorizationDetails string
+	// an edge login's alone (edge_sign_in.go): an invited endpoint's invite
+	// hashes, which its front sends as ur_invite, repeated
+	UrInvites []string
+	// an edge login's alone: the visitor's answer to accept_charge on the
+	// consent page, true to accept and false to decline; nil where the page
+	// states none, which keeps what the visitor's remembered sign-in consented
+	// to
+	AcceptCharge *bool
 }
 
 // Validates an authorization request before any user interaction, so a
@@ -115,6 +123,9 @@ type AuthorizingUser struct {
 	// (session.ByJwt.CreateTime). A credential rotation after it (a password
 	// reset, a sign-out-all) retires the sign-in, so the approval is refused.
 	CredentialTime time.Time
+	// The client whose credential approves, which an edge login's token names
+	// (ur_client_id); nil for a person's own sign-in, which holds none.
+	ClientId *server.Id
 }
 
 // Mints an authorization code for a consented request. The caller has already
@@ -135,7 +146,7 @@ func Authorize(
 	if request.ClientId == UrcliClientId {
 		return "", ErrUrcliConsentRequired
 	}
-	// an edge origin signs in its network's members alone (edge_login.go)
+	// an edge origin signs in the visitors its audience admits (edge_login.go)
 	if origin, isOrigin, err := resolveEdgeOrigin(ctx, request.ClientId); isOrigin || err != nil {
 		if err != nil {
 			return "", err

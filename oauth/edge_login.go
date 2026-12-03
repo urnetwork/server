@@ -1,39 +1,55 @@
 package oauth
 
-// §7.8's edge login (R-TEAM-14, D-TEAM-15, I-13): a published name's own front
-// (§13.7's members audience) signs its visitors in through this issuer, which
-// makes the issuer an authority for those origins (§2.8 EX8).
+// §7.8's edge login (R-TEAM-14, D-TEAM-15, I-13; owner decision 811): a
+// published name's own front (§13.7's sign-in audiences) signs its visitors in
+// through this issuer, which makes the issuer an authority for those origins
+// (§2.8 EX8).
 //
 //	client     the origin itself, client_id=https://<host>.<net>.<root>, with
 //	           :<port> for tlsedge's 8443, 8883 and 5671 and 443 written bare,
 //	           never :443 (QD-723), a client of no registration and no metadata
 //	           document: accepted only while the network <net> names holds, in
 //	           its newest verified projection, an active publish grant of
-//	           tls/<port>/<host> whose audience is members (§8), and refused
-//	           once the grant ends, at authorization and again at the code's
-//	           redemption. Each port's endpoint is an origin and a client of its
-//	           own (D-TEAM-15), so a grant, a code and a token of one port
-//	           count for nothing on another
+//	           tls/<port>/<host> whose audience signs visitors in (members,
+//	           members-device, accounts or invited; §8), and refused once the
+//	           grant ends, at authorization and again at the code's redemption.
+//	           Each port's endpoint is an origin and a client of its own
+//	           (D-TEAM-15), so a grant, a code and a token of one port count for
+//	           nothing on another
 //	redirect   exactly that origin's /.well-known/ur/callback, so no open
 //	           redirect: no other uri, port, path or query
 //	visitor    signed in on ur.io (a team IdP where a team requires one, with
-//	           TEAM-M6-05), and only an active member of the network: in a
-//	           personal network its owner's own sign-in, in a Team the current
-//	           membership of the signed-in visitor
+//	           TEAM-M6-05), by the endpoint's audience: under members (and
+//	           members-device, whose device step is the front's) only an active
+//	           member of the network, in a personal network its owner's own
+//	           sign-in, in a Team the current membership of the signed-in
+//	           visitor; under accounts any URnetwork account but a guest or a
+//	           lag guest; under invited such an account one of whose verified
+//	           emails the front's invite list names (edge_sign_in.go)
+//	consent    none under members, whose network's own name asks its own
+//	           members to sign in; under accounts and invited, and wherever the
+//	           grant's visitor_pays asks accept_charge, the consent page asks the
+//	           first time and again when the sign-in asks more, a remembered
+//	           sign-in (network_tls_sign_in, tls-5) answering the rest
 //	token      the code redeems, with its PKCE verifier, for an ID token alone:
-//	           {iss, aud = origin, its port as written, network_id, nonce, exp
-//	           = 60 s (EdgeLoginSettings.IdTokenDuration), sub =
-//	           member_id, the owner's user_id in a personal network}, signed by
-//	           the id- key set, whose public keys EdgeJwksUri serves apart from
-//	           the mcp set's
-//	log        each login goes to api's 7-day service log alone (api-11):
-//	           member, network, origin, time and nonce
+//	           {iss, aud = origin, its port as written, nonce, exp = 60 s
+//	           (EdgeLoginSettings.IdTokenDuration), network_id, network_name,
+//	           sub}, signed by the id- key set, whose public keys EdgeJwksUri
+//	           serves apart from the mcp set's. Under members sub is the
+//	           member_id (the owner's user_id in a personal network), network_id
+//	           the origin's network, and ur_user_id the member's user; under
+//	           accounts and invited sub is the visitor's user_id, network_id the
+//	           visitor's own network, and ur_client_id the client that signed
+//	           in, omitted where the sign-in holds none
+//	           (tls-signin-plan-client-claim)
+//	log        each login goes to api's 7-day service log alone (api-11): the
+//	           audience, the subject, the network, the client, origin, time and
+//	           nonce, never an email, a hash or a name
 //
 // The issuer reads no projection itself: EdgeLoginSource answers which network
-// an origin's host names and whether its port's grant is live. The API installs
-// that source with its verified §8.9 gate cache.
-// With none installed every edge origin is refused, never fetched as a client
-// metadata document.
+// an origin's host names and the endpoint its port's grant publishes. The API
+// installs that source with its verified §8.9 gate cache. With none installed
+// every edge origin is refused, never fetched as a client metadata document.
 
 import (
 	"bytes"
@@ -69,6 +85,12 @@ const (
 	EdgeScopeOpenid = "openid"
 	// https's own port, which an origin never writes (QD-723)
 	edgeOriginBarePort = "443"
+	// the code's scope entries that carry what the visitor consented to, as
+	// urcli.go's carry its command: the audience it signed in under, where
+	// that is accounts or invited, and its accept_charge. Neither reaches a
+	// token, and oauth_authorization_code needs no column for them.
+	edgeAudienceScopePrefix = "edge_audience:"
+	edgeAcceptChargeScope   = "edge_accept_charge"
 )
 
 // Tunables of edge login.
@@ -76,11 +98,17 @@ type EdgeLoginSettings struct {
 	// How long an edge login's ID token lives: §7.8's 60 s, which a front
 	// takes no further than its own IdTokenMaxLifetime.
 	IdTokenDuration time.Duration
+	// The most ur_invite values an invited sign-in may carry: the format's
+	// limit, sidecar.AclTlsBlockSettings.InviteMaxCount's default (64), which
+	// the front's invite list holds to (tls-signin-plan-invite-identity). A
+	// request with more is refused. Non-positive admits none.
+	InviteMaxCount int
 }
 
 func DefaultEdgeLoginSettings() *EdgeLoginSettings {
 	return &EdgeLoginSettings{
 		IdTokenDuration: 60 * time.Second,
+		InviteMaxCount:  sidecar.DefaultAclTlsBlockSettings().InviteMaxCount,
 	}
 }
 
@@ -99,10 +127,18 @@ func currentEdgeLoginSettings() *EdgeLoginSettings {
 }
 
 var (
-	// the origin is no edge origin this issuer serves, or its grant is not live
-	ErrEdgeOriginRefused = fmt.Errorf("%w: the origin holds no members publish grant", ErrUnknownClient)
-	// the visitor is not an active member of the origin's network
-	ErrEdgeVisitorRefused = fmt.Errorf("%w: not a member of the origin's network", ErrUnauthorizedUser)
+	// the origin is no edge origin this issuer serves, or its grant is not
+	// live or signs no visitor in
+	ErrEdgeOriginRefused = fmt.Errorf("%w: the origin holds no publish grant that signs visitors in", ErrUnknownClient)
+	// the visitor is not one the origin's audience admits
+	ErrEdgeVisitorRefused = fmt.Errorf("%w: not a visitor the origin's audience admits", ErrUnauthorizedUser)
+	// an invited endpoint's invite list names none of the visitor's verified
+	// emails: the consent page names this refusal (not_invited)
+	ErrEdgeVisitorNotInvited = fmt.Errorf("%w: not invited to the origin", ErrUnauthorizedUser)
+	// the endpoint's visitor_pays is required and the visitor did not accept
+	// the charge: the consent page names this condition
+	// (accept_charge_required)
+	ErrEdgeAcceptChargeRequired = fmt.Errorf("%w: the origin requires accept_charge", ErrUnauthorizedUser)
 )
 
 // What edge login asks of the projection. Safe for concurrent use.
@@ -111,11 +147,84 @@ type EdgeLoginSource interface {
 	// <host> of <host>.<net>.<root> for a root this server serves; ok false for
 	// a host under no such root, which is then no edge origin.
 	ResolveOrigin(ctx context.Context, originHost string) (networkId server.Id, host string, ok bool, err error)
-	// Whether the network's newest verified projection holds, now, an active
-	// publish grant of host on port, tls/<port>/<host>, whose audience is
-	// members (§8.4): AclMembersPublishGranted over the network's AclState. A
-	// grant of the host's other ports answers nothing for this one.
-	MembersPublishGranted(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (bool, error)
+	// The endpoint the network's newest verified projection publishes, now,
+	// at host on port, tls/<port>/<host>, where its grant's audience signs
+	// visitors in: AclEdgeEndpointGrant over the network's AclState. nil for
+	// none, a grant of the host's other ports answering nothing for this one.
+	// A system publish's built-in audience, which no grant names (§13.9), is
+	// a source's to answer too (TLS-SIGNIN.md section 8's seam).
+	EdgeEndpoint(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (*EdgeEndpoint, error)
+}
+
+// An endpoint that signs visitors in, as its publish grant reads (§13.7; owner
+// decisions 811 to 813).
+type EdgeEndpoint struct {
+	// members, members-device, accounts or invited
+	Audience protocol.AclAudience
+	// off, ask or required; unspecified reads as off
+	VisitorPays protocol.AclVisitorPays
+	// whether some route of the endpoint's table is optional or public
+	OpenRoutes bool
+}
+
+// The sign-in classes the consent page names (ConsentResult.EdgeAudience).
+const (
+	// the network's own members: members and members-device alike, whose
+	// device step is the front's
+	EdgeAudienceMembers = "members"
+	// any URnetwork account
+	EdgeAudienceAccounts = "accounts"
+	// the accounts the endpoint's invite list names
+	EdgeAudienceInvited = "invited"
+)
+
+// The endpoint's sign-in class, members for an audience this build signs no
+// one in under, which AclEdgeEndpointGrant never answers.
+func (self *EdgeEndpoint) audienceClass() string {
+	switch self.Audience {
+	case protocol.AclAudience_ACL_AUDIENCE_ACCOUNTS:
+		return EdgeAudienceAccounts
+	case protocol.AclAudience_ACL_AUDIENCE_INVITED:
+		return EdgeAudienceInvited
+	default:
+		return EdgeAudienceMembers
+	}
+}
+
+// Whether the sign-in asks accept_charge (§7.8's charge row): visitor_pays
+// ask or required.
+func (self *EdgeEndpoint) asksCharge() bool {
+	switch self.VisitorPays {
+	case protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK, protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Whether the sign-in is refused without accept_charge: visitor_pays
+// required, a condition of entry.
+func (self *EdgeEndpoint) requiresCharge() bool {
+	return self.VisitorPays == protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED
+}
+
+// Whether the consent page asks the visitor at all: under accounts and
+// invited, the visitor's account goes to a site of another network's, and
+// wherever the sign-in asks accept_charge, the visitor's balance may pay.
+func (self *EdgeEndpoint) consentApplies() bool {
+	return self.audienceClass() != EdgeAudienceMembers || self.asksCharge()
+}
+
+// visitor_pays as the consent page reads it: ask, required, or "" for off.
+func (self *EdgeEndpoint) visitorPaysText() string {
+	switch self.VisitorPays {
+	case protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK:
+		return "ask"
+	case protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED:
+		return "required"
+	default:
+		return ""
+	}
 }
 
 var edgeLoginSource atomic.Pointer[EdgeLoginSource]
@@ -151,6 +260,18 @@ type EdgeOrigin struct {
 // The origin's callback, the one redirect_uri it may use.
 func (self *EdgeOrigin) RedirectUri() string {
 	return self.Origin + EdgeCallbackPath
+}
+
+// The origin's host as a visitor's SNI names it, <host>.<net>.<root> with no
+// port: the endpoint's name on the consent page.
+func (self *EdgeOrigin) Name() string {
+	host, _ := edgeOriginHost(self.Origin)
+	return host
+}
+
+// The origin as a client's name: its host, with :<port> where it writes one.
+func (self *EdgeOrigin) clientName() string {
+	return strings.TrimPrefix(self.Origin, "https://")
 }
 
 // The host of an https origin with nothing but a lowercase host and, at most,
@@ -239,33 +360,33 @@ func resolveEdgeOrigin(ctx context.Context, clientId string) (origin *EdgeOrigin
 	return &EdgeOrigin{Origin: clientId, NetworkId: networkId, Host: host, Port: port}, true, nil
 }
 
-// Whether the grant of the origin's host on its port is live now, refusing when
-// it is not or cannot be told.
-func checkEdgeOriginGrant(ctx context.Context, origin *EdgeOrigin, now time.Time) error {
+// The endpoint the origin's host publishes on its port now, refusing when no
+// grant that signs visitors in is live or none can be told.
+func edgeOriginEndpoint(ctx context.Context, origin *EdgeOrigin, now time.Time) (*EdgeEndpoint, error) {
 	source := currentEdgeLoginSource()
 	if source == nil {
-		return ErrEdgeOriginRefused
+		return nil, ErrEdgeOriginRefused
 	}
-	granted, err := source.MembersPublishGranted(ctx, origin.NetworkId, origin.Host, origin.Port, now)
+	endpoint, err := source.EdgeEndpoint(ctx, origin.NetworkId, origin.Host, origin.Port, now)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrEdgeOriginRefused, err)
+		return nil, fmt.Errorf("%w: %w", ErrEdgeOriginRefused, err)
 	}
-	if !granted {
-		return ErrEdgeOriginRefused
+	if endpoint == nil {
+		return nil, ErrEdgeOriginRefused
 	}
-	return nil
+	return endpoint, nil
 }
 
 // The client an edge origin is while its grant is live: its one redirect uri,
 // openid alone, no registration and nothing fetched.
 func edgeOriginClient(ctx context.Context, origin *EdgeOrigin) (*Client, error) {
-	if err := checkEdgeOriginGrant(ctx, origin, server.NowUtc()); err != nil {
+	if _, err := edgeOriginEndpoint(ctx, origin, server.NowUtc()); err != nil {
 		return nil, err
 	}
 	return &Client{
 		ClientId:        origin.Origin,
 		ClientType:      ClientTypeEdge,
-		ClientName:      strings.TrimPrefix(origin.Origin, "https://"),
+		ClientName:      origin.clientName(),
 		ClientUri:       origin.Origin,
 		ApplicationType: ApplicationTypeWeb,
 		RedirectUris:    []string{origin.RedirectUri()},
@@ -282,8 +403,9 @@ func isEdgeSignIn(request *AuthorizationRequest) bool {
 }
 
 // IsEdgeSignInRequest lets the role middleware admit a person who lacks key-management
-// permission to the edge handler. The handler authenticates the visitor, verifies the origin
-// and its grant and checks destination membership. No other grant accepts this request.
+// permission to the edge handler, whatever the person's role. The handler authenticates the
+// visitor, verifies the origin and its grant and checks what the endpoint's audience admits:
+// destination membership, an account, or an invite. No other grant accepts this request.
 func IsEdgeSignInRequest(r *http.Request) bool {
 	if r.Body == nil {
 		return false
@@ -299,10 +421,27 @@ func IsEdgeSignInRequest(r *http.Request) bool {
 	return json.Unmarshal(body, &request) == nil && isEdgeSignIn(request.authorizationRequest())
 }
 
+// The visitor an edge login signs in, as the endpoint's audience reads it.
+type edgeVisitor struct {
+	// members, accounts or invited
+	audience string
+	// the person whose sign-in the consent page holds
+	userId server.Id
+	// the token's sub: the membership's id under members (the owner's user in
+	// a personal network), the user's otherwise
+	subjectId server.Id
+	// the token's network_id: the origin's under members, the visitor's own
+	// otherwise
+	networkId   server.Id
+	networkName string
+	// the client that signed in, nil where the sign-in holds none
+	clientId *server.Id
+}
+
 // A personal sign-in is portable to a Team with an active membership for its user.
 // A personal origin still requires its owner's own network. A Team requiring its IdP
 // accepts only a session established there through that IdP.
-func edgeVisitorSignIn(ctx context.Context, networkId server.Id, user *AuthorizingUser) (*model.NetworkSignIn, error) {
+func edgeMemberSignIn(ctx context.Context, networkId server.Id, user *AuthorizingUser) (*model.NetworkSignIn, error) {
 	if user == nil || user.GuestMode || user.NetworkId == (server.Id{}) || user.UserId == (server.Id{}) {
 		return nil, ErrEdgeVisitorRefused
 	}
@@ -325,23 +464,57 @@ func edgeVisitorSignIn(ctx context.Context, networkId server.Id, user *Authorizi
 	return signIn, nil
 }
 
-func validateEdgeSignIn(ctx context.Context, origin *EdgeOrigin, request *AuthorizationRequest, user *AuthorizingUser) (*model.NetworkSignIn, error) {
+// The visitor the endpoint's audience admits, with the endpoint: the origin's
+// grant live, its callback exact, PKCE S256, a nonce and scope openid.
+func validateEdgeSignIn(ctx context.Context, origin *EdgeOrigin, request *AuthorizationRequest, user *AuthorizingUser) (*EdgeEndpoint, *edgeVisitor, error) {
 	if request.RedirectUri != origin.RedirectUri() {
-		return nil, ErrInvalidRedirect
+		return nil, nil, ErrInvalidRedirect
 	}
 	if !isEdgeSignIn(request) {
-		return nil, fmt.Errorf("%w: an edge login asks openid with PKCE S256 and a nonce", ErrInvalidRequest)
+		return nil, nil, fmt.Errorf("%w: an edge login asks openid with PKCE S256 and a nonce", ErrInvalidRequest)
 	}
-	if err := checkEdgeOriginGrant(ctx, origin, server.NowUtc()); err != nil {
-		return nil, err
+	endpoint, err := edgeOriginEndpoint(ctx, origin, server.NowUtc())
+	if err != nil {
+		return nil, nil, err
 	}
-	return edgeVisitorSignIn(ctx, origin.NetworkId, user)
+	switch endpoint.audienceClass() {
+	case EdgeAudienceAccounts:
+		visitor, err := edgeAccountSignIn(ctx, user, EdgeAudienceAccounts)
+		if err != nil {
+			return nil, nil, err
+		}
+		return endpoint, visitor, nil
+	case EdgeAudienceInvited:
+		visitor, err := edgeAccountSignIn(ctx, user, EdgeAudienceInvited)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := edgeVisitorInvited(ctx, origin, request.UrInvites, visitor.userId); err != nil {
+			return nil, nil, err
+		}
+		return endpoint, visitor, nil
+	default:
+		signIn, err := edgeMemberSignIn(ctx, origin.NetworkId, user)
+		if err != nil {
+			return nil, nil, err
+		}
+		subjectId := signIn.UserId
+		if signIn.MemberId != nil {
+			subjectId = *signIn.MemberId
+		}
+		return endpoint, &edgeVisitor{
+			audience:    EdgeAudienceMembers,
+			userId:      signIn.UserId,
+			subjectId:   subjectId,
+			networkId:   origin.NetworkId,
+			networkName: signIn.NetworkName,
+		}, nil
+	}
 }
 
 // Mints the code of an edge login (§7.8's issuer row): the origin's grant live,
-// its callback exact, PKCE S256, a nonce, scope openid, and the visitor an
-// active member of the origin's network. No consent is recorded: the network's
-// own published name asks its own members to sign in.
+// its callback exact, PKCE S256, a nonce, scope openid, and the visitor one the
+// endpoint's audience admits, with accept_charge where the endpoint asks it.
 func AuthorizeEdgeOrigin(ctx context.Context, request *AuthorizationRequest, user *AuthorizingUser) (string, error) {
 	origin, isOrigin, err := resolveEdgeOrigin(ctx, request.ClientId)
 	if err != nil {
@@ -354,31 +527,55 @@ func AuthorizeEdgeOrigin(ctx context.Context, request *AuthorizationRequest, use
 }
 
 func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *AuthorizationRequest, user *AuthorizingUser) (string, error) {
-	signIn, err := validateEdgeSignIn(ctx, origin, request, user)
+	endpoint, visitor, err := validateEdgeSignIn(ctx, origin, request, user)
 	if err != nil {
 		return "", err
 	}
-	memberId := signIn.UserId
-	if signIn.MemberId != nil {
-		memberId = *signIn.MemberId
+	acceptCharge, err := edgeAcceptCharge(ctx, origin, request, endpoint, visitor)
+	if err != nil {
+		return "", err
 	}
 	authTime := user.AuthTime
 	if authTime.IsZero() {
 		authTime = server.NowUtc()
 	}
+	// the members' code keeps openid alone, as it always has
+	scopes := []string{EdgeScopeOpenid}
+	if visitor.audience != EdgeAudienceMembers {
+		scopes = append(scopes, edgeAudienceScopePrefix+visitor.audience)
+	}
+	if acceptCharge {
+		scopes = append(scopes, edgeAcceptChargeScope)
+	}
 	return CreateAuthorizationCode(ctx, &AuthorizationCode{
 		ClientId:            origin.Origin,
-		UserId:              memberId,
-		NetworkId:           origin.NetworkId,
+		UserId:              visitor.subjectId,
+		NetworkId:           visitor.networkId,
 		RedirectUri:         request.RedirectUri,
 		CodeChallenge:       request.CodeChallenge,
 		CodeChallengeMethod: request.CodeChallengeMethod,
 		// the one audience its ID token names
-		Resource: origin.Origin,
-		Scopes:   []string{EdgeScopeOpenid},
-		Nonce:    request.Nonce,
-		AuthTime: authTime,
+		Resource:   origin.Origin,
+		Scopes:     scopes,
+		Nonce:      request.Nonce,
+		AuthTime:   authTime,
+		UrClientId: visitor.clientId,
 	})
+}
+
+// The audience an edge code was minted under, members where it names none,
+// and whether its visitor accepted the charge.
+func edgeCodeConsent(scopes []string) (audience string, acceptCharge bool) {
+	audience = EdgeAudienceMembers
+	for _, scope := range scopes {
+		switch {
+		case strings.HasPrefix(scope, edgeAudienceScopePrefix):
+			audience = strings.TrimPrefix(scope, edgeAudienceScopePrefix)
+		case scope == edgeAcceptChargeScope:
+			acceptCharge = true
+		}
+	}
+	return
 }
 
 // What an edge login's code redeems for: the ID token alone.
@@ -388,16 +585,26 @@ type EdgeTokenResponse struct {
 	ExpiresIn int    `json:"expires_in"`
 }
 
-// The claims of an edge login's ID token (§7.8).
+// The claims of an edge login's ID token (§7.8; the plan's section 3).
 type EdgeIdTokenClaims struct {
-	Nonce     string    `json:"nonce"`
+	Nonce string `json:"nonce"`
+	// the origin's network under members, the visitor's own under accounts
+	// and invited
 	NetworkId server.Id `json:"network_id"`
+	// that network's name, read at the redemption
+	NetworkName string `json:"network_name,omitempty"`
+	// members alone: the user whose membership sub names
+	UrUserId *server.Id `json:"ur_user_id,omitempty"`
+	// accounts and invited: the client that signed in, absent where the
+	// sign-in held none (tls-signin-plan-client-claim)
+	UrClientId *server.Id `json:"ur_client_id,omitempty"`
 	gojwt.RegisteredClaims
 }
 
-// Redeems an edge login's code: the origin's grant still live, the code its
-// own, its callback and PKCE verifier exact, once. Logs the login to api's
-// service log alone.
+// Redeems an edge login's code: the origin's grant still live and of the
+// audience the code was minted under, the code its own, its callback and PKCE
+// verifier exact, once. Logs the login to api's service log alone, and
+// remembers the sign-in where its consent applied.
 func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenResponse, error) {
 	origin, isOrigin, err := resolveEdgeOrigin(ctx, args.ClientId)
 	if err != nil {
@@ -406,38 +613,92 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	if !isOrigin {
 		return nil, ErrUnknownClient
 	}
-	if err := checkEdgeOriginGrant(ctx, origin, server.NowUtc()); err != nil {
+	endpoint, err := edgeOriginEndpoint(ctx, origin, server.NowUtc())
+	if err != nil {
 		return nil, err
 	}
 	if args.RedirectUri != origin.RedirectUri() {
 		return nil, ErrInvalidRedirect
 	}
-	// A code names the membership that authorized it. Removal or a rejoin between
-	// authorization and redemption must not turn that code into a fresh session.
-	// Checked before the redemption too, so a gone membership's code is refused as
-	// a visitor's ahead of the redemption's credential check (credentialCurrentInTx),
-	// which finds no user behind it; checked again after, which a removal racing
-	// the redemption meets.
-	if userId, found := peekAuthorizationCodeUser(ctx, args.Code); found && !edgeCodeMembershipCurrent(ctx, userId, origin.NetworkId) {
-		return nil, ErrEdgeVisitorRefused
+	members := endpoint.audienceClass() == EdgeAudienceMembers
+	// A code names the sign-in that authorized it: a membership under members,
+	// an account's network otherwise. Removal or a rejoin between authorization
+	// and redemption must not turn that code into a fresh session. Checked
+	// before the redemption too, so a gone sign-in's code is refused as a
+	// visitor's ahead of the redemption's credential check
+	// (credentialCurrentInTx), which finds no user behind it; checked again
+	// after, which a removal racing the redemption meets.
+	if peeked, found := peekAuthorizationCode(ctx, args.Code); found {
+		if members && !edgeCodeMembershipCurrent(ctx, peeked.UserId, origin.NetworkId) {
+			return nil, ErrEdgeVisitorRefused
+		}
+		if !members && !edgeCodeAccountCurrent(ctx, peeked.UserId, peeked.NetworkId) {
+			return nil, ErrEdgeVisitorRefused
+		}
 	}
 	code, err := RedeemAuthorizationCode(ctx, args.Code, origin.Origin, args.RedirectUri, args.CodeVerifier, origin.Origin)
 	if err != nil {
 		return nil, err
 	}
-	if code.NetworkId != origin.NetworkId {
-		return nil, ErrInvalidCode
+	audience, acceptCharge := edgeCodeConsent(code.Scopes)
+	// an audience changed since the code: the visitor signs in again under the
+	// endpoint's audience now, never under the one it was admitted by
+	if audience != endpoint.audienceClass() {
+		return nil, fmt.Errorf("%w: the origin's audience changed after the authorization", ErrInvalidCode)
 	}
-	if !edgeCodeMembershipCurrent(ctx, code.UserId, origin.NetworkId) {
-		return nil, ErrEdgeVisitorRefused
+	now := server.NowUtc()
+	visitor := &edgeVisitor{
+		audience:  audience,
+		subjectId: code.UserId,
+		networkId: code.NetworkId,
+		clientId:  code.UrClientId,
 	}
+	if members {
+		if code.NetworkId != origin.NetworkId {
+			return nil, ErrInvalidCode
+		}
+		userId, current := edgeCodeMembershipUser(ctx, code.UserId, origin.NetworkId)
+		if !current {
+			return nil, ErrEdgeVisitorRefused
+		}
+		visitor.userId = userId
+	} else {
+		if !edgeCodeAccountCurrent(ctx, code.UserId, code.NetworkId) {
+			return nil, ErrEdgeVisitorRefused
+		}
+		visitor.userId = code.UserId
+	}
+	visitor.networkName = networkNameForNetwork(ctx, visitor.networkId)
 	settings := currentEdgeLoginSettings()
-	idToken, err := mintEdgeIdToken(origin.Origin, code.NetworkId, code.UserId, code.Nonce, server.NowUtc(), settings)
+	idToken, err := mintEdgeIdToken(edgeIdTokenArgsOf(origin.Origin, visitor, code.Nonce), now, settings)
 	if err != nil {
 		return nil, err
 	}
-	// api's 7-day service log (api-11): the published origin is public, every id opaque
-	glog.Infof("[oauth]edge login member=%s network=%s origin=%s nonce=%s\n", code.UserId, code.NetworkId, origin.Origin, code.Nonce)
+	if endpoint.consentApplies() {
+		model.UpsertTlsSignIn(ctx, &model.TlsSignIn{
+			UserId:       visitor.userId,
+			NetworkId:    visitor.networkId,
+			Origin:       origin.Origin,
+			ClientId:     visitor.clientId,
+			LastTime:     now,
+			AcceptCharge: acceptCharge,
+		})
+	}
+	// api's 7-day service log (api-11): the published origin is public, every
+	// id opaque; never an email, a hash or a name
+	clientText := "none"
+	if visitor.clientId != nil {
+		clientText = visitor.clientId.String()
+	}
+	glog.Infof(
+		"[oauth]edge login audience=%s subject=%s network=%s client=%s origin=%s nonce=%s\n",
+		visitor.audience,
+		visitor.subjectId,
+		visitor.networkId,
+		clientText,
+		origin.Origin,
+		code.Nonce,
+	)
 	return &EdgeTokenResponse{
 		IdToken:   idToken,
 		TokenType: "Bearer",
@@ -448,31 +709,54 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 // Whether the id an edge login's code names, a membership's or a personal
 // network owner's user's, still signs in to networkId as that same id.
 func edgeCodeMembershipCurrent(ctx context.Context, codeUserId server.Id, networkId server.Id) bool {
-	userId := codeUserId
+	_, current := edgeCodeMembershipUser(ctx, codeUserId, networkId)
+	return current
+}
+
+// edgeCodeMembershipCurrent with the user behind the code's id.
+func edgeCodeMembershipUser(ctx context.Context, codeUserId server.Id, networkId server.Id) (userId server.Id, current bool) {
+	userId = codeUserId
 	if member := model.GetNetworkMember(ctx, codeUserId); member != nil {
 		userId = member.UserId
 	}
 	signIn := model.ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc())
 	if signIn == nil {
-		return false
+		return userId, false
 	}
 	if signIn.MemberId != nil {
-		return *signIn.MemberId == codeUserId
+		return userId, *signIn.MemberId == codeUserId
 	}
-	return signIn.UserId == codeUserId
+	return userId, signIn.UserId == codeUserId
 }
 
-// The id an unexpired code names, read without redeeming it; false for a code
-// that does not exist.
-func peekAuthorizationCodeUser(ctx context.Context, codeStr string) (userId server.Id, found bool) {
+// Whether the user an accounts or invited code names still signs in to the
+// network it named. A membership's id is no user's: such a code was minted
+// under members, and redeems nothing here.
+func edgeCodeAccountCurrent(ctx context.Context, userId server.Id, networkId server.Id) bool {
+	if model.GetNetworkMember(ctx, userId) != nil {
+		return false
+	}
+	return model.ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc()) != nil
+}
+
+// What an unexpired code names, read without redeeming it.
+type peekedAuthorizationCode struct {
+	UserId    server.Id
+	NetworkId server.Id
+}
+
+// The user and network an unexpired code names, read without redeeming it;
+// false for a code that does not exist.
+func peekAuthorizationCode(ctx context.Context, codeStr string) (peeked *peekedAuthorizationCode, found bool) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(ctx, `
-			SELECT user_id FROM oauth_authorization_code
+			SELECT user_id, network_id FROM oauth_authorization_code
 			WHERE code_hash = $1 AND redeem_time IS NULL AND $2 < expire_time
 		`, tokenHash(codeStr), server.NowUtc())
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&userId))
+				peeked = &peekedAuthorizationCode{}
+				server.Raise(result.Scan(&peeked.UserId, &peeked.NetworkId))
 				found = true
 			}
 		})
@@ -480,27 +764,69 @@ func peekAuthorizationCodeUser(ctx context.Context, codeStr string) (userId serv
 	return
 }
 
-// An edge login's ID token for origin, signed by the id- key set at now.
-func MintEdgeIdToken(origin string, networkId server.Id, memberId server.Id, nonce string, now time.Time) (string, error) {
-	return mintEdgeIdToken(origin, networkId, memberId, nonce, now, currentEdgeLoginSettings())
+// What an edge login's ID token names (EdgeIdTokenClaims).
+type EdgeIdTokenArgs struct {
+	// the aud: the origin as its client_id writes it
+	Origin string
+	// members, accounts or invited
+	Audience    string
+	SubjectId   server.Id
+	NetworkId   server.Id
+	NetworkName string
+	// members alone: the user behind the membership
+	UserId *server.Id
+	// accounts and invited: the client that signed in, nil for none
+	ClientId *server.Id
+	Nonce    string
 }
 
-func mintEdgeIdToken(origin string, networkId server.Id, memberId server.Id, nonce string, now time.Time, settings *EdgeLoginSettings) (string, error) {
+// The token's args for a visitor: ur_user_id under members, ur_client_id
+// under accounts and invited.
+func edgeIdTokenArgsOf(origin string, visitor *edgeVisitor, nonce string) *EdgeIdTokenArgs {
+	args := &EdgeIdTokenArgs{
+		Origin:      origin,
+		Audience:    visitor.audience,
+		SubjectId:   visitor.subjectId,
+		NetworkId:   visitor.networkId,
+		NetworkName: visitor.networkName,
+		Nonce:       nonce,
+	}
+	if visitor.audience == EdgeAudienceMembers {
+		userId := visitor.userId
+		args.UserId = &userId
+	} else {
+		args.ClientId = visitor.clientId
+	}
+	return args
+}
+
+// An edge login's ID token, signed by the id- key set at now.
+func MintEdgeIdToken(args *EdgeIdTokenArgs, now time.Time) (string, error) {
+	return mintEdgeIdToken(args, now, currentEdgeLoginSettings())
+}
+
+func mintEdgeIdToken(args *EdgeIdTokenArgs, now time.Time, settings *EdgeLoginSettings) (string, error) {
 	signingKey, err := SigningKeyOf(SignerKeySetId)
 	if err != nil {
 		return "", err
 	}
 	claims := &EdgeIdTokenClaims{
-		Nonce:     nonce,
-		NetworkId: networkId,
+		Nonce:       args.Nonce,
+		NetworkId:   args.NetworkId,
+		NetworkName: args.NetworkName,
 		RegisteredClaims: gojwt.RegisteredClaims{
 			Issuer:    Issuer(),
-			Subject:   memberId.String(),
-			Audience:  gojwt.ClaimStrings{origin},
+			Subject:   args.SubjectId.String(),
+			Audience:  gojwt.ClaimStrings{args.Origin},
 			IssuedAt:  gojwt.NewNumericDate(now),
 			ExpiresAt: gojwt.NewNumericDate(now.Add(settings.IdTokenDuration)),
 			ID:        server.NewId().String(),
 		},
+	}
+	if args.Audience == EdgeAudienceMembers {
+		claims.UrUserId = args.UserId
+	} else {
+		claims.UrClientId = args.ClientId
 	}
 	token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
 	token.Header["kid"] = signingKey.Kid
@@ -511,8 +837,8 @@ var ErrEdgeIdTokenInvalid = errors.New("edge id token invalid")
 
 // Verifies an edge login's ID token as an origin's front does (§7.8's front
 // row): the id- set's signature, the issuer, aud the origin, the nonce its
-// cookie holds and exp at now. The member check against its config is the
-// front's.
+// cookie holds and exp at now. Which visitor the endpoint's audience counts is
+// the front's.
 func VerifyEdgeIdToken(tokenStr string, origin string, nonce string, now time.Time) (*EdgeIdTokenClaims, error) {
 	claims := &EdgeIdTokenClaims{}
 	_, err := gojwt.ParseWithClaims(
@@ -557,7 +883,8 @@ func EdgeJwksHandler(w http.ResponseWriter, r *http.Request) {
 
 // GET /oauth/authorize: §7.8 sends a visitor here, while the authorization
 // endpoint this issuer advertises is ur.io's consent page, where the session
-// lives. Forwards there with the query unchanged.
+// lives. Forwards there with the query unchanged, an invited endpoint's
+// ur_invite values among it.
 func AuthorizeRedirectHandler(w http.ResponseWriter, r *http.Request) {
 	target, err := url.Parse(AuthorizeEndpoint())
 	if err != nil || target.Scheme != "https" && target.Scheme != "http" {
@@ -569,32 +896,57 @@ func AuthorizeRedirectHandler(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target.String(), http.StatusFound)
 }
 
-// Whether a projection's AclState holds, now, a members publish grant of host on
-// port: what an EdgeLoginSource over §8.9's gate cache answers for a network
-// (QD-723). It is ACL-M5-01's AclState.PublishGrant for tls/<port>/<host> in
-// http mode, asked of each sidecar the state admits, so it carries every rule
-// of §8.10's: a rule binding another port's socket gives nothing here, publish
-// needs listen on the bound socket, rules that disagree give none, and a parked
-// or suspended sidecar holds no grant. The issuer names no listener, so one
-// sidecar's grant whose audience is members or members-device is enough: the
-// network then publishes that endpoint to its members.
-func AclMembersPublishGranted(acl *sidecar.AclState, host string, port int, now time.Time) bool {
+// The endpoint a projection's AclState publishes, now, at host on port, where
+// its grant signs visitors in: what an EdgeLoginSource over §8.9's gate cache
+// answers for a network (QD-723; owner decision 811). It is ACL-M5-01's
+// AclState.PublishGrant for tls/<port>/<host> in http mode, asked of each
+// sidecar the state admits, so it carries every rule of §8.10's: a rule binding
+// another port's socket gives nothing here, publish needs listen on the bound
+// socket, rules that disagree give none, and a parked or suspended sidecar
+// holds no grant. The issuer names no listener, so every admitted sidecar's
+// grant whose audience signs visitors in (members, members-device, accounts or
+// invited) counts, and where two disagree the closed reading stands, field by
+// field: the audience members, the network's own and the narrowest sign-in,
+// visitor_pays off, so no visitor is charged on a grant its publishers do not
+// agree on, and open_routes false. A link or public grant signs no one in, and
+// nil answers none.
+func AclEdgeEndpointGrant(acl *sidecar.AclState, host string, port int, now time.Time) *EdgeEndpoint {
 	if acl == nil || host == "" || port <= 0 {
-		return false
+		return nil
 	}
 	socketName := "tls/" + strconv.Itoa(port) + "/" + host
 	if name, namespace, err := sidecar.ParseSocketName(socketName); err != nil || namespace != sidecar.SocketNamespaceTls || name != socketName {
-		return false
+		return nil
 	}
+	var endpoint *EdgeEndpoint
 	for _, sidecarId := range acl.View().SidecarIds() {
 		grant, decision := acl.PublishGrant(sidecar.AclSidecarSubject(sidecarId), socketName, protocol.AclAppMode_ACL_APP_MODE_HTTP, now)
 		if !decision.Allowed || grant == nil {
 			continue
 		}
 		switch grant.Audience {
-		case protocol.AclAudience_ACL_AUDIENCE_MEMBERS, protocol.AclAudience_ACL_AUDIENCE_MEMBERS_DEVICE:
-			return true
+		case protocol.AclAudience_ACL_AUDIENCE_MEMBERS, protocol.AclAudience_ACL_AUDIENCE_MEMBERS_DEVICE,
+			protocol.AclAudience_ACL_AUDIENCE_ACCOUNTS, protocol.AclAudience_ACL_AUDIENCE_INVITED:
+		default:
+			continue
+		}
+		visitorPays := grant.VisitorPays
+		if visitorPays == protocol.AclVisitorPays_ACL_VISITOR_PAYS_UNSPECIFIED {
+			visitorPays = protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF
+		}
+		if endpoint == nil {
+			endpoint = &EdgeEndpoint{Audience: grant.Audience, VisitorPays: visitorPays, OpenRoutes: grant.OpenRoutes}
+			continue
+		}
+		if endpoint.Audience != grant.Audience {
+			endpoint.Audience = protocol.AclAudience_ACL_AUDIENCE_MEMBERS
+		}
+		if endpoint.VisitorPays != visitorPays {
+			endpoint.VisitorPays = protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF
+		}
+		if endpoint.OpenRoutes != grant.OpenRoutes {
+			endpoint.OpenRoutes = false
 		}
 	}
-	return false
+	return endpoint
 }
