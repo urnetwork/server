@@ -31,7 +31,10 @@ import (
 // enabled provide modes, principal, and roles. The connection announce
 // registers the client once it survives the announce window, the resident
 // heartbeats it on the resident poll, and the resident removes it on close
-// (residentId-guarded, like the resident registry).
+// (residentId-guarded, like the resident registry). From its nomination's gate
+// until that registration, a client admitted under the concurrent client limit
+// is counted by a hold in the hosted proxy zset, which the registration takes
+// over (peer_admission_model.go).
 //
 // Change notification is dirty-counter + poll (PEERS2.md): every visible
 // mutation bumps the per-network version counter, and each listener polls the
@@ -114,7 +117,10 @@ func networkPeerDisconnectedKey(networkId server.Id) string {
 // zset: proxy client id bytes scored by expiry unix milli. Proxy clients count
 // toward a network's connected total but never appear in the peer list and get
 // no events/markers/subscription, so they live in a separate zset that the
-// client peer flow never reads.
+// client peer flow never reads. It also holds, scored by its expiry, the hold
+// the concurrent client gate adds for each client it admits until the client
+// registers (AdmitNetworkPeer): counted, never listed, and taken over by the
+// registration, a listed client's or a provider install's removing it.
 func networkPeerConnectedProxyKey(networkId server.Id) string {
 	return fmt.Sprintf("{np_%s}connected_proxy", networkId)
 }
@@ -837,7 +843,9 @@ func prepareNetworkPeerMutation(
 
 // Registers one member at the expected mutation version. The member's
 // provider intent exempt index entry follows its connected entry
-// (provider_intent_exempt_index.go).
+// (provider_intent_exempt_index.go), and the registration takes over the hold
+// its nomination's gate left in the hosted proxy zset (AdmitNetworkPeer), so
+// the member counts once.
 var networkPeerAddLua = fmt.Sprintf(`%s
 local meta_key = KEYS[1]
 local member_key = KEYS[2]
@@ -850,6 +858,7 @@ local exempt_key = KEYS[8]
 local pi_key = KEYS[9]
 local present_key = KEYS[10]
 local expire_key = KEYS[11]
+local proxy_key = KEYS[12]
 
 local member = ARGV[1]
 local expected_mutation_version = ARGV[2]
@@ -871,6 +880,7 @@ end
 redis.call('HSET', meta_key, member, meta)
 redis.call('SET', member_key, meta, 'PX', member_ttl_ms)
 redis.call('ZADD', connected_key, expiry_ms, member)
+redis.call('ZREM', proxy_key, member)
 redis.call('ZREM', disconnected_key, member)
 redis.call('INCR', mutation_version_key)
 redis.call('INCR', event_id_key)
@@ -924,6 +934,7 @@ func addNetworkPeerAtMutationVersion(
 				providerIntentKey(networkId),
 				providerIntentPresentKey(networkId),
 				providerIntentExpireKey(networkId),
+				networkPeerConnectedProxyKey(networkId),
 			},
 			member,
 			expectedMutationVersion,
@@ -1300,6 +1311,8 @@ func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId
 // count toward the network's connected total but never appear in the peer list
 // and emit no events; they live in a separate zset (see
 // networkPeerConnectedProxyKey). Refresh by calling again with a fresh ttl.
+// The hold the client's nomination's gate left is the same entry, which this
+// write refreshes as the registration (AdmitNetworkPeer).
 func AddNetworkProxyPeer(
 	ctx context.Context,
 	networkId server.Id,
@@ -1452,8 +1465,10 @@ func pruneNetworkProxyPeers(ctx context.Context, r server.RedisClient, networkId
 
 // GetNetworkConnectedCount returns the number of connected top-level clients of
 // a network, counting ordinary clients, hosted proxy clients and provider
-// installs. This is the combined connected total a client+proxy quota would
-// enforce against; it is exposed for accounting and not enforced here.
+// installs, and the clients the concurrent client gate admitted that have not
+// registered yet, by their holds (AdmitNetworkPeer). This is the combined
+// connected total a client+proxy quota would enforce against; it is exposed for
+// accounting and not enforced here.
 func GetNetworkConnectedCount(ctx context.Context, networkId server.Id) (count int) {
 	server.Redis(ctx, func(r server.RedisClient) {
 		nowMs := server.NowUtc().UnixMilli()
@@ -1475,13 +1490,16 @@ func GetNetworkConnectedCount(ctx context.Context, networkId server.Id) (count i
 
 // Registers or refreshes one provider install, then ages out expired installs,
 // a bounded batch per call. The provider intent exempt index entries follow
-// the provider entries (provider_intent_exempt_index.go).
+// the provider entries (provider_intent_exempt_index.go), and the registration
+// takes over the hold its nomination's gate left in the hosted proxy zset
+// (AdmitNetworkPeer), so the install counts once.
 var networkPeerAddProviderLua = fmt.Sprintf(`%s
 local provider_key = KEYS[1]
 local exempt_key = KEYS[2]
 local pi_key = KEYS[3]
 local present_key = KEYS[4]
 local expire_key = KEYS[5]
+local proxy_key = KEYS[6]
 
 local member = ARGV[1]
 local expiry_ms = ARGV[2]
@@ -1491,6 +1509,7 @@ local prune_limit = tonumber(ARGV[5])
 
 redis.call('ZADD', provider_key, expiry_ms, member)
 redis.call('EXPIRE', provider_key, key_ttl_seconds)
+redis.call('ZREM', proxy_key, member)
 sync_exempt_index(exempt_key, 'p', provider_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 
 local expired = redis.call('ZRANGEBYSCORE', provider_key, '-inf', now, 'LIMIT', 0, prune_limit)
@@ -1527,6 +1546,7 @@ func AddNetworkProviderPeer(
 				providerIntentKey(networkId),
 				providerIntentPresentKey(networkId),
 				providerIntentExpireKey(networkId),
+				networkPeerConnectedProxyKey(networkId),
 			},
 			member,
 			now.Add(ttl).UnixMilli(),
@@ -1565,39 +1585,13 @@ func RemoveNetworkProviderPeer(
 // qualification. An intent client in its qualification grace or qualified as a
 // provider is counted separately (GetNetworkConnectedClientCounts) and is
 // exempt while it holds a live intent connection; without declared intent a
-// public provider counts like any client.
+// public provider counts like any client. A client admitted by the
+// connection gate and not yet registered counts by its hold in the hosted
+// proxy zset (AdmitNetworkPeer).
 //
 // This is the count to compare against model.Pro().ConcurrentClientsExceeded.
 func GetNetworkEnforceableConnectedCount(ctx context.Context, networkId server.Id) (count int) {
 	count, _ = GetNetworkConnectedClientCounts(ctx, networkId)
-	return
-}
-
-// isNetworkPeerConnected reports whether a client is currently registered as a
-// connected top-level client (ordinary, hosted proxy or provider install) whose
-// entry has not yet expired.
-func isNetworkPeerConnected(ctx context.Context, networkId server.Id, clientId server.Id) (connected bool) {
-	member := string(clientId.Bytes())
-
-	server.Redis(ctx, func(r server.RedisClient) {
-		nowMs := server.NowUtc().UnixMilli()
-
-		pipe := r.TxPipeline()
-		clientCmd := pipe.ZScore(ctx, networkPeerConnectedKey(networkId), member)
-		proxyCmd := pipe.ZScore(ctx, networkPeerConnectedProxyKey(networkId), member)
-		providerCmd := pipe.ZScore(ctx, networkPeerConnectedProviderKey(networkId), member)
-		_, err := pipe.Exec(ctx)
-		if err != nil && err != server.RedisNil {
-			panic(err)
-		}
-
-		for _, cmd := range []*redis.FloatCmd{clientCmd, proxyCmd, providerCmd} {
-			if expiryMs, err := cmd.Result(); err == nil && nowMs < int64(expiryMs) {
-				connected = true
-				return
-			}
-		}
-	})
 	return
 }
 
@@ -1612,7 +1606,7 @@ func isNetworkPeerConnected(ctx context.Context, networkId server.Id, clientId s
 // read live (never from the jwt's stale claim). This is the client-creation gate
 // (AuthNetworkClient refuses with networkConcurrentClientLimitRefusal, which
 // decides the same and says whether an upgrade lifts the limit);
-// CanConnectNetworkPeer is the connection-activation gate.
+// AdmitNetworkPeer is the connection-activation gate.
 func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) bool {
 	return networkConcurrentClientLimitRefusal(ctx, networkId) != nil
 }
@@ -1620,47 +1614,29 @@ func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) 
 // CanConnectNetworkPeer reports whether `clientId` may become a connected
 // top-level client of its network without exceeding the network's limit on
 // concurrent connected clients: its Embed plan allowance when it has one,
-// otherwise its tier's pro.yml concurrent_clients.
+// otherwise its tier's pro.yml concurrent_clients. It decides as the
+// connection gate, AdmitNetworkPeer, does, by the same script, and writes
+// nothing: a resident's nomination calls AdmitNetworkPeer, which adds the
+// client it admits in the same step.
 //
 // It is always true when:
 //   - enforcement is dark (pro.yml enforce_concurrent_clients = false);
 //   - the client is not a top-level client — only top-level clients count;
-//   - the client is already registered as connected — a re-nomination (e.g.
-//     resident replacement) is not a new connection and is already counted.
+//   - the client is a declared no-egress sidecar, which sidecar_clients counts;
+//   - the client is already counted as connected, registered or held by its
+//     gate — a re-nomination (e.g. resident replacement) is not a new
+//     connection.
 //
 // A connection that declared provide intent is judged by its provider intent
 // check instead (ConnectProviderIntent): the client is exempt while pending or
 // qualified, a client that failed holds a normal slot that was decided
 // atomically, and only a client over the limit is refused. Otherwise the
 // network's enforceable connected count is compared against its tier limit. A
-// public provider without declared intent counts like any client. This is the
-// connection-activation gate; AuthNetworkClient applies the same limit at
-// client creation. It fails open (allows) for an unknown client.
+// public provider without declared intent counts like any client.
+// AuthNetworkClient applies the same limit at client creation. It fails open
+// (allows) for an unknown client.
 func CanConnectNetworkPeer(ctx context.Context, clientId server.Id, provideIntent bool) bool {
-	// dark, or no pro.yml at all -> allowed, and no i/o to find that out
-	if !Pro().EnforceConcurrentClients {
-		return true
-	}
-
-	networkId, topLevel, category, _, _ := GetNetworkPeerProfile(ctx, clientId)
-	if !topLevel {
-		return true
-	}
-	// a declared no-egress sidecar is exempt: AdmitSidecarClient counts it
-	if category == NetworkPeerCategorySidecar {
-		return true
-	}
-	if provideIntent {
-		state := GetProviderIntentState(ctx, networkId, clientId)
-		return state == nil || state.Status != ProviderIntentStatusOverLimit
-	}
-	if isNetworkPeerConnected(ctx, networkId, clientId) {
-		return true
-	}
-
-	limit := networkConcurrentClientLimit(ctx, networkId)
-	connectedCount := GetNetworkEnforceableConnectedCount(ctx, networkId)
-	return !concurrentClientLimitExceeded(limit, connectedCount)
+	return AdmitNetworkPeer(ctx, clientId, provideIntent, 0).Admitted
 }
 
 // Updates the provide modes of a registered peer and publishes an updated
