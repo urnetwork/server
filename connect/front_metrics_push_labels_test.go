@@ -35,6 +35,7 @@ func TestFrontMetricsPushUnderStatsPushGrouping(t *testing.T) {
 		frontQuicRetriesCounter,
 		frontWhodisResponsesCounter,
 		frontWhodisWriteSecondsHistogram,
+		frontDnsRefusedCounter,
 		connectQuicUnvalidatedHandshakesGauge,
 	)
 	// a synthetic value in every series, so the deletes after can't touch a
@@ -49,6 +50,7 @@ func TestFrontMetricsPushUnderStatsPushGrouping(t *testing.T) {
 	frontQuicRetriesCounter.WithLabelValues(interfaceName, frontPortWhodis).Inc()
 	frontWhodisResponsesCounter.WithLabelValues(interfaceName, frontFamilyIpv4).Inc()
 	frontWhodisWriteSecondsHistogram.WithLabelValues(interfaceName, frontFamilyIpv4).Observe(0.001)
+	frontDnsRefusedCounter.WithLabelValues(interfaceName, frontFamilyIpv4).Inc()
 	frontHttpServerErrorsCounter.WithLabelValues(interfaceName, frontHttpErrorTlsHandshake, frontTlsHandshakeReasonClosed).Inc()
 	frontTlsHandshakesCounter.WithLabelValues(frontTlsVersionTls13, "true", interfaceName).Inc()
 	frontTlsHandshakeOffersCounter.WithLabelValues(frontTlsAlpnNone, "false", interfaceName, "none", "legacy").Inc()
@@ -62,6 +64,7 @@ func TestFrontMetricsPushUnderStatsPushGrouping(t *testing.T) {
 		frontQuicRetriesCounter.DeleteLabelValues(interfaceName, frontPortWhodis)
 		frontWhodisResponsesCounter.DeleteLabelValues(interfaceName, frontFamilyIpv4)
 		frontWhodisWriteSecondsHistogram.DeleteLabelValues(interfaceName, frontFamilyIpv4)
+		frontDnsRefusedCounter.DeleteLabelValues(interfaceName, frontFamilyIpv4)
 		frontHttpServerErrorsCounter.DeleteLabelValues(interfaceName, frontHttpErrorTlsHandshake, frontTlsHandshakeReasonClosed)
 		frontTlsHandshakesCounter.DeleteLabelValues(frontTlsVersionTls13, "true", interfaceName)
 		frontTlsHandshakeOffersCounter.DeleteLabelValues(frontTlsAlpnNone, "false", interfaceName, "none", "legacy")
