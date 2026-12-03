@@ -15,8 +15,8 @@ package oauth
 //     drops a scope it does not know: the consent screen never shows it,
 //     Authorize never records it, and a request for it alone is refused for
 //     naming no supported scope. issueTokens drops it from every token it
-//     mints, so a code approved, or a refresh token granted, before the switch
-//     no longer carries it either. Neither metadata document lists it.
+//     mints, the tokens of a code approved, or of a refresh token granted,
+//     before the switch included. Neither metadata document lists it.
 //   - the MCP server lists no fetch tool and answers a call to it as an
 //     unknown tool, reads a token's mcp:fetch as absent, leaves the scope out
 //     of its protected resource metadata, and its instructions say fetch went.
