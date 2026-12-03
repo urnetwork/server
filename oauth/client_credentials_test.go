@@ -47,7 +47,7 @@ func newClientCredentialsFixture(t testing.TB, label string, scopes ...string) *
 	suffix := strings.ReplaceAll(server.NewId().String(), "-", "")[24:32]
 	model.Testing_CreateNetwork(ctx, personalNetworkId, fmt.Sprintf("%s-owner-%s", label, suffix), ownerUserId)
 	personal := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: personalNetworkId, UserId: ownerUserId})
-	team, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: fmt.Sprintf("%s-team-%s", label, suffix)}, personal)
+	team, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: fmt.Sprintf("%s-team-%s", label, suffix)}, personal)
 	if err != nil || team.Error != nil {
 		t.Fatalf("team-create: %v %+v", err, team)
 	}

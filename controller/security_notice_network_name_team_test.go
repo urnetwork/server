@@ -39,7 +39,7 @@ func TestTeamAuthKeyNoticeNamesTheTeam(t *testing.T) {
 		adminNetworkName, adminUserId, adminAddress, _ := newPerson("named-admin")
 
 		teamName := securityNoticeTestNetworkName("named-team")
-		created, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: teamName}, ownerPersonal)
+		created, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: teamName}, ownerPersonal)
 		if err != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
 			t.Fatalf("team-create: %v %+v", err, created)
 		}

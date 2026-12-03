@@ -16,6 +16,13 @@ package model
 // nothing. An SSO-required team's sign-in rule is the caller's to apply, from
 // SsoRequired: POST /auth/network-switch (TEAM-M6-04) refuses a session that
 // did not come through the team's IdP.
+//
+// A network converted into a team in place (owner decision 854) was its first
+// Owner's own network, and stays the network that person's sign-ins land in:
+// the password, verification code, SSO, wallet and seed phrase sign-ins find it
+// through NetworkOfOwnSignInSql, as they find a personal network, and mint the
+// owner's credential, naming no member, which the state check takes as the
+// first Owner's membership (session's validateConvertedOwnerByJwtStateQuery).
 
 import (
 	"context"
@@ -110,6 +117,35 @@ func ResolveNetworkSignIn(ctx context.Context, userId server.Id, networkId serve
 		}
 	})
 	return
+}
+
+// The SQL naming the network the user userSql names signs in to as its own, a
+// scalar subquery answering one network_id or NULL: the network the user
+// owns, its personal network, else the team that network converted into in
+// place (owner decision 854), where the user's membership keeps the user's id
+// as its member_id and is no JIT pending one, which no join takes and a
+// removal ends. userSql is a SQL expression of the user's id, a column or a
+// placeholder. A user owning several networks signs in to the oldest. A binary
+// that does not link MG6 names only the network the user owns.
+func NetworkOfOwnSignInSql(userSql string) string {
+	owned := `(
+		SELECT owned_network.network_id
+		FROM network owned_network
+		WHERE owned_network.admin_user_id = ` + userSql + `
+		ORDER BY owned_network.network_id
+		LIMIT 1
+	)`
+	if !server.SidecarMg6Linked() {
+		return owned
+	}
+	return `COALESCE(` + owned + `, (
+		SELECT converted_member.network_id
+		FROM network_member converted_member
+		WHERE
+			converted_member.member_id = ` + userSql + ` AND
+			converted_member.user_id = ` + userSql + ` AND
+			NOT converted_member.pending
+	))`
 }
 
 // Every network the user may sign in to at now: its own personal network and

@@ -25,6 +25,17 @@ package server
 // reaches only a sidecar's routes; a member read there must never take the
 // owner of record for a member or for a personal network's owner.
 //
+// A network converted into a team in place (owner decision 854;
+// team-create-in-place) was its first Owner's personal network until then, and
+// every read here was checked again for one: an owner read follows the team's
+// owner of record from the conversion on; a network read finds the network the
+// person's sign-in lands in, the converted team among them
+// (NetworkOfOwnSignInSql), or reads none for that person, as its why says; and
+// a member read meets a credential minted before the conversion only as the
+// first Owner's membership, which the state check adopts it as
+// (validateConvertedOwnerByJwtStateQuery) and the role gate reads, never as the
+// network's owner.
+//
 // TestAdminUserIdReadsClassified scans the source, so a new read, or one more
 // in a function already listed, fails until it is classified here.
 
@@ -73,7 +84,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"provisionIdentityBatch": {count: 1, class: adminUserIdOwner, why: "a simulation creates its networks"},
 	},
 	"controller/auth_controller.go": {
-		"NetworkRefreshToken": {count: 1, class: adminUserIdMember, why: "a member's token is checked against its membership, an owner's against admin_user_id"},
+		"NetworkRefreshToken": {count: 1, class: adminUserIdMember, why: "a member's token is checked against its membership, an owner's against admin_user_id; a token minted before its network converted into a team reaches here adopted as the first Owner's membership (session's validateConvertedOwnerByJwtStateQuery), so it takes the member branch and is re-minted naming the member"},
 	},
 	"controller/config_log_controller.go": {
 		"configGenesisOwner": {count: 2, class: adminUserIdMember, why: "base 1's owner: a team's live Owner membership, never its owner of record, else the personal network's owner"},
@@ -121,13 +132,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"authCodeLoginSession": {count: 1, class: adminUserIdMember, why: "a code logs in as its network's owner only: a member's code fails closed"},
 	},
 	"model/auth_model.go": {
-		"<decl>":                {count: 1, class: adminUserIdNetwork, why: "the network a sign-in owns"},
-		"AuthLoginWithPassword": {count: 1, class: adminUserIdNetwork, why: "a password sign-in mints for the user's own network; a team is reached by switching"},
-		"AuthPasswordSet":       {count: 1, class: adminUserIdNetwork, why: "the user's own network's credential cutoff"},
-		"AuthVerify":            {count: 1, class: adminUserIdNetwork, why: "a verification sign-in mints for the user's own network"},
-		"GetUserAuthsInTx":      {count: 1, class: adminUserIdOwner, why: "the account's sign-ins"},
-		"getUserAuth":           {count: 1, class: adminUserIdOwner, why: "the account's sign-in"},
-		"handleLoginWallet":     {count: 1, class: adminUserIdNetwork, why: "a wallet sign-in mints for the user's own network"},
+		"AuthPasswordSet":  {count: 1, class: adminUserIdNetwork, why: "the user's own network's credential cutoff and its sessions' retirement; a network converted into a team is no longer its first Owner's own, whose reset finds none and is refused, failing closed, since retiring the team's sessions would end every member's (question team-create-in-place-converted-owner-account)"},
+		"GetUserAuthsInTx": {count: 1, class: adminUserIdOwner, why: "the account's sign-ins"},
+		"getUserAuth":      {count: 1, class: adminUserIdOwner, why: "the account's sign-in"},
 	},
 	"model/config_log_restore.go": {
 		"ConfigReseedAdminSidecar": {count: 1, class: adminUserIdMember, why: "a re-seed's admin: a personal network's owner; in a team only an Owner's or Admin's live membership"},
@@ -146,8 +153,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"readNetworkEnrollKey": {count: 1, class: adminUserIdOwner, why: "a team's tagged client is minted on the team's own account, its owner of record (QD-1194), while the mint runs on its sponsor's live membership; the state check takes that credential only as a tagged lineage's client credential"},
 	},
 	"model/network_member_auth_model.go": {
-		"GetNetworkSignInsOfUser": {count: 1, class: adminUserIdNetwork, why: "the user's own network beside its memberships"},
-		"ResolveNetworkSignIn":    {count: 1, class: adminUserIdMember, why: "a personal network's owner, else a team's live membership"},
+		"GetNetworkSignInsOfUser": {count: 1, class: adminUserIdNetwork, why: "the user's own network beside its memberships; a network converted into a team is among the memberships"},
+		"NetworkOfOwnSignInSql":   {count: 1, class: adminUserIdNetwork, why: "the network a sign-in lands in, for the password, code, SSO, wallet and seed phrase sign-ins and the account read: the user's own personal network, else the team it converted in place, by the membership whose member_id is the user's id (owner decision 854), whose credential the state check takes as that membership"},
+		"ResolveNetworkSignIn":    {count: 1, class: adminUserIdMember, why: "a personal network's owner, else a team's live membership, a converted network's first Owner's among them"},
 	},
 	"model/network_model.go": {
 		"<decl>":                           {count: 1, class: adminUserIdOwner, why: "Network's field"},
@@ -173,11 +181,11 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"planNetworkSignOutInTx": {count: 3, class: adminUserIdOwner, why: "the account's sign-out of every session"},
 	},
 	"model/network_team_model.go": {
-		"networkTeams.create": {count: 1, class: adminUserIdOwner, why: "a team's synthetic owner of record (D-TEAM-2)"},
+		"networkTeams.convert":      {count: 2, class: adminUserIdOwner, why: "the conversion's read of the network's owner under its lock and its one move of admin_user_id from that person to the team's synthetic owner of record (D-TEAM-2; owner decision 854)"},
+		"networkTeams.createBeside": {count: 1, class: adminUserIdOwner, why: "a fixture's team beside a personal network, made with its synthetic owner of record (D-TEAM-2)"},
 	},
 	"model/network_user_model.go": {
-		"FindNetworkIdByWalletAddress": {count: 1, class: adminUserIdNetwork, why: "the network a wallet sign-in owns"},
-		"GetNetworkUser":               {count: 1, class: adminUserIdNetwork, why: "the user's account and the name of the network it owns"},
+		"FindNetworkIdByWalletAddress": {count: 1, class: adminUserIdNetwork, why: "the network a wallet sign-in owns; no route reads it, and it finds no network converted into a team, which its first Owner no longer owns"},
 	},
 	"model/network_verified_model.go": {
 		"networkVerifiedSql": {count: 1, class: adminUserIdMember, why: "a personal network's owner's verified sign-in verifies it (QD-350); a team's owner of record has none, so a team verifies by payment or a live Owner's verified sign-in read from network_member (§21.7), member-aware"},
@@ -216,10 +224,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"model/security_notice_model.go": {
 		"<decl>":                    {count: 3, class: adminUserIdOwner, why: "security notices go to the account's sign-ins"},
-		"securityNoticeNetworkInTx": {count: 1, class: adminUserIdNetwork, why: "the network whose account a user's sign-in change concerns"},
-	},
-	"model/seedphrase_auth_model.go": {
-		"LoginWithSeedphrase": {count: 1, class: adminUserIdNetwork, why: "a seedphrase sign-in mints for the user's own network"},
+		"securityNoticeNetworkInTx": {count: 1, class: adminUserIdNetwork, why: "the network whose account a user's sign-in change concerns; a network converted into a team is no longer its first Owner's own, so a sign-in change of that person's tells no one, as for a user administering none (question team-create-in-place-converted-owner-account)"},
 	},
 	"model/sn_fleet_auto.go": {
 		"SetSnFleetAutoAuthorization": {count: 1, class: adminUserIdOwner, why: "the account's fleet authorization"},
@@ -236,12 +241,12 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"session/by_jwt.go": {
 		"LoadByJwtFromClientId":   {count: 1, class: adminUserIdMember, why: "a client's owner credential: refused for a team's client"},
-		"getNetworkIdForUser":     {count: 1, class: adminUserIdNetwork, why: "a legacy credential's repair; never a member credential"},
-		"validateByJwtStateQuery": {count: 2, class: adminUserIdMember, why: "an owner's credential, which in a team the owner of record's change time refuses but for a client credential of a tagged lineage (QD-1194); a member credential takes validateMemberByJwtStateQuery"},
+		"getNetworkIdForUser":     {count: 1, class: adminUserIdNetwork, why: "a legacy credential's repair; never a member credential; a network converted into a team is no longer its first Owner's own, so its credentials with no network_id stay refused"},
+		"validateByJwtStateQuery": {count: 2, class: adminUserIdMember, why: "an owner's credential, which in a team the owner of record's change time refuses but for a client credential of a tagged lineage (QD-1194); a member credential takes validateMemberByJwtStateQuery, and one minted before its network converted into a team, whose owner's row is gone, is checked and adopted as its first Owner's membership (validateConvertedOwnerByJwtStateQuery), never as the owner"},
 	},
 	"session/revocation_record.go": {
 		"RotateCredentialRecordsInTx": {count: 1, class: adminUserIdOwner, why: "the owner's records; member credentials stay on the query"},
-		"readRevocationRecordFacts":   {count: 1, class: adminUserIdMember, why: "an owner's record, in a team only a tagged lineage's client the state query took (QD-1194); a member credential never uses a record"},
+		"readRevocationRecordFacts":   {count: 1, class: adminUserIdMember, why: "an owner's record, in a team only a tagged lineage's client the state query took (QD-1194); a member credential never uses a record, and one adopted as a converted network's first Owner's membership names no admin user, so it projects none"},
 	},
 	"session/session_mint.go": {
 		"MintHostedSession": {count: 1, class: adminUserIdOwner, why: "main's hosted proxy lineage follows the account's credential cutoff past a password reset (main's owner decision 4); a timestamp, never an identity"},

@@ -41,7 +41,7 @@ func TestNetworkSwitchAcrossNetworks(t *testing.T) {
 		strangerNetworkId, _, _ := testSwitchPersonalNetwork(t, ctx, "switch-stranger")
 
 		teamName := fmt.Sprintf("switch-team-%s", strings.ReplaceAll(server.NewId().String(), "-", "")[24:32])
-		created, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: teamName}, personal)
+		created, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: teamName}, personal)
 		if err != nil || created.Error != nil || created.NetworkId == nil {
 			t.Fatalf("team-create: %v %+v", err, created)
 		}

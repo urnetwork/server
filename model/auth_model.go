@@ -431,7 +431,7 @@ var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
 						network.network_id,
 						network.network_name
 					FROM network_user
-					INNER JOIN network ON network.admin_user_id = network_user.user_id
+					INNER JOIN network ON network.network_id = `+NetworkOfOwnSignInSql("network_user.user_id")+`
 					WHERE user_id = $1
 				`,
 				userId,
@@ -753,7 +753,7 @@ func handleLoginWallet(
 					network.network_id,
 					network.network_name
 				FROM network_user
-				INNER JOIN network ON network.admin_user_id = network_user.user_id
+				INNER JOIN network ON network.network_id = `+NetworkOfOwnSignInSql("network_user.user_id")+`
 				WHERE user_id = $1
 			`,
 			userId,
@@ -991,7 +991,7 @@ func AuthLoginWithPassword(
 					network.network_id,
 					network.network_name
 				FROM network_user_auth_password
-				INNER JOIN network ON network.admin_user_id = network_user_auth_password.user_id
+				INNER JOIN network ON network.network_id = `+NetworkOfOwnSignInSql("network_user_auth_password.user_id")+`
 				WHERE user_auth = $1
 			`,
 			userAuth,
@@ -1223,7 +1223,7 @@ func AuthVerify(
 							NOT network_user_auth_password.verified
 					)
 				FROM user_auth_verify
-				INNER JOIN network ON network.admin_user_id = user_auth_verify.user_id
+				INNER JOIN network ON network.network_id = `+NetworkOfOwnSignInSql("user_auth_verify.user_id")+`
 				WHERE
 					user_auth_verify.user_id = $2 AND
 					user_auth_verify.used = false AND
