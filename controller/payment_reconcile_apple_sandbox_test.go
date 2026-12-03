@@ -221,6 +221,7 @@ func appleReconcileHeartbeatSandboxCount(t testing.TB, events []*model.PaymentRe
 func TestPaymentReconcileAppleSandboxTransactionIsNotAStoreError(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		env := newAppleSandboxReconcileTestEnv(t, "Production", "Sandbox")
 		now := server.NowUtc().Truncate(time.Millisecond)
@@ -239,9 +240,19 @@ func TestPaymentReconcileAppleSandboxTransactionIsNotAStoreError(t *testing.T) {
 			expiredNetworkId, expiredTransactionId, "supporter_monthly",
 			now.Add(-1*time.Hour), now.Add(23*time.Hour),
 		)))
+		// a period shorter than the shortest cycle has one cycle that long
+		expiredPaid := readReconcileTestEntitlement(t, ctx, expiredNetworkId)
+		expiredPaid.assertCredit(t, "the subscription the sandbox says expired", reconcileTestCredit{
+			startTime:    now.Add(-1 * time.Hour),
+			paidEndTime:  now.Add(23 * time.Hour),
+			endTime:      now.Add(23 * time.Hour).Add(SubscriptionGracePeriod),
+			netRevenue:   model.UsdToNanoCents(4.0),
+			cycleEndTime: now.Add(-1 * time.Hour).Add(model.ProCycleMinDuration),
+		})
 
 		// The sandbox says this one renewed, and no notification delivered the
-		// renewal.
+		// renewal. Its credited period is over: it is Pro to the end of the
+		// day's grace through that period's own balance, and has no cycle.
 		renewedNetworkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, renewedNetworkId, "reconcileapplesandbox2", server.NewId())
 		renewedTransactionId := "2000000000000201"
@@ -249,6 +260,13 @@ func TestPaymentReconcileAppleSandboxTransactionIsNotAStoreError(t *testing.T) {
 			t, ctx, renewedNetworkId, renewedTransactionId, "supporter_monthly",
 			now.Add(-25*time.Hour), now.Add(-1*time.Hour),
 		)
+		renewedPaid := readReconcileTestEntitlement(t, ctx, renewedNetworkId)
+		renewedPaid.assertCredit(t, "the subscription the sandbox says renewed", reconcileTestCredit{
+			startTime:   now.Add(-25 * time.Hour),
+			paidEndTime: now.Add(-1 * time.Hour),
+			endTime:     now.Add(-1 * time.Hour).Add(SubscriptionGracePeriod),
+			netRevenue:  model.UsdToNanoCents(4.0),
+		})
 		missedTransactionId := "2000000000000202"
 		env.sandbox.setStatuses(renewedTransactionId, appleTestStatuses(t, 1, renewedTransactionId, appleTestTransactionClaims(
 			t,
@@ -278,11 +296,11 @@ func TestPaymentReconcileAppleSandboxTransactionIsNotAStoreError(t *testing.T) {
 		_, ok := model.GetPaymentReconcileWatermark(ctx, model.SubscriptionMarketApple)
 		connect.AssertEqual(t, ok, true)
 
-		// sandbox state changed no entitlement
-		connect.AssertEqual(t, model.IsProNetwork(ctx, expiredNetworkId), true)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, expiredNetworkId)), 1)
+		// sandbox state changed no entitlement: neither window, neither
+		// period's balance, no cycle and no grant
+		assertReconcileTestKept(t, "the subscription the sandbox says expired", ctx, expiredNetworkId, expiredPaid)
 		connect.AssertEqual(t, model.IsAppleTransactionCredited(ctx, missedTransactionId), false)
-		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, renewedNetworkId)), 1)
+		assertReconcileTestKept(t, "the subscription the sandbox says renewed", ctx, renewedNetworkId, renewedPaid)
 	})
 }
 
@@ -293,6 +311,7 @@ func TestPaymentReconcileAppleSandboxTransactionIsNotAStoreError(t *testing.T) {
 func TestPaymentReconcileAppleSandboxMissRemainsStatusError(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
 		defer disableAllReconcileStores(t)()
 		env := newAppleSandboxReconcileTestEnv(t, "Production", "Sandbox")
 		now := server.NowUtc().Truncate(time.Millisecond)
@@ -304,6 +323,14 @@ func TestPaymentReconcileAppleSandboxMissRemainsStatusError(t *testing.T) {
 			t, ctx, networkId, transactionId, "supporter_monthly",
 			now.Add(-1*time.Hour), now.Add(23*time.Hour),
 		)
+		paid := readReconcileTestEntitlement(t, ctx, networkId)
+		paid.assertCredit(t, "the credited subscription", reconcileTestCredit{
+			startTime:    now.Add(-1 * time.Hour),
+			paidEndTime:  now.Add(23 * time.Hour),
+			endTime:      now.Add(23 * time.Hour).Add(SubscriptionGracePeriod),
+			netRevenue:   model.UsdToNanoCents(4.0),
+			cycleEndTime: now.Add(-1 * time.Hour).Add(model.ProCycleMinDuration),
+		})
 		priorWatermark := now.Add(-6 * time.Hour)
 		err := model.SetPaymentReconcileWatermark(ctx, model.SubscriptionMarketApple, priorWatermark)
 		connect.AssertEqual(t, err, nil)
@@ -338,8 +365,7 @@ func TestPaymentReconcileAppleSandboxMissRemainsStatusError(t *testing.T) {
 			if !ok || !watermark.Equal(priorWatermark) {
 				t.Fatalf("%s: a sandbox miss moved the App Store watermark", test.name)
 			}
-			connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
-			connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, networkId)), 1)
+			assertReconcileTestKept(t, test.name, ctx, networkId, paid)
 		}
 	})
 }
