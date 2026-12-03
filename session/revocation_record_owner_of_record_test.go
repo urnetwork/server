@@ -4,7 +4,8 @@ package session
 // field's fourth part "t", which only the SQL fallback writes, once the state
 // query took the credential by its exception. The verdict takes the mark only
 // with a credential whose own claims the exception takes, and never past a
-// tombstone, a deleted network or another user.
+// tombstone or a deleted network; a record naming another user is a miss, which
+// the SQL fallback answers.
 
 import (
 	"strconv"
@@ -73,7 +74,9 @@ func TestRevocationRecordVerdictTakesTheTaggedLineageMarkWithTheExceptionsClaims
 		{"a tombstoned client", tagged, network(map[string]any{taggedField: revocationTombstone}), revocationNoActiveRow},
 		{"its window client under a tombstoned root", window, network(map[string]any{windowField: windowMarked, rootField: revocationTombstone}), revocationNoActiveRow},
 		{"its window client, its root unread", window, network(map[string]any{windowField: windowMarked}), revocationMiss},
-		{"another user's record", tagged, otherUser, revocationNoActiveRow},
+		// a record naming another admin user, as a network converted into a team
+		// in place leaves its earlier owner's credentials, is SQL's to answer
+		{"another user's record", tagged, otherUser, revocationMiss},
 		// main's verdict for a deleted network's mark, which SQL then confirms
 		{"a deleted network", tagged, deleted, revocationNetworkDeleted},
 		{"no network fields", tagged, map[string]any{taggedField: taggedMarked}, revocationMiss},

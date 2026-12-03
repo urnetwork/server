@@ -270,7 +270,9 @@ type roleCredential struct {
 
 // The role credential of the request, false for none the gate asks about: no
 // credential, one that does not parse, or a personal network's token. Claims
-// are read as sent; the handler authenticates them (the file header).
+// are read as sent; the handler authenticates them (the file header). A token
+// naming no member is a personal network's unless its network is a team, which
+// reads it as the converted network's first Owner's (owner decision 854).
 func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 	authorization := r.Header.Get("Authorization")
 	ctx := r.Context()
@@ -292,8 +294,21 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 		return &roleCredential{networkId: claims.NetworkId, memberId: &memberId, scopes: strings.Fields(claims.Scope)}, true
 	case strings.HasPrefix(authorization, "Bearer "):
 		byJwt, err := session.ParseByJwtUnverified(ctx, authorization[len("Bearer "):])
-		if err != nil || byJwt.MemberId == nil {
+		if err != nil {
 			return nil, false
+		}
+		if byJwt.MemberId == nil {
+			// a token naming no member in a team is one minted before its
+			// network converted into a team in place, which the handler's state
+			// check takes as the first Owner's membership, whose member_id is
+			// the token's user (owner decision 854): the gate reads that
+			// membership's role, never a personal owner's reach. A personal
+			// network's token passes as before
+			if !model.NetworkIsTeam(ctx, byJwt.NetworkId) {
+				return nil, false
+			}
+			userId := byJwt.UserId
+			byJwt.MemberId = &userId
 		}
 		memberId := *byJwt.MemberId
 		return &roleCredential{

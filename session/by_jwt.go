@@ -670,6 +670,9 @@ func parseByJwtForAudience(ctx context.Context, keyring *byJwtKeyring, jwtSigned
 // refused from memory (state_refusal_cache.go). A tagged credential is
 // answered by its Redis revocation record once that is enabled
 // (revocation_record.go); the SQL state query answers what the record cannot.
+// A credential minted before its network converted into a team in place, which
+// names no member, passes as its first Owner's membership, and byJwt names
+// that member on return (validateConvertedOwnerByJwtStateQuery).
 func ValidateByJwtState(ctx context.Context, byJwt *ByJwt, requireClient bool) error {
 	if err := validateByJwtStateIdentity(byJwt, requireClient); err != nil {
 		return err
@@ -854,7 +857,9 @@ func ownerOfRecordTaggedRootSql(networkParam string, rootParam string) string {
 // noActiveRow is the completed query's definitive verdict that no active row
 // matched; a rotated credential is refused without it. A client credential of
 // a team's tagged lineage, naming its owner of record, takes no rotation
-// (ownerOfRecordTaggedEligible).
+// (ownerOfRecordTaggedEligible). A credential of a network that converted into
+// a team after its mint is adopted as its first Owner's membership, byJwt
+// naming that member from then on (validateConvertedOwnerByJwtStateQuery).
 func validateByJwtStateQuery(ctx context.Context, conn server.PgCanQuery, byJwt *ByJwt, parentClientId *server.Id) (noActiveRow bool, err error) {
 	if byJwt.MemberId != nil {
 		return validateMemberByJwtStateQuery(ctx, conn, byJwt, parentClientId)
@@ -933,12 +938,45 @@ func validateByJwtStateQuery(ctx context.Context, conn server.PgCanQuery, byJwt 
 	// (row gone/inactive vs credential rotation) is visible in the counter,
 	// and with ids at V(1)
 	if !valid {
-		return true, rejectNoActiveRow(byJwt)
+		// no owner's row: a credential minted before its network converted
+		// into a team in place is its first Owner's membership's
+		return validateConvertedOwnerByJwtStateQuery(ctx, conn, byJwt, parentClientId)
 	}
 	if byJwt.CreateTime.Before(credentialChangeTime) {
 		return false, rejectRotated(byJwt, credentialChangeTime)
 	}
 	return false, nil
+}
+
+// §7.5's conversion of a personal network into a team in place (owner
+// decision 854; team-create-in-place): the network's admin_user_id moved to a
+// synthetic owner of record, and its owner became the team's first Owner,
+// whose membership keeps the user's id as its member_id, the member that the
+// personal network's config, its clients' owner rows, its edge logins and its
+// admin tokens already named (§7.8). A credential minted before the
+// conversion names that user and no member, so the owner's query above finds
+// no row for it. It is that membership's credential: checked as one
+// (validateMemberByJwtStateQuery), and once it passes byJwt names the
+// membership, so every session and token renewed or derived from it is
+// re-minted as the Owner's, and no check downstream takes it for a personal
+// network's owner. It ends with the membership, as at a removal, and a
+// re-invite's new member_id revives none.
+//
+// A network that holds no such membership refuses the credential as the
+// owner's query did, with noActiveRow, its refusal counted once. A binary that
+// does not link MG6 has no teams, and refuses it so too.
+func validateConvertedOwnerByJwtStateQuery(ctx context.Context, conn server.PgCanQuery, byJwt *ByJwt, parentClientId *server.Id) (noActiveRow bool, err error) {
+	if !server.SidecarMg6Linked() || byJwt.MemberId != nil {
+		return true, rejectNoActiveRow(byJwt)
+	}
+	memberId := byJwt.UserId
+	member := byJwt.clone()
+	member.MemberId = &memberId
+	noActiveRow, err = validateMemberByJwtStateQuery(ctx, conn, member, parentClientId)
+	if err == nil {
+		byJwt.MemberId = &memberId
+	}
+	return noActiveRow, err
 }
 
 // validateByJwtStateQuery for a team member's credential (TEAM-M6-02): the
