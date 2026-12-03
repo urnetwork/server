@@ -173,7 +173,7 @@ func TestContractLegacyExportPlanFromAFile(t *testing.T) {
 		"legacy export plan of 2026-12-03T02:43:33Z",
 		"REFUSES: st_provider_usage_archive_w20261123: 1 exports of the week are recorded",
 		"SN epoch 7 is not recorded: its window opens 2026-11-20T18:33:41Z; amended false",
-		"REFUSES (by the statistics): about 300000000 contracts to keep minted before the first week 2026-11-16",
+		"WAITS (by the statistics): about 300000000 contracts minted before the first week 2026-11-16: live below the first week, past the keep step's bound of 20000 until the reaper has deleted them",
 		"  2026-11-16 about 100000000",
 		"horizon: about 988642361 contracts minted inside the 432h0m0s horizon go too (owner decision F4)",
 		"space: the staged leaves take about 329.4 GiB (900000000 rows at 393 bytes), and 1000.0 GiB must stay free after them: start with at least 1329.4 GiB free",

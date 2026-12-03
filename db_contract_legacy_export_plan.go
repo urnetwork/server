@@ -173,15 +173,19 @@ func ContractLegacyExportPlanText(settings *ContractLegacyExportSettings, inputs
 		inside := inputs.mintRows(inputs.now.Add(-settings.Horizon), inputs.cutoverTime)
 		print("horizon: about %d contracts minted inside the %s horizon go too (owner decision F4)", inside, settings.Horizon)
 	}
-	keep := func(name string, count int64) {
-		if settings.MaxKeepContracts < count {
+	keep := func(name string, count int64, waits string) {
+		switch {
+		case settings.MaxKeepContracts < count && waits != "":
+			print("WAITS (by the statistics): about %d contracts %s: %s", count, name, waits)
+		case settings.MaxKeepContracts < count:
 			print("REFUSES (by the statistics): about %d contracts to keep %s, past the bound of %d", count, name, settings.MaxKeepContracts)
-		} else {
+		default:
 			print("keep %s: about %d contracts", name, count)
 		}
 	}
-	keep(fmt.Sprintf("minted before the first week %s", settings.FromWeek.Format(time.DateOnly)), estimate.KeepBelow)
-	keep("closed or minted too recently", estimate.KeepRecent)
+	keep(fmt.Sprintf("minted before the first week %s", settings.FromWeek.Format(time.DateOnly)), estimate.KeepBelow,
+		fmt.Sprintf("live below the first week, past the keep step's bound of %d until the reaper has deleted them; prepare and capture go on", settings.MaxKeepContracts))
+	keep("closed or minted too recently", estimate.KeepRecent, "")
 	print("paid sweeps: about %d of %g payments; kept only while their payment holds them (settled, discharged and unreviewed ones go)", estimate.KeepPayment, inputs.Statistics.PaymentDistinct)
 	for _, leaf := range plan.leaves {
 		lower, upper := plan.captureRange(leaf)
