@@ -457,25 +457,27 @@ func TestRecordClientReliabilityStatsScores(t *testing.T) {
 			SendByteCount:              1024,
 		}
 
+		// as many blocks as the shortest lookback is judged on, the only blocks
+		// this environment has
+		blockCount := DefaultClientReliabilitySettings().judgeableBlockCount(ClientLookbacks[0])
 		now := server.NowUtc()
-		RecordClientReliabilityStatsRange(ctx, networkId, clientId, clientAddressHash, now, now, stats)
+		RecordClientReliabilityStatsRange(ctx, networkId, clientId, clientAddressHash, now, now.Add(time.Duration(blockCount-1)*ReliabilityBlockDuration), stats)
 
-		later := now.Add(3 * ReliabilityBlockDuration)
+		later := now.Add(time.Duration(blockCount+2) * ReliabilityBlockDuration)
 		RollupClientReliabilityStats(ctx, later)
 
 		UpdateClientReliabilityScores(ctx, later, true)
 
 		lookbackClientScores := GetAllClientReliabilityScores(ctx)
-		found := false
-		for _, clientScores := range lookbackClientScores {
-			if score, ok := clientScores[clientId]; ok {
-				// one valid block, sole client on the ip
-				connect.AssertEqual(t, score.IndependentReliabilityScore, 1.0)
-				connect.AssertEqual(t, score.ReliabilityScore, 1.0)
-				found = true
-			}
-		}
+		score, found := lookbackClientScores[0][clientId]
 		connect.AssertEqual(t, found, true)
+		// valid in every block, sole client on the ip
+		connect.AssertEqual(t, score.IndependentReliabilityScore, float64(blockCount))
+		connect.AssertEqual(t, score.IndependentReliabilityWeight, 1.0)
+		connect.AssertEqual(t, score.ReliabilityScore, float64(blockCount))
+		// the longer lookbacks need more
+		connect.AssertEqual(t, len(lookbackClientScores[1]), 0)
+		connect.AssertEqual(t, len(lookbackClientScores[2]), 0)
 	})
 }
 
@@ -781,24 +783,32 @@ func TestClientReliabilityDrainGapExcused(t *testing.T) {
 		RecordClientReliabilityStatsRange(ctx, networkId, clientId, clientAddressHash, base, base, stats)
 		RollupClientReliabilityStats(ctx, base.Add(3*ReliabilityBlockDuration))
 
-		// blocks base+1..base+4 are lost before draining (nothing recorded)
+		// blocks base+1 and base+2 are lost before draining (nothing recorded)
 
-		// block base+5 is recorded and drained
-		b5Time := base.Add(5 * ReliabilityBlockDuration)
-		RecordClientReliabilityStatsRange(ctx, networkId, clientId, clientAddressHash, b5Time, b5Time, stats)
+		// blocks base+3..base+6 are recorded and drained: the fewest a five
+		// minute window is judged on
+		RecordClientReliabilityStatsRange(
+			ctx,
+			networkId,
+			clientId,
+			clientAddressHash,
+			base.Add(3*ReliabilityBlockDuration),
+			base.Add(6*ReliabilityBlockDuration),
+			stats,
+		)
 		scoreTime := base.Add(8 * ReliabilityBlockDuration)
 		RollupClientReliabilityStats(ctx, scoreTime)
 
 		UpdateClientReliabilityScores(ctx, scoreTime, true)
 
-		// the shortest lookback window spans only the lossy region: the client
+		// the shortest lookback window starts in the lossy region: the client
 		// reported in every covered block there, so its weight is a full 1.0
-		// (without coverage the gap would register as 1 present / 6 blocks)
+		// (without coverage the gap would register as 4 present / 6 blocks)
 		lookbackClientScores := GetAllClientReliabilityScores(ctx)
 		score, ok := lookbackClientScores[0][clientId]
 		connect.AssertEqual(t, ok, true)
 		eps := 0.001
-		connect.AssertEqual(t, score.IndependentReliabilityScore, 1.0)
+		connect.AssertEqual(t, score.IndependentReliabilityScore, 4.0)
 		if d := score.IndependentReliabilityWeight - 1.0; d < -eps || eps < d {
 			connect.AssertEqual(t, score.IndependentReliabilityWeight, 1.0)
 		}
@@ -907,7 +917,7 @@ func TestClientReliabilityReconnectTolerated(t *testing.T) {
 // Degraded-block classification uses a LOCAL (60-block) median: a sharp
 // synchronized drop (deploy, drain hiccup) inside an otherwise-healthy
 // neighborhood is excused, while gradual/diurnal change is not. This also
-// documents the KNOWN LIMITATION (see reliabilityDegradedMedianBlockCount): a
+// documents the known limitation (see DegradedMedianBlockCount): a
 // SUSTAINED multi-hour collapse adapts the local median down and is NOT
 // excused -- its blocks age out of the lookbacks instead. A future two-signal
 // event detector should flip the second assertion.
