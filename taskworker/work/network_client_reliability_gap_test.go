@@ -31,16 +31,28 @@ type testingReliabilityGap struct {
 
 func newTestingReliabilityGap(t testing.TB, gapBlockCount int64, drainedBlockCount int64) *testingReliabilityGap {
 	t.Helper()
-	ctx := t.Context()
 	maxDrainedBlockNumber := server.NowUtc().Unix()/60 - 2
+	lastBlockNumber := maxDrainedBlockNumber - drainedBlockCount - gapBlockCount
+	self := newTestingReliabilityFleet(t, testingReliabilityGapClientCount, lastBlockNumber)
+	self.maxDrainedBlockNumber = maxDrainedBlockNumber
+	if 0 < drainedBlockCount {
+		self.drain(maxDrainedBlockNumber-drainedBlockCount+1, drainedBlockCount, testingReliabilityGapClientCount)
+	}
+	return self
+}
+
+// A fleet of clientCount providers whose history ends at lastBlockNumber.
+func newTestingReliabilityFleet(t testing.TB, clientCount int, lastBlockNumber int64) *testingReliabilityGap {
+	t.Helper()
+	ctx := t.Context()
 	self := &testingReliabilityGap{
 		t:                     t,
 		networkId:             server.NewId(),
 		clientSession:         session.Testing_CreateClientSession(ctx, nil),
-		maxDrainedBlockNumber: maxDrainedBlockNumber,
-		lastBlockNumber:       maxDrainedBlockNumber - drainedBlockCount - gapBlockCount,
+		maxDrainedBlockNumber: lastBlockNumber,
+		lastBlockNumber:       lastBlockNumber,
 	}
-	for range testingReliabilityGapClientCount {
+	for range clientCount {
 		self.clientIds = append(self.clientIds, server.NewId())
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -60,10 +72,7 @@ func newTestingReliabilityGap(t testing.TB, gapBlockCount int64, drainedBlockCou
 			server.NewId(),
 		))
 	})
-	self.drain(self.lastBlockNumber-13*60+1, 13*60, testingReliabilityGapClientCount)
-	if 0 < drainedBlockCount {
-		self.drain(maxDrainedBlockNumber-drainedBlockCount+1, drainedBlockCount, testingReliabilityGapClientCount)
-	}
+	self.drain(lastBlockNumber-13*60+1, 13*60, clientCount)
 	return self
 }
 

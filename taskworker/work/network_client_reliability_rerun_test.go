@@ -214,3 +214,92 @@ func TestUpdateReliabilitiesEarlyRunSurvivesWorkerStart(t *testing.T) {
 		}
 	})
 }
+
+// The chain of 2026-12-03 as it would run now: the measured return of the fleet
+// after a gap of 100 blocks, in percent of it, and the runs from 01:18:08Z, each
+// with the location pass and the client scores that day's took. The first run
+// holds the five minutes and the hour, the second publishes the five minutes
+// seven minutes later, the third judges the hour on the 40 blocks from 01:20Z
+// on, and the fourth, settled, does the network stage. The pool never falls.
+func TestUpdateReliabilitiesChainAfterGap(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		const gapBlockCount = int64(100)
+		const clientCount = 100
+		const locationPassTime = 150 * time.Second
+		const clientScoresTime = 90 * time.Second
+		// the first block after the gap, 01:17Z
+		returnBlockNumber := server.NowUtc().Unix()/60 - 4*60
+		validCounts := []int{1, 84, 94}
+		for len(validCounts) < 100 {
+			validCounts = append(validCounts, 98)
+		}
+		fixture := newTestingReliabilityFleet(t, clientCount, returnBlockNumber-gapBlockCount-1)
+		defer fixture.clientSession.Cancel()
+		fixture.setDrained(fixture.lastBlockNumber, 0)
+		model.UpdateClientReliabilityScoresCheckpointed(ctx, time.Unix(60*(fixture.lastBlockNumber+2), 0))
+		poolCount := func() (count int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`
+					SELECT COUNT(*) FROM unnest($1::uuid[]) AS t(client_id)
+					WHERE NOT EXISTS (
+						SELECT 1 FROM client_connection_reliability_score score
+						WHERE
+							score.client_id = t.client_id AND
+							score.independent_reliability_weight < CASE lookback_index WHEN 1 THEN 0.95 WHEN 2 THEN 0.7 ELSE 0 END
+					)
+					`,
+					fixture.clientIds,
+				).Scan(&count))
+			})
+			return
+		}
+		if count := poolCount(); count != clientCount {
+			t.Fatalf("before the gap %d of %d providers pass", count, clientCount)
+		}
+
+		settings := DefaultUpdateReliabilitiesSettings()
+		firstRunTime := time.Unix(60*returnBlockNumber, 0).UTC().Add(68 * time.Second)
+		runTime := firstRunTime
+		nextBlockIndex := int64(0)
+		for runIndex, want := range []struct {
+			start     time.Duration
+			disrupted bool
+			// the lookbacks whose scores end at the newest drained block
+			published [3]bool
+			poolCount int
+		}{
+			{start: 0, disrupted: true, published: [3]bool{false, false, true}, poolCount: 100},
+			{start: 6*time.Minute + 52*time.Second, disrupted: true, published: [3]bool{true, false, true}, poolCount: 100},
+			{start: 40*time.Minute + 52*time.Second, disrupted: true, published: [3]bool{true, true, true}, poolCount: 98},
+			{start: 74*time.Minute + 52*time.Second, disrupted: false, published: [3]bool{true, true, true}, poolCount: 98},
+		} {
+			if start := runTime.Sub(firstRunTime); start != want.start {
+				t.Fatalf("run %d starts after %s, want %s", runIndex+1, start, want.start)
+			}
+			// the rollup drains every minute, what is two blocks old
+			scoreTime := runTime.Add(locationPassTime)
+			maxDrainedBlockNumber := scoreTime.Unix()/60 - 2
+			for ; returnBlockNumber+nextBlockIndex <= maxDrainedBlockNumber; nextBlockIndex += 1 {
+				fixture.drain(returnBlockNumber+nextBlockIndex, 1, validCounts[nextBlockIndex])
+			}
+			fixture.setDrained(maxDrainedBlockNumber, 0)
+			pass := model.UpdateClientReliabilityScoresCheckpointed(ctx, runTime)
+			if pass.Disrupted() != want.disrupted {
+				t.Errorf("run %d: disrupted %t", runIndex+1, pass.Disrupted())
+			}
+			maxBlockNumber := min(maxDrainedBlockNumber, runTime.Unix()/60) + 1
+			for lookbackIndex, published := range want.published {
+				if scoreMaxBlockNumber, _ := fixture.scores(lookbackIndex, 0); (scoreMaxBlockNumber == maxBlockNumber) != published {
+					t.Errorf("run %d, lookback %d: scores end at %d, the window at %d, want published %t", runIndex+1, lookbackIndex, scoreMaxBlockNumber, maxBlockNumber, published)
+				}
+			}
+			if count := poolCount(); count != want.poolCount {
+				t.Errorf("run %d: %d of %d providers pass, want %d", runIndex+1, count, clientCount, want.poolCount)
+			}
+			runTime = settings.nextRunTime(scoreTime.Add(clientScoresTime), &UpdateReliabilitiesResult{JudgeableTime: pass.JudgeableTime()})
+		}
+	})
+}
