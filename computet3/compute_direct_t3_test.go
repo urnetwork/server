@@ -281,6 +281,10 @@ func TestDirectCostlierReceiptChargedWholeToTheNetwork(t *testing.T) {
 			if absorbed := t3.queryInt(`SELECT absorbed_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); absorbed != 0 {
 				t.Errorf("%s: the charge absorbed %d", c.name, absorbed)
 			}
+			// what ran past the reservation, which ur compute charges says was charged past the budget's room (QD-1713)
+			if overrun := t3.queryInt(`SELECT overrun_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); overrun != whole-room {
+				t.Errorf("%s: the charge's overrun is %d, want %d", c.name, overrun, whole-room)
+			}
 			if spent := t3.queryInt(`SELECT coalesce(sum(amount_nano_usd), 0)::bigint FROM compute_charge_day WHERE network_id = $1`, direct.networkId); spent != whole {
 				t.Errorf("%s: the day's spend is %d", c.name, spent)
 			}
@@ -588,6 +592,9 @@ func TestDirectBoundEnforcedAbsorbsNothing(t *testing.T) {
 		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); absorbed != 0 {
 			t.Errorf("absorbed %d", absorbed)
 		}
+		if overrun := t3.queryInt(`SELECT coalesce(sum(overrun_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); overrun != 0 {
+			t.Errorf("charges within the bound ran %d past their reservations", overrun)
+		}
 	})
 }
 
@@ -751,6 +758,10 @@ func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
 		}
 		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); absorbed != 0 {
 			t.Errorf("absorbed %d for the device's lies", absorbed)
+		}
+		// each lie ran $5 past its reservation: twice the exposure bound in the window, charged past the budgets' room
+		if overrun := t3.queryInt(`SELECT coalesce(sum(overrun_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); overrun != 2*exposureMax {
+			t.Errorf("the lies ran %d past their reservations, want %d", overrun, 2*exposureMax)
 		}
 	})
 }
@@ -970,10 +981,13 @@ func TestDirectAbsorbsNothingOnEveryPath(t *testing.T) {
 			t.Errorf("the booking's drop counted %d to the second's agent, want the whole %d", charged, whole)
 		}
 
-		// booked whole, nothing absorbed
+		// booked whole, nothing absorbed, each keeping what ran past its reservation (QD-1713)
 		for _, opKey := range []server.Id{first.OpKey, second.OpKey} {
 			if amount := t3.queryInt(`SELECT amount_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); amount != whole {
 				t.Errorf("a charge of %d, want the whole %d", amount, whole)
+			}
+			if overrun := t3.queryInt(`SELECT overrun_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); overrun != whole-agentCap {
+				t.Errorf("a charge's overrun of %d, want %d", overrun, whole-agentCap)
 			}
 		}
 		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); absorbed != 0 {
@@ -1075,9 +1089,10 @@ func TestDirectOverrunUnderTheFloorSuspends(t *testing.T) {
 }
 
 // The spend view counts a direct call's overrun as the network's spend (QD-1678): a direct call's row, reserving $0.25
-// of its provider's $3 costliest worst case, settles a $2.40 receipt on the direct path and is booked; the view's
-// inference line, its total and today's day, its member's row, the member's own view and the charges route each carry
-// the whole $2.40, the charge's absorbed amount zero.
+// of its provider's $3 costliest worst case, settles a $2.40 receipt on the direct path and is booked beside a TEE
+// call's $1; the view's inference line, its total and today's day, its member's row, the member's own view and the
+// charges route each carry the whole $2.40, the charge's absorbed amount zero, and the charges route answers the $2.15
+// past the reservation on the direct call's charge and nothing past on the TEE call's (QD-1713).
 func TestDirectOverrunCountedInTheSpendView(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -1109,6 +1124,8 @@ func TestDirectOverrunCountedInTheSpendView(t *testing.T) {
 		if result := spending.book(); result.BookedCount != 1 {
 			t.Fatalf("booked %+v", result)
 		}
+		teeKey := spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(1), start: now.Add(-2 * time.Hour),
+			agentId: &agentId, memberId: &memberA, catalogId: "chutes-qwen3.8-27b-tee-high", provider: 1})
 		days := func(line *handler.ComputeSpendLineBody) int64 {
 			sum := int64(0)
 			for _, day := range line.Days {
@@ -1120,20 +1137,35 @@ func TestDirectOverrunCountedInTheSpendView(t *testing.T) {
 		}
 		owner := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
 		line := computeT3SpendLine(spending.view(owner, model.ComputeSpendByNone), model.ComputeChargeKindInference)
-		if line == nil || line.Total == nil || line.Total.AmountNanoUsd != whole || line.Total.Count != 1 || days(line) != whole {
-			t.Fatalf("the inference line %+v, want the whole %d in its total and its days", line, whole)
+		spent := whole + computeT3Usd(1)
+		if line == nil || line.Total == nil || line.Total.AmountNanoUsd != spent || line.Total.Count != 2 || days(line) != spent {
+			t.Fatalf("the inference line %+v, want the whole %d and the TEE call's $1 in its total and its days", line, whole)
 		}
 		byMember := computeT3SpendLine(spending.view(owner, model.ComputeSpendByMember), model.ComputeChargeKindInference)
-		if byMember == nil || len(byMember.Rows) != 1 || byMember.Rows[0].Total == nil || byMember.Rows[0].Total.AmountNanoUsd != whole {
+		if byMember == nil || len(byMember.Rows) != 1 || byMember.Rows[0].Total == nil || byMember.Rows[0].Total.AmountNanoUsd != spent {
 			t.Errorf("the line by member %+v", byMember)
 		}
 		member := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_MEMBER)
-		if own := computeT3SpendLine(spending.view(member, model.ComputeSpendByNone), model.ComputeChargeKindInference); own == nil || own.Total == nil || own.Total.AmountNanoUsd != whole {
+		if own := computeT3SpendLine(spending.view(member, model.ComputeSpendByNone), model.ComputeChargeKindInference); own == nil || own.Total == nil || own.Total.AmountNanoUsd != spent {
 			t.Errorf("the member's own line %+v", own)
 		}
 		charges := spending.chargePages(owner, 100)
-		if len(charges) != 1 || charges[0].AmountNanoUsd != whole || charges[0].AbsorbedNanoUsd != 0 {
-			t.Errorf("the charges route answered %+v", charges)
+		if len(charges) != 2 {
+			t.Fatalf("the charges route answered %d charges", len(charges))
+		}
+		for _, charge := range charges {
+			switch charge.ChargeId {
+			case opKey:
+				if charge.AmountNanoUsd != whole || charge.AbsorbedNanoUsd != 0 || charge.OverrunNanoUsd != whole-computeT3Usd(0.25) {
+					t.Errorf("the direct call's charge %+v", charge)
+				}
+			case teeKey:
+				if charge.AmountNanoUsd != computeT3Usd(1) || charge.AbsorbedNanoUsd != 0 || charge.OverrunNanoUsd != 0 {
+					t.Errorf("the TEE call's charge %+v", charge)
+				}
+			default:
+				t.Errorf("a charge of no call here %+v", charge)
+			}
 		}
 	})
 }

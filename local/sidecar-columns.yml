@@ -850,6 +850,8 @@ tables:
       kind: compute-1
       member_id: compute-1
       network_id: compute-1
+      # what of a direct call's amount ran past its budget reservation (QD-1713)
+      overrun_nano_usd: compute-3
       provider: compute-1
       settle_time: compute-1
       sidecar_id: compute-1
