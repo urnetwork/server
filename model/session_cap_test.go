@@ -30,7 +30,7 @@ func TestProSessionCapConfigFile(t *testing.T) {
 // alone decides refusal.
 func TestSessionCapPolicyFollowsPro(t *testing.T) {
 	c := &ProConfig{MaxSessions: 5000}
-	connect.AssertEqual(t, session.SessionCapPolicy{Live: 5000, Retained: session.NetworkSessionRetainedLimit, Enforce: false}, c.SessionCapPolicy())
+	connect.AssertEqual(t, session.SessionCapPolicy{Live: 5000, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: false}, c.SessionCapPolicy())
 	c.EnforceSessionCap = true
 	connect.AssertEqual(t, true, c.SessionCapPolicy().Enforce)
 	// an absent or unusable value is no cap, never a cap of zero that refuses

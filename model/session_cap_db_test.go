@@ -593,7 +593,7 @@ func TestOnlyIntentProvidersAreExemptFromTheSessionCap(t *testing.T) {
 			t.Fatal("the session cap's exempt sessions", exempt, "want only the qualified provider's", providerSession)
 		}
 		// the cap: the sign-in, the five counted clients, and one more
-		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1 + len(counted) + 1, Retained: session.NetworkSessionRetainedLimit, Enforce: true})()
+		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1 + len(counted) + 1, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		if _, err := session.MintNetworkSession(ctx, session.NewByJwt(network.networkId, network.userId, "session-cap", false, false), "password"); err != nil {
 			t.Fatal("the qualified provider took a place under the session cap", err)
 		}
@@ -622,7 +622,7 @@ func TestProviderInstallIsExemptFromItsCreation(t *testing.T) {
 		ctx := t.Context()
 		network := newSessionCapTestNetwork(t, ctx)
 		live := len(sessionCapMembers(t, ctx, network.networkId, "z"))
-		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: live, Retained: session.NetworkSessionRetainedLimit, Enforce: true})()
+		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: live, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		_, err := AuthNetworkClient(&AuthNetworkClientArgs{Description: "client", DeviceSpec: "test"}, network.apiKeySession)
 		var refusal *session.SessionError
 		if !errors.As(err, &refusal) || refusal.Code != "session_limit_reached" {
@@ -913,7 +913,7 @@ func TestSsoSignInReturnsTheSessionCapRefusal(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
-		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1000, Retained: session.NetworkSessionRetainedLimit, Enforce: true})()
+		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1000, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		network, user := server.NewId(), server.NewId()
 		userAuth := Testing_CreateNetwork(ctx, network, "sso-cap", user)
@@ -972,7 +972,7 @@ func TestSignedInVerifyKeepsTheCallersSession(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
-		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1000, Retained: session.NetworkSessionRetainedLimit, Enforce: true})()
+		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1000, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		network, user := server.NewId(), server.NewId()
 		Testing_CreateNetwork(ctx, network, "verify-own", user)
@@ -1021,7 +1021,7 @@ func TestVerifyRefusedAtTheCapLeavesTheCodeUnused(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
-		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1000, Retained: session.NetworkSessionRetainedLimit, Enforce: true})()
+		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1000, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		network, user := server.NewId(), server.NewId()
 		Testing_CreateNetwork(ctx, network, "verify-cap", user)
@@ -1068,7 +1068,7 @@ func TestSsoSignInRefusedAtTheCapLinksNoProvider(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
-		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1000, Retained: session.NetworkSessionRetainedLimit, Enforce: true})()
+		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: 1000, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		network, user := server.NewId(), server.NewId()
 		userAuth := Testing_CreateNetwork(ctx, network, "sso-link", user)

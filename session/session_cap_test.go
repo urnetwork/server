@@ -77,7 +77,7 @@ func TestSessionCapDarkNeverRefusesAMint(t *testing.T) {
 // counted by kind and cap; a refresh of a live session never is.
 func TestSessionCapDarkCountsWouldRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 3, Retained: NetworkSessionRetainedLimit, Enforce: false})()
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 3, Retained: DefaultNetworkSessionSettings().RetainedLimit, Enforce: false})()
 		ctx := t.Context()
 		now := server.NowUtc()
 		network := server.NewId()
@@ -119,7 +119,7 @@ func TestSessionCapDarkCountsWouldRefusals(t *testing.T) {
 // live session.
 func TestSessionCapEnforcedRefusesWithoutEviction(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 3, Retained: NetworkSessionRetainedLimit, Enforce: true})()
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 3, Retained: DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		now := server.NowUtc()
 		network := server.NewId()
@@ -164,7 +164,7 @@ func TestSessionCapEnforcedRefusesWithoutEviction(t *testing.T) {
 // the exemption follows the client's intent state.
 func TestSessionCapExcludesProviderClientSessions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 2, Retained: NetworkSessionRetainedLimit, Enforce: true})()
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 2, Retained: DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		now := server.NowUtc()
 		network := server.NewId()
@@ -404,7 +404,7 @@ func TestSessionListPagesByKind(t *testing.T) {
 
 		// every page size walks every live session once: the current session
 		// first, then the sign-ins and codes, then the client sessions
-		for _, limit := range []int{1, 3, NetworkSessionsPageLimit} {
+		for _, limit := range []int{1, 3, DefaultNetworkSessionSettings().PageLimit} {
 			seen := map[string]bool{}
 			order := []string{}
 			var cursor string
@@ -469,7 +469,7 @@ func TestSessionListPagesByKind(t *testing.T) {
 		if err != nil || len(signins.Sessions) != 4 {
 			t.Fatal("signin filter", err)
 		}
-		for _, args := range []*NetworkSessionsArgs{{SessionKind: "other"}, {ClientKind: "other"}, {SessionKind: SessionKindSignin, ClientKind: ClientKindApiKey}, {Limit: NetworkSessionsPageLimit + 1}, {Cursor: "not-a-cursor"}} {
+		for _, args := range []*NetworkSessionsArgs{{SessionKind: "other"}, {ClientKind: "other"}, {SessionKind: SessionKindSignin, ClientKind: ClientKindApiKey}, {Limit: DefaultNetworkSessionSettings().PageLimit + 1}, {Cursor: "not-a-cursor"}} {
 			if _, err := GetNetworkSessionsPage(actor, args); err == nil {
 				t.Fatalf("invalid request admitted %+v", args)
 			}
@@ -860,5 +860,161 @@ func TestSessionListShowsTheClientDistribution(t *testing.T) {
 			}
 		}
 		t.Fatal("the extension's session is not listed")
+	})
+}
+
+// QD-1622: the class the mint script stores is sessionClass's for every kind a
+// mint registers, on a network credential and on a client credential, so the
+// cap, the class indexes and the free read one classification. An auth key's
+// enrollment is its client's session, as an API key's client's is.
+func TestSessionClassIsTheMintScriptsClass(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		network := server.NewId()
+		kinds := []string{
+			"password",
+			"signup",
+			"restored",
+			NetworkSsoSessionKind,
+			MintKindAuthCode,
+			MintKindLegacyProxy,
+			MintKindHostedProxy,
+			MintKindApiKeyClient,
+			MintKindAuthKeyClient,
+			MintKindDeviceAdopt,
+			MintKindLegacy,
+		}
+		for _, kind := range kinds {
+			for _, claims := range []*ByJwt{sessionFixtureCredential(network, now), sessionClientFixtureCredential(network, now)} {
+				registered, err := registerNetworkSession(ctx, claims, kind, nil, false, now, sessionExemptNo)
+				if err != nil {
+					t.Fatal(kind, err)
+				}
+				if want := sessionClass(kind, claims.ClientId == nil); registered.Class != want {
+					t.Errorf("kind %s of a client credential (%t): the script classes %s, sessionClass %s", kind, claims.ClientId != nil, registered.Class, want)
+				}
+			}
+		}
+		if class := sessionClass(MintKindAuthKeyClient, false); class != ClientKindApiKey {
+			t.Fatal("an enrollment's class", class)
+		}
+		if sessionKind, clientKind := SessionKinds(sessionClass(MintKindAuthKeyClient, false)); sessionKind != SessionKindClient || clientKind == nil || *clientKind != ClientKindApiKey {
+			t.Fatal("an enrollment's kinds", sessionKind, clientKind)
+		}
+	})
+}
+
+// QD-1622: an auth key's enrollment is a client session the cap counts only
+// while its client lives. It is indexed and listed as an API key's client's,
+// counted at an enforced cap, and freed with no marker by its client's
+// removal, after which the cap admits another session. It was a sign-in,
+// which no removal frees, so an ephemeral sidecar's session stayed counted
+// until its horizon.
+func TestSessionCapCountsAnEnrollmentWhileItsClientLives(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		actor := recoverySessionActor(t)
+		network := actor.ByJwt.NetworkId
+		enrollment := sessionClientFixtureCredential(network, now)
+		registered, err := registerNetworkSession(ctx, enrollment, MintKindAuthKeyClient, nil, false, now, sessionExemptNo)
+		if err != nil || registered.Class != ClientKindApiKey {
+			t.Fatal("the enrollment's mint", registered, err)
+		}
+		if !sessionContains(sessionLiveMembers(t, ctx, network, "za"), *enrollment.SessionId) || sessionContains(sessionLiveMembers(t, ctx, network, "zi"), *enrollment.SessionId) {
+			t.Fatal("the enrollment is not indexed as an API key's client's session")
+		}
+		page, err := GetNetworkSessionsPage(actor, &NetworkSessionsArgs{SessionKind: SessionKindClient, ClientKind: ClientKindApiKey})
+		if err != nil || len(page.Sessions) != 1 {
+			t.Fatal("the API key client sessions", page, err)
+		}
+		row := page.Sessions[0]
+		if row.SessionId != *enrollment.SessionId || row.Kind != MintKindAuthKeyClient || row.SessionKind != SessionKindClient || row.ClientKind == nil || *row.ClientKind != ClientKindApiKey || row.Provider {
+			t.Fatalf("the enrollment's row %+v", row)
+		}
+		if counts := *page.Counts; counts.Live != 2 || counts.Capped != 2 || counts.Signin != 1 || counts.ApiKey != 1 || counts.Provider != 0 {
+			t.Fatalf("counts %+v", counts)
+		}
+
+		// the actor's sign-in and the enrollment fill a cap of two
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 2, Retained: DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
+		if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now); !isSessionCode(err, "session_limit_reached") {
+			t.Fatal("the cap did not count the enrollment", err)
+		}
+
+		// its client's removal frees it, with no marker
+		freed, err := FreeClientSessions(ctx, network, []server.Id{*enrollment.SessionId}, SessionFreePathRemoveClient)
+		if err != nil || freed != 1 {
+			t.Fatal("freed", freed, err)
+		}
+		for _, suffix := range []string{"z", "held", "za"} {
+			if sessionContains(sessionLiveMembers(t, ctx, network, suffix), *enrollment.SessionId) {
+				t.Fatal("the freed enrollment stayed in", suffix)
+			}
+		}
+		if err := CheckSession(ctx, network, *enrollment.SessionId); err != nil {
+			t.Fatal("the free wrote a marker", err)
+		}
+		if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now); err != nil {
+			t.Fatal("the cap still counts a freed enrollment", err)
+		}
+	})
+}
+
+// QD-1622: a client exempt from the client caps for its life (a top-level
+// client that declares no egress) has its exemption recorded until its
+// session's acceptance horizon, at each mint of the client's own session and
+// at each record after an intent write, so its session is never counted while
+// it lives, and its mint is admitted at an enforced cap. A later mint of the
+// session, registered with the renewal's kind, keeps the enrollment's class.
+func TestSessionCapRecordsALifeExemptionUntilTheSessionsHorizon(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 1, Retained: DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
+		ctx := t.Context()
+		now := server.NowUtc()
+		network := server.NewId()
+		if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now); err != nil {
+			t.Fatal(err)
+		}
+		forLife := sessionExemptArg(ClientCapExemptForLife())
+		sidecar := sessionClientFixtureCredential(network, now)
+		if _, err := registerNetworkSession(ctx, sidecar, MintKindAuthKeyClient, nil, false, now, forLife); err != nil {
+			t.Fatal("a client exempt for its life was refused at the cap", err)
+		}
+		exemptEnd := func() int64 {
+			var end float64
+			server.Raise(server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
+				var err error
+				end, err = r.ZScore(ctx, SessionKey(network, "xz"), sidecar.SessionId.String()).Result()
+				return err
+			}))
+			return int64(end)
+		}
+		if end := exemptEnd(); end != DeadlineMillis(sidecar.AcceptUntil()) {
+			t.Fatal("the life exemption is recorded until", end, "not the session's horizon", DeadlineMillis(sidecar.AcceptUntil()))
+		}
+
+		// the client's next mint of its own session records the new horizon
+		renewed := sidecar.Renew()
+		renewed.ExpiresAt = gojwt.NewNumericDate(sidecar.ExpiresAt.Time.Add(time.Hour))
+		registered, err := registerNetworkSession(ctx, renewed, MintKindLegacy, nil, false, now, forLife)
+		if err != nil || registered.Class != ClientKindApiKey {
+			t.Fatal("the renewal", registered, err)
+		}
+		if end := exemptEnd(); end != DeadlineMillis(renewed.AcceptUntil()) {
+			t.Fatal("the renewal recorded the exemption until", end, "not the new horizon", DeadlineMillis(renewed.AcceptUntil()))
+		}
+		// a record after an intent write keeps the horizon
+		if err := UpdateSessionCapExemption(ctx, network, *sidecar.SessionId, ClientCapExemptForLife()); err != nil {
+			t.Fatal(err)
+		}
+		if end := exemptEnd(); end != DeadlineMillis(renewed.AcceptUntil()) {
+			t.Fatal("the record moved the exemption to", end)
+		}
+		// the sign-in fills the cap alone
+		if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now); !isSessionCode(err, "session_limit_reached") {
+			t.Fatal("the cap admitted a second counted session", err)
+		}
 	})
 }

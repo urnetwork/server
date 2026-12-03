@@ -20,6 +20,7 @@ func TestUntaggedMintKindIsTheSessionKind(t *testing.T) {
 		{"signup", network, SessionKindSignin},
 		{"auth_code", network, SessionKindCode},
 		{"api_key_client", client, SessionKindClient},
+		{"auth_key_client", client, SessionKindClient},
 		{"legacy_proxy", client, SessionKindClient},
 		{"hosted_proxy", client, SessionKindClient},
 		{"device_adopt", client, SessionKindClient},

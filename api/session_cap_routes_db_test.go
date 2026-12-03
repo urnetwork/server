@@ -72,7 +72,7 @@ func TestMintRoutesAnswerTheSessionCapWith409(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
-		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: sessionCapRouteTestLive, Retained: session.NetworkSessionRetainedLimit, Enforce: true})()
+		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: sessionCapRouteTestLive, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		ctx := t.Context()
 		fixture := newRouteAccessDbFixture(t, ctx)
 		// a signed-in app's own live session, from before the network reached

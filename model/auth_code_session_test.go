@@ -132,7 +132,7 @@ func TestAuthCodeSessionRegistrationFailurePreservesUseAndIdentity(t *testing.T)
 		// session. The cap refuses only while enforced (pro.yml
 		// enforce_session_cap); dark, it would admit the redemption.
 		const liveCap = 8
-		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: liveCap, Retained: session.NetworkSessionRetainedLimit, Enforce: true})()
+		defer session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{Live: liveCap, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true})()
 		members := make([]redis.Z, liveCap)
 		remove := make([]any, len(members))
 		for i := range members {

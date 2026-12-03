@@ -27,11 +27,11 @@ func init() {
 // SessionCapPolicy is the session cap pro.yml sets: max_sessions live
 // sessions per network (zero or less, or no pro.yml, is no cap), refused only
 // while enforce_session_cap is true. The retained marker cap is the server's
-// (session.NetworkSessionRetainedLimit), under the same switch.
+// (session.NetworkSessionSettings.RetainedLimit), under the same switch.
 func (self *ProConfig) SessionCapPolicy() session.SessionCapPolicy {
 	return session.SessionCapPolicy{
 		Live:     max(0, self.MaxSessions),
-		Retained: session.NetworkSessionRetainedLimit,
+		Retained: session.DefaultNetworkSessionSettings().RetainedLimit,
 		Enforce:  self.EnforceSessionCap,
 	}
 }
