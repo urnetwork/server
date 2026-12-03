@@ -172,10 +172,10 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"networkCreateWalletAuth":          {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 	},
 	"model/network_sign_in_model.go": {
-		"NetworkHasAnyAuthMethod": {count: 1, class: adminUserIdOwner, why: "main's guest purchase guard: whether the account a purchase is named for can sign in; a team's owner of record never does, so a purchase named for a team is refused as a guest network's"},
+		"NetworkHasAnyAuthMethod": {count: 1, class: adminUserIdOwner, why: "main's guest purchase guard: whether the account a purchase is named for can sign in; a team's owner of record never does, so for a team it is whether one of its live Owners can, read from network_member"},
 	},
 	"model/network_rename_model.go": {
-		"networkRenamer.rename": {count: 1, class: adminUserIdMember, why: "the owner renames: refused to every team member until TEAM-M6-03's Admin permission"},
+		"networkRenamer.rename": {count: 1, class: adminUserIdMember, why: "a personal network's owner renames it; in a team, whose owner of record no member's user is, a live member whose role holds the Admin permission does, read from network_member"},
 	},
 	"model/network_sign_out_model.go": {
 		"planNetworkSignOutInTx": {count: 3, class: adminUserIdOwner, why: "the account's sign-out of every session"},

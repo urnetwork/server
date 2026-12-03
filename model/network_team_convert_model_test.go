@@ -882,3 +882,99 @@ func TestTeamConvertSignInsMeetSsoRequired(t *testing.T) {
 		}
 	})
 }
+
+// A converted network is renamed by role, as its owner renamed it before: its
+// first Owner and an Admin rename it; a Member, a removed Admin's credential and
+// a credential naming no member, which only the state check adopts, do not, and
+// the name stays.
+func TestTeamConvertedNetworkIsRenamedByRole(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		network := newTestConvertNetwork(t, ctx, "convert-rename")
+		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		join := func(label string, role NetworkMemberRole) (*session.ClientSession, server.Id) {
+			_, userId, _, _ := testTeamPersonalNetwork(t, ctx, label)
+			var member *NetworkMember
+			server.Tx(ctx, func(tx server.PgTx) {
+				var err error
+				member, err = AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{NetworkId: network.networkId, UserId: userId, Role: role})
+				server.Raise(err)
+			})
+			memberId := member.MemberId
+			return session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: network.networkId, UserId: userId, MemberId: &memberId}), memberId
+		}
+		ownerMemberId := network.userId
+		owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: network.networkId, UserId: network.userId, MemberId: &ownerMemberId})
+		admin, adminMemberId := join("convert-rename-admin", NetworkMemberRoleAdmin)
+		member, _ := join("convert-rename-member", NetworkMemberRoleMember)
+
+		ownerName := testTeamName("renamed-by-owner")
+		requireRenamed(t, ctx, RenameNetwork(owner, &RenameNetworkArgs{NewName: ownerName}), network.networkId, ownerName)
+		adminName := testTeamName("renamed-by-admin")
+		requireRenamed(t, ctx, RenameNetwork(admin, &RenameNetworkArgs{NewName: adminName}), network.networkId, adminName)
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_member WHERE member_id = $1`, adminMemberId))
+		})
+		unadopted := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: network.networkId, UserId: network.userId})
+		for _, clientSession := range []*session.ClientSession{member, admin, unadopted} {
+			requireRenameRefused(t, RenameNetwork(clientSession, &RenameNetworkArgs{NewName: testTeamName("renamed-by-none")}), RenameNetworkRefusalNotOwner)
+		}
+		if stored := networkNameOf(ctx, network.networkId); stored != adminName {
+			t.Fatalf("the network is named %q, want %q", stored, adminName)
+		}
+	})
+}
+
+// A converted network is still one its people sign in to, so a purchase named
+// for it is no guest network's: its owner of record has no login method, and its
+// first Owner answers for it, as its owner did before. One whose Owner has none
+// is a guest's, and so is one whose only person with a login method is no Owner
+// or is pending.
+func TestTeamConvertedNetworkIsNoGuestNetwork(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		network := newTestConvertNetwork(t, ctx, "convert-guest")
+		if !NetworkHasAnyAuthMethod(ctx, network.networkId) {
+			t.Fatal("the personal network has no login method")
+		}
+		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		if HasAnyAuthMethod(ctx, *testNetworkAdminUserId(ctx, network.networkId)) {
+			t.Fatal("the owner of record has a login method")
+		}
+		if !NetworkHasAnyAuthMethod(ctx, network.networkId) {
+			t.Fatal("the converted network reads as a guest network")
+		}
+
+		// a Member with a login method answers for no team
+		_, memberUserId, _, _ := testTeamPersonalNetwork(t, ctx, "convert-guest-member")
+		server.Tx(ctx, func(tx server.PgTx) {
+			_, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{NetworkId: network.networkId, UserId: memberUserId, Role: NetworkMemberRoleMember})
+			server.Raise(err)
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_user_auth_password WHERE user_id = $1`, network.userId))
+		})
+		if NetworkHasAnyAuthMethod(ctx, network.networkId) {
+			t.Fatal("a Member's login method answered for the team")
+		}
+		// nor a pending Owner, whom nothing admits
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET role = $2, pending = true WHERE user_id = $1`, memberUserId, string(NetworkMemberRoleOwner)))
+		})
+		if NetworkHasAnyAuthMethod(ctx, network.networkId) {
+			t.Fatal("a pending Owner's login method answered for the team")
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET pending = false WHERE user_id = $1`, memberUserId))
+		})
+		if !NetworkHasAnyAuthMethod(ctx, network.networkId) {
+			t.Fatal("a second Owner's login method did not answer for the team")
+		}
+		if NetworkHasAnyAuthMethod(ctx, server.NewId()) {
+			t.Fatal("a network that does not exist has a login method")
+		}
+	})
+}
