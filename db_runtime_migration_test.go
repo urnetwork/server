@@ -24,14 +24,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration, 1022, is the email answer a feedback
-// carries (accountFeedbackEmailReasonSchemaSql). The api writes the column
-// with every feedback it stores, so its binaries require the full head 1022.
-// Pinned to this list: whoever appends migration 1023 updates this test, and
-// decides there whether binaries with it run against a head without it.
+// The real list: its last two migrations are Pro (Founder)'s table, 1023, and
+// its cutoff, 1024, which fills it (network_founder_schema.go). The api reads
+// the table for every hosted proxy a Pro network creates, and before the fill
+// would hold each Founder to new Pro's cap, so its binaries require the full
+// head 1024. Pinned to this list: whoever appends migration 1025 updates this
+// test, and decides there whether binaries with it run against a head without
+// it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1022 || required != 1022 {
-		t.Fatalf("%d migrations require head %d, want 1022 requiring 1022", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1024 || required != 1024 {
+		t.Fatalf("%d migrations require head %d, want 1024 requiring 1024", count, required)
 	}
 }
 
