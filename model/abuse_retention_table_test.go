@@ -49,6 +49,7 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	// the edges' rows
 	{sweep: RetentionTableTlsConnectionDay, row: "tls-3", how: retentionSweepHonors, detail: "removeExpiredTlsConnectionDaysSql skips a network with a live part 0"},
 	{sweep: "tls_connection_record", row: "tls-3", how: retentionSweepHonors, detail: "its hourly drop waits on AbuseHoldCopyPending until each hold has copied"},
+	{sweep: RetentionTableTlsSignIn, row: "tls-5", how: retentionSweepHonors, detail: "removeExpiredTlsSignInsSql skips a network with a live part 0"},
 	{sweep: "mail_connection_record", row: "mx-2", how: retentionSweepHonors, detail: "its hourly drop keeps a held hour while the hold lives, no copy being registered until ABUSE-M7-01"},
 	{sweep: "smtp_send", row: "smtp-3", how: retentionSweepHonors, detail: "its daily drop waits on AbuseHoldCopyPending until each hold has copied (ABUSE-M9-01's registration)"},
 	{sweep: RetentionTableMailHostKey, row: "mx-3", how: retentionSweepHonors, detail: "removeRetiredMailHostKeysSql skips a network with a live part 0"},
@@ -154,6 +155,7 @@ func TestEveryRetentionSweepHonorsHolds(t *testing.T) {
 	// what the honoring SQL sweeps say they read
 	for name, sql := range map[string]string{
 		RetentionTableTlsConnectionDay: removeExpiredTlsConnectionDaysSql,
+		RetentionTableTlsSignIn:        removeExpiredTlsSignInsSql,
 		RetentionTableMailHostKey:      removeRetiredMailHostKeysSql,
 		RetentionTableSmtpComplaint:    removeExpiredSmtpComplaintsSql,
 		RetentionTableSmtpDmarcDaily:   removeExpiredSmtpDmarcDaysSql,

@@ -4,8 +4,8 @@ package taskworker
 // model.ListTlsPublishedNames asks for each network's grants, over this process's one gate cache (C-09), the cache
 // gkm's reconciler and evs's lifecycle jobs read, which gkmReconcilerStateFromHost builds for each runtime with an evs
 // host (gkm_reconciler.go). A network's grants are sidecar.AclState.PublishedNames of its newest verified state, so the
-// audience and expiry the check reads are those the gates enforce, by one reading of the rules, each joined to the
-// names the network serves it under (model.TlsPublishedNamesOf).
+// audience, open routes, visitors-pay mode and expiry the check reads (tls-4) are those the gates enforce, by one
+// reading of the rules, each joined to the names the network serves it under (model.TlsPublishedNamesOf).
 //
 // The cache holds a network loaded only from its first {acl_}v event or ask (question
 // gkm-auth-state-reconciler-networks), so after a restart a quiet network is not loaded. The source never answers

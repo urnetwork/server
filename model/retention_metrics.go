@@ -35,6 +35,9 @@ const (
 	RetentionTableNetworkAclShare = "network_acl_share"
 	// §13's sidecar table (MG5): tls-3's daily counts past their 13 months
 	RetentionTableTlsConnectionDay = "tls_connection_day"
+	// §13's sidecar table (MG5): tls-5's remembered sign-ins 90 days past their
+	// last (tls_sign_in_model.go)
+	RetentionTableTlsSignIn = "network_tls_sign_in"
 	// §15's sidecar table (MG7): host keys 30 days after their retirement
 	RetentionTableMailHostKey = "mail_host_key"
 	// §14's sidecar tables (MG5, MG9): reports, aggregate counts and halts past
@@ -83,6 +86,7 @@ var retentionTables = []string{
 	RetentionTableNetworkAclAck,
 	RetentionTableNetworkAclShare,
 	RetentionTableTlsConnectionDay,
+	RetentionTableTlsSignIn,
 	RetentionTableMailHostKey,
 	RetentionTableSmtpComplaint,
 	RetentionTableSmtpDmarcDaily,

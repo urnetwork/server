@@ -41,3 +41,26 @@ func TestWriteGrantErrorKeepsTheDeclaredReasons(t *testing.T) {
 		}
 	}
 }
+
+// An edge login's two refusals carry codes of their own, which the consent page names (owner decision 811), and fixed
+// words, never the detail an error picked up; a visitor its audience refuses otherwise gets no reason.
+func TestWriteGrantErrorNamesTheEdgeRefusals(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		code string
+	}{
+		{err: ErrEdgeVisitorNotInvited, code: edgeNotInvitedError},
+		{err: fmt.Errorf("%w: synthetic private detail", ErrEdgeVisitorNotInvited), code: edgeNotInvitedError},
+		{err: ErrEdgeAcceptChargeRequired, code: edgeAcceptChargeRequiredError},
+		{err: fmt.Errorf("%w: synthetic private detail", ErrEdgeAcceptChargeRequired), code: edgeAcceptChargeRequiredError},
+	} {
+		status, refusal := grantErrorTestResponse(t, c.err)
+		if status != http.StatusForbidden || refusal.Error != c.code || refusal.ErrorDescription == "" || strings.Contains(refusal.ErrorDescription, "synthetic") {
+			t.Errorf("%v answered %d %+v", c.err, status, refusal)
+		}
+	}
+	status, refusal := grantErrorTestResponse(t, fmt.Errorf("%w: synthetic private detail", ErrEdgeVisitorRefused))
+	if status != http.StatusForbidden || refusal.Error != "access_denied" || refusal.ErrorDescription != ErrUnauthorizedUser.Error() {
+		t.Errorf("a refused visitor answered %d %+v", status, refusal)
+	}
+}

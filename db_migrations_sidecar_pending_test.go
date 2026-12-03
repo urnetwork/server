@@ -637,3 +637,47 @@ func TestSidecarMg2AclColumnsMapToMetadataRows(t *testing.T) {
 		}
 	})
 }
+
+// MG5's §13 part gains owner decision 811's three entries after network_tls_custom_challenge's, in §19.7's order:
+// network_tls_sign_in, its retention index, and oauth_authorization_code's nullable ur_client_id with its lock wait
+// bounded (tls-signin-issuer). Each is an addition that changes nothing the running release uses.
+func TestSidecarMg5TlsSignInMigrationsAreAdditive(t *testing.T) {
+	migrations := sidecarMg5TlsMigrations()
+	sqlOf := func(index int) string {
+		value, ok := migrations[index].(*SqlMigration)
+		if !ok {
+			t.Fatalf("entry %d is a %T", index, migrations[index])
+		}
+		return value.sql
+	}
+	first := -1
+	for index := range migrations {
+		if value, ok := migrations[index].(*SqlMigration); ok && strings.Contains(value.sql, "CREATE TABLE network_tls_sign_in") {
+			first = index
+		}
+	}
+	if first < 1 || len(migrations) < first+3 {
+		t.Fatalf("network_tls_sign_in is entry %d of %d", first, len(migrations))
+	}
+	if !strings.Contains(sqlOf(first-1), "CREATE INDEX network_tls_custom_challenge_expire_time") {
+		t.Fatalf("network_tls_sign_in does not follow network_tls_custom_challenge's entries: %s", sqlOf(first-1))
+	}
+	statements := []*regexp.Regexp{
+		regexp.MustCompile(`(?is)^\s*CREATE TABLE network_tls_sign_in \(\s*user_id uuid NOT NULL,\s*network_id uuid NOT NULL,\s*origin varchar\(1024\) NOT NULL,\s*ur_client_id uuid NULL,\s*first_time timestamp NOT NULL,\s*last_time timestamp NOT NULL,\s*accept_charge bool NOT NULL DEFAULT false,\s*PRIMARY KEY \(user_id, origin\)\s*\)\s*$`),
+		regexp.MustCompile(`(?is)^\s*CREATE INDEX network_tls_sign_in_last_time ON network_tls_sign_in \(last_time\)\s*$`),
+		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE oauth_authorization_code ADD COLUMN ur_client_id uuid NULL\s*$`),
+	}
+	refused := regexp.MustCompile(`(?i)\b(DROP|RENAME|NOT VALID|TRUNCATE|UPDATE|DELETE|REFERENCES|transaction_timeout)\b`)
+	for i, statement := range statements {
+		sql := sqlOf(first + i)
+		if !statement.MatchString(sql) {
+			t.Errorf("entry %d is not the addition it should be: %s", first+i, sql)
+		}
+		if refused.MatchString(sql) {
+			t.Errorf("entry %d changes what the running release uses: %s", first+i, sql)
+		}
+	}
+	for _, finding := range sidecarGroupFindings("MG5's §13 part", migrations) {
+		t.Error(finding)
+	}
+}

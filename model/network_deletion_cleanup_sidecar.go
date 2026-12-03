@@ -117,6 +117,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "tls_connection_day", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarRetained},
 	// until lifted or its until time (tls-4)
 	{table: "network_tls_suspension", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarRetained},
+	// 90 days after the last sign-in (tls-5)
+	{table: "network_tls_sign_in", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarRetained},
 	// 30 days past the certificate's end, a challenge's hour, and 16 days (cert-1)
 	{table: "network_tls_cert", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarRetained},
 	{table: "network_tls_custom_challenge", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarRetained},

@@ -1,8 +1,9 @@
 package model
 
 // §21.6's list of what a network publishes (TLS-M5-13; I-18): every active
-// publish grant, host, port, label or alias, audience and expiry, paged for
-// the hourly check that looks each name up against the blocklists.
+// publish grant, host, port, label or alias, audience, open routes,
+// visitors-pay mode and expiry (tls-4), paged for the hourly check that looks
+// each name up against the blocklists.
 //
 // The grants are the projection's, not a table's: nothing in Postgres lists
 // them, so this pages the networks that have a log (network_acl_head, MG2)
@@ -60,8 +61,15 @@ type TlsPublishedName struct {
 	// trailing dot: <Host>.<Label>.<root>, <Label>.<root> for @, or Alias.
 	// Empty with Label and Alias.
 	Name string
-	// members, members-device, link or public.
+	// members, members-device, link, public, accounts or invited.
 	Audience protocol.AclAudience
+	// Whether some route of the endpoint's table is optional or public, so
+	// §21's checks read the name as reachable by anyone (tls-4; §13.7, owner
+	// decision 811). False where the publishers' grants disagree.
+	OpenRoutes bool
+	// off, ask or required (tls-4; §13.7, owner decisions 812, 813);
+	// unspecified where the publishers' grants disagree.
+	VisitorPays protocol.AclVisitorPays
 	// When the last of its rules ends; zero for none.
 	ExpireTime time.Time
 }

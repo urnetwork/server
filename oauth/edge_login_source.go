@@ -12,7 +12,8 @@ import (
 )
 
 // An origin under a served root belongs only to the network holding its live label or
-// alias. Its current verified ACL grants the named HTTP endpoint to members.
+// alias. Its current verified ACL publishes the named HTTP endpoint to the visitors its
+// grant's audience signs in.
 type projectionEdgeLoginSource struct {
 	gate ExchangeGate
 }
@@ -64,10 +65,15 @@ func (self *projectionEdgeLoginSource) ResolveOrigin(ctx context.Context, origin
 	return networkId, host, true, nil
 }
 
-func (self *projectionEdgeLoginSource) MembersPublishGranted(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (bool, error) {
+// The grant the network's verified state publishes at host on port (AclEdgeEndpointGrant). A
+// system publish's built-in audience (§13.9), which no grant names, is answered here ahead of
+// the projection once one signs visitors in: the programs plan's share host (DESIGN-COMPUTE
+// §29.11, PROG-M13-18; TLS-SIGNIN.md section 8's seam). mta-sts, today's one system publish, is
+// public and signs no one in, which AclEdgeEndpointGrant already answers.
+func (self *projectionEdgeLoginSource) EdgeEndpoint(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (*EdgeEndpoint, error) {
 	snapshot, err := verifiedGateSnapshot(self.gate, networkId)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return AclMembersPublishGranted(snapshot.Acl, host, port, now), nil
+	return AclEdgeEndpointGrant(snapshot.Acl, host, port, now), nil
 }

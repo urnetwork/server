@@ -26,37 +26,49 @@ import (
 // 60 s ID token of the id- set; and QD-723's origins on tlsedge's other ports, each a client and an audience
 // of its own under its own port's grant.
 
-// The test's edge origins: under root.example, each host naming its network, and whether each of its ports'
-// grants is live.
+// The test's edge origins: under root.example, each host naming its network, and the endpoint each of its ports'
+// grants publishes, if any.
 type testEdgeLoginSource struct {
 	stateLock sync.Mutex
 	// origin host -> network and host
 	origins map[string]*EdgeOrigin
-	// network, host, port -> granted
-	grants map[string]bool
+	// network, host, port -> endpoint
+	endpoints map[string]*EdgeEndpoint
 }
 
 func newTestEdgeLoginSource() *testEdgeLoginSource {
-	return &testEdgeLoginSource{origins: map[string]*EdgeOrigin{}, grants: map[string]bool{}}
+	return &testEdgeLoginSource{origins: map[string]*EdgeOrigin{}, endpoints: map[string]*EdgeEndpoint{}}
 }
 
 func testEdgeGrantKey(networkId server.Id, host string, port int) string {
 	return fmt.Sprintf("%s/%s/%d", networkId, host, port)
 }
 
-// A host under the root with its 443 grant live or not, no other port's granted: its bare origin.
+// A host under the root with its 443 members grant live or not, no other port's granted: its bare origin.
 func (self *testEdgeLoginSource) add(originHost string, networkId server.Id, host string, granted bool) string {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.origins[originHost] = &EdgeOrigin{NetworkId: networkId, Host: host}
-	self.grants[testEdgeGrantKey(networkId, host, 443)] = granted
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.origins[originHost] = &EdgeOrigin{NetworkId: networkId, Host: host}
+	}()
+	self.setGranted(networkId, host, 443, granted)
 	return "https://" + originHost
 }
 
+// A members grant of the port live or not.
 func (self *testEdgeLoginSource) setGranted(networkId server.Id, host string, port int, granted bool) {
+	var endpoint *EdgeEndpoint
+	if granted {
+		endpoint = &EdgeEndpoint{Audience: protocol.AclAudience_ACL_AUDIENCE_MEMBERS, VisitorPays: protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF}
+	}
+	self.setEndpoint(networkId, host, port, endpoint)
+}
+
+// The endpoint the port's grant publishes, nil for none.
+func (self *testEdgeLoginSource) setEndpoint(networkId server.Id, host string, port int, endpoint *EdgeEndpoint) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.grants[testEdgeGrantKey(networkId, host, port)] = granted
+	self.endpoints[testEdgeGrantKey(networkId, host, port)] = endpoint
 }
 
 func (self *testEdgeLoginSource) ResolveOrigin(ctx context.Context, originHost string) (server.Id, string, bool, error) {
@@ -69,10 +81,15 @@ func (self *testEdgeLoginSource) ResolveOrigin(ctx context.Context, originHost s
 	return origin.NetworkId, origin.Host, true, nil
 }
 
-func (self *testEdgeLoginSource) MembersPublishGranted(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (bool, error) {
+func (self *testEdgeLoginSource) EdgeEndpoint(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (*EdgeEndpoint, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.grants[testEdgeGrantKey(networkId, host, port)], nil
+	endpoint := self.endpoints[testEdgeGrantKey(networkId, host, port)]
+	if endpoint == nil {
+		return nil, nil
+	}
+	copied := *endpoint
+	return &copied, nil
 }
 
 func installTestEdgeLoginSource(t testing.TB) *testEdgeLoginSource {
@@ -506,7 +523,15 @@ func TestEdgeLoginIdTokenDurationIsASetting(t *testing.T) {
 	t.Cleanup(func() { SetEdgeLoginSettings(nil) })
 	origin := "https://web.net1.root.example:8443"
 	now := time.Now().UTC().Truncate(time.Second)
-	token, err := MintEdgeIdToken(origin, server.NewId(), server.NewId(), "nonce", now)
+	userId := server.NewId()
+	token, err := MintEdgeIdToken(&EdgeIdTokenArgs{
+		Origin:    origin,
+		Audience:  EdgeAudienceMembers,
+		SubjectId: userId,
+		NetworkId: server.NewId(),
+		UserId:    &userId,
+		Nonce:     "nonce",
+	}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +554,7 @@ func TestEdgeAuthorizeRedirectKeepsTheQuery(t *testing.T) {
 	connect.AssertEqual(t, recorder.Header().Get("Location"), testIssuer+"/authorize?"+query)
 }
 
-// A projection's facts for AclMembersPublishGranted: one owner member's admitted sidecars.
+// A projection's facts for AclEdgeEndpointGrant: one owner member's admitted sidecars.
 type testEdgeAclView struct {
 	memberId sidecar.Id
 	sidecars map[sidecar.Id]*sidecar.AclSidecar
@@ -563,12 +588,14 @@ func (self *testEdgeAclView) Sponsor(sidecarId sidecar.Id) (sidecar.Id, bool) {
 }
 func (self *testEdgeAclView) CascadeVoids(signer []byte, at uint64) bool { return false }
 
-// QD-723: a projection publishes tls/<port>/<host> to its members where some admitted sidecar holds
-// AclState.PublishGrant for it, http and of the members audience. A rule binding 443's socket grants nothing on
-// 8443 and the reverse; a host-only rule takes the port its sidecar may listen on; another audience, an
-// expired rule, a publish with no listen, a parked sidecar, a sidecar the state does not admit and a port
-// outside the four give none.
-func TestAclMembersPublishGranted(t *testing.T) {
+// QD-723 and owner decision 811: a projection publishes tls/<port>/<host> to the visitors its grant signs in where
+// some admitted sidecar holds AclState.PublishGrant for it, http and of a sign-in audience, members, members-device,
+// accounts or invited, with the grant's visitor_pays and open_routes. A rule binding 443's socket grants nothing on
+// 8443 and the reverse; a host-only rule takes the port its sidecar may listen on; a public audience, an expired rule,
+// a publish with no listen, a parked sidecar, a sidecar the state does not admit and a port outside the four give
+// none. Two sidecars whose grants agree give their endpoint, and two that disagree give the closed one, field by
+// field: members, visitor_pays off and no open routes.
+func TestAclEdgeEndpointGrant(t *testing.T) {
 	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 	view := &testEdgeAclView{memberId: sidecar.NewId(), sidecars: map[sidecar.Id]*sidecar.AclSidecar{}, parked: map[sidecar.Id]bool{}}
 	rows := &protocol.AclRows{HasDocument: true}
@@ -584,7 +611,7 @@ func TestAclMembersPublishGranted(t *testing.T) {
 		rows.Atoms = append(rows.Atoms, &protocol.AclAtom{Atom: atom, SidecarIds: [][]byte{sidecarId.Bytes()}})
 		return sidecarId, atom
 	}
-	rule := func(atom []byte, audience protocol.AclAudience, expires int64, actions []protocol.AclAction, names ...string) {
+	ruleOf := func(atom []byte, audience protocol.AclAudience, expires int64, actions []protocol.AclAction, names ...string) *protocol.AclRule {
 		row := &protocol.AclRule{RuleId: sidecar.NewId().Bytes(), SrcAtoms: [][]byte{atom}, Audience: audience, Expires: expires}
 		for _, action := range actions {
 			row.Actions = append(row.Actions, uint32(action))
@@ -593,16 +620,28 @@ func TestAclMembersPublishGranted(t *testing.T) {
 			row.Targets = append(row.Targets, &protocol.AclTarget{PublicName: name})
 		}
 		rows.Rules = append(rows.Rules, row)
+		return row
+	}
+	rule := func(atom []byte, audience protocol.AclAudience, expires int64, actions []protocol.AclAction, names ...string) {
+		ruleOf(atom, audience, expires, actions, names...)
+	}
+	signIn := func(atom []byte, audience protocol.AclAudience, visitorPays protocol.AclVisitorPays, openRoutes bool, names ...string) {
+		row := ruleOf(atom, audience, 0, []protocol.AclAction{protocol.AclAction_ACL_ACTION_PUBLISH, protocol.AclAction_ACL_ACTION_LISTEN}, names...)
+		row.VisitorPays = visitorPays
+		row.OpenRoutes = openRoutes
 	}
 	publish, listen := protocol.AclAction_ACL_ACTION_PUBLISH, protocol.AclAction_ACL_ACTION_LISTEN
 	both := []protocol.AclAction{publish, listen}
 	members, public := protocol.AclAudience_ACL_AUDIENCE_MEMBERS, protocol.AclAudience_ACL_AUDIENCE_PUBLIC
+	accounts, invited := protocol.AclAudience_ACL_AUDIENCE_ACCOUNTS, protocol.AclAudience_ACL_AUDIENCE_INVITED
+	membersDevice := protocol.AclAudience_ACL_AUDIENCE_MEMBERS_DEVICE
+	off, ask, required := protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK, protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED
 
 	_, listener := device()
 	// bound to one port's socket each
 	rule(listener, members, 0, both, "web", "tls/443/web")
 	rule(listener, protocol.AclAudience_ACL_AUDIENCE_UNSPECIFIED, 0, both, "api", "tls/8443/api")
-	rule(listener, protocol.AclAudience_ACL_AUDIENCE_MEMBERS_DEVICE, 0, both, "mq", "tls/8883/mq")
+	rule(listener, membersDevice, 0, both, "mq", "tls/8883/mq")
 	// a host-only publish, its listen from a rule of its own on 8443 alone
 	rule(listener, members, 0, []protocol.AclAction{publish}, "split")
 	rule(listener, 0, 0, []protocol.AclAction{listen}, "tls/8443/split")
@@ -611,6 +650,23 @@ func TestAclMembersPublishGranted(t *testing.T) {
 	rule(listener, public, 0, both, "public", "tls/443/public", "tls/8443/public")
 	rule(listener, members, now.Add(-time.Minute).UnixMilli(), both, "old", "tls/443/old")
 	rule(listener, members, 0, []protocol.AclAction{publish}, "no-listen")
+	// owner decision 811's audiences, with visitor_pays and open routes
+	signIn(listener, accounts, ask, true, "shop", "tls/443/shop")
+	signIn(listener, invited, required, false, "club", "tls/443/club")
+	signIn(listener, members, ask, false, "team", "tls/443/team")
+	// two listeners of one host that agree, and two that disagree on each field
+	_, second := device()
+	signIn(listener, accounts, required, true, "agree", "tls/443/agree")
+	signIn(second, accounts, required, true, "agree", "tls/443/agree")
+	signIn(listener, accounts, ask, true, "audiences", "tls/443/audiences")
+	signIn(second, invited, ask, true, "audiences", "tls/443/audiences")
+	signIn(listener, accounts, ask, true, "pays", "tls/443/pays")
+	signIn(second, accounts, required, true, "pays", "tls/443/pays")
+	signIn(listener, accounts, off, true, "routes", "tls/443/routes")
+	signIn(second, accounts, off, false, "routes", "tls/443/routes")
+	// a public listener beside a members one signs in members alone
+	signIn(listener, members, off, false, "mixed", "tls/443/mixed")
+	rule(second, public, 0, both, "mixed", "tls/443/mixed")
 	parkedId, parked := device()
 	view.parked[parkedId] = true
 	rule(parked, members, 0, both, "parked", "tls/443/parked")
@@ -628,29 +684,38 @@ func TestAclMembersPublishGranted(t *testing.T) {
 		snapshot: &sidecar.AclGateSnapshot{Config: &sidecar.ConfigState{}, Acl: state},
 	})
 	networkId := server.NewId()
+	membersOff := &EdgeEndpoint{Audience: members, VisitorPays: off}
 	for _, c := range []struct {
-		host    string
-		port    int
-		granted bool
+		host     string
+		port     int
+		endpoint *EdgeEndpoint
 	}{
-		{host: "web", port: 443, granted: true},
+		{host: "web", port: 443, endpoint: membersOff},
 		{host: "web", port: 8443},
 		{host: "web", port: 8883},
 		{host: "web", port: 5671},
-		{host: "api", port: 8443, granted: true},
+		{host: "api", port: 8443, endpoint: membersOff},
 		{host: "api", port: 443},
-		{host: "mq", port: 8883, granted: true},
+		{host: "mq", port: 8883, endpoint: &EdgeEndpoint{Audience: membersDevice, VisitorPays: off}},
 		{host: "mq", port: 443},
-		{host: "split", port: 8443, granted: true},
+		{host: "split", port: 8443, endpoint: membersOff},
 		{host: "split", port: 443},
-		{host: "v2.docs", port: 443, granted: true},
-		{host: "v2.docs", port: 8443, granted: true},
-		{host: "v2.docs", port: 5671, granted: true},
+		{host: "v2.docs", port: 443, endpoint: membersOff},
+		{host: "v2.docs", port: 8443, endpoint: membersOff},
+		{host: "v2.docs", port: 5671, endpoint: membersOff},
 		{host: "docs", port: 443},
 		{host: "public", port: 443},
 		{host: "public", port: 8443},
 		{host: "old", port: 443},
 		{host: "no-listen", port: 443},
+		{host: "shop", port: 443, endpoint: &EdgeEndpoint{Audience: accounts, VisitorPays: ask, OpenRoutes: true}},
+		{host: "club", port: 443, endpoint: &EdgeEndpoint{Audience: invited, VisitorPays: required}},
+		{host: "team", port: 443, endpoint: &EdgeEndpoint{Audience: members, VisitorPays: ask}},
+		{host: "agree", port: 443, endpoint: &EdgeEndpoint{Audience: accounts, VisitorPays: required, OpenRoutes: true}},
+		{host: "audiences", port: 443, endpoint: &EdgeEndpoint{Audience: members, VisitorPays: ask, OpenRoutes: true}},
+		{host: "pays", port: 443, endpoint: &EdgeEndpoint{Audience: accounts, VisitorPays: off, OpenRoutes: true}},
+		{host: "routes", port: 443, endpoint: &EdgeEndpoint{Audience: accounts, VisitorPays: off}},
+		{host: "mixed", port: 443, endpoint: membersOff},
 		{host: "parked", port: 443},
 		{host: "stranger", port: 443},
 		{host: "other", port: 443},
@@ -661,13 +726,14 @@ func TestAclMembersPublishGranted(t *testing.T) {
 		{host: "", port: 443},
 		{host: "*.docs", port: 443},
 	} {
-		if granted := AclMembersPublishGranted(state, c.host, c.port, now); granted != c.granted {
-			t.Errorf("%s on %d: granted %t", c.host, c.port, granted)
+		endpoint := AclEdgeEndpointGrant(state, c.host, c.port, now)
+		if (endpoint == nil) != (c.endpoint == nil) || (endpoint != nil && *endpoint != *c.endpoint) {
+			t.Errorf("%s on %d: endpoint %+v, want %+v", c.host, c.port, endpoint, c.endpoint)
 		}
-		granted, err := source.MembersPublishGranted(t.Context(), networkId, c.host, c.port, now)
-		if err != nil || granted != c.granted {
-			t.Fatalf("published %s at %d: %t, %v", c.host, c.port, granted, err)
+		sourced, err := source.EdgeEndpoint(t.Context(), networkId, c.host, c.port, now)
+		if err != nil || (sourced == nil) != (c.endpoint == nil) || (sourced != nil && *sourced != *c.endpoint) {
+			t.Fatalf("published %s at %d: %+v, %v", c.host, c.port, sourced, err)
 		}
 	}
-	connect.AssertEqual(t, AclMembersPublishGranted(nil, "web", 443, now), false)
+	connect.AssertEqual(t, AclEdgeEndpointGrant(nil, "web", 443, now) == nil, true)
 }

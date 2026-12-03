@@ -419,3 +419,66 @@ func TestTlsPublishedNamesSourceLoadsThroughTheRuntimesGateCache(t *testing.T) {
 		t.Fatal("the loaded state lists no names, not even an empty list")
 	}
 }
+
+// tls-4's two fields through the source (owner decisions 811 to 813): a state whose device publishes shop on 443 to
+// any account, with open routes and visitors asked to pay, and club on 8443 to invited accounts who must pay, lists
+// each name with the grant's audience, open_routes and visitor_pays, as the gates read them.
+func TestTlsPublishedNamesSourceCarriesOpenRoutesAndVisitorPays(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		if !server.SidecarMg2Linked() {
+			return
+		}
+		ctx := context.Background()
+		now := server.NowUtc()
+		networkId := server.NewId()
+		tlsPublishedNamesTestHead(ctx, networkId)
+		tlsPublishedNamesTestLabel(ctx, "ur.example.", "abcdefghij", networkId, model.DnsLabelKindLabel)
+
+		view := sidecartest.NewFakeAclView()
+		device := view.AddDevice(view.AddMember(bridge.MemberRole_MEMBER_ROLE_OWNER))
+		atom := sidecartest.FakeAclSidecarAtom(device)
+		rule := func(host string, port int, audience protocol.AclAudience, openRoutes bool, visitorPays protocol.AclVisitorPays) *protocol.AclRule {
+			return &protocol.AclRule{
+				RuleId:      sidecar.NewId().Bytes(),
+				SrcAtoms:    [][]byte{atom.Atom},
+				Targets:     []*protocol.AclTarget{{PublicName: host}, {PublicName: "tls/" + strconv.Itoa(port) + "/" + host}},
+				Actions:     []uint32{uint32(protocol.AclAction_ACL_ACTION_PUBLISH), uint32(protocol.AclAction_ACL_ACTION_LISTEN)},
+				Audience:    audience,
+				OpenRoutes:  openRoutes,
+				VisitorPays: visitorPays,
+			}
+		}
+		rows := &protocol.AclRows{
+			HasDocument: true,
+			Atoms:       []*protocol.AclAtom{atom},
+			Rules: []*protocol.AclRule{
+				rule("shop", 443, protocol.AclAudience_ACL_AUDIENCE_ACCOUNTS, true, protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK),
+				rule("club", 8443, protocol.AclAudience_ACL_AUDIENCE_INVITED, false, protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED),
+			},
+		}
+		state, err := sidecar.NewAclState(rows, view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		states := newTlsPublishedNamesTestStates()
+		states.snapshots[sidecar.Id(networkId)] = &sidecar.AclGateSnapshot{Pin: view.Pin(), Acl: state}
+		remove := installTlsPublishedNamesSourceWithSettings(states, &tlsPublishedNamesSourceSettings{})
+		defer remove()
+
+		names, cursor, err := model.ListTlsPublishedNames(ctx, nil, now)
+		if err != nil || cursor != nil {
+			t.Fatalf("the list answered %v, %v", cursor, err)
+		}
+		got := []string{}
+		for _, name := range names {
+			got = append(got, name.Name+" "+name.Audience.String()+" "+strconv.FormatBool(name.OpenRoutes)+" "+name.VisitorPays.String())
+		}
+		want := []string{
+			"club.abcdefghij.ur.example ACL_AUDIENCE_INVITED false ACL_VISITOR_PAYS_REQUIRED",
+			"shop.abcdefghij.ur.example ACL_AUDIENCE_ACCOUNTS true ACL_VISITOR_PAYS_ASK",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("listed\n%v\nwant\n%v", got, want)
+		}
+	})
+}

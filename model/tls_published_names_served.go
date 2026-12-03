@@ -143,6 +143,10 @@ func TlsPublishedNamesOf(ctx context.Context, networkId server.Id, grants []*sid
 				Alias:     alias,
 				Name:      servedName,
 				Audience:  grant.Audience,
+				// tls-4's two fields, as the state's agreement reads them:
+				// false and unspecified where the publishers disagree
+				OpenRoutes:  grant.OpenRoutes,
+				VisitorPays: grant.VisitorPays,
 			}
 			if grant.ExpiresMs != 0 {
 				name.ExpireTime = time.UnixMilli(grant.ExpiresMs).UTC()
