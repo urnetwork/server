@@ -266,6 +266,8 @@ func TestContractLegacyExportKeepsWhatTheReaperKeeps(t *testing.T) {
 				contract("settled", func(c *horizonTestContract) {
 					c.closeTime, c.paymentId = horizonTestPointer(now.Add(-10*day)), completedOld
 				}),
+				// resolved and never closed
+				contract("canceled", func(c *horizonTestContract) { c.closeTime = nil }),
 				// closed just inside the horizon
 				contract("settled", func(c *horizonTestContract) { c.closeTime = horizonTestPointer(now.Add(-18*day + 10*time.Minute)) }),
 			},
@@ -340,7 +342,11 @@ func TestContractLegacyExportKeepsWhatTheReaperKeeps(t *testing.T) {
 		// each by the same reason
 		for reason, contracts := range protected {
 			for _, contract := range contracts {
-				if kept[contract.contractId] != reason {
+				want := reason
+				if reason == contractHorizonProtectedRecentClose && contract.closeTime == nil {
+					want = "no_close_time"
+				}
+				if kept[contract.contractId] != want {
 					t.Errorf("%s: the export keeps it by %q", names[contract.contractId], kept[contract.contractId])
 				}
 			}

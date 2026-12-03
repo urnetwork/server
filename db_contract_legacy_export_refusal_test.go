@@ -123,6 +123,30 @@ func TestContractLegacyExportChecksumMismatchRefuses(t *testing.T) {
 			self.must("check")
 		}
 
+		// a kept contract staged again, with its week's record: the records agree,
+		// and only the swap's own check sees that it would be live and archived
+		kept := world.kept["payment_hold"]
+		keptStage := testLegacyExportQuery[string](self, `SELECT 'contract_legacy_export.' || leaf FROM contract_legacy_export.week WHERE lower_id <= $1 AND $1 < upper_id`, kept)
+		again := func(sign string, change string) {
+			self.exec(fmt.Sprintf(`WITH changed AS (%s) UPDATE contract_legacy_export.week SET captured_rows = captured_rows %[2]s 1, captured_digest = captured_digest %[2]s (SELECT %[3]s FROM changed) WHERE 'contract_legacy_export.' || leaf = '%[4]s'`,
+				change, sign, contractLegacyExportArchiveDigestSql("changed"), keptStage), kept)
+		}
+		again("+", fmt.Sprintf(`INSERT INTO %s SELECT contract_id, outcome, close_time, provider_usage FROM transfer_contract WHERE contract_id = $1 RETURNING contract_id, outcome, close_time, provider_usage`, keptStage))
+		plan, _, err := contractLegacyExportPlanOfRun(self.ctx, "test", self.settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, changes, err := plan.rehearseLocked(self.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(changes, func(change string) bool { return strings.Contains(change, "kept contracts are staged") }) {
+			t.Errorf("a kept contract that is staged is not seen: %v", changes)
+		}
+		// the swap takes it out before it goes on
+		self.must("check")
+		connect.AssertEqual(t, testLegacyExportQuery[int64](self, fmt.Sprintf(`SELECT count(*) FROM %s WHERE contract_id = $1`, keptStage), kept), int64(0))
+
 		// a row changed in the detached legacy after the swap: the archive no
 		// longer holds what it holds
 		self.must("swap")
@@ -134,8 +158,7 @@ func TestContractLegacyExportChecksumMismatchRefuses(t *testing.T) {
 			self.exec(fmt.Sprintf(`ALTER TABLE contract_legacy_export_old.%s DISABLE TRIGGER contract_legacy_export_frozen`, name))
 		}
 		self.exec(`UPDATE contract_legacy_export_old.transfer_contract_legacy SET provider_usage = provider_usage || '{"byte_count": -1}' WHERE contract_id = $1`, victim)
-		err := self.run("verify")
-		if !errors.Is(err, errContractLegacyExportMismatch) {
+		if err := self.run("verify"); !errors.Is(err, errContractLegacyExportMismatch) {
 			t.Fatalf("verify over a changed row: %v", err)
 		}
 		connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
@@ -162,6 +185,34 @@ func TestContractLegacyExportChecksumMismatchRefuses(t *testing.T) {
 			t.Fatalf("verify with a contract without an outcome: %v", err)
 		}
 		self.exec(`UPDATE contract_legacy_export_old.transfer_contract_legacy SET outcome = 'canceled' WHERE contract_id = $1`, world.gone[0])
+
+		// of an outcome nothing archives, so no digest tells: closed inside the keep
+		// time, never closed, or minted below the captured weeks, and not kept
+		closed := testLegacyExportQuery[time.Time](self, `SELECT close_time FROM contract_legacy_export_old.transfer_contract_legacy WHERE contract_id = $1`, world.gone[0])
+		for name, closeTime := range map[string]any{"closed inside the keep time": self.now.Add(-testLegacyExportDay).UTC(), "never closed": nil} {
+			self.exec(`UPDATE contract_legacy_export_old.transfer_contract_legacy SET close_time = $2 WHERE contract_id = $1`, world.gone[0], closeTime)
+			self.exec(`DELETE FROM contract_legacy_export.tally`)
+			err := self.run("verify")
+			self.refused("verify with a contract "+name, err, "are not kept")
+			if !errors.Is(err, errContractLegacyExportMismatch) {
+				t.Fatal(err)
+			}
+		}
+		self.exec(`UPDATE contract_legacy_export_old.transfer_contract_legacy SET close_time = $2 WHERE contract_id = $1`, world.gone[0], closed)
+		below := NewId()
+		floor := ContractIdFloor(self.fromWeek.Add(-time.Hour))
+		copy(below[:6], floor[:6])
+		self.exec(`INSERT INTO contract_legacy_export_old.transfer_contract_legacy (contract_id, source_network_id, source_id, destination_network_id, destination_id, transfer_byte_count, create_time, close_time, outcome)
+			SELECT $2, source_network_id, source_id, destination_network_id, destination_id, transfer_byte_count, create_time, close_time, outcome FROM contract_legacy_export_old.transfer_contract_legacy WHERE contract_id = $1`, world.gone[0], below)
+		self.exec(`DELETE FROM contract_legacy_export.tally`)
+		self.refused("verify with a contract below the captured weeks", self.run("verify"), "below the captured weeks are not kept")
+		self.exec(`DELETE FROM contract_legacy_export_old.transfer_contract_legacy WHERE contract_id = $1`, below)
+		// fewer kept contracts than the kept leaf took
+		self.exec(`UPDATE contract_legacy_export.keep_table SET row_count = row_count + 1 WHERE table_name = 'transfer_contract'`)
+		self.exec(`DELETE FROM contract_legacy_export.tally`)
+		self.refused("verify with a kept contract the detached legacy lacks", self.run("verify"), "the kept leaf took")
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
+		self.exec(`UPDATE contract_legacy_export.keep_table SET row_count = row_count - 1 WHERE table_name = 'transfer_contract'`)
 		self.must("verify", "drop", "finish")
 		self.check(world, true)
 	})
@@ -192,13 +243,54 @@ func TestContractLegacyExportLiveAndArchivedRefuses(t *testing.T) {
 			t.Fatalf("a contract live and archived at once was captured: %v", err)
 		}
 		connect.AssertEqual(t, self.stepNow(), contractLegacyExportPrepared)
-		// the reaper's own order: deleted and archived in one transaction
 		self.must("undo")
+		// the reaper's own order: deleted and archived in one transaction
 		self.exec(`ALTER TABLE transfer_contract DISABLE TRIGGER transfer_contract_usage_archive_capture`)
 		testReapContract(t, self.ctx, world.captured[3])
 		self.exec(`ALTER TABLE transfer_contract ENABLE TRIGGER transfer_contract_usage_archive_capture`)
 		world.reaped = append(world.reaped, world.captured[3])
 		world.captured = slices.Delete(world.captured, 3, 4)
+
+		// captured, then reaped, and its two copies differ: found in the log, and in
+		// the week's own leaf
+		stageOf := func(id Id) string {
+			return testLegacyExportQuery[string](self, `SELECT 'contract_legacy_export.' || leaf FROM contract_legacy_export.week WHERE lower_id <= $1 AND $1 < upper_id`, id)
+		}
+		reaped := func(i int) Id {
+			id := world.captured[i]
+			testReapContract(t, self.ctx, id)
+			world.captured = slices.Delete(world.captured, i, i+1)
+			world.reaped = append(world.reaped, id)
+			return id
+		}
+		self.must("prepare")
+		self.settings.Hooks.Committed = func(step string, count int) {
+			if step == "batch_archive" {
+				panic(fmt.Errorf("%w before the merge's end", errTestLegacyExportKilled))
+			}
+		}
+		killedAt := func(source string) int64 {
+			return testLegacyExportQuery[int64](self, `SELECT count(*) FROM contract_legacy_export.batch WHERE source = $1`, source)
+		}
+		if err := self.attempt("capture"); !errors.Is(err, errTestLegacyExportKilled) {
+			t.Fatal(err)
+		}
+		self.settings.Hooks.Committed = nil
+		connect.AssertEqual(t, killedAt("archive"), int64(1))
+		// its week's leaf is not merged past the first batch
+		late := reaped(len(world.captured) - 60)
+		self.exec(fmt.Sprintf(`UPDATE %s SET provider_usage = provider_usage || '{"byte_count": -1}' WHERE contract_id = $1`, stageOf(late)), late)
+		self.refused("a merge of a row that differs", self.run("capture"), "differ from their captured copies")
+		self.exec(fmt.Sprintf(`UPDATE %s AS staged SET provider_usage = archived.provider_usage FROM st_provider_usage_archive AS archived WHERE archived.contract_id = staged.contract_id AND staged.contract_id = $1`, stageOf(late)), late)
+		self.must("capture", "keep")
+		logged := reaped(9)
+		self.exec(fmt.Sprintf(`UPDATE %s SET provider_usage = provider_usage || '{"byte_count": -1}' WHERE contract_id = $1`, stageOf(logged)), logged)
+		self.refused("a logged row that differs", self.run("check"), "differ from their captured copies")
+		self.exec(fmt.Sprintf(`UPDATE %s AS staged SET provider_usage = archived.provider_usage FROM st_provider_usage_archive AS archived WHERE archived.contract_id = staged.contract_id AND staged.contract_id = $1`, stageOf(logged)), logged)
+		// a log entry that names no archived row
+		self.exec(`INSERT INTO contract_legacy_export.archive_log (contract_id, leaf) SELECT $1, min(leaf) FROM contract_legacy_export.week`, NewId())
+		self.refused("a log entry without its archived row", self.run("check"), "2 rows logged on", "name 1 archived rows")
+		self.must("undo")
 		self.must("prepare", "capture", "keep", "check", "swap", "verify")
 		self.check(world, true)
 	})
@@ -502,6 +594,11 @@ func TestContractLegacyExportGatesRefuse(t *testing.T) {
 		self.settings.BytesPerRow = 100 * gibibyte
 		self.refused("free space less the capture under the floor", self.run("prepare"), "still to write")
 		self.settings.BytesPerRow = 393
+		// which the statistics say: without them, nothing starts
+		self.exec(`SELECT pg_clear_attribute_stats('public', 'transfer_contract_legacy', 'create_time', false)`)
+		self.refused("no statistics", self.run("prepare"), "ANALYZE transfer_contract_legacy")
+		connect.AssertEqual(t, self.stepNow(), "")
+		self.analyze()
 
 		for name, test := range map[string]struct {
 			activity func(contractLegacyExportActivity) contractLegacyExportActivity
@@ -540,6 +637,9 @@ func TestContractLegacyExportGatesRefuse(t *testing.T) {
 		connect.AssertEqual(t, self.stepNow(), contractLegacyExportPrepared)
 		contractLegacyExportActivityObserved = nil
 		self.settings.Hooks.Committed = nil
+		self.exec(`SELECT pg_clear_attribute_stats('public', 'transfer_contract_legacy', 'create_time', false)`)
+		self.refused("a capture without statistics", self.run("capture"), "ANALYZE transfer_contract_legacy")
+		self.analyze()
 		self.must("capture", "keep", "check")
 
 		exclusive := func(gates *ContractLegacyExportGates) error {
@@ -585,6 +685,107 @@ func TestContractLegacyExportGatesRefuse(t *testing.T) {
 		connect.AssertEqual(t, self.stepNow(), contractLegacyExportChecked)
 		self.settings.SwapAttempts = 200
 		self.must("swap")
+
+		// the undo of a swap and a drop are exclusive too
+		self.must("verify")
+		drop := self.drops()[0]
+		for _, test := range []struct {
+			name string
+			run  func(gates *ContractLegacyExportGates) error
+		}{
+			{"undo", func(gates *ContractLegacyExportGates) error {
+				return UndoContractLegacyExport(self.ctx, self.settings, gates)
+			}},
+			{"drop", func(gates *ContractLegacyExportGates) error {
+				return DropContractLegacyExport(self.ctx, self.settings, gates, drop)
+			}},
+		} {
+			self.refused(test.name+" beside a busy validator", test.run(with(func(g *ContractLegacyExportGates) { g.ValidatorIdle = time.Minute })), "validator is idle")
+			self.refused(test.name+" without a deploy lock", test.run(with(func(g *ContractLegacyExportGates) { g.DeployLock = "" })), "no deploy lock")
+			now := self.settings.Hooks.Now
+			payout := time.Date(2026, 12, 5, 23, 0, 0, 0, time.UTC)
+			self.settings.Hooks.Now = func() time.Time { return payout }
+			self.refused(test.name+" in the weekly payout", test.run(with(func(g *ContractLegacyExportGates) { g.At = payout })), "weekly payout")
+			self.settings.Hooks.Now = now
+		}
+		contractLegacyExportActivityObserved = func(a contractLegacyExportActivity) contractLegacyExportActivity {
+			a.backups = 1
+			return a
+		}
+		self.refused("a drop under a base backup", DropContractLegacyExport(self.ctx, self.settings, self.gates(), drop), "a backup or a replica")
+		contractLegacyExportActivityObserved = nil
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportVerified)
+		connect.AssertEqual(t, testLegacyExportQuery[int64](self, `SELECT count(*) FROM contract_legacy_export.verified WHERE dropped_time IS NOT NULL`), int64(0))
+	})
+}
+
+// A run goes on with its own parameters, never the caller's: another first week
+// is refused while it is prepared, another cutover at every step, and an undo of
+// more changed rows than its bound changes nothing.
+func TestContractLegacyExportKeepsItsParameters(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		self.settings.Hooks.Committed = func(step string, count int) {
+			if step == "stage" {
+				panic(fmt.Errorf("%w after a stage", errTestLegacyExportKilled))
+			}
+		}
+		if err := self.attempt("prepare"); !errors.Is(err, errTestLegacyExportKilled) {
+			t.Fatal(err)
+		}
+		self.settings.Hooks.Committed = nil
+		fromWeek := self.settings.FromWeek
+		self.settings.FromWeek = PartitionGranularityWeekly.NextRangeStart(fromWeek)
+		self.refused("a prepare with another first week", self.run("prepare"), "other parameters")
+		self.settings.FromWeek = fromWeek
+		self.must("prepare")
+		self.refused("a second prepare", self.run("prepare"), "the run is at")
+		// the floors only widen what is kept: a later clock, or wider parameters of
+		// a later call, keep no less than the run was prepared to
+		settings := self.settings
+		prepared, run, err := contractLegacyExportPlanOfRun(self.ctx, "test", settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, prepared.keepCloseTime, run.KeepCloseTime)
+		later := self.newSettings()
+		later.Policy = settings.Policy
+		later.MinCloseAge = 7 * testLegacyExportDay
+		plan, _, err := contractLegacyExportPlanOfRun(self.ctx, "test", later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, plan.keepCloseTime, run.KeepCloseTime)
+		later.MinCloseAge = 9 * testLegacyExportDay
+		if plan, _, err = contractLegacyExportPlanOfRun(self.ctx, "test", later); err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, plan.keepCloseTime.Before(run.KeepCloseTime), true)
+		// the run's mint bound holds when a later call asks for none
+		self.exec(`UPDATE contract_legacy_export.run SET keep_mint_id = $1`, ContractIdFloor(self.cutover))
+		if plan, _, err = contractLegacyExportPlanOfRun(self.ctx, "test", settings); err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, plan.keepMintId, ContractIdFloor(self.cutover))
+		self.exec(`UPDATE contract_legacy_export.run SET keep_mint_id = $1`, Id{})
+
+		cutover := run.Cutover
+		self.exec(`UPDATE contract_legacy_export.run SET cutover_id = $1`, ContractIdFloor(self.cutover.Add(testLegacyExportDay)))
+		for _, step := range []string{"capture", "keep", "check", "swap", "verify"} {
+			self.refused(step+" of a run for another cutover", self.run(step), "prepared for the cutover")
+		}
+		self.exec(`UPDATE contract_legacy_export.run SET cutover_id = $1`, cutover)
+		self.must("capture", "keep", "check", "swap")
+		self.exec(`UPDATE transfer_contract SET reap_time = now() AT TIME ZONE 'UTC' WHERE contract_id = ANY($1::uuid[])`, []Id{world.kept["unsettled"], world.kept["recent_close"], world.kept["payment_hold"]})
+		self.snapshot(world)
+		self.settings.MaxKeepDiffRows = 2
+		self.refused("an undo of more changes than its bound", self.run("undo"), "changed since the swap")
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
+		self.check(world, true)
+		self.settings.MaxKeepDiffRows = 20_000
+		self.must("undo")
+		self.check(world, false)
 	})
 }
 
@@ -634,6 +835,8 @@ func TestContractLegacyExportSwapDoesNotQueue(t *testing.T) {
 		self.settings.SwapAttempts = 3
 		// younger holders are waited for under the lock's own bound
 		self.settings.LockSettings.MaxTransactionAge = time.Millisecond
+		requested := 0
+		self.settings.Hooks.BeforeLock = func(ctx context.Context, step string, attempt int) { requested += 1 }
 		for _, relation := range []string{"transfer_escrow", "contract_close_legacy", "st_provider_usage_archive_default"} {
 			holding := make(chan uint32, 1)
 			release := make(chan struct{})
@@ -653,6 +856,7 @@ func TestContractLegacyExportSwapDoesNotQueue(t *testing.T) {
 				t.Errorf("a swap beside a holder of %s: %v", relation, err)
 			}
 			connect.AssertEqual(t, self.stepNow(), contractLegacyExportChecked)
+			connect.AssertEqual(t, requested, 0)
 			close(release)
 			if err := <-done; err != nil {
 				t.Fatal(err)
@@ -660,7 +864,13 @@ func TestContractLegacyExportSwapDoesNotQueue(t *testing.T) {
 		}
 		self.settings.SwapAttempts = 200
 		self.settings.LockSettings.MaxTransactionAge = contractStepMaxTransactionAge
+		// routine autovacuums are cancelled when the operator says so; a VACUUM a
+		// session runs is not
+		self.settings.CancelRoutine = true
 		self.must("swap")
+		if requested == 0 {
+			t.Error("the swap requested no lock")
+		}
 	})
 }
 
@@ -879,6 +1089,110 @@ func TestContractLegacyExportKeptContractChangesAreNotLost(t *testing.T) {
 		self.check(world, false)
 		self.must("keep", "check", "swap", "verify")
 		self.check(world, true)
+	})
+}
+
+// A kept row that changes between its copy and the comparison is copied again,
+// as often as it changes but for a bound: keep then says so, and the run is not
+// kept until a copy holds.
+func TestContractLegacyExportKeepCopiesAChangedRowAgain(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		self.must("prepare", "capture")
+		unsettled := world.kept["unsettled"]
+		copies, changes := 0, 1
+		self.settings.Hooks.Committed = func(step string, count int) {
+			if step == "keep_copy" {
+				if copies += 1; copies <= changes {
+					// the first table copied is transfer_contract
+					self.exec(`UPDATE transfer_contract SET reap_time = now() AT TIME ZONE 'UTC' + $2 * interval '1 second' WHERE contract_id = $1`, unsettled, copies)
+				}
+			}
+		}
+		self.must("keep")
+		connect.AssertEqual(t, copies, len(ContractPartitionTables)+changes)
+		self.snapshot(world)
+		copies, changes = 0, 1000
+		self.refused("a keep of a row that never rests", self.run("keep"), "changed while they were copied", "run keep again")
+		connect.AssertEqual(t, copies, contractLegacyExportKeepCopies)
+		connect.AssertEqual(t, self.stepNow(), contractLegacyExportCaptured)
+		self.refused("a check of a keep that did not end", self.run("check"), "the run is at")
+		self.settings.Hooks.Committed = nil
+		self.must("keep", "check", "swap", "verify")
+		self.snapshot(world)
+		self.check(world, true)
+	})
+}
+
+// What the swap and its undo do under their locks scans no captured, staged,
+// archived or detached leaf, and not the DEFAULT partition: the checks prove
+// each bound to its attach. Each holds up to a TiB. The kept leaves, which are
+// small, are read whole once, to be compared.
+func TestContractLegacyExportSwapScansNothing(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		self.must("prepare", "capture", "keep", "check")
+		// the sequential scans of the backend that are not reported yet, by leaf
+		scans := func(ctx context.Context, tx PgTx) map[uint32]int64 {
+			counts := map[uint32]int64{}
+			result, err := tx.Query(ctx, `SELECT oid, pg_stat_get_xact_numscans(oid) FROM pg_class WHERE relkind = 'r' AND (relname LIKE '%\_legacy' OR relname LIKE 'st\_provider\_usage\_archive%')`)
+			WithPgResult(result, err, func() {
+				for result.Next() {
+					var oid uint32
+					var count int64
+					Raise(result.Scan(&oid, &count))
+					counts[oid] = count
+				}
+			})
+			return counts
+		}
+		locked, whole := map[uint32]int64{}, map[uint32]bool{}
+		steps := map[string]int{}
+		self.settings.Hooks.UnderLock = func(ctx context.Context, tx PgTx, step string) {
+			locked = scans(ctx, tx)
+			whole = map[uint32]bool{}
+			if step == "swap" {
+				result, err := tx.Query(ctx, `SELECT oid FROM pg_class WHERE relkind = 'r' AND relnamespace = 'contract_legacy_export'::regnamespace AND relname LIKE '%\_legacy'`)
+				WithPgResult(result, err, func() {
+					for result.Next() {
+						var oid uint32
+						Raise(result.Scan(&oid))
+						whole[oid] = true
+					}
+				})
+				connect.AssertEqual(t, len(whole), len(ContractPartitionTables))
+			}
+		}
+		self.settings.Hooks.BeforeCommit = func(ctx context.Context, tx PgTx, step string) {
+			if step != "swap" && step != "undo" {
+				return
+			}
+			steps[step] += 1
+			for oid, count := range scans(ctx, tx) {
+				allowed := int64(0)
+				if whole[oid] {
+					allowed = 1
+				}
+				if scanned := count - locked[oid]; allowed < scanned {
+					var name string
+					Raise(tx.QueryRow(ctx, `SELECT relnamespace::regnamespace || '.' || relname FROM pg_class WHERE oid = $1`, oid).Scan(&name))
+					t.Errorf("the %s scans %s %d times under its locks", step, name, scanned)
+				}
+			}
+		}
+		self.must("swap")
+		// what an undo carries back, too
+		self.exec(`UPDATE transfer_contract SET reap_time = now() AT TIME ZONE 'UTC' WHERE contract_id = $1`, world.kept["unsettled"])
+		testReapContract(t, self.ctx, world.kept["payment_hold"])
+		world.reaped = append(world.reaped, world.kept["payment_hold"])
+		delete(world.kept, "payment_hold")
+		self.snapshot(world)
+		self.must("undo")
+		connect.AssertEqual(t, steps, map[string]int{"swap": 1, "undo": 1})
+		self.settings.Hooks.BeforeCommit, self.settings.Hooks.UnderLock = nil, nil
+		self.check(world, false)
 	})
 }
 
