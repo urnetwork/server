@@ -306,7 +306,11 @@ func TestLoadSubscriptionMetricsSnapshotForecastsNewRevenue(t *testing.T) {
 		f.apple(twoStores, now.Add(-12*day), year, "supporter_yearly_26", 39990, "USD", UsdToNanoCents(31.992))
 		f.stripe(twoStores, "in_two_stores_"+server.NewId().String(), now.Add(-4*day), month, UsdToNanoCents(3.5))
 
-		snapshot := LoadSubscriptionMetricsSnapshotWithSettings(ctx, now, subscriptionMetricsRevenueTestSettings())
+		// the card check deploys as the snapshot is taken, so each reconcile
+		// credit of a $0 invoice above came before it: an abandoned sheet
+		settings := subscriptionMetricsRevenueTestSettings()
+		settings.StripeTrialCardGateTime = subscriptionMetricsTestTime(now)
+		snapshot := LoadSubscriptionMetricsSnapshotWithSettings(ctx, now, settings)
 		if !snapshot.RevenueLoaded {
 			t.Fatal("the revenue step did not load")
 		}
