@@ -30,7 +30,7 @@ package model
 //	tokens    every credential minted before, which names the person and no
 //	          member, is that membership's: the state check takes it as the
 //	          Owner's membership and the session renewed from it carries the
-//	          member_id (session's validateConvertedOwnerByJwtStateQuery), so
+//	          member_id (session's convertedOwnerMemberSql), so
 //	          none keeps the personal owner's authority; the revocation record
 //	          names the owner of record before the change commits
 //	          (session.MoveNetworkRecordsUser). The caller's own credential is

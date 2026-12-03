@@ -284,7 +284,7 @@ func (self *revocationRecordQuery) verdict(byJwt *ByJwt, values []any) (revocati
 		// another user than the network's admin: a credential minted before
 		// its network converted into a team in place names the earlier owner,
 		// whose membership SQL takes it as (by_jwt.go's
-		// validateConvertedOwnerByJwtStateQuery), and SQL refuses any other
+		// convertedOwnerMemberSql), and SQL refuses any other
 		return revocationMiss, time.Time{}
 	}
 	credentialMicros, err := strconv.ParseInt(credential, 10, 64)

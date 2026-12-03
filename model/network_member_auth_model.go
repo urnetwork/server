@@ -22,7 +22,7 @@ package model
 // the password, verification code, SSO, wallet and seed phrase sign-ins find it
 // through NetworkOfOwnSignInSql, as they find a personal network, and mint the
 // owner's credential, naming no member, which the state check takes as the
-// first Owner's membership (session's validateConvertedOwnerByJwtStateQuery).
+// first Owner's membership (session's convertedOwnerMemberSql).
 
 import (
 	"context"
