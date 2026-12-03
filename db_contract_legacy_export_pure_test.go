@@ -164,6 +164,8 @@ func TestContractLegacyExportGates(t *testing.T) {
 		"under the floor":            {gates(func(g *ContractLegacyExportGates) { g.FreeBytes = settings.FloorBytes - 1 }), false, 0, "floor"},
 		"at the floor":               {gates(func(g *ContractLegacyExportGates) { g.FreeBytes = settings.FloorBytes }), false, 0, ""},
 		"under the floor once run":   {gates(none), false, 100*gibibyte + 1, "floor"},
+		"under the floor, frees":     {gates(func(g *ContractLegacyExportGates) { g.FreeBytes = settings.FloorBytes - 1 }), true, contractLegacyExportWritesNone, ""},
+		"unknown space, frees":       {gates(func(g *ContractLegacyExportGates) { g.FreeBytes = 0 }), true, contractLegacyExportWritesNone, ""},
 		"the validator busy soon":    {gates(func(g *ContractLegacyExportGates) { g.ValidatorIdle = settings.MinValidatorIdle - 1 }), true, 0, "validator"},
 		"the same for a plain step":  {gates(func(g *ContractLegacyExportGates) { g.ValidatorIdle = 0 }), false, 0, ""},
 		"without a word of the idle": {gates(func(g *ContractLegacyExportGates) { g.ValidatorIdle = 0 }), true, 0, "validator"},

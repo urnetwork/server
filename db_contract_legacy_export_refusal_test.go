@@ -828,6 +828,18 @@ func TestContractLegacyExportGatesRefuse(t *testing.T) {
 		contractLegacyExportActivityObserved = nil
 		connect.AssertEqual(t, self.stepNow(), contractLegacyExportVerified)
 		connect.AssertEqual(t, testLegacyExportQuery[int64](self, `SELECT count(*) FROM contract_legacy_export.verified WHERE dropped_time IS NOT NULL`), int64(0))
+
+		// the steps that return space have no floor: a full disk is why they run
+		low := with(func(g *ContractLegacyExportGates) { g.FreeBytes = 1; g.OwnerGo = "" })
+		if err := UndoContractLegacyExport(self.ctx, self.settings, low); err != nil {
+			t.Fatalf("an undo with little free space: %v", err)
+		}
+		self.must("keep", "check", "swap", "verify")
+		dropAll := with(func(g *ContractLegacyExportGates) { g.FreeBytes = 1 })
+		if err := DropContractLegacyExport(self.ctx, self.settings, dropAll, self.drops()[0]); err != nil {
+			t.Fatalf("a drop with little free space: %v", err)
+		}
+		connect.AssertEqual(t, testLegacyExportQuery[int64](self, `SELECT count(*) FROM contract_legacy_export.verified WHERE dropped_time IS NOT NULL`), int64(1))
 	})
 }
 

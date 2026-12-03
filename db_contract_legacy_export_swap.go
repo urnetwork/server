@@ -747,7 +747,7 @@ func SwapContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 		return contractLegacyExportRefused(step, "the reaper's payment and block rules were not read")
 	}
 	return contractLegacyExportLocked(ctx, step, func() error {
-		problems := settings.gateProblems(gates, true, 0)
+		problems := settings.gateProblems(gates, true, contractLegacyExportWritesNone)
 		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations(), true)
 		if err != nil {
 			return err
@@ -952,7 +952,7 @@ func UndoContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 	}
 	urgent := gates != nil && strings.TrimSpace(gates.OwnerGo) != ""
 	return contractLegacyExportLocked(ctx, step, func() error {
-		problems := settings.gateProblems(gates, swapped && !urgent, 0)
+		problems := settings.gateProblems(gates, swapped && !urgent, contractLegacyExportWritesNone)
 		if 0 < len(problems) {
 			return contractLegacyExportRefused(step, problems...)
 		}

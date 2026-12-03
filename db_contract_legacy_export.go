@@ -113,6 +113,9 @@ const (
 	contractLegacyExportFrozenTrigger = "contract_legacy_export_frozen"
 )
 
+// A step that returns space or writes none of note, as newBytes of a gate.
+const contractLegacyExportWritesNone = int64(-1)
+
 // Serializes the steps: a session lock, so a killed run releases it.
 const contractLegacyExportLockKey = 0x75726c6567657870
 
@@ -410,7 +413,9 @@ func contractLegacyExportClosedWindow(now time.Time) string {
 
 // Why the attested gates do not admit a live step now. exclusive steps take
 // ACCESS EXCLUSIVE on a live table or drop one. newBytes is what the step still
-// writes before it ends.
+// writes before it ends, and contractLegacyExportWritesNone for a step that
+// returns space or writes none of note: the floor is asked of neither, since a
+// full disk is what the drop, the undo and the swap are for.
 func (self *ContractLegacyExportSettings) gateProblems(gates *ContractLegacyExportGates, exclusive bool, newBytes int64) (problems []string) {
 	now := self.nowUtc()
 	if gates == nil || gates.At.IsZero() {
@@ -422,7 +427,9 @@ func (self *ContractLegacyExportSettings) gateProblems(gates *ContractLegacyExpo
 	if strings.TrimSpace(gates.DeployLock) == "" {
 		problems = append(problems, "this run holds no deploy lock")
 	}
-	if gates.FreeBytes <= 0 {
+	if newBytes < 0 {
+		// no floor
+	} else if gates.FreeBytes <= 0 {
 		problems = append(problems, "the free space is unknown")
 	} else if gates.FreeBytes-newBytes < self.FloorBytes {
 		problems = append(problems, fmt.Sprintf(

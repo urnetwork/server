@@ -450,7 +450,7 @@ func KeepContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 		return contractLegacyExportRefused(step, "the reaper's payment and block rules were not read")
 	}
 	return contractLegacyExportLocked(ctx, step, func() error {
-		problems := settings.gateProblems(gates, false, 0)
+		problems := settings.gateProblems(gates, false, contractLegacyExportWritesNone)
 		databaseProblems, err := settings.databaseProblems(ctx, plan.publicRelations(), false)
 		if err != nil {
 			return err
