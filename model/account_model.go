@@ -536,6 +536,10 @@ func RemoveNetworkWithRemovals(
 		if server.SidecarMg7Linked() {
 			removeMailNetworkInTx(ctx, tx, networkId)
 		}
+		// the rest §2.8 sends with the network (QD-1621): its ACME accounts and,
+		// after the closure step closed its compute account, its compute rows;
+		// an account not closed fails the deletion for a retry
+		removeDeletedNetworkSidecarRowsInTx(ctx, tx, networkId)
 		// §12.5's withdrawal, last since it takes the dns root's lock: every
 		// record of the network's zones goes in this commit, and its label and
 		// alias are tombstoned, never freed (I-14, D-DNS-10). A restoring root

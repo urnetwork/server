@@ -394,8 +394,11 @@ func (self *networkTeams) nameTakenInTx(ctx context.Context, tx server.PgTx, nam
 
 // A team network's Team rows go with it, in the caller's transaction: its
 // network_team row, members, invitations, IdPs with their identities, domains,
-// OAuth clients, SCIM changes and webhooks. Its owner of record goes as every
-// network's admin user does. A no-op while the binary does not link MG6.
+// OAuth clients, SCIM changes and webhooks. Each domain's custom hosts and ACME
+// account go before its row (QD-1621; removeDeletedNetworkDomainRowsInTx), so
+// the custom-host map's version moves in the deletion's commit. Its owner of
+// record goes as every network's admin user does. A no-op while the binary
+// does not link MG6.
 func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	if !server.SidecarMg6Linked() {
 		return
@@ -409,6 +412,7 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 		`,
 		networkId,
 	))
+	removeDeletedNetworkDomainRowsInTx(ctx, tx, networkId)
 	for _, table := range []string{
 		"network_idp",
 		"network_member",

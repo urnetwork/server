@@ -4,9 +4,36 @@ package model
 // publish each table's ttl). The deletion's own transaction deletes most of them (RemoveNetworkWithRemovals), a client's
 // go with the client, and the rest end by retentions of their own. A line counts while the binary links the migration
 // group that makes its table, so a binary without the group names no table it does not have.
+//
+// The rows §2.8 sends with their network that no older step deleted go in the deletion's own transaction where each
+// group is linked (QD-1621):
+//
+//	custom hosts    each domain's through DnsRemoveDomainCustomHostsInTx before the domain's row, so the custom-host
+//	                map's version moves and tlsedge drops their routes (dns-1: "withdrawn at once when their network
+//	                is deleted"), from removeNetworkTeamInTx (removeDeletedNetworkDomainRowsInTx)
+//	ACME accounts   each with its domain (cert-1), there and at a domain's removal and daily drop
+//	                (removeNetworkDomainTlsAccountInTx), and any left of the network after its mail's rows
+//	                (removeDeletedNetworkSidecarRowsInTx)
+//	compute rows    the terms, auto-renew rows, an operator's hold and the direct-call mismatches
+//	                (compute-1, compute-2, compute-3, compute-6), through sidecar/model's ComputeDeleteNetworkInTx after
+//	                the account's closure, the removal's step before this transaction; an account not closed fails the
+//	                deletion for a retry
+//
+// A live hold copies each first: its tables are deletedNetworkSidecarHoldTables, which the deletion's copy at its start
+// takes with main's (copyHeldNetworkRowsBeforeRemovalInTx). The closed compute account, its lifetime totals and its
+// pruned sums stay owed: the ledger reads the closed row after the deletion, and by the owner's answer QD-1700
+// compute_rollup_day deletes them once the network's last day row goes, which is not built yet.
 
 import (
+	"context"
+	"slices"
+	"strings"
+
+	operator "github.com/urnetwork/operator-core"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
+
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/core"
 )
 
 // How one of the sidecar's tables stands when an account is deleted.
@@ -19,7 +46,8 @@ const (
 	deletedNetworkSidecarRetained
 	// the rows are financial records
 	deletedNetworkSidecarFinancial
-	// §2.8 deletes the rows with their network, and nothing deletes them yet
+	// §2.8 deletes the rows with their network, and nothing deletes them yet: the closed compute account's, which the
+	// ledger reads after the deletion until compute_rollup_day deletes them (QD-1700, not built yet)
 	deletedNetworkSidecarOwed
 )
 
@@ -63,6 +91,14 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_zone", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_record", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
+	// QD-1621 (the file header): "withdrawn at once when their network is deleted" (dns-1), "the account row with its
+	// domain" (cert-1), and "deleted with the network" or "while set" (compute-1, compute-2, compute-3, compute-6)
+	{table: "network_dns_custom_host", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
+	{table: "network_tls_account", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_terms", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_auto_renew", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_abuse_hold", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_direct_mismatch", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 
 	// 400 days (api-8)
 	{table: "network_admin_event", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarRetained},
@@ -119,17 +155,15 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_lot", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarFinancial},
 	{table: "compute_promo_redemption", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarFinancial},
 
-	// "withdrawn at once when their network is deleted" (dns-1), "with its domain" (cert-1), and "deleted with the
-	// network" (compute-1 to compute-3, compute-6)
-	{table: "network_dns_custom_host", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarOwed},
-	{table: "network_tls_account", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarOwed},
+	// "the account for the network's life" and the lifetime totals and pruned sums "deleted with the network"
+	// (compute-3): the closed account refuses a credit landing after the deletion (§9.5), books an operation settling
+	// after it, and is what compute_rollup_day walks to prune the network's day rows and hold its totals to them
+	// (§9.13). By the owner's answer QD-1700 compute_rollup_day deletes the three once the network's last day row is
+	// pruned and no operation of it is open, skipping a held network, and compute-3's ttl says so; until that delete
+	// is built they are owed
 	{table: "compute_account", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	{table: "compute_charge_total", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	{table: "compute_charge_pruned", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
-	{table: "compute_direct_mismatch", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
-	{table: "compute_terms", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
-	{table: "compute_auto_renew", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
-	{table: "compute_abuse_hold", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 }
 
 // The sidecar's tables of the groups the binary links that end as end.
@@ -177,4 +211,129 @@ var deletedNetworkHeldTables = map[string]bool{
 	"account_api_key": true,
 	"auth_code":       true,
 	"auth_code_role":  true,
+}
+
+// The tables whose rows of a deleted network QD-1621's steps delete, as a live hold copies them first
+// (copyHeldNetworkRowsBeforeRemovalInTx takes them with main's at the deletion's start; DESIGN §21.9: a held network's
+// deletion copies the in-scope rows it deletes, server rows covered at the network whatever the hold's scope). Every
+// column of each but compute_auto_renew's store_ref (sidecarmodel.ComputeDeleteNetworkTables): none holds a
+// credential, and an ACME account's key is never the server's (cert-1).
+func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
+	tables := []*holdDeletionTable{
+		{
+			table:     "network_dns_custom_host",
+			keyColumn: "network_id",
+			columns: []string{
+				"host", "root", "network_id", "owner", "state", "caa_mode", "effective_caa_chain_ok", "map_version",
+				"ready_time", "create_time",
+			},
+			linked: server.SidecarMg5Linked,
+		},
+		{
+			table:     "network_tls_account",
+			keyColumn: "network_id",
+			columns: []string{
+				"network_id", "domain", "ca", "account_uri", "key_seq", "key_thumbprint", "key_repo_id",
+				"next_key_thumbprint", "next_key_repo_id", "lock_seq", "lock_sidecar_id", "lock_cert_id", "lock_purpose",
+				"lock_until", "hold_new_until", "hold_all_until", "orderer_seen", "create_time",
+			},
+			linked: server.SidecarMg5Linked,
+		},
+	}
+	for _, table := range sidecarmodel.ComputeDeleteNetworkTables() {
+		tables = append(tables, &holdDeletionTable{
+			table:     table.Table,
+			keyColumn: "network_id",
+			columns:   slices.Clone(table.HoldColumns),
+			linked:    server.SidecarMgC1Linked,
+		})
+	}
+	return tables
+}
+
+// A deleted network's domains' rows that go with them, in its deletion's transaction before the domain rows
+// (removeNetworkTeamInTx; QD-1621): each domain's custom hosts through DnsRemoveDomainCustomHostsInTx, so the
+// custom-host map's version moves and tlsedge drops their routes at the next version (§2.8 dns-1; §12.5), the
+// domain's custom certificate rows moving with them (DESIGN-DETAILS 17.2.12), then the domain's ACME account row
+// (cert-1); last, any custom host of the network that no domain row stands for, so none outlives it.
+//
+// The order a domain's removal and §12.6's write path take: the domain rows locked first, as a domain's removal takes
+// its row first; then the network's zones, before the dns_root row the map's raise takes, as every zone write takes
+// them. The zone withdrawal after (DnsWithdrawNetworkInTx) takes those zone locks again without a wait. A no-op while
+// the binary does not link what custom hosts read.
+func removeDeletedNetworkDomainRowsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	if !dnsCustomHostLinked() {
+		return
+	}
+	domains := []string{}
+	result, err := tx.Query(
+		ctx,
+		`SELECT domain FROM network_domain WHERE network_id = $1 ORDER BY domain FOR UPDATE`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var domain string
+			server.Raise(result.Scan(&domain))
+			domains = append(domains, domain)
+		}
+	})
+	roots := getNetworkDnsRootsInTx(ctx, tx, networkId)
+	slices.Sort(roots)
+	for _, root := range roots {
+		lockDnsZoneInTx(ctx, tx, root, networkId)
+	}
+	for _, domain := range domains {
+		DnsRemoveDomainCustomHostsInTx(ctx, tx, networkId, domain)
+		removeNetworkDomainTlsAccountInTx(ctx, tx, networkId, domain)
+	}
+	hosts := []string{}
+	for _, row := range getDnsCustomHostRowsInTx(ctx, tx, `network_id = $1`, networkId) {
+		hosts = append(hosts, row.Host)
+	}
+	for _, host := range hosts {
+		DnsRemoveCustomHostInTx(ctx, tx, networkId, host)
+	}
+}
+
+// Deletes the network's ACME account row for domain in the caller's transaction (cert-1: "the account row with its
+// domain"; QD-1621), and answers whether one went: a domain's removal and its daily drop (network_domain_model.go)
+// and the network's deletion call it after the domain's custom hosts went (DnsRemoveDomainCustomHostsInTx), whose
+// move of the domain's certificate rows frees a lock that names one of them. The account key was never a row of the
+// server's: it stays in its secret repo (DESIGN-DETAILS 17.2.3). A no-op while the binary does not link MG5.
+func removeNetworkDomainTlsAccountInTx(ctx context.Context, tx server.PgTx, networkId server.Id, domain string) bool {
+	if !server.SidecarMg5Linked() {
+		return false
+	}
+	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`DELETE FROM network_tls_account WHERE network_id = $1 AND domain = $2`,
+		networkId,
+		domain,
+	))
+	return tag.RowsAffected() != 0
+}
+
+// The rows §2.8 sends with a deleted network that no other step of its deletion deletes (QD-1621), in its
+// transaction, after its team's and mail's rows and before its zones' withdrawal:
+//
+//   - every ACME account row of the network left (cert-1), each domain's having gone with its domain
+//     (removeDeletedNetworkDomainRowsInTx): one a domain's removal left before QD-1621, or one of a binary that does
+//     not link what custom hosts read
+//   - its compute rows (compute-1, compute-2, compute-3, compute-6) through sidecar/model's ComputeDeleteNetworkInTx,
+//     in this transaction, after the removal's closure step closed its account (controller's ComputeCloseNetwork).
+//     An account not closed raises sidecarmodel.ErrComputeNetworkOpen, which fails the deletion with nothing deleted:
+//     the account deletion's retry closes it first, and `bringyourctl network remove`, which runs no closure, is
+//     refused for a network with an open account, as for an active store renewal
+//
+// A live hold's copy of them was written at the deletion's start (deletedNetworkSidecarHoldTables).
+func removeDeletedNetworkSidecarRowsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	if server.SidecarMg5Linked() {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_tls_account WHERE network_id = $1`, networkId))
+	}
+	if server.SidecarMgC1Linked() {
+		_, err := sidecarmodel.ComputeDeleteNetworkInTx(operator.GlobalEnv(), ctx, core.DbTxOf(tx), networkId)
+		server.Raise(err)
+	}
 }

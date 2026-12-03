@@ -224,6 +224,13 @@ func ServerTxOf(tx operator.DbTx) (server.PgTx, bool) {
 	return coreTx.tx, true
 }
 
+// tx as an operator.DbTx, for a server transaction that runs an extension's change in itself, so both commit or
+// neither does (a network's deletion and its compute rows, model/network_deletion_cleanup_sidecar.go). Valid only
+// while tx is; ServerTxOf answers tx back.
+func DbTxOf(tx server.PgTx) operator.DbTx {
+	return &dbTx{tx: tx}
+}
+
 // The transaction's query, its args as pgx takes them.
 func (self *dbTx) Query(ctx context.Context, sql string, args ...any) (operator.DbRows, error) {
 	rows, err := self.tx.Query(ctx, sql, pgArgs(args)...)

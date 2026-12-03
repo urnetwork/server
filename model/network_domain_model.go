@@ -740,6 +740,8 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 			SmtpWithdrawCustomDomainDelegationInTx(ctx, tx, networkId)
 			// no custom host outlives its domain (§12.8; DNS-M6-02)
 			DnsRemoveDomainCustomHostsInTx(ctx, tx, networkId, domain)
+			// nor its ACME account row (cert-1; QD-1621)
+			removeNetworkDomainTlsAccountInTx(ctx, tx, networkId, domain)
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionDomainRemove, AdminEventTargetDomain, nil))
 		}
 		self.storeInTx(ctx, tx, clientSession, answer)
@@ -918,6 +920,8 @@ func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain,
 			}
 			// no custom host outlives its domain (§12.8; DNS-M6-02)
 			DnsRemoveDomainCustomHostsInTx(ctx, tx, current.NetworkId, current.Domain)
+			// nor its ACME account row (cert-1; QD-1621)
+			removeNetworkDomainTlsAccountInTx(ctx, tx, current.NetworkId, current.Domain)
 			AddAdminEventInTx(ctx, tx, &AdminEvent{
 				NetworkId:  current.NetworkId,
 				ActorKind:  AdminEventActorSystem,

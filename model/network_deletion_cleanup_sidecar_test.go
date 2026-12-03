@@ -3,13 +3,22 @@
 package model
 
 // The account deletion cleanup and the sidecar's rows (network_deletion_cleanup_sidecar.go): a client's owner row goes
-// with it, and a live preservation hold keeps the rows it covers until it ends.
+// with it, and a live preservation hold keeps the rows it covers until it ends. QD-1621's rows go in the deletion's
+// own transaction: the custom hosts, moving the custom-host map's version; the ACME accounts, with their domains too;
+// and the compute rows of a closed account, a live hold copying each first, while an account not closed refuses the
+// deletion and the closed account's own rows stay, until compute_rollup_day deletes them (QD-1700, not built yet).
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 )
@@ -145,4 +154,405 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 			t.Errorf("%s: a binary with every pending group does not link its group", table.table)
 		}
 	}
+}
+
+// QD-1621's nine tables: those the deletion's own transaction now deletes from, and those the closed compute account
+// keeps until compute_rollup_day deletes them once its last day row goes (QD-1700, not built yet).
+var (
+	deletedNetworkOwedGoneTables = []string{
+		"network_dns_custom_host", "network_tls_account",
+		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_direct_mismatch",
+	}
+	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned"}
+)
+
+// An ACME account row of the network for domain, as POST /tls/custom-account's create writes it.
+func addDeletedNetworkTlsAccount(t testing.TB, ctx context.Context, networkId server.Id, domain string) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_tls_account (network_id, domain, ca, account_uri, key_seq, key_thumbprint, key_repo_id, create_time)
+				VALUES ($1, $2, 'letsencrypt', $3, 1, $4, $5, now())
+			`,
+			networkId,
+			domain,
+			"https://acme.example/acct/"+server.NewId().String(),
+			[]byte("synthetic-thumbprint"),
+			server.NewId(),
+		))
+	})
+}
+
+// The network's rows in each compute table QD-1621 names: its account in state, a lifetime total and a pruned sum,
+// the web search clause accepted, both auto-renew modes with a store plan's reference, an operator's hold and a
+// direct call's mismatch.
+func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId server.Id, state sidecarmodel.ComputeAccountState) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO compute_account (network_id, state, negative_floor_nano_usd, version, update_time) VALUES ($1, $2, 0, 1, now())`,
+			networkId,
+			int16(state),
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_charge_total (network_id, kind, provider, input_tokens, output_tokens, cached_tokens,
+					seconds, egress_bytes, searches, amount_nano_usd, refunded_nano_usd, count)
+				VALUES ($1, $2, 1, 10, 20, 0, 0, 0, 0, 3000, 0, 1)
+			`,
+			networkId,
+			int16(sidecarmodel.ComputeChargeKindInference),
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO compute_charge_pruned (network_id, kind, amount_nano_usd, count) VALUES ($1, $2, 1000, 1)`,
+			networkId,
+			int16(sidecarmodel.ComputeChargeKindInference),
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO compute_terms (network_id, clause, terms_version, user_id, accept_time) VALUES ($1, $2, 1, $3, now())`,
+			networkId,
+			sidecarmodel.ComputeTermsClauseWebSearch,
+			server.NewId(),
+		))
+		for _, mode := range []sidecarmodel.ComputeAutoRenewMode{sidecarmodel.ComputeAutoRenewModeThreshold, sidecarmodel.ComputeAutoRenewModeMonthly} {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO compute_auto_renew (network_id, mode, enabled, market, update_time, store_ref) VALUES ($1, $2, false, $3, now(), $4)`,
+				networkId,
+				int16(mode),
+				int16(sidecarmodel.ComputeMarketGooglePlay),
+				"synthetic-store-ref",
+			))
+		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO compute_abuse_hold (network_id, reason, hold_staff_id, hold_time, version) VALUES ($1, $2, $3, now(), 1)`,
+			networkId,
+			int16(sidecarmodel.ComputeAbuseHoldReasonMining),
+			server.NewId(),
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_direct_mismatch (op_key, network_id, provider, catalog_id, served_model, mismatch_time)
+				VALUES ($1, $2, 1, 'synthetic-declared', 'synthetic-served', now())
+			`,
+			server.NewId(),
+			networkId,
+		))
+	})
+}
+
+// How many rows of the network each of QD-1621's nine tables holds.
+func countDeletedNetworkOwedRows(t testing.TB, ctx context.Context, networkId server.Id) map[string]int64 {
+	t.Helper()
+	counts := map[string]int64{}
+	server.Db(ctx, func(conn server.PgConn) {
+		for _, table := range append(slices.Clone(deletedNetworkOwedGoneTables), deletedNetworkOwedKeptTables...) {
+			var count int64
+			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE network_id = $1`, networkId).Scan(&count))
+			counts[table] = count
+		}
+	})
+	return counts
+}
+
+// A custom-host world holding rows in all nine tables: an active weak-mode host, which the map holds, a pending
+// strong-mode one, the ACME accounts of its verified domain and of a domain a removal before QD-1621 left behind, and
+// compute rows of an account in state.
+func newDeletedNetworkOwedWorld(t testing.TB, ctx context.Context, state sidecarmodel.ComputeAccountState) (*testDnsCustomHostWorld, string) {
+	t.Helper()
+	world := newTestDnsCustomHostWorld(t, ctx)
+	weak := "blog." + world.domain
+	if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: weak, Owner: "shop." + world.apex, Mode: sidecar.DnsCustomHostModeWeak, WeakDisclosureAccepted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: "shop." + world.domain, Owner: "shop." + world.apex}); err != nil {
+		t.Fatal(err)
+	}
+	addDeletedNetworkTlsAccount(t, ctx, world.networkId, world.domain)
+	addDeletedNetworkTlsAccount(t, ctx, world.networkId, "removed-"+world.domain)
+	addDeletedNetworkComputeRows(t, ctx, world.networkId, state)
+	return world, weak
+}
+
+// The custom-host map's newest version of root, with its hosts.
+func deletedNetworkCustomHostMap(t testing.TB, ctx context.Context, root string) (uint64, []string) {
+	t.Helper()
+	customHostMap, err := GetDnsCustomHostMap(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customHostMap == nil {
+		return 0, []string{}
+	}
+	return customHostMap.Version, customHostMap.Hosts
+}
+
+// A deleted network's rows in the nine tables go in its deletion's own transaction (QD-1621): its custom hosts, the
+// active one leaving the custom-host map at a new version; its ACME accounts, its verified domain's and one a domain's
+// removal left; and its closed compute account's terms, auto-renew rows, operator's hold and mismatches. The closed
+// account, its lifetime total and its pruned sum stay, owed until compute_rollup_day deletes them (QD-1700, not built
+// yet), and the audit classifies those three alone as owed.
+// Another network's ACME account and compute rows stay.
+func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world, weak := newDeletedNetworkOwedWorld(t, ctx, sidecarmodel.ComputeAccountStateClosed)
+		liveId := server.NewId()
+		Testing_CreateNetwork(ctx, liveId, "live-"+liveId.String()[24:], server.NewId())
+		addDeletedNetworkTlsAccount(t, ctx, liveId, "live-"+world.domain)
+		addDeletedNetworkComputeRows(t, ctx, liveId, sidecarmodel.ComputeAccountStateActive)
+		liveBefore := countDeletedNetworkOwedRows(t, ctx, liveId)
+
+		before := countDeletedNetworkOwedRows(t, ctx, world.networkId)
+		connect.AssertEqual(t, before["network_dns_custom_host"], int64(2))
+		connect.AssertEqual(t, before["network_tls_account"], int64(2))
+		for _, table := range append(slices.Clone(deletedNetworkOwedGoneTables[2:]), deletedNetworkOwedKeptTables...) {
+			if before[table] == 0 {
+				t.Fatalf("the fixture holds no %s row", table)
+			}
+		}
+		versionBefore, hostsBefore := deletedNetworkCustomHostMap(t, ctx, world.root)
+		if !slices.Contains(hostsBefore, weak) {
+			t.Fatalf("the map at %d holds %v, want the weak host", versionBefore, hostsBefore)
+		}
+
+		if removed, _ := RemoveNetwork(ctx, world.networkId, nil); !removed {
+			t.Fatal("the deletion was refused")
+		}
+		after := countDeletedNetworkOwedRows(t, ctx, world.networkId)
+		for _, table := range deletedNetworkOwedGoneTables {
+			if after[table] != 0 {
+				t.Errorf("%d %s rows outlive their network", after[table], table)
+			}
+		}
+		for _, table := range deletedNetworkOwedKeptTables {
+			if after[table] != before[table] {
+				t.Errorf("%s: %d rows, want the closed account's %d kept", table, after[table], before[table])
+			}
+		}
+		versionAfter, hostsAfter := deletedNetworkCustomHostMap(t, ctx, world.root)
+		if versionAfter <= versionBefore || slices.Contains(hostsAfter, weak) {
+			t.Fatalf("the map after the deletion is %d %v, want a version past %d without the weak host", versionAfter, hostsAfter, versionBefore)
+		}
+		connect.AssertEqual(t, countDeletedNetworkOwedRows(t, ctx, liveId), liveBefore)
+
+		owed := deletedNetworkSidecarTableNames(deletedNetworkSidecarOwed)
+		slices.Sort(owed)
+		kept := slices.Clone(deletedNetworkOwedKeptTables)
+		slices.Sort(kept)
+		connect.AssertEqual(t, owed, kept)
+		deletedTables := deletedNetworkDeletedTableNames()
+		keptReasons := deletedNetworkKeptTableReasons()
+		for _, table := range deletedNetworkOwedGoneTables {
+			if _, kept := keptReasons[table]; kept || !deletedTables[table] {
+				t.Errorf("%s is not classified as going with its network", table)
+			}
+		}
+	})
+}
+
+// A held network's deletion copies into its live hold, first, the rows QD-1621's steps delete: the custom hosts, the
+// ACME accounts and the compute rows, every column but a store plan's reference, then deletes them.
+func TestDeletedNetworkOwedRowsCopiedUnderAHold(t *testing.T) {
+	requireLegalHoldTables(t)
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world, weak := newDeletedNetworkOwedWorld(t, ctx, sidecarmodel.ComputeAccountStateClosed)
+		caseId := testRetentionHold(t, ctx, world.networkId, server.NowUtc().AddDate(0, 0, -1), server.NowUtc().AddDate(0, 0, 80))
+		before := countDeletedNetworkOwedRows(t, ctx, world.networkId)
+
+		if removed, _ := RemoveNetwork(ctx, world.networkId, nil); !removed {
+			t.Fatal("the held deletion was refused")
+		}
+		settings := DefaultAbuseHoldCopySettings()
+		tableColumns := map[string][]string{}
+		tableRows := map[string][][]*string{}
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `SELECT copied_rows FROM abuse_legal_hold WHERE network_id = $1 AND case_id = $2 AND part > 0 ORDER BY part`, world.networkId, caseId)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var body []byte
+					server.Raise(result.Scan(&body))
+					header, lines, err := ReadHoldCopyPart(body, settings)
+					server.Raise(err)
+					connect.AssertEqual(t, header.Kind, HoldCopyPartKindDeletion)
+					tableColumns[header.Table] = header.Columns
+					for _, line := range lines {
+						values := []*string{}
+						server.Raise(json.Unmarshal(line, &values))
+						tableRows[header.Table] = append(tableRows[header.Table], values)
+					}
+				}
+			})
+		})
+		for _, table := range deletedNetworkOwedGoneTables {
+			if int64(len(tableRows[table])) != before[table] {
+				t.Errorf("the hold copied %d %s rows, want the %d the deletion removed", len(tableRows[table]), table, before[table])
+			}
+		}
+		for _, table := range deletedNetworkOwedKeptTables {
+			if _, copied := tableColumns[table]; copied {
+				t.Errorf("the hold copied %s, which the deletion keeps", table)
+			}
+		}
+		if slices.Contains(tableColumns["compute_auto_renew"], "store_ref") {
+			t.Error("the hold kept a store plan's reference")
+		}
+		hosts := []string{}
+		hostIndex := slices.Index(tableColumns["network_dns_custom_host"], "host")
+		for _, values := range tableRows["network_dns_custom_host"] {
+			hosts = append(hosts, *values[hostIndex])
+		}
+		if !slices.Contains(hosts, weak) {
+			t.Errorf("the hold's custom hosts %v, want the weak host among them", hosts)
+		}
+		for _, table := range deletedNetworkOwedGoneTables {
+			if count := countDeletedNetworkOwedRows(t, ctx, world.networkId)[table]; count != 0 {
+				t.Errorf("%d %s rows outlive the held deletion", count, table)
+			}
+		}
+	})
+}
+
+// A network whose compute account is not closed is not deleted: its closure (§9.12) has not run, so the deletion's
+// transaction raises sidecarmodel.ErrComputeNetworkOpen and leaves the network, its custom hosts, its ACME accounts
+// and its compute rows as they were, the custom-host map unmoved.
+func TestDeletedNetworkWithAnOpenComputeAccountIsRefused(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world, weak := newDeletedNetworkOwedWorld(t, ctx, sidecarmodel.ComputeAccountStateActive)
+		before := countDeletedNetworkOwedRows(t, ctx, world.networkId)
+		versionBefore, _ := deletedNetworkCustomHostMap(t, ctx, world.root)
+
+		var raised error
+		server.HandleError(func() {
+			RemoveNetwork(ctx, world.networkId, nil)
+		}, func(err error) {
+			raised = err
+		})
+		if !errors.Is(raised, sidecarmodel.ErrComputeNetworkOpen) {
+			t.Fatalf("the deletion raised %v, want ErrComputeNetworkOpen", raised)
+		}
+		connect.AssertEqual(t, countDeletedNetworkOwedRows(t, ctx, world.networkId), before)
+		var networkCount int64
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM network WHERE network_id = $1`, world.networkId).Scan(&networkCount))
+		})
+		connect.AssertEqual(t, networkCount, int64(1))
+		versionAfter, hostsAfter := deletedNetworkCustomHostMap(t, ctx, world.root)
+		if versionAfter != versionBefore || !slices.Contains(hostsAfter, weak) {
+			t.Fatalf("the map after the refusal is %d %v, want %d with the weak host", versionAfter, hostsAfter, versionBefore)
+		}
+	})
+}
+
+// A domain's ACME account row goes with it (cert-1; QD-1621), at its removal and at its daily drop; another
+// domain's account of the same network stays.
+func TestRemovedDomainTakesItsTlsAccount(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		domains := newTestDomains()
+		networkId, ownerSession, _ := newTestVerifiedDomain(t, ctx, domains, "team.example")
+		added, err := domains.add(&NetworkDomainArgs{Domain: "pending.example"}, ownerSession)
+		if err != nil || added.Error != nil {
+			t.Fatalf("add: %v %+v", err, added)
+		}
+		for _, domain := range []string{"team.example", "pending.example", "other.example"} {
+			addDeletedNetworkTlsAccount(t, ctx, networkId, domain)
+		}
+		accountDomains := func() []string {
+			found := []string{}
+			server.Db(ctx, func(conn server.PgConn) {
+				result, err := conn.Query(ctx, `SELECT domain FROM network_tls_account WHERE network_id = $1 ORDER BY domain`, networkId)
+				server.WithPgResult(result, err, func() {
+					for result.Next() {
+						var domain string
+						server.Raise(result.Scan(&domain))
+						found = append(found, domain)
+					}
+				})
+			})
+			return found
+		}
+
+		removed, err := domains.remove(&NetworkDomainArgs{Domain: "team.example"}, ownerSession)
+		if err != nil || !removed.Removed {
+			t.Fatalf("remove: %v %+v", err, removed)
+		}
+		connect.AssertEqual(t, accountDomains(), []string{"other.example", "pending.example"})
+
+		// never verified, the domain goes at its 7 days, its account with it
+		result := domains.recheck(ctx, domains.advance(domains.settings.DropAfter+time.Hour), nil)
+		connect.AssertEqual(t, result.DroppedCount, 1)
+		connect.AssertEqual(t, accountDomains(), []string{"other.example"})
+	})
+}
+
+// A hold copies every column of each table QD-1621's steps delete as the database has it, but a store plan's
+// reference, so a column added later is copied or left out by a decision, not by its absence from a list.
+func TestDeletedNetworkSidecarHoldTablesNameEveryColumn(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		left := map[string][]string{"compute_auto_renew": {"store_ref"}}
+		holdTables := deletedNetworkSidecarHoldTables()
+		named := []string{}
+		for _, table := range holdTables {
+			named = append(named, table.table)
+			columns := []string{}
+			server.Db(ctx, func(conn server.PgConn) {
+				result, err := conn.Query(
+					ctx,
+					`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position`,
+					table.table,
+				)
+				server.WithPgResult(result, err, func() {
+					for result.Next() {
+						var column string
+						server.Raise(result.Scan(&column))
+						columns = append(columns, column)
+					}
+				})
+			})
+			if len(columns) == 0 {
+				t.Errorf("%s: no such table", table.table)
+				continue
+			}
+			for _, column := range table.columns {
+				if !slices.Contains(columns, column) {
+					t.Errorf("%s: the hold copies %s, which the table does not have", table.table, column)
+				}
+			}
+			missed := []string{}
+			for _, column := range columns {
+				if !slices.Contains(table.columns, column) {
+					missed = append(missed, column)
+				}
+			}
+			if !slices.Equal(missed, left[table.table]) {
+				t.Errorf("%s: the hold leaves out %v, want %v", table.table, missed, left[table.table])
+			}
+		}
+		slices.Sort(named)
+		gone := slices.Clone(deletedNetworkOwedGoneTables)
+		slices.Sort(gone)
+		connect.AssertEqual(t, named, gone)
+	})
 }
