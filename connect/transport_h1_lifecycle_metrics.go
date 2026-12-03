@@ -37,6 +37,8 @@ const (
 	// neither a dependency outage nor the authorization deadline
 	connectH1ResultClientCanceled
 	connectH1ResultAccepted
+	// a browser's Origin outside C4's allowlist (session_admission_origin.go)
+	connectH1ResultOriginRefused
 )
 
 var connectH1ResultLabels = [...]string{
@@ -44,7 +46,7 @@ var connectH1ResultLabels = [...]string{
 	"rate_limit_init", "rate_limit", "auth_deadline", "upgrade_unavailable",
 	"upgrade_invalid", "upgrade_error", "auth_read", "auth_frame", "auth_echo",
 	"jwt_refused", "state_refused", "client_missing", "auth_dependency",
-	"client_canceled", "accepted",
+	"client_canceled", "accepted", "origin_refused",
 }
 
 type connectH1CloseReason uint32

@@ -83,6 +83,9 @@ func exchangeSettingsForRun(options RunOptions) *ExchangeSettings {
 	// The formats of the records it writes, from connect.yml: gob until the
 	// owner's config release turns each on (CPUOPT7.md §12).
 	settings.ExchangeRecordFormatSettings = *exchangeRecordFormatSettingsFromConfig()
+	// C4's browser origins, from connect.yml: none until an environment names
+	// its key origin (session_admission_origin.go)
+	settings.ConnectHandlerSettings.SessionAdmissionOrigin = *sessionAdmissionOriginSettingsFromConfig()
 	if options.MemoryOwnerLedger {
 		settings.MemoryOwnerLedger = &connectcore.TransferMemoryOwnerLedger{}
 		settings.payloadOwnerLedger = &residentPayloadLedger{}

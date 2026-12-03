@@ -554,6 +554,8 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		RefusalHoldTimeout:           defaultRefusalHoldTimeout,
 		RefusalHoldKeepaliveInterval: defaultRefusalHoldKeepaliveInterval,
 		RefusalHoldMaxCount:          defaultRefusalHoldMaxCount,
+
+		SessionAdmissionOrigin: *DefaultSessionAdmissionOriginSettings(),
 	}
 }
 
@@ -650,6 +652,9 @@ type ConnectHandlerSettings struct {
 	RefusalHoldKeepaliveInterval time.Duration
 	// The bound of the refusals held at once; past it a refusal closes at once.
 	RefusalHoldMaxCount int
+	// The browser origins whose Workers may open a session over C4's carrier,
+	// none by default (session_admission_origin.go)
+	SessionAdmissionOrigin SessionAdmissionOriginSettings
 	// Tests replace only the configuration loader so initialization failure can
 	// be held before any listener goroutine exists.
 	transportTlsLoader func(*server.TransportTlsSettings) (*server.TransportTls, error)
@@ -1473,6 +1478,13 @@ func readConnectH1PooledWithDeadline(ws connect.H1MessageConn, timeout time.Dura
 func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	h1Observation := newConnectH1Observation(connect.IsFramedUpgrade(r, connect.H1FramerProtocol))
 	defer h1Observation.finish()
+	// a browser's Origin outside C4's allowlist is refused before anything
+	// else, with no frame (session_admission_origin.go)
+	if !self.settings.SessionAdmissionOrigin.admits(r) {
+		h1Observation.result = connectH1ResultOriginRefused
+		http.Error(w, "origin refused", http.StatusForbidden)
+		return
+	}
 	if !self.beginHandle() {
 		h1Observation.result = connectH1ResultHandlerClosed
 		http.Error(w, "connect handler closed", http.StatusServiceUnavailable)
@@ -1672,6 +1684,9 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			HandshakeTimeout: max(time.Nanosecond, time.Until(authDeadline)),
 			ReadBufferSize:   4 * 1024,
 			WriteBufferSize:  4 * 1024,
+			// C4's allowlist in place of gorilla's same-host check
+			// (session_admission_origin.go)
+			CheckOrigin: self.settings.SessionAdmissionOrigin.admits,
 		}
 
 		batchResponseWriter := &connectH1BatchResponseWriter{ResponseWriter: w}
