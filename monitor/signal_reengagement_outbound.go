@@ -106,18 +106,26 @@ func DefaultReengagementOutboundSettings() *ReengagementOutboundSettings {
 	}
 }
 
+// The outbound campaigns probe, at its settings.
 type reengagementOutboundProbe struct {
+	// nil reads the defaults
 	settings *ReengagementOutboundSettings
 	// nil queries Mimir
 	query sidecarStorageQuery
 }
 
-func (self reengagementOutboundProbe) id() string   { return reengagementOutboundProbeId }
+// The probe's alert identity.
+func (self reengagementOutboundProbe) id() string { return reengagementOutboundProbeId }
+
+// Its tier: a campaign held at its stop line pages.
 func (self reengagementOutboundProbe) tier() string { return tierPage }
+
+// Its cadence, the settings'.
 func (self reengagementOutboundProbe) cadence() time.Duration {
 	return self.settingsOrDefault().Cadence
 }
 
+// The probe's settings, or the defaults where it holds none.
 func (self reengagementOutboundProbe) settingsOrDefault() *ReengagementOutboundSettings {
 	if self.settings == nil {
 		return DefaultReengagementOutboundSettings()
@@ -163,6 +171,8 @@ func (self reengagementOutboundProbe) mimirQuery(ctx context.Context, env *probe
 	return parseSidecarStorageSamples(output)
 }
 
+// Reads every campaign's judgments in one query and judges them at the
+// monitor's clock; a query that fails reads blind, never healthy.
 func (self reengagementOutboundProbe) check(ctx context.Context, env *probeEnv) ([]finding, error) {
 	settings := self.settingsOrDefault()
 	query := self.query
