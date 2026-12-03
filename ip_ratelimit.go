@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -657,9 +658,41 @@ func newConnectionRateLimit(
 	}
 }
 
-// Records one Connect admission and returns its mandatory release callback.
-// Excluded infrastructure returns before touching Redis.
+// The refusal of an address over one of its connection limits.
+type ConnectionRateLimitError struct {
+	// the limit, in words
+	Message string
+	// how long Connect keeps the connection waiting before it refuses it
+	Delay time.Duration
+}
+
+// Names the limit.
+func (self *ConnectionRateLimitError) Error() string {
+	return self.Message
+}
+
+// Records one Connect admission and returns its mandatory release callback. An
+// address over a limit is kept waiting its delay, or until ctx ends, before it
+// is refused: the caller has no refusal a client understands.
 func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
+	err, disconnect = self.Admit()
+	var limitErr *ConnectionRateLimitError
+	if !errors.As(err, &limitErr) {
+		return
+	}
+	select {
+	case <-self.ctx.Done():
+		err = fmt.Errorf("Done.")
+	case <-time.After(limitErr.Delay):
+	}
+	return
+}
+
+// Records one Connect admission and returns its mandatory release callback. An
+// address over a limit is refused at once, with a ConnectionRateLimitError:
+// the caller tells its client which. Excluded infrastructure returns before
+// touching Redis.
+func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 	disconnect = func() {}
 	if self.client.excluded {
 		return
@@ -764,13 +797,10 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 				float64(delay/time.Millisecond)/1000.0,
 			)
 		}
-		select {
-		case <-self.ctx.Done():
-			err = fmt.Errorf("Done.")
-			return
-		case <-time.After(delay):
+		err = &ConnectionRateLimitError{
+			Message: "Total connection count exceeded.",
+			Delay:   delay,
 		}
-		err = fmt.Errorf("Total connection count exceeded.")
 		return
 	}
 
@@ -786,13 +816,10 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 				float64(delay/time.Millisecond)/1000.0,
 			)
 		}
-		select {
-		case <-self.ctx.Done():
-			err = fmt.Errorf("Done.")
-			return
-		case <-time.After(delay):
+		err = &ConnectionRateLimitError{
+			Message: "Burst connection count exceeded.",
+			Delay:   delay,
 		}
-		err = fmt.Errorf("Burst connection count exceeded.")
 		return
 	}
 

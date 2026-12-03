@@ -2852,10 +2852,17 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		glog.Infof("[t]rate limit init err = %s\n", err)
 		return err
 	}
-	err, disconnect := rateLimit.Connect()
+	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	if err != nil {
 		glog.Infof("[t]rate limit err = %s\n", err)
+		var limitErr *server.ConnectionRateLimitError
+		if errors.As(err, &limitErr) {
+			// at once, with the code the front's connection cap closes with: a
+			// client waits on it before its next dial, where one kept waiting
+			// for its auth answer only times out and holds this connection
+			_ = conn.CloseWithError(frontQuicErrorCodeRateLimited, "too many connections")
+		}
 		return err
 	}
 
