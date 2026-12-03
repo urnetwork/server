@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
@@ -35,7 +37,9 @@ type outboundFixture struct {
 	sends     []map[string]any
 	// tag -> Brevo's counts
 	stats map[string]outboundTagStats
-	teams map[server.Id]bool
+	// the statistics endpoint answers 503
+	statsUnavailable bool
+	teams            map[server.Id]bool
 }
 
 const (
@@ -127,11 +131,16 @@ func newOutboundFixture(t testing.TB, cfg *model.ReengagementConfig) *outboundFi
 			}()
 			_, _ = w.Write([]byte(`{"messageId":"<synthetic-` + server.NewId().String() + `@smtp.example>"}`))
 		case strings.HasSuffix(r.URL.Path, "/smtp/statistics/aggregatedReport"):
-			stats := func() outboundTagStats {
+			stats, unavailable := func() (outboundTagStats, bool) {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
-				return self.stats[r.URL.Query().Get("tag")]
+				return self.stats[r.URL.Query().Get("tag")], self.statsUnavailable
 			}()
+			if unavailable {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"code":"synthetic_unavailable"}`))
+				return
+			}
 			body, _ := json.Marshal(stats)
 			_, _ = w.Write(body)
 		default:
@@ -169,6 +178,37 @@ func (self *outboundFixture) setStats(tag string, stats outboundTagStats) {
 	defer self.stateLock.Unlock()
 	self.stats[tag] = stats
 	outboundComplaints.clear()
+}
+
+func (self *outboundFixture) setStatsUnavailable(unavailable bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.statsUnavailable = unavailable
+	outboundComplaints.clear()
+}
+
+// A mailed wave of the campaign on `day`: one episode started in its
+// control arm.
+func (self *outboundFixture) wave(campaign string, experimentId string, day time.Time, now time.Time) {
+	server.Raise(model.AddOnboardingEvent(self.ctx, &model.OnboardingEvent{NetworkId: server.NewId(), Name: model.EventReengageEpisodeStarted, At: day, ReceivedAt: now,
+		Props: map[string]any{"stream": "outbound", "campaign": campaign, "experiment": experimentId, "arm": "control"}}))
+}
+
+// The judgment the last scan in this process published for a campaign:
+// stopped, complaints unread, and when.
+func outboundJudgment(campaign string) (stopped float64, complaintsUnread float64, judgedAt time.Time) {
+	return testutil.ToFloat64(reengagementOutboundStopped.WithLabelValues(campaign)),
+		testutil.ToFloat64(reengagementOutboundComplaintsUnread.WithLabelValues(campaign)),
+		time.Unix(int64(testutil.ToFloat64(reengagementOutboundJudgedTimestamp.WithLabelValues(campaign))), 0).UTC()
+}
+
+func requireOutboundJudgment(t testing.TB, campaign string, wantStopped float64, wantComplaintsUnread float64, wantJudgedAt time.Time) {
+	t.Helper()
+	stopped, complaintsUnread, judgedAt := outboundJudgment(campaign)
+	if stopped != wantStopped || complaintsUnread != wantComplaintsUnread || !judgedAt.Equal(wantJudgedAt.Truncate(time.Second)) {
+		t.Fatalf("%s judged stopped=%v complaints_unread=%v at %s, want stopped=%v complaints_unread=%v at %s",
+			campaign, stopped, complaintsUnread, judgedAt, wantStopped, wantComplaintsUnread, wantJudgedAt)
+	}
 }
 
 // sendsTo is the Brevo sends to a network's admin.
@@ -586,18 +626,88 @@ func TestOutboundStopsOpeningPastTheStopLine(t *testing.T) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
 		now := outboundTestScanTime()
 		waveDay := now.Add(-2 * 24 * time.Hour)
-		server.Raise(model.AddOnboardingEvent(f.ctx, &model.OnboardingEvent{NetworkId: server.NewId(), Name: model.EventReengageEpisodeStarted, At: waveDay, ReceivedAt: now,
-			Props: map[string]any{"stream": "outbound", "campaign": "team", "experiment": outboundTestTeamExperiment, "arm": "control"}}))
+		f.wave(reengagement.OutboundCampaignTeam, outboundTestTeamExperiment, waveDay, now)
 		reader := f.reader("after-the-stop", outboundTestTeamExperiment, "control", "")
 		// 2 spam reports in 1,000 sends: 0.2%, past Team's 0.08%
 		f.setStats(reengagement.OutboundWaveTag(reengagement.OutboundCampaignTeam, waveDay), outboundTagStats{Requests: 1000, SpamReports: 2})
 		if result := f.scan(now); result.Opened["outbound.team"] != 0 || f.row(reader) != nil {
 			t.Fatalf("opened past the stop line: %v", result.Opened)
 		}
+		// the judgment the monitor pages on; the relaunch, its steps off here,
+		// is judged under its line by the same scan
+		requireOutboundJudgment(t, reengagement.OutboundCampaignTeam, 1, 0, now)
+		requireOutboundJudgment(t, reengagement.OutboundCampaignRelaunch, 0, 0, now)
 		f.setStats(reengagement.OutboundWaveTag(reengagement.OutboundCampaignTeam, waveDay), outboundTagStats{Requests: 1000})
-		if result := f.scan(now); result.Opened["outbound.team"] != 1 {
+		later := now.Add(time.Hour)
+		if result := f.scan(later); result.Opened["outbound.team"] != 1 {
 			t.Errorf("under the line: %v", result.Opened)
 		}
+		requireOutboundJudgment(t, reengagement.OutboundCampaignTeam, 0, 0, later)
+	})
+}
+
+// A campaign held at its stop line reads under it at the next scan once it
+// is switched off, its first step or the whole stream, so the page the
+// monitor raised on it clears: the gate returns before the line is read,
+// and the scan still publishes its judgment.
+func TestOutboundJudgmentClearsOnceAStoppedCampaignIsSwitchedOff(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
+		now := outboundTestScanTime()
+		waveDay := now.Add(-2 * 24 * time.Hour)
+		f.wave(reengagement.OutboundCampaignTeam, outboundTestTeamExperiment, waveDay, now)
+		f.setStats(reengagement.OutboundWaveTag(reengagement.OutboundCampaignTeam, waveDay), outboundTagStats{Requests: 1000, SpamReports: 2})
+		f.scan(now)
+		requireOutboundJudgment(t, reengagement.OutboundCampaignTeam, 1, 0, now)
+
+		// team_1_launch switched off: the scan stops at the step's switch
+		cfg := outboundTestConfig(reengagement.TemplateTeamFollow, reengagement.TemplateTeamReply)
+		restore := model.Testing_SetReengagementConfig(cfg)
+		defer restore()
+		nextDay := now.Add(24 * time.Hour)
+		f.scan(nextDay)
+		requireOutboundJudgment(t, reengagement.OutboundCampaignTeam, 0, 0, nextDay)
+
+		// back on and stopped again, then the whole stream off
+		restoreOn := model.Testing_SetReengagementConfig(outboundTestConfig(outboundTeamTemplates()...))
+		defer restoreOn()
+		f.scan(nextDay.Add(time.Hour))
+		requireOutboundJudgment(t, reengagement.OutboundCampaignTeam, 1, 0, nextDay.Add(time.Hour))
+		off := outboundTestConfig(outboundTeamTemplates()...)
+		off.Streams.Outbound = false
+		restoreOff := model.Testing_SetReengagementConfig(off)
+		defer restoreOff()
+		f.scan(nextDay.Add(2 * time.Hour))
+		requireOutboundJudgment(t, reengagement.OutboundCampaignTeam, 0, 0, nextDay.Add(2*time.Hour))
+		requireOutboundJudgment(t, reengagement.OutboundCampaignRelaunch, 0, 0, nextDay.Add(2*time.Hour))
+	})
+}
+
+// Complaint counts that do not read hold the campaign, fail closed, and the
+// judgment says why: complaints unread, not stopped. Once they read under
+// the line the campaign opens again.
+func TestOutboundUnreadComplaintsHoldTheCampaignAndSaySo(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
+		now := outboundTestScanTime()
+		waveDay := now.Add(-2 * 24 * time.Hour)
+		f.wave(reengagement.OutboundCampaignTeam, outboundTestTeamExperiment, waveDay, now)
+		reader := f.reader("while-unread", outboundTestTeamExperiment, "control", "")
+		f.setStatsUnavailable(true)
+		if result := f.scan(now); result.Opened["outbound.team"] != 0 || f.row(reader) != nil {
+			t.Fatalf("opened while the counts did not read: %v", result.Opened)
+		}
+		requireOutboundJudgment(t, reengagement.OutboundCampaignTeam, 0, 1, now)
+		f.setStatsUnavailable(false)
+		later := now.Add(time.Hour)
+		if result := f.scan(later); result.Opened["outbound.team"] != 1 {
+			t.Errorf("the counts read under the line: %v", result.Opened)
+		}
+		requireOutboundJudgment(t, reengagement.OutboundCampaignTeam, 0, 0, later)
 	})
 }
 

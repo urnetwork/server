@@ -16,8 +16,10 @@ package controller
 // a holdout at least the campaign's share: at most the campaign's daily
 // batch, most recently active first, within the day's Gmail limit, and none
 // once a wave's complaint rate (Brevo's spam reports of the wave's tag,
-// anonymous ones included) has passed the campaign's stop line, which pages
-// (urnetwork_reengagement_outbound_stopped). The relaunch opens its lapse
+// anonymous ones included) has passed the campaign's stop line. Every scan
+// publishes its judgment of each campaign's line, on which the monitor's
+// reengagement-outbound signal pages (urnetwork_reengagement_outbound_stopped
+// beside the scan's time; SIGNALS.md §2.22e). The relaunch opens its lapse
 // bands in turn, one a day at most, each after the one before it has had
 // its complaints read. Every reader under the house rules only, and never a
 // network in an open episode, a running onboarding sequence or a running
@@ -48,18 +50,56 @@ var reengagementOutboundScanTotal = prometheus.NewCounterVec(prometheus.CounterO
 	Help:      "Outbound scan outcomes per campaign: opened, dry_run, policy and the gates that held a candidate or the whole campaign back (audience, holdout_elsewhere, recent_mail, has_team, gmail_limit, stopped, no_test and the rest).",
 }, []string{"campaign", "result"})
 
+// A scan's judgment of each campaign's stop line, set at every scan in the
+// process that ran it (publishOutboundJudgment). The newest judgment across
+// processes is the campaign's, which the monitor's reengagement-outbound
+// signal reads (server/monitor SIGNALS.md §2.22e).
 var reengagementOutboundStopped = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Namespace: "urnetwork",
 	Subsystem: "reengagement",
 	Name:      "outbound_stopped",
-	Help:      "1 while a campaign's waves have passed its complaint stop line and its scan opens no more episodes (page on it), 0 after a scan found them under it.",
+	Help:      "1 while this process's latest scan held a campaign at its complaint stop line (a wave's complaint rate passed it, so the scan opens no more episodes; the monitor pages on the newest judgment), 0 after any other outcome. Set at every scan beside outbound_judged_timestamp_seconds.",
+}, []string{"campaign"})
+
+var reengagementOutboundComplaintsUnread = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Namespace: "urnetwork",
+	Subsystem: "reengagement",
+	Name:      "outbound_complaints_unread",
+	Help:      "1 while this process's latest scan could not read a campaign's complaint counts from Brevo and so opened none of its episodes, 0 after any other outcome. Set at every scan beside outbound_judged_timestamp_seconds.",
+}, []string{"campaign"})
+
+var reengagementOutboundJudgedTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Namespace: "urnetwork",
+	Subsystem: "reengagement",
+	Name:      "outbound_judged_timestamp_seconds",
+	Help:      "When this process's latest scan judged a campaign's stop line, in Unix seconds: the newest across processes is the campaign's judgment.",
 }, []string{"campaign"})
 
 func init() {
 	prometheus.MustRegister(
 		reengagementOutboundScanTotal,
 		reengagementOutboundStopped,
+		reengagementOutboundComplaintsUnread,
+		reengagementOutboundJudgedTimestamp,
 	)
+}
+
+// Publishes a scan's judgment of a campaign's stop line, whatever held the
+// campaign: the stream or its first step off, its experiment, a day's batch
+// done or the line itself. A campaign switched off after a stop therefore
+// reads under the line at the next scan. The time goes last, so a push
+// between the sets carries the new values under the previous time at worst.
+func publishOutboundJudgment(campaign string, stopped bool, complaintsUnread bool, now time.Time) {
+	stoppedValue, complaintsUnreadValue := 0.0, 0.0
+	if stopped {
+		stoppedValue = 1
+	}
+	if complaintsUnread {
+		complaintsUnreadValue = 1
+	}
+	reengagementOutboundStopped.WithLabelValues(campaign).Set(stoppedValue)
+	reengagementOutboundComplaintsUnread.WithLabelValues(campaign).Set(complaintsUnreadValue)
+	reengagementOutboundJudgedTimestamp.WithLabelValues(campaign).Set(float64(now.Unix()))
 }
 
 // What held a campaign or one of its candidates back, as outbound_scan_total
@@ -105,6 +145,10 @@ func reengagementOutboundResultKey(campaign string) string {
 // left out of the relaunch.
 func reengagementScanOutbound(clientSession *session.ClientSession, cfg *model.ReengagementConfig, now time.Time, today time.Time, dryRun bool, result *ReengagementScanResult) {
 	if !cfg.StreamEnabled(reengagement.StreamOutbound) {
+		// the stream off holds no campaign at its line
+		for _, campaign := range reengagement.OutboundCampaigns() {
+			publishOutboundJudgment(campaign, false, false, now)
+		}
 		return
 	}
 	var candidates []*model.OutboundCandidate
@@ -119,6 +163,7 @@ func reengagementScanOutbound(clientSession *session.ClientSession, cfg *model.R
 			}
 			scan.run(candidates, opened)
 		}
+		publishOutboundJudgment(campaign, scan.stopped, scan.complaintsUnread, now)
 		scan.log()
 	}
 }
@@ -165,7 +210,11 @@ type outboundCampaignScan struct {
 	// run, or a first step switched on without its confirmation
 	dryRun      bool
 	unconfirmed bool
-	waves       []*model.OutboundWave
+	// the gate held the campaign at its stop line, or because its
+	// complaint counts did not read
+	stopped          bool
+	complaintsUnread bool
+	waves            []*model.OutboundWave
 	// what is left of the day's batch and of the day's Gmail limit
 	batch       int
 	gmailBudget int
@@ -235,16 +284,16 @@ func (self *outboundCampaignScan) gate() bool {
 		if !known {
 			// a stop line that cannot be read holds the campaign: fail closed
 			glog.Warningf("[reengagement]outbound %s opens nothing today: its complaint counts could not be read (%s)\n", self.campaign, detail)
+			self.complaintsUnread = true
 			self.count(outboundScanComplaintsUnread)
 			return false
 		}
 		if stopped {
-			reengagementOutboundStopped.WithLabelValues(self.campaign).Set(1)
 			glog.Errorf("[reengagement]outbound %s stopped: %s passed its stop line of %.3f%%; it opens no more episodes until the line or the campaign's config changes\n", self.campaign, detail, 100*self.c.StopLine)
+			self.stopped = true
 			self.count(outboundScanStopped)
 			return false
 		}
-		reengagementOutboundStopped.WithLabelValues(self.campaign).Set(0)
 	}
 	gmailDue := 0
 	for _, due := range model.ListOutboundDue(self.ctx, self.today, self.today.Add(day), self.settings.ScanPageSize*self.settings.ScanMaxPages) {
