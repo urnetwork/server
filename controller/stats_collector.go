@@ -62,6 +62,9 @@ package controller
 //	urnetwork_stats_extenders_restarting_24h         extenders with 5 or more process runs started in the trailing 24 hours (db)
 //	urnetwork_stats_extenders_reporting_runs_24h     extenders with any run id in the trailing 24 hours, what the first is drawn from (db)
 //
+// the per-extender counters are internal, listed in stats_extender_counters.go
+// and read only by grafana/dashboards/extenders.json.
+//
 // the lag.dev gauges are internal (lag.dev/PLAN.md X9), listed in
 // stats_collector_lag.go and read only by grafana/dashboards/lag-dev.json.
 //
@@ -131,7 +134,8 @@ package controller
 // (cli/taskworker/main.go), so only taskworker registries export these
 // series. Most values are recomputed on each host's own clock; provider-egress
 // and hourly-contract aggregates share completed snapshots across hosts. The feed reads each
-// gauge with max across hosts. a gauge
+// gauge with max across hosts. The per-extender counters are not that: each hour
+// is in one process, and a reader sums them. a gauge
 // registers with the default registry (pushed by server.StartStatsPusher)
 // on its first set, so a stat that never has a value here (st disabled,
 // no netuid) is never exported at all rather than exported as 0.
@@ -150,7 +154,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -501,10 +504,10 @@ var statsProviderEgressCompletedGauge = newStatsGauge(
 // the extender gauges are internal and are read only by
 // grafana/dashboards/extenders.json.
 //
-// every label here is a bounded enum or a fixed rank, so the series count does
-// not grow with the extender population -- which is open, so a label carrying
-// an extender id per series would be unbounded. the one gauge that does name
-// extenders is the leaderboard, and it is capped at statsExtenderTopContracts.
+// every label here is a bounded enum, so the series count does not grow with
+// the extender population -- which is open, so a label carrying an extender id
+// per series would be unbounded. the only stats that name extenders are the
+// per-extender counters (stats_extender_counters.go), which bound their series.
 var statsExtenderGossipPendingGauge = newStatsGaugeVec(
 	"extender_gossip_pending",
 	"Extender gossip messages written but not yet released to the network, per kind",
@@ -552,42 +555,12 @@ const statsExtenderRestartingMinRuns = 5
 // The window of the extender restart gauges.
 const statsExtenderRunsWindow = 24 * time.Hour
 
-// statsExtenderContractsCounter is the one metric that names extenders, and it
-// is a COUNTER rather than a windowed gauge on purpose.
-//
-// Prometheus already stores history, so a monotonic per-extender total gives
-// every past window for free: the leaderboard is
-// `topk(20, increase(...[24h]))`, the load distribution is
-// `count(increase(...[24h]) > 10)`, and either can be re-asked over any range
-// without a new metric. Publishing a 24h gauge instead would have frozen the
-// window into the exporter.
-//
-// It is fed from closed hour buckets, so the accumulation is one grouped query
-// per hour rather than a cumulative rescan on every refresh.
-//
-// The cost, stated plainly: one series per extender that has carried a
-// contract, which unlike the other stats gauges is not a bounded enum. It is
-// bounded in practice by the extender population and, per process, by the fact
-// that a counter series lives only as long as the process. A restart resets it
-// to zero, which is exactly what prometheus counter-reset detection is for --
-// and `grafana.go` already gives each process its own instance label so a
-// redeploy's overlapping processes never share a series.
-var statsExtenderContractsCounter = newStatsCounterVec(
-	"extender_contracts_total",
-	"Contracts carried by each extender, accumulated from closed hour buckets",
-	"extender_id",
-)
-
 // The pings the operator stored (connect/GEOMAP.md §2.5-§2.7), read only by
 // the extenders dashboard. A ping is a ping here: providers and extenders both
 // ping, every verdict counts, a ping relayed through an NLayer chain counts
 // (§2.9), and the labels say which. The window gauges carry only bounded
-// labels -- two pinger kinds, three verdicts, relayed or not, and the reason
-// of a refusal, one of eight -- and the per-extender counters have the same
-// shape, cost and reset behaviour as the contracts counter above, fed from
-// the same closed hour buckets. The pings counter also carries the pinger
-// kind, which at most doubles its series and is what shows the extender to
-// extender traffic per hour.
+// labels: two pinger kinds, three verdicts, relayed or not, and the reason of a
+// refusal, one of eight.
 //
 // The reason is what says whom a refusal speaks against: without it, a stale
 // directory refusing every pinger it does not know (unknown_pinger) reads as
@@ -612,39 +585,6 @@ var statsExtenderPingSources24hGauge = newStatsGaugeVec(
 var statsExtenderPingedExtenders24hGauge = newStatsGauge(
 	"extender_pinged_extenders_24h",
 	"Distinct extenders pinged in the last 24 hours, counted exactly over the utc days that cover them, so at most a day wider",
-)
-var statsExtenderPingsCounter = newStatsCounterVec(
-	"extender_pings_total",
-	"Pings stored for each target extender, per pinger kind, accumulated from closed hour buckets",
-	"extender_id",
-	"pinger_kind",
-)
-var statsExtenderPingRejectionsCounter = newStatsCounterVec(
-	"extender_ping_rejections_total",
-	"Refused pings stored for each target extender, accumulated from closed hour buckets",
-	"extender_id",
-)
-
-// The refusals that are evidence against each target, and the pings they are a
-// share of, for the ranking of refusing targets. The rejections counter above
-// counts every reason: from 2026-11-07 stale directories refused most extender
-// pingers as unknown, and a ranking by it listed extenders whose only fault was
-// that. These read the per-target tally's evidence count
-// (model.NetworkPingRefusalCountsAgainstTarget), which leaves out unknown
-// pingers and rate limits. A closed hour whose tally row a release from before
-// the count stored has no evidence count, and adds to neither: the share over a
-// range is then over the hours that count it, never an unknown hour read as no
-// refusals.
-var statsExtenderPingEvidenceRejectionsCounter = newStatsCounterVec(
-	"extender_ping_evidence_rejections_total",
-	"Refused pings stored for each target extender that are evidence against it: every refusal reason but unknown_pinger and rate_limited, a refusal with no reason (an acceptance whose co-signature did not verify) included. "+
-		"Accumulated from the closed hour buckets that count them; a bucket stored before the count adds nothing",
-	"extender_id",
-)
-var statsExtenderPingEvidencePingsCounter = newStatsCounterVec(
-	"extender_ping_evidence_pings_total",
-	"Pings stored for each target extender in the closed hour buckets that count its evidence refusals, the denominator of extender_ping_evidence_rejections_total: a bucket stored before the count adds to neither",
-	"extender_id",
 )
 
 // The derived locations (connect/GEOMAP.md §5.4, §5.7), read only by the
@@ -733,75 +673,6 @@ var statsPingReasonNames = map[int]string{
 }
 
 const statsPingReasonOther = "other"
-
-// statsCounterVec is a labeled monotonic counter with the same lazy
-// registration as the gauges. Unlike a gauge vec it is never replaced: a
-// counter's whole contract is that a series only ever goes up, so a label that
-// stops being fed keeps its last total and goes stale rather than resetting.
-type statsCounterVec struct {
-	counter    *prometheus.CounterVec
-	registered sync.Once
-}
-
-func newStatsCounterVec(name string, help string, labelNames ...string) *statsCounterVec {
-	return &statsCounterVec{
-		counter: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "urnetwork",
-			Subsystem: "stats",
-			Name:      name,
-			Help:      help,
-		}, labelNames),
-	}
-}
-
-func (self *statsCounterVec) add(value float64, labelValues ...string) {
-	if value < 0 {
-		// a counter cannot go down, and a negative here would mean the source
-		// query changed shape rather than that work was undone
-		return
-	}
-	self.registered.Do(func() {
-		prometheus.MustRegister(self.counter)
-	})
-	self.counter.WithLabelValues(labelValues...).Add(value)
-}
-
-// statsHourBucketSettle is how long an hour must have been over before its
-// rows are counted. An insert whose transaction opened before the hour turned
-// commits with a create_time inside it, so counting the instant the hour ends
-// can miss it -- and for a counter a miss is permanent, since the hour is
-// never revisited.
-const statsHourBucketSettle = 1 * time.Minute
-
-// statsHourBucketMaxCatchup bounds how far back one refresh will walk.
-const statsHourBucketMaxCatchup = 24 * time.Hour
-
-// statsClosedHour is the newest hour that has closed and settled by `now`.
-func statsClosedHour(now time.Time) time.Time {
-	currentHour := now.UTC().Truncate(time.Hour)
-	if now.UTC().Sub(currentHour) < statsHourBucketSettle {
-		// the hour that just ended has not settled; nothing new is countable
-		return currentHour.Add(-time.Hour)
-	}
-	return currentHour
-}
-
-// statsClosedHoursSince lists the hours after `last` that have closed and
-// settled by `now`, oldest first, so each is counted exactly once. The walk
-// is bounded: a collector that was down for a week does not issue a week of
-// queries in one refresh, the gap is lost rather than the refresh stalling,
-// and a counter gap reads as a flat line rather than a false spike.
-func statsClosedHoursSince(last time.Time, now time.Time) []time.Time {
-	closedHour := statsClosedHour(now)
-	if oldest := closedHour.Add(-statsHourBucketMaxCatchup); last.Before(oldest) {
-		last = oldest
-	}
-	hours := []time.Time{}
-	for hour := last.Add(time.Hour); !hour.After(closedHour); hour = hour.Add(time.Hour) {
-		hours = append(hours, hour)
-	}
-	return hours
-}
 
 // the ip family label values, in publication order. every family gauge
 // publishes all three on every refresh, so a family with no members is a zero
@@ -935,6 +806,9 @@ func StartStatsCollector(ctx context.Context) <-chan struct{} {
 			server.HandleError(func() {
 				statsRefreshArindbCanary(ctx)
 			})
+			// an hour of the per-extender counters takes two ticks, and no other
+			// refresh's failure holds it up
+			statsRefreshExtenderCounters(ctx, now)
 			if dbTick == 0 {
 				server.HandleError(func() {
 					statsRefreshDeviceVersions(ctx)
@@ -1340,14 +1214,9 @@ func statsProviderEgressIndexLabels(maxIndex int, observedLabelCounts map[string
 	return indexLabels
 }
 
-// statsRefreshExtenders publishes the gossip release queue and the contract
-// leaderboard.
-//
-// The leaderboard is replaced whole on every refresh rather than updated in
-// place: an extender that falls out of the top N must stop publishing, or its
-// last value would sit there forever looking current. `replace` already does
-// that for a gauge vec, which is why the rank is a label rather than a series
-// per extender.
+// statsRefreshExtenders publishes the gossip release queue, the ping windows
+// and the derived locations. The per-extender counters refresh on their own
+// (statsRefreshExtenderCounters).
 func statsRefreshExtenders(ctx context.Context, now time.Time) {
 	gossipKindNames := map[int]string{
 		model.NetworkExtenderPublishKindRecord:     "record",
@@ -1403,8 +1272,6 @@ func statsRefreshExtenders(ctx context.Context, now time.Time) {
 	statsExtenderPingSources24hGauge.replace(pingSources)
 	statsExtenderPingedExtenders24hGauge.set(float64(pings.Targets24h))
 
-	statsRefreshExtenderContracts(ctx, now)
-	statsRefreshExtenderPings(ctx, now)
 	// isolated, so a derived-location read that fails -- a database the
 	// migration has not reached, a redis that is down -- costs these gauges one
 	// refresh and never the contract gauges refreshed after them
@@ -1513,87 +1380,6 @@ func statsRefreshDerivedLocations(ctx context.Context) {
 			{labelValues: []string{"budget"}, value: float64(run.MaxSolveBytes)},
 		})
 		statsDeriveIngestSecondsGauge.set(run.IngestSeconds)
-	}
-}
-
-// statsExtenderContractsHour is the last closed hour already added to the
-// counter. Zero until the first refresh, which seeds it without backfilling:
-// a counter that starts at zero and grows from now is correct, and backfilling
-// would invent a step increase that never happened.
-var statsExtenderContractsHour time.Time
-
-// statsRefreshExtenderContracts adds every hour that closed since the last
-// refresh to the per-extender counter.
-//
-// Only closed hours are counted, and each exactly once. Counting the current
-// partial hour would mean adding the same contracts again on the next refresh,
-// which for a counter is not a small error -- it compounds, and `increase()`
-// would report several times the real number.
-func statsRefreshExtenderContracts(ctx context.Context, now time.Time) {
-	if statsExtenderContractsHour.IsZero() {
-		// seed without backfilling
-		statsExtenderContractsHour = statsClosedHour(now)
-		return
-	}
-	for _, hour := range statsClosedHoursSince(statsExtenderContractsHour, now) {
-		for _, count := range model.CountExtenderContractsByHour(ctx, hour) {
-			statsExtenderContractsCounter.add(
-				float64(count.Contracts),
-				count.ExtenderId.String(),
-			)
-		}
-		// advanced per hour, so a refresh that raises part way resumes at
-		// the first hour it did not finish rather than recounting
-		statsExtenderContractsHour = hour
-	}
-}
-
-// statsExtenderPingsHour is the counter cursor of the pings, kept separately
-// from the contracts cursor so the two counters seed and resume independently.
-// The pings, rejections and evidence counters share it: all are fed from the
-// one grouped query per hour.
-var statsExtenderPingsHour time.Time
-
-// statsRefreshExtenderPings adds every hour that closed since the last refresh
-// to the per-extender ping counters (statsAddExtenderHourPings), on the same
-// rules as the contracts.
-func statsRefreshExtenderPings(ctx context.Context, now time.Time) {
-	if statsExtenderPingsHour.IsZero() {
-		statsExtenderPingsHour = statsClosedHour(now)
-		return
-	}
-	for _, hour := range statsClosedHoursSince(statsExtenderPingsHour, now) {
-		statsAddExtenderHourPings(model.CountExtenderPingsByHour(ctx, hour))
-		statsExtenderPingsHour = hour
-	}
-}
-
-// Adds one closed hour's per-target counts to the per-extender ping counters:
-// the pings per pinger kind, the refusals of every reason, and, when the hour's
-// tally row counts them, the refusals that are evidence against the target
-// with the pings they are a share of. A row a release from before the evidence
-// count stored adds to neither evidence counter, so the hour drops out of the
-// evidence share instead of reading as one with no refusals.
-//
-// A target's rejections and evidence series are written in every hour they
-// count, zero included. A counter series that first appears at a nonzero value
-// hides that value from increase(), so a series that only appeared with a
-// target's first refusal would lose it. Written from the target's first
-// counted hour, each has exactly the first-hour blind spot of the pings it is
-// a share of, and the refusal rates on the dashboard compare like with like.
-func statsAddExtenderHourPings(counts []model.ExtenderHourPingCount) {
-	for _, count := range counts {
-		pingerKind, ok := statsPingerKindNames[count.PingerKind]
-		if !ok {
-			continue
-		}
-		extenderId := count.ExtenderId.String()
-		statsExtenderPingsCounter.add(float64(count.Pings), extenderId, pingerKind)
-		statsExtenderPingRejectionsCounter.add(float64(count.Rejections), extenderId)
-		if count.EvidenceKnown {
-			statsExtenderPingEvidenceRejectionsCounter.add(float64(count.EvidenceRejections), extenderId)
-			statsExtenderPingEvidencePingsCounter.add(float64(count.Pings), extenderId)
-		}
 	}
 }
 

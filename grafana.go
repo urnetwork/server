@@ -20,6 +20,14 @@ package server
 // (see connect/transport.go for an example) and they are pushed
 // automatically.
 // see warp/grafana in the warp repo
+//
+// a push is the whole registry, all or nothing: one the front refuses is every
+// metric of this process, and on 2026-12-03 nine of ten taskworkers had none
+// for hours, over one family that had grown. So a family's series must stay
+// bounded for the life of the process (no label value per client, network or
+// extender without a bound), the registry reports its own size
+// (urnetwork_metrics_registry_*), and a push that keeps failing keeps saying
+// why.
 
 import (
 	"context"
@@ -27,23 +35,52 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/push"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/urnetwork/glog"
 )
 
-const statsPushInterval = 15 * time.Second
+// The largest push body the warp grafana front takes, in the protobuf the push
+// client sends (warp grafana/push.go, statsPushSettings.MaxBodyBytes). Over it
+// the front answers 413 and the process has no metrics. A fact of the front's,
+// not a setting here: a registry is kept under half of it
+// (controller/stats_extender_counters_test.go). A series is about 84 bytes.
+const StatsPushMaxBodyBytes = 16 * 1024 * 1024
 
 const defaultGrafanaLocalPort = 3100
+
+// How a process pushes its registry.
+type StatsPushSettings struct {
+	// Time between pushes. Mimir reads a series for 5 minutes after its last
+	// sample, so a few failed pushes leave no gap.
+	PushInterval time.Duration
+	// The deadline of a push, the final one included.
+	PushTimeout time.Duration
+	// How often a failure that lasts is logged after its first push. Each line
+	// names the reason and the registry's size, so the log of any hour of a
+	// process without metrics says why it has none.
+	FailureLogInterval time.Duration
+}
+
+func DefaultStatsPushSettings() *StatsPushSettings {
+	return &StatsPushSettings{
+		PushInterval:       15 * time.Second,
+		PushTimeout:        10 * time.Second,
+		FailureLogInterval: 10 * time.Minute,
+	}
+}
 
 // Narrow service-user view shared by ordinary identities/roles and vault-owned
 // passwords.
@@ -120,9 +157,9 @@ func grafanaPushSettings() (localPort int, username string, password string, err
 
 // Centralizes the authenticated client boundary so local and regression-test
 // callers cannot accidentally omit the push credential.
-func newStatsPusher(pushUrl string, service string, username string, password string) *push.Pusher {
+func newStatsPusher(pushUrl string, service string, username string, password string, gatherer prometheus.Gatherer) *push.Pusher {
 	return push.New(pushUrl, service).
-		Gatherer(prometheus.DefaultGatherer).
+		Gatherer(gatherer).
 		BasicAuth(username, password)
 }
 
@@ -137,8 +174,8 @@ func StatsPushReservedLabelNames() []string {
 	return []string{"job", "env", "service", "block", "host", "instance"}
 }
 
-// The pusher of a process: its default registry keyed by job service and the
-// grouping labels env, service, block, host and instance, each of them in
+// The pusher of a process: its registry keyed by job service and the grouping
+// labels env, service, block, host and instance, each of them in
 // StatsPushReservedLabelNames.
 func newGroupedStatsPusher(
 	pushUrl string,
@@ -149,8 +186,9 @@ func newGroupedStatsPusher(
 	instance string,
 	username string,
 	password string,
+	gatherer prometheus.Gatherer,
 ) *push.Pusher {
-	return newStatsPusher(pushUrl, service, username, password).
+	return newStatsPusher(pushUrl, service, username, password, gatherer).
 		Grouping("env", env).
 		Grouping("service", service).
 		Grouping("block", block).
@@ -175,6 +213,114 @@ var sourceInfoGauge = prometheus.NewGaugeVec(
 	},
 	[]string{"revision", "modified", "image_digest"},
 )
+
+// The size of this process's registry, as its pushes see it. A gauge is of the
+// push before the one that carries it, and it is the last one known of a
+// process whose pushes are refused.
+var metricsRegistrySeriesGauge = prometheus.NewGauge(
+	prometheus.GaugeOpts{
+		Namespace: "urnetwork",
+		Name:      "metrics_registry_series",
+		Help:      "Series of this process's registry at its last push",
+	},
+)
+
+var metricsRegistryPushBytesGauge = prometheus.NewGauge(
+	prometheus.GaugeOpts{
+		Namespace: "urnetwork",
+		Name:      "metrics_registry_push_bytes",
+		Help:      "Body bytes of this process's last push",
+	},
+)
+
+// statsPushMeter measures what a pusher sends, between its registry and its
+// client: the series of a gathered registry, and the body of a request. Safe
+// for concurrent use.
+type statsPushMeter struct {
+	gatherer prometheus.Gatherer
+	client   push.HTTPDoer
+
+	seriesCount atomic.Int64
+	bodyBytes   atomic.Int64
+}
+
+func (self *statsPushMeter) Gather() ([]*dto.MetricFamily, error) {
+	metricFamilies, err := self.gatherer.Gather()
+	seriesCount := metricFamiliesSeriesCount(metricFamilies)
+	self.seriesCount.Store(int64(seriesCount))
+	metricsRegistrySeriesGauge.Set(float64(seriesCount))
+	return metricFamilies, err
+}
+
+func (self *statsPushMeter) Do(request *http.Request) (*http.Response, error) {
+	self.bodyBytes.Store(request.ContentLength)
+	metricsRegistryPushBytesGauge.Set(float64(request.ContentLength))
+	return self.client.Do(request)
+}
+
+// The series the families make in the store: a histogram is one per bucket and
+// its sum and count, a summary one per quantile and the same.
+func metricFamiliesSeriesCount(metricFamilies []*dto.MetricFamily) int {
+	seriesCount := 0
+	for _, metricFamily := range metricFamilies {
+		for _, metric := range metricFamily.GetMetric() {
+			switch metricFamily.GetType() {
+			case dto.MetricType_HISTOGRAM:
+				// the infinite bucket is made of the count
+				seriesCount += len(metric.GetHistogram().GetBucket()) + 1 + 2
+			case dto.MetricType_SUMMARY:
+				seriesCount += len(metric.GetSummary().GetQuantile()) + 2
+			default:
+				seriesCount += 1
+			}
+		}
+	}
+	return seriesCount
+}
+
+// statsPushFailureLog chooses which pushes of a process are logged: the first
+// that fails, one every interval while they fail, and the first that does not.
+// Not safe for concurrent use.
+type statsPushFailureLog struct {
+	interval time.Duration
+
+	// the pushes failed since one did not
+	failedCount int
+	failedTime  time.Time
+	logTime     time.Time
+}
+
+// Returns the line for a push's outcome, if it is to be logged. err is the
+// push's, nil for one that was accepted; seriesCount and bodyBytes are its size.
+func (self *statsPushFailureLog) observe(now time.Time, err error, seriesCount int64, bodyBytes int64) (string, bool) {
+	if err == nil {
+		if self.failedCount == 0 {
+			return "", false
+		}
+		self.failedCount = 0
+		return "push ok", true
+	}
+	// the front's answer ends in a newline, which would split the line
+	reason := strings.Join(strings.Fields(err.Error()), " ")
+	self.failedCount += 1
+	if self.failedCount == 1 {
+		self.failedTime = now
+		self.logTime = now
+		return fmt.Sprintf("push error (%s) %d series, %d bytes", reason, seriesCount, bodyBytes), true
+	}
+	if now.Sub(self.logTime) < self.interval {
+		return "", false
+	}
+	self.logTime = now
+	return fmt.Sprintf(
+		"push error (%s) %d series, %d bytes, %d pushes failed in %s",
+		reason,
+		seriesCount,
+		bodyBytes,
+		self.failedCount,
+		now.Sub(self.failedTime).Truncate(time.Second),
+	), true
+}
 
 type sourceBuildInfo struct {
 	revision string
@@ -219,6 +365,8 @@ func sourceInfoLabelValues(source sourceBuildInfo, imageDigest string) []string 
 func init() {
 	prometheus.MustRegister(buildInfoGauge)
 	prometheus.MustRegister(sourceInfoGauge)
+	prometheus.MustRegister(metricsRegistrySeriesGauge)
+	prometheus.MustRegister(metricsRegistryPushBytesGauge)
 }
 
 // StartStatsPusher pushes the default prometheus registry
@@ -230,6 +378,10 @@ func init() {
 // once at drain end so the final drain gauges land before the process exits
 // (series go stale as soon as the pusher stops).
 func StartStatsPusher(ctx context.Context) (flush func()) {
+	return startStatsPusher(ctx, DefaultStatsPushSettings())
+}
+
+func startStatsPusher(ctx context.Context, settings *StatsPushSettings) (flush func()) {
 	flush = func() {}
 
 	env, err := Env()
@@ -277,6 +429,10 @@ func StartStatsPusher(ctx context.Context) (flush func()) {
 	}
 	instance := hex.EncodeToString(instanceBytes)
 
+	meter := &statsPushMeter{
+		gatherer: prometheus.DefaultGatherer,
+		client:   NewHttpClient(settings.PushTimeout),
+	}
 	pusher := newGroupedStatsPusher(
 		fmt.Sprintf("http://127.0.0.1:%d", localPort),
 		env,
@@ -286,7 +442,8 @@ func StartStatsPusher(ctx context.Context) (flush func()) {
 		instance,
 		username,
 		password,
-	).Client(NewHttpClient(10 * time.Second))
+		meter,
+	).Client(meter)
 
 	glog.Infof("[stats]publishing to http://127.0.0.1:%d\n", localPort)
 
@@ -299,31 +456,25 @@ func StartStatsPusher(ctx context.Context) (flush func()) {
 	}
 
 	go HandleError(func() {
-		pushOk := true
+		failureLog := &statsPushFailureLog{interval: settings.FailureLogInterval}
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(statsPushInterval):
+			case <-time.After(settings.PushInterval):
 			}
 
-			if err := push(ctx); err != nil {
-				// log on state change only, e.g. during a grafana redeploy
-				if pushOk {
-					glog.Infof("[stats]push error (%s)\n", err)
-				}
-				pushOk = false
-			} else {
-				if !pushOk {
-					glog.Infof("[stats]push ok\n")
-				}
-				pushOk = true
+			err := push(ctx)
+			// on state change, e.g. during a grafana redeploy, and now and then
+			// while it lasts
+			if line, ok := failureLog.observe(time.Now(), err, meter.seriesCount.Load(), meter.bodyBytes.Load()); ok {
+				glog.Infof("[stats]%s\n", line)
 			}
 		}
 	})
 
 	flush = func() {
-		flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), settings.PushTimeout)
 		defer flushCancel()
 		if err := push(flushCtx); err != nil {
 			glog.Infof("[stats]final push error (%s)\n", err)

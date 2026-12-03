@@ -1339,6 +1339,321 @@
                     "legendFormat": "{{service}}"
                 }
             ]
+        },
+        {
+            "id": 30,
+            "type": "row",
+            "title": "metrics pushes: what the grafana fronts take, and how large the registries are (warp grafana/push.go)",
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 88
+            },
+            "panels": []
+        },
+        {
+            "id": 31,
+            "type": "timeseries",
+            "title": "largest push body, against the limit",
+            "description": "The largest push body of each service in the last minutes, refused pushes included, as the grafana fronts measured them, and the smallest limit of the fronts. A push is one process's whole registry: over the limit it is answered 413 and the process has no metrics at all, as nine of ten taskworkers had none on 2026-12-03. StatsPushNearLimit warns over half of the limit.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 89
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "bytes",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "max by (job_class) (urnetwork_stats_push_body_bytes{env=\"$env\"})",
+                    "legendFormat": "{{job_class}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "min(urnetwork_stats_push_body_limit_bytes{env=\"$env\"})",
+                    "legendFormat": "limit"
+                }
+            ]
+        },
+        {
+            "id": 32,
+            "type": "timeseries",
+            "title": "most series in a push",
+            "description": "The most series in one push of each service in the last minutes, as the grafana fronts counted them. A service's line is its largest process; mimir takes one sample of each series every 15 seconds.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 89
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "max by (job_class) (urnetwork_stats_push_series{env=\"$env\"})",
+                    "legendFormat": "{{job_class}}"
+                }
+            ]
+        },
+        {
+            "id": 33,
+            "type": "timeseries",
+            "title": "pushes refused / min by service and reason",
+            "description": "Pushes the grafana fronts refused, each 15 seconds of every metric of one process. body-too-large is over the front's limit, busy too many bodies at once, rate-limit and series-limit mimir's tenant limits (config grafana.yml mimir.ingestion_rate and max_global_series_per_user), parse a body that is no exposition, server and unavailable a mimir that failed or did not answer. The share is of the service's pushes. StatsPushRejected warns on refusals for size or rate that go on for 5 minutes.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 97
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (job_class, reason) (rate(urnetwork_stats_push_rejected_total{env=\"$env\"}[$__rate_interval])) * 60 > 0",
+                    "legendFormat": "{{job_class}} {{reason}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (job_class) (rate(urnetwork_stats_push_rejected_total{env=\"$env\"}[$__rate_interval])) / (sum by (job_class) (rate(urnetwork_stats_push_rejected_total{env=\"$env\"}[$__rate_interval])) + sum by (job_class) (rate(urnetwork_stats_push_accepted_total{env=\"$env\"}[$__rate_interval]))) > 0",
+                    "legendFormat": "{{job_class}} share refused"
+                }
+            ]
+        },
+        {
+            "id": 34,
+            "type": "timeseries",
+            "title": "processes that push and have every push refused",
+            "description": "Processes whose pushes reach a grafana front and had none accepted for 5 minutes, by service and block: they run and they have no metrics, so every alert and dashboard that reads them is blind. Zero when all is well; the second line of each is the processes that push. StatsPushRefusedSources pages.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 97
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (job_class, source_block) (urnetwork_stats_push_refused_sources{env=\"$env\"}) > 0",
+                    "legendFormat": "{{job_class}} {{source_block}} refused"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (job_class) (urnetwork_stats_push_sources{env=\"$env\"})",
+                    "legendFormat": "{{job_class}} pushing"
+                }
+            ]
+        },
+        {
+            "id": 35,
+            "type": "timeseries",
+            "title": "registry series of the largest process",
+            "description": "The series of a process's own registry at its last accepted push, the largest process of each service. A line that climbs for the life of its processes and falls at a restart is a family whose label values are never dropped: find it with topk(20, count by (__name__) ({instance=...})).",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 105
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "max by (service) (urnetwork_metrics_registry_series{env=\"$env\",service=~\"$service\",block=~\"$block\",host=~\"$host\"})",
+                    "legendFormat": "{{service}}"
+                }
+            ]
+        },
+        {
+            "id": 36,
+            "type": "timeseries",
+            "title": "push bytes of the largest process",
+            "description": "The body bytes of a process's last accepted push, the largest process of each service. A process whose pushes are refused has no line; the largest push body panel shows it as the fronts saw it.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 105
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "bytes",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "max by (service) (urnetwork_metrics_registry_push_bytes{env=\"$env\",service=~\"$service\",block=~\"$block\",host=~\"$host\"})",
+                    "legendFormat": "{{service}}"
+                }
+            ]
+        },
+        {
+            "id": 37,
+            "type": "timeseries",
+            "title": "hosts reporting each service block",
+            "description": "The hosts each service block's build info comes from. A step down is processes whose metrics stopped, whether they run or not. ServiceMetricsMissing warns 10 minutes after a host that reported within the last day stops.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 113
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "count by (service, block) (group by (service, block, host) (urnetwork_build_info{env=\"$env\",service=~\"$service\",block=~\"$block\",host=~\"$host\",instance!=\"\"}))",
+                    "legendFormat": "{{service}} {{block}}"
+                }
+            ]
         }
     ]
 }
