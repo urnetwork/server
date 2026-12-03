@@ -132,8 +132,7 @@ type ContractLegacyExportGates struct {
 	DeployLock string
 	// how long the SN25 validator stays idle
 	ValidatorIdle time.Duration
-	// the owner's go for the drop, or for an undo of the swap that waits for no
-	// window: the words, when, and who relayed them
+	// the owner's go for the drop: the words, when, and who relayed them
 	OwnerGo string
 }
 

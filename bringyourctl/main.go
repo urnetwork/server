@@ -395,7 +395,7 @@ Options:
     --gates-at=<time>  With db contract-legacy-export, when the host's gates were read (RFC 3339); at most 10 minutes ago.
     --deploy-lock=<owner>  With db contract-legacy-export, the owner line of the deploy lock this run holds.
     --validator-idle=<duration>  With db contract-legacy-export, how long the SN25 validator stays idle; swap, undo and drop need 15m.
-    --owner-go=<go>  With db contract-legacy-export drop, the owner's words, when, and who relayed them. With undo, an undo of the swap that waits for no closed window, the validator or a backup.
+    --owner-go=<go>  With db contract-legacy-export drop, the owner's words, when, and who relayed them.
     --confirm-table=<table>  With db contract-legacy-export drop, the table's schema qualified name, typed again.
     --confirm-rows=<n>  With db contract-legacy-export drop, the row count verify printed for the table, typed.
     --max-contract-id=<contract_id>  With db contract-legacy-settle, the contract id bound of the scope; omitted reads the upper bound of the legacy partition (no bound while the contract tables are not partitioned).

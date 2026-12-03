@@ -610,8 +610,7 @@ func contractLegacyExportOverran(err error) bool {
 
 // Runs an exclusive step of the whole tree, attempt by attempt: prepare before
 // each, the gates again, the transaction id ages, the admission, and then the
-// step's transaction. A busy or changed attempt is tried again. Without gates
-// (an undo with the owner's go) only the ages and the admission hold it.
+// step's transaction. A busy or changed attempt is tried again.
 func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string, gates *ContractLegacyExportGates, work string, old string, prepare func() error, run func(tx PgTx)) error {
 	settings := self.settings
 	scope := self.lockScope(work, old)
@@ -646,14 +645,12 @@ func (self *contractLegacyExportPlan) exclusive(ctx context.Context, step string
 			last = err
 			continue
 		}
-		var waits []string
-		if gates != nil {
-			if problems := settings.attemptProblems(gates); 0 < len(problems) {
-				return contractLegacyExportRefused(step, problems...)
-			}
-			if waits, err = settings.databaseProblems(ctx, self.publicRelations(), true); err != nil {
-				return err
-			}
+		if problems := settings.attemptProblems(gates); 0 < len(problems) {
+			return contractLegacyExportRefused(step, problems...)
+		}
+		waits, err := settings.databaseProblems(ctx, self.publicRelations(), true)
+		if err != nil {
+			return err
 		}
 		leaves := []string{}
 		for _, table := range self.inputs.Tables {
@@ -901,8 +898,8 @@ func (self *contractLegacyExportPlan) carryArchiveSql(leaf *ContractLegacyExport
 
 // Undo: before the swap, everything the tool made is removed (abort); after it,
 // the swap is undone and the run is captured again, with nothing lost, until
-// the first drop. Run again, it removes the rest. With the owner's go, an undo
-// of the swap waits for no closed window, the validator or a backup.
+// the first drop. Run again, it removes the rest. The undo of a swap is held by
+// the same windows, validator, backups and long transactions as the swap.
 func UndoContractLegacyExport(ctx context.Context, settings *ContractLegacyExportSettings, gates *ContractLegacyExportGates) error {
 	const step = "undo"
 	run, err := contractLegacyExportRunNow(ctx)
@@ -950,18 +947,20 @@ func UndoContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 	if run != nil && run.Step == contractLegacyExportDropping {
 		return contractLegacyExportRefused(step, "a detached leaf was dropped: the swap can no longer be undone")
 	}
-	urgent := gates != nil && strings.TrimSpace(gates.OwnerGo) != ""
 	return contractLegacyExportLocked(ctx, step, func() error {
-		problems := settings.gateProblems(gates, swapped && !urgent, contractLegacyExportWritesNone)
+		problems := settings.gateProblems(gates, swapped, contractLegacyExportWritesNone)
 		if 0 < len(problems) {
 			return contractLegacyExportRefused(step, problems...)
 		}
 		if !swapped {
 			return plan.abort(ctx)
 		}
-		if urgent {
-			settings.logf("%s with the owner's go, inside any window: %s", step, gates.OwnerGo)
-			return plan.undoSwap(ctx, nil)
+		busy, err := settings.databaseProblems(ctx, plan.publicRelations(), true)
+		if err != nil {
+			return err
+		}
+		if 0 < len(busy) {
+			return contractLegacyExportRefused(step, busy...)
 		}
 		return plan.undoSwap(ctx, gates)
 	})

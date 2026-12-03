@@ -34,8 +34,9 @@ func (self *testLegacyExport) refused(name string, err error, texts ...string) {
 
 // The gates are attested once, and an attempt at the locks may come an hour
 // later. One that would start inside a closed window, or past the validator's
-// idle time, ends the step; one beside a base backup waits. With the owner's go
-// an undo of the swap waits for neither.
+// idle time, ends the step; one beside a base backup waits. The undo of a swap is
+// held by the same windows, validator, backups and long transactions, and an
+// owner's go changes none of it.
 func TestContractLegacyExportAttemptsKeepTheirGates(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestLegacyExport(t, t.Context())
@@ -99,31 +100,57 @@ func TestContractLegacyExportAttemptsKeepTheirGates(t *testing.T) {
 		connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
 		self.check(world, true)
 
-		// the undo keeps to them
-		gates := self.gates()
-		gates.ValidatorIdle = 400 * time.Hour
-		gates.OwnerGo = ""
-		undo := func() error {
-			return UndoContractLegacyExport(self.ctx, self.settings, gates)
+		// the undo keeps to them, whether the owner's go is there or not
+		for _, ownerGo := range []string{"", "undo it now"} {
+			gates := self.gates()
+			gates.OwnerGo = ownerGo
+			gates.ValidatorIdle = 400 * time.Hour
+			undo := func() error {
+				return UndoContractLegacyExport(self.ctx, self.settings, gates)
+			}
+			heldOff(payout)
+			self.refused("an undo's late attempt", undo(), "weekly payout")
+			connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
+			// inside the payout, beside a busy validator
+			gates.ValidatorIdle = 0
+			gates.At = payout
+			self.settings.Hooks.Now = func() time.Time { return payout }
+			self.refused("an undo inside the payout", undo(), "weekly payout", "validator is idle")
+			self.settings.Hooks.Now = wednesday
+			gates.At = wednesday().Add(-time.Minute)
+			gates.ValidatorIdle = time.Hour
+			// beside a base backup, and beside a long client transaction
+			contractLegacyExportActivityObserved = func(a contractLegacyExportActivity) contractLegacyExportActivity {
+				a.backups = 1
+				return a
+			}
+			self.refused("an undo beside a base backup", undo(), "a backup or a replica")
+			contractLegacyExportActivityObserved = func(a contractLegacyExportActivity) contractLegacyExportActivity {
+				a.oldest = self.settings.MaxTransactionAge + time.Second
+				return a
+			}
+			self.refused("an undo beside a long transaction", undo(), "client transaction")
+			contractLegacyExportActivityObserved = nil
+			connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
 		}
-		heldOff(payout)
-		self.refused("an undo's late attempt", undo(), "weekly payout")
-		connect.AssertEqual(t, self.stepNow(), contractLegacyExportSwapped)
-		// but not with the owner's go: beside a backup, a busy validator and the
-		// payout
-		gates.ValidatorIdle = 0
-		gates.At = payout
-		self.refused("an undo inside the payout", undo(), "weekly payout", "validator is idle")
-		gates.OwnerGo = "undo it now"
-		heldOff(payout)
-		self.settings.Hooks.Now = func() time.Time { return payout }
-		backups = 1000
-		if err := undo(); err != nil {
-			t.Fatal(err)
+		// a base backup that begins after the undo's start holds its attempts
+		backups = 0
+		contractLegacyExportActivityObserved = func(a contractLegacyExportActivity) contractLegacyExportActivity {
+			if 0 < backups {
+				backups -= 1
+				a.backups = 1
+			}
+			return a
 		}
+		before := waited()
+		self.settings.Hooks.UnderLock = func(ctx context.Context, tx PgTx, step string) {
+			self.settings.Hooks.UnderLock = nil
+			backups = 2
+			panic(&pgconn.PgError{Code: "55P03", Message: "held off"})
+		}
+		self.must("undo")
+		connect.AssertEqual(t, waited()-before, 2)
 		contractLegacyExportActivityObserved = nil
-		self.settings.Hooks.Now = wednesday
-		connect.AssertEqual(t, waited(), 2)
 		connect.AssertEqual(t, self.stepNow(), contractLegacyExportCaptured)
 		self.check(world, false)
 		self.must("keep", "check", "swap", "verify")
@@ -808,7 +835,6 @@ func TestContractLegacyExportGatesRefuse(t *testing.T) {
 			run  func(gates *ContractLegacyExportGates) error
 		}{
 			{"undo", func(gates *ContractLegacyExportGates) error {
-				gates.OwnerGo = ""
 				return UndoContractLegacyExport(self.ctx, self.settings, gates)
 			}},
 			{"drop", func(gates *ContractLegacyExportGates) error {
@@ -833,7 +859,7 @@ func TestContractLegacyExportGatesRefuse(t *testing.T) {
 		connect.AssertEqual(t, testLegacyExportQuery[int64](self, `SELECT count(*) FROM contract_legacy_export.verified WHERE dropped_time IS NOT NULL`), int64(0))
 
 		// the steps that return space have no floor: a full disk is why they run
-		low := with(func(g *ContractLegacyExportGates) { g.FreeBytes = 1; g.OwnerGo = "" })
+		low := with(func(g *ContractLegacyExportGates) { g.FreeBytes = 1 })
 		if err := UndoContractLegacyExport(self.ctx, self.settings, low); err != nil {
 			t.Fatalf("an undo with little free space: %v", err)
 		}

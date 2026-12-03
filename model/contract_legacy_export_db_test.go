@@ -104,7 +104,6 @@ func (self *legacyExportTest) step(step string) error {
 	case "verify":
 		return server.VerifyContractLegacyExport(self.ctx, self.settings)
 	case "undo":
-		gates.OwnerGo = ""
 		return server.UndoContractLegacyExport(self.ctx, self.settings, gates)
 	case "drop":
 		drops := []server.ContractLegacyExportDrop{}
