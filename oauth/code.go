@@ -52,6 +52,11 @@ type AuthorizationCode struct {
 	Principal           string
 	Roles               []string
 	AuthTime            time.Time
+	// An edge login's signing-in client (api-11), which its ID token names as
+	// ur_client_id; nil for a sign-in that held none and for every other code.
+	// Stored only where the binary links MG5 (server.SidecarMg5Linked), which
+	// every edge origin needs.
+	UrClientId *server.Id
 }
 
 // Mints a single use authorization code and returns the raw value, which is
@@ -124,6 +129,16 @@ func insertAuthorizationCodeInTx(ctx context.Context, tx server.PgTx, codeStr st
 		now,
 		now.Add(DefaultGrantTokenSettings().AuthorizationCodeDuration),
 	))
+
+	// an edge login's signing-in client, in the column MG5 adds
+	if code.UrClientId != nil && server.SidecarMg5Linked() {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE oauth_authorization_code SET ur_client_id = $2 WHERE code_hash = $1`,
+			tokenHash(codeStr),
+			code.UrClientId,
+		))
+	}
 }
 
 // Redeems a code, verifying the pkce verifier, the redirect uri, the client,
@@ -138,6 +153,11 @@ func RedeemAuthorizationCode(
 	resource string,
 ) (code *AuthorizationCode, returnErr error) {
 	codeHash := tokenHash(codeStr)
+	// a binary that does not link MG5 has no ur_client_id to read
+	urClientIdColumn := "NULL::uuid"
+	if server.SidecarMg5Linked() {
+		urClientIdColumn = "ur_client_id"
+	}
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		var (
@@ -155,6 +175,7 @@ func RedeemAuthorizationCode(
 			authTime          time.Time
 			expireTime        time.Time
 			redeemTime        *time.Time
+			urClientId        *server.Id
 		)
 
 		result, err := tx.Query(
@@ -174,7 +195,8 @@ func RedeemAuthorizationCode(
 				roles_json,
 				auth_time,
 				expire_time,
-				redeem_time
+				redeem_time,
+				`+urClientIdColumn+`
 			FROM oauth_authorization_code
 			WHERE code_hash = $1
 			FOR UPDATE
@@ -201,6 +223,7 @@ func RedeemAuthorizationCode(
 					&authTime,
 					&expireTime,
 					&redeemTime,
+					&urClientId,
 				))
 			}
 		})
@@ -272,6 +295,7 @@ func RedeemAuthorizationCode(
 			Resource:            storedResource,
 			Scopes:              ParseScope(scope),
 			AuthTime:            authTime,
+			UrClientId:          urClientId,
 		}
 		if nonce != nil {
 			code.Nonce = *nonce

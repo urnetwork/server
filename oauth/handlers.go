@@ -43,6 +43,14 @@ func DefaultOauthHandlerSettings() *OauthHandlerSettings {
 	}
 }
 
+// The error codes of an edge login's refusals that the consent page names
+// (owner decision 811): the visitor is not on an invited endpoint's list, and
+// a visitors-pay required endpoint's condition of entry was not accepted.
+const (
+	edgeNotInvitedError           = "not_invited"
+	edgeAcceptChargeRequiredError = "accept_charge_required"
+)
+
 // rfc 6749 section 5.2 error envelope.
 type oauthError struct {
 	Error            string `json:"error"`
@@ -104,6 +112,11 @@ func writeGrantError(w http.ResponseWriter, err error) {
 		writeOauthError(w, http.StatusBadRequest, "expired_token", "The device code expired.")
 	case errors.Is(err, ErrDeviceGrantUnavailable):
 		writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "The device grant is not available.")
+	// an edge login's two refusals the consent page names (edge_sign_in.go)
+	case errors.Is(err, ErrEdgeVisitorNotInvited):
+		writeOauthError(w, http.StatusForbidden, edgeNotInvitedError, "Your account is not invited to this site.")
+	case errors.Is(err, ErrEdgeAcceptChargeRequired):
+		writeOauthError(w, http.StatusForbidden, edgeAcceptChargeRequiredError, "This site asks you to pay for your own data to enter.")
 	case errors.Is(err, ErrUnauthorizedUser):
 		// a declared reason tells the user what to do; any other detail is logged
 		description := ErrUnauthorizedUser.Error()
@@ -400,6 +413,15 @@ type ConsentRequest struct {
 	DpopJkt              string `json:"dpop_jkt,omitempty"`
 	AuthorizationDetails string `json:"authorization_details,omitempty"`
 	ConsentReceipt       string `json:"consent_receipt,omitempty"`
+	// an edge login's alone (edge_sign_in.go): an invited endpoint's invite
+	// hashes, the authorization request's ur_invite values as its front sent
+	// them, which the page passes through unchanged
+	UrInvites []string `json:"ur_invite,omitempty"`
+	// an edge login's alone, on approval: the visitor's answer to "pay for
+	// your own data", true to accept and false to decline, absent to keep
+	// what the visitor's remembered sign-in consented to; refused where the
+	// endpoint's visitor_pays is off
+	AcceptCharge *bool `json:"accept_charge,omitempty"`
 }
 
 type ConsentResult struct {
@@ -420,6 +442,17 @@ type ConsentResult struct {
 	// ur-cli's request on a sign-in older than UrcliSettings.MaxAuthAge: the
 	// page signs the person in again before it shows the command
 	ReauthenticationRequired bool `json:"reauthentication_required,omitempty"`
+	// an edge login's alone (DESIGN-UI.md's consent screen): whom the
+	// endpoint signs in, members, accounts or invited; its visitor_pays, ask
+	// or required, absent when off, where the page asks accept_charge, a
+	// checkbox under ask and a condition of entry under required; and the
+	// endpoint's name, its host as the visitor's browser shows it, with its
+	// network's name. NetworkName is the network the site learns: the
+	// visitor's own under accounts and invited.
+	EdgeAudience        string `json:"edge_audience,omitempty"`
+	VisitorPays         string `json:"visitor_pays,omitempty"`
+	EndpointName        string `json:"endpoint_name,omitempty"`
+	EndpointNetworkName string `json:"endpoint_network_name,omitempty"`
 }
 
 // Describes an authorization request to the consent page.
@@ -458,19 +491,15 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 			writeGrantError(w, err)
 			return
 		}
-		signIn, err := validateEdgeSignIn(clientSession.Ctx, origin, authorizationRequest, edgeAuthorizingUser(clientSession))
+		// asked only where the endpoint's audience or its visitor_pays calls
+		// for it, and then only as far as no remembered sign-in covers it
+		// (edge_sign_in.go)
+		result, err := describeEdgeConsent(clientSession.Ctx, origin, authorizationRequest, edgeAuthorizingUser(clientSession), consentRequest.Prompt)
 		if err != nil {
 			writeGrantError(w, err)
 			return
 		}
-		writeJson(w, http.StatusOK, &ConsentResult{
-			ClientName:      strings.TrimPrefix(origin.Origin, "https://"),
-			ClientUri:       origin.Origin,
-			Scopes:          []string{EdgeScopeOpenid},
-			NetworkName:     signIn.NetworkName,
-			Issuer:          Issuer(),
-			ConsentRequired: false,
-		})
+		writeJson(w, http.StatusOK, result)
 		return
 	}
 	client, err := ValidateAuthorizationRequest(clientSession.Ctx, authorizationRequest)
@@ -606,7 +635,9 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusOK, &AuthorizeResult{RedirectUri: redirectUri})
 }
 
-// Only an authenticated person's own network credential can present the visitor's identity.
+// Only an authenticated person's own network credential can present the visitor's identity:
+// a client's credential, an API key's and an unsigned identity mint no edge login (I-6), so
+// the visitor's sign-in holds no client and its token names none (ClientId stays nil).
 func edgeAuthorizingUser(s *session.ClientSession) *AuthorizingUser {
 	if s.ByJwt == nil || s.ByJwt.ClientId != nil || s.ByJwt.ApiKeyId != nil || s.ApiKeyAuthenticated || s.UnsignedIdentity {
 		return nil
@@ -663,6 +694,8 @@ func (self *ConsentRequest) authorizationRequest() *AuthorizationRequest {
 		Nonce:                self.Nonce,
 		DpopJkt:              self.DpopJkt,
 		AuthorizationDetails: self.AuthorizationDetails,
+		UrInvites:            self.UrInvites,
+		AcceptCharge:         self.AcceptCharge,
 	}
 }
 
