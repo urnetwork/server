@@ -78,7 +78,7 @@ func TestAccessTokenRoundTrip(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		// short lived by design, so revoking the refresh token bites quickly
 		connect.AssertEqual(t, expiry.After(server.NowUtc()), true)
-		connect.AssertEqual(t, expiry.Before(server.NowUtc().Add(AccessTokenDuration+time.Minute)), true)
+		connect.AssertEqual(t, expiry.Before(server.NowUtc().Add(DefaultGrantTokenSettings().AccessTokenDuration+time.Minute)), true)
 
 		claims, err := VerifyAccessToken(accessToken, testAudience)
 		connect.AssertEqual(t, err, nil)

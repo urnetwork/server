@@ -12,6 +12,11 @@ package mcp
 //
 // The public endpoint is the root of mcp.bringyour.com (see docs/mcp), so the
 // mcp handler stays mounted as a catch-all; /status is the warp health check.
+//
+// One McpServerSettings value configures a server's parts together (settings.go):
+// the tools it lists, its instructions, the scopes it reads from a token and the
+// scopes its protected resource metadata names all follow the same scope
+// settings, so fetch and mcp:fetch are offered, or retired, as one.
 
 import (
 	"net/http"
@@ -24,8 +29,6 @@ import (
 )
 
 const McpVersion = "0.0.1-beta.1"
-
-const mcpMaxRequestBodyBytes int64 = 2 * 1024 * 1024
 
 // Protocol guidance returned to clients at discover/initialize. The threading
 // rules are repeated at three levels -- here, in each tool description, and in
@@ -49,13 +52,28 @@ This server keeps no session state between calls. Anything that must persist is 
 
 Discard these values when you move to an unrelated task; they expire on their own.`
 
-// Creates the mcp server with middleware and tools registered.
-func newMcpServer() *mcpsdk.Server {
+// The guidance once fetch is retired at the Bot launch (oauth.McpScopeSettings;
+// Q-OB-23, QD-1498): providerLocations alone, and where fetch went.
+const McpInstructionsWithoutFetch = `URnetwork lets you look up where its VPN providers are: providerLocations lists the countries with providers, or searches locations by name.
+
+The fetch tool, which ran on URnetwork's server, was removed when URnetwork's Bot launched; providerLocations stays.
+
+Authentication: this server is an OAuth 2.1 protected resource. An unauthenticated request is answered with 401 and a WWW-Authenticate challenge naming the protected resource metadata, which points at the authorization server. Complete the authorization code flow with PKCE and send the resulting access token as an Authorization: Bearer header on every request. Scope: mcp:read for providerLocations.
+
+This server keeps no session state between calls.`
+
+// Creates the mcp server with middleware and tools registered, and the
+// instructions that match the tools it lists.
+func newMcpServer(settings *McpServerSettings) *mcpsdk.Server {
+	instructions := McpInstructions
+	if !settings.fetchLive() {
+		instructions = McpInstructionsWithoutFetch
+	}
 	mcpServer := mcpsdk.NewServer(&mcpsdk.Implementation{
 		Name:    "urnetwork-mcp",
 		Version: McpVersion,
 	}, &mcpsdk.ServerOptions{
-		Instructions: McpInstructions,
+		Instructions: instructions,
 	})
 
 	// recovery must be first (outermost), see middleware.go
@@ -65,13 +83,13 @@ func newMcpServer() *mcpsdk.Server {
 		createLoggingMiddleware(),
 	)
 
-	registerTools(mcpServer)
+	registerTools(mcpServer, settings)
 
 	return mcpServer
 }
 
 // Wraps the mcp server in a stateless streamable http handler.
-func newMcpHandlerFunc(mcpServer *mcpsdk.Server) http.HandlerFunc {
+func newMcpHandlerFunc(mcpServer *mcpsdk.Server, settings *McpServerSettings) http.HandlerFunc {
 	mcpHandler := mcpsdk.NewStreamableHTTPHandler(
 		func(req *http.Request) *mcpsdk.Server {
 			return mcpServer
@@ -93,14 +111,14 @@ func newMcpHandlerFunc(mcpServer *mcpsdk.Server) http.HandlerFunc {
 	// every mcp request must present an access token minted for this resource
 	// (IDP.md §10). The middleware emits the 401 and the WWW-Authenticate
 	// challenge that points a client at the authorization server.
-	authorizedHandler := requireAccessToken(mcpHandler)
+	authorizedHandler := requireAccessToken(mcpHandler, settings)
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		if mcpMaxRequestBodyBytes < r.ContentLength {
+		if settings.RequestBodyMaxByteCount < r.ContentLength {
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, mcpMaxRequestBodyBytes)
+		r.Body = http.MaxBytesReader(w, r.Body, settings.RequestBodyMaxByteCount)
 
 		// tool handlers only see headers (`req.Extra.Header`). Thread the
 		// connection remote address through as a header for the client
@@ -113,11 +131,17 @@ func newMcpHandlerFunc(mcpServer *mcpsdk.Server) http.HandlerFunc {
 
 // The service's http routes: the warp health check plus the mcp endpoint,
 // which is mounted as a catch-all because the published endpoint is the root
-// of the mcp host (see docs/mcp).
+// of the mcp host (see docs/mcp). The server runs under the defaults, the
+// process's mcp scope settings among them.
 func Routes() []*router.Route {
-	mcpHandlerFunc := newMcpHandlerFunc(newMcpServer())
+	return routesWithSettings(DefaultMcpServerSettings())
+}
 
-	metadataHandler := protectedResourceMetadataHandler()
+// The routes of a server under settings.
+func routesWithSettings(settings *McpServerSettings) []*router.Route {
+	mcpHandlerFunc := newMcpHandlerFunc(newMcpServer(settings), settings)
+
+	metadataHandler := protectedResourceMetadataHandler(settings)
 
 	return []*router.Route{
 		router.NewRoute("GET", "/status", router.WarpStatus),

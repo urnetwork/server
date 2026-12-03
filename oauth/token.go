@@ -67,7 +67,7 @@ func MintAccessToken(args *MintAccessTokenArgs) (string, time.Time, error) {
 	}
 
 	now := server.NowUtc()
-	expiry := now.Add(AccessTokenDuration)
+	expiry := now.Add(DefaultGrantTokenSettings().AccessTokenDuration)
 
 	claims := &AccessTokenClaims{
 		Scope:     FormatScope(args.Scopes),
@@ -206,7 +206,7 @@ func MintIdToken(args *MintIdTokenArgs) (string, error) {
 			Subject:   args.UserId.String(),
 			Audience:  gojwt.ClaimStrings{args.ClientId},
 			IssuedAt:  gojwt.NewNumericDate(now),
-			ExpiresAt: gojwt.NewNumericDate(now.Add(IdTokenDuration)),
+			ExpiresAt: gojwt.NewNumericDate(now.Add(DefaultGrantTokenSettings().IdTokenDuration)),
 			ID:        server.NewId().String(),
 		},
 	}

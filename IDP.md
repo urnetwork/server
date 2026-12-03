@@ -154,9 +154,16 @@ without being granted spend.
 | Scope | Grants |
 |---|---|
 | `mcp:read` | `providerLocations` |
-| `mcp:fetch` | `fetch` — provisions a billed egress client |
+| `mcp:fetch` | `fetch` — provisions a billed egress client; retired at the Bot launch |
 | `openid` | an ID token |
 | `offline_access` | a refresh token |
+
+`mcp:fetch` goes with the `fetch` tool at the Bot launch (mmm/outbound/PLAN.md
+Q-OB-23; QD-1498), behind one setting, `oauth.McpScopeSettings.FetchEnabled`,
+on until then (`oauth/mcp_scopes.go`). With it off, neither metadata document
+lists the scope, a request's `mcp:fetch` is dropped as an unknown scope is, every
+token issued leaves it out, an earlier grant's refreshes included, and the MCP
+server reads a token's `mcp:fetch` as absent.
 
 `offline_access` is **never** advertised in the protected resource metadata or
 in a `WWW-Authenticate` challenge: per the MCP spec it is not a resource

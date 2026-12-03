@@ -176,6 +176,16 @@ deliver the data to the model.
 Not read-only (it provisions a billed egress client), not destructive (it only
 creates), open-world. Requires `mcp:fetch`.
 
+**It goes at the Bot launch** (mmm/outbound/PLAN.md Q-OB-23; QD-1498), when
+every fetch runs on the device through `web_fetch`. One setting,
+`oauth.McpScopeSettings.FetchEnabled`, on until then, retires the tool and
+its scope together (`oauth/mcp_scopes.go`): with it off the server lists no
+`fetch`, so a call to it is the SDK's unknown tool error (`-32602`), a
+token's `mcp:fetch` is read as absent, the protected resource metadata and
+the authorization server's metadata leave the scope out, the authorization
+server grants it to no request and drops it from every token it issues, and
+the instructions say fetch went. `providerLocations` stays.
+
 **Egress** goes through `model.AuthNetworkClient` — the same path
 `/network/auth-client` uses — so the plan's concurrent-client limit, the pro
 feature gates, and the `UpgradeRequired` signal all behave identically here.
@@ -232,7 +242,8 @@ cap before it signs.
 The server is an OAuth 2.1 resource server. Network JWTs and `urn_` API keys
 are **not** accepted — the spec requires a server to accept only tokens issued
 by its own authorization server. Scopes gate tools: `mcp:read` at the transport
-(the floor), `mcp:fetch` inside the tool. The RFC 9728 protected resource
+(the floor), `mcp:fetch` inside the tool, until the Bot launch retires it with
+the tool (section 7). The RFC 9728 protected resource
 metadata is served unauthenticated ahead of the authenticated catch-all,
 because it is what a client reads after the 401.
 
