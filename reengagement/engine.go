@@ -105,6 +105,11 @@ const (
 	ActionVirtual = "virtual"
 	ActionSkip    = "skip"
 	ActionExit    = "exit"
+	// a fact the step needs cannot be read now (the outbound stream's team
+	// store or complaint counts, a release that has not reached the reader's
+	// platform yet): nothing is sent, and the step runs again after a backoff
+	// (RetryAt)
+	ActionRetry = "retry"
 )
 
 // Exit reasons.
@@ -298,6 +303,8 @@ type Facts struct {
 	OfferAllowed bool
 	// stream T's own facts (trial.go)
 	Trial TrialFacts
+	// the outbound stream's own facts (outbound.go)
+	Outbound OutboundFacts
 }
 
 // Decision is what a step does.
@@ -316,6 +323,10 @@ type Decision struct {
 	JoinFix string
 	// quiet for the schedule's QuietDays
 	Quiet bool
+	// the version whose switch is on without a person's confirmation of its
+	// needs (the outbound stream, §5): it sends nothing, and the controller
+	// logs that it would have
+	UnconfirmedVariant string
 }
 
 // GlobalExit is the exit that applies before any step, or "".
@@ -347,6 +358,9 @@ func GlobalExit(f Facts) string {
 func Decide(step string, f Facts, s Schedule) Decision {
 	if f.Stream == StreamTrial {
 		return DecideTrial(step, f, s)
+	}
+	if f.Stream == StreamOutbound {
+		return DecideOutbound(step, f, s)
 	}
 	s = s.WithDefaults()
 	if reason := GlobalExit(f); reason != "" {
@@ -678,6 +692,20 @@ func GapDeferral(lastSend *time.Time, deferrals int, zone onboarding.SendZone, s
 	return sendWindow(zone, s).NextOpen(at, zone.Loc()), true
 }
 
+// RetryAt is when a step that could not read a fact it needs (ActionRetry)
+// runs again: DeferBackoff(retries) after now, and at least minWait after
+// now (non-positive: no floor of its own), moved to the window's next
+// opening while the window is closed. A step that keeps failing backs off to
+// DeferRetryMax.
+func RetryAt(retries int, minWait time.Duration, zone onboarding.SendZone, s Schedule, now time.Time) time.Time {
+	s = s.WithDefaults()
+	wait := DeferBackoff(retries)
+	if wait < minWait {
+		wait = minWait
+	}
+	return sendWindow(zone, s).NextOpen(now.Add(wait), zone.Loc())
+}
+
 // ----- params -----
 
 // ParamsInput is the data one send renders from.
@@ -774,6 +802,11 @@ func BuildParams(in ParamsInput) map[string]string {
 		}
 	}
 	p := map[string]string{"company_line": in.CompanyLine}
+	if IsOutboundTemplate(in.Template) {
+		// the outbound stream's templates (outbound.go)
+		outboundParams(p, in)
+		return p
+	}
 	switch in.Template {
 	case TemplateR1News:
 		p["cta_url"] = cta

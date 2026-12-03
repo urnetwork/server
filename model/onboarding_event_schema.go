@@ -142,11 +142,37 @@ const (
 	EventReengageExit           = "reengage.exit"
 )
 
-// ReengagementFlowStepValues are the re-engagement positions events may carry.
-var ReengagementFlowStepValues = []string{"r1", "r2", "r3", "n1", "f1", "w1", "t1"}
+// The outbound stream's answer events (QD-1482; reengagement/outbound.go),
+// which outbound-answer-links writes from its routes: the answer page saves
+// a one-tap answer only on a button press, and its second button asks for a
+// call (PLAN.md §9; launch-plan-call-yes-route). Opening a link writes
+// neither: corporate mail scanners follow every link a message holds.
+const (
+	// a one-tap answer saved on the network's open Team episode (reason,
+	// reason_at), or changed by a later press
+	EventReengageOutboundAnswerSaved = "reengage.outbound.answer_saved"
+	// the reader asked for a call about Team, once a campaign
+	EventReengageOutboundCallAsked = "reengage.outbound.call_asked"
+)
+
+// ReengagementFlowStepValues are the re-engagement positions events may
+// carry, the outbound stream's included (onboarding.ReengagementFlowSteps).
+var ReengagementFlowStepValues = []string{"r1", "r2", "r3", "n1", "f1", "w1", "t1", "tm1", "tm2", "tm3", "rl1", "rl2"}
 
 // ReengagementStreamValues are the streams.
-var ReengagementStreamValues = []string{"lapsed", "never_activated", "fix", "winback", "trial"}
+var ReengagementStreamValues = []string{"lapsed", "never_activated", "fix", "winback", "trial", "outbound"}
+
+// ReengagementOutboundCampaignValues are the outbound stream's campaigns
+// (reengagement.OutboundCampaigns).
+var ReengagementOutboundCampaignValues = []string{"team", "relaunch"}
+
+// ReengagementOutboundAnswerValues are team_1_launch's six one-tap answers
+// (reengagement.OutboundAnswers).
+var ReengagementOutboundAnswerValues = []string{"machines", "domain", "agents", "files", "security", "other"}
+
+// ReengagementOutboundFollowUpValues are team_2_follow's five versions, one of
+// which each answer picks (reengagement.OutboundFollowUp).
+var ReengagementOutboundFollowUpValues = []string{"ops", "dev", "product", "general", "security"}
 
 // ReengagementCountrySourceValues are where an episode's country came from
 // (reengagement.CountrySources): the evidence kept with each episode.
@@ -459,6 +485,10 @@ var eventSpecs = func() map[string]*EventSpec {
 			// the country the mail policy read (ISO alpha-2) and its source
 			"country":        &EventPropSpec{Kind: EventPropToken, MaxLen: 2},
 			"country_source": propEnum(false, ReengagementCountrySourceValues...),
+			// an outbound episode's campaign, and for the relaunch its wave's
+			// lapse band (0 under 12 months, then 12 to 24, then over 24)
+			"campaign": propEnum(false, ReengagementOutboundCampaignValues...),
+			"band":     propInt(false, 0, 100),
 		}},
 		{Name: EventReengageEmailSent, ServerOnly: true, Owner: EventOwnerS2, Props: reengageEmailProps()},
 		{Name: EventReengageEmailDelivered, ServerOnly: true, Owner: EventOwnerS2, Props: reengageEmailProps()},
@@ -481,6 +511,20 @@ var eventSpecs = func() map[string]*EventSpec {
 		{Name: EventReengageExit, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
 			"stream": propEnum(true, ReengagementStreamValues...),
 			"reason": propToken(true),
+		}},
+		{Name: EventReengageOutboundAnswerSaved, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
+			// the answer the pressed button stood for, and the follow-up it picks
+			"answer":    propEnum(true, ReengagementOutboundAnswerValues...),
+			"follow_up": propEnum(false, ReengagementOutboundFollowUpValues...),
+			// the step whose token the answer page was opened with (tm1)
+			"flow_step": propEnum(true, ReengagementFlowStepValues...),
+			// a press that changed an earlier answer
+			"changed": propBool(false),
+		}},
+		{Name: EventReengageOutboundCallAsked, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
+			// the answer the reader had tapped, when one is saved
+			"answer":    propEnum(false, ReengagementOutboundAnswerValues...),
+			"flow_step": propEnum(true, ReengagementFlowStepValues...),
 		}},
 		{Name: EventRetentionD30, ServerOnly: true, Owner: EventOwnerS3, Props: map[string]*EventPropSpec{
 			"connect_days": propInt(false, 0, 30),

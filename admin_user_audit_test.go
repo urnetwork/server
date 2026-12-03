@@ -209,6 +209,11 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"<decl>":                        {count: 1, class: adminUserIdOwner, why: "the account's reengagement mail"},
 		"SuppressNetworksMarketingInTx": {count: 3, class: adminUserIdOwner, why: "the account's reengagement mail, suppressed"},
 	},
+	"model/reengagement_outbound_model.go": {
+		"ListOutboundCandidates": {count: 1, class: adminUserIdOwner, why: "the account's outbound campaign mail: the address the stream may mail"},
+		"ListOutboundDue":        {count: 1, class: adminUserIdOwner, why: "the account's outbound campaign mail: its address's mail provider, for the day's Gmail limit"},
+		"NetworkHasTeam":         {count: 1, class: adminUserIdOwner, why: "the account's outbound campaign mail: whether the person it mails holds a team membership; a team's owner of record holds none, and the team's own row answers for it"},
+	},
 	"model/security_notice_model.go": {
 		"<decl>":                    {count: 3, class: adminUserIdOwner, why: "security notices go to the account's sign-ins"},
 		"securityNoticeNetworkInTx": {count: 1, class: adminUserIdNetwork, why: "the network whose account a user's sign-in change concerns"},

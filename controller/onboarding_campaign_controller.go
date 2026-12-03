@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
+	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
@@ -687,6 +688,24 @@ func OnboardingCampaignStep(
 			model.AdvanceNetworkOnboardingInTx(tx, ctx, row.NetworkId, args.Step, nil, facts.Path, args.Step, result.NextSendAt, now)
 		})
 		return result, nil
+	}
+
+	if decision.Action == onboarding.ActionSend {
+		// one campaign email a week across every program (QD-1482): an email
+		// of the re-engagement engine, its outbound stream's included, within
+		// the schedule's MinGapDays defers the step to the gap's end, before
+		// an offer is issued. The sequence spaces its own emails by its own
+		// schedule
+		if at, deferred := reengagement.GapDeferral(model.LastReengagementProgramSendAt(ctx, row.NetworkId), 0, reader.SendZone, model.Reengagement().ScheduleValue(), now); deferred {
+			result.Action = onboarding.ActionDefer
+			result.NextStep = args.Step
+			result.NextSendAt = &at
+			onboardingEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "deferred").Inc()
+			server.Tx(ctx, func(tx server.PgTx) {
+				model.AdvanceNetworkOnboardingInTx(tx, ctx, row.NetworkId, args.Step, nil, facts.Path, args.Step, result.NextSendAt, now)
+			})
+			return result, nil
+		}
 	}
 
 	var sentAt *time.Time

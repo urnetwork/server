@@ -144,6 +144,15 @@ const (
 	StepW1 = "w1"
 	// stream T's trial email (reengagement/trial.go)
 	StepT1 = "t1"
+	// the outbound stream's steps (reengagement/outbound.go; QD-1482,
+	// mmm/outbound/PLAN.md §3 and §4): the Team and CLI launch's
+	// team_1_launch, team_2_follow and team_3_reply, and the Burner and Bot
+	// relaunch's relaunch_1_burner and relaunch_2_bot
+	StepTm1 = "tm1"
+	StepTm2 = "tm2"
+	StepTm3 = "tm3"
+	StepRl1 = "rl1"
+	StepRl2 = "rl2"
 )
 
 // IsReengagementFlowStep reports whether step is a re-engagement position.
@@ -152,13 +161,31 @@ func IsReengagementFlowStep(step string) bool {
 	case StepR1, StepR2, StepR3, StepN1, StepF1, StepW1, StepT1:
 		return true
 	default:
-		return false
+		return IsOutboundFlowStep(step)
 	}
 }
 
 // ReengagementFlowSteps returns the re-engagement vocabulary, in order.
 func ReengagementFlowSteps() []string {
-	return []string{StepR1, StepR2, StepR3, StepN1, StepF1, StepW1, StepT1}
+	return append([]string{StepR1, StepR2, StepR3, StepN1, StepF1, StepW1, StepT1}, OutboundFlowSteps()...)
+}
+
+// IsOutboundFlowStep reports whether step is one of the outbound stream's
+// positions, which the re-engagement engine runs as its outbound stream. Its
+// tokens carry team_1_launch's one-tap answers, which only a button press
+// saves (outbound-answer-links), never the R2 answers' routing.
+func IsOutboundFlowStep(step string) bool {
+	switch step {
+	case StepTm1, StepTm2, StepTm3, StepRl1, StepRl2:
+		return true
+	default:
+		return false
+	}
+}
+
+// OutboundFlowSteps returns the outbound stream's positions, in order.
+func OutboundFlowSteps() []string {
+	return []string{StepTm1, StepTm2, StepTm3, StepRl1, StepRl2}
 }
 
 // IsTokenFlowStep reports whether a token may carry step: an onboarding or a

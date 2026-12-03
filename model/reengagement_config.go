@@ -12,7 +12,7 @@ package model
 //	    reply_to: support@ur.io
 //	    company_line: ""
 //	  schedule: { dormant_days: 30, r2_after_r1_days: 7, ... }
-//	  streams: { lapsed: true, never_activated: true, fix: true, winback: true, trial: true }
+//	  streams: { lapsed: true, never_activated: true, fix: true, winback: true, trial: true, outbound: false }
 //	  scan: { batch_limit: 2000, catch_up_days: 3 }
 //	  pq_ready: false
 //	  highlights:
@@ -36,6 +36,13 @@ package model
 //	    play_offer_tag: winback-monthly-50
 //	    apple_offer_id: ""       # the App Store win-back offer's identifier
 //	    apple_offer_url: ""      # its direct link, https://apps.apple.com/win-back/<Apple ID>
+//	  outbound:                  # the outbound campaigns' stream (reengagement_outbound_config.go)
+//	    brevo: { templates: {...} }   # outbound/<template>/<variant>/<locale> ids, from mmm/outbound
+//	    steps:                   # each version off until on and confirmed
+//	      team_1_launch:
+//	        default: { on: false, confirmed_by: "", confirmed_at: "" }
+//	    team: { experiment: outbound_team_1, daily_batch: 1000, stop_line: 0.0008 }
+//	    relaunch: { experiment: outbound_relaunch_1, stop_line: 0.001, waive_cooldown: false }
 //
 // The mail policy (who may be mailed, by country and consent evidence) is
 // onboarding.yml `policy`, shared by both programs.
@@ -82,6 +89,10 @@ type ReengagementStreamsConfig struct {
 	Winback        bool `yaml:"winback"`
 	// stream T: T1 early in a network's first free Pro trial
 	Trial bool `yaml:"trial"`
+	// the outbound campaigns (QD-1482; reengagement_outbound_config.go): the
+	// Team launch and the Burner and Bot relaunch, each step off until its
+	// switch is on and confirmed. Absent is off
+	Outbound bool `yaml:"outbound"`
 }
 
 type ReengagementScanConfig struct {
@@ -191,8 +202,13 @@ type ReengagementConfig struct {
 	ServiceReminders ReengagementServiceRemindersConfig `yaml:"service_reminders"`
 	// W1's comeback offer, off unless turned on
 	WinbackOffer ReengagementWinbackOfferConfig `yaml:"winback_offer"`
+	// the outbound campaigns' stream (reengagement_outbound_config.go), on
+	// with `streams.outbound`
+	Outbound ReengagementOutboundConfig `yaml:"outbound"`
 
 	highlights []*reengagement.Highlight
+	// Outbound laid over reengagement.DefaultOutboundSettings
+	outboundSettings *reengagement.OutboundSettings
 }
 
 // Experiment surfaces, one per stream.
@@ -202,6 +218,9 @@ const (
 	ExperimentSurfaceReengagementFix            = "reengagement.fix"
 	ExperimentSurfaceReengagementWinback        = "reengagement.winback"
 	ExperimentSurfaceReengagementTrial          = "reengagement.trial"
+	// both outbound campaigns' holdouts, each its own experiment named by
+	// the campaign's `experiment`
+	ExperimentSurfaceReengagementOutbound = "reengagement.outbound"
 )
 
 // ExperimentSurfaceReengageReminder is the surface of the apps' local reminder
@@ -254,6 +273,8 @@ func Testing_SetReengagementConfig(c *ReengagementConfig) func() {
 func newReengagementConfig(c *ReengagementConfig) *ReengagementConfig {
 	c.Experiments = validExperiments(c.Experiments)
 	c.highlights = parseReengagementHighlights(c.Highlights)
+	c.outboundSettings = newReengagementOutboundSettings(&c.Outbound)
+	logReengagementOutboundConfigProblems(&c.Outbound)
 	return c
 }
 
@@ -342,6 +363,8 @@ func (c *ReengagementConfig) StreamEnabled(stream string) bool {
 		return c.Streams.Winback
 	case reengagement.StreamTrial:
 		return c.Streams.Trial
+	case reengagement.StreamOutbound:
+		return c.Streams.Outbound
 	}
 	return false
 }
