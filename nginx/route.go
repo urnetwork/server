@@ -177,6 +177,14 @@ type RouteListen struct {
 	QuicPort int `json:"quic_port"`
 	// udp, service port 4053, behind public udp 4053 and 53
 	WhodisPort int `json:"whodis_port"`
+	// Optional: tcp, service port 4053, behind public tcp 53: the front's dns
+	// socket, which the zone's edge role alone serves (sidecar DESIGN §19.5's
+	// W9; owner decision 808). It is whodis_port's number, since both are
+	// service port 4053's internal port, as https_port and quic_port are 443's.
+	// warpctl writes it only while services.yml's lb.lb_alt_dns_tcp is on, so
+	// zero, or absent, means the front binds no dns socket, and a file without
+	// it keeps the bytes, and the revision, it had before the field existed.
+	DnsPort int `json:"dns_port,omitempty"`
 }
 
 // The services the front serves specially.
@@ -586,6 +594,18 @@ func (self *RouteTable) validate() error {
 	}
 	if self.Listen.WhodisPort == self.Listen.QuicPort {
 		return routeFieldErrorf("listen.whodis_port", "must differ from listen.quic_port, since both are udp")
+	}
+	// the dns socket is optional: zero binds none
+	if self.Listen.DnsPort != 0 {
+		if err := checkRoutePort("listen.dns_port", self.Listen.DnsPort); err != nil {
+			return err
+		}
+		if self.Listen.DnsPort == self.Listen.HttpPort {
+			return routeFieldErrorf("listen.dns_port", "must differ from listen.http_port, since both are tcp")
+		}
+		if self.Listen.DnsPort == self.Listen.HttpsPort {
+			return routeFieldErrorf("listen.dns_port", "must differ from listen.https_port, since both are tcp")
+		}
 	}
 
 	serviceNamePaths := newRouteValuePaths()
