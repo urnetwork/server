@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus"
@@ -845,15 +847,81 @@ func ByJwtLagGuestUnverified(jwtStr string) bool {
 
 // ByJwtLagGuestUnverified, reading keyring's verified claims of the token when
 // it holds them (by_jwt_verified_cache.go): the claims the token decodes to.
+//
+// Most tokens are not a guest's, and their claims do not spell the claim's
+// name. Such a token answers false without decoding its claims, the answer the
+// decode gives: the claim is false, or the token is one the decode refuses
+// (CPUOPT10.md, api item 8).
 func byJwtLagGuestUnverified(keyring *byJwtKeyring, jwtStr string) bool {
 	if byJwt := keyring.verifiedClaims(jwtStr); byJwt != nil {
 		return byJwt.LagGuest
+	}
+	if !byJwtTokenMayClaimLagGuest(jwtStr) {
+		return false
 	}
 	byJwt := &ByJwt{}
 	if _, _, err := gojwt.NewParser().ParseUnverified(jwtStr, byJwt); err != nil {
 		return false
 	}
 	return byJwt.LagGuest
+}
+
+// Reads a token's segments the way ParseUnverified does. A parser holds only
+// its options, so one serves every call.
+var byJwtUnverifiedParser = gojwt.NewParser()
+
+// Whether decoding the token's claims can set the lag guest claim. False when
+// ParseUnverified would refuse the token at its segments (not exactly three, or
+// claims that are not base64), or when the decoded claims hold no spelling of
+// the claim's name that the json package could match to the field.
+func byJwtTokenMayClaimLagGuest(jwtStr string) bool {
+	_, remain, ok := strings.Cut(jwtStr, ".")
+	if !ok {
+		return false
+	}
+	claimSegment, remain, ok := strings.Cut(remain, ".")
+	if !ok || strings.Contains(remain, ".") {
+		return false
+	}
+	claimBytes, err := byJwtUnverifiedParser.DecodeSegment(claimSegment)
+	if err != nil {
+		return false
+	}
+	return byJwtClaimsMayNameLagGuest(claimBytes)
+}
+
+// Whether claims, a token's decoded claims, can name the lag guest claim
+// ("lag_guest"). The json package matches a name ignoring case, also through
+// letters outside ASCII that fold to ASCII ones (the Kelvin sign is a k), and
+// one of its modes also ignores '-' and '_'. A name can also be spelled with
+// escapes. So any backslash or byte outside ASCII counts as a possible name,
+// as does the letters "lagguest" in any case with any '-' and '_' among them.
+func byJwtClaimsMayNameLagGuest(claims []byte) bool {
+	const letters = "lagguest"
+	for i, b := range claims {
+		if b == '\\' || utf8.RuneSelf <= b {
+			return true
+		}
+		if b|0x20 != letters[0] {
+			continue
+		}
+		// every letter of the name is lower case, so b|0x20 matches its two cases
+		k := 0
+		for j := i; j < len(claims) && k < len(letters); j += 1 {
+			c := claims[j]
+			if c == '-' || c == '_' {
+				continue
+			}
+			if c|0x20 != letters[k] {
+				break
+			}
+			k += 1
+		}
+		if k == len(letters) {
+			return true
+		}
+	}
+	return false
 }
 
 // ByJwtNamesClientUnverified reports whether the token's claims, read without

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	mathrand "math/rand/v2"
 	"strconv"
 	"strings"
@@ -322,9 +323,14 @@ func TestProviderAppearanceFlushIsBoundedByTimeout(t *testing.T) {
 // Each write removes the stale minutes and renews the expiry, so a provider
 // offered around the clock, with gaps of every length up to past the expiry,
 // keeps at most the window plus one minute: nothing older survives a write.
+// The same writes narrowed to the minutes gone stale since the last one
+// (newProviderAppearanceWriteSince) leave the same hash after every write.
 func TestProviderAppearanceHashStaysBounded(t *testing.T) {
 	now := time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
 	store := newTestingProviderAppearanceStore(func() time.Time { return now })
+	narrowStore := newTestingProviderAppearanceStore(func() time.Time { return now })
+	var lastWriteMinute int64
+	hasLastWrite := false
 	clientId := server.NewId()
 	key := providerAppearanceKey(clientId)
 	// a fixed seed, so a run replays
@@ -346,8 +352,14 @@ func TestProviderAppearanceHashStaysBounded(t *testing.T) {
 			write, _ := newProviderAppearanceWrite(clientId, minuteCounts, nowMinute)
 			store.apply(write)
 			writeCount += 1
+			narrowWrite, _ := newProviderAppearanceWriteSince(clientId, minuteCounts, nowMinute, lastWriteMinute, hasLastWrite)
+			narrowStore.apply(narrowWrite)
+			lastWriteMinute, hasLastWrite = nowMinute, true
 
 			hash := store.hash(key)
+			if narrowHash := narrowStore.hash(key); !maps.Equal(hash, narrowHash) {
+				t.Fatalf("write %d: the narrowed write left %v, the whole range %v", writeCount, narrowHash, hash)
+			}
 			maxFields = max(maxFields, len(hash))
 			if providerAppearanceRetainedBuckets < len(hash) {
 				t.Fatalf("write %d: %d fields, want at most %d", writeCount, len(hash), providerAppearanceRetainedBuckets)
