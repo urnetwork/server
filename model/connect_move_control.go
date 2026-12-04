@@ -35,6 +35,10 @@
 //     off turns the handover off in the apps from their next listing, and on
 //     leaves each app's own setting; true or false, 1 or 0, on or off. Read by
 //     the api processes. Hosted devices discover in process and never see it.
+//   - `keyExchangeMinVersion`: the first app release whose connections are
+//     refused when their tls has no post-quantum key exchange (connect
+//     transport_key_exchange.go), such as 2026.12.15. Read by the connect
+//     handlers, not by the mover.
 //
 // Retired fields, ignored while they are still in the hash, until ops removes
 // them: `stuckProviderSignal` and `stuckProviderRecycle`, which chose the api
@@ -63,6 +67,8 @@
 //     control sets none. The two switches never read each other's field.
 //   - `windowStrictHandover` can turn the apps' handover off, never on past an
 //     app's own setting.
+//   - `keyExchangeMinVersion` refuses connections that are accepted while it is
+//     absent, and accepts none that are not.
 //
 // A field that does not parse narrows as far as it can: mode off,
 // maxPerMinute 0, an infinite tolerance (no balance sources), drain moves off,
@@ -71,11 +77,12 @@
 // neither off nor all and names no real block turns its switch off everywhere.
 // A `windowStrictHandover` that does not parse overrides nothing, as an absent
 // one does: the field is an off switch whose default is each app's own
-// setting.
+// setting. A `keyExchangeMinVersion` that is no release refuses nothing, as an
+// absent one: a misspelled one must not lock clients out.
 // An absent key or field leaves the code default. A reader that cannot read
 // the control acts as if the mode were off (the mover does); the connect
-// handlers keep the transport delay of their last read, and the exchanges
-// the local transport and local forward of theirs.
+// handlers keep the transport delay and the key exchange minimum of their last
+// read, and the exchanges the local transport and local forward of theirs.
 package model
 
 import (
@@ -104,6 +111,8 @@ const (
 	ConnectMoveControlFieldLocalForward   = "localForward"
 
 	ConnectMoveControlFieldWindowStrictHandover = "windowStrictHandover"
+
+	ConnectMoveControlFieldKeyExchangeMinVersion = "keyExchangeMinVersion"
 )
 
 // The values of a block list field (`localTransport`, `localForward`) that
@@ -228,6 +237,9 @@ type ConnectMoveControl struct {
 	// The platform's override of the apps' strict window handover: false turns
 	// it off, true leaves each app's own setting. Nil overrides nothing.
 	WindowStrictHandover *bool
+	// The first app release refused without a post-quantum key exchange. Empty
+	// refuses none.
+	KeyExchangeMinVersion string
 }
 
 // Whether the exchanges of block deliver transports in process.
@@ -326,6 +338,13 @@ func NarrowConnectMoveControl(fields map[string]string, ceiling ConnectMoveContr
 		// a value that does not parse overrides nothing
 		if windowStrictHandover, parsed := parseConnectMoveControlBool(value); parsed {
 			control.WindowStrictHandover = &windowStrictHandover
+		}
+	}
+
+	if value, ok := fields[ConnectMoveControlFieldKeyExchangeMinVersion]; ok {
+		// a value that is no release refuses nothing
+		if value = strings.TrimSpace(value); server.IsAppVersion(value) {
+			control.KeyExchangeMinVersion = value
 		}
 	}
 
