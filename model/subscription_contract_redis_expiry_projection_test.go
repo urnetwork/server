@@ -66,9 +66,25 @@ func redisConnectionSetupCommand(command redis.Cmder) bool {
 
 // The lifecycle delta revokes transport permission, not grant credit. Its
 // own one-second Redis bound limits what it can cost the repair's budget.
+// The script is sent by its digest, and by its text to a node without it.
 func contractHoleEventCommand(command redis.Cmder) bool {
 	args := command.Args()
-	return command.Name() == "eval" && 1 < len(args) && args[1] == contractHoleEventScript
+	if len(args) < 2 {
+		return false
+	}
+	switch command.Name() {
+	case "eval":
+		return args[1] == contractHoleEventScript
+	case "evalsha":
+		return args[1] == contractHoleEventRedisScript.Hash()
+	}
+	return false
+}
+
+// A script call, by its text (EVAL) or its digest (EVALSHA): the arguments
+// are in the same places.
+func redisScriptCommand(command redis.Cmder) bool {
+	return command.Name() == "eval" || command.Name() == "evalsha"
 }
 
 func (self *redisExpiryProjectionGate) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {

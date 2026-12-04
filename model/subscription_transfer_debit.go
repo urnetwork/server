@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/server"
 )
 
@@ -582,13 +581,16 @@ func flushTransferDebitBatch(ctx context.Context, run *server.PgOwnedRun, balanc
 		// no preflight PING, as for redisContractReservation, and outside a transaction
 		operation = "redis_release"
 		server.Raise(server.RedisWithDeadline(bounded, func(r server.RedisClient) error {
-			_, err := r.Pipelined(bounded, func(pipe redis.Pipeliner) error {
-				for _, record := range records {
-					pipe.Eval(bounded, redisContractReservationScript, redisContractReservationKeys(balanceId),
-						"release", record.contractId.String(), "0", "0", redisContractReservationLease.Milliseconds())
-				}
-				return nil
-			})
+			calls := make([]server.RedisScriptCall, 0, len(records))
+			for _, record := range records {
+				calls = append(calls, server.RedisScriptCall{
+					Script: redisContractReservationRedisScript,
+					Keys:   redisContractReservationKeys(balanceId),
+					Args:   []any{"release", record.contractId.String(), "0", "0", redisContractReservationLease.Milliseconds()},
+				})
+			}
+			// a release that got NOSCRIPT did not run, and is sent once more as text
+			_, err := server.RedisPipelinedScripts(bounded, r, calls)
 			return err
 		}, server.OptRedisNoPreflight(), server.OptRedisKeepLateReplies()))
 		operation = ""
