@@ -11,18 +11,27 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// The unique-exit sweeper (model.SweepProxyExits) runs every
-// UniqueExitSettings.SweepInterval: it releases removed proxies' exits,
-// replaces failed ones (a bad verdict or a key collision at once, a lost
-// provider after the grace), retries held proxies, and sets the unique-exit
-// gauges. Each run schedules the next, like the hosted proxy reap.
+// The unique-exit sweeper is two tasks, each run scheduling the next
+// UniqueExitSettings.SweepInterval after it ends, like the hosted proxy reap:
+//   - the health pass (model.SweepProxyExits) walks the pending and active
+//     exits. It releases removed proxies' exits, replaces or holds failed
+//     ones (a bad verdict, a key collision, a lost class at once, a lost
+//     provider after the grace), and sets the unique-exit gauges. One run
+//     walks them all, in seconds;
+//   - the held lane (model.RetryHeldProxyExits) walks the held exits. It
+//     retries held auto proxies once their wait is over, each retry a
+//     replacement search, and releases removed proxies' held exits.
 //
-// A run is bounded by UniqueExitSettings.SweepMaxTime (10 minutes), and its
-// walk stops by itself at SweepWalkTime, inside that bound, so the run always
-// returns through its Post. The Post carries the walk's cursor into the next
-// run's args, and the next run resumes after the last assignment walked:
-// every live assignment is reached however long a pass takes. Until 11-15 a
-// pass that outgrew the bound was cut every run, never reached its Post, and
+// Until 2026-12-04 one task did both, and the held proxies' searches made a
+// pass 31 to 41 minutes long on Main: an exit that failed waited that long to
+// be reached (HOSTED-PROXY-UNIQUE-EXIT.md §13.3).
+//
+// A run of either is bounded by UniqueExitSettings.SweepMaxTime (10 minutes),
+// and its walk stops by itself at SweepWalkTime, inside that bound, so the
+// run always returns through its Post. The Post carries the walk's cursor into
+// the next run's args, and the next run resumes after the last assignment
+// walked: every assignment is reached however long a pass takes. Until 11-15
+// a pass that outgrew the bound was cut every run, never reached its Post, and
 // its rerun started again at the oldest assignment, so the newest were never
 // swept (CPUOPT6 C #9). A run the bound still cuts is rerun with its own args,
 // from where it started, not from the oldest.
@@ -93,6 +102,75 @@ func SweepProxyExitsPost(
 		cursor = sweepProxyExitsResult.Sweep.Next
 	}
 	scheduleSweepProxyExits(
+		clientSession,
+		tx,
+		server.NowUtc().Add(model.GetUniqueExitSettings().SweepInterval),
+		cursor,
+	)
+	return nil
+}
+
+type RetryHeldProxyExitsArgs struct {
+	// where the previous run stopped; nil starts at the oldest held exit
+	Cursor *model.ProxyExitSweepCursor `json:"cursor,omitempty"`
+}
+
+type RetryHeldProxyExitsResult struct {
+	Held *model.ProxyExitSweepResult `json:"held"`
+}
+
+func ScheduleRetryHeldProxyExits(clientSession *session.ClientSession, tx server.PgTx) {
+	scheduleRetryHeldProxyExits(
+		clientSession,
+		tx,
+		server.NowUtc().Add(model.GetUniqueExitSettings().SweepInterval),
+		nil,
+	)
+}
+
+func scheduleRetryHeldProxyExits(clientSession *session.ClientSession, tx server.PgTx, runAt time.Time, cursor *model.ProxyExitSweepCursor) {
+	task.ScheduleTaskInTx(
+		tx,
+		RetryHeldProxyExits,
+		&RetryHeldProxyExitsArgs{Cursor: cursor},
+		clientSession,
+		task.RunOnce("retry_held_proxy_exits"),
+		task.RunAt(runAt),
+		task.MaxTime(model.GetUniqueExitSettings().SweepMaxTime),
+	)
+}
+
+func RetryHeldProxyExits(
+	retryHeldProxyExits *RetryHeldProxyExitsArgs,
+	clientSession *session.ClientSession,
+) (*RetryHeldProxyExitsResult, error) {
+	held := model.RetryHeldProxyExits(clientSession.Ctx, server.NowUtc(), model.GetUniqueExitSettings(), retryHeldProxyExits.Cursor)
+	if 0 < held.ReplacedCount+held.HeldCount+held.ReleasedCount || held.Next != nil {
+		glog.Infof(
+			"[upe]held: walked=%d resumed=%t more=%t replaced=%d held=%d waiting=%d released=%d\n",
+			held.WalkedCount,
+			retryHeldProxyExits.Cursor != nil,
+			held.Next != nil,
+			held.ReplacedCount,
+			held.HeldCount,
+			held.HeldWaitingCount,
+			held.ReleasedCount,
+		)
+	}
+	return &RetryHeldProxyExitsResult{Held: held}, nil
+}
+
+func RetryHeldProxyExitsPost(
+	retryHeldProxyExits *RetryHeldProxyExitsArgs,
+	retryHeldProxyExitsResult *RetryHeldProxyExitsResult,
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+) error {
+	var cursor *model.ProxyExitSweepCursor
+	if retryHeldProxyExitsResult != nil && retryHeldProxyExitsResult.Held != nil {
+		cursor = retryHeldProxyExitsResult.Held.Next
+	}
+	scheduleRetryHeldProxyExits(
 		clientSession,
 		tx,
 		server.NowUtc().Add(model.GetUniqueExitSettings().SweepInterval),
