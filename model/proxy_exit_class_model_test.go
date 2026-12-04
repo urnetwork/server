@@ -370,8 +370,10 @@ func TestStrictUniqueExitHoldsAChangedAddressAndReopensOnItsOwn(t *testing.T) {
 		held := GetProxyExits(ctx, []server.Id{proxy})[proxy]
 		connect.AssertEqual(t, held.State, ProxyExitStateReplacing)
 		connect.AssertEqual(t, held.StateReason, ProxyExitReasonIpChanged)
-		// an hour on, with supply, a strict exit is still not moved
+		// an hour on, with supply, a strict exit is still not moved, by either
+		// lane of the sweep
 		SweepProxyExits(ctx, now.Add(62*time.Minute), settings, nil)
+		RetryHeldProxyExits(ctx, now.Add(62*time.Minute), settings, nil)
 		connect.AssertEqual(t, loadLiveProxyExitAssignment(ctx, proxy).AssignmentId, first.AssignmentId)
 		connect.AssertEqual(t, ConfirmProxyExit(ctx, proxy, first.AssignmentId, otherKey, now.Add(63*time.Minute)), ProxyExitConfirmStale)
 
