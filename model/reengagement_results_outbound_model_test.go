@@ -125,9 +125,18 @@ func TestListReengagementCohortEpisodesOutbound(t *testing.T) {
 		seed.event(lapsed, EventReengageEpisodeStarted, seed.at(-0.5), "", "", map[string]any{"stream": reengagement.StreamLapsed})
 		seed.event(lapsed, EventReengageEmailSent, seed.at(0), "", "", map[string]any{"step": "r2_reason", "flow_step": "r2", "variant": "lapsed"})
 
-		// the reader changed the answer: the last one is the saved one
-		seed.answer(mailed, reengagement.AnswerFiles, seed.at(0.1))
-		seed.answer(mailed, reengagement.AnswerAgents, seed.at(2))
+		// The requests captured timestamps in reverse save order. The report
+		// counts the last saved answer, as used by the follow-up.
+		if !StartNetworkReengagement(ctx, &NetworkReengagement{
+			NetworkId: mailed, Stream: reengagement.StreamOutbound, StartedAt: seed.at(-0.5),
+			Platform: "macos", ExperimentId: "outbound_team_test", Variant: "control", NextStep: reengagement.StepTeamFollow,
+		}, seed.at(-1), seed.at(0)) {
+			t.Fatal("open Team follow-up")
+		}
+		if !SetNetworkOutboundAnswer(ctx, mailed, reengagement.AnswerFiles, seed.at(2)) ||
+			!SetNetworkOutboundAnswer(ctx, mailed, reengagement.AnswerAgents, seed.at(0.1)) {
+			t.Fatal("save Team answers in reverse timestamp order")
+		}
 		// an answer before the episode, and one in a later episode, are not its
 		seed.answer(silent, reengagement.AnswerSecurity, seed.at(-30))
 		seed.answer(silent, reengagement.AnswerDomain, seed.at(0).Add(-time.Second))
