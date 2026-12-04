@@ -577,14 +577,20 @@ func OutboundWaveTag(campaign string, waveDay time.Time) string {
 	return "outbound_" + campaign + "_" + OutboundWaveDay(waveDay).Format("20060102")
 }
 
-// Whether a product reached a platform by now: its
-// release dates by platform, "*" standing for every platform without its
-// own. An unknown platform has it only from a "*" date.
-func OutboundReleased(released map[string]time.Time, platform string, now time.Time) bool {
-	at, ok := released[strings.ToLower(strings.TrimSpace(platform))]
+// When a product reaches a platform, and whether it has a date: its release
+// dates by platform, "*" standing for every platform without its own. An
+// unknown platform has it only from a "*" date.
+func OutboundReleaseAt(released map[string]time.Time, platform string) (at time.Time, ok bool) {
+	at, ok = released[strings.ToLower(strings.TrimSpace(platform))]
 	if !ok || platform == "" {
 		at, ok = released["*"]
 	}
+	return at, ok
+}
+
+// Whether a product reached a platform by now (OutboundReleaseAt).
+func OutboundReleased(released map[string]time.Time, platform string, now time.Time) bool {
+	at, ok := OutboundReleaseAt(released, platform)
 	return ok && !now.Before(at)
 }
 

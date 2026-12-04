@@ -138,6 +138,8 @@ func TestSetReengagementResultsGauges(t *testing.T) {
 		{reengagement.StreamLapsed, reengagementResultsSendVirtual, 4},
 		{reengagement.StreamWinback, reengagementResultsSendReal, 0},
 		{reengagement.StreamFix, reengagementResultsSendVirtual, 0},
+		{reengagement.StreamOutbound, reengagementResultsSendReal, 0},
+		{reengagement.StreamOutbound, reengagementResultsSendVirtual, 0},
 		{reengagement.ResultsUnknown, reengagementResultsSendReal, 1},
 	} {
 		if got := testutil.ToFloat64(reengagementResultsEpisodes.WithLabelValues(c.stream, c.send)); got != c.want {

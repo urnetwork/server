@@ -38,7 +38,7 @@ func TestComputeEpisodeOutcomesDecisionMetrics(t *testing.T) {
 		// a store trial's extra window is a PaidStart but no paid period
 		{name: "a placeholder window only", paid: []time.Time{d(2)}, now: matured},
 	} {
-		got := ComputeEpisodeOutcomes(EpisodeFacts{FirstStepAt: step, ConnectDays: c.connect, PaidStarts: c.paid, PaidPeriodStarts: c.paidPeriods}, c.now)
+		got := ComputeEpisodeOutcomes(EpisodeFacts{FirstStepAt: step, ConnectDays: c.connect, PaidStarts: c.paid, PaidPeriodStarts: c.paidPeriods}, DefaultResultsSettings(), c.now)
 		if got.Reactivation14d != c.react14 || got.TrialToPaid35d != c.trialToPaid {
 			t.Errorf("%s: reactivation_14d %t trial_to_paid_35d %t, want %t %t", c.name, got.Reactivation14d, got.TrialToPaid35d, c.react14, c.trialToPaid)
 		}

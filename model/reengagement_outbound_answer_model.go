@@ -110,13 +110,21 @@ func SetNetworkOutboundAnswer(ctx context.Context, networkId server.Id, answer s
 		if episode.answer == answer {
 			return
 		}
-		server.RaisePgResult(tx.Exec(
+		// Request timestamps can arrive out of order. Keep the saved answer
+		// and its rollup event in row-lock order at PostgreSQL's precision.
+		var savedAt time.Time
+		server.Raise(tx.QueryRow(
 			ctx,
-			`UPDATE network_reengagement SET reason = $2, reason_at = $3 WHERE network_id = $1`,
+			`
+				UPDATE network_reengagement
+				SET reason = $2, reason_at = GREATEST($3::timestamp, reason_at + INTERVAL '1 microsecond')
+				WHERE network_id = $1
+				RETURNING reason_at
+			`,
 			networkId,
 			answer,
 			now,
-		))
+		).Scan(&savedAt))
 		props := map[string]any{
 			"answer":    answer,
 			"follow_up": reengagement.OutboundFollowUp(answer),
@@ -125,7 +133,7 @@ func SetNetworkOutboundAnswer(ctx context.Context, networkId server.Id, answer s
 		if episode.answer != "" {
 			props["changed"] = true
 		}
-		server.Raise(AddOnboardingEventInTx(tx, ctx, episode.event(EventReengageOutboundAnswerSaved, props, now)))
+		server.Raise(AddOnboardingEventInTx(tx, ctx, episode.event(EventReengageOutboundAnswerSaved, props, savedAt)))
 	}, server.TxReadCommitted)
 	return
 }

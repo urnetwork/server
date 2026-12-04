@@ -12020,6 +12020,14 @@ var migrations = append([]any{
 	// or rewritten, and the running release never reads it. Apply before
 	// deploying the api that writes it at network create.
 	networkAcquisitionMigration,
+
+	// The outbound campaigns' measures on the re-engagement results
+	// (reengagement_results_schema.go; QD-1482, QD-1493): thirteen integer
+	// columns with constant defaults under a two-second lock bound, so no
+	// table rewrite, and the running release never names them. Apply before
+	// deploying the api and taskworker that read and write them; the next
+	// nightly rollup fills them for its whole window.
+	newSqlMigration(reengagementResultsOutboundSql),
 }, sidecarPendingMigrations()...)
 
 // The deleted_network backfill (the migration above): every network an App
