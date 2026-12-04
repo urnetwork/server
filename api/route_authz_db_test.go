@@ -323,6 +323,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/auth-key-revoke":           {path: "/network/auth-key-revoke", body: map[string]any{"auth_key_id": server.NewId()}},
 		"POST /oauth/authorize":                   {path: "/oauth/authorize", body: oauthRequest},
 		"POST /oauth/consent":                     {path: "/oauth/consent", body: oauthRequest},
+		"GET /oauth/charge-grants":                {path: "/oauth/charge-grants"},
+		"POST /oauth/charge-grant-revoke":         {path: "/oauth/charge-grant-revoke", body: map[string]any{"grant_id": server.NewId()}},
 		"POST /auth/network-refresh":              {path: "/auth/network-refresh"},
 		// the consent page's read and answer of a device authorization (§7.8), as POST /oauth/consent and /oauth/authorize
 		"POST /oauth/device_consent": {path: "/oauth/device_consent", body: map[string]any{"user_code": "ATTACKER"}},
