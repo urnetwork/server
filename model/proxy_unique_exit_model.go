@@ -191,11 +191,26 @@ type UniqueExitSettings struct {
 	// this often
 	ConfirmInterval        time.Duration
 	AssignmentPollInterval time.Duration
-	// a strict proxy's device re-confirms its exit this often instead, and
-	// at every poll while its gate is closed: an address that changes is
-	// carried at most this long before the device closes its gate. Its
-	// cost is one echo through the tunnel per interval per strict proxy.
+	// a strict proxy's device re-confirms its exit this often instead while
+	// the proxy is in use (StrictInUseWindow), and at every poll while its
+	// gate is closed. The default is the poll interval, so every poll of a
+	// proxy in use confirms: a changed address carries traffic at most one
+	// poll (AssignmentPollInterval and its jitter, under 19 s) plus the
+	// confirm itself. Its cost is one echo through the tunnel and one row
+	// write per confirm, about 10 kB of the network's data. Non-positive
+	// confirms at every poll.
 	StrictConfirmInterval time.Duration
+	// a strict proxy that is not in use is confirmed this often: it sends
+	// nothing, and its first traffic makes the next poll confirm. Its device
+	// is held up to 45 minutes past its last traffic, and at the short
+	// interval that quiet time would cost four times as much. Non-positive
+	// confirms at every poll.
+	StrictQuietConfirmInterval time.Duration
+	// a strict proxy is in use for this long after its last user activity,
+	// and always until the first confirm after it. Long enough that a
+	// session with a pause between requests is checked through its pauses.
+	// Non-positive keeps only the confirm after the activity.
+	StrictInUseWindow time.Duration
 	// the most locations one proxy's exit_location_ids may name
 	MaxExitLocationIds int
 	// consecutive failed confirms before the device reports its exit
@@ -243,7 +258,9 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 		CandidateDraws:                       3,
 		ConfirmInterval:                      30 * time.Minute,
 		AssignmentPollInterval:               15 * time.Second,
-		StrictConfirmInterval:                time.Minute,
+		StrictConfirmInterval:                15 * time.Second,
+		StrictQuietConfirmInterval:           time.Minute,
+		StrictInUseWindow:                    10 * time.Minute,
 		MaxExitLocationIds:                   64,
 		UnreachableConfirmFailures:           3,
 		ThroughputShare:                      0.5,
@@ -1435,7 +1452,8 @@ const (
 //
 // A strict proxy (HOSTED-PROXY-RESIDENTIAL-LOCK.md) never takes a new key: a
 // new address marks the exit failing ip_changed, which the sweeper holds,
-// and a held strict exit whose pinned address answers again is reactivated.
+// and a held strict exit whose pinned address answers again is reactivated,
+// unless the sweeper would hold it again (strictProxyExitFailure).
 // A residential-locked proxy in another mode cannot take one either, since
 // only a probed address was classified: the new address marks the exit
 // failing exit_class, which the sweeper replaces (auto) or holds (manual).
@@ -1447,7 +1465,11 @@ func ConfirmProxyExit(
 	now time.Time,
 ) (outcome string) {
 	outcome = ProxyExitConfirmStale
+	// the held strict exit whose pinned address answered, and its lock
+	var held *proxyExitAssignment
+	var heldExitClass string
 	server.Tx(ctx, func(tx server.PgTx) {
+		held, heldExitClass = nil, ""
 		assignment := loadLiveProxyExitAssignmentInTx(ctx, tx, proxyClientId)
 		if assignment == nil || assignment.AssignmentId != assignmentId {
 			outcome = ProxyExitConfirmStale
@@ -1455,11 +1477,8 @@ func ConfirmProxyExit(
 		}
 		replaceMode, exitClass := loadProxyUniqueExitModeInTx(ctx, tx, proxyClientId)
 		if assignment.State == proxyExitAssignmentReplacing {
-			if replaceMode == UniqueExitReplaceStrict &&
-				bytes.Equal(assignment.EgressKey, observedKey) &&
-				reactivateStrictProxyExitInTx(ctx, tx, assignment, exitClass, now) {
-				outcome = ProxyExitConfirmMatch
-				return
+			if replaceMode == UniqueExitReplaceStrict && bytes.Equal(assignment.EgressKey, observedKey) {
+				held, heldExitClass = assignment, exitClass
 			}
 			outcome = ProxyExitConfirmStale
 			return
@@ -1561,6 +1580,9 @@ func ConfirmProxyExit(
 		))
 		outcome = ProxyExitConfirmChangedUnique
 	})
+	if held != nil && reactivateStrictProxyExit(ctx, held, heldExitClass, now) {
+		outcome = ProxyExitConfirmMatch
+	}
 	proxyUniqueExitConfirms.WithLabelValues(outcome).Inc()
 	return
 }
@@ -1585,12 +1607,84 @@ func loadProxyUniqueExitModeInTx(ctx context.Context, tx server.PgTx, proxyClien
 	return
 }
 
-// reactivateStrictProxyExitInTx returns a held strict exit to active when its
-// own pinned address answered again: the key must still be free in the
-// network, the provider under its pin cap, and, for a residential-locked
-// proxy, the provider still residential. The writers' locks are tried, never
-// waited for; a busy one leaves the exit held for the next confirm.
-func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignment *proxyExitAssignment, exitClass string, now time.Time) bool {
+// strictProxyExitFailure is the failure the sweeper would hold a strict exit
+// for now, by what it reads about the exit's provider: a bad verdict, an exit
+// that is no longer residential (for a locked proxy), or a provider that is
+// offline. Empty is none.
+//
+// A confirm that just saw the pinned address answers the sweeper's two other
+// reasons itself, through the proxy's own tunnel: that the address is the
+// pinned one (ip_changed), and that the device reaches the exit
+// (unreachable).
+//
+// The reads are the sweeper's own, so the two agree: an exit this passes is not
+// held again at the next pass. A read that fails is an error, and says nothing
+// about the exit: the sweeper decides nothing on it, and a held exit stays
+// held.
+func strictProxyExitFailure(ctx context.Context, providerClientId server.Id, exitClass string, now time.Time) (reason string, returnErr error) {
+	providerIds := []server.Id{providerClientId}
+	excluded, err := uniqueExitProviderExcluded(ctx, providerIds)
+	if err != nil {
+		return "", err
+	}
+	if excluded[providerClientId] {
+		return ProxyExitReasonVerdict, nil
+	}
+	if exitClass != "" {
+		residential, err := ResidentialExitClientIds(ctx, providerIds, now)
+		if err != nil {
+			return "", err
+		}
+		if !residential[providerClientId] {
+			return ProxyExitReasonExitClass, nil
+		}
+	}
+	offline, err := uniqueExitProviderOffline(ctx, providerIds, now)
+	if err != nil {
+		return "", err
+	}
+	if offline[providerClientId] {
+		return ProxyExitReasonOffline, nil
+	}
+	return "", nil
+}
+
+// reactivateStrictProxyExit returns a held strict exit to active when its own
+// pinned address answered again, and reports whether it did. The sweeper must
+// have no reason to hold it (strictProxyExitFailure), its key must still be
+// free in the network, and its provider under its pin cap. What it is held for
+// is read first, without a connection or the assignment's row held. A hold
+// that changed meanwhile is not reopened on what was read: the next confirm
+// reads again.
+func reactivateStrictProxyExit(ctx context.Context, held *proxyExitAssignment, exitClass string, now time.Time) (reactivated bool) {
+	reason, err := strictProxyExitFailure(ctx, held.ProviderClientId, exitClass, now)
+	if err != nil {
+		glog.Infof("[upe]held exit of proxy %s: %s\n", held.ProxyClientId, err)
+		return false
+	}
+	if reason != "" {
+		return false
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		reactivated = false
+		live := loadLiveProxyExitAssignmentInTx(ctx, tx, held.ProxyClientId)
+		if live == nil ||
+			live.AssignmentId != held.AssignmentId ||
+			live.State != held.State ||
+			live.FailingReason != held.FailingReason {
+			// moved, reopened or held for another reason since
+			return
+		}
+		reactivated = reactivateStrictProxyExitInTx(ctx, tx, live, now)
+	})
+	return
+}
+
+// reactivateStrictProxyExitInTx returns a held strict exit to active: its key
+// must still be free in the network and the provider under its pin cap. The
+// writers' locks are tried, never waited for; a busy one leaves the exit held
+// for the next confirm.
+func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignment *proxyExitAssignment, now time.Time) bool {
 	settings := GetUniqueExitSettings()
 	if !tryLockUniqueExitProviderInTx(ctx, tx, assignment.ProviderClientId) ||
 		!tryLockUniqueExitKeyInTx(ctx, tx, assignment.NetworkId, assignment.EgressKey) {
@@ -1626,12 +1720,6 @@ func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignme
 	).Scan(&taken, &pins))
 	if taken || settings.PinsPerProvider <= pins {
 		return false
-	}
-	if exitClass != "" {
-		admitted, err := ResidentialExitClientIds(ctx, []server.Id{assignment.ProviderClientId}, now)
-		if err != nil || !admitted[assignment.ProviderClientId] {
-			return false
-		}
 	}
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,

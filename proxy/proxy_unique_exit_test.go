@@ -180,6 +180,8 @@ type testUniqueExitDevice struct {
 	locations []*sdk.ConnectLocation
 	echoIp    netip.Addr
 	echoErr   error
+	// called during each echo
+	echoHook func()
 }
 
 func newTestUniqueExitDevice(initialProvider *server.Id, exit *model.ProxyExitForDevice) *testUniqueExitDevice {
@@ -196,6 +198,9 @@ func newTestUniqueExitDevice(initialProvider *server.Id, exit *model.ProxyExitFo
 			device.locations = append(device.locations, location)
 		},
 		echo: func(ctx context.Context) (netip.Addr, error) {
+			if device.echoHook != nil {
+				device.echoHook()
+			}
 			return device.echoIp, device.echoErr
 		},
 		share:             newUniqueExitShare(device.clock.Now),
