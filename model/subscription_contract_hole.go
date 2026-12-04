@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/server"
 )
 
@@ -111,7 +110,8 @@ func ReadContractHoleLease(ctx context.Context, sourceClientId, destinationClien
 	var values []any
 	err := server.RedisWithDeadline(ctx, func(client server.RedisClient) error {
 		var err error
-		values, err = readContractHoleLeaseWithClient(ctx, client, contractHoleKeys(sourceClientId, destinationClientId))
+		values, err = client.Eval(ctx, contractHoleReadScript,
+			contractHoleKeys(sourceClientId, destinationClientId)[:2], contractHoleMemberLimit, contractHoleMaximumTtl.Milliseconds()).Slice()
 		return err
 	})
 	if err != nil {
@@ -134,113 +134,6 @@ func ReadContractHoleLease(ctx context.Context, sourceClientId, destinationClien
 		contractHoleCounter.WithLabelValues("read_missing").Inc()
 	}
 	return status, validUntil, err
-}
-
-// The reply of contractHoleReadScript, or server.RedisNil for its false, with
-// keys from contractHoleKeys.
-//
-// The read is one MULTI of plain reads, judged here as the script judges them
-// (CPUOPT10 data 5). The script also deletes the members whose deadline has
-// passed, and the count with them. When the MULTI sees such a member, the read
-// runs the script instead, so every state gets the same writes and the same
-// reply as from the script alone. Otherwise the script would have written
-// nothing, and its reply is the one built here. TIME in the MULTI is the
-// script's clock: the node of the keys, at the moment of the reads.
-func readContractHoleLeaseWithClient(ctx context.Context, client server.RedisClient, keys []string) ([]any, error) {
-	countKey, membersKey := keys[0], keys[1]
-	var countCmd *redis.StringCmd
-	var countTtlCmd, membersTtlCmd *redis.Cmd
-	var membersCountCmd *redis.IntCmd
-	var firstCmd, lastCmd *redis.ZSliceCmd
-	var timeCmd *redis.TimeCmd
-	client.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		countCmd = pipe.Get(ctx, countKey)
-		countTtlCmd = pipe.Do(ctx, "pttl", countKey)
-		membersTtlCmd = pipe.Do(ctx, "pttl", membersKey)
-		membersCountCmd = pipe.ZCard(ctx, membersKey)
-		firstCmd = pipe.ZRangeWithScores(ctx, membersKey, 0, 0)
-		lastCmd = pipe.ZRangeWithScores(ctx, membersKey, -1, -1)
-		timeCmd = pipe.Time(ctx)
-		return nil
-	})
-
-	value, err := countCmd.Result()
-	if err != nil {
-		// missing is server.RedisNil, as the script's false
-		return nil, err
-	}
-	ttl, err := countTtlCmd.Int64()
-	if err != nil {
-		return nil, err
-	}
-	if ttl == -1 || ttl > contractHoleMaximumTtl.Milliseconds() {
-		return nil, errors.New("invalid contract hole expiry")
-	}
-	if ttl <= 0 {
-		return nil, server.RedisNil
-	}
-	if !contractHoleCountText(value) {
-		return nil, errors.New("invalid contract hole count")
-	}
-	count, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || count > contractHoleMemberLimit {
-		return nil, errors.New("invalid contract hole count")
-	}
-	if count == 0 {
-		return []any{int64(0), ttl, "0"}, nil
-	}
-	membersTtl, err := membersTtlCmd.Int64()
-	if err != nil {
-		return nil, err
-	}
-	if membersTtl <= 0 || membersTtl > contractHoleMaximumTtl.Milliseconds() {
-		return nil, errors.New("invalid contract hole member expiry")
-	}
-	membersCount, err := membersCountCmd.Result()
-	if err != nil {
-		return nil, err
-	}
-	if membersCount != count {
-		return nil, errors.New("invalid contract hole membership")
-	}
-	ttl = min(ttl, membersTtl)
-	now, err := timeCmd.Result()
-	if err != nil {
-		return nil, err
-	}
-	first, err := firstCmd.Result()
-	if err != nil {
-		return nil, err
-	}
-	last, err := lastCmd.Result()
-	if err != nil {
-		return nil, err
-	}
-	if len(first) != 1 || len(last) != 1 {
-		return nil, errors.New("invalid contract hole membership")
-	}
-	if first[0].Score <= float64(now.UnixMilli()) {
-		// the script deletes expired members, and maybe the pair
-		return client.Eval(ctx, contractHoleReadScript, keys[:2], contractHoleMemberLimit, contractHoleMaximumTtl.Milliseconds()).Slice()
-	}
-	// the score as text, which parses to the same float as the script's text
-	return []any{count, ttl, strconv.FormatFloat(last[0].Score, 'g', -1, 64)}, nil
-}
-
-// Whether value is a count as the script's pattern `^[1-9]%d*$` or "0" accepts.
-func contractHoleCountText(value string) bool {
-	if value == "0" {
-		return true
-	}
-	if len(value) == 0 || value[0] < '1' || '9' < value[0] {
-		return false
-	}
-	for i := 1; i < len(value); i += 1 {
-		if value[i] < '0' || '9' < value[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // Redis and local time both bound a lease. An elapsed transport budget produces
