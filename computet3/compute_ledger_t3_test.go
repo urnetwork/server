@@ -262,7 +262,8 @@ func TestComputeSettleDeliveredTwiceChargesOnce(t *testing.T) {
 	})
 }
 
-// A TEE call is held at its worst case, so a usage priced past its hold is charged the hold, the rest absorbed.
+// A TEE call is held at its worst case, its model's own, so a usage priced past its hold is no charge its network owes:
+// it is charged the hold, its cost kept for the provider's reconciliation, and nothing is absorbed (QD-1678).
 func TestComputeSettleNeverChargesPastTheHold(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -270,8 +271,8 @@ func TestComputeSettleNeverChargesPastTheHold(t *testing.T) {
 		ledger.rebuild(1, computeT3Usd(10), computeT3Usd(5), 0, model.ComputeAccountStateActive)
 		answer := ledger.admit(computeT3Usd(1))
 		settled := ledger.settleCall(answer.OpKey, computeT3Usd(1.25))
-		if settled.Outcome.AmountNanoUsd != computeT3Usd(1) || settled.Outcome.AbsorbedNanoUsd != computeT3Usd(0.25) {
-			t.Errorf("a usage past the hold charged %d, absorbed %d", settled.Outcome.AmountNanoUsd, settled.Outcome.AbsorbedNanoUsd)
+		if settled.Outcome.AmountNanoUsd != computeT3Usd(1) || settled.Outcome.AbsorbedNanoUsd != 0 || settled.Outcome.CostNanoUsd != computeT3Usd(1.25)*5/6 {
+			t.Errorf("a usage past the hold charged %d, absorbed %d, cost %d", settled.Outcome.AmountNanoUsd, settled.Outcome.AbsorbedNanoUsd, settled.Outcome.CostNanoUsd)
 		}
 		if projection := ledger.read(); projection.UnsettledNanoUsd != computeT3Usd(1) {
 			t.Errorf("unsettled %d", projection.UnsettledNanoUsd)

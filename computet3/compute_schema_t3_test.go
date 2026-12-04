@@ -25,11 +25,12 @@ var computeT3LedgerIndexes = []string{
 }
 
 // The steps that add a column to a table an earlier step made, each with its table and column (BAL-M12-12's state_time,
-// BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd).
+// BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd, QD-1713's overrun_nano_usd).
 var computeT3LedgerColumns = map[string][2]string{
 	"compute_account_state_time":   {"compute_account", "state_time"},
 	"compute_auto_renew_store_ref": {"compute_auto_renew", "store_ref"},
 	"compute_op_costliest":         {"compute_op", "costliest_nano_usd"},
+	"compute_charge_overrun":       {"compute_charge", "overrun_nano_usd"},
 }
 
 // Every table, index and partition is made; a second lot with one (market, market_ref) is refused; the day and total
@@ -184,6 +185,10 @@ func TestComputeLedgerMigrationsApply(t *testing.T) {
 		}
 		if t3.queryInt(fmt.Sprintf(`SELECT count(*) FROM %s WHERE charge_id = $1`, model.ComputeChargePartitionName(partitionDay)), chargeId) != 1 {
 			t.Error("the charge is not in its UTC day's partition")
+		}
+		// a charge written with no overrun has none (QD-1713)
+		if overrun := t3.queryInt(`SELECT overrun_nano_usd FROM compute_charge WHERE charge_id = $1`, chargeId); overrun != 0 {
+			t.Errorf("a charge written with no overrun reads %d", overrun)
 		}
 		if err := insertCharge(chargeId, start); !computeT3SqlState(err, "23505") {
 			t.Errorf("a second charge with one (start_time, charge_id): %v", err)
