@@ -119,9 +119,10 @@ func TestUpdateClientScoresWritesTypedPagesOnlyWithTypedScorePages(t *testing.T)
 			pop()
 			encoded := testutil.ToFloat64(clientScorePagePiecesEncoded) - encodedCounter
 			copied := testutil.ToFloat64(clientScorePagePiecesCopied) - copiedCounter
-			// a qualifying score sits in its family and native facets of a
-			// visit that does not force the minimum
-			if c.typed && (encoded == 0 || copied <= encoded) {
+			// a qualifying score sits in two pages of a visit that does not
+			// force the minimum, its family and its native facet: it is
+			// encoded once, for the first, and copied once, into the second
+			if c.typed && (encoded == 0 || copied != encoded) {
 				t.Fatalf("typed: %.0f pieces encoded and %.0f copied", encoded, copied)
 			}
 			if !c.typed && (encoded != 0 || copied != 0) {
