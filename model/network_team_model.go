@@ -90,6 +90,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	goaway "github.com/TwiN/go-away"
@@ -683,8 +684,10 @@ func (self *networkTeams) nameTakenInTx(ctx context.Context, tx server.PgTx, nam
 // OAuth clients, SCIM changes and webhooks. Each domain's custom hosts and ACME
 // account go before its row (QD-1621; removeDeletedNetworkDomainRowsInTx), so
 // the custom-host map's version moves in the deletion's commit. Its owner of
-// record goes as every network's admin user does. A no-op while the binary
-// does not link MG6.
+// record goes as every network's admin user does, and a member the deletion
+// leaves with no network to sign in to, the first Owner of a network converted
+// into this team, is given a new one (network_member_leave_model.go; QD-1722). A
+// no-op while the binary does not link MG6.
 func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	if !server.SidecarMg6Linked() {
 		return
@@ -699,9 +702,28 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 		networkId,
 	))
 	removeDeletedNetworkDomainRowsInTx(ctx, tx, networkId)
+	memberUserIds := []server.Id{}
+	result, err := tx.Query(
+		ctx,
+		`DELETE FROM network_member WHERE network_id = $1 RETURNING user_id`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var userId server.Id
+			server.Raise(result.Scan(&userId))
+			memberUserIds = append(memberUserIds, userId)
+		}
+	})
+	// in one order, so two deletions lock two members' users in one order
+	slices.SortFunc(memberUserIds, func(a server.Id, b server.Id) int {
+		return a.Cmp(b)
+	})
+	for _, userId := range memberUserIds {
+		keepNetworkOfLeftUserInTx(ctx, tx, userId, server.NowUtc())
+	}
 	for _, table := range []string{
 		"network_idp",
-		"network_member",
 		"network_invite",
 		"network_domain",
 		"network_oauth_client",

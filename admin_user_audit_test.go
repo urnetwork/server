@@ -157,6 +157,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"NetworkOfOwnSignInSql":   {count: 1, class: adminUserIdNetwork, why: "the network a sign-in lands in, for the password, code, SSO, wallet and seed phrase sign-ins and the account read: the user's own personal network, else the team it converted in place, by the membership whose member_id is the user's id (owner decision 854), whose credential the state check takes as that membership"},
 		"ResolveNetworkSignIn":    {count: 1, class: adminUserIdMember, why: "a personal network's owner, else a team's live membership, a converted network's first Owner's among them"},
 	},
+	"model/network_member_leave_model.go": {
+		"networkMemberLeave.keepInTx": {count: 1, class: adminUserIdOwner, why: "the owner of the new personal network a person left with none is given (QD-1722): the person, never an owner of record"},
+	},
 	"model/network_model.go": {
 		"<decl>":                           {count: 1, class: adminUserIdOwner, why: "Network's field"},
 		"GetNetwork":                       {count: 2, class: adminUserIdOwner, why: "the network's row"},

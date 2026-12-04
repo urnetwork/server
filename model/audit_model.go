@@ -1095,9 +1095,15 @@ func AddAuditExtenderEvent(ctx context.Context, event *AuditExtenderEvent) {
 
 func AddAuditNetworkEvent(ctx context.Context, event *AuditNetworkEvent) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		_, err := tx.Exec(
-			ctx,
-			`
+		addAuditNetworkEventInTx(ctx, tx, event)
+	})
+}
+
+// AddAuditNetworkEvent in the caller's transaction.
+func addAuditNetworkEventInTx(ctx context.Context, tx server.PgTx, event *AuditNetworkEvent) {
+	_, err := tx.Exec(
+		ctx,
+		`
 			INSERT INTO audit_network_event
 			(
 				event_id,
@@ -1107,15 +1113,14 @@ func AddAuditNetworkEvent(ctx context.Context, event *AuditNetworkEvent) {
 				event_details
 			)
 			VALUES ($1, $2, $3, $4, $5)
-			`,
-			event.EventId,
-			event.EventTime,
-			event.NetworkId,
-			event.EventType,
-			event.EventDetails,
-		)
-		server.Raise(err)
-	})
+		`,
+		event.EventId,
+		event.EventTime,
+		event.NetworkId,
+		event.EventType,
+		event.EventDetails,
+	)
+	server.Raise(err)
 }
 
 func AddAuditDeviceEvent(ctx context.Context, event *AuditDeviceEvent) {
