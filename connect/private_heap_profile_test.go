@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	clientconnect "github.com/urnetwork/connect"
+	"github.com/urnetwork/server/internal/privateheapprofile"
 )
 
 func TestPrivateHeapCompanionLifecycle(t *testing.T) {
@@ -79,31 +80,80 @@ func TestPrivateHeapCompanionPayloadConservation(t *testing.T) {
 	}
 }
 
+// The companion reports every message pool class connect defines, in connect's
+// order, and charges a shared root to its class once, until the last owner
+// returns it. Connect's own list is the expected layout, so a class connect
+// adds cannot leave the companion incomplete again.
 func TestPrivateHeapCompanionPoolRootConservation(t *testing.T) {
+	classes := clientconnect.GetMessagePoolClassStats()
 	before := privateHeapProfileCompanion(nil, nil)
-	if !before.PoolClassesComplete {
-		t.Fatal("fixed class context unavailable")
+	if !before.PoolClassesComplete || len(before.PoolClasses) != len(classes) {
+		t.Fatalf("pool class context unavailable: complete=%t classes=%d, connect defines %d", before.PoolClassesComplete, len(before.PoolClasses), len(classes))
 	}
-	for i, size := range [...]int{256, 2048, 4096, 8192} {
-		if before.PoolClasses[i].Size != size {
-			t.Fatal("pool class layout")
+	for i, class := range classes {
+		if before.PoolClasses[i].Size != class.Size {
+			t.Fatalf("pool class layout: class %d is %d, connect defines %d", i, before.PoolClasses[i].Size, class.Size)
 		}
 	}
-	message := clientconnect.MessagePoolGet(100)
-	shared := clientconnect.MessagePoolShareReadOnly(message)
-	during := privateHeapProfileCompanion(nil, nil)
-	if during.PoolClasses[0].Taken != before.PoolClasses[0].Taken+1 || during.PoolClasses[0].Returned != before.PoolClasses[0].Returned {
-		t.Fatal("shared pool root charged more than once")
+	for i, class := range classes {
+		message := clientconnect.MessagePoolGet(class.Size)
+		if clientconnect.MessagePoolRootByteCount(message) != clientconnect.ByteCount(class.Size) {
+			t.Fatalf("a %d-byte message did not take its own class", class.Size)
+		}
+		shared := clientconnect.MessagePoolShareReadOnly(message)
+		during := privateHeapProfileCompanion(nil, nil)
+		if during.PoolClasses[i].Taken != before.PoolClasses[i].Taken+1 || during.PoolClasses[i].Returned != before.PoolClasses[i].Returned {
+			t.Fatalf("class %d: shared pool root charged more than once", class.Size)
+		}
+		clientconnect.MessagePoolReturn(message)
+		partial := privateHeapProfileCompanion(nil, nil)
+		if partial.PoolClasses[i].Returned != before.PoolClasses[i].Returned {
+			t.Fatalf("class %d: root returned while shared owner still holds it", class.Size)
+		}
+		clientconnect.MessagePoolReturn(shared)
+		after := privateHeapProfileCompanion(nil, nil)
+		if after.PoolClasses[i].Returned != before.PoolClasses[i].Returned+1 {
+			t.Fatalf("class %d: final pool root return missing", class.Size)
+		}
+		before = after
 	}
-	clientconnect.MessagePoolReturn(message)
-	partial := privateHeapProfileCompanion(nil, nil)
-	if partial.PoolClasses[0].Returned != before.PoolClasses[0].Returned {
-		t.Fatal("root returned while shared owner still holds it")
+}
+
+// The companion takes connect's class list as it comes: a class connect adds
+// later is reported with the others, and only a missing, unsized or misordered
+// class makes the sample incomplete, with no class values.
+func TestPrivateHeapPoolClassesFollowConnectsList(t *testing.T) {
+	stats := func(sizes ...int) []*clientconnect.MessagePoolClassStats {
+		classes := make([]*clientconnect.MessagePoolClassStats, len(sizes))
+		for i, size := range sizes {
+			classes[i] = &clientconnect.MessagePoolClassStats{
+				Size: size, Capacity: i + 1, Retained: i,
+				Taken: uint64(10 * (i + 1)), Returned: uint64(9 * (i + 1)), Created: uint64(i + 2),
+			}
+		}
+		return classes
 	}
-	clientconnect.MessagePoolReturn(shared)
-	after := privateHeapProfileCompanion(nil, nil)
-	if after.PoolClasses[0].Returned != before.PoolClasses[0].Returned+1 {
-		t.Fatal("final pool root return missing")
+	// a sixth class, after the five connect defines today
+	added := stats(256, 2048, 4096, 8192, 12288, 16384)
+	poolClasses, complete := privateHeapPoolClasses(added)
+	if !complete || len(poolClasses) != len(added) {
+		t.Fatalf("an added class: complete=%t classes=%d, want %d", complete, len(poolClasses), len(added))
+	}
+	for i, class := range added {
+		want := privateheapprofile.PoolClass{
+			Size: class.Size, Capacity: class.Capacity, Retained: class.Retained,
+			Taken: class.Taken, Returned: class.Returned, Created: class.Created,
+		}
+		if poolClasses[i] != want {
+			t.Fatalf("class %d: %+v, want %+v", i, poolClasses[i], want)
+		}
+	}
+	missing := stats(256, 2048, 4096)
+	missing[1] = nil
+	for _, classes := range [][]*clientconnect.MessagePoolClassStats{nil, missing, stats(256, 4096, 2048), stats(256, 256), stats(0, 256)} {
+		if poolClasses, complete := privateHeapPoolClasses(classes); complete || poolClasses != nil {
+			t.Fatalf("an incomplete class list was reported: %+v", poolClasses)
+		}
 	}
 }
 
