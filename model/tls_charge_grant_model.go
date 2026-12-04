@@ -532,22 +532,34 @@ func RemarkRevokedTlsChargeGrants(ctx context.Context, now time.Time) (remarkedC
 
 // RemarkRevokedTlsChargeGrants under settings.
 func RemarkRevokedTlsChargeGrantsWithSettings(ctx context.Context, now time.Time, settings *TlsChargeGrantSettings) (remarkedCount int64, more bool) {
+	remarkedCount, _, more = remarkRevokedTlsChargeGrantsFrom(ctx, now, nil, settings)
+	return
+}
+
+// The last revocation whose entire page was handled. A fresh scan has no cursor.
+type TlsChargeRevocationCursor struct {
+	ExpireTime time.Time `json:"expire_time"`
+	GrantId    server.Id `json:"grant_id"`
+}
+
+// Resumes a bounded pass, returning nil when it reaches the end. A Redis failure retries its page from the last
+// successful cursor because an interrupted pipeline may have written only some of the marks.
+func remarkRevokedTlsChargeGrantsFrom(ctx context.Context, now time.Time, cursor *TlsChargeRevocationCursor, settings *TlsChargeGrantSettings) (remarkedCount int64, next *TlsChargeRevocationCursor, more bool) {
 	if !server.SidecarMg5Linked() {
-		return 0, false
+		return 0, nil, false
 	}
 	now = now.UTC()
 	deadline := time.Now().Add(settings.RemarkRunBudget)
-	// the page's cursor: the last row's expiry and id
-	afterExpireTime := now
-	afterGrantId := server.Id{}
+	next = cursor
 	for {
-		type revokedGrant struct {
-			grantId    server.Id
-			expireTime time.Time
+		afterExpireTime := now
+		afterGrantId := server.Id{}
+		if next != nil {
+			afterExpireTime, afterGrantId = next.ExpireTime.UTC(), next.GrantId
 		}
-		page := []*revokedGrant{}
+		page := []*TlsChargeRevocationCursor{}
 		server.Db(ctx, func(conn server.PgConn) {
-			page = []*revokedGrant{}
+			page = []*TlsChargeRevocationCursor{}
 			result, err := conn.Query(
 				ctx,
 				`
@@ -567,14 +579,14 @@ func RemarkRevokedTlsChargeGrantsWithSettings(ctx context.Context, now time.Time
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
-					grant := &revokedGrant{}
-					server.Raise(result.Scan(&grant.grantId, &grant.expireTime))
+					grant := &TlsChargeRevocationCursor{}
+					server.Raise(result.Scan(&grant.GrantId, &grant.ExpireTime))
 					page = append(page, grant)
 				}
 			})
 		})
 		if len(page) == 0 {
-			return remarkedCount, false
+			return remarkedCount, nil, false
 		}
 		var pageCount int64
 		var markErr error
@@ -585,14 +597,14 @@ func RemarkRevokedTlsChargeGrantsWithSettings(ctx context.Context, now time.Time
 				_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 					currentTime := server.NowUtc()
 					for _, grant := range page {
-						if !currentTime.Before(grant.expireTime) {
+						if !currentTime.Before(grant.ExpireTime) {
 							continue
 						}
 						set = append(set, pipe.SetArgs(
 							ctx,
-							sidecar.TlsChargeRevokedKey(sidecar.Id(grant.grantId)),
+							sidecar.TlsChargeRevokedKey(sidecar.Id(grant.GrantId)),
 							tlsChargeRevokedMarkValue,
-							redis.SetArgs{Mode: "NX", ExpireAt: tlsChargeRevokedMarkExpiry(grant.expireTime)},
+							redis.SetArgs{Mode: "NX", ExpireAt: tlsChargeRevokedMarkExpiry(grant.ExpireTime)},
 						))
 					}
 					return nil
@@ -612,16 +624,15 @@ func RemarkRevokedTlsChargeGrantsWithSettings(ctx context.Context, now time.Time
 			markErr = err
 		})
 		if markErr != nil {
-			return remarkedCount, true
+			return remarkedCount, next, true
 		}
 		remarkedCount += pageCount
 		if len(page) < settings.RemarkBatchSize {
-			return remarkedCount, false
+			return remarkedCount, nil, false
 		}
-		last := page[len(page)-1]
-		afterExpireTime, afterGrantId = last.expireTime.UTC(), last.grantId
+		next = page[len(page)-1]
 		if !time.Now().Before(deadline) || ctx.Err() != nil {
-			return remarkedCount, true
+			return remarkedCount, next, true
 		}
 	}
 }
@@ -679,11 +690,27 @@ func RemoveExpiredTlsChargeGrantsWithSettings(ctx context.Context, now time.Time
 // The rest of tls-3's retention pass (RemoveExpiredTlsConnectionDays): the marks Redis lost, the grants past their
 // retention and the remembered sign-ins past theirs. Whether any left work behind.
 func runTlsChargeGrantPass(ctx context.Context, now time.Time) (more bool) {
-	remarkedCount, moreMarks := RemarkRevokedTlsChargeGrants(ctx, now)
+	_, more = runTlsChargeGrantPassFrom(ctx, now, nil, DefaultTlsChargeGrantSettings())
+	return
+}
+
+// Runs the day, charge-grant and sign-in retention passes, resuming revocation mark recovery from cursor.
+func RunTlsConnectionRetention(ctx context.Context, now time.Time, cursor *TlsChargeRevocationCursor, settings *TlsChargeGrantSettings) (removedDayCount int64, next *TlsChargeRevocationCursor, more bool) {
+	if !server.SidecarMg5Linked() {
+		return 0, nil, false
+	}
+	removedDayCount, moreDays := removeExpiredTlsConnectionDayRows(ctx, now)
+	next, moreGrants := runTlsChargeGrantPassFrom(ctx, now, cursor, settings)
+	return removedDayCount, next, moreDays || moreGrants
+}
+
+// Runs TLS-5's part of retention, which includes the resumable revocation mark repair.
+func runTlsChargeGrantPassFrom(ctx context.Context, now time.Time, cursor *TlsChargeRevocationCursor, settings *TlsChargeGrantSettings) (next *TlsChargeRevocationCursor, more bool) {
+	remarkedCount, next, moreMarks := remarkRevokedTlsChargeGrantsFrom(ctx, now, cursor, settings)
 	if 0 < remarkedCount {
 		glog.Infof("[tlscharge]set %d revocation marks Redis did not hold\n", remarkedCount)
 	}
-	_, moreGrants := RemoveExpiredTlsChargeGrants(ctx, now)
+	_, moreGrants := RemoveExpiredTlsChargeGrantsWithSettings(ctx, now, settings)
 	_, moreSignIns := RemoveExpiredTlsSignIns(ctx, now)
-	return moreMarks || moreGrants || moreSignIns
+	return next, moreMarks || moreGrants || moreSignIns
 }
