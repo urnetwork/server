@@ -131,6 +131,9 @@ func TestNetEscrowNoncurrentPageFromAHorizonIsTheFullPage(t *testing.T) {
 			t.Fatalf("only %d generated balances have an open contract", openCount)
 		}
 		for _, horizon := range []time.Time{now.Add(-400 * 24 * time.Hour), now.Add(-30 * 24 * time.Hour), now.Add(-24 * time.Hour), now, now.Add(400 * 24 * time.Hour)} {
+			// the database keeps times to the microsecond, and a generated end
+			// can fall on a horizon
+			horizon = horizon.Truncate(time.Microsecond)
 			partial := readNetEscrowHorizonTestPage(ctx, netEscrowNoncurrentOpenBalancePageSQL, now, horizon)
 			if len(partial) != len(before) {
 				t.Fatalf("horizon %s: %d candidates, %d before", horizon, len(partial), len(before))
