@@ -469,6 +469,7 @@ func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.
 		preview := newRouteAccessDbFixture(t, t.Context())
 		other := newRouteAccessDbFixture(t, t.Context())
 		defer server.Testing_PushSidecarConfig(fmt.Sprintf(`sidecar:
+  availability: {enabled: true}
   preview_networks: [%q]
   evs: {enabled: true, networks: [%q]}
   gkm: {enabled: true, networks: [%q]}

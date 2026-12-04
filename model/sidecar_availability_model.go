@@ -29,13 +29,16 @@ func GetSidecarAvailability(networkId server.Id) *SidecarAvailabilityResult {
 func sidecarAvailabilityForNetwork(networkId server.Id, enrollmentLinked bool) *SidecarAvailabilityResult {
 	result := &SidecarAvailabilityResult{
 		Version:    SidecarAvailabilityVersion,
+		Reason:     SidecarAvailabilityReasonGateClosed,
 		Components: []string{},
 	}
 	if !enrollmentLinked {
-		result.Reason = SidecarAvailabilityReasonGateClosed
 		return result
 	}
 	config := server.CurrentSidecarConfig()
+	if !config.Switch(server.SidecarSwitchAvailability) {
+		return result
+	}
 	if !sidecarPreviewAllowed(networkId, config) {
 		result.Reason = NetworkEnrollCodeNotPreview
 		return result
@@ -46,8 +49,8 @@ func sidecarAvailabilityForNetwork(networkId server.Id, enrollmentLinked bool) *
 		result.Components = append(result.Components, server.SidecarGateCompute)
 	}
 	result.Available = len(result.Components) != 0
-	if !result.Available {
-		result.Reason = SidecarAvailabilityReasonGateClosed
+	if result.Available {
+		result.Reason = ""
 	}
 	return result
 }

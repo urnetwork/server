@@ -17,6 +17,7 @@ func TestSidecarAvailabilityHandlerUsesOnlyTheAuthenticatedNetwork(t *testing.T)
 	defer model.Testing_SetSidecarStage2Live(false)()
 	networkId, otherNetworkId := server.NewId(), server.NewId()
 	config := fmt.Sprintf(`sidecar:
+  availability: {enabled: true}
   preview_networks: [%q]
   evs: {enabled: true, networks: [%q]}
 `, networkId, networkId)
