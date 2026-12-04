@@ -586,7 +586,7 @@ func TestContractLegacyExportPaymentRuleSkipsDeletedSweeps(t *testing.T) {
 func TestContractLegacyExportKeepJoinsProbeTheSweeps(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestLegacyExport(t, t.Context())
-		self.populate()
+		world := self.populate()
 		const filled = 4000
 		ids := self.fill(self.fromWeek.Add(2*time.Hour), self.cutover.Add(-2*time.Hour), filled, "settled")
 		// three payments done long ago, and an id between the first two that
@@ -618,10 +618,9 @@ func TestContractLegacyExportKeepJoinsProbeTheSweeps(t *testing.T) {
 		}
 		missing, block := unpaid[0], unpaid[1]
 		self.exec(`UPDATE transfer_escrow_sweep SET payment_id = $2 WHERE contract_id = $1`, missing, missingPaymentId)
-		blockStart := self.fromWeek.Add(60 * time.Hour)
-		self.settings.Policy.BlockPointsWindowStarts = []time.Time{blockStart}
-		self.settings.Policy.BlockPointsWindowEnds = []time.Time{blockStart.Add(time.Minute)}
-		self.exec(`UPDATE transfer_escrow_sweep SET sweep_time = $2 WHERE contract_id = $1`, block, blockStart.Add(30*time.Second).UTC())
+		// in the block window of the populated world
+		blockStart := self.settings.Policy.BlockPointsWindowStarts[0]
+		self.exec(`UPDATE transfer_escrow_sweep SET sweep_time = $2 WHERE contract_id = $1`, block, blockStart.Add(20*time.Second).UTC())
 		swept := testLegacyExportQuery[int64](self, `SELECT count(*) FROM ONLY transfer_escrow_sweep_legacy`)
 		if swept < filled/4 {
 			t.Fatalf("only %d sweeps for %d contracts", swept, filled)
@@ -669,8 +668,21 @@ func TestContractLegacyExportKeepJoinsProbeTheSweeps(t *testing.T) {
 			blockKept = queryContractLegacyExportKept(self.ctx, tx, contractLegacyExportBoundedSql(blockRule.sql, bound), blockRule.args...)
 			missingRead, blockRead = middle-before, read()-middle
 		}, TxReadCommitted, OptNoRetry())
-		connect.AssertEqual(t, missingKept, []contractLegacyExportKeptContract{{contractId: missing, reason: "payment_incomplete"}})
-		connect.AssertEqual(t, blockKept, []contractLegacyExportKeptContract{{contractId: block, reason: "block_points"}})
+		// these, and the populated world's own
+		keptIds := func(kept []contractLegacyExportKeptContract, reason string) (ids []Id) {
+			for _, contract := range kept {
+				connect.AssertEqual(t, contract.reason, reason)
+				ids = append(ids, contract.contractId)
+			}
+			slices.SortFunc(ids, func(a Id, b Id) int { return a.Cmp(b) })
+			return
+		}
+		sorted := func(ids ...Id) []Id {
+			slices.SortFunc(ids, func(a Id, b Id) int { return a.Cmp(b) })
+			return ids
+		}
+		connect.AssertEqual(t, keptIds(missingKept, "payment_incomplete"), sorted(missing, world.kept["payment_incomplete"]))
+		connect.AssertEqual(t, keptIds(blockKept, "block_points"), sorted(block, world.kept["block_points"]))
 		if swept/4 <= missingRead {
 			t.Fatalf("the missing payment rule read %d index entries of %d sweeps", missingRead, swept)
 		}
