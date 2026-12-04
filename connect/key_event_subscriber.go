@@ -85,7 +85,7 @@ type keyEventSubscriber struct {
 	closeListeners   map[server.Id]map[int64]*clientCloseListener
 	// closes what this process holds of a client removed through the api
 	// (CLIENTCLOSE.md); it must not block
-	clientRemoved func(server.Id)
+	clientRemoved func(server.Id) model.ClientRemovedOutcome
 	// recycles a stuck provider the api reported, if its resident is here
 	// (client_recycle.go); it must not block. Nil ignores the flags.
 	clientRecycle func(server.Id)
@@ -205,7 +205,7 @@ func (self *keyEventSubscriber) AddCloseListener(clientId server.Id, listener *c
 }
 
 // SetClientRemoved sets what a client's removed event runs. It must not block.
-func (self *keyEventSubscriber) SetClientRemoved(clientRemoved func(server.Id)) {
+func (self *keyEventSubscriber) SetClientRemoved(clientRemoved func(server.Id) model.ClientRemovedOutcome) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.clientRemoved = clientRemoved
@@ -356,17 +356,21 @@ func (self *keyEventSubscriber) dispatch(channel string, event string) {
 		return
 	}
 	if clientId, ok := model.ParseClientRemovedKeyEvent(channel); ok {
+		// the removal's notice reports the same removal (client_removed_notice.go
+		// of the model); a sender before the notices has only this event
 		if event == "set" {
-			var clientRemoved func(server.Id)
+			var clientRemoved func(server.Id) model.ClientRemovedOutcome
 			func() {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
 				clientRemoved = self.clientRemoved
 			}()
 			if clientRemoved != nil {
-				clientRemoved(clientId)
+				model.CountClientRemovedKeyEvent(clientRemoved(clientId))
 				keyEventsDispatchedClientRemoved.Inc()
 			}
+		} else {
+			model.CountClientRemovedOtherKeyEvent()
 		}
 		return
 	}

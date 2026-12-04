@@ -3158,7 +3158,7 @@
       "id": 64,
       "type": "timeseries",
       "title": "removed-client device closes, subscriptions and read failures / s",
-      "description": "Hosted devices closed because their client was removed through the api, by what found the removal; subscriptions and resubscriptions to the removed-client key events, each of which checks the installed devices' clients; and removed-flag reads that failed, whose devices wait for the next subscription or their idle timeout (CLIENTCLOSE.md section 5).",
+      "description": "Hosted devices closed because their client was removed through the api, by what found the removal (event: the removed flag's key event, notice: the removal notice, check and install: a flag read); subscriptions and resubscriptions to the removed-client key events, each of which checks the installed devices' clients; removed-flag reads that failed, whose devices wait for the next subscription or their idle timeout; and the removal notices by event: received is every removal, used closed a device here, ignored found none of the client here, duplicate came after the same removal's other report, and key_event_* count the flag's keyspace events the same way (CLIENTCLOSE.md section 5).",
       "gridPos": {
         "h": 8,
         "w": 24,
@@ -3202,6 +3202,11 @@
           "refId": "C",
           "expr": "sum (rate(urnetwork_proxy_client_removed_read_failures_total{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
           "legendFormat": "removed-flag read failed"
+        },
+        {
+          "refId": "D",
+          "expr": "sum by (event) (rate(urnetwork_client_removed_notices_total{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])) > 0",
+          "legendFormat": "notice {{event}}"
         }
       ]
     },
