@@ -11,6 +11,8 @@ package nginx
 
 import (
 	"crypto/tls"
+	"net/http"
+	"net/netip"
 )
 
 // The front's TLS policy. Read-only once the front is built.
@@ -36,6 +38,12 @@ type TlsSettings struct {
 	// that only decrypt. Empty, the default, keeps Go's automatic
 	// per-process keys (D6c). Secret: never logged or labeled.
 	SessionTicketSecrets [][]byte
+	// given the first request each client connection makes of the api, how the
+	// connection arrived (server.KeyExchangeTransport...) and its address, for
+	// what is counted once a connection, such as its key exchange
+	// (api_connection.go). It must be quick and safe for concurrent use, and
+	// must not keep r. Nil observes nothing.
+	ApiConnectionObserver func(r *http.Request, transport string, clientAddr netip.Addr)
 }
 
 // A new instance on every call, with nginx's policy.

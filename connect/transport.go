@@ -501,6 +501,9 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// within about ten seconds
 		TransportDelayControlRefreshInterval: 10 * time.Second,
 		TransportDelayControlReadTimeout:     5 * time.Second,
+		// an operator's minimum reaches new connections as fast
+		KeyExchangeControlRefreshInterval: 10 * time.Second,
+		KeyExchangeControlReadTimeout:     5 * time.Second,
 		// use the min value from older version of the client
 		// `platformTransportSettings.PingTimeout`
 		MinPingTimeout:   1 * time.Second,
@@ -582,6 +585,11 @@ type ConnectHandlerSettings struct {
 	TransportDelayControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	TransportDelayControlReadTimeout time.Duration
+	// How often the handler reads the Redis control's `keyExchangeMinVersion`
+	// (transport_key_exchange.go). Non-positive reads it once, at start.
+	KeyExchangeControlRefreshInterval time.Duration
+	// Bounds one read of the control.
+	KeyExchangeControlReadTimeout time.Duration
 	// Bounds the complete authentication phase, then each serving read.
 	ReadTimeout time.Duration
 	// MaximumExchangeMessageByteCount ByteCount
@@ -1019,6 +1027,10 @@ type ConnectHandler struct {
 	// the Redis control's switch for the delay header
 	// (transport_delay_control.go)
 	transportDelayControl *connectTransportDelayControl
+
+	// the Redis control's first app release refused without a post-quantum key
+	// exchange (transport_key_exchange.go)
+	keyExchangeControl *connectKeyExchangeControl
 }
 
 // ConnectHandlerPacketConns contains already-bound packet sockets for the QUIC
@@ -1228,6 +1240,7 @@ func newConnectHandlerWithPacketConns(
 			&settings.ConnectionReconcileSettings,
 		),
 		transportDelayControl: newConnectTransportDelayControl(cancelCtx, settings),
+		keyExchangeControl:    newConnectKeyExchangeControl(cancelCtx, settings),
 	}
 	h.refusalHold = newConnectRefusalHold(cancelCtx, exchange.IsDraining, settings)
 
@@ -1679,6 +1692,28 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		return nil, transportVersion
 	}()
 
+	// set once the auth, in the headers or the first frame, says who connects
+	var keyExchange *server.KeyExchangeConnection
+	refuseKeyExchange := func() bool {
+		keyExchange = newKeyExchangeConnection(
+			server.KeyExchangeTargetConnect,
+			r.TLS,
+			server.KeyExchangeTransportH1,
+			residentTransportClientIp(clientAddress),
+			session.ParseClientInfo(auth.ClientInfo, auth.AppVersion),
+		)
+		if !self.refuseKeyExchange(keyExchange) {
+			return false
+		}
+		h1Observation.result = connectH1ResultKeyExchange
+		return true
+	}
+	// refused before the 101, which every client takes as a failed dial
+	if auth != nil && refuseKeyExchange() {
+		writeConnectH1KeyExchangeRefusal(w)
+		return
+	}
+
 	custom := connect.IsFramedUpgrade(r, connect.H1FramerProtocol)
 	upgradeStart := time.Now()
 	// Transfer Close ownership only after construction succeeds: a nil
@@ -1768,6 +1803,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			}
 
 			authEcho = append([]byte(nil), authFrameBytes...)
+			if refuseKeyExchange() {
+				_ = writeConnectH1KeyExchangeClose(ws, min(self.settings.WriteTimeout, time.Until(authDeadline)))
+				return
+			}
 		}
 	}
 	// A WebSocket refusal follows its 101, so a refusal of the credential
@@ -1965,6 +2004,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	// Its deadline must never become the resident or financial-control lifetime.
 	authCancel()
 	h1Observation.admit()
+	self.countKeyExchange(keyExchange)
 
 	// the declared family rides with the connection record; the observed
 	// family is re-derived from the same address at the model
@@ -2885,6 +2925,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	// both lanes carry the delay header after the auth exchange
 	useTransportDelay := false
 	connectionRegistered := false
+	var keyExchange *server.KeyExchangeConnection
 	// set only when the credential itself was refused, not a check failed
 	var refusalErr error
 	refusalAppVersion := ""
@@ -2905,6 +2946,19 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				refusalErr = err
 				refusalAppVersion = auth.AppVersion
 				return err
+			}
+			clientInfo = session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
+			tlsState := conn.ConnectionState().TLS
+			keyExchange = newKeyExchangeConnection(
+				server.KeyExchangeTargetConnect,
+				&tlsState,
+				keyExchangeTransportForCarrier(carrier),
+				residentTransportClientIp(clientAddress),
+				clientInfo,
+			)
+			if self.refuseKeyExchange(keyExchange) {
+				_ = closeConnectQuicKeyExchange(conn)
+				return errConnectKeyExchange
 			}
 			var authErr error
 			byJwt, authErr = session.ParseByJwtForAudience(
@@ -2930,7 +2984,6 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			clientId = *byJwt.ClientId
 
 			ipVersion, ipFamilyIntent = connectionIpFamily(clientId, clientAddress, auth)
-			clientInfo = session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
 			appVersion = clientInfo.AppVersion
 			provideIntent = auth.ProvideIntent
 			residentMoveVersion = auth.ResidentMoveVersion
@@ -2995,6 +3048,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		return authCtx.Err()
 	}
 	authCancel()
+	self.countKeyExchange(keyExchange)
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}

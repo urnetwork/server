@@ -167,13 +167,15 @@ type FrontServerSettings struct {
 	startedObserverForTest func()
 }
 
-// A new instance on every call, with its own nginx front defaults, and the
-// front's requests identified for the identity limit by their bearer tokens
+// A new instance on every call, with its own nginx front defaults, the front's
+// requests identified for the identity limit by their bearer tokens
 // (frontRequestIdentifier), which only an interface whose rate_limit turns
-// the identity limit on asks for.
+// the identity limit on asks for, and its api connections counted by key
+// exchange.
 func DefaultFrontServerSettings() *FrontServerSettings {
 	frontSettings := nginx.DefaultFrontSettings()
 	frontSettings.Limit.IdentifyRequest = newFrontRequestIdentifier().identify
+	frontSettings.Tls.ApiConnectionObserver = countFrontApiKeyExchange
 	return &FrontServerSettings{
 		Front:                     frontSettings,
 		SocketsPerPort:            4,
