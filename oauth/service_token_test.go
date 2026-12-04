@@ -50,6 +50,7 @@ type testSignerKeys struct {
 	admin   *SignerKey
 	service *SignerKey
 	id      *SignerKey
+	charge  *SignerKey
 }
 
 func installTestSignerKeys(t testing.TB) *testSignerKeys {
@@ -60,8 +61,9 @@ func installTestSignerKeys(t testing.TB) *testSignerKeys {
 		admin:   newTestSignerKey(t, SignerKeySetAdmin),
 		service: newTestSignerKey(t, SignerKeySetService),
 		id:      newTestSignerKey(t, SignerKeySetId),
+		charge:  newTestSignerKey(t, SignerKeySetCharge),
 	}
-	t.Cleanup(Testing_SetSignerKeys(keys.service, keys.mcp, keys.admin, keys.id))
+	t.Cleanup(Testing_SetSignerKeys(keys.service, keys.mcp, keys.admin, keys.id, keys.charge))
 	return keys
 }
 

@@ -1,0 +1,22 @@
+package handlers
+
+import (
+	"net/http"
+
+	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/server/router"
+)
+
+// Account › Connected apps (§7.8's charge row; owner decisions 812, 813): a person's own sign-ins at the TLS edge and
+// its charge grants, under its own network credential (oauth/charge_grant.go; route_authz.go, route_permission.go).
+// Each answers 503 until the binary links MG5.
+
+// GET /oauth/charge-grants: the sites the caller signed in to, each with its grant and this month's bytes.
+func GetChargeGrants(w http.ResponseWriter, r *http.Request) {
+	router.WrapRequireAuth(oauth.GetChargeGrants, w, r)
+}
+
+// POST /oauth/charge-grant-revoke: one grant by its id, or a site by its origin.
+func RevokeChargeGrant(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(oauth.RevokeChargeGrant, w, r)
+}

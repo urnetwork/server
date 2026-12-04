@@ -67,30 +67,41 @@ func GetTlsSignIn(ctx context.Context, userId server.Id, origin string) (signIn 
 		return nil
 	}
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT network_id, ur_client_id, first_time, last_time, accept_charge
-				FROM network_tls_sign_in
-				WHERE user_id = $1 AND origin = $2
-			`,
-			userId,
-			origin,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				signIn = &TlsSignIn{UserId: userId, Origin: origin}
-				server.Raise(result.Scan(
-					&signIn.NetworkId,
-					&signIn.ClientId,
-					&signIn.FirstTime,
-					&signIn.LastTime,
-					&signIn.AcceptCharge,
-				))
-			}
-		})
+		signIn = GetTlsSignInWithQuery(ctx, conn, userId, origin)
 	})
 	return
+}
+
+// Reads remembered consent on the caller's connection or transaction.
+func GetTlsSignInWithQuery(ctx context.Context, query server.PgCanQuery, userId server.Id, origin string) (signIn *TlsSignIn) {
+	if !server.SidecarMg5Linked() {
+		return nil
+	}
+	result, err := query.Query(ctx,
+		`SELECT network_id, ur_client_id, first_time, last_time, accept_charge
+		FROM network_tls_sign_in
+		WHERE user_id = $1 AND origin = $2`,
+		userId, origin,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			signIn = &TlsSignIn{UserId: userId, Origin: origin}
+			server.Raise(result.Scan(&signIn.NetworkId, &signIn.ClientId, &signIn.FirstTime, &signIn.LastTime, &signIn.AcceptCharge))
+		}
+	})
+	return
+}
+
+// Orders authorization, redemption and revocation for a visitor and site, including their first sign-in and when
+// the visitor changes networks. Callers use read committed and take this lock before reading or writing consent.
+// The database clock, read after acquisition, orders writes across API instances.
+func LockTlsSignInInTx(ctx context.Context, tx server.PgTx, userId server.Id, origin string) time.Time {
+	var now time.Time
+	server.Raise(tx.QueryRow(ctx,
+		`SELECT clock_timestamp() AT TIME ZONE 'UTC' FROM pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"tls-sign-in:"+userId.String()+":"+origin,
+	).Scan(&now))
+	return now.UTC()
 }
 
 // Every sign-in the user's network remembers for the user, the newest first: what Account › Connected apps lists.
@@ -136,34 +147,40 @@ func UpsertTlsSignIn(ctx context.Context, signIn *TlsSignIn) {
 		return
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				INSERT INTO network_tls_sign_in (
-					user_id,
-					network_id,
-					origin,
-					ur_client_id,
-					first_time,
-					last_time,
-					accept_charge
-				)
-				VALUES ($1, $2, $3, $4, $5, $5, $6)
-				ON CONFLICT (user_id, origin) DO UPDATE
-				SET
-					network_id = EXCLUDED.network_id,
-					ur_client_id = EXCLUDED.ur_client_id,
-					last_time = GREATEST(network_tls_sign_in.last_time, EXCLUDED.last_time),
-					accept_charge = EXCLUDED.accept_charge
-			`,
-			signIn.UserId,
-			signIn.NetworkId,
-			signIn.Origin,
-			signIn.ClientId,
-			signIn.LastTime.UTC(),
-			signIn.AcceptCharge,
-		))
-	})
+		LockTlsSignInInTx(ctx, tx, signIn.UserId, signIn.Origin)
+		UpsertTlsSignInInTx(ctx, tx, signIn)
+	}, server.TxReadCommitted)
+}
+
+// Writes remembered consent with the redemption that uses it. The caller holds the visitor's site lock.
+func UpsertTlsSignInInTx(ctx context.Context, tx server.PgTx, signIn *TlsSignIn) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_tls_sign_in (
+				user_id,
+				network_id,
+				origin,
+				ur_client_id,
+				first_time,
+				last_time,
+				accept_charge
+			)
+			VALUES ($1, $2, $3, $4, $5, $5, $6)
+			ON CONFLICT (user_id, origin) DO UPDATE
+			SET
+				network_id = EXCLUDED.network_id,
+				ur_client_id = EXCLUDED.ur_client_id,
+				last_time = GREATEST(network_tls_sign_in.last_time, EXCLUDED.last_time),
+				accept_charge = EXCLUDED.accept_charge
+		`,
+		signIn.UserId,
+		signIn.NetworkId,
+		signIn.Origin,
+		signIn.ClientId,
+		signIn.LastTime.UTC(),
+		signIn.AcceptCharge,
+	))
 }
 
 // Forgets the visitor's sign-in at origin, so the next asks consent again; false where none was remembered.
@@ -172,6 +189,7 @@ func RemoveTlsSignIn(ctx context.Context, userId server.Id, origin string) (remo
 		return false
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
+		LockTlsSignInInTx(ctx, tx, userId, origin)
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`DELETE FROM network_tls_sign_in WHERE user_id = $1 AND origin = $2`,
@@ -179,7 +197,7 @@ func RemoveTlsSignIn(ctx context.Context, userId server.Id, origin string) (remo
 			origin,
 		))
 		removed = 0 < tag.RowsAffected()
-	})
+	}, server.TxReadCommitted)
 	return
 }
 

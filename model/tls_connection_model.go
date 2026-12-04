@@ -26,9 +26,10 @@ import (
 // that chain's cadence. Retirement waits while a §21.9 hold has not copied its
 // network's rows (connection_record_hold.go), and that wait holds back no
 // other hour. The transaction that retires an hour first adds its counts to
-// tls_connection_day, so the counts land exactly once, whether the drop commits
-// on its first try or its fifth. Daily counts are kept 13 months, skipping a
-// held network's rows (RemoveExpiredTlsConnectionDays).
+// tls_connection_day, and the bytes a charge grant paid for to that grant's
+// month (tls_charge_grant_model.go), so each lands exactly once, whether the
+// drop commits on its first try or its fifth. Daily counts are kept 13 months,
+// skipping a held network's rows (RemoveExpiredTlsConnectionDays).
 //
 // Unlogged leaves keep the records out of every physical copy of the primary,
 // so their 24 h holds in backups too, and a crash of the primary empties them,
@@ -177,9 +178,11 @@ func tlsConnectionTablePartitioned(ctx context.Context) (partitioned bool) {
 	return
 }
 
-// Adds an hour's counts to its day's rows, in the transaction that retires
-// the hour, so a retried retirement adds them once. leaf is the hour's leaf,
-// still attached.
+// Adds an hour's counts to its day's rows, and the bytes its charge grants paid
+// for to each grant's month, in the transaction that retires the hour, so a
+// retried retirement adds them once. A grant's count starts again at a new
+// month, and an hour of a month before the one it counts adds nothing. leaf is
+// the hour's leaf, still attached.
 func rollUpTlsConnectionHourInTx(ctx context.Context, tx server.PgTx, leaf string) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -192,6 +195,30 @@ func rollUpTlsConnectionHourInTx(ctx context.Context, tx server.PgTx, leaf strin
 			ON CONFLICT (network_id, host, day) DO UPDATE SET
 				connection_count = tls_connection_day.connection_count + excluded.connection_count,
 				byte_count = tls_connection_day.byte_count + excluded.byte_count
+			`,
+			pgx.Identifier{leaf}.Sanitize(),
+		),
+	))
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		fmt.Sprintf(
+			`
+			UPDATE network_tls_charge_grant AS charge_grant
+			SET
+				month_start = hour.month_start,
+				month_byte_count = hour.byte_count + CASE
+					WHEN charge_grant.month_start = hour.month_start THEN charge_grant.month_byte_count
+					ELSE 0
+				END
+			FROM (
+				SELECT grant_id, date_trunc('month', end_time)::date AS month_start, sum(bound_byte_count)::bigint AS byte_count
+				FROM public.%s
+				WHERE grant_id IS NOT NULL AND 0 < bound_byte_count
+				GROUP BY grant_id, date_trunc('month', end_time)::date
+			) hour
+			WHERE
+				charge_grant.grant_id = hour.grant_id AND
+				(charge_grant.month_start IS NULL OR charge_grant.month_start <= hour.month_start)
 			`,
 			pgx.Identifier{leaf}.Sanitize(),
 		),
@@ -328,13 +355,24 @@ const removeExpiredTlsConnectionDaysSql = `
 	)
 `
 
-// Deletes the daily counts past their 13 months, oldest first, in batches,
-// skipping a network that holds a live §21.9 hold. Returns how many went and
-// whether the run left some for the next.
+// tls-3's retention pass. Deletes the daily counts past their 13 months, oldest
+// first, in batches, skipping a network that holds a live §21.9 hold. Then runs
+// tls-5's part: the charge grants' revocation marks and the retention of the
+// grants and of the remembered sign-ins (runTlsChargeGrantPass). Returns how
+// many daily counts went, and whether any part left work for the next run.
 func RemoveExpiredTlsConnectionDays(ctx context.Context, now time.Time) (removedCount int64, more bool) {
 	if !server.SidecarMg5Linked() {
 		return 0, false
 	}
+	removedCount, more = removeExpiredTlsConnectionDayRows(ctx, now)
+	if runTlsChargeGrantPass(ctx, now) {
+		more = true
+	}
+	return removedCount, more
+}
+
+// The daily counts' half of the pass.
+func removeExpiredTlsConnectionDayRows(ctx context.Context, now time.Time) (removedCount int64, more bool) {
 	settings := DefaultTlsConnectionSettings()
 	cutoff := tlsConnectionDayCutoff(now, settings)
 	return removeRetentionBatches(
