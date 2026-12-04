@@ -544,7 +544,7 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		codeStr, returnErr = "", nil
-		model.LockTlsSignInInTx(ctx, tx, visitor.userId, origin.Origin)
+		now := model.LockTlsSignInInTx(ctx, tx, visitor.userId, origin.Origin)
 		acceptCharge, err := edgeAcceptCharge(ctx, tx, origin, request, endpoint, visitor)
 		if err != nil {
 			returnErr = err
@@ -552,7 +552,7 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 		}
 		chargeGrant := ""
 		if acceptCharge {
-			chargeGrant, err = mintEdgeChargeGrantInTx(ctx, tx, origin, endpoint, visitor, user, server.NowUtc())
+			chargeGrant, err = mintEdgeChargeGrantInTx(ctx, tx, origin, endpoint, visitor, user, now)
 			switch {
 			case errors.Is(err, ErrEdgeAcceptChargeUnavailable) && request.AcceptCharge == nil && !endpoint.requiresCharge():
 				// Remembered consent cannot be used while grant issuance is unavailable.
@@ -580,6 +580,7 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 			Scopes:              scopes,
 			Nonce:               request.Nonce,
 			AuthTime:            authTime,
+			CreateTime:          now,
 			UrClientId:          visitor.clientId,
 			ChargeGrant:         chargeGrant,
 		}
@@ -743,8 +744,7 @@ func completeEdgeSignIn(ctx context.Context, origin *EdgeOrigin, endpoint *EdgeE
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		chargeGrant, returnErr = "", nil
-		model.LockTlsSignInInTx(ctx, tx, visitor.userId, origin.Origin)
-		now := server.NowUtc()
+		now := model.LockTlsSignInInTx(ctx, tx, visitor.userId, origin.Origin)
 		var codeActive bool
 		server.Raise(tx.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM oauth_authorization_code

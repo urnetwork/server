@@ -62,7 +62,7 @@ type AuthorizationCode struct {
 	// the code itself, from the mint until the redemption (api-11), and only
 	// where the binary links MG5.
 	ChargeGrant string
-	// When the code was minted, which its redemption reads; a mint sets its own.
+	// When the code was minted. Edge sign-ins use the database clock under the site's consent lock.
 	CreateTime time.Time
 }
 
@@ -96,7 +96,10 @@ func insertAuthorizationCodeInTx(ctx context.Context, tx server.PgTx, codeStr st
 	rolesJson, err := json.Marshal(code.Roles)
 	server.Raise(err)
 
-	now := server.NowUtc()
+	now := code.CreateTime
+	if now.IsZero() {
+		now = server.NowUtc()
+	}
 
 	server.RaisePgResult(tx.Exec(
 		ctx,

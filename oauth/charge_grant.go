@@ -421,7 +421,7 @@ func RevokeChargeGrant(args *RevokeChargeGrantArgs, clientSession *session.Clien
 		revokeArgs.Host, revokeArgs.Port, revokeArgs.Origin = host, port, args.Origin
 		revokeArgs.RedirectUri = args.Origin + EdgeCallbackPath
 	}
-	revoked, err := model.RevokeTlsChargeGrants(clientSession.Ctx, revokeArgs, server.NowUtc())
+	revoked, err := model.RevokeTlsChargeGrants(clientSession.Ctx, revokeArgs)
 	switch {
 	case errors.Is(err, model.ErrTlsChargeGrantUnknown):
 		return &RevokeChargeGrantResult{

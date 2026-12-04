@@ -349,17 +349,14 @@ type RevokeTlsChargeGrantsResult struct {
 // and answers ErrTlsChargeGrantUnknown where the caller holds no grant of the id. A revoke by origin also forgets the
 // remembered sign-in, and one that finds nothing has nothing to do. Both do again what an earlier call left undone: a
 // grant already revoked keeps its time and takes its mark again.
-func RevokeTlsChargeGrants(ctx context.Context, args *RevokeTlsChargeGrantsArgs, now time.Time) (*RevokeTlsChargeGrantsResult, error) {
+func RevokeTlsChargeGrants(ctx context.Context, args *RevokeTlsChargeGrantsArgs) (*RevokeTlsChargeGrantsResult, error) {
 	if !server.SidecarMg5Linked() {
 		return nil, ErrTlsChargeGrantUnavailable
 	}
-	now = now.UTC()
 	type revokedGrant struct {
 		grantId    server.Id
-		host       string
-		port       int
 		expireTime time.Time
-		revokeTime time.Time
+		first      bool
 	}
 	result := &RevokeTlsChargeGrantsResult{GrantIds: []server.Id{}}
 	var revoked []*revokedGrant
@@ -381,22 +378,23 @@ func RevokeTlsChargeGrants(ctx context.Context, args *RevokeTlsChargeGrantsArgs,
 			server.Raise(err)
 			origin = TlsChargeGrantOrigin(host, port)
 		}
-		LockTlsSignInInTx(ctx, tx, args.VisitorUserId, origin)
-		// Read the clock after the lock. In-flight authorization and redemption may have finished while it waited.
-		revokeTime := now
-		if currentTime := server.NowUtc(); revokeTime.Before(currentTime) {
-			revokeTime = currentTime
-		}
+		revokeTime := LockTlsSignInInTx(ctx, tx, args.VisitorUserId, origin)
 		var rows server.PgResult
 		var err error
 		if args.GrantId != nil {
 			rows, err = tx.Query(
 				ctx,
 				`
-					UPDATE network_tls_charge_grant
-					SET revoke_time = COALESCE(revoke_time, $4)
-					WHERE grant_id = $1 AND visitor_user_id = $2 AND visitor_network_id = $3
-					RETURNING grant_id, host, port, expire_time, revoke_time
+					WITH owned AS (
+						SELECT grant_id, revoke_time IS NULL AS first_revoke
+						FROM network_tls_charge_grant
+						WHERE grant_id = $1 AND visitor_user_id = $2 AND visitor_network_id = $3
+					)
+					UPDATE network_tls_charge_grant AS charge_grant
+					SET revoke_time = COALESCE(charge_grant.revoke_time, $4)
+					FROM owned
+					WHERE charge_grant.grant_id = owned.grant_id
+					RETURNING charge_grant.grant_id, charge_grant.expire_time, owned.first_revoke
 				`,
 				*args.GrantId,
 				args.VisitorUserId,
@@ -415,7 +413,7 @@ func RevokeTlsChargeGrants(ctx context.Context, args *RevokeTlsChargeGrantsArgs,
 						host = $3 AND
 						port = $4 AND
 						(revoke_time IS NULL OR $5 < expire_time)
-					RETURNING grant_id, host, port, expire_time, revoke_time
+					RETURNING grant_id, expire_time, false
 				`,
 				args.VisitorUserId,
 				args.VisitorNetworkId,
@@ -427,23 +425,26 @@ func RevokeTlsChargeGrants(ctx context.Context, args *RevokeTlsChargeGrantsArgs,
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
 				grant := &revokedGrant{}
-				server.Raise(rows.Scan(&grant.grantId, &grant.host, &grant.port, &grant.expireTime, &grant.revokeTime))
+				server.Raise(rows.Scan(&grant.grantId, &grant.expireTime, &grant.first))
 				revoked = append(revoked, grant)
 			}
 		})
 		if args.GrantId != nil {
 			for _, grant := range revoked {
+				// A replay restores the mark. Any consent granted since the first revoke stands.
+				if !grant.first {
+					continue
+				}
 				server.RaisePgResult(tx.Exec(
 					ctx,
 					`
 						UPDATE network_tls_sign_in
 						SET accept_charge = false
-						WHERE user_id = $1 AND network_id = $2 AND origin = $3 AND last_time <= $4
+						WHERE user_id = $1 AND network_id = $2 AND origin = $3
 					`,
 					args.VisitorUserId,
 					args.VisitorNetworkId,
-					TlsChargeGrantOrigin(grant.host, grant.port),
-					grant.revokeTime,
+					origin,
 				))
 			}
 			return

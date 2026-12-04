@@ -94,11 +94,14 @@ func GetTlsSignInWithQuery(ctx context.Context, query server.PgCanQuery, userId 
 
 // Orders authorization, redemption and revocation for a visitor and site, including their first sign-in and when
 // the visitor changes networks. Callers use read committed and take this lock before reading or writing consent.
-func LockTlsSignInInTx(ctx context.Context, tx server.PgTx, userId server.Id, origin string) {
-	server.RaisePgResult(tx.Exec(ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+// The database clock, read after acquisition, orders writes across API instances.
+func LockTlsSignInInTx(ctx context.Context, tx server.PgTx, userId server.Id, origin string) time.Time {
+	var now time.Time
+	server.Raise(tx.QueryRow(ctx,
+		`SELECT clock_timestamp() AT TIME ZONE 'UTC' FROM pg_advisory_xact_lock(hashtextextended($1, 0))`,
 		"tls-sign-in:"+userId.String()+":"+origin,
-	))
+	).Scan(&now))
+	return now.UTC()
 }
 
 // Every sign-in the user's network remembers for the user, the newest first: what Account › Connected apps lists.

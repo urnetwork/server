@@ -355,7 +355,7 @@ func TestChargeGrantRenewalKeepsTheId(t *testing.T) {
 		}
 
 		grantId := server.Id(first.GrantId)
-		if _, err := model.RevokeTlsChargeGrants(ctx, &model.RevokeTlsChargeGrantsArgs{VisitorUserId: site.visitor.UserId, VisitorNetworkId: site.visitor.NetworkId, GrantId: &grantId}, server.NowUtc()); err != nil {
+		if _, err := model.RevokeTlsChargeGrants(ctx, &model.RevokeTlsChargeGrantsArgs{VisitorUserId: site.visitor.UserId, VisitorNetworkId: site.visitor.NetworkId, GrantId: &grantId}); err != nil {
 			t.Fatal(err)
 		}
 		third, err := sidecar.VerifyTlsChargeGrant(site.signIn(t, ctx).ChargeGrant, verifierKeys, server.NowUtc(), nil)
@@ -443,6 +443,11 @@ func TestChargeGrantRevokeSetsTheMarkUntilExpiry(t *testing.T) {
 		if err != nil || answer.Error == nil || answer.Error.Code != chargeGrantUnknownError {
 			t.Fatalf("another's revoke: %+v, %v", answer, err)
 		}
+		// A sign-in's recorded time can be ahead of the revoking process's clock.
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_tls_sign_in SET last_time = $3 WHERE user_id = $1 AND origin = $2`,
+				site.visitor.UserId, site.origin, server.NowUtc().Add(time.Hour)))
+		})
 
 		answer, err = RevokeChargeGrant(&RevokeChargeGrantArgs{GrantId: &grantId}, testChargeSession(ctx, site.visitor))
 		if err != nil || answer.Error != nil || len(answer.GrantIds) != 1 || answer.GrantIds[0] != grantId {
@@ -478,6 +483,15 @@ func TestChargeGrantRevokeSetsTheMarkUntilExpiry(t *testing.T) {
 		}
 		listed, _ = GetChargeGrants(testChargeSession(ctx, site.visitor))
 		connect.AssertEqual(t, listed.Sites[0].Charge.RevokeTime.Equal(revokeTime), true)
+
+		// A retry for the old id cannot clear consent explicitly granted after the revocation.
+		site.signIn(t, ctx)
+		if _, err = RevokeChargeGrant(&RevokeChargeGrantArgs{GrantId: &grantId}, testChargeSession(ctx, site.visitor)); err != nil {
+			t.Fatal(err)
+		}
+		if signIn := model.GetTlsSignIn(ctx, site.visitor.UserId, site.origin); signIn == nil || !signIn.AcceptCharge {
+			t.Fatal("retrying the old revoke cleared newer consent")
+		}
 	})
 }
 
@@ -562,8 +576,12 @@ func TestChargeGrantRedemptionPublishesConsentAtomically(t *testing.T) {
 		code := site.consent(t, ctx, &accepted)
 		ready, release := make(chan struct{}), make(chan struct{})
 		var readyOnce, releaseOnce sync.Once
+		var workers sync.WaitGroup
 		resume := func() { releaseOnce.Do(func() { close(release) }) }
-		defer resume()
+		defer func() {
+			resume()
+			workers.Wait()
+		}()
 		exchangeCtx := context.WithValue(ctx, edgeBeforeRememberSignInKey{}, func() {
 			readyOnce.Do(func() { close(ready) })
 			select {
@@ -572,11 +590,11 @@ func TestChargeGrantRedemptionPublishesConsentAtomically(t *testing.T) {
 			}
 		})
 		exchanged := make(chan error, 1)
-		go func() {
+		workers.Go(func() {
 			var err error
 			server.HandleError(func() { _, err = testEdgeRedeem(exchangeCtx, site.origin, code) }, func(failure error) { err = failure })
 			exchanged <- err
-		}()
+		})
 		select {
 		case <-ready:
 		case err := <-exchanged:
@@ -589,7 +607,7 @@ func TestChargeGrantRedemptionPublishesConsentAtomically(t *testing.T) {
 			t.Fatal("the grant or remembered consent was visible before redemption committed")
 		}
 		revoked := make(chan error, 1)
-		go func() {
+		workers.Go(func() {
 			var err error
 			server.HandleError(func() {
 				answer, revokeErr := RevokeChargeGrant(&RevokeChargeGrantArgs{Origin: site.origin}, testChargeSession(ctx, site.visitor))
@@ -599,7 +617,7 @@ func TestChargeGrantRedemptionPublishesConsentAtomically(t *testing.T) {
 				}
 			}, func(failure error) { err = failure })
 			revoked <- err
-		}()
+		})
 		resume()
 		for _, result := range []<-chan error{exchanged, revoked} {
 			select {
@@ -666,6 +684,7 @@ func TestChargeGrantTwoSignInsShareOneGrant(t *testing.T) {
 		accepted := true
 		codeA := site.consent(t, ctx, &accepted)
 		codeB := site.consent(t, ctx, &accepted)
+		codeC := site.consent(t, ctx, &accepted)
 		sealedA, _ := openChargeGrant(codeA, testChargeSeal(t, ctx, codeA))
 		sealedB, _ := openChargeGrant(codeB, testChargeSeal(t, ctx, codeB))
 		claimsA, err := sidecar.VerifyTlsChargeGrant(sealedA, verifierKeys, server.NowUtc(), nil)
@@ -695,6 +714,15 @@ func TestChargeGrantTwoSignInsShareOneGrant(t *testing.T) {
 		connect.AssertEqual(t, answeredB.GrantId, claimsA.GrantId)
 		connect.AssertEqual(t, answeredB.Prefix, claimsB.Prefix)
 		connect.AssertEqual(t, len(model.ListTlsChargeGrants(ctx, site.visitor.UserId, site.visitor.NetworkId, server.NowUtc())), 1)
+		// The revocation is newer than the last pending consent, even though its sealed candidate had another id.
+		grantId := server.Id(claimsA.GrantId)
+		if _, err := RevokeChargeGrant(&RevokeChargeGrantArgs{GrantId: &grantId}, testChargeSession(ctx, site.visitor)); err != nil {
+			t.Fatal(err)
+		}
+		responseC, err := testEdgeRedeem(ctx, site.origin, codeC)
+		if err != nil || responseC.ChargeGrant != "" {
+			t.Fatalf("redemption after revocation should carry no charge: %v", err)
+		}
 	})
 }
 
