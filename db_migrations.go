@@ -12025,6 +12025,14 @@ var migrations = []any{
 	// rewritten, and the running release never reads it. Apply before
 	// deploying the api that writes it.
 	accountFeedbackEmailReasonSchemaMigration,
+
+	// The WireGuard peers of hosted proxies that have a shared secret
+	// (proxy_client_wg_peer_schema.go,
+	// model/network_client_proxy_wg_peer_model.go): one new empty table,
+	// created only when absent, under a five-second lock bound. Its foreign
+	// key to proxy_client scans nothing, and the running release never reads
+	// it. Apply before deploying the proxy hosts and the api that use it.
+	proxyClientWgPeerMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

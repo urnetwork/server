@@ -225,6 +225,11 @@ type ProxyConfig struct {
 
 	HttpsRequireAuth bool `json:"https_require_auth"`
 	EnableWg         bool `json:"enable_wg"`
+	// WgPresharedKey, with EnableWg, asks for a WireGuard config with a shared
+	// secret (network_client_proxy_wg_peer_model.go). A create that cannot give
+	// it one is refused. Without it the config has none, unless the server
+	// gives every config one (ProxyWgSecretModeAlways).
+	WgPresharedKey bool `json:"wg_preshared_key,omitempty"`
 
 	InitialDeviceState *ExtendedProxyDeviceState `json:"initial_device_state,omitempty"`
 
@@ -282,8 +287,12 @@ type AuthNetworkClientError struct {
 	// a residential-locked create (exit_class) without unique_exit found no
 	// residential exit in the location. Nothing was created, and neither the
 	// proxy cap nor the create rate was spent.
-	NoResidentialSupply bool   `json:"no_residential_supply,omitempty"`
-	Message             string `json:"message"`
+	NoResidentialSupply bool `json:"no_residential_supply,omitempty"`
+	// a WireGuard config with a shared secret was asked for and cannot be made
+	// right now. Nothing was created, and neither the proxy cap nor the create
+	// rate was spent.
+	WgPresharedKeyUnavailable bool   `json:"wg_preshared_key_unavailable,omitempty"`
+	Message                   string `json:"message"`
 }
 
 type ProxyConfigResult struct {
@@ -566,6 +575,26 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			}
 			uniqueExitPlan = plan
 		}
+		// a WireGuard config with a shared secret needs a proxy host that sets
+		// secrets. Without one the create is refused here, before its rate is
+		// counted and anything is created; it never goes on without the secret.
+		// nil for a create that needs none.
+		var proxyWgSecretHosts map[string]map[string]map[string]int
+		proxyWgSecretWanted := false
+		if authClient.ProxyConfig != nil && authClient.ProxyConfig.EnableWg {
+			mode := GetProxyWgSecretMode()
+			hosts := LoadServerProxyConfig().Hosts
+			proxyWgSecretWanted = authClient.ProxyConfig.WgPresharedKey || mode == ProxyWgSecretModeAlways
+			if proxyWgSecretWanted && 0 < len(hosts) &&
+				NetworkFeatureAllowed(clientSession.Ctx, clientSession.ByJwt.NetworkId, FeatureWireguardProxy) {
+				capableHosts, refusal := proxyWgSecretCreateHosts(clientSession.Ctx, mode, hosts)
+				if refusal != nil {
+					authClientResult = &AuthNetworkClientResult{Error: refusal}
+					return
+				}
+				proxyWgSecretHosts = capableHosts
+			}
+		}
 		// the device state the proxy is created with, and the exit it is pinned
 		// to; each try of the transaction below sets them again
 		var proxyCreateDeviceState *ProxyDeviceState
@@ -659,6 +688,13 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				EnableSocks:      NetworkFeatureAllowed(clientSession.Ctx, networkId, FeatureSocksProxy),
 				EnableWg: authClient.ProxyConfig.EnableWg &&
 					NetworkFeatureAllowed(clientSession.Ctx, networkId, FeatureWireguardProxy),
+			}
+			if proxyWgSecretWanted {
+				// a plan that came to allow WireGuard only since the check
+				// above gets none, never one without the secret
+				proxyClientOptions.EnableWg = proxyClientOptions.EnableWg && proxyWgSecretHosts != nil
+				proxyClientOptions.WgPresharedKey = proxyClientOptions.EnableWg
+				proxyClientOptions.WgPresharedKeyHosts = proxyWgSecretHosts
 			}
 		}
 
@@ -1150,6 +1186,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			})
 
 			if proxyClient != nil {
+				if proxyClient.WgConfig != nil {
+					countProxyWgConfigRequest(proxyWgConfigOpCreate, proxyClient.WgConfig.HasPresharedKey, proxyWgConfigResultOk)
+				}
 				server.HandleError(func() {
 					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson)
 				})
@@ -2437,6 +2476,7 @@ func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsRes
 	if err != nil || result == nil {
 		return result, err
 	}
+	addProxyWgPeersToClientList(clientSession.Ctx, result)
 	addProxyExitsToClientList(clientSession.Ctx, result)
 	addProxyProFeaturesToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	return result, nil

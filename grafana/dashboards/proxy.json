@@ -5261,6 +5261,147 @@
           "legendFormat": "collisions {{host}} {{block}} {{instance}}"
         }
       ]
+    },
+    {
+      "id": 226,
+      "type": "row",
+      "title": "WireGuard shared secrets (model/network_client_proxy_wg_peer_model.go)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 375
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 227,
+      "type": "timeseries",
+      "title": "WireGuard configs loaded, by shared secret",
+      "description": "The WireGuard configs each process has loaded: secret yes has a shared secret (PresharedKey), no is a config made without one. Gauges per process.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 376
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (secret) (urnetwork_proxy_wg_clients_by_secret{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+          "legendFormat": "secret {{secret}}"
+        }
+      ]
+    },
+    {
+      "id": 228,
+      "type": "timeseries",
+      "title": "WireGuard sessions in use, by shared secret",
+      "description": "Sessions with traffic now, by whether their config has a shared secret. It shows who still uses a config without one.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 376
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (secret) (urnetwork_proxy_wg_sessions_by_secret{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+          "legendFormat": "secret {{secret}}"
+        }
+      ]
+    },
+    {
+      "id": 229,
+      "type": "timeseries",
+      "title": "WireGuard peers that never finished a handshake, and unusable secrets / s",
+      "description": "Unconfirmed: peers that started a handshake and never finished one; with secret yes, a client with a wrong secret or none. Unusable: times a config was left out because its stored secret could not be read.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 384
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (secret) (urnetwork_proxy_wg_unconfirmed_peers{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+          "legendFormat": "unconfirmed, secret {{secret}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (host) (rate(urnetwork_proxy_wg_unusable_secrets_total{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+          "legendFormat": "unusable / s {{host}}"
+        }
+      ]
     }
   ]
 }
