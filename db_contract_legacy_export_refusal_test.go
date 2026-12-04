@@ -577,6 +577,114 @@ func TestContractLegacyExportPaymentRuleSkipsDeletedSweeps(t *testing.T) {
 	})
 }
 
+// The keep rules that join a list to the sweeps, the gaps between payments
+// and the block windows, read the sweeps' index once per item and never walk
+// the leaf. As a plain join under a small LIMIT, the planner walked every sweep
+// in contract order instead and tested it against every item (Main,
+// 2026-12-04: 569M sweeps, past the statement bound). The rules still find
+// what they keep.
+func TestContractLegacyExportKeepJoinsProbeTheSweeps(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		self.populate()
+		const filled = 4000
+		ids := self.fill(self.fromWeek.Add(2*time.Hour), self.cutover.Add(-2*time.Hour), filled, "settled")
+		// three payments done long ago, and an id between the first two that
+		// has no row
+		var ordered []Id
+		Tx(self.ctx, func(tx PgTx) {
+			ordered = nil
+			result, err := tx.Query(self.ctx, `SELECT id FROM unnest($1::uuid[]) AS id ORDER BY id`, []Id{NewId(), NewId(), NewId(), NewId()})
+			WithPgResult(result, err, func() {
+				for result.Next() {
+					var id Id
+					Raise(result.Scan(&id))
+					ordered = append(ordered, id)
+				}
+			})
+		})
+		missingPaymentId := ordered[1]
+		for _, paymentId := range []Id{ordered[0], ordered[2], ordered[3]} {
+			self.exec(`INSERT INTO account_payment (payment_id, payment_plan_id, wallet_id, network_id, payout_byte_count, payout_nano_cents, subsidy_payout_nano_cents, min_sweep_time, completed, complete_time, canceled) VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 0, 0, 0, now() AT TIME ZONE 'UTC', true, now() AT TIME ZONE 'UTC' - interval '60 days', false)`, paymentId)
+		}
+		// the sweeps of the first half are the payments'; of the second half,
+		// one names the missing payment, one is in a block window, the rest are
+		// unpaid
+		half := len(ids) / 2
+		self.exec(`UPDATE transfer_escrow_sweep SET payment_id = ($2::uuid[])[1 + get_byte(uuid_send(contract_id), 15) % 3] WHERE contract_id = ANY($1::uuid[])`, ids[:half], []Id{ordered[0], ordered[2], ordered[3]})
+		unpaid := testLegacyExportQuery[[]Id](self, `SELECT array_agg(contract_id ORDER BY contract_id) FROM transfer_escrow_sweep WHERE contract_id = ANY($1::uuid[])`, ids[half:])
+		if len(unpaid) < 2 {
+			t.Fatalf("only %d sweeps in the second half", len(unpaid))
+		}
+		missing, block := unpaid[0], unpaid[1]
+		self.exec(`UPDATE transfer_escrow_sweep SET payment_id = $2 WHERE contract_id = $1`, missing, missingPaymentId)
+		blockStart := self.fromWeek.Add(60 * time.Hour)
+		self.settings.Policy.BlockPointsWindowStarts = []time.Time{blockStart}
+		self.settings.Policy.BlockPointsWindowEnds = []time.Time{blockStart.Add(time.Minute)}
+		self.exec(`UPDATE transfer_escrow_sweep SET sweep_time = $2 WHERE contract_id = $1`, block, blockStart.Add(30*time.Second).UTC())
+		swept := testLegacyExportQuery[int64](self, `SELECT count(*) FROM ONLY transfer_escrow_sweep_legacy`)
+		if swept < filled/4 {
+			t.Fatalf("only %d sweeps for %d contracts", swept, filled)
+		}
+		self.exec(`ANALYZE transfer_escrow_sweep_legacy`)
+		self.analyze()
+		inputs, err := ReadContractLegacyExportInputs(self.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := newContractLegacyExportPlan("test", self.settings, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var blockRule *contractLegacyExportKeepRule
+		for _, candidate := range plan.keepRules() {
+			if candidate.name == "block_points" {
+				blockRule = &candidate
+			}
+		}
+		if blockRule == nil {
+			t.Fatal("no block_points rule")
+		}
+		// a bound far under the matches the planner expects: Main's is 20,000
+		// against an estimate of 161M
+		const bound = 10
+		var missingKept, blockKept []contractLegacyExportKeptContract
+		var missingRead, blockRead int64
+		Tx(self.ctx, func(tx PgTx) {
+			setContractLegacyExportKeepPlan(self.ctx, tx)
+			// index entries the scans of the sweeps' indexes returned
+			read := func() (count int64) {
+				Raise(tx.QueryRow(self.ctx, `SELECT coalesce(sum(pg_stat_get_xact_tuples_returned(indexrelid)), 0)::bigint FROM pg_index WHERE indrelid = 'public.transfer_escrow_sweep_legacy'::regclass`).Scan(&count))
+				return
+			}
+			before := read()
+			plan.missingPaymentsIn(self.ctx, func(sql string, args ...any) []contractLegacyExportKeptContract {
+				kept := queryContractLegacyExportKept(self.ctx, tx, contractLegacyExportBoundedSql(sql, bound), args...)
+				missingKept = append(missingKept, kept...)
+				return kept
+			}, func(previous *Id) []Id {
+				return queryContractLegacyExportPaymentIds(self.ctx, tx, previous)
+			})
+			middle := read()
+			blockKept = queryContractLegacyExportKept(self.ctx, tx, contractLegacyExportBoundedSql(blockRule.sql, bound), blockRule.args...)
+			missingRead, blockRead = middle-before, read()-middle
+		}, TxReadCommitted, OptNoRetry())
+		connect.AssertEqual(t, missingKept, []contractLegacyExportKeptContract{{contractId: missing, reason: "payment_incomplete"}})
+		connect.AssertEqual(t, blockKept, []contractLegacyExportKeptContract{{contractId: block, reason: "block_points"}})
+		if swept/4 <= missingRead {
+			t.Fatalf("the missing payment rule read %d index entries of %d sweeps", missingRead, swept)
+		}
+		if swept/4 <= blockRead {
+			t.Fatalf("the block points rule read %d index entries of %d sweeps", blockRead, swept)
+		}
+		// and the steps keep both
+		self.must("prepare", "capture", "keep", "check", "swap")
+		places := self.places()
+		connect.AssertEqual(t, places[missing], testLegacyExportPlace{live: 1})
+		connect.AssertEqual(t, places[block], testLegacyExportPlace{live: 1})
+	})
+}
+
 // Without an SN floor nothing starts: no epoch at all, an epoch whose window
 // cannot be placed, a v2 epoch st_epoch does not hold. Without the SN25 owner's
 // amended epoch every epoch not recorded counts as amended, so every contract

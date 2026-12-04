@@ -121,15 +121,20 @@ func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule
 		},
 		{
 			// an unpaid sweep in an operator block whose points can still be
-			// awarded: the sweep time index, by window. A block's award or its
-			// expiry lets every one of it go
+			// awarded: the sweep time index, one probe a window
+			// (contractLegacyExportMissingPaymentSql has why the probe is a
+			// subquery). A block's award or its expiry lets every one of it go
 			name:   "block_points",
 			lapses: true,
 			sql: names.Replace(`
-				SELECT DISTINCT sweep.contract_id, 'block_points' AS reason
+				SELECT DISTINCT found.contract_id, 'block_points' AS reason
 				FROM unnest($1::timestamp[], $2::timestamp[]) AS pending (window_start, window_end)
-				JOIN {sweep} AS sweep ON pending.window_start <= sweep.sweep_time AND sweep.sweep_time < pending.window_end
-				WHERE sweep.payment_id IS NULL`),
+				CROSS JOIN LATERAL (
+					SELECT sweep.contract_id
+					FROM {sweep} AS sweep
+					WHERE pending.window_start <= sweep.sweep_time AND sweep.sweep_time < pending.window_end AND sweep.payment_id IS NULL
+					OFFSET 0
+				) AS found`),
 			args: []any{starts, ends},
 		},
 		{
@@ -210,7 +215,7 @@ func (self *contractLegacyExportPlan) selectKeep(ctx context.Context, lapsing bo
 		var kept []contractLegacyExportKeptContract
 		if err = settings.tx(ctx, func(tx PgTx) {
 			setContractLegacyExportKeepPlan(ctx, tx)
-			kept = queryContractLegacyExportKept(ctx, tx, fmt.Sprintf("SELECT kept.contract_id, kept.reason FROM (%s) AS kept LIMIT %d", rule.sql, settings.MaxKeepContracts+1), rule.args...)
+			kept = queryContractLegacyExportKept(ctx, tx, contractLegacyExportBoundedSql(rule.sql, settings.MaxKeepContracts), rule.args...)
 		}); err != nil {
 			return nil, fmt.Errorf("the rule %s: %w", rule.name, err)
 		}
@@ -256,10 +261,53 @@ var contractLegacyExportPaymentGapBatch = 10_000
 // The legacy sweeps whose payment id is in a gap (lower, upper) between two
 // payments' ids: their payment has no row. $1 the gaps' lower ids, $2 their
 // upper ids.
+//
+// Each gap is its own probe of the sweeps' payment index. The probe is a
+// LATERAL subquery with OFFSET 0, which the planner cannot merge into the
+// join: as a plain join, under the LIMIT of the keep bound, it walked the
+// whole leaf in contract order and tested every sweep against every gap (Main,
+// 2026-12-04: 569M sweeps by the primary key, past the statement bound),
+// because it expected to meet the bound's count of matches early.
 const contractLegacyExportMissingPaymentSql = `
-	SELECT DISTINCT sweep.contract_id, 'payment_incomplete' AS reason
+	SELECT DISTINCT found.contract_id, 'payment_incomplete' AS reason
 	FROM unnest($1::uuid[], $2::uuid[]) AS gap (lower_id, upper_id)
-	JOIN {sweep} AS sweep ON gap.lower_id < sweep.payment_id AND sweep.payment_id < gap.upper_id`
+	CROSS JOIN LATERAL (
+		SELECT sweep.contract_id
+		FROM {sweep} AS sweep
+		WHERE gap.lower_id < sweep.payment_id AND sweep.payment_id < gap.upper_id
+		OFFSET 0
+	) AS found`
+
+// The legacy sweeps whose payment id is below the first payment's, $1 a
+// one-element array of it; a probe, as the gaps'.
+const contractLegacyExportBelowPaymentsSql = `
+	SELECT DISTINCT found.contract_id, 'payment_incomplete' AS reason
+	FROM unnest($1::uuid[]) AS bound (upper_id)
+	CROSS JOIN LATERAL (
+		SELECT sweep.contract_id
+		FROM {sweep} AS sweep
+		WHERE sweep.payment_id < bound.upper_id
+		OFFSET 0
+	) AS found`
+
+// The legacy sweeps whose payment id is above the last payment's, $1 a
+// one-element array of it; a probe, as the gaps'. NULL, an unpaid sweep, ends
+// the probe.
+const contractLegacyExportAbovePaymentsSql = `
+	SELECT DISTINCT found.contract_id, 'payment_incomplete' AS reason
+	FROM unnest($1::uuid[]) AS bound (lower_id)
+	CROSS JOIN LATERAL (
+		SELECT sweep.contract_id
+		FROM {sweep} AS sweep
+		WHERE bound.lower_id < sweep.payment_id
+		OFFSET 0
+	) AS found`
+
+// A rule's statement with the bound of its rows: one past the keep bound, so
+// a count past it is seen.
+func contractLegacyExportBoundedSql(sql string, bound int64) string {
+	return fmt.Sprintf("SELECT kept.contract_id, kept.reason FROM (%s) AS kept LIMIT %d", sql, bound+1)
+}
 
 // The contracts whose sweep names a payment with no row, by the gaps between
 // the payments' ids, a batch of payments a statement, each its own bounded
@@ -281,7 +329,7 @@ func (self *contractLegacyExportPlan) selectMissingPayments(ctx context.Context,
 		var kept []contractLegacyExportKeptContract
 		Raise(settings.tx(ctx, func(tx PgTx) {
 			setContractLegacyExportKeepPlan(ctx, tx)
-			kept = queryContractLegacyExportKept(ctx, tx, fmt.Sprintf("SELECT kept.contract_id, kept.reason FROM (%s) AS kept LIMIT %d", sql, settings.MaxKeepContracts+1), args...)
+			kept = queryContractLegacyExportKept(ctx, tx, contractLegacyExportBoundedSql(sql, settings.MaxKeepContracts), args...)
 		}))
 		Raise(take(kept))
 		return kept
@@ -299,6 +347,8 @@ func (self *contractLegacyExportPlan) selectMissingPayments(ctx context.Context,
 func (self *contractLegacyExportPlan) missingPaymentsIn(ctx context.Context, query func(sql string, args ...any) []contractLegacyExportKeptContract, paymentIds func(previous *Id) []Id) {
 	sweep := contractLegacyExportLeafSql("transfer_escrow_sweep")
 	gapSql := strings.ReplaceAll(contractLegacyExportMissingPaymentSql, "{sweep}", sweep)
+	belowSql := strings.ReplaceAll(contractLegacyExportBelowPaymentsSql, "{sweep}", sweep)
+	aboveSql := strings.ReplaceAll(contractLegacyExportAbovePaymentsSql, "{sweep}", sweep)
 	var previous *Id
 	for {
 		ids := paymentIds(previous)
@@ -308,7 +358,7 @@ func (self *contractLegacyExportPlan) missingPaymentsIn(ctx context.Context, que
 		lowers, uppers := []Id{}, []Id{}
 		if previous == nil {
 			// below the first payment
-			query(fmt.Sprintf(`SELECT DISTINCT sweep.contract_id, 'payment_incomplete' AS reason FROM %s AS sweep WHERE sweep.payment_id < $1`, sweep), ids[0])
+			query(belowSql, []Id{ids[0]})
 		} else {
 			lowers, uppers = append(lowers, *previous), append(uppers, ids[0])
 		}
@@ -330,7 +380,7 @@ func (self *contractLegacyExportPlan) missingPaymentsIn(ctx context.Context, que
 		return
 	}
 	// above the last payment
-	query(fmt.Sprintf(`SELECT DISTINCT sweep.contract_id, 'payment_incomplete' AS reason FROM %s AS sweep WHERE $1 < sweep.payment_id`, sweep), *previous)
+	query(aboveSql, []Id{*previous})
 }
 
 // A batch of the payments' ids after previous, in id order: the primary key.
