@@ -385,11 +385,16 @@ tables:
   tls_connection_record:
     group: MG5
     columns:
+      # a connection a charge grant bound: its grant, the network that paid and the bytes it paid for (owner
+      # decisions 812, 813)
+      bound_byte_count: tls-3
       byte_count: tls-3
       connection_id: tls-3
       end_time: tls-3
+      grant_id: tls-3
       host: tls-3
       network_id: tls-3
+      payer_network_id: tls-3
       start_time: tls-3
       visitor_hash: tls-3
   tls_connection_day:
@@ -400,6 +405,42 @@ tables:
       day: tls-3
       host: tls-3
       network_id: tls-3
+  # §13.7's remembered sign-ins at the TLS edge (owner decision 811; QD-1507)
+  network_tls_sign_in:
+    group: MG5
+    columns:
+      accept_charge: tls-5
+      first_time: tls-5
+      last_time: tls-5
+      network_id: tls-5
+      origin: tls-5
+      ur_client_id: tls-5
+      user_id: tls-5
+  # §13.7's charge grants, one row a grant (owner decisions 812, 813)
+  network_tls_charge_grant:
+    group: MG5
+    columns:
+      endpoint_network_id: tls-5
+      expire_time: tls-5
+      grant_id: tls-5
+      host: tls-5
+      issue_time: tls-5
+      month_byte_count: tls-5
+      month_start: tls-5
+      port: tls-5
+      renew_time: tls-5
+      revoke_time: tls-5
+      visitor_client_id: tls-5
+      visitor_network_id: tls-5
+      visitor_pays: tls-5
+      visitor_user_id: tls-5
+  # an edge login's code: its signing-in client, and an accept-charge consent's sealed grant until redemption
+  oauth_authorization_code:
+    group: MG5
+    existing: true
+    columns:
+      charge_grant_seal: api-11
+      ur_client_id: api-11
   smtp_complaint:
     group: MG5
     columns:

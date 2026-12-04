@@ -7,11 +7,12 @@ package oauth
 // a rotation keep working until they expire. Because access tokens live an hour,
 // a rotated key can be dropped from the list the day after it is replaced.
 //
-// §7.8 keeps four disjoint ES256 sets, named by the kid's prefix: today's mcp
+// §7.8 keeps five disjoint ES256 sets, named by the kid's prefix: today's mcp
 // access and id tokens (no prefix), admin tokens (adm-), service tokens and the
-// rev/ objects (svc-), and edge login's id tokens (id-). A key belongs to the
-// set its kid names, and a token verifies only under the set its type expects,
-// so a key of one set verifies nothing another set signs.
+// rev/ objects (svc-), edge login's id tokens (id-), and the visitors' charge
+// grants (chg-; owner decision 812). A key belongs to the set its kid names, and
+// a token verifies only under the set its type expects, so a key of one set
+// verifies nothing another set signs.
 //
 // The kid is the set's prefix and the rfc 7638 thumbprint of the public key, so
 // it is derived from the key rather than assigned. `warpctl oauth keygen` writes
@@ -47,12 +48,16 @@ const (
 	SignerKeySetAdmin SignerKeySet = "adm"
 	// service tokens, aud evs, gkm, dns, certs, mail or sockets, and the rev/ objects
 	SignerKeySetService SignerKeySet = "svc"
-	// edge login's id tokens, the members audience (§7.8's edge login)
+	// edge login's id tokens, every audience that signs visitors in (§7.8's edge
+	// login)
 	SignerKeySetId SignerKeySet = "id"
+	// the visitors' charge grants (charge_grant.go; owner decision 812), which
+	// tlsedge verifies with the public keys of oauth-jwks-chg.json
+	SignerKeySetCharge SignerKeySet = "chg"
 )
 
 // The sets with a prefix, which `warpctl oauth --set` names.
-var prefixedSignerKeySets = []SignerKeySet{SignerKeySetAdmin, SignerKeySetService, SignerKeySetId}
+var prefixedSignerKeySets = []SignerKeySet{SignerKeySetAdmin, SignerKeySetService, SignerKeySetId, SignerKeySetCharge}
 
 // The prefix a kid of this set starts with, "" for the mcp set.
 func (self SignerKeySet) KidPrefix() string {
@@ -156,8 +161,24 @@ var configSignerKeys = sync.OnceValue(func() []*SignerKey {
 		})
 	}
 
+	if err := validateSignerKeySets(keys); err != nil {
+		panic(err)
+	}
 	return keys
 })
+
+// Checks that a verified key thumbprint belongs to only one set, even if it has several prefixed kids.
+func validateSignerKeySets(keys []*SignerKey) error {
+	thumbprintSets := map[string]SignerKeySet{}
+	for _, key := range keys {
+		thumbprint := strings.TrimPrefix(key.Kid, key.Set.KidPrefix())
+		if previousSet, found := thumbprintSets[thumbprint]; found && previousSet != key.Set {
+			return fmt.Errorf("oauth signer key material is shared by the %q and %q sets", previousSet, key.Set)
+		}
+		thumbprintSets[thumbprint] = key.Set
+	}
+	return nil
+}
 
 // The keys of one set, newest first.
 func signerKeysOf(set SignerKeySet) []*SignerKey {

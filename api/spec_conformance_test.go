@@ -55,6 +55,7 @@ import (
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/quotahost"
 )
 
@@ -229,6 +230,9 @@ func registry() []specEndpoint {
 		{"GET", "/network/oauth-clients", nil, rt(model.GetNetworkOauthClientsResult{})},
 		{"POST", "/network/oauth-clients", rt(model.CreateNetworkOauthClientArgs{}), rt(model.CreateNetworkOauthClientResult{})},
 		{"POST", "/network/oauth-client-revoke", rt(model.RevokeNetworkOauthClientArgs{}), rt(model.RevokeNetworkOauthClientResult{})},
+		// Account › Connected apps (oauth/charge_grant.go)
+		{"GET", "/oauth/charge-grants", nil, rt(oauth.GetChargeGrantsResult{})},
+		{"POST", "/oauth/charge-grant-revoke", rt(oauth.RevokeChargeGrantArgs{}), rt(oauth.RevokeChargeGrantResult{})},
 		{"POST", "/network/team-checkout", rt(controller.TeamCheckoutArgs{}), rt(controller.TeamCheckoutResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},

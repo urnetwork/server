@@ -733,12 +733,14 @@ func sidecarMg5DnsMigrations() []any {
 }
 
 // MG5's §13 part: network_tls_* and tls_connection_*, the hourly partitioned
-// record among them (TLS-M5-12), and the signing-in client an edge login's
-// oauth_authorization_code carries (owner decision 811). Every column is one
-// of §2.8's cert-1, tls-3, tls-4, tls-5 or api-11 (I-18); states and reasons
-// are varchar, never ENUM. No column holds a client address (I-13): a visitor
-// shows only as tls-3's keyed hash. Nothing reads these tables or the column
-// unless the binary links MG5 (server.SidecarMg5Linked).
+// record among them (TLS-M5-12), and the signing-in client and the sealed
+// charge grant an edge login's oauth_authorization_code carries (owner
+// decisions 811, 812). Every column is one of §2.8's cert-1, tls-3, tls-4,
+// tls-5 or api-11 (I-18); states and reasons are varchar, never ENUM. No column
+// holds a client address (I-13): a visitor shows only as tls-3's keyed hash,
+// and a charge grant's /64 or /32 only sealed under its own code. Nothing reads
+// these tables or columns unless the binary links MG5
+// (server.SidecarMg5Linked).
 func sidecarMg5TlsMigrations() []any {
 	return []any{
 		// §13.8's orders and certificates (cert-1), written before an order
@@ -1093,6 +1095,73 @@ func sidecarMg5TlsMigrations() []any {
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE oauth_authorization_code ADD COLUMN ur_client_id uuid NULL
+		`),
+
+		// §13.7's charge grants (tls-5; owner decisions 812, 813): one row a grant, the visitor's consent to pay for
+		// its own data at one endpoint. It names the visitor's user, the network that pays and the client that
+		// signed in (NULL for none), the endpoint's network, host as the SNI names it and port, the endpoint's
+		// visitor_pays at the last sign-in, ask or required, and the grant's issue, its last renewal, expiry and
+		// revocation. month_byte_count is the bytes the grant paid for in the month month_start begins, which
+		// tls_connection_record's roll-up adds (tls-signin-plan-month-bytes, QD-1505). No column holds the visitor's
+		// address: the /64 or /32 rides only the signed grant (I-13). A redemption writes the row, and it goes 30
+		// days past its expiry or revocation (model.TlsChargeGrantSettings.Retention).
+		newSqlMigration(`
+			CREATE TABLE network_tls_charge_grant (
+				grant_id uuid NOT NULL,
+				visitor_user_id uuid NOT NULL,
+				visitor_network_id uuid NOT NULL,
+				visitor_client_id uuid NULL,
+				endpoint_network_id uuid NOT NULL,
+				host varchar(253) NOT NULL,
+				port int NOT NULL,
+				visitor_pays varchar(16) NOT NULL,
+				issue_time timestamp NOT NULL,
+				renew_time timestamp NOT NULL,
+				expire_time timestamp NOT NULL,
+				revoke_time timestamp NULL,
+				month_start date NULL,
+				month_byte_count bigint NOT NULL DEFAULT 0,
+
+				PRIMARY KEY (grant_id)
+			)
+		`),
+		// a visitor's grants: GET /oauth/charge-grants and the revoke
+		newSqlMigration(`
+			CREATE INDEX network_tls_charge_grant_visitor ON network_tls_charge_grant (visitor_user_id, visitor_network_id)
+		`),
+		// the retention's purge
+		newSqlMigration(`
+			CREATE INDEX network_tls_charge_grant_expire_time ON network_tls_charge_grant (expire_time)
+		`),
+		// A visitor's active grant at this endpoint, serialized by the visitor's site lock.
+		newSqlMigration(`
+			CREATE INDEX network_tls_charge_grant_standing ON network_tls_charge_grant (visitor_user_id, visitor_network_id, endpoint_network_id, host, port, expire_time) WHERE revoke_time IS NULL
+		`),
+		// the revoked grants whose {tcr_} marks stand, which the marks are rebuilt from
+		newSqlMigration(`
+			CREATE INDEX network_tls_charge_grant_revoked ON network_tls_charge_grant (expire_time, grant_id) WHERE revoke_time IS NOT NULL
+		`),
+		// an accept-charge code's signed grant until its redemption, sealed under a key derived from the code itself,
+		// which api keeps only hashed (api-11, I-13); NULL for every other code. Catalog-only, its lock wait bounded as
+		// ur_client_id's is.
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE oauth_authorization_code ADD COLUMN charge_grant_seal bytea NULL
+		`),
+		// a connection a charge grant bound (tls-3; owner decisions 812, 813): the grant, the visitor's network that
+		// paid, and the bytes it paid for, from the bind on, both ways. NULL and 0 for every other connection.
+		newSqlMigration(`
+			ALTER TABLE tls_connection_record ADD COLUMN grant_id uuid NULL
+		`),
+		newSqlMigration(`
+			ALTER TABLE tls_connection_record ADD COLUMN payer_network_id uuid NULL
+		`),
+		newSqlMigration(`
+			ALTER TABLE tls_connection_record ADD COLUMN bound_byte_count bigint NOT NULL DEFAULT 0
+		`),
+		// a grant's hours not yet retired: GET /oauth/charge-grants' bytes this month
+		newSqlMigration(`
+			CREATE INDEX tls_connection_record_grant_id ON tls_connection_record (grant_id, end_time) WHERE grant_id IS NOT NULL
 		`),
 	}
 }
