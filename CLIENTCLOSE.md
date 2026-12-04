@@ -259,6 +259,21 @@ Within minutes the rule settled about 124 unused contracts per second.
 
 **Rollback.** Redeploy 2026.10.27+1083160450. The keys expire on their own, and older binaries ignore them.
 
+**Removal notices (2026-12-04), in two builds.**
+
+| Build | What it does | State |
+|---|---|---|
+| A, both ways | Every removal still sets the flag, and also sends its notice. Connect and the proxy read both. | `perf/removal-1204` |
+| B, the notices only | Connect and the proxy stop reading the flag's key events. The flag and the notice stay. | `perf/removal-b-1204`, waits for its gate |
+
+- **Build A may roll in any order.** Suggested: connect, proxy (canary block, 30 minutes), api, taskworker. No migration. It costs a little more while it lasts: one more message per removal and listener (about 38k a second).
+- **Build B rolls only connect and the proxy,** and only when all of these hold:
+  1. Every process of api, taskworker, proxy and connect runs build A or later, and so does any `bringyourctl` run by hand that removes clients. Check: the processes that export `urnetwork_client_removed_notices_total` are as many as the processes of each job.
+  2. Over 24 hours each connect and proxy process read as many notices (`received`) as flag events (`key_event_received`), and `send_failed` stayed near 0.
+  3. From then on no build before A is deployed for these services. A removal of such a sender would reach no listener of build B at once.
+- **Rollback:** B to A at any time. A to an older build only while no process runs B.
+- **After B, watch:** the proxies' device closes (about 6 a second) and connect's transport closes (about 25 a second) stay; `urnetwork_redis_key_event_ignored_total` of the proxy goes to 0; Redis pushes fall.
+
 ## Testing
 
 Integration tests run against Redis and PostgreSQL on the local test gate. Subscription startup and library concurrency regressions use deterministic barriers and virtual time without external services.
