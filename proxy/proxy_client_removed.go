@@ -14,10 +14,11 @@ import (
 )
 
 // Closes the hosted devices of a client removed through the api
-// (CLIENTCLOSE.md section 5). After a removal commits, the api sets the
-// client's `{<clientId>}c_removed` flag (model.SetClientsRemoved), and the
-// flag's keyspace event reaches every proxy process. Before this, a removed
-// client's device served until its 90-minute idle timeout.
+// (CLIENTCLOSE.md section 5). After a removal commits, the process that removed
+// the client sets its `{<clientId>}c_removed` flag and sends its removal notice
+// (model.SetClientsRemoved), and both the notice and the flag's keyspace event
+// reach every proxy process. Before this, a removed client's device served
+// until its 90-minute idle timeout.
 
 var (
 	clientRemovedSubscribesCounter = prometheus.NewCounter(prometheus.CounterOpts{
@@ -54,6 +55,7 @@ func DefaultClientRemovedSettings() *ClientRemovedSettings {
 		TopologyRefreshInterval: 60 * time.Second,
 		CheckConcurrency:        16,
 		CheckTimeout:            5 * time.Second,
+		Notices:                 model.DefaultClientRemovedNoticeSettings(),
 	}
 }
 
@@ -67,6 +69,9 @@ type ClientRemovedSettings struct {
 	CheckConcurrency int
 	// bounds each removed flag read
 	CheckTimeout time.Duration
+	// The subscriptions to the removal notices. Nil reads none, for tests of
+	// the key events alone.
+	Notices *model.ClientRemovedNoticeSettings
 
 	// The key event subscription and the flag read. Nil uses Redis; tests
 	// replace them.
@@ -93,14 +98,15 @@ func subscribeClientRemovedKeyEvents(
 	)
 }
 
-// One per device manager. It holds the subscription to every client's
-// removed flag events and cancels the installed devices of a removed client,
-// as an idle device is canceled; each device's own worker then uninstalls
-// and closes it.
+// One per device manager. It holds the subscriptions to every client's removal
+// notices (model.ClientRemovedNotices) and removed flag events, and cancels the
+// installed devices of a removed client, as an idle device is canceled; each
+// device's own worker then uninstalls and closes it. Both report one removal,
+// and a device is canceled once.
 //
-// Every (re)established subscription checks the flag of each installed
-// device's client: events published while unsubscribed are gone, and a
-// device has no other prompt backstop.
+// Every (re)established subscription checks the flags of the installed
+// devices' clients: what was published while unsubscribed is gone, and a device
+// has no other prompt backstop.
 type clientRemovedSubscriber struct {
 	ctx      context.Context
 	manager  *ProxyDeviceManager
@@ -108,6 +114,9 @@ type clientRemovedSubscriber struct {
 
 	subscribe       func(ctx context.Context, topologyRefresh time.Duration) (<-chan server.RedisMessage, <-chan struct{}, func(), error)
 	isClientRemoved func(ctx context.Context, clientId server.Id) bool
+
+	// nil without settings.Notices
+	notices *model.ClientRemovedNotices
 
 	// closed when the subscriber has stopped, after its context ends
 	done chan struct{}
@@ -132,8 +141,19 @@ func newClientRemovedSubscriber(
 	if subscriber.isClientRemoved == nil {
 		subscriber.isClientRemoved = model.IsClientRemoved
 	}
+	if settings.Notices != nil {
+		subscriber.notices = model.NewClientRemovedNotices(ctx, settings.Notices, &model.ClientRemovedNoticeHandler{
+			Removed:       subscriber.cancelClientDevices,
+			HeldClientIds: manager.deviceClientIds,
+		})
+	}
 	go server.HandleError(func() {
 		defer close(subscriber.done)
+		if subscriber.notices != nil {
+			defer func() {
+				<-subscriber.notices.Done()
+			}()
+		}
 		subscriber.run()
 	})
 	return subscriber
@@ -215,14 +235,15 @@ func (self *clientRemovedSubscriber) drain(
 // (`expired`) and a delete (`del`) do not. Canceling a device never blocks, so
 // the dispatch needs no worker.
 func (self *clientRemovedSubscriber) dispatch(channel string, event string) {
-	if event != "set" {
-		return
-	}
 	clientId, ok := model.ParseClientRemovedKeyEvent(channel)
 	if !ok {
 		return
 	}
-	self.cancelClientDevices(clientId, "event")
+	if event != "set" {
+		model.CountClientRemovedOtherKeyEvent()
+		return
+	}
+	model.CountClientRemovedKeyEvent(self.cancelClientDevices(clientId, model.ClientRemovedTriggerEvent))
 }
 
 // Reads the removed flag of each installed device's client, at most
@@ -250,7 +271,7 @@ func (self *clientRemovedSubscriber) check(ctx context.Context) {
 				default:
 				}
 				if removed, _ := self.readClientRemoved(ctx, clientId); removed {
-					self.cancelClientDevices(clientId, "check")
+					self.cancelClientDevices(clientId, model.ClientRemovedTriggerCheck)
 				}
 			}
 		})
@@ -258,14 +279,17 @@ func (self *clientRemovedSubscriber) check(ctx context.Context) {
 	checkers.Wait()
 }
 
+// A device's install found its client removed.
+const clientRemovedTriggerInstall model.ClientRemovedTrigger = "install"
+
 // Reads the removed flag of a device's client once the device is installed.
 // A dial whose session was minted before the removal committed can install
-// its device after the removal's event found nothing to cancel. Installed
-// first, the device is canceled by any later event, and this read finds an
-// earlier removal.
+// its device after the removal's notice and event found nothing to cancel.
+// Installed first, the device is canceled by any later notice or event, and
+// this read finds an earlier removal, whose flag was set before them.
 func (self *clientRemovedSubscriber) checkInstalledDevice(pd *ProxyDevice) {
 	if removed, _ := self.readClientRemoved(pd.ctx, pd.clientId); removed {
-		self.cancelClientDevices(pd.clientId, "install")
+		self.cancelClientDevices(pd.clientId, clientRemovedTriggerInstall)
 	}
 }
 
@@ -290,13 +314,20 @@ func (self *clientRemovedSubscriber) readClientRemoved(ctx context.Context, clie
 	return self.isClientRemoved(readCtx, clientId), true
 }
 
-// Removals are client driven: counted, and logged only at V(1).
-func (self *clientRemovedSubscriber) cancelClientDevices(clientId server.Id, trigger string) {
-	canceledCount := self.manager.cancelClientDevices(clientId)
+// Cancels the client's installed devices that no report of its removal has
+// canceled yet, and returns what it found. Removals are client driven: counted,
+// and logged only at V(1).
+func (self *clientRemovedSubscriber) cancelClientDevices(clientId server.Id, trigger model.ClientRemovedTrigger) model.ClientRemovedOutcome {
+	canceledCount, installedCount := self.manager.cancelClientDevices(clientId)
 	if 0 < canceledCount {
-		clientRemovedDeviceClosesCounter.WithLabelValues(trigger).Add(float64(canceledCount))
+		clientRemovedDeviceClosesCounter.WithLabelValues(string(trigger)).Add(float64(canceledCount))
 		if glog.V(1) {
 			glog.Infof("[proxy][%s]client removed; closing %d devices (%s)\n", clientId, canceledCount, trigger)
 		}
+		return model.ClientRemovedClosed
 	}
+	if 0 < installedCount {
+		return model.ClientRemovedAlreadyClosed
+	}
+	return model.ClientRemovedNotHeld
 }

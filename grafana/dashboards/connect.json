@@ -3274,7 +3274,7 @@
             "id": 83,
             "type": "timeseries",
             "title": "removed-client transport closes and key events dispatched / s",
-            "description": "Transports closed because their client was removed through the api, by kind, and the key events behind them: client-removed events dispatched to the exchange, and close-request events dispatched to registered listeners. A removal keeps the client's resident until its idle ttl (CLIENTCLOSE.md).",
+            "description": "Transports closed because their client was removed through the api, by kind, and the messages behind them: client-removed key events dispatched to the exchange, close-request events dispatched to registered listeners, and the removal notices. connect's notices by event: received is every removal, used closed something here, ignored found nothing of the client here, duplicate came after the same removal's other report; key_event_* count the removed flag's keyspace events the same way, and check_used a removal a flag read found after a subscription started. Every service's notices sent, and the listening sockets Redis delivered them to. A removal keeps the client's resident until its idle ttl (CLIENTCLOSE.md).",
             "gridPos": {
                 "h": 8,
                 "w": 8,
@@ -3318,6 +3318,21 @@
                     "refId": "C",
                     "expr": "sum by (service) (rate(urnetwork_key_events_dispatched_client_close_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "close-request event {{service}}"
+                },
+                {
+                    "refId": "D",
+                    "expr": "sum by (event) (rate(urnetwork_client_removed_notices_total{env=\"$env\",service=\"connect\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "connect notice {{event}}"
+                },
+                {
+                    "refId": "E",
+                    "expr": "sum by (service, event) (rate(urnetwork_client_removed_notices_total{env=\"$env\",event=~\"sent|send_failed|resent\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{service}} notice {{event}}"
+                },
+                {
+                    "refId": "F",
+                    "expr": "sum by (service) (rate(urnetwork_client_removed_notice_deliveries_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{service}} notice deliveries"
                 }
             ]
         },

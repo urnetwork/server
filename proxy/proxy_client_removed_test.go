@@ -307,6 +307,8 @@ func clientRemovedTestSettings(
 	isClientRemoved func(context.Context, server.Id) bool,
 ) *ClientRemovedSettings {
 	settings := DefaultClientRemovedSettings()
+	// the key events alone; proxy_client_removed_notice_test.go has the notices
+	settings.Notices = nil
 	settings.ResubscribeTimeout = time.Millisecond
 	settings.CheckConcurrency = 2
 	settings.subscribe = func(ctx context.Context, topologyRefresh time.Duration) (<-chan server.RedisMessage, <-chan struct{}, func(), error) {
@@ -691,6 +693,7 @@ func TestClientRemovedConcurrentEventsAndClosesRace(t *testing.T) {
 // Flag reads that find nothing, so that only an event can close a device.
 func clientRemovedTestEventsOnlySettings() *ClientRemovedSettings {
 	settings := DefaultClientRemovedSettings()
+	settings.Notices = nil
 	settings.ResubscribeTimeout = 10 * time.Millisecond
 	settings.isClientRemoved = func(context.Context, server.Id) bool {
 		return false
@@ -890,6 +893,7 @@ func TestClientRemovedResubscribeClosesDevicesRemovedWhileUnsubscribed(t *testin
 		hold := make(chan struct{})
 		var subscribeCount atomic.Int32
 		settings := DefaultClientRemovedSettings()
+		settings.Notices = nil
 		settings.ResubscribeTimeout = 10 * time.Millisecond
 		settings.subscribe = func(ctx context.Context, topologyRefresh time.Duration) (<-chan server.RedisMessage, <-chan struct{}, func(), error) {
 			switch subscribeCount.Add(1) {

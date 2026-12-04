@@ -610,6 +610,9 @@ type ExchangeSettings struct {
 	// redis key-event delta delivery for the peers + stream-hops listeners
 	// (PEERSSTREAMS2.md). Off -> pure PEERS2 poll behavior above.
 	KeyEventDelivery KeyEventDeliverySettings
+	// the subscriptions to the clients' removal notices, which run with
+	// KeyEventDelivery.Enabled (CLIENTCLOSE.md section 3)
+	ClientRemovedNotices model.ClientRemovedNoticeSettings
 	// Requests per CloseSequences frame. Defaults to 512 (about 9 KiB);
 	// non-positive uses the default. The listener reduces larger values to
 	// fit the exchange and minimum supported client carrier limits.
@@ -778,6 +781,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 			TopologyRefreshInterval: 60 * time.Second,
 			ResyncSpreadTimeout:     30 * time.Second,
 		},
+		ClientRemovedNotices:      *model.DefaultClientRemovedNoticeSettings(),
 		ClientCloseBatchSize:      512,
 		ObservedAddressesMaxCount: 16,
 		ExtenderWebRtcRelay:       *DefaultExtenderWebRtcRelaySettings(),
@@ -941,7 +945,9 @@ type Exchange struct {
 
 	// the shared key-event subscriber (PEERSSTREAMS2.md); nil unless
 	// KeyEventDelivery.Enabled
-	keyEventSubscriber          *keyEventSubscriber
+	keyEventSubscriber *keyEventSubscriber
+	// the clients' removal notices; set exactly when keyEventSubscriber is
+	clientRemovedNotices        *model.ClientRemovedNotices
 	contractOriginNotifications *model.ContractOriginNotifications
 	// the webrtc extender carrier offers this exchange's residents relay at
 	// once, over all of them (ExtenderWebRtcRelaySettings.MaxConcurrentRelays)
@@ -973,6 +979,10 @@ type Exchange struct {
 	// connection id -> the typed authorization close of one of those
 	// transports, for an api removal (CLIENTCLOSE.md). Nil until the first one.
 	connectionAuthorizationCloses map[server.Id]func(int)
+	// the connection ids of those transports that a removal closed and that
+	// have not ended yet: a removal's later reports leave them alone. Nil until
+	// the first one.
+	removedConnections map[server.Id]struct{}
 	// decides at drain time whether drains may send moves; nil allows
 	// (SetDrainMovesAllowed)
 	drainMovesAllowed func(context.Context) bool
@@ -1083,6 +1093,12 @@ func newExchange(
 		// residents register their listeners with it in `Resident.Run`
 		exchange.keyEventSubscriber = newKeyEventSubscriber(cancelCtx, &settings.KeyEventDelivery, settings.EnableStuckProviderRecycle)
 		exchange.keyEventSubscriber.SetClientRemoved(exchange.handleClientRemoved)
+		// every client's removal notices, beside the removed flag's key events
+		exchange.clientRemovedNotices = model.NewClientRemovedNotices(
+			cancelCtx,
+			&settings.ClientRemovedNotices,
+			exchange.clientRemovedNoticeHandler(),
+		)
 		// the residents' webrtc offers wake this process on its own channel,
 		// the one its resident registrations name (connect/EXTENDER.md S8)
 		exchange.extenderWebRtcOfferWakes = newExtenderWebRtcOfferWakes(
@@ -2199,6 +2215,7 @@ func (self *Exchange) unregisterConnection(clientId server.Id, connectionId serv
 	}
 	delete(self.connectionMovedCloses, connectionId)
 	delete(self.connectionAuthorizationCloses, connectionId)
+	delete(self.removedConnections, connectionId)
 }
 
 // Counts one accepted inbound exchange connection of the client.

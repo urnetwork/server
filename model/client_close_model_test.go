@@ -279,8 +279,8 @@ func TestClientsRemovedFlag(t *testing.T) {
 			ttl, err = r.PTTL(ctx, clientRemovedKey(removed)).Result()
 			server.Raise(err)
 		})
-		if ttl <= 0 || ClientRemovedTtl < ttl {
-			t.Fatalf("removed flag ttl %s, want (0, %s]", ttl, ClientRemovedTtl)
+		if flagTtl := DefaultClientRemovedSendSettings().FlagTtl; ttl <= 0 || flagTtl < ttl {
+			t.Fatalf("removed flag ttl %s, want (0, %s]", ttl, flagTtl)
 		}
 	})
 }
