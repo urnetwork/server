@@ -5,6 +5,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
@@ -13,6 +15,26 @@ import (
 
 // How often a resident republishes its streams' grants.
 const streamAuthorizationRepublishInterval = 30 * time.Second
+
+var streamAuthorizationReads = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "urnetwork_connect_stream_authorization_reads_total",
+	Help: "Reads of a stream's permission by residents, by what each found: " +
+		"live, the stream is allowed; withdrawn, its permission was taken away for good; not_bound, a participant is not authorized now; " +
+		"missing, nothing is stored for the stream; error, the read failed",
+}, []string{"outcome"})
+
+// One counter per outcome, resolved once, so a read only adds one.
+var streamAuthorizationReadCounters = [...]prometheus.Counter{
+	model.StreamAuthorizationOutcomeError:     streamAuthorizationReads.WithLabelValues("error"),
+	model.StreamAuthorizationOutcomeMissing:   streamAuthorizationReads.WithLabelValues("missing"),
+	model.StreamAuthorizationOutcomeNotBound:  streamAuthorizationReads.WithLabelValues("not_bound"),
+	model.StreamAuthorizationOutcomeWithdrawn: streamAuthorizationReads.WithLabelValues("withdrawn"),
+	model.StreamAuthorizationOutcomeLive:      streamAuthorizationReads.WithLabelValues("live"),
+}
+
+func init() {
+	prometheus.MustRegister(streamAuthorizationReads)
+}
 
 // Authorization failures defer the initial reset so surviving streams are not
 // retired by a partial read. Later failures remain bounded by receiver leases.
@@ -40,6 +62,7 @@ func (self *Resident) runStreamAuthorizations(snapshots <-chan []model.StreamHop
 			ctx, cancel := context.WithTimeout(self.ctx, 2*time.Second)
 			grant, err := model.AuthorizeStream(ctx, id, server.NowUtc())
 			cancel()
+			streamAuthorizationReadCounters[grant.Outcome].Inc()
 			if err != nil {
 				if !initialized {
 					return
