@@ -263,6 +263,61 @@ type ClientSession struct {
 	// request, which an admin event records (§7.11). It names nothing but the
 	// request, and a session not made from a request has none.
 	RequestId *server.Id
+	// The member the state check adopted the request's credential as: one
+	// minted before its network converted into a team in place, naming no
+	// member, which is its first Owner's membership's (by_jwt.go's
+	// convertedOwnerMemberSql). Only authenticate sets it, for this request.
+	adoptedMemberId *server.Id
+}
+
+// A route's role gate asked again once its request authenticates with a
+// credential the state check adopted as a converted network's first Owner's
+// membership (by_jwt.go's convertedOwnerMemberSql): the gate in front of the
+// handler read the credential's claims as sent, which name no member, and so
+// passed it as a personal network's, reading no store; this asks it of the
+// member the credential is. True refuses the request.
+type AdoptedCredentialGate func(req *http.Request, memberId server.Id) bool
+
+type adoptedCredentialGateKey struct{}
+
+type adoptedMemberKey struct{}
+
+// ctx with the gate its request's authentication asks of an adopted
+// credential (the router's role gate sets it).
+func WithAdoptedCredentialGate(ctx context.Context, gate AdoptedCredentialGate) context.Context {
+	return context.WithValue(ctx, adoptedCredentialGateKey{}, gate)
+}
+
+// ctx naming the member an adopted credential is, for the gate's second read.
+func WithAdoptedMember(ctx context.Context, memberId server.Id) context.Context {
+	return context.WithValue(ctx, adoptedMemberKey{}, memberId)
+}
+
+// The member WithAdoptedMember named, false for none.
+func AdoptedMemberFromContext(ctx context.Context) (server.Id, bool) {
+	memberId, ok := ctx.Value(adoptedMemberKey{}).(server.Id)
+	return memberId, ok
+}
+
+// Refused: the route's role gate refuses the membership the request's
+// credential was adopted as (AdoptedCredentialGate). The router answers it
+// 403, as the gate's own refusal, never 401, so a client does not sign out.
+var ErrAdoptedRolePermissionRefused = errors.New("The role of the credential's membership does not permit this route.")
+
+// Asks the request's gate of the member the state check adopted the
+// credential as; nil when nothing was adopted or the route has no gate.
+func (self *ClientSession) checkAdoptedRolePermission(req *http.Request) error {
+	if self.adoptedMemberId == nil {
+		return nil
+	}
+	gate, ok := req.Context().Value(adoptedCredentialGateKey{}).(AdoptedCredentialGate)
+	if !ok || gate == nil {
+		return nil
+	}
+	if gate(req, *self.adoptedMemberId) {
+		return ErrAdoptedRolePermissionRefused
+	}
+	return nil
 }
 
 // The scopes of the credential the request authenticated with (§7.8), which
@@ -498,6 +553,7 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 	self.ApiKeyScopes = nil
 	self.AdminCommand = nil
 	self.OauthClient = nil
+	self.adoptedMemberId = nil
 	if auth := req.Header.Get("Authorization"); auth != "" {
 		if strings.HasPrefix(auth, authDpopPrefix) {
 			// a one-command admin token (§7.8): only on a route whose model
@@ -600,6 +656,7 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 				if err != nil {
 					return false, err
 				}
+				namedMember := byJwt.MemberId != nil
 				stateCtx := WithStateQuerySource(ctx, sessionStateQuerySource(req))
 				if answer != nil && byJwt.ClientId != nil {
 					// the checks ValidateByJwtState makes before its query,
@@ -619,6 +676,11 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 				}
 				if glog.V(2) {
 					glog.Infof("[session]authed as %s (%s %s)\n", byJwt.UserId, byJwt.NetworkName, byJwt.NetworkId)
+				}
+				if !namedMember && byJwt.MemberId != nil {
+					// adopted as a converted network's first Owner's membership
+					memberId := *byJwt.MemberId
+					self.adoptedMemberId = &memberId
 				}
 				self.ByJwt = byJwt
 				self.ObserveAuthenticatedUse()

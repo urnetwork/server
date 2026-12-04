@@ -670,6 +670,9 @@ func parseByJwtForAudience(ctx context.Context, keyring *byJwtKeyring, jwtSigned
 // refused from memory (state_refusal_cache.go). A tagged credential is
 // answered by its Redis revocation record once that is enabled
 // (revocation_record.go); the SQL state query answers what the record cannot.
+// A credential minted before its network converted into a team in place, which
+// names no member, passes as its first Owner's membership, and byJwt names
+// that member on return (convertedOwnerMemberSql).
 func ValidateByJwtState(ctx context.Context, byJwt *ByJwt, requireClient bool) error {
 	if err := validateByJwtStateIdentity(byJwt, requireClient); err != nil {
 		return err
@@ -849,44 +852,91 @@ func ownerOfRecordTaggedRootSql(networkParam string, rootParam string) string {
 	)`
 }
 
+// §7.5's conversion of a personal network into a team in place (owner
+// decision 854; team-create-in-place): the network's admin_user_id moved to a
+// synthetic owner of record, and its owner became the team's first Owner,
+// whose membership keeps the user's id as its member_id, the member that the
+// personal network's config, its clients' owner rows, its edge logins and its
+// admin tokens already named (§7.8). A credential minted before the
+// conversion names that user and no member, so the owner's row no longer
+// matches it, and it is that membership's credential: the owner's state query
+// reads the membership in the same statement (convertedOwnerMemberSql), takes
+// the credential while the membership is admitted, no JIT pending member and
+// inside its reauth_deadline, as a member's credential is taken
+// (validateMemberByJwtStateQuery), and names the member in byJwt from then on,
+// so every session and token renewed or derived from it is re-minted as the
+// Owner's and no check downstream takes it for a personal network's owner. It
+// ends with the membership, as at a removal, and a re-invite's new member_id
+// revives none.
+//
+// The SQL reading the membership whose member_id is the credential's user, in
+// its network, beside the owner's row: a LEFT JOIN on the query's network_user
+// and network, whether the membership is held, and whether it is admitted at
+// nowParam. A binary that does not link MG6 joins nothing and reads false for
+// both, naming nowParam still, so a query takes the same arguments in every
+// binary.
+func convertedOwnerMemberSql(nowParam string) (join string, held string, admitted string) {
+	if !server.SidecarMg6Linked() {
+		return "", "false", "(false AND " + nowParam + "::timestamp IS NOT NULL)"
+	}
+	return `LEFT JOIN network_member converted_member ON
+			converted_member.member_id = network_user.user_id AND
+			converted_member.network_id = network.network_id AND
+			converted_member.user_id = network_user.user_id`,
+		"converted_member.member_id IS NOT NULL",
+		"COALESCE(NOT converted_member.pending AND (converted_member.reauth_deadline IS NULL OR " + nowParam + " < converted_member.reauth_deadline), false)"
+}
+
 // One entered SQL query owns one observation, through a connection or a
 // transaction. Operational failures still unwind to the owning DB boundary.
 // noActiveRow is the completed query's definitive verdict that no active row
 // matched; a rotated credential is refused without it. A client credential of
 // a team's tagged lineage, naming its owner of record, takes no rotation
-// (ownerOfRecordTaggedEligible).
+// (ownerOfRecordTaggedEligible). A credential of a network that converted into
+// a team after its mint is adopted, in the same query, as its first Owner's
+// membership, byJwt naming that member from then on (convertedOwnerMemberSql);
+// a membership pending or past its reauth_deadline refuses it, but not for
+// good, as validateMemberByJwtStateQuery refuses a member's.
 func validateByJwtStateQuery(ctx context.Context, conn server.PgCanQuery, byJwt *ByJwt, parentClientId *server.Id) (noActiveRow bool, err error) {
 	if byJwt.MemberId != nil {
 		return validateMemberByJwtStateQuery(ctx, conn, byJwt, parentClientId)
 	}
 	valid := false
+	owner := false
+	admitted := false
 	var credentialChangeTime time.Time
+	now := server.NowUtc()
+	convertedJoin, convertedHeld, convertedAdmitted := convertedOwnerMemberSql("$4")
 	func() {
 		query := beginStateQuery(ctx, byJwt.ClientId != nil)
 		defer query.finish(ctx)
 		queryFound := false
 		if byJwt.ClientId == nil {
 			result, err := conn.Query(ctx, `
-				SELECT network_user.credential_change_time
+				SELECT
+					network_user.credential_change_time,
+					COALESCE(network.admin_user_id = network_user.user_id, false),
+					`+convertedAdmitted+`
 				FROM network_user
-				INNER JOIN network ON
-					network.admin_user_id = network_user.user_id AND
-					network.network_id = $2
+				INNER JOIN network ON network.network_id = $2
+				`+convertedJoin+`
 				WHERE
 					network_user.user_id = $1 AND
+					(network.admin_user_id = network_user.user_id OR `+convertedHeld+`) AND
 					($3::uuid IS NULL OR EXISTS (SELECT 1 FROM account_api_key WHERE api_key_id=$3 AND network_id=$2))
-			`, byJwt.UserId, byJwt.NetworkId, byJwt.ApiKeyId)
+			`, byJwt.UserId, byJwt.NetworkId, byJwt.ApiKeyId, now)
 			server.WithPgResult(result, err, func() {
 				if result.Next() {
-					server.Raise(result.Scan(&credentialChangeTime))
+					server.Raise(result.Scan(&credentialChangeTime, &owner, &admitted))
 					valid = true
 					queryFound = true
 				}
 			})
-			query.complete(queryFound, byJwt.CreateTime, credentialChangeTime)
+			query.complete(queryFound && (owner || admitted), byJwt.CreateTime, credentialChangeTime)
 			return
 		}
 
+		convertedJoin, convertedHeld, convertedAdmitted := convertedOwnerMemberSql("$10")
 		result, err := conn.Query(ctx, `
 			WITH RECURSIVE ancestors AS (
 			 SELECT client_id, source_client_id, network_id, active, 1 AS depth FROM network_client WHERE client_id=$3 AND $6::uuid IS NULL AND $7::uuid IS NULL
@@ -894,17 +944,19 @@ func validateByJwtStateQuery(ctx context.Context, conn server.PgCanQuery, byJwt 
 			)
 			SELECT
 				network_user.credential_change_time,
-				$9::boolean AND `+ownerOfRecordTaggedRootSql("$2", "$7")+`
+				$9::boolean AND `+ownerOfRecordTaggedRootSql("$2", "$7")+`,
+				COALESCE(network.admin_user_id = network_user.user_id, false),
+				`+convertedAdmitted+`
 			FROM network_user
-			INNER JOIN network ON
-				network.admin_user_id = network_user.user_id AND
-				network.network_id = $2
+			INNER JOIN network ON network.network_id = $2
+			`+convertedJoin+`
 			INNER JOIN network_client ON
 				network_client.client_id = $3 AND
 				network_client.network_id = network.network_id AND
 				network_client.active = true
 			WHERE
 				network_user.user_id = $1 AND
+				(network.admin_user_id = network_user.user_id OR `+convertedHeld+`) AND
 				($4::uuid IS NULL OR network_client.device_id = $4) AND
 				($5::uuid IS NULL OR network_client.source_client_id = $5) AND
 				($8::uuid IS NULL OR EXISTS (SELECT 1 FROM account_api_key WHERE api_key_id=$8 AND network_id=$2)) AND
@@ -912,12 +964,12 @@ func validateByJwtStateQuery(ctx context.Context, conn server.PgCanQuery, byJwt 
 				 EXISTS (SELECT 1 FROM network_client root WHERE root.client_id=$7 AND root.network_id=$2 AND root.active)
 				 ELSE NOT EXISTS (SELECT 1 FROM ancestors WHERE NOT active OR network_id<>$2) AND
 				 EXISTS (SELECT 1 FROM ancestors WHERE source_client_id IS NULL) END)
-		`, byJwt.UserId, byJwt.NetworkId, *byJwt.ClientId, byJwt.DeviceId, parentClientId, byJwt.SessionId, byJwt.RootClientId, byJwt.ApiKeyId, ownerOfRecordTaggedEligible(byJwt))
+		`, byJwt.UserId, byJwt.NetworkId, *byJwt.ClientId, byJwt.DeviceId, parentClientId, byJwt.SessionId, byJwt.RootClientId, byJwt.ApiKeyId, ownerOfRecordTaggedEligible(byJwt), now)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				ownerOfRecordTagged := false
-				server.Raise(result.Scan(&credentialChangeTime, &ownerOfRecordTagged))
-				if ownerOfRecordTagged {
+				server.Raise(result.Scan(&credentialChangeTime, &ownerOfRecordTagged, &owner, &admitted))
+				if owner && ownerOfRecordTagged {
 					// a team's tagged lineage on its owner of record takes no
 					// rotation (ownerOfRecordTaggedEligible)
 					credentialChangeTime = time.Time{}
@@ -926,7 +978,7 @@ func validateByJwtStateQuery(ctx context.Context, conn server.PgCanQuery, byJwt 
 				queryFound = true
 			}
 		})
-		query.complete(queryFound, byJwt.CreateTime, credentialChangeTime)
+		query.complete(queryFound && (owner || admitted), byJwt.CreateTime, credentialChangeTime)
 	}()
 
 	// the caller-facing message stays the same for both branches; the split
@@ -934,6 +986,15 @@ func validateByJwtStateQuery(ctx context.Context, conn server.PgCanQuery, byJwt 
 	// and with ids at V(1)
 	if !valid {
 		return true, rejectNoActiveRow(byJwt)
+	}
+	if !owner {
+		// a converted network's first Owner's membership, the credential's user
+		if !admitted {
+			// refused, but not for good, as a member's is
+			return false, rejectNoActiveRow(byJwt)
+		}
+		memberId := byJwt.UserId
+		byJwt.MemberId = &memberId
 	}
 	if byJwt.CreateTime.Before(credentialChangeTime) {
 		return false, rejectRotated(byJwt, credentialChangeTime)

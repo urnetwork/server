@@ -79,7 +79,7 @@ func GetNetworkUser(
 				network.network_name
 			FROM network_user
 			LEFT JOIN network ON
-				network.admin_user_id = network_user.user_id
+				network.network_id = `+NetworkOfOwnSignInSql("network_user.user_id")+`
 			WHERE network_user.user_id = $1
 		`,
 			userId,

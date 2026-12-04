@@ -43,8 +43,9 @@ func testRoleServe(route *router.Route, method string, path string, bearer strin
 
 // A team member's token reaches GET /network/members with members' permission
 // (an Admin) and is refused 403 RolePermissionRefused without it (an Auditor),
-// the handler never reached; no member reaches the owner of record's account;
-// a personal network's owner reaches both.
+// the handler never reached; every member reaches its own account's sign-ins,
+// which the route changes for the caller's own user (QD-1716); a personal
+// network's owner reaches both.
 func TestRoleGateAtTheRoutes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -84,12 +85,15 @@ func TestRoleGateAtTheRoutes(t *testing.T) {
 			t.Fatalf("an Auditor on the members route: %d %s, reached %t", w.Code, w.Body.String(), reached)
 		}
 
-		// no member, an Owner included, reaches the owner of record's account
-		reached = false
+		// every member reaches its own account's sign-ins, an Owner and an
+		// Auditor alike (QD-1716)
 		addAuth := testRoleGatedRoute(t, "POST /auth/add-auth", &reached)
-		w = testRoleServe(addAuth, http.MethodPost, "/auth/add-auth", ownerToken)
-		if w.Code != http.StatusForbidden || reached {
-			t.Fatalf("an Owner on the account's sign-ins: %d %s, reached %t", w.Code, w.Body.String(), reached)
+		for _, token := range []string{ownerToken, auditorToken} {
+			reached = false
+			w = testRoleServe(addAuth, http.MethodPost, "/auth/add-auth", token)
+			if w.Code != http.StatusOK || !reached {
+				t.Fatalf("a member on its own account's sign-ins: %d %s, reached %t", w.Code, w.Body.String(), reached)
+			}
 		}
 
 		// a personal network's owner carries no member_id and is not asked

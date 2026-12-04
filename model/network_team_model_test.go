@@ -49,10 +49,13 @@ func testTeamName(label string) string {
 	return fmt.Sprintf("%s-%s", label, strings.ReplaceAll(server.NewId().String(), "-", "")[24:32])
 }
 
-// Creates a team with the session, failing the test on a refusal.
+// Creates a team named name beside the session's personal network, as
+// Testing_CreateNetworkTeamBeside does, failing the test on a refusal: the
+// fixture of a team whose creator keeps a personal network. team-create itself
+// converts the session's network (network_team_convert_model_test.go).
 func createTestTeam(t testing.TB, teams *networkTeams, clientSession *session.ClientSession, name string) *CreateNetworkTeamResult {
 	t.Helper()
-	result, err := teams.create(&CreateNetworkTeamArgs{NetworkName: name}, clientSession)
+	result, err := teams.createBeside(&CreateNetworkTeamArgs{NetworkName: name}, clientSession)
 	if err != nil || result.Error != nil || result.NetworkId == nil || result.MemberId == nil {
 		t.Fatalf("team-create %q: %v %+v", name, err, result)
 	}
@@ -87,11 +90,12 @@ func testTeamCount(ctx context.Context, sql string, args ...any) (count int) {
 	return
 }
 
-// team-create makes a new network with one member, the caller, as its Owner, its
-// admin_user_id a synthetic user apart from every person, a network_team row
-// and its two admin events, and leaves the caller's own network as it was: a
-// personal network is never converted (Q-TEAM-2).
-func TestTeamCreateMakesOneOwner(t *testing.T) {
+// The fixture's team beside a personal network (Testing_CreateNetworkTeamBeside),
+// as team-create made one before it converted in place (owner decision 854): a
+// new network with one member, the caller, as its Owner, its admin_user_id a
+// synthetic user apart from every person, a network_team row and its two admin
+// events, and the caller's own network as it was.
+func TestTeamCreateBesideMakesOneOwner(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
@@ -250,9 +254,9 @@ func TestTeamOwnerOfRecordCannotSignIn(t *testing.T) {
 	})
 }
 
-// team-create's name meets a rename's rules, and a refused create writes
-// nothing and spends nothing.
-func TestTeamCreateNameRules(t *testing.T) {
+// The fixture's team's name meets a rename's rules, and a refused create
+// writes nothing and spends nothing.
+func TestTeamCreateBesideNameRules(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
@@ -263,19 +267,19 @@ func TestTeamCreateNameRules(t *testing.T) {
 		teams.settings.CreateLimit = 2
 
 		for _, name := range []string{"abc", "has space!", "-edge-hyphen", "xn--confusable"} {
-			result, err := teams.create(&CreateNetworkTeamArgs{NetworkName: name}, clientSession)
+			result, err := teams.createBeside(&CreateNetworkTeamArgs{NetworkName: name}, clientSession)
 			requireTeamCreateRefused(t, result, err, CreateNetworkTeamRefusalInvalid)
 		}
 
 		// a network holds the name, or one a single edit from it
 		taken := createTestTeam(t, testNetworkTeams(server.NowUtc), clientSession, testTeamName("team-taken"))
-		result, err := teams.create(&CreateNetworkTeamArgs{NetworkName: taken.NetworkName}, clientSession)
+		result, err := teams.createBeside(&CreateNetworkTeamArgs{NetworkName: taken.NetworkName}, clientSession)
 		requireTeamCreateRefused(t, result, err, CreateNetworkTeamRefusalNotAvailable)
 		near := taken.NetworkName[:len(taken.NetworkName)-1] + "x"
 		if near == taken.NetworkName {
 			near = taken.NetworkName[:len(taken.NetworkName)-1] + "y"
 		}
-		result, err = teams.create(&CreateNetworkTeamArgs{NetworkName: near}, clientSession)
+		result, err = teams.createBeside(&CreateNetworkTeamArgs{NetworkName: near}, clientSession)
 		requireTeamCreateRefused(t, result, err, CreateNetworkTeamRefusalNotAvailable)
 
 		// a released name's hold
@@ -283,7 +287,7 @@ func TestTeamCreateNameRules(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			releaseNetworkNameInTx(ctx, tx, held, server.NowUtc().Add(time.Hour))
 		})
-		result, err = teams.create(&CreateNetworkTeamArgs{NetworkName: held}, clientSession)
+		result, err = teams.createBeside(&CreateNetworkTeamArgs{NetworkName: held}, clientSession)
 		requireTeamCreateRefused(t, result, err, CreateNetworkTeamRefusalNotAvailable)
 
 		// the taken name made one team and spent one attempt; no refusal wrote
@@ -298,9 +302,11 @@ func TestTeamCreateNameRules(t *testing.T) {
 	})
 }
 
-// A user creates at most CreateLimit teams in CreateWindow, on a fake clock: the
-// refusal writes nothing, and the budget refills as the window passes.
-func TestTeamCreateBudget(t *testing.T) {
+// A user creates at most CreateLimit teams in CreateWindow, on a fake clock, as
+// the fixture's teams beside show: the refusal writes nothing, and the budget
+// refills as the window passes. A conversion spends the same budget
+// (TestTeamConvertSpendsTheBudget).
+func TestTeamCreateBesideBudget(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
@@ -316,7 +322,7 @@ func TestTeamCreateBudget(t *testing.T) {
 		now = t0.Add(time.Hour)
 		createTestTeam(t, teams, clientSession, testTeamName("team-budget-b"))
 		now = t0.Add(2 * time.Hour)
-		result, err := teams.create(&CreateNetworkTeamArgs{NetworkName: testTeamName("team-budget-c")}, clientSession)
+		result, err := teams.createBeside(&CreateNetworkTeamArgs{NetworkName: testTeamName("team-budget-c")}, clientSession)
 		requireTeamCreateRefused(t, result, err, CreateNetworkTeamRefusalRateLimited)
 		if count := testTeamCount(ctx, `SELECT count(*) FROM network_member WHERE user_id = $1`, userId); count != 2 {
 			t.Fatalf("the user holds %d memberships, want 2", count)
@@ -324,15 +330,16 @@ func TestTeamCreateBudget(t *testing.T) {
 
 		// the first attempt leaves the window at t0 + 24 h, and one fits again
 		now = t0.Add(24*time.Hour - time.Second)
-		result, err = teams.create(&CreateNetworkTeamArgs{NetworkName: testTeamName("team-budget-d")}, clientSession)
+		result, err = teams.createBeside(&CreateNetworkTeamArgs{NetworkName: testTeamName("team-budget-d")}, clientSession)
 		requireTeamCreateRefused(t, result, err, CreateNetworkTeamRefusalRateLimited)
 		now = t0.Add(24*time.Hour + time.Second)
 		createTestTeam(t, teams, clientSession, testTeamName("team-budget-e"))
 	})
 }
 
-// A client token never creates a team, and a binary route answers 503 before
-// MG6; the router refuses client tokens on the route too (route_authz.go).
+// A client token never creates a team, by a conversion or beside, and a binary
+// route answers 503 before MG6; the router refuses client tokens on the route
+// too (route_authz.go).
 func TestTeamCreateRefusesAClientToken(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -347,9 +354,16 @@ func TestTeamCreateRefusesAClientToken(t *testing.T) {
 			ClientId:  &clientId,
 			DeviceId:  &deviceId,
 		})
-		result, err := testNetworkTeams(server.NowUtc).create(&CreateNetworkTeamArgs{NetworkName: testTeamName("team-client")}, clientSession)
+		result, err := testNetworkTeams(server.NowUtc).convert(&CreateNetworkTeamArgs{}, clientSession)
 		if err == nil || !strings.HasPrefix(err.Error(), fmt.Sprintf("%d ", http.StatusForbidden)) || result != nil {
 			t.Fatalf("a client token's team-create answered %v %+v", err, result)
+		}
+		result, err = testNetworkTeams(server.NowUtc).createBeside(&CreateNetworkTeamArgs{NetworkName: testTeamName("team-client")}, clientSession)
+		if err == nil || !strings.HasPrefix(err.Error(), fmt.Sprintf("%d ", http.StatusForbidden)) || result != nil {
+			t.Fatalf("a client token's team beside answered %v %+v", err, result)
+		}
+		if GetNetworkTeam(ctx, networkId) != nil || testNetworkAdminUserId(ctx, networkId) == nil || *testNetworkAdminUserId(ctx, networkId) != userId {
+			t.Fatal("a client token's team-create converted the network")
 		}
 		if count := testTeamCount(ctx, `SELECT count(*) FROM network_member WHERE user_id = $1`, userId); count != 0 {
 			t.Fatalf("the user holds %d memberships", count)

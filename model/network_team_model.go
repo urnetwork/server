@@ -1,19 +1,54 @@
 package model
 
 // §7.5's team networks (R-TEAM-2, D-TEAM-2, Q-TEAM-2, Q-TEAM-7; §2.8 api-2): a
-// team is a network of its own, beside its members' personal networks, which
-// POST /network/team-create makes. A personal network is never converted, so
-// team-create always makes a new network (owner decision 55).
+// team is one network whose members' sidecars are its clients, beside each
+// other member's personal network. POST /network/team-create converts the
+// caller's personal network into a team in place (owner decisions 831, 840,
+// 854; QD-1487), which withdrew TEAM-M6-01's "personal networks are never
+// converted":
 //
-// The new network's admin_user_id is a synthetic owner of record: a network_user
-// made with the network, with no sign-in method, which never authenticates. Its
-// row holds no user_auth, password, wallet or seed phrase, no sign-in table holds
-// a row for it, and its credential_change_time lies past any token's creation
-// time, so the state check that every api and connect credential passes refuses
-// a token naming it whatever path minted one. admin_user_id never changes
-// (D-TEAM-2): the refusal cache and every check keyed on it stay sound, while the
-// humans, from the caller made first Owner on, are network_member rows that a
-// removal can delete, so every human is removable.
+//	owner     admin_user_id moves, once, from the person to a synthetic owner of
+//	          record made at the conversion, and is immutable from then on
+//	          (D-TEAM-2): the refusal cache and every check keyed on it stay
+//	          sound, while the humans are network_member rows that a removal
+//	          can delete, so every human is removable
+//	first     the caller becomes the team's first Owner and first seat (§20.5).
+//	Owner     Its membership keeps the user's id as its member_id: the member
+//	          that the personal network's config genesis, its clients' owner
+//	          rows, its edge logins and its admin tokens already name (§7.8), so
+//	          the config repo's authority, whose one member is the person,
+//	          holds the team's first Owner as it stands, owner-bound repos keep
+//	          their owner, and no device is admitted again. One membership alone
+//	          can hold that member_id, so a user converts one network
+//	keeps     the network keeps its id, name, clients, config repo, mail
+//	          addresses and storage: nothing keyed by the network or the
+//	          person's member moves. The owner's untagged clients whose owner
+//	          rows name no member name the membership, as a team's untagged
+//	          devices do, so a removal ends them; the network's legacy API keys,
+//	          which name no creator, name the person, as a team key's acts as
+//	          its creator's membership
+//	tokens    every credential minted before, which names the person and no
+//	          member, is that membership's: the state check takes it as the
+//	          Owner's membership and the session renewed from it carries the
+//	          member_id (session's convertedOwnerMemberSql), so
+//	          none keeps the personal owner's authority; the revocation record
+//	          names the owner of record before the change commits
+//	          (session.MoveNetworkRecordsUser). The caller's own credential is
+//	          answered re-minted as the Owner's, by_jwt, so the app needs no
+//	          switch before the team routes answer
+//	refused   a network that is a team already, a user that converted another
+//	          network, a member's credential and every credential but the
+//	          owner's own signed-in session
+//
+// A team network made beside a personal network, as team-create did before the
+// conversion, still exists for those made then, and fixtures make one with
+// Testing_CreateNetworkTeamBeside.
+//
+// The owner of record is a network_user with no sign-in method, which never
+// authenticates. Its row holds no user_auth, password, wallet or seed phrase, no
+// sign-in table holds a row for it, and its credential_change_time lies past any
+// token's creation time, so the state check that every api and connect
+// credential passes refuses a token naming it whatever path minted one.
 //
 // A team holds network_team, kept for the network's life, and the server holds
 // only its users, emails and roles; groups, tags, device names and admissions
@@ -43,8 +78,8 @@ package model
 // §7.5's Team routes (members, invitations, IdPs, domains, SCIM, OAuth clients,
 // admin events and audit webhooks) refuse a network outside the team tier with a
 // QuotaRefusal whose upgrade is set (RequireTeamTier). team-create is not one: it
-// makes the network that POST /network/team-checkout then buys the tier for
-// (§20.5's Becoming Team).
+// makes the team that POST /network/team-checkout then buys the tier for, a Pro
+// subscription's unused time credited to it (§20.5's Becoming Team).
 //
 // Nothing here reads or writes the Team tables unless the binary links MG6
 // (server.SidecarMg6Linked); until then each route answers 503.
@@ -55,10 +90,12 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	goaway "github.com/TwiN/go-away"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
@@ -67,9 +104,10 @@ import (
 
 // Tunables of team networks.
 type NetworkTeamSettings struct {
-	// The teams one user may create in CreateWindow. Each is a network with its
-	// owner of record and its first Owner's membership, kept for the network's
-	// life, so creation spends a budget as a name change does. Non-positive
+	// The teams one user may create in CreateWindow, each a conversion of a
+	// network the user owns into a team, with its owner of record and its first
+	// Owner's membership kept for the network's life, so creation spends a
+	// budget as a name change does. A refused create spends none. Non-positive
 	// creates none.
 	CreateLimit int
 	// The trailing window CreateLimit counts over. Attempts are kept
@@ -207,7 +245,11 @@ func getNetworkTeamWithQuery(ctx context.Context, query server.PgCanQuery, netwo
 }
 
 type CreateNetworkTeamArgs struct {
-	NetworkName string `json:"network_name"`
+	// The network's name as the caller knows it. The conversion keeps the
+	// network's name, with the DNS labels and mail addresses it holds, and
+	// reads none from here; a rename is its own route. A team made beside, as
+	// fixtures make one (Testing_CreateNetworkTeamBeside), is named so.
+	NetworkName string `json:"network_name,omitempty"`
 }
 
 // Why team-create refused.
@@ -219,6 +261,12 @@ const (
 	CreateNetworkTeamRefusalNotAvailable = "not_available"
 	// the caller's creation budget is spent
 	CreateNetworkTeamRefusalRateLimited = "rate_limited"
+	// the caller's network is a team already, or the caller converted another
+	// network, whose first Owner's member_id is its user's id already
+	CreateNetworkTeamRefusalAlreadyTeam = "already_team"
+	// the caller is not the network's owner: its credential names a network
+	// another user administers, or one that is gone
+	CreateNetworkTeamRefusalNotOwner = "not_owner"
 )
 
 type CreateNetworkTeamError struct {
@@ -227,37 +275,278 @@ type CreateNetworkTeamError struct {
 	Message string `json:"message"`
 }
 
+// Prints without the credential.
 type CreateNetworkTeamResult struct {
-	// the team's network
+	// the team's network: the caller's own, converted
 	NetworkId   *server.Id `json:"network_id,omitempty"`
 	NetworkName string     `json:"network_name,omitempty"`
-	// the caller's membership, its first Owner
-	MemberId *server.Id              `json:"member_id,omitempty"`
-	Role     NetworkMemberRole       `json:"role,omitempty"`
-	Error    *CreateNetworkTeamError `json:"error,omitempty"`
+	// the caller's membership, its first Owner, whose member_id is the
+	// caller's user id
+	MemberId *server.Id        `json:"member_id,omitempty"`
+	Role     NetworkMemberRole `json:"role,omitempty"`
+	// the caller's network credential re-minted as the Owner's membership, the
+	// session it renews kept; empty where the renewal failed, which leaves the
+	// caller's earlier credential to stand as the Owner's until its own refresh
+	ByJwt string                  `json:"by_jwt,omitempty"`
+	Error *CreateNetworkTeamError `json:"error,omitempty"`
+}
+
+// Never the credential.
+func (self *CreateNetworkTeamResult) String() string {
+	if self == nil {
+		return "CreateNetworkTeamResult(nil)"
+	}
+	return fmt.Sprintf(
+		"CreateNetworkTeamResult{NetworkId:%v NetworkName:%q MemberId:%v Role:%s ByJwt:%t Error:%+v}",
+		self.NetworkId, self.NetworkName, self.MemberId, self.Role, self.ByJwt != "", self.Error,
+	)
+}
+
+// As String, for %#v.
+func (self *CreateNetworkTeamResult) GoString() string {
+	return self.String()
 }
 
 // The refusal of team-create to a credential that is no person's.
 const createNetworkTeamClientMessage = "A client credential cannot create a team."
 
-// POST /network/team-create: makes a team network named network_name, with a
-// synthetic owner of record as its admin_user_id and the caller its first Owner,
-// in one transaction with its network_team row, two admin events in the new
-// network's chain and one attempt of the caller's creation budget. The name
-// meets a rename's rules (network_rename_model.go). The caller's own network is
-// unchanged. No token for the team is minted here: a member's token in the team
-// is TEAM-M6-02's and POST /auth/network-switch TEAM-M6-04's.
+// The refusals of a conversion, fixed text naming no id.
+const (
+	createNetworkTeamSignedInMessage    = "Only the network's owner, signed in, converts it into a team."
+	createNetworkTeamAlreadyMessage     = "This network is a team already."
+	createNetworkTeamConvertedMessage   = "You converted another network into a team already."
+	createNetworkTeamNotOwnerMessage    = "Only the network's owner converts it into a team."
+	createNetworkTeamUnavailableMessage = "The team could not be created now. Try again."
+)
+
+// POST /network/team-create: converts the caller's personal network into a team
+// in place (the file header), in one transaction: the owner of record, its
+// network_team row, the caller's membership as its first Owner, its owner's
+// member-less clients and creator-less API keys named for that membership, two
+// admin events in the network's own chain and one attempt of the caller's
+// creation budget. The revocation record names the owner of record before the
+// change commits. Then the caller's own network credential is renewed as the
+// Owner's membership, the answer's by_jwt.
 func CreateNetworkTeam(args *CreateNetworkTeamArgs, clientSession *session.ClientSession) (*CreateNetworkTeamResult, error) {
-	return newNetworkTeams().create(args, clientSession)
+	return newNetworkTeams().convert(args, clientSession)
 }
 
-func (self *networkTeams) create(args *CreateNetworkTeamArgs, clientSession *session.ClientSession) (*CreateNetworkTeamResult, error) {
+func (self *networkTeams) convert(args *CreateNetworkTeamArgs, clientSession *session.ClientSession) (*CreateNetworkTeamResult, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
 	ctx := clientSession.Ctx
 	byJwt := clientSession.ByJwt
 	// the router refuses client tokens on this Network route; this holds without it
+	if byJwt == nil || byJwt.ClientId != nil {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, createNetworkTeamClientMessage)
+	}
+	// the network's authority moves once and for good: the owner's own signed-in
+	// act, never an API key's, an OAuth client's, an admin token's or an MCP
+	// identity's, none of which a session renews
+	if clientSession.ApiKeyAuthenticated || clientSession.OauthClient != nil || clientSession.UnsignedIdentity {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, createNetworkTeamSignedInMessage)
+	}
+	refuse := func(code string, message string) (*CreateNetworkTeamResult, error) {
+		return &CreateNetworkTeamResult{
+			Error: &CreateNetworkTeamError{
+				Code:    code,
+				Message: message,
+			},
+		}, nil
+	}
+	// a member's credential names a team, never a personal network
+	if byJwt.MemberId != nil {
+		return refuse(CreateNetworkTeamRefusalAlreadyTeam, createNetworkTeamAlreadyMessage)
+	}
+	userId := byJwt.UserId
+	networkId := byJwt.NetworkId
+
+	name := ""
+	refusal := ""
+	refusalMessage := ""
+	var retryAfter time.Duration
+	var recordErr error
+	server.Tx(ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		name, refusal, refusalMessage, retryAfter, recordErr = "", "", "", 0, nil
+		now := self.now()
+
+		// the network, locked against a concurrent conversion, rename or deletion
+		var adminUserId *server.Id
+		found := false
+		result, err := tx.Query(
+			ctx,
+			`SELECT admin_user_id, network_name FROM network WHERE network_id = $1 FOR UPDATE`,
+			networkId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&adminUserId, &name))
+				found = true
+			}
+		})
+		switch {
+		case !found:
+			refusal, refusalMessage = CreateNetworkTeamRefusalNotOwner, createNetworkTeamNotOwnerMessage
+			return
+		case getNetworkTeamWithQuery(ctx, tx, networkId) != nil:
+			refusal, refusalMessage = CreateNetworkTeamRefusalAlreadyTeam, createNetworkTeamAlreadyMessage
+			return
+		case adminUserId == nil || *adminUserId != userId:
+			refusal, refusalMessage = CreateNetworkTeamRefusalNotOwner, createNetworkTeamNotOwnerMessage
+			return
+		case getNetworkMemberWithQuery(ctx, tx, userId) != nil:
+			// the first Owner's member_id is its user's id, which one
+			// membership alone holds: the user converted another network
+			refusal, refusalMessage = CreateNetworkTeamRefusalAlreadyTeam, createNetworkTeamConvertedMessage
+			return
+		}
+		allow, wait := readAccountActionBudgetInTx(ctx, tx, userId, AccountActionTeamCreate, self.settings.CreateLimit, self.settings.CreateWindow, now)
+		if !allow {
+			refusal = CreateNetworkTeamRefusalRateLimited
+			retryAfter = wait
+			return
+		}
+
+		// the owner of record: no user_auth, password, wallet or seed phrase, and
+		// no sign-in table row
+		ownerOfRecordUserId := server.NewId()
+		// the revocation record names it before the change commits, so no record
+		// keeps taking the person's credentials as the network's owner's
+		if recordErr = session.MoveNetworkRecordsUser(ctx, networkId, ownerOfRecordUserId); recordErr != nil {
+			return
+		}
+		insertAccountActionAttemptInTx(ctx, tx, userId, AccountActionTeamCreate, now)
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_user (user_id, user_name, auth_type, credential_change_time)
+				VALUES ($1, $2, $3, $4)
+			`,
+			ownerOfRecordUserId,
+			teamOwnerOfRecordUserName,
+			AuthTypeTeamOwnerOfRecord,
+			teamOwnerOfRecordCredentialChangeTime,
+		))
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE network SET admin_user_id = $2 WHERE network_id = $1 AND admin_user_id = $3`,
+			networkId,
+			ownerOfRecordUserId,
+			userId,
+		))
+		if tag.RowsAffected() != 1 {
+			panic(fmt.Errorf("the network's admin user moved during its conversion"))
+		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO network_team (network_id) VALUES ($1)`,
+			networkId,
+		))
+
+		// the first Owner keeps the member the personal network named: its user
+		memberId := userId
+		member, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+			MemberId:  &memberId,
+			NetworkId: networkId,
+			UserId:    userId,
+			Email:     networkMemberEmailOfUserInTx(ctx, tx, userId),
+			Role:      NetworkMemberRoleOwner,
+		})
+		server.Raise(err)
+
+		if server.SidecarMg0Linked() {
+			// the owner's untagged clients that name no member are the
+			// membership's devices, as a team's untagged clients are, so a
+			// removal ends them (network_member_deny_model.go)
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE network_client_owner
+					SET member_id = $2
+					FROM network_client
+					WHERE
+						network_client.client_id = network_client_owner.client_id AND
+						network_client.network_id = $1 AND
+						network_client_owner.owner_user_id = $2 AND
+						network_client_owner.member_id IS NULL AND
+						NOT network_client_owner.tagged
+				`,
+				networkId,
+				userId,
+			))
+			// a legacy API key named no creator and acted as the network's owner;
+			// in a team a key acts as its creator's membership (apikey's
+			// GetNetworkByApiKey), so it names the person
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE account_api_key
+					SET creator_user_id = $2
+					WHERE network_id = $1 AND creator_user_id IS NULL
+				`,
+				networkId,
+				userId,
+			))
+		}
+
+		teamEvent := NewSessionAdminEvent(clientSession, AdminEventActionTeamCreate, AdminEventTargetNetwork, &networkId)
+		teamEvent.NetworkId = networkId
+		addAdminEventInTxAt(ctx, tx, teamEvent, now)
+		memberEvent := NewSessionAdminEvent(clientSession, AdminEventActionMemberAdd, AdminEventTargetMember, &member.MemberId)
+		memberEvent.NetworkId = networkId
+		addAdminEventInTxAt(ctx, tx, memberEvent, now)
+	})
+	switch {
+	case recordErr != nil:
+		glog.Infof("[team]network %s's conversion found its revocation record unwritable: %s\n", networkId, recordErr)
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, createNetworkTeamUnavailableMessage)
+	case refusal == CreateNetworkTeamRefusalRateLimited:
+		return refuse(CreateNetworkTeamRefusalRateLimited, maxAccountActionAttemptsRetryError(AccountActionTeamCreate, self.settings.CreateWindow, retryAfter).Error())
+	case refusal != "":
+		return refuse(refusal, refusalMessage)
+	}
+
+	// the caller's own credential, its session kept, as the Owner's membership,
+	// as the state check takes it from here on
+	memberId := userId
+	clientSession.ByJwt.MemberId = &memberId
+	signed, err := session.RenewSessionCredential(clientSession, name, IsProFresh(ctx, &networkId), nil)
+	if err != nil {
+		// the conversion stands: the earlier credential passes as the Owner's
+		// until its own refresh re-mints it
+		glog.Infof("[team]network %s converted; its caller's credential was not renewed: %s\n", networkId, err)
+		signed = ""
+	}
+	return &CreateNetworkTeamResult{
+		NetworkId:   &networkId,
+		NetworkName: name,
+		MemberId:    &memberId,
+		Role:        NetworkMemberRoleOwner,
+		ByJwt:       signed,
+	}, nil
+}
+
+// A team network made beside the caller's personal network, named
+// network_name, with a synthetic owner of record and the caller its first
+// Owner under a new member_id, as team-create made one before it converted in
+// place (owner decision 854): for fixtures of a team whose creator keeps a
+// personal network. No route reaches it.
+func Testing_CreateNetworkTeamBeside(args *CreateNetworkTeamArgs, clientSession *session.ClientSession) (*CreateNetworkTeamResult, error) {
+	return newNetworkTeams().createBeside(args, clientSession)
+}
+
+// Testing_CreateNetworkTeamBeside's network: in one transaction with its
+// network_team row, two admin events in the new network's chain and one attempt
+// of the caller's creation budget. The name meets a rename's rules
+// (network_rename_model.go). The caller's own network is unchanged.
+func (self *networkTeams) createBeside(args *CreateNetworkTeamArgs, clientSession *session.ClientSession) (*CreateNetworkTeamResult, error) {
+	if !server.SidecarMg6Linked() {
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
+	}
+	ctx := clientSession.Ctx
+	byJwt := clientSession.ByJwt
 	if byJwt == nil || byJwt.ClientId != nil {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, createNetworkTeamClientMessage)
 	}
@@ -312,8 +601,6 @@ func (self *networkTeams) create(args *CreateNetworkTeamArgs, clientSession *ses
 
 		networkId = server.NewId()
 		ownerOfRecordUserId := server.NewId()
-		// the owner of record: no user_auth, password, wallet or seed phrase, and
-		// no sign-in table row
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -397,8 +684,10 @@ func (self *networkTeams) nameTakenInTx(ctx context.Context, tx server.PgTx, nam
 // OAuth clients, SCIM changes and webhooks. Each domain's custom hosts and ACME
 // account go before its row (QD-1621; removeDeletedNetworkDomainRowsInTx), so
 // the custom-host map's version moves in the deletion's commit. Its owner of
-// record goes as every network's admin user does. A no-op while the binary
-// does not link MG6.
+// record goes as every network's admin user does, and a member the deletion
+// leaves with no network to sign in to, the first Owner of a network converted
+// into this team, is given a new one (network_member_leave_model.go; QD-1722). A
+// no-op while the binary does not link MG6.
 func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	if !server.SidecarMg6Linked() {
 		return
@@ -413,9 +702,28 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 		networkId,
 	))
 	removeDeletedNetworkDomainRowsInTx(ctx, tx, networkId)
+	memberUserIds := []server.Id{}
+	result, err := tx.Query(
+		ctx,
+		`DELETE FROM network_member WHERE network_id = $1 RETURNING user_id`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var userId server.Id
+			server.Raise(result.Scan(&userId))
+			memberUserIds = append(memberUserIds, userId)
+		}
+	})
+	// in one order, so two deletions lock two members' users in one order
+	slices.SortFunc(memberUserIds, func(a server.Id, b server.Id) int {
+		return a.Cmp(b)
+	})
+	for _, userId := range memberUserIds {
+		keepNetworkOfLeftUserInTx(ctx, tx, userId, server.NowUtc())
+	}
 	for _, table := range []string{
 		"network_idp",
-		"network_member",
 		"network_invite",
 		"network_domain",
 		"network_oauth_client",

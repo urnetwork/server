@@ -733,21 +733,91 @@ func GetTeamBillingRecipientsInTx(ctx context.Context, tx server.PgTx, networkId
 	return networkIdRecipients
 }
 
-// The network the user administers, or nil.
-func securityNoticeNetworkInTx(ctx context.Context, tx server.PgTx, userId server.Id) (networkId *server.Id) {
+// The network a user's own account changes are told under, and whether the user
+// administers it: the network the user owns, else the team its network converted
+// into in place (NetworkOfOwnSignInSql), where the person is no admin and its
+// own account's notices go to its own addresses alone, never to the team's
+// admins (QD-1716); nil for neither.
+func securityNoticeNetworkInTx(ctx context.Context, tx server.PgTx, userId server.Id) (networkId *server.Id, admin bool) {
 	result, err := tx.Query(
 		ctx,
-		`SELECT network_id FROM network WHERE admin_user_id = $1 ORDER BY network_id LIMIT 1`,
+		`
+			SELECT network.network_id, COALESCE(network.admin_user_id = $1, false)
+			FROM network
+			WHERE network.network_id = `+NetworkOfOwnSignInSql("$1::uuid")+`
+		`,
 		userId,
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
 			var id server.Id
-			server.Raise(result.Scan(&id))
+			server.Raise(result.Scan(&id, &admin))
 			networkId = &id
 		}
 	})
 	return
+}
+
+// The sign-in email addresses of one user, as securityNoticeRecipientsSql reads
+// a network's admin's: its legacy user_auth when it is an email, each verified
+// email sign-in, and the email of each Apple or Google sign-in.
+const securityNoticeUserRecipientsSql = `
+	SELECT network_user.user_auth
+	FROM network_user
+	WHERE network_user.user_id = $1 AND network_user.user_auth IS NOT NULL
+	UNION ALL
+	SELECT network_user_auth_password.user_auth
+	FROM network_user_auth_password
+	WHERE
+		network_user_auth_password.user_id = $1 AND
+		network_user_auth_password.auth_type = 'email' AND
+		network_user_auth_password.verified
+	UNION ALL
+	SELECT network_user_auth_sso.user_auth
+	FROM network_user_auth_sso
+	WHERE network_user_auth_sso.user_id = $1
+`
+
+// One user's legacy network_user.user_auth, the address every other account
+// email goes to; ErrMissingUserAuth for none.
+func getUserAuthOfUserInTx(ctx context.Context, tx server.PgTx, userId server.Id) (string, error) {
+	var userAuth *string
+	result, err := tx.Query(ctx, `SELECT user_auth FROM network_user WHERE user_id = $1`, userId)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&userAuth))
+		}
+	})
+	if userAuth == nil {
+		return "", ErrMissingUserAuth
+	}
+	return *userAuth, nil
+}
+
+// One user's own security notice recipients (securityNoticeEmails), for a
+// change of that person's own account in a team, whose admin is its owner of
+// record (QD-1716).
+func securityNoticeUserRecipientsInTx(ctx context.Context, tx server.PgTx, userId server.Id) []string {
+	userAuths := []string{}
+	result, err := tx.Query(ctx, securityNoticeUserRecipientsSql, userId)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var userAuth string
+			server.Raise(result.Scan(&userAuth))
+			userAuths = append(userAuths, userAuth)
+		}
+	})
+	return securityNoticeEmails(userAuths)
+}
+
+// The recipients of a notice of userId's own account change told under
+// networkId: the network's admin's addresses where the user administers it, a
+// personal network's owner, else the user's own (QD-1716).
+func securityNoticeAccountRecipientsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, admin bool, userId server.Id) []string {
+	if admin {
+		return securityNoticeRecipientsInTx(ctx, tx, networkId)
+	}
+	return securityNoticeUserRecipientsInTx(ctx, tx, userId)
 }
 
 // Runs owe, which owes one change's notices and returns the result to count (""
@@ -1153,8 +1223,11 @@ func (self *subnetWalletWatch) noticeInTx(ctx context.Context, tx server.PgTx, f
 type signInMethodWatch struct {
 	userId    server.Id
 	networkId *server.Id
-	before    []string
-	watching  bool
+	// the user administers the network; else a converted network's first
+	// Owner's own account, told at its own addresses (QD-1716)
+	admin    bool
+	before   []string
+	watching bool
 }
 
 // Reads the recipients before a sign-in change. A failed read leaves the change
@@ -1162,15 +1235,17 @@ type signInMethodWatch struct {
 func watchSignInMethodsInTx(ctx context.Context, tx server.PgTx, userId server.Id) *signInMethodWatch {
 	watch := &signInMethodWatch{userId: userId}
 	var networkId *server.Id
+	admin := false
 	var before []string
 	if guardSecurityNoticeInTx(ctx, tx, SecurityNoticeSignIn, func() string {
-		networkId = securityNoticeNetworkInTx(ctx, tx, userId)
+		networkId, admin = securityNoticeNetworkInTx(ctx, tx, userId)
 		if networkId != nil {
-			before = securityNoticeRecipientsInTx(ctx, tx, *networkId)
+			before = securityNoticeAccountRecipientsInTx(ctx, tx, *networkId, admin, userId)
 		}
 		return ""
 	}) {
 		watch.networkId = networkId
+		watch.admin = admin
 		watch.before = before
 		watch.watching = true
 	}
@@ -1189,7 +1264,7 @@ func (self *signInMethodWatch) noticeInTx(ctx context.Context, tx server.PgTx, c
 			// a user that administers no network has no one to tell
 			return securityNoticeNoEmail
 		}
-		after := securityNoticeRecipientsInTx(ctx, tx, *networkId)
+		after := securityNoticeAccountRecipientsInTx(ctx, tx, *networkId, self.admin, self.userId)
 		recipients := securityNoticeEmails(append(slices.Clone(self.before), after...))
 		return oweSecurityNoticeInTx(ctx, tx, *networkId, recipients, SecuritySignInTemplateName, func(templateJson string) (string, error) {
 			return applySecurityNoticeChanges(templateJson, (*SecuritySignInNotice).add, changes)

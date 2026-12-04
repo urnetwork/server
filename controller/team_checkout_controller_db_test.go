@@ -366,3 +366,124 @@ func TestTeamCheckoutRefusals(t *testing.T) {
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
 	})
 }
+
+// §20.5's Becoming Team for a network that converted into a team in place while Stripe still bills
+// its Pro (owner decisions 831, 854): checkout sells the Team beside the Pro subscription, names it
+// in the Team subscription's metadata and ends nothing, so an abandoned checkout leaves Pro as it
+// was; the Team's first paid invoice ends the Pro subscription once, prorated and invoiced at once
+// so Stripe credits its unused time to the customer's balance, and neither a redelivery nor a
+// later invoice ends it, or credits it, again; a Pro bought in another market keeps Pro's refusal.
+func TestTeamCheckoutCreditsTheProSubscriptionOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
+		periods := newTestTeamPeriods()
+		const pro = "sub_synthetic_converted_pro"
+		const team = "sub_synthetic_converted_team"
+		env.setSubscription(pro, networkId, false, "active")
+		env.setInvoice("in_synthetic_converted_pro", pro, "paid", "subscription_cycle", 500)
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
+				NetworkId:          networkId,
+				SubscriptionType:   model.SubscriptionTypeSupporter,
+				StartTime:          now.Add(-10 * 24 * time.Hour),
+				EndTime:            now.Add(20 * 24 * time.Hour),
+				NetRevenue:         model.UsdToNanoCents(5),
+				SubscriptionMarket: model.SubscriptionMarketStripe,
+				TransactionId:      "in_synthetic_converted_pro",
+			}))
+		})
+
+		result, err := TeamCheckout(&TeamCheckoutArgs{}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		if result.Error != nil {
+			t.Fatalf("checkout beside the Pro refused: %+v", result.Error)
+		}
+		forms := env.postedCheckoutForms()
+		connect.AssertEqual(t, len(forms), 1)
+		connect.AssertEqual(t, forms[0].Get("subscription_data[metadata][pro_credit_subscription]"), pro)
+		connect.AssertEqual(t, forms[0].Get("subscription_data[metadata][network_id]"), networkId.String())
+		// nothing ends before the Team is paid
+		connect.AssertEqual(t, env.confirmedCancellations()[pro], 0)
+
+		// the Team's first invoice is paid, and delivered twice
+		env.setSubscription(team, networkId, true, "active")
+		env.setSubscriptionProCredit(team, pro)
+		env.setInvoice(
+			"in_synthetic_converted_first", team, "paid", "subscription_create", 139,
+			testTeamInvoiceLine(team, testTeamPriceBase, 139, periods.firstStart, periods.anchor),
+		)
+		restore := testSetStripeDunningNow(periods.firstStart.Add(time.Minute))
+		for range 2 {
+			env.deliverInvoiceEvent(t, clientSession, "invoice.paid", "in_synthetic_converted_first")
+		}
+		restore()
+		connect.AssertEqual(t, env.confirmedCancellations()[pro], 1)
+		connect.AssertEqual(t, env.confirmedCancellations()[team], 0)
+		queries := env.cancellationQueriesOf(pro)
+		connect.AssertEqual(t, len(queries), 1)
+		connect.AssertEqual(t, queries[0].Get("prorate"), "true")
+		connect.AssertEqual(t, queries[0].Get("invoice_now"), "true")
+		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, networkId, model.SubscriptionTypeTeam)), 1)
+
+		// a later invoice ends nothing more
+		setTestTeamCycleInvoice(env, periods, team, "in_synthetic_converted_cycle", "paid")
+		restore = testSetStripeDunningNow(periods.anchor.Add(time.Minute))
+		env.deliverInvoiceEvent(t, clientSession, "invoice.paid", "in_synthetic_converted_cycle")
+		restore()
+		connect.AssertEqual(t, env.confirmedCancellations()[pro], 1)
+
+		// a Team subscription naming another network's subscription ends none
+		otherNetworkId, otherSession := newTeamStripeTestNetwork(t, ctx)
+		const otherPro = "sub_synthetic_other_pro"
+		const otherTeam = "sub_synthetic_other_team"
+		env.setSubscription(otherPro, networkId, false, "active")
+		env.setSubscription(otherTeam, otherNetworkId, true, "active")
+		env.setSubscriptionProCredit(otherTeam, otherPro)
+		env.setInvoice(
+			"in_synthetic_other_first", otherTeam, "paid", "subscription_create", 139,
+			testTeamInvoiceLine(otherTeam, testTeamPriceBase, 139, periods.firstStart, periods.anchor),
+		)
+		restore = testSetStripeDunningNow(periods.firstStart.Add(time.Minute))
+		result2, err := StripeWebhook(stripeWebhookEvent(t, "invoice.paid", map[string]any{
+			"id": "in_synthetic_other_first", "object": "invoice", "total": 139, "currency": "usd",
+			"billing_reason": "subscription_create", "status": "paid", "customer": "cus_synthetic_" + otherTeam,
+		}), otherSession)
+		restore()
+		if err == nil && result2 != nil {
+			t.Fatalf("a Team crediting another network's subscription was credited: %+v", result2)
+		}
+		connect.AssertEqual(t, env.confirmedCancellations()[otherPro], 0)
+	})
+}
+
+// A Pro bought in another market than Stripe keeps Pro's refusal of a Team checkout: its credit is
+// that market's track's (§20.5's Becoming Team), and nothing is sold beside it meanwhile.
+func TestTeamCheckoutKeepsAnotherMarketsProRefusal(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
+				NetworkId:          networkId,
+				SubscriptionType:   model.SubscriptionTypeSupporter,
+				StartTime:          now.Add(-time.Hour),
+				EndTime:            now.Add(24 * time.Hour),
+				NetRevenue:         model.UsdToNanoCents(5),
+				SubscriptionMarket: model.SubscriptionMarketGoogle,
+			}))
+		})
+		result, err := TeamCheckout(&TeamCheckoutArgs{}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		if result.Error == nil || result.Error.Code != PurchaseErrorCodeAlreadySubscribed {
+			t.Fatalf("want already_subscribed, got %+v", result.Error)
+		}
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 0)
+	})
+}

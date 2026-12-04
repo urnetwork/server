@@ -511,11 +511,11 @@ func removeConfigSidecarInTx(ctx context.Context, tx server.PgTx, networkId serv
 // later membership of the same person has a member_id of its own, so its keys
 // stay.
 func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, at time.Time, entryEvent *AdminEvent) error {
+	// the membership's user, nil where the server holds no such membership
+	var userId *server.Id
 	if server.SidecarMg6Linked() {
-		// the membership's user, its row locked as a denial locks it, so an
-		// enrollment's spend or a key's creation, which reads the row first,
-		// waits for the removal
-		var userId *server.Id
+		// its row locked as a denial locks it, so an enrollment's spend or a
+		// key's creation, which reads the row first, waits for the removal
 		result, err := tx.Query(
 			ctx,
 			`SELECT user_id FROM network_member WHERE network_id = $1 AND member_id = $2 FOR UPDATE`,
@@ -552,13 +552,19 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 	if !server.SidecarMg6Linked() {
 		return nil
 	}
-	_, err := tx.Exec(
+	if _, err := tx.Exec(
 		ctx,
 		`DELETE FROM network_member WHERE network_id = $1 AND member_id = $2`,
 		networkId,
 		memberId,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	if userId != nil {
+		// a person left with no network to sign in to is given one (QD-1722)
+		keepNetworkOfLeftUserInTx(ctx, tx, *userId, at)
+	}
+	return nil
 }
 
 // Mirrors the roles the log set into network_member (TEAM-M6-03): a member
