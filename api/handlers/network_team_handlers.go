@@ -17,7 +17,9 @@ import (
 // §7.5's team routes (TEAM-M6-01, TEAM-M6-11), each the network credential's
 // (route_authz.go). Each answers 503 until the binary links MG6.
 
-// POST /network/team-create: a new team network, its caller the first Owner.
+// POST /network/team-create: converts the caller's personal network into a team
+// in place, its caller the first Owner, and answers the caller's credential
+// re-minted as that membership (owner decision 854).
 func CreateNetworkTeam(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.CreateNetworkTeam, w, r)
 }

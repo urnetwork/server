@@ -14,11 +14,14 @@ package model
 //	Auditor        read (settings, clients, audit)
 //	Member         own devices
 //
-// No role holds RolePermissionAccount, the owner of record's own account: its
-// sign-ins, seedphrases and auth codes. In a team that account is synthetic and
-// never signs in (D-TEAM-2), so a member that could add a sign-in to it could
-// sign in as the network itself. A personal network's owner carries no
-// member_id and passes every permission.
+// Every role holds RolePermissionAccount, the person's own account: its
+// sign-ins, email, seed phrases and auth codes, which the account routes change
+// for the caller's own user, a member's in a team as an owner's in a personal
+// network (QD-1716), so a first Owner whose network converted into a team, and
+// who holds no personal network, still keeps its account. None changes the
+// team's owner of record, whose account is synthetic and never signs in
+// (D-TEAM-2), so no credential names it on these routes. A personal network's
+// owner carries no member_id and passes every permission.
 //
 // Every role holds RolePermissionOwnDevices, the Member's "own devices": every
 // member is a person whose devices enroll from an auth key its own credential
@@ -54,7 +57,7 @@ import (
 type RolePermission string
 
 const (
-	// the owner of record's own account; no team role holds it
+	// the person's own account, which every role holds (QD-1716)
 	RolePermissionAccount RolePermission = "account"
 	// deletion, the IdP and the admin set: the Owner's alone
 	RolePermissionOwner RolePermission = "owner"
@@ -116,6 +119,7 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 		RolePermissionBilling:      true,
 		RolePermissionRead:         true,
 		RolePermissionSelf:         true,
+		RolePermissionAccount:      true,
 	},
 	NetworkMemberRoleAdmin: {
 		RolePermissionMembers:      true,
@@ -127,6 +131,7 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 		RolePermissionOwnDevices:   true,
 		RolePermissionRead:         true,
 		RolePermissionSelf:         true,
+		RolePermissionAccount:      true,
 	},
 	NetworkMemberRoleNetworkAdmin: {
 		RolePermissionPolicy:       true,
@@ -134,27 +139,32 @@ var networkMemberRolePermissions = map[NetworkMemberRole]map[RolePermission]bool
 		RolePermissionOwnDevices:   true,
 		RolePermissionRead:         true,
 		RolePermissionSelf:         true,
+		RolePermissionAccount:      true,
 	},
 	NetworkMemberRoleItAdmin: {
 		RolePermissionDevices:    true,
 		RolePermissionOwnDevices: true,
 		RolePermissionRead:       true,
 		RolePermissionSelf:       true,
+		RolePermissionAccount:    true,
 	},
 	NetworkMemberRoleBillingAdmin: {
 		RolePermissionBilling:    true,
 		RolePermissionOwnDevices: true,
 		RolePermissionRead:       true,
 		RolePermissionSelf:       true,
+		RolePermissionAccount:    true,
 	},
 	NetworkMemberRoleAuditor: {
 		RolePermissionOwnDevices: true,
 		RolePermissionRead:       true,
 		RolePermissionSelf:       true,
+		RolePermissionAccount:    true,
 	},
 	NetworkMemberRoleMember: {
 		RolePermissionOwnDevices: true,
 		RolePermissionSelf:       true,
+		RolePermissionAccount:    true,
 	},
 }
 
@@ -180,6 +190,7 @@ var apiKeyScopePermissions = map[string]map[RolePermission]bool{
 		RolePermissionOwnedTagKeys: true,
 		RolePermissionOwnDevices:   true,
 		RolePermissionSelf:         true,
+		RolePermissionAccount:      true,
 	},
 	ApiKeyScopePolicyRead: {
 		RolePermissionRead: true,

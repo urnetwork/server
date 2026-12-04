@@ -39,6 +39,9 @@ package model
 //	rev/     §7.10's chain on the member itself owes rev/<network>/member/
 //	         <member_id> (TEAM-M1-07), which voids its service tokens at evs and
 //	         gkm within their 15 minutes
+//	network  a person the removal leaves with no network to sign in to, the
+//	         first Owner of a network converted into this team, is given a new,
+//	         empty personal network (network_member_leave_model.go; QD-1722)
 //	event    the removal's own admin event, member.remove or scim.deactivate,
 //	         recorded last
 //
@@ -220,6 +223,7 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 		denial.MemberId,
 		denial.NetworkId,
 	))
+	keepNetworkOfLeftUserInTx(ctx, tx, member.UserId, denial.Time)
 	AddAdminEventInTx(ctx, tx, denial.Event)
 	return denied, nil
 }

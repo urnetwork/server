@@ -20,9 +20,24 @@ import (
 // hold up against that delete in either order: a redemption that locks the code
 // first commits a login the delete then ends, and one that comes second finds no
 // code. A binary that does not link MG0 has no api_key_id to read.
+//
+// A code logs in as the person who made it, in its network: a personal
+// network's owner, or in a team the person's live membership, no JIT pending
+// one, whose member_id the login names, since a person's own account is the
+// person's in a team as in a personal network (QD-1716), the first Owner of a
+// network converted into a team in place among them. A binary that does not
+// link MG6 has no members, and a code logs in as its network's owner alone.
 func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.ClientSession) (response *AuthCodeLoginResult, returnErr error) {
 	apiKeyColumn := "NULL::uuid"
 	liveApiKeySql := ""
+	memberColumn := "NULL::uuid"
+	memberJoin := ""
+	memberHeld := "false"
+	if server.SidecarMg6Linked() {
+		memberColumn = "m.member_id"
+		memberJoin = ` LEFT JOIN network_member m ON m.network_id=n.network_id AND m.user_id=u.user_id AND NOT m.pending`
+		memberHeld = "m.member_id IS NOT NULL"
+	}
 	if server.SidecarMg0Linked() {
 		apiKeyColumn = "c.api_key_id"
 		liveApiKeySql = ` AND (c.api_key_id IS NULL OR EXISTS (SELECT 1 FROM account_api_key k WHERE k.api_key_id=c.api_key_id AND k.network_id=c.network_id))`
@@ -71,9 +86,10 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 			var name, principal string
 			var lineage, end time.Time
 			var apiKeyId *server.Id
+			var memberId *server.Id
 			found := false
 			server.Db(ctx, func(conn server.PgConn) {
-				err := conn.QueryRow(ctx, `SELECT c.network_id,c.user_id,c.create_time,c.end_time,c.principal,n.network_name,`+apiKeyColumn+` FROM auth_code c JOIN network n ON n.network_id=c.network_id JOIN network_user u ON u.user_id=c.user_id AND n.admin_user_id=u.user_id WHERE c.auth_code=$1 AND c.active AND c.remaining_uses>0 AND $2<c.end_time AND u.credential_change_time<=c.create_time`+liveApiKeySql, args.AuthCode, server.NowUtc()).Scan(&networkId, &userId, &lineage, &end, &principal, &name, &apiKeyId)
+				err := conn.QueryRow(ctx, `SELECT c.network_id,c.user_id,c.create_time,c.end_time,c.principal,n.network_name,`+apiKeyColumn+`,CASE WHEN n.admin_user_id=u.user_id THEN NULL::uuid ELSE `+memberColumn+` END FROM auth_code c JOIN network n ON n.network_id=c.network_id JOIN network_user u ON u.user_id=c.user_id`+memberJoin+` WHERE (n.admin_user_id=u.user_id OR `+memberHeld+`) AND c.auth_code=$1 AND c.active AND c.remaining_uses>0 AND $2<c.end_time AND u.credential_change_time<=c.create_time`+liveApiKeySql, args.AuthCode, server.NowUtc()).Scan(&networkId, &userId, &lineage, &end, &principal, &name, &apiKeyId, &memberId)
 				if errors.Is(err, pgx.ErrNoRows) {
 					return
 				}
@@ -86,6 +102,8 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 			credential = session.NewByJwtWithCreateTime(networkId, userId, name, lineage, false, IsProFresh(ctx, &networkId))
 			credential.Principal = principal
 			credential.ApiKeyId = apiKeyId
+			// a team's code logs in as its maker's membership
+			credential.MemberId = memberId
 			session.PrepareSessionMint(credential, true)
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.Raise(session.LockSessionLifecycle(ctx, tx, networkId, false))
@@ -119,6 +137,7 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 				server.Raise(json.Unmarshal(saved, result))
 				return
 			}
+			server.Raise(session.RefuseOutsideTeamIdpInTx(ctx, tx, credential))
 			var codeId server.Id
 			var origin *server.Id
 			var uses int

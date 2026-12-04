@@ -13,7 +13,13 @@
 // Fields:
 //   - n:user, the network's admin user id, and n:cred, the user's
 //     credential_change_time in Unix microseconds. Both come from a SQL
-//     fallback; n:cred only ever rises. n:del marks a deleted network.
+//     fallback; n:cred only ever rises. n:del marks a deleted network. A
+//     projection writes n:user only where the record holds none; the one
+//     change of a network's admin user, a personal network's conversion into
+//     a team in place (owner decision 854), writes it before its change
+//     commits (MoveNetworkRecordsUser). A credential naming another user than
+//     n:user is a miss, which the SQL state query answers: there a credential
+//     minted before such a conversion is its first Owner's membership's.
 //   - c:<client>, "a <device> <source client>" for an active client, and
 //     "a <device> <source client> t" for one of a team's tagged lineages,
 //     whose credentials name the team's owner of record and take no rotation
@@ -110,6 +116,8 @@ const (
 const (
 	revocationNetworkWriteDeleted    = "del"
 	revocationNetworkWriteCredential = "cred"
+	// the network's admin user moved (MoveNetworkRecordsUser)
+	revocationNetworkWriteUser = "user"
 )
 
 func revocationClientField(clientId server.Id) string   { return "c:" + clientId.String() }
@@ -273,7 +281,11 @@ func (self *revocationRecordQuery) verdict(byJwt *ByJwt, values []any) (revocati
 		return revocationMiss, time.Time{}
 	}
 	if user != byJwt.UserId.String() {
-		return revocationNoActiveRow, time.Time{}
+		// another user than the network's admin: a credential minted before
+		// its network converted into a team in place names the earlier owner,
+		// whose membership SQL takes it as (by_jwt.go's
+		// convertedOwnerMemberSql), and SQL refuses any other
+		return revocationMiss, time.Time{}
 	}
 	credentialMicros, err := strconv.ParseInt(credential, 10, 64)
 	if err != nil {
@@ -668,11 +680,14 @@ if ttl<tonumber(ARGV[2]) then redis.call('PEXPIRE',KEYS[1],tonumber(ARGV[2])) en
 return #ARGV-2
 `
 
-// ARGV: the write's kind, del or cred; the cutoff in microseconds, which only
-// rises; the key ttl in ms.
+// ARGV: the write's kind, del, user or cred; for cred the cutoff in
+// microseconds, which only rises, and for user the network's new admin user
+// id, which replaces n:user; the key ttl in ms.
 const revocationRecordNetworkLua = `
 if ARGV[1]=='del' then
  redis.call('HSET',KEYS[1],'n:del','1')
+elseif ARGV[1]=='user' then
+ redis.call('HSET',KEYS[1],'n:user',ARGV[2])
 else
  local credential=tonumber(redis.call('HGET',KEYS[1],'n:cred')) or -1
  if tonumber(ARGV[2])>credential then redis.call('HSET',KEYS[1],'n:cred',ARGV[2]) end
@@ -989,6 +1004,21 @@ func RotateCredentialRecordsInTx(ctx context.Context, tx server.PgCanQuery, user
 		return err
 	}
 	return writeRevocationNetworkFields(ctx, DefaultRevocationRecordSettings(), networkIds, revocationNetworkWriteCredential, strconv.FormatInt(cutoff.UnixMicro(), 10))
+}
+
+// Names userId the network's admin user in every record of the network,
+// before the change that moves admin_user_id commits: a personal network's
+// conversion into a team in place, whose owner of record takes it (§7.5;
+// owner decision 854). A projection writes n:user only where a record holds
+// none, so without this every record kept naming the earlier owner and took
+// that owner's credentials as the network's, where SQL now takes them as the
+// first Owner's membership. A credential of the earlier owner then reads a
+// miss, which SQL answers (the file header). A change that fails to commit
+// leaves records naming a user SQL does not, whose every check then misses
+// to SQL: slower, never wrong.
+func MoveNetworkRecordsUser(ctx context.Context, networkId server.Id, userId server.Id) (returnErr error) {
+	defer func() { observeRevocationRecordWrite("network", returnErr) }()
+	return writeRevocationNetworkFields(ctx, DefaultRevocationRecordSettings(), []server.Id{networkId}, revocationNetworkWriteUser, userId.String())
 }
 
 // Marks every record of a network deleted, before the deletion commits.

@@ -147,7 +147,7 @@ func newTeamBillingMailTeam(t testing.TB, ctx context.Context) *teamBillingMailT
 	owner := newTeamBillingMailPerson(t, ctx, "owner")
 	owner.addGoogleSignIn(t, ctx, "owner-google")
 	teamName := "tbm-team-" + teamBillingMailSuffix()
-	created, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: teamName}, owner.personal)
+	created, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: teamName}, owner.personal)
 	if err != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
 		t.Fatalf("team-create: %v %+v", err, created)
 	}

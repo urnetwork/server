@@ -160,6 +160,10 @@ func authenticationHttpError(err error) error {
 	if errors.Is(err, session.ErrSessionRevoked) {
 		return &session.SessionError{Code: "session_revoked", Status: 401}
 	}
+	if errors.Is(err, session.ErrAdoptedRolePermissionRefused) {
+		// the role gate's refusal, asked at authentication: 403, never 401
+		return fmt.Errorf("%d %s", http.StatusForbidden, RolePermissionRefusedMessage)
+	}
 	if errors.Is(err, session.ErrAuthUnavailable) {
 		return err
 	}

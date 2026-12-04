@@ -395,7 +395,7 @@ func TestAbuseActionNoticeOfATeamNamesTheTeam(t *testing.T) {
 		_, adminNetworkName, adminUserId, adminAddress, _ := newPerson("acted-admin")
 
 		teamName := securityNoticeTestNetworkName("acted-team")
-		created, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: teamName}, ownerPersonal)
+		created, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: teamName}, ownerPersonal)
 		if err != nil || created.Error != nil || created.NetworkId == nil {
 			t.Fatalf("team-create: %v %+v", err, created)
 		}

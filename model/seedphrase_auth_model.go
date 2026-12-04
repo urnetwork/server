@@ -91,7 +91,7 @@ func LoginWithSeedphrase(
 			ctx,
 			`SELECT n.network_id, n.network_name
 			 FROM network_user nu
-			 INNER JOIN network n ON n.admin_user_id = nu.user_id
+			 INNER JOIN network n ON n.network_id = `+NetworkOfOwnSignInSql("nu.user_id")+`
 			 WHERE nu.user_id = $1`,
 			userId,
 		)

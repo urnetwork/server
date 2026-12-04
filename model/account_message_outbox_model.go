@@ -447,7 +447,7 @@ func GetAccountMessageByKey(ctx context.Context, templateName string, key string
 //
 // The admin's own sign-in keeps the key it always had, the reset's id; each
 // other address adds its own to it.
-func addPasswordSetNoticeInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userAuthResetId server.Id) {
+func addPasswordSetNoticeInTx(ctx context.Context, tx server.PgTx, networkId server.Id, admin bool, userId server.Id, userAuthResetId server.Id) {
 	changeTime := server.NowUtc()
 	notice := &PasswordSetNotice{
 		ChangeTime: &changeTime,
@@ -455,12 +455,25 @@ func addPasswordSetNoticeInTx(ctx context.Context, tx server.PgTx, networkId ser
 	}
 	guardSecurityNoticeInTx(ctx, tx, SecurityNoticePassword, func() string {
 		ownUserAuth := ""
-		if userAuth, err := getUserAuth(ctx, tx, networkId); err == nil {
-			ownUserAuth, _ = NormalUserAuth(userAuth)
-		}
-		recipients := securityNoticeRecipientsInTx(ctx, tx, networkId)
-		if phone := securityNoticeLegacyPhoneInTx(ctx, tx, networkId); phone != "" {
-			recipients = append(recipients, phone)
+		var recipients []string
+		if admin {
+			if userAuth, err := getUserAuth(ctx, tx, networkId); err == nil {
+				ownUserAuth, _ = NormalUserAuth(userAuth)
+			}
+			recipients = securityNoticeRecipientsInTx(ctx, tx, networkId)
+			if phone := securityNoticeLegacyPhoneInTx(ctx, tx, networkId); phone != "" {
+				recipients = append(recipients, phone)
+			}
+		} else {
+			// a converted network's first Owner's own account, told at its own
+			// addresses alone, never the team's admins (QD-1716)
+			if userAuth, err := getUserAuthOfUserInTx(ctx, tx, userId); err == nil {
+				ownUserAuth, _ = NormalUserAuth(userAuth)
+				if normalUserAuth, userAuthType := NormalUserAuth(userAuth); userAuthType == UserAuthTypePhone && normalUserAuth != "" {
+					recipients = append(recipients, normalUserAuth)
+				}
+			}
+			recipients = append(securityNoticeUserRecipientsInTx(ctx, tx, userId), recipients...)
 		}
 		if len(recipients) == 0 {
 			return securityNoticeNoEmail

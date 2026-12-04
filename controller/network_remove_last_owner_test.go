@@ -45,7 +45,7 @@ func newLastOwnerRoutePerson(t testing.TB, ctx context.Context, label string) *l
 func (self *lastOwnerRoutePerson) createTeam(t testing.TB, label string) (server.Id, string) {
 	t.Helper()
 	name := fmt.Sprintf("%s-%s", label, strings.ReplaceAll(server.NewId().String(), "-", "")[24:32])
-	created, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: name}, self.session)
+	created, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: name}, self.session)
 	if err != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
 		t.Fatalf("team-create %q: %v %+v", name, err, created)
 	}

@@ -10,13 +10,16 @@ package model
 // user id a personal network uses, so a removal and a re-invite never revive a
 // token minted for the earlier membership: the earlier member_id names no row.
 // A user holds at most one live membership in a network, and a removal deletes
-// the row.
+// the row. A network converted into a team in place keeps its owner's member
+// as its first Owner's membership: that member_id is the user's id, the member
+// the personal network already named, and no join ever takes it again.
 //
 // Roles are §7.5's seven. They are signed in the config repo (AdminSet for the
 // first four, MemberAdmit for the rest) and the server mirrors them from verified
 // log entries, never from a request (TEAM-M6-03). The one role set from a request
-// is the first Owner, which POST /network/team-create writes before the team's
-// config repo exists (network_team_model.go).
+// is the first Owner, which POST /network/team-create writes as it converts the
+// network, whose config repo already holds that member as its genesis's Owner
+// (network_team_model.go).
 //
 // Nothing here reads or writes network_member unless the binary links MG6
 // (server.SidecarMg6Linked).
@@ -141,6 +144,10 @@ type NetworkMember struct {
 var ErrNetworkMemberExists = errors.New("The user is already a member of the network.")
 
 type AddNetworkMemberArgs struct {
+	// nil for a member_id new to this join, as every join takes. A personal
+	// network's conversion into a team in place names its owner's user id,
+	// the member its personal network named (network_team_model.go)
+	MemberId  *server.Id
 	NetworkId server.Id
 	UserId    server.Id
 	Email     *string
@@ -149,9 +156,10 @@ type AddNetworkMemberArgs struct {
 }
 
 // Adds a membership in the caller's transaction, with a member_id new to this
-// join, and returns it. A user that already holds a membership in the network is
-// refused with ErrNetworkMemberExists and nothing is written, so the earlier
-// member_id stays the only one. A binary that does not link MG6 refuses.
+// join unless args names one, and returns it. A user that already holds a
+// membership in the network is refused with ErrNetworkMemberExists and nothing
+// is written, so the earlier member_id stays the only one; a member_id another
+// membership holds fails the insert. A binary that does not link MG6 refuses.
 func AddNetworkMemberInTx(ctx context.Context, tx server.PgTx, args *AddNetworkMemberArgs) (*NetworkMember, error) {
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
@@ -163,8 +171,12 @@ func AddNetworkMemberInTx(ctx context.Context, tx server.PgTx, args *AddNetworkM
 	if email != nil && (*email == "" || DefaultNetworkMemberSettings().EmailMaxLength < len(*email)) {
 		email = nil
 	}
+	memberId := server.NewId()
+	if args.MemberId != nil {
+		memberId = *args.MemberId
+	}
 	member := &NetworkMember{
-		MemberId:  server.NewId(),
+		MemberId:  memberId,
 		NetworkId: args.NetworkId,
 		UserId:    args.UserId,
 		Email:     email,

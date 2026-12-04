@@ -56,7 +56,13 @@ func (self *ClientSession) AuthUnlessAnswered(req *http.Request, answer BeforeSt
 			self.ApiKeyAuthenticated = false
 		}
 	}()
-	return self.authenticate(authCtx, req, answer)
+	answered, returnErr = self.authenticate(authCtx, req, answer)
+	if returnErr == nil && !answered {
+		// a credential adopted as a converted network's first Owner's
+		// membership meets its route's role gate as that member
+		returnErr = self.checkAdoptedRolePermission(req)
+	}
+	return
 }
 
 func authDependencyUnavailable(err error) bool {

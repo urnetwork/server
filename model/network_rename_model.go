@@ -8,8 +8,9 @@ package model
 //     M5, and from then §21.6's ScreenName under the network's facts once the owner is known (ABUSE-M5-08): a verified
 //     brand passes, a deny is not available, and a name sent to review opens a case and is refused as held for
 //     review until a reviewer's screen_allow lets the retry pass (QD-235);
-//   - only the network's owner renames it (its admin_user_id; roles replace
-//     this at TEAM-M6-03);
+//   - only the network's owner renames it: a personal network's admin_user_id,
+//     or in a team a live member whose role holds the Admin permission
+//     (TEAM-M6-03), an Owner or an Admin;
 //   - no other network holds the name or one a single edit from it (the
 //     network name search), no reclaim tombstone holds it, and dns_label holds
 //     it as no label or alias, live, retiring or tombstoned;
@@ -180,6 +181,19 @@ func newNetworkRenamer() *networkRenamer {
 	}
 }
 
+// Whether the session is a team member's whose role holds the Admin permission,
+// read live: the permission the rename routes ask at their role gate. The
+// team's admin_user_id is its owner of record, which never signs in, so a
+// member's user is never it.
+func memberRenamesNetwork(ctx context.Context, clientSession *session.ClientSession) bool {
+	memberId := clientSession.ByJwt.MemberId
+	if memberId == nil {
+		return false
+	}
+	role, ok := MemberRole(ctx, clientSession.ByJwt.NetworkId, *memberId)
+	return ok && role.Permits(RolePermissionAdmin)
+}
+
 func (self *networkRenamer) rename(clientSession *session.ClientSession, args *RenameNetworkArgs) *RenameNetworkResult {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
@@ -201,7 +215,7 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 		return refuse(RenameNetworkRefusalInvalid, err.Error())
 	}
 
-	// the owner, until TEAM-M6-03's Admin permission
+	// a personal network's owner, or a team's member with the Admin permission
 	var adminUserId *server.Id
 	var currentName string
 	server.Db(ctx, func(conn server.PgConn) {
@@ -216,7 +230,7 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 			}
 		})
 	})
-	if adminUserId == nil || *adminUserId != userId {
+	if (adminUserId == nil || *adminUserId != userId) && !memberRenamesNetwork(ctx, clientSession) {
 		return refuse(RenameNetworkRefusalNotOwner, renameNetworkNotOwnerMessage)
 	}
 	if currentName == name {

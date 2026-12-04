@@ -35,7 +35,7 @@ func TestDeviceGrantNamesTheMemberInATeam(t *testing.T) {
 		suffix := strings.ReplaceAll(server.NewId().String(), "-", "")[24:32]
 		model.Testing_CreateNetwork(ctx, personalNetworkId, fmt.Sprintf("device-owner-%s", suffix), userId)
 		personal := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: personalNetworkId, UserId: userId})
-		team, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: fmt.Sprintf("device-team-%s", suffix)}, personal)
+		team, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: fmt.Sprintf("device-team-%s", suffix)}, personal)
 		if err != nil || team.Error != nil {
 			t.Fatalf("team-create: %v %+v", err, team)
 		}

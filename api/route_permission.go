@@ -27,7 +27,11 @@ package api
 // authenticates it: a refusal answers 403 at once, and a credential the gate
 // passes is still authenticated by the handler, so a forged claim gains
 // nothing. Only a member credential's role is read from Postgres, mirrored from
-// the config repo (model.MemberRole).
+// the config repo (model.MemberRole). A token naming no member passes as a
+// personal network's, reading no store; where the handler's state check adopts
+// it as a converted network's first Owner's membership, its member_id the
+// token's user (owner decision 854), the request's authentication asks the gate
+// again of that member, which refuses it 403 as any member's.
 
 import (
 	"net/http"
@@ -47,7 +51,8 @@ import (
 
 // The permission each Network and AppAdmin route asks, by "METHOD pattern".
 var routePermissionByRoute = map[string]model.RolePermission{
-	// the owner of record's own account: its sign-ins, seedphrases and codes
+	// the caller's own account, every person's in a team as in a personal
+	// network (QD-1716): its sign-ins, seed phrases and codes
 	"POST /auth/add-auth":              model.RolePermissionAccount,
 	"POST /auth/remove-auth":           model.RolePermissionAccount,
 	"POST /auth/generate-seedphrase":   model.RolePermissionAccount,
@@ -59,8 +64,9 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /auth/email-change":         model.RolePermissionAccount,
 	"POST /auth/email-change/confirm": model.RolePermissionAccount,
 	"POST /auth/email-change/cancel":  model.RolePermissionAccount,
-	"POST /test/balance-drain":        model.RolePermissionAccount,
-	"POST /test/balance-restore":      model.RolePermissionAccount,
+	// a test environment's drain of the network's balance, the Owner's
+	"POST /test/balance-drain":   model.RolePermissionOwner,
+	"POST /test/balance-restore": model.RolePermissionOwner,
 
 	// the Owner's: deletion and the network's sessions
 	"POST /auth/network-delete": model.RolePermissionOwner,
@@ -270,7 +276,10 @@ type roleCredential struct {
 
 // The role credential of the request, false for none the gate asks about: no
 // credential, one that does not parse, or a personal network's token. Claims
-// are read as sent; the handler authenticates them (the file header).
+// are read as sent; the handler authenticates them (the file header). A token
+// naming no member is a personal network's, but where the request's context
+// names the member its state check adopted it as (session.WithAdoptedMember),
+// it is that member's (owner decision 854).
 func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 	authorization := r.Header.Get("Authorization")
 	ctx := r.Context()
@@ -292,8 +301,19 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 		return &roleCredential{networkId: claims.NetworkId, memberId: &memberId, scopes: strings.Fields(claims.Scope)}, true
 	case strings.HasPrefix(authorization, "Bearer "):
 		byJwt, err := session.ParseByJwtUnverified(ctx, authorization[len("Bearer "):])
-		if err != nil || byJwt.MemberId == nil {
+		if err != nil {
 			return nil, false
+		}
+		if byJwt.MemberId == nil {
+			// a token naming no member is a personal network's, unless the
+			// state check adopted it as a converted network's first Owner's
+			// membership (owner decision 854), whose role the request's
+			// authentication asks the gate of (router.RequireRolePermission)
+			memberId, adopted := session.AdoptedMemberFromContext(ctx)
+			if !adopted {
+				return nil, false
+			}
+			byJwt.MemberId = &memberId
 		}
 		memberId := *byJwt.MemberId
 		return &roleCredential{

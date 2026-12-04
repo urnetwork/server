@@ -40,7 +40,7 @@ func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
 	t.Cleanup(restore)
 	_, ownerUserId, personal := testSwitchPersonalNetwork(t, ctx, label+"-owner")
 	teamName := fmt.Sprintf(label+"-team-%s", strings.ReplaceAll(server.NewId().String(), "-", "")[24:32])
-	created, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: teamName}, personal)
+	created, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: teamName}, personal)
 	if err != nil || created.Error != nil || created.NetworkId == nil {
 		t.Fatalf("team-create: %v %+v", err, created)
 	}

@@ -71,7 +71,7 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 	personalName := fmt.Sprintf("%s-owner-%s", label, suffix)
 	model.Testing_CreateNetwork(ctx, personalNetworkId, personalName, ownerUserId)
 	personal := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: personalNetworkId, UserId: ownerUserId, NetworkName: personalName})
-	created, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{NetworkName: fmt.Sprintf("%s-team-%s", label, suffix)}, personal)
+	created, err := model.Testing_CreateNetworkTeamBeside(&model.CreateNetworkTeamArgs{NetworkName: fmt.Sprintf("%s-team-%s", label, suffix)}, personal)
 	if err != nil || created.Error != nil || created.NetworkId == nil {
 		t.Fatalf("team-create: %v %+v", err, created)
 	}
