@@ -33,7 +33,7 @@ func TestRedactEventText(t *testing.T) {
 	long := strings.Repeat("x", 5000)
 	value, keep = redactEventText(long)
 	connect.AssertEqual(t, true, keep)
-	connect.AssertEqual(t, maxEventTextRunes, len(value))
+	connect.AssertEqual(t, DefaultClientEventSettings().MaxTextRunes, len(value))
 }
 
 // TestNormalizeClientEvent pins the per-event checks around the schema: the
@@ -66,7 +66,7 @@ func TestNormalizeClientEvent(t *testing.T) {
 	connect.AssertEqual(t, now, event.At)
 	ancient := now.Add(-400 * 24 * time.Hour)
 	event, _ = normalizeClientEvent(&ClientEvent{Name: model.EventConnectFirst, Platform: "web", At: &ancient}, now)
-	connect.AssertEqual(t, now.Add(-clientEventPastClamp), event.At)
+	connect.AssertEqual(t, now.Add(-DefaultClientEventSettings().PastClamp), event.At)
 
 	// the text prop is redacted
 	event, err = normalizeClientEvent(&ClientEvent{

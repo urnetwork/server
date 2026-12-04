@@ -407,15 +407,27 @@ func planExperimentAssignments(networkId server.Id, now time.Time) map[string]*m
 
 // ----- client events -----
 
-// MaxClientEventsPerCall bounds one POST /client/events batch.
-const MaxClientEventsPerCall = 200
+// The limits of POST /client/events.
+type ClientEventSettings struct {
+	// The most events one call may hold.
+	MaxEventsPerCall int
+	// How far a client's clock may be off. An event older than PastClamp is
+	// moved to it, and one more than FutureClamp ahead is moved to now.
+	PastClamp   time.Duration
+	FutureClamp time.Duration
+	// The most characters kept of the one free-text prop, a person's feedback.
+	MaxTextRunes int
+}
 
-// clientEventPastClamp / clientEventFutureClamp bound a client clock: an event
-// older than the past clamp is moved to it, one in the future is moved to now.
-const (
-	clientEventPastClamp   = 30 * 24 * time.Hour
-	clientEventFutureClamp = 5 * time.Minute
-)
+// The endpoint's defaults. Each call returns its own copy.
+func DefaultClientEventSettings() *ClientEventSettings {
+	return &ClientEventSettings{
+		MaxEventsPerCall: 200,
+		PastClamp:        30 * 24 * time.Hour,
+		FutureClamp:      5 * time.Minute,
+		MaxTextRunes:     2000,
+	}
+}
 
 type ClientEvent struct {
 	Name string `json:"name"`
@@ -455,9 +467,9 @@ func ClientEventsSend(
 	clientSession *session.ClientSession,
 ) (*ClientEventsSendResult, error) {
 	intake := newClientEventIntake(args.Events)
-	if MaxClientEventsPerCall < len(args.Events) {
+	if maxEventsPerCall := DefaultClientEventSettings().MaxEventsPerCall; maxEventsPerCall < len(args.Events) {
 		intake.recordFailed(clientEventReasonBatchSize)
-		return nil, fmt.Errorf("400 At most %d events per call.", MaxClientEventsPerCall)
+		return nil, fmt.Errorf("400 At most %d events per call.", maxEventsPerCall)
 	}
 	if err := model.CheckOnboardingRateLimit(clientSession, model.ClientEventsRateLimit); err != nil {
 		intake.recordFailed(clientEventReasonRateLimit)
@@ -596,12 +608,13 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 	}
 	at := now
 	if clientEvent.At != nil {
+		settings := DefaultClientEventSettings()
 		at = clientEvent.At.UTC()
-		if at.After(now.Add(clientEventFutureClamp)) {
+		if at.After(now.Add(settings.FutureClamp)) {
 			at = now
 		}
-		if at.Before(now.Add(-clientEventPastClamp)) {
-			at = now.Add(-clientEventPastClamp)
+		if at.Before(now.Add(-settings.PastClamp)) {
+			at = now.Add(-settings.PastClamp)
 		}
 	}
 	// the only prose in the schema goes through the analytics redaction
@@ -652,9 +665,6 @@ func clientEventAssignment(assignments map[string]*model.ExperimentAssignment, e
 	return nil
 }
 
-// maxEventTextRunes bounds stored feedback text.
-const maxEventTextRunes = 2000
-
 // redactEventText applies the analytics privacy rules (email, ip and phone
 // redaction, whitespace normalization, a length cap) to the one free-text prop.
 // Unlike the search-console path it always redacts: feedback text is prose a
@@ -673,7 +683,7 @@ func redactEventText(value string) (string, bool) {
 		return tokenValue
 	})
 	value = phonePattern.ReplaceAllString(value, "[redacted-phone]")
-	value = truncateRunes(value, maxEventTextRunes)
+	value = truncateRunes(value, DefaultClientEventSettings().MaxTextRunes)
 	return value, value != ""
 }
 

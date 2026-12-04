@@ -49,7 +49,7 @@ const (
 // Reason classes. none for a stored or deduplicated event; a rejection is one
 // of missing_event through bad_session; a failure is store (the batch could
 // not be stored), rate_limit (the caller's budget, a 429) or batch_size (more
-// than MaxClientEventsPerCall, a 400).
+// than ClientEventSettings.MaxEventsPerCall, a 400).
 const (
 	clientEventReasonNone          = "none"
 	clientEventReasonMissingEvent  = "missing_event"
