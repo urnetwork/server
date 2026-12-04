@@ -172,7 +172,7 @@ func (self *computeT3Spending) serve(method string, path string, caller *handler
 func (self *computeT3Spending) view(caller *handler.ComputeApiCaller, by model.ComputeSpendBy) *handler.ComputeSpendAnswer {
 	self.t3.t.Helper()
 	answer := &handler.ComputeSpendAnswer{}
-	query := url.Values{"days": {strconv.Itoa(self.settings.SpendMaxDayCount)}}
+	query := url.Values{"days": {strconv.Itoa(self.settings.SpendRequestMaxDayCount())}}
 	if by != model.ComputeSpendByNone {
 		query.Set("by", string(by))
 	}
@@ -236,7 +236,7 @@ func TestSpendTotalEqualsItsChargesNetOfRefunds(t *testing.T) {
 		t := t3.t
 		now := computeT3Midday(time.Now().UTC())
 		spending := newComputeT3Spending(t3, now)
-		windowStart := model.ComputeUtcDay(now).AddDate(0, 0, 1-spending.settings.SpendMaxDayCount)
+		windowStart := model.ComputeUtcDay(now).AddDate(0, 0, 1-spending.settings.SpendRequestMaxDayCount())
 		agentId, memberA := spending.agentId, spending.memberA
 		modelId := "chutes-qwen3.8-27b-tee-high"
 		first := spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(1.25), start: now.Add(-time.Hour),
@@ -366,11 +366,12 @@ func TestSpendThirtyDaysAreUtcDays(t *testing.T) {
 		midnight := model.ComputeUtcDay(now)
 		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(1), start: midnight.Add(-30 * time.Second), provider: 1})
 		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(2), start: midnight.Add(30 * time.Second), provider: 1})
-		coretest.SetGlobalEnv(t, &computeT3StyleEnv{Env: spending.env})
+		env := &computeT3StyleEnv{Env: spending.env}
+		coretest.SetGlobalEnv(t, env)
 		owner := spending.device(spending.memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
 		view := spending.view(owner, model.ComputeSpendByNone)
 		want := []string{}
-		for i := spending.settings.SpendMaxDayCount - 1; 0 <= i; i -= 1 {
+		for i := spending.settings.SpendRequestMaxDayCount() - 1; 0 <= i; i -= 1 {
 			want = append(want, midnight.AddDate(0, 0, -i).Format("2006-01-02"))
 		}
 		if !slices.Equal(view.Days, want) {
@@ -399,6 +400,18 @@ func TestSpendThirtyDaysAreUtcDays(t *testing.T) {
 				windowLine.Total == nil || line.Total == nil ||
 				*windowLine.Total != *line.Total || answer.FirstChargeDay != view.FirstChargeDay {
 				t.Errorf("spend query %v returned another window or changed the lifetime total", window.query)
+			}
+		}
+		// Existing installations can override their legacy window without setting a new limit.
+		settings := model.DefaultComputeLedgerSettings()
+		settings.SpendDayCount = 45
+		configured := handler.NewComputeSpendHandler(settings)
+		for _, query := range []url.Values{nil, {"days": {"45"}}} {
+			reply, err := configured(env, t3.ctx, owner, &handler.ComputeApiRequest{Query: query})
+			answer, ok := reply.(*handler.ComputeSpendAnswer)
+			if err != nil || !ok || len(answer.Days) != 45 || answer.Days[0] != midnight.AddDate(0, 0, -44).Format(time.DateOnly) ||
+				answer.Days[44] != midnight.Format(time.DateOnly) {
+				t.Errorf("spend query %v lost the configured 45-day window: %v", query, err)
 			}
 		}
 		// the statement's rows and the charges' times read the same in any zone
@@ -471,7 +484,7 @@ func TestSpendAfterSponsorSetCountsEachSponsorsOwn(t *testing.T) {
 			charge server.Id
 		}{{viewer: viewerA, amount: computeT3Usd(1), charge: before}, {viewer: viewerB, amount: computeT3Usd(3), charge: after}} {
 			line := computeT3SpendLine(spending.view(own.viewer, model.ComputeSpendByNone), model.ComputeChargeKindInference)
-			if line == nil || line.Total.AmountNanoUsd != own.amount || len(line.Days) != spending.settings.SpendMaxDayCount || line.Days[len(line.Days)-2].AmountNanoUsd != own.amount {
+			if line == nil || line.Total.AmountNanoUsd != own.amount || len(line.Days) != spending.settings.SpendRequestMaxDayCount() || line.Days[len(line.Days)-2].AmountNanoUsd != own.amount {
 				t.Errorf("member %s's view %+v, want %d", *own.viewer.MemberId, line, own.amount)
 			}
 			charges := spending.chargePages(own.viewer, 10)
