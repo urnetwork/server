@@ -9,12 +9,14 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,9 +56,14 @@ func (self *outboundFixture) launched(name string) (networkId server.Id, token s
 	return
 }
 
-// A reader's browser: no sign-in.
+// Numbers the test visitors' addresses.
+var outboundTestVisitorCount atomic.Uint32
+
+// A reader's browser: no sign-in, and an address of its own, so a test that
+// presses often spends no one's budget but its own.
 func (self *outboundFixture) visitor() *session.ClientSession {
 	visitor := session.Testing_CreateClientSession(self.ctx, nil)
+	visitor.ClientAddress = fmt.Sprintf("[2001:db8:%x::1]:4000", outboundTestVisitorCount.Add(1))
 	self.t.Cleanup(visitor.Cancel)
 	return visitor
 }

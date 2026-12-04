@@ -13,10 +13,12 @@ package controller
 //	        on the network's open Team episode. A later press with another
 //	        answer changes it
 //	call    POST /onboarding/answer/call  the page's second button asks for a
-//	        call about Team, once a campaign (Q-OB-21; QD-1495). The yes and
-//	        one email to the support inbox are written in one transaction. A
-//	        task sends the email (OutboundCallEmail), so a failed send is
-//	        tried again and a second press sends nothing more
+//	        call about Team, once a campaign (Q-OB-21; QD-1495). The yes is
+//	        recorded and one email to the support inbox is scheduled in one
+//	        transaction. A task sends the email (OutboundCallEmail), so a
+//	        failed send is tried again and a second press sends nothing more.
+//	        Only a worker that stops between Brevo's answer and the task's
+//	        record can send it twice
 //
 // No sign-in: team_1_launch's signed token is the credential, and no other
 // email's token is taken. Each route is on the token endpoints' address
