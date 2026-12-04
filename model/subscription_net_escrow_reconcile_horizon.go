@@ -45,12 +45,20 @@ type NetEscrowReconcileSettings struct {
 	// then inserts their escrow, and than the hosts' clock skew; a day, far
 	// beyond both, so it needs no measurement.
 	EndedMargin time.Duration
+	// The least time from the start of one scheduled run to the start of the
+	// next (owner, 2026-12-04: at most every 15 minutes). Before the horizon a
+	// run took about 10 minutes and the next started 5 minutes after it ended;
+	// a shorter run would otherwise start the next sooner, and each run also
+	// checks every current balance in Redis. A run that takes longer is
+	// followed at once.
+	RunStartInterval time.Duration
 }
 
 func DefaultNetEscrowReconcileSettings() *NetEscrowReconcileSettings {
 	return &NetEscrowReconcileSettings{
 		FullPassInterval: 24 * time.Hour,
 		EndedMargin:      24 * time.Hour,
+		RunStartInterval: 15 * time.Minute,
 	}
 }
 

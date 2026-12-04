@@ -530,6 +530,11 @@ func SweepOrphanContractDataPost(
 // runs at least daily (model.ReconcileCachedNetEscrowWithHorizon). A run
 // without a horizon, the first or one scheduled by a build that keeps none,
 // is a full pass.
+//
+// A run starts no sooner than RunStartInterval after the previous run
+// started, 15 minutes (owner, 2026-12-04), so the shorter runs do not run
+// more often. Scheduling at startup asks for no sooner than that from now,
+// which never moves a pending run earlier.
 
 type ReconcileNetEscrowArgs struct {
 	// the last full pass's horizon; nil for a full pass
@@ -539,15 +544,17 @@ type ReconcileNetEscrowArgs struct {
 type ReconcileNetEscrowResult struct {
 	// handed by Post to the next run
 	Horizon *model.NetEscrowReconcileHorizon `json:"horizon,omitempty"`
+	// when this run started, which the next run's start follows
+	StartTime time.Time `json:"start_time"`
 }
 
 func ScheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx) {
-	scheduleReconcileNetEscrow(clientSession, tx, nil)
+	scheduleReconcileNetEscrow(clientSession, tx, nil, server.NowUtc().Add(model.DefaultNetEscrowReconcileSettings().RunStartInterval))
 }
 
-// A pending run keeps its own arguments, so scheduling it again at startup
-// keeps its horizon.
-func scheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx, horizon *model.NetEscrowReconcileHorizon) {
+// A pending run keeps its own arguments and the earlier of the two run
+// times, so scheduling it again at startup keeps its horizon and its time.
+func scheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx, horizon *model.NetEscrowReconcileHorizon, runAt time.Time) {
 	task.ScheduleTaskInTx(
 		tx,
 		ReconcileNetEscrow,
@@ -556,15 +563,27 @@ func scheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.
 		},
 		clientSession,
 		task.RunOnce("reconcile_net_escrow"),
-		task.RunAt(server.NowUtc().Add(5*time.Minute)),
+		task.RunAt(runAt),
 		task.MaxTime(30*time.Minute),
 	)
+}
+
+// The next run starts RunStartInterval after this one started. A run whose
+// start is unknown counts as starting now, so it cannot start the next at
+// once.
+func reconcileNetEscrowNextRunAt(result *ReconcileNetEscrowResult, now time.Time, settings *model.NetEscrowReconcileSettings) time.Time {
+	startTime := result.StartTime
+	if startTime.IsZero() {
+		startTime = now
+	}
+	return startTime.Add(settings.RunStartInterval)
 }
 
 func ReconcileNetEscrow(
 	reconcileNetEscrow *ReconcileNetEscrowArgs,
 	clientSession *session.ClientSession,
 ) (*ReconcileNetEscrowResult, error) {
+	startTime := server.NowUtc()
 	driftByNetworkId, balanceCount, horizon, full := model.ReconcileCachedNetEscrowWithHorizon(
 		clientSession.Ctx,
 		reconcileNetEscrow.Horizon,
@@ -595,7 +614,8 @@ func ReconcileNetEscrow(
 		glog.Infof("[sm]net escrow horizon: a partial pass tested the balances that ended from %s\n", horizon.EndedBeforeTime.Format(time.RFC3339))
 	}
 	return &ReconcileNetEscrowResult{
-		Horizon: horizon,
+		Horizon:   horizon,
+		StartTime: startTime,
 	}, nil
 }
 
@@ -605,7 +625,12 @@ func ReconcileNetEscrowPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	scheduleReconcileNetEscrow(clientSession, tx, reconcileNetEscrowResult.Horizon)
+	scheduleReconcileNetEscrow(
+		clientSession,
+		tx,
+		reconcileNetEscrowResult.Horizon,
+		reconcileNetEscrowNextRunAt(reconcileNetEscrowResult, server.NowUtc(), model.DefaultNetEscrowReconcileSettings()),
+	)
 	return nil
 }
 
