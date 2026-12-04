@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 )
@@ -34,5 +35,9 @@ func oauthRoutes() []*router.Route {
 		router.NewRoute("POST", "/oauth/device_authorization", oauth.DeviceAuthorizationHandler),
 		router.NewRoute("POST", "/oauth/device_consent", oauth.DeviceConsentHandler),
 		router.NewRoute("POST", "/oauth/device_approve", oauth.DeviceApproveHandler),
+		// Account › Connected apps: a person's own edge sign-ins and charge
+		// grants (oauth/charge_grant.go)
+		router.NewRoute("GET", "/oauth/charge-grants", handlers.GetChargeGrants),
+		router.NewRoute("POST", "/oauth/charge-grant-revoke", handlers.RevokeChargeGrant),
 	}
 }

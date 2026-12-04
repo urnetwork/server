@@ -57,6 +57,13 @@ type AuthorizationCode struct {
 	// Stored only where the binary links MG5 (server.SidecarMg5Linked), which
 	// every edge origin needs.
 	UrClientId *server.Id
+	// An accept-charge edge login's signed charge grant (charge_grant.go), ""
+	// for every other code. Stored only as charge_grant_seal, encrypted under
+	// the code itself, from the mint until the redemption (api-11), and only
+	// where the binary links MG5.
+	ChargeGrant string
+	// When the code was minted. Edge sign-ins use the database clock under the site's consent lock.
+	CreateTime time.Time
 }
 
 // Mints a single use authorization code and returns the raw value, which is
@@ -89,7 +96,10 @@ func insertAuthorizationCodeInTx(ctx context.Context, tx server.PgTx, codeStr st
 	rolesJson, err := json.Marshal(code.Roles)
 	server.Raise(err)
 
-	now := server.NowUtc()
+	now := code.CreateTime
+	if now.IsZero() {
+		now = server.NowUtc()
+	}
 
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -130,13 +140,26 @@ func insertAuthorizationCodeInTx(ctx context.Context, tx server.PgTx, codeStr st
 		now.Add(DefaultGrantTokenSettings().AuthorizationCodeDuration),
 	))
 
-	// an edge login's signing-in client, in the column MG5 adds
-	if code.UrClientId != nil && server.SidecarMg5Linked() {
+	// an edge login's signing-in client and sealed charge grant, in the columns
+	// MG5 adds
+	if (code.UrClientId != nil || code.ChargeGrant != "") && server.SidecarMg5Linked() {
+		var chargeGrantSeal []byte
+		if code.ChargeGrant != "" {
+			chargeGrantSeal, err = sealChargeGrant(codeStr, code.ChargeGrant)
+			server.Raise(err)
+		}
 		server.RaisePgResult(tx.Exec(
 			ctx,
-			`UPDATE oauth_authorization_code SET ur_client_id = $2 WHERE code_hash = $1`,
+			`
+			UPDATE oauth_authorization_code
+			SET
+				ur_client_id = $2,
+				charge_grant_seal = $3
+			WHERE code_hash = $1
+			`,
 			tokenHash(codeStr),
 			code.UrClientId,
+			chargeGrantSeal,
 		))
 	}
 }
@@ -153,10 +176,13 @@ func RedeemAuthorizationCode(
 	resource string,
 ) (code *AuthorizationCode, returnErr error) {
 	codeHash := tokenHash(codeStr)
-	// a binary that does not link MG5 has no ur_client_id to read
-	urClientIdColumn := "NULL::uuid"
+	// a binary that does not link MG5 has neither of its columns to read
+	mg5Columns := "NULL::uuid, NULL::bytea"
+	clearChargeGrantSeal := ""
 	if server.SidecarMg5Linked() {
-		urClientIdColumn = "ur_client_id"
+		mg5Columns = "ur_client_id, charge_grant_seal"
+		// the seal goes with the redemption that opens it
+		clearChargeGrantSeal = ", charge_grant_seal = NULL"
 	}
 
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -173,9 +199,11 @@ func RedeemAuthorizationCode(
 			principal         *string
 			rolesJson         *string
 			authTime          time.Time
+			createTime        time.Time
 			expireTime        time.Time
 			redeemTime        *time.Time
 			urClientId        *server.Id
+			chargeGrantSeal   []byte
 		)
 
 		result, err := tx.Query(
@@ -194,9 +222,10 @@ func RedeemAuthorizationCode(
 				principal,
 				roles_json,
 				auth_time,
+				create_time,
 				expire_time,
 				redeem_time,
-				`+urClientIdColumn+`
+				`+mg5Columns+`
 			FROM oauth_authorization_code
 			WHERE code_hash = $1
 			FOR UPDATE
@@ -221,9 +250,11 @@ func RedeemAuthorizationCode(
 					&principal,
 					&rolesJson,
 					&authTime,
+					&createTime,
 					&expireTime,
 					&redeemTime,
 					&urClientId,
+					&chargeGrantSeal,
 				))
 			}
 		})
@@ -273,7 +304,7 @@ func RedeemAuthorizationCode(
 			ctx,
 			`
 			UPDATE oauth_authorization_code
-			SET redeem_time = $2
+			SET redeem_time = $2`+clearChargeGrantSeal+`
 			WHERE code_hash = $1
 			`,
 			codeHash,
@@ -283,6 +314,12 @@ func RedeemAuthorizationCode(
 		roles := []string{}
 		if rolesJson != nil {
 			json.Unmarshal([]byte(*rolesJson), &roles)
+		}
+
+		// "" for a code that carries none, or whose seal it does not open
+		chargeGrant := ""
+		if 0 < len(chargeGrantSeal) {
+			chargeGrant, _ = openChargeGrant(codeStr, chargeGrantSeal)
 		}
 
 		code = &AuthorizationCode{
@@ -296,6 +333,8 @@ func RedeemAuthorizationCode(
 			Scopes:              ParseScope(scope),
 			AuthTime:            authTime,
 			UrClientId:          urClientId,
+			ChargeGrant:         chargeGrant,
+			CreateTime:          createTime,
 		}
 		if nonce != nil {
 			code.Nonce = *nonce

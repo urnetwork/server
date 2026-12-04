@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -44,11 +45,13 @@ func DefaultOauthHandlerSettings() *OauthHandlerSettings {
 }
 
 // The error codes of an edge login's refusals that the consent page names
-// (owner decision 811): the visitor is not on an invited endpoint's list, and
-// a visitors-pay required endpoint's condition of entry was not accepted.
+// (owner decisions 811, 812): the visitor is not on an invited endpoint's list,
+// a visitors-pay required endpoint's condition of entry was not accepted, and no
+// charge grant can be issued now.
 const (
-	edgeNotInvitedError           = "not_invited"
-	edgeAcceptChargeRequiredError = "accept_charge_required"
+	edgeNotInvitedError              = "not_invited"
+	edgeAcceptChargeRequiredError    = "accept_charge_required"
+	edgeAcceptChargeUnavailableError = "accept_charge_unavailable"
 )
 
 // rfc 6749 section 5.2 error envelope.
@@ -112,7 +115,10 @@ func writeGrantError(w http.ResponseWriter, err error) {
 		writeOauthError(w, http.StatusBadRequest, "expired_token", "The device code expired.")
 	case errors.Is(err, ErrDeviceGrantUnavailable):
 		writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "The device grant is not available.")
-	// an edge login's two refusals the consent page names (edge_sign_in.go)
+	// an edge login's refusals the consent page names (edge_sign_in.go,
+	// charge_grant.go)
+	case errors.Is(err, ErrEdgeAcceptChargeUnavailable):
+		writeOauthError(w, http.StatusServiceUnavailable, edgeAcceptChargeUnavailableError, "Paying for your own data is not available right now.")
 	case errors.Is(err, ErrEdgeVisitorNotInvited):
 		writeOauthError(w, http.StatusForbidden, edgeNotInvitedError, "Your account is not invited to this site.")
 	case errors.Is(err, ErrEdgeAcceptChargeRequired):
@@ -190,7 +196,8 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 			CodeVerifier: r.PostFormValue("code_verifier"),
 			Resource:     r.PostFormValue("resource"),
 		}
-		// an edge origin's code redeems for its ID token alone (edge_login.go)
+		// an edge origin's code redeems for its ID token, and its charge grant if
+		// it carries one (edge_login.go)
 		if _, isOrigin := edgeOriginHost(clientId); isOrigin {
 			if _, isEdge, err := resolveEdgeOrigin(r.Context(), clientId); isEdge || err != nil {
 				var edgeResponse *EdgeTokenResponse
@@ -449,10 +456,13 @@ type ConsentResult struct {
 	// endpoint's name, its host as the visitor's browser shows it, with its
 	// network's name. NetworkName is the network the site learns: the
 	// visitor's own under accounts and invited.
-	EdgeAudience        string `json:"edge_audience,omitempty"`
-	VisitorPays         string `json:"visitor_pays,omitempty"`
-	EndpointName        string `json:"endpoint_name,omitempty"`
-	EndpointNetworkName string `json:"endpoint_network_name,omitempty"`
+	EdgeAudience string `json:"edge_audience,omitempty"`
+	VisitorPays  string `json:"visitor_pays,omitempty"`
+	// visitor_pays is ask and no charge grant can be issued now: the page says
+	// so in place of the checkbox, and the visitor signs in without it
+	AcceptChargeUnavailable bool   `json:"accept_charge_unavailable,omitempty"`
+	EndpointName            string `json:"endpoint_name,omitempty"`
+	EndpointNetworkName     string `json:"endpoint_network_name,omitempty"`
 }
 
 // Describes an authorization request to the consent page.
@@ -642,12 +652,19 @@ func edgeAuthorizingUser(s *session.ClientSession) *AuthorizingUser {
 	if s.ByJwt == nil || s.ByJwt.ClientId != nil || s.ByJwt.ApiKeyId != nil || s.ApiKeyAuthenticated || s.UnsignedIdentity {
 		return nil
 	}
+	// the visitor's address, invalid where the session holds none: no charge
+	// grant can then be issued
+	clientAddr, _, err := s.ParseClientIpPort()
+	if err != nil {
+		clientAddr = netip.Addr{}
+	}
 	return &AuthorizingUser{
 		UserId:         s.ByJwt.UserId,
 		NetworkId:      s.ByJwt.NetworkId,
 		GuestMode:      s.ByJwt.GuestMode,
 		AuthTime:       s.ByJwt.CreateTime,
 		CredentialTime: s.ByJwt.CreateTime,
+		ClientAddr:     clientAddr,
 		edgeCredential: s.ByJwt,
 	}
 }

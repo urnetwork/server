@@ -61,7 +61,7 @@ func testEdgeAccount(t testing.TB, ctx context.Context, email string, verified b
 			userId,
 		))
 	})
-	return networkId, &AuthorizingUser{UserId: userId, NetworkId: networkId, NetworkName: networkName, AuthTime: server.NowUtc()}
+	return networkId, &AuthorizingUser{UserId: userId, NetworkId: networkId, NetworkName: networkName, AuthTime: server.NowUtc(), ClientAddr: testEdgeVisitorAddr}
 }
 
 // A synthetic email of the test's own, unique to it.
@@ -457,8 +457,13 @@ func TestEdgeSignInAcceptChargeRules(t *testing.T) {
 			connect.AssertEqual(t, errors.Is(err, ErrEdgeAcceptChargeRequired), true)
 		}
 		code, err = authorize(&accepted)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, accepts(code), true)
+		if !server.SidecarMg5Linked() {
+			// a binary that cannot write a grant's row issues none, so it takes no accept_charge (charge_grant.go)
+			connect.AssertEqual(t, errors.Is(err, ErrEdgeAcceptChargeUnavailable), true)
+		} else {
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, accepts(code), true)
+		}
 
 		source.setEndpoint(siteNetworkId, "shop", 443, testEdgeEndpoint(accounts, protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK))
 		code, err = authorize(&declined)
@@ -588,19 +593,26 @@ func TestEdgeSignInConsentNamesTheEndpoint(t *testing.T) {
 		}
 
 		result, err := describe(ported, visitor)
-		if err != nil {
-			t.Fatal(err)
+		if !server.SidecarMg5Linked() {
+			// a binary that cannot write a grant's row issues none, and a site that requires one signs no one in
+			// (charge_grant.go)
+			connect.AssertEqual(t, errors.Is(err, ErrEdgeAcceptChargeUnavailable), true)
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			connect.AssertEqual(t, result.EdgeAudience, EdgeAudienceAccounts)
+			connect.AssertEqual(t, result.VisitorPays, "required")
+			connect.AssertEqual(t, result.AcceptChargeUnavailable, false)
+			connect.AssertEqual(t, result.EndpointName, "shop.net1.root.example")
+			connect.AssertEqual(t, result.ClientName, "shop.net1.root.example:8443")
+			connect.AssertEqual(t, result.EndpointNetworkName, "edge-"+siteNetworkId.String())
+			connect.AssertEqual(t, result.NetworkName, "edge-"+visitorNetworkId.String())
+			connect.AssertEqual(t, result.ClientUri, ported)
+			connect.AssertEqual(t, result.Scopes, []string{EdgeScopeOpenid})
+			connect.AssertEqual(t, result.Issuer, testIssuer)
+			connect.AssertEqual(t, result.ConsentRequired, true)
 		}
-		connect.AssertEqual(t, result.EdgeAudience, EdgeAudienceAccounts)
-		connect.AssertEqual(t, result.VisitorPays, "required")
-		connect.AssertEqual(t, result.EndpointName, "shop.net1.root.example")
-		connect.AssertEqual(t, result.ClientName, "shop.net1.root.example:8443")
-		connect.AssertEqual(t, result.EndpointNetworkName, "edge-"+siteNetworkId.String())
-		connect.AssertEqual(t, result.NetworkName, "edge-"+visitorNetworkId.String())
-		connect.AssertEqual(t, result.ClientUri, ported)
-		connect.AssertEqual(t, result.Scopes, []string{EdgeScopeOpenid})
-		connect.AssertEqual(t, result.Issuer, testIssuer)
-		connect.AssertEqual(t, result.ConsentRequired, true)
 
 		result, err = describe(bare, siteOwner)
 		if err != nil {

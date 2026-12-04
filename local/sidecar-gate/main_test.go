@@ -340,9 +340,31 @@ func section236Rows(t *testing.T) map[string][]string {
 }
 
 // gates.yml lists every FS row §23.6 names at each gate and no other, so the
-// report runs and shows what the design asks at that gate.
+// report runs and shows what the design asks at that gate. The one kind of row
+// it lists beside them is a case whose gate catalog.yml takes from a question's
+// answer, which §23.6 does not hold yet.
 func TestGatesListEverySection236Row(t *testing.T) {
 	want := section236Rows(t)
+	for _, row := range fault.DefaultCatalog().Rows {
+		for _, testCase := range row.Cases {
+			if testCase.Question == "" {
+				continue
+			}
+			for _, catalogGate := range testCase.Gates {
+				gate := strings.TrimSuffix(catalogGate, "-out")
+				if slices.Contains(want[gate], row.Id) {
+					t.Errorf("§23.6 names %s at %s now, so the question of %s leaves catalog.yml", row.Id, gate, testCase)
+					continue
+				}
+				want[gate] = append(want[gate], row.Id)
+				slices.SortFunc(want[gate], func(a string, b string) int {
+					numberA, _ := strconv.Atoi(strings.TrimPrefix(a, "FS-"))
+					numberB, _ := strconv.Atoi(strings.TrimPrefix(b, "FS-"))
+					return numberA - numberB
+				})
+			}
+		}
+	}
 	gates := &gatesFile{}
 	if err := readYamlFile("gates.yml", gates); err != nil {
 		t.Fatal(err)

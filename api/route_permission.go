@@ -64,6 +64,10 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /auth/email-change":         model.RolePermissionAccount,
 	"POST /auth/email-change/confirm": model.RolePermissionAccount,
 	"POST /auth/email-change/cancel":  model.RolePermissionAccount,
+	// Account › Connected apps: the person's own sign-ins at the TLS edge and
+	// its charge grants, which its own account consented to (§7.8)
+	"GET /oauth/charge-grants":        model.RolePermissionAccount,
+	"POST /oauth/charge-grant-revoke": model.RolePermissionAccount,
 	// a test environment's drain of the network's balance, the Owner's
 	"POST /test/balance-drain":   model.RolePermissionOwner,
 	"POST /test/balance-restore": model.RolePermissionOwner,

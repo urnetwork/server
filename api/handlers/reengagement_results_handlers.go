@@ -10,8 +10,12 @@ import (
 )
 
 // AdminReengagementResults pages the nightly re-engagement results aggregate
-// (mmm/reengagement/PLAN.md "MEASUREMENT"). Auth is the onboarding admin
-// bearer, checked by the controller (401 / 403), as AdminOnboardingResults.
+// (mmm/reengagement/PLAN.md "MEASUREMENT") under the onboarding admin bearer.
+// For each Team arm, divide the sum of answers_agents by the sum of the six
+// answers_* counts, and the sum of teammates_invited_21d by the sum of
+// teams_21d for mature cohorts. Unavailable counts are null, with details in
+// not_measured. The CLI count observes current device registrations and can
+// change on recompute after device removal or a device spec update.
 func AdminReengagementResults(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	limit := 0

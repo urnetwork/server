@@ -48,9 +48,19 @@ func TestReengagementResultsRowJsonContract(t *testing.T) {
 		"matured_days", "computed_at",
 		// the decision metrics of 2026-11-30, last
 		"reactivation_14d", "trial_to_paid_35d",
+		// the outbound campaigns' measures (QD-1493), after them
+		"reactivation_90d", "teams_21d", "cli_two_devices_21d", "teammates_invited_21d",
+		"answers_machines", "answers_domain", "answers_agents", "answers_files", "answers_security", "answers_other",
+		"burner_address_14d", "bot_released",
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("row JSON names = %v, want %v", names, want)
+	}
+	// a measure the row was not measured on is null, never 0
+	for _, name := range want[24:] {
+		if !strings.Contains(string(b), `"`+name+`":null`) {
+			t.Errorf("%s is not null on a row that was not measured: %s", name, b)
+		}
 	}
 	if !strings.Contains(string(b), `"cohort_day":"2026-10-01"`) || !strings.Contains(string(b), `"computed_at":"2026-11-02T02:45:00Z"`) {
 		t.Fatalf("row JSON dates = %s", b)
@@ -62,8 +72,17 @@ func TestReengagementResultsRowJsonContract(t *testing.T) {
 		Reactivation7d: true, Reactivation30d: true, Retention90d: true, ProRestart30d: true,
 		Unsubscribe: true, Complaint: true, HardBounce: true,
 		Reactivation14d: true, TrialToPaid35d: true,
+		Measured:        reengagementAllMeasuresForTest(),
+		Reactivation90d: true, Teams21d: true, CliTwoDevices21d: true, TeammatesInvited21d: 1,
+		Answer: reengagement.AnswerAgents, BotReleased: true,
 	})
 	row.Add(reengagement.EpisodeOutcomes{})
+	for _, answer := range reengagement.OutboundAnswers() {
+		if answer != reengagement.AnswerAgents {
+			row.Add(reengagement.EpisodeOutcomes{Measured: reengagement.MeasureAnswers, Answer: answer})
+			row.Exposures -= 1
+		}
+	}
 	b, err = json.Marshal(row)
 	if err != nil {
 		t.Fatal(err)
@@ -73,9 +92,12 @@ func TestReengagementResultsRowJsonContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range append(slices.Clone(want[6:20]), want[22:]...) {
-		expected := float64(1)
+		var expected any = float64(1)
 		if name == "exposures" {
-			expected = 2
+			expected = float64(2)
+		}
+		if name == "burner_address_14d" {
+			expected = nil
 		}
 		if counts[name] != expected {
 			t.Errorf("%s = %v, want %v", name, counts[name], expected)
@@ -429,7 +451,7 @@ func TestListReengagementCohortEpisodesPaidPeriods(t *testing.T) {
 			if !equal(e.Facts.PaidPeriodStarts, c.paidPeriods...) {
 				t.Errorf("%s: paid period starts = %v, want %v", c.name, e.Facts.PaidPeriodStarts, c.paidPeriods)
 			}
-			o := reengagement.ComputeEpisodeOutcomes(e.Facts, step.Add(36*24*time.Hour))
+			o := reengagement.ComputeEpisodeOutcomes(e.Facts, reengagement.DefaultResultsSettings(), step.Add(36*24*time.Hour))
 			if o.TrialToPaid35d != (0 < len(c.paidPeriods)) {
 				t.Errorf("%s: trial_to_paid_35d = %t", c.name, o.TrialToPaid35d)
 			}

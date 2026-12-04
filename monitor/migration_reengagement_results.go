@@ -35,3 +35,23 @@ var reengagementResultsMigrationContract = migrationCurrentSuffix(server.Reengag
 		snMainnetMigrationColumn{name: "matured_days", kind: "integer", notNull: true, defaultExpression: "0"},
 		snMainnetMigrationColumn{name: "computed_at", kind: "timestamp without time zone", notNull: true}),
 	snMainnetMigrationConstraints("reengagement_results_daily", "PRIMARY KEY (cohort_day, experiment, variant, stream, platform, tier)"))
+
+// The outbound campaigns' measures on the same table (server
+// reengagement_results_schema.go): integer columns, NOT NULL with a constant
+// default. The contract pins the columns alone: the table is the migration's
+// above. The default expressions are the catalog's own text on PostgreSQL 18.
+var reengagementResultsOutboundMigrationContract = migrationCurrentSuffix(server.ReengagementResultsOutboundMigrationVersion(), "re-engagement results outbound measures",
+	snMainnetMigrationColumns("reengagement_results_daily",
+		snMainnetMigrationColumn{name: "reactivation_90d", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "teams_21d", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "cli_two_devices_21d", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "teammates_invited_21d", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "answers_machines", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "answers_domain", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "answers_agents", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "answers_files", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "answers_security", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "answers_other", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "burner_address_14d", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "bot_released", kind: "integer", notNull: true, defaultExpression: "0"},
+		snMainnetMigrationColumn{name: "measured", kind: "integer", notNull: true, defaultExpression: "0"}))

@@ -31,7 +31,8 @@ package oauth
 //	           grant's visitor_pays asks accept_charge, the consent page asks the
 //	           first time and again when the sign-in asks more, a remembered
 //	           sign-in (network_tls_sign_in, tls-5) answering the rest
-//	token      the code redeems, with its PKCE verifier, for an ID token alone:
+//	token      the code redeems, with its PKCE verifier, for an ID token, and for
+//	           the charge grant its consent took, if any (charge_grant.go):
 //	           {iss, aud = origin, its port as written, nonce, exp = 60 s
 //	           (EdgeLoginSettings.IdTokenDuration), network_id, network_name,
 //	           sub}, signed by the id- key set, whose public keys EdgeJwksUri
@@ -103,12 +104,18 @@ type EdgeLoginSettings struct {
 	// the front's invite list holds to (tls-signin-plan-invite-identity). A
 	// request with more is refused. Non-positive admits none.
 	InviteMaxCount int
+	// How long a charge grant lives from its consent, renewed at each sign-in:
+	// §7.8's 30 days, the format's own bound
+	// (sidecar.TlsChargeGrantSettings.MaxLifetime, the one default), past which
+	// no grant is signed.
+	ChargeGrantLifetime time.Duration
 }
 
 func DefaultEdgeLoginSettings() *EdgeLoginSettings {
 	return &EdgeLoginSettings{
-		IdTokenDuration: 60 * time.Second,
-		InviteMaxCount:  sidecar.DefaultAclTlsBlockSettings().InviteMaxCount,
+		IdTokenDuration:     60 * time.Second,
+		InviteMaxCount:      sidecar.DefaultAclTlsBlockSettings().InviteMaxCount,
+		ChargeGrantLifetime: sidecar.DefaultTlsChargeGrantSettings().MaxLifetime,
 	}
 }
 
@@ -526,12 +533,8 @@ func AuthorizeEdgeOrigin(ctx context.Context, request *AuthorizationRequest, use
 	return authorizeEdgeVisitor(ctx, origin, request, user)
 }
 
-func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *AuthorizationRequest, user *AuthorizingUser) (string, error) {
+func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *AuthorizationRequest, user *AuthorizingUser) (codeStr string, returnErr error) {
 	endpoint, visitor, err := validateEdgeSignIn(ctx, origin, request, user)
-	if err != nil {
-		return "", err
-	}
-	acceptCharge, err := edgeAcceptCharge(ctx, origin, request, endpoint, visitor)
 	if err != nil {
 		return "", err
 	}
@@ -539,28 +542,54 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 	if authTime.IsZero() {
 		authTime = server.NowUtc()
 	}
-	// the members' code keeps openid alone, as it always has
-	scopes := []string{EdgeScopeOpenid}
-	if visitor.audience != EdgeAudienceMembers {
-		scopes = append(scopes, edgeAudienceScopePrefix+visitor.audience)
-	}
-	if acceptCharge {
-		scopes = append(scopes, edgeAcceptChargeScope)
-	}
-	return CreateAuthorizationCode(ctx, &AuthorizationCode{
-		ClientId:            origin.Origin,
-		UserId:              visitor.subjectId,
-		NetworkId:           visitor.networkId,
-		RedirectUri:         request.RedirectUri,
-		CodeChallenge:       request.CodeChallenge,
-		CodeChallengeMethod: request.CodeChallengeMethod,
-		// the one audience its ID token names
-		Resource:   origin.Origin,
-		Scopes:     scopes,
-		Nonce:      request.Nonce,
-		AuthTime:   authTime,
-		UrClientId: visitor.clientId,
-	})
+	server.Tx(ctx, func(tx server.PgTx) {
+		codeStr, returnErr = "", nil
+		now := model.LockTlsSignInInTx(ctx, tx, visitor.userId, origin.Origin)
+		acceptCharge, err := edgeAcceptCharge(ctx, tx, origin, request, endpoint, visitor)
+		if err != nil {
+			returnErr = err
+			return
+		}
+		chargeGrant := ""
+		if acceptCharge {
+			chargeGrant, err = mintEdgeChargeGrantInTx(ctx, tx, origin, endpoint, visitor, user, now)
+			switch {
+			case errors.Is(err, ErrEdgeAcceptChargeUnavailable) && request.AcceptCharge == nil && !endpoint.requiresCharge():
+				// Remembered consent cannot be used while grant issuance is unavailable.
+				acceptCharge = false
+			case err != nil:
+				returnErr = err
+				return
+			}
+		}
+		scopes := []string{EdgeScopeOpenid}
+		if visitor.audience != EdgeAudienceMembers {
+			scopes = append(scopes, edgeAudienceScopePrefix+visitor.audience)
+		}
+		if acceptCharge {
+			scopes = append(scopes, edgeAcceptChargeScope)
+		}
+		code := &AuthorizationCode{
+			ClientId:            origin.Origin,
+			UserId:              visitor.subjectId,
+			NetworkId:           visitor.networkId,
+			RedirectUri:         request.RedirectUri,
+			CodeChallenge:       request.CodeChallenge,
+			CodeChallengeMethod: request.CodeChallengeMethod,
+			Resource:            origin.Origin,
+			Scopes:              scopes,
+			Nonce:               request.Nonce,
+			AuthTime:            authTime,
+			CreateTime:          now,
+			UrClientId:          visitor.clientId,
+			ChargeGrant:         chargeGrant,
+		}
+		codeStr, returnErr = newAuthorizationCode(code)
+		if returnErr == nil {
+			insertAuthorizationCodeInTx(ctx, tx, codeStr, code)
+		}
+	}, server.TxReadCommitted)
+	return
 }
 
 // The audience an edge code was minted under, members where it names none,
@@ -578,11 +607,15 @@ func edgeCodeConsent(scopes []string) (audience string, acceptCharge bool) {
 	return
 }
 
-// What an edge login's code redeems for: the ID token alone.
+// What an edge login's code redeems for: the ID token, and the charge grant
+// where the visitor's consent took accept_charge (charge_grant.go).
 type EdgeTokenResponse struct {
 	IdToken   string `json:"id_token"`
 	TokenType string `json:"token_type"`
 	ExpiresIn int    `json:"expires_in"`
+	// the signed TlsChargeGrant, which the front binds the visitor's
+	// connections with (§13.7)
+	ChargeGrant string `json:"charge_grant,omitempty"`
 }
 
 // The claims of an edge login's ID token (§7.8; the plan's section 3).
@@ -674,15 +707,9 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	if err != nil {
 		return nil, err
 	}
-	if endpoint.consentApplies() {
-		model.UpsertTlsSignIn(ctx, &model.TlsSignIn{
-			UserId:       visitor.userId,
-			NetworkId:    visitor.networkId,
-			Origin:       origin.Origin,
-			ClientId:     visitor.clientId,
-			LastTime:     now,
-			AcceptCharge: acceptCharge,
-		})
+	chargeGrant, err := completeEdgeSignIn(ctx, origin, endpoint, visitor, args.Code, code, acceptCharge)
+	if err != nil {
+		return nil, err
 	}
 	// api's 7-day service log (api-11): the published origin is public, every
 	// id opaque; never an email, a hash or a name
@@ -700,10 +727,56 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 		code.Nonce,
 	)
 	return &EdgeTokenResponse{
-		IdToken:   idToken,
-		TokenType: "Bearer",
-		ExpiresIn: int(settings.IdTokenDuration / time.Second),
+		IdToken:     idToken,
+		TokenType:   "Bearer",
+		ExpiresIn:   int(settings.IdTokenDuration / time.Second),
+		ChargeGrant: chargeGrant,
 	}, nil
+}
+
+// A per-call test barrier before writing remembered consent.
+type edgeBeforeRememberSignInKey struct{}
+
+// Writes the grant and remembered sign-in together, ordered against authorization and revocation at this site.
+func completeEdgeSignIn(ctx context.Context, origin *EdgeOrigin, endpoint *EdgeEndpoint, visitor *edgeVisitor, codeStr string, code *AuthorizationCode, acceptCharge bool) (chargeGrant string, returnErr error) {
+	if !server.SidecarMg5Linked() {
+		return "", nil
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		chargeGrant, returnErr = "", nil
+		now := model.LockTlsSignInInTx(ctx, tx, visitor.userId, origin.Origin)
+		var codeActive bool
+		server.Raise(tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM oauth_authorization_code
+			WHERE code_hash = $1 AND redeem_time IS NOT NULL AND $2 < expire_time AND create_time < expire_time)`,
+			tokenHash(codeStr), now,
+		).Scan(&codeActive))
+		if !codeActive {
+			returnErr = fmt.Errorf("%w: edge consent has ended", ErrInvalidCode)
+			return
+		}
+		if acceptCharge {
+			var consentRevoked bool
+			chargeGrant, consentRevoked = issueEdgeChargeGrantInTx(ctx, tx, origin, endpoint, visitor, code, now)
+			if consentRevoked {
+				return
+			}
+		}
+		if endpoint.consentApplies() {
+			if observe, ok := ctx.Value(edgeBeforeRememberSignInKey{}).(func()); ok {
+				observe()
+			}
+			model.UpsertTlsSignInInTx(ctx, tx, &model.TlsSignIn{
+				UserId:       visitor.userId,
+				NetworkId:    visitor.networkId,
+				Origin:       origin.Origin,
+				ClientId:     visitor.clientId,
+				LastTime:     now,
+				AcceptCharge: chargeGrant != "",
+			})
+		}
+	}, server.TxReadCommitted)
+	return
 }
 
 // Whether the id an edge login's code names, a membership's or a personal

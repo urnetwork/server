@@ -13,12 +13,12 @@ import (
 )
 
 // MG5's §13 part (TLS-M5-12) on a private database: the tables follow the tag,
-// every column maps to cert-1, tls-3 or tls-4, hourly leaves are made and
+// every column maps to the metadata list, hourly leaves are made and
 // retired by the registry, a §21.9 hold keeps the one hour it covers, and an
 // hour's counts reach tls_connection_day once however often its retirement is
 // tried.
 
-// §13's four tables.
+// §13's TLS tables in this metadata check.
 var tlsSchemaTables = []string{
 	"network_tls_cert",
 	"network_tls_suspension",
@@ -27,9 +27,10 @@ var tlsSchemaTables = []string{
 	"network_tls_account",
 	"network_tls_custom_spend",
 	"network_tls_custom_challenge",
+	"network_tls_charge_grant",
 }
 
-// Which of the four the database holds.
+// Which TLS tables the database holds.
 func tlsSchemaPresentTables(ctx context.Context) []string {
 	present := []string{}
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
@@ -73,7 +74,7 @@ func TestTlsSchemaFollowsTheTag(t *testing.T) {
 
 // Each column, with the row of §2.8's list that shows it and words of that
 // row naming it (I-18). TEST-M1-03's full schema guard is not on server yet;
-// this keeps the four tables from growing a column without a row meanwhile.
+// this keeps the TLS tables from growing a column without a row meanwhile.
 var tlsSchemaColumnRows = map[string][2]string{
 	"network_tls_cert.cert_id":               {"cert-1", "cert_id"},
 	"network_tls_cert.network_id":            {"cert-1", "network_id"},
@@ -165,13 +166,32 @@ var tlsSchemaColumnRows = map[string][2]string{
 	"network_tls_suspension.reason":     {"tls-4", "reason"},
 	"network_tls_suspension.until_time": {"tls-4", "until"},
 
-	"tls_connection_record.connection_id": {"tls-3", "connection_id"},
-	"tls_connection_record.network_id":    {"tls-3", "network_id"},
-	"tls_connection_record.host":          {"tls-3", "host from SNI"},
-	"tls_connection_record.start_time":    {"tls-3", "start"},
-	"tls_connection_record.end_time":      {"tls-3", "duration"},
-	"tls_connection_record.byte_count":    {"tls-3", "bytes"},
-	"tls_connection_record.visitor_hash":  {"tls-3", "a /24 or /48 hash, HMAC-SHA256 under k_record from tls-2's fleet-shared daily key"},
+	"tls_connection_record.connection_id":    {"tls-3", "connection_id"},
+	"tls_connection_record.network_id":       {"tls-3", "network_id"},
+	"tls_connection_record.host":             {"tls-3", "host from SNI"},
+	"tls_connection_record.start_time":       {"tls-3", "start"},
+	"tls_connection_record.end_time":         {"tls-3", "duration"},
+	"tls_connection_record.byte_count":       {"tls-3", "bytes"},
+	"tls_connection_record.visitor_hash":     {"tls-3", "a /24 or /48 hash, HMAC-SHA256 under k_record from tls-2's fleet-shared daily key"},
+	"tls_connection_record.grant_id":         {"tls-3", "the grant's id"},
+	"tls_connection_record.payer_network_id": {"tls-3", "the visitor's network_id"},
+	"tls_connection_record.bound_byte_count": {"tls-3", "the bytes from the bind on"},
+
+	"network_tls_charge_grant.grant_id":            {"tls-5", "per accept-charge grant, its id"},
+	"network_tls_charge_grant.visitor_user_id":     {"tls-5", "the visitor's user"},
+	"network_tls_charge_grant.visitor_network_id":  {"tls-5", "the visitor's user, network"},
+	"network_tls_charge_grant.visitor_client_id":   {"tls-5", "signing-in client"},
+	"network_tls_charge_grant.endpoint_network_id": {"tls-5", "the endpoint's network"},
+	"network_tls_charge_grant.host":                {"tls-5", "host and port"},
+	"network_tls_charge_grant.port":                {"tls-5", "host and port"},
+	"network_tls_charge_grant.visitor_pays":        {"tls-5", "per accept-charge grant"}, // QD-1509's mode on the grant
+	"network_tls_charge_grant.issue_time":          {"tls-5", "issue, renewal, expiry and revocation times"},
+	"network_tls_charge_grant.renew_time":          {"tls-5", "issue, renewal, expiry and revocation times"},
+	"network_tls_charge_grant.expire_time":         {"tls-5", "issue, renewal, expiry and revocation times"},
+	"network_tls_charge_grant.revoke_time":         {"tls-5", "issue, renewal, expiry and revocation times"},
+	"network_tls_charge_grant.month_start":         {"tls-5", "this month's bytes per grant"},
+	"network_tls_charge_grant.month_byte_count":    {"tls-5", "this month's bytes per grant"},
+	"oauth_authorization_code.charge_grant_seal":   {"api-11", "its charge grant sealed under a key derived from the code"},
 
 	"tls_connection_day.network_id":       {"tls-3", "daily counts per network and host"},
 	"tls_connection_day.host":             {"tls-3", "daily counts per network and host"},
@@ -199,8 +219,7 @@ func tlsMetadataRowText(listBytes []byte, rowId string) string {
 	return ""
 }
 
-// Every column of the four tables maps to its row, whose store names the
-// table and whose words name the column, and no mapped column is missing.
+// The TLS tables' columns and the code seal map to the metadata rows naming their store and purpose.
 func TestTlsSchemaColumnsMapToMetadataRows(t *testing.T) {
 	listPath := "../../sidecar/metadata_list.yml"
 	listBytes, err := os.ReadFile(listPath)
@@ -220,7 +239,8 @@ func TestTlsSchemaColumnsMapToMetadataRows(t *testing.T) {
 			result, err := conn.Query(ctx, `
 				SELECT table_name || '.' || column_name
 				FROM information_schema.columns
-				WHERE table_schema = current_schema() AND table_name = ANY($1)
+				WHERE table_schema = current_schema() AND
+					(table_name = ANY($1) OR (table_name = 'oauth_authorization_code' AND column_name = 'charge_grant_seal'))
 			`, tlsSchemaTables)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
@@ -604,6 +624,79 @@ func TestTlsConnectionRollUpOnceAcrossARetriedRetirement(t *testing.T) {
 		if connectionCount != 3 || byteCount != 3*4096 {
 			t.Fatalf("after the retry the day counts %d connections and %d bytes", connectionCount, byteCount)
 		}
+	})
+}
+
+// A grant's rolling month includes live records and retired hours once, resetting at UTC midnight on the first.
+func TestTlsChargeGrantRollUpCrossesTheUtcMonth(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		if !server.SidecarMg5Linked() {
+			return
+		}
+		ctx := t.Context()
+		monthStart := time.Date(2031, time.January, 1, 0, 0, 0, 0, time.UTC)
+		grant := &TlsChargeGrant{
+			GrantId:           server.NewId(),
+			VisitorUserId:     server.NewId(),
+			VisitorNetworkId:  server.NewId(),
+			EndpointNetworkId: server.NewId(),
+			Host:              "shop.site.example",
+			Port:              443,
+			VisitorPays:       "ask",
+			RenewTime:         monthStart.Add(-6 * time.Hour),
+			ExpireTime:        monthStart.AddDate(0, 0, 29),
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			LockTlsSignInInTx(ctx, tx, grant.VisitorUserId, TlsChargeGrantOrigin(grant.Host, grant.Port))
+			if grantId, issued := IssueTlsChargeGrantInTx(ctx, tx, grant, grant.RenewTime); !issued || grantId != grant.GrantId {
+				t.Fatal("did not issue the fixture grant")
+			}
+		}, server.TxReadCommitted)
+		oldRecord := tlsTestRecord(grant.EndpointNetworkId, monthStart.Add(-55*time.Minute))
+		newRecord := tlsTestRecord(grant.EndpointNetworkId, monthStart.Add(5*time.Minute))
+		liveRecord := tlsTestRecord(grant.EndpointNetworkId, monthStart.Add(23*time.Hour+5*time.Minute))
+		for _, sample := range []struct {
+			record     *TlsConnectionRecord
+			boundBytes int64
+		}{{record: oldRecord, boundBytes: 700}, {record: newRecord, boundBytes: 400}, {record: liveRecord, boundBytes: 600}} {
+			result, err := writeTlsConnectionRecordsAt(ctx, []*TlsConnectionRecord{sample.record}, sample.record.EndTime, DefaultTlsConnectionSettings())
+			if err != nil || result.WrittenCount != 1 {
+				t.Fatalf("write fixture connection: %+v, %v", result, err)
+			}
+			// The TLS edge host track will populate these columns on writes. Here the records exercise the roll-up.
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx,
+					`UPDATE tls_connection_record SET grant_id = $1, payer_network_id = $2, bound_byte_count = $3
+					WHERE connection_id = $4 AND end_time = $5`,
+					grant.GrantId, grant.VisitorNetworkId, sample.boundBytes, sample.record.ConnectionId, sample.record.EndTime,
+				))
+			})
+		}
+		listedBytes := func(at time.Time, want int64) {
+			t.Helper()
+			grants := ListTlsChargeGrants(ctx, grant.VisitorUserId, grant.VisitorNetworkId, at)
+			if len(grants) != 1 || grants[0].MonthByteCount != want {
+				t.Fatalf("listing at %s did not count %d bound bytes: %+v", at, want, grants)
+			}
+		}
+		listedBytes(monthStart.Add(-time.Minute), 700)
+		now := monthStart.Add(24*time.Hour + time.Minute)
+		listedBytes(now, 1000)
+		for _, wantDrops := range []int{2, 0} {
+			report := RollUpTlsConnectionHours(ctx, now, time.Now().Add(time.Minute))
+			if len(report.Dropped) != wantDrops {
+				t.Fatalf("roll-up retired %d hours, want %d: %+v", len(report.Dropped), wantDrops, report)
+			}
+			listedBytes(now, 1000)
+		}
+		server.Db(ctx, func(conn server.PgConn) {
+			var storedMonth time.Time
+			var storedBytes int64
+			server.Raise(conn.QueryRow(ctx, `SELECT month_start, month_byte_count FROM network_tls_charge_grant WHERE grant_id = $1`, grant.GrantId).Scan(&storedMonth, &storedBytes))
+			if !storedMonth.Equal(monthStart) || storedBytes != 400 {
+				t.Fatalf("the grant persisted %s/%d, want %s/400", storedMonth, storedBytes, monthStart)
+			}
+		})
 	})
 }
 

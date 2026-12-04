@@ -128,21 +128,36 @@ gates:
     - item: FS-14 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-14]}
+    - item: FS-14's community written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-14/community]}
     - item: FS-15 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-15]}
     - item: FS-16 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-16]}
+    - item: FS-16's community written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-16/community]}
     - item: FS-17 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-17]}
+    - item: FS-17's community written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-17/community]}
     - item: FS-18 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-18]}
+    - item: FS-18's community written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-18/community]}
     - item: FS-19's config-read written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-19/config-read]}
+    - item: FS-19's community written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-19/community]}
     - item: FS-20 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-20]}
@@ -206,6 +221,12 @@ gates:
     - item: FS-102's forged written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-102/forged]}
+    - item: FS-102's community written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-102/community]}
+    - item: FS-102's community-forged written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-102/community-forged]}
     - item: FS-103 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-103]}
@@ -242,6 +263,45 @@ gates:
     - item: FS-124's forged written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-124/forged]}
+    - item: FS-124's community written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-124/community]}
+    - item: FS-124's community-forged written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-124/community-forged]}
+    - item: FS-127 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-127]}
+    - item: FS-128 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-128]}
+    - item: FS-131 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-131]}
+    - item: FS-132 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-132]}
+    - item: FS-133 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-133]}
+    - item: FS-134 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-134]}
+    - item: FS-135 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-135]}
+    - item: FS-136 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-136]}
+    - item: FS-138 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-138]}
+    - item: FS-139 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-139]}
+    - item: FS-141's cli written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-141/cli]}
     - item: 'the vector schemas fixed: the vector files of §7.9''s records, format 1, credential 0xF552, suite 0x0010 and the delivery wire, with the tests that hold the code to them byte for byte (§22.10''s M2 entry)'
       tests:
         - {repo: sidecar, package: ., names: [TestEvsChainVectors, TestEvsDigestVectors, TestEvsTokenVectors, TestEvsBatchVectors, TestEvsWindowVectors, TestEvsPushVectors, TestEvsRecordVectors, TestEvsSegmentVectors, TestGkmLadderVectors, TestGkmWrapAadVectors, TestGkmWrapPathVectors, TestAuthChainVectors, TestMlsCryptoBasicsVectors, TestMlsInteropTranscripts]}
@@ -327,6 +387,11 @@ gates:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs14]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs14OnT3]}
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs14AclForkedReaders, TestFs14AclOwnerConfirm, TestFs14AclRepoRevoke, TestFs14AclSuspendOrders, TestFs14AclTwoRemovals]}
+    - row: FS-14
+      case: community
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs14Community]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs14CommunityOnT3]}
     - row: FS-15
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs15]}
@@ -335,18 +400,37 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs16]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs16OnT3]}
+    - row: FS-16
+      case: community
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs16Community]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs16CommunityOnT3]}
     - row: FS-17
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs17]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs17OnT3]}
+    - row: FS-17
+      case: community
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs17Community]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs17CommunityOnT3]}
     - row: FS-18
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs18]}
+    - row: FS-18
+      case: community
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs18Community]}
     - row: FS-19
       case: config-read
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs19ConfigRead]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs19ConfigReadOnT3]}
+    - row: FS-19
+      case: community
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs19Community]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs19CommunityOnT3]}
     - row: FS-20
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs20]}
@@ -450,6 +534,16 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs102Forged]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs102ForgedOnT3]}
+    - row: FS-102
+      case: community
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs102Community]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs102CommunityOnT3]}
+    - row: FS-102
+      case: community-forged
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs102CommunityForged]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs102CommunityForgedOnT3]}
     - row: FS-103
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs103]}
@@ -498,7 +592,62 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs124Forged]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs124ForgedOnT3]}
-    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: FS-44, FS-45, FS-47, FS-61, FS-116, FS-117, FS-118), every write''s lost answer for the unknown list (FS-1, FS-3, FS-15, FS-44, FS-45, FS-57, FS-63, FS-72) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
+    - row: FS-124
+      case: community
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs124Community]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs124CommunityOnT3]}
+    - row: FS-124
+      case: community-forged
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs124CommunityForged]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs124CommunityForgedOnT3]}
+    - row: FS-127
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs127]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs127OnT3]}
+    - row: FS-128
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs128]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs128OnT3]}
+    - row: FS-131
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs131]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs131OnT3]}
+    - row: FS-132
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs132]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs132OnT3]}
+    - row: FS-133
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs133]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs133OnT3]}
+    - row: FS-134
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs134]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs134OnT3]}
+    - row: FS-135
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs135]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs135OnT3]}
+    - row: FS-136
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs136]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs136OnT3]}
+    - row: FS-138
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs138]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs138OnT3]}
+    - row: FS-139
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs139]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs139OnT3]}
+    - row: FS-141
+      case: cli
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs141Cli]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs141CliOnT3]}
+    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: FS-44, FS-45, FS-47, FS-61, FS-116, FS-117, FS-118), every write''s lost answer for the unknown list (FS-1, FS-3, FS-15, FS-44, FS-45, FS-57, FS-63, FS-72, FS-132) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
         - {repo: server, package: ./sidecart3, names: [TestGateT3RunsTheNightlySeeds]}
@@ -525,6 +674,7 @@ gates:
         - {repo: sidecar, package: ./sidecartest, names: [TestOnlyApiWritesTheAclEpoch]}
         - {repo: sidecar, package: ./sidecartest, names: [TestAPlantedPostgresTouchFromEvsFails]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestT3APlantedPostgresTouchFromEvsFails]}
+    - item: '§22.7''s community-stores assertion (TEST-M2-20): from M2 a Community network''s EVS state reaches no URnetwork-run store'
     - item: '§22.7''s leak leg: a sidecar_leaktest build leaks into every class the scan covers, and the scan catches each, on T2 and on T3''s stores (TEST-M2-09)'
       tests:
         - {repo: sidecar, package: ./sidecartest, tags: sidecar_leaktest, names: [TestEveryClassCatchesItsLeak, TestAClassWithNoLeakFails, TestRemovingAFormFromTheScannerFailsTheSelfTest]}
@@ -642,6 +792,11 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs98Cli]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs98CliOnT3]}
+    - row: FS-98
+      case: community
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs98Community]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs98CommunityOnT3]}
     - row: FS-115
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs115]}
@@ -741,6 +896,11 @@ gates:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs106PageWorker]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs106PageWorkerOnT3]}
       store_clock: true
+    - row: FS-139
+      case: flows
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs139Flows]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs139FlowsOnT3]}
     - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (none at this gate) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
@@ -809,11 +969,11 @@ gates:
       external: 'hardware: the forwards and private IPs on Linux and WSL2 hosts, since this host runs darwin'
     - item: a Claude Code cloud agent reaches a granted port (§23.4's M4 exit; §18.9)
       external: 'production and people: a real cloud sandbox''s agent behind its proxy, which the intercepting-proxy fixture above only stands in for'
-    - item: ur.io/recurd opens a vault record (§23.4's M4 exit; §18.8; owner decisions 219, 223)
+    - item: ur.io/app opens a vault record (§23.4's M4 exit; §18.8; owner decisions 219, 223, 820)
       external: 'production: the real site and its key origin, where the page Worker enrolls by hand-off from the ur.io session; here a device of the owner opens the fixture''s record over HTTPS alone (the Browsers item above)'
     - item: trust documents drafted (§23.4's M4 exit; D-TRUST-4)
       external: 'people: the owner''s drafts, which no test reads'
-    - item: 'not yet due at M4, and shown here as no row and no pass: FS-19''s team at M6-out, FS-19''s invite at M6-out, FS-19''s quick-burner at M8-out, FS-21''s team at M6-out, FS-38''s shares at M6-out, FS-97''s team at M6-out (§23.6''s gate map)'
+    - item: 'not yet due at M4, and shown here as no row and no pass: FS-19''s team at M6-out, FS-19''s invite at M6-out, FS-19''s quick-burner at M8-out, FS-21''s team at M6-out, FS-38''s shares at M6-out, FS-97''s team at M6-out, FS-139''s sockets at M5-out (§23.6''s gate map)'
       external: 'a later gate: each case passes at the gate catalog.yml holds it at, FS-38''s shares and FS-97''s Team cases at M6''s exit among them'
   M5-in:
     - item: 'D-ARCH-4''s assembly check: DESIGN.md rebuilt from design/source equals the checked-in one, validate.json clean, every superseded-option hit read, <me> only in PLAN quotations, and the Q- items added since the last gate listed (TEST-M1-12)'
@@ -908,7 +1068,72 @@ gates:
         - {repo: server, package: ./model, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs92ADeleteInFlightOnT3, TestFs92BetweenDeletesOnT3, TestFs92BetweenVerifyAndDeleteOnT3]}
       external: the later of M5-out and M10-out, where it passes (§23.6)
       store_clock: true
-    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (FS-25) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
+    - row: FS-127
+      case: network-store
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs127NetworkStore]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs127NetworkStoreOnT3]}
+    - row: FS-129
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs129]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs129OnT3]}
+    - row: FS-129
+      case: forged
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs129Forged]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs129ForgedOnT3]}
+    - row: FS-130
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs130]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs130OnT3]}
+    - row: FS-132
+      case: network-store
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs132NetworkStore]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs132NetworkStoreOnT3]}
+    - row: FS-135
+      case: network-store
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs135NetworkStore]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs135NetworkStoreOnT3]}
+    - row: FS-136
+      case: network-store
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs136NetworkStore]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs136NetworkStoreOnT3]}
+    - row: FS-138
+      case: network-store
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs138NetworkStore]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs138NetworkStoreOnT3]}
+    - row: FS-139
+      case: sockets
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs139Sockets]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs139SocketsOnT3]}
+    - row: FS-140
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs140]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs140OnT3]}
+    - row: FS-141
+      case: network-store
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs141NetworkStore]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs141NetworkStoreOnT3]}
+    - row: FS-148
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs148]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs148OnT3]}
+    - row: FS-148
+      case: forged
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs148Forged]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs148ForgedOnT3]}
+    - row: FS-149
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs149]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs149OnT3]}
+    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (FS-25, FS-130, FS-132, FS-148) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
         - {repo: server, package: ./sidecart3, names: [TestGateT3RunsTheNightlySeeds]}
@@ -1012,7 +1237,7 @@ gates:
       external: 'people and production: Let''s Encrypt''s rate-limit override, asked at M0 and untimed'
     - item: 'abuse readiness and the rota from M5 (§19.8, §21.8; owner decisions 95, 134, 143, 498, 530): a DMCA agent, registrar and Search Console contacts, business-hours abuse review, and registrar, registry and law-enforcement notices reaching the pager through the company mailbox''s rule'
       external: 'people: the owner''s pager service and mailbox, the registered agent and the two-person out-of-hours rota'
-    - item: 'not yet due at M5, and shown here as no row and no pass: FS-39''s labels at M7-out, FS-41''s m6 at M6-out, FS-41''s m7 at M7-out, FS-41''s m8 at M8-out, FS-42''s m6 at M6-out, FS-42''s m7 at M7-out, FS-42''s m8 at M8-out, FS-42''s m9 at M9-out, FS-47''s mail at M7-out, FS-66 at M10-out, FS-76 at M10-out, FS-76''s team-record at M6-out and M10-out, FS-76''s mailbox at M7-out and M10-out, FS-78 at M10-out, FS-78''s mailbox at M7-out and M10-out (§23.6''s gate map)'
+    - item: 'not yet due at M5, and shown here as no row and no pass: FS-39''s labels at M7-out, FS-41''s m6 at M6-out, FS-41''s m7 at M7-out, FS-41''s m8 at M8-out, FS-42''s m6 at M6-out, FS-42''s m7 at M7-out, FS-42''s m8 at M8-out, FS-42''s m9 at M9-out, FS-47''s mail at M7-out, FS-66 at M10-out, FS-76 at M10-out, FS-76''s team-record at M6-out and M10-out, FS-76''s mailbox at M7-out and M10-out, FS-78 at M10-out, FS-78''s mailbox at M7-out and M10-out, FS-127''s purge at M10-out, FS-127''s drop at M10-out, FS-129''s wakes at M8-out, FS-129''s search at M10-out, FS-130''s app-host at M8-out, FS-135''s team at M6-out, FS-136''s mail at M7-out, FS-141''s app-host at M8-out, FS-148''s mail at M7-out, FS-148''s app-host at M8-out, FS-148''s send at M9-out (§23.6''s gate map)'
       external: 'a later gate: each case passes at the gate catalog.yml holds it at, FS-39''s labels and S7''s other cases at M7''s exit among them'
   M6-in:
     - row: FS-46
@@ -1205,6 +1430,11 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest, names: [TestP2pOffByDefault, TestP2pPairMovesAndBackUnderALiveRpcAndStream, TestP2pForgedControlIdStaysDroppedWithP2pOn]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs126OnT3]}
+    - row: FS-135
+      case: team
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs135Team]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs135TeamOnT3]}
     - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (FS-43) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
@@ -1340,7 +1570,31 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs121MaximalSignaturesThroughTheReceiver, TestFs121ArcChainsThroughTheReceiver, TestFs121AlignmentThroughTheReceiver]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs121OnT3]}
-    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (none at this gate) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
+    - row: FS-133
+      case: mail
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs133Mail]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs133MailOnT3]}
+    - row: FS-136
+      case: mail
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs136Mail]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs136MailOnT3]}
+    - row: FS-137
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs137]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs137OnT3]}
+    - row: FS-137
+      case: one-receiver
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs137OneReceiver]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs137OneReceiverOnT3]}
+    - row: FS-148
+      case: mail
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs148Mail]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs148MailOnT3]}
+    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (FS-148) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
         - {repo: server, package: ./sidecart3, names: [TestGateT3RunsTheNightlySeeds]}
@@ -1460,13 +1714,76 @@ gates:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs125AppHost]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs125AppHostOnT3]}
       external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not; the later of M8-out and M10-out, where it passes (§23.6)
-    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (none at this gate) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
+    - row: FS-128
+      case: app-host
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs128AppHost]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs128AppHostOnT3]}
+      external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - row: FS-129
+      case: wakes
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs129Wakes]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs129WakesOnT3]}
+    - row: FS-130
+      case: app-host
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs130AppHost]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs130AppHostOnT3]}
+      external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - row: FS-141
+      case: app-host
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs141AppHost]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs141AppHostOnT3]}
+      external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - row: FS-142
+      case: cloud
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs142Cloud]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs142CloudOnT3]}
+    - row: FS-142
+      case: forged
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs142Forged]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs142ForgedOnT3]}
+    - row: FS-143
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs143]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs143OnT3]}
+      external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - row: FS-144
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs144]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs144OnT3]}
+      external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - row: FS-145
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs145]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs145OnT3]}
+    - row: FS-146
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs146]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs146OnT3]}
+      external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - row: FS-147
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs147]}
+      external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - row: FS-148
+      case: app-host
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs148AppHost]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs148AppHostOnT3]}
+      external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (FS-130, FS-143, FS-148) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
         - {repo: server, package: ./sidecart3, names: [TestGateT3RunsTheNightlySeeds]}
     - item: every FI the rows check answers through its oracle, bound with fault.RegisterInvariant, so no row's check fails as unbuilt (§22.8's oracle rule; TEST.md's FI table)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateInvariantsBound$, ./sidecartest/fault, -fault.gate-invariants=M8-out]}
+    - item: '§22.7''s cloud-credentials assertion (TEST-M8-02): from M8 a cloud credential canary reaches only its own cloud''s endpoints'
     - item: '§22.7''s wake-payloads assertion (SDK-M8-10): wake payloads carry only a topic class and version'
       tests:
         - {repo: sidecar, package: ./sidecartest, names: [TestWakePayloadsCarryOnlyATopicClassAndVersion]}
@@ -1526,7 +1843,22 @@ gates:
         - {repo: sidecar, package: ., names: [TestMailCheckSendHandsTheBoundSenderTheMessageSendWouldMake, TestMailCheckSendWithNoSenderPricesOnTheMembersProverRecords, TestMailSendResultReadsASendByItsId, TestMailSendWatchRaisesOncePerChangedOutcome, TestDaemonMailCheckSendAnswersADraftsDomains, TestDaemonMailSendResultAnswersAKnownSendAndRefusesAnUnknownId]}
         - {repo: sdk, package: ., names: [TestCheckSendPredictsPerDomain, TestSendResultsReachGetSendResultAndMailSend, TestSendCopyNamesNoIndexer]}
         - {repo: server, package: ./smtpedgehost, tags: 'sidecar_pending,sidecar_testhooks', stores: true, names: [TestT3Fs123SentFromADesktop, TestT3Fs123QueuedFromAPhone, TestT3Fs123OtherOutcomesReachTheResult]}
-    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (none at this gate) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
+    - row: FS-137
+      case: send
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs137Send]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs137SendOnT3]}
+    - row: FS-137
+      case: deposit
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs137Deposit]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs137DepositOnT3]}
+    - row: FS-148
+      case: send
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs148Send]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs148SendOnT3]}
+    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (FS-148) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
         - {repo: server, package: ./sidecart3, names: [TestGateT3RunsTheNightlySeeds]}
@@ -2168,6 +2500,21 @@ gates:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs125AppHost]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs125AppHostOnT3]}
       external: its T4 part, which SDK-M8-15's and SDK-M10-06's cells run and this tool does not
+    - row: FS-127
+      case: purge
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs127Purge]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs127PurgeOnT3]}
+    - row: FS-127
+      case: drop
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs127Drop]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs127DropOnT3]}
+    - row: FS-129
+      case: search
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs129Search]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs129SearchOnT3]}
     - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: none at this gate), every write''s lost answer for the unknown list (FS-65, FS-72, FS-75) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
