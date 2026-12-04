@@ -200,9 +200,9 @@ type ProxyDeviceManagerSettings struct {
 	DialPreference connect.DialPreference
 
 	// Closes the devices of a client removed through the api, on the client's
-	// removal notice or removed flag (CLIENTCLOSE.md section 5). Nil leaves them
-	// to their idle timeout. It subscribes to Redis, so the process sets it and
-	// tests that do not exercise removal leave it nil.
+	// removal notice (CLIENTCLOSE.md section 5). Nil leaves them to their idle
+	// timeout. It subscribes to Redis, so the process sets it and tests that do
+	// not exercise removal leave it nil.
 	ClientRemoved *ClientRemovedSettings
 
 	// The counters every window of every device this manager opens counts

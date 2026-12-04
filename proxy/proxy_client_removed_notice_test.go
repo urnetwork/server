@@ -1,9 +1,9 @@
-// Pins how a removed client's devices close now that a removal has a notice
-// beside its key event (CLIENTCLOSE.md sections 3 and 5): the notice closes
-// what the key event does, a device is canceled once however many reports of
-// the removal come, a lost notice is found by the check that follows, and over
-// any history the devices that stay are the ones that stayed before. The
-// notices are an in-memory shard broker's (internal/redisshardtest).
+// Pins how a removed client's devices close by its removal notice (CLIENTCLOSE.md
+// sections 3 and 5): the notice closes what the removed flag's key event did, a
+// device is canceled once however many reports of the removal come, a lost
+// notice is found by the check that follows, and over any history the devices
+// that stay are the ones that stayed before. The notices are an in-memory shard
+// broker's (internal/redisshardtest).
 package proxy
 
 import (
@@ -47,6 +47,14 @@ func clientRemovedTestNotices(broker *redisshardtest.Broker, flags *clientRemove
 	return settings
 }
 
+// Settings whose notices are the broker's and whose flag reads are the flags'.
+func clientRemovedTestSettings(broker *redisshardtest.Broker, flags *clientRemovedTestFlags) *ClientRemovedSettings {
+	settings := DefaultClientRemovedSettings()
+	settings.isClientRemoved = flags.isClientRemoved
+	settings.Notices = clientRemovedTestNotices(broker, flags)
+	return settings
+}
+
 // The channels a process subscribed on the broker, one for each of its sockets.
 func clientRemovedTestChannels(broker *redisshardtest.Broker) []string {
 	channels := []string{}
@@ -61,7 +69,7 @@ func clientRemovedTestChannels(broker *redisshardtest.Broker) []string {
 // The devices the process closed for removals, by what found the removal.
 func clientRemovedTestCloseCounts() map[string]float64 {
 	counts := map[string]float64{}
-	for _, trigger := range []string{"event", "notice", "check", "install"} {
+	for _, trigger := range []string{"notice", "check", "install"} {
 		counts[trigger] = testutil.ToFloat64(clientRemovedDeviceClosesCounter.WithLabelValues(trigger))
 	}
 	return counts
@@ -74,16 +82,12 @@ func clientRemovedTestCloseTotal() (total float64) {
 	return
 }
 
-// A removal's notice closes exactly that client's devices, with no key event at
-// all. A message that is not a client id, and a notice of a client with no
+// A removal's notice closes exactly that client's devices. A message that is not a client id, and a notice of a client with no
 // device here, close nothing.
 func TestClientRemovedNoticeClosesOnlyThatClientsDevices(t *testing.T) {
 	broker := redisshardtest.NewBroker()
 	flags := newClientRemovedTestFlags()
-	// never offered: there are no key events and no checks of theirs
-	settings := clientRemovedTestSettings(make(clientRemovedTestSubscriptions), flags.isClientRemoved)
-	settings.Notices = clientRemovedTestNotices(broker, flags)
-	fixture := newClientRemovedTestFixture(t, t.Context(), settings)
+	fixture := newClientRemovedTestFixture(t, t.Context(), clientRemovedTestSettings(broker, flags))
 	defer fixture.close()
 	clientA, clientB, clientC := server.NewId(), server.NewId(), server.NewId()
 	proxyC1 := server.NewId()
@@ -131,13 +135,11 @@ func waitClientRemovedTestSubscribed(t testing.TB, broker *redisshardtest.Broker
 	}
 }
 
-// One removal reported by its key event, its notice, a check and an install
-// check, at once and many times over. Each device is canceled once, by one of
-// them, and the others find it canceled. Under -race this pins their
-// synchronization.
+// One removal reported by its notice, a check and an install check, at once and
+// many times over. Each device is canceled once, by one of them, and the others
+// find it canceled. Under -race this pins their synchronization.
 func TestClientRemovedReportsCancelADeviceOnce(t *testing.T) {
-	flags := newClientRemovedTestFlags()
-	settings := clientRemovedTestSettings(make(clientRemovedTestSubscriptions), flags.isClientRemoved)
+	settings := clientRemovedTestSettings(redisshardtest.NewBroker(), newClientRemovedTestFlags())
 	fixture := newClientRemovedTestFixture(t, t.Context(), settings)
 	defer fixture.close()
 	subscriber := fixture.manager.clientRemoved
@@ -154,7 +156,6 @@ func TestClientRemovedReportsCancelADeviceOnce(t *testing.T) {
 		live := fixture.install(server.NewId(), liveClientId)
 
 		triggers := []model.ClientRemovedTrigger{
-			model.ClientRemovedTriggerEvent,
 			model.ClientRemovedTriggerNotice,
 			model.ClientRemovedTriggerCheck,
 			clientRemovedTriggerInstall,
@@ -204,8 +205,7 @@ func TestClientRemovedReportsCancelADeviceOnce(t *testing.T) {
 func TestClientRemovedNoticeResubscribeClosesDevicesRemovedMeanwhile(t *testing.T) {
 	broker := redisshardtest.NewBroker()
 	flags := newClientRemovedTestFlags()
-	settings := clientRemovedTestSettings(make(clientRemovedTestSubscriptions), flags.isClientRemoved)
-	settings.Notices = clientRemovedTestNotices(broker, flags)
+	settings := clientRemovedTestSettings(broker, flags)
 	settings.Notices.Subscription.MinReconnectTimeout = 10 * time.Millisecond
 	settings.Notices.Subscription.MaxReconnectTimeout = 10 * time.Millisecond
 	fixture := newClientRemovedTestFixture(t, t.Context(), settings)
@@ -270,7 +270,7 @@ func TestClientRemovalFindsADeviceInstalledMeanwhile(t *testing.T) {
 	}
 	for _, order := range orders {
 		flags := newClientRemovedTestFlags()
-		settings := clientRemovedTestSettings(make(clientRemovedTestSubscriptions), flags.isClientRemoved)
+		settings := clientRemovedTestSettings(redisshardtest.NewBroker(), flags)
 		fixture := newClientRemovedTestFixture(t, t.Context(), settings)
 		subscriber := fixture.manager.clientRemoved
 		clientId := server.NewId()
@@ -346,12 +346,11 @@ func (self *clientRemovedOldSubscriber) install(clientId server.Id) *clientRemov
 	return device
 }
 
-// Random histories of installs, idle closes, removals by senders before and of
-// this build, flags that expire, and subscriptions that are lost and return.
-// After every step this build keeps no device the old subscriber closed, and
-// closes none of a client that was not removed. Once every subscription is
-// back the two keep exactly the same devices, and each closed device was
-// counted once.
+// Random histories of installs, idle closes, removals, flags that expire, and
+// subscriptions that are lost and return, the old subscriber's to the key
+// events and this build's to the notices. After every step this build closed no
+// device of a client that was not removed. Once every subscription is back the
+// two keep exactly the same devices, and each closed device was counted once.
 func TestClientRemovedSubscriberKeepsTheDevicesTheKeyEventAloneKept(t *testing.T) {
 	for seed := range uint64(40) {
 		synctest.Test(t, func(t *testing.T) {
@@ -365,9 +364,7 @@ func runClientRemovedHistory(t *testing.T, seed uint64) {
 	random := rand.New(rand.NewPCG(seed, 1204))
 	broker := redisshardtest.NewBroker()
 	flags := newClientRemovedTestFlags()
-	subscriptions := make(clientRemovedTestSubscriptions)
-	settings := clientRemovedTestSettings(subscriptions, flags.isClientRemoved)
-	settings.Notices = clientRemovedTestNotices(broker, flags)
+	settings := clientRemovedTestSettings(broker, flags)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	fixture := newClientRemovedTestFixture(t, ctx, settings)
@@ -382,7 +379,6 @@ func runClientRemovedHistory(t *testing.T, seed uint64) {
 	devices := []*ProxyDevice{}
 	// senders' notices that are still on their way; their flags are set
 	pendingNotices := []server.Id{}
-	subscription := subscriptions.offer(t)
 	old.subscribe()
 	synctest.Wait()
 	channels := clientRemovedTestChannels(broker)
@@ -398,9 +394,6 @@ func runClientRemovedHistory(t *testing.T, seed uint64) {
 	}
 	keyEvent := func(clientId server.Id, event string) {
 		old.dispatch(clientId, event)
-		if subscription != nil {
-			subscription.send(clientId, event)
-		}
 	}
 	publish := func() {
 		if len(pendingNotices) == 0 {
@@ -433,12 +426,9 @@ func runClientRemovedHistory(t *testing.T, seed uint64) {
 		flags.setRemoved(clientId)
 		keyEvent(clientId, "set")
 		keyEvent(clientId, "expire")
-		switch random.IntN(3) {
-		case 0:
-			// a sender before the notices
-		case 1:
+		if random.IntN(2) == 0 {
 			broker.Publish(noticeChannel(clientId), clientId.String())
-		default:
+		} else {
 			pendingNotices = append(pendingNotices, clientId)
 		}
 	}
@@ -447,25 +437,17 @@ func runClientRemovedHistory(t *testing.T, seed uint64) {
 		keyEvent(clientIds[random.IntN(len(clientIds))], "expired")
 	}
 	toggleKeyEvents := func() {
-		if subscription != nil {
-			subscription.end()
-			subscription = nil
+		if old.subscribed {
 			old.subscribed = false
-			return
+		} else {
+			old.subscribe()
 		}
-		synctest.Wait()
-		subscription = subscriptions.offer(t)
-		old.subscribe()
 	}
 	require := func(step string, i int) {
 		t.Helper()
 		for j, device := range devices {
 			oldDevice := old.devices[j]
-			removed := old.flags[device.clientId]
-			if device.Active() && !oldDevice.live {
-				t.Fatalf("seed %d step %d (%s): kept device %d of a client removed=%t that the key event alone closed", seed, i, step, j, removed)
-			}
-			if !removed && device.Active() != oldDevice.live {
+			if !old.flags[device.clientId] && device.Active() != oldDevice.live {
 				t.Fatalf("seed %d step %d (%s): closed device %d of a client that was not removed", seed, i, step, j)
 			}
 		}
@@ -515,7 +497,7 @@ func runClientRemovedHistory(t *testing.T, seed uint64) {
 	for 0 < len(pendingNotices) {
 		publish()
 	}
-	if subscription == nil {
+	if !old.subscribed {
 		toggleKeyEvents()
 	}
 	time.Sleep(time.Minute)
@@ -556,12 +538,40 @@ func clientRemovedTestChannelOf(channels []string, clientId server.Id) string {
 	return ordered[int(clientId[15])%len(ordered)]
 }
 
+// A sender before the notices sets the flag and sends none, which the rollout's
+// gate keeps away from this build: its removal closes the device at its
+// channel's next subscription, and not before.
+func TestClientRemovedByAnOlderSenderIsFoundAtTheNextSubscription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broker := redisshardtest.NewBroker()
+		flags := newClientRemovedTestFlags()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		fixture := newClientRemovedTestFixture(t, ctx, clientRemovedTestSettings(broker, flags))
+		defer fixture.close()
+		synctest.Wait()
+		clientId := server.NewId()
+		device, live := fixture.install(server.NewId(), clientId), fixture.install(server.NewId(), server.NewId())
+		flags.setRemoved(clientId)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		fixture.requireLive(device, live)
+
+		broker.Migrate(clientRemovedTestChannels(broker)...)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if device.Active() {
+			t.Fatal("the next subscription kept a removed client's device")
+		}
+		fixture.requireLive(live)
+	})
+}
+
 // The raise of a check's flag read ends neither the checks nor the channels.
 func TestClientRemovedNoticeCheckRaiseKeepsTheSubscription(t *testing.T) {
 	broker := redisshardtest.NewBroker()
 	flags := newClientRemovedTestFlags()
-	settings := clientRemovedTestSettings(make(clientRemovedTestSubscriptions), flags.isClientRemoved)
-	settings.Notices = clientRemovedTestNotices(broker, flags)
+	settings := clientRemovedTestSettings(broker, flags)
 	var raiseLock sync.Mutex
 	raises := 0
 	settings.Notices.ReadRemovedClientIds = func(context.Context, []server.Id) ([]server.Id, int) {

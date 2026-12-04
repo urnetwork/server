@@ -2,8 +2,7 @@
 //   - `{<clientId>}c_removed` is set after an api removal commits, and the
 //     client's removal notice follows it (client_removed_notice.go). Each
 //     connect process closes the client's transports, and each proxy process
-//     closes the client's devices, on the notice or on the key's keyspace
-//     event.
+//     closes the client's devices, on the notice.
 //   - `{<clientId>}c_close` holds close requests for the client: contracts
 //     whose other party sent its final close, and peers removed through the
 //     api. The process that hosts the client's resident takes them, on the
@@ -12,6 +11,7 @@
 //
 // Both are best effort. A lost write, notice or event leaves the contracts to
 // the expiry sweep and the transports to the authorization recheck, as before.
+// Nothing reads the removed flag's keyspace events.
 package model
 
 import (
@@ -54,17 +54,6 @@ func clientRemovedKey(clientId server.Id) string {
 
 func clientCloseKey(clientId server.Id) string {
 	return fmt.Sprintf("{%s}%s", clientId, clientCloseKeySuffix)
-}
-
-// The psubscribe pattern for the keyspace channels of every client's removed
-// flag on a db.
-func ClientRemovedKeyEventPattern(db int) string {
-	return fmt.Sprintf("__keyspace@%d__:{*}%s", db, clientRemovedKeySuffix)
-}
-
-// The client id of a keyspace channel matching `ClientRemovedKeyEventPattern`.
-func ParseClientRemovedKeyEvent(channel string) (server.Id, bool) {
-	return parseClientKeyEvent(channel, clientRemovedKeySuffix)
 }
 
 // The psubscribe pattern for the keyspace channels of every client's close
@@ -132,7 +121,7 @@ func setClientRemovedFlags(ctx context.Context, clientIds []server.Id, settings 
 }
 
 // Whether the client's removed flag is set. A process that may have missed
-// the removal's notice and event checks the clients it holds.
+// the removal's notice checks the clients it holds.
 func IsClientRemoved(ctx context.Context, clientId server.Id) (removed bool) {
 	server.Redis(ctx, func(r server.RedisClient) {
 		count, err := r.Exists(ctx, clientRemovedKey(clientId)).Result()

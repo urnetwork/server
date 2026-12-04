@@ -3274,7 +3274,7 @@
             "id": 83,
             "type": "timeseries",
             "title": "removed-client transport closes and key events dispatched / s",
-            "description": "Transports closed because their client was removed through the api, by kind, and the messages behind them: client-removed key events dispatched to the exchange, close-request events dispatched to registered listeners, and the removal notices. connect's notices by event: received is every removal, used closed something here, ignored found nothing of the client here, duplicate came after the same removal's other report; key_event_* count the removed flag's keyspace events the same way, and check_used a removal a flag read found after a subscription started. Every service's notices sent, and the listening sockets Redis delivered them to. A removal keeps the client's resident until its idle ttl (CLIENTCLOSE.md).",
+            "description": "Transports closed because their client was removed through the api, by kind, and the messages behind them: close-request events dispatched to registered listeners, and the removal notices. connect's notices by event: received is every removal, used closed something here, ignored found nothing of the client here, duplicate came after another report of the same removal, and check_used is a removal a flag read found after a subscription started. Every service's notices sent, and the listening sockets Redis delivered them to. A removal keeps the client's resident until its idle ttl (CLIENTCLOSE.md).",
             "gridPos": {
                 "h": 8,
                 "w": 8,
@@ -3308,11 +3308,6 @@
                     "refId": "A",
                     "expr": "sum by (service, kind) (rate(urnetwork_client_removed_closes_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "closed {{service}} {{kind}}"
-                },
-                {
-                    "refId": "B",
-                    "expr": "sum by (service) (rate(urnetwork_key_events_dispatched_client_removed_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
-                    "legendFormat": "removed event {{service}}"
                 },
                 {
                     "refId": "C",

@@ -123,17 +123,15 @@ This is the owner's close message, with one change: the platform sends it, not t
 The model follows the stream hop set (`{clientId}s2_c_hops`). Main enables the keyspace event classes `Kg$sx`.
 
 - **`{clientId}c_removed`**
-  - A string with a 2 h TTL, set after an API removal commits.
-  - Every connect and proxy process subscribes to `__keyspace@<db>__:{*}c_removed` and acts only on a `set` event.
-  - Each removal also has a notice, below. While both exist, a process reads both.
+  - A string with a 2 h TTL, set after an API removal commits. Its notice, below, follows it.
+  - A process that may have missed the notice reads it. Nothing reads its key events any more.
 - **The removal notice** (`model/client_removed_notice.go`, 2026-12-04)
-  - **Why:** the flag makes three key events per removal (`set`, `expire`, and `expired` two hours later), each to every connect and proxy process. Only `set` is used. The notice is one message.
+  - **Why:** until then every connect and proxy process read the flag's key events, three per removal (`set`, `expire`, and `expired` two hours later), and used only `set`. The notice is one message.
   - **What:** after the flag is written, the removing process runs `SPUBLISH client-removed:v1:{tag} <client id>` once. The last byte of the client id picks one of 16 channels. The 16 tags are fixed, and their slots are spread evenly over the cluster.
   - **Who reads it:** every connect and proxy process subscribes to all 16 channels, each on its own socket (`server.RunRedisShardSubscription`).
   - **The order matters.** The flag is written first. A process whose subscription was down when the notice went out reads the flags of the clients it holds when the subscription starts again, and finds it. Either the notice arrives, or that read finds the flag.
   - **A notice is sent at most once.** Only a notice that a moved channel refused (`MOVED`, so nobody got it) is sent again.
-  - **Nothing closes twice.** A process may hear of one removal several times (event, notice, flag read). Each transport and each device remembers that a removal closed it.
-  - **How the old way ends:** first every process reads and sends both, then the listeners stop reading the key events. Until that second step, processes with and without notices can run side by side, in any order.
+  - **Nothing closes twice.** A process may hear of one removal several times (notice, flag reads). Each transport and each device remembers that a removal closed it.
 - **`{clientId}c_close`**
   - A set of pending close items, `c:<contractId>` and `p:<peerId>`. Each add renews its 15-minute TTL.
   - Only the process hosting the client's resident consumes it, through a per-resident listener.
@@ -146,7 +144,6 @@ The model follows the stream hop set (`{clientId}s2_c_hops`). Main enables the k
   - A lost write, event or notice leaves its contract to the sweep.
   - Transports keep the 60 s authorization recheck as their backstop.
   - Residents and devices keep their idle timeouts.
-  - Proxy devices also re-check their clients' flags after each resubscribe to the key events.
   - After each (re)subscribe to a notice channel, connect and the proxy re-check the flags of the clients they hold on that channel.
 
 ### 4. API removal
@@ -163,7 +160,7 @@ The model follows the stream hop set (`{clientId}s2_c_hops`). Main enables the k
 
 **Each proxy process** that hears of X's removal:
 - Closes every device of client X, using a client → device index kept under the manager's lock.
-- After each resubscribe, re-checks the flags of all its devices' clients, because a device has no prompt backstop of its own.
+- After each resubscribe to a notice channel, re-checks the flags of that channel's devices' clients, because a device has no prompt backstop of its own.
 - Reopening a device for X fails, because `MintHostedSession` requires an active client.
 
 ### What does not change
@@ -183,12 +180,10 @@ The model follows the stream hop set (`{clientId}s2_c_hops`). Main enables the k
   - `urnetwork_client_close_requests_sent_total{kind="contract|peer"}`
   - `urnetwork_key_events_dispatched_client_close_total`
 - **Removal:**
-  - `urnetwork_key_events_dispatched_client_removed_total`
   - `urnetwork_client_removed_closes_total{kind="transport"}` (`kind="resident"` until hotfix 4)
-  - `urnetwork_proxy_client_removed_{subscribes,device_closes,read_failures}_total`
-  - `urnetwork_client_removed_notices_total{event}`. Sending: `sent`, `send_failed`, `resent`. Reading: `received`, and for each one `used` (it closed something here), `ignored` (nothing of the client is here) or `duplicate` (the same removal's other report came first). `key_event_received`, `key_event_used`, `key_event_ignored`, `key_event_duplicate` and `key_event_other` count the flag's key events the same way. `check_read`, `check_used` and `check_failed` count the flag reads after a subscription starts.
+  - `urnetwork_proxy_client_removed_{device_closes,read_failures}_total`
+  - `urnetwork_client_removed_notices_total{event}`. Sending: `sent`, `send_failed`, `resent`. Reading: `received`, and for each one `used` (it closed something here), `ignored` (nothing of the client is here) or `duplicate` (another report of the same removal came first). `subscribed` and `resubscribed` start a channel's subscription. `check_read`, `check_used` and `check_failed` count the flag reads after a subscription starts.
   - `urnetwork_client_removed_notice_deliveries_total`: the listening sockets Redis gave the notices to.
-  - While both paths run, `received` and `key_event_received` of a process should rise together.
 - **Grant health:**
   - `urnetwork_redis_contract_reservation_total{operation="reserve-pending",result="skipped"}`: warn above 15k/s.
   - `urnetwork_connect_contract_rejections_total{cause="insufficient_balance"}`
@@ -264,7 +259,7 @@ Within minutes the rule settled about 124 unused contracts per second.
 | Build | What it does | State |
 |---|---|---|
 | A, both ways | Every removal still sets the flag, and also sends its notice. Connect and the proxy read both. | `perf/removal-1204` |
-| B, the notices only | Connect and the proxy stop reading the flag's key events. The flag and the notice stay. | `perf/removal-b-1204`, waits for its gate |
+| B, the notices only | Connect and the proxy stop reading the flag's key events. The flag and the notice stay. | this build; it may merge only when its gate holds |
 
 - **Build A may roll in any order.** Suggested: connect, proxy (canary block, 30 minutes), api, taskworker. No migration. It costs a little more while it lasts: one more message per removal and listener (about 38k a second).
 - **Build B rolls only connect and the proxy,** and only when all of these hold:

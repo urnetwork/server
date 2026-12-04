@@ -5,20 +5,17 @@
 // holds of the client.
 //
 // A removal is then one message to each of those processes. The flag's
-// keyspace events are three (set and expire, and expired two hours later), of
-// which only set is used (CPUOPT10, data tier item 1).
+// keyspace events, which carried the removal before, were three (set and
+// expire, and expired two hours later), of which only set was used (CPUOPT10,
+// data tier item 1).
 //
-// This build sends and reads both. So a process before the notices, which
-// knows only the flag's events, may run beside it, and so may a process of the
-// build after it, which reads only the notices, in any order of rolls and
-// rollbacks:
-//   - a sender before the notices writes the flag alone, and this build's
-//     listeners read its set event;
-//   - this build's senders still cause that event, for a listener before the
-//     notices, and publish the notice for every later one.
-//
-// Those two may not run beside each other: a listener that reads only the
-// notices does not hear a sender that sends none.
+// The last of two builds. The build before it sends and reads both the notices
+// and the flag's events, and may run beside this one in any order of rolls and
+// rollbacks. A sender before the notices may not: it writes the flag alone, and
+// this build's listeners do not read its event. They would close such a client
+// only at their channel's next subscription, by the flag, and otherwise at what
+// closes it without a notice (the transports' authorization recheck, the
+// devices' idle timeout).
 //
 // What a process holds of a client closes once, however many reports of the
 // removal reach it and in whatever order (ClientRemovedOutcome).
@@ -79,13 +76,10 @@ func clientRemovedNoticeChannel(clientId server.Id) string {
 // subscription started), received, and one of used, duplicate and ignored for
 // each received, as its ClientRemovedOutcome; invalid is not a notice. Checks
 // after a subscription start: check_read and check_failed (flags) and
-// check_used (a removal the check found and acted on). The removed flag's
-// keyspace events, beside the notices: key_event_received (set), one of
-// key_event_used, key_event_duplicate and key_event_ignored for each, and
-// key_event_other, the flag's other events, which nothing uses.
+// check_used (a removal the check found and acted on).
 var clientRemovedNoticeCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_client_removed_notices_total",
-	Help: "Client removal notices by a fixed event class. Sent: sent, send_failed, resent (after a moved channel refused it). Read: subscribed, resubscribed, received, then used (it closed something here), duplicate (an earlier report closed it) or ignored (nothing of the client is here), and invalid. Checks after a subscription start: check_read and check_failed flags, check_used removals. The removed flag's keyspace events: key_event_received (set) with key_event_used, key_event_duplicate and key_event_ignored, and key_event_other (expired, del)",
+	Help: "Client removal notices by a fixed event class. Sent: sent, send_failed, resent (after a moved channel refused it). Read: subscribed, resubscribed, received, then used (it closed something here), duplicate (an earlier report closed it) or ignored (nothing of the client is here), and invalid. Checks after a subscription start: check_read and check_failed flags, check_used removals",
 }, []string{"event"})
 
 // The sum of the SPUBLISH replies: with received, how many of the sent notices
@@ -112,14 +106,6 @@ var (
 		ClientRemovedClosed:        clientRemovedNoticeCounter.WithLabelValues("used"),
 		ClientRemovedAlreadyClosed: clientRemovedNoticeCounter.WithLabelValues("duplicate"),
 	}
-
-	clientRemovedKeyEventReceivedCounter = clientRemovedNoticeCounter.WithLabelValues("key_event_received")
-	clientRemovedKeyEventOtherCounter    = clientRemovedNoticeCounter.WithLabelValues("key_event_other")
-	clientRemovedKeyEventOutcomeCounters = [clientRemovedOutcomeCount]prometheus.Counter{
-		ClientRemovedNotHeld:       clientRemovedNoticeCounter.WithLabelValues("key_event_ignored"),
-		ClientRemovedClosed:        clientRemovedNoticeCounter.WithLabelValues("key_event_used"),
-		ClientRemovedAlreadyClosed: clientRemovedNoticeCounter.WithLabelValues("key_event_duplicate"),
-	}
 )
 
 func init() {
@@ -144,23 +130,10 @@ const (
 type ClientRemovedTrigger string
 
 const (
-	// the set event of the client's removed flag
-	ClientRemovedTriggerEvent  ClientRemovedTrigger = "event"
 	ClientRemovedTriggerNotice ClientRemovedTrigger = "notice"
 	// the flag, read after a subscription started
 	ClientRemovedTriggerCheck ClientRemovedTrigger = "check"
 )
-
-// Counts a set event of a removed flag and what it found.
-func CountClientRemovedKeyEvent(outcome ClientRemovedOutcome) {
-	clientRemovedKeyEventReceivedCounter.Inc()
-	clientRemovedKeyEventOutcomeCounters[outcome].Inc()
-}
-
-// Counts a removed flag's event that is not a removal.
-func CountClientRemovedOtherKeyEvent() {
-	clientRemovedKeyEventOtherCounter.Inc()
-}
 
 // How a removal's flags are written and its notices sent.
 type ClientRemovedSendSettings struct {
