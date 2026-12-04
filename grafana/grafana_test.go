@@ -2759,6 +2759,7 @@ func TestAuthenticationPanelSplitsLegacyAcceptsByCredentialKind(t *testing.T) {
 	for _, want := range []string{
 		`sum by (service, cause, kind) (rate(urnetwork_auth_jwt_legacy_accepts_total{env="$env"}[$__rate_interval]))`,
 		`sum by (service, outcome) (rate(urnetwork_auth_network_refreshes_total{env="$env"}[$__rate_interval]))`,
+		`sum by (service, algorithm, key, kind) (rate(urnetwork_auth_jwt_key_verifications_total{env="$env"}[$__rate_interval]))`,
 	} {
 		if !slices.Contains(expressions, want) {
 			t.Errorf("authentication panel lacks %q", want)
