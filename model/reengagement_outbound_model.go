@@ -3,9 +3,10 @@ package model
 // The outbound stream's reads and writes (QD-1482; reengagement/outbound.go):
 // its candidates, the facts its scan and steps read that the engine's other
 // streams do not (whether the reader has a team, the reader's devices, its
-// earlier episodes and their arms, the stream's waves), and the one-tap
-// answer, kept on the episode's own row (reason, reason_at) and read only by
-// this stream's follow-up step (Q-OB-4). No schema change: the episodes,
+// earlier episodes and their arms, the stream's waves). The one-tap answer,
+// kept on the episode's own row (reason, reason_at) and read only by this
+// stream's follow-up step (Q-OB-4), is saved by the answer page's button
+// (reengagement_outbound_answer_model.go). No schema change: the episodes,
 // sends and answers live in network_reengagement and
 // network_reengagement_email as the engine's other streams' do, and the
 // episodes' campaign and wave ride on reengage.episode.started's props.
@@ -317,62 +318,6 @@ func LastReengagementProgramSendAt(ctx context.Context, networkId server.Id) (at
 		})
 	})
 	return
-}
-
-// ----- the one-tap answer (Q-OB-4, Q-OB-14) -----
-
-// The steps after which a Team episode takes an answer: team_1_launch has
-// gone, so its links exist, and the episode has not ended.
-func outboundAnswerSteps() []string {
-	return []string{reengagement.StepTeamFollow, reengagement.StepTeamReply}
-}
-
-// Saves a one-tap answer on the network's open Team
-// episode (reason, reason_at), replacing an earlier one (a later tap changes
-// it), and answers whether it saved. Only one of the six answers saves, and
-// only on an open outbound episode past team_1_launch: an ended episode, an
-// episode of another stream or the relaunch saves nothing.
-// outbound-answer-links calls it on a button press, never on a link opened.
-func SetNetworkOutboundAnswer(ctx context.Context, networkId server.Id, answer string, now time.Time) (saved bool) {
-	if !reengagement.IsOutboundAnswer(answer) {
-		return false
-	}
-	server.Tx(ctx, func(tx server.PgTx) {
-		tag := server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE network_reengagement
-				SET reason = $2, reason_at = $3
-				WHERE
-					network_id = $1 AND
-					stream = $4 AND
-					exited_at IS NULL AND
-					next_step = ANY($5::text[])
-			`,
-			networkId,
-			answer,
-			now,
-			reengagement.StreamOutbound,
-			outboundAnswerSteps(),
-		))
-		saved = 0 < tag.RowsAffected()
-	})
-	return
-}
-
-// The answer saved on the network's latest outbound
-// episode and when, and whether that episode is still open; "" when none is
-// saved or the latest episode is not the stream's.
-func GetNetworkOutboundAnswer(ctx context.Context, networkId server.Id) (answer string, at *time.Time, open bool) {
-	row := GetNetworkReengagement(ctx, networkId)
-	if row == nil || row.Stream != reengagement.StreamOutbound {
-		return "", nil, false
-	}
-	open = !row.Exited()
-	if !reengagement.IsOutboundAnswer(row.Reason) {
-		return "", nil, open
-	}
-	return row.Reason, row.ReasonAt, open
 }
 
 // ----- the holdouts of every program (QD-1482 (2)) -----

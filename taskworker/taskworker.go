@@ -1201,6 +1201,12 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.ReengagementStep,
 			controller.ReengagementStepPost,
 		),
+		// a reader's yes to the outbound answer page's call invite, emailed to
+		// the support inbox
+		task.NewTaskTargetWithPost(
+			controller.OutboundCallEmail,
+			controller.OutboundCallEmailPost,
+		),
 		// the nightly re-engagement results rollup (02:45 UTC):
 		// reengagement_results_daily over the last rollup_days cohort days
 		task.NewTaskTargetWithPost(

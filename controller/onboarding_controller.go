@@ -851,6 +851,11 @@ type OnboardingFeedbackTokenResult struct {
 	Step   string `json:"step,omitempty"`
 	Rating int    `json:"rating,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// an outbound launch link's answer (?job=), the follow-up it picks, and
+	// whether an answer is saved (reengagement_outbound_answer.go)
+	Answer      string `json:"answer,omitempty"`
+	FollowUp    string `json:"follow_up,omitempty"`
+	AnswerSaved bool   `json:"answer_saved,omitempty"`
 	// invalid | expired
 	Error string `json:"error,omitempty"`
 }
@@ -858,11 +863,14 @@ type OnboardingFeedbackTokenResult struct {
 // OnboardingFeedbackToken resolves a feedback link token (ur.io/f/<token>?r=n or
 // ?why=n) to the rating or reason the one-tap button stood for, so the in-app
 // feedback screen opens pre-filled. The token carries the step and may carry the
-// rating/reason; the query values override when present and valid.
+// rating/reason; the query values override when present and valid. An outbound
+// launch link (?job=answer) is only read: its answer is saved by a press on its
+// page (OnboardingAnswer).
 func OnboardingFeedbackToken(
 	token string,
 	ratingQuery string,
 	reasonQuery string,
+	jobQuery string,
 	clientSession *session.ClientSession,
 ) (*OnboardingFeedbackTokenResult, error) {
 	if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingTokenRateLimit); err != nil {
@@ -874,6 +882,9 @@ func OnboardingFeedbackToken(
 	}
 	if err != nil || claims == nil {
 		return &OnboardingFeedbackTokenResult{Ok: false, Error: "invalid"}, nil
+	}
+	if onboarding.IsOutboundFlowStep(claims.FlowStep) {
+		return outboundAnswerLink(clientSession.Ctx, claims, jobQuery), nil
 	}
 	result := &OnboardingFeedbackTokenResult{
 		Ok:     true,
