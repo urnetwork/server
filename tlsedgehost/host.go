@@ -5,7 +5,8 @@
 // no vault and holds no TLS key (D-TLS-1): its secret_files hold redis.yml, the restricted Postgres role the label
 // map and the kill rows are read under (pg-tlsedge.yml, plan-TLS-edge-data-source), its internal gate bearer for the
 // quota surface (internal-gate-tlsedge.yml), the edge bearer its platform clients are minted on
-// (internal-gate-edge.yml, QD-812) and grafana-push.yml. server's main pool reads pg-tlsedge.yml, the file of the
+// (internal-gate-edge.yml, QD-812), grafana-push.yml and the charge grant verifier's public JWKS
+// (oauth-jwks-chg.json, QD-1501). server's main pool reads pg-tlsedge.yml, the file of the
 // process's own service, in place of the platform's pg.yml, which the block does not hold (QD-992; server/db.go's
 // pgServiceVaultResourceName), and falls back to pg.yml only where pg-tlsedge.yml is absent, as in the local stack.
 // Until the owner creates the role and its file, the store cannot connect and the block stays not ready.
@@ -23,13 +24,15 @@
 //     loops and record batches, never by a connection (I-12).
 //   - The clients: sidecar.NewEdgeClientPool, K platform clients in urnetwork-edge, Required and relay-only,
 //     providing Service alone (D-TLS-4, I-3). The pool is made once the source answers every index, tried again
-//     each ClientsRetryInterval until then.
+//     each ClientsRetryInterval until then. Each client's dispatcher takes charge binds from the listener of its
+//     own stream.
 //   - The dialer: sidecar.NewSocketEdgeDialer over the pool's clients and the sockets service, each Find on the
 //     first client's sockets token, the service token of audience sockets api's edge client route answers beside
 //     its jwt (QD-1054; the source's SocketFindHttpArgs), as tlsedgeservice.TlsEdgeDialer (hostDialer).
 //   - One key-event subscriber per process (sidecarhost's), never one per client or network: {tes_*}n, the family
 //     model.TlsSuspensionKeyEventPattern names, reaches KillChanged, and after a resubscription KillsResync runs,
-//     since events in the gap are gone. The engine reloads every kill each 60 s besides.
+//     since events in the gap are gone. {tcr_*} raises ChargeGrantRevoked with ChargeRevocationsResync on a gap.
+//     The engine also rechecks both families periodically.
 //   - config/<env>/sidecar.yml through sidecarhost's Gates, reread every 60 s: the engine reads the tlsedge gate
 //     per connection, and a closed gate answers the visitor's hello with internal_error while the block stays
 //     ready (§19.11).
@@ -37,9 +40,10 @@
 //     Serve on each (owner decisions 68 and 121). A test gives each its own bound listener (RunOptions.Listeners),
 //     which still answers its service port.
 //
-// Readiness is §19.4's tlsedge column: every seam given, the {tes_} family subscribed, the engine ready (the label
+// Readiness is §19.4's tlsedge column: every required seam given, both families subscribed, the engine ready (the label
 // map's first snapshot read, the kill rows and keys read) and all K clients connected. The block never serves on
-// an empty map: a store that cannot answer, a binary that does not link the label map's migrations, or a
+// an empty map. A missing charge key file refuses charge binds without affecting readiness. A store that cannot answer,
+// a binary that does not link the label map's migrations, or a
 // tlsedge.yml the engine refuses leaves it serving /status not ready and nothing else.
 //
 // What stays the process's when several hosts run in one test process (e2e-hosts-in-process): the Redis key-event
@@ -120,6 +124,16 @@ type HostClients interface {
 	Close()
 }
 
+// The block's platform pool accepts only the edge dialer's traffic and charge requests addressed to it.
+func NewEdgeClients(ctx context.Context, args sidecar.EdgeClientPoolArgs) (HostClients, error) {
+	args.Inbound = tlsedgeservice.Inbound
+	pool, err := sidecar.NewEdgeClientPool(ctx, &args)
+	if err != nil {
+		return nil, err
+	}
+	return pool, nil
+}
+
 // The seams a test, or the change that lands a missing one, fills, and what a block's main builds from vault's
 // credentials, which a test builds from its own. A nil Quota, Store, NewClients or NewDialer leaves the block not
 // ready, and said.
@@ -141,7 +155,9 @@ type HostDeps struct {
 	//
 	// The engine's store: model.NewTlsEdgeStore on pg-tlsedge.yml's role.
 	Store tlsedgeservice.TlsEdgeStore
-	// Makes the block's K clients: sidecar.NewEdgeClientPool on Source. Called again until it answers.
+	// Reads the mounted public JWKS when the engine loads or refreshes its charge grant keys.
+	ChargeKeys func() (*sidecar.TlsChargeGrantKeys, error)
+	// Makes the block's K clients through NewEdgeClients on Source. Called again until it answers.
 	NewClients func(ctx context.Context) (HostClients, error)
 	// Find and open over the clients, as the engine's request: sidecar.NewSocketEdgeDialer.
 	NewDial func(clients HostClients) (HostSocketDial, error)
@@ -155,6 +171,8 @@ type HostDeps struct {
 type HostEngineEvents interface {
 	KillChanged(networkId sidecar.Id)
 	KillsResync()
+	ChargeGrantRevoked(grantId sidecar.Id)
+	ChargeRevocationsResync()
 }
 
 // One Find and open through sidecar.SocketEdgeDialer, its stream as the engine holds it.
@@ -162,8 +180,17 @@ type HostSocketDial func(ctx context.Context, request *sidecar.SocketEdgeDialReq
 
 // The clients and the dial over them, once both exist.
 type hostDialerState struct {
-	clients HostClients
-	dial    HostSocketDial
+	clients              HostClients
+	dial                 HostSocketDial
+	removeChargeHandlers []func()
+}
+
+// Withdraws the handlers while the clients still own their dispatchers.
+func (self *hostDialerState) close() {
+	for _, remove := range self.removeChargeHandlers {
+		remove()
+	}
+	self.clients.Close()
 }
 
 // tlsedgeservice.TlsEdgeDialer over the block's clients, which come after the engine: until they do it holds no
@@ -263,9 +290,8 @@ type Host struct {
 	clientsMade chan struct{}
 
 	stateLock sync.Mutex
-	// what removes the key-event family's subscription
-	removeKeyEvents []func()
-	keyEventsReady  bool
+	// what removes each held subscription, by its key pattern
+	removeKeyEvents map[string]func()
 	closed          bool
 }
 
@@ -299,14 +325,15 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	}
 	hostCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	self := &Host{
-		ctx:         hostCtx,
-		cancel:      cancel,
-		host:        host,
-		settings:    settings,
-		deps:        deps,
-		dialer:      &hostDialer{earlyDataMaxByteCount: settings.EarlyDataMaxByteCount},
-		log:         log,
-		clientsMade: make(chan struct{}),
+		ctx:             hostCtx,
+		cancel:          cancel,
+		host:            host,
+		settings:        settings,
+		deps:            deps,
+		dialer:          &hostDialer{earlyDataMaxByteCount: settings.EarlyDataMaxByteCount},
+		log:             log,
+		clientsMade:     make(chan struct{}),
+		removeKeyEvents: map[string]func(){},
 	}
 	if host.Quota == nil {
 		self.missing = append(self.missing, "ServiceHost.Quota, api's internal quota surface (QD-055)")
@@ -317,7 +344,8 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	if deps.NewClients == nil || deps.NewDial == nil {
 		self.missing = append(self.missing, "the platform clients, api's edge client route on the edge bearer (QD-812)")
 	}
-	engine, err := tlsedgeservice.NewTlsEdgeService(hostCtx, host, deps.Store, self.dialer, settings.TlsEdge)
+	engine, err := tlsedgeservice.NewTlsEdgeServiceWithDeps(hostCtx, host, deps.Store, self.dialer, settings.TlsEdge,
+		&tlsedgeservice.TlsEdgeDeps{ChargeKeys: deps.ChargeKeys})
 	if err != nil {
 		cancel()
 		return nil, err
@@ -331,7 +359,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		log.Errorf("[%s]not ready without %s", hostService, strings.Join(self.missing, "; "))
 	}
 	// the first try at once, so a block whose Redis answers is ready as soon as the engine is
-	if !self.subscribe() {
+	if !self.subscribe(false) {
 		self.group.Add(1)
 		go self.resubscribe()
 	}
@@ -393,52 +421,77 @@ func (self *Host) ClientsMade() <-chan struct{} {
 	return self.clientsMade
 }
 
-// Subscribes the {tes_*}n family on the host's one subscriber, and whether it is held.
-func (self *Host) subscribe() bool {
+// Subscribes the missing key-event families on the host's one subscriber. A failure leaves any other subscription held.
+func (self *Host) subscribe(resuming bool) bool {
 	if self.host.Redis == nil {
 		return false
 	}
-	remove, err := self.host.Redis.AddKeyEventCallback(sidecar.TlsKillTriggerKeyPattern, func(event sidecar.RedisKeyEvent) {
-		if event.Resync {
-			self.events.KillsResync()
-			return
-		}
-		if networkId, ok := sidecar.ParseTlsKillTriggerKey(event.Key); ok {
-			self.events.KillChanged(networkId)
-		}
-	})
-	if err != nil {
-		return false
-	}
-	kept := func() bool {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		if self.closed {
+	ready := true
+	for _, family := range []struct {
+		pattern string
+		parse   func(string) (sidecar.Id, bool)
+		changed func(sidecar.Id)
+		resync  func()
+	}{
+		{pattern: sidecar.TlsKillTriggerKeyPattern, parse: sidecar.ParseTlsKillTriggerKey, changed: self.events.KillChanged, resync: self.events.KillsResync},
+		{pattern: sidecar.TlsChargeRevokedKeyPattern, parse: sidecar.ParseTlsChargeRevokedKey, changed: self.events.ChargeGrantRevoked, resync: self.events.ChargeRevocationsResync},
+	} {
+		held, closed := func() (bool, bool) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return self.removeKeyEvents[family.pattern] != nil, self.closed
+		}()
+		if closed {
 			return false
 		}
-		self.removeKeyEvents = append(self.removeKeyEvents, remove)
-		self.keyEventsReady = true
-		return true
-	}()
-	if !kept {
-		remove()
+		if held {
+			continue
+		}
+		remove, err := self.host.Redis.AddKeyEventCallback(family.pattern, func(event sidecar.RedisKeyEvent) {
+			if event.Resync {
+				family.resync()
+				return
+			}
+			if id, ok := family.parse(event.Key); ok {
+				family.changed(id)
+			}
+		})
+		if err != nil {
+			ready = false
+			continue
+		}
+		if resuming {
+			// Events published before the subscription was held need a fresh read.
+			family.resync()
+		}
+		kept := func() bool {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if self.closed {
+				return false
+			}
+			self.removeKeyEvents[family.pattern] = remove
+			return true
+		}()
+		if !kept {
+			remove()
+			return false
+		}
 	}
-	return true
+	return ready
 }
 
-// Subscribes the family again each KeyEventsRetryInterval until it is held or the block closes.
+// Retries each KeyEventsRetryInterval until both families are held or the block closes.
 func (self *Host) resubscribe() {
 	defer self.group.Done()
 	for {
-		self.log.Warningf("[%s]the kill switch's key events are not subscribed yet", hostService)
+		self.log.Warningf("[%s]the kill and charge revocation key events are not fully subscribed", hostService)
 		select {
 		case <-self.ctx.Done():
 			return
 		case <-self.host.ClockOrReal().After(self.settings.KeyEventsRetryInterval):
 		}
-		if self.subscribe() {
-			// what was published while nothing was subscribed is gone, as in any gap
-			self.events.KillsResync()
+		if self.subscribe(true) {
 			return
 		}
 	}
@@ -459,7 +512,20 @@ func (self *Host) runClients() {
 				clients.Close()
 				return nil, err
 			}
-			return &hostDialerState{clients: clients, dial: dial}, nil
+			state := &hostDialerState{clients: clients, dial: dial}
+			for _, client := range clients.Clients() {
+				if client == nil {
+					state.close()
+					return nil, errors.New("tlsedge pool returned an empty client")
+				}
+				remove, err := self.engine.RegisterChargeHandlers(client.Subprotocol)
+				if err != nil {
+					state.close()
+					return nil, err
+				}
+				state.removeChargeHandlers = append(state.removeChargeHandlers, remove)
+			}
+			return state, nil
 		}()
 		if err == nil {
 			kept := func() bool {
@@ -472,7 +538,7 @@ func (self *Host) runClients() {
 				return true
 			}()
 			if !kept {
-				state.clients.Close()
+				state.close()
 			}
 			close(self.clientsMade)
 			return
@@ -503,7 +569,8 @@ func (self *Host) Ready() bool {
 	ready := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		return self.keyEventsReady && !self.closed
+		return self.removeKeyEvents[sidecar.TlsKillTriggerKeyPattern] != nil &&
+			self.removeKeyEvents[sidecar.TlsChargeRevokedKeyPattern] != nil && !self.closed
 	}()
 	return ready && self.engine.Ready() && self.dialer.Ready()
 }
@@ -521,7 +588,7 @@ func (self *Host) Drain() {
 // Ends the key events, the engine, the block's loops and its clients, then what NewBlockHost built. Safe after
 // Drain, and more than once.
 func (self *Host) Close() {
-	removes, closed := func() ([]func(), bool) {
+	removes, closed := func() (map[string]func(), bool) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		if self.closed {
@@ -543,7 +610,7 @@ func (self *Host) Close() {
 	self.group.Wait()
 	if state := self.dialer.current(); state != nil {
 		self.dialer.set(nil)
-		state.clients.Close()
+		state.close()
 	}
 	for _, close := range self.closeAfter {
 		close()

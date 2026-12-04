@@ -415,26 +415,52 @@ func TestTlsConnectionRecordsWriteOnce(t *testing.T) {
 			tlsTestRecord(networkId, now.Add(-time.Minute)),
 			tlsTestRecord(networkId, now.Add(-2*time.Minute)),
 		}
+		grantId, payerNetworkId := server.NewId(), server.NewId()
+		good[1].GrantId, good[1].PayerNetworkId, good[1].BoundByteCount = &grantId, &payerNetworkId, 700
 		noHash := tlsTestRecord(networkId, now)
 		noHash.VisitorHash = nil
 		backwards := tlsTestRecord(networkId, now)
 		backwards.StartTime = backwards.EndTime.Add(time.Second)
 		noNetwork := tlsTestRecord(server.Id{}, now)
+		noPayer := tlsTestRecord(networkId, now)
+		noPayer.GrantId = &grantId
+		excessBoundBytes := tlsTestRecord(networkId, now)
+		excessBoundBytes.GrantId, excessBoundBytes.PayerNetworkId = &grantId, &payerNetworkId
+		excessBoundBytes.BoundByteCount = excessBoundBytes.ByteCount + 1
 		expired := tlsTestRecord(networkId, now.Add(-settings.RecordRetention-2*time.Hour))
 		ahead := tlsTestRecord(networkId, now.Add(settings.MaxFutureSkew+time.Minute))
-		batch := append(slices.Clone(good), noHash, backwards, noNetwork, expired, ahead)
+		batch := append(slices.Clone(good), noHash, backwards, noNetwork, noPayer, excessBoundBytes, expired, ahead)
 		for attempt := range 2 {
 			result, err := writeTlsConnectionRecordsAt(ctx, batch, now, settings)
 			if err != nil {
 				t.Fatalf("attempt %d: %v", attempt, err)
 			}
-			if result.WrittenCount != 2 || result.RefusedCount != 3 || result.LateCount != 2 {
+			if result.WrittenCount != 2 || result.RefusedCount != 5 || result.LateCount != 2 {
 				t.Fatalf("attempt %d: %+v", attempt, result)
 			}
 		}
 		if count := tlsTestRecordCount(ctx, networkId); count != 2 {
 			t.Fatalf("%d records stored", count)
 		}
+		server.Db(ctx, func(conn server.PgConn) {
+			for _, want := range good {
+				var gotGrantId, gotPayerNetworkId *server.Id
+				var gotBoundByteCount int64
+				server.Raise(conn.QueryRow(ctx, `
+					SELECT grant_id, payer_network_id, bound_byte_count
+					FROM tls_connection_record WHERE connection_id = $1 AND end_time = $2`,
+					want.ConnectionId, want.EndTime,
+				).Scan(&gotGrantId, &gotPayerNetworkId, &gotBoundByteCount))
+				if want.GrantId == nil {
+					if gotGrantId != nil || gotPayerNetworkId != nil || gotBoundByteCount != 0 {
+						t.Fatal("a site-paid connection stored charge fields")
+					}
+				} else if gotGrantId == nil || *gotGrantId != *want.GrantId || gotPayerNetworkId == nil ||
+					*gotPayerNetworkId != *want.PayerNetworkId || gotBoundByteCount != want.BoundByteCount {
+					t.Fatal("a visitor-paid connection lost charge fields")
+				}
+			}
+		})
 		// the write made only the hour it needed: no hour of the expired or
 		// the far-ahead record
 		names := tlsTestLeafNames(t, ctx)
@@ -659,18 +685,13 @@ func TestTlsChargeGrantRollUpCrossesTheUtcMonth(t *testing.T) {
 			record     *TlsConnectionRecord
 			boundBytes int64
 		}{{record: oldRecord, boundBytes: 700}, {record: newRecord, boundBytes: 400}, {record: liveRecord, boundBytes: 600}} {
+			sample.record.GrantId = &grant.GrantId
+			sample.record.PayerNetworkId = &grant.VisitorNetworkId
+			sample.record.BoundByteCount = sample.boundBytes
 			result, err := writeTlsConnectionRecordsAt(ctx, []*TlsConnectionRecord{sample.record}, sample.record.EndTime, DefaultTlsConnectionSettings())
 			if err != nil || result.WrittenCount != 1 {
 				t.Fatalf("write fixture connection: %+v, %v", result, err)
 			}
-			// The TLS edge host track will populate these columns on writes. Here the records exercise the roll-up.
-			server.Tx(ctx, func(tx server.PgTx) {
-				server.RaisePgResult(tx.Exec(ctx,
-					`UPDATE tls_connection_record SET grant_id = $1, payer_network_id = $2, bound_byte_count = $3
-					WHERE connection_id = $4 AND end_time = $5`,
-					grant.GrantId, grant.VisitorNetworkId, sample.boundBytes, sample.record.ConnectionId, sample.record.EndTime,
-				))
-			})
 		}
 		listedBytes := func(at time.Time, want int64) {
 			t.Helper()
