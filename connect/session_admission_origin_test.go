@@ -12,7 +12,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	clientconnect "github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/server"
 )
 
 // The key origin these tests list, and ur.io's own page origin beside it.
@@ -94,6 +102,58 @@ func TestSessionAdmissionKeyOriginOnly(t *testing.T) {
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Errorf("with no origin listed a native client answered %d", recorder.Code)
 	}
+}
+
+// A page's whole way in, on a real WebSocket: the key origin's upgrade passes though its Origin is not the platform's own
+// host, its first message is read as its in-band auth, with no auth header, and a bad token in it is refused in band; an
+// origin that is not listed gets a 403 and no upgrade, with nothing read of it.
+func TestSessionAdmissionKeyOriginUpgradesAndAuthenticatesInBand(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		handler := upgradeNilHandler()
+		defer handler.Close()
+		handler.settings.SessionAdmissionOrigin = SessionAdmissionOriginSettings{BrowserOrigins: []string{testSessionKeyOrigin}}
+		front, finished := connectH1LifecycleFront(t, handler)
+		url := "ws" + strings.TrimPrefix(front.URL, "http")
+
+		conn, response, err := websocket.DefaultDialer.Dial(url, http.Header{"Origin": {testSessionKeyOrigin}})
+		if err != nil || response == nil || response.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("the key origin did not upgrade: %v", err)
+		}
+		defer conn.Close()
+		authBytes, err := clientconnect.EncodeFrame(&protocol.Auth{
+			ByJwt:      "synthetic-invalid-token",
+			InstanceId: server.NewId().Bytes(),
+		}, clientconnect.DefaultProtocolVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteMessage(websocket.BinaryMessage, authBytes); err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		messageType, message, err := conn.ReadMessage()
+		if err != nil || messageType != websocket.BinaryMessage || string(message) != string(testingTransportCloseControl(clientconnect.TransportCloseReasonCredentialRejected)) {
+			t.Fatalf("a bad token in band got no authorization close: %d bytes, err %v", len(message), err)
+		}
+		waitConnectH1LifecycleFinished(t, finished)
+
+		refused := map[string]string{"carrier": "websocket", "stage": "http", "result": "origin_refused"}
+		before := connectH1LifecycleMetric(t, "urnetwork_connect_h1_handshake_results_total", refused)
+		for _, origin := range []string{testSessionPageOrigin, front.URL} {
+			conn, response, err := websocket.DefaultDialer.Dial(url, http.Header{"Origin": {origin}})
+			if conn != nil {
+				conn.Close()
+				t.Fatalf("%s upgraded", origin)
+			}
+			if err == nil || response == nil || response.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s: status %v, err %v", origin, response, err)
+			}
+			waitConnectH1LifecycleFinished(t, finished)
+		}
+		if got := connectH1LifecycleMetric(t, "urnetwork_connect_h1_handshake_results_total", refused) - before; got != 2 {
+			t.Errorf("origin refusals counted %v times, want 2", got)
+		}
+	})
 }
 
 // connect.yml's browser_origins keeps each exact https origin once, dropping a wildcard, a path, http:, a loopback
