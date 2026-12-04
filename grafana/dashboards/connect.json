@@ -5229,6 +5229,100 @@
                     "legendFormat": "switch: processes reporting"
                 }
             ]
+        },
+        {
+            "id": 134,
+            "type": "row",
+            "title": "client post-quantum keys: published and looked up (controller/client_post_quantum_key.go)",
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 487
+            }
+        },
+        {
+            "id": 135,
+            "type": "timeseries",
+            "title": "client key publications / s by post-quantum key and result",
+            "description": "Every ClientKey publication, by the post-quantum identity key published beside the Ed25519 key (post_quantum: none, ml-dsa-87, other) and what the platform lists now: stored, absent (none published, none listed), removed (none published, the one listed before removed: a client went back to an older release, or stopped sending it), refused (published, but its binding did not verify; none listed now), error (the store failed). The Ed25519 key is kept as before in every case. post_quantum=\"none\" is the share still publishing Ed25519 alone. Every service that takes client keys: the block and host filters do not apply.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 488
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (post_quantum, result) (rate(urnetwork_client_key_post_quantum_publications_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{post_quantum}} {{result}}"
+                }
+            ]
+        },
+        {
+            "id": 136,
+            "type": "timeseries",
+            "title": "client key lookups / s by the looked-up client's post-quantum key",
+            "description": "Answers of GET /key/<client_id>, which a peer asks before it opens a session with the client, by the looked-up client's post-quantum key: ml-dsa-87 (its hash is served), none (the client publishes Ed25519 alone), stale (listed with an Ed25519 key that is no longer current; not served), no_key (no Ed25519 key either), error (could not be read; not served). The share of none is the share of sessions that could only check Ed25519. Every api process: the block and host filters do not apply.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 488
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (post_quantum) (rate(urnetwork_client_key_post_quantum_lookups_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{post_quantum}}"
+                }
+            ]
         }
     ]
 }

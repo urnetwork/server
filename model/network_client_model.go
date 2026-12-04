@@ -5129,6 +5129,7 @@ func removeReapedClientRedisState(ctx context.Context, clientIds []server.Id) {
 			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 				for i, clientId := range chunk {
 					pipe.Del(ctx, clientPublicKeyRedisKey(clientId))
+					pipe.Del(ctx, clientPostQuantumKeyRedisKey(clientId))
 					// the whole provide mirror, whatever its keys were: they are
 					// deleted at deactivation, and that post can be lost. One
 					// client's keys share a slot
