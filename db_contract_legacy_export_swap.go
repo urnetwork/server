@@ -392,11 +392,15 @@ func (self *contractLegacyExportPlan) catchUp(ctx context.Context, step string, 
 		if _, err := self.applyLog(ctx, nil); err != nil {
 			return err
 		}
+		missing, err := self.paymentPass(ctx, step)
+		if err != nil {
+			return err
+		}
 		_, changes, err := self.rehearseLocked(ctx)
 		if err != nil {
 			return err
 		}
-		if len(changes) == 0 {
+		if changes = append(missing, changes...); len(changes) == 0 {
 			return nil
 		}
 		self.settings.logf("%s: built again: %s", step, strings.Join(changes, "; "))
@@ -571,6 +575,10 @@ func (self *contractLegacyExportPlan) cancelRoutineVacuums(ctx context.Context) 
 	for _, table := range self.inputs.Tables {
 		relations = append(relations, "public."+quoteIdentifier(table.Leaf))
 	}
+	return self.cancelRoutineVacuumsOf(ctx, relations)
+}
+
+func (self *contractLegacyExportPlan) cancelRoutineVacuumsOf(ctx context.Context, relations []string) error {
 	return contractLegacyExportRead(ctx, func(conn PgConn) {
 		result, err := conn.Query(ctx, contractLegacyExportCancelSql, relations, self.settings.XidAgeMax, self.settings.MxidAgeMax)
 		WithPgResult(result, err, func() {
@@ -793,6 +801,17 @@ func (self *contractLegacyExportPlan) swap(ctx context.Context, gates *ContractL
 	const step = "swap"
 	settings := self.settings
 	prepare := func() error {
+		// the payment rules in full before the first attempt, and after a
+		// measure past the bound: under the locks, only what the payment log
+		// holds since
+		var missing []string
+		fresh := self.paymentSnapshot == ""
+		if fresh {
+			var err error
+			if missing, err = self.paymentPass(ctx, step); err != nil {
+				return err
+			}
+		}
 		if err := self.quiet(ctx); err != nil {
 			return err
 		}
@@ -800,7 +819,7 @@ func (self *contractLegacyExportPlan) swap(ctx context.Context, gates *ContractL
 		if err != nil {
 			return err
 		}
-		if 0 < len(changes) {
+		if changes = append(missing, changes...); 0 < len(changes) {
 			// a contract changed since it was copied: the kept leaves are built
 			// again, and the attempt starts over
 			settings.logf("%s: built again: %s", step, strings.Join(changes, "; "))
@@ -815,7 +834,13 @@ func (self *contractLegacyExportPlan) swap(ctx context.Context, gates *ContractL
 			return &contractLegacyExportChangedError{changes: changes}
 		}
 		if settings.MaxLockedCheck < duration {
-			return contractLegacyExportRefused(step, fmt.Sprintf("the checks under the locks take %s, past %s", duration.Round(time.Millisecond), settings.MaxLockedCheck))
+			if fresh {
+				return contractLegacyExportRefused(step, fmt.Sprintf("the checks under the locks take %s, past %s", duration.Round(time.Millisecond), settings.MaxLockedCheck))
+			}
+			// a payment log grown since the full read: read them in full again
+			settings.logf("%s: the checks under the locks take %s, past %s: the payments are read in full again", step, duration.Round(time.Millisecond), settings.MaxLockedCheck)
+			self.paymentSnapshot = ""
+			return &contractLegacyExportChangedError{changes: []string{"the payment log grew past the locks' bound"}}
 		}
 		return self.waitSnapshots(ctx)
 	}
@@ -832,7 +857,26 @@ func (self *contractLegacyExportPlan) swap(ctx context.Context, gates *ContractL
 	}
 	settings.committed("swapped", 0)
 	settings.logf("swapped: the legacy partition holds the kept contracts; the old leaves wait in %s for verify and drop", contractLegacyExportOldSchema)
+	// the payments' log trigger has nothing more to log; finish removes it if
+	// this cannot
+	if err := self.dropPaymentLogTrigger(ctx, "public.account_payment"); err != nil {
+		settings.logf("swapped: the payment log's trigger on account_payment stays until finish: %v", err)
+	}
 	return nil
+}
+
+// Removes the payment log's trigger from relation, where it is.
+func (self *contractLegacyExportPlan) dropPaymentLogTrigger(ctx context.Context, relation string) error {
+	statement := contractLegacyExportLiveStatement{relation: relation, trigger: contractLegacyExportLogTrigger, statement: fmt.Sprintf(
+		"DROP TRIGGER IF EXISTS %s ON %s", contractLegacyExportLogTrigger, relation,
+	)}
+	due := false
+	if err := contractLegacyExportRead(ctx, func(conn PgConn) {
+		due = statement.due(ctx, conn)
+	}); err != nil || !due {
+		return err
+	}
+	return self.settings.exclusiveStep(ctx, contractLockAccessExclusive, relation, []string{statement.statement})
 }
 
 // The statements that carry one table's changes since the swap back to its

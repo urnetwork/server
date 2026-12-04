@@ -22,6 +22,9 @@ type contractLegacyExportPlan struct {
 	// keepMintId (the zero id for none), stay
 	keepCloseTime time.Time
 	keepMintId    Id
+	// the snapshot before the payment rules' last full read (paymentPass), as
+	// text; empty before one
+	paymentSnapshot string
 }
 
 // The plan of settings over the inputs, refused by the settings' and the
@@ -562,6 +565,11 @@ func (self *contractLegacyExportPlan) abortSql() (live []contractLegacyExportLiv
 			"ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s", quoted, contractLegacyExportBound,
 		)})
 	}
+	for _, trigger := range self.paymentLogTriggers() {
+		live = append(live, contractLegacyExportLiveStatement{relation: trigger.relation, trigger: contractLegacyExportLogTrigger, statement: fmt.Sprintf(
+			"DROP TRIGGER IF EXISTS %s ON %s", contractLegacyExportLogTrigger, trigger.relation,
+		)})
+	}
 	for _, leaf := range self.leaves {
 		work = append(work, fmt.Sprintf("DROP TABLE IF EXISTS %s", self.stage(leaf)))
 	}
@@ -594,8 +602,9 @@ func (self contractLegacyExportLiveStatement) due(ctx context.Context, conn PgQu
 // The state's removal. The schemas are dropped without CASCADE: a relation the
 // tool did not make, or a detached leaf, keeps them.
 var contractLegacyExportDropStateSql = []string{
-	"DROP TABLE IF EXISTS contract_legacy_export.tally, contract_legacy_export.verified, contract_legacy_export.keep_table, contract_legacy_export.keep_contract, contract_legacy_export.archive_log, contract_legacy_export.batch, contract_legacy_export.week",
+	"DROP TABLE IF EXISTS contract_legacy_export.tally, contract_legacy_export.verified, contract_legacy_export.keep_table, contract_legacy_export.keep_contract, contract_legacy_export.archive_log, contract_legacy_export.payment_log, contract_legacy_export.batch, contract_legacy_export.week",
 	"DROP FUNCTION IF EXISTS contract_legacy_export.archive_logged()",
+	"DROP FUNCTION IF EXISTS contract_legacy_export.payment_logged()",
 	"DROP FUNCTION IF EXISTS contract_legacy_export.frozen()",
 	"DROP TABLE IF EXISTS contract_legacy_export.run",
 	"DROP SCHEMA IF EXISTS " + contractLegacyExportSchema,

@@ -244,7 +244,11 @@ func ContractLegacyExportPlanText(settings *ContractLegacyExportSettings, inputs
 		statements("ROW EXCLUSIVE on the log and the staged leaf, ACCESS SHARE on "+leaf.Leaf, 0, contractLegacyExportInline(plan.logSql(leaf), nil))
 	}
 
-	step("3 keep", 0, "the selection again, the kept contracts out of the staged leaves, the kept leaves built")
+	step("3 keep", 0, "the payment log, the selection again, the kept contracts out of the staged leaves, the kept leaves built")
+	statements("new relations only", 0, contractLegacyExportPaymentLogStateSql)
+	for _, trigger := range plan.paymentLogTriggers() {
+		statements("SHARE ROW EXCLUSIVE on "+trigger.relation+", catalog only; removed after the swap (account_payment) or with the old leaf", 0, trigger.statements...)
+	}
 	for _, leaf := range plan.leaves {
 		statements("ROW EXCLUSIVE on the staged leaf, ACCESS SHARE on transfer_contract_legacy", 0, contractLegacyExportInline(plan.keepRemoveSql(leaf), nil))
 	}
@@ -259,9 +263,14 @@ func ContractLegacyExportPlanText(settings *ContractLegacyExportSettings, inputs
 
 	step("5 swap", settings.SwapLockTimeout+settings.SwapWorkTimeout, "one transaction: at most %s of wait for its locks and %s of work under them, after the snapshots from before the last copy have ended", settings.SwapLockTimeout, settings.SwapWorkTimeout)
 	statements("ACCESS EXCLUSIVE on every relation named", settings.SwapLockTimeout, plan.lockSql(contractLegacyExportSchema, ""))
+	print("  [before the first attempt; the rules payment and payment_missing in full, outside the locks: none but the kept]")
 	for _, rule := range plan.keepRules() {
-		print("  [under the locks; the rule %s again: none but the kept]", rule.name)
+		if !rule.beforeLocks {
+			print("  [under the locks; the rule %s again: none but the kept]", rule.name)
+		}
 	}
+	print("  [under the locks; the payment rules for what the payment log holds since their full read: none but the kept]")
+	statements("under the locks, by key", 0, contractLegacyExportInline(plan.paymentLoggedSql(), []any{"{<the payment discharge time>}", "{<the snapshot before the full read>}"}))
 	statements("under the locks, catalog only", 0, plan.swapSql()...)
 
 	step("5u undo of the swap", settings.SwapLockTimeout+settings.SwapWorkTimeout, "the same locks in reverse, until the first drop; the kept contracts' changes and the rows archived since are carried back")
