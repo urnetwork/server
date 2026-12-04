@@ -103,18 +103,16 @@ type ReengagementScanConfig struct {
 }
 
 // ReengagementResultsConfig tunes the nightly results rollup
-// (controller/reengagement_results_controller.go). The admin endpoint's
-// volume floor is onboarding.yml `results.min_exposures`, shared with
+// (controller/reengagement_results_controller.go), over
+// reengagement.ResultsSettings. The admin endpoint's volume floor is
+// onboarding.yml `results.min_exposures`, shared with
 // GET /admin/onboarding/results.
 type ReengagementResultsConfig struct {
 	// how many cohort days back the nightly rollup recomputes, so the
-	// windows (up to 90 days after the first step) mature in place
+	// windows (up to 90 days after the first step) mature in place; absent or
+	// non-positive takes the settings' default
 	RollupDays int `yaml:"rollup_days"`
 }
-
-// ReengagementResultsRollupDaysDefault covers retention_90d's window with a
-// month to spare.
-const ReengagementResultsRollupDaysDefault = 120
 
 type ReengagementHighlightConfig struct {
 	Id        string            `yaml:"id"`
@@ -383,12 +381,14 @@ func (c *ReengagementConfig) CatchUpDays() int {
 	return c.Scan.CatchUpDays
 }
 
-// EffectiveResultsRollupDays is results.rollup_days or the default.
-func (c *ReengagementConfig) EffectiveResultsRollupDays() int {
-	if c.Results.RollupDays <= 0 {
-		return ReengagementResultsRollupDaysDefault
+// ResultsSettings are the results' tunables: `results` laid over
+// reengagement.DefaultResultsSettings. Never nil, and the caller's own copy.
+func (c *ReengagementConfig) ResultsSettings() *reengagement.ResultsSettings {
+	settings := reengagement.DefaultResultsSettings()
+	if 0 < c.Results.RollupDays {
+		settings.RollupDays = c.Results.RollupDays
 	}
-	return c.Results.RollupDays
+	return settings
 }
 
 // The site, company line and reply-to fall back to onboarding's.
