@@ -734,3 +734,78 @@ func TestOutboundAnswerRoutesAreRateLimited(t *testing.T) {
 		}
 	})
 }
+
+// The email's task runs in a worker as the API scheduled it. While the program
+// is off it finishes and waits for a later run, a send Brevo refuses is put
+// back, and once one is accepted nothing is left to run.
+func TestOutboundCallEmailRunsInTheWorker(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
+		_, token := f.launched("worker")
+		if got := f.askCall(token); !got.Ok {
+			t.Fatalf("call %+v", got)
+		}
+		settings := task.DefaultTaskWorkerSettings()
+		settings.ClaimRegisteredTargetsOnly = true
+		worker := task.NewTaskWorker(f.ctx, settings)
+		defer worker.Close()
+		target := task.NewTaskTargetWithPost(OutboundCallEmail, OutboundCallEmailPost)
+		worker.AddTargets(target)
+		// one run of the task, due now: how many finished, were put back, and
+		// wait to run again
+		run := func() (finished int, retried int, waiting int) {
+			server.Tx(f.ctx, func(tx server.PgTx) {
+				past := server.NowUtc().Add(-time.Minute)
+				server.RaisePgResult(tx.Exec(f.ctx, `UPDATE pending_task SET run_at = $1, claim_time = $1, release_time = $1 WHERE function_name = $2`, past, target.TargetFunctionName()))
+			})
+			finishedIds, retriedIds, postIds, err := worker.EvalTasks(1)
+			if err != nil || len(postIds) != 0 {
+				t.Fatalf("run: %v, %d posts put back", err, len(postIds))
+			}
+			tasks, _ := f.callTasks()
+			return len(finishedIds), len(retriedIds), len(tasks)
+		}
+
+		off := outboundTestConfig(outboundTeamTemplates()...)
+		off.Enabled = false
+		restore := model.Testing_SetReengagementConfig(off)
+		for range 2 {
+			if finished, retried, waiting := run(); finished != 1 || retried != 0 || waiting != 1 {
+				t.Fatalf("while off: %d finished, %d put back, %d waiting", finished, retried, waiting)
+			}
+		}
+		restore()
+
+		previous := brevoApiBaseUrl
+		failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+		defer failing.Close()
+		brevoApiBaseUrl = failing.URL
+		finished, retried, waiting := run()
+		brevoApiBaseUrl = previous
+		if finished != 0 || retried != 1 || waiting != 1 {
+			t.Fatalf("Brevo down: %d finished, %d put back, %d waiting", finished, retried, waiting)
+		}
+		if sends := f.supportSends(); len(sends) != 0 {
+			t.Fatalf("%d emails before a send was accepted", len(sends))
+		}
+
+		if finished, retried, waiting := run(); finished != 1 || retried != 0 || waiting != 0 {
+			t.Fatalf("Brevo up: %d finished, %d put back, %d waiting", finished, retried, waiting)
+		}
+		if finished, _, _ := run(); finished != 0 {
+			t.Error("the task ran again after its send")
+		}
+		// a second press after the send schedules nothing
+		if got := f.askCall(token); !got.Ok {
+			t.Errorf("a second press %+v", got)
+		}
+		if tasks, _ := f.callTasks(); len(tasks) != 0 {
+			t.Errorf("%d call emails after a second press", len(tasks))
+		}
+		if sends := f.supportSends(); len(sends) != 1 {
+			t.Errorf("%d emails to support, want one", len(sends))
+		}
+	})
+}
