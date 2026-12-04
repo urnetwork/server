@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
@@ -66,7 +68,8 @@ func clientScorePagesForTest(t testing.TB, locationId server.Id) map[string][]by
 // native, while typed_score_pages is off, as by default, and every one reads
 // with a reader from before CPUOPT8. Set, the next export writes every page
 // typed, which such a reader refuses, and the readers load the same providers
-// from them.
+// from them; its worker encodes each score once a target visit and copies it
+// into its other pages of the visit (clientScorePagePieces).
 func TestUpdateClientScoresWritesTypedPagesOnlyWithTypedScorePages(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -110,8 +113,20 @@ func TestUpdateClientScoresWritesTypedPagesOnlyWithTypedScorePages(t *testing.T)
 				}
 			})
 			pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(c.config))
+			encodedCounter := testutil.ToFloat64(clientScorePagePiecesEncoded)
+			copiedCounter := testutil.ToFloat64(clientScorePagePiecesCopied)
 			connect.AssertEqual(t, UpdateClientScores(ctx, time.Hour, 1), nil)
 			pop()
+			encoded := testutil.ToFloat64(clientScorePagePiecesEncoded) - encodedCounter
+			copied := testutil.ToFloat64(clientScorePagePiecesCopied) - copiedCounter
+			// a qualifying score sits in its family and native facets of a
+			// visit that does not force the minimum
+			if c.typed && (encoded == 0 || copied <= encoded) {
+				t.Fatalf("typed: %.0f pieces encoded and %.0f copied", encoded, copied)
+			}
+			if !c.typed && (encoded != 0 || copied != 0) {
+				t.Fatalf("gob: %.0f pieces encoded and %.0f copied", encoded, copied)
+			}
 
 			pages := clientScorePagesForTest(t, city.LocationId)
 			providerPages := 0

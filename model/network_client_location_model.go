@@ -77,6 +77,18 @@ type clientScoreExportSettings struct {
 	maxAttempts int
 	// Positive duration multiplied by the failed attempt number.
 	retryDelay time.Duration
+	// Positive byte size of a block of a worker's encoded score pieces
+	// (clientScorePagePieces); a larger piece gets a block of its own. Small
+	// enough to waste little at the end of a target, large enough that a
+	// target's pieces are few blocks.
+	pieceBlockBytes int
+	// Piece bytes a worker keeps allocated for its next target visit; the rest
+	// are dropped, so a large target's pieces do not stay for the export.
+	// Non-positive keeps none.
+	pieceRetainedBytes int
+	// Scores whose map room a worker keeps for its next target visit; a
+	// larger map is dropped. Non-positive keeps none.
+	pieceRetainedScores int
 }
 
 // Preserve the existing stream limits without shared mutable policy.
@@ -84,6 +96,7 @@ func defaultClientScoreExportSettings() clientScoreExportSettings {
 	return clientScoreExportSettings{
 		batchSize: 512, batchBytes: 8 * 1024 * 1024, nativeBatchBytes: 1024 * 1024,
 		maxAttempts: 3, retryDelay: 250 * time.Millisecond,
+		pieceBlockBytes: 64 * 1024, pieceRetainedBytes: 256 * 1024, pieceRetainedScores: 4 * 1024,
 	}
 }
 
@@ -6246,6 +6259,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		go func() {
 			defer wg.Done()
 			connect.HandleError(func() {
+				// the encoded scores of the target this worker visits, so that
+				// a score is encoded once for all its pages of the visit
+				pieces := newClientScorePagePieces(defaultClientScoreExportSettings())
+				defer pieces.reset()
 				server.Redis(ctx, func(r server.RedisClient) {
 					for _, forceMinimum := range []bool{false, true} {
 						for rankMode, _ := range clientScorePerformanceTargets {
@@ -6285,7 +6302,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 										excludeLocationNetworkIds,
 										keys,
 										func(clientScores map[server.Id]*ClientScore) clientScoreExportPayload {
-											return exportClientScoresInFormat(forceMinimum, rankMode, clientScores, pageFormat)
+											return exportClientScoresWithPieces(forceMinimum, rankMode, clientScores, pageFormat, pieces)
 										},
 										writeLegacyUnchanged,
 										writeUnfacetedPayload,
@@ -6294,6 +6311,8 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 									); err != nil {
 										return err
 									}
+									// the next target's scores are other scores
+									pieces.reset()
 									glog.V(2).Infof(
 										"[nclm]updated client score target %s=%s for %d callers\n",
 										kind,
