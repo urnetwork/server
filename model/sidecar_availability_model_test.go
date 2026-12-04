@@ -31,7 +31,7 @@ func TestSidecarAvailabilitySharesTheMintPreviewDecision(t *testing.T) {
 	} {
 		func() {
 			defer Testing_SetSidecarStage2Live(test.stage2)()
-			result := GetSidecarAvailability(test.networkId)
+			result := sidecarAvailabilityForNetwork(test.networkId, true)
 			if result.Version != 1 || result.Available != (test.reason == "") ||
 				result.Reason != test.reason || result.Components == nil || !slices.Equal(result.Components, test.components) {
 				t.Errorf("%s: availability = %+v", test.name, result)
@@ -64,7 +64,7 @@ func TestSidecarAvailabilityReportsEachOpenComponent(t *testing.T) {
 
 		func() {
 			defer server.Testing_PushSidecarConfig(config.String())()
-			result := GetSidecarAvailability(networkId)
+			result := sidecarAvailabilityForNetwork(networkId, true)
 			want := slices.DeleteFunc(slices.Clone(componentNames), func(name string) bool { return name == closed })
 			if !result.Available || result.Reason != "" || !slices.Equal(result.Components, want) {
 				t.Errorf("%s closed: availability = %+v, want %v", closed, result, want)
@@ -83,8 +83,25 @@ func TestSidecarAvailabilityKeepsClosedGatesClosedInStage2(t *testing.T) {
   wake: {enabled: true}
 `, otherNetworkId, server.SidecarGateBucket(networkId)))()
 
-	result := GetSidecarAvailability(networkId)
+	result := sidecarAvailabilityForNetwork(networkId, true)
 	if result.Available || result.Reason != "gate_closed" || result.Components == nil || len(result.Components) != 0 {
 		t.Fatalf("availability = %+v, want gate_closed", result)
+	}
+}
+
+func TestSidecarAvailabilityRequiresEnrollmentAndBindingSupport(t *testing.T) {
+	defer Testing_SetSidecarStage2Live(true)()
+	networkId := server.NewId()
+	defer server.Testing_PushSidecarConfig("sidecar:\n  evs: {enabled: true, percent: 100}\n")()
+
+	result := sidecarAvailabilityForNetwork(networkId, false)
+	if result.Available || result.Reason != "gate_closed" || result.Components == nil || len(result.Components) != 0 {
+		t.Fatalf("an unlinked build reported %+v with an open evs gate", result)
+	}
+	got := GetSidecarAvailability(networkId)
+	enrollmentLinked := server.SidecarMg0Linked() && server.SidecarMg1Linked()
+	want := sidecarAvailabilityForNetwork(networkId, enrollmentLinked)
+	if got.Available != enrollmentLinked || got.Reason != want.Reason || !slices.Equal(got.Components, want.Components) {
+		t.Fatalf("availability = %+v with enrollment linked = %t, want %+v", got, enrollmentLinked, want)
 	}
 }

@@ -22,6 +22,7 @@ func TestSidecarAvailabilityHandlerUsesOnlyTheAuthenticatedNetwork(t *testing.T)
 `, networkId, networkId)
 	defer server.Testing_PushSidecarConfig(config)()
 	path := "/sidecar/availability?network_id="
+	enrollmentLinked := server.SidecarMg0Linked() && server.SidecarMg1Linked()
 
 	for _, test := range []struct {
 		networkId server.Id
@@ -33,8 +34,12 @@ func TestSidecarAvailabilityHandlerUsesOnlyTheAuthenticatedNetwork(t *testing.T)
 	} {
 		byJwt := session.NewByJwt(test.networkId, server.NewId(), "test", false, false)
 		w := serveAvailabilityWithSession(path+test.queryId.String(), &session.ClientSession{ByJwt: byJwt})
-		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != test.body {
-			t.Errorf("status %d, headers %v, body %q, want %s", w.Code, w.Header(), w.Body.String(), test.body)
+		want := test.body
+		if !enrollmentLinked {
+			want = `{"v":1,"available":false,"reason":"gate_closed","components":[]}`
+		}
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != want {
+			t.Errorf("status %d, headers %v, body %q, want %s", w.Code, w.Header(), w.Body.String(), want)
 		}
 	}
 }

@@ -18,15 +18,24 @@ type SidecarAvailabilityResult struct {
 	Components []string `json:"components"`
 }
 
-// Reads one rollout snapshot. The preview check is the same as the mint's.
-// An admitted network's components use the client-visible gate names of core sync,
-// with compute's service gate, which also has a per-network rollout.
+// The network can enroll only when the build supports marked client mints (MG0)
+// and sidecar enrollment and binding (MG1).
 func GetSidecarAvailability(networkId server.Id) *SidecarAvailabilityResult {
-	config := server.CurrentSidecarConfig()
+	return sidecarAvailabilityForNetwork(networkId, server.SidecarMg0Linked() && server.SidecarMg1Linked())
+}
+
+// Reads one rollout snapshot. Preview eligibility uses the mint's check. The
+// components are the gates visible in core sync and compute's per-network gate.
+func sidecarAvailabilityForNetwork(networkId server.Id, enrollmentLinked bool) *SidecarAvailabilityResult {
 	result := &SidecarAvailabilityResult{
 		Version:    SidecarAvailabilityVersion,
 		Components: []string{},
 	}
+	if !enrollmentLinked {
+		result.Reason = SidecarAvailabilityReasonGateClosed
+		return result
+	}
+	config := server.CurrentSidecarConfig()
 	if !sidecarPreviewAllowed(networkId, config) {
 		result.Reason = NetworkEnrollCodeNotPreview
 		return result

@@ -477,9 +477,23 @@ func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.
 		strictJwt := session.NewByJwt(preview.networkId, preview.userId, preview.networkName, false, false).
 			Client(server.NewId(), server.NewId())
 		strictJwt.SetStrictExp(true)
+		var keyLogin model.AuthCodeLoginResult
+		if server.SidecarMg0Linked() {
+			var code model.AuthCodeCreateResult
+			preview.call(t, http.MethodPost, "/auth/code-create", preview.key(), map[string]any{"duration_minutes": 5}, http.StatusOK, &code)
+			if code.Error != nil || code.AuthCode == "" {
+				t.Fatal("could not create the test auth code")
+			}
+			preview.call(t, http.MethodPost, "/auth/code-login", "", map[string]any{"auth_code": code.AuthCode}, http.StatusOK, &keyLogin)
+			if keyLogin.Error != nil || keyLogin.ByJwt == "" {
+				t.Fatal("could not redeem the test auth code")
+			}
+		}
 		previewBefore, otherBefore := preview.snapshot(t), other.snapshot(t)
 
 		const path = "/sidecar/availability"
+		const gateClosedBody = `{"v":1,"available":false,"reason":"gate_closed","components":[]}`
+		enrollmentLinked := server.SidecarMg0Linked() && server.SidecarMg1Linked()
 		for _, test := range []struct {
 			name          string
 			authorization string
@@ -506,7 +520,11 @@ func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.
 			// The query cannot choose the response's network. The intended network
 			// header, when present, can only cause a mismatch refusal.
 			w := preview.serve(http.MethodGet, path+"?network_id="+other.networkId.String(), test.authorization, nil)
-			if w.Code != test.status || strings.TrimSpace(w.Body.String()) != test.body {
+			want := test.body
+			if test.status == http.StatusOK && !enrollmentLinked {
+				want = gateClosedBody
+			}
+			if w.Code != test.status || strings.TrimSpace(w.Body.String()) != want {
 				t.Errorf("%s: status %d, body %q", test.name, w.Code, w.Body.String())
 			}
 			if w.Code == http.StatusOK && w.Header().Get("Cache-Control") != "no-store" {
@@ -515,10 +533,20 @@ func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.
 		}
 		w := preview.serveIntended(http.MethodGet, path, preview.root(), &other.networkId, nil)
 		requireIntendedNetworkMismatch(t, path, w)
+		if keyLogin.ByJwt != "" {
+			w = preview.serve(http.MethodGet, path, "Bearer "+keyLogin.ByJwt, nil)
+			if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != "A network sign-in token is required." {
+				t.Errorf("API-key auth-code login: status %d, body %q", w.Code, w.Body.String())
+			}
+		}
 
 		defer model.Testing_SetSidecarStage2Live(true)()
 		w = preview.serve(http.MethodGet, path+"?network_id="+preview.networkId.String(), other.root(), nil)
-		if w.Code != http.StatusOK || w.Body.String() != `{"v":1,"available":true,"reason":"","components":["gkm"]}` {
+		want := `{"v":1,"available":true,"reason":"","components":["gkm"]}`
+		if !enrollmentLinked {
+			want = gateClosedBody
+		}
+		if w.Code != http.StatusOK || w.Body.String() != want {
 			t.Errorf("unlisted in stage 2: status %d, body %q", w.Code, w.Body.String())
 		}
 		requireRouteAccessSnapshot(t, previewBefore, preview.snapshot(t), "availability for the preview network")
