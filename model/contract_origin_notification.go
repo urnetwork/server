@@ -520,6 +520,13 @@ func (self *ContractOriginWatch) Update() (<-chan struct{}, bool) {
 	return update, fenced
 }
 
+// Whether the read that the last Update armed is fenced.
+func (self *ContractOriginWatch) readFenced() bool {
+	self.owner.stateLock.Lock()
+	defer self.owner.stateLock.Unlock()
+	return self.fenced
+}
+
 // Called after a read armed by Update found no origin. Holds the pair from now
 // until Close, and returns the channel that closes once the pair's subscription
 // is acknowledged (already closed if another holder's acknowledgement came

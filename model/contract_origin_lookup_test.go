@@ -14,14 +14,17 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/internal/redisshardtest"
 )
 
 // No worker is needed for coordinator-only controls; notification controls
-// below use the real owner and its synthetic subscription transport.
+// below use the real owner and its synthetic subscription transport. The
+// watch's read is fenced, as once its pair's subscription is acknowledged.
 func testContractOriginLookupWatch(ctx context.Context) *ContractOriginWatch {
 	return &ContractOriginWatch{
-		owner: &ContractOriginNotifications{ctx: ctx},
-		pair:  &contractOriginPair{version: connect.NewMonitorValue(uint64(0))},
+		owner:  &ContractOriginNotifications{ctx: ctx},
+		pair:   &contractOriginPair{version: connect.NewMonitorValue(uint64(0))},
+		fenced: true,
 	}
 }
 
@@ -56,6 +59,103 @@ func TestContractOriginLookupCoalescesMissingWork(t *testing.T) {
 			t.Fatalf("missing lookup callbacks before/after = %v, want [64 1]", lookupCounts)
 		}
 		t.Logf("64 concurrent same-pair missing requests: callback attempts %d -> %d; source-derived two-read count %d -> %d", lookupCounts[0], lookupCounts[1], 2*lookupCounts[0], 2*lookupCounts[1])
+	})
+}
+
+// Before its pair's subscription is acknowledged a request neither shares its
+// miss nor takes another's, pending or recent: no edge could clear it.
+func TestContractOriginLookupUnfencedReadsShareNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fenced := testContractOriginLookupWatch(t.Context())
+		unfenced := &ContractOriginWatch{owner: fenced.owner, pair: fenced.pair}
+		calls := 0
+		miss := func() (*TransferEscrow, error) {
+			calls += 1
+			return nil, ErrMissingCompanionOrigin
+		}
+		// a fenced request's recent miss is shared with fenced requests only
+		fenced.Lookup(t.Context(), false, miss)
+		fenced.Lookup(t.Context(), false, miss)
+		if calls != 1 {
+			t.Fatalf("two fenced reads ran %d times, want 1", calls)
+		}
+		unfenced.Lookup(t.Context(), false, miss)
+		if calls != 2 {
+			t.Fatal("an unfenced request took a shared miss")
+		}
+		// an unfenced request's miss is shared with no one
+		time.Sleep(contractOriginMissingReuseTimeout)
+		unfenced.Lookup(t.Context(), false, miss)
+		fenced.Lookup(t.Context(), false, miss)
+		if calls != 4 {
+			t.Fatalf("an unfenced request's miss was shared: %d reads, want 4", calls)
+		}
+		// nor does an unfenced request wait for a pending fenced read
+		time.Sleep(contractOriginMissingReuseTimeout)
+		release := make(chan struct{})
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			fenced.Lookup(t.Context(), false, func() (*TransferEscrow, error) {
+				<-release
+				return nil, ErrMissingCompanionOrigin
+			})
+		}()
+		synctest.Wait()
+		start := time.Now()
+		want := &TransferEscrow{}
+		got, err := unfenced.Lookup(t.Context(), false, func() (*TransferEscrow, error) { return want, nil })
+		if got != want || err != nil || time.Since(start) != 0 {
+			t.Fatalf("an unfenced request waited %s for another's read: got=%v err=%v", time.Since(start), got, err)
+		}
+		close(release)
+		<-finished
+	})
+}
+
+// The origin commits, and its notice goes out, during the first request's read
+// and before the pair is subscribed, so the notice reaches nobody. A second
+// request that comes between that miss and the subscription's acknowledgement
+// must not take the miss: it reads for itself and finds the origin. Before this
+// rule it took the miss, and waited 100 ms more than when the bucket channel's
+// notice cleared it.
+func TestContractOriginLookupBeforeTheSubscriptionTakesNoSharedMiss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broker := redisshardtest.NewBroker()
+		owner, _ := testDeliveryOwner(t.Context(), broker, DefaultContractOriginNotificationSettings(), nil)
+		defer owner.Close()
+		const bucket = 13
+		keep := owner.Watch(testContractOriginPairInBucket(bucket))
+		defer keep.Close()
+		synctest.Wait()
+		sourceId, destinationId := testContractOriginPairInBucket(bucket)
+		pairChannel := contractOriginPairChannel(contractOriginPairHash(sourceId, destinationId))
+		broker.SetLatency(5 * time.Millisecond)
+		first := owner.Watch(sourceId, destinationId)
+		defer first.Close()
+		first.Update()
+		if _, err := first.Lookup(t.Context(), false, func() (*TransferEscrow, error) {
+			if receivers := broker.Publish(pairChannel, ""); receivers != 0 {
+				t.Fatalf("the early notice reached %d sockets, want none", receivers)
+			}
+			return nil, ErrMissingCompanionOrigin
+		}); err != ErrMissingCompanionOrigin {
+			t.Fatalf("the first request ended with %v", err)
+		}
+		if _, held := first.Missed(); !held {
+			t.Fatal("the miss was not held")
+		}
+		synctest.Wait()
+
+		second := owner.Watch(sourceId, destinationId)
+		defer second.Close()
+		if _, fenced := second.Update(); fenced {
+			t.Fatal("the second read was fenced before the acknowledgement")
+		}
+		want := &TransferEscrow{}
+		if got, err := second.Lookup(t.Context(), false, func() (*TransferEscrow, error) { return want, nil }); got != want || err != nil {
+			t.Fatalf("the second request took a miss that its origin had ended: got=%v err=%v", got, err)
+		}
 	})
 }
 
@@ -308,10 +408,14 @@ func TestContractOriginLookupRestartAcknowledgementInvalidatesMissing(t *testing
 		first := <-opened
 		first.subscription.events <- &redis.Subscription{Kind: "ssubscribe", Channel: first.channel, Count: 1}
 		synctest.Wait()
-		// the watch missed, so its pair is held and subscribed
+		// the watch missed, so its pair is held and subscribed, and its reads are
+		// fenced from then on
 		watch.Update()
 		watch.Missed()
 		synctest.Wait()
+		if _, fenced := watch.Update(); !fenced {
+			t.Fatal("the fixture's read is not fenced")
+		}
 		first.subscription.events <- errors.New("synthetic Redis restart")
 		second := <-opened
 		_, _ = watch.Lookup(t.Context(), false, func() (*TransferEscrow, error) { return nil, ErrMissingCompanionOrigin })
