@@ -1,26 +1,25 @@
 package connect
 
-// A client's removal at a connect process, heard of by its notice, by its
-// removed flag's key event and by a check of the flag: each transport closes
-// once whatever comes and in whatever order, as it did when the key event was
-// the only report, and no other client's transport closes. Without Redis and
-// PostgreSQL: the notices are an in-memory shard broker's
-// (internal/redisshardtest), and the tests run in a testing/synctest bubble,
-// where synctest.Wait is the barrier. client_removed_notice_db_test.go has the
-// removal of a full connect process's client.
+// A client's removal at a connect process, heard of by its notice and by a check
+// of its removed flag: each transport closes once whatever comes and in whatever
+// order, as it did when the flag's key event was the report, and no other
+// client's transport closes. Without Redis and PostgreSQL: the notices are an
+// in-memory shard broker's (internal/redisshardtest), and the tests run in a
+// testing/synctest bubble, where synctest.Wait is the barrier.
+// client_close_test.go has the removal of a full connect process's client.
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
+	"path"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/server"
@@ -99,10 +98,10 @@ func requireClientRemovedTestClose(t *testing.T, transport *clientRemovedTestTra
 	}
 }
 
-// The reports of one removal come together from the key event, the notice and a
-// check, over many rounds: one of them closes the client's transports, each
-// once, and the others find them closed. No other client's transport closes,
-// and an ended transport leaves nothing behind.
+// The reports of one removal come together, from the notice and from checks,
+// over many rounds: one of them closes the client's transports, each once, and
+// the others find them closed. No other client's transport closes, and an ended
+// transport leaves nothing behind.
 func TestExchangeClosesATransportOncePerRemoval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		exchange := newClientRemovedTestExchange(t)
@@ -221,11 +220,10 @@ func (self *clientRemovedOldExchange) handleClientRemoved(clientId server.Id) {
 }
 
 // Histories of connects, disconnects and removals over a few clients. Each
-// removal is of a sender before the notices (its key event alone), or of this
-// build (key event, notice and sometimes a check, in any order, repeated, and
-// with other work between them). Whatever the history, the exchange closes
-// exactly the transports the old code did, each once. Reports a removed client
-// gets after its transports ended close nothing.
+// removal is reported once or several times (its notice and checks of its flag,
+// in any order and with other work between them). Whatever the history, the
+// exchange closes exactly the transports the old code did, each once. Reports a
+// removed client gets after its transports ended close nothing.
 func TestExchangeClosesWhatTheKeyEventAloneDid(t *testing.T) {
 	for seed := range uint64(60) {
 		synctest.Test(t, func(t *testing.T) {
@@ -281,8 +279,7 @@ func TestExchangeClosesWhatTheKeyEventAloneDid(t *testing.T) {
 				}
 				removed[clientId] = true
 				old.handleClientRemoved(clientId)
-				// the first report comes now, and the others of a sender of this
-				// build at any time after it
+				// the first report comes now, and the others at any time after it
 				exchange.handleClientRemoved(clientId)
 				if random.IntN(3) != 0 {
 					for range 1 + random.IntN(3) {
@@ -325,71 +322,36 @@ func TestExchangeClosesWhatTheKeyEventAloneDid(t *testing.T) {
 	}
 }
 
-// The dispatch of a removed flag's key events: set is the removal, the flag's
-// other events are counted and close nothing, and expire is not seen at all.
-func TestKeyEventDispatchOfARemovedFlag(t *testing.T) {
-	exchange := newClientRemovedTestExchange(t)
+// The key-event subscriber reads no removed flag. Each removal's flag makes
+// three events for every process that does, which is what the notices replaced:
+// a pattern that matched them again would undo the saving. The close requests'
+// pattern shows that the match is tried right.
+func TestKeyEventSubscriberReadsNoRemovedFlags(t *testing.T) {
 	clientId := server.NewId()
-	transport := registerClientRemovedTestTransport(exchange, clientId, true)
-	subscriber := &keyEventSubscriber{ctx: exchange.ctx}
-	subscriber.SetClientRemoved(exchange.handleClientRemoved)
-	channel := strings.Replace(model.ClientRemovedKeyEventPattern(0), "*", clientId.String(), 1)
-
-	before := clientRemovedTestEventCounts(t)
-	dispatchedBefore := testutil.ToFloat64(keyEventsDispatchedClientRemoved)
-	for _, event := range []string{"expire", "expired", "del"} {
-		subscriber.dispatch(channel, event)
-	}
-	if len(exchange.removedConnections) != 0 {
-		t.Fatal("the flag's other events closed the transport")
-	}
-	subscriber.dispatch(channel, "set")
-	subscriber.dispatch(channel, "set")
-	subscriber.dispatch(strings.Replace(channel, clientId.String(), server.NewId().String(), 1), "set")
-	if !waitFor(t.Context(), 10*time.Second, func() bool {
-		return transport.closeCount() == 1
-	}) {
-		t.Fatal("the removal did not close the transport")
-	}
-	requireClientRemovedTestClose(t, transport, true)
-	after := clientRemovedTestEventCounts(t)
-	for event, want := range map[string]float64{
-		"key_event_received":  3,
-		"key_event_used":      1,
-		"key_event_duplicate": 1,
-		"key_event_ignored":   1,
-		"key_event_other":     2,
-		"received":            0,
-	} {
-		if got := after[event] - before[event]; got != want {
-			t.Errorf("%s +%v, want +%v", event, got, want)
-		}
-	}
-	if dispatched := testutil.ToFloat64(keyEventsDispatchedClientRemoved) - dispatchedBefore; dispatched != 3 {
-		t.Errorf("dispatched +%v, want +3", dispatched)
-	}
-}
-
-// The notices counter of the model, by event.
-func clientRemovedTestEventCounts(t testing.TB) map[string]float64 {
-	t.Helper()
-	families, err := prometheus.DefaultGatherer.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	counts := map[string]float64{}
-	for _, family := range families {
-		if family.GetName() == "urnetwork_client_removed_notices_total" {
-			for _, metric := range family.GetMetric() {
-				for _, label := range metric.GetLabel() {
-					if label.GetName() == "event" {
-						counts[label.GetValue()] = metric.GetCounter().GetValue()
-					}
-				}
+	removedChannel := fmt.Sprintf("__keyspace@0__:{%s}c_removed", clientId)
+	closeChannel := fmt.Sprintf("__keyspace@0__:{%s}c_close", clientId)
+	for _, recycle := range []bool{false, true} {
+		closeMatched := false
+		for _, pattern := range (&keyEventSubscriber{clientRecyclePattern: recycle}).patterns(0) {
+			if matched, err := path.Match(pattern, removedChannel); err != nil || matched {
+				t.Errorf("the pattern %s reads the removed flags (%v)", pattern, err)
+			}
+			if matched, _ := path.Match(pattern, closeChannel); matched {
+				closeMatched = true
 			}
 		}
+		if !closeMatched {
+			t.Error("no pattern reads the close requests")
+		}
 	}
-	return counts
+
+	// and an event of one that came anyway closes nothing
+	exchange := newClientRemovedTestExchange(t)
+	transport := registerClientRemovedTestTransport(exchange, clientId, true)
+	(&keyEventSubscriber{ctx: exchange.ctx}).dispatch(removedChannel, "set")
+	if transport.closeCount() != 0 || len(exchange.removedConnections) != 0 {
+		t.Fatal("a removed flag's key event closed a transport")
+	}
 }
 
 // The exchange's own handler on the notices: a removal's notice closes the

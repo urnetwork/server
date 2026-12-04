@@ -9,6 +9,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -170,7 +171,8 @@ func countClientRemovedTestMessages(t testing.TB, clientCount int) *clientRemove
 
 	var pattern, channels *redis.PubSub
 	server.Redis(ctx, func(r server.RedisClient) {
-		pattern = r.PSubscribe(ctx, ClientRemovedKeyEventPattern(server.RedisDb()))
+		// what the listeners before the notices subscribed
+		pattern = r.PSubscribe(ctx, fmt.Sprintf("__keyspace@%d__:{*}%s", server.RedisDb(), clientRemovedKeySuffix))
 		channels = r.SSubscribe(ctx, clientRemovedNoticeChannels[:]...)
 	})
 	acknowledge := func(subscription *redis.PubSub, count int) {
@@ -210,7 +212,7 @@ func countClientRemovedTestMessages(t testing.TB, clientCount int) *clientRemove
 		}()
 	}
 	read(pattern, func(message *redis.Message) {
-		if clientId, ok := ParseClientRemovedKeyEvent(message.Channel); ok && clientIds[clientId] {
+		if clientId, ok := parseClientKeyEvent(message.Channel, clientRemovedKeySuffix); ok && clientIds[clientId] {
 			messages.keyEvents[message.Payload] += 1
 		}
 	})

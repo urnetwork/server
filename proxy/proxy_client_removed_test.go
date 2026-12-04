@@ -4,34 +4,21 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
-
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/internal/redisshardtest"
 	"github.com/urnetwork/server/model"
 )
-
-// The keyspace channel of a client's removed flag, from the model's pattern.
-func clientRemovedTestChannel(db int, clientId server.Id) string {
-	return strings.Replace(model.ClientRemovedKeyEventPattern(db), "*", clientId.String(), 1)
-}
-
-// The key of a client's removed flag, from the model's pattern.
-func clientRemovedTestKey(clientId server.Id) string {
-	channel := clientRemovedTestChannel(0, clientId)
-	return channel[strings.Index(channel, ":")+1:]
-}
 
 // A manager whose devices have no DeviceLocal or Tun. Each device's Run
 // returns when the device is canceled, and its Close is observable.
@@ -242,101 +229,15 @@ func (self *clientRemovedTestFixture) requireIndex(want clientDeviceIndex) {
 	}
 }
 
-// A key event subscription that a test drives in place of Redis.
-type clientRemovedTestSubscription struct {
-	messages     chan server.RedisMessage
-	done         chan struct{}
-	endOnce      sync.Once
-	unsubscribed chan struct{}
-	unsubOnce    sync.Once
-}
-
-func newClientRemovedTestSubscription() *clientRemovedTestSubscription {
-	return &clientRemovedTestSubscription{
-		messages:     make(chan server.RedisMessage, 1024),
-		done:         make(chan struct{}),
-		unsubscribed: make(chan struct{}),
-	}
-}
-
-// Ends the subscription, as a lost connection or a topology change does.
-func (self *clientRemovedTestSubscription) end() {
-	self.endOnce.Do(func() {
-		close(self.done)
-	})
-}
-
-func (self *clientRemovedTestSubscription) unsub() {
-	self.unsubOnce.Do(func() {
-		close(self.unsubscribed)
-	})
-}
-
-// Sends one keyspace event, unless the subscriber has unsubscribed.
-func (self *clientRemovedTestSubscription) sendMessage(channel string, event string) {
-	select {
-	case self.messages <- &redis.Message{Channel: channel, Payload: event}:
-	case <-self.unsubscribed:
-	}
-}
-
-// Sends one keyspace event of the client's removed flag.
-func (self *clientRemovedTestSubscription) send(clientId server.Id, event string) {
-	self.sendMessage(clientRemovedTestChannel(0, clientId), event)
-}
-
-// Subscriptions offered to the subscriber, one per subscribe.
-type clientRemovedTestSubscriptions chan *clientRemovedTestSubscription
-
-// Offers the next subscription and waits for the subscriber to take it.
-func (self clientRemovedTestSubscriptions) offer(t testing.TB) *clientRemovedTestSubscription {
-	t.Helper()
-	subscription := newClientRemovedTestSubscription()
-	select {
-	case self <- subscription:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the subscriber did not subscribe")
-	}
-	return subscription
-}
-
-// Settings whose subscriptions the test offers and whose flag reads it
-// answers.
-func clientRemovedTestSettings(
-	subscriptions clientRemovedTestSubscriptions,
-	isClientRemoved func(context.Context, server.Id) bool,
-) *ClientRemovedSettings {
-	settings := DefaultClientRemovedSettings()
-	// the key events alone; proxy_client_removed_notice_test.go has the notices
-	settings.Notices = nil
-	settings.ResubscribeTimeout = time.Millisecond
-	settings.CheckConcurrency = 2
-	settings.subscribe = func(ctx context.Context, topologyRefresh time.Duration) (<-chan server.RedisMessage, <-chan struct{}, func(), error) {
-		select {
-		case subscription := <-subscriptions:
-			return subscription.messages, subscription.done, subscription.unsub, nil
-		case <-ctx.Done():
-			return nil, nil, nil, ctx.Err()
-		}
-	}
-	settings.isClientRemoved = isClientRemoved
-	return settings
-}
-
-// Flag reads that a test answers, recording each read.
+// Flag reads that a test answers.
 type clientRemovedTestFlags struct {
-	stateLock   sync.Mutex
-	removed     map[server.Id]bool
-	reads       map[server.Id]int
-	inFlight    int
-	maxInFlight int
-	readTime    time.Duration
+	stateLock sync.Mutex
+	removed   map[server.Id]bool
 }
 
 func newClientRemovedTestFlags() *clientRemovedTestFlags {
 	return &clientRemovedTestFlags{
 		removed: map[server.Id]bool{},
-		reads:   map[server.Id]int{},
 	}
 }
 
@@ -346,31 +247,10 @@ func (self *clientRemovedTestFlags) setRemoved(clientId server.Id) {
 	self.removed[clientId] = true
 }
 
-func (self *clientRemovedTestFlags) isClientRemoved(ctx context.Context, clientId server.Id) bool {
-	readTime := func() time.Duration {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.inFlight += 1
-		self.maxInFlight = max(self.maxInFlight, self.inFlight)
-		return self.readTime
-	}()
-	if 0 < readTime {
-		select {
-		case <-ctx.Done():
-		case <-time.After(readTime):
-		}
-	}
+func (self *clientRemovedTestFlags) isClientRemoved(_ context.Context, clientId server.Id) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.inFlight -= 1
-	self.reads[clientId] += 1
 	return self.removed[clientId]
-}
-
-func (self *clientRemovedTestFlags) readCounts() (map[server.Id]int, int) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return maps.Clone(self.reads), self.maxInFlight
 }
 
 // The client index follows every install and uninstall: an open adds the
@@ -418,113 +298,15 @@ func TestProxyDeviceManagerClientIndexFollowsDevices(t *testing.T) {
 	fixture.requireIndex(clientDeviceIndex{})
 }
 
-// A SET of a client's removed flag closes exactly that client's devices. The
-// flag's other events (the SET's own ttl, its expiry, a delete) and other
-// keys' events are not removals.
-func TestClientRemovedEventClosesOnlyThatClientsDevices(t *testing.T) {
-	subscriptions := make(clientRemovedTestSubscriptions)
-	flags := newClientRemovedTestFlags()
-	fixture := newClientRemovedTestFixture(t, t.Context(), clientRemovedTestSettings(subscriptions, flags.isClientRemoved))
-	defer fixture.close()
-	clientA, clientB, clientC := server.NewId(), server.NewId(), server.NewId()
-	proxyC1 := server.NewId()
-	a1 := fixture.open(server.NewId(), clientA)
-	a2 := fixture.open(server.NewId(), clientA)
-	b1 := fixture.open(server.NewId(), clientB)
-	c1 := fixture.open(proxyC1, clientC)
-
-	subscription := subscriptions.offer(t)
-	for _, event := range []string{"expire", "expired", "del", "append"} {
-		subscription.send(clientA, event)
-	}
-	subscription.sendMessage(strings.Replace(clientRemovedTestChannel(0, clientA), "c_removed", "c_close", 1), "set")
-	subscription.sendMessage("__keyspace@0__:{not-an-id}c_removed", "set")
-	// the subscriber dispatches in order, so once b1 is canceled every event
-	// before its removal has been dispatched
-	subscription.send(clientB, "set")
-	fixture.waitClosed(b1)
-	fixture.requireLive(a1, a2, c1)
-
-	subscription.send(clientA, "set")
-	fixture.waitClosed(a1, a2)
-	fixture.requireLive(c1)
-	fixture.requireIndex(clientDeviceIndex{
-		clientC: {proxyC1: c1},
-	})
-}
-
-// Events published while unsubscribed are gone. Each (re)subscribe reads the
-// removed flag of every installed device's client, once per client and a
-// bounded number at a time, and closes the devices of the removed ones.
-func TestClientRemovedResubscribeChecksInstalledClients(t *testing.T) {
-	subscriptions := make(clientRemovedTestSubscriptions)
-	flags := newClientRemovedTestFlags()
-	settings := clientRemovedTestSettings(subscriptions, flags.isClientRemoved)
-	fixture := newClientRemovedTestFixture(t, t.Context(), settings)
-	defer fixture.close()
-	clientIds := []server.Id{server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()}
-	removedClientId := clientIds[0]
-	removedDevices := []*ProxyDevice{
-		fixture.install(server.NewId(), removedClientId),
-		fixture.install(server.NewId(), removedClientId),
-	}
-	liveDevices := []*ProxyDevice{}
-	for _, clientId := range clientIds[1:] {
-		liveDevices = append(liveDevices, fixture.install(server.NewId(), clientId))
-	}
-
-	first := subscriptions.offer(t)
-	first.end()
-	select {
-	case <-first.unsubscribed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the subscriber did not unsubscribe an ended subscription")
-	}
-	// set while unsubscribed: no event reaches the subscriber
-	flags.setRemoved(removedClientId)
-	fixture.requireLive(removedDevices...)
-
-	func() {
-		flags.stateLock.Lock()
-		defer flags.stateLock.Unlock()
-		// long enough for every read to overlap if nothing bounded them
-		flags.readTime = 20 * time.Millisecond
-		clear(flags.reads)
-		flags.maxInFlight = 0
-	}()
-	subscriptions.offer(t)
-	fixture.waitCanceled(removedDevices...)
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		reads, _ := flags.readCounts()
-		if len(reads) == len(clientIds) {
-			break
-		}
-		if deadline.Before(time.Now()) {
-			t.Fatalf("the check read %d of %d clients", len(reads), len(clientIds))
-		}
-		time.Sleep(time.Millisecond)
-	}
-	reads, maxInFlight := flags.readCounts()
-	for _, clientId := range clientIds {
-		if reads[clientId] != 1 {
-			t.Fatalf("the check read client %s %d times, want once", clientId, reads[clientId])
-		}
-	}
-	if settings.CheckConcurrency < maxInFlight {
-		t.Fatalf("the check had %d reads in flight, more than its bound of %d", maxInFlight, settings.CheckConcurrency)
-	}
-	fixture.requireLive(liveDevices...)
-}
-
 // A dial whose session was minted before the removal committed can install
-// its device after the removal's event found nothing to close. An installed
+// its device after the removal's notice found nothing to close. An installed
 // device reads its client's removed flag, so it closes too.
 func TestClientRemovedDeviceInstalledAfterRemovalCloses(t *testing.T) {
-	// never offered: there are no events and no (re)subscribe checks
-	subscriptions := make(clientRemovedTestSubscriptions)
+	// refused: there are no notices and no checks of theirs
+	broker := redisshardtest.NewBroker()
+	broker.SetFailOpen(true)
 	flags := newClientRemovedTestFlags()
-	fixture := newClientRemovedTestFixture(t, t.Context(), clientRemovedTestSettings(subscriptions, flags.isClientRemoved))
+	fixture := newClientRemovedTestFixture(t, t.Context(), clientRemovedTestSettings(broker, flags))
 	defer fixture.close()
 	removedClientId, liveClientId := server.NewId(), server.NewId()
 	liveProxyId := server.NewId()
@@ -539,52 +321,48 @@ func TestClientRemovedDeviceInstalledAfterRemovalCloses(t *testing.T) {
 	})
 }
 
-// A failed subscribe backs off and subscribes again; the subscriber stops
-// only with its manager.
-func TestClientRemovedSubscribeErrorRetries(t *testing.T) {
-	subscriptions := make(clientRemovedTestSubscriptions)
-	flags := newClientRemovedTestFlags()
-	settings := clientRemovedTestSettings(subscriptions, flags.isClientRemoved)
-	subscribe := settings.subscribe
-	var subscribeCount atomic.Int32
-	settings.subscribe = func(ctx context.Context, topologyRefresh time.Duration) (<-chan server.RedisMessage, <-chan struct{}, func(), error) {
-		if subscribeCount.Add(1) <= 2 {
-			return nil, nil, nil, errors.New("synthetic subscribe failure")
+// Removes the client until its devices close. A new subscription may not be
+// live when the first SET lands, and each SET is a new event.
+func (self *clientRemovedTestFixture) removeUntilClosed(ctx context.Context, clientId server.Id, pds ...*ProxyDevice) {
+	self.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		model.SetClientsRemoved(ctx, []server.Id{clientId})
+		retry := time.After(200 * time.Millisecond)
+		closed := true
+		for _, pd := range pds {
+			select {
+			case <-self.closedNotify(pd):
+			case <-retry:
+				closed = false
+			}
+			if !closed {
+				break
+			}
 		}
-		return subscribe(ctx, topologyRefresh)
-	}
-	fixture := newClientRemovedTestFixture(t, t.Context(), settings)
-	defer fixture.close()
-	clientId := server.NewId()
-	pd := fixture.open(server.NewId(), clientId)
-
-	subscriptions.offer(t).send(clientId, "set")
-	fixture.waitClosed(pd)
-}
-
-// A raise while subscribing (here a redis.yml without its db) returns as an
-// error, so that the subscriber backs off and retries instead of ending for
-// the life of the process.
-func TestClientRemovedSubscribeRaiseIsAnError(t *testing.T) {
-	popRedis := server.Vault.PushSimpleResource("redis.yml", []byte("cluster: false\n"))
-	defer popRedis()
-	messages, done, unsub, err := subscribeClientRemovedKeyEvents(t.Context(), time.Minute)
-	if err == nil || messages != nil || done != nil || unsub != nil {
-		t.Fatalf("a raised subscribe returned err=%v", err)
+		if closed {
+			return
+		}
+		if deadline.Before(time.Now()) {
+			self.t.Fatalf("the removal of client %s did not close its devices", clientId)
+		}
 	}
 }
 
-// Removal events, (re)subscribe checks, install checks, opens, replacements
-// and idle closes run at once. Under -race this pins their synchronization.
-// After the churn the index again equals the installed devices, and the
-// manager's close empties it.
-func TestClientRemovedConcurrentEventsAndClosesRace(t *testing.T) {
-	subscriptions := make(clientRemovedTestSubscriptions)
+// Removal notices, lost channels and the checks that follow, install checks,
+// opens, replacements and idle closes run at once. Under -race this pins their
+// synchronization. After the churn the index again equals the installed
+// devices, and the manager's close empties it.
+func TestClientRemovedConcurrentNoticesAndClosesRace(t *testing.T) {
+	broker := redisshardtest.NewBroker()
 	flags := newClientRemovedTestFlags()
-	settings := clientRemovedTestSettings(subscriptions, flags.isClientRemoved)
-	settings.CheckConcurrency = 4
+	settings := clientRemovedTestSettings(broker, flags)
+	settings.Notices.Subscription.MinReconnectTimeout = time.Millisecond
+	settings.Notices.Subscription.MaxReconnectTimeout = time.Millisecond
 	fixture := newClientRemovedTestFixture(t, t.Context(), settings)
 	defer fixture.close()
+	waitClientRemovedTestSubscribed(t, broker)
+	channels := clientRemovedTestChannels(broker)
 
 	const clientCount = 8
 	const proxyCount = 32
@@ -645,22 +423,18 @@ func TestClientRemovedConcurrentEventsAndClosesRace(t *testing.T) {
 			}
 		}
 	}()
-	subscription := subscriptions.offer(t)
 	for i := range iterationCount {
 		clientId := clientIds[rand.IntN(clientCount)]
 		switch i % 32 {
 		case 31:
-			subscription.end()
-			subscription = subscriptions.offer(t)
+			broker.Migrate(channels...)
 		case 1, 2, 3:
-			subscription.send(clientId, "expire")
+			broker.Publish(clientRemovedTestChannelOf(channels, clientId), "not-an-id")
 		default:
-			subscription.send(clientId, "set")
+			broker.Publish(clientRemovedTestChannelOf(channels, clientId), clientId.String())
 		}
 	}
 	workers.Wait()
-	// ends the last check
-	subscription.end()
 
 	// every canceled device is uninstalled by its worker. A device whose
 	// lifecycle ended stays installed until an open replaces it.
@@ -690,260 +464,79 @@ func TestClientRemovedConcurrentEventsAndClosesRace(t *testing.T) {
 	fixture.requireIndex(clientDeviceIndex{})
 }
 
-// Flag reads that find nothing, so that only an event can close a device.
-func clientRemovedTestEventsOnlySettings() *ClientRemovedSettings {
-	settings := DefaultClientRemovedSettings()
-	settings.Notices = nil
-	settings.ResubscribeTimeout = 10 * time.Millisecond
-	settings.isClientRemoved = func(context.Context, server.Id) bool {
-		return false
+// Refused subscriptions are retried until the cluster takes them; they stop only
+// with their manager.
+func TestClientRemovedSubscribeErrorRetries(t *testing.T) {
+	broker := redisshardtest.NewBroker()
+	broker.SetFailOpen(true)
+	flags := newClientRemovedTestFlags()
+	settings := clientRemovedTestSettings(broker, flags)
+	settings.Notices.Subscription.MinReconnectTimeout = time.Millisecond
+	settings.Notices.Subscription.MaxReconnectTimeout = time.Millisecond
+	fixture := newClientRemovedTestFixture(t, t.Context(), settings)
+	defer fixture.close()
+	clientId := server.NewId()
+	pd := fixture.open(server.NewId(), clientId)
+	time.Sleep(20 * time.Millisecond)
+	if count := broker.SubscriptionCount(); count != 0 {
+		t.Fatalf("%d channels subscribed while the cluster refuses them", count)
 	}
-	return settings
+
+	broker.SetFailOpen(false)
+	waitClientRemovedTestSubscribed(t, broker)
+	broker.Publish(clientRemovedTestChannelOf(clientRemovedTestChannels(broker), clientId), clientId.String())
+	fixture.waitClosed(pd)
 }
 
-// Removes the client until its devices close. A new subscription may not be
-// live when the first SET lands, and each SET is a new event.
-func (self *clientRemovedTestFixture) removeUntilClosed(ctx context.Context, clientId server.Id, pds ...*ProxyDevice) {
-	self.t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		model.SetClientsRemoved(ctx, []server.Id{clientId})
-		retry := time.After(200 * time.Millisecond)
-		closed := true
-		for _, pd := range pds {
-			select {
-			case <-self.closedNotify(pd):
-			case <-retry:
-				closed = false
-			}
-			if !closed {
-				break
-			}
-		}
-		if closed {
-			return
-		}
-		if deadline.Before(time.Now()) {
-			self.t.Fatalf("the removal of client %s did not close its devices", clientId)
-		}
-	}
-}
-
-// A removal's SET of the client's flag, seen through the Redis keyspace
-// events of the flag, closes exactly that client's devices.
-func TestClientRemovedKeyEventClosesClientDevices(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		server.Testing_EnableKeyspaceNotifications(ctx)
-
-		fixture := newClientRemovedTestFixture(t, ctx, clientRemovedTestEventsOnlySettings())
-		defer fixture.close()
-		clientA, clientB := server.NewId(), server.NewId()
-		proxyB1 := server.NewId()
-		a1 := fixture.open(server.NewId(), clientA)
-		a2 := fixture.open(server.NewId(), clientA)
-		b1 := fixture.open(proxyB1, clientB)
-
-		fixture.removeUntilClosed(ctx, clientA, a1, a2)
-		fixture.requireLive(b1)
-		fixture.requireIndex(clientDeviceIndex{
-			clientB: {proxyB1: b1},
-		})
-	})
-}
-
-// Records the events of one channel that reach the subscriber, from the Redis
-// subscription.
-type clientRemovedTestRecorder struct {
-	channel string
-
-	stateLock sync.Mutex
-	events    []string
-}
-
-func (self *clientRemovedTestRecorder) subscribe(ctx context.Context, topologyRefresh time.Duration) (<-chan server.RedisMessage, <-chan struct{}, func(), error) {
-	messages, done, unsub, err := subscribeClientRemovedKeyEvents(ctx, topologyRefresh)
+// The proxy reads no key event of a removed flag. Each removal's flag makes
+// three for every process that does, which is what the notices replaced: a
+// subscription to them again would undo the saving. The proxy's sources name
+// no key event subscription, and a manager opens the notices' 16 sockets and
+// no more.
+func TestProxySubscribesOnlyTheRemovalNotices(t *testing.T) {
+	entries, err := os.ReadDir(".")
 	if err != nil {
-		return messages, done, unsub, err
+		t.Fatal(err)
 	}
-	recorded := make(chan server.RedisMessage, 1024)
-	go func() {
-		defer close(recorded)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-done:
-				return
-			case message, ok := <-messages:
-				if !ok {
-					return
-				}
-				if message.Channel == self.channel {
-					self.record(message.Payload)
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-done:
-					return
-				case recorded <- message:
-				}
+	sourceCount := 0
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sourceCount += 1
+		for _, name := range []string{"SubscribeKeyEvents", "PSubscribe", "__keyspace@"} {
+			if strings.Contains(string(source), name) {
+				t.Errorf("%s names %s", entry.Name(), name)
 			}
 		}
-	}()
-	return recorded, done, unsub, nil
-}
+	}
+	if sourceCount == 0 {
+		t.Fatal("read no source of the proxy")
+	}
 
-func (self *clientRemovedTestRecorder) record(event string) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.events = append(self.events, event)
-}
-
-func (self *clientRemovedTestRecorder) recordedEvents() []string {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Clone(self.events)
-}
-
-// Events of a client's removed flag other than a SET (append, expired and del
-// here) do not close the client's devices. The flag's ttl refreshes (expire)
-// never reach the subscriber: the key-event transport discards them before
-// its merge (server.RedisKeyEventSubscriptionSettings.IgnoredKeyspaceEvents).
-func TestClientRemovedKeyEventIgnoresOtherEvents(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		server.Testing_EnableKeyspaceNotifications(ctx)
-
-		probeClientId, targetClientId, controlClientId := server.NewId(), server.NewId(), server.NewId()
-		recorder := &clientRemovedTestRecorder{
-			channel: clientRemovedTestChannel(server.RedisDb(), targetClientId),
-		}
-		settings := clientRemovedTestEventsOnlySettings()
-		settings.subscribe = recorder.subscribe
-		fixture := newClientRemovedTestFixture(t, ctx, settings)
-		defer fixture.close()
-		probe := fixture.open(server.NewId(), probeClientId)
-		target := fixture.open(server.NewId(), targetClientId)
-		control := fixture.open(server.NewId(), controlClientId)
-
-		// the subscription is live once a removal closes the probe
-		fixture.removeUntilClosed(ctx, probeClientId, probe)
-
-		key := clientRemovedTestKey(targetClientId)
-		server.Redis(ctx, func(r server.RedisClient) {
-			server.Raise(r.Append(ctx, key, "1").Err())
-			server.Raise(r.PExpire(ctx, key, time.Minute).Err())
-			server.Raise(r.Del(ctx, key).Err())
-			server.Raise(r.Append(ctx, key, "1").Err())
-			server.Raise(r.PExpire(ctx, key, time.Millisecond).Err())
-		})
-		// a read of an expired key expires it, which publishes `expired`
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			var count int64
-			server.Redis(ctx, func(r server.RedisClient) {
-				var err error
-				count, err = r.Exists(ctx, key).Result()
-				server.Raise(err)
-			})
-			if count == 0 {
-				break
-			}
-			if deadline.Before(time.Now()) {
-				t.Fatal("the flag did not expire")
-			}
-			time.Sleep(time.Millisecond)
-		}
-
-		// one connection's events arrive in order, so once the control's
-		// removal closes it every event before it was dispatched
-		fixture.removeUntilClosed(ctx, controlClientId, control)
-		fixture.requireLive(target)
-		events := recorder.recordedEvents()
-		for _, event := range []string{"append", "del", "expired"} {
-			if !slices.Contains(events, event) {
-				t.Fatalf("the subscriber received %v for the target's flag, without %q", events, event)
-			}
-		}
-		for _, event := range []string{"set", "expire"} {
-			if slices.Contains(events, event) {
-				t.Fatalf("the subscriber received %v for the target's flag, with %q", events, event)
-			}
-		}
-	})
-}
-
-// Events published while unsubscribed are gone. The next subscription reads
-// the removed flag (model.IsClientRemoved) of every installed device's client
-// and closes the devices of the removed ones.
-func TestClientRemovedResubscribeClosesDevicesRemovedWhileUnsubscribed(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		server.Testing_EnableKeyspaceNotifications(ctx)
-
-		// the test ends the first subscription, and holds the second until
-		// the flag is set
-		end := make(chan struct{})
-		resubscribing := make(chan struct{})
-		hold := make(chan struct{})
-		var subscribeCount atomic.Int32
-		settings := DefaultClientRemovedSettings()
-		settings.Notices = nil
-		settings.ResubscribeTimeout = 10 * time.Millisecond
-		settings.subscribe = func(ctx context.Context, topologyRefresh time.Duration) (<-chan server.RedisMessage, <-chan struct{}, func(), error) {
-			switch subscribeCount.Add(1) {
-			case 1:
-				messages, done, unsub, err := subscribeClientRemovedKeyEvents(ctx, topologyRefresh)
-				if err != nil {
-					return messages, done, unsub, err
-				}
-				ended := make(chan struct{})
-				go func() {
-					defer close(ended)
-					select {
-					case <-done:
-					case <-end:
-					case <-ctx.Done():
-					}
-				}()
-				return messages, ended, unsub, nil
-			case 2:
-				close(resubscribing)
-				select {
-				case <-hold:
-				case <-ctx.Done():
-					return nil, nil, nil, ctx.Err()
-				}
-			}
-			return subscribeClientRemovedKeyEvents(ctx, topologyRefresh)
-		}
-		fixture := newClientRemovedTestFixture(t, ctx, settings)
-		defer fixture.close()
-		clientA, clientB := server.NewId(), server.NewId()
-		proxyB1 := server.NewId()
-		a1 := fixture.open(server.NewId(), clientA)
-		b1 := fixture.open(proxyB1, clientB)
-
-		close(end)
-		select {
-		case <-resubscribing:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the subscriber did not resubscribe")
-		}
-		// the first subscription is gone, so its event reaches no one
-		model.SetClientsRemoved(ctx, []server.Id{clientA})
-		fixture.requireLive(a1)
-
-		close(hold)
-		fixture.waitClosed(a1)
-		fixture.requireLive(b1)
-		fixture.requireIndex(clientDeviceIndex{
-			clientB: {proxyB1: b1},
-		})
-	})
+	broker := redisshardtest.NewBroker()
+	fixture := newClientRemovedTestFixture(t, t.Context(), clientRemovedTestSettings(broker, newClientRemovedTestFlags()))
+	defer fixture.close()
+	waitClientRemovedTestSubscribed(t, broker)
+	if count := len(broker.Sockets()); count != 16 {
+		t.Fatalf("the manager opened %d sockets, want the notices' 16", count)
+	}
+	// each removal is one message to the process
+	const removalCount = 200
+	channels := clientRemovedTestChannels(broker)
+	for range removalCount {
+		clientId := server.NewId()
+		broker.Publish(clientRemovedTestChannelOf(channels, clientId), clientId.String())
+	}
+	messageCount := 0
+	for _, socket := range broker.Sockets() {
+		messageCount += socket.DeliveryCount()
+	}
+	if messageCount != removalCount {
+		t.Fatalf("%d messages for %d removals, want one each", messageCount, removalCount)
+	}
 }

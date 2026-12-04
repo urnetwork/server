@@ -195,10 +195,10 @@ func (self *Exchange) registerConnectionAuthorizationClose(connectionId server.I
 	self.connectionAuthorizationCloses[connectionId] = closeAuthorization
 }
 
-// Hears of a client's removal (CLIENTCLOSE.md section 4): from its notice, from
-// its removed flag's key event, or from a check of the flag. The reports of one
-// removal can come together and in any order, and each transport closes once.
-// It must not block, so the closes run off it.
+// Hears of a client's removal (CLIENTCLOSE.md section 4): from its notice, or
+// from a check of its removed flag. The reports of one removal can come together
+// and in any order, and each transport closes once. It must not block, so the
+// closes run off it.
 func (self *Exchange) handleClientRemoved(clientId server.Id) model.ClientRemovedOutcome {
 	closes, held := self.takeRemovedClientCloses(clientId)
 	if 0 < len(closes) {

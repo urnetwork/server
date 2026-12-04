@@ -1092,8 +1092,7 @@ func newExchange(
 		// one shared key-event subscriber per exchange (PEERSSTREAMS2.md §5.1):
 		// residents register their listeners with it in `Resident.Run`
 		exchange.keyEventSubscriber = newKeyEventSubscriber(cancelCtx, &settings.KeyEventDelivery, settings.EnableStuckProviderRecycle)
-		exchange.keyEventSubscriber.SetClientRemoved(exchange.handleClientRemoved)
-		// every client's removal notices, beside the removed flag's key events
+		// every client's removal notices
 		exchange.clientRemovedNotices = model.NewClientRemovedNotices(
 			cancelCtx,
 			&settings.ClientRemovedNotices,

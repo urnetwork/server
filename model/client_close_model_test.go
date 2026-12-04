@@ -14,31 +14,22 @@ func TestClientCloseKeyEvents(t *testing.T) {
 	clientId := server.NewId()
 
 	removedChannel := "__keyspace@0__:" + clientRemovedKey(clientId)
-	if parsed, ok := ParseClientRemovedKeyEvent(removedChannel); !ok || parsed != clientId {
-		t.Fatalf("removed channel parsed to %s %t", parsed, ok)
-	}
 	closeChannel := "__keyspace@0__:" + clientCloseKey(clientId)
 	if parsed, ok := ParseClientCloseKeyEvent(closeChannel); !ok || parsed != clientId {
 		t.Fatalf("close channel parsed to %s %t", parsed, ok)
 	}
 
-	// each parser accepts only its own suffix
-	if _, ok := ParseClientRemovedKeyEvent(closeChannel); ok {
-		t.Fatal("removed parser accepted a close channel")
-	}
+	// the parser accepts only its own suffix
 	if _, ok := ParseClientCloseKeyEvent(removedChannel); ok {
 		t.Fatal("close parser accepted a removed channel")
 	}
 	if _, ok := ParseClientCloseKeyEvent("__keyspace@0__:" + clientStreamHopsKey(clientId)); ok {
 		t.Fatal("close parser accepted a stream hops channel")
 	}
-	if _, ok := ParseClientRemovedKeyEvent("__keyspace@0__:{not-an-id}c_removed"); ok {
-		t.Fatal("removed parser accepted a malformed id")
+	if _, ok := ParseClientCloseKeyEvent("__keyspace@0__:{not-an-id}c_close"); ok {
+		t.Fatal("close parser accepted a malformed id")
 	}
 
-	if ClientRemovedKeyEventPattern(3) != "__keyspace@3__:{*}c_removed" {
-		t.Fatalf("removed pattern %s", ClientRemovedKeyEventPattern(3))
-	}
 	if ClientCloseKeyEventPattern(3) != "__keyspace@3__:{*}c_close" {
 		t.Fatalf("close pattern %s", ClientCloseKeyEventPattern(3))
 	}
