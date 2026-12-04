@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // A kept contract and the first rule that keeps it.
@@ -32,6 +34,9 @@ type contractLegacyExportKeepRule struct {
 	args []any
 	// what it keeps is let go by the clock alone, hours or days later
 	lapses bool
+	// read gap by gap by selectMissingPayments, not by sql alone: sql is one
+	// batch's statement
+	missingPayments bool
 }
 
 func contractLegacyExportLeafSql(table string) string {
@@ -78,33 +83,41 @@ func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule
 				WHERE settled = false`),
 		},
 		{
-			// a sweep of a payment the reaper waits for: the distinct payments of
-			// the legacy's sweeps, one index probe each, then the held ones'
-			// sweeps. The conditions are contractHorizonHoldSql's
+			// a sweep of a payment the reaper waits for: the payments that hold
+			// a contract, read from the payment table (621k rows on Main), and
+			// then the legacy sweeps of only those, one index probe each. The
+			// conditions are contractHorizonHoldSql's. It never reads the sweeps
+			// of a payment that holds nothing: a walk of the sweep index's
+			// distinct payments read the index entries of every sweep the reaper
+			// had deleted and no vacuum had removed (Main, 2026-12-04: the
+			// sweeps of two completed payments, tens of millions), and ran past
+			// its statement bound.
 			name: "payment",
 			sql: names.Replace(`
-				WITH RECURSIVE paid (payment_id) AS (
-					(SELECT sweep.payment_id FROM {sweep} AS sweep WHERE sweep.payment_id IS NOT NULL ORDER BY sweep.payment_id LIMIT 1)
-					UNION ALL
-					SELECT (SELECT sweep.payment_id FROM {sweep} AS sweep WHERE paid.payment_id < sweep.payment_id ORDER BY sweep.payment_id LIMIT 1)
-					FROM paid
-					WHERE paid.payment_id IS NOT NULL
-				), held AS MATERIALIZED (
-					SELECT paid.payment_id, CASE
-						WHEN account_payment.payment_id IS NOT NULL AND ({hold}) IS TRUE THEN 'payment_hold'
+				WITH held AS MATERIALIZED (
+					SELECT account_payment.payment_id, CASE
+						WHEN ({hold}) IS TRUE THEN 'payment_hold'
 						WHEN ({settled}) IS NOT TRUE THEN 'payment_incomplete'
 						WHEN account_payment.completed IS TRUE AND (account_payment.complete_time IS NULL OR $1 <= account_payment.complete_time) THEN 'payment_recent'
 						WHEN account_payment.completed IS TRUE AND account_payment.attribution_review_required IS TRUE THEN 'payment_review'
 					END AS reason
-					FROM paid
-					LEFT JOIN account_payment ON account_payment.payment_id = paid.payment_id
-					WHERE paid.payment_id IS NOT NULL
+					FROM account_payment
 				)
 				SELECT DISTINCT sweep.contract_id, held.reason
 				FROM held
 				JOIN {sweep} AS sweep ON sweep.payment_id = held.payment_id
 				WHERE held.reason IS NOT NULL`),
 			args: []any{policy.PaymentDischargeTime.UTC()},
+		},
+		{
+			// a sweep whose payment has no row, which the reaper keeps as
+			// payment_incomplete: a sweep whose payment id falls in a gap between
+			// two payments' ids. One index probe a gap, which stops at the next
+			// payment's first entry without reading it (selectMissingPayments)
+			name:            "payment_missing",
+			sql:             names.Replace(contractLegacyExportMissingPaymentSql),
+			args:            []any{"{<payment ids>}", "{<the next payment ids>}"},
+			missingPayments: true,
 		},
 		{
 			// an unpaid sweep in an operator block whose points can still be
@@ -186,6 +199,14 @@ func (self *contractLegacyExportPlan) selectKeep(ctx context.Context, lapsing bo
 		return nil
 	}
 	for _, rule := range self.keepRules() {
+		if rule.missingPayments {
+			if err = self.selectMissingPayments(ctx, func(kept []contractLegacyExportKeptContract) error {
+				return add(rule.name, kept)
+			}); err != nil {
+				return nil, fmt.Errorf("the rule %s: %w", rule.name, err)
+			}
+			continue
+		}
 		var kept []contractLegacyExportKeptContract
 		if err = settings.tx(ctx, func(tx PgTx) {
 			setContractLegacyExportKeepPlan(ctx, tx)
@@ -228,6 +249,108 @@ func (self *contractLegacyExportPlan) selectKeep(ctx context.Context, lapsing bo
 
 // Ends a count past the bound.
 var errContractLegacyExportCounted = errors.New("counted past the bound")
+
+// Payments a statement of the missing payment rule reads the gaps of.
+var contractLegacyExportPaymentGapBatch = 10_000
+
+// The legacy sweeps whose payment id is in a gap (lower, upper) between two
+// payments' ids: their payment has no row. $1 the gaps' lower ids, $2 their
+// upper ids.
+const contractLegacyExportMissingPaymentSql = `
+	SELECT DISTINCT sweep.contract_id, 'payment_incomplete' AS reason
+	FROM unnest($1::uuid[], $2::uuid[]) AS gap (lower_id, upper_id)
+	JOIN {sweep} AS sweep ON gap.lower_id < sweep.payment_id AND sweep.payment_id < gap.upper_id`
+
+// The contracts whose sweep names a payment with no row, by the gaps between
+// the payments' ids, a batch of payments a statement, each its own bounded
+// transaction. A gap's probe of the sweep index stops at the next payment's
+// first entry, so no entry of an existing payment's sweeps, live or deleted, is
+// read.
+func (self *contractLegacyExportPlan) selectMissingPayments(ctx context.Context, take func([]contractLegacyExportKeptContract) error) (err error) {
+	settings := self.settings
+	defer func() {
+		if r := recover(); r != nil {
+			if recovered, ok := r.(error); ok && err == nil {
+				err = recovered
+				return
+			}
+			panic(r)
+		}
+	}()
+	self.missingPaymentsIn(ctx, func(sql string, args ...any) []contractLegacyExportKeptContract {
+		var kept []contractLegacyExportKeptContract
+		Raise(settings.tx(ctx, func(tx PgTx) {
+			setContractLegacyExportKeepPlan(ctx, tx)
+			kept = queryContractLegacyExportKept(ctx, tx, fmt.Sprintf("SELECT kept.contract_id, kept.reason FROM (%s) AS kept LIMIT %d", sql, settings.MaxKeepContracts+1), args...)
+		}))
+		Raise(take(kept))
+		return kept
+	}, func(previous *Id) (ids []Id) {
+		Raise(settings.tx(ctx, func(tx PgTx) {
+			ids = queryContractLegacyExportPaymentIds(ctx, tx, previous)
+		}))
+		return
+	})
+	return nil
+}
+
+// The gaps' statements of the missing payment rule, through query, with the
+// payments' ids in batches from paymentIds.
+func (self *contractLegacyExportPlan) missingPaymentsIn(ctx context.Context, query func(sql string, args ...any) []contractLegacyExportKeptContract, paymentIds func(previous *Id) []Id) {
+	sweep := contractLegacyExportLeafSql("transfer_escrow_sweep")
+	gapSql := strings.ReplaceAll(contractLegacyExportMissingPaymentSql, "{sweep}", sweep)
+	var previous *Id
+	for {
+		ids := paymentIds(previous)
+		if len(ids) == 0 {
+			break
+		}
+		lowers, uppers := []Id{}, []Id{}
+		if previous == nil {
+			// below the first payment
+			query(fmt.Sprintf(`SELECT DISTINCT sweep.contract_id, 'payment_incomplete' AS reason FROM %s AS sweep WHERE sweep.payment_id < $1`, sweep), ids[0])
+		} else {
+			lowers, uppers = append(lowers, *previous), append(uppers, ids[0])
+		}
+		for i := 1; i < len(ids); i += 1 {
+			lowers, uppers = append(lowers, ids[i-1]), append(uppers, ids[i])
+		}
+		if 0 < len(lowers) {
+			query(gapSql, lowers, uppers)
+		}
+		last := ids[len(ids)-1]
+		previous = &last
+		if len(ids) < contractLegacyExportPaymentGapBatch {
+			break
+		}
+	}
+	if previous == nil {
+		// no payment at all: every paid sweep names a missing one
+		query(fmt.Sprintf(`SELECT DISTINCT sweep.contract_id, 'payment_incomplete' AS reason FROM %s AS sweep WHERE sweep.payment_id IS NOT NULL`, sweep))
+		return
+	}
+	// above the last payment
+	query(fmt.Sprintf(`SELECT DISTINCT sweep.contract_id, 'payment_incomplete' AS reason FROM %s AS sweep WHERE $1 < sweep.payment_id`, sweep), *previous)
+}
+
+// A batch of the payments' ids after previous, in id order: the primary key.
+func queryContractLegacyExportPaymentIds(ctx context.Context, conn PgQuerier, previous *Id) (ids []Id) {
+	var result pgx.Rows
+	var err error
+	if previous == nil {
+		result, err = conn.Query(ctx, `SELECT payment_id FROM account_payment ORDER BY payment_id LIMIT $1`, contractLegacyExportPaymentGapBatch)
+	} else {
+		result, err = conn.Query(ctx, `SELECT payment_id FROM account_payment WHERE $1 < payment_id ORDER BY payment_id LIMIT $2`, *previous, contractLegacyExportPaymentGapBatch)
+	}
+	WithPgResult(result, err, func() {
+		for result.Next() {
+			var id Id
+			Raise(result.Scan(&id))
+			ids = append(ids, id)
+		}
+	})
+	return
+}
 
 func queryContractLegacyExportKept(ctx context.Context, conn PgQuerier, sql string, args ...any) (kept []contractLegacyExportKeptContract) {
 	result, err := conn.Query(ctx, sql, args...)
@@ -673,6 +796,29 @@ func (self *contractLegacyExportPlan) keepSql() (statements []string) {
 // what the swap refuses on. The same rules, under the caller's locks.
 func (self *contractLegacyExportPlan) missingKeep(ctx context.Context, tx PgTx) (missing []string) {
 	for _, rule := range self.keepRules() {
+		if rule.missingPayments {
+			// in this transaction, a statement a batch of payments
+			var first *contractLegacyExportKeptContract
+			self.missingPaymentsIn(ctx, func(sql string, args ...any) []contractLegacyExportKeptContract {
+				if first != nil {
+					return nil
+				}
+				kept := queryContractLegacyExportKept(ctx, tx, fmt.Sprintf(
+					`SELECT kept.contract_id, kept.reason FROM (%s) AS kept WHERE NOT EXISTS (SELECT 1 FROM contract_legacy_export.keep_contract AS known WHERE known.contract_id = kept.contract_id) LIMIT 1`,
+					sql,
+				), args...)
+				if 0 < len(kept) {
+					first = &kept[0]
+				}
+				return kept
+			}, func(previous *Id) []Id {
+				return queryContractLegacyExportPaymentIds(ctx, tx, previous)
+			})
+			if first != nil {
+				missing = append(missing, fmt.Sprintf("%s is to be kept (%s) and is not in the keep set", first.contractId, first.reason))
+			}
+			continue
+		}
 		kept := queryContractLegacyExportKept(ctx, tx, fmt.Sprintf(
 			`SELECT kept.contract_id, kept.reason FROM (%s) AS kept WHERE NOT EXISTS (SELECT 1 FROM contract_legacy_export.keep_contract AS known WHERE known.contract_id = kept.contract_id) LIMIT 1`,
 			rule.sql,

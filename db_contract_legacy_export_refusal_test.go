@@ -501,6 +501,82 @@ func TestContractLegacyExportPaymentHoldKeeps(t *testing.T) {
 	})
 }
 
+// The payment rule reads the payments first and then only the sweeps of those
+// that hold a contract. The index entries of sweeps the reaper deleted, which
+// no vacuum has removed, are never read. On Main on 2026-12-04 the rescan had
+// deleted the sweeps of two completed payments, tens of millions, and the walk
+// of the sweep index's distinct payments read every one of their entries and
+// ran past its 60 s bound. Here an open snapshot keeps the deleted sweeps'
+// entries, so the old walk read each of them; the rule reads none.
+func TestContractLegacyExportPaymentRuleSkipsDeletedSweeps(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		self.populate()
+		const deleted = 2000
+		ids := self.fill(self.fromWeek.Add(2*time.Hour), self.cutover.Add(-2*time.Hour), deleted, "settled")
+		paymentId := NewId()
+		self.exec(`INSERT INTO account_payment (payment_id, payment_plan_id, wallet_id, network_id, payout_byte_count, payout_nano_cents, subsidy_payout_nano_cents, min_sweep_time, completed, complete_time, canceled) VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 0, 0, 0, now() AT TIME ZONE 'UTC', true, now() AT TIME ZONE 'UTC' - interval '60 days', false)`, paymentId)
+		self.exec(`UPDATE transfer_escrow_sweep SET payment_id = $2 WHERE contract_id = ANY($1::uuid[])`, ids, paymentId)
+		swept := testLegacyExportQuery[int64](self, `SELECT count(*) FROM transfer_escrow_sweep WHERE payment_id = $1`, paymentId)
+		if swept < deleted/4 {
+			t.Fatalf("only %d sweeps for %d contracts", swept, deleted)
+		}
+		// a snapshot from before the deletes keeps their index entries
+		holding := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- partitionRegistryRun(func() {
+				MaintenanceTx(self.ctx, func(tx PgTx) {
+					var one int64
+					Raise(tx.QueryRow(self.ctx, `SELECT count(*) FROM transfer_escrow_sweep WHERE payment_id = $1`, paymentId).Scan(&one))
+					close(holding)
+					<-release
+				}, pgx.RepeatableRead, OptNoRetry())
+			})
+		}()
+		<-holding
+		self.exec(`DELETE FROM transfer_escrow_sweep WHERE payment_id = $1`, paymentId)
+		inputs, err := ReadContractLegacyExportInputs(self.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := newContractLegacyExportPlan("test", self.settings, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rule *contractLegacyExportKeepRule
+		for _, candidate := range plan.keepRules() {
+			if candidate.name == "payment" {
+				rule = &candidate
+			}
+		}
+		if rule == nil {
+			t.Fatal("no payment rule")
+		}
+		var fetched int64
+		Tx(self.ctx, func(tx PgTx) {
+			setContractLegacyExportKeepPlan(self.ctx, tx)
+			var before, after int64
+			// index entries the scans of the sweeps' indexes returned, deleted or not
+			const read = `SELECT coalesce(sum(pg_stat_get_xact_tuples_returned(indexrelid)), 0)::bigint FROM pg_index WHERE indrelid = 'public.transfer_escrow_sweep_legacy'::regclass`
+			Raise(tx.QueryRow(self.ctx, read).Scan(&before))
+			queryContractLegacyExportKept(self.ctx, tx, rule.sql, rule.args...)
+			Raise(tx.QueryRow(self.ctx, read).Scan(&after))
+			fetched = after - before
+		}, TxReadCommitted, OptNoRetry())
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if swept/4 <= fetched {
+			t.Fatalf("the payment rule read %d index entries of the sweeps for %d deleted sweeps of a payment that holds nothing", fetched, swept)
+		}
+		// and the selection still keeps what it kept
+		self.must("prepare", "capture", "keep", "check")
+	})
+}
+
 // Without an SN floor nothing starts: no epoch at all, an epoch whose window
 // cannot be placed, a v2 epoch st_epoch does not hold. Without the SN25 owner's
 // amended epoch every epoch not recorded counts as amended, so every contract
