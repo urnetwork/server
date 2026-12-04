@@ -51,8 +51,8 @@ import (
 // Spent bytes are attributed to draws only when a batch is planned (lease_batch.go), lowest rank first and
 // within a rank the oldest draw, a rank being the balance's place in draw order (credit line last, then end
 // time, then id), so what a lease spends lands on its balances in draw order and its unspent rest returns
-// in reverse (E-a, E-b). The invariant the entry keeps: its draws' amounts sum to available, plus the bytes
-// spent and not yet planned, plus the bytes planned and not yet carved.
+// in reverse (E-a, E-b). A live entry's draws hold available bytes, backed write reservations, spent
+// bytes not yet carved, and any dead bytes held until settlement.
 //
 // The operations that name one token (reserve, extend, carve, settle, release) are sent one at a time, each
 // only when the one before was answered: every Redis call on a key's tokens holds that key's
@@ -311,12 +311,17 @@ type quotaLeaseEntry struct {
 	draws     []*quotaLeaseDraw
 	drawCount int
 	// bytes of spent attributed to a batch's plan, or given up
-	carved      int64
-	handleCount int
-	closed      bool
-	closeTime   time.Time
-	settled     bool
-	forgotten   bool
+	carved int64
+	// Bytes reserved for writes that have not finished, including any whose Redis draw was lost.
+	writeReservedByteCount int64
+	writeBackedByteCount   int64
+	// Unused backing remains in the draws until a closed entry settles.
+	closingUnusedByteCount int64
+	handleCount            int
+	closed                 bool
+	closeTime              time.Time
+	settled                bool
+	forgotten              bool
 	// the last draw's size and the rate measured over the last tick
 	lastDrawByteCount int64
 	rateSampleTime    time.Time
@@ -359,26 +364,83 @@ func (self *quotaLeaseHandle) Spend(byteCount int64) bool {
 		return false
 	}
 	entry := self.entry
+	remaining, taken := entry.takeAvailable(byteCount, true)
+	if !taken {
+		return false
+	}
+	entry.spent.Add(byteCount)
+	if remaining <= entry.renewMark.Load() {
+		entry.wakeLoop()
+	}
+	return true
+}
+
+// Takes local capacity without a store call. A caller may defer declaring exhaustion while writes are pending.
+func (self *quotaLeaseEntry) takeAvailable(byteCount int64, markExhausted bool) (int64, bool) {
 	for {
-		available := entry.available.Load()
+		available := self.available.Load()
 		if available < byteCount {
-			if !entry.exhausted.Swap(true) {
-				select {
-				case entry.wake <- struct{}{}:
-				default:
-				}
+			if markExhausted && !self.exhausted.Swap(true) {
+				self.wakeLoop()
 			}
-			return false
+			return 0, false
 		}
-		if entry.available.CompareAndSwap(available, available-byteCount) {
-			entry.spent.Add(byteCount)
-			if available-byteCount <= entry.renewMark.Load() {
-				select {
-				case entry.wake <- struct{}{}:
-				default:
-				}
-			}
-			return true
+		if self.available.CompareAndSwap(available, available-byteCount) {
+			return available - byteCount, true
+		}
+	}
+}
+
+// Wakes the entry's worker without making the caller wait for it.
+func (self *quotaLeaseEntry) wakeLoop() {
+	select {
+	case self.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Admits a TLS write from local lease capacity. It must be completed once, including when the write is interrupted.
+func (self *quotaLeaseHandle) ReserveWrite(byteCount int64) bool {
+	entry := self.entry
+	entry.stateLock.Lock()
+	defer entry.stateLock.Unlock()
+	if byteCount <= 0 || self.closed.Load() || entry.closed {
+		return false
+	}
+	remaining, taken := entry.takeAvailable(byteCount, entry.writeBackedByteCount == 0)
+	if !taken {
+		return false
+	}
+	entry.writeReservedByteCount += byteCount
+	entry.writeBackedByteCount += byteCount
+	if remaining <= entry.renewMark.Load() {
+		entry.wakeLoop()
+	}
+	return true
+}
+
+// Records the backed bytes the write carried. Available capacity regains any unused backed bytes.
+// A closed handle can complete its outstanding writes so the entry can settle them before it is retired.
+func (self *quotaLeaseHandle) CompleteWrite(reservedByteCount int64, carriedByteCount int64) {
+	entry := self.entry
+	entry.stateLock.Lock()
+	defer entry.stateLock.Unlock()
+	if carriedByteCount < 0 || reservedByteCount < carriedByteCount || entry.writeReservedByteCount < reservedByteCount {
+		panic("invalid quota write completion")
+	}
+	// A dropped draw takes the backing, never a reason to restore bytes from that draw to available.
+	backedCarriedByteCount := min(carriedByteCount, entry.writeBackedByteCount)
+	entry.spent.Add(backedCarriedByteCount)
+	entry.writeBackedByteCount -= backedCarriedByteCount
+	entry.writeReservedByteCount -= reservedByteCount
+	unusedByteCount := max(0, entry.writeBackedByteCount-entry.writeReservedByteCount)
+	entry.writeBackedByteCount -= unusedByteCount
+	if !entry.closed {
+		entry.available.Add(unusedByteCount)
+	} else {
+		entry.closingUnusedByteCount += unusedByteCount
+		if entry.writeReservedByteCount == 0 {
+			entry.wakeLoop()
 		}
 	}
 }
@@ -389,7 +451,7 @@ func (self *quotaLeaseHandle) Close() {
 		return
 	}
 	entry := self.entry
-	last := false
+	settle := false
 	func() {
 		entry.set.stateLock.Lock()
 		defer entry.set.stateLock.Unlock()
@@ -399,10 +461,10 @@ func (self *quotaLeaseHandle) Close() {
 		if 0 < entry.handleCount || entry.closed {
 			return
 		}
-		last = true
 		entry.closeWithLock()
+		settle = entry.writeReservedByteCount == 0
 	}()
-	if last {
+	if settle {
 		entry.settle(entry.set.ctx)
 	}
 }
@@ -416,7 +478,7 @@ func (self *quotaLeaseHandle) String() string {
 func (self *quotaLeaseEntry) closeWithLock() {
 	self.closed = true
 	self.closeTime = self.set.clock.Now()
-	self.available.Swap(0)
+	self.closingUnusedByteCount = self.available.Swap(0)
 	self.renewMark.Store(0)
 	if self.lane.open == self {
 		self.lane.open = nil
@@ -642,6 +704,8 @@ func (self *quotaLeaseEntry) drawNow(ctx context.Context, drawByteCount int64, o
 			// its bytes join available only now, with its answer
 			if !self.closed {
 				self.available.Add(amount)
+			} else {
+				self.closingUnusedByteCount += amount
 			}
 			self.lastDrawByteCount = drawByteCount
 			self.updateRenewMarkWithLock()
@@ -676,7 +740,7 @@ func (self *quotaLeaseEntry) tick(ctx context.Context) (forgotten bool) {
 	set := self.set
 	settings := set.settings
 	now := set.clock.Now()
-	var renew, markSpent bool
+	var renew, markSpent, settle bool
 	var drawByteCount int64
 	func() {
 		self.stateLock.Lock()
@@ -697,6 +761,7 @@ func (self *quotaLeaseEntry) tick(ctx context.Context) (forgotten bool) {
 			drawByteCount = self.drawSizeWithLock()
 		}
 		markSpent = !self.closed && self.exhausted.Load() && self.renewalRefused && !self.spentMarked
+		settle = self.closed && !self.settled && self.writeReservedByteCount == 0
 	}()
 	if renew {
 		drawn, answered, err := self.drawNow(ctx, drawByteCount, false)
@@ -733,6 +798,9 @@ func (self *quotaLeaseEntry) tick(ctx context.Context) (forgotten bool) {
 				self.spentMarked = true
 			}()
 		}
+	}
+	if settle {
+		self.settle(ctx)
 	}
 	self.extendAndExpire(ctx, now)
 	return self.forgetIfDone(now)
@@ -814,22 +882,31 @@ func (self *quotaLeaseEntry) learnAmountWithLock(draw *quotaLeaseDraw, amount in
 	}
 }
 
-// Takes byteCount out of the lease's free bytes: from available while it holds them, the rest from the
-// bytes spent and not yet planned, which are given up. Under the entry's stateLock.
+// Removes lost backing from unused bytes, pending writes, then unplanned spend. Under the entry's stateLock.
 func (self *quotaLeaseEntry) removeFreeBytesWithLock(byteCount int64) {
 	if byteCount <= 0 {
 		return
 	}
-	for {
-		available := self.available.Load()
-		take := min(available, byteCount)
-		if self.available.CompareAndSwap(available, available-take) {
-			if rest := byteCount - take; 0 < rest {
-				self.carved += rest
-				quotaLeaseUnbilledByteCounter.WithLabelValues(self.key.meter).Add(float64(rest))
+	if self.closed {
+		unusedByteCount := min(self.closingUnusedByteCount, byteCount)
+		self.closingUnusedByteCount -= unusedByteCount
+		byteCount -= unusedByteCount
+	} else {
+		for {
+			available := self.available.Load()
+			unusedByteCount := min(available, byteCount)
+			if self.available.CompareAndSwap(available, available-unusedByteCount) {
+				byteCount -= unusedByteCount
+				break
 			}
-			return
 		}
+	}
+	lostWriteByteCount := min(byteCount, self.writeBackedByteCount)
+	self.writeBackedByteCount -= lostWriteByteCount
+	byteCount -= lostWriteByteCount
+	if 0 < byteCount {
+		self.carved += byteCount
+		quotaLeaseUnbilledByteCounter.WithLabelValues(self.key.meter).Add(float64(byteCount))
 	}
 }
 
@@ -903,10 +980,11 @@ func (self *quotaLeaseEntry) settle(ctx context.Context) {
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if self.settled {
+		if self.settled || 0 < self.writeReservedByteCount {
 			return
 		}
 		self.settled = true
+		self.closingUnusedByteCount = 0
 		unplanned := self.spent.Load() - self.carved
 		sorted := self.sortedDrawsWithLock()
 		keeps := make([]int64, len(sorted))

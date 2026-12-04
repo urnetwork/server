@@ -214,19 +214,29 @@ func (self *TlsEdgeStore) Suspensions(ctx context.Context) ([]*sidecar.TlsSuspen
 func (self *TlsEdgeStore) InsertConnectionRecords(ctx context.Context, records []*tlsedgeservice.TlsConnectionRecord) error {
 	callCtx, cancel := self.callContext(ctx)
 	defer cancel()
+	optionalId := func(id sidecar.Id) *server.Id {
+		if id == (sidecar.Id{}) {
+			return nil
+		}
+		value := server.Id(id)
+		return &value
+	}
 	rows := make([]*TlsConnectionRecord, 0, len(records))
 	for _, record := range records {
 		if record == nil {
 			continue
 		}
 		rows = append(rows, &TlsConnectionRecord{
-			ConnectionId: server.Id(record.ConnectionId),
-			NetworkId:    server.Id(record.NetworkId),
-			Host:         record.Host,
-			StartTime:    record.StartTime,
-			EndTime:      record.EndTime,
-			ByteCount:    record.ByteCount,
-			VisitorHash:  record.VisitorHash,
+			ConnectionId:   server.Id(record.ConnectionId),
+			NetworkId:      server.Id(record.NetworkId),
+			Host:           record.Host,
+			StartTime:      record.StartTime,
+			EndTime:        record.EndTime,
+			ByteCount:      record.ByteCount,
+			VisitorHash:    record.VisitorHash,
+			GrantId:        optionalId(record.GrantId),
+			PayerNetworkId: optionalId(record.PayerNetworkId),
+			BoundByteCount: record.BoundByteCount,
 		})
 	}
 	var writeErr error
@@ -248,7 +258,7 @@ func Testing_ReadTlsConnectionRecords(ctx context.Context, networkId sidecar.Id,
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT connection_id, host, start_time, end_time, byte_count, visitor_hash
+				SELECT connection_id, host, start_time, end_time, byte_count, visitor_hash, grant_id, payer_network_id, bound_byte_count
 				FROM tls_connection_record
 				WHERE network_id = $1 AND $2 <= end_time
 				ORDER BY end_time, connection_id
@@ -259,9 +269,19 @@ func Testing_ReadTlsConnectionRecords(ctx context.Context, networkId sidecar.Id,
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var connectionId server.Id
+				var grantId, payerNetworkId *server.Id
 				record := &tlsedgeservice.TlsConnectionRecord{NetworkId: networkId}
-				server.Raise(result.Scan(&connectionId, &record.Host, &record.StartTime, &record.EndTime, &record.ByteCount, &record.VisitorHash))
+				server.Raise(result.Scan(
+					&connectionId, &record.Host, &record.StartTime, &record.EndTime, &record.ByteCount, &record.VisitorHash,
+					&grantId, &payerNetworkId, &record.BoundByteCount,
+				))
 				record.ConnectionId = sidecar.Id(connectionId)
+				if grantId != nil {
+					record.GrantId = sidecar.Id(*grantId)
+				}
+				if payerNetworkId != nil {
+					record.PayerNetworkId = sidecar.Id(*payerNetworkId)
+				}
 				record.StartTime = record.StartTime.UTC()
 				record.EndTime = record.EndTime.UTC()
 				records = append(records, record)

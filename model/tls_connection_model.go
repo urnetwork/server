@@ -45,12 +45,12 @@ const (
 	tlsConnectionDayTable    = "tls_connection_day"
 	// tls-3's keyed hash: HMAC-SHA256 cut to 16 bytes (plan-TLS-visitor-hash-key)
 	tlsConnectionVisitorHashByteCount = 16
-	// RFC 1035's longest name, the longest host a record can name
-	tlsConnectionHostMaxByteCount = 253
 )
 
 // Tunables of the records and their counts.
 type TlsConnectionSettings struct {
+	// RFC 1035's longest host name, as held by the record's column.
+	HostMaxByteCount int
 	// An hour of records retires once its upper bound is this far past. 23 h,
 	// so the hour's oldest record has lived tls-3's 24 h when it goes; the
 	// retention task's 15-minute cadence adds at most that. Positive.
@@ -78,6 +78,7 @@ type TlsConnectionSettings struct {
 // tls-3's lifetimes and §13.9's batches.
 func DefaultTlsConnectionSettings() *TlsConnectionSettings {
 	return &TlsConnectionSettings{
+		HostMaxByteCount:      253,
 		RecordRetention:       23 * time.Hour,
 		AheadHours:            6,
 		CreateBehind:          1 * time.Hour,
@@ -103,6 +104,10 @@ type TlsConnectionRecord struct {
 	ByteCount int64
 	// The visitor's /24 or /48 under the day's key, 16 bytes.
 	VisitorHash []byte
+	// The grant and payer for a visitor-paid connection. Both are nil when the site paid for the whole connection.
+	GrantId        *server.Id
+	PayerNetworkId *server.Id
+	BoundByteCount int64
 }
 
 // What one write did with its batch.
@@ -238,14 +243,17 @@ func RollUpTlsConnectionHours(ctx context.Context, now time.Time, deadline time.
 }
 
 // Whether a record is one a row can hold.
-func tlsConnectionRecordValid(record *TlsConnectionRecord) bool {
-	return record != nil &&
-		record.ConnectionId != (server.Id{}) &&
-		record.NetworkId != (server.Id{}) &&
-		record.Host != "" && len(record.Host) <= tlsConnectionHostMaxByteCount &&
-		len(record.VisitorHash) == tlsConnectionVisitorHashByteCount &&
-		!record.EndTime.Before(record.StartTime) &&
-		0 <= record.ByteCount
+func tlsConnectionRecordValid(record *TlsConnectionRecord, settings *TlsConnectionSettings) bool {
+	if record == nil || record.ConnectionId == (server.Id{}) || record.NetworkId == (server.Id{}) ||
+		record.Host == "" || settings.HostMaxByteCount < len(record.Host) ||
+		len(record.VisitorHash) != tlsConnectionVisitorHashByteCount || record.EndTime.Before(record.StartTime) ||
+		record.BoundByteCount < 0 || record.ByteCount < record.BoundByteCount {
+		return false
+	}
+	if record.GrantId == nil {
+		return record.PayerNetworkId == nil && record.BoundByteCount == 0
+	}
+	return *record.GrantId != (server.Id{}) && record.PayerNetworkId != nil && *record.PayerNetworkId != (server.Id{})
 }
 
 // Stores a batch of records, each once however often the batch is retried. An
@@ -277,9 +285,12 @@ func writeTlsConnectionRecordsAt(ctx context.Context, records []*TlsConnectionRe
 	endTimes := []time.Time{}
 	byteCounts := []int64{}
 	visitorHashes := [][]byte{}
+	grantIds := []*server.Id{}
+	payerNetworkIds := []*server.Id{}
+	boundByteCounts := []int64{}
 	hours := map[time.Time]bool{}
 	for _, record := range records {
-		if !tlsConnectionRecordValid(record) {
+		if !tlsConnectionRecordValid(record, settings) {
 			result.RefusedCount += 1
 			continue
 		}
@@ -295,6 +306,9 @@ func writeTlsConnectionRecordsAt(ctx context.Context, records []*TlsConnectionRe
 		endTimes = append(endTimes, endTime)
 		byteCounts = append(byteCounts, record.ByteCount)
 		visitorHashes = append(visitorHashes, record.VisitorHash)
+		grantIds = append(grantIds, record.GrantId)
+		payerNetworkIds = append(payerNetworkIds, record.PayerNetworkId)
+		boundByteCounts = append(boundByteCounts, record.BoundByteCount)
 		hours[family.RangeAt(endTime).Lower] = true
 	}
 	if 0 < result.RefusedCount || 0 < result.LateCount {
@@ -307,8 +321,14 @@ func writeTlsConnectionRecordsAt(ctx context.Context, records []*TlsConnectionRe
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-			INSERT INTO tls_connection_record (connection_id, network_id, host, start_time, end_time, byte_count, visitor_hash)
-			SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::varchar[], $4::timestamp[], $5::timestamp[], $6::bigint[], $7::bytea[])
+			INSERT INTO tls_connection_record (
+				connection_id, network_id, host, start_time, end_time, byte_count, visitor_hash,
+				grant_id, payer_network_id, bound_byte_count
+			)
+			SELECT * FROM unnest(
+				$1::uuid[], $2::uuid[], $3::varchar[], $4::timestamp[], $5::timestamp[], $6::bigint[], $7::bytea[],
+				$8::uuid[], $9::uuid[], $10::bigint[]
+			)
 			ON CONFLICT (connection_id, end_time) DO NOTHING
 			`,
 			connectionIds,
@@ -318,6 +338,9 @@ func writeTlsConnectionRecordsAt(ctx context.Context, records []*TlsConnectionRe
 			endTimes,
 			byteCounts,
 			visitorHashes,
+			grantIds,
+			payerNetworkIds,
+			boundByteCounts,
 		))
 	})
 	if err != nil {
