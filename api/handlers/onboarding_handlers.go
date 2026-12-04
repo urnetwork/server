@@ -30,7 +30,8 @@ func OnboardingClick(w http.ResponseWriter, r *http.Request) {
 }
 
 // OnboardingFeedbackToken resolves a feedback link token to its pre-filled rating
-// or reason. No auth: the token is the credential.
+// or reason, or an outbound launch link to the answer it stands for. No auth:
+// the token is the credential.
 func OnboardingFeedbackToken(w http.ResponseWriter, r *http.Request) {
 	pathValues := router.GetPathValues(r)
 	token := ""
@@ -40,10 +41,23 @@ func OnboardingFeedbackToken(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	rating := query.Get("r")
 	reason := query.Get("why")
+	job := query.Get("job")
 	impl := func(clientSession *session.ClientSession) (*controller.OnboardingFeedbackTokenResult, error) {
-		return controller.OnboardingFeedbackToken(token, rating, reason, clientSession)
+		return controller.OnboardingFeedbackToken(token, rating, reason, job, clientSession)
 	}
 	router.WrapNoAuth(impl, w, r)
+}
+
+// OnboardingAnswer saves the answer a reader pressed the outbound answer page's
+// button for. No auth: the launch email's token is the credential.
+func OnboardingAnswer(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputNoAuth(controller.OnboardingAnswer, w, r)
+}
+
+// OnboardingAnswerCall takes a reader's yes to the answer page's call invite.
+// No auth: the launch email's token is the credential.
+func OnboardingAnswerCall(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputNoAuth(controller.OnboardingAnswerCall, w, r)
 }
 
 // StripePaymentSheet prepares an inline Stripe PaymentSheet purchase of Pro.

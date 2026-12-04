@@ -34,6 +34,10 @@ package model
 //	    legacy_readers: false           # readers with no connection on record (RE decision 4): outbound-stream-relaunch-legacy
 //	  consumer_domains: [...]           # absent takes reengagement.DefaultOutboundConsumerDomains
 //	  gmail_daily_limit: 4500
+//	  call:                             # the answer page's call invite (reengagement/outbound_call.go)
+//	    sender_name: Brien at URnetwork # the campaign's sender
+//	    sender_email: support@ur.io
+//	    support_email: support@ur.io    # the support inbox; absent takes brevo.reply_to
 //
 // Every value absent or non-positive takes reengagement.DefaultOutboundSettings'.
 
@@ -72,6 +76,21 @@ type ReengagementOutboundConfig struct {
 	ScanMaxPages int `yaml:"scan_max_pages"`
 	// minutes a read of Brevo's complaint counts is reused
 	ComplaintCacheMinutes int `yaml:"complaint_cache_minutes"`
+	// the answer page's call invite
+	Call ReengagementOutboundCallConfig `yaml:"call"`
+}
+
+// The call invite's part of the section, over
+// reengagement.OutboundCallSettings: who the email to the support inbox comes
+// from and where it goes, and how long a yes is held while the program is off.
+type ReengagementOutboundCallConfig struct {
+	SenderName   string `yaml:"sender_name"`
+	SenderEmail  string `yaml:"sender_email"`
+	SupportEmail string `yaml:"support_email"`
+	// minutes before a held yes is tried again
+	HoldWaitMinutes int `yaml:"hold_wait_minutes"`
+	// days after which a yes is not sent any more
+	MaxAgeDays int `yaml:"max_age_days"`
 }
 
 // One campaign's part of the section:
@@ -186,6 +205,20 @@ func newReengagementOutboundSettings(c *ReengagementOutboundConfig) *reengagemen
 	}
 	if 0 < c.ComplaintCacheMinutes {
 		s.ComplaintCacheTtl = time.Duration(c.ComplaintCacheMinutes) * time.Minute
+	}
+	pickString := func(v string, into *string) {
+		if v = strings.TrimSpace(v); v != "" {
+			*into = v
+		}
+	}
+	pickString(c.Call.SenderName, &s.Call.SenderName)
+	pickString(c.Call.SenderEmail, &s.Call.SenderEmail)
+	pickString(c.Call.SupportEmail, &s.Call.SupportEmail)
+	if 0 < c.Call.HoldWaitMinutes {
+		s.Call.HoldWait = time.Duration(c.Call.HoldWaitMinutes) * time.Minute
+	}
+	if 0 < c.Call.MaxAgeDays {
+		s.Call.MaxAge = time.Duration(c.Call.MaxAgeDays) * 24 * time.Hour
 	}
 	return s
 }
@@ -366,4 +399,13 @@ func (c *ReengagementConfig) EffectiveOutboundReplyTo() string {
 		return v
 	}
 	return c.EffectiveReplyTo()
+}
+
+// The support inbox a call yes is sent to: the call invite's own, else the
+// stream's reply-to.
+func (c *ReengagementConfig) EffectiveOutboundSupportEmail() string {
+	if v := c.OutboundSettings().Call.SupportEmail; v != "" {
+		return v
+	}
+	return c.EffectiveOutboundReplyTo()
 }

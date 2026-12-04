@@ -256,6 +256,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /onboarding/offer/issue":                  routeAccessClient,
 	"POST /onboarding/click":                        routeAccessPublic,
 	"GET /onboarding/feedback/([^/]+)":              routeAccessPublic,
+	"POST /onboarding/answer":                       routeAccessPublic, // the launch email's token is the credential
+	"POST /onboarding/answer/call":                  routeAccessPublic, // the launch email's token is the credential
 	"POST /client/events":                           routeAccessClient,
 	"GET /admin/onboarding/results":                 routeAccessPublic,
 	"GET /admin/onboarding/email-tracker":           routeAccessPublic,

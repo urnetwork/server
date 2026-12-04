@@ -340,6 +340,8 @@ type OutboundSettings struct {
 	// team store, Brevo's counts, a release) runs again; the engine's backoff
 	// doubles from there to a day.
 	RetryMinWait time.Duration
+	// The call invite on team_1_launch's answer page (outbound_call.go).
+	Call *OutboundCallSettings
 }
 
 // DefaultOutboundTeamSettings are the Team launch's: a 10% holdout, waves of
@@ -399,6 +401,7 @@ func DefaultOutboundSettings() *OutboundSettings {
 		StopLookback:      90 * 24 * time.Hour,
 		ComplaintCacheTtl: 10 * time.Minute,
 		RetryMinWait:      time.Hour,
+		Call:              DefaultOutboundCallSettings(),
 	}
 }
 

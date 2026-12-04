@@ -3,12 +3,18 @@
 package computet3
 
 // Direct calls in the ledger on the private stack's PostgreSQL and Redis, running the real Lua (BAL-M12-21; DESIGN-COMPUTE
-// §9.7's direct row and Budgets as caps, §9.11, D-BAL-5, D-BAL-15, Q-BAL-16's (b), QD-1260; R2-10's acceptance): a
-// fake adapter's costlier receipt charging no agent, device or member past its cap, parallel calls spending no room
-// twice, the rest absorbed, booked and shown; the open shortfalls held within $5; CO-42's ordinary call on a small
-// balance; a price read while a call is open applying only to calls after it; a second mismatch refusing direct calls
-// only; an alias no mismatch; a bound the provider enforces absorbing nothing; and an unanswered hold released at no
-// charge after a day.
+// §9.7's direct row and Budgets as caps, §9.11, D-BAL-5, D-BAL-15; R2-10's acceptance as the owner's answer to Q-BAL-16
+// leaves it, QD-1678, which replaced QD-1260's (b)): parallel calls spending no budget's room twice at admission, and a
+// fake adapter's costlier receipt charged whole to the network past its agent's, device's and member's room, every
+// budget counting the overrun and refusing the calls after it, nothing absorbed, booked and shown; the open shortfalls,
+// the network's exposure, held within $5; CO-42's ordinary call on a small balance; a price read while a call is open
+// applying only to calls after it; a second mismatch refusing direct calls only; an alias no mismatch; a bound the
+// provider enforces absorbing nothing; and an unanswered hold released at no charge after a day.
+//
+// Beside the plan's tests, for the owner's answer (QD-1678): nothing absorbed on any path, the settlement, a repeat, a
+// lost projection's rebuild and a booking that releases a hold its settlement's script never reached among them; the
+// exposure bound still holding admissions from the balance an overrun left; an overrun under the floor refusing the
+// network's calls and suspending it, as any charge would; and the spend view counting the overrun.
 //
 // The mismatch record, compute_direct_mismatch, is in the registered groups (QD-1476, bal-direct-mismatch-register), so
 // every test's database holds it: beside the plan's tests, the record in a database built from the groups, the
@@ -21,7 +27,9 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 )
@@ -152,13 +160,14 @@ func (self *computeT3Direct) charged(subjectId server.Id, budget string) int64 {
 	return self.counter(subjectId, "c", budget, model.ComputeBudgetPeriodDay, self.redisNow())
 }
 
-// R2-10's acceptance: independent agent, device and member caps at their last cents, each in turn the one with the
-// least room. Parallel calls behind one barrier spend no room twice: the first admitted reserves the smallest room, the
-// rest are held, no line reserved past it. The fake adapter's receipt for a costlier model is charged to the network no
-// more than the reservation, so every budget lands at most at its cap; the rest is absorbed, booked as the charge's
-// absorbed_nano_usd, kept out of the day's spend, and shown on the settlement as the provider's charge, the part
-// charged and what URnetwork covered; and the network is flagged for the mismatch.
-func TestDirectCostlierReceiptChargesNoOnePastACap(t *testing.T) {
+// R2-10's acceptance as the owner's answer to Q-BAL-16 leaves it (QD-1678): independent agent, device and member caps at
+// their last cents, each in turn the one with the least room. Parallel calls behind one barrier spend no room twice: the
+// first admitted reserves the smallest room, the rest are held, no line reserved past it. The fake adapter's receipt
+// for a costlier model is charged to the network whole, the overrun past the reservation with it: every budget the call
+// reserved in counts the whole charge, past its cap, and refuses the next call; nothing is absorbed, the charge row's
+// absorbed_nano_usd zero; the day's spend and the account carry the whole charge; and the network is flagged for the
+// mismatch.
+func TestDirectCostlierReceiptChargedWholeToTheNetwork(t *testing.T) {
 	cases := []struct {
 		name string
 		// what each budget's cap leaves, and which binds
@@ -184,6 +193,10 @@ func TestDirectCostlierReceiptChargesNoOnePastACap(t *testing.T) {
 			)
 			room := computeT3Usd(min(c.agentRoom, c.deviceRoom, c.memberRoom))
 			lines := direct.lines(agentCap, deviceCap, memberCap)
+			before := map[string]int64{}
+			for _, line := range lines {
+				before[line.Budget] = direct.charged(line.SubjectId, line.Budget)
+			}
 
 			// six parallel calls, each declaring a $0.05 model at a provider whose costliest worst case is $3
 			const callCount = 6
@@ -229,43 +242,53 @@ func TestDirectCostlierReceiptChargesNoOnePastACap(t *testing.T) {
 				t.Errorf("%s: the sums %+v", c.name, exposure)
 			}
 
-			// the fake adapter serves the costlier model and bills $2.40 for it
-			adapter := &computeT3DirectAdapter{receipt: computeT3DirectReceipt{servedModelId: "glm-5.2-pro", chargeNanoUsd: computeT3Usd(2.40)}}
+			// the fake adapter serves the costlier model and bills $2.40 for it: all of it the network's
+			whole := computeT3Usd(2.40)
+			adapter := &computeT3DirectAdapter{receipt: computeT3DirectReceipt{servedModelId: "glm-5.2-pro", chargeNanoUsd: whole}}
 			opKey := admitted[0].OpKey
 			settled := direct.settleDirect(opKey, adapter.serve(opKey))
-			if settled.State != controller.ComputeSettleSettled || settled.ChargedNanoUsd != room ||
-				settled.AbsorbedNanoUsd != computeT3Usd(2.40)-room || settled.ProviderChargeNanoUsd != computeT3Usd(2.40) {
-				t.Fatalf("%s: the settlement %+v", c.name, settled)
+			if settled.State != controller.ComputeSettleSettled || settled.ChargedNanoUsd != whole {
+				t.Fatalf("%s: the settlement %+v, want the whole %d", c.name, settled, whole)
 			}
 			if settled.Served != controller.ComputeDirectServedMismatch || !settled.MismatchRecorded || settled.Refused {
 				t.Errorf("%s: the mismatch %+v, want recorded, the network flagged and not yet refused", c.name, settled)
 			}
-			for _, line := range lines {
-				if charged := direct.charged(line.SubjectId, line.Budget); line.CapNanoUsd < charged {
-					t.Errorf("%s: %s is charged %d past its cap %d", c.name, line.Budget, charged, line.CapNanoUsd)
-				}
+			if op := direct.op(opKey); op == nil || op.Outcome == nil || op.Outcome.AmountNanoUsd != whole || op.Outcome.AbsorbedNanoUsd != 0 {
+				t.Errorf("%s: the row's outcome %+v", c.name, op)
 			}
-			if charged := direct.charged(lines[0].SubjectId, lines[0].Budget); charged != agentCap-computeT3Usd(c.agentRoom)+room {
-				t.Errorf("%s: the agent is charged %d", c.name, charged)
+			// every budget counts the whole charge, the binding one past its cap by the overrun
+			for _, line := range lines {
+				if charged := direct.charged(line.SubjectId, line.Budget); charged != before[line.Budget]+whole {
+					t.Errorf("%s: %s is charged %d, want %d and the whole %d", c.name, line.Budget, charged, before[line.Budget], whole)
+				}
 			}
 			if exposure := direct.exposure(); exposure.ShortfallNanoUsd != 0 || exposure.ExposureNanoUsd != 0 {
 				t.Errorf("%s: the sums after the settlement %+v", c.name, exposure)
 			}
+			// the budget the overrun passed refuses the next call, however small
+			if next := direct.hold(direct.request(computeT3Usd(0.05), computeT3Usd(3), lines)); next.Admitted || next.Refusal == nil ||
+				next.Refusal.Reason != controller.ComputeRefusalBudget {
+				t.Errorf("%s: a call after the overrun: %+v", c.name, next)
+			}
 
-			// booked: the charge the reservation, the absorbed excess beside it, the day's spend without it
+			// booked: the charge whole, nothing absorbed, the day's spend and the account with it
 			if result := direct.book(); result.BookedCount != 1 {
 				t.Fatalf("%s: booked %+v", c.name, result)
 			}
-			if amount := t3.queryInt(`SELECT amount_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); amount != room {
+			if amount := t3.queryInt(`SELECT amount_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); amount != whole {
 				t.Errorf("%s: the charge is %d", c.name, amount)
 			}
-			if absorbed := t3.queryInt(`SELECT absorbed_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); absorbed != computeT3Usd(2.40)-room {
+			if absorbed := t3.queryInt(`SELECT absorbed_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); absorbed != 0 {
 				t.Errorf("%s: the charge absorbed %d", c.name, absorbed)
 			}
-			if spent := t3.queryInt(`SELECT coalesce(sum(amount_nano_usd), 0)::bigint FROM compute_charge_day WHERE network_id = $1`, direct.networkId); spent != room {
+			// what ran past the reservation, which ur compute charges says was charged past the budget's room (QD-1713)
+			if overrun := t3.queryInt(`SELECT overrun_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); overrun != whole-room {
+				t.Errorf("%s: the charge's overrun is %d, want %d", c.name, overrun, whole-room)
+			}
+			if spent := t3.queryInt(`SELECT coalesce(sum(amount_nano_usd), 0)::bigint FROM compute_charge_day WHERE network_id = $1`, direct.networkId); spent != whole {
 				t.Errorf("%s: the day's spend is %d", c.name, spent)
 			}
-			if account := direct.account(); account.SettledNanoUsd != computeT3Usd(10)-room {
+			if account := direct.account(); account.SettledNanoUsd != computeT3Usd(10)-whole {
 				t.Errorf("%s: the account settled %d", c.name, account.SettledNanoUsd)
 			}
 		})
@@ -310,7 +333,7 @@ func TestDirectOpenShortfallsHeldWithinFiveDollars(t *testing.T) {
 			t.Errorf("the sums after the rebuild %+v", exposure)
 		}
 		// the first settles honestly: its shortfall leaves, and the third's room is there
-		if settled := direct.settleDirect(first.OpKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: computeT3Usd(0.03)}); settled.State != controller.ComputeSettleSettled || settled.AbsorbedNanoUsd != 0 {
+		if settled := direct.settleDirect(first.OpKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: computeT3Usd(0.03)}); settled.State != controller.ComputeSettleSettled || settled.ChargedNanoUsd != computeT3Usd(0.03) {
 			t.Fatalf("the first's settlement %+v", settled)
 		}
 		thirdRequest.RequestId = server.NewId()
@@ -331,8 +354,8 @@ func TestDirectOpenShortfallsHeldWithinFiveDollars(t *testing.T) {
 // CO-42's ordinary call on a small balance where every cap has room: $1 holds a $0.05 model at a provider whose
 // costliest worst case is $3, reserving the $3 in every budget, the network at most $5 below its floor were it served
 // the costliest; its row starts at its minute, keeps its reservation and costliest worst case and is charged what it
-// used, nothing absorbed, its end and settle times its minutes. A $10 balance runs five such calls at once and holds a
-// sixth; $5 runs three.
+// used, its end and settle times its minutes. A $10 balance runs five such calls at once and holds a sixth; $5 runs
+// three.
 func TestDirectSmallBalanceCallAdmitted(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -357,7 +380,7 @@ func TestDirectSmallBalanceCallAdmitted(t *testing.T) {
 			t.Errorf("the sums %+v", exposure)
 		}
 		settled := direct.settleDirect(answer.OpKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: computeT3Usd(0.02)})
-		if settled.State != controller.ComputeSettleSettled || settled.ChargedNanoUsd != computeT3Usd(0.02) || settled.AbsorbedNanoUsd != 0 ||
+		if settled.State != controller.ComputeSettleSettled || settled.ChargedNanoUsd != computeT3Usd(0.02) ||
 			settled.Served != controller.ComputeDirectServedDeclared {
 			t.Errorf("the settlement %+v", settled)
 		}
@@ -388,8 +411,8 @@ func TestDirectSmallBalanceCallAdmitted(t *testing.T) {
 // A price read while a call is open applies only to calls after it: the call admitted under the provider's $3 costliest
 // worst case keeps it, its reservation and its row's price read, while the call after the read that raised it to $6
 // holds the new one; a rebuild gives each its own back; and the first call's receipt for a model the provider listed
-// only after that call's read is charged no more than the first call's own reservation and counts as the provider's
-// substitution, never the network's mismatch.
+// only after that call's read is charged whole, past the first call's own reservation (QD-1678), and counts as the
+// provider's substitution, never the network's mismatch.
 func TestDirectPriceReadWhileOpenAppliesOnlyAfter(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -422,7 +445,7 @@ func TestDirectPriceReadWhileOpenAppliesOnlyAfter(t *testing.T) {
 		}
 		// the provider's newer model, priced at the newer read, is not in the list the first call was admitted under
 		settled := direct.settleDirect(first.OpKey, computeT3DirectReceipt{servedModelId: "glm-6-ultra", chargeNanoUsd: computeT3Usd(4.50)})
-		if settled.ChargedNanoUsd != computeT3Usd(3) || settled.AbsorbedNanoUsd != computeT3Usd(1.50) || settled.Served != controller.ComputeDirectServedSubstitution || settled.MismatchRecorded {
+		if settled.ChargedNanoUsd != computeT3Usd(4.50) || settled.Served != controller.ComputeDirectServedSubstitution || settled.MismatchRecorded {
 			t.Errorf("the first call's settlement %+v", settled)
 		}
 		mismatches, err := model.ComputeDirectMismatchesOf(t3.env, t3.ctx, direct.networkId)
@@ -536,7 +559,7 @@ func TestDirectAliasIsNoMismatch(t *testing.T) {
 
 // Where the provider enforces a bound the broker signs, its costliest worst case is the bound's, the declared model's:
 // the reservation is the declared worst case, nothing is short or exposed, the balance alone bounds how many run at
-// once, and every receipt within the bound is charged whole, nothing absorbed.
+// once, and every receipt within the bound is charged whole, nothing absorbed, as every direct call is since QD-1678.
 func TestDirectBoundEnforcedAbsorbsNothing(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -561,13 +584,16 @@ func TestDirectBoundEnforcedAbsorbsNothing(t *testing.T) {
 		for i, opKey := range opKeys {
 			charge := bound - int64(i)*computeT3Usd(0.03)
 			settled := direct.settleDirect(opKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: charge})
-			if settled.ChargedNanoUsd != charge || settled.AbsorbedNanoUsd != 0 {
+			if settled.ChargedNanoUsd != charge {
 				t.Errorf("a bound call's settlement %+v", settled)
 			}
 		}
 		direct.book()
 		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); absorbed != 0 {
 			t.Errorf("absorbed %d", absorbed)
+		}
+		if overrun := t3.queryInt(`SELECT coalesce(sum(overrun_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); overrun != 0 {
+			t.Errorf("charges within the bound ran %d past their reservations", overrun)
 		}
 	})
 }
@@ -656,11 +682,13 @@ func TestDirectShortfallBoundOnceTheRecordIsKept(t *testing.T) {
 	})
 }
 
-// A lying device is bounded as §9.7 says. Where its budgets have room it is charged in full for the costlier model it
-// was served, nothing absorbed. Where they have less, each call reserves the room left, $5 short of a $10 costliest
-// worst case, and the network's open shortfalls stay within the settings' $5, so a second lie waits behind the first;
-// each lie is charged its reservation and URnetwork absorbs the rest, and the second within the window refuses the
-// network's direct calls, its TEE calls admitted as before: at most $10 absorbed for a device's lies in the 30 days.
+// A lying device is bounded as §9.7 says, its network paying for every lie (Q-BAL-16 by the owner, QD-1678). Where its
+// budgets have room it is charged in full for the costlier model it was served. Where they have less, each call
+// reserves the room left, $5 short of a $10 costliest worst case, and the network's open shortfalls, its exposure, stay
+// within the settings' $5, so a second lie waits behind the first; each lie is charged whole, the $5 past its agent's
+// day too, nothing absorbed, and the second within the window refuses the network's direct calls, its TEE calls
+// admitted as before: in the 30 days a device's lies run its network at most twice the exposure bound past its
+// budgets' room.
 func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -672,16 +700,17 @@ func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
 		if call.ReserveNanoUsd != computeT3Usd(10) {
 			t.Fatalf("a call with room reserves %d", call.ReserveNanoUsd)
 		}
-		if settled := roomy.settleDirect(call.OpKey, lie); settled.ChargedNanoUsd != computeT3Usd(10) || settled.AbsorbedNanoUsd != 0 ||
-			!settled.MismatchRecorded || settled.Refused {
+		if settled := roomy.settleDirect(call.OpKey, lie); settled.ChargedNanoUsd != computeT3Usd(10) || !settled.MismatchRecorded || settled.Refused {
 			t.Errorf("a lie where the budgets have room: %+v", settled)
 		}
 
 		direct := newComputeT3Direct(t3)
 		direct.fund(computeT3Usd(100))
 		exposureMax := direct.settings.DirectExposureNanoUsd
+		agentIds := []server.Id{}
 		short := func() (*controller.ComputeDirectHoldRequest, *controller.ComputeHoldAnswer) {
 			agentId := server.NewId()
+			agentIds = append(agentIds, agentId)
 			request := direct.request(computeT3Usd(0.05), computeT3Usd(10), []*model.ComputeBudgetLine{computeT3DayLine(agentId, model.ComputeBudgetAgent, computeT3Usd(5))})
 			request.AgentId = &agentId
 			return request, direct.hold(request)
@@ -698,8 +727,11 @@ func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
 			t.Fatalf("a second lie while the first is open, $10 short in all: %+v", second)
 		}
 		settled := direct.settleDirect(first.OpKey, lie)
-		if settled.ChargedNanoUsd != computeT3Usd(5) || settled.AbsorbedNanoUsd != computeT3Usd(5) || !settled.MismatchRecorded || settled.Refused {
+		if settled.ChargedNanoUsd != computeT3Usd(10) || !settled.MismatchRecorded || settled.Refused {
 			t.Fatalf("the first lie's settlement %+v", settled)
+		}
+		if charged := direct.charged(agentIds[0], model.ComputeBudgetAgent); charged != computeT3Usd(10) {
+			t.Errorf("the first lie's agent is charged %d, its $5 day and the $5 past it", charged)
 		}
 		secondRequest.RequestId = server.NewId()
 		second = direct.hold(secondRequest)
@@ -707,7 +739,7 @@ func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
 			t.Fatalf("the second lie, once the first settled: %+v", second)
 		}
 		settled = direct.settleDirect(second.OpKey, lie)
-		if settled.ChargedNanoUsd != computeT3Usd(5) || settled.AbsorbedNanoUsd != computeT3Usd(5) || !settled.MismatchRecorded || !settled.Refused {
+		if settled.ChargedNanoUsd != computeT3Usd(10) || !settled.MismatchRecorded || !settled.Refused {
 			t.Fatalf("the second lie's settlement %+v", settled)
 		}
 		if _, third := short(); third.Admitted || third.Refusal == nil || third.Refusal.Reason != controller.ComputeRefusalMismatch {
@@ -721,8 +753,15 @@ func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
 		if booked := t3.queryInt(`SELECT count(*) FROM compute_charge WHERE network_id = $1`, direct.networkId); booked != 2 {
 			t.Fatalf("booked %d of the network's charges, want its two lies", booked)
 		}
-		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); absorbed != 2*exposureMax {
-			t.Errorf("absorbed %d for the device's lies, want %d", absorbed, 2*exposureMax)
+		if charged := t3.queryInt(`SELECT coalesce(sum(amount_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); charged != computeT3Usd(20) {
+			t.Errorf("charged %d for the device's lies, want both whole", charged)
+		}
+		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); absorbed != 0 {
+			t.Errorf("absorbed %d for the device's lies", absorbed)
+		}
+		// each lie ran $5 past its reservation: twice the exposure bound in the window, charged past the budgets' room
+		if overrun := t3.queryInt(`SELECT coalesce(sum(overrun_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); overrun != 2*exposureMax {
+			t.Errorf("the lies ran %d past their reservations, want %d", overrun, 2*exposureMax)
 		}
 	})
 }
@@ -852,6 +891,281 @@ func TestDirectUnansweredHoldReleasedAfterADay(t *testing.T) {
 		}
 		if exposure := direct.exposure(); exposure.ExposureNanoUsd != 0 || exposure.ShortfallNanoUsd != 0 {
 			t.Errorf("the sums %+v", exposure)
+		}
+	})
+}
+
+// A direct call on its own fresh agent's day, §16.5's default lines, at a provider whose costliest worst case is
+// costliest: admitted, its reservation the agent's day's room where that is less.
+func (self *computeT3Direct) agentCall(declared int64, costliest int64) (server.Id, *controller.ComputeDirectHoldRequest, *controller.ComputeHoldAnswer) {
+	self.t3.t.Helper()
+	agentId := server.NewId()
+	lines, err := self.budgets()(self.t3.ctx, &controller.ComputeBudgetSubjects{
+		NetworkId: self.networkId, Kind: model.ComputeChargeKindInference, SidecarId: self.sidecarId, AgentId: &agentId,
+	})
+	if err != nil {
+		self.t3.t.Fatal(err)
+	}
+	request := self.request(declared, costliest, lines)
+	request.AgentId = &agentId
+	return agentId, request, self.admitDirect(request)
+}
+
+// Nothing is absorbed on any path a direct call's overrun takes (Q-BAL-16 by the owner, QD-1678). Each call, on its own
+// agent's fresh $5 day at a provider whose costliest worst case is $8, reserves the $5 and is served a costlier model
+// billed $6.50. The first settles whole, its script counting the whole to its agent's day; a repeat answers the same
+// whole charge and counts nothing more; the projection lost before the booking comes back from the rows with the whole
+// charge unsettled and counted. The second's outcome is committed with no script, as a broker stopped after the row,
+// and the booking's drop releases its hold with the whole charge counted. Booked, both charges are whole with nothing
+// absorbed, the account falls by both, and the first agent's spent day refuses its next call.
+func TestDirectAbsorbsNothingOnEveryPath(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		direct := newComputeT3Direct(t3)
+		direct.fund(computeT3Usd(20))
+		agentCap := direct.settings.DefaultAgentDayNanoUsd
+		whole := computeT3Usd(6.50)
+		receipt := computeT3DirectReceipt{servedModelId: "glm-5.2-pro", chargeNanoUsd: whole}
+
+		firstAgentId, firstRequest, first := direct.agentCall(computeT3Usd(0.05), computeT3Usd(8))
+		if first.ReserveNanoUsd != agentCap {
+			t.Fatalf("the first call reserved %d, want the agent's day %d", first.ReserveNanoUsd, agentCap)
+		}
+		// the settlement, its script reaching the projection
+		settled := direct.settleDirect(first.OpKey, receipt)
+		if settled.State != controller.ComputeSettleSettled || settled.ChargedNanoUsd != whole {
+			t.Fatalf("the settlement %+v", settled)
+		}
+		if op := direct.op(first.OpKey); op == nil || op.Outcome == nil || op.Outcome.AmountNanoUsd != whole || op.Outcome.AbsorbedNanoUsd != 0 {
+			t.Fatalf("the row's outcome %+v", op)
+		}
+		if charged := direct.charged(firstAgentId, model.ComputeBudgetAgent); charged != whole {
+			t.Errorf("the agent's day counts %d, want the whole %d", charged, whole)
+		}
+		// a repeat
+		repeat := direct.settleDirect(first.OpKey, receipt)
+		if repeat.State != controller.ComputeSettleRepeat || repeat.ChargedNanoUsd != whole {
+			t.Errorf("the repeat %+v", repeat)
+		}
+		if charged := direct.charged(firstAgentId, model.ComputeBudgetAgent); charged != whole {
+			t.Errorf("after the repeat the agent's day counts %d", charged)
+		}
+		// a lost projection, the first agent's counters with it, rebuilt from the rows
+		direct.dropCache()
+		if err := t3.redis.Delete(t3.ctx, []string{model.ComputeBudgetKey(direct.networkId, firstAgentId)}); err != nil {
+			t.Fatal(err)
+		}
+		if rebuilt, err := controller.ComputeRebuild(t3.env, t3.ctx, direct.settings, direct.networkId, direct.budgets()); err != nil || !rebuilt {
+			t.Fatalf("the rebuild: %v, %v", rebuilt, err)
+		}
+		if projection := direct.read(); projection.UnsettledNanoUsd != whole {
+			t.Errorf("the rebuilt projection owes %d, want the whole %d", projection.UnsettledNanoUsd, whole)
+		}
+		if charged := direct.charged(firstAgentId, model.ComputeBudgetAgent); charged != whole {
+			t.Errorf("the rebuilt agent's day counts %d, want the whole %d", charged, whole)
+		}
+
+		// the second's outcome committed with no script after it: its hold stays in the projection until the booking
+		secondAgentId, _, second := direct.agentCall(computeT3Usd(0.05), computeT3Usd(8))
+		outcome := computeT3Outcome(whole)
+		if moved, err := model.ComputeOpSettle(t3.env, t3.ctx, direct.networkId, second.OpKey, true, outcome); err != nil || !moved.Moved {
+			t.Fatalf("the second's outcome: %+v, %v", moved, err)
+		}
+		if charged := direct.charged(secondAgentId, model.ComputeBudgetAgent); charged != 0 {
+			t.Fatalf("the second's agent counts %d before its booking", charged)
+		}
+		if result := direct.book(); result.BookedCount != 2 {
+			t.Fatalf("booked %+v, want both calls", result)
+		}
+		if charged := direct.charged(secondAgentId, model.ComputeBudgetAgent); charged != whole {
+			t.Errorf("the booking's drop counted %d to the second's agent, want the whole %d", charged, whole)
+		}
+
+		// booked whole, nothing absorbed, each keeping what ran past its reservation (QD-1713)
+		for _, opKey := range []server.Id{first.OpKey, second.OpKey} {
+			if amount := t3.queryInt(`SELECT amount_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); amount != whole {
+				t.Errorf("a charge of %d, want the whole %d", amount, whole)
+			}
+			if overrun := t3.queryInt(`SELECT overrun_nano_usd FROM compute_charge WHERE charge_id = $1`, opKey); overrun != whole-agentCap {
+				t.Errorf("a charge's overrun of %d, want %d", overrun, whole-agentCap)
+			}
+		}
+		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, direct.networkId); absorbed != 0 {
+			t.Errorf("absorbed %d", absorbed)
+		}
+		if account := direct.account(); account.SettledNanoUsd != computeT3Usd(20)-2*whole {
+			t.Errorf("the account settled %d", account.SettledNanoUsd)
+		}
+		if projection := direct.read(); projection.UnsettledNanoUsd != 0 || projection.HoldsNanoUsd != 0 || projection.SettledNanoUsd != computeT3Usd(20)-2*whole {
+			t.Errorf("the projection after the booking %+v", projection)
+		}
+		if exposure := direct.exposure(); exposure.ExposureNanoUsd != 0 || exposure.ShortfallNanoUsd != 0 {
+			t.Errorf("the sums after the booking %+v", exposure)
+		}
+		// the first agent's day, spent past its cap, refuses its next call
+		firstRequest.RequestId = server.NewId()
+		if next := direct.hold(firstRequest); next.Admitted || next.Refusal == nil || next.Refusal.Reason != controller.ComputeRefusalBudget {
+			t.Errorf("the first agent's next call: %+v", next)
+		}
+	})
+}
+
+// The exposure bound still holds every admission, from the balance an overrun left (QD-1678): a $10 network's call,
+// reserving its provider's $3 costliest worst case, is served a model billed $8 and charged all of it. On the $2 left,
+// two calls at that provider are admitted, the network then at most $5 below its floor were both served the costliest,
+// and a third is held until one settles.
+func TestDirectExposureBoundHoldsAfterAnOverrun(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		direct := newComputeT3Direct(t3)
+		direct.fund(computeT3Usd(10))
+		_, _, lie := direct.agentCall(computeT3Usd(0.05), computeT3Usd(3))
+		if lie.ReserveNanoUsd != computeT3Usd(3) {
+			t.Fatalf("the call reserved %d", lie.ReserveNanoUsd)
+		}
+		if settled := direct.settleDirect(lie.OpKey, computeT3DirectReceipt{servedModelId: "glm-6-ultra", chargeNanoUsd: computeT3Usd(8)}); settled.ChargedNanoUsd != computeT3Usd(8) {
+			t.Fatalf("the overrun's settlement %+v", settled)
+		}
+		direct.book()
+		if account := direct.account(); account.SettledNanoUsd != computeT3Usd(2) {
+			t.Fatalf("the account settled %d after the overrun", account.SettledNanoUsd)
+		}
+		_, _, first := direct.agentCall(computeT3Usd(0.05), computeT3Usd(3))
+		direct.agentCall(computeT3Usd(0.05), computeT3Usd(3))
+		if exposure := direct.exposure(); exposure.ExposureNanoUsd != 2*computeT3Usd(2.95) {
+			t.Errorf("the sums %+v", exposure)
+		}
+		agentId := server.NewId()
+		third := direct.request(computeT3Usd(0.05), computeT3Usd(3), []*model.ComputeBudgetLine{computeT3DayLine(agentId, model.ComputeBudgetAgent, computeT3Usd(5))})
+		third.AgentId = &agentId
+		if held := direct.hold(third); held.Admitted || held.Refusal == nil || held.Refusal.Reason != controller.ComputeRefusalHeld {
+			t.Fatalf("a third past the exposure bound: %+v", held)
+		}
+		if settled := direct.settleDirect(first.OpKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: computeT3Usd(0.02)}); settled.ChargedNanoUsd != computeT3Usd(0.02) {
+			t.Fatalf("the first's settlement %+v", settled)
+		}
+		third.RequestId = server.NewId()
+		if again := direct.hold(third); !again.Admitted {
+			t.Errorf("the third, once the first settled: %+v", again.Refusal)
+		}
+	})
+}
+
+// An overrun that takes the balance under the floor follows the ledger's floor and suspension rules as any charge
+// does (QD-1678): a $1 network's call, reserving its provider's $3 costliest worst case, is served a model billed $4
+// and charged all of it; booked, the account stands $3 under zero, under M12's floor of zero; the next direct call is
+// refused balance; the states' review suspends the network, and its TEE calls are refused as a suspended network's.
+func TestDirectOverrunUnderTheFloorSuspends(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		direct := newComputeT3Direct(t3)
+		direct.fund(computeT3Usd(1))
+		_, request, call := direct.agentCall(computeT3Usd(0.05), computeT3Usd(3))
+		if settled := direct.settleDirect(call.OpKey, computeT3DirectReceipt{servedModelId: "glm-6-ultra", chargeNanoUsd: computeT3Usd(4)}); settled.ChargedNanoUsd != computeT3Usd(4) {
+			t.Fatalf("the overrun's settlement %+v", settled)
+		}
+		direct.book()
+		if account := direct.account(); account.SettledNanoUsd != -computeT3Usd(3) {
+			t.Fatalf("the account settled %d, want $3 under zero", account.SettledNanoUsd)
+		}
+		request.RequestId = server.NewId()
+		if next := direct.hold(request); next.Admitted || next.Refusal == nil || next.Refusal.Reason != controller.ComputeRefusalBalance {
+			t.Errorf("a direct call under the floor: %+v", next)
+		}
+		change, err := controller.ComputeSuspendEvaluate(t3.env, t3.ctx, direct.settings, direct.networkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if change.To != model.ComputeAccountStateSuspended || change.BalanceNanoUsd != -computeT3Usd(3) {
+			t.Fatalf("the review %+v, want the network suspended", change)
+		}
+		if state, err := controller.ComputeAccountStateOf(t3.env, t3.ctx, direct.networkId); err != nil || state != model.ComputeAccountStateSuspended {
+			t.Errorf("the stored state %s, %v", state, err)
+		}
+		if tee := direct.holdCall(direct.teeRequest(computeT3Usd(0.01))); tee.Admitted || tee.Refusal == nil || tee.Refusal.Reason != controller.ComputeRefusalBalance {
+			t.Errorf("a TEE call of the suspended network: %+v", tee)
+		}
+	})
+}
+
+// The spend view counts a direct call's overrun as the network's spend (QD-1678): a direct call's row, reserving $0.25
+// of its provider's $3 costliest worst case, settles a $2.40 receipt on the direct path and is booked beside a TEE
+// call's $1; the view's inference line, its total and today's day, its member's row, the member's own view and the
+// charges route each carry the whole $2.40, the charge's absorbed amount zero, and the charges route answers the $2.15
+// past the reservation on the direct call's charge and nothing past on the TEE call's (QD-1713).
+func TestDirectOverrunCountedInTheSpendView(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		now := computeT3Midday(time.Now().UTC())
+		spending := newComputeT3Spending(t3, now)
+		memberA, agentId := spending.memberA, spending.agentId
+		catalogId := "engy-glm-5.2"
+		version, priceRead := int64(3), int64(1764000000000)
+		costliest := computeT3Usd(3)
+		opKey := server.NewId()
+		op := &model.ComputeOp{
+			OpKey: opKey, NetworkId: spending.networkId, State: model.ComputeOpStateOpen, Kind: model.ComputeChargeKindInference,
+			SubjectRef: server.NewId(), SidecarId: spending.sidecarId, AgentId: &agentId, MemberId: &memberA, CatalogId: &catalogId,
+			CatalogVersion: &version, Provider: 2, PriceRead: &priceRead, HoldNanoUsd: computeT3Usd(0.05),
+			ReserveNanoUsd: computeT3Usd(0.25), CostliestNanoUsd: &costliest, StartTime: now.Add(-time.Hour).Truncate(time.Minute),
+		}
+		if inserted, _, err := model.ComputeOpInsertOpen(spending.env, t3.ctx, spending.settings, op); err != nil || !inserted {
+			t.Fatalf("the call's row: %v %v", inserted, err)
+		}
+		whole := computeT3Usd(2.40)
+		settled, err := controller.ComputeSettle(spending.env, t3.ctx, spending.settings, &controller.ComputeSettleRequest{
+			NetworkId: spending.networkId, OpKey: opKey, Path: model.ComputeHoldPathDirect,
+			Outcome: &controller.ComputeOutcome{Units: model.ComputeUnits{InputTokens: 100_000, OutputTokens: 10_000}, AmountNanoUsd: whole,
+				CostNanoUsd: whole * 5 / 6, EndTime: now, SettleTime: now},
+		})
+		if err != nil || settled.State != controller.ComputeSettleSettled || settled.Outcome.AmountNanoUsd != whole || settled.Outcome.AbsorbedNanoUsd != 0 {
+			t.Fatalf("the settlement %+v, %v", settled, err)
+		}
+		if result := spending.book(); result.BookedCount != 1 {
+			t.Fatalf("booked %+v", result)
+		}
+		teeKey := spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(1), start: now.Add(-2 * time.Hour),
+			agentId: &agentId, memberId: &memberA, catalogId: "chutes-qwen3.8-27b-tee-high", provider: 1})
+		days := func(line *handler.ComputeSpendLineBody) int64 {
+			sum := int64(0)
+			for _, day := range line.Days {
+				if day != nil {
+					sum += day.AmountNanoUsd
+				}
+			}
+			return sum
+		}
+		owner := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
+		line := computeT3SpendLine(spending.view(owner, model.ComputeSpendByNone), model.ComputeChargeKindInference)
+		spent := whole + computeT3Usd(1)
+		if line == nil || line.Total == nil || line.Total.AmountNanoUsd != spent || line.Total.Count != 2 || days(line) != spent {
+			t.Fatalf("the inference line %+v, want the whole %d and the TEE call's $1 in its total and its days", line, whole)
+		}
+		byMember := computeT3SpendLine(spending.view(owner, model.ComputeSpendByMember), model.ComputeChargeKindInference)
+		if byMember == nil || len(byMember.Rows) != 1 || byMember.Rows[0].Total == nil || byMember.Rows[0].Total.AmountNanoUsd != spent {
+			t.Errorf("the line by member %+v", byMember)
+		}
+		member := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		if own := computeT3SpendLine(spending.view(member, model.ComputeSpendByNone), model.ComputeChargeKindInference); own == nil || own.Total == nil || own.Total.AmountNanoUsd != spent {
+			t.Errorf("the member's own line %+v", own)
+		}
+		charges := spending.chargePages(owner, 100)
+		if len(charges) != 2 {
+			t.Fatalf("the charges route answered %d charges", len(charges))
+		}
+		for _, charge := range charges {
+			switch charge.ChargeId {
+			case opKey:
+				if charge.AmountNanoUsd != whole || charge.AbsorbedNanoUsd != 0 || charge.OverrunNanoUsd != whole-computeT3Usd(0.25) {
+					t.Errorf("the direct call's charge %+v", charge)
+				}
+			case teeKey:
+				if charge.AmountNanoUsd != computeT3Usd(1) || charge.AbsorbedNanoUsd != 0 || charge.OverrunNanoUsd != 0 {
+					t.Errorf("the TEE call's charge %+v", charge)
+				}
+			default:
+				t.Errorf("a charge of no call here %+v", charge)
+			}
 		}
 	})
 }

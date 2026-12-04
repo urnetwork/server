@@ -259,6 +259,10 @@ func registry() []specEndpoint {
 		{method: "POST", path: "/subscription/stripe/payment-sheet", argType: rt(controller.StripePaymentSheetArgs{}), resultType: rt(controller.StripePaymentSheetResult{})},
 		{method: "POST", path: "/subscription/cancel", argType: rt(controller.SubscriptionCancelArgs{}), resultType: rt(controller.SubscriptionCancelResult{})},
 		{method: "POST", path: "/subscription/resume", argType: rt(controller.SubscriptionCancelArgs{}), resultType: rt(controller.SubscriptionCancelResult{})},
+		// the outbound answer page's two buttons, which ur.io's page calls
+		{"POST", "/onboarding/answer", rt(controller.OnboardingAnswerArgs{}), rt(controller.OnboardingAnswerResult{})},
+		{"POST", "/onboarding/answer/call", rt(controller.OnboardingAnswerCallArgs{}), rt(controller.OnboardingAnswerCallResult{})},
+		{"GET", "/onboarding/feedback/{token}", nil, rt(controller.OnboardingFeedbackTokenResult{})},
 		// the re-engagement results page: its row's JSON names are the
 		// analysis's contract
 		{"GET", "/admin/reengagement/results", nil, rt(controller.AdminReengagementResultsResult{})},
