@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -37,6 +39,62 @@ type httpMetrics struct {
 	intervalMaxStateLock sync.Mutex
 	intervalMaxByRoute   map[string]httpIntervalMax
 	now                  func() time.Time
+
+	// the children of the vectors above, bound at their first use
+	requestsByLabels     httpBoundChildren[httpRequestLabels, prometheus.Counter]
+	requestBytesByRoute  httpBoundChildren[string, prometheus.Counter]
+	responseBytesByRoute httpBoundChildren[string, prometheus.Counter]
+	durationByRoute      httpBoundChildren[string, prometheus.Observer]
+	inflightByRoute      httpBoundChildren[string, prometheus.Gauge]
+}
+
+// The label values of one requests child.
+type httpRequestLabels struct {
+	route   string
+	status  string
+	outcome string
+}
+
+// A vector's children by their label values, each bound at its first use,
+// which is when WithLabelValues would first have created it. WithLabelValues
+// checks and hashes the label values and finds the child under the vector's
+// lock on every call; a bound child is one map read (CPUOPT10.md, api item 8).
+// The vectors are never reset, so a bound child stays the vector's child.
+//
+// Safe for concurrent use. Readers take no lock: the map is replaced, never
+// changed. Label values are bounded (configured routes, statuses, outcomes),
+// and the vector keeps every child it created anyway.
+type httpBoundChildren[K comparable, M any] struct {
+	stateLock sync.Mutex
+	children  atomic.Pointer[map[K]M]
+}
+
+func (self *httpBoundChildren[K, M]) child(key K, bind func() M) M {
+	if children := self.children.Load(); children != nil {
+		if child, ok := (*children)[key]; ok {
+			return child
+		}
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	children := self.children.Load()
+	nextChildren := map[K]M{}
+	if children != nil {
+		if child, ok := (*children)[key]; ok {
+			return child
+		}
+		maps.Copy(nextChildren, *children)
+	}
+	child := bind()
+	nextChildren[key] = child
+	self.children.Store(&nextChildren)
+	return child
+}
+
+func (self *httpMetrics) inflightChild(route string) prometheus.Gauge {
+	return self.inflightByRoute.child(route, func() prometheus.Gauge {
+		return self.inflight.WithLabelValues(route)
+	})
 }
 
 // httpIntervalMax is the maximum completed duration in one wall-clock
@@ -147,10 +205,18 @@ func (self *httpMetrics) Collect(metrics chan<- prometheus.Metric) {
 // observe records one completed request without retaining a path, identity,
 // header, or error string.
 func (self *httpMetrics) observe(route string, status string, outcome string, duration time.Duration, requestBytes int64, responseBytes int64) {
-	self.requests.WithLabelValues(route, status, outcome).Inc()
-	self.requestBytes.WithLabelValues(route).Add(float64(requestBytes))
-	self.responseBytes.WithLabelValues(route).Add(float64(responseBytes))
-	self.duration.WithLabelValues(route).Observe(duration.Seconds())
+	self.requestsByLabels.child(httpRequestLabels{route: route, status: status, outcome: outcome}, func() prometheus.Counter {
+		return self.requests.WithLabelValues(route, status, outcome)
+	}).Inc()
+	self.requestBytesByRoute.child(route, func() prometheus.Counter {
+		return self.requestBytes.WithLabelValues(route)
+	}).Add(float64(requestBytes))
+	self.responseBytesByRoute.child(route, func() prometheus.Counter {
+		return self.responseBytes.WithLabelValues(route)
+	}).Add(float64(responseBytes))
+	self.durationByRoute.child(route, func() prometheus.Observer {
+		return self.duration.WithLabelValues(route)
+	}).Observe(duration.Seconds())
 
 	now := self.now()
 	bucket := now.UnixNano() / httpMetricsInterval.Nanoseconds()
@@ -168,11 +234,12 @@ func (self *httpMetrics) observe(route string, status string, outcome string, du
 
 // requestMetricsObservation owns one request's counters and wrapped streams.
 type requestMetricsObservation struct {
-	metrics *httpMetrics
-	route   string
-	start   time.Time
-	body    *requestMetricsBody
-	writer  *requestMetricsWriter
+	metrics  *httpMetrics
+	route    string
+	inflight prometheus.Gauge
+	start    time.Time
+	body     *requestMetricsBody
+	writer   *requestMetricsWriter
 }
 
 // beginHttpRequest starts one bounded route observation.
@@ -182,19 +249,21 @@ func beginHttpRequest(metrics *httpMetrics, route string, writer http.ResponseWr
 		request.Body = body
 	}
 	base := &requestMetricsWriter{ResponseWriter: writer, ctx: request.Context()}
-	metrics.inflight.WithLabelValues(route).Inc()
+	inflight := metrics.inflightChild(route)
+	inflight.Inc()
 	return &requestMetricsObservation{
-		metrics: metrics,
-		route:   route,
-		start:   time.Now(),
-		body:    body,
-		writer:  base,
+		metrics:  metrics,
+		route:    route,
+		inflight: inflight,
+		start:    time.Now(),
+		body:     body,
+		writer:   base,
 	}, wrapRequestMetricsWriter(base)
 }
 
 // finish records the terminal outcome exactly once for the owning ServeHTTP.
 func (self *requestMetricsObservation) finish(outcome string) {
-	self.metrics.inflight.WithLabelValues(self.route).Dec()
+	self.inflight.Dec()
 	if outcome == "canceled" && self.writer.controlDiscard != nil {
 		self.writer.controlDiscard.discardedCanceled.Inc()
 	}
