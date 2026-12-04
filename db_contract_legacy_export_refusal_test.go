@@ -685,6 +685,82 @@ func TestContractLegacyExportKeepJoinsProbeTheSweeps(t *testing.T) {
 	})
 }
 
+// The checks under the swap's locks read the payments only through the
+// payment log: a sweep given a payment with no row, and a payment made pending
+// again, after the payment rules' full read are both seen, and the payments
+// are not read whole under the locks (Main: 621k of them, past the bound the
+// locks are held for checks). Check and swap keep both contracts.
+func TestContractLegacyExportSwapReadsPaymentsByTheLog(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		self.populate()
+		const filled = 6000
+		ids := self.fill(self.fromWeek.Add(2*time.Hour), self.cutover.Add(-2*time.Hour), filled, "settled")
+		// a payment done long ago for each sweep of the first half
+		self.exec(`
+			WITH paid AS (
+				SELECT contract_id, gen_random_uuid() AS payment_id FROM transfer_escrow_sweep WHERE contract_id = ANY($1)
+			), payment AS (
+				INSERT INTO account_payment (payment_id, payment_plan_id, wallet_id, network_id, payout_byte_count, payout_nano_cents, subsidy_payout_nano_cents, min_sweep_time, completed, complete_time, canceled)
+				SELECT payment_id, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 0, 0, 0, now() AT TIME ZONE 'UTC', true, (now() AT TIME ZONE 'UTC') - interval '60 days', false FROM paid
+			)
+			UPDATE transfer_escrow_sweep SET payment_id = paid.payment_id FROM paid WHERE transfer_escrow_sweep.contract_id = paid.contract_id`, ids[:filled/2])
+		payments := testLegacyExportQuery[int64](self, `SELECT count(*) FROM account_payment`)
+		if payments < filled/8 {
+			t.Fatalf("only %d payments", payments)
+		}
+		self.analyze()
+		self.must("prepare", "capture", "keep", "check")
+		plan, _, err := contractLegacyExportPlanOfRun(self.ctx, "test", self.settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		missing, err := plan.paymentPass(self.ctx, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect.AssertEqual(t, missing, []string(nil))
+		notKept := `
+			SELECT sweep.contract_id FROM transfer_escrow_sweep AS sweep
+			WHERE sweep.contract_id = ANY($1) AND NOT EXISTS (SELECT 1 FROM contract_legacy_export.keep_contract AS kept WHERE kept.contract_id = sweep.contract_id)
+			ORDER BY sweep.contract_id LIMIT 1`
+		// after the full read: a sweep given a payment with no row, and a payment
+		// made pending again
+		late := testLegacyExportQuery[Id](self, notKept, ids[filled/2:])
+		self.exec(`UPDATE transfer_escrow_sweep SET payment_id = gen_random_uuid() WHERE contract_id = $1`, late)
+		pending := testLegacyExportQuery[Id](self, notKept, ids[:filled/2])
+		self.exec(`UPDATE account_payment SET completed = false, complete_time = NULL WHERE payment_id = (SELECT payment_id FROM transfer_escrow_sweep WHERE contract_id = $1)`, pending)
+		var changes []string
+		var read int64
+		Tx(self.ctx, func(tx PgTx) {
+			// the payments' rows and index entries read
+			const readSql = `SELECT (pg_stat_get_xact_tuples_returned('public.account_payment'::regclass) + pg_stat_get_xact_tuples_fetched('public.account_payment'::regclass) + coalesce((SELECT sum(pg_stat_get_xact_tuples_returned(indexrelid)) FROM pg_index WHERE indrelid = 'public.account_payment'::regclass), 0))::bigint`
+			var before, after int64
+			Raise(tx.QueryRow(self.ctx, readSql).Scan(&before))
+			changes = plan.lockedProblems(self.ctx, tx)
+			Raise(tx.QueryRow(self.ctx, readSql).Scan(&after))
+			read = after - before
+		}, TxReadCommitted, OptNoRetry())
+		for contract, reason := range map[Id]string{late: "payment_incomplete", pending: "payment_hold"} {
+			if !slices.Contains(changes, fmt.Sprintf("%s is to be kept (%s) and is not in the keep set", contract, reason)) {
+				t.Errorf("%s (%s) is not seen under the locks: %v", contract, reason, changes)
+			}
+		}
+		if payments/4 <= read {
+			t.Fatalf("the checks under the locks read %d rows and index entries of %d payments", read, payments)
+		}
+		// without the log, check refuses; keep makes it again
+		self.exec(fmt.Sprintf(`DROP TRIGGER %s ON public.account_payment`, contractLegacyExportLogTrigger))
+		self.refused("check without the payment log", self.run("check"), "the payment log is not in place")
+		// check and swap keep both, and the swap takes the payments' trigger away
+		self.must("keep", "check", "swap")
+		places := self.places()
+		connect.AssertEqual(t, places[late], testLegacyExportPlace{live: 1})
+		connect.AssertEqual(t, places[pending], testLegacyExportPlace{live: 1})
+		connect.AssertEqual(t, testLegacyExportQuery[int64](self, `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.account_payment'::regclass AND tgname = $1`, contractLegacyExportLogTrigger), int64(0))
+	})
+}
+
 // Without an SN floor nothing starts: no epoch at all, an epoch whose window
 // cannot be placed, a v2 epoch st_epoch does not hold. Without the SN25 owner's
 // amended epoch every epoch not recorded counts as amended, so every contract

@@ -37,6 +37,10 @@ type contractLegacyExportKeepRule struct {
 	// read gap by gap by selectMissingPayments, not by sql alone: sql is one
 	// batch's statement
 	missingPayments bool
+	// read in full before the swap's locks (paymentPass), and under them only
+	// for what the payment log holds since that read (paymentLoggedSql): in
+	// full they read every payment, past the locks' bound
+	beforeLocks bool
 }
 
 func contractLegacyExportLeafSql(table string) string {
@@ -57,13 +61,7 @@ func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule
 	if ends == nil {
 		ends = []time.Time{}
 	}
-	names := strings.NewReplacer(
-		"{contract}", contractLegacyExportLeafSql("transfer_contract"),
-		"{escrow}", contractLegacyExportLeafSql("transfer_escrow"),
-		"{sweep}", contractLegacyExportLeafSql("transfer_escrow_sweep"),
-		"{hold}", ContractPaymentRetentionHoldSql,
-		"{settled}", AccountPaymentRetentionSettledSql,
-	)
+	names := contractLegacyExportKeepNames()
 	rules := []contractLegacyExportKeepRule{
 		{
 			// open, or under dispute: the partial index of unresolved contracts
@@ -95,19 +93,15 @@ func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule
 			name: "payment",
 			sql: names.Replace(`
 				WITH held AS MATERIALIZED (
-					SELECT account_payment.payment_id, CASE
-						WHEN ({hold}) IS TRUE THEN 'payment_hold'
-						WHEN ({settled}) IS NOT TRUE THEN 'payment_incomplete'
-						WHEN account_payment.completed IS TRUE AND (account_payment.complete_time IS NULL OR $1 <= account_payment.complete_time) THEN 'payment_recent'
-						WHEN account_payment.completed IS TRUE AND account_payment.attribution_review_required IS TRUE THEN 'payment_review'
-					END AS reason
+					SELECT account_payment.payment_id, {reason} AS reason
 					FROM account_payment
 				)
 				SELECT DISTINCT sweep.contract_id, held.reason
 				FROM held
 				JOIN {sweep} AS sweep ON sweep.payment_id = held.payment_id
 				WHERE held.reason IS NOT NULL`),
-			args: []any{policy.PaymentDischargeTime.UTC()},
+			args:        []any{policy.PaymentDischargeTime.UTC()},
+			beforeLocks: true,
 		},
 		{
 			// a sweep whose payment has no row, which the reaper keeps as
@@ -118,6 +112,7 @@ func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule
 			sql:             names.Replace(contractLegacyExportMissingPaymentSql),
 			args:            []any{"{<payment ids>}", "{<the next payment ids>}"},
 			missingPayments: true,
+			beforeLocks:     true,
 		},
 		{
 			// an unpaid sweep in an operator block whose points can still be
@@ -170,6 +165,29 @@ func (self *contractLegacyExportPlan) keepRules() []contractLegacyExportKeepRule
 	return rules
 }
 
+// The keep rules' names for the leaves and the payment conditions.
+func contractLegacyExportKeepNames() *strings.Replacer {
+	return strings.NewReplacer(
+		"{contract}", contractLegacyExportLeafSql("transfer_contract"),
+		"{escrow}", contractLegacyExportLeafSql("transfer_escrow"),
+		"{sweep}", contractLegacyExportLeafSql("transfer_escrow_sweep"),
+		"{reason}", strings.NewReplacer(
+			"{hold}", ContractPaymentRetentionHoldSql,
+			"{settled}", AccountPaymentRetentionSettledSql,
+		).Replace(contractLegacyExportPaymentReasonSql),
+	)
+}
+
+// Why a payment holds its sweeps' contracts, the conditions of
+// contractHorizonHoldSql, or NULL: of the account_payment row, with $1 the
+// payment discharge time.
+const contractLegacyExportPaymentReasonSql = `CASE
+	WHEN ({hold}) IS TRUE THEN 'payment_hold'
+	WHEN ({settled}) IS NOT TRUE THEN 'payment_incomplete'
+	WHEN account_payment.completed IS TRUE AND (account_payment.complete_time IS NULL OR $1 <= account_payment.complete_time) THEN 'payment_recent'
+	WHEN account_payment.completed IS TRUE AND account_payment.attribution_review_required IS TRUE THEN 'payment_review'
+END`
+
 // Read plans of the keep rules: each through its index. One round trip.
 const contractLegacyExportKeepPlanSql = `SET LOCAL enable_seqscan = off; SET LOCAL enable_hashjoin = off; SET LOCAL enable_mergejoin = off; SET LOCAL max_parallel_workers_per_gather = 0`
 
@@ -203,9 +221,12 @@ func (self *contractLegacyExportPlan) selectKeep(ctx context.Context, lapsing bo
 		}
 		return nil
 	}
+	bounded := func(sql string) string {
+		return contractLegacyExportBoundedSql(sql, settings.MaxKeepContracts)
+	}
 	for _, rule := range self.keepRules() {
 		if rule.missingPayments {
-			if err = self.selectMissingPayments(ctx, func(kept []contractLegacyExportKeptContract) error {
+			if err = self.selectMissingPayments(ctx, bounded, func(kept []contractLegacyExportKeptContract) error {
 				return add(rule.name, kept)
 			}); err != nil {
 				return nil, fmt.Errorf("the rule %s: %w", rule.name, err)
@@ -314,7 +335,7 @@ func contractLegacyExportBoundedSql(sql string, bound int64) string {
 // transaction. A gap's probe of the sweep index stops at the next payment's
 // first entry, so no entry of an existing payment's sweeps, live or deleted, is
 // read.
-func (self *contractLegacyExportPlan) selectMissingPayments(ctx context.Context, take func([]contractLegacyExportKeptContract) error) (err error) {
+func (self *contractLegacyExportPlan) selectMissingPayments(ctx context.Context, wrap func(sql string) string, take func([]contractLegacyExportKeptContract) error) (err error) {
 	settings := self.settings
 	defer func() {
 		if r := recover(); r != nil {
@@ -329,7 +350,7 @@ func (self *contractLegacyExportPlan) selectMissingPayments(ctx context.Context,
 		var kept []contractLegacyExportKeptContract
 		Raise(settings.tx(ctx, func(tx PgTx) {
 			setContractLegacyExportKeepPlan(ctx, tx)
-			kept = queryContractLegacyExportKept(ctx, tx, contractLegacyExportBoundedSql(sql, settings.MaxKeepContracts), args...)
+			kept = queryContractLegacyExportKept(ctx, tx, wrap(sql), args...)
 		}))
 		Raise(take(kept))
 		return kept
@@ -645,6 +666,11 @@ func (self *contractLegacyExportPlan) keep(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	// before the selection: check and swap read the payments in full and then
+	// what the log holds since
+	if err := self.ensurePaymentLog(ctx); err != nil {
+		return err
+	}
 	if err := self.buildKeep(ctx, contractLegacyExportCaptured); err != nil {
 		return err
 	}
@@ -827,6 +853,10 @@ func (self *contractLegacyExportPlan) compareKept(ctx context.Context, tx PgTx, 
 
 // The keep step as statements, for a dry run.
 func (self *contractLegacyExportPlan) keepSql() (statements []string) {
+	statements = append(statements, strings.TrimSpace(contractLegacyExportPaymentLogStateSql))
+	for _, trigger := range self.paymentLogTriggers() {
+		statements = append(statements, trigger.statements...)
+	}
 	for _, rule := range self.keepRules() {
 		statements = append(statements, contractLegacyExportInline(rule.sql, rule.args))
 	}
@@ -843,40 +873,236 @@ func (self *contractLegacyExportPlan) keepSql() (statements []string) {
 }
 
 // Contracts a rule keeps now that are not in the keep set, at most one a rule:
-// what the swap refuses on. The same rules, under the caller's locks.
+// what the swap refuses on. The same rules, under the caller's locks; the
+// payment rules only for what the payment log holds since their full read.
 func (self *contractLegacyExportPlan) missingKeep(ctx context.Context, tx PgTx) (missing []string) {
 	for _, rule := range self.keepRules() {
-		if rule.missingPayments {
-			// in this transaction, a statement a batch of payments
-			var first *contractLegacyExportKeptContract
-			self.missingPaymentsIn(ctx, func(sql string, args ...any) []contractLegacyExportKeptContract {
-				if first != nil {
-					return nil
-				}
-				kept := queryContractLegacyExportKept(ctx, tx, fmt.Sprintf(
-					`SELECT kept.contract_id, kept.reason FROM (%s) AS kept WHERE NOT EXISTS (SELECT 1 FROM contract_legacy_export.keep_contract AS known WHERE known.contract_id = kept.contract_id) LIMIT 1`,
-					sql,
-				), args...)
-				if 0 < len(kept) {
-					first = &kept[0]
-				}
-				return kept
-			}, func(previous *Id) []Id {
-				return queryContractLegacyExportPaymentIds(ctx, tx, previous)
-			})
-			if first != nil {
-				missing = append(missing, fmt.Sprintf("%s is to be kept (%s) and is not in the keep set", first.contractId, first.reason))
-			}
+		if rule.beforeLocks {
 			continue
 		}
-		kept := queryContractLegacyExportKept(ctx, tx, fmt.Sprintf(
-			`SELECT kept.contract_id, kept.reason FROM (%s) AS kept WHERE NOT EXISTS (SELECT 1 FROM contract_legacy_export.keep_contract AS known WHERE known.contract_id = kept.contract_id) LIMIT 1`,
-			rule.sql,
-		), rule.args...)
-		for _, contract := range kept {
-			missing = append(missing, fmt.Sprintf("%s is to be kept (%s) and is not in the keep set", contract.contractId, contract.reason))
+		for _, contract := range queryContractLegacyExportKept(ctx, tx, contractLegacyExportNotKeptSql(rule.sql), rule.args...) {
+			missing = append(missing, contractLegacyExportNotKept(contract))
+		}
+	}
+	if self.paymentSnapshot == "" {
+		missing = append(missing, "the payment rules were not read in full before the locks")
+	} else {
+		// at most a few: one rule, but each logged change may hold its own
+		for _, contract := range queryContractLegacyExportKept(ctx, tx, contractLegacyExportNotKeptSqlOf(self.paymentLoggedSql(), contractLegacyExportLoggedReported), self.paymentDischargeTime(), self.paymentSnapshot) {
+			missing = append(missing, contractLegacyExportNotKept(contract))
 		}
 	}
 	slices.Sort(missing)
 	return
+}
+
+// A rule's statement, but the contracts the keep set holds, at most one.
+func contractLegacyExportNotKeptSql(sql string) string {
+	return contractLegacyExportNotKeptSqlOf(sql, 1)
+}
+
+// The contracts of the payment log's check that the swap names.
+const contractLegacyExportLoggedReported = 10
+
+func contractLegacyExportNotKeptSqlOf(sql string, limit int) string {
+	return fmt.Sprintf(
+		`SELECT kept.contract_id, kept.reason FROM (%s) AS kept WHERE NOT EXISTS (SELECT 1 FROM contract_legacy_export.keep_contract AS known WHERE known.contract_id = kept.contract_id) LIMIT %d`,
+		sql, limit,
+	)
+}
+
+func contractLegacyExportNotKept(contract contractLegacyExportKeptContract) string {
+	return fmt.Sprintf("%s is to be kept (%s) and is not in the keep set", contract.contractId, contract.reason)
+}
+
+func (self *contractLegacyExportPlan) paymentDischargeTime() time.Time {
+	if self.settings.Policy == nil {
+		return time.Time{}
+	}
+	return self.settings.Policy.PaymentDischargeTime.UTC()
+}
+
+// The payment log (contract_legacy_export.payment_log): the legacy sweeps
+// whose payment was set, and the payments that changed or went, each in the
+// writer's own transaction. Made by the keep step; the swap's locked check
+// reads what it logged since the payment rules' last full read.
+const contractLegacyExportPaymentLogStateSql = `
+	CREATE TABLE IF NOT EXISTS contract_legacy_export.payment_log (
+		log_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+		xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+		contract_id uuid NULL,
+		payment_id uuid NULL
+	);
+	CREATE INDEX IF NOT EXISTS payment_log_xid ON contract_legacy_export.payment_log (xid);
+	CREATE OR REPLACE FUNCTION contract_legacy_export.payment_logged() RETURNS trigger
+	LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $payment_logged$
+	BEGIN
+		IF TG_TABLE_NAME = 'account_payment' THEN
+			INSERT INTO contract_legacy_export.payment_log (payment_id) VALUES (OLD.payment_id);
+		ELSE
+			INSERT INTO contract_legacy_export.payment_log (contract_id) VALUES (NEW.contract_id);
+		END IF;
+		RETURN NULL;
+	END
+	$payment_logged$;
+`
+
+// A trigger of the payment log: its live relation and its statements.
+type contractLegacyExportPaymentLogTrigger struct {
+	relation   string
+	statements []string
+}
+
+// The legacy sweeps' leaf logs a sweep added or its payment set; the payments
+// log a payment changed or gone. Each made under SHARE ROW EXCLUSIVE, catalog
+// only, as the archive weeks' log.
+func (self *contractLegacyExportPlan) paymentLogTriggers() []contractLegacyExportPaymentLogTrigger {
+	sweep := "public." + quoteIdentifier(ContractLegacyPartitionName("transfer_escrow_sweep"))
+	trigger := func(relation string, events string) contractLegacyExportPaymentLogTrigger {
+		return contractLegacyExportPaymentLogTrigger{relation: relation, statements: []string{
+			fmt.Sprintf("CREATE OR REPLACE TRIGGER %s AFTER %s ON %s FOR EACH ROW EXECUTE FUNCTION contract_legacy_export.payment_logged()", contractLegacyExportLogTrigger, events, relation),
+			fmt.Sprintf("ALTER TABLE %s ENABLE ALWAYS TRIGGER %s", relation, contractLegacyExportLogTrigger),
+		}}
+	}
+	return []contractLegacyExportPaymentLogTrigger{
+		trigger(sweep, "INSERT OR UPDATE OF payment_id"),
+		trigger("public.account_payment", "UPDATE OR DELETE"),
+	}
+}
+
+// Makes the payment log where it is not.
+func (self *contractLegacyExportPlan) ensurePaymentLog(ctx context.Context) error {
+	settings := self.settings
+	if err := settings.tx(ctx, func(tx PgTx) {
+		RaisePgResult(tx.Exec(ctx, contractLegacyExportPaymentLogStateSql))
+	}); err != nil {
+		return fmt.Errorf("the payment log: %w", err)
+	}
+	for _, trigger := range self.paymentLogTriggers() {
+		logged := false
+		if err := contractLegacyExportRead(ctx, func(conn PgConn) {
+			logged = contractLegacyExportTriggerExists(ctx, conn, trigger.relation, contractLegacyExportLogTrigger)
+		}); err != nil {
+			return err
+		}
+		if logged {
+			continue
+		}
+		if settings.CancelRoutine {
+			// as the swap: a routine autovacuum of the legacy sweeps' leaf can
+			// run for hours, and the trigger does not queue behind it
+			if err := self.cancelRoutineVacuumsOf(ctx, []string{trigger.relation}); err != nil {
+				return err
+			}
+		}
+		if err := settings.exclusiveStep(ctx, contractLockAccessExclusive, trigger.relation, trigger.statements); err != nil {
+			return fmt.Errorf("the payment log of %s: %w", trigger.relation, err)
+		}
+		settings.committed("payment_log", 0)
+	}
+	return nil
+}
+
+// Whether every trigger of the payment log is there.
+func (self *contractLegacyExportPlan) paymentLogInPlace(ctx context.Context, conn PgQuerier) bool {
+	for _, trigger := range self.paymentLogTriggers() {
+		if !contractLegacyExportTriggerExists(ctx, conn, trigger.relation, contractLegacyExportLogTrigger) {
+			return false
+		}
+	}
+	return true
+}
+
+// The payment rules in full, outside the locks, against the keep set: the
+// contracts they keep that it lacks. The snapshot taken before them is where
+// the locked check reads the payment log from: what changes during this read
+// or after it, the log holds.
+func (self *contractLegacyExportPlan) paymentPass(ctx context.Context, step string) (missing []string, err error) {
+	settings := self.settings
+	snapshot := ""
+	inPlace := false
+	if err = contractLegacyExportRead(ctx, func(conn PgConn) {
+		if inPlace = self.paymentLogInPlace(ctx, conn); inPlace {
+			Raise(conn.QueryRow(ctx, `SELECT pg_current_snapshot()::text`).Scan(&snapshot))
+		}
+	}); err != nil {
+		return
+	}
+	if !inPlace {
+		return nil, contractLegacyExportRefused(step, "the payment log is not in place: run keep again")
+	}
+	report := func(kept []contractLegacyExportKeptContract) error {
+		for _, contract := range kept {
+			missing = append(missing, contractLegacyExportNotKept(contract))
+		}
+		return nil
+	}
+	start := time.Now()
+	for _, rule := range self.keepRules() {
+		if !rule.beforeLocks {
+			continue
+		}
+		if rule.missingPayments {
+			err = self.selectMissingPayments(ctx, contractLegacyExportNotKeptSql, report)
+		} else {
+			err = settings.tx(ctx, func(tx PgTx) {
+				setContractLegacyExportKeepPlan(ctx, tx)
+				Raise(report(queryContractLegacyExportKept(ctx, tx, contractLegacyExportNotKeptSql(rule.sql), rule.args...)))
+			})
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the rule %s: %w", rule.name, err)
+		}
+	}
+	self.paymentSnapshot = snapshot
+	settings.logf("%s: the payment rules read in full in %s", step, time.Since(start).Round(time.Second))
+	return
+}
+
+// The contracts the payment rules keep among what the payment log holds that
+// the snapshot $2 does not see: the sweeps whose payment was set, and the
+// sweeps of the payments that changed or went and hold them now. $1 the
+// payment discharge time. Each probe a LATERAL subquery with OFFSET 0, as the
+// gaps': by contract through the primary key; by payment only for a payment
+// that holds, as the payment index holds the deleted sweeps of the old
+// payments until a vacuum.
+func (self *contractLegacyExportPlan) paymentLoggedSql() string {
+	return contractLegacyExportKeepNames().Replace(`
+		WITH logged AS MATERIALIZED (
+			SELECT DISTINCT log.contract_id, log.payment_id
+			FROM contract_legacy_export.payment_log AS log
+			WHERE pg_snapshot_xmin($2::text::pg_snapshot) <= log.xid AND NOT pg_visible_in_snapshot(log.xid, $2::text::pg_snapshot)
+		), held_payment AS MATERIALIZED (
+			SELECT logged.payment_id, CASE WHEN account_payment.payment_id IS NULL THEN 'payment_incomplete' ELSE {reason} END AS reason
+			FROM logged
+			LEFT JOIN account_payment ON account_payment.payment_id = logged.payment_id
+			WHERE logged.payment_id IS NOT NULL
+		), swept AS MATERIALIZED (
+			SELECT found.contract_id, found.payment_id
+			FROM logged
+			CROSS JOIN LATERAL (
+				SELECT sweep.contract_id, sweep.payment_id
+				FROM {sweep} AS sweep
+				WHERE sweep.contract_id = logged.contract_id
+				OFFSET 0
+			) AS found
+			WHERE found.payment_id IS NOT NULL
+		)
+		SELECT DISTINCT held.contract_id, held.reason
+		FROM (
+			SELECT swept.contract_id, CASE WHEN account_payment.payment_id IS NULL THEN 'payment_incomplete' ELSE {reason} END AS reason
+			FROM swept
+			LEFT JOIN account_payment ON account_payment.payment_id = swept.payment_id
+			UNION ALL
+			SELECT found.contract_id, held_payment.reason
+			FROM held_payment
+			CROSS JOIN LATERAL (
+				SELECT sweep.contract_id
+				FROM {sweep} AS sweep
+				WHERE sweep.payment_id = held_payment.payment_id
+				OFFSET 0
+			) AS found
+			WHERE held_payment.reason IS NOT NULL
+		) AS held
+		WHERE held.reason IS NOT NULL`)
 }
