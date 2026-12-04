@@ -773,6 +773,70 @@ func TestContractLegacyExportSwapReadsPaymentsByTheLog(t *testing.T) {
 	})
 }
 
+// A capture batch reads the legacy's key over a window of mint time at most:
+// the key can hold the reaper's deletes that no vacuum has removed, which a
+// count of rows does not bound (Main, 2026-12-04 19:32Z: batches of w20261116
+// down to 1,000 rows each ran past the statement bound, the first batch's walk
+// crossing about 50M of them). The capture still takes every live row.
+func TestContractLegacyExportCaptureCrossesTheReapersDeletes(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		self.populate()
+		// the reaper's deletes over four days at the start of the first week,
+		// and live contracts after them
+		const deleted = 2000
+		reaped := self.fill(self.fromWeek.Add(30*time.Minute), self.fromWeek.Add(4*testLegacyExportDay), deleted, "settled")
+		live := self.fill(self.fromWeek.Add(4*testLegacyExportDay+time.Hour), self.fromWeek.Add(5*testLegacyExportDay), 50, "settled")
+		self.analyze()
+		self.must("prepare")
+		// a snapshot from before the deletes keeps their index entries
+		holding := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- partitionRegistryRun(func() {
+				MaintenanceTx(self.ctx, func(tx PgTx) {
+					var one int64
+					Raise(tx.QueryRow(self.ctx, `SELECT 1`).Scan(&one))
+					close(holding)
+					<-release
+				}, pgx.RepeatableRead, OptNoRetry())
+			})
+		}()
+		<-holding
+		for _, table := range []string{"contract_close_report", "contract_close", "transfer_escrow", "transfer_escrow_sweep", "contract_extender", "transfer_contract"} {
+			self.exec(fmt.Sprintf(`DELETE FROM %s WHERE contract_id = ANY($1)`, quoteIdentifier(table)), reaped)
+		}
+		err := self.run("capture")
+		close(release)
+		if holdErr := <-done; holdErr != nil {
+			t.Fatal(holdErr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// a batch's walk of the key and its read cover its id range: the most
+		// deleted contracts one range held
+		most := testLegacyExportQuery[int64](self, `
+			SELECT coalesce(max(spanned), 0)::bigint FROM (
+				SELECT count(reaped.id) AS spanned
+				FROM contract_legacy_export.batch AS batch
+				LEFT JOIN unnest($1::uuid[]) AS reaped (id) ON batch.lower_id <= reaped.id AND reaped.id < batch.upper_id
+				WHERE batch.source = 'legacy'
+				GROUP BY batch.lower_id
+			) AS batches`, reaped)
+		if deleted/4 <= most {
+			t.Fatalf("a batch's range held %d of %d deleted contracts", most, deleted)
+		}
+		// every live contract is captured
+		self.must("keep", "check", "swap", "verify")
+		places := self.places()
+		for _, id := range live {
+			connect.AssertEqual(t, places[id], testLegacyExportPlace{archived: 1})
+		}
+	})
+}
+
 // Without an SN floor nothing starts: no epoch at all, an epoch whose window
 // cannot be placed, a v2 epoch st_epoch does not hold. Without the SN25 owner's
 // amended epoch every epoch not recorded counts as amended, so every contract

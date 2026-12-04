@@ -47,9 +47,29 @@ func (self *contractLegacyExportPlan) batchRange(source string, leaf *ContractLe
 	return leaf.lower, leaf.upper
 }
 
+// The mint time a batch reads at most, adapted between these as the rows are:
+// the key between two batches can hold the reaper's deletes that no vacuum has
+// removed, which a count of rows does not bound. On Main (2026-12-04 19:32Z)
+// a batch of 1,000 rows of w20261116 ran past the statement bound: the first
+// batch's walk of the key crossed the contracts the reaper had deleted there
+// since the last vacuum (about 50M) to find its rows, at every size.
+const (
+	contractLegacyExportBatchWindow    = 10 * time.Minute
+	contractLegacyExportMinBatchWindow = time.Second
+	contractLegacyExportMaxBatchWindow = time.Hour
+)
+
+// The end of a batch's window: window of mint time after lower, within upper.
+func contractLegacyExportWindowEnd(lower Id, upper Id, window time.Duration) Id {
+	if end := ContractIdFloor(ContractIdTime(lower).Add(window)); lower.Less(end) && end.Less(upper) {
+		return end
+	}
+	return upper
+}
+
 // The id after a batch of rows: the first past them, from the key. NULL when no
-// more than the batch remain. $1 the batch's first id, $2 the range's end, $3
-// the rows.
+// more than the batch remain. $1 the batch's first id, $2 the end of its window,
+// $3 the rows.
 func contractLegacyExportBatchEndSql(relation string) string {
 	return fmt.Sprintf(`SELECT (SELECT contract_id FROM %s WHERE $1 <= contract_id AND contract_id < $2 ORDER BY contract_id OFFSET $3 LIMIT 1)`, relation)
 }
@@ -284,6 +304,7 @@ func (self *contractLegacyExportPlan) capture(ctx context.Context, gates *Contra
 func (self *contractLegacyExportPlan) captureWeek(ctx context.Context, source string, leaf *ContractLegacyExportLeaf, pacer *contractLegacyExportPacer) error {
 	settings := self.settings
 	rows := settings.BatchRows
+	window := contractLegacyExportBatchWindow
 	_, upper := self.batchRange(source, leaf)
 	started := time.Now()
 	total := int64(0)
@@ -301,12 +322,13 @@ func (self *contractLegacyExportPlan) captureWeek(ctx context.Context, source st
 			return &ContractLegacyExportPaused{Reason: reason}
 		}
 		start := time.Now()
-		batch, done, err := self.captureBatch(ctx, source, leaf, upper, rows)
+		batch, done, windowed, err := self.captureBatch(ctx, source, leaf, upper, rows, window)
 		if err != nil {
-			if contractLegacyExportTimedOut(err) && settings.MinBatchRows < rows {
+			if contractLegacyExportTimedOut(err) && (settings.MinBatchRows < rows || contractLegacyExportMinBatchWindow < window) {
 				// nothing was committed; a smaller batch reads less
 				rows = max(settings.MinBatchRows, rows/4)
-				settings.logf("a batch of %s ran past %s; the next takes %d rows", leaf.Leaf, settings.StatementTimeout, rows)
+				window = max(contractLegacyExportMinBatchWindow, window/4)
+				settings.logf("a batch of %s ran past %s; the next takes %d rows and %s of mint time at most", leaf.Leaf, settings.StatementTimeout, rows, window)
 				continue
 			}
 			return fmt.Errorf("the %s rows of %s: %w", source, leaf.Leaf, err)
@@ -323,8 +345,14 @@ func (self *contractLegacyExportPlan) captureWeek(ctx context.Context, source st
 		switch {
 		case settings.TargetBatchDuration < duration:
 			rows = max(settings.MinBatchRows, rows/2)
+			window = max(contractLegacyExportMinBatchWindow, window/2)
 		case duration < settings.TargetBatchDuration/4:
 			rows = min(settings.BatchRows, rows+max(1, rows/2))
+			if windowed {
+				// the window ended the batch before its rows: few rows, or the
+				// deleted ones
+				window = min(contractLegacyExportMaxBatchWindow, window*2)
+			}
 		}
 	}
 	if 0 < total {
@@ -335,8 +363,9 @@ func (self *contractLegacyExportPlan) captureWeek(ctx context.Context, source st
 
 var errContractLegacyExportLiveAndArchived = errors.New("a contract is live in the legacy and in the archive at once")
 
-// One batch of at most rows rows, or done once the chain reaches upper.
-func (self *contractLegacyExportPlan) captureBatch(ctx context.Context, source string, leaf *ContractLegacyExportLeaf, upper Id, rows int64) (batch contractLegacyExportBatch, done bool, err error) {
+// One batch of at most rows rows and window of mint time, or done once the
+// chain reaches upper. windowed when the window ended it.
+func (self *contractLegacyExportPlan) captureBatch(ctx context.Context, source string, leaf *ContractLegacyExportLeaf, upper Id, rows int64, window time.Duration) (batch contractLegacyExportBatch, done bool, windowed bool, err error) {
 	const step = "capture"
 	settings := self.settings
 	err = settings.tx(ctx, func(tx PgTx) {
@@ -347,11 +376,14 @@ func (self *contractLegacyExportPlan) captureBatch(ctx context.Context, source s
 			return
 		}
 		relation := self.batchRelation(source, leaf)
-		batch = contractLegacyExportBatch{lower: lower, upper: upper}
+		windowEnd := contractLegacyExportWindowEnd(lower, upper, window)
+		batch = contractLegacyExportBatch{lower: lower, upper: windowEnd}
+		windowed = windowEnd != upper
 		var end *Id
-		Raise(tx.QueryRow(ctx, contractLegacyExportBatchEndSql(relation), lower, upper, rows).Scan(&end))
+		Raise(tx.QueryRow(ctx, contractLegacyExportBatchEndSql(relation), lower, windowEnd, rows).Scan(&end))
 		if end != nil {
 			batch.upper = *end
+			windowed = false
 		}
 		for _, setting := range contractLegacyExportBitmapSql {
 			RaisePgResult(tx.Exec(ctx, setting))
