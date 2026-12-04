@@ -209,7 +209,7 @@ func originDeliveryTestReferenceReads(commit originDeliveryTestCommit, edgeArriv
 }
 
 // Keeps a watch on the pair, as a busy api process does, until its bucket's
-// socket has acknowledged the bucket channel.
+// socket has acknowledged its anchor.
 func warmOriginDeliveryTestBucket(owner *model.ContractOriginNotifications, latency time.Duration, sourceId server.Id, destinationId server.Id) *model.ContractOriginWatch {
 	watch := owner.Watch(sourceId, destinationId)
 	synctest.Wait()
@@ -306,9 +306,8 @@ func TestContractOriginSubscribeAfterMissOrderings(t *testing.T) {
 // first read missed, and acknowledges it then: after the 100ms read. A commit
 // after that read, whose edge went out on the pair channel before the
 // subscription applied and so reached no one, is found by the read the
-// acknowledgement wakes (`registration`), not by the 600ms fallback. On a cold
-// bucket Build A's bucket channel resync wakes the wait first, so the bucket
-// is warm here.
+// acknowledgement wakes (`registration`), not by the 600ms fallback. The
+// bucket's socket is already open, so only the pair's subscription is slow.
 func TestContractOriginSlowAcknowledgementWakesForReread(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		broker := redisshardtest.NewBroker()
@@ -338,8 +337,8 @@ func TestContractOriginSlowAcknowledgementWakesForReread(t *testing.T) {
 // §4.3 test 5. With every subscribe refused, no subscription is ever
 // acknowledged: the wait reads on today's poll schedule, no read is fenced,
 // and its missing origin is not recorded. With only the pair channels refused
-// each failed write replaces the socket, whose bucket channel resync may bring
-// a read forward; the bounds still hold and nothing is fenced.
+// each failed write replaces the socket; the new socket's anchor wakes no one,
+// so the schedule is the same.
 func TestContractOriginSubscriptionFailureFallsBackToPolls(t *testing.T) {
 	for _, refused := range []string{"every channel", "pair channels"} {
 		synctest.Test(t, func(t *testing.T) {
@@ -354,11 +353,9 @@ func TestContractOriginSubscriptionFailureFallsBackToPolls(t *testing.T) {
 			if !errors.Is(wait.err, model.ErrMissingCompanionOrigin) || wait.reads[len(wait.reads)-1] != CompanionOriginWaitTimeout {
 				t.Fatalf("%s refused: an absent origin ended with %v after %v", refused, wait.err, wait.reads)
 			}
-			if refused == "every channel" {
-				want := []time.Duration{0, 100 * time.Millisecond, 600 * time.Millisecond, 1100 * time.Millisecond, 1600 * time.Millisecond, 2100 * time.Millisecond, 2600 * time.Millisecond, 3 * time.Second}
-				if !slices.Equal(wait.reads, want) {
-					t.Fatalf("%s refused: reads %v, want the poll schedule %v", refused, wait.reads, want)
-				}
+			want := []time.Duration{0, 100 * time.Millisecond, 600 * time.Millisecond, 1100 * time.Millisecond, 1600 * time.Millisecond, 2100 * time.Millisecond, 2600 * time.Millisecond, 3 * time.Second}
+			if !slices.Equal(wait.reads, want) {
+				t.Fatalf("%s refused: reads %v, want the poll schedule %v", refused, wait.reads, want)
 			}
 			for i := 1; i < len(wait.reads); i++ {
 				if gap := wait.reads[i] - wait.reads[i-1]; gap < CompanionOriginWaitPollTimeout || companionOriginFallbackTimeout < gap {

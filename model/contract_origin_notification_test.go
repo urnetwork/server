@@ -23,7 +23,7 @@ type testContractOriginSubscription struct {
 	closed       chan struct{}
 	closeOnce    sync.Once
 	closeBarrier <-chan struct{}
-	// the bucket channel it was opened for, and the pair channels it carries
+	// the anchor it was opened for, and the pair channels it carries
 	stateLock    sync.Mutex
 	channel      string
 	pairChannels map[string]bool
@@ -49,7 +49,7 @@ func (self *testContractOriginSubscription) ReceiveTimeout(ctx context.Context, 
 
 func (self *testContractOriginSubscription) Ping(context.Context, ...string) error { return nil }
 
-// A re-assertion of the bucket channel is never acknowledged here, so an
+// A re-assertion of the anchor is never acknowledged here, so an
 // unexpected one would replace the socket. A pair channel is acknowledged at
 // once with the socket's shard channel count, as a node does.
 func (self *testContractOriginSubscription) SSubscribe(_ context.Context, channels ...string) error {

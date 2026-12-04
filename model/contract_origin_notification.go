@@ -112,8 +112,8 @@ type ContractOriginNotificationSettings struct {
 	// The most channels in one SSUBSCRIBE or SUNSUBSCRIBE.
 	SubscribeBatchSize int
 	// The bucket sockets' detection bounds (server.RedisShardSubscriptionSettings):
-	// an acknowledgement, of the bucket channel or of a pair channel's subscribe
-	// or unsubscribe, overdue past the first replaces the socket.
+	// an acknowledgement, of the anchor or of a pair channel's subscribe or
+	// unsubscribe, overdue past the first replaces the socket.
 	SubscriptionAcknowledgementTimeout time.Duration
 	SubscriptionIncomingTimeout        time.Duration
 	SubscriptionReceiveTimeout         time.Duration
@@ -125,9 +125,9 @@ type ContractOriginNotificationSettings struct {
 // route every 5s, and an edge host's load balancer spreads the retries over
 // its 4-5 api processes, so a process sees one route only every 25-40s. At
 // 12s the ring answered about a quarter of those retries; 60s answers most.
-// An origin edge or a subscription acknowledgement still removes a refusal at
-// once, so only an edge this owner never receives refuses an identical
-// request for up to the full 60s.
+// An origin edge, or its pair's resubscription after a lost socket, still
+// removes a refusal at once, so only an edge this owner never receives refuses
+// an identical request for up to the full 60s.
 //
 // Terminal refusals hold at most two generations of 131072, about 76 MiB at
 // about 300 bytes a refusal, and only while a storm fills them. Old sdks
@@ -386,8 +386,8 @@ func contractOriginChannel(bucket int) string {
 	return fmt.Sprintf("contract-origin:v2:{%02x}", bucket)
 }
 
-// A pair's channel carries the bucket's hash tag, so it shares the bucket
-// channel's slot, node and socket. Its edges carry no payload.
+// A pair's channel carries the bucket's hash tag, so it shares the anchor's
+// slot, node and socket. Its edges carry no payload.
 func contractOriginPairChannelPrefix(bucket int) string {
 	return fmt.Sprintf("contract-origin:v2:{%02x}:", bucket)
 }
@@ -815,7 +815,7 @@ func (self *ContractOriginNotifications) runBucket(index int) {
 	}
 }
 
-// Each socket must acknowledge the bucket channel and keep proving read-side
+// Each socket must acknowledge its anchor and keep proving read-side
 // liveness; a slot move, an error reply or missing evidence replaces it
 // (server.RunRedisShardSubscription). The manager writes the held pairs'
 // subscriptions and the released pairs' unsubscriptions on the live socket,
@@ -1013,9 +1013,9 @@ func (self *ContractOriginNotifications) bucketHandler(index int) *server.RedisS
 				}
 			}()
 			if replace {
-				// An acknowledgement of the bucket channel that nothing asked
-				// for, on the live socket: what its pair channels carry is
-				// unknown, so the socket is replaced.
+				// An acknowledgement of the anchor that nothing asked for, on
+				// the live socket: what its pair channels carry is unknown, so
+				// the socket is replaced.
 				_ = subscription.Close()
 			}
 		},
@@ -1067,14 +1067,14 @@ func (self *ContractOriginNotifications) bucketHandler(index int) *server.RedisS
 }
 
 // A pair channel's subscribe or unsubscribe notice on the bucket's socket. One
-// nothing asked for, or a shard channel count that differs from the bucket
-// channel and the acknowledged pair channels, replaces the socket.
+// nothing asked for, or a shard channel count that differs from the anchor and
+// the acknowledged pair channels, replaces the socket.
 //
 // A pair's acknowledgement invalidates its missing hint first: a read armed
 // before it is not fenced, and its absence must not be shared past it. A
 // resubscription after a lost socket may have missed edges, so it also wakes
-// the pair's waiters and removes its refusals, as the bucket channel's own
-// acknowledgement does. The acknowledged channel closes last.
+// the pair's waiters and removes its refusals. The acknowledged channel closes
+// last.
 func (self *ContractOriginNotifications) pairNotice(index int, key [32]byte, notice server.RedisSubscriptionNotice) error {
 	bucket := &self.buckets[index]
 	var acknowledgedPair *contractOriginPair
