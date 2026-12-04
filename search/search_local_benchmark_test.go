@@ -7,8 +7,8 @@ package search
 // processors at once, so read cpu-ns/op: the time of all of them together.
 //
 // SEARCH_LOCAL_PLACES and SEARCH_LOCAL_NAMES set how many places and names
-// there are. 78000 places are about what Main has. The old index takes 37 KB
-// of memory for each place and 1 KB for each name.
+// there are. 78000 places are about what Main has. The old index takes 36 KB
+// of memory for each place and 1.1 KB for each name.
 
 import (
 	"context"

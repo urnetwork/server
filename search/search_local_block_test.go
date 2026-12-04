@@ -565,7 +565,7 @@ func TestLocalBlockArraysHoldNoPointers(t *testing.T) {
 }
 
 // The index holds at most one object for 100 aliases and 8 bytes for each
-// alias. (The old index held 2.5 objects and 445 bytes.)
+// alias. (The old index held about 2.5 objects and 440 bytes for each alias.)
 func TestSearchLocalHoldsFewObjects(t *testing.T) {
 	places := syntheticPlaces(3000)
 	aliasCount := 0
