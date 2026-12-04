@@ -331,8 +331,9 @@ func waitTestRegistered(t testing.TB, ctx context.Context, publicKey ed25519.Pub
 }
 
 // An extender with a measurement key registers through the api, learns its id,
-// and asks for a certificate for that id's measurement name, which the api
-// stores pending for the issuance task (C4, C5).
+// and asks for a certificate for that id's measurement names, which the api
+// stores pending for the issuance task (C4, C5). Since lag.dev/DRIFTTEST.md K6
+// an extender asks for its measurement name and its two family-pinned names.
 func TestExtenderRegistrationThroughTheApiStoresTheMeasurementRequest(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -352,7 +353,7 @@ func TestExtenderRegistrationThroughTheApiStoresTheMeasurementRequest(t *testing
 		startTestRegistration(t, ctx, ext, apiUrl, newTestRegistrationClientJwt(ctx), measurementCert)
 
 		extenderId := waitTestRegistered(t, ctx, ext.publicKey)
-		name := controller.ExtenderMeasurementName(extenderId, testRegistrationZone)
+		names := controller.ExtenderMeasurementNames(extenderId, testRegistrationZone)
 		deadline := time.Now().Add(30 * time.Second)
 		var measurement *model.NetworkExtenderMeasurement
 		for {
@@ -366,8 +367,8 @@ func TestExtenderRegistrationThroughTheApiStoresTheMeasurementRequest(t *testing
 			time.Sleep(100 * time.Millisecond)
 		}
 		connect.AssertEqual(t, measurement.State, model.NetworkExtenderMeasurementStatePending)
-		if !slices.Equal(measurement.Names, []string{name}) {
-			t.Fatalf("names = %v, expected %v", measurement.Names, []string{name})
+		if !slices.Equal(measurement.Names, names) {
+			t.Fatalf("names = %v, expected %v", measurement.Names, names)
 		}
 		expectedPublicKey, err := x509.MarshalPKIXPublicKey(measurementCert.PublicKey())
 		if err != nil {
