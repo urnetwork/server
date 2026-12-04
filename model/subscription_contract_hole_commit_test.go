@@ -108,7 +108,7 @@ func (self *contractHoleCreateBarrier) ProcessPipelineHook(next redis.ProcessPip
 func (self *contractHoleCreateBarrier) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, command redis.Cmder) error {
 		args := command.Args()
-		if command.Name() == "eval" && len(args) > 9 && args[1] == contractHoleEventScript && args[8] == "create" && args[9] == self.contract && self.armed.CompareAndSwap(true, false) {
+		if contractHoleEventCommand(command) && len(args) > 9 && args[8] == "create" && args[9] == self.contract && self.armed.CompareAndSwap(true, false) {
 			close(self.entered)
 			select {
 			case <-self.release:

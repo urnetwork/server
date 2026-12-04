@@ -34,7 +34,7 @@ func (self *redisCompensationOutageHook) ProcessPipelineHook(next redis.ProcessP
 func (self *redisCompensationOutageHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, command redis.Cmder) error {
 		args := command.Args()
-		if self.armed.Load() && command.Name() == "eval" && 9 < len(args) && args[3] == self.key {
+		if self.armed.Load() && redisScriptCommand(command) && 9 < len(args) && args[3] == self.key {
 			// ARGV[1] follows the six keys
 			if operation, _ := args[9].(string); !strings.HasPrefix(operation, "reserve-pending") {
 				self.refused.Add(1)
