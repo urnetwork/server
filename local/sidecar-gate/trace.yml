@@ -152,6 +152,11 @@ rows:
     gate: M10
     schedules: [FS-64, FS-65, FS-66, "FS-66 (hold)", FS-67, FS-68, FS-69, FS-70, FS-71, "FS-72 (migration)", "FS-72 (rollback)", FS-73, FS-74, FS-75, FS-76, "FS-76 (team-record)", "FS-76 (mailbox)", "FS-76 (hold)", FS-77, "FS-77 (app-host)", FS-78, "FS-78 (mailbox)", "FS-78 (hold)", FS-79, FS-81, FS-83, "FS-83 (app-host)", "FS-83 (team)", "FS-84 (cards)", "FS-86 (cards)", FS-89, FS-90, FS-91, FS-92, FS-93, FS-94, FS-95, FS-96, "FS-99 (cards)", FS-107, FS-108, FS-109, "FS-109 (app-host)", FS-111, "FS-111 (mailbox)", "FS-111 (team-record)", FS-112, "FS-112 (mailbox)", "FS-114 (purge)", "FS-114 (drop)"]
 
+  - id: R-CTX-40
+    gate: M2
+    task: EVS1-M2-51
+    schedules: [FS-127, FS-128, FS-129, FS-130, FS-131, FS-132, FS-133, FS-134, FS-135, FS-136, FS-138, "FS-141 (cli)", "FS-142 (cloud)", FS-147]
+
   # §2.2: R-TRUST
   - id: R-TRUST-1
     gate: M2
@@ -183,6 +188,11 @@ rows:
     tests:
       - {repo: server, package: ./api, names: [TestClientAdminRefusalIsEnforcedWhateverTheConfigSays, TestStrictExpTokenIsRefusedOnEveryPaymentRoute, TestSidecarTokenRoutes], stores: true}
       - {repo: server, package: ./api, names: [TestMarkedClientTokensAreRefusedOnEveryAdminRoute], tags: sidecar_pending, stores: true}
+
+  - id: R-TRUST-9
+    gate: M2
+    task: TEAM-M2-22
+    schedules: [FS-128, FS-135, "FS-135 (team)", FS-136, FS-139, "FS-139 (flows)", "FS-139 (sockets)"]
 
   # §2.9: the security invariants, which bind every section (D-TRUST-2)
   - id: I-1
@@ -290,6 +300,15 @@ rows:
     commands:
       - {repo: server, command: [go, run, ./local/sidecar-gate, assembly]}
 
+  - id: R-ARCH-6
+    gate: M2
+    task: EVS1-M2-51
+    schedules: [FS-127, "FS-127 (network-store)", FS-128, FS-129, "FS-142 (cloud)"]
+  - id: R-ARCH-7
+    gate: M8
+    task: ENC-M8-01
+    schedules: [FS-143, FS-144]
+
   # §23.2: R-PHASE
   - id: R-PHASE-1
     gate: G0
@@ -342,6 +361,11 @@ rows:
     gate: M3
     open: "people: the out-of-hours rota from M3 (owner decision 143)"
   - {id: R-PHASE-13, gate: M10}
+  - id: R-PHASE-14
+    gate: M8
+    task: ENC-M8-01
+    schedules: [FS-143, FS-144, FS-145]
+    open: "cloud test accounts: the M8 exit creates a cloud indexer and an enclave from the app on each cloud, with verified enclave evidence and GCP test-user sign-in (D-PHASE-14)"
 
   # the X list (DESIGN.md's front matter)
   - id: X1
