@@ -48,17 +48,17 @@ func (self *testFeatureUseNotes) taken() []testFeatureUseNote {
 	return notes
 }
 
-// pro.yml's proxy plans as they ship: SOCKS and WireGuard in Pro and not in
-// free, enforcement dark. model.Pro() parses pro.yml once per process, and a
-// test before this one may have parsed a pro.yml of its own
-// (configureHttpBudgetTest), so a test that depends on the plans sets them on
-// the parsed config until it ends.
-func testFeatureUseProOnlyPlans(t testing.TB) {
+// pro.yml's proxy plans: SOCKS and WireGuard in Pro and not in free, with
+// enforcement on as pro.yml ships it since config 66239cd, or dark.
+// model.Pro() parses pro.yml once per process, and a test before this one may
+// have parsed a pro.yml of its own (configureHttpBudgetTest), so a test that
+// depends on the plans sets them on the parsed config until it ends.
+func testProOnlyProxyPlans(t testing.TB, enforceFeatures bool) {
 	c := model.Pro()
 	free, pro, enforce := c.Free, c.Pro, c.EnforceFeatures
 	c.Free.SocksProxy, c.Free.WireguardProxy = false, false
 	c.Pro.SocksProxy, c.Pro.WireguardProxy = true, true
-	c.EnforceFeatures = false
+	c.EnforceFeatures = enforceFeatures
 	t.Cleanup(func() {
 		c.Free.SocksProxy, c.Free.WireguardProxy = free.SocksProxy, free.WireguardProxy
 		c.Pro.SocksProxy, c.Pro.WireguardProxy = pro.SocksProxy, pro.WireguardProxy
@@ -258,7 +258,7 @@ func TestProxyRecordsSocksAndWireguardUseForTheProFeaturesNotice(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		testFeatureUseProOnlyPlans(t)
+		testProOnlyProxyPlans(t, false)
 		featureUses := model.NewProxyFeatureUses(context.Background(), model.DefaultProxyFeatureUseSettings())
 		defer featureUses.Close()
 		opts := defaultProxyTestOptions()

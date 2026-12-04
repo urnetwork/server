@@ -391,10 +391,11 @@ func settleAllEscrowedContracts(t testing.TB, ctx context.Context, payerNetworkI
 // every escrowed byte is either swept as payout or returned to the balance, and
 // the redis net escrow mirror is exactly zero (any residue is the
 // balance-lockup bug class where networks permanently lose apparent balance and
-// can no longer create contracts). The proxy device network holds only a
-// redeemed data code, which does not make it Pro, and it pays for both
-// directions: every contract it pays for must be granted at most the ceiling
-// every payer gets.
+// can no longer create contracts). The proxy device network holds a redeemed
+// data code, and Pro with no Pro data (givePro), which SOCKS needs. The code
+// pays for both directions: every contract it pays for must be granted at most
+// the ceiling every payer gets. Free and Pro payers get the same ceiling; the
+// controller tests both (TestNewContractGrantsFreeAndProPayersOneCeiling).
 func TestProxyContractChurnLoad(t *testing.T) {
 	if testing.Short() {
 		return
@@ -410,15 +411,13 @@ func TestProxyContractChurnLoad(t *testing.T) {
 		opts.disableSecurityPolicies = true
 		h := setupProxyTestWithOptions(t, opts)
 		defer h.close(t)
+		// SOCKS is a Pro feature
+		h.givePro(t)
 
 		targetUrl, closeTarget := startLocalTarget(t)
 		defer closeTarget()
 
 		ctx := h.ctx
-
-		if model.IsProNetwork(ctx, h.pdNetworkId) {
-			t.Fatal("the proxy device network must pay as a free network")
-		}
 
 		// make sure the path works before applying load
 		warmClient := newSocksProxyClient(t, h.signedProxyId, h.socksPort, 60*time.Second)
@@ -597,6 +596,8 @@ func TestProxyContractBalanceExhaustionRecovery(t *testing.T) {
 		opts.pdInitialBalance = 48 * testMib
 		h := setupProxyTestWithOptions(t, opts)
 		defer h.close(t)
+		// SOCKS is a Pro feature
+		h.givePro(t)
 
 		targetUrl, closeTarget := startLocalTarget(t)
 		defer closeTarget()
@@ -669,6 +670,8 @@ func TestProxyContractRedisMirrorLoss(t *testing.T) {
 		opts.disableSecurityPolicies = true
 		h := setupProxyTestWithOptions(t, opts)
 		defer h.close(t)
+		// SOCKS is a Pro feature
+		h.givePro(t)
 
 		targetUrl, closeTarget := startLocalTarget(t)
 		defer closeTarget()
@@ -715,6 +718,8 @@ func TestProxyClientReapSurvival(t *testing.T) {
 		opts.disableSecurityPolicies = true
 		h := setupProxyTestWithOptions(t, opts)
 		defer h.close(t)
+		// SOCKS is a Pro feature
+		h.givePro(t)
 
 		targetUrl, closeTarget := startLocalTarget(t)
 		defer closeTarget()
