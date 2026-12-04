@@ -5040,7 +5040,7 @@
             "id": 130,
             "type": "timeseries",
             "title": "stream permission reads / s by what they found",
-            "description": "A resident reads the permission of every stream in its client's list every 30 s, and at once when the list changes. live: the stream is allowed. withdrawn: its permission was taken away for good. not_bound: a participant is not authorized now, so nothing is decided yet. missing: nothing is stored for the stream. error: the read failed, and the receivers' leases bound the stream. Only live reads send the client anything new.",
+            "description": "A resident reads the permission of every stream in its client's list every 30 s, and at once when the list changes. live: the stream is allowed. withdrawn: its permission was taken away for good. not_bound: a participant is not authorized now, so nothing is decided yet. missing: nothing is stored for the stream. error: the read failed, and the receivers' leases bound the stream. Only live reads send the client anything new. A resident reads a withdrawn stream once and then remembers it until the stream leaves the list; the last series counts the reads it did not make.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -5074,6 +5074,11 @@
                     "refId": "A",
                     "expr": "sum by (outcome) (rate(urnetwork_connect_stream_authorization_reads_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "{{outcome}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum(rate(urnetwork_connect_stream_authorization_remembered_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "not read, remembered as withdrawn"
                 }
             ]
         }

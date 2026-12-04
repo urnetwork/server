@@ -32,8 +32,13 @@ var streamAuthorizationReadCounters = [...]prometheus.Counter{
 	model.StreamAuthorizationOutcomeLive:      streamAuthorizationReads.WithLabelValues("live"),
 }
 
+var streamAuthorizationsRemembered = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "urnetwork_connect_stream_authorization_remembered_total",
+	Help: "Reads of a stream's permission that residents did not make, because an earlier read had found it withdrawn",
+})
+
 func init() {
-	prometheus.MustRegister(streamAuthorizationReads)
+	prometheus.MustRegister(streamAuthorizationReads, streamAuthorizationsRemembered)
 }
 
 // Authorization failures defer the initial reset so surviving streams are not
@@ -42,11 +47,19 @@ func init() {
 // The grants are republished every 30 s on the exchange's timer sweep, each at
 // most one sweep tick late, against a grant lease of
 // session.AuthorizationLeaseDuration (LBALTOPT2.md §8.1).
+//
+// A stream found withdrawn is not read again until it leaves the list, since
+// that answer is final (model.StreamAuthorizationOutcomeWithdrawn). Every other
+// answer can change, so every other stream is read every 30 s, one whose read
+// failed included. Until the first list is complete nothing is remembered: that
+// list is read again in full.
 func (self *Resident) runStreamAuthorizations(snapshots <-chan []model.StreamHop) {
 	ticker := self.timerSweep().NewTicker(streamAuthorizationRepublishInterval)
 	defer ticker.Stop()
 	hops := map[server.Id]model.StreamHop{}
 	sent := map[server.Id]model.StreamAuthorization{}
+	// the listed streams found withdrawn
+	withdrawn := map[server.Id]bool{}
 	haveSnapshot := false
 	initialized := false
 	publish := func() {
@@ -55,9 +68,17 @@ func (self *Resident) runStreamAuthorizations(snapshots <-chan []model.StreamHop
 		}
 		initialStreams := []*protocol.StreamOpen{}
 		initialGrants := map[server.Id]model.StreamAuthorization{}
+		if !initialized {
+			clear(withdrawn)
+		}
+		remembered := 0
 		for id, hop := range hops {
 			if self.ctx.Err() != nil {
 				return
+			}
+			if withdrawn[id] {
+				remembered += 1
+				continue
 			}
 			ctx, cancel := context.WithTimeout(self.ctx, 2*time.Second)
 			grant, err := model.AuthorizeStream(ctx, id, server.NowUtc())
@@ -73,6 +94,9 @@ func (self *Resident) runStreamAuthorizations(snapshots <-chan []model.StreamHop
 				if old, ok := sent[id]; ok {
 					self.sendListenerFrame(connect.RequireToFrameWithDefaultProtocolVersion(&protocol.StreamAuthorization{StreamId: id.Bytes(), AuthorizationGeneration: old.Generation.Bytes(), Retired: true}))
 					delete(sent, id)
+				}
+				if grant.Outcome == model.StreamAuthorizationOutcomeWithdrawn {
+					withdrawn[id] = true
 				}
 				continue
 			}
@@ -96,6 +120,7 @@ func (self *Resident) runStreamAuthorizations(snapshots <-chan []model.StreamHop
 			sent = initialGrants
 			initialized = true
 		}
+		streamAuthorizationsRemembered.Add(float64(remembered))
 	}
 	for {
 		select {
@@ -114,6 +139,11 @@ func (self *Resident) runStreamAuthorizations(snapshots <-chan []model.StreamHop
 				if _, ok := next[id]; !ok {
 					self.sendListenerFrame(connect.RequireToFrameWithDefaultProtocolVersion(&protocol.StreamClose{StreamId: id.Bytes(), AuthorizationGeneration: old.Generation.Bytes()}))
 					delete(sent, id)
+				}
+			}
+			for id := range withdrawn {
+				if _, ok := next[id]; !ok {
+					delete(withdrawn, id)
 				}
 			}
 			hops = next

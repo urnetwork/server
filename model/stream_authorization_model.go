@@ -46,7 +46,21 @@ const (
 	StreamAuthorizationOutcomeMissing
 	// Participants, but no binding and no fence: they cannot be bound now.
 	StreamAuthorizationOutcomeNotBound
-	// The fence is set, and this read found it or set it.
+	// The fence is set: this read found it or set it. The answer is final while
+	// the stream keeps its id:
+	//   - A fenced stream is never bound again (the bind script).
+	//   - No code deletes a fence.
+	//   - A fence ends no earlier than the records it closes. The withdrawal
+	//     gives it the longest of their lifetimes, and at least 8 hours
+	//     (retireStreamAuthorization). The stream's own end gives it 8 hours
+	//     and deletes the participants (removeFromStreams). A publication that
+	//     lengthens the others lengthens it too (storeStreamParticipantsUntil).
+	// So when the fence is gone, nothing of the stream is left.
+	//
+	// Only a fence that Redis loses early changes that. A later read may then
+	// allow the stream again, and a reader that remembers this answer keeps
+	// refusing it. That is the safer answer: a lost authority ends the
+	// permission for good.
 	StreamAuthorizationOutcomeWithdrawn
 	// The binding holds and the stream is allowed.
 	StreamAuthorizationOutcomeLive
