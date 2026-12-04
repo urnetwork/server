@@ -266,6 +266,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 	}
 	return map[string]routeAccessDbRequest{
 		// network only
+		"GET /sidecar/availability":               {path: "/sidecar/availability"},
 		"GET /network/sessions":                   {path: "/network/sessions"},
 		"POST /network/revoke-session":            {path: "/network/revoke-session", body: map[string]any{"session_id": server.NewId(), "operation_id": server.NewId()}},
 		"POST /network/revoke-other-sessions":     {path: "/network/revoke-other-sessions", body: map[string]any{"operation_id": server.NewId()}},
@@ -459,6 +460,69 @@ func TestRealClientTokenIsRefusedOnEveryNetworkRoute(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET /network/clients with the client token of an ordinary network = %d: %s", w.Code, w.Body.String())
 		}
+	})
+}
+
+func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer model.Testing_SetSidecarStage2Live(false)()
+		preview := newRouteAccessDbFixture(t, t.Context())
+		other := newRouteAccessDbFixture(t, t.Context())
+		defer server.Testing_PushSidecarConfig(fmt.Sprintf(`sidecar:
+  preview_networks: [%q]
+  evs: {enabled: true, networks: [%q]}
+  gkm: {enabled: true, networks: [%q]}
+`, preview.networkId, preview.networkId, other.networkId))()
+		_, clientJwt := preview.mintClient(t, preview.root(), nil)
+		strictJwt := session.NewByJwt(preview.networkId, preview.userId, preview.networkName, false, false).
+			Client(server.NewId(), server.NewId())
+		strictJwt.SetStrictExp(true)
+		previewBefore, otherBefore := preview.snapshot(t), other.snapshot(t)
+
+		const path = "/sidecar/availability"
+		for _, test := range []struct {
+			name          string
+			authorization string
+			status        int
+			body          string
+		}{
+			{
+				name:          "listed network JWT",
+				authorization: preview.root(),
+				status:        http.StatusOK,
+				body:          `{"v":1,"available":true,"reason":"","components":["evs"]}`,
+			},
+			{
+				name:          "unlisted network JWT",
+				authorization: other.root(),
+				status:        http.StatusOK,
+				body:          `{"v":1,"available":false,"reason":"not_preview","components":[]}`,
+			},
+			{name: "client JWT", authorization: "Bearer " + clientJwt, status: http.StatusForbidden, body: router.ClientCredentialRefusedMessage},
+			{name: "sidecar JWT", authorization: "Bearer " + strictJwt.Testing_Sign(), status: http.StatusForbidden, body: router.StrictExpCredentialRefusedMessage},
+			{name: "API key", authorization: preview.key(), status: http.StatusForbidden, body: "A network sign-in token is required."},
+			{name: "unsigned", status: http.StatusUnauthorized, body: "Not authorized."},
+		} {
+			// The query cannot choose the response's network. The intended network
+			// header, when present, can only cause a mismatch refusal.
+			w := preview.serve(http.MethodGet, path+"?network_id="+other.networkId.String(), test.authorization, nil)
+			if w.Code != test.status || strings.TrimSpace(w.Body.String()) != test.body {
+				t.Errorf("%s: status %d, body %q", test.name, w.Code, w.Body.String())
+			}
+			if w.Code == http.StatusOK && w.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s: Cache-Control = %q", test.name, w.Header().Get("Cache-Control"))
+			}
+		}
+		w := preview.serveIntended(http.MethodGet, path, preview.root(), &other.networkId, nil)
+		requireIntendedNetworkMismatch(t, path, w)
+
+		defer model.Testing_SetSidecarStage2Live(true)()
+		w = preview.serve(http.MethodGet, path+"?network_id="+preview.networkId.String(), other.root(), nil)
+		if w.Code != http.StatusOK || w.Body.String() != `{"v":1,"available":true,"reason":"","components":["gkm"]}` {
+			t.Errorf("unlisted in stage 2: status %d, body %q", w.Code, w.Body.String())
+		}
+		requireRouteAccessSnapshot(t, previewBefore, preview.snapshot(t), "availability for the preview network")
+		requireRouteAccessSnapshot(t, otherBefore, other.snapshot(t), "availability for the other network")
 	})
 }
 

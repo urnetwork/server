@@ -147,6 +147,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/auth-keys":       model.RolePermissionOwnDevices,
 	"GET /network/auth-keys":        model.RolePermissionOwnDevices,
 	"POST /network/auth-key-revoke": model.RolePermissionOwnDevices,
+	// Every role can check whether its network permits enrolling its own device.
+	"GET /sidecar/availability": model.RolePermissionOwnDevices,
 
 	// keys and OAuth clients
 	"GET /account/api-keys":             model.RolePermissionKeys,

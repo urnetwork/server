@@ -542,6 +542,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §20.14's usage and limits (QUOTA-M2-12)
 		router.NewRoute("GET", "/network/usage", handlers.GetNetworkUsage),
 		router.NewRoute("POST", "/network/audit-webhook", handlers.SetNetworkAuditWebhook),
+		// AN-2's pre-enrollment read of the signed-in network's availability.
+		router.NewRoute("GET", "/sidecar/availability", handlers.GetSidecarAvailability),
 		// §5.15's sidecar identities: the binding log and its lookups (CORE-M1-06)
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
 		router.NewRoute("GET", "/sidecar/identity/([^/]+)", handlers.GetSidecarIdentity),
