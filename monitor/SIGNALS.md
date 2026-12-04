@@ -31058,6 +31058,18 @@ nullable column, and a lost or changed default are drift; before it, the
 absent columns are only numeric migration lag. The checks read the catalog
 only and do not show whether the nightly rollups have filled the columns.
 
+The re-engagement results' outbound measures
+(`reengagement_results_schema.go`) add thirteen columns to
+`reengagement_results_daily`, each `integer NOT NULL DEFAULT 0`: what the
+outbound campaigns are read by (`reactivation_90d`, `teams_21d`,
+`cli_two_devices_21d`, `teammates_invited_21d`, the six `answers_*`,
+`burner_address_14d`, `bot_released`) and `measured`, which says which of them
+the rollup that wrote a row could read. Drift and lag are judged as above, and
+the check inspects schema only. The rollup reports unavailable counts when
+the Team tables are absent. The reserved `burner_address_14d` column stays at
+its default while first Burner address creation lives solely in encrypted
+mail configuration.
+
 ### 8.10 Client-reliability covering-index drift after partition cutover
 Probe: `reliability-index`
 
