@@ -229,7 +229,15 @@ The confirm echo dials the tunnel directly and passes.
 - while the proxy is in use, with user traffic in the last 10 minutes (`StrictInUseWindow`): when `StrictConfirmInterval` (15 s) has passed, so at every poll;
 - while the proxy is quiet: when `StrictQuietConfirmInterval` (60 s) has passed. Its first traffic makes the next poll confirm.
 
-Until 2026-12-04 every open strict device confirmed once a minute. `auto` and `manual` devices confirm every 30 minutes, as before. A pinned address that comes back reopens the proxy within a poll. The model reactivates the held exit only if its key is still free in the network, its provider is under the pin cap, and, with a lock, the provider is still residential.
+Before the change of 2026-12-04, every open strict device confirmed once a minute. `auto` and `manual` devices confirm every 30 minutes, as before. A pinned address that comes back reopens the proxy within a poll.
+
+**A held exit reopens only when the sweep would not hold it again.** A check that sees the pinned address answers two failures by itself, through the proxy's own tunnel: the address (`ip_changed`) and that the device reaches the exit (`unreachable`). Before it reopens the exit, the model reads the sweep's other reasons, with the sweep's own reads (`strictProxyExitFailure`):
+- the provider has no bad verdict (`verdict`);
+- with a lock, the provider is still residential (`exit_class`);
+- the provider is not offline (`offline`);
+- and, as before, the key is still free in the network and the provider is under the pin cap.
+
+A read that fails leaves the exit held. The reads hold no database connection and no row. Before the fix of 2026-12-04, a held exit reopened whatever it was held for, except its class: an exit held for a bad verdict was open again 15 to 19 s later, until the next pass of the sweep.
 
 **A strict exit never takes a new address.**
 - A confirm that sees one marks it `ip_changed`.
@@ -363,6 +371,8 @@ US East as defined in §3.8:
 - **Ingest:** the class is stored beside the key with its epoch, and replaced by newer probes only. The address is never in the row.
 - **Sweeper:** a locked exit that stops being residential is moved (auto) or held (manual).
 - **Strict, in the model:** a new address is held as `ip_changed` and never moved; the pinned address reactivates the exit; rotate moves it.
+- **Strict, held** (`model/proxy_unique_exit_strict_hold_test.go`, and with the device's loop `proxy/proxy_unique_exit_strict_hold_test.go`): an exit held for a bad verdict, as offline or for its class stays held at every matching check until the reason clears; one held as unreachable or `ip_changed` reopens at a matching check, unless the provider fails for another reason by then; a failed read keeps it held; the reads hold no row.
+- **Strict, the interval** (`proxy/proxy_unique_exit_strict_test.go`): a proxy in use is checked at every poll, through pauses in its traffic, and a quiet one once a minute; `auto` and `manual` are unchanged.
 - **Strict, in the api's reads** (`TestProxyExitApiStateReportsAStrictExitThatCarriesNoTraffic`, `TestStrictUniqueExitReadsPendingUntilConfirmedAndHeldWhileFailing`): `pending` until the first confirm, held from the unreachable report before any sweep, `assigned` again when the pinned address answers; a manual proxy in the same grace still reads `assigned`. The pure test fails with the strict branch removed.
 - **Strict, on the device:** the gate starts closed; it closes on failing, changed or pending; it reopens only on a match; dials, open connections and WireGuard all fail closed.
 - **The rest:**
@@ -413,3 +423,4 @@ US East as defined in §3.8:
 - Precision is the classification's. About 2.3% of Atlas datacentre networks carry the clean label, mostly ISP-hosted anchors, and leased space inside eyeball blocks is the main known gap (ARINDB.md).
 - "Residential" does not mean low-risk. A residential IP can still be a residential-proxy resale exit. The 2 US East keys carrying 1,717 provider slots are such resale exits. The unique-exit uniqueness counts each once.
 - Session stickiness is per proxy. An auto-window locked proxy without `unique_exit` still changes IP within a session.
+- The sweep visits an exit once per pass. On Main a pass takes about half an hour (median 32 minutes over the day before 2026-12-04, 38,600 live exits), not the sweep's 30 s schedule. A bad verdict, an offline mark or a lost class reaches an exit that late. A strict device's own checks find a changed address or an unreachable exit on their own interval (§3.6).

@@ -276,7 +276,8 @@ type proxyUniqueExit struct {
 // set) closes its gate whenever the exit is not active, is marked failing, or
 // changed, and opens it only on a confirm that matched the pinned address:
 // while the gate is closed it confirms at every step, so a pinned address
-// that comes back reopens it within a poll.
+// that comes back reopens it within a poll. The model answers no match for a
+// held exit while the sweeper would hold it again (a bad verdict, for example).
 func (self *proxyUniqueExit) step(ctx context.Context) {
 	exit := self.source.GetProxyExitForDevice(ctx, self.clientId)
 	if exit == nil {
