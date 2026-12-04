@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -126,6 +127,10 @@ type AuthorizingUser struct {
 	// The client whose credential approves, which an edge login's token names
 	// (ur_client_id); nil for a person's own sign-in, which holds none.
 	ClientId *server.Id
+	// The address the approving request came from, which only an edge login's
+	// charge grant reads, for its /64 or /32 (charge_grant.go). Never stored or
+	// logged.
+	ClientAddr netip.Addr
 }
 
 // Mints an authorization code for a consented request. The caller has already

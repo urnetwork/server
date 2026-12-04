@@ -14,7 +14,12 @@ package controller
 //     rollup` for a backfill
 //   - GET /admin/reengagement/results behind the onboarding admin bearers, with
 //     the volume floor, keyset paging and envelope of
-//     GET /admin/onboarding/results
+//     GET /admin/onboarding/results, and what its outbound rows leave out
+//
+// The outbound campaigns (QD-1482) are counted by experiment and arm as every
+// other stream is, with measures of their own (reengagement/results_outbound.go).
+// One whose source's table is not there where the rollup runs is left out, and
+// the rollup's log and the answer say so; it is never a zero.
 //
 // The rollup only reads the program's events and writes the aggregate, so it
 // runs whether or not reengagement.yml enables the program: with no episodes it
@@ -106,14 +111,14 @@ type ReengagementResultsRollupResult struct {
 	// episodes per stream, and how many of them were virtual (the holdout)
 	EpisodesByStream        map[string]int `json:"episodes_by_stream"`
 	VirtualEpisodesByStream map[string]int `json:"virtual_episodes_by_stream"`
-	DurationSeconds         float64        `json:"duration_seconds"`
+	// what the window's outbound rows leave out, and why: a measure whose
+	// source's table is not there where this ran, and the ones never read per
+	// arm. Empty with no outbound rows
+	NotMeasured     []*reengagement.NotMeasured `json:"not_measured"`
+	DurationSeconds float64                     `json:"duration_seconds"`
 }
 
 const reengagementResultsRollupTaskKey = "reengagement_results_rollup"
-
-// One statement per cohort day, each bounded by the day's sends: minutes at
-// the program's daily caps, seconds at its expected volume.
-const reengagementResultsRollupMaxTime = 30 * time.Minute
 
 // ScheduleReengagementResultsRollup schedules the nightly task once.
 func ScheduleReengagementResultsRollup(clientSession *session.ClientSession, tx server.PgTx, at time.Time) {
@@ -124,7 +129,7 @@ func ScheduleReengagementResultsRollup(clientSession *session.ClientSession, tx 
 		clientSession,
 		task.RunOnce(reengagementResultsRollupTaskKey),
 		task.RunAt(at),
-		task.MaxTime(reengagementResultsRollupMaxTime),
+		task.MaxTime(model.Reengagement().ResultsSettings().RollupMaxTime),
 	)
 }
 
@@ -152,8 +157,14 @@ func ReengagementResultsRollupPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	ScheduleReengagementResultsRollup(clientSession, tx, reengagement.NextResultsRollupAt(server.NowUtc()))
+	ScheduleReengagementResultsRollup(clientSession, tx, NextReengagementResultsRollupAt(server.NowUtc()))
 	return nil
+}
+
+// NextReengagementResultsRollupAt is when the nightly rollup next runs after
+// `now`, 02:45 UTC (the results' settings).
+func NextReengagementResultsRollupAt(now time.Time) time.Time {
+	return reengagement.NextResultsRollupAt(now, model.Reengagement().ResultsSettings())
 }
 
 // reengagementResultsWindow is the cohort days a rollup recomputes: [from, to]
@@ -189,7 +200,7 @@ func RunReengagementResultsRollup(ctx context.Context, from time.Time, to time.T
 		reengagementResultsRollupDurationSeconds.Set(server.NowUtc().Sub(start).Seconds())
 	}()
 	now := start
-	from, to, err := reengagementResultsWindow(now, from, to, model.Reengagement().EffectiveResultsRollupDays())
+	from, to, err := reengagementResultsWindow(now, from, to, model.Reengagement().ResultsSettings().RollupDays)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +210,7 @@ func RunReengagementResultsRollup(ctx context.Context, from time.Time, to time.T
 		EpisodesByStream:        map[string]int{},
 		VirtualEpisodesByStream: map[string]int{},
 	}
+	measured := []reengagement.ResultsMeasures{}
 	for day := from; !day.After(to); day = day.Add(24 * time.Hour) {
 		if err := ctx.Err(); err != nil {
 			return result, fmt.Errorf("re-engagement results rollup stopped before %s: %w", day.Format("2006-01-02"), err)
@@ -215,13 +227,29 @@ func RunReengagementResultsRollup(ctx context.Context, from time.Time, to time.T
 			result.EpisodesByStream[r.Stream] += r.Exposures
 			result.VirtualEpisodesByStream[r.Stream] += r.VirtualExposures
 		}
+		measured = append(measured, reengagementOutboundMeasured(rows)...)
 	}
 	setReengagementResultsGauges(result)
+	result.NotMeasured = reengagement.OutboundNotMeasured(measured)
+	for _, m := range result.NotMeasured {
+		glog.Infof("[reengagement]results rollup leaves out %s of the outbound %s campaign (%s): %s\n", m.Measure, m.Campaign, m.Reason, m.Detail)
+	}
 	result.DurationSeconds = server.NowUtc().Sub(start).Seconds()
 	glog.Infof("[reengagement]results rollup %s..%s: %d days, %d episodes, %d rows in %.1fs\n",
 		from.Format("2006-01-02"), to.Format("2006-01-02"),
 		result.Days, result.Episodes, result.Rows, result.DurationSeconds)
 	return result, nil
+}
+
+// reengagementOutboundMeasured is what each outbound row of `rows` measured,
+// for what an answer or a rollup of them leaves out.
+func reengagementOutboundMeasured(rows []*model.ReengagementResultsRow) (measured []reengagement.ResultsMeasures) {
+	for _, r := range rows {
+		if r.Stream == reengagement.StreamOutbound {
+			measured = append(measured, r.Measured())
+		}
+	}
+	return
 }
 
 var reengagementResultsGaugeLock sync.Mutex
@@ -234,7 +262,7 @@ func setReengagementResultsGauges(result *ReengagementResultsRollupResult) {
 	defer reengagementResultsGaugeLock.Unlock()
 	reengagementResultsRows.Set(float64(result.Rows))
 	reengagementResultsEpisodes.Reset()
-	streams := []string{reengagement.StreamLapsed, reengagement.StreamNeverActivated, reengagement.StreamFix, reengagement.StreamWinback}
+	streams := []string{reengagement.StreamLapsed, reengagement.StreamNeverActivated, reengagement.StreamFix, reengagement.StreamWinback, reengagement.StreamOutbound}
 	for stream := range result.EpisodesByStream {
 		if !slices.Contains(streams, stream) {
 			streams = append(streams, stream)
@@ -253,6 +281,7 @@ func setReengagementResultsGauges(result *ReengagementResultsRollupResult) {
 // its first step opens; the step's platform; the price tier of the network's
 // country, as onboarding's rows. A dimension nothing recorded is `unknown`.
 func buildReengagementResultsRows(cohortDay time.Time, episodes []*model.ReengagementCohortEpisode, now time.Time) []*model.ReengagementResultsRow {
+	settings := model.Reengagement().ResultsSettings()
 	cohortDay = onboarding.CohortDay(cohortDay)
 	byKey := map[reengagement.ResultsKey]*model.ReengagementResultsRow{}
 	for _, e := range episodes {
@@ -288,7 +317,7 @@ func buildReengagementResultsRows(cohortDay time.Time, episodes []*model.Reengag
 		} else {
 			byKey[key] = r
 		}
-		r.Add(reengagement.ComputeEpisodeOutcomes(e.Facts, now))
+		r.Add(reengagement.ComputeEpisodeOutcomes(e.Facts, settings, now))
 	}
 	rows := make([]*model.ReengagementResultsRow, 0, len(byKey))
 	for _, r := range byKey {
@@ -326,6 +355,10 @@ type AdminReengagementResultsResult struct {
 	// exposures an experiment's variant has in total over the request's
 	// cohort days and filters for its rows to be returned.
 	MinExposures int `json:"min_exposures"`
+	// NotMeasured is what this page's outbound rows leave out, and why; empty
+	// with no outbound rows. A row holds null for a measure it was not
+	// measured on.
+	NotMeasured []*reengagement.NotMeasured `json:"not_measured"`
 }
 
 // AdminReengagementResults pages reengagement_results_daily. The admin
@@ -375,6 +408,7 @@ func AdminReengagementResults(args *AdminReengagementResultsArgs, clientSession 
 	result := &AdminReengagementResultsResult{
 		Rows:         rows,
 		MinExposures: filter.MinExposures,
+		NotMeasured:  reengagement.OutboundNotMeasured(reengagementOutboundMeasured(rows)),
 	}
 	if next != nil {
 		cursor := reengagement.EncodeResultsCursor(*next)

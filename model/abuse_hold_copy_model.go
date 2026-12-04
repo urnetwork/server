@@ -121,7 +121,7 @@ func init() {
 		NetworkColumn: "network_id",
 		TimeColumn:    "end_time",
 		KeyColumn:     "connection_id",
-		Columns:       []string{"connection_id", "network_id", "host", "start_time", "end_time", "byte_count", "visitor_hash"},
+		Columns:       []string{"connection_id", "network_id", "host", "start_time", "end_time", "byte_count", "visitor_hash", "grant_id", "payer_network_id", "bound_byte_count"},
 		Linked:        server.SidecarMg5Linked,
 	})
 }

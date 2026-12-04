@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -100,13 +101,16 @@ func installTestEdgeLoginSource(t testing.TB) *testEdgeLoginSource {
 	return source
 }
 
+// The address a test's visitor signs in from, a documentation address (RFC 5737), whose /32 a charge grant names.
+var testEdgeVisitorAddr = netip.MustParseAddr("198.51.100.7")
+
 // A personal network and its owner, signed in to it.
 func testEdgeNetwork(t testing.TB, ctx context.Context) (server.Id, *AuthorizingUser) {
 	t.Helper()
 	networkId := server.NewId()
 	userId := server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, "edge-"+networkId.String(), userId)
-	return networkId, &AuthorizingUser{UserId: userId, NetworkId: networkId, NetworkName: "edge", AuthTime: server.NowUtc()}
+	return networkId, &AuthorizingUser{UserId: userId, NetworkId: networkId, NetworkName: "edge", AuthTime: server.NowUtc(), ClientAddr: testEdgeVisitorAddr}
 }
 
 func testEdgeRequest(origin string, nonce string) *AuthorizationRequest {

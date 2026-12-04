@@ -61,6 +61,69 @@ type ReengagementResultsRow struct {
 	// reengage_trial_1's (reengagement.EpisodeOutcomes.TrialToPaid35d)
 	Reactivation14d int `json:"reactivation_14d"`
 	TrialToPaid35d  int `json:"trial_to_paid_35d"`
+	// the outbound campaigns' measures, last (QD-1493;
+	// reengagement/results_outbound.go). nil, null in the JSON, is one that was
+	// not measured because its source was unavailable, an older release wrote
+	// the row, or it is another campaign's measure.
+	// Reactivation90d is every stream's. TeammatesInvited21d counts
+	// invitations, the rest episodes
+	Reactivation90d     *int `json:"reactivation_90d"`
+	Teams21d            *int `json:"teams_21d"`
+	CliTwoDevices21d    *int `json:"cli_two_devices_21d"`
+	TeammatesInvited21d *int `json:"teammates_invited_21d"`
+	AnswersMachines     *int `json:"answers_machines"`
+	AnswersDomain       *int `json:"answers_domain"`
+	AnswersAgents       *int `json:"answers_agents"`
+	AnswersFiles        *int `json:"answers_files"`
+	AnswersSecurity     *int `json:"answers_security"`
+	AnswersOther        *int `json:"answers_other"`
+	BurnerAddress14d    *int `json:"burner_address_14d"`
+	BotReleased         *int `json:"bot_released"`
+}
+
+// One of the outbound campaigns' columns: the measure it holds, and its count
+// in a row.
+type reengagementMeasureColumn struct {
+	measure reengagement.ResultsMeasures
+	name    string
+	count   func(r *ReengagementResultsRow) **int
+}
+
+// The outbound campaigns' columns, in the order the reads and the write name
+// them. The six answers are one measure.
+func reengagementMeasureColumns() []reengagementMeasureColumn {
+	return []reengagementMeasureColumn{
+		{measure: reengagement.MeasureReactivation90d, name: "reactivation_90d", count: func(r *ReengagementResultsRow) **int { return &r.Reactivation90d }},
+		{measure: reengagement.MeasureTeams, name: "teams_21d", count: func(r *ReengagementResultsRow) **int { return &r.Teams21d }},
+		{measure: reengagement.MeasureCliTwoDevices, name: "cli_two_devices_21d", count: func(r *ReengagementResultsRow) **int { return &r.CliTwoDevices21d }},
+		{measure: reengagement.MeasureTeammatesInvited, name: "teammates_invited_21d", count: func(r *ReengagementResultsRow) **int { return &r.TeammatesInvited21d }},
+		{measure: reengagement.MeasureAnswers, name: "answers_machines", count: func(r *ReengagementResultsRow) **int { return &r.AnswersMachines }},
+		{measure: reengagement.MeasureAnswers, name: "answers_domain", count: func(r *ReengagementResultsRow) **int { return &r.AnswersDomain }},
+		{measure: reengagement.MeasureAnswers, name: "answers_agents", count: func(r *ReengagementResultsRow) **int { return &r.AnswersAgents }},
+		{measure: reengagement.MeasureAnswers, name: "answers_files", count: func(r *ReengagementResultsRow) **int { return &r.AnswersFiles }},
+		{measure: reengagement.MeasureAnswers, name: "answers_security", count: func(r *ReengagementResultsRow) **int { return &r.AnswersSecurity }},
+		{measure: reengagement.MeasureAnswers, name: "answers_other", count: func(r *ReengagementResultsRow) **int { return &r.AnswersOther }},
+		{measure: reengagement.MeasureBotReleased, name: "bot_released", count: func(r *ReengagementResultsRow) **int { return &r.BotReleased }},
+	}
+}
+
+// The measures the row holds: the ones its episodes could be measured on.
+func (r *ReengagementResultsRow) Measured() (measured reengagement.ResultsMeasures) {
+	for _, column := range reengagementMeasureColumns() {
+		if *column.count(r) != nil {
+			measured |= column.measure
+		}
+	}
+	return
+}
+
+// Adds n to a column of a measure the row holds from here on, whatever n is:
+// a measured zero is a zero, and one not measured stays nil.
+func addReengagementMeasure(count **int, n int) {
+	if *count == nil {
+		*count = new(int)
+	}
+	**count += n
 }
 
 // Key is the ordering tuple, the admin endpoint's keyset cursor.
@@ -98,6 +161,28 @@ func (r *ReengagementResultsRow) Add(o reengagement.EpisodeOutcomes) {
 	inc(o.HardBounce, &r.HardBounce)
 	inc(o.Reactivation14d, &r.Reactivation14d)
 	inc(o.TrialToPaid35d, &r.TrialToPaid35d)
+	one := func(v bool) int {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	measure := func(m reengagement.ResultsMeasures, count **int, n int) {
+		if o.Measured.Has(m) {
+			addReengagementMeasure(count, n)
+		}
+	}
+	measure(reengagement.MeasureReactivation90d, &r.Reactivation90d, one(o.Reactivation90d))
+	measure(reengagement.MeasureTeams, &r.Teams21d, one(o.Teams21d))
+	measure(reengagement.MeasureCliTwoDevices, &r.CliTwoDevices21d, one(o.CliTwoDevices21d))
+	measure(reengagement.MeasureTeammatesInvited, &r.TeammatesInvited21d, o.TeammatesInvited21d)
+	measure(reengagement.MeasureAnswers, &r.AnswersMachines, one(o.Answer == reengagement.AnswerMachines))
+	measure(reengagement.MeasureAnswers, &r.AnswersDomain, one(o.Answer == reengagement.AnswerDomain))
+	measure(reengagement.MeasureAnswers, &r.AnswersAgents, one(o.Answer == reengagement.AnswerAgents))
+	measure(reengagement.MeasureAnswers, &r.AnswersFiles, one(o.Answer == reengagement.AnswerFiles))
+	measure(reengagement.MeasureAnswers, &r.AnswersSecurity, one(o.Answer == reengagement.AnswerSecurity))
+	measure(reengagement.MeasureAnswers, &r.AnswersOther, one(o.Answer == reengagement.AnswerOther))
+	measure(reengagement.MeasureBotReleased, &r.BotReleased, one(o.BotReleased))
 }
 
 // ReplaceReengagementResults replaces every row whose cohort day is in
@@ -121,33 +206,24 @@ func ReplaceReengagementResults(ctx context.Context, from time.Time, to time.Tim
 			onboarding.CohortDay(to),
 		))
 		for _, r := range rows {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					INSERT INTO reengagement_results_daily (
-						cohort_day, experiment, variant, stream, platform, tier,
-						exposures, virtual_exposures, sent, delivered, landing_clicked,
-						reason_answers, keeps, reactivation_7d, reactivation_30d,
-						retention_90d, pro_restart_30d, unsubscribe, complaint, hard_bounce,
-						matured_days, computed_at,
-						reactivation_14d, trial_to_paid_35d
-					)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
-					ON CONFLICT (cohort_day, experiment, variant, stream, platform, tier) DO UPDATE
-					SET
-						exposures = $7, virtual_exposures = $8, sent = $9, delivered = $10, landing_clicked = $11,
-						reason_answers = $12, keeps = $13, reactivation_7d = $14, reactivation_30d = $15,
-						retention_90d = $16, pro_restart_30d = $17, unsubscribe = $18, complaint = $19, hard_bounce = $20,
-						matured_days = $21, computed_at = $22,
-						reactivation_14d = $23, trial_to_paid_35d = $24
-				`,
+			values := []any{
 				r.CohortDay, r.Experiment, r.Variant, r.Stream, r.Platform, r.Tier,
 				r.Exposures, r.VirtualExposures, r.Sent, r.Delivered, r.LandingClicked,
 				r.ReasonAnswers, r.Keeps, r.Reactivation7d, r.Reactivation30d,
 				r.Retention90d, r.ProRestart30d, r.Unsubscribe, r.Complaint, r.HardBounce,
 				r.MaturedDays, computedAt,
 				r.Reactivation14d, r.TrialToPaid35d,
-			))
+			}
+			// a measure the row does not hold is a zero under an unset bit
+			for _, column := range reengagementMeasureColumns() {
+				n := 0
+				if count := *column.count(r); count != nil {
+					n = *count
+				}
+				values = append(values, n)
+			}
+			values = append(values, int(r.Measured()))
+			server.RaisePgResult(tx.Exec(ctx, replaceReengagementResultsSql, values...))
 		}
 	})
 	return
@@ -174,25 +250,71 @@ type ReengagementResultsFilter struct {
 	Limit        int
 }
 
-const reengagementResultsColumns = `
-	cohort_day, experiment, variant, stream, platform, tier,
-	exposures, virtual_exposures, sent, delivered, landing_clicked,
-	reason_answers, keeps, reactivation_7d, reactivation_30d,
-	retention_90d, pro_restart_30d, unsubscribe, complaint, hard_bounce,
-	matured_days, computed_at,
-	reactivation_14d, trial_to_paid_35d
-`
+// The columns a read and the write name, in order: the dimension tuple, which
+// is the key, then the counts, the outbound campaigns' columns and the bits of
+// the measures among them that the row holds.
+func reengagementResultsColumnNames() []string {
+	names := []string{
+		"cohort_day", "experiment", "variant", "stream", "platform", "tier",
+		"exposures", "virtual_exposures", "sent", "delivered", "landing_clicked",
+		"reason_answers", "keeps", "reactivation_7d", "reactivation_30d",
+		"retention_90d", "pro_restart_30d", "unsubscribe", "complaint", "hard_bounce",
+		"matured_days", "computed_at",
+		"reactivation_14d", "trial_to_paid_35d",
+	}
+	for _, column := range reengagementMeasureColumns() {
+		names = append(names, column.name)
+	}
+	return append(names, "measured")
+}
+
+// How many of the columns are the key's.
+func reengagementResultsKeyCount() int {
+	return 6
+}
+
+var reengagementResultsColumns = strings.Join(reengagementResultsColumnNames(), ", ")
+
+// The insert of one row, or the update of the row under its key.
+var replaceReengagementResultsSql = func() string {
+	names := reengagementResultsColumnNames()
+	parameters := []string{}
+	updates := []string{}
+	for i, name := range names {
+		parameter := "$" + itoa(i+1)
+		parameters = append(parameters, parameter)
+		if reengagementResultsKeyCount() <= i {
+			updates = append(updates, name+" = "+parameter)
+		}
+	}
+	return "INSERT INTO reengagement_results_daily (" + strings.Join(names, ", ") + ")" +
+		" VALUES (" + strings.Join(parameters, ", ") + ")" +
+		" ON CONFLICT (" + strings.Join(names[:reengagementResultsKeyCount()], ", ") + ") DO UPDATE" +
+		" SET " + strings.Join(updates, ", ")
+}()
 
 func scanReengagementResultsRow(result pgx.Rows) *ReengagementResultsRow {
 	r := &ReengagementResultsRow{}
-	server.Raise(result.Scan(
+	columns := reengagementMeasureColumns()
+	counts := make([]int, len(columns))
+	var measured int
+	into := []any{
 		&r.CohortDay, &r.Experiment, &r.Variant, &r.Stream, &r.Platform, &r.Tier,
 		&r.Exposures, &r.VirtualExposures, &r.Sent, &r.Delivered, &r.LandingClicked,
 		&r.ReasonAnswers, &r.Keeps, &r.Reactivation7d, &r.Reactivation30d,
 		&r.Retention90d, &r.ProRestart30d, &r.Unsubscribe, &r.Complaint, &r.HardBounce,
 		&r.MaturedDays, &r.ComputedAt,
 		&r.Reactivation14d, &r.TrialToPaid35d,
-	))
+	}
+	for i := range counts {
+		into = append(into, &counts[i])
+	}
+	server.Raise(result.Scan(append(into, &measured)...))
+	for i, column := range columns {
+		if reengagement.ResultsMeasures(measured).Has(column.measure) {
+			addReengagementMeasure(column.count(r), counts[i])
+		}
+	}
 	r.CohortDayStr = r.CohortDay.UTC().Format(cohortDayLayout)
 	return r
 }
@@ -207,12 +329,13 @@ func scanReengagementResultsRow(result pgx.Rows) *ReengagementResultsRow {
 // so every page applies the same floor. Returns the rows and, when more
 // remain, the key of the last row returned (the caller encodes it).
 func ListReengagementResults(ctx context.Context, filter ReengagementResultsFilter) (rows []*ReengagementResultsRow, next *reengagement.ResultsKey) {
+	settings := Reengagement().ResultsSettings()
 	limit := filter.Limit
-	if limit <= 0 || 1000 < limit {
-		limit = 500
+	if limit <= 0 || settings.MaxPageLimit < limit {
+		limit = settings.PageLimit
 	}
-	rows = []*ReengagementResultsRow{}
 	server.Db(ctx, func(conn server.PgConn) {
+		attemptRows := []*ReengagementResultsRow{}
 		args := []any{onboarding.CohortDay(filter.From), onboarding.CohortDay(filter.To)}
 		where := []string{"cohort_day >= $1", "cohort_day <= $2"}
 		add := func(column string, value string) {
@@ -248,9 +371,10 @@ func ListReengagementResults(ctx context.Context, filter ReengagementResultsFilt
 		result, err := conn.Query(ctx, query, args...)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
-				rows = append(rows, scanReengagementResultsRow(result))
+				attemptRows = append(attemptRows, scanReengagementResultsRow(result))
 			}
 		})
+		rows = attemptRows
 	})
 	if limit < len(rows) {
 		rows = rows[:limit]
@@ -370,6 +494,7 @@ const reengagementCohortSql = `
 		facts.unsubscribed,
 		facts.complained,
 		facts.bounced,
+		facts.outbound_answer,
 		COALESCE(connects.days, '{}') AS connect_days,
 		COALESCE(paid.starts, '{}') AS paid_starts,
 		COALESCE(paid_period.starts, '{}') AS paid_period_starts
@@ -405,13 +530,16 @@ const reengagementCohortSql = `
 			COALESCE(BOOL_OR(e.name = $9), false) AS kept,
 			COALESCE(BOOL_OR(e.name = $10), false) AS unsubscribed,
 			COALESCE(BOOL_OR(e.name = $11), false) AS complained,
-			COALESCE(BOOL_OR(e.name = $12), false) AS bounced
+			COALESCE(BOOL_OR(e.name = $12), false) AS bounced,
+			-- the one-tap answer saved last: a later press replaces an earlier one
+			COALESCE((array_agg(e.props->>'answer' ORDER BY e.at DESC, e.received_at DESC, e.event_id DESC)
+				FILTER (WHERE e.name = $21 AND episode.at <= e.at))[1], '') AS outbound_answer
 		FROM network_onboarding_event e
 		WHERE
 			e.network_id = episode.network_id AND
 			(e.network_id, e.at) >= (episode.network_id, episode.at - make_interval(secs => $14)) AND
 			(e.network_id, e.at) < (episode.network_id, COALESCE(ended.at, 'infinity'::timestamp)) AND
-			e.name IN ($3, $6, $7, $8, $9, $10, $11, $12)
+			e.name IN ($3, $6, $7, $8, $9, $10, $11, $12, $21)
 	) facts
 	CROSS JOIN LATERAL (
 		SELECT array_agg(e.at ORDER BY e.at) AS days
@@ -488,11 +616,14 @@ const reengagementCohortSql = `
 `
 
 // ListReengagementCohortEpisodes is every episode whose first step fell on the
-// UTC day `cohortDay`, with its facts, oldest first.
+// UTC day `cohortDay`, with its facts, oldest first; an outbound episode's own
+// too (reengagement_results_outbound_model.go).
 func ListReengagementCohortEpisodes(ctx context.Context, cohortDay time.Time) (episodes []*ReengagementCohortEpisode) {
+	cfg := Reengagement()
+	settings := cfg.ResultsSettings()
 	day := onboarding.CohortDay(cohortDay)
-	episodes = []*ReengagementCohortEpisode{}
 	server.Db(ctx, func(conn server.PgConn) {
+		attemptEpisodes := []*ReengagementCohortEpisode{}
 		result, err := conn.Query(
 			ctx,
 			reengagementCohortSql,
@@ -509,18 +640,20 @@ func ListReengagementCohortEpisodes(ctx context.Context, cohortDay time.Time) (e
 			EventReengageEmailComplained,
 			EventReengageEmailBounced,
 			EventConnectDay,
-			reengagement.ResultsEventSlack.Seconds(),
-			reengagement.ResultsConnectHorizon.Seconds(),
-			reengagement.ResultsPaidHorizon.Seconds(),
+			settings.EventSlack.Seconds(),
+			settings.ConnectHorizon().Seconds(),
+			settings.PaidHorizon().Seconds(),
 			SubscriptionTypeSupporter,
 			SubscriptionMarketGift,
 			SubscriptionMarketGoogle,
 			SubscriptionMarketApple,
+			EventReengageOutboundAnswerSaved,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				e := &ReengagementCohortEpisode{}
 				f := &e.Facts
+				var answer string
 				server.Raise(result.Scan(
 					&e.NetworkId,
 					&f.FirstStepAt,
@@ -539,13 +672,19 @@ func ListReengagementCohortEpisodes(ctx context.Context, cohortDay time.Time) (e
 					&f.Unsubscribed,
 					&f.Complained,
 					&f.Bounced,
+					&answer,
 					&f.ConnectDays,
 					&f.PaidStarts,
 					&f.PaidPeriodStarts,
 				))
-				episodes = append(episodes, e)
+				if campaign := reengagement.OutboundStepCampaign(e.FlowStep); campaign != "" {
+					f.Outbound = &reengagement.OutboundResultsFacts{Campaign: campaign, Answer: answer}
+				}
+				attemptEpisodes = append(attemptEpisodes, e)
 			}
 		})
+		loadReengagementOutboundResultsInConn(ctx, conn, cfg, settings, attemptEpisodes)
+		episodes = attemptEpisodes
 	})
 	return
 }

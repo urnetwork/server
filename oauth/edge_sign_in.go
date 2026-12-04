@@ -17,7 +17,8 @@ package oauth
 //	charge     accept_charge only where the grant's visitor_pays is ask or required; under required a sign-in without
 //	           it is refused with accept_charge_required. A request that states none keeps what the visitor's
 //	           remembered sign-in consented to, so a remembered sign-in renews without a prompt (owner decision 812).
-//	           The grant itself is tls-signin-charge-api's
+//	           The grant itself is charge_grant.go's, and where none can be issued accept_charge is refused with
+//	           accept_charge_unavailable
 //	client     the client that signed in, recorded on the code (oauth_authorization_code.ur_client_id) and named in the
 //	           token's ur_client_id; a person's own sign-in, the one credential an edge login takes (I-6), holds
 //	           none, so the claim is omitted (the owner's answer to tls-signin-plan-client-claim, QD-1502)
@@ -130,7 +131,7 @@ func edgeConsentRequired(ctx context.Context, origin *EdgeOrigin, endpoint *Edge
 // The sign-in's accept_charge: what the request states where the endpoint asks it, else what the visitor's
 // remembered sign-in at the origin, of the same network, consented to. accept_charge where the endpoint asks none is
 // a malformed request, and none under required is refused.
-func edgeAcceptCharge(ctx context.Context, origin *EdgeOrigin, request *AuthorizationRequest, endpoint *EdgeEndpoint, visitor *edgeVisitor) (bool, error) {
+func edgeAcceptCharge(ctx context.Context, tx server.PgTx, origin *EdgeOrigin, request *AuthorizationRequest, endpoint *EdgeEndpoint, visitor *edgeVisitor) (bool, error) {
 	if !endpoint.asksCharge() {
 		if request.AcceptCharge != nil && *request.AcceptCharge {
 			return false, fmt.Errorf("%w: accept_charge where the origin asks none", ErrInvalidRequest)
@@ -140,7 +141,7 @@ func edgeAcceptCharge(ctx context.Context, origin *EdgeOrigin, request *Authoriz
 	acceptCharge := false
 	if request.AcceptCharge != nil {
 		acceptCharge = *request.AcceptCharge
-	} else if remembered := model.GetTlsSignIn(ctx, visitor.userId, origin.Origin); remembered != nil && remembered.NetworkId == visitor.networkId {
+	} else if remembered := model.GetTlsSignInWithQuery(ctx, tx, visitor.userId, origin.Origin); remembered != nil && remembered.NetworkId == visitor.networkId {
 		acceptCharge = remembered.AcceptCharge
 	}
 	if endpoint.requiresCharge() && !acceptCharge {
@@ -157,20 +158,31 @@ func describeEdgeConsent(ctx context.Context, origin *EdgeOrigin, request *Autho
 	if err != nil {
 		return nil, err
 	}
+	// with no charge grant to issue, a site that requires one signs no one in, and one that asks is read as asking
+	// nothing
+	chargeUnavailable := endpoint.asksCharge() && !edgeChargeAvailable(user)
+	if chargeUnavailable && endpoint.requiresCharge() {
+		return nil, ErrEdgeAcceptChargeUnavailable
+	}
+	asked := endpoint
+	if chargeUnavailable {
+		asked = endpoint.withoutCharge()
+	}
 	endpointNetworkName := visitor.networkName
 	if visitor.networkId != origin.NetworkId {
 		endpointNetworkName = networkNameForNetwork(ctx, origin.NetworkId)
 	}
 	return &ConsentResult{
-		ClientName:          origin.clientName(),
-		ClientUri:           origin.Origin,
-		Scopes:              []string{EdgeScopeOpenid},
-		NetworkName:         visitor.networkName,
-		Issuer:              Issuer(),
-		ConsentRequired:     edgeConsentRequired(ctx, origin, endpoint, visitor, prompt),
-		EdgeAudience:        visitor.audience,
-		VisitorPays:         endpoint.visitorPaysText(),
-		EndpointName:        origin.Name(),
-		EndpointNetworkName: endpointNetworkName,
+		ClientName:              origin.clientName(),
+		ClientUri:               origin.Origin,
+		Scopes:                  []string{EdgeScopeOpenid},
+		NetworkName:             visitor.networkName,
+		Issuer:                  Issuer(),
+		ConsentRequired:         edgeConsentRequired(ctx, origin, asked, visitor, prompt),
+		EdgeAudience:            visitor.audience,
+		VisitorPays:             endpoint.visitorPaysText(),
+		AcceptChargeUnavailable: chargeUnavailable,
+		EndpointName:            origin.Name(),
+		EndpointNetworkName:     endpointNetworkName,
 	}, nil
 }

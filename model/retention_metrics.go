@@ -38,6 +38,9 @@ const (
 	// §13's sidecar table (MG5): tls-5's remembered sign-ins 90 days past their
 	// last (tls_sign_in_model.go)
 	RetentionTableTlsSignIn = "network_tls_sign_in"
+	// §13's sidecar table (MG5): tls-5's charge grants 30 days past their expiry
+	// or revocation (tls_charge_grant_model.go)
+	RetentionTableTlsChargeGrant = "network_tls_charge_grant"
 	// §15's sidecar table (MG7): host keys 30 days after their retirement
 	RetentionTableMailHostKey = "mail_host_key"
 	// §14's sidecar tables (MG5, MG9): reports, aggregate counts and halts past
@@ -87,6 +90,7 @@ var retentionTables = []string{
 	RetentionTableNetworkAclShare,
 	RetentionTableTlsConnectionDay,
 	RetentionTableTlsSignIn,
+	RetentionTableTlsChargeGrant,
 	RetentionTableMailHostKey,
 	RetentionTableSmtpComplaint,
 	RetentionTableSmtpDmarcDaily,

@@ -93,11 +93,12 @@ func TestReengagementGiftIsNoConversion(t *testing.T) {
 		if len(card.PaidStarts) != 1 || !card.PaidStarts[0].Equal(cardStart.Truncate(time.Microsecond)) {
 			t.Fatalf("the card network's paid starts are %v, want its purchase at %s", card.PaidStarts, cardStart)
 		}
-		matured := step.Add(reengagement.WindowProRestart30d + time.Hour)
-		if reengagement.ComputeEpisodeOutcomes(gift, matured).ProRestart30d {
+		settings := reengagement.DefaultResultsSettings()
+		matured := step.Add(settings.ProRestart30d + time.Hour)
+		if reengagement.ComputeEpisodeOutcomes(gift, settings, matured).ProRestart30d {
 			t.Fatal("a redeemed gift counts as the re-engaged network's Pro restart")
 		}
-		if !reengagement.ComputeEpisodeOutcomes(card, matured).ProRestart30d {
+		if !reengagement.ComputeEpisodeOutcomes(card, settings, matured).ProRestart30d {
 			t.Fatal("a card purchase in the window is no Pro restart")
 		}
 	})
