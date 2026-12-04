@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,9 +227,31 @@ func TestResidentHeartbeatMatchesGetThenExpire(t *testing.T) {
 
 type residentRoundTripContextKey struct{}
 
-// Counts the round trips of calls whose context carries the counter.
+// Counts the round trips of calls whose context carries the counter. The
+// setup of a connection that a call dials (HELLO, SELECT, CLIENT) runs with
+// the call's context and is not counted.
 type residentRoundTripCounter struct {
 	roundTrips atomic.Int64
+	stateLock  sync.Mutex
+	// the names of the commands counted, for a failure's message
+	names []string
+}
+
+func (self *residentRoundTripCounter) count(cmds []redis.Cmder) {
+	self.roundTrips.Add(1)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	group := []string{}
+	for _, cmd := range cmds {
+		group = append(group, cmd.Name())
+	}
+	self.names = append(self.names, strings.Join(group, "+"))
+}
+
+func (self *residentRoundTripCounter) counted() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.names, " ")
 }
 
 func (self *residentRoundTripCounter) DialHook(next redis.DialHook) redis.DialHook {
@@ -236,8 +260,8 @@ func (self *residentRoundTripCounter) DialHook(next redis.DialHook) redis.DialHo
 
 func (self *residentRoundTripCounter) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
-		if ctx.Value(residentRoundTripContextKey{}) == self {
-			self.roundTrips.Add(1)
+		if ctx.Value(residentRoundTripContextKey{}) == self && !redisConnectionSetupCommand(cmd) {
+			self.count([]redis.Cmder{cmd})
 		}
 		return next(ctx, cmd)
 	}
@@ -245,8 +269,8 @@ func (self *residentRoundTripCounter) ProcessHook(next redis.ProcessHook) redis.
 
 func (self *residentRoundTripCounter) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
-		if ctx.Value(residentRoundTripContextKey{}) == self {
-			self.roundTrips.Add(1)
+		if ctx.Value(residentRoundTripContextKey{}) == self && !redisConnectionSetupCommands(cmds) {
+			self.count(cmds)
 		}
 		return next(ctx, cmds)
 	}
@@ -282,18 +306,18 @@ func TestResidentHeartbeatIsOneRoundTrip(t *testing.T) {
 			return counter.roundTrips.Load() - before
 		}
 		if n := roundTrips(func() { getResidentForClientGetThenExpire(ctx, clientId, 300*time.Second) }); n != 2 {
-			t.Fatalf("old round trips %d", n)
+			t.Fatalf("old round trips %d: %s", n, counter.counted())
 		}
 		var current *NetworkClientResident
 		if n := roundTrips(func() { current = GetResidentForClient(ctx, clientId, 300*time.Second) }); n != 1 {
-			t.Fatalf("round trips %d", n)
+			t.Fatalf("round trips %d: %s", n, counter.counted())
 		}
 		if current == nil || current.ResidentId != resident.ResidentId {
 			t.Fatalf("resident %+v", current)
 		}
 		// a read without renewal stays one GET
 		if n := roundTrips(func() { GetResidentForClient(ctx, clientId, 0) }); n != 1 {
-			t.Fatalf("round trips %d", n)
+			t.Fatalf("round trips %d: %s", n, counter.counted())
 		}
 		// the rare record that cannot be read costs one more, to put its expiry back
 		server.Redis(ctx, func(r server.RedisClient) {
@@ -306,7 +330,7 @@ func TestResidentHeartbeatIsOneRoundTrip(t *testing.T) {
 			t.Fatalf("an unreadable record was read")
 		}
 		if n := counter.roundTrips.Load() - before; n != 2 {
-			t.Fatalf("round trips %d", n)
+			t.Fatalf("round trips %d: %s", n, counter.counted())
 		}
 	})
 }
