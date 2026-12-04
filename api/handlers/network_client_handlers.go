@@ -24,6 +24,8 @@ import (
 // JSON body with `upgrade_required` to prompt on instead
 // (controller.X402QuotesClient).
 func AuthNetworkClient(w http.ResponseWriter, r *http.Request) {
+	// the answer holds a credential and may hold a WireGuard config
+	w.Header().Set("Cache-Control", "no-store")
 	if !controller.X402SettleInlineUpgrade(w, r) {
 		// settlement failed and the response is already written
 		return
@@ -59,7 +61,17 @@ func NetworkClients(w http.ResponseWriter, r *http.Request) {
 // NetworkProxies lists the network's hosted proxy devices with their credentials;
 // NetworkClients lists only the network's devices.
 func NetworkProxies(w http.ResponseWriter, r *http.Request) {
+	// a config without a shared secret is listed with its private key
+	w.Header().Set("Cache-Control", "no-store")
 	router.WrapRequireAuth(model.GetNetworkProxies, w, r)
+}
+
+// NetworkProxyWgConfig makes a hosted proxy a new WireGuard config with a shared
+// secret and answers with it, the only time it is shown
+// (model/network_client_proxy_wg_peer_model.go).
+func NetworkProxyWgConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	router.WrapWithInputRequireAuth(controller.CreateProxyWgConfig, w, r)
 }
 
 // NetworkProxyRotateExit moves a unique-exit proxy to a new unique exit

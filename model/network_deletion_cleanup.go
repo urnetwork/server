@@ -493,6 +493,8 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 		"network_user_auth_seedphrase": true,
 		// the cascade of network's delete
 		"network_client_registration": true,
+		// the cascade of proxy_client's delete
+		"proxy_client_wg_peer": true,
 		// the cleanup's own statements
 		"network_client":             true,
 		"device":                     true,

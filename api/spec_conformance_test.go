@@ -104,6 +104,7 @@ func registry() []specEndpoint {
 		{"POST", "/network/auth-client", rt(model.AuthNetworkClientArgs{}), rt(model.AuthNetworkClientResult{})},
 		{"POST", "/network/remove-client", rt(model.RemoveNetworkClientArgs{}), rt(model.RemoveNetworkClientResult{})},
 		{"GET", "/network/clients", nil, rt(model.NetworkClientsResult{})},
+		{"POST", "/network/proxy/wg-config", rt(model.ProxyWgConfigArgs{}), rt(model.ProxyWgConfigResult{})},
 		{"GET", "/network/peers", nil, rt(model.NetworkPeersResult{})},
 		{"GET", "/network/provider-locations", nil, rt(model.FindLocationsResult{})},
 		{"POST", "/network/find-provider-locations", rt(model.FindLocationsArgs{}), rt(model.FindLocationsResult{})},

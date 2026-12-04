@@ -167,6 +167,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/clients":                          routeAccessAppAdmin, // lists every client of the network
 	"GET /network/proxies":                          routeAccessNetwork,  // lists the network's proxy clients
 	"POST /network/proxy/rotate-exit":               routeAccessNetwork,  // moves a network's unique-exit proxy to a new exit
+	"POST /network/proxy/wg-config":                 routeAccessNetwork,  // makes a proxy a new WireGuard config and shows it once
 	"GET /network/peers":                            routeAccessClient,
 	"GET /network/provider-locations":               routeAccessPublic,
 	"POST /network/find-provider-locations":         routeAccessPublic,

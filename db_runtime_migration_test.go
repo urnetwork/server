@@ -24,14 +24,15 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration, 1022, is the email answer a feedback
-// carries (accountFeedbackEmailReasonSchemaSql). The api writes the column
-// with every feedback it stores, so its binaries require the full head 1022.
-// Pinned to this list: whoever appends migration 1023 updates this test, and
-// decides there whether binaries with it run against a head without it.
+// The real list: its last migration, 1023, is the table of the hosted proxies'
+// WireGuard peers with a shared secret (proxyClientWgPeerSchemaSql). The api
+// reads it with every proxies list and the proxy hosts with every proxy, so
+// their binaries require the full head 1023. Pinned to this list: whoever
+// appends migration 1024 updates this test, and decides there whether binaries
+// with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1022 || required != 1022 {
-		t.Fatalf("%d migrations require head %d, want 1022 requiring 1022", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1023 || required != 1023 {
+		t.Fatalf("%d migrations require head %d, want 1023 requiring 1023", count, required)
 	}
 }
 

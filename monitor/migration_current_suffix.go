@@ -1144,6 +1144,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the email answer a feedback carries, a nullable column on
 	// account_feedback, versioned by its position
 	[]snMainnetMigrationContract{accountFeedbackEmailReasonMigrationContract},
+	// the hosted proxies' WireGuard peers with a shared secret, versioned by
+	// its position
+	[]snMainnetMigrationContract{proxyClientWgPeerMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

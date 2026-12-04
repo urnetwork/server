@@ -28,18 +28,21 @@ func newTestProxyClient(t testing.TB, clientIpv4 netip.Addr) *model.ProxyClient 
 	}
 
 	proxyId := server.NewId()
-	return &model.ProxyClient{
-		CreateTime: server.NowUtc(),
-		ProxyId:    proxyId,
-		ClientId:   server.NewId(),
-		InstanceId: server.NewId(),
-		AuthToken:  model.SignProxyId(proxyId),
-		WgConfig: &model.WgConfig{
-			ClientPublicKey: clientPublicKey,
-			ProxyPublicKey:  serverConfig.Wg.PublicKey,
-			ClientIpv4:      clientIpv4,
+	return model.Testing_NewProxyClientWithWgPeers(
+		model.ProxyClient{
+			CreateTime: server.NowUtc(),
+			ProxyId:    proxyId,
+			ClientId:   server.NewId(),
+			InstanceId: server.NewId(),
+			AuthToken:  model.SignProxyId(proxyId),
+			WgConfig: &model.WgConfig{
+				ClientPublicKey: clientPublicKey,
+				ProxyPublicKey:  serverConfig.Wg.PublicKey,
+				ClientIpv4:      clientIpv4,
+			},
 		},
-	}
+		server.NowUtc(),
+	)
 }
 
 func TestWgServerSyncProxyClients(t *testing.T) {
