@@ -2687,7 +2687,7 @@
     {
       "type": "timeseries",
       "title": "authentication decisions / s",
-      "description": "JWTs rejected by bounded cause, JWTs accepted only because a migration gate still permits a legacy condition (by credential kind: network sign-in token or client token), and network token refreshes by outcome. Legacy accepts should reach zero before the corresponding gate is removed; network tokens renew only at POST /auth/network-refresh, so their expired accepts decide when reject_expired can be flipped on.",
+      "description": "JWTs rejected by bounded cause, JWTs accepted only because a migration gate still permits a legacy condition (by credential kind: network sign-in token or client token), and network token refreshes by outcome. Legacy accepts should reach zero before the corresponding gate is removed; network tokens renew only at POST /auth/network-refresh, so their expired accepts decide when reject_expired can be flipped on. Tokens verified by a key other than the signing one show who a key's removal from jwt.yml would sign out.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2753,6 +2753,15 @@
           "expr": "sum by (service, outcome) (rate(urnetwork_auth_network_refreshes_total{env=\"$env\"}[$__rate_interval]))",
           "refId": "C",
           "legendFormat": "network refresh {{service}} / {{outcome}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service, algorithm, key, kind) (rate(urnetwork_auth_jwt_key_verifications_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "D",
+          "legendFormat": "verified {{service}} / {{algorithm}} / {{key}} key / {{kind}}"
         }
       ]
     },
