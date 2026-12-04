@@ -481,7 +481,8 @@ func Testing_DeleteNetEscrow(ctx context.Context, balanceId server.Id) {
 // direction that starves the available balance and produces spurious
 // "Insufficient balance". Only networks with nonzero net drift are returned.
 func ReconcileNetEscrow(ctx context.Context, apply bool) (driftByNetworkId map[server.Id]ByteCount, balanceCount int) {
-	return reconcileNetEscrow(ctx, apply, false)
+	driftByNetworkId, balanceCount, _ = reconcileNetEscrow(ctx, server.NowUtc(), apply, false, nil)
+	return
 }
 
 // ReconcileCachedNetEscrow repairs scheduled mirror drift using a durable
@@ -492,13 +493,20 @@ func ReconcileNetEscrow(ctx context.Context, apply bool) (driftByNetworkId map[s
 // Fleet repair never writes the cache. Operators use ReconcileNetEscrow for an independent
 // exact audit, including detection of a corrupted same-revision cache entry.
 func ReconcileCachedNetEscrow(ctx context.Context) (driftByNetworkId map[server.Id]ByteCount, balanceCount int) {
-	return reconcileNetEscrow(ctx, true, true)
+	driftByNetworkId, balanceCount, _ = reconcileNetEscrow(ctx, server.NowUtc(), true, true, nil)
+	return
 }
 
 // Both callers retain page-local authority and the same Redis revision fence.
 // Only scheduled repair may reuse the durable snapshot cache.
-func reconcileNetEscrow(ctx context.Context, apply, useCache bool) (driftByNetworkId map[server.Id]ByteCount, balanceCount int) {
-	now := server.NowUtc()
+//
+// With checkEndedFrom nil every non-current balance is checked for an open
+// contract. Otherwise only those that end at or after it are; the others are
+// read and paged as before and count as having none, which a scheduled pass
+// may assume only below its horizon (subscription_net_escrow_reconcile_horizon.go).
+// oldestOpenEndTime is the earliest end of a balance found with an open
+// contract, nil when none was.
+func reconcileNetEscrow(ctx context.Context, now time.Time, apply, useCache bool, checkEndedFrom *time.Time) (driftByNetworkId map[server.Id]ByteCount, balanceCount int, oldestOpenEndTime *time.Time) {
 	driftByNetworkId = map[server.Id]ByteCount{}
 
 	// visit every active balance -- the same set `createTransferEscrowInTx`
@@ -582,12 +590,14 @@ func reconcileNetEscrow(ctx context.Context, apply, useCache bool) (driftByNetwo
 		rows := []balanceRow{}
 		candidateCount := 0
 		nextCursor := cursor
+		var pageOldestOpenEndTime *time.Time
 		server.Tx(ctx, func(tx server.PgTx) {
 			// A transaction retry must restart from the same input cursor and
 			// discard any rows returned by its previous attempt.
 			pageRows := []balanceRow{}
 			pageCount := 0
 			pageCursor := cursor
+			var pageOldest *time.Time
 			configureNetEscrowReservationPageTimeout(ctx, tx, netEscrowReservationPageStatementTimeout)
 			result, err := tx.Query(
 				ctx,
@@ -595,22 +605,30 @@ func reconcileNetEscrow(ctx context.Context, apply, useCache bool) (driftByNetwo
 				now,
 				cursor,
 				batchSize,
+				checkEndedFrom,
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var row balanceRow
+					var endTime time.Time
 					var hasOpenEscrow bool
-					server.Raise(result.Scan(&row.balanceId, &row.networkId, &hasOpenEscrow))
+					server.Raise(result.Scan(&row.balanceId, &row.networkId, &endTime, &hasOpenEscrow))
 					pageCount++
 					pageCursor = row.balanceId
 					if hasOpenEscrow {
 						pageRows = append(pageRows, row)
+						if pageOldest == nil || endTime.Before(*pageOldest) {
+							pageOldest = &endTime
+						}
 					}
 				}
 			})
-			rows, candidateCount, nextCursor = pageRows, pageCount, pageCursor
+			rows, candidateCount, nextCursor, pageOldestOpenEndTime = pageRows, pageCount, pageCursor, pageOldest
 		}, server.TxReadCommitted, pgx.ReadOnly)
 		cursor = nextCursor
+		if pageOldestOpenEndTime != nil && (oldestOpenEndTime == nil || pageOldestOpenEndTime.Before(*oldestOpenEndTime)) {
+			oldestOpenEndTime = pageOldestOpenEndTime
+		}
 		if len(rows) == 0 {
 			if candidateCount < batchSize {
 				break
@@ -676,11 +694,19 @@ const netEscrowOpenBalanceWitnessSQL = `
 // or zero-byte rows for a single balance before returning the first page.
 // Returning the witness flag also lets an empty candidate page advance the
 // caller's cursor without reconciling balances that have no live reservation.
+//
+// The witness is tested only for a balance that ends at or after $4, or for
+// every balance when $4 is NULL. The candidates and their pages do not depend
+// on $4, so a pass that skips the old balances' tests reads the same pages in
+// the same plan, and the reads of those tests, nearly all of the statement's
+// cost (CPUOPT10 data 9), are not made.
 const netEscrowNoncurrentOpenBalancePageSQL = `
-    SELECT transfer_balance.balance_id, transfer_balance.network_id,
-        ` + netEscrowOpenBalanceWitnessSQL + ` AS has_open_escrow
+    SELECT transfer_balance.balance_id, transfer_balance.network_id, transfer_balance.end_time,
+        CASE WHEN (transfer_balance.end_time >= $4) IS NOT FALSE THEN
+        ` + netEscrowOpenBalanceWitnessSQL + `
+        ELSE false END AS has_open_escrow
     FROM (
-        SELECT balance_id, network_id
+        SELECT balance_id, network_id, end_time
         FROM transfer_balance
         WHERE
             NOT (

@@ -524,18 +524,36 @@ func SweepOrphanContractDataPost(
 // compares each active balance with PostgreSQL and applies an additive
 // correction. Page-local source snapshots and additive corrections are
 // required; see model.ReconcileNetEscrow and SIGNALS.md §5.11.
+//
+// Each run hands the next the horizon of the last full pass, so a run tests
+// only the balances that ended since for an open contract, and a full pass
+// runs at least daily (model.ReconcileCachedNetEscrowWithHorizon). A run
+// without a horizon, the first or one scheduled by a build that keeps none,
+// is a full pass.
 
 type ReconcileNetEscrowArgs struct {
+	// the last full pass's horizon; nil for a full pass
+	Horizon *model.NetEscrowReconcileHorizon `json:"horizon,omitempty"`
 }
 
 type ReconcileNetEscrowResult struct {
+	// handed by Post to the next run
+	Horizon *model.NetEscrowReconcileHorizon `json:"horizon,omitempty"`
 }
 
 func ScheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx) {
+	scheduleReconcileNetEscrow(clientSession, tx, nil)
+}
+
+// A pending run keeps its own arguments, so scheduling it again at startup
+// keeps its horizon.
+func scheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx, horizon *model.NetEscrowReconcileHorizon) {
 	task.ScheduleTaskInTx(
 		tx,
 		ReconcileNetEscrow,
-		&ReconcileNetEscrowArgs{},
+		&ReconcileNetEscrowArgs{
+			Horizon: horizon,
+		},
 		clientSession,
 		task.RunOnce("reconcile_net_escrow"),
 		task.RunAt(server.NowUtc().Add(5*time.Minute)),
@@ -547,7 +565,11 @@ func ReconcileNetEscrow(
 	reconcileNetEscrow *ReconcileNetEscrowArgs,
 	clientSession *session.ClientSession,
 ) (*ReconcileNetEscrowResult, error) {
-	driftByNetworkId, balanceCount := model.ReconcileCachedNetEscrow(clientSession.Ctx)
+	driftByNetworkId, balanceCount, horizon, full := model.ReconcileCachedNetEscrowWithHorizon(
+		clientSession.Ctx,
+		reconcileNetEscrow.Horizon,
+		model.DefaultNetEscrowReconcileSettings(),
+	)
 
 	overReserved := model.ByteCount(0)
 	underReserved := model.ByteCount(0)
@@ -558,6 +580,7 @@ func ReconcileNetEscrow(
 			underReserved += -drift
 		}
 	}
+	// the monitor parses this line exactly (monitor/signal_netescrow.go)
 	glog.Infof(
 		"[sm]reconcile net escrow: %d balances, %d networks drifted, over-reserved %s, under-reserved %s\n",
 		balanceCount,
@@ -565,7 +588,15 @@ func ReconcileNetEscrow(
 		model.ByteCountHumanReadable(overReserved),
 		model.ByteCountHumanReadable(underReserved),
 	)
-	return &ReconcileNetEscrowResult{}, nil
+	// worded so that it is not read as the line above
+	if full {
+		glog.Infof("[sm]net escrow horizon: a full pass; until the next, passes test the balances that ended from %s\n", horizon.EndedBeforeTime.Format(time.RFC3339))
+	} else {
+		glog.Infof("[sm]net escrow horizon: a partial pass tested the balances that ended from %s\n", horizon.EndedBeforeTime.Format(time.RFC3339))
+	}
+	return &ReconcileNetEscrowResult{
+		Horizon: horizon,
+	}, nil
 }
 
 func ReconcileNetEscrowPost(
@@ -574,7 +605,7 @@ func ReconcileNetEscrowPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	ScheduleReconcileNetEscrow(clientSession, tx)
+	scheduleReconcileNetEscrow(clientSession, tx, reconcileNetEscrowResult.Horizon)
 	return nil
 }
 
