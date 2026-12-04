@@ -66,7 +66,9 @@ func (self *NetworkSwitchResult) GoString() string {
 // POST /auth/network-switch (see the file header).
 func NetworkSwitch(args *NetworkSwitchArgs, clientSession *session.ClientSession) (*NetworkSwitchResult, error) {
 	byJwt := clientSession.ByJwt
-	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
+	// The destination gets a new sign-in. A marked auth-code credential stays
+	// tied to its API key and has no authority to make that exchange.
+	if byJwt == nil || byJwt.ClientId != nil || byJwt.ApiKeyId != nil || clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSwitchCredentialMessage)
 	}
 	refuse := func(message string) (*NetworkSwitchResult, error) {
