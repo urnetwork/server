@@ -552,6 +552,68 @@ func TestExchangeBufferWritesTheHeaderFormatOfItsSettings(t *testing.T) {
 	}
 }
 
+// One handshake through the accept path, run inside a synctest bubble: the
+// dialer writes a forward header with dialerSettings, the acceptor, with
+// acceptorSettings, reads it and echoes it in its own format, the dialer reads
+// the echo, and the accepted forward runs (its first ping). Returns a copy of
+// the echo as it crossed the socket. The acceptor's ping timeout is set here.
+func exchangeHandshakeEcho(t *testing.T, dialerSettings *ExchangeSettings, acceptorSettings *ExchangeSettings) []byte {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	acceptorSettings.ExchangePingTimeout = time.Second
+	resident := newResidentCallbackLifecycleFixture(t, ctx, acceptorSettings)
+	exchange := &Exchange{
+		ctx:             ctx,
+		cancel:          cancel,
+		settings:        acceptorSettings,
+		residents:       map[server.Id]*Resident{resident.clientId: resident},
+		residentChanges: map[server.Id]chan struct{}{},
+		connections:     map[server.Id]map[server.Id]context.CancelFunc{},
+	}
+	resident.exchange = exchange
+	resident.residentId = server.NewId()
+	dialerConn, acceptedConn := net.Pipe()
+	handleDone := make(chan struct{})
+	go func() {
+		defer close(handleDone)
+		exchange.handleExchangeConnection(acceptedConn)
+	}()
+
+	header := &ExchangeHeader{
+		ClientId:   resident.clientId,
+		ResidentId: resident.residentId,
+		Op:         ExchangeOpForward,
+	}
+	if err := NewDefaultExchangeBuffer(dialerSettings).WriteHeader(ctx, dialerConn, header); err != nil {
+		t.Fatal(err)
+	}
+	dialerReceive := NewReceiveOnlyExchangeBuffer(dialerSettings)
+	echo, err := dialerReceive.framer.Read(dialerReceive.connReader(dialerConn))
+	if err != nil {
+		t.Fatalf("dialer typed=%t, acceptor typed=%t: no echo: %v", dialerSettings.TypedExchangeHeaders, acceptorSettings.TypedExchangeHeaders, err)
+	}
+	echoCopy := slices.Clone(echo)
+	echoed, err := decodeExchangeHeader(echo)
+	connectlib.MessagePoolReturn(echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertExchangeHeaderFieldsEqual(t, header, echoed)
+	// the accepted forward's writer runs: its first ping
+	ping, err := dialerReceive.ReadMessage(dialerConn)
+	if err != nil || len(ping) != 0 {
+		t.Fatalf("accepted forward ping = %d bytes, %v", len(ping), err)
+	}
+	connectlib.MessagePoolReturn(ping)
+	dialerConn.Close()
+	<-handleDone
+	if err := resident.CloseAndWait(context.Background()); err != nil {
+		t.Error(err)
+	}
+	return echoCopy
+}
+
 // The handshake through the accept path with the dialer and the acceptor on
 // either format: the acceptor reads the dialer's header, echoes it in its own
 // format, the dialer reads the echo, and the connection runs.
@@ -567,65 +629,114 @@ func TestExchangeHandshakeAcrossHeaderFormats(t *testing.T) {
 		{dialerTyped: true, acceptorTyped: true},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
 			acceptorSettings := DefaultExchangeSettings()
-			acceptorSettings.ExchangePingTimeout = time.Second
 			acceptorSettings.TypedExchangeHeaders = c.acceptorTyped
-			resident := newResidentCallbackLifecycleFixture(t, ctx, acceptorSettings)
-			exchange := &Exchange{
-				ctx:             ctx,
-				cancel:          cancel,
-				settings:        acceptorSettings,
-				residents:       map[server.Id]*Resident{resident.clientId: resident},
-				residentChanges: map[server.Id]chan struct{}{},
-				connections:     map[server.Id]map[server.Id]context.CancelFunc{},
-			}
-			resident.exchange = exchange
-			resident.residentId = server.NewId()
-			dialerConn, acceptedConn := net.Pipe()
-			handleDone := make(chan struct{})
-			go func() {
-				defer close(handleDone)
-				exchange.handleExchangeConnection(acceptedConn)
-			}()
-
 			dialerSettings := DefaultExchangeSettings()
 			dialerSettings.TypedExchangeHeaders = c.dialerTyped
-			header := &ExchangeHeader{
-				ClientId:   resident.clientId,
-				ResidentId: resident.residentId,
-				Op:         ExchangeOpForward,
-			}
-			if err := NewDefaultExchangeBuffer(dialerSettings).WriteHeader(ctx, dialerConn, header); err != nil {
-				t.Fatal(err)
-			}
-			dialerReceive := NewReceiveOnlyExchangeBuffer(dialerSettings)
-			echo, err := dialerReceive.framer.Read(dialerReceive.connReader(dialerConn))
-			if err != nil {
-				t.Fatalf("dialer typed=%t, acceptor typed=%t: no echo: %v", c.dialerTyped, c.acceptorTyped, err)
-			}
+			echo := exchangeHandshakeEcho(t, dialerSettings, acceptorSettings)
 			if isTypedExchangeHeader(echo) != c.acceptorTyped {
 				t.Fatalf("the acceptor (typed=%t) echoed a header starting %#x", c.acceptorTyped, echo[0])
 			}
-			echoed, err := decodeExchangeHeader(echo)
-			connectlib.MessagePoolReturn(echo)
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertExchangeHeaderFieldsEqual(t, header, echoed)
-			// the accepted forward's writer runs: its first ping
-			ping, err := dialerReceive.ReadMessage(dialerConn)
-			if err != nil || len(ping) != 0 {
-				t.Fatalf("accepted forward ping = %d bytes, %v", len(ping), err)
-			}
-			connectlib.MessagePoolReturn(ping)
-			dialerConn.Close()
-			<-handleDone
-			if err := resident.CloseAndWait(context.Background()); err != nil {
-				t.Error(err)
-			}
 		})
+	}
+}
+
+// The gob header counts: encodes, and decodes of either result.
+func exchangeHeaderGobCounts() (float64, float64) {
+	return testutil.ToFloat64(exchangeHeaderEncodesGob),
+		testutil.ToFloat64(exchangeHeaderDecodeCounter(false, true)) + testutil.ToFloat64(exchangeHeaderDecodeCounter(false, false))
+}
+
+// With the default settings on both ends, a handshake through the accept path
+// writes and reads only typed headers: the dialer's header and the acceptor's
+// echo are typed, and no header is gob encoded or decoded (CPUOPT10.md,
+// connect item 4). Gob back on either end would undo the saving.
+func TestExchangeHandshakeWithDefaultSettingsUsesNoGob(t *testing.T) {
+	warmLocalTransportPool()
+	synctest.Test(t, func(t *testing.T) {
+		gobEncodesBefore, gobDecodesBefore := exchangeHeaderGobCounts()
+		typedEncodesBefore := testutil.ToFloat64(exchangeHeaderEncodesTyped)
+		typedDecodesBefore := testutil.ToFloat64(exchangeHeaderDecodeCounter(true, true))
+		echo := exchangeHandshakeEcho(t, DefaultExchangeSettings(), DefaultExchangeSettings())
+		if !isTypedExchangeHeader(echo) {
+			t.Fatalf("the default acceptor echoed a header starting %#x", echo[0])
+		}
+		gobEncodes, gobDecodes := exchangeHeaderGobCounts()
+		if gobEncodes != gobEncodesBefore || gobDecodes != gobDecodesBefore {
+			t.Fatalf("a default handshake used gob: %.0f encodes, %.0f decodes", gobEncodes-gobEncodesBefore, gobDecodes-gobDecodesBefore)
+		}
+		// the dialer's header and the echo, each written once and read once
+		typedEncodes := testutil.ToFloat64(exchangeHeaderEncodesTyped) - typedEncodesBefore
+		typedDecodes := testutil.ToFloat64(exchangeHeaderDecodeCounter(true, true)) - typedDecodesBefore
+		if typedEncodes != 2 || typedDecodes != 2 {
+			t.Fatalf("a default handshake wrote %.0f and read %.0f typed headers, want 2 and 2", typedEncodes, typedDecodes)
+		}
+	})
+}
+
+// Seeded headers of every field's edge values, through WriteHeader and
+// ReadHeader with the default settings, against the old implementation kept
+// here (a gob encode and decode): each frame crosses the socket typed, and
+// ReadHeader reads exactly the header the old writer and reader give. No
+// header is gob encoded or decoded on the way.
+func TestExchangeHeaderDefaultSettingsMatchTheOldGobHeaders(t *testing.T) {
+	settings := DefaultExchangeSettings()
+	writer := NewDefaultExchangeBuffer(settings)
+	raw := NewReceiveOnlyExchangeBuffer(settings)
+	reader := NewReceiveOnlyExchangeBuffer(settings)
+	writerConn, readerConn := net.Pipe()
+	defer writerConn.Close()
+	defer readerConn.Close()
+	ctx := context.Background()
+	gobEncodesBefore, gobDecodesBefore := exchangeHeaderGobCounts()
+	typedEncodesBefore := testutil.ToFloat64(exchangeHeaderEncodesTyped)
+	typedDecodesBefore := testutil.ToFloat64(exchangeHeaderDecodeCounter(true, true))
+	const headerCount = 1000
+	// deterministic for reproducible failures; never shapes traffic
+	r := mathrand.New(mathrand.NewPCG(13, 7))
+	for range headerCount {
+		header := exchangeHeaderTestValue(t, r)
+		want, err := exchangeHeaderOldReaderDecode(exchangeHeaderOldWriterEncode(t, header))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeDone := make(chan error, 1)
+		// the frame as it crossed the socket
+		go func() {
+			writeDone <- writer.WriteHeader(ctx, writerConn, header)
+		}()
+		frame, err := raw.framer.Read(raw.connReader(readerConn))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-writeDone; err != nil {
+			t.Fatal(err)
+		}
+		if !isTypedExchangeHeader(frame) {
+			t.Fatalf("the default settings wrote a header starting %#x", frame[0])
+		}
+		connectlib.MessagePoolReturn(frame)
+		// and as ReadHeader reads it
+		go func() {
+			writeDone <- writer.WriteHeader(ctx, writerConn, header)
+		}()
+		read, err := reader.ReadHeader(ctx, readerConn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-writeDone; err != nil {
+			t.Fatal(err)
+		}
+		assertExchangeHeaderFieldsEqual(t, want, read)
+	}
+	gobEncodes, gobDecodes := exchangeHeaderGobCounts()
+	if gobEncodes != gobEncodesBefore || gobDecodes != gobDecodesBefore {
+		t.Fatalf("the default settings used gob: %.0f encodes, %.0f decodes", gobEncodes-gobEncodesBefore, gobDecodes-gobDecodesBefore)
+	}
+	typedEncodes := testutil.ToFloat64(exchangeHeaderEncodesTyped) - typedEncodesBefore
+	typedDecodes := testutil.ToFloat64(exchangeHeaderDecodeCounter(true, true)) - typedDecodesBefore
+	if typedEncodes != 2*headerCount || typedDecodes != headerCount {
+		t.Fatalf("%.0f typed encodes and %.0f decodes, want %d and %d", typedEncodes, typedDecodes, 2*headerCount, headerCount)
 	}
 }
 
@@ -665,6 +776,74 @@ func BenchmarkExchangeHeaderEncodeTyped(b *testing.B) {
 	for b.Loop() {
 		_ = encodeExchangeHeader(true, header)
 	}
+}
+
+// The header exchange of one connection's handshake over a loopback TCP
+// socket, as each exchange connection does it: the dialer writes its header,
+// the acceptor reads it and writes its echo, and the dialer reads the echo.
+// Each end keeps its buffer, so the run measures the headers' encode, decode,
+// framing and socket calls and not the buffers' allocation.
+func benchmarkExchangeHandshakeHeaders(b *testing.B, settings *ExchangeSettings) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			close(accepted)
+			return
+		}
+		accepted <- conn
+	}()
+	dialerConn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer dialerConn.Close()
+	acceptorConn, ok := <-accepted
+	if !ok {
+		b.Fatal("no accepted connection")
+	}
+	defer acceptorConn.Close()
+
+	ctx := context.Background()
+	header := &exchangeHeaderCapturedGobHeaders[0].want
+	dialerWrite := NewDefaultExchangeBuffer(settings)
+	dialerRead := NewReceiveOnlyExchangeBuffer(settings)
+	acceptorRead := NewReceiveOnlyExchangeBuffer(settings)
+	acceptorWrite := NewDefaultExchangeBuffer(settings)
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := dialerWrite.WriteHeader(ctx, dialerConn, header); err != nil {
+			b.Fatal(err)
+		}
+		read, err := acceptorRead.ReadHeader(ctx, acceptorConn)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := acceptorWrite.WriteHeader(ctx, acceptorConn, read); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := dialerRead.ReadHeader(ctx, dialerConn); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// A handshake's headers with the default settings: typed since CPUOPT10.md,
+// connect item 4.
+func BenchmarkExchangeHandshakeHeadersDefault(b *testing.B) {
+	benchmarkExchangeHandshakeHeaders(b, DefaultExchangeSettings())
+}
+
+// A handshake's headers in gob, as every connect wrote them before.
+func BenchmarkExchangeHandshakeHeadersGob(b *testing.B) {
+	settings := DefaultExchangeSettings()
+	settings.TypedExchangeHeaders = false
+	benchmarkExchangeHandshakeHeaders(b, settings)
 }
 
 // The sizes of the header in each format, for CPUOPT7 §12.

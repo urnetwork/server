@@ -16,15 +16,15 @@
 // (TestNetworkClientResidentCodec*): an empty port list decodes as nil, as gob
 // omits an empty slice.
 //
-// Connect writes typed records only while its settings say so
-// (`typed_resident_records` in connect.yml, connect/exchange_record_format.go).
-// A reader from before this file fails a typed record as undecodable, never as
-// another resident: connect's nomination then replaces it as corrupt, and the
-// api and the taskworker see no resident. So the flag waits until every reader
-// runs this code, and it goes off, and the typed records are replaced or
-// expire, before any reader rolls back below it (CPUOPT7.md §12, "Rollback
-// floor"). The nomination and removal compare the exact bytes they read, so
-// records of both formats side by side keep their compare-and-set.
+// Connect's nominations write typed records by default;
+// `typed_resident_records: false` in connect.yml writes gob
+// (connect/exchange_record_format.go). A reader from before this file fails a
+// typed record as undecodable, never as another resident: connect's
+// nomination then replaces it as corrupt, and the api and the taskworker see
+// no resident. So before any reader rolls back below this file, typed records
+// go off, and the typed records are replaced or expire (CPUOPT7.md §12,
+// "Rollback floor"). The nomination and removal compare the exact bytes they
+// read, so records of both formats side by side keep their compare-and-set.
 //
 // The format:
 //
@@ -88,9 +88,11 @@ func isTypedNetworkClientResident(data []byte) bool {
 type NetworkClientResidentFormat uint8
 
 const (
-	// what every reader reads, the default
+	// what every reader reads, a reader from before this file too.
+	// NominateResident writes it.
 	NetworkClientResidentFormatGob NetworkClientResidentFormat = iota
-	// the typed format, which only readers from CPUOPT7 §12 on read
+	// the typed format, which only readers from CPUOPT7 §12 on read. Connect's
+	// nominations write it unless connect.yml sets gob.
 	NetworkClientResidentFormatTyped
 )
 
