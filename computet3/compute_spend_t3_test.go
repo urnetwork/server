@@ -4,12 +4,11 @@ package computet3
 
 // The read routes on the private stack's PostgreSQL and Redis (BAL-M12-15; DESIGN-COMPUTE §9.10, §9.13, §14.3, D-BAL-6,
 // D-BAL-7, §18's spend view row): GET api/compute/spend's figures against the charges they sum, through replayed
-// batches and retries; its 30 days counted in UTC whatever the session's zone and date style; its first charge day set
-// by a charge that settled late; a tagged sidecar's charges counting to each sponsor in turn, both routes agreeing and
-// compute_rollup_day finding nothing; a Member's view and holds their own, every other role's the network's; the spend
-// view refused to every device that is not the person's consented one; the balance saying who may buy and whether sales
-// are open; and a statement's lots and lapses. Each route runs through sidecar/handler's frame over the process's
-// global Env, set to the test's, as server's mount serves it.
+// batches and retries; its 30 requested days and its legacy window counted in UTC whatever the session's zone and
+// date style; its first charge day set by a charge that settled late; a tagged sidecar's charges counting to each
+// sponsor in turn, both routes agreeing and compute_rollup_day finding nothing. It covers a Member's own view and
+// holds, access for each role and the person's consented device, the balance's purchase and sale standing, and a
+// statement's lots and lapses. Each route runs through sidecar/handler with the test's global Env as the mount does.
 
 import (
 	"context"
@@ -173,7 +172,7 @@ func (self *computeT3Spending) serve(method string, path string, caller *handler
 func (self *computeT3Spending) view(caller *handler.ComputeApiCaller, by model.ComputeSpendBy) *handler.ComputeSpendAnswer {
 	self.t3.t.Helper()
 	answer := &handler.ComputeSpendAnswer{}
-	query := url.Values{}
+	query := url.Values{"days": {strconv.Itoa(self.settings.SpendMaxDayCount)}}
 	if by != model.ComputeSpendByNone {
 		query.Set("by", string(by))
 	}
@@ -237,7 +236,7 @@ func TestSpendTotalEqualsItsChargesNetOfRefunds(t *testing.T) {
 		t := t3.t
 		now := computeT3Midday(time.Now().UTC())
 		spending := newComputeT3Spending(t3, now)
-		windowStart := model.ComputeUtcDay(now).AddDate(0, 0, 1-spending.settings.SpendDayCount)
+		windowStart := model.ComputeUtcDay(now).AddDate(0, 0, 1-spending.settings.SpendMaxDayCount)
 		agentId, memberA := spending.agentId, spending.memberA
 		modelId := "chutes-qwen3.8-27b-tee-high"
 		first := spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(1.25), start: now.Add(-time.Hour),
@@ -371,7 +370,7 @@ func TestSpendThirtyDaysAreUtcDays(t *testing.T) {
 		owner := spending.device(spending.memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
 		view := spending.view(owner, model.ComputeSpendByNone)
 		want := []string{}
-		for i := spending.settings.SpendDayCount - 1; 0 <= i; i -= 1 {
+		for i := spending.settings.SpendMaxDayCount - 1; 0 <= i; i -= 1 {
 			want = append(want, midnight.AddDate(0, 0, -i).Format("2006-01-02"))
 		}
 		if !slices.Equal(view.Days, want) {
@@ -383,6 +382,24 @@ func TestSpendThirtyDaysAreUtcDays(t *testing.T) {
 		}
 		if view.FirstChargeDay != midnight.AddDate(0, 0, -1).Format("2006-01-02") {
 			t.Errorf("the first charge day %q", view.FirstChargeDay)
+		}
+		for _, window := range []struct {
+			query url.Values
+			count int
+		}{
+			{count: 7},
+			{query: url.Values{"days": {"3"}}, count: 3},
+		} {
+			answer := &handler.ComputeSpendAnswer{}
+			if status := spending.serve(http.MethodGet, "/compute/spend", owner, window.query, answer); status != http.StatusOK {
+				t.Fatalf("spend query %v answered %d", window.query, status)
+			}
+			windowLine := computeT3SpendLine(answer, model.ComputeChargeKindInference)
+			if !slices.Equal(answer.Days, want[len(want)-window.count:]) || windowLine == nil || len(windowLine.Days) != window.count ||
+				windowLine.Total == nil || line.Total == nil ||
+				*windowLine.Total != *line.Total || answer.FirstChargeDay != view.FirstChargeDay {
+				t.Errorf("spend query %v returned another window or changed the lifetime total", window.query)
+			}
 		}
 		// the statement's rows and the charges' times read the same in any zone
 		statement := &handler.ComputeStatementAnswer{}
@@ -454,7 +471,7 @@ func TestSpendAfterSponsorSetCountsEachSponsorsOwn(t *testing.T) {
 			charge server.Id
 		}{{viewer: viewerA, amount: computeT3Usd(1), charge: before}, {viewer: viewerB, amount: computeT3Usd(3), charge: after}} {
 			line := computeT3SpendLine(spending.view(own.viewer, model.ComputeSpendByNone), model.ComputeChargeKindInference)
-			if line == nil || line.Total.AmountNanoUsd != own.amount || len(line.Days) != spending.settings.SpendDayCount || line.Days[len(line.Days)-2].AmountNanoUsd != own.amount {
+			if line == nil || line.Total.AmountNanoUsd != own.amount || len(line.Days) != spending.settings.SpendMaxDayCount || line.Days[len(line.Days)-2].AmountNanoUsd != own.amount {
 				t.Errorf("member %s's view %+v, want %d", *own.viewer.MemberId, line, own.amount)
 			}
 			charges := spending.chargePages(own.viewer, 10)
