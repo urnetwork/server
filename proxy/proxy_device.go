@@ -2540,6 +2540,11 @@ func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64) bool {
 	return int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
 }
 
+// Whether the device had activity, user traffic or an open, at or after `since`.
+func (self *ProxyDevice) userActivitySince(since time.Time) bool {
+	return since.UnixNano() <= self.lastActivityNanos.Load()
+}
+
 // The windows' read of the device's record of user traffic: whether the
 // device in `activityDevice` moved user traffic at or after `since`. Before
 // the device is stored, while it is being created, it reads as active, so no
@@ -2547,7 +2552,7 @@ func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64) bool {
 func proxyDeviceUserActivitySince(activityDevice *atomic.Pointer[ProxyDevice]) func(since time.Time) bool {
 	return func(since time.Time) bool {
 		device := activityDevice.Load()
-		return device == nil || since.UnixNano() <= device.lastActivityNanos.Load()
+		return device == nil || device.userActivitySince(since)
 	}
 }
 

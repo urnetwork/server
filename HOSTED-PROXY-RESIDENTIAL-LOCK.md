@@ -224,7 +224,12 @@ The confirm echo dials the tunnel directly and passes.
 - a confirm sees another address;
 - the exit is held.
 
-**Confirms.** A strict device confirms every `StrictConfirmInterval` (60 s), and at every 15 s poll while closed. A pinned address that comes back reopens the proxy within a poll. The model reactivates the held exit only if its key is still free in the network, its provider is under the pin cap, and, with a lock, the provider is still residential.
+**Confirms.** The device polls every 15 to 19 s (15 s plus up to a quarter of it). At a poll, a strict device confirms:
+- while its gate is closed: always;
+- while the proxy is in use, with user traffic in the last 10 minutes (`StrictInUseWindow`): when `StrictConfirmInterval` (15 s) has passed, so at every poll;
+- while the proxy is quiet: when `StrictQuietConfirmInterval` (60 s) has passed. Its first traffic makes the next poll confirm.
+
+Until 2026-12-04 every open strict device confirmed once a minute. `auto` and `manual` devices confirm every 30 minutes, as before. A pinned address that comes back reopens the proxy within a poll. The model reactivates the held exit only if its key is still free in the network, its provider is under the pin cap, and, with a lock, the provider is still residential.
 
 **A strict exit never takes a new address.**
 - A confirm that sees one marks it `ip_changed`.
@@ -237,9 +242,31 @@ The confirm echo dials the tunnel directly and passes.
 - The first build reported both as `assigned`, so the Proxies list showed the exit's place while the device refused every connection.
 - `auto` and `manual` proxies have no gate and read as before: `assigned` until the sweeper replaces or holds the exit.
 
-**The residual window.** An address change is carried at most one strict confirm interval (≤ 60 s) before the gate closes. A provider that goes offline carries nothing meanwhile: its one window client is down.
+**The residual window.** Traffic can leave from a changed address until the confirm that finds it. The longest time, when the address changes right after a confirm:
 
-**Cost:** one echo through the tunnel per minute per strict proxy, about 17 requests a second for 1,000 strict proxies.
+| | Until the next confirm starts | With the confirm |
+|---|---|---|
+| now (15 s in use) | one poll: 19 s | about 20 s |
+| before (60 s) | four polls: 75 s | about 76 s |
+
+- The last column is for an exit that answers in under 1 s. The echo's own limit is 20 s; with every echo at that limit the times are 59 s and 99 s.
+- A quiet proxy has the same bound: the poll after its first traffic confirms.
+- After a rotate, the old exit can answer until the device's next poll, under 19 s.
+- A confirm needs the database. While it can't be read, the device keeps its gate as it was, open or closed.
+- A provider that goes offline carries nothing meanwhile: its one window client is down.
+
+**Cost** (measured 2026-12-04). One confirm is a new TLS connection through the tunnel: about 10 kB of the network's data (7.2 kB down and 1.7 kB up, plus headers), one `/my-ip-info` request (one indexed read at the api) and one row update at Main. It writes nothing to Redis.
+
+| Strict proxy | Confirms a day | Data a day | 1,000 of them |
+|---|---|---|---|
+| in use, now | 5,000 | 49 MB | 58 echoes a second |
+| in use, before | 1,270 | 12 MB | 15 echoes a second |
+| quiet, now and before | 1,270 | 12 MB | 15 echoes a second |
+
+- At the cap of 1,000 proxies, all in use around the clock, the confirms are 1.3 TiB of a Pro month's 10 TiB (13%; it was 3%).
+- A device stays loaded up to 45 minutes past its last traffic, and is not confirmed once it is closed. About 60% of all loaded devices had no traffic in the last 2 minutes (average of the day before 2026-12-04). Without the quiet interval such devices would cost as much as those in use. That is why only a proxy in use is confirmed every 15 s.
+- 58 echoes a second is 0.9% of the api's requests and 0.1% of Main's commits.
+- An exit sees one small connection every 15 to 19 s from each strict proxy in use, about 5 kbit/s, from at most 3 proxies (K = 3).
 
 **For the lock in `auto` or `manual` (not strict):** a confirm that sees a new address marks the exit `exit_class`, because no probe classified that address. `auto` replaces it at once; `manual` holds it.
 
@@ -284,7 +311,7 @@ The examples repo has the snippet.
 - **"A US East consumer ISP":** `unique_exit` plus `exit_class: residential` plus `exit_location_ids`, the eastern states.
 - **"The same IP for the whole session":**
   - `unique_exit` keeps one provider until it fails or the customer rotates;
-  - `strict` also refuses to carry traffic from any other address;
+  - `strict` also stops carrying traffic once a confirm sees another address (§3.6);
   - one proxy per browser profile.
 - **"Fail if the exit goes offline":** with `strict`, connections fail closed while the exit is down and reopen only on the same address.
 - **Exclusivity:** unique within the network. Up to 3 networks may pin the same exit, and other users may share it. A reserved exit would be a new product decision (§8).
@@ -355,7 +382,7 @@ US East as defined in §3.8:
 | R1 | Ship the lock as built: Pro only, opt-in `exit_class: residential`, no extra charge? | Yes: Pro only, included, opt-in. |
 | R2 | "Residential" = ARIN clean label (consumer access ISP, home broadband or mobile), on both egress and connection address. Include mobile carriers? | Yes, keep mobile in: CGNAT mobile addresses are consumer access and the classification cannot split them reliably today. |
 | R3 | Define "US East" for docs and the example | Census Northeast + South Atlantic (§3.8); customers can pass any state list. |
-| R4 | `strict` replace mode as built (fail closed, 60 s confirms) | Yes; revisit the interval if echo load matters. |
+| R4 | `strict` replace mode as built (fail closed, 60 s confirms) | Yes; revisit the interval if echo load matters. Owner, 2026-12-04: "Fix the wording, then check more often". The interval is 15 s in use and 60 s while quiet (§3.6). |
 | R5 | Exclusive exits (one network per exit, K = 1) for a premium tier? | Not now: US East residential supply open to new pins is about 109 exits; exclusivity would sell out quickly. Say "unique within your network" in the reply. |
 | R6 | Should the default Quality draw stop borrowing non-subscriber providers for hosted proxies? | No change by default (it would cut hosted capacity sharply); the opt-in lock covers customers who need it. |
 | R7 | Deploy order, and holding customer-facing docs until probes classify supply | As §6. Tell the customer only after api, proxy and taskworker roll and supply shows in the class counts. |

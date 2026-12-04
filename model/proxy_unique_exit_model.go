@@ -191,11 +191,26 @@ type UniqueExitSettings struct {
 	// this often
 	ConfirmInterval        time.Duration
 	AssignmentPollInterval time.Duration
-	// a strict proxy's device re-confirms its exit this often instead, and
-	// at every poll while its gate is closed: an address that changes is
-	// carried at most this long before the device closes its gate. Its
-	// cost is one echo through the tunnel per interval per strict proxy.
+	// a strict proxy's device re-confirms its exit this often instead while
+	// the proxy is in use (StrictInUseWindow), and at every poll while its
+	// gate is closed. The default is the poll interval, so every poll of a
+	// proxy in use confirms: a changed address carries traffic at most one
+	// poll (AssignmentPollInterval and its jitter, under 19 s) plus the
+	// confirm itself. Its cost is one echo through the tunnel and one row
+	// write per confirm, about 10 kB of the network's data. Non-positive
+	// confirms at every poll.
 	StrictConfirmInterval time.Duration
+	// a strict proxy that is not in use is confirmed this often: it sends
+	// nothing, and its first traffic makes the next poll confirm. Its device
+	// is held up to 45 minutes past its last traffic, and at the short
+	// interval that quiet time would cost four times as much. Non-positive
+	// confirms at every poll.
+	StrictQuietConfirmInterval time.Duration
+	// a strict proxy is in use for this long after its last user activity,
+	// and always until the first confirm after it. Long enough that a
+	// session with a pause between requests is checked through its pauses.
+	// Non-positive keeps only the confirm after the activity.
+	StrictInUseWindow time.Duration
 	// the most locations one proxy's exit_location_ids may name
 	MaxExitLocationIds int
 	// consecutive failed confirms before the device reports its exit
@@ -243,7 +258,9 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 		CandidateDraws:                       3,
 		ConfirmInterval:                      30 * time.Minute,
 		AssignmentPollInterval:               15 * time.Second,
-		StrictConfirmInterval:                time.Minute,
+		StrictConfirmInterval:                15 * time.Second,
+		StrictQuietConfirmInterval:           time.Minute,
+		StrictInUseWindow:                    10 * time.Minute,
 		MaxExitLocationIds:                   64,
 		UnreachableConfirmFailures:           3,
 		ThroughputShare:                      0.5,
