@@ -536,10 +536,36 @@ func RemarkRevokedTlsChargeGrantsWithSettings(ctx context.Context, now time.Time
 	return
 }
 
-// The last revocation whose entire page was handled. A fresh scan has no cursor.
-type TlsChargeRevocationCursor struct {
+// A position in the database's order for revocation recovery.
+type tlsChargeRevocationKey struct {
 	ExpireTime time.Time `json:"expire_time"`
 	GrantId    server.Id `json:"grant_id"`
+}
+
+// The last completed page and the upper key fixed at the start of the sweep. A fresh sweep has no cursor.
+type TlsChargeRevocationCursor struct {
+	After     tlsChargeRevocationKey `json:"after"`
+	Through   tlsChargeRevocationKey `json:"through"`
+	SweepTime time.Time              `json:"sweep_time"`
+}
+
+// Captures the newest eligible revocation and the database's time, so incoming revocations cannot extend a sweep.
+func newTlsChargeRevocationCursor(ctx context.Context, now time.Time) (cursor *TlsChargeRevocationCursor) {
+	server.Db(ctx, func(conn server.PgConn) {
+		start := &TlsChargeRevocationCursor{After: tlsChargeRevocationKey{ExpireTime: now}}
+		err := conn.QueryRow(ctx, `
+			SELECT expire_time, grant_id, statement_timestamp() AT TIME ZONE 'UTC'
+			FROM network_tls_charge_grant
+			WHERE revoke_time <= statement_timestamp() AT TIME ZONE 'UTC' AND $1 < expire_time
+			ORDER BY expire_time DESC, grant_id DESC
+			LIMIT 1`, now).Scan(&start.Through.ExpireTime, &start.Through.GrantId, &start.SweepTime)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
+		server.Raise(err)
+		cursor = start
+	})
+	return
 }
 
 // Resumes a bounded pass, returning nil when it reaches the end. A Redis failure retries its page from the last
@@ -550,36 +576,40 @@ func remarkRevokedTlsChargeGrantsFrom(ctx context.Context, now time.Time, cursor
 	}
 	now = now.UTC()
 	deadline := time.Now().Add(settings.RemarkRunBudget)
-	next = cursor
-	for {
-		afterExpireTime := now
-		afterGrantId := server.Id{}
-		if next != nil {
-			afterExpireTime, afterGrantId = next.ExpireTime.UTC(), next.GrantId
+	if cursor == nil {
+		cursor = newTlsChargeRevocationCursor(ctx, now)
+		if cursor == nil {
+			return 0, nil, false
 		}
-		page := []*TlsChargeRevocationCursor{}
+	}
+	position := *cursor
+	for {
+		page := []tlsChargeRevocationKey{}
 		server.Db(ctx, func(conn server.PgConn) {
-			page = []*TlsChargeRevocationCursor{}
+			page = page[:0]
 			result, err := conn.Query(
 				ctx,
 				`
 					SELECT grant_id, expire_time
 					FROM network_tls_charge_grant
 					WHERE
-						revoke_time IS NOT NULL AND
 						($1, $2::uuid) < (expire_time, grant_id) AND
-						$3 < expire_time
+						(expire_time, grant_id) <= ($3, $4::uuid) AND
+						$5 < expire_time AND revoke_time <= $6
 					ORDER BY expire_time, grant_id
-					LIMIT $4
+					LIMIT $7
 				`,
-				afterExpireTime,
-				afterGrantId,
+				position.After.ExpireTime.UTC(),
+				position.After.GrantId,
+				position.Through.ExpireTime.UTC(),
+				position.Through.GrantId,
 				now,
+				position.SweepTime.UTC(),
 				settings.RemarkBatchSize,
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
-					grant := &TlsChargeRevocationCursor{}
+					var grant tlsChargeRevocationKey
 					server.Raise(result.Scan(&grant.GrantId, &grant.ExpireTime))
 					page = append(page, grant)
 				}
@@ -624,15 +654,16 @@ func remarkRevokedTlsChargeGrantsFrom(ctx context.Context, now time.Time, cursor
 			markErr = err
 		})
 		if markErr != nil {
-			return remarkedCount, next, true
+			return remarkedCount, &position, true
 		}
 		remarkedCount += pageCount
-		if len(page) < settings.RemarkBatchSize {
+		position.After = page[len(page)-1]
+		if len(page) < settings.RemarkBatchSize ||
+			(position.After.GrantId == position.Through.GrantId && position.After.ExpireTime.Equal(position.Through.ExpireTime)) {
 			return remarkedCount, nil, false
 		}
-		next = page[len(page)-1]
 		if !time.Now().Before(deadline) || ctx.Err() != nil {
-			return remarkedCount, next, true
+			return remarkedCount, &position, true
 		}
 	}
 }

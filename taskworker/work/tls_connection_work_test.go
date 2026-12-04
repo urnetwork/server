@@ -145,9 +145,11 @@ func TestTlsConnectionRollupRetiresHoursAndSweepsDays(t *testing.T) {
 	})
 }
 
-// Each bounded run resumes from its committed predecessor. The next full sweep repairs a mark lost behind the cursor.
+// Each bounded run resumes from its predecessor and ends at its original limit even while new revocations arrive.
 func TestTlsConnectionRollupResumesChargeMarkRecovery(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
 		if !server.SidecarMg5Linked() {
 			return
 		}
@@ -160,15 +162,20 @@ func TestTlsConnectionRollupResumesChargeMarkRecovery(t *testing.T) {
 		now := server.NowUtc()
 		expireTime := now.Truncate(time.Second).Add(time.Hour)
 		visitorUserId, visitorNetworkId, endpointNetworkId := server.NewId(), server.NewId(), server.NewId()
+		insertRevoked := func(grantIds []server.Id, grantExpireTime time.Time) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_tls_charge_grant
+						(grant_id, visitor_user_id, visitor_network_id, endpoint_network_id, host, port,
+						 visitor_pays, issue_time, renew_time, expire_time, revoke_time)
+					SELECT grant_id, $2, $3, $4, 'shop.site.example', 443, 'ask', $5, $5, $6, statement_timestamp() AT TIME ZONE 'UTC'
+					FROM unnest($1::uuid[]) AS grant_ids(grant_id)`,
+					grantIds, visitorUserId, visitorNetworkId, endpointNetworkId, now, grantExpireTime,
+				))
+			})
+		}
+		insertRevoked(grantIds, expireTime)
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `
-				INSERT INTO network_tls_charge_grant
-					(grant_id, visitor_user_id, visitor_network_id, endpoint_network_id, host, port,
-					 visitor_pays, issue_time, renew_time, expire_time, revoke_time)
-				SELECT grant_id, $2, $3, $4, 'shop.site.example', 443, 'ask', $5, $5, $6, $5
-				FROM unnest($1::uuid[]) AS grant_ids(grant_id)`,
-				grantIds, visitorUserId, visitorNetworkId, endpointNetworkId, now, expireTime,
-			))
 			ScheduleTlsConnectionRollup(clientSession, tx)
 		})
 		markKey := func(grantId server.Id) string { return sidecar.TlsChargeRevokedKey(sidecar.Id(grantId)) }
@@ -214,9 +221,11 @@ func TestTlsConnectionRollupResumesChargeMarkRecovery(t *testing.T) {
 		runTask := func(wantDelay time.Duration) *model.TlsChargeRevocationCursor {
 			t.Helper()
 			taskId, _, _ := loadPending()
-			if count := task.KickTasks(ctx, "tls_connection_rollup"); count != 1 {
-				t.Fatalf("kicked %d roll-up tasks, want one", count)
-			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				// Make the successor claimable without waiting for its scheduled time or the queue's time bucket.
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE pending_task SET run_at = $2, release_time = $2 WHERE task_id = $1`,
+					taskId, time.Unix(1, 0).UTC()))
+			}, server.TxReadCommitted)
 			before := server.NowUtc()
 			finished, retried, posts, err := worker.EvalTasks(1)
 			after := server.NowUtc()
@@ -231,13 +240,17 @@ func TestTlsConnectionRollupResumesChargeMarkRecovery(t *testing.T) {
 		}
 
 		lateGrantId := grantIds[len(grantIds)-1]
-		for index, grantId := range grantIds {
+		newGrantIds := make([]server.Id, len(grantIds)-1)
+		for index, grantId := range grantIds[:len(grantIds)-1] {
 			cursor := runTask(settings.RetryInterval)
-			if cursor == nil || cursor.GrantId != grantId || !cursor.ExpireTime.Equal(expireTime) {
+			if cursor == nil || cursor.After.GrantId != grantId || !cursor.After.ExpireTime.Equal(expireTime) ||
+				cursor.Through.GrantId != lateGrantId || !cursor.Through.ExpireTime.Equal(expireTime) {
 				t.Fatalf("continuation cursor %+v, want grant %s at %s", cursor, grantId, expireTime)
 			}
-			assertMark(lateGrantId, grantId == lateGrantId)
-			if index == 1 {
+			assertMark(lateGrantId, false)
+			newGrantIds[index] = server.NewId()
+			insertRevoked([]server.Id{newGrantIds[index]}, expireTime.Add(time.Duration(index+1)*time.Hour))
+			if index == 0 {
 				server.Redis(ctx, func(redisClient server.RedisClient) {
 					server.Raise(redisClient.Del(ctx, markKey(grantIds[0])).Err())
 				})
@@ -246,8 +259,13 @@ func TestTlsConnectionRollupResumesChargeMarkRecovery(t *testing.T) {
 		if cursor := runTask(settings.RunInterval); cursor != nil {
 			t.Fatalf("finished sweep kept cursor %+v", cursor)
 		}
+		assertMark(lateGrantId, true)
 		assertMark(grantIds[0], false)
-		if cursor := runTask(settings.RetryInterval); cursor == nil || cursor.GrantId != grantIds[0] {
+		for _, grantId := range newGrantIds {
+			assertMark(grantId, false)
+		}
+		if cursor := runTask(settings.RetryInterval); cursor == nil || cursor.After.GrantId != grantIds[0] ||
+			cursor.Through.GrantId != newGrantIds[len(newGrantIds)-1] {
 			t.Fatalf("next sweep did not restart at the first grant: %+v", cursor)
 		}
 		assertMark(grantIds[0], true)
