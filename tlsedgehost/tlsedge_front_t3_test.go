@@ -353,10 +353,31 @@ func (self *t3ChargeSockets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Observes the reset code while forwarding every operation to the production stream.
+// Observes the production stream and can interrupt a single write after forwarding one byte.
+type t3ChargeWriteProbe struct {
+	interrupt atomic.Bool
+	carried   atomic.Int64
+	started   chan int
+	finish    chan struct{}
+}
+
 type t3ChargeStream struct {
 	*sidecar.SocketEdgeStream
-	resets chan protocol.StreamResetCode
+	resets     chan protocol.StreamResetCode
+	writeProbe *t3ChargeWriteProbe
+}
+
+func (self *t3ChargeStream) Write(data []byte) (int, error) {
+	if len(data) > 1 && self.writeProbe.interrupt.CompareAndSwap(true, false) {
+		written, _ := self.SocketEdgeStream.Write(data[:1])
+		self.writeProbe.carried.Add(int64(written))
+		self.writeProbe.started <- written
+		<-self.writeProbe.finish
+		return written, io.ErrClosedPipe
+	}
+	written, err := self.SocketEdgeStream.Write(data)
+	self.writeProbe.carried.Add(int64(written))
+	return written, err
 }
 
 func (self *t3ChargeStream) Reset(code protocol.StreamResetCode) error {
@@ -471,6 +492,8 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 			t.Fatal(err)
 		}
 		resets := make(chan protocol.StreamResetCode, 1)
+		writeProbe := &t3ChargeWriteProbe{started: make(chan int, 1), finish: make(chan struct{})}
+		finishWrite := sync.OnceFunc(func() { close(writeProbe.finish) })
 		const keyReloadInterval = 137 * time.Millisecond
 		world := newT3EdgeWorldOn(t, exchange.Clock(), &networkId, func(settings *HostSettings) {
 			settings.TlsEdge.ChargeKeysReloadInterval = keyReloadInterval
@@ -498,7 +521,8 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 					if err != nil {
 						return nil, err
 					}
-					return &t3ChargeStream{SocketEdgeStream: stream, resets: resets}, nil
+					writeProbe.carried.Add(int64(len(request.EarlyData)))
+					return &t3ChargeStream{SocketEdgeStream: stream, resets: resets, writeProbe: writeProbe}, nil
 				}, nil
 			}
 		})
@@ -616,6 +640,7 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 
 		conn := tls.Client(world.dialVisitor(), &tls.Config{ServerName: serverName, RootCAs: world.device.roots, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS13})
 		defer conn.Close()
+		defer finishWrite()
 		reader := bufio.NewReader(conn)
 		request := func(path string, cookies []*http.Cookie) (*http.Response, string) {
 			t.Helper()
@@ -661,6 +686,18 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 			world.fakes.Metrics.Value("urnetwork_tlsedge_charge_binds_total", "bound") != 1 {
 			t.Fatalf("the signed-in visit did not bind and reach the service, status %d", answer.StatusCode)
 		}
+		writeProbe.interrupt.Store(true)
+		if _, err := io.WriteString(conn, "GET /interrupted HTTP/1.1\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case written := <-writeProbe.started:
+			if written != 1 {
+				t.Fatalf("the interrupted write carried %d bytes, want 1", written)
+			}
+		case <-ctx.Done():
+			t.Fatal("the visitor-paid write did not reach the listener")
+		}
 		if err := world.stack.Set(ctx, sidecar.TlsChargeRevokedKey(grantId), []byte("1"), time.Hour); err != nil {
 			t.Fatal(err)
 		}
@@ -672,6 +709,7 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("the revocation did not reset the required connection")
 		}
+		finishWrite()
 		world.awaitEnded(1)
 		world.host.Drain()
 		world.host.Close()
@@ -680,6 +718,10 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 			t.Fatal("the record did not keep the grant, payer, and bytes spent after binding")
 		}
 		record := records[0]
+		fromListener := world.fakes.Metrics.Value("urnetwork_tlsedge_bytes_total", "to_visitor")
+		if want := writeProbe.carried.Load() + int64(fromListener); record.ByteCount != want {
+			t.Fatalf("the connection record counted %d bytes, want %d carried", record.ByteCount, want)
+		}
 		visitorBytes := world.fakes.Quota.TransferUsed(connect.Id(visitorNetworkId), sidecar.QuotaMeterTls)
 		siteBytes := world.fakes.Quota.TransferUsed(connect.Id(networkId), sidecar.QuotaMeterTls)
 		if visitorBytes != record.BoundByteCount || siteBytes != record.ByteCount-record.BoundByteCount {

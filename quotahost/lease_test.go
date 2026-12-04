@@ -255,6 +255,107 @@ func TestLeaseSpendIsAtomicWithNoIo(t *testing.T) {
 	})
 }
 
+// A partial write restores the unused admission. Closing with a write in progress keeps its backing until completion.
+func TestLeaseWriteCompletionSettlesOnlyCarriedBytes(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		fixture := newTestingLeaseFixture(t, nil)
+		networkId := server.NewId()
+		balance := testingLeaseBalance(1000, false, time.Now().Add(time.Hour))
+		fixture.balances.set(networkId, balance)
+		handle := testingOpenLease(t, fixture, networkId)
+		calls := fixture.redis.callCount()
+
+		if !handle.ReserveWrite(100) {
+			t.Fatal("the first write was not admitted")
+		}
+		connect.AssertEqual(t, handle.entry.available.Load(), int64(900))
+		connect.AssertEqual(t, handle.entry.spent.Load(), int64(0))
+		handle.CompleteWrite(100, 25)
+		connect.AssertEqual(t, handle.entry.available.Load(), int64(975))
+		connect.AssertEqual(t, handle.entry.spent.Load(), int64(25))
+
+		if !handle.ReserveWrite(200) {
+			t.Fatal("the second write was not admitted")
+		}
+		handle.Close()
+		if handle.ReserveWrite(1) {
+			t.Fatal("the closed handle admitted a new write")
+		}
+		connect.AssertEqual(t, testingLeaseReserved(t.Context(), balance.BalanceId), int64(1000))
+		handle.CompleteWrite(200, 75)
+		connect.AssertEqual(t, handle.entry.spent.Load(), int64(100))
+		connect.AssertEqual(t, handle.entry.available.Load(), int64(0))
+		connect.AssertEqual(t, fixture.redis.callCount(), calls)
+		testingTick(t, handle)
+		connect.AssertEqual(t, testingLeaseReserved(t.Context(), balance.BalanceId), int64(100))
+	})
+}
+
+// A completion after the backing draw lapsed cannot mint local headroom or spend unbacked bytes.
+func TestLeaseWriteCompletionCannotRestoreALostDraw(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		fixture := newTestingLeaseFixture(t, nil)
+		networkId := server.NewId()
+		fixture.balances.set(networkId, testingLeaseBalance(1000, false, time.Now().Add(time.Hour)))
+		handle := testingOpenLease(t, fixture, networkId)
+		defer handle.Close()
+		if !handle.ReserveWrite(200) {
+			t.Fatal("the write was not admitted")
+		}
+		handle.entry.dropDraw(handle.entry.draws[0])
+		handle.CompleteWrite(200, 75)
+		connect.AssertEqual(t, handle.entry.spent.Load(), int64(0))
+		connect.AssertEqual(t, handle.entry.available.Load(), int64(0))
+		if handle.ReserveWrite(1) {
+			t.Fatal("the lost reservation restored spendable capacity")
+		}
+	})
+}
+
+// A write completing after close can use the surviving draw, up to the bytes that draw holds.
+func TestLeaseWriteCompletionUsesSurvivingDrawAfterClose(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		fixture := newTestingLeaseFixture(t, nil)
+		for _, write := range []struct {
+			reserved int64
+			carried  int64
+			settled  int64
+		}{
+			{reserved: 100, carried: 75, settled: 75},
+			{reserved: 1100, carried: 1050, settled: 1000},
+		} {
+			networkId := server.NewId()
+			first := testingLeaseBalance(1000, false, time.Now().Add(time.Hour))
+			second := testingLeaseBalance(1000, false, first.EndTime.Add(time.Hour))
+			fixture.balances.set(networkId, first, second)
+			handle := testingOpenLease(t, fixture, networkId)
+			if drawn, answered, err := handle.entry.drawNow(t.Context(), 1000, false); drawn != 1000 || !answered || err != nil {
+				t.Fatalf("the second draw: %d bytes, answered %t, error %v", drawn, answered, err)
+			}
+			if !handle.ReserveWrite(write.reserved) {
+				t.Fatalf("the %d-byte write was not admitted", write.reserved)
+			}
+			handle.Close()
+			lost := handle.entry.draws[0]
+			if err := model.ReleaseLease(t.Context(), fixture.redis, lost.balanceId, lost.token, fixture.set.settings.TokenTtl); err != nil {
+				t.Fatal(err)
+			}
+			handle.entry.dropDraw(lost)
+			handle.CompleteWrite(write.reserved, write.carried)
+			testingTick(t, handle)
+			connect.AssertEqual(t, handle.entry.available.Load(), int64(0))
+			connect.AssertEqual(t, handle.entry.spent.Load(), write.settled)
+			connect.AssertEqual(t, testingLeaseReserved(t.Context(), second.BalanceId), write.settled)
+		}
+	})
+}
+
 // sidecart3.InlinePath, answering the Redis calls the path made. This package's own tests cannot import
 // sidecart3, which reaches api's handlers and through them this package, so inline_path_hook_test.go, in the
 // external test package, sets it.
