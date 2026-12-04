@@ -13,6 +13,16 @@
 // A client that fails holds a normal client slot when one is free, otherwise it
 // is over the limit and the connection kicks it while enforcement is on.
 //
+// Being turned away by the limit never counts against a client's reliability
+// floor. A kicked client holds off for its back-off and has no reliability
+// blocks meanwhile, which the 12 hour score counts as unreliable time: judged on
+// that score, a provider held off for its allowance fails its next attempt on
+// reliability, is held off again, and never qualifies while its network stays
+// at the limit. The state keeps the spans in which the limit turned the client
+// away (each turn-away holds it for its back-off), and the floor judges the
+// score over the rest of the window. Probes and the client's own time are
+// judged as before, so an untested or unreliable provider stays held.
+//
 // The state lives in redis under the network's peer hash tag, next to the
 // connected zsets it is counted against, so one script can decide a normal slot
 // atomically. Connections refresh a presence entry while they declare intent:
@@ -26,7 +36,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	mathrand "math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,6 +90,21 @@ const providerIntentReliabilityHistory = 12 * time.Hour
 // the lookback index of the 12 hour reliability window in `ClientLookbacks`
 const providerIntentReliabilityLookbackIndex = 2
 
+// How long one turn-away by the limit holds a client off. The client holds off
+// 15 minutes plus up to 5 minutes of jitter (connect ClientLimitBackoffTimeout
+// and ClientLimitBackoffJitter), then dials again; 5 more minutes cover the
+// redial, so the turn-aways of a client that keeps dialing join into one hold.
+// A hold ends early when a connection of the client is admitted.
+const providerIntentLimitHoldTimeout = 25 * time.Minute
+
+// A hold is kept this long past its end: the 12 hour reliability window, and
+// margin for a score window that ends behind the check.
+const providerIntentLimitHoldRetention = providerIntentReliabilityHistory + ProviderEgressProbeRefreshAge
+
+// The most holds a state keeps; the oldest go first. Dropping a hold only
+// counts its time against the client again.
+const providerIntentLimitHoldMaxCount = 32
+
 // A record is kept this long past its last write and never less than its
 // allowance, so a failed client cannot start a new attempt early.
 const providerIntentRecordRetention = ProviderIntentAttemptAllowance
@@ -111,6 +138,7 @@ func init() {
 		providerIntentEventRecheckPassed,
 		providerIntentEventRecheckFailed,
 		providerIntentEventStopped,
+		providerIntentEventHoldExcused,
 	} {
 		providerIntentAttemptsCounter.WithLabelValues(event)
 	}
@@ -131,6 +159,9 @@ const (
 	providerIntentEventRecheckPassed = "recheck_passed"
 	providerIntentEventRecheckFailed = "recheck_failed"
 	providerIntentEventStopped       = "stopped"
+	// a judgment passed the reliability floor that the score alone would have
+	// failed, because the limit's holds were taken out of its window
+	providerIntentEventHoldExcused = "hold_excused"
 )
 
 // While enforcement is dark a normal slot decision only feeds
@@ -170,6 +201,98 @@ type ProviderIntentState struct {
 	GraceEndTime time.Time `json:"grace_end_time"`
 	// the next time the check task evaluates the state
 	CheckTime time.Time `json:"check_time"`
+	// The spans in which the limit turned the client away, oldest first and
+	// disjoint, kept while a reliability window can reach them. Every state the
+	// client moves to carries them. A record written by a release without them
+	// reads as none, and that release drops them on its next write.
+	LimitHolds []ProviderIntentLimitHold `json:"limit_holds,omitempty"`
+}
+
+// A span in which connections of the client were turned away by the limit and
+// the client held off for its back-off. Times are UTC.
+type ProviderIntentLimitHold struct {
+	StartTime time.Time `json:"start_time"`
+	EndTime   time.Time `json:"end_time"`
+}
+
+// Drops the holds that ended before the retention and keeps the newest
+// providerIntentLimitHoldMaxCount. Returns nil for no holds. Never changes the
+// given slice; states share their holds.
+func pruneProviderIntentLimitHolds(holds []ProviderIntentLimitHold, now time.Time) []ProviderIntentLimitHold {
+	retainTime := now.Add(-providerIntentLimitHoldRetention)
+	var retained []ProviderIntentLimitHold
+	for _, hold := range holds {
+		if retainTime.Before(hold.EndTime) {
+			retained = append(retained, hold)
+		}
+	}
+	if providerIntentLimitHoldMaxCount < len(retained) {
+		retained = slices.Clone(retained[len(retained)-providerIntentLimitHoldMaxCount:])
+	}
+	return retained
+}
+
+// The holds after the limit turns the client away at `now`: the client holds
+// off for providerIntentLimitHoldTimeout, and a turn-away that overlaps or
+// touches a hold continues it.
+func providerIntentLimitHoldsTurnedAway(holds []ProviderIntentLimitHold, now time.Time) []ProviderIntentLimitHold {
+	turnedAway := ProviderIntentLimitHold{
+		StartTime: now,
+		EndTime:   now.Add(providerIntentLimitHoldTimeout),
+	}
+	var next []ProviderIntentLimitHold
+	for _, hold := range pruneProviderIntentLimitHolds(holds, now) {
+		if hold.EndTime.Before(turnedAway.StartTime) || turnedAway.EndTime.Before(hold.StartTime) {
+			next = append(next, hold)
+			continue
+		}
+		if hold.StartTime.Before(turnedAway.StartTime) {
+			turnedAway.StartTime = hold.StartTime
+		}
+		if turnedAway.EndTime.Before(hold.EndTime) {
+			turnedAway.EndTime = hold.EndTime
+		}
+	}
+	next = append(next, turnedAway)
+	slices.SortFunc(next, func(a ProviderIntentLimitHold, b ProviderIntentLimitHold) int {
+		return a.StartTime.Compare(b.StartTime)
+	})
+	return pruneProviderIntentLimitHolds(next, now)
+}
+
+// The holds once a connection of the client is admitted at `now`: no hold
+// reaches past the admission, and a hold that starts at or after it (another
+// service's clock) is dropped.
+func providerIntentLimitHoldsAdmitted(holds []ProviderIntentLimitHold, now time.Time) []ProviderIntentLimitHold {
+	var admitted []ProviderIntentLimitHold
+	for _, hold := range pruneProviderIntentLimitHolds(holds, now) {
+		if !hold.StartTime.Before(now) {
+			continue
+		}
+		if now.Before(hold.EndTime) {
+			hold.EndTime = now
+		}
+		admitted = append(admitted, hold)
+	}
+	return admitted
+}
+
+// The reliability blocks in [minBlockNumber, maxBlockNumber) that a hold covers
+// whole. A block the client was partly let in for is not counted.
+func providerIntentLimitHeldBlockCount(holds []ProviderIntentLimitHold, minBlockNumber int64, maxBlockNumber int64) (heldBlockCount int64) {
+	blockMillis := int64(ReliabilityBlockDuration / time.Millisecond)
+	// holds are disjoint and in order; this also guards a double count
+	nextBlockNumber := minBlockNumber
+	for _, hold := range holds {
+		// the first block that starts in the hold, and the first that ends after it
+		startBlockNumber := max(nextBlockNumber, (hold.StartTime.UnixMilli()+blockMillis-1)/blockMillis)
+		endBlockNumber := min(maxBlockNumber, hold.EndTime.UnixMilli()/blockMillis)
+		if startBlockNumber < endBlockNumber {
+			heldBlockCount += endBlockNumber - startBlockNumber
+			nextBlockNumber = endBlockNumber
+		}
+	}
+	return
 }
 
 // A new attempt is allowed only for a failed client whose allowance has passed.
@@ -225,10 +348,16 @@ func newProviderIntentAttempt(now time.Time) *ProviderIntentState {
 }
 
 // The state an intent connection starts with: a new attempt when the client
-// has none or its allowance passed, else the existing state.
+// has none or its allowance passed, else the existing state. A new attempt
+// keeps the client's holds.
 func providerIntentConnectState(state *ProviderIntentState, now time.Time) (next *ProviderIntentState, started bool) {
-	if state == nil || state.attemptAllowed(now) {
+	if state == nil {
 		return newProviderIntentAttempt(now), true
+	}
+	if state.attemptAllowed(now) {
+		next := newProviderIntentAttempt(now)
+		next.LimitHolds = state.LimitHolds
+		return next, true
 	}
 	return state, false
 }
@@ -248,13 +377,22 @@ type providerIntentEvidence struct {
 	ReliabilityWeight *float64
 	// the floor the weight must reach
 	ReliabilityMinimum float64
+	// the score's valid blocks (its independent score), and its window
+	// [min, max) in reliability blocks
+	ReliabilityValidBlockCount float64
+	ReliabilityMinBlockNumber  int64
+	ReliabilityMaxBlockNumber  int64
+	// the blocks of the score's window in which the limit held the client off
+	ReliabilityHeldBlockCount int64
 	// the provider's egress URL probe cycle is admitted, so the probe system
 	// will claim it without further checks in the grace
 	ProbeCycleReady bool
 }
 
 // The reliability floor applies only with enough history: missing history is
-// neutral, like the provider selection gate.
+// neutral, like the provider selection gate. The floor judges the weight of the
+// blocks in which the limit did not hold the client off; a client held off for
+// the whole window has no history to judge.
 func (self *providerIntentEvidence) reliabilityPasses(now time.Time) bool {
 	if self.ClientCreateTime.IsZero() || now.Sub(self.ClientCreateTime) < providerIntentReliabilityHistory {
 		return true
@@ -262,7 +400,43 @@ func (self *providerIntentEvidence) reliabilityPasses(now time.Time) bool {
 	if self.ReliabilityWeight == nil {
 		return true
 	}
-	return self.ReliabilityMinimum <= *self.ReliabilityWeight
+	weight, judged := self.unheldReliabilityWeight()
+	if !judged {
+		return true
+	}
+	return self.ReliabilityMinimum <= weight
+}
+
+// Whether the floor passes only because the limit's holds were taken out of the
+// window: the score's own weight is under the floor.
+func (self *providerIntentEvidence) reliabilityHoldExcused(now time.Time) bool {
+	return 0 < self.ReliabilityHeldBlockCount &&
+		self.ReliabilityWeight != nil &&
+		*self.ReliabilityWeight < self.ReliabilityMinimum &&
+		self.reliabilityPasses(now)
+}
+
+// The 12 hour weight over the usable blocks of the score's window in which the
+// limit did not hold the client off. Without holds it is the score's weight.
+// `judged` is false when every usable block was held.
+func (self *providerIntentEvidence) unheldReliabilityWeight() (weight float64, judged bool) {
+	if self.ReliabilityHeldBlockCount <= 0 {
+		return *self.ReliabilityWeight, true
+	}
+	// the weight is the valid blocks over the window's usable blocks (the
+	// covered blocks a platform event did not take out). A zero weight
+	// leaves the window's length as the bound.
+	usableBlockCount := self.ReliabilityMaxBlockNumber - self.ReliabilityMinBlockNumber
+	if 0 < *self.ReliabilityWeight {
+		usableBlockCount = int64(math.Round(self.ReliabilityValidBlockCount / *self.ReliabilityWeight))
+	}
+	unheldBlockCount := usableBlockCount - self.ReliabilityHeldBlockCount
+	if unheldBlockCount <= 0 {
+		return 0, false
+	}
+	// a block counted both valid and held (a hold that began while the
+	// connection was still open) cannot raise the weight past whole
+	return min(1, self.ReliabilityValidBlockCount/float64(unheldBlockCount)), true
 }
 
 // The end of the grace requires a passing probe in the grace.
@@ -296,6 +470,7 @@ func providerIntentEvidenceSince(state *ProviderIntentState, now time.Time) (sin
 
 // One check of the qualification state machine. `decideSlot` means the next
 // state failed and needs a normal slot decision (normal, else over limit).
+// Every next state keeps the client's holds.
 func providerIntentCheckState(
 	state *ProviderIntentState,
 	evidence *providerIntentEvidence,
@@ -331,6 +506,7 @@ func providerIntentCheckState(
 				AttemptTime:  state.AttemptTime,
 				GraceEndTime: state.GraceEndTime,
 				CheckTime:    now.Add(providerIntentRecheckTimeout),
+				LimitHolds:   state.LimitHolds,
 			}, providerIntentEventQualified, false
 		}
 		return &ProviderIntentState{
@@ -338,6 +514,7 @@ func providerIntentCheckState(
 			AttemptTime:  state.AttemptTime,
 			GraceEndTime: state.GraceEndTime,
 			CheckTime:    state.AttemptTime.Add(ProviderIntentAttemptAllowance),
+			LimitHolds:   state.LimitHolds,
 		}, providerIntentEventFailed, true
 	case ProviderIntentStatusQualified:
 		if evidence.requalifies(now) {
@@ -352,10 +529,13 @@ func providerIntentCheckState(
 			AttemptTime:  now,
 			GraceEndTime: state.GraceEndTime,
 			CheckTime:    now.Add(ProviderIntentAttemptAllowance),
+			LimitHolds:   state.LimitHolds,
 		}, providerIntentEventRecheckFailed, true
 	default:
 		if state.attemptAllowed(now) {
-			return newProviderIntentAttempt(now), providerIntentEventStarted, false
+			next := newProviderIntentAttempt(now)
+			next.LimitHolds = state.LimitHolds
+			return next, providerIntentEventStarted, false
 		}
 		next := *state
 		next.CheckTime = state.AttemptTime.Add(ProviderIntentAttemptAllowance)
@@ -558,8 +738,10 @@ type providerIntentApplyResult struct {
 
 // Writes `next` if the client's record is still `expectedRecord`. With
 // `decideSlot` the script decides between `next` as a normal client and the
-// same state over the limit. A replay of a write that already applied (a lost
-// response) compares equal to one of the candidates and reports applied.
+// same state over the limit; while enforcement is on, the over limit state
+// records that the limit turns the client away at `now`. A replay of a write
+// that already applied (a lost response) compares equal to one of the
+// candidates and reports applied.
 func applyProviderIntentState(
 	ctx context.Context,
 	networkId server.Id,
@@ -571,11 +753,18 @@ func applyProviderIntentState(
 	presenceExpireTime time.Time,
 	now time.Time,
 ) (result providerIntentApplyResult) {
-	nextRecord := next.record()
+	// every write keeps only the holds a reliability window can still reach
+	nextState := *next
+	nextState.LimitHolds = pruneProviderIntentLimitHolds(next.LimitHolds, now)
+	nextRecord := nextState.record()
 	overLimitRecord := ""
 	if decideSlot {
-		overLimitState := *next
+		overLimitState := nextState
 		overLimitState.Status = ProviderIntentStatusOverLimit
+		if Pro().EnforceConcurrentClients {
+			// the client's connections close with the client limit signal
+			overLimitState.LimitHolds = providerIntentLimitHoldsTurnedAway(next.LimitHolds, now)
+		}
 		overLimitRecord = overLimitState.record()
 	}
 	server.Redis(ctx, func(r server.RedisClient) {
@@ -583,7 +772,7 @@ func applyProviderIntentState(
 			ctx,
 			r,
 			providerIntentKeys(networkId),
-			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, overLimitRecord, normalLimit, next, presenceExpireTime, now)...,
+			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, overLimitRecord, normalLimit, &nextState, presenceExpireTime, now)...,
 		).Slice()
 		if err != nil {
 			panic(err)
@@ -769,7 +958,15 @@ func connectProviderIntentAt(
 				AttemptTime:  next.AttemptTime,
 				GraceEndTime: next.GraceEndTime,
 				CheckTime:    next.CheckTime,
+				LimitHolds:   next.LimitHolds,
 			}
+		}
+		if next.Status != ProviderIntentStatusOverLimit || !Pro().EnforceConcurrentClients {
+			// the connection is let in (a slot decision may still turn it
+			// away): the limit holds the client off no longer
+			admitted := *next
+			admitted.LimitHolds = providerIntentLimitHoldsAdmitted(next.LimitHolds, now)
+			next = &admitted
 		}
 		applyResult := applyProviderIntentState(
 			ctx,
@@ -946,8 +1143,16 @@ func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId se
 		}
 
 		evidence := &providerIntentEvidence{}
+		holdExcused := false
 		if since, needed := providerIntentEvidenceSince(state, now); needed {
 			evidence = getProviderIntentEvidence(ctx, clientId, since, now)
+			// the score's window without the time the limit held the client off
+			evidence.ReliabilityHeldBlockCount = providerIntentLimitHeldBlockCount(
+				state.LimitHolds,
+				evidence.ReliabilityMinBlockNumber,
+				evidence.ReliabilityMaxBlockNumber,
+			)
+			holdExcused = evidence.reliabilityHoldExcused(now)
 		}
 		if state.Status == ProviderIntentStatusPending {
 			// the grace is judged on probes: get one within the hour. A new
@@ -980,6 +1185,9 @@ func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId se
 		if event != "" {
 			providerIntentAttemptsCounter.WithLabelValues(event).Inc()
 		}
+		if holdExcused && (event == providerIntentEventQualified || event == providerIntentEventRecheckPassed) {
+			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventHoldExcused).Inc()
+		}
 		if decideSlot {
 			countProviderIntentSlotDecision(applyResult.overLimit)
 		}
@@ -995,13 +1203,17 @@ func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId se
 }
 
 // Reads what qualifies a provider: a registered public provide key, egress
-// probes since `since`, its creation time and its 12 hour reliability.
+// probes since `since`, its creation time and its 12 hour reliability score
+// with the score's valid blocks and window.
 func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since time.Time, now time.Time) *providerIntentEvidence {
 	evidence := &providerIntentEvidence{
 		ReliabilityMinimum: providerReliabilityMinimums()[providerIntentReliabilityLookbackIndex],
 	}
 	server.Db(ctx, func(conn server.PgConn) {
 		var clientCreateTime *time.Time
+		var reliabilityValidBlockCount *float64
+		var reliabilityMinBlockNumber *int64
+		var reliabilityMaxBlockNumber *int64
 		server.Raise(conn.QueryRow(
 			ctx,
 			`
@@ -1039,10 +1251,14 @@ func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since ti
 						SELECT create_time FROM network_client
 						WHERE client_id = $1
 					) AS client_create_time,
-					(
-						SELECT independent_reliability_weight FROM client_connection_reliability_score
-						WHERE client_id = $1 AND lookback_index = $5
-					) AS reliability_weight
+					reliability.independent_reliability_weight AS reliability_weight,
+					reliability.independent_reliability_score AS reliability_valid_block_count,
+					reliability.min_block_number AS reliability_min_block_number,
+					reliability.max_block_number AS reliability_max_block_number
+				FROM (SELECT 1) AS evidence_row
+				LEFT JOIN client_connection_reliability_score AS reliability ON
+					reliability.client_id = $1 AND
+					reliability.lookback_index = $5
 			`,
 			clientId,
 			ProvideModePublic,
@@ -1055,9 +1271,21 @@ func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since ti
 			&evidence.ProbePassed,
 			&clientCreateTime,
 			&evidence.ReliabilityWeight,
+			&reliabilityValidBlockCount,
+			&reliabilityMinBlockNumber,
+			&reliabilityMaxBlockNumber,
 		))
 		if clientCreateTime != nil {
 			evidence.ClientCreateTime = *clientCreateTime
+		}
+		if reliabilityValidBlockCount != nil {
+			evidence.ReliabilityValidBlockCount = *reliabilityValidBlockCount
+		}
+		if reliabilityMinBlockNumber != nil {
+			evidence.ReliabilityMinBlockNumber = *reliabilityMinBlockNumber
+		}
+		if reliabilityMaxBlockNumber != nil {
+			evidence.ReliabilityMaxBlockNumber = *reliabilityMaxBlockNumber
 		}
 	})
 	return evidence
