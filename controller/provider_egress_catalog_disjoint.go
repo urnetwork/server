@@ -66,7 +66,30 @@ const (
 	// code, the prober could not run; or a country_settings entry under such
 	// a key, or repeating a country
 	ProviderEgressRefusalCountryInvalid = "country_invalid"
+	// an entry in any list whose URL names an IP address rather than a host
+	// (providerEgressIpLiteralDetail)
+	ProviderEgressRefusalIpLiteral = "ip_literal"
 )
+
+// Why an entry's URL names an IP address rather than a host, or "". A TLS
+// client sends no server name (SNI) to an IP address, and every load a user
+// makes through a provider does send one. A network that resets handshakes
+// without one -- some providers' paths began to on 2026-12-02 -- fails such a
+// URL for every provider behind it, so the load measures the path's view of
+// nameless TLS, which no user needs, and charges it to the providers. Both
+// legs are nameless: the HTTPS leg's handshake and the HTTP/3 leg's QUIC
+// one. A trailing dot does not make an address a name.
+func providerEgressIpLiteralDetail(rawUrl string) string {
+	u, err := url.Parse(rawUrl)
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimSuffix(u.Hostname(), ".")
+	if net.ParseIP(host) == nil {
+		return ""
+	}
+	return fmt.Sprintf("names the IP address %s, not a host: its TLS and QUIC handshakes carry no server name (SNI), and a path that resets handshakes without one fails it for every provider behind that path; load the same service by its host name", host)
+}
 
 // The stages that keep an entry out, the stage label.
 const (
@@ -88,7 +111,7 @@ type ProviderEgressCatalogRefusal struct {
 	// Detail says what the entry collides with or why it cannot run
 	Detail string
 	// List names the file's key the entry is under when that is neither the
-	// candidates nor a country list: country_settings
+	// candidates nor a country list: country_settings, or destinations
 	List string
 }
 
@@ -107,12 +130,12 @@ var providerEgressCatalogRefusalsTotal = prometheus.NewCounterVec(prometheus.Cou
 	Namespace: "urnetwork",
 	Subsystem: "egress_site",
 	Name:      "catalog_refusals_total",
-	Help:      "qualityprobe.yml entries kept out of the served destination pool, by stage (parse: refused reading the catalog, once per read; serve: dropped from one served pool; refresh: a candidate held back from promotion) and reason (candidate_name: a candidate repeating a destination's name; country_conflict: a country site repeating a general entry's name or registrable domain, or a candidate one would collide with; country_invalid: a country entry or list the prober could not run, or a country_settings entry under a key that is not a country code or that repeats a country)",
+	Help:      "qualityprobe.yml entries kept out of the served destination pool, by stage (parse: refused reading the catalog, once per read; serve: dropped from one served pool; refresh: a candidate held back from promotion) and reason (candidate_name: a candidate repeating a destination's name; country_conflict: a country site repeating a general entry's name or registrable domain, or a candidate one would collide with; country_invalid: a country entry or list the prober could not run, or a country_settings entry under a key that is not a country code or that repeats a country; ip_literal: an entry in any list whose URL names an IP address, so its handshakes carry no server name)",
 }, []string{"stage", "reason"})
 
 // Registers the refusal counter with every label pair a stage can produce.
 func init() {
-	for _, reason := range []string{ProviderEgressRefusalCandidateName, ProviderEgressRefusalCountryConflict, ProviderEgressRefusalCountryInvalid} {
+	for _, reason := range []string{ProviderEgressRefusalCandidateName, ProviderEgressRefusalCountryConflict, ProviderEgressRefusalCountryInvalid, ProviderEgressRefusalIpLiteral} {
 		providerEgressCatalogRefusalsTotal.WithLabelValues(ProviderEgressRefusalStageParse, reason)
 	}
 	providerEgressCatalogRefusalsTotal.WithLabelValues(ProviderEgressRefusalStageServe, ProviderEgressRefusalCountryConflict)
