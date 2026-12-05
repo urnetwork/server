@@ -1,6 +1,7 @@
 package controller
 
-// The trial card authorization (owner, 2026-11-30: "Card check + Radar").
+// The trial card authorization (owner, 2026-11-30: "Card check + Radar"; and
+// 2026-12-05: no Pro trial unless the check actually succeeds).
 //
 // A Stripe trial (the yearly plan's 14 days, through the payment sheet or
 // Checkout) saves its card with a $0 SetupIntent, and nothing is charged until
@@ -18,26 +19,44 @@ package controller
 // of Amount on the card, capture_method manual and off_session (the card was
 // saved for that use), canceled at once, so the hold is released and nothing
 // is ever charged. It runs where the trial card check runs
-// (subscription_stripe_card_check.go), after the CVC check passed:
+// (subscription_stripe_card_check.go), after the CVC check passed. Only an
+// approval starts the trial:
 //
-//   - approved: the authorization is canceled and the trial starts as before.
+//   - approved: the authorization is canceled and the trial starts.
 //   - declined by the bank, or blocked by Radar: the trial is refused like a
 //     card whose CVC check failed (stripeRefuseTrialCard), stamped
 //     card_check=declined: no Pro, the card is detached so it is never
 //     charged, a Checkout trial is canceled, and the purchase report answers
 //     card_declined.
-//   - anything else is unverified, and the trial starts as before: the bank
-//     asks for authentication (the customer is not there to give it, and the
-//     trial's SetupIntent already asked when the bank wanted it), a processing
-//     error or a "try again later", Stripe unreachable or refusing the
-//     request. A check that cannot judge a card never refuses it.
+//   - the bank could not judge the card (a processing error, "try again
+//     later"), or Stripe failed the request (a 5xx): a retryable check, never
+//     a pass. The check asks again, up to MaxAttempts authorizations, each
+//     under its own idempotency key, since Stripe replays a key's first answer
+//     for 24 hours. A card no attempt could judge is refused, stamped
+//     card_check=unverified. Before 2026-12-05 such a card started its trial:
+//     17 trials on cards answered processing_error in the three days after the
+//     check went live, all of whose first charges then failed.
+//   - the bank asked for authentication (the customer is not there to give it,
+//     and the trial's SetupIntent already asked when the bank wanted it), or
+//     Stripe refused the request as invalid: refused, stamped unverified, with
+//     no retry, which would get the same answer.
+//   - another pass is authorizing the same card now (Stripe answers
+//     idempotency_key_in_use while the first request is in flight), Stripe
+//     rate limits the request, or no answer comes back: the same
+//     authorization is asked again, so this pass gets the first one's answer.
+//     When none comes within Timeout, nothing is decided: the pass leaves the
+//     trial uncredited and is tried again (a webhook's redelivery, the app's
+//     report, the sweep, the reconcile). Before 2026-12-05 such a pass took the
+//     card as unverified and started the trial while the first pass refused
+//     it: 6 trials were credited in the same second their card was refused.
 //
-// The authorization's idempotency key is the subscription's and the card's:
-// every pass that judges the same card before the trial is credited (the
-// webhooks, the purchase report, the abandoned-sheet sweep, the hourly
-// reconcile) gets Stripe's first answer for 24 hours, and the bank sees one
-// hold. A dry run authorizes nothing. Only a card payment method is
-// authorized; another kind (Link) is skipped as before.
+// The first attempt's idempotency key is the subscription's and the card's,
+// and each retry's adds its number: every pass that judges the same card
+// before the trial is credited (the webhooks, the purchase report, the
+// abandoned-sheet sweep, the hourly reconcile) follows the same answers, so
+// they all decide alike and the bank sees each hold once. A dry run
+// authorizes nothing. Only a card payment method is authorized; another kind
+// (Link) is skipped as before.
 //
 // A released authorization reaches the webhook as charge.refunded on a charge
 // that was never captured: no money moved, so the refund handlers leave it
@@ -54,6 +73,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -63,13 +83,21 @@ import (
 	"github.com/urnetwork/glog"
 )
 
-// Subscription metadata: the trial's card was declined by its bank when the
-// server authorized it (beside stripeCardCheckCvcFailed).
+// Subscription metadata: the trial's card was declined by its bank, or blocked
+// by Radar, when the server authorized it (beside stripeCardCheckCvcFailed).
 const stripeCardCheckDeclined = "declined"
+
+// Subscription metadata: no authorization of the trial's card could be judged
+// (beside stripeCardCheckCvcFailed).
+const stripeCardCheckUnverified = "unverified"
 
 // What the purchase report answers a trial refused for a declined card with,
 // beside PurchaseErrorCodeCardDeclined.
 const purchaseCardDeclinedMessage = "Your card was declined when we checked it with your bank, so the free trial didn't start. Try another card."
+
+// What the purchase report answers a trial refused for a card no
+// authorization could judge with, beside PurchaseErrorCodeCardDeclined.
+const purchaseCardUnverifiedMessage = "We couldn't verify your card with your bank, so the free trial didn't start. Try again in a few minutes, or use another card."
 
 // PaymentIntent metadata: what the authorization is for.
 const (
@@ -90,9 +118,12 @@ const (
 	stripeCardAuthorizationPassed = "passed"
 	// the bank declined it, or Radar blocked it: the trial is refused
 	stripeCardAuthorizationDeclined = "declined"
-	// it could not judge the card: the trial starts as before
+	// no attempt could judge the card: the trial is refused
 	stripeCardAuthorizationUnverified = "unverified"
-	// not a card (Link): nothing to authorize
+	// no answer within the check's time, another pass's in flight or none:
+	// nothing is decided, and the pass is tried again
+	stripeCardAuthorizationBusy = "busy"
+	// not a card (Link), or the check is off: nothing to authorize
 	stripeCardAuthorizationSkipped = "skipped"
 )
 
@@ -100,6 +131,7 @@ var stripeCardAuthorizationResults = []string{
 	stripeCardAuthorizationPassed,
 	stripeCardAuthorizationDeclined,
 	stripeCardAuthorizationUnverified,
+	stripeCardAuthorizationBusy,
 	stripeCardAuthorizationSkipped,
 }
 
@@ -109,7 +141,7 @@ var stripeCardAuthorizationsTotal = prometheus.NewCounterVec(prometheus.CounterO
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "stripe_card_check_authorizations_total",
-	Help:      "Stripe trial cards authorized with their bank before the trial starts, by flow (payment_sheet, checkout) and result (passed: approved and released; declined: refused, no trial; unverified: could not judge, the trial starts; skipped: not a card)",
+	Help:      "Stripe trial cards authorized with their bank before the trial starts, by flow (payment_sheet, checkout) and result (passed: approved and released, the trial starts; declined: refused by the bank or Radar, no trial; unverified: no attempt could judge the card, no trial; busy: no answer within the check's time, nothing decided and the pass is tried again; skipped: not a card)",
 }, []string{"flow", "result"})
 
 // Registers the metric, every series from the start so the first of each is
@@ -127,21 +159,34 @@ func init() {
 type stripeTrialCardAuthorizationSettings struct {
 	// The amount authorized, in Currency's minor units. 100 (US$1.00): the
 	// smallest amount banks commonly show as a card check, and above Stripe's
-	// minimum charge (US$0.50). Non-positive authorizes nothing: every card
-	// is unverified.
+	// minimum charge (US$0.50). Non-positive turns the check off: nothing is
+	// authorized, and a trial starts on its CVC check alone.
 	Amount int64
 	// The currency of Amount, the currency the trial is charged in.
 	Currency string
-	// Bounds the authorization and its release together.
+	// Bounds the whole check: every attempt, the waits between them and the
+	// release. 20 seconds keeps a webhook within Stripe's wait.
 	Timeout time.Duration
+	// The most authorizations one check makes of a card the bank could not
+	// judge (a processing error, "try again later") or that Stripe failed (a
+	// 5xx). 3 (owner, 2026-12-05: a processing error is a retryable check,
+	// never a pass): a passing glitch clears within the check, and a card
+	// that keeps answering so is refused. Below 1 is 1.
+	MaxAttempts int
+	// The wait before the next attempt, and before asking again for an
+	// authorization another pass holds in flight. 2 seconds: a bank's
+	// passing error clears in seconds, and the check stays within Timeout.
+	RetryDelay time.Duration
 }
 
 // A new instance on every call.
 func defaultStripeTrialCardAuthorizationSettings() *stripeTrialCardAuthorizationSettings {
 	return &stripeTrialCardAuthorizationSettings{
-		Amount:   100,
-		Currency: string(stripe.CurrencyUSD),
-		Timeout:  20 * time.Second,
+		Amount:      100,
+		Currency:    string(stripe.CurrencyUSD),
+		Timeout:     20 * time.Second,
+		MaxAttempts: 3,
+		RetryDelay:  2 * time.Second,
 	}
 }
 
@@ -152,22 +197,45 @@ var stripeTrialCardAuthorizationSettingsFunc = defaultStripeTrialCardAuthorizati
 type stripeCardAuthorization struct {
 	// one of the stripeCardAuthorization* results
 	Result string
-	// Stripe's decline code, or its error code, for a declined or unverified
-	// card; "" otherwise
+	// Stripe's decline code, or its error code, for a card that did not pass;
+	// "" otherwise
 	Reason string
 }
 
+// What the check does after one attempt.
+type stripeCardAuthorizationNext int
+
+const (
+	// the attempt decided the card
+	stripeCardAuthorizationNextDone stripeCardAuthorizationNext = iota
+	// ask again under the next attempt's key: the bank could not judge the
+	// card, or Stripe failed the request and keeps that answer for the key
+	stripeCardAuthorizationNextAttempt
+	// ask again under the same key: its answer is in flight for another pass,
+	// or never came back, or Stripe kept nothing for it (a rate limit)
+	stripeCardAuthorizationNextSameKey
+)
+
 // The idempotency key of the authorization of a card for a subscription's
-// trial.
-func stripeTrialCardAuthorizationKey(subscriptionId string, paymentMethodId string) string {
-	return fmt.Sprintf("trial-card-authorization-%s-%s", subscriptionId, paymentMethodId)
+// trial, attempt 0 first.
+func stripeTrialCardAuthorizationKey(subscriptionId string, paymentMethodId string, attempt int) string {
+	if attempt <= 0 {
+		return fmt.Sprintf("trial-card-authorization-%s-%s", subscriptionId, paymentMethodId)
+	}
+	return fmt.Sprintf("trial-card-authorization-%s-%s-retry-%d", subscriptionId, paymentMethodId, attempt)
 }
 
-// stripeTrialCardDeclined authorizes the card a trial of flow starts on
-// (stripeAuthorizeTrialCard), counts and logs what the bank answered, and
-// reports whether it declined: only then is the trial refused. stripe.Key
-// must be set.
-func stripeTrialCardDeclined(sub *stripe.Subscription, card *stripe.PaymentMethod, flow string) bool {
+// errStripeTrialCardBusy is the check that decided nothing: no attempt was
+// answered within its time.
+var errStripeTrialCardBusy = errors.New("the trial card's authorization was not answered in time")
+
+// stripeTrialCardRefusal authorizes the card a trial of flow starts on
+// (stripeAuthorizeTrialCard), counts and logs what the check found, and
+// answers why the trial is refused: "" when the card passed or is not a card,
+// else the card_check stamp of the refusal (stripeCardCheckDeclined,
+// stripeCardCheckUnverified). An error when the check decided nothing: the
+// caller credits nothing now and tries again. stripe.Key must be set.
+func stripeTrialCardRefusal(sub *stripe.Subscription, card *stripe.PaymentMethod, flow string) (string, error) {
 	authorization := stripeAuthorizeTrialCard(sub, card, stripeTrialCardAuthorizationSettingsFunc())
 	stripeCardAuthorizationsTotal.WithLabelValues(flow, authorization.Result).Inc()
 	switch authorization.Result {
@@ -176,20 +244,27 @@ func stripeTrialCardDeclined(sub *stripe.Subscription, card *stripe.PaymentMetho
 			"[stripe]card check: the bank declined the %s trial card of subscription %s for network %s (%s)\n",
 			flow, sub.ID, sub.Metadata[stripeMetadataNetworkId], authorization.Reason,
 		)
-		return true
+		return stripeCardCheckDeclined, nil
 	case stripeCardAuthorizationUnverified:
 		glog.Infof(
-			"[stripe]card check: the %s trial card of subscription %s for network %s could not be authorized (%s); the trial starts\n",
+			"[stripe]card check: no authorization could judge the %s trial card of subscription %s for network %s (%s); no trial\n",
 			flow, sub.ID, sub.Metadata[stripeMetadataNetworkId], authorization.Reason,
 		)
+		return stripeCardCheckUnverified, nil
+	case stripeCardAuthorizationBusy:
+		glog.Infof(
+			"[stripe]card check: the authorization of the %s trial card of subscription %s for network %s was not answered in time (%s); decided later\n",
+			flow, sub.ID, sub.Metadata[stripeMetadataNetworkId], authorization.Reason,
+		)
+		return "", fmt.Errorf("subscription %s: %w (%s)", sub.ID, errStripeTrialCardBusy, authorization.Reason)
 	}
-	return false
+	return "", nil
 }
 
 // stripeAuthorizeTrialCard authorizes Amount on the card the subscription's
-// trial starts on, and releases it at once (see the file comment). The card
-// is a card payment method of the subscription's customer. stripe.Key must be
-// set.
+// trial starts on, and releases it at once, asking again while the bank or
+// Stripe cannot answer (see the file comment). The card is a card payment
+// method of the subscription's customer. stripe.Key must be set.
 func stripeAuthorizeTrialCard(
 	sub *stripe.Subscription,
 	card *stripe.PaymentMethod,
@@ -199,7 +274,7 @@ func stripeAuthorizeTrialCard(
 		return &stripeCardAuthorization{Result: stripeCardAuthorizationSkipped}
 	}
 	if settings.Amount <= 0 {
-		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: "disabled"}
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationSkipped, Reason: "disabled"}
 	}
 	customerId := ""
 	if sub.Customer != nil {
@@ -216,6 +291,41 @@ func stripeAuthorizeTrialCard(
 	ctx, cancel := context.WithTimeout(context.Background(), settings.Timeout)
 	defer cancel()
 
+	maxAttempts := max(1, settings.MaxAttempts)
+	attempt := 0
+	for {
+		authorization, next := stripeAuthorizeTrialCardAttempt(ctx, sub, card, customerId, settings, attempt)
+		switch next {
+		case stripeCardAuthorizationNextDone:
+			return authorization
+		case stripeCardAuthorizationNextAttempt:
+			attempt += 1
+			if maxAttempts <= attempt {
+				// every attempt left the card unjudged: never a pass
+				return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: authorization.Reason}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if next == stripeCardAuthorizationNextAttempt {
+				return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: authorization.Reason}
+			}
+			return &stripeCardAuthorization{Result: stripeCardAuthorizationBusy, Reason: authorization.Reason}
+		case <-time.After(settings.RetryDelay):
+		}
+	}
+}
+
+// One authorization of the card, under the attempt's idempotency key: what it
+// found, and what the check does next.
+func stripeAuthorizeTrialCardAttempt(
+	ctx context.Context,
+	sub *stripe.Subscription,
+	card *stripe.PaymentMethod,
+	customerId string,
+	settings *stripeTrialCardAuthorizationSettings,
+	attempt int,
+) (*stripeCardAuthorization, stripeCardAuthorizationNext) {
 	params := &stripe.PaymentIntentParams{
 		Amount:             stripe.Int64(settings.Amount),
 		Currency:           stripe.String(settings.Currency),
@@ -233,7 +343,7 @@ func stripeAuthorizeTrialCard(
 		},
 	}
 	params.Context = ctx
-	params.IdempotencyKey = stripe.String(stripeTrialCardAuthorizationKey(sub.ID, card.ID))
+	params.IdempotencyKey = stripe.String(stripeTrialCardAuthorizationKey(sub.ID, card.ID, attempt))
 	intent, err := paymentintent.New(params)
 	if err != nil {
 		return stripeCardAuthorizationForError(err)
@@ -242,26 +352,23 @@ func stripeAuthorizeTrialCard(
 	switch intent.Status {
 	case stripe.PaymentIntentStatusRequiresCapture:
 		stripeReleaseTrialCardAuthorization(ctx, sub.ID, intent.ID)
-		return &stripeCardAuthorization{Result: stripeCardAuthorizationPassed}
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationPassed}, stripeCardAuthorizationNextDone
 	case stripe.PaymentIntentStatusCanceled:
 		// a replay of a pass whose authorization was released since
-		return &stripeCardAuthorization{Result: stripeCardAuthorizationPassed}
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationPassed}, stripeCardAuthorizationNextDone
 	case stripe.PaymentIntentStatusRequiresPaymentMethod:
 		// a decline Stripe answered as the intent rather than an error
 		reason := ""
 		if intent.LastPaymentError != nil {
 			reason = stripeDeclineReason(intent.LastPaymentError.Code, intent.LastPaymentError.DeclineCode)
 		}
-		if stripeDeclineUnverified(reason) {
-			return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: reason}
-		}
-		return &stripeCardAuthorization{Result: stripeCardAuthorizationDeclined, Reason: reason}
+		return stripeCardAuthorizationForDecline(reason)
 	default:
 		// requires_action (an off-session intent errors instead), processing,
 		// or a status this server does not know: release what can be
-		// released, and judge nothing
+		// released, and pass nothing
 		stripeReleaseTrialCardAuthorization(ctx, sub.ID, intent.ID)
-		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: string(intent.Status)}
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: string(intent.Status)}, stripeCardAuthorizationNextDone
 	}
 }
 
@@ -292,42 +399,63 @@ func stripeDeclineReason(code stripe.ErrorCode, declineCode stripe.DeclineCode) 
 }
 
 // The decline and error codes that say the bank could not judge the card now,
-// rather than that it refuses it: the trial starts as before.
+// rather than that it refuses it: asked again under a new key. Stripe's own
+// codes, a fact of its api.
+var stripeRetryableDeclineReasons = map[string]bool{
+	string(stripe.ErrorCodeProcessingError):        true,
+	string(stripe.DeclineCodeTryAgainLater):        true,
+	string(stripe.DeclineCodeIssuerNotAvailable):   true,
+	string(stripe.DeclineCodeReenterTransaction):   true,
+	string(stripe.DeclineCodeDuplicateTransaction): true,
+}
+
+// The decline and error codes that say the bank wants the cardholder, who is
+// not there for an off-session authorization: unverified, with no retry.
 var stripeUnverifiedDeclineReasons = map[string]bool{
 	string(stripe.ErrorCodeAuthenticationRequired):       true,
-	string(stripe.ErrorCodeProcessingError):              true,
-	string(stripe.DeclineCodeTryAgainLater):              true,
-	string(stripe.DeclineCodeIssuerNotAvailable):         true,
-	string(stripe.DeclineCodeReenterTransaction):         true,
 	string(stripe.DeclineCodeApproveWithID):              true,
-	string(stripe.DeclineCodeDuplicateTransaction):       true,
 	string(stripe.DeclineCodeOfflinePINRequired):         true,
 	string(stripe.DeclineCodeOnlineOrOfflinePINRequired): true,
 }
 
-// Whether a decline reason says the card could not be judged now.
-func stripeDeclineUnverified(reason string) bool {
-	return stripeUnverifiedDeclineReasons[reason]
+// The authorization's result for a decline reason, and what the check does
+// next.
+func stripeCardAuthorizationForDecline(reason string) (*stripeCardAuthorization, stripeCardAuthorizationNext) {
+	switch {
+	case stripeRetryableDeclineReasons[reason]:
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: reason}, stripeCardAuthorizationNextAttempt
+	case stripeUnverifiedDeclineReasons[reason]:
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: reason}, stripeCardAuthorizationNextDone
+	}
+	return &stripeCardAuthorization{Result: stripeCardAuthorizationDeclined, Reason: reason}, stripeCardAuthorizationNextDone
 }
 
-// The authorization's result for an error from Stripe: a card error declines
-// unless its reason is one the bank gives when it cannot judge the card; any
-// other error (Stripe unreachable, a request it refused, a rate limit) is
-// unverified.
-func stripeCardAuthorizationForError(err error) *stripeCardAuthorization {
+// The authorization's result for an error from Stripe, and what the check
+// does next: a card error by its decline reason; a request in flight for
+// another pass, a rate limit or no answer at all, the same key again (Stripe
+// keeps no answer for those, or the one it keeps comes back); a server error,
+// which Stripe keeps as the key's answer, the next key; any other refusal of
+// the request, unverified.
+func stripeCardAuthorizationForError(err error) (*stripeCardAuthorization, stripeCardAuthorizationNext) {
 	var stripeErr *stripe.Error
 	if !errors.As(err, &stripeErr) {
-		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: "error"}
+		// the request got no answer: its key may hold one now
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationBusy, Reason: "error"}, stripeCardAuthorizationNextSameKey
 	}
 	reason := stripeDeclineReason(stripeErr.Code, stripeErr.DeclineCode)
-	if stripeErr.Type != stripe.ErrorTypeCard {
-		if reason == "" {
-			reason = string(stripeErr.Type)
-		}
-		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: reason}
+	if stripeErr.Type == stripe.ErrorTypeCard {
+		return stripeCardAuthorizationForDecline(reason)
 	}
-	if stripeDeclineUnverified(reason) {
-		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: reason}
+	if reason == "" {
+		reason = string(stripeErr.Type)
 	}
-	return &stripeCardAuthorization{Result: stripeCardAuthorizationDeclined, Reason: reason}
+	switch {
+	case stripeErr.Code == stripe.ErrorCodeIdempotencyKeyInUse,
+		stripeErr.HTTPStatusCode == http.StatusConflict,
+		stripeErr.HTTPStatusCode == http.StatusTooManyRequests:
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationBusy, Reason: reason}, stripeCardAuthorizationNextSameKey
+	case stripeErr.Type == stripe.ErrorTypeAPI, http.StatusInternalServerError <= stripeErr.HTTPStatusCode:
+		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: reason}, stripeCardAuthorizationNextAttempt
+	}
+	return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: reason}, stripeCardAuthorizationNextDone
 }
