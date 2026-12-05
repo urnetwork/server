@@ -24,8 +24,9 @@ package controller
 //
 // Every repair is a payment_reconciliation_event row; a run that repairs
 // nothing writes only a heartbeat. Missing store credentials (local/test envs)
-// skip that store with a skipped_store row, never fail. Per-store API budgets
-// and panic isolation keep one broken store from starving the other three.
+// skip that store with a skipped_store row, never fail. Per-leg API budgets
+// (payment_reconcile_budget.go) and panic isolation keep one broken store, or
+// one leg of a store, from starving the others.
 
 import (
 	"context"
