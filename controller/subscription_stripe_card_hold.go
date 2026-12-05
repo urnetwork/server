@@ -63,11 +63,20 @@ import (
 const (
 	stripeCardHoldSubjectNetwork = "network"
 	stripeCardHoldSubjectAddress = "address"
+	// a Stripe customer, an email (its keyed hash) and a Checkout session,
+	// held by a session closed for card cycling
+	// (subscription_stripe_checkout_cycling.go)
+	stripeCardHoldSubjectCustomer = "customer"
+	stripeCardHoldSubjectEmail    = "email"
+	stripeCardHoldSubjectSession  = "session"
 )
 
 var stripeCardHoldSubjects = []string{
 	stripeCardHoldSubjectNetwork,
 	stripeCardHoldSubjectAddress,
+	stripeCardHoldSubjectCustomer,
+	stripeCardHoldSubjectEmail,
+	stripeCardHoldSubjectSession,
 }
 
 // Holds placed or renewed, by subject kind.
@@ -75,7 +84,7 @@ var stripeCardHoldsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "stripe_card_holds_total",
-	Help:      "Holds placed or renewed by bursts of failed Stripe card checks, by subject (network: a network that starts no card purchase for 24 hours; address: an address, its /29 or /56, from which none starts)",
+	Help:      "Holds placed or renewed by bursts of failed Stripe card checks, and by Checkout sessions closed for card cycling, by subject (network: a network that starts no card purchase for 24 hours; address: an address, its /29 or /56, from which none starts; customer, email: a closed session's Stripe customer and email, whose next declined card closes its session at once; session: the closed session, whose purchase report answers the wait)",
 }, []string{"subject"})
 
 // Registers the metric, every series from the start so the first hold is an
@@ -104,7 +113,8 @@ func stripeCardHoldSubjectKind(subject string) string {
 		return ""
 	}
 	switch kind {
-	case stripeCardHoldSubjectNetwork, stripeCardHoldSubjectAddress:
+	case stripeCardHoldSubjectNetwork, stripeCardHoldSubjectAddress,
+		stripeCardHoldSubjectCustomer, stripeCardHoldSubjectEmail, stripeCardHoldSubjectSession:
 		return kind
 	}
 	return ""

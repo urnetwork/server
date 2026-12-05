@@ -391,7 +391,11 @@ const (
 	// cards held the buyer's network or address for a day, or a daily cap on
 	// card purchase starts has no room (free trials by network and by
 	// address, card purchases by address). The message names the wait
-	// (subscription_stripe_purchase_limit.go)
+	// (subscription_stripe_purchase_limit.go). The purchase report
+	// (/subscription/verify-stripe-checkout) answers it too for a checkout
+	// closed after a Radar block or its third declined card, while the
+	// network, customer and email that cycled cards through it wait
+	// (subscription_stripe_checkout_cycling.go)
 	PurchaseErrorCodeTooManyAttempts = "too_many_attempts"
 	// the payment could not be started (Stripe or the database failed); a
 	// retry may work
@@ -412,9 +416,10 @@ const (
 	// (/subscription/verify-stripe-checkout) answers it.
 	PurchaseErrorCodeIncorrectCvc = "incorrect_cvc"
 	// a Stripe trial's card was declined by its bank when the server
-	// authorized it (a hold released at once, never charged), so the trial did
-	// not start and the card is never charged; the buyer tries another card in
-	// a new payment sheet or checkout
+	// authorized it (a hold released at once, never charged), or no
+	// authorization could judge it (a processing error on every attempt), so
+	// the trial did not start and the card is never charged; the buyer tries
+	// again or another card in a new payment sheet or checkout
 	// (subscription_stripe_card_authorization.go). Only the purchase report
 	// (/subscription/verify-stripe-checkout) answers it.
 	PurchaseErrorCodeCardDeclined = "card_declined"

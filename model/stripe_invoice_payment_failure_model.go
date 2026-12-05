@@ -20,6 +20,10 @@ const (
 	StripeInvoicePaymentFailureResolveVoided            = "voided"
 	StripeInvoicePaymentFailureResolveUncollectible     = "uncollectible"
 	StripeInvoicePaymentFailureResolveSubscriptionEnded = "subscription_ended"
+	// a free trial's first charge declined for good: its subscription was
+	// canceled instead of retried
+	// (controller/subscription_stripe_trial_first_charge.go)
+	StripeInvoicePaymentFailureResolvePermanentDecline = "permanent_decline"
 )
 
 // One failed renewal invoice.
