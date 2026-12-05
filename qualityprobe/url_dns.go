@@ -60,6 +60,15 @@ const (
 	UrlDnsStageAnswer = "answer"
 )
 
+// How the tls connection that delivered a DNS over HTTPS answer was made
+// (connect DohRoute): under the server's name, the name its operator serves
+// DoH under, or without a name and verified against its address, the retry
+// connect makes when the named handshake ended before the server's hello.
+const (
+	UrlDnsTlsName    = "name"
+	UrlDnsTlsAddress = "address"
+)
+
 // What a phase's answer is attributed to when no resolver server can be named.
 const (
 	// none was seen delivering it: the tunnel's resolver held the answer
@@ -81,6 +90,10 @@ type UrlDnsAttempt struct {
 	Outcome string
 	// UrlDnsStage*; empty for an answer, an empty reply and an unsent attempt
 	Stage string
+	// For the answer the phase used, when it came over DNS over HTTPS on a
+	// tls connection the resolver reported: UrlDnsTls*. Empty for every
+	// other attempt.
+	Tls string
 	// When its first packet was made, since the phase began: after the waves
 	// before it and its own wave's wait for a route to the provider.
 	Start time.Duration
