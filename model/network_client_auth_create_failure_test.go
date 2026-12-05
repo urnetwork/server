@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -164,7 +165,17 @@ func TestAuthNetworkClientRedisFailureAfterCommitKeepsClient(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 
-		_, userSession := authClientTestNetwork(ctx, "test")
+		networkId, userSession := authClientTestNetwork(ctx, "test")
+		// WireGuard is a Pro feature, and pro.yml enforces it (config 66239cd,
+		// 2026-12-03): the network gets Pro as a paid period gives it, a 0-byte
+		// Pro balance in its window, and its cached plan is refreshed
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(AddProTransferBalanceInTx(tx, ctx, networkId, 0, now.Add(-time.Hour), now.Add(24*time.Hour)))
+		})
+		if !UpdateProNetwork(ctx, networkId) {
+			t.Fatal("the network has no Pro after its Pro balance")
+		}
 		sourceClientId, _ := authClientTestClient(ctx, t, userSession)
 		authClientTestSeedProxyClientIpv4s(ctx)
 
