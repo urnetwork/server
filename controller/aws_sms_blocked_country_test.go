@@ -267,7 +267,7 @@ func smsBlockedTestCapWindows(t testing.TB, ctx context.Context, country string)
 func requireSmsBlockedTestCapWindows(t testing.TB, ctx context.Context, what string, country string, want int64) {
 	for kind, count := range smsBlockedTestCapWindows(t, ctx, country) {
 		if count != want {
-			t.Fatalf("%s: the %s cap's window for %s holds %d texts, want %d", what, kind, country, count, want)
+			t.Fatalf("%s: the %s cap's window, read for texts to %s, holds %d texts, want %d", what, kind, country, count, want)
 		}
 	}
 }
@@ -307,11 +307,13 @@ func TestSmsToABlockedCountryTakesNoCapSlot(t *testing.T) {
 		listRefusalsBefore := testutil.ToFloat64(smsBlockedRefusalCounter.WithLabelValues(smsBlockedSourceList))
 		capRefusalsBefore := smsBlockedTestCapRefusals()
 
+		// each sign-up's windows first, then its answer
 		countries := smsBlockedTestCountries()
 		for _, country := range countries {
 			phone := smsBlockedTestNumbers(t, country, 1)[0]
-			requireSmsBlockedSendError(t, "sign-up in "+country, signUps.signUp(phone))
+			sendError := signUps.signUp(phone)
 			requireSmsBlockedTestCapWindows(t, ctx, "after a sign-up in "+country, country, 0)
+			requireSmsBlockedSendError(t, "sign-up in "+country, sendError)
 		}
 
 		// the same phone at login, and asking for the code again
@@ -365,12 +367,12 @@ func TestSmsCapStaysFreeForRealSendsAfterManyBlockedSignUps(t *testing.T) {
 		for _, country := range countries {
 			numbers[country] = smsBlockedTestNumbers(t, country, (blockedCount+len(countries)-1)/len(countries))
 		}
+		// the whole run first: the blocked sign-ups, then the real ones; then
+		// what reached AWS, then each answer
+		blockedSendErrors := []*AuthVerifySendError{}
 		for i := range blockedCount {
 			country := countries[i%len(countries)]
-			requireSmsBlockedSendError(t, fmt.Sprintf("blocked sign-up %d in %s", i, country), signUps.signUp(numbers[country][i/len(countries)]))
-		}
-		if calls := fake.calls(); len(calls) != 0 {
-			t.Fatalf("AWS was asked for %d texts to blocked countries, want none", len(calls))
+			blockedSendErrors = append(blockedSendErrors, signUps.signUp(numbers[country][i/len(countries)]))
 		}
 
 		// the global hourly cap's whole room, half to each country, each under
@@ -401,6 +403,9 @@ func TestSmsCapStaysFreeForRealSendsAfterManyBlockedSignUps(t *testing.T) {
 		}
 		if windows := smsBlockedTestCapWindows(t, ctx, "US"); windows[smsSendCapGlobal] != AccountSmsSendGlobalCap || windows[smsSendCapGlobalDaily] != AccountSmsSendGlobalCap {
 			t.Fatalf("the global windows hold %d texts in the hour and %d in the day, want the %d sent", windows[smsSendCapGlobal], windows[smsSendCapGlobalDaily], AccountSmsSendGlobalCap)
+		}
+		for i, sendError := range blockedSendErrors {
+			requireSmsBlockedSendError(t, fmt.Sprintf("blocked sign-up %d in %s", i, countries[i%len(countries)]), sendError)
 		}
 	})
 }
@@ -468,9 +473,11 @@ func TestSmsAwsBlockedCountryOffTheListGivesItsSlotBack(t *testing.T) {
 		capRefusalsBefore := smsBlockedTestCapRefusals()
 
 		attempts := AccountSmsSendGlobalCap + 5
+		// each sign-up's windows first, then its answer
 		for i, phone := range smsBlockedTestNumbers(t, "CA", attempts) {
-			requireSmsBlockedSendError(t, fmt.Sprintf("sign-up %d in a country AWS blocks", i), signUps.signUp(phone))
+			sendError := signUps.signUp(phone)
 			requireSmsBlockedTestCapWindows(t, ctx, fmt.Sprintf("after AWS refused sign-up %d as blocked", i), "CA", 0)
+			requireSmsBlockedSendError(t, fmt.Sprintf("sign-up %d in a country AWS blocks", i), sendError)
 		}
 		if calls := fake.calls(); len(calls) != attempts {
 			t.Fatalf("AWS was asked for %d of %d texts to a country off the list, want every one", len(calls), attempts)
