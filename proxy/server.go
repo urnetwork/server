@@ -732,6 +732,8 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 	// answers at once (see proxy.ConnectRefusal); any other error is retried
 	// within the proxy's connect budget, which ctx carries.
 	connectDial := func(ctx context.Context, r *http.Request, network string, addr string) (net.Conn, error) {
+		// on the https listener, by the version its connection negotiated
+		countProxyTlsRequest(proxyTlsListenerHttpsProxy, r)
 		// the library's budget is the same, from the same settings, so this
 		// attempt's CONNECT began one budget before its dial deadline
 		connectStart := proxyConnectStart(ctx, connectBudget, time.Now())

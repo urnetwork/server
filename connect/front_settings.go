@@ -167,13 +167,35 @@ type FrontServerSettings struct {
 	startedObserverForTest func()
 }
 
-// A new instance on every call, with its own nginx front defaults, and the
+// A new instance on every call, with its own nginx front defaults, the
 // front's requests identified for the identity limit by their bearer tokens
 // (frontRequestIdentifier), which only an interface whose rate_limit turns
-// the identity limit on asks for.
+// the identity limit on asks for, and the api's partner notification and
+// sign-in callback paths counted on their own by TLS version.
 func DefaultFrontServerSettings() *FrontServerSettings {
 	frontSettings := nginx.DefaultFrontSettings()
 	frontSettings.Limit.IdentifyRequest = newFrontRequestIdentifier().identify
+	// the api routes that outside senders call, each counted on its own in
+	// urnetwork_front_tls_requests_total, so the TLS version each sender
+	// negotiates shows before the front's oldest version is raised: the
+	// payment and store notifications, the email events, the x402 purchase,
+	// and the sign-in callbacks a browser posts or is sent back to. Every one
+	// is a route of the api (TestFrontTlsVersionCountPathsAreApiRoutes)
+	frontSettings.Tls.VersionCountPaths = []string{
+		"/pay/stripe",
+		"/pay/coinbase",
+		"/pay/circle",
+		"/account/circle-wallet",
+		"/pay/play",
+		"/pay/solana",
+		"/pay/alchemy",
+		"/apple/notification",
+		"/updates/brevo",
+		"/x402/purchase",
+		"/auth/apple/callback",
+		"/auth/google/callback",
+		"/auth/microsoft/callback",
+	}
 	return &FrontServerSettings{
 		Front:                     frontSettings,
 		SocketsPerPort:            4,

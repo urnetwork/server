@@ -36,6 +36,13 @@ type TlsSettings struct {
 	// that only decrypt. Empty, the default, keeps Go's automatic
 	// per-process keys (D6c). Secret: never logged or labeled.
 	SessionTicketSecrets [][]byte
+	// exact request paths that urnetwork_front_tls_requests_total names in
+	// its path label, of whichever service the request is for, such as the
+	// paths partners post their notifications to, so the TLS version each
+	// sender negotiates shows on its own. Every other path is counted as
+	// other. Each starts with / and none starts with a hidden route prefix.
+	// Empty, the default, counts every path as other.
+	VersionCountPaths []string
 }
 
 // A new instance on every call, with nginx's policy.

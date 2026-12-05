@@ -31,6 +31,7 @@ func TestFrontMetricsPushUnderStatsPushGrouping(t *testing.T) {
 	frontMetrics.quicClientHellos.WithLabelValues("eth1", tlsQuicPortWhodis, tlsQuicNameClassAlt, "true").Inc()
 	frontMetrics.connectAddresses.WithLabelValues("ipv4", "100").Set(2)
 	frontMetrics.connectAddressConnections.WithLabelValues("ipv6", "0").Set(250)
+	frontMetrics.tlsRequests.WithLabelValues("api", "/pay/example-notification", "tls1.2").Inc()
 
 	// the forwarder's metrics are the process's, in the default registry. This
 	// registry gathers them too, with one synthetic series each, removed after
