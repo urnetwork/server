@@ -62,6 +62,11 @@ var accountSmsBlockedCountries = map[string]bool{
 	"HT": true,
 	"KM": true,
 	"TN": true,
+	// 2026-12-05, the second wave's other targets (owner Question 78)
+	"MM": true,
+	"MZ": true,
+	"SN": true,
+	"TL": true,
 }
 
 // What a client is told about a code whose text goes to a blocked country.

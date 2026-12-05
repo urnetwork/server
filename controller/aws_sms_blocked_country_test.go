@@ -55,8 +55,12 @@ var smsBlockedTestNumberFormats = map[string]string{
 	"KM": "+269 00000%02d",
 	"MC": "+377 000000%02d",
 	"MG": "+261 0000000%02d",
+	"MM": "+95 0000000%02d",
+	"MZ": "+258 0000000%02d",
+	"SN": "+221 0000000%02d",
 	"TG": "+228 000000%02d",
 	"TJ": "+992 0000000%02d",
+	"TL": "+670 000000%02d",
 	"TN": "+216 000000%02d",
 }
 
@@ -600,12 +604,12 @@ func TestSmsBlockedCountryErrorAsksForAnotherSignInMethod(t *testing.T) {
 
 // The countries the owner blocked in the protect configuration: on 2026-11-25
 // BJ, CF, CI, DZ, MC, MG, TG and TJ, and on 2026-12-05 AF, AO, AW, HT, KM and
-// TN. Each is a country a text's destination can be, and the countries most
-// normal codes go to are never blocked.
+// TN, then MM, MZ, SN and TL. Each is a country a text's destination can be,
+// and the countries most normal codes go to are never blocked.
 func TestAccountSmsBlockedCountriesAreTheOwnersList(t *testing.T) {
 	want := []string{
-		"AF", "AO", "AW", "BJ", "CF", "CI", "DZ",
-		"HT", "KM", "MC", "MG", "TG", "TJ", "TN",
+		"AF", "AO", "AW", "BJ", "CF", "CI", "DZ", "HT", "KM",
+		"MC", "MG", "MM", "MZ", "SN", "TG", "TJ", "TL", "TN",
 	}
 	if got := smsBlockedTestCountries(); !slices.Equal(got, want) {
 		t.Fatalf("blocked countries %v, want %v", got, want)
