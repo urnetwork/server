@@ -26,6 +26,14 @@ import (
 // few such countries spent all of them, refusing real people's codes
 // everywhere.
 
+// The owner's caps for one destination country other than the US and Canada
+// (2026-12-05). The tests send these counts rather than follow the server's
+// constants, so a server with other caps fails them.
+const (
+	smsCountryCapTestHourly = 3
+	smsCountryCapTestDaily  = 10
+)
+
 // Fails the test unless sendError is the answer to a code a destination
 // country's cap refused: its own code and message, which ask the client to
 // try again later or use an email address, and the wait wantRetryAfter.
@@ -73,26 +81,26 @@ func TestSmsCountryCapRefusesTheFourthTextInAnHour(t *testing.T) {
 		refusedBefore := smsCountryCapTestRefusals(smsSendCapCountry, "BR")
 
 		// the whole run first, then what reached AWS, then each answer
-		numbers := smsSendCapTestNumbers(t, "BR", AccountSmsSendCountryCap+1)
+		numbers := smsSendCapTestNumbers(t, "BR", smsCountryCapTestHourly+1)
 		sendErrors := []*AuthVerifySendError{}
 		for _, number := range numbers {
 			sendErrors = append(sendErrors, signUps.signUp(number))
 		}
 		otherSendError := signUps.signUp(smsSendCapTestNumbers(t, "IN", 1)[0])
 
-		if calls := fake.calls(); len(calls) != AccountSmsSendCountryCap+1 || calls[len(calls)-1] != "IN" {
-			t.Fatalf("AWS was asked for texts to %v, want %d to BR and then one to IN", calls, AccountSmsSendCountryCap)
+		if calls := fake.calls(); len(calls) != smsCountryCapTestHourly+1 || calls[len(calls)-1] != "IN" {
+			t.Fatalf("AWS was asked for texts to %v, want %d to BR and then one to IN", calls, smsCountryCapTestHourly)
 		}
-		if hourly, daily := smsCountryCapTestGlobalWindows(t, ctx); hourly != AccountSmsSendCountryCap+1 || daily != AccountSmsSendCountryCap+1 {
-			t.Fatalf("the global windows hold %d texts in the hour and %d in the day, want the %d sent", hourly, daily, AccountSmsSendCountryCap+1)
+		if hourly, daily := smsCountryCapTestGlobalWindows(t, ctx); hourly != smsCountryCapTestHourly+1 || daily != smsCountryCapTestHourly+1 {
+			t.Fatalf("the global windows hold %d texts in the hour and %d in the day, want the %d sent", hourly, daily, smsCountryCapTestHourly+1)
 		}
-		for i, sendError := range sendErrors[:AccountSmsSendCountryCap] {
+		for i, sendError := range sendErrors[:smsCountryCapTestHourly] {
 			if sendError != nil {
 				t.Fatalf("code %d to BR: send error = %+v, want it sent", i, sendError)
 			}
 		}
 		// room again when the first code, a second after the start, is an hour old
-		requireSmsCountryCapSendError(t, "the 4th code to BR in the hour", sendErrors[AccountSmsSendCountryCap], AccountSmsSendCapWindow-time.Duration(AccountSmsSendCountryCap)*time.Second)
+		requireSmsCountryCapSendError(t, "the 4th code to BR in the hour", sendErrors[smsCountryCapTestHourly], AccountSmsSendCapWindow-time.Duration(smsCountryCapTestHourly)*time.Second)
 		if otherSendError != nil {
 			t.Fatalf("a code to IN after BR's cap was spent: send error = %+v, want it sent", otherSendError)
 		}
@@ -117,11 +125,11 @@ func TestSmsCountryDailyCapIsPerCountry(t *testing.T) {
 		refusedBefore := smsCountryCapTestRefusals(smsSendCapCountryDaily, "BR")
 
 		const spacing = 25 * time.Minute
-		if perHour := int(AccountSmsSendCapWindow / spacing); AccountSmsSendCountryCap <= perHour {
-			t.Fatalf("%d codes an hour reach the hourly country cap %d", perHour, AccountSmsSendCountryCap)
+		if perHour := int(AccountSmsSendCapWindow / spacing); smsCountryCapTestHourly <= perHour {
+			t.Fatalf("%d codes an hour reach the hourly country cap %d", perHour, smsCountryCapTestHourly)
 		}
 		// the whole run first, then what reached AWS, then each answer
-		numbers := smsSendCapTestNumbers(t, "BR", AccountSmsSendCountryDailyCap+1)
+		numbers := smsSendCapTestNumbers(t, "BR", smsCountryCapTestDaily+1)
 		sentAt := []time.Time{}
 		sendErrors := []*AuthVerifySendError{}
 		for i, number := range numbers {
@@ -131,16 +139,16 @@ func TestSmsCountryDailyCapIsPerCountry(t *testing.T) {
 		}
 		otherSendError := signUps.signUp(smsSendCapTestNumbers(t, "IN", 1)[0])
 
-		if calls := fake.calls(); len(calls) != AccountSmsSendCountryDailyCap+1 || calls[len(calls)-1] != "IN" {
-			t.Fatalf("AWS was asked for texts to %v, want %d to BR and then one to IN", calls, AccountSmsSendCountryDailyCap)
+		if calls := fake.calls(); len(calls) != smsCountryCapTestDaily+1 || calls[len(calls)-1] != "IN" {
+			t.Fatalf("AWS was asked for texts to %v, want %d to BR and then one to IN", calls, smsCountryCapTestDaily)
 		}
-		if windows := smsBlockedTestCapWindows(t, ctx, "BR"); windows[smsSendCapCountryDaily] != AccountSmsSendCountryDailyCap {
-			t.Fatalf("BR's daily window holds %d texts, want %d", windows[smsSendCapCountryDaily], AccountSmsSendCountryDailyCap)
+		if windows := smsBlockedTestCapWindows(t, ctx, "BR"); windows[smsSendCapCountryDaily] != smsCountryCapTestDaily {
+			t.Fatalf("BR's daily window holds %d texts, want %d", windows[smsSendCapCountryDaily], smsCountryCapTestDaily)
 		}
 		if windows := smsBlockedTestCapWindows(t, ctx, "IN"); windows[smsSendCapCountryDaily] != 1 {
 			t.Fatalf("IN's daily window holds %d texts, want its own 1", windows[smsSendCapCountryDaily])
 		}
-		for i, sendError := range sendErrors[:AccountSmsSendCountryDailyCap] {
+		for i, sendError := range sendErrors[:smsCountryCapTestDaily] {
 			if sendError != nil {
 				t.Fatalf("code %d to BR at +%s: send error = %+v, want it sent", i, sentAt[i].Sub(smsSendCapTestStart), sendError)
 			}
@@ -178,27 +186,27 @@ func TestSmsCountryCapRefusalTakesNoGlobalSlot(t *testing.T) {
 		for _, number := range smsSendCapTestNumbers(t, burstCountry, burstCount) {
 			burstSendErrors = append(burstSendErrors, signUps.signUp(number))
 		}
-		if hourly, daily := smsCountryCapTestGlobalWindows(t, ctx); hourly != AccountSmsSendCountryCap || daily != AccountSmsSendCountryCap {
-			t.Fatalf("after a burst of %d codes to %s the global windows hold %d texts in the hour and %d in the day, want the %d sent", burstCount, burstCountry, hourly, daily, AccountSmsSendCountryCap)
+		if hourly, daily := smsCountryCapTestGlobalWindows(t, ctx); hourly != smsCountryCapTestHourly || daily != smsCountryCapTestHourly {
+			t.Fatalf("after a burst of %d codes to %s the global windows hold %d texts in the hour and %d in the day, want the %d sent", burstCount, burstCountry, hourly, daily, smsCountryCapTestHourly)
 		}
 
 		// the rest of the global hourly cap, to other countries
-		others := countries[1 : AccountSmsSendGlobalCap/AccountSmsSendCountryCap]
+		others := countries[1 : AccountSmsSendGlobalCap/smsCountryCapTestHourly]
 		for _, country := range others {
-			for i, number := range smsSendCapTestNumbers(t, country, AccountSmsSendCountryCap) {
+			for i, number := range smsSendCapTestNumbers(t, country, smsCountryCapTestHourly) {
 				if sendError := signUps.signUp(number); sendError != nil {
 					t.Fatalf("code %d to %s after the burst to %s: send error = %+v, want it sent", i, country, burstCountry, sendError)
 				}
 			}
 		}
-		nextCountry := countries[AccountSmsSendGlobalCap/AccountSmsSendCountryCap]
+		nextCountry := countries[AccountSmsSendGlobalCap/smsCountryCapTestHourly]
 		requireSmsGlobalCapSendError(t, "a code to "+nextCountry+" past the global hourly cap", signUps.signUp(smsSendCapTestNumbers(t, nextCountry, 1)[0]))
 
 		if calls := fake.calls(); len(calls) != AccountSmsSendGlobalCap {
 			t.Fatalf("AWS was asked for %d texts, want the global cap %d", len(calls), AccountSmsSendGlobalCap)
 		}
 		for i, sendError := range burstSendErrors {
-			if i < AccountSmsSendCountryCap {
+			if i < smsCountryCapTestHourly {
 				if sendError != nil {
 					t.Fatalf("burst code %d: send error = %+v, want it sent", i, sendError)
 				}
@@ -208,8 +216,8 @@ func TestSmsCountryCapRefusalTakesNoGlobalSlot(t *testing.T) {
 			// hour old
 			requireSmsCountryCapSendError(t, fmt.Sprintf("burst code %d", i), sendError, AccountSmsSendCapWindow-time.Duration(i)*time.Second)
 		}
-		if refused := smsCountryCapTestRefusals(smsSendCapCountry, burstCountry) - refusedBefore; refused != float64(burstCount-AccountSmsSendCountryCap) {
-			t.Fatalf("counted %v hourly refusals for %s, want %d", refused, burstCountry, burstCount-AccountSmsSendCountryCap)
+		if refused := smsCountryCapTestRefusals(smsSendCapCountry, burstCountry) - refusedBefore; refused != float64(burstCount-smsCountryCapTestHourly) {
+			t.Fatalf("counted %v hourly refusals for %s, want %d", refused, burstCountry, burstCount-smsCountryCapTestHourly)
 		}
 	})
 }
@@ -226,7 +234,7 @@ func TestSmsGlobalCapsStillApplyAcrossCountries(t *testing.T) {
 		clock := &smsSendCapTestClock{now: smsSendCapTestStart}
 		fake.install(t, clock)
 		signUps := &smsBlockedTestSignUps{t: t, ctx: ctx, clock: clock}
-		countries := smsSendCapTestOtherCountries[:AccountSmsSendGlobalCap/AccountSmsSendCountryCap]
+		countries := smsSendCapTestOtherCountries[:AccountSmsSendGlobalCap/smsCountryCapTestHourly]
 		eleventh := smsSendCapTestOtherCountries[len(countries)]
 		refusedBefore := map[string]float64{}
 		for _, country := range []string{countries[0], eleventh} {
@@ -235,9 +243,9 @@ func TestSmsGlobalCapsStillApplyAcrossCountries(t *testing.T) {
 
 		numbers := map[string][]string{}
 		for _, country := range countries {
-			numbers[country] = smsSendCapTestNumbers(t, country, AccountSmsSendCountryCap+1)
+			numbers[country] = smsSendCapTestNumbers(t, country, smsCountryCapTestHourly+1)
 		}
-		for i := range AccountSmsSendCountryCap {
+		for i := range smsCountryCapTestHourly {
 			for _, country := range countries {
 				if sendError := signUps.signUp(numbers[country][i]); sendError != nil {
 					t.Fatalf("code %d to %s: send error = %+v, want it sent", i, country, sendError)
@@ -255,7 +263,7 @@ func TestSmsGlobalCapsStillApplyAcrossCountries(t *testing.T) {
 
 		// the first country's first code, sent a second after the start, is
 		// the oldest text in both full windows
-		sendError := signUps.signUp(numbers[countries[0]][AccountSmsSendCountryCap])
+		sendError := signUps.signUp(numbers[countries[0]][smsCountryCapTestHourly])
 		requireSmsCountryCapSendError(t, "a 4th code to "+countries[0], sendError, smsSendCapTestStart.Add(time.Second+AccountSmsSendCapWindow).Sub(clock.now))
 		if refused := smsCountryCapTestRefusals(smsSendCapCountry, countries[0]) - refusedBefore[countries[0]]; refused != 1 {
 			t.Fatalf("counted %v hourly refusals for %s, want 1", refused, countries[0])
