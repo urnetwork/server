@@ -288,11 +288,12 @@ func authVerifySend(
 }
 
 // The error status /auth/verify-send answered before `result_errors`: 429 with
-// a Retry-After for a rate limit (unchanged), and 502 for a failed send, which
-// older clients show as a failed send instead of a 200 that claimed one.
+// a Retry-After for a rate limit (unchanged), a country's included, and 502 for
+// a failed send, which older clients show as a failed send instead of a 200
+// that claimed one.
 func legacyAuthVerifySendError(sendError *AuthVerifySendError) error {
 	switch sendError.Code {
-	case model.AuthVerifySendErrorCodeRateLimited:
+	case model.AuthVerifySendErrorCodeRateLimited, model.AuthVerifySendErrorCodeSmsCountryRateLimited:
 		return &verifySendStatusError{
 			message:           fmt.Sprintf("429 %s", sendError.Message),
 			retryAfterSeconds: sendError.RetryAfterSeconds,

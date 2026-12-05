@@ -54,6 +54,8 @@ func (self *awsEndpointFixture) cappedSender(clock *smsSendCapTestClock) *AWSMes
 }
 
 // The texts a number format makes in one country: two digits replace %02d.
+// Past the first six, the numbers are synthetic: zeros after the calling code,
+// which no country assigns.
 var smsSendCapTestNumberFormats = map[string]string{
 	"US": "+1 201-555-01%02d",
 	"CA": "+1 613-555-01%02d",
@@ -61,6 +63,23 @@ var smsSendCapTestNumberFormats = map[string]string{
 	"FR": "+33 6 12 34 56 %02d",
 	"DE": "+49 1512 34567%02d",
 	"NL": "+31 6 123456%02d",
+	"AR": "+54 00000000%02d",
+	"BR": "+55 0000000%02d",
+	"EG": "+20 0000000%02d",
+	"ID": "+62 000000000%02d",
+	"IN": "+91 0000000%02d",
+	"MX": "+52 00000000%02d",
+	"NG": "+234 00000000%02d",
+	"PH": "+63 0000000%02d",
+	"PK": "+92 0000000%02d",
+	"TH": "+66 0000000%02d",
+	"VN": "+84 000000%02d",
+}
+
+// Countries with the caps of every country but the US and Canada, in a fixed
+// order, for texts spread over more countries than the global caps admit.
+var smsSendCapTestOtherCountries = []string{
+	"BR", "IN", "ID", "NG", "PK", "PH", "VN", "TH", "EG", "MX", "AR",
 }
 
 // count distinct numbers in country, each checked to be in it.
@@ -187,9 +206,9 @@ func TestSmsSendCapGlobalBindsAcrossCountries(t *testing.T) {
 		sender := endpoint.cappedSender(clock)
 		refusedBefore := testutil.ToFloat64(smsSendCapRefusalCounter.WithLabelValues(smsSendCapGlobal))
 
-		// a burst at one country, which its cap stops; then texts to several
-		// countries in turn, none past its own cap. The whole burst first, then
-		// what reached Pinpoint, then each answer.
+		// a burst at one country, which its cap stops; then rounds of a text to
+		// each of ten other countries, none past its own cap. The whole burst
+		// first, then what reached Pinpoint, then each answer.
 		type sentText struct {
 			country string
 			err     error
@@ -199,12 +218,12 @@ func TestSmsSendCapGlobalBindsAcrossCountries(t *testing.T) {
 		for _, number := range smsSendCapTestNumbers(t, "GB", AccountSmsSendCountryCap+refusedByCountry) {
 			sent = append(sent, sentText{country: "GB", err: sendSmsSendCapTestText(t, sender, clock, number)})
 		}
-		countries := []string{"US", "CA", "FR", "DE", "NL"}
+		countries := smsSendCapTestOtherCountries[:10]
 		numbers := map[string][]string{}
 		for _, country := range countries {
-			numbers[country] = smsSendCapTestNumbers(t, country, 5)
+			numbers[country] = smsSendCapTestNumbers(t, country, AccountSmsSendCountryCap)
 		}
-		for i := range 5 {
+		for i := range AccountSmsSendCountryCap {
 			for _, country := range countries {
 				sent = append(sent, sentText{country: country, err: sendSmsSendCapTestText(t, sender, clock, numbers[country][i])})
 			}
@@ -232,7 +251,7 @@ func TestSmsSendCapGlobalBindsAcrossCountries(t *testing.T) {
 				globalRefusals += 1
 			}
 		}
-		if want := AccountSmsSendCountryCap + 5*len(countries) - AccountSmsSendGlobalCap; globalRefusals != want {
+		if want := AccountSmsSendCountryCap + AccountSmsSendCountryCap*len(countries) - AccountSmsSendGlobalCap; globalRefusals != want {
 			t.Fatalf("the global cap refused %d texts, want %d", globalRefusals, want)
 		}
 		if refused := testutil.ToFloat64(smsSendCapRefusalCounter.WithLabelValues(smsSendCapGlobal)) - refusedBefore; refused != float64(globalRefusals) {
@@ -295,11 +314,11 @@ func TestSmsSendCapAdmitsAgainOnceTheWindowPasses(t *testing.T) {
 }
 
 // A country's daily cap binds on texts spread over hours with every hourly
-// window under its caps: a text every 10 minutes to new numbers in one country,
-// at most 6 in any hour where its hourly cap is 10, stops at its daily cap of
-// 30. Pinpoint is asked for no text past it, each refusal names the daily cap
-// and waits until the first text is 24 hours old, and texts to another country
-// still go.
+// window under its caps: a text every 25 minutes to new numbers in one
+// country, never more than two earlier ones in its trailing hour where its
+// hourly cap is 3, stops at its daily cap of 10. Pinpoint is asked for no text
+// past it, each refusal names the daily cap and waits until the first text is
+// 24 hours old, and texts to another country still go.
 func TestSmsSendDailyCapBindsACountryAcrossHours(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		endpoint := newAwsEndpoint(t, smsSendCapTestContentType, smsSendCapTestAnswer)
@@ -307,7 +326,7 @@ func TestSmsSendDailyCapBindsACountryAcrossHours(t *testing.T) {
 		sender := endpoint.cappedSender(clock)
 		refusedBefore := testutil.ToFloat64(smsSendCapRefusalCounter.WithLabelValues(smsSendCapCountryDaily))
 
-		const spacing = 10 * time.Minute
+		const spacing = 25 * time.Minute
 		if perHour := int(AccountSmsSendCapWindow / spacing); AccountSmsSendCountryCap <= perHour {
 			t.Fatalf("%d texts an hour reach the hourly country cap %d", perHour, AccountSmsSendCountryCap)
 		}
@@ -322,7 +341,7 @@ func TestSmsSendDailyCapBindsACountryAcrossHours(t *testing.T) {
 			sendErrs = append(sendErrs, sendSmsSendCapTestTextAt(t, sender, clock, at, number))
 		}
 		if calls := endpoint.requestCount.Load(); calls != AccountSmsSendCountryDailyCap {
-			t.Fatalf("Pinpoint was asked for %d of %d texts to one country over %s, at most 6 in any hour, want the daily cap %d: the daily cap must stop the rest before the call", calls, len(numbers), sentAt[len(sentAt)-1].Sub(sentAt[0]), AccountSmsSendCountryDailyCap)
+			t.Fatalf("Pinpoint was asked for %d of %d texts to one country over %s, under its hourly cap, want the daily cap %d: the daily cap must stop the rest before the call", calls, len(numbers), sentAt[len(sentAt)-1].Sub(sentAt[0]), AccountSmsSendCountryDailyCap)
 		}
 		for i, err := range sendErrs {
 			if i < AccountSmsSendCountryDailyCap {
@@ -359,11 +378,12 @@ func TestSmsSendDailyCapBindsACountryAcrossHours(t *testing.T) {
 
 // The global daily cap binds on texts spread over hours and countries with
 // every hourly window and every country's daily window under its cap: a round
-// of one text to each of six countries every 15 minutes, at most 24 texts in
-// any hour where the global hourly cap is 30 and at most 17 to a country in the
-// day, stops at the global daily cap of 100. Pinpoint is asked for no text past
-// it, and each refusal names the global daily cap and waits until the first
-// text is 24 hours old.
+// of one text to each of twelve countries every 30 minutes, at most 23 earlier
+// texts in the trailing hour where the global hourly cap is 30, one to a
+// country where its hourly cap is 3, and at most 9 to a country in the day,
+// stops at the global daily cap of 100. Pinpoint is asked for no text past it,
+// and each refusal names the global daily cap and waits until the first text
+// is 24 hours old.
 func TestSmsSendDailyGlobalCapBindsAcrossCountries(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		endpoint := newAwsEndpoint(t, smsSendCapTestContentType, smsSendCapTestAnswer)
@@ -371,9 +391,9 @@ func TestSmsSendDailyGlobalCapBindsAcrossCountries(t *testing.T) {
 		sender := endpoint.cappedSender(clock)
 		refusedBefore := testutil.ToFloat64(smsSendCapRefusalCounter.WithLabelValues(smsSendCapGlobalDaily))
 
-		countries := []string{"US", "CA", "GB", "FR", "DE", "NL"}
-		const rounds = 20
-		const roundSpacing = 15 * time.Minute
+		countries := append([]string{"US", "CA"}, smsSendCapTestOtherCountries[:10]...)
+		const rounds = 10
+		const roundSpacing = 30 * time.Minute
 		numbers := map[string][]string{}
 		for _, country := range countries {
 			numbers[country] = smsSendCapTestNumbers(t, country, rounds)
@@ -392,7 +412,7 @@ func TestSmsSendDailyGlobalCapBindsAcrossCountries(t *testing.T) {
 			}
 		}
 		if calls := endpoint.requestCount.Load(); calls != AccountSmsSendGlobalDailyCap {
-			t.Fatalf("Pinpoint was asked for %d of %d texts across %d countries over %s, at most 24 in any hour, want the global daily cap %d: the global daily cap must stop the rest before the call", calls, len(sent), len(countries), sent[len(sent)-1].at.Sub(sent[0].at), AccountSmsSendGlobalDailyCap)
+			t.Fatalf("Pinpoint was asked for %d of %d texts across %d countries over %s, under every hourly cap, want the global daily cap %d: the global daily cap must stop the rest before the call", calls, len(sent), len(countries), sent[len(sent)-1].at.Sub(sent[0].at), AccountSmsSendGlobalDailyCap)
 		}
 		for i, text := range sent {
 			if i < AccountSmsSendGlobalDailyCap {
@@ -482,43 +502,43 @@ func TestSmsSendCapRefusedTextsSpendNoWindow(t *testing.T) {
 			return smsSendCapTestStart.Add(time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute)
 		}
 
-		// FR's hourly cap admits 10 and refuses 20, which leave the global
-		// hourly cap its room, so 20 more to DE and NL fill it
+		// FR's hourly cap admits 3 and refuses 20, which leave the global hourly
+		// cap its room, so 27 more to the US and Canada fill it
 		step("FR under its hourly cap", at(0, 0), "FR", AccountSmsSendCountryCap, "")
 		step("FR past its hourly cap", at(0, 1), "FR", 20, smsSendCapCountry)
-		step("DE after FR's refused texts", at(0, 2), "DE", AccountSmsSendCountryCap, "")
-		step("NL after FR's refused texts", at(0, 3), "NL", AccountSmsSendCountryCap, "")
+		step("US after FR's refused texts", at(0, 2), "US", accountSmsSendCountryCap("US"), "")
+		step("CA after FR's refused texts", at(0, 3), "CA", AccountSmsSendGlobalCap-AccountSmsSendCountryCap-accountSmsSendCountryCap("US"), "")
 		step("GB past the global hourly cap", at(0, 4), "GB", 1, smsSendCapGlobal)
 
 		// the 20 texts FR's hourly cap refused left its daily cap the room for
-		// two more blocks of 10, which fill it
+		// three more blocks, which fill it
 		step("FR in a second block", at(1, 30), "FR", AccountSmsSendCountryCap, "")
-		step("FR in a third block", at(3, 0), "FR", AccountSmsSendCountryCap, "")
+		step("FR in a third block", at(3, 0), "FR", 1, "")
+		step("FR in a fourth block", at(4, 30), "FR", AccountSmsSendCountryCap, "")
 		// both of FR's caps are full, and the daily one waits longer
-		step("FR past both its caps", at(3, 1), "FR", 1, smsSendCapCountryDaily)
+		step("FR past both its caps", at(4, 31), "FR", 1, smsSendCapCountryDaily)
 
-		// 40 texts FR's daily cap refused leave the global hourly cap its
-		// room, so 30 to five other countries fill it
-		step("FR past its daily cap", at(4, 30), "FR", 40, smsSendCapCountryDaily)
-		for i, country := range []string{"US", "CA", "GB", "DE", "NL"} {
-			step(country+" after FR's daily refusals", at(4, 31+i), country, 6, "")
-		}
-		step("GB past the global hourly cap again", at(4, 40), "GB", 1, smsSendCapGlobal)
+		// 40 texts FR's daily cap refused leave the global hourly cap its room,
+		// so 30 to the US and Canada fill it
+		step("FR past its daily cap", at(5, 40), "FR", 40, smsSendCapCountryDaily)
+		step("US after FR's daily refusals", at(5, 41), "US", accountSmsSendCountryCap("US"), "")
+		step("CA after FR's daily refusals", at(5, 42), "CA", AccountSmsSendGlobalCap-accountSmsSendCountryCap("US"), "")
+		step("GB past the global hourly cap again", at(5, 50), "GB", 1, smsSendCapGlobal)
 
-		// no refused text spent the global daily cap, so with 80 texts sent,
-		// exactly 20 more fill it
-		for i, country := range []string{"US", "CA", "GB", "DE", "NL"} {
-			step(country+" up to the global daily cap", at(6, i), country, 4, "")
-		}
-		step("US past the global daily cap", at(6, 10), "US", 1, smsSendCapGlobalDaily)
+		// no refused text spent the global daily cap, so with 67 texts sent,
+		// exactly 33 more fill it
+		step("US up to its daily cap", at(7, 0), "US", accountSmsSendCountryCap("US"), "")
+		step("CA up to the global hourly cap", at(7, 10), "CA", AccountSmsSendGlobalCap-accountSmsSendCountryCap("US"), "")
+		step("GB up to the global daily cap", at(8, 30), "GB", AccountSmsSendCountryCap, "")
+		step("DE past the global daily cap", at(8, 40), "DE", 1, smsSendCapGlobalDaily)
 
 		// 30 texts the global daily cap refused leave the hourly caps their
 		// room: once the first block's texts are 24 hours old, 20 to the US
-		// fill its hourly cap and 10 to FR the global hourly cap, and the
+		// fill its hourly cap and 10 to Canada the global hourly cap, and the
 		// global daily cap fills again
-		step("US past the global daily cap a day later", at(23, 50), "US", 30, smsSendCapGlobalDaily)
+		step("DE past the global daily cap a day later", at(23, 50), "DE", 30, smsSendCapGlobalDaily)
 		step("US after the first block left the daily window", at(24, 35), "US", accountSmsSendCountryCap("US"), "")
-		step("FR after the first block left the daily window", at(24, 36), "FR", AccountSmsSendCountryCap, "")
+		step("CA after the first block left the daily window", at(24, 36), "CA", AccountSmsSendGlobalCap-accountSmsSendCountryCap("US"), "")
 		// both global caps are full: the hourly one waits until its first text,
 		// sent at 24:35, is an hour old, 58 minutes; the daily one until its
 		// first, FR's second block at 1:30, is 24 hours old, 53 minutes
@@ -538,9 +558,9 @@ func TestSmsSendDailyCapWindowSlides(t *testing.T) {
 		clock := &smsSendCapTestClock{now: smsSendCapTestStart}
 		sender := endpoint.cappedSender(clock)
 
-		// a text every 10 minutes, at most 6 in any hour, until NL's daily cap
+		// a text every 25 minutes, under NL's hourly cap, until its daily cap
 		// is spent
-		const spacing = 10 * time.Minute
+		const spacing = 25 * time.Minute
 		numbers := smsSendCapTestNumbers(t, "NL", AccountSmsSendCountryDailyCap+3)
 		sentAt := []time.Time{}
 		for i := range AccountSmsSendCountryDailyCap {
@@ -574,23 +594,23 @@ func TestSmsSendDailyCapWindowSlides(t *testing.T) {
 			return sentAt[i].Add(AccountSmsSendDailyCapWindow)
 		}
 
-		// the next text, 10 minutes after the last, waits for the first to be
+		// the next text, a spacing after the last, waits for the first to be
 		// 24 hours old
 		next := sentAt[len(sentAt)-1].Add(spacing)
-		refusedAt("10 minutes after the last text", next, numbers[30], leaves(0).Sub(next))
+		refusedAt("a spacing after the last text", next, numbers[AccountSmsSendCountryDailyCap], leaves(0).Sub(next))
 		midnight := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
 		if !next.Before(midnight) || !midnight.Before(leaves(0)) {
 			t.Fatalf("midnight UTC %s is not between the last text and the first one's 24 hours", midnight)
 		}
-		refusedAt("at midnight UTC", midnight, numbers[30], leaves(0).Sub(midnight))
-		refusedAt("a millisecond before the first text is 24 hours old", leaves(0).Add(-time.Millisecond), numbers[30], time.Millisecond)
+		refusedAt("at midnight UTC", midnight, numbers[AccountSmsSendCountryDailyCap], leaves(0).Sub(midnight))
+		refusedAt("a millisecond before the first text is 24 hours old", leaves(0).Add(-time.Millisecond), numbers[AccountSmsSendCountryDailyCap], time.Millisecond)
 
 		// one text has room once the first has left, and the next only once
 		// the second has
-		sentAtTime("once the first text is 24 hours old", leaves(0), numbers[30])
-		refusedAt("the next text at the same moment", leaves(0), numbers[31], leaves(1).Sub(leaves(0)))
-		sentAtTime("once the second text is 24 hours old", leaves(1), numbers[31])
-		refusedAt("the next text at that moment", leaves(1), numbers[32], leaves(2).Sub(leaves(1)))
+		sentAtTime("once the first text is 24 hours old", leaves(0), numbers[AccountSmsSendCountryDailyCap])
+		refusedAt("the next text at the same moment", leaves(0), numbers[AccountSmsSendCountryDailyCap+1], leaves(1).Sub(leaves(0)))
+		sentAtTime("once the second text is 24 hours old", leaves(1), numbers[AccountSmsSendCountryDailyCap+1])
+		refusedAt("the next text at that moment", leaves(1), numbers[AccountSmsSendCountryDailyCap+2], leaves(2).Sub(leaves(1)))
 	})
 }
 
@@ -627,6 +647,10 @@ func TestSmsSendCapRefusalStopsTheTextBeforePinpoint(t *testing.T) {
 		sender := endpoint.sender(5 * time.Second)
 		sender.smsCaps = &refuseEverySms{capKind: capKind}
 		refusedBefore := testutil.ToFloat64(smsSendCapRefusalCounter.WithLabelValues(capKind))
+		countryRefusedBefore := map[string]float64{}
+		for _, countryCapKind := range []string{smsSendCapCountry, smsSendCapCountryDaily} {
+			countryRefusedBefore[countryCapKind] = testutil.ToFloat64(smsSendCountryCapRefusalCounter.WithLabelValues(countryCapKind, "US"))
+		}
 		sentBefore := testutil.ToFloat64(accountMessageSendCounter.WithLabelValues(accountMessageChannelSms, "sent"))
 
 		for _, template := range []Template{
@@ -647,6 +671,16 @@ func TestSmsSendCapRefusalStopsTheTextBeforePinpoint(t *testing.T) {
 		}
 		if refused := testutil.ToFloat64(smsSendCapRefusalCounter.WithLabelValues(capKind)) - refusedBefore; refused != 3 {
 			t.Fatalf("counted %v %s cap refusals, want 3", refused, capKind)
+		}
+		// a country cap's refusals are also counted by the country
+		for countryCapKind, before := range countryRefusedBefore {
+			want := 0.0
+			if countryCapKind == capKind {
+				want = 3
+			}
+			if refused := testutil.ToFloat64(smsSendCountryCapRefusalCounter.WithLabelValues(countryCapKind, "US")) - before; refused != want {
+				t.Fatalf("%s refusals: counted %v %s refusals for the US, want %v", capKind, refused, countryCapKind, want)
+			}
 		}
 		if sent := testutil.ToFloat64(accountMessageSendCounter.WithLabelValues(accountMessageChannelSms, "sent")) - sentBefore; sent != 0 {
 			t.Fatalf("counted %v refused texts as sent", sent)
@@ -731,11 +765,11 @@ func TestAccountSmsSendCapsLeaveRoomForNormalSends(t *testing.T) {
 	}
 }
 
-// The caps the owner set (2026-11-25 hourly, 2026-11-26 daily): 30 texts an
-// hour and 100 a day across every service; 10 an hour and 30 a day to one
-// country, the US and Canada 20 and 60, and numbers in no one country 10 and
-// 30. Each daily cap is at least its hourly cap and under 24 of them, so it
-// binds on volume the hourly cap admits.
+// The caps the owner set (2026-11-25 hourly, 2026-11-26 daily, 2026-12-05 a
+// country's): 30 texts an hour and 100 a day across every service; 3 an hour
+// and 10 a day to one country, the US and Canada 20 and 60, and numbers in no
+// one country 3 and 10. Each daily cap is at least its hourly cap and under 24
+// of them, so it binds on volume the hourly cap admits.
 func TestAccountSmsSendDailyCapsAreTheOwnersValues(t *testing.T) {
 	if AccountSmsSendDailyCapWindow != 24*time.Hour {
 		t.Fatalf("the daily caps count texts over %s, want 24 hours", AccountSmsSendDailyCapWindow)
@@ -749,9 +783,10 @@ func TestAccountSmsSendDailyCapsAreTheOwnersValues(t *testing.T) {
 	}{
 		{"US", 20, 60},
 		{"CA", 20, 60},
-		{"FR", 10, 30},
-		{"GB", 10, 30},
-		{smsUnknownCountry, 10, 30},
+		{"FR", 3, 10},
+		{"GB", 3, 10},
+		{"BR", 3, 10},
+		{smsUnknownCountry, 3, 10},
 	} {
 		hourly, daily := accountSmsSendCountryCap(c.country), accountSmsSendCountryDailyCap(c.country)
 		if hourly != c.hourly || daily != c.daily {
@@ -777,12 +812,38 @@ func TestAccountSmsSendDailyCapsAreTheOwnersValues(t *testing.T) {
 // as a failed send: after sign-up and login (send_error), on
 // /auth/verify-send and /auth/password-reset (error), and as the 429 with
 // Retry-After an older client is answered. A daily cap's refusal maps the same
-// way, with a wait that can be most of a day. No database or Redis.
+// way, with a wait that can be most of a day. A destination country's caps
+// answer with a code and message of their own, which ask the client to try
+// again later or use an email address. No database or Redis.
 func TestAuthCodeSendsReportAnSmsSendCapRefusalAsARateLimit(t *testing.T) {
 	for _, c := range []struct {
 		refusal               *smsSendCapRefusal
+		wantCode              string
+		wantMessage           string
 		wantRetryAfterSeconds int
 	}{
+		{
+			refusal: &smsSendCapRefusal{
+				capKind:    smsSendCapGlobal,
+				capLimit:   AccountSmsSendGlobalCap,
+				country:    "FR",
+				retryAfter: 12*time.Minute + 500*time.Millisecond,
+			},
+			wantCode:              model.AuthVerifySendErrorCodeRateLimited,
+			wantMessage:           smsSendCapRefusedMessage,
+			wantRetryAfterSeconds: 12*60 + 1,
+		},
+		{
+			refusal: &smsSendCapRefusal{
+				capKind:    smsSendCapGlobalDaily,
+				capLimit:   AccountSmsSendGlobalDailyCap,
+				country:    "FR",
+				retryAfter: 7*time.Hour + 500*time.Millisecond,
+			},
+			wantCode:              model.AuthVerifySendErrorCodeRateLimited,
+			wantMessage:           smsSendCapRefusedMessage,
+			wantRetryAfterSeconds: 7*60*60 + 1,
+		},
 		{
 			refusal: &smsSendCapRefusal{
 				capKind:    smsSendCapCountry,
@@ -790,6 +851,8 @@ func TestAuthCodeSendsReportAnSmsSendCapRefusalAsARateLimit(t *testing.T) {
 				country:    "FR",
 				retryAfter: 41*time.Minute + 500*time.Millisecond,
 			},
+			wantCode:              model.AuthVerifySendErrorCodeSmsCountryRateLimited,
+			wantMessage:           smsSendCountryCapRefusedMessage,
 			wantRetryAfterSeconds: 41*60 + 1,
 		},
 		{
@@ -799,22 +862,26 @@ func TestAuthCodeSendsReportAnSmsSendCapRefusalAsARateLimit(t *testing.T) {
 				country:    "FR",
 				retryAfter: 19*time.Hour + 500*time.Millisecond,
 			},
+			wantCode:              model.AuthVerifySendErrorCodeSmsCountryRateLimited,
+			wantMessage:           smsSendCountryCapRefusedMessage,
 			wantRetryAfterSeconds: 19*60*60 + 1,
 		},
 	} {
 		refusal := c.refusal
+		wantCode := c.wantCode
+		wantMessage := c.wantMessage
 		wantRetryAfterSeconds := c.wantRetryAfterSeconds
 		requireCapError := func(t *testing.T, path string, sendError *AuthVerifySendError) {
 			path = refusal.capKind + " cap, " + path
-			if sendError == nil || sendError.Code != model.AuthVerifySendErrorCodeRateLimited {
-				t.Fatalf("%s: error = %+v, want %q", path, sendError, model.AuthVerifySendErrorCodeRateLimited)
+			if sendError == nil || sendError.Code != wantCode {
+				t.Fatalf("%s: error = %+v, want %q", path, sendError, wantCode)
 			}
-			if sendError.Message != smsSendCapRefusedMessage || sendError.RetryAfterSeconds != wantRetryAfterSeconds {
-				t.Fatalf("%s: error = %+v, want the caps' message and a wait of %d s", path, sendError, wantRetryAfterSeconds)
+			if sendError.Message != wantMessage || sendError.RetryAfterSeconds != wantRetryAfterSeconds {
+				t.Fatalf("%s: error = %+v, want the message %q and a wait of %d s", path, sendError, wantMessage, wantRetryAfterSeconds)
 			}
 			legacyErr := legacyAuthVerifySendError(sendError)
 			var rateLimit interface{ RetryAfterSeconds() int }
-			if legacyErr.Error() != "429 "+smsSendCapRefusedMessage || !errors.As(legacyErr, &rateLimit) || rateLimit.RetryAfterSeconds() != wantRetryAfterSeconds {
+			if legacyErr.Error() != "429 "+wantMessage || !errors.As(legacyErr, &rateLimit) || rateLimit.RetryAfterSeconds() != wantRetryAfterSeconds {
 				t.Fatalf("%s: older clients are answered %v, want the 429 with Retry-After %d", path, legacyErr, wantRetryAfterSeconds)
 			}
 		}
