@@ -599,8 +599,8 @@ type refuseEverySms struct {
 	capKind string
 }
 
-func (self *refuseEverySms) admitSms(ctx context.Context, phoneNumber string) error {
-	return &smsSendCapRefusal{
+func (self *refuseEverySms) admitSms(ctx context.Context, phoneNumber string) (smsSendCapSlot, error) {
+	return nil, &smsSendCapRefusal{
 		capKind:    self.capKind,
 		capLimit:   1,
 		country:    smsDestinationCountry(phoneNumber),

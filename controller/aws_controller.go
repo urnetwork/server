@@ -431,9 +431,10 @@ var accountMessageSendFailures = newBoundedReport(accountMessageSendReportInterv
 // http client both stop there, so a hung endpoint fails the send instead of
 // holding the caller. Each call is counted (urnetwork_account_message_sends_total)
 // and failures are reported at most once per interval; a call that ran out of
-// time returns an error that is `context.DeadlineExceeded`. A text passes the
-// send caps (aws_sms_send_cap.go) before its call, and one they refuse is not
-// sent.
+// time returns an error that is `context.DeadlineExceeded`. A text to a
+// blocked country (aws_sms_blocked_country.go) is refused unsent; any other
+// passes the send caps (aws_sms_send_cap.go) before its call, and one they
+// refuse is not sent.
 // The zero value is the production sender. Safe for concurrent use.
 type AWSMessageSender struct {
 	// zero uses email.yml's send timeout
@@ -853,8 +854,11 @@ func (self *AWSMessageSender) sendEmail(emailAddress string, templateName string
 }
 
 // One Pinpoint SMS SendTextMessage call, bounded by the send timeout, for a text
-// the send caps admit (aws_sms_send_cap.go). A text they refuse is not sent:
-// the refusal, a rate limit, is returned without contacting AWS.
+// to a country that is not blocked (aws_sms_blocked_country.go) that the send
+// caps admit (aws_sms_send_cap.go). A text to a blocked country is refused
+// first, spending no cap; a text the caps refuse, a rate limit, is not sent.
+// Neither contacts AWS. A text that reaches AWS keeps its cap slot whatever
+// the answer, except a refusal as blocked, which gives the slot back.
 // https://docs.aws.amazon.com/sdk-for-go/api/service/pinpointsmsvoicev2/
 // https://docs.aws.amazon.com/pinpoint/latest/apireference_smsvoicev2/API_SendTextMessage.html
 func (self *AWSMessageSender) sendSms(phoneNumber string, templateName string, bodyText string) error {
@@ -864,9 +868,16 @@ func (self *AWSMessageSender) sendSms(phoneNumber string, templateName string, b
 	sendCtx, sendCancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer sendCancel()
 
+	// before the caps, so texts to blocked countries never fill them
+	country := smsDestinationCountry(phoneNumber)
+	if accountSmsBlockedCountries[country] {
+		return refuseListedBlockedCountrySms(templateName, country)
+	}
+
 	// the caps count the text before AWS is asked to send it, so a burst of
 	// texts stops at the caps whatever numbers it goes to
-	if err := self.admitSms(sendCtx, phoneNumber, templateName); err != nil {
+	slot, err := self.admitSms(sendCtx, phoneNumber, templateName)
+	if err != nil {
 		return err
 	}
 
@@ -889,5 +900,10 @@ func (self *AWSMessageSender) sendSms(phoneNumber string, templateName string, b
 
 	// the call and every SDK retry inside it stop at the send timeout
 	_, err = smsService.SendTextMessageWithContext(sendCtx, input)
-	return accountMessageSendResult(sendCtx, accountMessageChannelSms, sendTimeout, err)
+	err = accountMessageSendResult(sendCtx, accountMessageChannelSms, sendTimeout, err)
+	if reason := awsSmsBlockedCountryReason(err); reason != "" {
+		// a country AWS blocks that the list does not name
+		return self.refuseAwsBlockedCountrySms(slot, templateName, country, reason, err)
+	}
+	return err
 }

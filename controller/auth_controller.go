@@ -268,9 +268,10 @@ func authVerifySend(
 	)
 	if err != nil {
 		// a text the send caps refused (aws_sms_send_cap.go) is a rate limit
-		// with its wait, as the code budgets answer
-		if capError := smsSendCapVerifySendError(err); capError != nil {
-			result.Error = capError
+		// with its wait, as the code budgets answer; a text to a blocked
+		// country (aws_sms_blocked_country.go) asks for another sign-in method
+		if refusalError := smsSendRefusalVerifySendError(err); refusalError != nil {
+			result.Error = refusalError
 			return result, nil
 		}
 		// the sender counts the failure and reports it at most once per
@@ -420,9 +421,10 @@ func authPasswordReset(
 	)
 	if err != nil {
 		// a text the send caps refused (aws_sms_send_cap.go) is a rate limit
-		// with its wait, as the code budgets answer
-		if capError := smsSendCapVerifySendError(err); capError != nil {
-			result.Error = capError
+		// with its wait, as the code budgets answer; a text to a blocked
+		// country (aws_sms_blocked_country.go) asks for another sign-in method
+		if refusalError := smsSendRefusalVerifySendError(err); refusalError != nil {
+			result.Error = refusalError
 			return result, nil
 		}
 		// the sender counts the failure and reports it at most once per
