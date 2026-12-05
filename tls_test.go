@@ -2,8 +2,10 @@ package server
 
 import (
 	"bytes"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,5 +272,84 @@ func TestTransportTlsSelfSignIsValidWhenItIsCreated(t *testing.T) {
 	// the whole configured window remains, less the time it took to create
 	if certificate.NotAfter.Before(now.Add(179 * 24 * time.Hour)) {
 		t.Fatalf("self-signed certificate expires at %s, less than the configured window from %s", certificate.NotAfter, now)
+	}
+}
+
+// Runs one handshake over a pipe between a server serving serverConfig and a
+// client with clientConfig, as the proxy service serves its listeners: a base
+// config whose GetConfigForClient gives the transport's config. The client's
+// view, or its error.
+func exchangeTestTransportTls(serverConfig *tls.Config, clientConfig *tls.Config) (tls.ConnectionState, error) {
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	deadline := time.Now().Add(10 * time.Second)
+	serverConn.SetDeadline(deadline)
+	clientConn.SetDeadline(deadline)
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		tlsServerConn := tls.Server(serverConn, serverConfig)
+		if err := tlsServerConn.Handshake(); err != nil {
+			// let the client read the alert's end
+			serverConn.Close()
+		}
+	}()
+	defer func() {
+		<-serverDone
+	}()
+	tlsClientConn := tls.Client(clientConn, clientConfig)
+	if err := tlsClientConn.Handshake(); err != nil {
+		clientConn.Close()
+		return tls.ConnectionState{}, err
+	}
+	return tlsClientConn.ConnectionState(), nil
+}
+
+// With the default settings, every config the transport gives, a host's
+// certificate from the vault or a self-signed one, refuses a client of TLS 1.2
+// at most with a protocol_version alert and takes a TLS 1.3 client: what the
+// proxy service's https proxy and proxy api serve. Before the change the TLS
+// 1.2 client got through.
+func TestTransportTlsTakesTls13OnlyByDefault(t *testing.T) {
+	vaultRoot := t.TempDir()
+	t.Setenv("WARP_ENV", "local")
+	t.Setenv("WARP_VAULT_HOME", vaultRoot)
+	hostName := "proxy.example"
+	writeTestTlsPairLocation(
+		t,
+		filepath.Join(vaultRoot, "all", "tls", "1.0.0", hostName),
+		hostName,
+		newTestTlsPair(t, hostName),
+		true,
+		true,
+	)
+	settings := DefaultTransportTlsSettings()
+	settings.EnableSelfSign = true
+	transportTls := NewTransportTls(map[string]bool{hostName: true}, settings)
+	serverConfig := &tls.Config{GetConfigForClient: transportTls.GetTlsConfigForClient}
+
+	// the vault's pair, and a self-signed one for a host not listed
+	for _, serverName := range []string{hostName, "self-signed.example"} {
+		for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+			state, err := exchangeTestTransportTls(serverConfig, &tls.Config{
+				ServerName:         serverName,
+				InsecureSkipVerify: true,
+				MaxVersion:         version,
+			})
+			if version == tls.VersionTLS13 {
+				if err != nil {
+					t.Errorf("%s: a TLS 1.3 client was refused: %v", serverName, err)
+				} else if state.Version != tls.VersionTLS13 {
+					t.Errorf("%s: a TLS 1.3 client negotiated %#x", serverName, state.Version)
+				}
+				continue
+			}
+			if err == nil {
+				t.Errorf("%s: a TLS 1.2 client negotiated %#x", serverName, state.Version)
+			} else if !strings.Contains(err.Error(), "protocol version not supported") {
+				t.Errorf("%s: a TLS 1.2 client was refused with %v, want a protocol_version alert", serverName, err)
+			}
+		}
 	}
 }
