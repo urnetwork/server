@@ -217,13 +217,15 @@ func TestWgServerAddsEachPeerWithItsSecret(t *testing.T) {
 		// once by the delivery, once by the full sync
 		connect.AssertEqual(t, testutil.ToFloat64(wgUnusableSecretsCounter)-unusableBefore, float64(2))
 
-		if !strings.Contains(captured, "[wg]") || !strings.Contains(captured, current.ClientPublicKey) {
+		if !strings.Contains(captured, "[wg]") {
 			t.Fatal("the capture saw none of the host's log lines")
 		}
+		// no secret, and (no logs, full stop: owner 2026-12-01) no peer's key or address
 		for name, hidden := range map[string]string{
 			"a secret":           current.PresharedKey.Reveal(),
 			"a malformed secret": malformedPeer.PresharedKey.Reveal(),
 			"an ended secret":    ended.PresharedKey.Reveal(),
+			"a peer's key":       current.ClientPublicKey,
 		} {
 			if strings.Contains(captured, hidden) {
 				t.Errorf("a log line holds %s", name)
