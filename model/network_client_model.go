@@ -809,7 +809,14 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				return
 			}
 			if authClient.ProxyConfig != nil {
-				proxyLimit := proxyClientLimitFor(isPro, proxyLimitOverride, proxyLimitOverridden)
+				// a Pro network that holds Pro (Founder) keeps the cap of the
+				// cutoff (network_founder_model.go), read in this tx: one key
+				// lookup, and for a trial at the cutoff whether it converted
+				founderProxyLimit := 0
+				if isPro && !proxyLimitOverridden {
+					founderProxyLimit = networkFounderProxyLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, isPro)
+				}
+				proxyLimit := proxyClientLimitFor(isPro, founderProxyLimit, proxyLimitOverride, proxyLimitOverridden)
 				if 0 < proxyLimit {
 					activeProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit))
 					if proxyClientLimitReached(proxyLimit, activeProxyCount) {

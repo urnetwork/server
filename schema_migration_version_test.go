@@ -43,6 +43,8 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "where a sign-up came from", sql: networkAcquisitionSchemaSql, version: NetworkAcquisitionMigrationVersion},
 		{name: "wireguard peers with a shared secret", sql: proxyClientWgPeerSchemaSql, version: ProxyClientWgPeerMigrationVersion},
 		{name: "the email answer a feedback carries", sql: accountFeedbackEmailReasonSchemaSql, version: AccountFeedbackEmailReasonSchemaVersion},
+		{name: "Pro (Founder) table", sql: networkFounderSchemaSql, version: NetworkFounderSchemaMigrationVersion},
+		{name: "Pro (Founder) cutoff", sql: NetworkFounderCutoffSql, version: NetworkFounderCutoffMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

@@ -256,12 +256,26 @@ type SubscriptionBalanceResult struct {
 	// opening its payment_url when it has one, and Update payment method its
 	// update_payment_url. Omitted otherwise, and from an older server.
 	PaymentPastDue *PaymentPastDue `json:"payment_past_due,omitempty"`
+
+	// ----- the plan's name (model/network_founder_model.go) -----
+	// PlanLabel names the network's plan now: "Free", "Pro", or "Pro
+	// (Founder)" for a Pro network that keeps the limits of the Founder
+	// cutoff (owner, 2026-11-24). Empty from an older server.
+	PlanLabel string `json:"plan_label"`
+	// Founder is set while the network holds Pro (Founder); a client that
+	// names the plan in its own language reads it rather than the label.
+	Founder bool `json:"founder,omitempty"`
 }
 
 type Subscription struct {
 	SubscriptionId server.Id `json:"subscription_id"`
 	Store          string    `json:"store"`
 	Plan           string    `json:"plan"`
+	// the plan's name: "Pro", or "Pro (Founder)" (model.PlanLabel). Empty
+	// from an older server, which a client reads as "Pro".
+	PlanLabel string `json:"plan_label,omitempty"`
+	// the network holds Pro (Founder)
+	Founder bool `json:"founder,omitempty"`
 }
 
 func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceResult, error) {
@@ -279,6 +293,8 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 	// paid balance": a data code is paid but data-only, so that test would report
 	// a data-code buyer as Pro.
 	isPro := model.IsProNetwork(session.Ctx, session.ByJwt.NetworkId)
+	// Pro (Founder) is read only for a Pro network: one key lookup
+	founder := model.IsNetworkFounder(session.Ctx, session.ByJwt.NetworkId, isPro)
 
 	// every store with a window covering now, in market order
 	markets := model.GetActiveSubscriptionRenewalMarkets(
@@ -291,7 +307,9 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 
 	if isPro {
 		currentSubscription = &Subscription{
-			Plan: model.SubscriptionTypeSupporter,
+			Plan:      model.SubscriptionTypeSupporter,
+			PlanLabel: model.PlanLabel(true, founder),
+			Founder:   founder,
 		}
 
 		if store, ok := currentSubscriptionStore(markets); ok {
@@ -305,12 +323,16 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 	subscriptions := []*Subscription{}
 	for _, market := range markets {
 		subscriptions = append(subscriptions, &Subscription{
-			Store: market,
-			Plan:  model.SubscriptionTypeSupporter,
+			Store:     market,
+			Plan:      model.SubscriptionTypeSupporter,
+			PlanLabel: model.PlanLabel(true, founder),
+			Founder:   founder,
 		})
 	}
 
 	return &SubscriptionBalanceResult{
+		PlanLabel:              model.PlanLabel(isPro, founder),
+		Founder:                founder,
 		BalanceByteCount:       transferBalanceSummary.BalanceByteCount,
 		StartBalanceByteCount:  transferBalanceSummary.StartBalanceByteCount,
 		OpenTransferByteCount:  transferBalanceSummary.OpenTransferByteCount,
@@ -2316,6 +2338,7 @@ func PlaySubscriptionRenewalPost(
 			userAuth:  userAuth,
 			template: &SubscriptionEndedTemplate{
 				DataOnly: ok && !sku.Supporter,
+				Founder:  !(ok && !sku.Supporter) && model.HasNetworkFounderInTx(clientSession.Ctx, tx, networkId),
 			},
 		})
 	}

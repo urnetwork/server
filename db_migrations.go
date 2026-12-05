@@ -12033,6 +12033,18 @@ var migrations = []any{
 	// key to proxy_client scans nothing, and the running release never reads
 	// it. Apply before deploying the proxy hosts and the api that use it.
 	proxyClientWgPeerMigration,
+
+	// Pro (Founder) (network_founder_schema.go, model/network_founder_model.go;
+	// owner, 2026-11-24): the table, created only when absent, which no
+	// running release reads or writes; then the cutoff, which fills it once
+	// with the networks paying for Pro and those in a free trial at
+	// NetworkFounderCutoffTime, 2026-12-06 00:00 UTC (owner, 2026-12-03). The
+	// fill reads the renewals as of that time whenever it runs, and its guard
+	// fails the migration before that time on a database with Pro customers,
+	// so apply it after the cutoff, then deploy the api and taskworker that
+	// read the table. It reads only the supporter renewals open at the cutoff.
+	newSqlMigration(networkFounderSchemaSql),
+	newSqlMigration(NetworkFounderCutoffSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

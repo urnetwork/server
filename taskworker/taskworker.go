@@ -156,6 +156,8 @@ func initTaskSchedule(ctx context.Context) {
 		// renewal, swept hourly), referral every referral period
 		controller.ScheduleRefreshFreeTransferBalances(clientSession, tx)
 		controller.ScheduleRefreshProCycleTransferBalances(clientSession, tx)
+		// records each Pro (Founder) row's conversion, lapse and loss (hourly)
+		controller.ScheduleSweepNetworkFounders(clientSession, tx)
 		controller.ScheduleRefreshReferralTransferBalances(clientSession, tx)
 		controller.ScheduleRebuildPointsLeaderboard(clientSession, tx)
 		// the SN Top board: one snapshot per tempo (LEADERTOP.md §8)
@@ -553,6 +555,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.RefreshProCycleTransferBalances,
 			controller.RefreshProCycleTransferBalancesPost,
+		),
+		task.NewTaskTargetWithPost(
+			controller.SweepNetworkFounders,
+			controller.SweepNetworkFoundersPost,
 		),
 		task.NewTaskTargetWithPost(
 			controller.RefreshReferralTransferBalances,

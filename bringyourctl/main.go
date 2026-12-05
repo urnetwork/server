@@ -80,6 +80,7 @@ Usage:
     bringyourctl network remove --network_id=<network_id> --user_id=<user_id>
     bringyourctl network cleanup-deleted [--network_ids=<network_ids>] [--ids_file=<path>] [--page=<count>] [--count_chunk=<count>] [--count_statement_timeout=<duration>] [--client_batch=<count>] [--row_batch=<count>] [--network_pause=<duration>] [--start_after=<network_id>] [--max_networks=<count>] [--run_tag=<tag>] [(--commit --expect=<digest>)]
     bringyourctl network client-limit --network_id=<network_id> [--set=<limit> | --clear]
+    bringyourctl network founder --network_id=<network_id>
     bringyourctl network embed --network_id=<network_id> [--enable [--client-limit=<limit>] | --disable]
     bringyourctl network drift-test --network_id=<network_id> [--origins=<origins> | --clear] [--enable | --disable]
     bringyourctl lag drift-test --drift_test_id=<drift_test_id> [--revoke]
@@ -511,6 +512,8 @@ func main() {
 			os.Exit(networkCleanupDeletedCommand(opts))
 		} else if clientLimit, _ := opts.Bool("client-limit"); clientLimit {
 			networkClientLimit(opts)
+		} else if founder, _ := opts.Bool("founder"); founder {
+			networkFounder(opts)
 		} else if embed, _ := opts.Bool("embed"); embed {
 			networkEmbed(opts)
 		} else if driftTest, _ := opts.Bool("drift-test"); driftTest {
@@ -1716,6 +1719,24 @@ func networkClientLimit(opts docopt.Opts) {
 	} else {
 		fmt.Printf("network %s top-level client limit %d (default; concurrent connections follow the tier)\n", networkId, limit.Limit)
 	}
+}
+
+// networkFounder shows a network's Pro (Founder) plan
+// (model/network_founder_model.go): the plan it holds now, and its row from
+// the cutoff with its trial, lapse and loss. Read only.
+func networkFounder(opts docopt.Opts) {
+	ctx := context.Background()
+
+	networkIdStr, _ := opts.String("--network_id")
+	networkId, err := server.ParseId(networkIdStr)
+	if err != nil {
+		panic(err)
+	}
+
+	isPro := model.IsProNetworkFresh(ctx, networkId)
+	status := model.GetNetworkFounderStatus(ctx, networkId, isPro)
+	row := model.GetNetworkFounder(ctx, networkId)
+	fmt.Printf("network %s\n%s\n", networkId, model.FormatNetworkFounder(row, status, isPro, model.DefaultNetworkFounderSettings()))
 }
 
 // networkEmbed enables, disables or shows Embed for a network

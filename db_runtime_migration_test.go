@@ -24,15 +24,18 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration, 1023, is the table of the hosted proxies'
-// WireGuard peers with a shared secret (proxyClientWgPeerSchemaSql). The api
-// reads it with every proxies list and the proxy hosts with every proxy, so
-// their binaries require the full head 1023. Pinned to this list: whoever
-// appends migration 1024 updates this test, and decides there whether binaries
-// with it run against a head without it.
+// The real list: its last three migrations are the table of the hosted proxies'
+// WireGuard peers with a shared secret, 1023 (proxyClientWgPeerSchemaSql; the
+// api reads it with every proxies list and the proxy hosts with every proxy),
+// then Pro (Founder)'s table, 1024, and its cutoff, 1025, which fills it
+// (network_founder_schema.go; the api reads the table for every hosted proxy a
+// Pro network creates, and before the fill would hold each Founder to new
+// Pro's cap). So binaries require the full head 1025. Pinned to this list:
+// whoever appends migration 1026 updates this test, and decides there whether
+// binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1023 || required != 1023 {
-		t.Fatalf("%d migrations require head %d, want 1023 requiring 1023", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1025 || required != 1025 {
+		t.Fatalf("%d migrations require head %d, want 1025 requiring 1025", count, required)
 	}
 }
 

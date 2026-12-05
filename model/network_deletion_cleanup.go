@@ -259,6 +259,9 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_winback_offer", keyColumn: "network_id", keyColumns: []string{"offer_id"}},
 	{table: "network_embed", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_top_level_client_limit", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the Pro (Founder) plan the network held (network_founder_model.go): no
+	// payment record, which the renewals keep
+	{table: "network_founder", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// small: no network index
 	{table: "bulk_client_removal_quota", keyColumn: "network_id", keyColumns: []string{"bulk_client_removal_quota_id"}},
 	{table: "exclude_network_client_location", keyColumn: "network_id", keyColumns: []string{"network_id", "client_location_id"}},
