@@ -8,8 +8,9 @@ package nginx
 // QUIC ClientHellos its QUIC TLS config reads, by interface, port kind, the
 // class of the name and whether h3 was offered, gauges of how its connect connections
 // concentrate on source addresses (concentration.go), by family and bound,
-// and an optional access log at V(1), sampled, that honors no_access_log and
-// no_success_access_log.
+// a counter of the requests over TLS by service, counted path and negotiated
+// version (route_http_tls_metrics.go), and an optional access log at V(1),
+// sampled, that honors no_access_log and no_success_access_log.
 //
 // The service and block labels are upstream_service and upstream_block: the
 // process's stats push adds its own service and block to every series, and
@@ -60,6 +61,9 @@ type frontMetrics struct {
 	// they hold, by family and bound (frontConcentration)
 	connectAddresses          *prometheus.GaugeVec
 	connectAddressConnections *prometheus.GaugeVec
+	// the requests over TLS, by service, counted path and the negotiated
+	// version (frontTlsRequestMetricsTable)
+	tlsRequests *prometheus.CounterVec
 }
 
 // Builds and registers one independent set of the front's metric families.
@@ -116,6 +120,12 @@ func newFrontMetrics(registerer prometheus.Registerer) *frontMetrics {
 			Name:      "connect_address_connections",
 			Help:      "Active connect connections through the lb_alt front held by the source addresses urnetwork_front_connect_addresses counts, by family (ipv4, ipv6) and over (0, 10, 100, 1000): over 0 is every connection, so over N divided by over 0 is the share of a block's connections that its addresses with more than N hold (LBALTOPT2 R16)",
 		}, []string{"family", "over"}),
+		tlsRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "tls_requests_total",
+			Help:      "Requests the lb_alt front answered over TLS, on TCP 443 and h3, by the service they are for (- for the lb's own routes and unknown names), the path when it is one of the front's counted paths (TlsSettings.VersionCountPaths; other for any other path, - for a request refused before its path was read) and the TLS version its connection negotiated (tls1.2, tls1.3, other). It shows which services, and which partners' notification paths, still negotiate TLS 1.2. Plain http on TCP 80 is not counted",
+		}, []string{"upstream_service", "path", "version"}),
 	}
 	registerer.MustRegister(
 		metrics.requests,
@@ -126,6 +136,7 @@ func newFrontMetrics(registerer prometheus.Registerer) *frontMetrics {
 		metrics.quicClientHellos,
 		metrics.connectAddresses,
 		metrics.connectAddressConnections,
+		metrics.tlsRequests,
 	)
 	return metrics
 }
@@ -293,6 +304,14 @@ func (self *Front) observe(exchange *routeHttpExchange) {
 	series.requests.Inc()
 	if !response.headerTime.IsZero() {
 		series.responseHeaderSeconds.Observe(response.headerTime.Sub(exchange.startTime).Seconds())
+	}
+	// TCP 443 and h3 set the connection's state; TCP 80 has none
+	if tlsState := exchange.r.TLS; tlsState != nil {
+		path := ""
+		if exchange.request != nil {
+			path = exchange.request.uri.path
+		}
+		self.tlsRequestMetrics.count(requestMetrics.service, path, exchange.request != nil, tlsState.Version)
 	}
 
 	if !self.accessLog.enabled() {

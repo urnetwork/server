@@ -46,6 +46,13 @@ type TlsSettings struct {
 	// (api_connection.go). It must be quick and safe for concurrent use, and
 	// must not keep r. Nil observes nothing.
 	ApiConnectionObserver func(r *http.Request, transport string, clientAddr netip.Addr)
+	// exact request paths that urnetwork_front_tls_requests_total names in
+	// its path label, of whichever service the request is for, such as the
+	// paths partners post their notifications to, so the TLS version each
+	// sender negotiates shows on its own. Every other path is counted as
+	// other. Each starts with / and none starts with a hidden route prefix.
+	// Empty, the default, counts every path as other.
+	VersionCountPaths []string
 }
 
 // A new instance on every call, with nginx's policy.
