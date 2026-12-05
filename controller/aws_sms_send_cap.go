@@ -52,10 +52,16 @@ import (
 // that cannot be read refuse the text as a failed send, so no text goes out
 // uncounted.
 //
+// A text to a blocked destination country never reaches the caps
+// (aws_sms_blocked_country.go), and a text AWS refuses as sent to a blocked
+// country gives its slot back to every cap: neither was sent nor billed. Every
+// other text the caps admit keeps its slot, whatever AWS answers.
+//
 // The counts live in Redis, as the auth attempt limits do. Each cap is a
 // sliding window of the texts it admitted, each scored by when it leaves the
 // window, and every key shares one hash tag, so one script reads every cap of
-// a text and spends all of them or none.
+// a text and spends all of them or none, and another gives one text back to
+// all of them.
 
 // The trailing window each hourly cap counts texts over.
 const AccountSmsSendCapWindow = time.Hour
@@ -228,9 +234,17 @@ func smsSendCapVerifySendError(sendErr error) *AuthVerifySendError {
 
 // The caps a text passes before its Pinpoint call.
 type smsSendCaps interface {
-	// Admits a text to phoneNumber and spends it from the caps. A refusal is a
-	// *smsSendCapRefusal; any other error means the caps could not be read.
-	admitSms(ctx context.Context, phoneNumber string) error
+	// Admits a text to phoneNumber and spends it from the caps, returning the
+	// slot it took, which may be nil for caps that keep no slots. A refusal is
+	// a *smsSendCapRefusal; any other error means the caps could not be read.
+	admitSms(ctx context.Context, phoneNumber string) (smsSendCapSlot, error)
+}
+
+// The room one admitted text took in every cap.
+type smsSendCapSlot interface {
+	// Gives the room back to every cap, for a text AWS refused unsent and
+	// unbilled as sent to a blocked country (aws_sms_blocked_country.go).
+	giveBack(ctx context.Context) error
 }
 
 // The production caps, kept in Redis.
@@ -290,14 +304,39 @@ end
 return {0, 0}
 `)
 
-func (self *redisSmsSendCaps) admitSms(ctx context.Context, phoneNumber string) error {
+// Removes one text, ARGV[1], from every cap in KEYS, so each has its room
+// again. A cap the text has already left is unchanged.
+var smsSendCapGiveBackScript = redis.NewScript(`
+for i = 1, #KEYS do
+    redis.call('ZREM', KEYS[i], ARGV[1])
+end
+return 0
+`)
+
+// The room one text took in the Redis caps: its member in each cap's set.
+type redisSmsSendCapSlot struct {
+	keys   []string
+	member string
+}
+
+func (self *redisSmsSendCapSlot) giveBack(ctx context.Context) error {
+	var err error
+	server.Redis(ctx, func(r server.RedisClient) {
+		// giving back twice is the same as once, so a run again is harmless
+		err = smsSendCapGiveBackScript.Run(ctx, r, self.keys, self.member).Err()
+	})
+	return err
+}
+
+func (self *redisSmsSendCaps) admitSms(ctx context.Context, phoneNumber string) (smsSendCapSlot, error) {
 	now := server.NowUtc()
 	if self.now != nil {
 		now = self.now()
 	}
 	country := smsDestinationCountry(phoneNumber)
 	keys := make([]string, 0, len(accountSmsSendCaps))
-	args := []any{now.UnixMilli(), server.NewId().String()}
+	member := server.NewId().String()
+	args := []any{now.UnixMilli(), member}
 	for i := range accountSmsSendCaps {
 		sendCap := &accountSmsSendCaps[i]
 		keys = append(keys, sendCap.key(country))
@@ -317,16 +356,19 @@ func (self *redisSmsSendCaps) admitSms(ctx context.Context, phoneNumber string) 
 		values, err = smsSendCapScript.Run(ctx, r, keys, args...).Int64Slice()
 	})
 	if err != nil {
-		return fmt.Errorf("the sms send caps could not be read: %w", err)
+		return nil, fmt.Errorf("the sms send caps could not be read: %w", err)
 	}
 	if len(values) != 2 || values[0] < 0 || int64(len(accountSmsSendCaps)) < values[0] {
-		return fmt.Errorf("the sms send caps answered %v", values)
+		return nil, fmt.Errorf("the sms send caps answered %v", values)
 	}
 	if values[0] == 0 {
-		return nil
+		return &redisSmsSendCapSlot{
+			keys:   keys,
+			member: member,
+		}, nil
 	}
 	sendCap := &accountSmsSendCaps[values[0]-1]
-	return &smsSendCapRefusal{
+	return nil, &smsSendCapRefusal{
 		capKind:    sendCap.kind,
 		capLimit:   sendCap.limit(country),
 		capWindow:  sendCap.window,
@@ -369,14 +411,14 @@ func (self *AWSMessageSender) sendCaps() smsSendCaps {
 }
 
 // Admits a text of the template to phoneNumber by the caps, before its Pinpoint
-// call. A refusal is counted by its cap and logged, one line each, with the
-// destination country and never the number; caps that cannot be read are
-// reported at most once an interval. Either way the text is not sent and the
-// error is returned.
-func (self *AWSMessageSender) admitSms(ctx context.Context, phoneNumber string, templateName string) error {
-	err := self.sendCaps().admitSms(ctx, phoneNumber)
+// call, and returns the slot it took. A refusal is counted by its cap and
+// logged, one line each, with the destination country and never the number;
+// caps that cannot be read are reported at most once an interval. Either way
+// the text is not sent and the error is returned.
+func (self *AWSMessageSender) admitSms(ctx context.Context, phoneNumber string, templateName string) (smsSendCapSlot, error) {
+	slot, err := self.sendCaps().admitSms(ctx, phoneNumber)
 	if err == nil {
-		return nil
+		return slot, nil
 	}
 	var refusal *smsSendCapRefusal
 	if errors.As(err, &refusal) {
@@ -390,7 +432,7 @@ func (self *AWSMessageSender) admitSms(ctx context.Context, phoneNumber string, 
 			int(refusal.capWindow/time.Hour),
 			refusal.retryAfter.Round(time.Second),
 		)
-		return err
+		return nil, err
 	}
 	if suppressedCount, ok := smsSendCapFailures.Allow(time.Now()); ok {
 		glog.Infof(
@@ -400,5 +442,5 @@ func (self *AWSMessageSender) admitSms(ctx context.Context, phoneNumber string, 
 			suppressedCount,
 		)
 	}
-	return err
+	return nil, err
 }
