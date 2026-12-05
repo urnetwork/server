@@ -78,3 +78,45 @@ func TestApiDashboardShowsTheAccountSmsBlockedCountryRefusals(t *testing.T) {
 		}
 	}
 }
+
+// The same row's per-country panel (controller/aws_sms_send_cap.go, owner
+// 2026-12-05): the texts a destination country's own caps refused, per hour by
+// country and cap, beside the cap and blocked country panels. The description
+// names both country caps and their values, that they are checked before the
+// global ones, the code clients see, and the daily cap alert the panel backs.
+func TestApiDashboardShowsTheAccountSmsCountryCapRefusals(t *testing.T) {
+	dashboard := readTestDashboard(t, "api.json")
+	panel := dashboardPanelById(dashboard, 127)
+	if panel == nil {
+		t.Fatal("the api dashboard has no account SMS country cap panel")
+	}
+	if panel.Type != "timeseries" || len(panel.Targets) != 1 ||
+		panel.Targets[0].Expr != `sum by (country, cap) (increase(urnetwork_account_message_sms_country_cap_refusals_total{env="$env",instance!=""}[1h]))` ||
+		panel.Targets[0].LegendFormat != "{{country}} {{cap}}" {
+		t.Fatalf("the country cap refusals must be counted per hour by country and cap: %+v", panel)
+	}
+	capPanel := dashboardPanelById(dashboard, 108)
+	if capPanel == nil || panel.GridPos.Y != capPanel.GridPos.Y {
+		t.Fatalf("the country cap panel is not in the account SMS row: %+v", panel.GridPos)
+	}
+	for _, want := range []string{
+		"country, ", "country_daily, ", "3 texts in the trailing hour", "10 texts in the trailing 24 hours",
+		"checked before the global ones", "verify_sms_country_rate_limited",
+		"AccountSmsCountryDailyCap", "warp grafana/alerting/account-sms-send-cap.yml",
+		"never the number",
+	} {
+		if !strings.Contains(panel.Description, want) {
+			t.Errorf("the country cap panel does not explain %q", want)
+		}
+	}
+	for _, want := range []string{"3 texts in the trailing hour", "10 texts in the trailing 24 hours"} {
+		if !strings.Contains(capPanel.Description, want) {
+			t.Errorf("the send cap panel does not give the country caps as %q", want)
+		}
+	}
+	for _, forbidden := range []string{"phone", "number", "network_id", "user_auth"} {
+		if strings.Contains(panel.Targets[0].Expr, forbidden) {
+			t.Errorf("the country cap panel query names %q", forbidden)
+		}
+	}
+}
