@@ -210,6 +210,9 @@ func NewFront(ctx context.Context, routeTable *RouteTable, revision string, cert
 	}
 
 	matcher := newNameMatcher(routeTable)
+	if err := checkTls12Names(settings.Tls.Tls12Names, matcher); err != nil {
+		return nil, err
+	}
 	tlsConfig, quicTlsConfig := newTlsConfigs(certificateStore, matcher, routeTable.Lb.Names[0], routeTable.Listen, routeTable.Interfaces, settings.Tls, defaultFrontMetrics, time.Now)
 	bodyStore := newBodyStore(settings.Body)
 	serviceForwarders := map[string]serviceForwarder{}

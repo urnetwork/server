@@ -189,7 +189,7 @@ func exchangeTestTlsOffer(t *testing.T, tlsConfig *tls.Config, clientConfig *tls
 // completes with none, as the no-ALPN handshakes the counters single out.
 func TestTlsConfigReadsTheOfferOfRealClientHellos(t *testing.T) {
 	vault := newTestTlsVault(t)
-	tlsConfig, _ := vault.newTlsConfigs(t, DefaultTlsSettings())
+	tlsConfig, _ := vault.newTlsConfigs(t, testTls12Settings())
 	for _, c := range []struct {
 		what   string
 		client *tls.Config

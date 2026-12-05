@@ -230,6 +230,15 @@ func (self *testTlsVault) newTlsConfigs(t *testing.T, settings *TlsSettings) (tl
 	return self.newTlsConfigsWithMetrics(t, settings, newFrontMetrics(prometheus.NewRegistry()))
 }
 
+// The front's TLS settings with TLS 1.2 allowed on every name, as every name
+// had it before TLS 1.3 only and as a Tls12Names name still has it, for the
+// tests of what a TLS 1.2 handshake gets.
+func testTls12Settings() *TlsSettings {
+	settings := DefaultTlsSettings()
+	settings.MinVersion = tls.VersionTLS12
+	return settings
+}
+
 // As newTlsConfigs, counting into metrics.
 func (self *testTlsVault) newTlsConfigsWithMetrics(t *testing.T, settings *TlsSettings, metrics *frontMetrics) (tlsConfig *tls.Config, quicTlsConfig *tls.Config) {
 	t.Helper()

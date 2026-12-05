@@ -216,7 +216,7 @@ func TestTlsConfigRefusesATls12ClientOfferingOnlyCbcSuites(t *testing.T) {
 	}
 	cbcClientConfig := newClientConfig(tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA)
 
-	tlsConfig, _ := vault.newTlsConfigs(t, DefaultTlsSettings())
+	tlsConfig, _ := vault.newTlsConfigs(t, testTls12Settings())
 	listener := listenTestTls(t, tlsConfig)
 	if state, err := listener.exchange(t, cbcClientConfig); err == nil {
 		t.Fatalf("a CBC-only TLS 1.2 client negotiated %s", tls.CipherSuiteName(state.CipherSuite))
@@ -231,7 +231,7 @@ func TestTlsConfigRefusesATls12ClientOfferingOnlyCbcSuites(t *testing.T) {
 		}
 	}
 
-	unpinnedSettings := DefaultTlsSettings()
+	unpinnedSettings := testTls12Settings()
 	unpinnedSettings.CipherSuites = nil
 	unpinnedTlsConfig, _ := vault.newTlsConfigs(t, unpinnedSettings)
 	if _, err := listenTestTls(t, unpinnedTlsConfig).exchange(t, cbcClientConfig); err != nil {
@@ -293,7 +293,7 @@ func TestTlsConfigUsesOnlyThePinnedGroups(t *testing.T) {
 func TestTlsConfigResumesSessionsAcrossSocketsSharingTheBase(t *testing.T) {
 	vault := newTestTlsVault(t)
 	for _, version := range []uint16{tls.VersionTLS13, tls.VersionTLS12} {
-		tlsConfig, _ := vault.newTlsConfigs(t, DefaultTlsSettings())
+		tlsConfig, _ := vault.newTlsConfigs(t, testTls12Settings())
 		firstListener := listenTestTls(t, tlsConfig)
 		secondListener := listenTestTls(t, tlsConfig)
 		sessionCache := newTestNotifyingSessionCache()
@@ -322,7 +322,7 @@ func TestTlsConfigResumesSessionsAcrossSocketsSharingTheBase(t *testing.T) {
 			t.Fatalf("version %x: the session didn't resume on a second socket of the same base", version)
 		}
 
-		otherTlsConfig, _ := vault.newTlsConfigs(t, DefaultTlsSettings())
+		otherTlsConfig, _ := vault.newTlsConfigs(t, testTls12Settings())
 		state, err = listenTestTls(t, otherTlsConfig).exchange(t, clientConfig)
 		if err != nil {
 			t.Fatal(err)
