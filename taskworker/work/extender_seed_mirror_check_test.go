@@ -3,6 +3,7 @@ package work
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
@@ -213,6 +214,38 @@ func TestExtenderSeedMirrorCheckTrustsOnlyTheClientRoots(t *testing.T) {
 	extenderSeedMirrorRootCAs = extenderSeedMirrorClientRootCAs
 	if result := mirror.check(t, mirror.route(t, "example.com", controller.ExtenderSeedPath)); result.outcome != extenderSeedMirrorOutcomeTls || result.observation.up {
 		t.Fatalf("a certificate outside the client's roots: %s up=%t", result.outcome, result.observation.up)
+	}
+}
+
+// A mirror that speaks nothing newer than TLS 1.2 reports tls, as the clients'
+// seed pass, which offers TLS 1.3 only, would find it; the same mirror with
+// TLS 1.3 gets past tls. Before the change the TLS 1.2 mirror got past tls.
+func TestExtenderSeedMirrorCheckHoldsMirrorsToTls13(t *testing.T) {
+	mirror := newTestExtenderSeedMirror(t)
+	for _, maxVersion := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		versionServer := httptest.NewUnstartedServer(http.NotFoundHandler())
+		versionServer.TLS = &tls.Config{MaxVersion: maxVersion}
+		versionServer.StartTLS()
+		t.Cleanup(versionServer.Close)
+		extenderSeedMirrorRootCAs = func() *x509.CertPool {
+			roots := x509.NewCertPool()
+			roots.AddCert(versionServer.Certificate())
+			return roots
+		}
+		serverUrl, err := url.Parse(versionServer.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		route := &controller.ExtenderSeedMirrorRoute{
+			Mirror:      "test",
+			Route:       controller.ExtenderSeedRouteIpv4,
+			Url:         &url.URL{Scheme: "https", Host: "example.com:" + serverUrl.Port(), Path: controller.ExtenderSeedPath},
+			DialAddress: netip.MustParseAddr(serverUrl.Hostname()),
+		}
+		result := mirror.check(t, route)
+		if tls12 := maxVersion == tls.VersionTLS12; tls12 != (result.outcome == extenderSeedMirrorOutcomeTls) {
+			t.Errorf("a mirror of TLS %#x at most: %s", maxVersion, result.outcome)
+		}
 	}
 }
 
