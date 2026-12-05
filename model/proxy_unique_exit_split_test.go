@@ -127,6 +127,11 @@ func testInstallNetworkDraws(clock *testSweepClock, pool *testNetworkExitPool) f
 // first, so they come first in the walk, as the oldest held proxies did on
 // Main. Each one's wait is over 5 minutes after heldAt.
 func testHeldProxiesAhead(t testing.TB, ctx context.Context, pool *testNetworkExitPool, signals *testExitSignals, count int, heldAt time.Time) (networkId server.Id, userSession *session.ClientSession, proxyIds []server.Id) {
+	// more held proxies than new Pro's cap of 20 (Pro (Founder), merged after
+	// this test): the cap is lifted while they are made
+	proLimit := proProxyClientLimit
+	proProxyClientLimit = 0
+	defer func() { proProxyClientLimit = proLimit }()
 	networkId, userSession = testUniqueExitProNetwork(ctx)
 	addresses := []string{}
 	for i := range count {
