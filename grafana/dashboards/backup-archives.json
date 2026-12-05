@@ -1,8 +1,8 @@
 {
   "uid": "urnetwork-backup-archives",
   "title": "urnetwork / backup archives",
-  "description": "Planetoid archive health and storage for PostgreSQL, Redis, dated urnetwork/urfoundation GitHub organization tarballs and the routers' saved configuration. A missing archive signal or newest stored archive older than five days is an error.",
-  "tags": ["urnetwork", "backups", "planetoid"],
+  "description": "Archive health and storage on the archive hosts (planetoid; passenger, where the jobs move from 2026-12-05) for PostgreSQL, Redis, dated urnetwork/urfoundation GitHub organization tarballs and the routers' saved configuration. A missing archive signal or newest stored archive older than five days is an error.",
+  "tags": ["urnetwork", "backups", "planetoid", "passenger"],
   "timezone": "browser",
   "schemaVersion": 39,
   "refresh": "30s",
@@ -39,7 +39,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "clamp_max(max(((time() - max by (archive) (urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"pg\"})) > bool 604800) or ((time() - max by (archive) (urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=~\"redis|github-urnetwork|github-urfoundation|router-config\"})) > bool 432000)) + (count(max by (archive) (urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=~\"pg|redis|github-urnetwork|github-urfoundation|router-config\"})) < bool 5), 1) or on() vector(1)",
+          "expr": "clamp_max(max(((time() - max by (archive) (urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"pg\"})) > bool 604800) or ((time() - max by (archive) (urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=~\"redis|github-urnetwork|github-urfoundation|router-config\"})) > bool 432000)) + (count(max by (archive) (urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=~\"pg|redis|github-urnetwork|github-urfoundation|router-config\"})) < bool 5), 1) or on() vector(1)",
           "instant": true,
           "range": false,
           "datasource": {"type": "prometheus", "uid": "warp-mimir"}
@@ -67,7 +67,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (archive) (urnetwork_backup_archive_in_progress{env=\"main\",host=\"planetoid\",archive=~\"pg|redis|github-urnetwork|github-urfoundation|router-config\"})",
+          "expr": "max by (archive) (urnetwork_backup_archive_in_progress{env=\"main\",host=~\"planetoid|passenger\",archive=~\"pg|redis|github-urnetwork|github-urfoundation|router-config\"})",
           "legendFormat": "{{archive}}",
           "instant": true,
           "range": false,
@@ -78,7 +78,7 @@
     {
       "id": 16,
       "type": "stat",
-      "title": "Planetoid telemetry last seen (historical)",
+      "title": "Archive host telemetry last seen (historical)",
       "description": "Diagnostic only: last host/node sample found in the bounded 30-day history. This does not make current telemetry healthy; NO TELEMETRY IN 30D means even historical observation is absent, while the live status panels remain fail-closed when the exporter is offline.",
       "gridPos": {"h": 5, "w": 6, "x": 18, "y": 1},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
@@ -90,11 +90,12 @@
         },
         "overrides": []
       },
-      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "none", "justifyMode": "center", "textMode": "value"},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "none", "justifyMode": "center", "textMode": "value_and_name"},
       "targets": [
         {
           "refId": "A",
-          "expr": "max(max_over_time(timestamp(node_uname_info{env=\"main\",host=\"planetoid\"})[30d:])) * 1000",
+          "expr": "max by (host) (max_over_time(timestamp(node_uname_info{env=\"main\",host=~\"planetoid|passenger\"})[30d:])) * 1000",
+          "legendFormat": "{{host}}",
           "instant": true,
           "range": false,
           "datasource": {"type": "prometheus", "uid": "warp-mimir"}
@@ -118,7 +119,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "none", "noValue": "ERROR", "mappings": [{"type": "value", "options": {"0": {"text": "OK", "color": "green"}, "1": {"text": "ERROR", "color": "red"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "background", "graphMode": "none", "justifyMode": "center", "textMode": "value"},
-      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"pg\"})) > bool 604800) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"pg\"})) > bool 604800) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 6,
@@ -129,7 +130,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "none", "noValue": "ERROR", "mappings": [{"type": "value", "options": {"0": {"text": "OK", "color": "green"}, "1": {"text": "ERROR", "color": "red"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "background", "graphMode": "none", "justifyMode": "center", "textMode": "value"},
-      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"redis\"})) > bool 432000) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"redis\"})) > bool 432000) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 7,
@@ -140,7 +141,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "none", "noValue": "ERROR", "mappings": [{"type": "value", "options": {"0": {"text": "OK", "color": "green"}, "1": {"text": "ERROR", "color": "red"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "background", "graphMode": "none", "justifyMode": "center", "textMode": "value"},
-      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"github-urnetwork\"})) > bool 432000) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"github-urnetwork\"})) > bool 432000) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 8,
@@ -151,7 +152,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "none", "noValue": "ERROR", "mappings": [{"type": "value", "options": {"0": {"text": "OK", "color": "green"}, "1": {"text": "ERROR", "color": "red"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "background", "graphMode": "none", "justifyMode": "center", "textMode": "value"},
-      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"github-urfoundation\"})) > bool 432000) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"github-urfoundation\"})) > bool 432000) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 9,
@@ -162,7 +163,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "dateTimeAsIso", "noValue": "NO ARCHIVE", "color": {"mode": "fixed", "fixedColor": "green"}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "none", "justifyMode": "center", "textMode": "value_and_name"},
-      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"pg\"}[30d])) * 1000", "legendFormat": "{{generation}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"pg\"}[30d])) * 1000", "legendFormat": "{{generation}} on {{host}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 10,
@@ -173,7 +174,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "dateTimeAsIso", "noValue": "NO ARCHIVE", "color": {"mode": "fixed", "fixedColor": "green"}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "none", "justifyMode": "center", "textMode": "value_and_name"},
-      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"redis\"}[30d])) * 1000", "legendFormat": "{{generation}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"redis\"}[30d])) * 1000", "legendFormat": "{{generation}} on {{host}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 11,
@@ -184,7 +185,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "dateTimeAsIso", "noValue": "NO ARCHIVE", "color": {"mode": "fixed", "fixedColor": "green"}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "none", "justifyMode": "center", "textMode": "value_and_name"},
-      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"github-urnetwork\"}[30d])) * 1000", "legendFormat": "{{generation}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"github-urnetwork\"}[30d])) * 1000", "legendFormat": "{{generation}} on {{host}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 12,
@@ -195,7 +196,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "dateTimeAsIso", "noValue": "NO ARCHIVE", "color": {"mode": "fixed", "fixedColor": "green"}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "none", "justifyMode": "center", "textMode": "value_and_name"},
-      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"github-urfoundation\"}[30d])) * 1000", "legendFormat": "{{generation}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"github-urfoundation\"}[30d])) * 1000", "legendFormat": "{{generation}} on {{host}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 17,
@@ -206,7 +207,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "none", "noValue": "ERROR", "mappings": [{"type": "value", "options": {"0": {"text": "OK", "color": "green"}, "1": {"text": "ERROR", "color": "red"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "background", "graphMode": "none", "justifyMode": "center", "textMode": "value"},
-      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"router-config\"})) > bool 432000) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "((time() - max(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"router-config\"})) > bool 432000) or on() vector(1)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 18,
@@ -217,7 +218,7 @@
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "dateTimeAsIso", "noValue": "NO ARCHIVE", "color": {"mode": "fixed", "fixedColor": "green"}}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "none", "justifyMode": "center", "textMode": "value_and_name"},
-      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=\"router-config\"}[30d])) * 1000", "legendFormat": "{{generation}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
+      "targets": [{"refId": "A", "expr": "topk(1, max_over_time(urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=\"router-config\"}[30d])) * 1000", "legendFormat": "{{generation}} on {{host}} (last known; may be stale)", "instant": true, "range": false, "datasource": {"type": "prometheus", "uid": "warp-mimir"}}]
     },
     {
       "id": 13,
@@ -240,7 +241,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(time() - max by (archive) (urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=\"planetoid\",archive=~\"pg|redis|github-urnetwork|github-urfoundation|router-config\"})) / 86400",
+          "expr": "(time() - max by (archive) (urnetwork_backup_archive_latest_timestamp_seconds{env=\"main\",host=~\"planetoid|passenger\",archive=~\"pg|redis|github-urnetwork|github-urfoundation|router-config\"})) / 86400",
           "legendFormat": "{{archive}}",
           "datasource": {"type": "prometheus", "uid": "warp-mimir"}
         }
@@ -285,16 +286,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (archive) (urnetwork_backup_archive_storage_bytes{env=\"main\",host=\"planetoid\",archive=~\"pg|redis|code|router-config\"})",
-          "legendFormat": "{{archive}}",
+          "expr": "max by (host, archive) (urnetwork_backup_archive_storage_bytes{env=\"main\",host=~\"planetoid|passenger\",archive=~\"pg|redis|code|router-config\"})",
+          "legendFormat": "{{host}} {{archive}}",
           "instant": true,
           "range": false,
           "datasource": {"type": "prometheus", "uid": "warp-mimir"}
         },
         {
           "refId": "B",
-          "expr": "max(urnetwork_backup_archive_volume_free_bytes{env=\"main\",host=\"planetoid\"})",
-          "legendFormat": "free",
+          "expr": "max by (host) (urnetwork_backup_archive_volume_free_bytes{env=\"main\",host=~\"planetoid|passenger\"})",
+          "legendFormat": "{{host}} free",
           "instant": true,
           "range": false,
           "datasource": {"type": "prometheus", "uid": "warp-mimir"}
