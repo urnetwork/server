@@ -357,7 +357,7 @@ func scanProxyWgPeer(result server.PgResult, open bool) (proxyId server.Id, peer
 		secret, err := openProxyWgSecret(proxyId, peer.ClientPublicKey, *sealed)
 		if err != nil {
 			// the host leaves the peer out and counts it
-			glog.Errorf("[wg][%s]peer %s: %s\n", proxyId, peer.ClientPublicKey, err)
+			glog.Errorf("[wg][%s]a peer's shared secret could not be opened: %s\n", proxyId, err)
 		}
 		peer.PresharedKey = secret
 	}
