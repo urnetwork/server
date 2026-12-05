@@ -228,7 +228,12 @@ func (self *smsBlockedTestSignUps) clientSession() *session.ClientSession {
 // text, and returns the error of the verification code's send, nil when the
 // code was sent.
 func (self *smsBlockedTestSignUps) signUp(phone string) *AuthVerifySendError {
-	self.clock.now = self.clock.now.Add(time.Second)
+	return self.signUpAt(self.clock.now.Add(time.Second), phone)
+}
+
+// Signs up as signUp does, with the test clock at at.
+func (self *smsBlockedTestSignUps) signUpAt(at time.Time, phone string) *AuthVerifySendError {
+	self.clock.now = at
 	password := "bar123456789Foo!"
 	networkName := "smsblocked-" + strings.ToLower(server.NewId().String()[16:])
 	result, err := NetworkCreate(model.NetworkCreateArgs{

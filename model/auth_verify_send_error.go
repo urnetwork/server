@@ -11,6 +11,10 @@ const (
 	// sent there by text; `Message` asks the user to use another sign-in
 	// method. Apps that do not know the code show `Message`.
 	AuthVerifySendErrorCodeSmsCountryBlocked = "verify_sms_country_blocked"
+	// the phone number's country has had all the texts it may have for now;
+	// see `RetryAfterSeconds`. `Message` asks the user to try again later or to
+	// use an email address. Apps that do not know the code show `Message`.
+	AuthVerifySendErrorCodeSmsCountryRateLimited = "verify_sms_country_rate_limited"
 )
 
 // Why a verification code was not sent.
