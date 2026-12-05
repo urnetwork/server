@@ -258,6 +258,7 @@ func wrapWithInput[T any, R any](
 		req.Body = http.MaxBytesReader(w, req.Body, jsonRequestMaxByteCount)
 	}
 
+	requestBody := req.Body
 	body, err := bodyFormatter(clientSession, req)
 	if err != nil {
 		var maxBytesError *http.MaxBytesError
@@ -311,6 +312,13 @@ func wrapWithInput[T any, R any](
 	if bytes.Equal(bytes.TrimSpace(bodyBytes), []byte("null")) {
 		http.Error(w, "request body must not be null", http.StatusBadRequest)
 		return
+	}
+
+	// Command-bound authentication checks the original JSON after decoding.
+	if requestBody != nil && body == requestBody && strings.HasPrefix(req.Header.Get("Authorization"), "DPoP ") &&
+		session.AdminCommandRouteRegistered(req.Method, req.URL.Path) {
+		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		defer func() { req.Body = requestBody }()
 	}
 
 	// server.Logger().Printf("Handling %s\n", impl)

@@ -315,5 +315,74 @@ func copyHeldNetworkRowsBeforeRemovalInTx(ctx context.Context, tx server.PgTx, n
 				body,
 			))
 		}
+		if server.SidecarMg1Linked() {
+			server.Raise(copyHeldIdentityBindingsInTx(ctx, tx, hold, &maxPart, settings))
+		}
+	}
+}
+
+// Preserves only binding generations that existed when this hold was placed.
+// A hold with no trustworthy placement time keeps the scoped history. Cursor
+// batches bound the memory and each written part uses the existing raw cap.
+func copyHeldIdentityBindingsInTx(ctx context.Context, tx server.PgTx, hold *LegalHold, part *int, settings *AbuseHoldCopySettings) error {
+	query := `DECLARE hold_deleted_bindings NO SCROLL CURSOR FOR
+		SELECT json_build_array(binding.sidecar_id::text, binding.generation::text, binding.client_id::text,
+			binding.client_public_key::text, binding.signatures::text, binding.create_time::text)::text
+		FROM public.sidecar_identity_binding binding
+		JOIN public.sidecar_identity identity USING (sidecar_id)
+		WHERE identity.network_id = $1`
+	args := []any{hold.NetworkId}
+	if !hold.PlaceTime.IsZero() {
+		query += " AND binding.create_time <= $2"
+		args = append(args, hold.PlaceTime)
+	}
+	query += " ORDER BY binding.sidecar_id, binding.generation"
+	if _, err := tx.Exec(ctx, query, args...); err != nil {
+		return err
+	}
+
+	header := HoldCopyPartHeader{
+		Kind: HoldCopyPartKindDeletion, Table: "sidecar_identity_binding",
+		Columns: []string{"sidecar_id", "generation", "client_id", "client_public_key", "signatures", "create_time"},
+	}
+	var lines [][]byte
+	rawSize := 0
+	for {
+		rows, err := tx.Query(ctx, fmt.Sprintf("FETCH FORWARD %d FROM hold_deleted_bindings", settings.ReadBatchRowCount))
+		if err != nil {
+			return err
+		}
+		var batch [][]byte
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, []byte(line))
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, line := range batch {
+			if len(lines) != 0 && rawSize+len(line)+1 > settings.PartRawMaxByteCount {
+				if err := writePlacementPart(ctx, tx, hold, part, header, lines, settings); err != nil {
+					return err
+				}
+				lines, rawSize = nil, 0
+			}
+			lines = append(lines, line)
+			rawSize += len(line) + 1
+		}
+		if len(batch) < settings.ReadBatchRowCount {
+			if len(lines) != 0 {
+				if err := writePlacementPart(ctx, tx, hold, part, header, lines, settings); err != nil {
+					return err
+				}
+			}
+			_, err := tx.Exec(ctx, "CLOSE hold_deleted_bindings")
+			return err
+		}
 	}
 }

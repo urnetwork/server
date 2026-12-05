@@ -64,6 +64,8 @@ type WorldTeamSettings struct {
 	Name string
 	// The first Owner's devices, the first bootstrapping the team: at least one.
 	OwnerDeviceCount int
+	// Optional device settings for the first Owner's devices.
+	OwnerDeviceSettings func(string, *sidecar.SidecarSettings)
 	// The tags the team's ACL document names, each owned by autogroup:admin, without their tag: prefix.
 	Tags []string
 	// An invite's expire_days (§7.5: 1 to 30).
@@ -324,7 +326,7 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 	if err != nil {
 		return nil, err
 	}
-	clients, err := network.AddSidecars(ctx, settings.OwnerDeviceCount, nil)
+	clients, err := network.AddSidecars(ctx, settings.OwnerDeviceCount, settings.OwnerDeviceSettings)
 	if err != nil {
 		return nil, fmt.Errorf("%s's Owner's devices: %w", settings.Name, err)
 	}

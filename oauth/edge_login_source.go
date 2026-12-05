@@ -28,9 +28,13 @@ func edgeLoginRoot(ctx context.Context, host string) (root string, err error) {
 	}
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, err := conn.Query(ctx, `SELECT root FROM dns_root
-                WHERE $1 = root OR right($1, length(root)+1) = '.' || root
-                ORDER BY length(root) DESC LIMIT 1`, host)
+			// DNS serves canonical roots with a final dot. The browser writes an undotted origin.
+			rows, err := conn.Query(ctx, `
+				SELECT name
+				FROM (SELECT trim(trailing '.' FROM root) AS name FROM dns_root) roots
+				WHERE $1 = name OR right($1, length(name)+1) = '.' || name
+				ORDER BY length(name) DESC LIMIT 1
+			`, host)
 			server.WithPgResult(rows, err, func() {
 				if rows.Next() {
 					server.Raise(rows.Scan(&root))

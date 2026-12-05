@@ -135,6 +135,13 @@ func newDnsCertsStackForWorld(t testing.TB, settings *dnsCertsSettings, worldSet
 		return name == WorldBlockDns || name == WorldBlockDnsedge
 	})
 	world := NewWorld(t, worldSettings)
+	return startDnsCertsOnWorld(t, settings, world)
+}
+
+// Attaches the ordinary certs worker and DNS blocks to a world that has not
+// started its DNS blocks yet.
+func startDnsCertsOnWorld(t testing.TB, settings *dnsCertsSettings, world *World) *dnsCertsStack {
+	t.Helper()
 	self := &dnsCertsStack{World: world, settings: settings}
 	var err error
 	if self.certsBearer, err = dnsCertsBearer(); err != nil {

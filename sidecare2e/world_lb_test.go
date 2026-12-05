@@ -70,6 +70,10 @@ func (self *World) DialLb(ctx context.Context, source netip.AddrPort, destinatio
 	if err != nil {
 		return nil, err
 	}
+	return dialWorldLbTarget(ctx, source, destination, target)
+}
+
+func dialWorldLbTarget(ctx context.Context, source netip.AddrPort, destination netip.AddrPort, target string) (net.Conn, error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", target)
 	if err != nil {
 		return nil, err

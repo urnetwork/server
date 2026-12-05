@@ -1,0 +1,763 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/connect"
+	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/work"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/api/handlers"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
+)
+
+const userPayPackCredits = 25
+
+const (
+	userPayAppleReportPath = "/subscription/verify-apple-transaction"
+	userPayPlayReportPath  = "/subscription/verify-play-purchase"
+)
+
+// The wallet journey depends on the hosted enclave lifecycle and native inference settlement.
+func TestE2eUserPay3(t *testing.T) {
+	// Inspect the linked handler table without starting a listener or making a request.
+	engine, err := computeservice.NewComputeEngine(t.Context(), &sidecar.ServiceHost{
+		Metrics: sidecartest.NewFakeMetrics(nil),
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(engine.Close)
+
+	unbuilt := engine.UnbuiltRoutes()
+	var missing []string
+	if slices.Contains(unbuilt, computeservice.ComputeRouteEnclaveCreate) {
+		missing = append(missing, "hosted enclave creation")
+	}
+	if slices.Contains(unbuilt, computeservice.ComputeRouteEnclaveList) &&
+		slices.Contains(unbuilt, computeservice.ComputeRouteEnclaveGet) {
+		missing = append(missing, "hosted enclave readback")
+	}
+	if slices.Contains(unbuilt, computeservice.ComputeRouteInferSettle) &&
+		work.RegisteredJob(work.ComputeJobDirectSettle) == nil {
+		missing = append(missing, "native direct inference settlement")
+	}
+	if len(missing) != 0 {
+		t.Skipf("PAY-3 still lacks %s", strings.Join(missing, ", "))
+	}
+	t.Fatal("PAY-3's route and worker probes no longer block the journey. Verify automatic enclave stop and funded restart with indexer continuity, and paid inference on a replacement broker.")
+}
+
+// PAY-7 waits for the operator stop shared by chain signers and paid routes.
+func TestE2eUserPay7(t *testing.T) {
+	t.Skip("PAY-7 requires the durable shared chain-payment stop and two-operator clear, " +
+		"Gamma mint, spend and watch workers and the search signer wired to the stop, " +
+		"and paused responses for paid inference, enclaves and web search")
+}
+
+// PAY-1's hosted ledger scenario. All three stores credit Dana's Team through
+// their real API mounts. Dana and Cleo read the resulting ledger as their own
+// enrolled devices after the test meters three kinds of work.
+func TestE2eUserPay1(t *testing.T) {
+	qualification := readUserPay1Qualification(t)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+		if qualification != nil {
+			world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) {
+				qualification.storeFaults.Add(1)
+			})
+		}
+		settings := DefaultWorldTeamSettings()
+		settings.Name = "dana-pay"
+		settings.OwnerDeviceCount = 1
+		settings.OwnerDeviceSettings = world.configureStripeBuyer
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		danaDevice := team.Owner.Devices()[0]
+		cleo, err := world.NewPerson(ctx, "cleo-pay")
+		if err != nil {
+			t.Fatal(err)
+		}
+		invite, err := team.Invite(ctx, team.Owner, danaDevice, cleo.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		member, err := team.Accept(ctx, cleo, invite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := team.AdmitMember(ctx, danaDevice, member); err != nil {
+			t.Fatal(err)
+		}
+		devices, err := team.AddMemberDevices(ctx, member, invite, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleoDevice := devices[0]
+		const danaName, cleoName = "dana-browser", "cleo-laptop"
+		danaId := danaDevice.Sidecar().Identity().SidecarId
+		cleoId := cleoDevice.Sidecar().Identity().SidecarId
+		deviceNames := map[sidecar.Id]string{
+			danaId: danaName, cleoId: cleoName,
+		}
+		names, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ConfigNameTable{
+			Names: []*protocol.ConfigName{
+				{SidecarId: danaId.Bytes(), Name: danaName},
+				{SidecarId: cleoId.Bytes(), Name: cleoName},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer := danaDevice.Follower().Client().ConfirmedWriter()
+		if writer == nil {
+			t.Fatal("Dana's device cannot save the Team's names")
+		}
+		pin, err := writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, names)
+		})
+		if err != nil || pin == nil {
+			t.Fatalf("save the signed device names: %v", err)
+		}
+		if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		world.awaitApiProjection(ctx, cleoDevice)
+		world.awaitApiProjection(ctx, danaDevice)
+		networkId := sidecar.Id(team.NetworkId)
+		dana, cleoClient := world.client(danaDevice), world.client(cleoDevice)
+		checkStatementNames := func(checkpoint string) {
+			qualification.checkStatementNames(ctx, world, checkpoint, cleoDevice, pin, names, dana)
+		}
+		computeledger.RegisterComputeSpendableService(settings.Name, computeLedgerStripeBuyer{networkId: networkId})
+
+		beforeTeamTransfer := model.GetTransferBalanceSummary(ctx, team.NetworkId)
+		beforeCleoTransfer := model.GetTransferBalanceSummary(ctx, cleo.PersonalNetworkId)
+		beforeCleoCompute, err := computemodel.ComputeAccountGet(world.env, ctx, cleo.PersonalNetworkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		productId := sidecar.ComputeStoreProductId(false, userPayPackCredits)
+		storeSettings := computetest.DefaultFakeStoresSettings()
+		app, play := storeSettings.AppStore, storeSettings.Play
+		defer handlers.Testing_InstallAppleComputeVerifier(world.markets.AppStore.RootCertificate(), app.BundleId, app.AppAppleId, app.Environment, productId)()
+		defer controller.Testing_UseComputePlayFixture(t, world.markets.Play.Url(), world.markets.Play.TokenInfoUrl(), play.PackageName, world.markets.Play.AccessToken())()
+		defer server.Vault.PushSimpleResource("google.yml", fmt.Appendf(nil,
+			"webhook:\n  publisher_email: %q\n  audience: %q\n", play.PublisherEmail, play.Audience))()
+		markets := []sidecar.ComputeMarket{sidecar.ComputeMarketStripe, sidecar.ComputeMarketAppStore, sidecar.ComputeMarketGooglePlay}
+		for _, market := range markets {
+			packs, err := dana.Packs(market)
+			if err != nil {
+				t.Fatalf("packs in market %d: %v", market, err)
+			}
+			wantProduct := productId
+			if market == sidecar.ComputeMarketStripe {
+				wantProduct = ""
+			}
+			if !slices.ContainsFunc(packs, func(pack *sidecar.ComputePack) bool {
+				return pack.Market == market && !pack.Monthly && pack.Credits == userPayPackCredits && pack.ProductId == wantProduct
+			}) {
+				t.Fatalf("market %d did not offer its %d-credit pack", market, userPayPackCredits)
+			}
+		}
+		const packAmount = userPayPackCredits * computeLedgerCredit
+		intentId, stripeLot := world.purchase(ctx, dana, &sidecar.ComputeCheckoutArgs{PackCredits: userPayPackCredits})
+		world.checkCharge(intentId, packAmount, 0)
+		buyUserPayStorePacks(ctx, world, team, cleo, productId)
+		afterCleoCompute, err := computemodel.ComputeAccountGet(world.env, ctx, cleo.PersonalNetworkId)
+		if err != nil || !reflect.DeepEqual(beforeCleoCompute, afterCleoCompute) {
+			t.Fatalf("purchases changed the separate network's compute account: before %+v, after %+v, %v", beforeCleoCompute, afterCleoCompute, err)
+		}
+		balance, err := dana.Balance(ctx)
+		if err != nil || balance == nil || balance.AvailableNanoUsd != 3*packAmount || balance.HeldNanoUsd != 0 {
+			t.Fatalf("balance after three purchases: %+v, %v", balance, err)
+		}
+		checkStatementNames(userPay1AfterPurchases)
+
+		const danaInference = 2 * computeLedgerCredit
+		const cleoInference = 3 * computeLedgerCredit
+		const cleoSearch = 12_000_000
+		const danaEgress = 4 * computeLedgerCredit
+		danaCall := world.settleInference(ctx, danaDevice, danaInference)
+		cleoCall := world.settleInference(ctx, cleoDevice, cleoInference)
+		searchId := settleUserPaySearch(ctx, world, cleoDevice, cleoSearch)
+		egressId := settleUserPayMidnightEgress(ctx, world, danaDevice, danaEgress)
+		world.book(ctx, networkId, 4)
+		world.book(ctx, networkId, 0)
+
+		const total = danaInference + cleoInference + cleoSearch + danaEgress
+		balance, err = dana.Balance(ctx)
+		if err != nil || balance == nil || balance.BalanceNanoUsd != 3*packAmount-total ||
+			balance.AvailableNanoUsd != balance.BalanceNanoUsd || balance.HeldNanoUsd != 0 || balance.PromoNanoUsd != 0 {
+			t.Fatalf("balance after the four charges: %+v, %v", balance, err)
+		}
+		inferenceUnits := sidecar.ComputeUnits{InputTokens: 100, OutputTokens: 20}
+		want := map[sidecar.Id]userPayCharge{
+			danaCall.OpKey: {sidecar.ComputeChargeKindInference, danaDevice.MemberId, danaInference, inferenceUnits},
+			cleoCall.OpKey: {sidecar.ComputeChargeKindInference, cleoDevice.MemberId, cleoInference, inferenceUnits},
+			searchId:       {sidecar.ComputeChargeKindWebSearch, cleoDevice.MemberId, cleoSearch, sidecar.ComputeUnits{Searches: 1}},
+			egressId:       {sidecar.ComputeChargeKindEnclaveHostEgress, danaDevice.MemberId, danaEgress, sidecar.ComputeUnits{EgressBytes: userPayEgressBytes}},
+		}
+		charges := readUserPaySpend(ctx, t, dana, want)
+		readUserPaySpend(ctx, t, cleoClient, map[sidecar.Id]userPayCharge{
+			cleoCall.OpKey: want[cleoCall.OpKey], searchId: want[searchId],
+		})
+		checkUserPayStatements(ctx, world, dana, charges, deviceNames, stripeLot.CreateTime, packAmount, balance.BalanceNanoUsd)
+		checkStatementNames(userPay1AfterStatement)
+		checkUserPayChargeback(ctx, world, danaDevice, dana, intentId, stripeLot, balance.BalanceNanoUsd-packAmount)
+		checkStatementNames(userPay1AfterChargeback)
+		checkUserPayClosedPurchase(ctx, world, team, dana, productId)
+		if after := model.GetTransferBalanceSummary(ctx, team.NetworkId); !reflect.DeepEqual(beforeTeamTransfer, after) {
+			t.Fatalf("Team transfer balance changed from %+v to %+v", beforeTeamTransfer, after)
+		}
+		if after := model.GetTransferBalanceSummary(ctx, cleo.PersonalNetworkId); !reflect.DeepEqual(beforeCleoTransfer, after) {
+			t.Fatalf("separate network's transfer balance changed from %+v to %+v", beforeCleoTransfer, after)
+		}
+		if qualification != nil {
+			qualification.completed = true
+		}
+	})
+	qualification.report(t, childOutput, ranChild)
+}
+
+// Campaign-funded enclave running time depends on the hosted interval meter.
+func TestE2eUserPay2(t *testing.T) {
+	if work.RegisteredJob(work.ComputeJobEnclaveMeter) == nil {
+		t.Skip("PAY-2 requires hosted enclave metering and interval admission to book a running-time charge against campaign credit")
+	}
+	t.Fatal("the enclave meter is registered. Verify a booked campaign-funded running interval in the full PAY-2 journey")
+}
+
+func buyUserPayStorePacks(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam, cleo *WorldPerson, productId string) {
+	world.t.Helper()
+	appleReport := newUserPayAppleReport(world, team.NetworkId, productId)
+	play := world.markets.Play
+	playSettings := computetest.DefaultFakeStoresSettings().Play
+	purchaseToken, err := play.BuyConsumable(&computetest.FakePlayPurchase{
+		ProductId: productId, ObfuscatedAccountId: team.NetworkId.String(),
+	})
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	reportWithSdk := newUserPaySdkReporter(ctx, world, team.Owner.Root)
+	type purchase struct {
+		path, noticePath, noticeType string
+		market, finalize             string
+		report                       any
+		notices                      *computetest.FakeStoreNotifications
+	}
+	for _, paid := range []purchase{
+		{userPayAppleReportPath, "/apple/notification", "ONE_TIME_CHARGE", "app_store", sdk.SidecarComputeFinalizeFinish,
+			appleReport, world.markets.AppStore.Notifications()},
+		{userPayPlayReportPath, "/pay/play", "oneTimeProductNotification.1", "google_play", sdk.SidecarComputeFinalizeNone,
+			&controller.VerifyPlayPurchaseArgs{PackageName: playSettings.PackageName, ProductId: productId, PurchaseToken: purchaseToken}, play.Notifications()},
+	} {
+		notice := paid.notices.Last(paid.noticeType)
+		if notice == nil {
+			world.t.Fatalf("the store did not emit %s", paid.noticeType)
+		}
+		paid.notices.SetEndpoint(world.apiOrigin()+paid.noticePath, world.apiClient())
+		report := func(ctx context.Context, bearer string) (string, error) {
+			return postUserPayStoreReport(ctx, world, paid.path, bearer, paid.report)
+		}
+		notify := func(ctx context.Context) error {
+			status, err := paid.notices.Deliver(ctx, notice.Id)
+			if err == nil && status != http.StatusOK {
+				err = fmt.Errorf("%s returned HTTP %d", paid.noticePath, status)
+			}
+			return err
+		}
+		if status, err := report(ctx, cleo.PersonalRoot); err != nil || status != controller.VerifyPurchaseStatusWrongNetwork {
+			world.t.Fatalf("%s report from another network: %q, %v", paid.noticeType, status, err)
+		}
+		raceCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		var group sync.WaitGroup
+		var status string
+		var reportErr, noticeErr error
+		raceErr := waitForUserPayCreditRace(raceCtx, world, team.NetworkId, func() {
+			group.Go(func() { status, reportErr = report(raceCtx, team.Owner.Root) })
+			group.Go(func() { noticeErr = notify(raceCtx) })
+		})
+		if raceErr != nil {
+			cancel()
+		}
+		group.Wait()
+		cancel()
+		if raceErr != nil || reportErr != nil || noticeErr != nil ||
+			(status != controller.VerifyPurchaseStatusCredited && status != controller.VerifyPurchaseStatusAlreadyCredited) {
+			world.t.Fatalf("%s race: credit fence %v, report %q (%v), notification %v", paid.noticeType, raceErr, status, reportErr, noticeErr)
+		}
+		if err := notify(ctx); err != nil {
+			world.t.Fatalf("%s replay: %v", paid.noticeType, err)
+		}
+		reportWithSdk(paid.report, paid.market, paid.finalize)
+	}
+	if consumed := play.ConsumeCount(); consumed != 1 {
+		world.t.Fatalf("Play recorded %d successful consumes for one pack", consumed)
+	}
+}
+
+// The app's SDK reaches only the two report routes on the already-mounted API.
+// Its retry should finalize the local proof after the server's terminal answer.
+func newUserPaySdkReporter(ctx context.Context, world *computeLedgerStripeFixture, bearer string) func(any, string, string) {
+	world.t.Helper()
+	origin, err := url.Parse(world.apiOrigin())
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	transport := world.t3.Api().Transport()
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || (r.URL.Path != userPayAppleReportPath && r.URL.Path != userPayPlayReportPath) {
+			http.NotFound(w, r)
+			return
+		}
+		request := r.Clone(r.Context())
+		request.RequestURI = ""
+		request.URL.Scheme, request.URL.Host = origin.Scheme, origin.Host
+		response, err := transport.RoundTrip(request)
+		if err != nil {
+			http.Error(w, "the mounted store report failed", http.StatusBadGateway)
+			return
+		}
+		defer response.Body.Close()
+		for name, values := range response.Header {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(response.StatusCode)
+		io.Copy(w, response.Body)
+	}))
+	world.t.Cleanup(endpoint.Close)
+	authority := endpoint.Listener.Addr().String()
+	settings := connect.DefaultClientStrategySettings()
+	settings.EnableResilient = false
+	settings.DialContextSettings = &connect.DialContextSettings{
+		DialContext: func(ctx context.Context, network string, address string) (net.Conn, error) {
+			if address != authority {
+				return nil, errors.New("the SDK may reach only the local store report API")
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		},
+	}
+	strategy := connect.NewClientStrategy(ctx, settings)
+	world.t.Cleanup(strategy.Close)
+	api := sdk.NewApi(ctx, strategy, endpoint.URL)
+	api.SetByJwt(strings.TrimPrefix(bearer, "Bearer "))
+	closeSdk := func(close func(context.Context) error) {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := close(closeCtx); err != nil {
+			world.t.Error(err)
+		}
+	}
+	world.t.Cleanup(func() { closeSdk(api.CloseAndWait) })
+	appSettings := sdk.DefaultSidecarSettings()
+	appSettings.DaemonSocketDir = world.t.TempDir()
+	device, err := sdk.NewSidecarRemote(nil, appSettings)
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	world.t.Cleanup(func() { closeSdk(device.CloseAndWait) })
+	return func(proof any, market string, finalize string) {
+		world.t.Helper()
+		if play, ok := proof.(*controller.VerifyPlayPurchaseArgs); ok {
+			proof = struct {
+				*controller.VerifyPlayPurchaseArgs
+				Consumable bool `json:"consumable"`
+			}{play, true}
+		}
+		encoded, err := json.Marshal(proof)
+		if err != nil {
+			world.t.Fatal(err)
+		}
+		raw, err := device.Compute().StorePurchase(api, market, string(encoded))
+		if err != nil {
+			world.t.Fatalf("SDK could not retry the %s purchase: %v", market, err)
+		}
+		var result struct {
+			Market       string `json:"market"`
+			Status       string `json:"status"`
+			Terminal     bool   `json:"terminal"`
+			Finalize     string `json:"finalize"`
+			RetryAfterMs int64  `json:"retry_after_ms"`
+		}
+		if err := json.Unmarshal([]byte(raw), &result); err != nil || result.Market != market ||
+			result.Status != controller.VerifyPurchaseStatusAlreadyCredited || !result.Terminal || result.Finalize != finalize || result.RetryAfterMs != 0 {
+			world.t.Fatalf("SDK %s purchase replay: %+v, %v", market, result, err)
+		}
+	}
+}
+
+func newUserPayAppleReport(world *computeLedgerStripeFixture, networkId server.Id, productId string) *controller.VerifyAppleTransactionArgs {
+	world.t.Helper()
+	apple := world.markets.AppStore
+	transaction, err := apple.BuyConsumable(&computetest.FakeApplePurchase{
+		ProductId: productId, Payer: "dana-app-store", AppAccountToken: networkId.String(), Price: 25_000,
+	})
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	signed, err := apple.SignedTransaction(transaction.TransactionId)
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	return &controller.VerifyAppleTransactionArgs{SignedTransaction: signed}
+}
+
+func postUserPayStoreReport(ctx context.Context, world *computeLedgerStripeFixture, path string, bearer string, report any) (string, error) {
+	status, body, err := world.t3.Api().Call(ctx, http.MethodPost, path, bearer, report)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("%s returned HTTP %d", path, status)
+	}
+	var result controller.VerifyStorePurchaseResult
+	err = json.Unmarshal(body, &result)
+	return result.Status, err
+}
+
+func checkUserPayChargeback(ctx context.Context, world *computeLedgerStripeFixture, device *sidecart3.T3Device, client *sidecar.ComputeClient,
+	intentId string, stripeLot *sidecar.ComputeLotRow, remaining int64) {
+	world.t.Helper()
+	const promoAmount = 3 * computeLedgerCredit
+	promotion := world.promo(ctx, promoAmount)
+	redeemed, err := client.Redeem(ctx, promotion.Code)
+	if err != nil || redeemed == nil || redeemed.CreditNanoUsd != promoAmount {
+		world.t.Fatalf("redeem the promotion before the chargeback: %+v, %v", redeemed, err)
+	}
+	disputeId, err := world.stripe.Dispute(intentId, "fraudulent")
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	for _, event := range []string{"charge.dispute.created", "charge.dispute.funds_withdrawn"} {
+		if err := world.deliverStripeObject(ctx, event, disputeId); err != nil {
+			world.t.Fatal(err)
+		}
+	}
+	balance, err := client.Balance(ctx)
+	if err != nil || balance == nil || balance.State != sidecar.ComputeAccountStateSuspended ||
+		balance.BalanceNanoUsd != remaining || balance.PromoNanoUsd != 0 {
+		world.t.Fatalf("balance after the chargeback: %+v, %v", balance, err)
+	}
+	hold, err := world.holdInference(ctx, device, computeLedgerCredit)
+	if err != nil || hold == nil || hold.Admitted || hold.Refusal == nil || hold.Refusal.Reason != computeledger.ComputeRefusalBalance {
+		world.t.Fatalf("compute admission after suspension: %+v, %v", hold, err)
+	}
+	months := []string{stripeLot.CreateTime.UTC().Format("2006-01")}
+	if current := world.clock.Now().UTC().Format("2006-01"); current != months[0] {
+		months = append(months, current)
+	}
+	var reversed, lapsed bool
+	for _, month := range months {
+		statement, err := client.Statement(ctx, month)
+		if err != nil {
+			world.t.Fatal(err)
+		}
+		for _, lot := range statement.Lots {
+			switch lot.LotId {
+			case stripeLot.LotId:
+				reversed = lot.ReversedTime != nil && lot.RemainingNanoUsd == 0
+			case redeemed.LotId:
+				lapsed = lot.LapsedNanoUsd != nil && *lot.LapsedNanoUsd == promoAmount && lot.RemainingNanoUsd == 0
+			}
+		}
+	}
+	if !reversed || !lapsed {
+		world.t.Fatalf("the statement after the chargeback: Stripe lot reversed %t, promo lot lapsed %t", reversed, lapsed)
+	}
+}
+
+func checkUserPayClosedPurchase(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam, client *sidecar.ComputeClient, productId string) {
+	world.t.Helper()
+	answer, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, nil)
+	if err != nil || answer == nil || !answer.ClosedNow {
+		world.t.Fatalf("close the buyer's compute account: %+v, %v", answer, err)
+	}
+	before, err := client.Balance(ctx)
+	if err != nil || before == nil || before.State != sidecar.ComputeAccountStateClosed {
+		world.t.Fatalf("closed balance: %+v, %v", before, err)
+	}
+	report := newUserPayAppleReport(world, team.NetworkId, productId)
+	if status, err := postUserPayStoreReport(ctx, world, userPayAppleReportPath, team.Owner.Root, report); err != nil || status != controller.VerifyPurchaseStatusInvalid {
+		world.t.Fatalf("purchase for the closed network: %q, %v", status, err)
+	}
+	notices := world.markets.AppStore.Notifications()
+	notice := notices.Last("ONE_TIME_CHARGE")
+	if notice == nil {
+		world.t.Fatal("the App Store did not notify the closed buyer's charge")
+	}
+	if status, err := notices.Deliver(ctx, notice.Id); err != nil || status != http.StatusOK {
+		world.t.Fatalf("closed buyer's notification returned HTTP %d, %v", status, err)
+	}
+	after, err := client.Balance(ctx)
+	if err != nil || after == nil || after.Version != before.Version || after.State != before.State || after.BalanceNanoUsd != before.BalanceNanoUsd {
+		world.t.Fatalf("purchase changed the closed account: before %+v, after %+v, %v", before, after, err)
+	}
+}
+
+// Wait until both mounted routes are blocked on the Team's production ledger
+// fence. Releasing it lets the report and notification finish in either order.
+func waitForUserPayCreditRace(ctx context.Context, world *computeLedgerStripeFixture, networkId server.Id, launch func()) error {
+	db, err := world.env.Db()
+	if err != nil {
+		return err
+	}
+	return db.Tx(ctx, func(tx operator.DbTx) error {
+		if err := computemodel.ComputeFenceInTx(world.env, ctx, tx, networkId); err != nil {
+			return err
+		}
+		launch()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			rows, err := tx.Query(ctx, `
+				SELECT count(DISTINCT waiter.pid)
+				FROM pg_locks AS holder
+				JOIN pg_locks AS waiter
+				  ON (waiter.locktype, waiter.database, waiter.classid, waiter.objid, waiter.objsubid)
+				   = (holder.locktype, holder.database, holder.classid, holder.objid, holder.objsubid)
+				WHERE holder.pid = pg_backend_pid() AND holder.locktype = 'advisory'
+				  AND holder.granted AND NOT waiter.granted
+			`)
+			if err != nil {
+				return err
+			}
+			var waiting int
+			if rows.Next() {
+				err = rows.Scan(&waiting)
+			}
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if waiting == 2 {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+			}
+		}
+	}, operator.DbIsolationReadCommitted, operator.DbRetryNone)
+}
+
+func settleUserPaySearch(ctx context.Context, world *computeLedgerStripeFixture, device *sidecart3.T3Device, amount int64) sidecar.Id {
+	world.t.Helper()
+	identity := device.Sidecar().Identity()
+	search := computeservice.NewComputeSearchLedger(world.env, world.settings)
+	world.clock.AdvanceTo(world.clock.Now().Truncate(time.Minute).Add(time.Minute))
+	requestId := sidecar.NewId()
+	opKey, minute, err := computeledger.ComputeOpKeyForSearch(world.settings, identity.NetworkId, requestId, 1, world.clock.Now())
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	hold, err := search.Hold(ctx, &computeservice.ComputeSearchHoldRequest{
+		NetworkId: identity.NetworkId, RequestId: requestId, Attempt: 1, OpKey: opKey, Minute: minute,
+		SidecarId: identity.SidecarId, MemberId: &device.MemberId, CatalogVersion: 3, HoldNanoUsd: amount,
+	})
+	if err != nil || hold == nil || !hold.Admitted || hold.OpKey != opKey {
+		world.t.Fatalf("search hold: %+v, %v", hold, err)
+	}
+	state, err := search.Settle(ctx, &computeservice.ComputeSearchSettleRequest{
+		NetworkId: identity.NetworkId, OpKey: opKey,
+		Outcome: &computemodel.ComputeOpOutcome{
+			AmountNanoUsd: amount, CostNanoUsd: amount / 2, Units: computemodel.ComputeUnits{Searches: 1}, EndTime: minute, SettleTime: minute,
+		},
+	})
+	if err != nil || state != computeledger.ComputeSettleSettled {
+		world.t.Fatalf("search settlement: %s, %v", state, err)
+	}
+	return opKey
+}
+
+const userPayEgressBytes = 2 * 1024 * 1024
+
+func settleUserPayMidnightEgress(ctx context.Context, world *computeLedgerStripeFixture, device *sidecart3.T3Device, amount int64) sidecar.Id {
+	world.t.Helper()
+	identity := device.Sidecar().Identity()
+	enclaveId := sidecar.NewId()
+	midnight := world.clock.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	opKey, start, err := computeledger.ComputeOpKeyForEgressHour(world.settings, enclaveId, 1, midnight.Add(-time.Nanosecond))
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	world.clock.AdvanceTo(midnight.Add(time.Second))
+	answer, err := computeledger.ComputeWriteSettled(world.env, ctx, world.settings, &computeledger.ComputeSettledWrite{
+		NetworkId: identity.NetworkId, OpKey: opKey, Kind: computemodel.ComputeChargeKindEnclaveHostEgress,
+		SubjectRef: enclaveId, SidecarId: identity.SidecarId, MemberId: &device.MemberId, EnclaveId: &enclaveId,
+		Provider: int16(computeservice.ComputeProviderCodeReference), StartTime: start,
+		Outcome: &computeledger.ComputeOutcome{
+			AmountNanoUsd: amount, CostNanoUsd: amount / 2, Units: computemodel.ComputeUnits{EgressBytes: userPayEgressBytes},
+			EndTime: midnight, SettleTime: world.clock.Now(),
+		},
+	})
+	if err != nil || answer == nil || !answer.Written {
+		world.t.Fatalf("host-egress report across UTC midnight: %+v, %v", answer, err)
+	}
+	return opKey
+}
+
+type userPayCharge struct {
+	kind   sidecar.ComputeChargeKind
+	member sidecar.Id
+	amount int64
+	units  sidecar.ComputeUnits
+}
+
+func readUserPaySpend(ctx context.Context, t *testing.T, client *sidecar.ComputeClient, want map[sidecar.Id]userPayCharge) []*sidecar.ComputeChargeViewRow {
+	t.Helper()
+	page, err := client.Charges(ctx, "")
+	if err != nil || page == nil || len(page.Charges) != len(want) || page.NextCursor != "" {
+		t.Fatalf("expected %d charges: %+v, %v", len(want), page, err)
+	}
+	wantTotals := map[sidecar.ComputeChargeKind]sidecar.ComputeSpendFigures{}
+	wantMemberAmounts := map[sidecar.ComputeChargeKind]map[sidecar.Id]int64{}
+	var total int64
+	seen := map[sidecar.Id]bool{}
+	for _, view := range page.Charges {
+		row := view.Charge
+		expected, ok := want[row.ChargeId]
+		if !ok || seen[row.ChargeId] || row.Kind != expected.kind || row.MemberId == nil ||
+			*row.MemberId != expected.member || row.AmountNanoUsd != expected.amount || row.Units != expected.units {
+			t.Fatalf("unexpected charge: %+v", row)
+		}
+		seen[row.ChargeId] = true
+		figures := wantTotals[row.Kind]
+		figures.AmountNanoUsd += row.AmountNanoUsd
+		figures.Count++
+		wantTotals[row.Kind] = figures
+		if wantMemberAmounts[row.Kind] == nil {
+			wantMemberAmounts[row.Kind] = map[sidecar.Id]int64{}
+		}
+		wantMemberAmounts[row.Kind][expected.member] += row.AmountNanoUsd
+		total += row.AmountNanoUsd
+	}
+	spend, err := client.Spend(ctx, sidecar.ComputeSpendByMember)
+	if err != nil || spend == nil || len(spend.Lines) != len(wantTotals) || spend.HeldNanoUsd != 0 ||
+		spend.AllTotal == nil || spend.AllTotal.AmountNanoUsd != total || spend.AllTotal.Count != int64(len(want)) {
+		t.Fatalf("spend view does not reconcile with %d visible charges: %+v, %v", len(want), spend, err)
+	}
+	for _, line := range spend.Lines {
+		expected, ok := wantTotals[line.Kind]
+		if !ok || line.Service != line.Kind.Service() || line.Total == nil ||
+			line.Total.AmountNanoUsd != expected.AmountNanoUsd || line.Total.Count != expected.Count || line.Total.RefundedNanoUsd != 0 {
+			t.Fatalf("incorrect service totals: %+v", line)
+		}
+		members := wantMemberAmounts[line.Kind]
+		if len(line.Rows) != len(members) {
+			t.Fatalf("incorrect member count in %s spend: %d, want %d", line.Service, len(line.Rows), len(members))
+		}
+		for _, view := range line.Rows {
+			row := view.Row
+			if row.MemberId == nil || row.Total == nil {
+				t.Fatalf("spend lost member attribution: %+v", row)
+			}
+			if amount, ok := members[*row.MemberId]; !ok || row.Total.AmountNanoUsd != amount {
+				t.Fatalf("unexpected member's %s spend: %+v", line.Service, row)
+			}
+			delete(members, *row.MemberId)
+		}
+		delete(wantTotals, line.Kind)
+	}
+	return page.Charges
+}
+
+func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixture, client *sidecar.ComputeClient, charges []*sidecar.ComputeChargeViewRow,
+	deviceNames map[sidecar.Id]string, purchaseTime time.Time, packAmount int64, balance int64) {
+	world.t.Helper()
+	months := map[string]bool{purchaseTime.UTC().Format("2006-01"): true}
+	type lineKey struct {
+		kind   sidecar.ComputeChargeKind
+		member sidecar.Id
+		day    string
+	}
+	want := map[lineKey]*sidecar.ComputeChargeViewRow{}
+	for _, charge := range charges {
+		row := charge.Charge
+		months[row.StartTime.UTC().Format("2006-01")] = true
+		want[lineKey{row.Kind, *row.MemberId, row.StartTime.UTC().Format(time.DateOnly)}] = charge
+	}
+	seenMarkets := map[sidecar.ComputeMarket]bool{}
+	var credited, remaining, spent int64
+	for month := range months {
+		statement, err := client.Statement(ctx, month)
+		if err != nil || statement == nil || statement.Month != month {
+			world.t.Fatalf("statement for %s: %+v, %v", month, statement, err)
+		}
+		for _, lot := range statement.Lots {
+			if seenMarkets[lot.Market] || lot.Kind != sidecar.ComputeLotKindPurchase ||
+				lot.AmountNanoUsd != packAmount || lot.RemainingNanoUsd < 0 || lot.RemainingNanoUsd > packAmount || lot.ReversedTime != nil {
+				world.t.Fatalf("unexpected purchase lot: %+v", lot)
+			}
+			seenMarkets[lot.Market] = true
+			credited += lot.AmountNanoUsd
+			remaining += lot.RemainingNanoUsd
+		}
+		for _, view := range statement.Rows {
+			row := view.Row
+			if row.MemberId == nil {
+				world.t.Fatalf("statement lost charge attribution: %+v", row)
+			}
+			key := lineKey{row.Kind, *row.MemberId, row.Day}
+			charge, ok := want[key]
+			if !ok || row.AmountNanoUsd != charge.Charge.AmountNanoUsd || row.Count != 1 || row.Units != charge.Charge.Units || row.RefundedNanoUsd != 0 {
+				world.t.Fatalf("statement row does not match its charge: %+v", row)
+			}
+			if view.Names == nil || charge.Names == nil || !reflect.DeepEqual(view.Names, charge.Names) {
+				world.t.Fatalf("statement and charge labels differ: %+v and %+v", view.Names, charge.Names)
+			}
+			if view.Names.Sidecar == nil || view.Names.Sidecar.Trust != sidecar.ComputeNamePlain ||
+				view.Names.Sidecar.Text != deviceNames[row.SidecarId] {
+				world.t.Fatalf("statement could not resolve the signed name %q: %+v", deviceNames[row.SidecarId], view.Names.Sidecar)
+			}
+			if row.Kind == sidecar.ComputeChargeKindEnclaveHostEgress &&
+				(view.Names.Enclave == nil || view.Names.Enclave.Trust != sidecar.ComputeNameUnknown ||
+					charge.Charge.StartTime.UTC().Day() == charge.Charge.SettleTime.UTC().Day()) {
+				world.t.Fatalf("the unregistered enclave's midnight charge has unexpected labels or dates: %+v", view)
+			}
+			delete(want, key)
+			spent += row.AmountNanoUsd
+		}
+	}
+	if len(seenMarkets) != 3 || !seenMarkets[sidecar.ComputeMarketStripe] || !seenMarkets[sidecar.ComputeMarketAppStore] ||
+		!seenMarkets[sidecar.ComputeMarketGooglePlay] || len(want) != 0 || credited-spent != remaining || remaining != balance {
+		world.t.Fatalf("statements did not reconcile: markets %v, unwritten charges %d, credited %d, spent %d, remaining %d, balance %d",
+			seenMarkets, len(want), credited, spent, remaining, balance)
+	}
+}

@@ -1,0 +1,2 @@
+127.0.0.1 localhost api.s12.localhost auth.s12.localhost evs.s12.localhost gkm.s12.localhost sockets.s12.localhost dns.s12.localhost auth.web-fixture.example
+::1 localhost

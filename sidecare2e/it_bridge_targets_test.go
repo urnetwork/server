@@ -53,6 +53,8 @@ type ItBridgeArrival struct {
 	Destination string
 	// The incarnation the service's owner was in when it answered.
 	Incarnation int64
+	// The socket source seen by the destination.
+	Peer netip.AddrPort
 }
 
 // One destination of the case (the file's header). Safe for concurrent use.
@@ -87,13 +89,15 @@ func newItBridgeService(owner string, readByteCount int) (*itBridgeService, erro
 		return nil, err
 	}
 	self := &itBridgeService{owner: owner, readByteCount: readByteCount, tcp: tcp, udp: udp, conns: map[net.Conn]bool{}}
-	self.workers.Go(self.acceptTcp)
+	self.workers.Go(func() { self.acceptTcp(tcp) })
 	self.workers.Go(self.readUdp)
 	return self, nil
 }
 
 // The loopback address of its TCP listener.
 func (self *itBridgeService) TcpAddress() netip.AddrPort {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	return self.tcp.Addr().(*net.TCPAddr).AddrPort()
 }
 
@@ -115,7 +119,7 @@ func (self *itBridgeService) Arrivals() []*ItBridgeArrival {
 }
 
 // The answer to one request line, nil for a line that is no request; the arrival noted.
-func (self *itBridgeService) answer(network string, line string) []byte {
+func (self *itBridgeService) answer(network string, line string, peer netip.AddrPort) []byte {
 	fields := strings.Fields(line)
 	if len(fields) != 4 || fields[0] != itBridgeRequestWord {
 		return nil
@@ -128,6 +132,7 @@ func (self *itBridgeService) answer(network string, line string) []byte {
 		Nonce:       fields[2],
 		Destination: fields[3],
 		Incarnation: incarnation,
+		Peer:        peer,
 	}
 	func() {
 		self.stateLock.Lock()
@@ -138,9 +143,9 @@ func (self *itBridgeService) answer(network string, line string) []byte {
 }
 
 // Answers each TCP connection's request lines until it or the service closes.
-func (self *itBridgeService) acceptTcp() {
+func (self *itBridgeService) acceptTcp(listener net.Listener) {
 	for {
-		conn, err := self.tcp.Accept()
+		conn, err := listener.Accept()
 		if err != nil {
 			return
 		}
@@ -164,13 +169,14 @@ func (self *itBridgeService) acceptTcp() {
 				defer self.stateLock.Unlock()
 				delete(self.conns, conn)
 			}()
+			peer := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
 			reader := bufio.NewReaderSize(conn, self.readByteCount)
 			for {
 				line, err := reader.ReadString('\n')
 				if err != nil {
 					return
 				}
-				if answer := self.answer("tcp", line); answer != nil {
+				if answer := self.answer("tcp", line, peer); answer != nil {
 					if _, err := conn.Write(answer); err != nil {
 						return
 					}
@@ -188,7 +194,7 @@ func (self *itBridgeService) readUdp() {
 		if err != nil {
 			return
 		}
-		if answer := self.answer("udp", string(buffer[:n])); answer != nil {
+		if answer := self.answer("udp", string(buffer[:n]), address); answer != nil {
 			self.udp.WriteToUDPAddrPort(answer, address)
 		}
 	}
@@ -196,23 +202,25 @@ func (self *itBridgeService) readUdp() {
 
 // Closes its listeners and connections and waits for its workers. Idempotent.
 func (self *itBridgeService) close() {
-	conns := func() []net.Conn {
+	listener, conns := func() (net.Listener, []net.Conn) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		if self.closed {
-			return nil
+			return nil, nil
 		}
 		self.closed = true
 		conns := []net.Conn{}
 		for conn := range self.conns {
 			conns = append(conns, conn)
 		}
-		return conns
+		return self.tcp, conns
 	}()
-	self.tcp.Close()
-	self.udp.Close()
-	for _, conn := range conns {
-		conn.Close()
+	if listener != nil {
+		listener.Close()
+		self.udp.Close()
+		for _, conn := range conns {
+			conn.Close()
+		}
 	}
 	self.workers.Wait()
 }

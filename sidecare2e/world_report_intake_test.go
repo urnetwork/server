@@ -22,8 +22,8 @@
 //
 // What main gives the intake beside these and the world does not, each closed as main's intake is without it: role
 // mail's notice check at api on the same bearer (main's platformNoticeFiler), so no role mail files a notice; and
-// SMTP-M9-15's join and SMTP-M9-16's ladder over the X-UR-Ref keys (main's report_join.go), so no ARF report or role
-// mail is attributed, and every role mail is answered unread.
+// SMTP-M9-15's join and SMTP-M9-16's ladder over the X-UR-Ref keys (main's report_join.go), which the feedback-loop
+// fixture opts into for the private Internet MX. Without that fixture, ARF reports and role mail are unattributed.
 //
 // Every intake of the world's counts its answers by outcome (World.PlatformReportOutcomes), what a report case
 // reconciles its deliveries against.
@@ -48,6 +48,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/mxedgehost"
+	"github.com/urnetwork/server/quotahost"
 	"github.com/urnetwork/server/sidecarhost"
 )
 
@@ -108,7 +109,7 @@ func worldReportName(name string) string {
 // The platform block's intake for one run and the pending groups its readiness waits on, as main composes them (the
 // file's header): refused, as main refuses it, where smtpedge.yml's root or report host is not mxedge's platform_root
 // or platform_report_host, since the listener takes recipients by the one and the intake routes them by the other.
-func (self *World) platformReportIntake(mxEdge *mxedgeservice.MxEdgeSettings) (mxedgeservice.PlatformIntake, []*sidecarhost.RunGroup, error) {
+func (self *World) platformReportIntake(ctx context.Context, mxEdge *mxedgeservice.MxEdgeSettings) (mxedgeservice.PlatformIntake, []*sidecarhost.RunGroup, error) {
 	hostsSettings := self.HostsSettings()
 	// smtpedge.yml as the platform block reads it beside mxedge.yml: the world's smtpedge's names (runSmtpedge)
 	settings, err := smtpedgeservice.LoadSmtpEdgeSettings([]byte(fmt.Sprintf(
@@ -137,16 +138,14 @@ func (self *World) platformReportIntake(mxEdge *mxedgeservice.MxEdgeSettings) (m
 		Metrics: sidecarhost.NewMetrics(),
 		Clock:   sidecar.RealClock{},
 	}
-	intake, err := smtpedgeservice.NewSmtpReportIntake(host, model.NewSmtpEdgeStore(nil), &smtpedgeservice.SmtpReportIntakeDeps{
+	store := model.NewSmtpEdgeStore(nil)
+	deps := &smtpedgeservice.SmtpReportIntakeDeps{
 		Tokens: worldReportTokenSource{},
 		Labels: &worldReportLabelSource{root: settings.Root},
 		Keys:   keys,
 		Txt:    &worldReportTxtSource{doh: self.dnssec},
 		Sink:   model.NewAbuseSmtpSink(nil),
 		Log:    mxedgehost.HostLogger(),
-	}, settings)
-	if err != nil {
-		return nil, nil, fmt.Errorf("the platform intake: %w", err)
 	}
 	groups := []*sidecarhost.RunGroup{
 		// the intake's own: MG2's dns_label through the label map, and MG5's report tables
@@ -154,6 +153,32 @@ func (self *World) platformReportIntake(mxEdge *mxedgeservice.MxEdgeSettings) (m
 		{Name: "MG5", Linked: server.SidecarMg5Linked},
 		// the tokens': MG6's network_dns_zone.report_token
 		{Name: "MG6", Linked: server.SidecarMg6Linked},
+	}
+	if self.settings.mailFeedbackLoop {
+		if self.dnssec.sender == nil || !server.SidecarMg9Linked() {
+			return nil, nil, errors.New("the private feedback loop needs the Internet MX fixture and the MG9 send log")
+		}
+		settings.LoopAllowlist = []string{self.dnssec.sender.Domain()}
+		settings.XUrRefKeys = self.credentials.xUrRefKeys
+		host.Quota, err = quotahost.NewLocalQuota(ctx, nil, host.Clock, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		deps.Join, err = smtpedgeservice.NewSmtpAttribution(store, store, settings, host.Clock)
+		if err != nil {
+			return nil, nil, err
+		}
+		deps.Halts, err = smtpedgeservice.NewSmtpHaltLadder(host, &smtpedgeservice.SmtpHaltLadderDeps{
+			Store: store, Lookups: store, Halts: store, Sink: deps.Sink,
+		}, settings)
+		if err != nil {
+			return nil, nil, err
+		}
+		groups = append(groups, &sidecarhost.RunGroup{Name: "MG9", Linked: server.SidecarMg9Linked})
+	}
+	intake, err := smtpedgeservice.NewSmtpReportIntake(host, store, deps, settings)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the platform intake: %w", err)
 	}
 	return &worldPlatformIntake{intake: intake, root: worldReportName(settings.Root), outcomes: self.reportOutcomes}, groups, nil
 }

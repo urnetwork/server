@@ -180,6 +180,8 @@ type T3WorldSettings struct {
 	// install none, so each refuses every GrantActivate as unbuilt while api, whose sequencer installs the check,
 	// takes it. Unread on real keys.
 	FollowerSpendCheck bool
+	// Whether each device's fixture follower verifies sealed bridge exposures with its own config repo keys.
+	FollowerBridgeBodyJudge bool
 }
 
 func DefaultT3WorldSettings() *T3WorldSettings {
@@ -1535,6 +1537,25 @@ func (self *T3Device) follow(ctx context.Context, genesis [sha256.Size]byte) err
 		followerSettings = t3WorldKeysFollowerSettings()
 	case self.Network.world.settings.FollowerSpendCheck:
 		followerSettings = t3WorldSpendFollowerSettings()
+	}
+	if self.Network.world.settings.FollowerBridgeBodyJudge {
+		if followerSettings == nil {
+			followerSettings = t3WorldSpendFollowerSettings()
+		}
+		gkm := self.Gkm
+		configRepoId := self.Network.configRepoId
+		keyTimeout := followerSettings.RepoKeyTimeout
+		followerSettings.ConfigClient.LogSettings.BridgeBodyJudge = &sidecar.BridgeBodyJudge{
+			RepoKeyAt: func(generation uint64) *sidecar.EvsRepoKey {
+				ctx, cancel := context.WithTimeout(self.Network.world.Context(), keyTimeout)
+				defer cancel()
+				key, err := gkm.RepoKey(ctx, configRepoId, generation)
+				if err != nil {
+					return nil
+				}
+				return key
+			},
+		}
 	}
 	follower, err := running.FollowConfig(&sidecar.SidecarConfigFollowerArgs{Heads: heads, Gkm: self.Gkm, Settings: followerSettings})
 	if err != nil {

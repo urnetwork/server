@@ -199,6 +199,9 @@ func mailDirectMxRepointInTx(ctx context.Context, tx server.PgTx, networkId serv
 	if root == "" {
 		return nil
 	}
+	// Serialize the address read with the zone write. Probes of different receiver rows can otherwise
+	// each publish a set that omits the other probe's uncommitted address.
+	lockDnsLabelInTx(ctx, tx, networkId)
 	if addresses := mailDirectMxPointedInTx(ctx, tx, networkId); 0 < len(addresses) {
 		_, err := DnsSetDirectMxInTx(ctx, tx, networkId, root, addresses, nil)
 		return err

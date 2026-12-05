@@ -78,6 +78,8 @@ type T3SidecarSettings struct {
 	CloseTimeout time.Duration
 	// Optional device clock for a scenario that controls timers. Keep it close to real time for server authentication.
 	DeviceClock sidecar.Clock
+	// Optional store medium for each device. A nil result keeps the memory backend.
+	StoreBackendForDevice func(name string) (sidecar.SidecarStoreBackend, error)
 	// The keys of an answer's JSON whose string values are credentials.
 	SecretAnswerKeys []string
 	// Told each line a sidecar logs up to MaxLogLevel, with the sidecar's name, beside the capture: what a world keeps
@@ -575,7 +577,7 @@ type T3Sidecar struct {
 	closed    bool
 }
 
-// A running sidecar named name on a memory instance of its own, Unenrolled, its api T3Api and its clients on exchange.
+// A running sidecar named name on its own instance, Unenrolled, its api T3Api and its clients on exchange.
 // settings nil takes DefaultSidecarSettings; either way what ties it to T3 is set here. The caller closes it.
 func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Api *T3Api, exchange *T3SidecarExchange, settings *sidecar.SidecarSettings) (*T3Sidecar, error) {
 	if settings == nil {
@@ -601,12 +603,23 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	settings.KeychainSettings.AutoLockTimeout = 0
 	settings.Connect.Platform = &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
 
+	var backend sidecar.SidecarStoreBackend
+	if t3Settings.StoreBackendForDevice != nil {
+		var err error
+		backend, err = t3Settings.StoreBackendForDevice(name)
+		if err != nil {
+			return nil, fmt.Errorf("open %s's store medium: %w", name, err)
+		}
+	}
+	if backend == nil {
+		backend = sidecar.NewSidecarMemoryBackend()
+	}
 	started := &T3Sidecar{
 		Name:       name,
 		Settings:   settings,
 		t3Settings: t3Settings,
 		ctx:        ctx,
-		backend:    sidecar.NewSidecarMemoryBackend(),
+		backend:    backend,
 		keyStore:   sidecar.NewSidecarMemoryKeyStore(),
 	}
 	running, instance, cancel, err := started.start(nil)

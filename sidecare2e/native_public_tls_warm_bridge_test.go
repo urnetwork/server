@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -333,12 +334,13 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 }
 
 type s5NativeUr struct {
-	binary string
-	dir    string
-	env    []string
-	done   chan struct{}
-	stop   context.CancelFunc
-	err    error
+	binary  string
+	dir     string
+	env     []string
+	process *os.Process
+	done    chan struct{}
+	stop    context.CancelFunc
+	err     error
 }
 
 func (self *s5NativeUr) close() {
@@ -402,19 +404,26 @@ func (self *s5NativeUr) status(ctx context.Context, pin uint64) error {
 	return nil
 }
 
-func startS5NativeUr(t testing.TB, ctx context.Context, binary string, world *World, settings *sidecar.SidecarSettings) *s5NativeUr {
+func startS5NativeUr(t testing.TB, ctx context.Context, binary string, world *World, settings *sidecar.SidecarSettings, environment ...string) *s5NativeUr {
+	t.Helper()
+	return startS5NativeUrWithIngress(t, ctx, binary, world, settings, nil, environment...)
+}
+
+// A direct reader can dial the same private TLS ingress as the CLI's CONNECT proxy.
+func startS5NativeUrWithIngress(t testing.TB, ctx context.Context, binary string, world *World, settings *sidecar.SidecarSettings, listener net.Listener, environment ...string) *s5NativeUr {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "ur-s5-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	proxy, caPath := startS5PlatformProxy(t, world, settings, dir)
+	proxy, caPath := startS5PlatformProxyWithIngress(t, world, settings, dir, listener)
 	cli := &s5NativeUr{binary: binary, dir: dir, done: make(chan struct{}), env: []string{
 		"PATH=" + os.Getenv("PATH"), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + proxy, connect.ExtraRootCAFileEnv + "=" + caPath,
 	}}
+	cli.env = append(cli.env, environment...)
 	daemonCtx, stop := context.WithCancel(ctx)
 	cli.stop = stop
 	daemon := cli.command(daemonCtx, "daemon", "--ephemeral", "--listen=127.0.0.1")
@@ -423,6 +432,7 @@ func startS5NativeUr(t testing.TB, ctx context.Context, binary string, world *Wo
 		stop()
 		t.Fatal(err)
 	}
+	cli.process = daemon.Process
 	go func() {
 		cli.err = daemon.Wait()
 		close(cli.done)
@@ -432,12 +442,17 @@ func startS5NativeUr(t testing.TB, ctx context.Context, binary string, world *Wo
 
 func enrollS5NativeUr(t testing.TB, ctx context.Context, cli *s5NativeUr, world *World, network *WorldNetwork) *sidecar.SidecarIdentityBinding {
 	t.Helper()
-	api := world.T3().Api()
 	name, _, ok := model.GetNetworkAdminUserAuth(ctx, network.NetworkId)
 	if !ok {
 		t.Fatal("the T3 network has no owner")
 	}
 	credential := "Bearer " + session.NewByJwt(network.NetworkId, network.OwnerUserId, name, false, false).Testing_Sign()
+	return enrollS5NativeUrAs(t, ctx, cli, world, network, credential)
+}
+
+func enrollS5NativeUrAs(t testing.TB, ctx context.Context, cli *s5NativeUr, world *World, network *WorldNetwork, credential string) *sidecar.SidecarIdentityBinding {
+	t.Helper()
+	api := world.T3().Api()
 	status, body, err := api.Call(ctx, http.MethodPost, "/network/auth-keys", credential, &model.CreateAuthKeyArgs{DurationSeconds: 300, MaxUses: 1})
 	key := &model.CreateAuthKeyResult{}
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, key) != nil || key.AuthKey == "" {
@@ -606,13 +621,40 @@ func s5Wait(ctx context.Context, check func() error) error {
 // CONNECT tunnel and the native client verifies the private root through Connect's supported CA file setting.
 func startS5PlatformProxy(t testing.TB, world *World, settings *sidecar.SidecarSettings, dir string) (string, string) {
 	t.Helper()
+	return startS5PlatformProxyWithIngress(t, world, settings, dir, nil)
+}
+
+func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidecar.SidecarSettings, dir string, listener net.Listener) (string, string) {
+	t.Helper()
 	hosts := map[string]bool{}
+	origins := map[string]bool{}
+	authorities := map[string]bool{}
+	ingressPort := ""
+	if listener != nil {
+		address, ok := listener.Addr().(*net.TCPAddr)
+		if !ok || !address.IP.IsLoopback() {
+			t.Fatal("the private TLS ingress must listen on TCP loopback")
+		}
+		ingressPort = strconv.Itoa(address.Port)
+	}
 	for _, origin := range []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl} {
 		parsed, err := url.Parse(origin)
-		if err != nil || parsed.Hostname() == "" || parsed.Port() != "" {
-			t.Fatalf("native service origin %q is not a default-port TLS origin", origin)
+		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "wss") {
+			t.Fatalf("invalid native service TLS origin %q", origin)
+		}
+		port := parsed.Port()
+		if listener == nil && port != "" {
+			t.Fatalf("native service origin %q needs a private ingress listener", origin)
+		}
+		if port == "" {
+			port = "443"
+		}
+		if listener != nil && port != ingressPort {
+			t.Fatalf("native service origin %q names a different port than the private ingress", origin)
 		}
 		hosts[parsed.Hostname()] = true
+		origins[strings.TrimSuffix(parsed.Host, ":443")] = true
+		authorities[net.JoinHostPort(parsed.Hostname(), port)] = true
 	}
 	platform, err := url.Parse(settings.PlatformUrl)
 	if err != nil {
@@ -628,11 +670,11 @@ func startS5PlatformProxy(t testing.TB, world *World, settings *sidecar.SidecarS
 	api := world.T3().Api().Transport()
 	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := strings.TrimSuffix(r.Host, ":443")
-		if !hosts[host] {
+		if !origins[host] {
 			http.NotFound(w, r)
 			return
 		}
-		if host == platform.Host {
+		if host == strings.TrimSuffix(platform.Host, ":443") {
 			websocket.ServeHTTP(w, r)
 			return
 		}
@@ -650,13 +692,18 @@ func startS5PlatformProxy(t testing.TB, world *World, settings *sidecar.SidecarS
 		w.WriteHeader(response.StatusCode)
 		io.Copy(w, response.Body)
 	}))
+	if listener != nil {
+		if err := ingress.Listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		ingress.Listener = listener
+	}
 	certificate, caPath := newS5PlatformCertificate(t, dir, hosts)
 	ingress.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
 	ingress.StartTLS()
 	t.Cleanup(ingress.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, port, err := net.SplitHostPort(r.Host)
-		if r.Method != http.MethodConnect || err != nil || port != "443" || !hosts[host] {
+		if r.Method != http.MethodConnect || !authorities[r.Host] {
 			http.Error(w, "not a local T3 destination", http.StatusForbidden)
 			return
 		}
