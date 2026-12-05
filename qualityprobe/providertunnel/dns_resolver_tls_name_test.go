@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"errors"
 	"io"
 	"log"
 	"math/big"
@@ -54,6 +55,9 @@ type testResolverNameServer struct {
 	stateLock   sync.Mutex
 	helloNames  []string
 	certifyAddr netip.Addr
+	// reset every ClientHello that carries a name, as a censor of a DoH name
+	// does
+	resetNamedHellos bool
 }
 
 func newTestResolverNameServer(t *testing.T) *testResolverNameServer {
@@ -93,6 +97,13 @@ func newTestResolverNameServer(t *testing.T) *testResolverNameServer {
 	}
 	tlsListener := tls.NewListener(listener, &tls.Config{
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if server.resetNamed(hello.ServerName) {
+				if tcpConn, ok := hello.Conn.(*net.TCPConn); ok {
+					tcpConn.SetLinger(0)
+				}
+				hello.Conn.Close()
+				return nil, errors.New("reset")
+			}
 			certificate, err := server.mint(hello.ServerName)
 			if err != nil {
 				return nil, err
@@ -187,6 +198,25 @@ func (self *testResolverNameServer) mint(helloName string) (tls.Certificate, err
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
+// Records a ClientHello that carries a name, and whether to reset it
+// (resetNamedHellos); every other one is recorded as it is answered (mint).
+func (self *testResolverNameServer) resetNamed(helloName string) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if !self.resetNamedHellos || helloName == "" {
+		return false
+	}
+	self.helloNames = append(self.helloNames, helloName)
+	return true
+}
+
+// From here on, reset every ClientHello that carries a name.
+func (self *testResolverNameServer) resetNamedHandshakes() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.resetNamedHellos = true
+}
+
 // From here on, mint certificates for addr alone.
 func (self *testResolverNameServer) certifyAddrOnly(addr netip.Addr) {
 	self.stateLock.Lock()
@@ -264,9 +294,16 @@ func testResolverWithOneServer(resolver *connect.DnsResolverSettings, dohUrl str
 // dialer: the addresses it answered.
 func testResolverLookup(t *testing.T, resolver *connect.DnsResolverSettings, server *testResolverNameServer, ipv6 bool) []netip.Addr {
 	t.Helper()
+	return testResolverLookupReporting(t, resolver, server, ipv6, nil)
+}
+
+// testResolverLookup, the cache telling dohResult, nil for none, the route of
+// each answer.
+func testResolverLookupReporting(t *testing.T, resolver *connect.DnsResolverSettings, server *testResolverNameServer, ipv6 bool, dohResult providerDohResultCallback) []netip.Addr {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cache := newTunnelDohCache(server.dial, true, resolver, nil)
+	cache := newTunnelDohCache(server.dial, true, resolver, dohResult)
 	defer cache.Close()
 	recordType := "A"
 	if ipv6 {
@@ -347,6 +384,47 @@ func TestProbeTunnelResolverRefusesAnAddressCertificate(t *testing.T) {
 		}
 		if helloNames := server.recordedHelloNames(); len(helloNames) == 0 || !testIsResolverHostName(helloNames[0]) {
 			t.Errorf("%s: handshake server names %q, want the operator's host name", dohUrl, helloNames)
+		}
+	}
+}
+
+// A resolver whose network resets every handshake that carries its name, as a
+// censor of a DoH name does, is reached through the probe tunnel's cache by
+// connect's one retry without a name, verified against the address, and the
+// answer's route says it was made without one: the probe meets such a path
+// as the apps do.
+func TestProbeTunnelResolverRetriesWithoutANameAServerThatResetsNamedHandshakes(t *testing.T) {
+	tunResolver, _, err := providerDnsResolvers(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dohUrl := range testProbeTunnelDohUrls(t) {
+		addr := testResolverUrlAddr(t, dohUrl)
+		server := newTestResolverNameServer(t)
+		server.certifyAddrOnly(addr)
+		server.resetNamedHandshakes()
+		routes := make(chan *connect.DohRoute, 4)
+		addrs := testResolverLookupReporting(t, testResolverWithOneServer(tunResolver, dohUrl, server, addr.Is6()), server, addr.Is6(), func(domain string, addrs []netip.Addr, route *connect.DohRoute) {
+			select {
+			case routes <- route:
+			default:
+			}
+		})
+		helloNames := server.recordedHelloNames()
+		if len(addrs) == 0 {
+			t.Errorf("%s: no answer by the retry without a name (hellos %q)", dohUrl, helloNames)
+			continue
+		}
+		if len(helloNames) != 2 || !testIsResolverHostName(helloNames[0]) || helloNames[1] != "" {
+			t.Errorf("%s: handshake server names %q, want the operator's name, then none", dohUrl, helloNames)
+		}
+		select {
+		case route := <-routes:
+			if route == nil || !route.Tls || route.TlsServerName != "" {
+				t.Errorf("%s: the answer's route %+v, want tls without a server name", dohUrl, route)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: the cache reported no route for its answer", dohUrl)
 		}
 	}
 }
