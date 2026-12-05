@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"fmt"
 	"net/netip"
+	"strings"
 	"testing"
 
 	connectproxy "github.com/urnetwork/proxy"
@@ -22,7 +24,9 @@ func TestAppliedClientDetailsDoNotAmplifyDefaultSyncLogs(t *testing.T) {
 	})
 }
 
-func TestAppliedClientDetailsRemainAvailableWhenVerbose(t *testing.T) {
+// The verbose per-client line names no peer: not its tunnel address and not
+// its public key (owner 2026-12-01: no logs, full stop).
+func TestAppliedClientLinesHoldNoPeerIdentityWhenVerbose(t *testing.T) {
 	addr := netip.MustParseAddr("10.0.0.1")
 	applied := map[netip.Addr]*connectproxy.WgClient{
 		addr: {PublicKey: "synthetic-public-key"},
@@ -31,11 +35,17 @@ func TestAppliedClientDetailsRemainAvailableWhenVerbose(t *testing.T) {
 	logged := 0
 	logAppliedClientDetails("sync", applied, true, func(format string, args ...any) {
 		logged++
-		if format != "[wg]%s peer installed client_ipv4=%s public_key=%s\n" {
+		if format != "[wg]%s peer installed\n" {
 			t.Fatalf("verbose format = %q", format)
 		}
-		if len(args) != 3 || args[0] != "sync" || args[1] != addr || args[2] != "synthetic-public-key" {
+		if len(args) != 1 || args[0] != "sync" {
 			t.Fatalf("verbose args = %#v", args)
+		}
+		line := fmt.Sprintf(format, args...)
+		for _, identity := range []string{addr.String(), "synthetic-public-key"} {
+			if strings.Contains(line, identity) {
+				t.Fatalf("verbose line %q holds the peer's %q", line, identity)
+			}
 		}
 	})
 	if logged != 1 {

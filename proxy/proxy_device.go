@@ -920,14 +920,12 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 			return err
 		}
 
-		// log the peppered hash of the caller, not the raw address (and not the
-		// lock subnets, which for a LockCallerIp config are the customer's /32) —
-		// the rest of the request path (transport_announce, rate limits) already
-		// logs hex(ClientIpHash), so a refused caller stays correlatable with its
-		// other log lines, and with the build lines (proxyCallerHash), without
-		// putting the address itself in the logs
+		// the refusal lines name neither the caller's address nor any hash of it
+		// (a peppered hash of an ipv4 address is reversible over the address
+		// space), nor the lock subnets, which for a LockCallerIp config are the
+		// customer's /32 (owner 2026-12-01: no logs, full stop)
 		if !entry.found {
-			glog.Infof("[proxy]caller %s refused: proxy %s has no config\n", proxyCallerHash(addr), proxyId)
+			glog.Infof("[proxy]caller refused: proxy %s has no config\n", proxyId)
 			return errProxyDeviceNotFound
 		}
 
@@ -943,8 +941,8 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 		}
 
 		glog.Infof(
-			"[proxy]caller %s refused: outside the ip lock for proxy %s (%d subnets)\n",
-			proxyCallerHash(addr), proxyId, len(entry.lockSubnets),
+			"[proxy]caller refused: outside the ip lock for proxy %s (%d subnets)\n",
+			proxyId, len(entry.lockSubnets),
 		)
 		return errCallerNotAuthorized
 	}, func(err error) error {

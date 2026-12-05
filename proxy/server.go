@@ -539,8 +539,10 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 
 		addrPort, err := netip.ParseAddrPort(userAddr)
 		if err != nil {
+			// err echoes the address it could not parse, so neither is logged
+			// (owner 2026-12-01: no logs, full stop)
 			if glog.V(1) {
-				glog.Infof("[socks]user address %s err=%s\n", userAddr, err)
+				glog.Infof("[socks]user address does not parse\n")
 			}
 			return false
 		}
@@ -566,7 +568,7 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		}
 
 		if glog.V(1) {
-			glog.Infof("[socks]user valid %s (%s)\n", proxyId, addrPort)
+			glog.Infof("[socks]user valid %s\n", proxyId)
 		}
 
 		valid = self.proxyDeviceManager.checkCallerWithContext(ctx, proxyId, addrPort.Addr()) == nil
@@ -1261,12 +1263,12 @@ func (self *wgServer) validWgClientsForSync(proxyClients []*model.ProxyClient, s
 			}
 			if peer.SecretUnreadable() {
 				// refused, never added without its secret
-				glog.Errorf("[wg][%s]peer %s left out: its shared secret could not be read\n", proxyClient.ProxyId, peer.ClientPublicKey)
+				glog.Errorf("[wg][%s]a peer left out: its shared secret could not be read\n", proxyClient.ProxyId)
 				counts.secretUnreadable += 1
 				continue
 			}
 			if glog.V(1) {
-				glog.Infof("[wg][%s]add client %s %s\n", proxyClient.ProxyId, peer.ClientPublicKey, peer.ClientIpv4)
+				glog.Infof("[wg][%s]add client\n", proxyClient.ProxyId)
 			}
 			// the factory is called from wg device goroutines, which do not recover
 			// panics. Model calls raise on a canceled ctx (e.g. instance shutdown
@@ -1348,7 +1350,9 @@ func (self *wgServer) placeAliasWgClients(
 		if _, ok := clients[addr]; ok {
 			// an own client of the delivery, or an alias client placed first
 			collisions += 1
-			glog.Infof("[wg][%s]alias client not registered: its tunnel address %s is taken\n", aliasClient.proxyId, addr)
+			// the tunnel address names the peer, so it is not logged (owner
+			// 2026-12-01: no logs, full stop)
+			glog.Infof("[wg][%s]alias client not registered: its tunnel address is taken\n", aliasClient.proxyId)
 			continue
 		}
 		if addTime, ok := registered[addr]; ok {
@@ -1356,7 +1360,7 @@ func (self *wgServer) placeAliasWgClients(
 			replaced := !syncStartTime.IsZero() && addTime.Before(syncStartTime)
 			if !(aliasHeld && holder == aliasClient.proxyId) && !replaced {
 				collisions += 1
-				glog.Infof("[wg][%s]alias client not registered: another client holds its tunnel address %s\n", aliasClient.proxyId, addr)
+				glog.Infof("[wg][%s]alias client not registered: another client holds its tunnel address\n", aliasClient.proxyId)
 				continue
 			}
 		}
@@ -1446,11 +1450,12 @@ func (self *wgServer) logClientCounts(op string, applied int, removed int, count
 	)
 }
 
-// logAppliedClientDetails retains the per-client diagnostic at V(1) without
-// making a full peer-table synchronization emit tens of thousands of default
-// info lines. The terminal logClientCounts summary and wgPeersGauge remain the
-// default authoritative fleet signals; an operator can temporarily enable V(1)
-// when one client's installation path needs exact attribution.
+// logAppliedClientDetails retains the per-client line at V(1) without making a
+// full peer-table synchronization emit tens of thousands of default info
+// lines. The line names no peer, neither its tunnel address nor its public
+// key: service output holds no client details (owner 2026-12-01: no logs,
+// full stop). The terminal logClientCounts summary and wgPeersGauge remain the
+// default authoritative fleet signals.
 func logAppliedClientDetails(
 	op string,
 	applied map[netip.Addr]*proxy.WgClient,
@@ -1460,8 +1465,8 @@ func logAppliedClientDetails(
 	if !enabled {
 		return
 	}
-	for addr, client := range applied {
-		logf("[wg]%s peer installed client_ipv4=%s public_key=%s\n", op, addr, client.PublicKey)
+	for range applied {
+		logf("[wg]%s peer installed\n", op)
 	}
 }
 

@@ -5078,10 +5078,12 @@ func GetProviderLocations(
 		if err == nil {
 			clientLocationId = countryCodeLocationIds()[ipInfo.CountryCode]
 		} else {
-			glog.V(2).Infof("[GetProviderLocations] could not get ip info for %s: %s\n", clientIp, err)
+			glog.V(2).Infof("[GetProviderLocations] could not get ip info for the caller: %s\n", err)
 		}
 	} else {
-		glog.V(2).Infof("[GetProviderLocations] could not parse client ip: %s\n", err)
+		// the parse error echoes the caller's address, so it is not logged
+		// (owner 2026-12-01: no logs, full stop)
+		glog.V(2).Infof("[GetProviderLocations] could not parse client ip\n")
 	}
 
 	observation.enter("initial_cache")

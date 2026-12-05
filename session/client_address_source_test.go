@@ -1,7 +1,10 @@
 package session
 
 import (
+	"flag"
+	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -154,6 +157,59 @@ func assertOnlyDelta(t *testing.T, before map[clientAddressSource]float64, after
 		}
 		if delta != expected {
 			t.Errorf("source %s moved by %v, want %v", source, delta, expected)
+		}
+	}
+}
+
+// The resolver's lines name the header and never the peer: behind the lb the
+// peer is the ingress, but a direct request's peer is the client (owner
+// 2026-12-01: no logs, full stop). Each branch that logs is driven: the absent
+// header (a V(1) line), a repeated header and a malformed one.
+func TestClientAddressLinesNameNoPeer(t *testing.T) {
+	var lines []string
+	record := func(format string, args ...any) {
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}
+	infof, errorf := clientAddressInfof, clientAddressErrorf
+	clientAddressInfof, clientAddressErrorf = record, record
+	defer func() {
+		clientAddressInfof, clientAddressErrorf = infof, errorf
+	}()
+	verbosity := flag.Lookup("v")
+	if verbosity == nil {
+		t.Fatal("glog's -v flag is not registered")
+	}
+	previous := verbosity.Value.String()
+	if err := verbosity.Value.Set("1"); err != nil {
+		t.Fatal(err)
+	}
+	defer verbosity.Value.Set(previous)
+
+	for _, values := range [][]string{
+		nil,
+		{"173.25.160.143:41001", "173.25.160.144:41002"},
+		{"not-an-address"},
+	} {
+		req := httptest.NewRequest("GET", "/hello", nil)
+		req.RemoteAddr = "192.0.2.44:54321"
+		for _, value := range values {
+			req.Header.Add("X-UR-Forwarded-For", value)
+		}
+		if _, err := ResolveClientAddress(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(lines) != 3 {
+		t.Fatalf("lines = %q, want one for each of the three branches", lines)
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "X-UR-Forwarded-For") {
+			t.Errorf("line %q does not name the header", line)
+		}
+		for _, value := range []string{"192.0.2.44", "54321", "173.25.160.143", "173.25.160.144", "not-an-address"} {
+			if strings.Contains(line, value) {
+				t.Errorf("line %q holds %q", line, value)
+			}
 		}
 	}
 }

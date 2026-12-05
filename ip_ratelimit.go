@@ -702,16 +702,17 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 			}
 			totalCount, cleanupErr = totalCmd.Result()
 		})
+		// the connect limit lines name no caller: not its address, and not the
+		// address hash its counters are keyed by, which is reversible over the
+		// ipv4 address space (owner 2026-12-01: no logs, full stop)
 		if cleanupErr != nil {
 			glog.Errorf(
-				"[ratelimit][connect][%s]total could not decrement err = %s\n",
-				self.client.clientIpHashHex,
+				"[ratelimit][connect]total could not decrement err = %s\n",
 				cleanupErr,
 			)
 		} else if glog.V(1) {
 			glog.Infof(
-				"[ratelimit][connect][%s]total -1 @%d\n",
-				self.client.clientIpHashHex,
+				"[ratelimit][connect]total -1 @%d\n",
 				totalCount,
 			)
 		}
@@ -749,8 +750,7 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 
 	if glog.V(1) {
 		glog.Infof(
-			"[ratelimit][connect][%s]total +1 @%d\n",
-			self.client.clientIpHashHex,
+			"[ratelimit][connect]total +1 @%d\n",
 			totalCount,
 		)
 	}
@@ -758,8 +758,7 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 		delay := self.settings.TotalConnectionDelay
 		if glog.V(1) {
 			glog.Infof(
-				"[ratelimit][connect][%s]total limit @%d (+%.2fs delay)\n",
-				self.client.clientIpHashHex,
+				"[ratelimit][connect]total limit @%d (+%.2fs delay)\n",
 				totalCount,
 				float64(delay/time.Millisecond)/1000.0,
 			)
@@ -780,8 +779,7 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 		) * self.settings.BurstConnectionDelay
 		if glog.V(1) {
 			glog.Infof(
-				"[ratelimit][connect][%s]burst limit @%d (+%.2fs delay)\n",
-				self.client.clientIpHashHex,
+				"[ratelimit][connect]burst limit @%d (+%.2fs delay)\n",
 				burstCount,
 				float64(delay/time.Millisecond)/1000.0,
 			)
