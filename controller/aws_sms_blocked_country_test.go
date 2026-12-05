@@ -55,7 +55,7 @@ var smsBlockedTestNumberFormats = map[string]string{
 	"KM": "+269 00000%02d",
 	"MC": "+377 000000%02d",
 	"MG": "+261 0000000%02d",
-	"MM": "+95 0000000%02d",
+	"MM": "+95 00000%02d",
 	"MZ": "+258 0000000%02d",
 	"SN": "+221 0000000%02d",
 	"TG": "+228 000000%02d",
@@ -65,7 +65,9 @@ var smsBlockedTestNumberFormats = map[string]string{
 }
 
 // count distinct phone user auths in country: a blocked country, the US or
-// Canada. Each is checked to be a phone whose texts go to country.
+// Canada. Each is checked to be a phone whose texts go to country, and whose
+// normal form is its own normal form, as a sign-up stores it and a code send
+// looks it up.
 func smsBlockedTestNumbers(t testing.TB, country string, count int) []string {
 	format, ok := smsBlockedTestNumberFormats[country]
 	if !ok {
@@ -87,6 +89,9 @@ func smsBlockedTestNumbers(t testing.TB, country string, count int) []string {
 		normalUserAuth, userAuthType := model.NormalUserAuth(number)
 		if userAuthType != model.UserAuthTypePhone || smsDestinationCountry(normalUserAuth) != country {
 			t.Fatalf("test number %s is %s %q in %q, want a phone in %s", number, userAuthType, normalUserAuth, smsDestinationCountry(normalUserAuth), country)
+		}
+		if again, _ := model.NormalUserAuth(normalUserAuth); again != normalUserAuth {
+			t.Fatalf("test number %s normalizes to %q and then to %q", number, normalUserAuth, again)
 		}
 		numbers = append(numbers, number)
 	}
@@ -233,6 +238,11 @@ func (self *smsBlockedTestSignUps) signUp(phone string) *AuthVerifySendError {
 
 // Signs up as signUp does, with the test clock at at.
 func (self *smsBlockedTestSignUps) signUpAt(at time.Time, phone string) *AuthVerifySendError {
+	// a code send looks up the user auth the sign-up stored
+	normalPhone, _ := model.NormalUserAuth(phone)
+	if again, _ := model.NormalUserAuth(normalPhone); again != normalPhone {
+		self.t.Fatalf("test number %s normalizes to %q and then to %q", phone, normalPhone, again)
+	}
 	self.clock.now = at
 	password := "bar123456789Foo!"
 	networkName := "smsblocked-" + strings.ToLower(server.NewId().String()[16:])
