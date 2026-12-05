@@ -3,9 +3,11 @@ package nginx
 // TLS policy for the fronted names (owner: s-tls). The defaults pin what the
 // lb image's nginx negotiates (warp/warpctl/config.go:1284-1298:
 // `ssl_protocols TLSv1.2 TLSv1.3`, `ssl_ciphers EECDH+AESGCM:EDH+AESGCM`,
-// `ssl_ecdh_curve X25519:prime256v1:secp384r1`), with the parity differences
-// LBALT-IMPL.md §4 accepts: X25519MLKEM768 is offered first, and TLS 1.2
-// keeps only the ECDHE AES-GCM suites, since Go has no finite-field DHE.
+// `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1`, the hybrid
+// first since warp 18c1ca1 on an OpenSSL 3.5 lb image; X25519MLKEM768 first
+// was a parity difference LBALT-IMPL.md §4 accepted before that), with the
+// difference §4 still accepts: TLS 1.2 keeps only the ECDHE AES-GCM suites,
+// since Go has no finite-field DHE.
 // Session tickets are Go's per-process default (D6c) unless
 // SessionTicketSecrets sets keys every front shares (tls_ticket.go).
 
