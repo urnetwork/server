@@ -372,6 +372,7 @@ type AbuseStaffActionView struct {
 	Target       string     `json:"target"`
 	UntilTimeMs  int64      `json:"until_time_ms"`
 	ByMachine    bool       `json:"by_machine"`
+	FlaggerId    string     `json:"flagger_id,omitempty"`
 	ReviewState  string     `json:"review_state"`
 	ReviewerId   *server.Id `json:"reviewer_id,omitempty"`
 	ReviewReason string     `json:"review_reason"`
@@ -433,6 +434,7 @@ func abuseStaffActionView(action *model.AbuseAction) *AbuseStaffActionView {
 		Target:       action.Target,
 		UntilTimeMs:  abuseStaffTimeMs(action.UntilTime),
 		ByMachine:    action.ByMachine,
+		FlaggerId:    action.FlaggerId,
 		ReviewState:  string(action.ReviewState),
 		ReviewerId:   action.ReviewerId,
 		ReviewReason: action.ReviewReason,

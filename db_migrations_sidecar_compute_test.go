@@ -31,7 +31,7 @@ func TestComputeGroupsLinkUnderThePendingTag(t *testing.T) {
 	c1 := CodeMigrationVersion(sidecarMgC1MigrationId)
 	c2 := CodeMigrationVersion(sidecarMgC2MigrationId)
 	c3 := CodeMigrationVersion(sidecarMgC3MigrationId)
-	if !(0 < mg9 && mg9 < c1 && c1 < c2 && c2 < c3 && c3 == MigrationCount()) {
+	if !(0 < mg9 && mg9 < c1 && c1 < c2 && c2 < c3 && c3 < MigrationCount()) {
 		t.Fatalf("the markers stand at MG9 %d, MG-C1 %d, MG-C2 %d, MG-C3 %d of %d", mg9, c1, c2, c3, MigrationCount())
 	}
 	floor, ok := migrations[mg9].(*SqlMigration)

@@ -221,28 +221,42 @@ func AbuseFlaggerIdOf(class AbuseReporterClass) (string, bool) {
 	return flaggerId, found && server.IsAbuseFlaggerId(flaggerId)
 }
 
-// The flagger's machine kills since since: host kills a machine recorded on cases its reports opened.
+const abuseFlaggerLegacyKillCountSql = `
+	SELECT COUNT(*)
+	FROM abuse_action
+	INNER JOIN abuse_case ON abuse_case.case_id = abuse_action.case_id
+	WHERE abuse_case.reporter_class = $1
+		AND abuse_action.kind = 'host_kill'
+		AND abuse_action.by_machine
+		AND $2 <= abuse_action.create_time
+`
+
+// Counts the host kills recorded for this body, including legacy actions attributed through the opening report.
 func AbuseFlaggerKillsSince(ctx context.Context, flaggerId string, since time.Time) (count int) {
-	if !server.SidecarMg5Linked() {
+	if !server.SidecarMg5Linked() || !server.IsAbuseFlaggerId(flaggerId) {
 		return 0
 	}
-	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(
-			ctx,
-			`
+	sql := abuseFlaggerLegacyKillCountSql
+	values := []any{string(AbuseFlaggerReporterClass(flaggerId)), since.UTC()}
+	if server.SidecarAbuseFlaggerAttributionLinked() {
+		sql = `
+			SELECT (
 				SELECT COUNT(*)
 				FROM abuse_action
-				INNER JOIN abuse_case ON abuse_case.case_id = abuse_action.case_id
-				WHERE
-					abuse_case.reporter_class = $1 AND
-					abuse_action.kind = $2 AND
-					abuse_action.by_machine AND
-					$3 <= abuse_action.create_time
-			`,
-			string(AbuseFlaggerReporterClass(flaggerId)),
-			string(AbuseActionKindHostKill),
-			since.UTC(),
-		).Scan(&count))
+				WHERE abuse_action.flagger_id = $3
+					AND abuse_action.flagger_id IS DISTINCT FROM ''
+					AND abuse_action.kind = 'host_kill'
+					AND abuse_action.by_machine
+					AND $2 <= abuse_action.create_time
+			) + (` + abuseFlaggerLegacyKillCountSql + `
+				AND abuse_action.flagger_id IS NULL
+				AND abuse_action.flagger_id IS DISTINCT FROM ''
+			)
+		`
+		values = append(values, flaggerId)
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, sql, values...).Scan(&count))
 	})
 	return
 }

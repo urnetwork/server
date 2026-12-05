@@ -93,6 +93,10 @@ var defaultNetworkOidcClient = sync.OnceValue(func() NetworkOidcClient {
 // it.
 var networkSsoRedirectOrigin = session.DpopApiOrigin
 
+// RFC 7636 requires at least 43 verifier characters. Encoding 32 random
+// bytes as unpadded base64url produces exactly 43.
+const networkSsoPkceVerifierByteCount = 32
+
 // byteCount random bytes, base64url with no padding.
 func networkSsoRandom(byteCount int) (string, error) {
 	if byteCount <= 0 {
@@ -144,10 +148,13 @@ func BeginNetworkSso(ctx context.Context, idpId server.Id, linkingSession *sessi
 		RedirectUri: origin + "/auth/sso/callback",
 		CreateTime:  server.NowUtc(),
 	}
-	for _, value := range []*string{&flow.State, &flow.Nonce, &flow.CodeVerifier} {
+	for _, value := range []*string{&flow.State, &flow.Nonce} {
 		if *value, err = networkSsoRandom(settings.FlowSecretByteCount); err != nil {
 			return nil, err
 		}
+	}
+	if flow.CodeVerifier, err = networkSsoRandom(networkSsoPkceVerifierByteCount); err != nil {
+		return nil, err
 	}
 	if linkingSession != nil && linkingSession.ByJwt != nil && linkingSession.ByJwt.ClientId == nil &&
 		!linkingSession.ApiKeyAuthenticated && !linkingSession.UnsignedIdentity {

@@ -254,6 +254,10 @@ func worldTlsEdgeSettings(hostsSettings *e2eHostsSettings) *tlsedgeservice.TlsEd
 // sockets token minted in urnetwork-edge. It runs until the returned end, which the run calls once its Run has
 // returned, so the drain still has its credentials.
 func (self *World) edgeClientSource(block string, clientCount int) (*server.PlatformClientSource, func(), error) {
+	return self.edgeClientSourceAtSlot(block, clientCount, 0)
+}
+
+func (self *World) edgeClientSourceAtSlot(block string, clientCount int, slot int) (*server.PlatformClientSource, func(), error) {
 	settings := server.DefaultPlatformClientSourceSettings()
 	settings.ClientCount = clientCount
 	ctx, cancel := context.WithCancel(context.Background())
@@ -261,7 +265,7 @@ func (self *World) edgeClientSource(block string, clientCount int) (*server.Plat
 		ApiUrl:     self.apiOrigin(),
 		Block:      block,
 		Host:       self.settings.EdgeHost,
-		Slot:       0,
+		Slot:       slot,
 		Bearer:     self.bearer(server.InternalGateCallerEdge),
 		HttpClient: self.apiClient(),
 		Settings:   settings,
@@ -289,11 +293,15 @@ func (self *World) socketFindArgs(source *server.PlatformClientSource) *sidecar.
 // minted by api's edge client route on the edge bearer, each Find at sockets' origin, and its Quota over api's internal
 // quota surface on its bearer.
 func (self *World) runTlsedge(ctx context.Context, listeners *worldBlockListeners) error {
+	return self.runTlsedgeAtSlot(ctx, listeners, 0)
+}
+
+func (self *World) runTlsedgeAtSlot(ctx context.Context, listeners *worldBlockListeners, slot int) error {
 	hostsSettings := self.HostsSettings()
 	tlsEdge := worldTlsEdgeSettings(hostsSettings)
 	settings := tlsedgehost.DefaultHostSettings(tlsEdge)
 	settings.Run = hostsSettings.Run
-	source, endSource, err := self.edgeClientSource("tlsedge", tlsEdge.Clients)
+	source, endSource, err := self.edgeClientSourceAtSlot("tlsedge", tlsEdge.Clients, slot)
 	if err != nil {
 		listeners.close()
 		return err
@@ -379,10 +387,13 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 	config.Settings.GateRetryTimeout = self.settings.SmtpGateRetryTimeout
 	config.Settings.MxRetryTimeout = self.settings.SmtpMxRetryTimeout
 	config.Settings.MxBannerBackoffTimeout = self.settings.SmtpMxBannerBackoffTimeout
-	world, err := sidecartest.NewMxWorld(sidecartest.DefaultMxWorldSettings())
-	if err != nil {
-		listeners.close()
-		return err
+	world := self.settings.SmtpFixtureMx
+	if world == nil {
+		world, err = sidecartest.NewMxWorld(sidecartest.DefaultMxWorldSettings())
+		if err != nil {
+			listeners.close()
+			return err
+		}
 	}
 	if err := world.AddMx(hostsSettings.SmtpHeloName, hostsSettings.SmtpAddress, nil); err != nil {
 		listeners.close()
@@ -421,6 +432,10 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 		return err
 	}
 	defer endQuota()
+	var verifier sidecar.SmtpProofVerifier = sidecartest.NewFakeSmtpProofVerifier(nil)
+	if self.settings.SmtpFixtureVerifier != nil {
+		verifier = self.settings.SmtpFixtureVerifier(ctx)
+	}
 	deps := &smtpedgehost.HostDeps{
 		Quota:      quota,
 		Source:     source,
@@ -431,7 +446,7 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 		Resolver:   mxResolver,
 		Ptr:        resolver,
 		Dialer:     self.smtpMxDialer(world),
-		Verifier:   sidecartest.NewFakeSmtpProofVerifier(nil),
+		Verifier:   verifier,
 		NewClients: func(ctx context.Context) (smtpedgehost.HostClients, error) {
 			return smtpedgehost.NewEdgeClients(ctx, sidecar.EdgeClientPoolArgs{
 				Source:   source,
@@ -540,7 +555,7 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 // TCP 25 on a listener of its own, which the world's lb hands the platform's interface (world_lb_test.go).
 func (self *World) runMxedgePlatform(ctx context.Context, listeners *worldBlockListeners) error {
 	settings := e2eMxEdgeSettings(self.HostsSettings())
-	intake, intakeGroups, err := self.platformReportIntake(settings.MxEdge)
+	intake, intakeGroups, err := self.platformReportIntake(ctx, settings.MxEdge)
 	if err != nil {
 		listeners.close()
 		return err

@@ -13,11 +13,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -204,6 +206,74 @@ func TestPlayConsumableCreditedOnceThenConsumed(t *testing.T) {
 			tb.Fatalf("credited %v, consumed %d times, credited at consume %v", store.credited(networkId), fake.consumeCount(), creditedAtConsume)
 		}
 	})
+}
+
+func TestPlayConsumeRetryChecksCurrentPurchase(t *testing.T) {
+	const productId, token, orderId = "compute.credits_25", "synthetic-token", "GPA.0000-0000-0000-00001"
+	const purchasePath = "/androidpublisher/v3/applications/" + testComputePlayPackage + "/purchases/products/" + productId + "/tokens/" + token
+	const duplicate = `{"error":{"code":400,"status":"FAILED_PRECONDITION","message":"The product purchase is already consumed."}}`
+	const legacy = `{"error":{"code":400,"errors":[{"reason":"invalidPurchaseState"}]}}`
+	const unrelated = `{"error":{"code":400,"status":"INVALID_ARGUMENT","errors":[{"reason":"purchaseTokenMismatch"}]}}`
+	const consumed = `{"orderId":"` + orderId + `","purchaseState":0,"consumptionState":1}`
+	const unconsumed = `{"orderId":"` + orderId + `","purchaseState":0,"consumptionState":0}`
+	const canceled = `{"orderId":"` + orderId + `","purchaseState":1,"consumptionState":1}`
+	const differentOrder = `{"orderId":"GPA.0000-0000-0000-00002","purchaseState":0,"consumptionState":1}`
+	for _, scenario := range []struct {
+		name                 string
+		postCode, lookupCode int
+		postBody, lookupBody string
+		wantSuccess          bool
+	}{
+		{"ordinary consume", http.StatusNoContent, 0, "", "", true},
+		{"gRPC precondition", http.StatusBadRequest, http.StatusOK, duplicate, consumed, true},
+		{"legacy purchase state", http.StatusBadRequest, http.StatusOK, legacy, consumed, true},
+		{"unrelated bad request", http.StatusBadRequest, 0, unrelated, "", false},
+		{"malformed error", http.StatusBadRequest, 0, "already consumed", "", false},
+		{"transient failure", http.StatusServiceUnavailable, 0, duplicate, "", false},
+		{"still unconsumed", http.StatusBadRequest, http.StatusOK, duplicate, unconsumed, false},
+		{"canceled purchase", http.StatusBadRequest, http.StatusOK, duplicate, canceled, false},
+		{"different order", http.StatusBadRequest, http.StatusOK, duplicate, differentOrder, false},
+		{"lookup failed", http.StatusBadRequest, http.StatusBadGateway, duplicate, "", false},
+	} {
+		var lookups atomic.Int64
+		endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer synthetic" {
+				t.Errorf("%s: provider request omitted its credential", scenario.name)
+			}
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == purchasePath+":consume":
+				w.WriteHeader(scenario.postCode)
+				fmt.Fprint(w, scenario.postBody)
+			case r.Method == http.MethodGet && r.URL.Path == purchasePath && scenario.lookupCode != 0:
+				lookups.Add(1)
+				w.WriteHeader(scenario.lookupCode)
+				fmt.Fprint(w, scenario.lookupBody)
+			default:
+				t.Errorf("%s: unexpected provider call %s %s", scenario.name, r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		store := NewComputePlayStore(nil, nil, &ComputePlayApi{
+			BaseUrl:     func() string { return endpoint.URL },
+			PackageName: func() string { return testComputePlayPackage },
+			AuthHeader:  func(_ context.Context, h http.Header) { h.Set("Authorization", "Bearer synthetic") },
+		})
+		err := store.consumeCommittedProduct(t.Context(), productId, token, orderId)
+		endpoint.Close()
+		if scenario.wantSuccess {
+			if err != nil {
+				t.Errorf("%s: consume returned %v", scenario.name, err)
+			}
+		} else {
+			var status *server.HttpStatusError
+			if !errors.As(err, &status) || status.StatusCode != scenario.postCode || status.ResponseBody != scenario.postBody {
+				t.Errorf("%s: consume should preserve the original provider error, got %v", scenario.name, err)
+			}
+		}
+		if got := lookups.Load(); (scenario.lookupCode == 0 && got != 0) || (scenario.lookupCode != 0 && got != 1) {
+			t.Errorf("%s: unexpected confirmation count %d", scenario.name, got)
+		}
+	}
 }
 
 // A subscription's periods are credited once each by their own order ids under one purchase token, never by the

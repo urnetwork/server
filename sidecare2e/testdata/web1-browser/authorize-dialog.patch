@@ -1,0 +1,21 @@
+diff --git a/ur.io/react/src/components/mountOauthConsent.jsx b/ur.io/react/src/components/mountOauthConsent.jsx
+index 68c97f949..4ba942b59 100644
+--- a/ur.io/react/src/components/mountOauthConsent.jsx
++++ b/ur.io/react/src/components/mountOauthConsent.jsx
+@@ -3,7 +3,15 @@
+ // Content-Security-Policy runs scripts from this origin only
+ // (astro/src/pages/authorize.astro), as lag.dev mounts its app.
+ import { createRoot } from "react-dom/client";
++import { BrowserRouter } from "react-router-dom";
+
++import { I18nProvider } from "../i18n/I18nProvider";
+ import OauthConsent from "./OauthConsent.jsx";
+
+-createRoot(document.getElementById("oauth-consent")).render(<OauthConsent />);
++createRoot(document.getElementById("oauth-consent")).render(
++  <BrowserRouter>
++    <I18nProvider>
++      <OauthConsent />
++    </I18nProvider>
++  </BrowserRouter>,
++);

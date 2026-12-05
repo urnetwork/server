@@ -44,9 +44,10 @@ const (
 	sidecarMg8MigrationId = "sidecar_mg8"
 	sidecarMg9MigrationId = "sidecar_mg9"
 	// DESIGN-COMPUTE §14.4's groups, after MG9 (CSRV-M12-02)
-	sidecarMgC1MigrationId = "sidecar_mg_c1"
-	sidecarMgC2MigrationId = "sidecar_mg_c2"
-	sidecarMgC3MigrationId = "sidecar_mg_c3"
+	sidecarMgC1MigrationId                    = "sidecar_mg_c1"
+	sidecarMgC2MigrationId                    = "sidecar_mg_c2"
+	sidecarMgC3MigrationId                    = "sidecar_mg_c3"
+	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
 )
 
 // Whether this binary links the group that the code migration id ends, asked once
@@ -67,9 +68,10 @@ var (
 	sidecarMg8Linked = sidecarGroupLinked(sidecarMg8MigrationId)
 	sidecarMg9Linked = sidecarGroupLinked(sidecarMg9MigrationId)
 
-	sidecarMgC1Linked = sidecarGroupLinked(sidecarMgC1MigrationId)
-	sidecarMgC2Linked = sidecarGroupLinked(sidecarMgC2MigrationId)
-	sidecarMgC3Linked = sidecarGroupLinked(sidecarMgC3MigrationId)
+	sidecarMgC1Linked                    = sidecarGroupLinked(sidecarMgC1MigrationId)
+	sidecarMgC2Linked                    = sidecarGroupLinked(sidecarMgC2MigrationId)
+	sidecarMgC3Linked                    = sidecarGroupLinked(sidecarMgC3MigrationId)
+	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -101,6 +103,11 @@ func SidecarMg2Linked() bool {
 // seven abuse tables.
 func SidecarMg5Linked() bool {
 	return sidecarMg5Linked()
+}
+
+// Whether this binary links the action-level trusted flagger attribution and its count index.
+func SidecarAbuseFlaggerAttributionLinked() bool {
+	return sidecarAbuseFlaggerAttributionLinked()
 }
 
 // Whether this binary links MG6: §7's Team tables, §8's network_acl_share, §17's

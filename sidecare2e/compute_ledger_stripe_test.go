@@ -114,7 +114,8 @@ func runComputeLedgerStripeTest(t *testing.T, prepareLogs func(), run func(conte
 	runComputeLedgerStripeTestWithWorld(t, prepareLogs, newComputeLedgerWorld, run)
 }
 
-func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, run func(context.Context, *computeLedgerStripeFixture)) {
+// Returns the successful child output to callers that need a scenario receipt.
+func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
 	t.Helper()
 	if os.Getenv(computeLedgerStripeChildEnv) != strconv.Itoa(os.Getppid()) {
 		timeout := defaultE2eHostsSettings().CaseTimeout
@@ -133,7 +134,7 @@ func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWo
 		if err != nil {
 			t.Fatalf("isolated Stripe test: %v\n%s", err, output)
 		}
-		return
+		return output, true
 	}
 	if prepareLogs != nil {
 		prepareLogs()
@@ -187,17 +188,20 @@ func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWo
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
 		run(ctx, &computeLedgerStripeFixture{
-			computeLedgerWorld: world, stripe: stripe, route: route, checkoutUrlBase: stripeSettings.Stripe.CheckoutUrlBase, checkoutHost: checkoutOrigin.Host,
+			computeLedgerWorld: world, markets: markets, stripe: stripe, route: route,
+			checkoutUrlBase: stripeSettings.Stripe.CheckoutUrlBase, checkoutHost: checkoutOrigin.Host,
 		})
 		if requests := stripe.NotBuiltRequests(); len(requests) != 0 {
 			t.Fatalf("Stripe calls missing from FakeStores: %v", requests)
 		}
 	})
+	return nil, false
 }
 
 // The real compute world with Stripe's hermetic external dependencies.
 type computeLedgerStripeFixture struct {
 	*computeLedgerWorld
+	markets         *computetest.FakeStores
 	stripe          *computetest.FakeStripe
 	route           *computeLedgerStripeRoute
 	checkoutUrlBase string

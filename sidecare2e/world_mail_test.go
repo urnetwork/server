@@ -288,6 +288,8 @@ type WorldMailDelivery struct {
 	From    string
 	To      []string
 	Message []byte
+	// Can change receiver state after the envelope is accepted, while its transaction is still open.
+	AfterRcpt func() error
 }
 
 // An internet sender's delivery of delivery as RFC 7672's DANE sender makes it, through the world's lb: TCP to the
@@ -354,6 +356,11 @@ func (self *World) DeliverMail(ctx context.Context, delivery *WorldMailDelivery,
 	for _, to := range delivery.To {
 		if err := client.Rcpt(to); err != nil {
 			return fmt.Errorf("RCPT: %w", err)
+		}
+	}
+	if delivery.AfterRcpt != nil {
+		if err := delivery.AfterRcpt(); err != nil {
+			return fmt.Errorf("after RCPT: %w", err)
 		}
 	}
 	writer, err := client.Data()

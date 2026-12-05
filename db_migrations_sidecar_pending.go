@@ -47,6 +47,8 @@ func sidecarPendingMigrations() []any {
 		sidecarMgC1Migrations(),
 		sidecarMgC2Migrations(),
 		sidecarMgC3Migrations(),
+		sidecarComputeProjectionRecoveryMigrations(),
+		sidecarAbuseFlaggerAttributionMigrations(),
 	)
 }
 
@@ -2220,4 +2222,38 @@ func sidecarMgC3Migrations() []any {
 // MG-C3's §11 part, ENC's: compute_enclave and compute_enclave_event, registered from sidecar/model (C-30).
 func sidecarMgC3EnclaveMigrations() []any {
 	return sidecarComputeMigrationValues(model.ComputeMigrationPart(model.ComputeMigrationGroupC3, model.ComputeMigrationOwnerEnc))
+}
+
+// A ledger follow-up appended to preserve the migration identities already recorded on pending databases.
+// Register it with the ledger migrations before deploying readers that require the acknowledgement.
+func sidecarComputeProjectionRecoveryMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE compute_op ADD COLUMN projection_dropped boolean
+		`),
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS compute_op_pending_projection_drop`,
+			`CREATE INDEX CONCURRENTLY compute_op_pending_projection_drop ON compute_op (state, shard, network_id, op_key) WHERE projection_dropped IS NOT TRUE`,
+			`CREATE INDEX compute_op_pending_projection_drop ON compute_op (state, shard, network_id, op_key) WHERE projection_dropped IS NOT TRUE`,
+		),
+	}
+}
+
+// Append the MG5 follow-up so databases with earlier pending migrations keep their recorded versions.
+func sidecarAbuseFlaggerAttributionMigrations() []any {
+	return []any{
+		// NULL is a legacy action from a writer without attribution. New writers use the flagger's ID
+		// for a keyed host kill and an empty string for actions taken without a flagger.
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE abuse_action ADD COLUMN flagger_id varchar(16) NULL
+		`),
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS abuse_action_flagger_kill_window`,
+			`CREATE INDEX CONCURRENTLY abuse_action_flagger_kill_window ON abuse_action (flagger_id, create_time, case_id) WHERE kind = 'host_kill' AND by_machine AND flagger_id IS DISTINCT FROM ''`,
+			`CREATE INDEX abuse_action_flagger_kill_window ON abuse_action (flagger_id, create_time, case_id) WHERE kind = 'host_kill' AND by_machine AND flagger_id IS DISTINCT FROM ''`,
+		),
+		newCodeMigration(sidecarAbuseFlaggerAttributionMigrationId, func(ctx context.Context) {}),
+	}
 }

@@ -60,6 +60,8 @@ type ItBridgeWireSettings struct {
 	// Edits the component's settings, which start as DefaultBridgeComponentSettings with the NAT's dials on the
 	// device's dialer. Nil leaves them.
 	Component func(settings *sidecar.BridgeComponentSettings)
+	// Private DNS suffixes supplied to each bridge component. Empty installs no suffixes.
+	NameZones []string
 	// The packets the stack queues toward the role (connect.TunSettings' channel size): 64.
 	TunChannelSize int
 	// How long one window client's mint through api may take: 30 s.
@@ -276,6 +278,7 @@ func newItBridgeWire(owner *itBridgeDevice) (returnWire *itBridgeWire, returnErr
 		RepoKeyAt:    follower.RepoKeyAt,
 		AclLocal:     follower.AclLocal,
 		ServedRoutes: installRoutes,
+		NameZones:    self.settings.NameZones,
 		OnAttach:     self.links.attach,
 		Emit:         owner.world.noteAlarm(owner),
 		Log:          owner.t3.Settings.Log,

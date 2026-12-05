@@ -266,6 +266,11 @@ func mailReportBytes(ctx context.Context, world *World, settings *mailReportSeal
 		DkimResult:   "pass",
 	}})
 	message := sidecartest.BuildSmtpAggregateMessage(sender.Domain(), network.Recipient, "application/gzip", "report.xml.gz", sidecartest.SmtpFixtureGzip(xml))
+	return signWorldMailReport(ctx, sender, settings.ReporterLocalPart, message)
+}
+
+// Signs a report the world's private Internet MX generated, using its own published fixture selector.
+func signWorldMailReport(ctx context.Context, sender *worldInternetSender, localPart string, message []byte) ([]byte, error) {
 	domain, err := moxdns.ParseDomain(sender.Domain())
 	if err != nil {
 		return nil, err
@@ -274,7 +279,7 @@ func mailReportBytes(ctx context.Context, world *World, settings *mailReportSeal
 	if err != nil {
 		return nil, err
 	}
-	headers, err := moxdkim.Sign(ctx, slog.New(slog.DiscardHandler), moxsmtp.Localpart(settings.ReporterLocalPart), domain, []moxdkim.Selector{{
+	headers, err := moxdkim.Sign(ctx, slog.New(slog.DiscardHandler), moxsmtp.Localpart(localPart), domain, []moxdkim.Selector{{
 		Hash:          "sha256",
 		HeaderRelaxed: true,
 		BodyRelaxed:   true,

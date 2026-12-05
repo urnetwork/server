@@ -277,23 +277,14 @@ func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 		race.Store(nil)
 		attempts, duplicates := stage.consumeAttempts.Load(), stage.alreadyConsumed.Load()
 		if stage.reads.Load() != 2 || stage.uncommitted.Load() != 0 || stage.consumed.Load() != 1 ||
-			duplicates > 1 || attempts != 1+duplicates {
-			t.Fatalf("publisher observed %d unconsumed reads, %d pre-commit consumes, %d consume attempts, %d successes and %d already-consumed answers",
-				stage.reads.Load(), stage.uncommitted.Load(), attempts, stage.consumed.Load(), duplicates)
+			duplicates != 1 || attempts != 2 || stage.confirmedConsumed.Load() != 1 {
+			t.Fatalf("publisher observed %d unconsumed reads, %d pre-commit consumes, %d consume attempts, %d successes, %d already-consumed answers and %d confirmed rereads",
+				stage.reads.Load(), stage.uncommitted.Load(), attempts, stage.consumed.Load(), duplicates, stage.confirmedConsumed.Load())
 		}
-		if appReply.Code == http.StatusOK {
-			if got := status(appReply); got != controller.VerifyPurchaseStatusCredited && got != controller.VerifyPurchaseStatusAlreadyCredited {
-				t.Fatalf("the successful raced report returned %q", got)
-			}
-		}
-		switch {
-		case appReply.Code == http.StatusOK && pushReply.Code == http.StatusOK:
-		case duplicates == 1 && appReply.Code == http.StatusOK && pushReply.Code == http.StatusInternalServerError:
-			t.Log("the notification race returned a retryable error after Play reported an already-consumed order")
-		case duplicates == 1 && appReply.Code == http.StatusInternalServerError && pushReply.Code == http.StatusOK:
-			t.Log("the report race returned a retryable error after Play reported an already-consumed order")
-		default:
-			t.Fatalf("the race returned report HTTP %d and notification HTTP %d", appReply.Code, pushReply.Code)
+		expectCode("raced report", appReply, http.StatusOK)
+		expectCode("raced notification", pushReply, http.StatusOK)
+		if got := status(appReply); got != controller.VerifyPurchaseStatusCredited && got != controller.VerifyPurchaseStatusAlreadyCredited {
+			t.Fatalf("the successful raced report returned %q", got)
 		}
 		check(raced)
 		checkViews(3)
@@ -376,15 +367,16 @@ func checkMountedPlaySdkReport(ctx context.Context, t testing.TB, handler http.H
 // Lets both mounted requests receive real snapshots taken before either
 // consume. Play supplies the duplicate consume refusal itself.
 type playMountedRace struct {
-	path            string
-	networkId       server.Id
-	orderId         string
-	bothReads       chan struct{}
-	reads           atomic.Int64
-	consumeAttempts atomic.Int64
-	uncommitted     atomic.Int64
-	consumed        atomic.Int64
-	alreadyConsumed atomic.Int64
+	path              string
+	networkId         server.Id
+	orderId           string
+	bothReads         chan struct{}
+	reads             atomic.Int64
+	consumeAttempts   atomic.Int64
+	uncommitted       atomic.Int64
+	consumed          atomic.Int64
+	alreadyConsumed   atomic.Int64
+	confirmedConsumed atomic.Int64
 }
 
 func (self *playMountedRace) observe(response *http.Response) error {
@@ -392,13 +384,23 @@ func (self *playMountedRace) observe(response *http.Response) error {
 	switch {
 	case request.Method == http.MethodGet && request.URL.Path == self.path:
 		purchase := struct {
-			ConsumptionState *int `json:"consumptionState"`
+			OrderId          string `json:"orderId"`
+			PurchaseState    *int   `json:"purchaseState"`
+			ConsumptionState *int   `json:"consumptionState"`
 		}{}
 		if err := readMountedPlayResponse(response, &purchase); err != nil {
 			return err
 		}
-		if response.StatusCode != http.StatusOK || purchase.ConsumptionState == nil || *purchase.ConsumptionState != 0 {
-			return errors.New("each raced purchase request must see the unconsumed order")
+		if response.StatusCode != http.StatusOK || purchase.OrderId != self.orderId ||
+			purchase.PurchaseState == nil || *purchase.PurchaseState != 0 || purchase.ConsumptionState == nil {
+			return errors.New("the Publisher must return the same purchased order")
+		}
+		if *purchase.ConsumptionState == 1 && self.alreadyConsumed.Load() == 1 {
+			self.confirmedConsumed.Add(1)
+			return nil
+		}
+		if *purchase.ConsumptionState != 0 {
+			return errors.New("each initial raced purchase request must see the unconsumed order")
 		}
 		if self.reads.Add(1) == 2 {
 			close(self.bothReads)

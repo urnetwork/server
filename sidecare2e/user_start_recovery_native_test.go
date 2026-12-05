@@ -1,0 +1,464 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
+)
+
+// The hosted single-member recovery through the stock CLI and daemon.
+// This does not stand in for the app recovery, team, or Island journeys.
+func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
+	requireUserSdkFixture(t)
+	binary := os.Getenv(nativePublicTlsBinaryEnv)
+	if binary == "" {
+		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
+	}
+	if !filepath.IsAbs(binary) {
+		t.Fatal(nativePublicTlsBinaryEnv + " must be absolute")
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock Git to read the native export")
+	}
+	hosts, err := sidecar.SidecarHostListV1()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range hosts.Hosts {
+		if !strings.HasSuffix(entry.Host, ".example") {
+			t.Fatal("build the test and ur with the same synthetic .example host table")
+		}
+	}
+	client := sidecar.DefaultSidecarSettings()
+	if err := hosts.ApplyServiceUrls(client); err != nil {
+		t.Fatal(err)
+	}
+	api, err := url.Parse(client.ApiUrl)
+	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Host, ".example") {
+		t.Fatal("the native recovery fixture requires a synthetic API origin")
+	}
+
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultWorldSettings()
+		settings.NetworkCount = 0
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.Hosts.DnsRoot = client.UserRoot + "."
+		settings.KeyResyncInterval = time.Second
+		settings.T3 = sidecart3.DefaultT3WorldSettings()
+		settings.T3.Domain = strings.TrimPrefix(api.Host, "api.")
+		settings.T3.Sidecar.ApiOrigin = client.ApiUrl
+		settings.T3.Sidecar.AuthOrigin = client.AuthUrl
+		settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
+		world := NewWorld(t, settings)
+		defer world.Close()
+		clock, sequencer := installUserStart5NativeClock(t, world)
+		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		defer cancel()
+		network := newUserRecoveryNetwork(ctx, t, world, "dana-native-recovery")
+		owner := network.Owner()
+		originalID := owner.Sidecar().Identity().SidecarId
+
+		// Use the local account's real password login, not a fabricated JWT.
+		_, login, ok := model.GetNetworkAdminUserAuth(ctx, network.NetworkId)
+		if !ok {
+			t.Fatal("the private network has no locally provisioned owner")
+		}
+		var signedIn model.AuthLoginWithPasswordResult
+		site1LoginCall(t, ctx, world.T3().Api(), http.MethodPost, "/auth/login-with-password", "",
+			&model.AuthLoginWithPasswordArgs{UserAuth: login, Password: "password"}, &signedIn)
+		if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == nil {
+			t.Fatal("the private account did not sign in")
+		}
+		bearer := "Bearer " + *signedIn.Network.ByJwt
+
+		donor := startS5NativeUr(t, ctx, binary, world, client)
+		defer donor.close()
+		if err := donor.waitReady(ctx); err != nil {
+			t.Fatal(err)
+		}
+		lost := enrollS5NativeUrAs(t, ctx, donor, world, network, bearer)
+		approveUserStartSelectionDevice(ctx, t, owner, lost, network.MemberId())
+		awaitUserStartSelectionNetworks(ctx, t, donor, lost)
+
+		repoID, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const path = "start-five-private.txt"
+		const content = "The original private file survives a fresh native profile."
+		evs, err := owner.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		written, err := evs.Repo(repoID).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})
+		if err != nil {
+			t.Fatalf("write the pre-loss file: %v", err)
+		}
+		words, key := rotateUserStart5Native(t, ctx, donor)
+		defer clear(words)
+		awaitUserStart5NativeWraps(t, ctx, network, key)
+		original, err := sequencer.Read(ctx, network.NetworkId, 0)
+		if err != nil || len(original.SignedGenesis) == 0 {
+			t.Fatalf("read the pre-loss signed genesis: %v", err)
+		}
+		select {
+		case <-donor.done:
+			t.Fatalf("the donor had already exited before losing it: %v", donor.err)
+		default:
+		}
+		donor.close()
+		if donor.err != nil && !errors.Is(donor.err, context.Canceled) {
+			t.Fatalf("stop the native donor: %v", donor.err)
+		}
+		if err := donor.process.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) {
+			t.Fatalf("the native donor process was not reaped by its stop: %v", err)
+		}
+		owner.Close()
+
+		fresh := startS5NativeUr(t, ctx, binary, world, client)
+		defer fresh.close()
+		if err := fresh.waitReady(ctx); err != nil {
+			t.Fatal(err)
+		}
+		replacement := enrollS5NativeUrAs(t, ctx, fresh, world, network, bearer)
+		if replacement.SidecarId == lost.SidecarId || replacement.SidecarId == originalID {
+			t.Fatal("the replacement reused a lost identity")
+		}
+		userRecoveryWait(ctx, t, "rows-only joining by the replacement daemon", func() (bool, error) {
+			statuses, err := readUserStartSelectionNetworks(ctx, fresh)
+			if err != nil || len(statuses) != 1 {
+				return false, err
+			}
+			status := statuses[0]
+			return status.Config == string(sidecar.SidecarConfigFollowerCatchingUp) && strings.Contains(status.Reason, "joining: the log applied rows-only"), nil
+		})
+		app := openUserStartSelectionRemote(t, fresh)
+		defer closeUserStartSelectionRemote(t, app)
+		if err := s5Wait(ctx, func() error {
+			if id := app.GetSidecarId(); id != nil && id.String() == replacement.SidecarId.String() {
+				return nil
+			}
+			return errors.New("the app has not opened the replacement daemon")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		destination := filepath.Join(t.TempDir(), "recovered.git")
+		assertUserStart5NativeReadHeld(ctx, t, fresh, repoID, destination)
+
+		before, err := sequencer.Tip(ctx, network.NetworkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mistyped := []byte("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon")
+		invalid, err := enterUserStart5Native(t, ctx, fresh, mistyped)
+		if err == nil || !bytes.Contains(invalid, []byte(sidecar.ErrRecoveryCodeChecksum.Error())) {
+			t.Fatalf("the stock recovery command did not return the checksum refusal: %v", err)
+		}
+		if after, err := sequencer.Tip(ctx, network.NetworkId); err != nil || !proto.Equal(before, after) {
+			t.Fatalf("a checksum failure changed the authorization tip: %v", err)
+		}
+		submitted := clock.Now()
+		pending, err := enterUserStart5Native(t, ctx, fresh, words)
+		match := userStart5NativeWindow.FindSubmatch(pending)
+		if err != nil || match == nil {
+			t.Fatalf("the native daemon did not file a recoverable pending proposal: %v", err)
+		}
+		proposal, err := hex.DecodeString(string(match[1]))
+		if err != nil {
+			t.Fatal("a native recovery proposal did not have a 32-byte ID")
+		}
+		shown, err := time.Parse(time.RFC3339, string(match[2]))
+		if err != nil || shown.Before(submitted.Add(72*time.Hour-2*time.Second)) || shown.After(clock.Now().Add(72*time.Hour+time.Second)) {
+			t.Fatal("the native recovery did not display a 72-hour activation deadline")
+		}
+		clock.advanceTo(shown.Add(-time.Minute))
+		early := activateUserRecovery(ctx, t, network.NetworkId, proposal)
+		if early.N != nil || early.RunAt == nil || !early.RunAt.Truncate(time.Second).Equal(shown) {
+			t.Fatal("the worker did not preserve the full signed 72-hour window")
+		}
+		if admitted, err := sequencer.Admitted(ctx, network.NetworkId, replacement.SidecarId); err != nil || admitted {
+			t.Fatalf("the replacement was admitted before the deadline: %v", err)
+		}
+		assertUserStart5NativeReadHeld(ctx, t, fresh, repoID, destination)
+
+		clock.advanceTo(*early.RunAt)
+		active := activateUserRecovery(ctx, t, network.NetworkId, proposal)
+		if active.N == nil {
+			t.Fatal("the original signed proposal did not activate at its deadline")
+		}
+		// Even a signed admission must not release recovered data before anchoring.
+		assertUserStart5NativeReadHeld(ctx, t, fresh, repoID, destination)
+		userRecoveryWait(ctx, t, "the stock daemon's recovery anchor", func() (bool, error) {
+			answer, err := enterUserStart5Native(t, ctx, fresh, words,
+				userStart5NativePrompt{"set a new recovery code now?", []byte("n"), false})
+			return bytes.Contains(answer, []byte("recovered: this device is admitted and anchored")) &&
+				bytes.Contains(answer, []byte("run ur keychain recovery-rotate to replace the code")), err
+		})
+		if err := s5Wait(ctx, func() error { return fresh.status(ctx, *active.N) }); err != nil {
+			t.Fatalf("the native daemon did not reach the activated signed log: %v", err)
+		}
+		var anchor struct {
+			NetworkID     sidecar.Id `json:"network_id"`
+			GenesisSha256 []byte     `json:"genesis_sha256"`
+		}
+		nativeSocket, err := sidecar.DialDaemon(ctx, filepath.Join(fresh.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
+			UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: fresh.dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer nativeSocket.Close()
+		genesis := bridge.GenesisChain(original.SignedGenesis)
+		if err := nativeSocket.Call(ctx, "keychain.recovery_anchor", nil, false, &anchor); err != nil ||
+			anchor.NetworkID != sidecar.Id(network.NetworkId) || !bytes.Equal(anchor.GenesisSha256, genesis[:]) {
+			t.Fatalf("the recovered daemon did not report the pre-loss signed genesis: %v", err)
+		}
+		wantHistory := fmt.Sprintf("version %d at ref version %d by sidecar %s,", written.PathVersion, written.Version, originalID)
+		userRecoveryWait(ctx, t, "the replacement's native signed file history", func() (bool, error) {
+			history, err := fresh.run(ctx, "evs", "log", repoID.String(), path)
+			return err == nil && strings.Contains(history, wantHistory), err
+		})
+		if report, err := fresh.run(ctx, "evs", "export", repoID.String(), destination); err != nil ||
+			!strings.Contains(report, "refs/heads/main at ") || strings.Contains(report, " refused:") {
+			t.Fatalf("the replacement did not export the recovered signed history: %v", err)
+		}
+		read := exec.CommandContext(ctx, git, "--git-dir="+destination, "show", "--no-textconv", "refs/heads/main:"+path)
+		read.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		if data, err := read.Output(); err != nil || !bytes.Equal(data, []byte(content)) {
+			t.Fatalf("the exported signed file did not match its original bytes: %v", err)
+		}
+
+		for _, id := range []sidecar.Id{lost.SidecarId, originalID} {
+			stdio, tty, err := runUserStart5NativeTerminal(ctx, t, fresh,
+				[]string{"devices", "revoke", id.String()}, userStart5NativePrompt{"Revoke it?", []byte("y"), false})
+			if err != nil || !bytes.Contains(tty, []byte(id.String())) || !bytes.Contains(stdio, []byte("device "+id.String()+" revoked at entry ")) {
+				t.Fatalf("the recovered daemon could not revoke lost device %s: %v", id, err)
+			}
+			if admitted, err := sequencer.Admitted(ctx, network.NetworkId, id); err != nil || admitted {
+				t.Fatalf("signed standing survived the old device's revocation: %v", err)
+			}
+		}
+		t.Log("stock ur checked the checksum, waited 72 hours, verified the original genesis, reopened the signed file, and revoked both lost identities")
+	})
+}
+
+var userStart5NativeWindow = regexp.MustCompile(`(?m)^recovery filed as proposal ([0-9a-f]{64}): [^\n]+; it can activate from (\S+)`)
+
+func installUserStart5NativeClock(t testing.TB, world *World) (*userRecoveryClock, *model.ConfigLogSequencer) {
+	t.Helper()
+	clock := &userRecoveryClock{}
+	host := *world.T3().Host()
+	host.Clock = clock
+	if budget := world.T3().ApiWriteBudget(); budget != nil {
+		host.Budget = budget
+	}
+	cluster, err := host.Blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sequencer := controller.NewHostedConfigLogSequencer(&host, cluster, model.NewApiConfigLogSettings())
+	model.SetConfigLogSequencer(sequencer)
+	world.T3().OnClose(model.InstallWorkerConfigLogSequencer(sequencer))
+	return clock, sequencer
+}
+
+func awaitUserStart5NativeWraps(t testing.TB, ctx context.Context, network *WorldNetwork, key []byte) {
+	t.Helper()
+	core := network.Owner().Sidecar()
+	configRepo, err := sidecar.IdFromBytes(core.ConfigFollower().Client().State().Genesis().GetConfigRepoId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := core.GkmApiArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gkm, err := sidecar.NewGkmApi(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gkm.SetRepoScopes([]sidecar.GkmRepoScope{{RepoId: configRepo, Role: sidecar.GkmScopeRoleRead}})
+	userRecoveryWait(ctx, t, "the GKM wraps created by the native command", func() (bool, error) {
+		err := gkm.CheckRecoveryCoverage(ctx, network.MemberId(), key)
+		return err == nil, err
+	})
+}
+
+const userStart5NativeCodeHeader = "Your new recovery code, shown this once. Write it down and keep it apart from this device:"
+
+func rotateUserStart5Native(t testing.TB, ctx context.Context, native *s5NativeUr) ([]byte, []byte) {
+	t.Helper()
+	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, []string{"keychain", "recovery-rotate"},
+		userStart5NativePrompt{"rotate the recovery code?", []byte("y"), false})
+	defer clear(terminal)
+	defer clear(stdio)
+	_, section, found := bytes.Cut(terminal, []byte(userStart5NativeCodeHeader+"\r\n\r\n"))
+	if err != nil || !found || bytes.Count(terminal, []byte(userStart5NativeCodeHeader)) != 1 ||
+		!bytes.Contains(terminal, []byte("The binding landed at position ")) ||
+		!bytes.Contains(stdio, []byte("recovery code ")) {
+		t.Fatalf("the native rotation did not bind and privately show the recovery code: %v", err)
+	}
+	lines := bytes.SplitN(section, []byte("\r\n"), 4)
+	if len(lines) != 4 {
+		t.Fatal("the terminal did not show three rows of recovery words")
+	}
+	var phrase []byte
+	for _, row := range lines[:3] {
+		fields := bytes.Fields(row)
+		if len(fields) != 4 || bytes.Contains(stdio, bytes.Join(fields, []byte(" "))) {
+			t.Fatal("the four-word row was missing or escaped the terminal")
+		}
+		if len(phrase) != 0 {
+			phrase = append(phrase, ' ')
+		}
+		phrase = append(phrase, bytes.Join(fields, []byte(" "))...)
+	}
+	code, err := sidecar.ParseRecoveryCode(string(phrase))
+	if err != nil {
+		clear(phrase)
+		t.Fatal("the private terminal did not return a valid recovery code")
+	}
+	keys, err := code.Keys()
+	if err != nil {
+		clear(phrase)
+		t.Fatal("the generated code has no recovery binding key")
+	}
+	defer keys.Erase()
+	return phrase, keys.KeySha256()
+}
+
+func assertUserStart5NativeReadHeld(ctx context.Context, t testing.TB, native *s5NativeUr, repo sidecar.Id, destination string) {
+	t.Helper()
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// This is the same command and destination the recovered profile uses.
+	// The remote SDK does not attach a local EVS component.
+	output, err := native.run(callCtx, "evs", "export", repo.String(), destination)
+	if err == nil || !strings.Contains(output, "evs client waits for its config follower to stand") {
+		t.Fatalf("the native export did not refuse before the replacement anchored: %v", err)
+	}
+	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the pre-anchor export created an output repository: %v", err)
+	}
+}
+
+type userStart5NativePrompt struct {
+	prompt string
+	answer []byte
+	secret bool
+}
+
+func enterUserStart5Native(t testing.TB, ctx context.Context, native *s5NativeUr, words []byte, more ...userStart5NativePrompt) ([]byte, error) {
+	t.Helper()
+	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, []string{"login", "--recover"},
+		append([]userStart5NativePrompt{{"recovery code (12 words):", words, true}}, more...)...)
+	defer clear(terminal)
+	if bytes.Contains(stdio, words) || bytes.Contains(terminal, words) {
+		clear(stdio)
+		t.Fatal("a recovery phrase was echoed")
+	}
+	return stdio, err
+}
+
+// The controlling tty is a separate fd. The stock process gets neither the
+// recovery phrase on stdin nor its output mixed with stdout or stderr.
+func runUserStart5NativeTerminal(ctx context.Context, t testing.TB, native *s5NativeUr, args []string, prompts ...userStart5NativePrompt) ([]byte, []byte, error) {
+	t.Helper()
+	step, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	command := native.command(step, args...)
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 3}
+	command.ExtraFiles = []*os.File{slave}
+	command.Stdin = strings.NewReader("non-terminal input cannot contain the recovery code\n")
+	var stdio, terminal bytes.Buffer
+	command.Stdout, command.Stderr = &stdio, &stdio
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	slave.Close()
+	defer func() {
+		if command.ProcessState == nil {
+			command.Process.Kill()
+			command.Wait()
+		}
+	}()
+	var buffer [2048]byte
+	next, seen := 0, 0
+	for {
+		n, readErr := master.Read(buffer[:])
+		terminal.Write(buffer[:n])
+		if terminal.Len() > 64<<10 {
+			t.Fatal("unexpected recovery terminal output size")
+		}
+		if next < len(prompts) {
+			prompt := prompts[next]
+			if at := bytes.Index(terminal.Bytes()[seen:], []byte(prompt.prompt)); at >= 0 {
+				if prompt.secret {
+					if err := s5Wait(step, func() error {
+						mode, err := unix.IoctlGetTermios(int(master.Fd()), unix.TCGETS)
+						if err != nil {
+							return err
+						}
+						if mode.Lflag&unix.ECHO != 0 {
+							return errors.New("the recovery terminal still echoes")
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				line := append(bytes.Clone(prompt.answer), '\n')
+				_, err := master.Write(line)
+				clear(line)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seen += at + len(prompt.prompt)
+				next++
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, syscall.EIO) {
+				t.Fatal(readErr)
+			}
+			break
+		}
+	}
+	err = command.Wait()
+	if next == 0 && len(prompts) != 0 {
+		return stdio.Bytes(), terminal.Bytes(), fmt.Errorf("the stock CLI never prompted on its controlling terminal: %w", err)
+	}
+	return stdio.Bytes(), terminal.Bytes(), err
+}
