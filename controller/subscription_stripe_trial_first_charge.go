@@ -25,8 +25,8 @@ package controller
 // cancellation comment, which the Stripe dashboard and support's tools show.
 // Canceling stops Stripe's collection of the open invoice (its auto_advance
 // is turned off), and customer.subscription.deleted follows as for any
-// cancel; the hourly reconcile ends the trial's window as it does for a
-// trial Stripe canceled. The failure is recorded in the dunning's ledger
+// cancel: its webhook ends the trial's window at once
+// (subscription_stripe_deleted.go). The failure is recorded in the dunning's ledger
 // resolved as permanent_decline: no payment-failed notice is owed, and the
 // in-app past-due notice does not show, since there is no subscription left
 // to pay. Any other decline (insufficient funds, a generic decline, try again
