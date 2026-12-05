@@ -169,9 +169,11 @@ type stripeFailedPaymentCharge struct {
 // stripeReadFailedPaymentAttempt reads the latest failed attempt to pay the
 // invoice: its open payment's payment intent (the invoice's payments, pinned
 // to the version that lists them, stripePinnedVersionHeader) and that
-// intent's latest charge. nil when Stripe refuses a read for good or names no
-// attempt: the attempt is not judged, and the retries go on. An error when a
-// read failed otherwise; the webhook is delivered again.
+// intent's latest charge. nil when Stripe refuses the payments or the payment
+// intent for good, or names no attempt: the attempt is not judged, and the
+// retries go on. A charge Stripe refuses for good leaves the payment error
+// alone to judge by. An error when a read failed otherwise; the webhook is
+// delivered again.
 func stripeReadFailedPaymentAttempt(ctx context.Context, invoiceId string, settings *stripeDunningSettings) (*stripeFailedPaymentAttempt, error) {
 	get := func(path string, query url.Values, out any) error {
 		readCtx, cancel := context.WithTimeout(ctx, settings.StripeReadTimeout)
