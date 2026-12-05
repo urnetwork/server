@@ -11,7 +11,9 @@ package model
 // evidence the leg's name, details the leg's cursor and counts), so it needs no
 // table of its own and is read back like the other bounded retries of the
 // reconciler. Only real runs write one and only they are read: a dry run
-// starts from the real checkpoint and leaves it as it is.
+// starts from the real checkpoint and leaves it as it is. A run writes one
+// only when it leaves work for the next or ends the work a run left: a leg that
+// completes its pass or cycle in every run writes none.
 //
 // Also the check the customer.subscription.deleted webhook makes before it
 // asks Stripe which windows to end (NetworkHasOpenSubscriptionRenewal).
@@ -24,8 +26,8 @@ import (
 )
 
 // A paged leg's progress at the end of a run: where its next run continues,
-// with the leg's counts for the operator. Evidence is the leg's name; one row
-// per paged leg per real run.
+// with the leg's counts for the operator. Evidence is the leg's name; written
+// by a real run that leaves work for the next, or ends the work a run left.
 const PaymentReconcileActionCheckpoint = "checkpoint"
 
 // GetPaymentReconcileCheckpointInConn reads the details of the store leg's

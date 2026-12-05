@@ -1369,8 +1369,9 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 	passErrors := 0
 	startingAfter := ""
 	checkpoint := &stripeInvoicesCheckpoint{}
-	if self.readCheckpoint(store, paymentReconcileLegInvoices, checkpoint) &&
-		checkpoint.PassSince != nil && checkpoint.PassStart != nil {
+	resumed := self.readCheckpoint(store, paymentReconcileLegInvoices, checkpoint) &&
+		checkpoint.PassSince != nil && checkpoint.PassStart != nil
+	if resumed {
 		// a pass a run left: the same window, after the last invoice it
 		// handled
 		passSince = *checkpoint.PassSince
@@ -1465,7 +1466,11 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 		next.StartingAfter = lastHandled
 		next.PassErrors = passErrors
 	}
-	self.writeCheckpoint(store, paymentReconcileLegInvoices, next)
+	// a run that begins and completes its pass leaves nothing to continue,
+	// and a checkpoint that says so is already the latest
+	if resumed || next.PassStart != nil {
+		self.writeCheckpoint(store, paymentReconcileLegInvoices, next)
+	}
 	self.publishPagedLeg(store, paymentReconcileLegInvoices, passStart, -1)
 
 	if complete && passErrors == 0 {
@@ -1606,7 +1611,8 @@ func (self *paymentReconcileRun) reconcileStripeRenewals() {
 	cursor := model.ReconcileStripeRenewalCursor{}
 	cycleStart := self.now
 	checkpoint := &stripeRenewalsCheckpoint{}
-	if self.readCheckpoint(store, paymentReconcileLegRenewals, checkpoint) && checkpoint.CycleStart != nil {
+	resumed := self.readCheckpoint(store, paymentReconcileLegRenewals, checkpoint) && checkpoint.CycleStart != nil
+	if resumed {
 		// a cycle a run left, after the last pair it examined
 		cycleStart = *checkpoint.CycleStart
 		if checkpoint.AfterNetworkId != nil && checkpoint.AfterTransactionId != "" {
@@ -1656,7 +1662,11 @@ func (self *paymentReconcileRun) reconcileStripeRenewals() {
 		}
 		next.Backlog = model.CountReconcileStripeRenewalsAfterInConn(self.connOwner, ctx, self.now, cursor)
 	}
-	self.writeCheckpoint(store, paymentReconcileLegRenewals, next)
+	// a run that begins and completes its cycle leaves nothing to continue,
+	// and a checkpoint that says so is already the latest
+	if resumed || !complete {
+		self.writeCheckpoint(store, paymentReconcileLegRenewals, next)
+	}
 	self.publishPagedLeg(store, paymentReconcileLegRenewals, cycleStart, next.Backlog)
 }
 
@@ -2370,7 +2380,8 @@ func (self *paymentReconcileRun) reconcilePlayRenewals(packageName string) bool 
 	cycleStart := self.now
 	cycleErrors := 0
 	checkpoint := &playRenewalsCheckpoint{}
-	if self.readCheckpoint(store, paymentReconcileLegRenewals, checkpoint) && checkpoint.CycleStart != nil {
+	resumed := self.readCheckpoint(store, paymentReconcileLegRenewals, checkpoint) && checkpoint.CycleStart != nil
+	if resumed {
 		// a cycle a run left, after the last purchase it examined
 		afterPurchaseToken = checkpoint.AfterPurchaseToken
 		cycleStart = *checkpoint.CycleStart
@@ -2416,7 +2427,11 @@ func (self *paymentReconcileRun) reconcilePlayRenewals(packageName string) bool 
 		next.CycleErrors = cycleErrors
 		next.Backlog = model.CountReconcilePlayRenewalsAfterInConn(self.connOwner, ctx, minEndTime, afterPurchaseToken)
 	}
-	self.writeCheckpoint(store, paymentReconcileLegRenewals, next)
+	// a run that begins and completes its cycle leaves nothing to continue,
+	// and a checkpoint that says so is already the latest
+	if resumed || !complete {
+		self.writeCheckpoint(store, paymentReconcileLegRenewals, next)
+	}
 	self.publishPagedLeg(store, paymentReconcileLegRenewals, cycleStart, next.Backlog)
 	return complete && cycleErrors == 0
 }
