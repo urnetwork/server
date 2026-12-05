@@ -82,7 +82,8 @@ because the points leaderboard, its payout-period rollup
   epoch_end_block)`, and the previous epoch's. Emissions and claims include
   settlement v2's vault2 events (`V2EmissionCaptured`, `V2Claimed`). An
   epoch's emission is captured in the next epoch's first 120 blocks, so it
-  counts in the epoch it is captured in.
+  counts in the epoch it is captured in. Demand deposits also count the
+  deposits made outside the coordinator, by the epoch they were for (below).
 - **Previous users.** `prev_epoch_users` comes only from the finished
   epoch's own snapshot (`stats.epoch_users.<epoch>`, a new redis prefix), so
   it starts at the first rollover after deploy and a Sunday block's snapshot
@@ -95,6 +96,46 @@ because the points leaderboard, its payout-period rollup
   the epoch clock. The dashboards read the `epoch_*` names; the aliases are
   only on the internal signals dashboard (`deprecatedBlockAliasMetrics`) and
   can go once no older feed runs.
+
+### Demand deposits made outside the coordinator (2026-12-05)
+
+`epoch_demand_deposits_alpha` and `prev_epoch_demand_deposits_alpha` sum the
+coordinator's `Deposited` events in the epoch's blocks. The coordinator
+credits a deposit to the epoch it lands in, so block and epoch agree for its
+deposits. A deposit paid by another route emits no `Deposited` event. On
+mainnet the coordinator took no deposit for epochs 7 and 8: epoch 7's did not
+land, and epoch 8 was at zero price. On 2026-11-30 the operator paid both,
+3,000 α each, from its own funds into the settlement v2 vault, in one escrow
+transaction in epoch 8's blocks. The feed read 0 for both epochs, and in epoch
+9 its `prev_demand_deposits_alpha` read 0.
+
+- **The ledger.** `controller/stats_off_coordinator_deposits.go` lists each
+  deposit made outside the coordinator, by coordinator deployment: the
+  transaction that took it into the vault, its block, the epoch it was for and
+  its amount, with the public record it was read from. A deposit is listed
+  once its transactions are final, and an entry never changes after that.
+- **The rule.** The collector adds a listed deposit to the epoch it was for,
+  never by its block, so two epochs paid in one transaction don't both count in
+  that transaction's epoch. Epochs 7, 8 and 9 each read 3,000 α.
+- **Counted once.** A listed transaction that the mirror holds as a
+  coordinator `Deposited` event is left to the mirror, which counts it in the
+  epoch of its block, so a deposit counts once whichever record holds it. A
+  coordinator deposit and a different listed deposit for one epoch both count.
+- **Only the stats read the ledger.** The deposit task's idempotency check and
+  `bringyourctl`'s display read the coordinator's events alone.
+- **No other figure counts these deposits.** `epoch_miner_emissions_alpha`
+  sums `V2EmissionCaptured`'s `amount`, the emission the vault captured. The
+  surplus assigned to an epoch's pool, which carried these deposits into epoch
+  8's pool, shows only in that event's `funded_through`. `staked_alpha` is
+  the reserve sink's principal, which only coordinator deposits reach.
+  `epoch_miner_claims_alpha` counts the alpha again only when providers claim
+  it, as the vault's payout rather than a deposit. ur.xyz's `/mainnet` lists
+  each epoch's deposit from its own data, and its operators page shows this
+  feed.
+- **History.** Mimir keeps the samples published before the ledger, which
+  read 0 for epochs 7 and 8. A history built from those samples, such as
+  ur.xyz's per-epoch history (it reads the first sample after each epoch
+  ends), still shows 0 for them.
 
 ### The extender network (2026-09-13, connect/EXTENDER.md M)
 
@@ -301,6 +342,8 @@ only when they age out of its range.
   public allowlist + fleet-label guard, provider-map structure test
 - `controller/stats_collector.go` (+ `_test.go`) — new gauges, block clock,
   labeled gauge vec with stale-series deletion
+- `controller/stats_off_coordinator_deposits.go` (+ `_test.go`,
+  `_db_test.go`) — the demand deposits made outside the coordinator
 - `model/network_stats_model.go` — `CountProvidersByCountry` with its ip
   family split; `CountProviderCountries` derived from it
   (`providers_map_model_test.go`)
