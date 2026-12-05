@@ -475,9 +475,8 @@ func TestPaymentReconcileAppleSandboxLookupSpendsStoreBudget(t *testing.T) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
 		env := newAppleSandboxReconcileTestEnv(t, "Production", "Sandbox")
-		previousBudget := paymentReconcileApiBudget
-		paymentReconcileApiBudget = 1
-		t.Cleanup(func() { paymentReconcileApiBudget = previousBudget })
+		settings := DefaultPaymentReconcileSettings()
+		settings.LegApiBudget = 1
 		now := server.NowUtc().Truncate(time.Millisecond)
 
 		networkId := server.NewId()
@@ -492,7 +491,7 @@ func TestPaymentReconcileAppleSandboxLookupSpendsStoreBudget(t *testing.T) {
 		err := model.SetPaymentReconcileWatermark(ctx, model.SubscriptionMarketApple, priorWatermark)
 		connect.AssertEqual(t, err, nil)
 
-		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
+		result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx), &PaymentReconcileRunOptions{Settings: settings})
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Errors, 0)
 		connect.AssertEqual(t, result.StoreResults[model.SubscriptionMarketApple].BudgetExhausted, true)

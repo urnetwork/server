@@ -97,7 +97,7 @@ func DefaultSolanaReceiverSweepSettings() *SolanaReceiverSweepSettings {
 		PageSize:  1000,
 		// ten thousand transactions of history in one run
 		MaxPages: 10,
-		// a fifth of the store's default budget (paymentReconcileApiBudget)
+		// a fifth of the store's default budget (PaymentReconcileSettings.LegApiBudget)
 		MaxCallsPerRun: 100,
 		ShopifyOrders:  DefaultSolanaShopifyOrderSettings(),
 	}
