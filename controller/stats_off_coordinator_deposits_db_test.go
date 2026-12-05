@@ -71,12 +71,13 @@ func TestStatsEpochDemandDepositsOfEpochs7To9OnTheMirror(t *testing.T) {
 			{epoch: 9, depositsAlpha: 3_000, prevDepositsAlpha: 3_000},
 			{epoch: 10, depositsAlpha: 0, prevDepositsAlpha: 3_000},
 		} {
+			// every epoch's figure is reported, not only the first one wrong
 			statsPublishEpochAlpha(ctx, testStatsMainnetDeploymentKey, testStatsMainnetEpochWindow(t, c.epoch), statsEpochModelSource)
 			if value := testStatsGaugeValue(t, statsEpochDemandDepositsAlphaGauge.epoch); value != c.depositsAlpha {
-				t.Fatalf("epoch %d's demand deposits = %f α, want %f", c.epoch, value, c.depositsAlpha)
+				t.Errorf("in epoch %d, epoch %d's demand deposits = %f α, want %f", c.epoch, c.epoch, value, c.depositsAlpha)
 			}
 			if value := testStatsGaugeValue(t, statsPrevEpochDemandDepositsAlphaGauge.epoch); value != c.prevDepositsAlpha {
-				t.Fatalf("in epoch %d, epoch %d's demand deposits = %f α, want %f", c.epoch, c.epoch-1, value, c.prevDepositsAlpha)
+				t.Errorf("in epoch %d, epoch %d's demand deposits = %f α, want %f", c.epoch, c.epoch-1, value, c.prevDepositsAlpha)
 			}
 		}
 	})
