@@ -149,6 +149,7 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RemoveRetiredHostedNetworkClients), schedule: work.ScheduleRemoveRetiredHostedNetworkClients},
 		{target: task.NewTaskTarget(work.RemoveRetiredHostedProxyClients), schedule: work.ScheduleRemoveRetiredHostedProxyClients},
 		{target: task.NewTaskTarget(work.SweepProxyExits), schedule: work.ScheduleSweepProxyExits},
+		{target: task.NewTaskTarget(work.RetryHeldProxyExits), schedule: work.ScheduleRetryHeldProxyExits},
 		{target: task.NewTaskTarget(work.RemoveGoneStClientKeyHistory), schedule: work.ScheduleRemoveGoneStClientKeyHistory},
 		{target: task.NewTaskTarget(work.RemoveExpiredSessionState), schedule: work.ScheduleRemoveExpiredSessionState},
 		{target: task.NewTaskTarget(work.RemoveExpiredContractOriginLinger), schedule: work.ScheduleRemoveExpiredContractOriginLinger},

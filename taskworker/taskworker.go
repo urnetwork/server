@@ -140,6 +140,7 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveRetiredHostedNetworkClients(clientSession, tx)
 		work.ScheduleRemoveRetiredHostedProxyClients(clientSession, tx)
 		work.ScheduleSweepProxyExits(clientSession, tx)
+		work.ScheduleRetryHeldProxyExits(clientSession, tx)
 		work.ScheduleRemoveGoneStClientKeyHistory(clientSession, tx)
 		work.ScheduleRemoveExpiredSessionState(clientSession, tx)
 		// the lingering origins' side table past its prune time
@@ -482,6 +483,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.SweepProxyExits,
 			work.SweepProxyExitsPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RetryHeldProxyExits,
+			work.RetryHeldProxyExitsPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveGoneStClientKeyHistory,
