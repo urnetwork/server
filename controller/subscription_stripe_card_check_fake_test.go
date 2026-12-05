@@ -70,6 +70,24 @@ type stripeCardCheckFake struct {
 	// payment intent creates by idempotency key: the status and body of the
 	// first answer, replayed as Stripe does
 	idempotentIntents map[string]stripeCardCheckFakeAnswer
+	// a card's answers in turn, by payment method id, one per authorization
+	// Stripe processes, the last repeated; ahead of authorizationAnswers
+	authorizationAnswerSequences map[string][]string
+	// the idempotency keys of the authorizations in flight: another request
+	// under one is answered 409 idempotency_key_in_use, as Stripe does
+	inFlightIntentKeys map[string]bool
+	// the authorizations answered idempotency_key_in_use
+	intentKeyConflicts int
+	// runs, without stateLock, while an authorization is in flight, before it
+	// is answered: what the test holds it for
+	holdAuthorization func(idempotencyKey string)
+	// runs, without stateLock, after a request was answered
+	// idempotency_key_in_use
+	onKeyConflict func()
+	// the checkout sessions expired
+	expiredSessions []string
+	// the subscription cancels, as "<id> <form>"
+	cancelForms []string
 }
 
 // An answer of the fake: its status and body.
@@ -91,6 +109,9 @@ func newStripeCardCheckFake(t testing.TB) *stripeCardCheckFake {
 		authorizationAnswers: map[string]string{},
 		paymentIntents:       map[string]map[string]any{},
 		idempotentIntents:    map[string]stripeCardCheckFakeAnswer{},
+
+		authorizationAnswerSequences: map[string][]string{},
+		inFlightIntentKeys:           map[string]bool{},
 	}
 	testServer := httptest.NewServer(http.HandlerFunc(fake.serve))
 
@@ -343,6 +364,56 @@ func (self *stripeCardCheckFake) answerAuthorization(paymentMethodId string, ans
 	self.authorizationAnswers[paymentMethodId] = answer
 }
 
+// What the card's authorizations answer in turn, the last one repeated (see
+// authorizationAnswers for the answers).
+func (self *stripeCardCheckFake) answerAuthorizations(paymentMethodId string, answers ...string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.authorizationAnswerSequences[paymentMethodId] = answers
+}
+
+// A checkout session that is still open, of mode, for the network, with the
+// customer Checkout made and the email its buyer typed.
+func (self *stripeCardCheckFake) addOpenCheckout(sessionId string, mode string, networkId server.Id, customerId string, email string, paymentIntentId string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	var customer any
+	if customerId != "" {
+		customer = customerId
+	}
+	var paymentIntent any
+	if paymentIntentId != "" {
+		paymentIntent = paymentIntentId
+	}
+	self.sessions[sessionId] = map[string]any{
+		"id":                  sessionId,
+		"object":              "checkout.session",
+		"mode":                mode,
+		"status":              "open",
+		"payment_status":      "unpaid",
+		"client_reference_id": networkId.String(),
+		"customer":            customer,
+		"customer_email":      nil,
+		"customer_details":    map[string]any{"email": email},
+		"payment_intent":      paymentIntent,
+		"created":             server.NowUtc().Add(-time.Minute).Unix(),
+	}
+}
+
+// The checkout sessions expired so far, and the subscription cancels.
+func (self *stripeCardCheckFake) expired() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.expiredSessions)
+}
+
+// The authorizations answered idempotency_key_in_use so far.
+func (self *stripeCardCheckFake) keyConflicts() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.intentKeyConflicts
+}
+
 // The authorizations Stripe processed, and the payment intents released.
 func (self *stripeCardCheckFake) authorizations() (forms []string, released []string) {
 	self.stateLock.Lock()
@@ -366,14 +437,15 @@ func (self *stripeCardCheckFake) requestCount(methodAndPrefix string) int {
 // ----- the api -----
 
 var (
-	stripeCardCheckFakeSubscriptionPath = regexp.MustCompile(`^/v1/subscriptions/([A-Za-z0-9_]+)$`)
-	stripeCardCheckFakeInvoicePath      = regexp.MustCompile(`^/v1/invoices/([A-Za-z0-9_]+)$`)
-	stripeCardCheckFakeSessionPath      = regexp.MustCompile(`^/v1/checkout/sessions/([A-Za-z0-9_]+)$`)
-	stripeCardCheckFakeMethodPath       = regexp.MustCompile(`^/v1/payment_methods/([A-Za-z0-9_]+)$`)
-	stripeCardCheckFakeDetachPath       = regexp.MustCompile(`^/v1/payment_methods/([A-Za-z0-9_]+)/detach$`)
-	stripeCardCheckFakeCustomerPath     = regexp.MustCompile(`^/v1/customers/([A-Za-z0-9_]+)$`)
-	stripeCardCheckFakeSearchStatus     = regexp.MustCompile(`status:'([a-z_]+)'`)
-	stripeCardCheckFakeIntentCancelPath = regexp.MustCompile(`^/v1/payment_intents/([A-Za-z0-9_]+)/cancel$`)
+	stripeCardCheckFakeSubscriptionPath  = regexp.MustCompile(`^/v1/subscriptions/([A-Za-z0-9_]+)$`)
+	stripeCardCheckFakeInvoicePath       = regexp.MustCompile(`^/v1/invoices/([A-Za-z0-9_]+)$`)
+	stripeCardCheckFakeSessionPath       = regexp.MustCompile(`^/v1/checkout/sessions/([A-Za-z0-9_]+)$`)
+	stripeCardCheckFakeMethodPath        = regexp.MustCompile(`^/v1/payment_methods/([A-Za-z0-9_]+)$`)
+	stripeCardCheckFakeDetachPath        = regexp.MustCompile(`^/v1/payment_methods/([A-Za-z0-9_]+)/detach$`)
+	stripeCardCheckFakeCustomerPath      = regexp.MustCompile(`^/v1/customers/([A-Za-z0-9_]+)$`)
+	stripeCardCheckFakeSearchStatus      = regexp.MustCompile(`status:'([a-z_]+)'`)
+	stripeCardCheckFakeIntentCancelPath  = regexp.MustCompile(`^/v1/payment_intents/([A-Za-z0-9_]+)/cancel$`)
+	stripeCardCheckFakeSessionExpirePath = regexp.MustCompile(`^/v1/checkout/sessions/([A-Za-z0-9_]+)/expire$`)
 )
 
 // Answers a trial card authorization (POST /v1/payment_intents) by the card's
@@ -396,6 +468,13 @@ func (self *stripeCardCheckFake) serveAuthorization(w http.ResponseWriter, r *ht
 
 	paymentMethodId := r.PostForm.Get("payment_method")
 	intentId := fmt.Sprintf("pi_%s_%d", paymentMethodId, len(self.authorizationForms))
+	decision := self.authorizationAnswers[paymentMethodId]
+	if sequence := self.authorizationAnswerSequences[paymentMethodId]; 0 < len(sequence) {
+		decision = sequence[0]
+		if 1 < len(sequence) {
+			self.authorizationAnswerSequences[paymentMethodId] = sequence[1:]
+		}
+	}
 	amount, _ := strconv.ParseInt(r.PostForm.Get("amount"), 10, 64)
 	intent := map[string]any{
 		"id":             intentId,
@@ -420,7 +499,7 @@ func (self *stripeCardCheckFake) serveAuthorization(w http.ResponseWriter, r *ht
 			"payment_intent": maps.Clone(intent),
 		}}
 	}
-	switch decision := self.authorizationAnswers[paymentMethodId]; decision {
+	switch decision {
 	case "":
 		intent["status"] = "requires_capture"
 		answer.body = maps.Clone(intent)
@@ -480,6 +559,40 @@ func (self *stripeCardCheckFake) serve(w http.ResponseWriter, r *http.Request) {
 	if failStatus != 0 {
 		w.WriteHeader(failStatus)
 		json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"type": "api_error", "message": "synthetic failure"}})
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/payment_intents" {
+		// an authorization stays in flight while the test holds it, so
+		// another request under its key is answered as Stripe answers it
+		idempotencyKey := r.Header.Get("Idempotency-Key")
+		self.stateLock.Lock()
+		if idempotencyKey != "" && self.inFlightIntentKeys[idempotencyKey] {
+			self.intentKeyConflicts += 1
+			onKeyConflict := self.onKeyConflict
+			self.stateLock.Unlock()
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+				"type":    "idempotency_error",
+				"code":    "idempotency_key_in_use",
+				"message": "There is currently another in-progress request using this idempotency key.",
+			}})
+			if onKeyConflict != nil {
+				onKeyConflict()
+			}
+			return
+		}
+		hold := self.holdAuthorization
+		if idempotencyKey != "" {
+			self.inFlightIntentKeys[idempotencyKey] = true
+		}
+		self.stateLock.Unlock()
+		if hold != nil {
+			hold(idempotencyKey)
+		}
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		delete(self.inFlightIntentKeys, idempotencyKey)
+		self.serveAuthorization(w, r)
 		return
 	}
 	expand := stripeCardCheckFakeExpand(r)
@@ -568,6 +681,20 @@ func (self *stripeCardCheckFake) serve(w http.ResponseWriter, r *http.Request) {
 			slices.Sort(form)
 			self.updates = append(self.updates, id+" "+strings.Join(form, "&"))
 		case http.MethodDelete:
+			form := []string{}
+			for key, values := range r.Form {
+				form = append(form, fmt.Sprintf("%s=%s", key, strings.Join(values, ",")))
+			}
+			slices.Sort(form)
+			self.cancelForms = append(self.cancelForms, id+" "+strings.Join(form, "&"))
+			if sub["status"] == "canceled" {
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+					"type":    "invalid_request_error",
+					"message": "A canceled subscription can only update its cancellation_details and metadata.",
+				}})
+				return
+			}
 			sub["status"] = "canceled"
 			sub["canceled_at"] = server.NowUtc().Unix()
 			self.canceled = append(self.canceled, id)
@@ -610,14 +737,44 @@ func (self *stripeCardCheckFake) serve(w http.ResponseWriter, r *http.Request) {
 		answer(object)
 
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/checkout/sessions":
-		subscriptionId := r.Form.Get("subscription")
+		// the list's filters, as Stripe applies them
 		data := []any{}
 		for _, id := range slices.Sorted(maps.Keys(self.sessions)) {
-			if self.sessions[id]["subscription"] == subscriptionId {
-				data = append(data, self.sessions[id])
+			checkoutSession := self.sessions[id]
+			matches := true
+			for _, filter := range []string{"subscription", "customer", "payment_intent", "status"} {
+				if value := r.Form.Get(filter); value != "" && checkoutSession[filter] != value {
+					matches = false
+				}
+			}
+			if r.Form.Get("subscription") == "" && r.Form.Get("customer") == "" && r.Form.Get("payment_intent") == "" {
+				// the listing by subscription found none for none, as before
+				matches = checkoutSession["subscription"] == ""
+			}
+			if matches {
+				data = append(data, checkoutSession)
 			}
 		}
 		answer(map[string]any{"data": data, "has_more": false})
+
+	case r.Method == http.MethodPost && stripeCardCheckFakeSessionExpirePath.MatchString(r.URL.Path):
+		id := stripeCardCheckFakeSessionExpirePath.FindStringSubmatch(r.URL.Path)[1]
+		checkoutSession, ok := self.sessions[id]
+		if !ok {
+			notFound()
+			return
+		}
+		if checkoutSession["status"] != "open" {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+				"type":    "invalid_request_error",
+				"message": "Only Checkout Sessions with a status in [\"open\"] can be expired.",
+			}})
+			return
+		}
+		checkoutSession["status"] = "expired"
+		self.expiredSessions = append(self.expiredSessions, id)
+		answer(checkoutSession)
 
 	case r.Method == http.MethodGet && stripeCardCheckFakeSessionPath.MatchString(r.URL.Path):
 		id := stripeCardCheckFakeSessionPath.FindStringSubmatch(r.URL.Path)[1]
