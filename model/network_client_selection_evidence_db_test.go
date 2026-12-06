@@ -47,14 +47,16 @@ func pushRankMeasuredFirstForTest(t testing.TB, rankMeasuredFirst bool) {
 	requestEgressIndexSettingsSnapshot.Store(nil)
 }
 
-// A Quality request whose own bucket and the Speed bucket are empty lends its
-// answer from the Online fallback of one published location: three providers
-// with URL-probe evidence (a failing ratio, weight 0.55) and score rows, and
-// three with neither, which the export gives the neutral URL weight 1 and the
-// source query's neutral lookback, weight 1. By the weights alone the three
-// without evidence come first. With rank_measured_first on, the measured are
-// lent first and the others still fill the answer; off, the order is the one
-// before.
+// A Quality request whose own bucket is empty and whose Speed bucket lends one
+// native lends the rest of its answer from the Online union of one published
+// location: three providers with URL-probe evidence (a failing ratio, weight
+// 0.55) and score rows, and three with neither, which the export gives the
+// neutral URL weight 1 and the source query's neutral lookback, weight 1. By
+// the weights alone the three without evidence come first. With
+// rank_measured_first on, the measured are lent first and the others still
+// fill the answer; off, the order is the one before. A request neither
+// bucket answers is the online fallback's, drawn uniformly (owner decision
+// 2026-12-06, network_client_location_online_fallback_test.go).
 func TestFindProviders2OnlineFallbackLendsMeasuredFirst(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -98,31 +100,39 @@ func TestFindProviders2OnlineFallbackLendsMeasuredFirst(t *testing.T) {
 			return described
 		}
 
+		// a Speed native within Quality's cutoffs, borrowed ahead of the Online
+		// union
+		borrowed := onlineBackfillScore(false, 1)
+		names[borrowed.ClientId] = "borrowed"
+
 		locationId := server.NewId()
 		writeOnlineBackfillSample(ctx, t, locationId, RankModeQuality, false, append(slices.Clone(measured), unknown...))
-		writeOnlineBackfillSample(ctx, t, locationId, RankModeSpeed, false, nil)
+		writeOnlineBackfillSample(ctx, t, locationId, RankModeSpeed, false, []*ClientScore{borrowed})
 		find := func(count int) []server.Id {
 			providers := egressTestFind(ctx, t, []*ProviderSpec{{LocationId: &locationId}}, RankModeQuality, count, false, server.NewId())
 			assertEgressTestNoRepeats(t, providers)
-			for _, provider := range providers {
+			if len(providers) == 0 || providers[0].ClientId != borrowed.ClientId || providers[0].Tier != egressTestBackfillOffset() {
+				t.Fatalf("the Speed native was not borrowed first, at tier %d", egressTestBackfillOffset())
+			}
+			for _, provider := range providers[1:] {
 				if provider.Tier != 2*egressTestBackfillOffset() {
-					t.Fatalf("%s lent at tier %d, want the Online fallback's %d", names[provider.ClientId], provider.Tier, 2*egressTestBackfillOffset())
+					t.Fatalf("%s lent at tier %d, want the Online union's %d", names[provider.ClientId], provider.Tier, 2*egressTestBackfillOffset())
 				}
 			}
-			return egressTestIds(providers)
+			return egressTestIds(providers[1:])
 		}
 
 		pushRankMeasuredFirstForTest(t, true)
-		if lent := find(3); !slices.Equal(lent, ids(measured...)) {
+		if lent := find(4); !slices.Equal(lent, ids(measured...)) {
 			t.Fatalf("rank_measured_first on, three places: lent %v, want %v", describe(lent), describe(ids(measured...)))
 		}
 		everyone := append(slices.Clone(measured), unknown...)
-		if lent := find(6); !slices.Equal(lent, ids(everyone...)) {
+		if lent := find(7); !slices.Equal(lent, ids(everyone...)) {
 			t.Fatalf("rank_measured_first on, six places: lent %v, want %v", describe(lent), describe(ids(everyone...)))
 		}
 
 		pushRankMeasuredFirstForTest(t, false)
-		if lent := find(3); !slices.Equal(lent, ids(unknown...)) {
+		if lent := find(4); !slices.Equal(lent, ids(unknown...)) {
 			t.Fatalf("rank_measured_first off, three places: lent %v, want the order before, %v", describe(lent), describe(ids(unknown...)))
 		}
 	})

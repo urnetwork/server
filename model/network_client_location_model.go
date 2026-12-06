@@ -6918,6 +6918,8 @@ func FindProviders2(
 		// fill is one more level, after the levels of its own targets.
 		var fallback *findProviders2LocationFallback
 		match := LocationType("")
+		// the providers the online fallback drew, at any level
+		onlineFallbackClientIds := map[server.Id]bool{}
 		for {
 			observation.enter("load_primary")
 			observation.load.privateSource = "primary_legacy"
@@ -7605,8 +7607,10 @@ func FindProviders2(
 
 			// Fill the requested bucket, then the other native bucket, then the
 			// online union. Every borrowed page passes the same request filters;
-			// tier offsets preserve its lower client-visible priority.
-			if otherRankMode, ok := backfillRankMode(rankMode); ok && !findProviders2.ForceMinimum {
+			// tier offsets preserve its lower client-visible priority. When
+			// neither native bucket answered, force_minimum included, the online
+			// fallback answers instead.
+			if otherRankMode, ok := backfillRankMode(rankMode); ok {
 				remainingCount := func() int {
 					return count - len(clientIds) - len(borrowedClientIds)
 				}
@@ -7620,9 +7624,97 @@ func FindProviders2(
 						onlineBorrowedClientIds[clientScore.ClientId] = true
 					}
 				}
-				if 0 < remainingCount() {
-					backfillTierOffset := requestSettings.BackfillTierOffset
+				backfillTierOffset := requestSettings.BackfillTierOffset
 
+				// The online fallback (owner decision 2026-12-06): a request whose
+				// requested bucket and other bucket answered nothing, force_minimum
+				// included, is answered as an Online request draws: the online
+				// members of the non-forced union pages, the Online bucket's source
+				// first, every member equally likely, in the Online band at twice
+				// the offset. Both modes' pages are read, as the Online union reads
+				// them, since each is a sample of the target. Every hard exclusion,
+				// liveness, capability refusal and request filter holds as in the
+				// Online union.
+				onlineFallback := func(pastCutoffClientScores map[server.Id]*ClientScore) error {
+					answeredClientScores := map[server.Id]*ClientScore{}
+					for _, clientId := range clientIds {
+						answeredClientScores[clientId] = &ClientScore{ClientId: clientId}
+					}
+					for _, clientId := range borrowedClientIds {
+						answeredClientScores[clientId] = &ClientScore{ClientId: clientId}
+					}
+					onlineClientScores := map[server.Id]*ClientScore{}
+					sourceRankModes := []RankMode{onlineClientScoreSourceRankMode}
+					if sourceOtherRankMode, ok := backfillRankMode(onlineClientScoreSourceRankMode); ok {
+						sourceRankModes = append(sourceRankModes, sourceOtherRankMode)
+					}
+					for _, sourceRankMode := range sourceRankModes {
+						observation.enter("load_backfill")
+						observation.load.privateSource = "online_legacy"
+						// as an Online request reads its pool (loadOnlineClientScoresWithCursor)
+						pool, cursor, err := loadClientScoresInFacetOrder(false, sourceRankMode, session.Ctx, locationIds, locationGroupIds, clientLocationId, loadCount, facets, false, partition, &observation.load)
+						if err != nil {
+							if session.Ctx.Err() != nil {
+								return err
+							}
+							observation.backfillUnavailable = true
+							if cursor != nil {
+								cursor.sourceIncomplete = true
+							}
+						}
+						if pool == nil {
+							pool = map[server.Id]*ClientScore{}
+						}
+						observation.loaded += len(pool)
+						if err := readExclusions(pool, RankModeOnline, false, nil); err != nil {
+							return err
+						}
+						filterPool(pool, RankModeOnline, hardExcludedClientIds)
+						priorScores := maps.Clone(answeredClientScores)
+						maps.Copy(priorScores, onlineClientScores)
+						if err := refillPool(pool, priorScores, RankModeOnline, cursor, hardExcludedClientIds, true, false); err != nil {
+							return err
+						}
+						for clientId, clientScore := range pool {
+							if clientScore.Online && answeredClientScores[clientId] == nil && onlineClientScores[clientId] == nil && !offlineClientIds[clientId] {
+								onlineClientScores[clientId] = clientScore
+							}
+						}
+					}
+					// the other bucket's natives held back past Quality's cutoffs
+					// are online members, weighted as every other one
+					pastCutoffOnlineClientScores := map[server.Id]*ClientScore{}
+					for clientId, clientScore := range pastCutoffClientScores {
+						if answeredClientScores[clientId] == nil && onlineClientScores[clientId] == nil && !offlineClientIds[clientId] {
+							pastCutoffOnlineClientScores[clientId] = clientScore
+						}
+					}
+					if 0 < len(pastCutoffOnlineClientScores) {
+						filterPool(pastCutoffOnlineClientScores, RankModeOnline, hardExcludedClientIds)
+						maps.Copy(onlineClientScores, pastCutoffOnlineClientScores)
+					}
+					observation.enter("select")
+					drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
+					for _, clientId := range selectOnlineUniformly(onlineClientScores, remainingCount()) {
+						clientScore := onlineClientScores[clientId]
+						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
+						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
+						onlineFallbackClientIds[clientScore.ClientId] = true
+					}
+					return nil
+				}
+
+				if findProviders2.ForceMinimum {
+					// force_minimum borrows from no other bucket, and falls back to
+					// online only when its forced pool answered nothing. A
+					// best-available request's caller's country leaves that to the
+					// US fill, as it leaves the Online union.
+					if 0 < remainingCount() && len(clientIds) == 0 && !bestAvailable.homeLevel() {
+						if err := onlineFallback(nil); err != nil {
+							return nil, err
+						}
+					}
+				} else if 0 < remainingCount() {
 					observation.enter("load_backfill")
 					observation.load.privateSource = "alternate_legacy"
 					otherClientScores, otherCursor, err := loadPreferredClientScoresWithPartition(
@@ -7695,8 +7787,13 @@ func FindProviders2(
 					// An unavailable source instead uses degraded fallback, keeping
 					// its explicit unknown diagnosis without blocking connectivity.
 					// A best-available request's caller's country lends no Online
-					// provider: the US fill draws the rest first.
-					if 0 < remainingCount() && !bestAvailable.homeLevel() {
+					// provider: the US fill draws the rest first. Neither bucket
+					// answering takes the online fallback, drawn uniformly.
+					if 0 < remainingCount() && !bestAvailable.homeLevel() && len(clientIds)+len(borrowedClientIds) == 0 {
+						if err := onlineFallback(pastCutoffClientScores); err != nil {
+							return nil, err
+						}
+					} else if 0 < remainingCount() && !bestAvailable.homeLevel() {
 						answeredClientScores := map[server.Id]*ClientScore{}
 						for _, clientId := range clientIds {
 							answeredClientScores[clientId] = clientScores[clientId]
@@ -7828,6 +7925,11 @@ func FindProviders2(
 			chosenClientIds := append(slices.Clone(clientIds), borrowedClientIds...)
 			if len(providers) == 0 {
 				observation.drawable = drawPools.hasSurvivor(hardExcludedClientIds, offlineClientIds, incapableClientIds, qualityExcludedClientIds)
+			}
+			for _, provider := range providers {
+				if onlineFallbackClientIds[provider.ClientId] {
+					observation.onlineFallback = true
+				}
 			}
 			observation.discoveryReturned = homeAnsweredCount + len(chosenClientIds)
 			recordAnsweredModern()
