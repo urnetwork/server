@@ -308,10 +308,10 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// the 0.36 floor on 2026-10-13; the margin keeps such a country's
 		// exemption until its share passes the noise of one pass to the next.
 		OnlineSuccessCountryFloorMargin: 0.03,
-		// Owner decision 2026-12-06: one fleet with a broken egress must not
-		// exempt its country. That day one network of about 40,000 providers,
-		// failing 99.1% of its probes, held the US exempt and kept 41,338
-		// providers without a success in Online.
+		// Owner decision 2026-12-06: fleets with a broken egress must not
+		// exempt their country. That day two networks failing about 99% of
+		// their probes held the US exempt and kept over 40,000 providers
+		// without a success in Online.
 		OnlineSuccessOutlierNetworkMinMeasured: 10,
 		OnlineSuccessOutlierNetworkGap:         0.3,
 		OnlineSuccessOutlierQuorumNetworks:     ProviderClientVerdictQuorum,

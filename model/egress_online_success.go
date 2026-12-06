@@ -40,13 +40,15 @@
 //
 // The guard reads networks, not only providers (owner decision 2026-12-06).
 // Main's providers are concentrated: one network can hold most of a
-// country's measured providers, and on 2026-12-06 one network of about
-// 40,000 providers, whose egress failed 99.1% of its probes before any site
-// answered, held the US exempt alone, keeping 41,338 providers that carried
-// nothing in Online. A failure the probe itself causes is the country's:
-// every network there fails together. One network failing far below the
-// rest of its country is that network's own. So the guard decides each
-// country's share without its outlier networks
+// country's measured providers. On 2026-12-06 two networks failing about 99%
+// of their probes, about 31,000 and 14,000 of the US's 56,000 measured
+// providers, held the US exempt at a share of 0.20 while the rest succeeded
+// at 0.96, keeping over 40,000 providers that carried nothing in Online; the
+// second, whose egress failed before any site answered, held seven more
+// countries exempt the same way. A failure the probe itself causes is the
+// country's: every network there fails together. One network failing far
+// below the rest of its country is that network's own. So the guard decides
+// each country's share without its outlier networks
 // (selectProviderOnlineSuccessOutlierNetworks): those with at least
 // OnlineSuccessOutlierNetworkMinMeasured measured providers there, a share
 // below the floor, and a share at least OnlineSuccessOutlierNetworkGap
@@ -55,9 +57,9 @@
 // first, each judged against the rest without every network as bad or
 // worse, so a few failing fleets that would hide each other in the rest are
 // left out together. Leaving out only ever raises the share: the guard can
-// end an exemption one failing fleet made, never make one, and a country
-// where every network fails, the probe's own failure, keeps it. The
-// exemption still applies to the whole country, the outliers included.
+// end an exemption failing fleets made, never make one, and a country where
+// every network fails, the probe's own failure, keeps it. The exemption
+// still applies to the whole country, the outliers included.
 //
 // Each fleet pass (the score export, the location counts, the dashboard
 // counts) computes the country guard over its own population from the

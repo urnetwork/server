@@ -97,8 +97,23 @@ func TestProviderOnlineSuccessOutlierNetworks(t *testing.T) {
 		want     []int
 	}{
 		{
-			// Main on 2026-12-06: a fleet failing 99.1% of its runs held most
-			// of the US, whose other networks work
+			// the shape of the US on Main on 2026-12-06: two fleets failing
+			// about 99% of their runs, and a smaller one failing every run,
+			// held most of a country whose other networks work. Neither the
+			// first nor the first two are far below a rest that holds the
+			// others; all three are below the rest without them.
+			name: "fleets hold most of the country",
+			networks: append([]onlineOutlierTestNetwork{
+				{measured: 31000, succeeded: 300},
+				{measured: 14000, succeeded: 100},
+				{measured: 340, succeeded: 0},
+				{measured: 100, succeeded: 90},
+				{measured: 100, succeeded: 85},
+			}, onlineOutlierTestSingles(300, 250)...),
+			gap:  0.3,
+			want: []int{2, 1, 0},
+		},
+		{
 			name: "one fleet holds most of the country",
 			networks: append([]onlineOutlierTestNetwork{
 				{measured: 40000, succeeded: 360},
