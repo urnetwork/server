@@ -358,8 +358,11 @@ func socketRegistrationRecord(registration *sidecar.SocketRegistration) string {
 }
 
 // Where m:<L>'s lease fields begin, by its field count: an m with 17.2.10's two lists has fourteen
-// registration fields, one from before has twelve, and either may carry the three lease fields or not. 0
-// for no lease, -1 for a count no record has.
+// registration fields, one from before has twelve, and either may carry the three lease fields or not; an
+// m the group script writes now carries store_genesis as a fifteenth registration field and always the
+// three lease fields, eighteen in all. A record of registration fields alone is never written with
+// store_genesis, so fifteen keeps meaning twelve and the lease's three. 0 for no lease, -1 for a count no
+// record has.
 func socketLeaseFieldIndex(fieldCount int) int {
 	switch fieldCount {
 	case 12, 14:
@@ -368,8 +371,16 @@ func socketLeaseFieldIndex(fieldCount int) int {
 		return 12
 	case 17:
 		return 14
+	case 18:
+		return 15
 	}
 	return -1
+}
+
+// The store_genesis field of an m, in hex, after acme and before the lease's three (DESIGN §9.8's
+// registration record, D-SOCK-17): empty for every name but evs/store.
+func socketStoreGenesisField(registration *sidecar.SocketRegistration) string {
+	return hex.EncodeToString(registration.StoreGenesis)
 }
 
 // What m:<L>'s last three fields hold: the listener's sidecar, the lease's position and its set
@@ -464,7 +475,7 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 	if registration.Claim, err = base64.StdEncoding.DecodeString(fields[11]); err != nil {
 		return nil, 0, malformed
 	}
-	if len(fields) == 14 || len(fields) == 17 {
+	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 {
 		if fields[12] != "" {
 			for _, nameHex := range strings.Split(fields[12], ",") {
 				name, err := hexText(nameHex)
@@ -490,6 +501,14 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 				}
 				registration.AcmeNames = append(registration.AcmeNames, &sidecar.SocketAcmeName{Name: name, ClaimSeq: claimSeq})
 			}
+		}
+	}
+	if len(fields) == 18 {
+		if registration.StoreGenesis, err = hex.DecodeString(fields[14]); err != nil {
+			return nil, 0, malformed
+		}
+		if len(registration.StoreGenesis) == 0 {
+			registration.StoreGenesis = nil
 		}
 	}
 	reportMillis := int64(0)
@@ -532,6 +551,7 @@ func socketParseListener(values []string) (*socketsservice.SocketStoreListener, 
 	}
 	candidate := &socketsservice.SocketCandidate{
 		ListenerClientId:     listenerClientId,
+		SidecarId:            socketCopyId(sidecarId),
 		ListenId:             *registration.ListenId,
 		Protocol:             registration.Protocol,
 		Version:              registration.Version,
@@ -599,6 +619,15 @@ func socketParseListener(values []string) (*socketsservice.SocketStoreListener, 
 		PolicyVersion: policyVersion,
 		SetVersion:    setVersion,
 	}, nil
+}
+
+// A copy of id, nil for nil.
+func socketCopyId(id *connect.Id) *connect.Id {
+	if id == nil {
+		return nil
+	}
+	copied := *id
+	return &copied
 }
 
 // A script's array reply as strings, integers written in decimal.
@@ -792,7 +821,7 @@ func (self *SocketStore) ApplyPage(ctx context.Context, page *socketsservice.Soc
 					"put", nowMillis, socketHexId(page.ListenerClientId), leaseMillis,
 					socketRegistrationRecord(registration), registration.Inflight,
 					hex.EncodeToString([]byte(registration.Protocol)), exclusive,
-					sidecarHex, setVersion, policyVersion,
+					sidecarHex, setVersion, policyVersion, socketStoreGenesisField(registration),
 				},
 			})
 		}
@@ -960,6 +989,10 @@ func (self *SocketStore) pickArgs(request *socketsservice.SocketStorePickRequest
 	for _, report := range request.Reports {
 		reports = append(reports, socketHexId(report.ListenerClientId)+":"+socketHexId(report.ListenId))
 	}
+	holderHex := ""
+	if request.HolderSidecarId != nil {
+		holderHex = socketHexId(*request.HolderSidecarId)
+	}
 	return []any{
 		nowMillis,
 		socketHexId(request.DialerClientId),
@@ -985,6 +1018,8 @@ func (self *SocketStore) pickArgs(request *socketsservice.SocketStorePickRequest
 		scheduler.AffinityLoadPercent,
 		// as is a custom host's or an alias's server name (17.2.10)
 		hex.EncodeToString([]byte(request.ServerName)),
+		// evs/store's holder the Find named (D-SOCK-17), "" for none: a filter by the lease's sidecar, never written
+		holderHex,
 	}
 }
 
@@ -1078,6 +1113,69 @@ func (self *SocketStore) ListListeners(ctx context.Context, networkId connect.Id
 		return a.Candidate.ListenerClientId.Cmp(b.Candidate.ListenerClientId)
 	})
 	return listeners, nil
+}
+
+var _ socketsservice.SocketListenersStore = (*SocketStore)(nil)
+
+// See socketsservice.SocketListenersStore (§9.6's listeners list; D-SOCK-21, D-SOCK-22). One script on the group's
+// slot: an HSCAN of the group's m: fields, count a call, each kept only while its lease in ix is live, sorted by
+// listener client id within the batch. The cursor is opaque to the caller: HSCAN's cursor with the last listener
+// this batch gave, so a batch larger than count, as a small hash's whole listpack is, still pages, and no lease of a
+// batch shows twice; a lease written between pages may show or not, as the interface allows.
+func (self *SocketStore) ListListenerPage(ctx context.Context, networkId connect.Id, nameKey []byte, cursor string, count int) ([]*socketsservice.SocketStoreListener, string, error) {
+	if count <= 0 || len(nameKey) == 0 {
+		return nil, "", fmt.Errorf("%w: a count of %d or no name key", socketsservice.ErrSocketStoreRequest, count)
+	}
+	scanCursor := uint64(0)
+	after := ""
+	if cursor != "" {
+		scanText, afterText, found := strings.Cut(cursor, ":")
+		var err error
+		if scanCursor, err = strconv.ParseUint(scanText, 10, 64); !found || err != nil {
+			return nil, "", fmt.Errorf("%w: a cursor no page gave", socketsservice.ErrSocketStoreRequest)
+		}
+		if afterText != "" {
+			if _, err := socketParseHexId(afterText); err != nil {
+				return nil, "", fmt.Errorf("%w: a cursor no page gave", socketsservice.ErrSocketStoreRequest)
+			}
+		}
+		after = afterText
+	}
+	nowMillis := self.clock.Now().UnixMilli()
+	listeners := []*socketsservice.SocketStoreListener{}
+	nextCursor := ""
+	err := self.redis(ctx, func(client server.RedisClient) error {
+		reply, err := self.runScript(ctx, client, "listeners", socketGroupKeys(networkId, nameKey),
+			nowMillis, strconv.FormatUint(scanCursor, 10), after, count)
+		if err != nil {
+			return err
+		}
+		values, err := socketReplyStrings(reply)
+		if err != nil {
+			return err
+		}
+		if len(values) < 2 || (len(values)-2)%6 != 0 {
+			return errors.New("socket store: a malformed listeners reply")
+		}
+		for index := 2; index < len(values); index += 6 {
+			listener, err := socketParseListener(values[index : index+6])
+			if err != nil {
+				return err
+			}
+			listeners = append(listeners, listener)
+		}
+		switch {
+		case values[1] != "":
+			nextCursor = values[0] + ":" + values[1]
+		case values[0] != "0":
+			nextCursor = values[0] + ":"
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return listeners, nextCursor, nil
 }
 
 // See socketsservice.SocketStore. The cursor is HSCAN's with how many of its batch earlier pages took,
