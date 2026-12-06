@@ -21,6 +21,11 @@
 //     server.NewPlatformClientSource on the edge bearer; once it exists the engine serves ur/smtpedge on it,
 //     registering at sockets on the client's sockets token, the service token of audience sockets api's edge
 //     client route answers beside its jwt (QD-1054);
+//   - service TLS (§6.9, owner decision 821's answer 4, sig-kem-edges): the block's connections to our own services,
+//     api's routes and sockets over server.NewServiceHttpTransport and the client's connect transport through
+//     sidecar.ApplySidecarClientSettings, offer TLS 1.3 and X25519MLKEM768 alone and accept only an RSA (2,048 bits
+//     or more) or ECDSA P-384/P-521 chain, else sidecar.ErrServiceTlsUnavailable, with no switch to turn it off. The
+//     MXs it dials are not ours and keep their own rules;
 //   - the dialer: smtpedgeservice.SmtpMxNetDialer, SO_MARK per sending address;
 //   - the proof verifier: smtpproof.NewVerifier over smtpedge.yml's proof_key_sets (OPS-M9-02; DESIGN-DETAILS
 //     3.2.7; NewProofVerifier), each set's directory opened against its id, a set past its not_after dropped at

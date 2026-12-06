@@ -29,6 +29,11 @@
 //   - The dialer: sidecar.NewSocketEdgeDialer over the pool's clients and the sockets service, each Find on the
 //     first client's sockets token, the service token of audience sockets api's edge client route answers beside
 //     its jwt (QD-1054; the source's SocketFindHttpArgs), as tlsedgeservice.TlsEdgeDialer (hostDialer).
+//   - Service TLS (§6.9, owner decision 821's answer 4, sig-kem-edges): every connection the block makes to our own
+//     services, api's routes and sockets over server.NewServiceHttpTransport and the clients' connect transport
+//     through sidecar.ApplySidecarClientSettings, offers TLS 1.3 and X25519MLKEM768 alone and accepts only an RSA
+//     (2,048 bits or more) or ECDSA P-384/P-521 chain; any other answers sidecar.ErrServiceTlsUnavailable. No switch
+//     turns it off. A visitor's TLS through the router is the visitor's and never passes through it.
 //   - One key-event subscriber per process (sidecarhost's), never one per client or network: {tes_*}n, the family
 //     model.TlsSuspensionKeyEventPattern names, reaches KillChanged, and after a resubscription KillsResync runs,
 //     since events in the gap are gone. {tcr_*} raises ChargeGrantRevoked with ChargeRevocationsResync on a gap.

@@ -23,6 +23,12 @@
 // engine's RemoteAddr is the sender, and a connection that does not open with a header is dropped unanswered:
 // only the lb reaches this port.
 //
+// Service TLS (§6.9, owner decision 821's answer 4, sig-kem-edges): the router's connections to our own services,
+// api's routes and sockets over server.NewServiceHttpTransport and its clients' connect transport through
+// sidecar.ApplySidecarClientSettings, offer TLS 1.3 and X25519MLKEM768 alone and accept only an RSA (2,048 bits or
+// more) or ECDSA P-384/P-521 chain, else sidecar.ErrServiceTlsUnavailable; no switch turns it off. The TLS the
+// platform role ends for senders, and the senders' TLS the router splices, are not ours and keep their own rules.
+//
 // Nothing here logs an address, an EHLO name, an SNI, a recipient or a byte of a message (I-13): a log line
 // names a role, a file or a reason, and the engine's own lines follow the same rule.
 //

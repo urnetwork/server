@@ -268,7 +268,8 @@ func DefaultQuotaApiSettings() *QuotaApiSettings {
 var ErrQuotaApiRefused = errors.New("quotahost: api refused an internal quota call")
 
 // api's internal quota surface over HTTP at apiUrl (its scheme and host, such as https://api.<root>), each
-// call carrying bearer, the host's own. client nil takes a client of its own; every call is bounded by the
+// call carrying bearer, the host's own. client nil takes a client of its own, held to §6.9's service TLS
+// (server.NewServiceHttpClient: X25519MLKEM768 alone, an RSA or P-384 chain); every call is bounded by the
 // ctx the Quota passes (QuotaSettings' timeouts). Safe for concurrent use.
 func NewHttpQuotaApi(apiUrl string, bearer string, client *http.Client, settings *QuotaApiSettings) (QuotaApiTransport, error) {
 	parsed, err := url.Parse(apiUrl)
@@ -279,7 +280,7 @@ func NewHttpQuotaApi(apiUrl string, bearer string, client *http.Client, settings
 		return nil, errors.New("quotahost: no bearer for api's internal surface")
 	}
 	if client == nil {
-		client = &http.Client{}
+		client = server.NewServiceHttpClient()
 	}
 	if settings == nil {
 		settings = DefaultQuotaApiSettings()
