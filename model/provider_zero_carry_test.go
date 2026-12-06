@@ -167,7 +167,7 @@ func TestProviderZeroCarryLeavesTheCountryGuardAlone(t *testing.T) {
 		t.Fatal("a verdict is not a hard failure apart from the common gates")
 	}
 	settings := DefaultEgressIndexSettings()
-	baseline := newProviderOnlineSuccessBaseline(filter, countryCodes, settings, nil)
+	baseline := newProviderOnlineSuccessBaseline(filter, countryCodes, nil, settings, nil)
 	count := baseline.countryCodeCounts["kz"]
 	// one of four measured providers succeeded: exempt, as without verdicts
 	if count.Measured != 4 || count.Succeeded != 1 || !count.Exempt {

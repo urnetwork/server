@@ -2718,6 +2718,15 @@ func providerInspect(opts docopt.Opts) {
 			inspection.OnlineSuccessCountryMeasured,
 			optionalString(inspection.PublishedCountryCode),
 		)
+		// the verdict is decided without the outlier networks
+		if 0 < inspection.OnlineSuccessCountryOutlierNetworks {
+			countryGuard += fmt.Sprintf(
+				", %d of them in %d outlier networks the guard left out, which have %d with a success",
+				inspection.OnlineSuccessCountryOutlierMeasured,
+				inspection.OnlineSuccessCountryOutlierNetworks,
+				inspection.OnlineSuccessCountryOutlierSucceeded,
+			)
+		}
 	}
 	fmt.Printf("  online url-success rule: %s; country exempt %t (this host's provider.yml: rule %t, country floor %v, margin %v)\n", countryGuard, inspection.OnlineSuccessCountryExempt, inspection.Settings.OnlineRequiresUrlSuccess, inspection.Settings.OnlineSuccessCountryFloor, inspection.Settings.OnlineSuccessCountryFloorMargin)
 	// the online url ratio as the same guard published it, this host's
