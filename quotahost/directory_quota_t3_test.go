@@ -63,6 +63,8 @@ func TestDirectoryCountsLikeAnyRepoT3(t *testing.T) {
 		defer model.Testing_SetEnforceSidecarLimits(true)()
 		// both networks read as free here: 1000 bytes of storage
 		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"storage": 1000})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer model.Testing_SetCommunityStorageLimited(true)()
 		target := newDirectoryQuotaT3Target(t, ctx)
 		oracle := quotahost.NewT3Oracle(ctx)
 

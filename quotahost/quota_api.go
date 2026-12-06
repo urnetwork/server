@@ -92,6 +92,19 @@ const (
 type QuotaApiOverLimit struct {
 	Storage []*QuotaApiNetworkRefusal `json:"storage"`
 	Spent   []*QuotaApiNetworkRefusal `json:"spent"`
+	// In a downgrade's grace, whatever enforce_sidecar_limits says (§20.7; owner decision 816). Absent from an older
+	// api's answer, which reads as none.
+	Grace []*QuotaApiNetworkGrace `json:"grace,omitempty"`
+}
+
+// One network in its grace: its kind ("" not known yet, read as a lapse), its end, the refusal for what adds payload,
+// and a mail deposit's, absent while a lapse's deposits fit its paid limit.
+type QuotaApiNetworkGrace struct {
+	NetworkId   server.Id             `json:"network_id"`
+	Kind        string                `json:"kind,omitempty"`
+	EndTime     time.Time             `json:"end_time"`
+	Refusal     *sidecar.QuotaRefusal `json:"refusal"`
+	MailRefusal *sidecar.QuotaRefusal `json:"mail_refusal,omitempty"`
 }
 
 type QuotaApiNetworkRefusal struct {
@@ -107,9 +120,23 @@ func NewQuotaApiOverLimit(overLimit *sidecar.QuotaOverLimit) *QuotaApiOverLimit 
 		}
 		return networkRefusals
 	}
+	graces := []*QuotaApiNetworkGrace{}
+	for networkId, grace := range overLimit.GraceNetworks {
+		if grace == nil {
+			continue
+		}
+		graces = append(graces, &QuotaApiNetworkGrace{
+			NetworkId:   server.Id(networkId),
+			Kind:        grace.Kind,
+			EndTime:     grace.EndTime,
+			Refusal:     grace.Refusal,
+			MailRefusal: grace.MailRefusal,
+		})
+	}
 	return &QuotaApiOverLimit{
 		Storage: refusals(overLimit.StorageNetworkIdRefusals),
 		Spent:   refusals(overLimit.SpentNetworkIdRefusals),
+		Grace:   graces,
 	}
 }
 
@@ -138,7 +165,34 @@ func (self *QuotaApiOverLimit) OverLimit() (*sidecar.QuotaOverLimit, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sidecar.QuotaOverLimit{StorageNetworkIdRefusals: storage, SpentNetworkIdRefusals: spent}, nil
+	graces := map[connect.Id]*sidecar.QuotaGrace{}
+	for _, networkGrace := range self.Grace {
+		// a grace names its network, a kind of §20.7's, an end and its refusal
+		if networkGrace == nil || networkGrace.NetworkId == (server.Id{}) || networkGrace.Refusal == nil || networkGrace.EndTime.IsZero() ||
+			!quotaApiGraceKindValid(networkGrace.Kind) {
+			return nil, errors.New("an over-limit grace with no network, kind, end or refusal")
+		}
+		networkId := connect.Id(networkGrace.NetworkId)
+		if _, ok := graces[networkId]; ok {
+			return nil, errors.New("a network listed twice")
+		}
+		graces[networkId] = &sidecar.QuotaGrace{
+			Kind:        networkGrace.Kind,
+			EndTime:     networkGrace.EndTime,
+			Refusal:     networkGrace.Refusal,
+			MailRefusal: networkGrace.MailRefusal,
+		}
+	}
+	return &sidecar.QuotaOverLimit{StorageNetworkIdRefusals: storage, SpentNetworkIdRefusals: spent, GraceNetworks: graces}, nil
+}
+
+// Whether kind is one of §20.7's grace kinds, or "" while the market has not given it.
+func quotaApiGraceKindValid(kind string) bool {
+	switch kind {
+	case "", sidecar.QuotaGraceKindLapse, sidecar.QuotaGraceKindChosen:
+		return true
+	}
+	return false
 }
 
 // A payer's draw order on the wire: LeaseBalance's, in escrowDrawLess's order.
