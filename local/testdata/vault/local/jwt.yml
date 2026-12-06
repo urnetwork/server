@@ -1,3 +1,6 @@
 # Public, throwaway signing material for the portable local test database.
+# The pair (RSA-3072 then ML-DSA-65, two PKCS #8 blocks) signs the tokens of
+# clients minted admin_refused (§7.8).
 tls_key_paths:
   - jwt-local-evaluator.pem
+  - jwt-local-evaluator-pair.pem

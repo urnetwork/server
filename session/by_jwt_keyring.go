@@ -30,14 +30,27 @@
 // with the version. When no held key has settled, the newest signs, as it
 // always did. Ecdsa keys sign in preference to rsa keys.
 //
+// A key file of two PKCS #8 "PRIVATE KEY" pem blocks, an RSA-3072 key then an
+// ML-DSA-65 key, is a pair (§7.8; owner decision 821): the form `warpctl oauth
+// keygen` writes, under jwt.yml's own paths, apart from auth.yml's oauth sets.
+// A pair signs only the tokens of a client minted admin_refused, as alg
+// PS256+ML-DSA-65 with both signatures (by_jwt.go's signWithKeyring), and
+// verifies only that alg; the single keys sign and verify every other token,
+// as before, until the other apps' releases carry the longer form. The newest
+// settled pair signs, else the newest pair, with the same signing delay.
+//
 // Safe for concurrent use.
 package session
 
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -225,6 +238,17 @@ func (self *byJwtKeyring) signingKey() *byJwtKey {
 	return key
 }
 
+// The held pair that signs now (see byJwtKeys.pairSigningKey). Panics when
+// the keyring holds no pair: an admin_refused token is never signed with a
+// single key.
+func (self *byJwtKeyring) pairSigningKey() *byJwtKey {
+	key := self.heldKeys().pairSigningKey(self.settings.now(), self.settings.signingDelay)
+	if key == nil {
+		panic(fmt.Errorf("No pair signing key found: jwt.yml lists no %s key", byJwtAlgPair))
+	}
+	return key
+}
+
 // One key file as read.
 type byJwtKey struct {
 	path       string
@@ -244,6 +268,9 @@ type byJwtKeys struct {
 	keys             []*byJwtKey
 	kidPublicKeys    map[string]crypto.PublicKey
 	verificationKeys []gojwt.VerificationKey
+	// the pairs' public keys, in the order of keys; a pair is in neither
+	// verificationKeys nor any single-key method's reach
+	pairVerificationKeys []*byJwtPairPublicKey
 	// the listed key of each file, and the modification time of each file that
 	// did not parse, so a reread reads only new and rewritten files
 	pathKeys              map[string]*byJwtKey
@@ -305,14 +332,39 @@ func (self *byJwtKeys) signingKey(now time.Time, signingDelay time.Duration) *by
 	return nil
 }
 
-// The private keys in order, the signing key first. With no signing key, in
-// order.
+// The pair that signs at now: the newest settled pair, else the newest pair.
+// Retired pairs never sign. Nil when no listed pair can sign.
+func (self *byJwtKeys) pairSigningKey(now time.Time, signingDelay time.Duration) *byJwtKey {
+	settleTime := now.Add(-signingDelay)
+	var newestKey *byJwtKey
+	for _, key := range self.keys {
+		if key.retired {
+			continue
+		}
+		if _, ok := key.privateKey.(*byJwtPairPrivateKey); !ok {
+			continue
+		}
+		if !key.modifyTime.After(settleTime) {
+			return key
+		}
+		if newestKey == nil {
+			newestKey = key
+		}
+	}
+	return newestKey
+}
+
+// The single private keys in order, the signing key first. With no signing
+// key, in order. Pairs are left out.
 func (self *byJwtKeys) privateKeysSigningFirst(signingKey *byJwtKey) []crypto.PrivateKey {
 	privateKeys := []crypto.PrivateKey{}
 	if signingKey != nil {
 		privateKeys = append(privateKeys, signingKey.privateKey)
 	}
 	for _, key := range self.keys {
+		if _, ok := key.privateKey.(*byJwtPairPrivateKey); ok {
+			continue
+		}
 		if key != signingKey {
 			privateKeys = append(privateKeys, key.privateKey)
 		}
@@ -433,16 +485,28 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 		}
 	}
 	for _, key := range keys.keys {
+		if pairPublicKey, ok := key.publicKey.(*byJwtPairPublicKey); ok {
+			keys.pairVerificationKeys = append(keys.pairVerificationKeys, pairPublicKey)
+			continue
+		}
 		keys.verificationKeys = append(keys.verificationKeys, key.publicKey)
 	}
 	return keys, nil
 }
 
-// A pem private key in sec 1 (ec), pkcs 8 or pkcs 1 form, and the form's name.
+// A pem private key in sec 1 (ec), pkcs 8 or pkcs 1 form, or a pair of two
+// pkcs 8 blocks, and the form's name.
 func parseByJwtPrivateKey(bytes []byte) (crypto.PrivateKey, string, error) {
-	block, _ := pem.Decode(bytes)
+	block, rest := pem.Decode(bytes)
 	if block == nil {
 		return nil, "", errors.New("no pem block")
+	}
+	if second, _ := pem.Decode(rest); second != nil {
+		key, err := parseByJwtPairPrivateKey(block, second)
+		if err != nil {
+			return nil, "", err
+		}
+		return key, "pair", nil
 	}
 	if key, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
 		return key, "ec", nil
@@ -459,4 +523,130 @@ func parseByJwtPrivateKey(bytes []byte) (crypto.PrivateKey, string, error) {
 		keyErrs = append(keyErrs, err)
 	}
 	return nil, "", errors.Join(keyErrs...)
+}
+
+// The pair alg (§7.8): an RSA-PSS SHA-256 signature, then an ML-DSA-65
+// signature, each over the JWS signing input. The verifier needs both.
+const byJwtAlgPair = "PS256+ML-DSA-65"
+
+const (
+	byJwtPairRsaBitCount             = 3072
+	byJwtPairRsaSignatureByteCount   = byJwtPairRsaBitCount / 8
+	byJwtPairMlDsaSignatureByteCount = 3309
+	byJwtPairSignatureByteCount      = byJwtPairRsaSignatureByteCount + byJwtPairMlDsaSignatureByteCount
+	byJwtPairKidPrefix               = "pair-"
+)
+
+// A pair's private keys: RSA-3072 and ML-DSA-65.
+type byJwtPairPrivateKey struct {
+	rsa   *rsa.PrivateKey
+	mlDsa *mldsa.PrivateKey
+}
+
+// A pair's public keys.
+type byJwtPairPublicKey struct {
+	rsa   *rsa.PublicKey
+	mlDsa *mldsa.PublicKey
+}
+
+func (self *byJwtPairPrivateKey) Public() crypto.PublicKey {
+	return &byJwtPairPublicKey{rsa: &self.rsa.PublicKey, mlDsa: self.mlDsa.PublicKey()}
+}
+
+func (self *byJwtPairPublicKey) Equal(other crypto.PublicKey) bool {
+	o, ok := other.(*byJwtPairPublicKey)
+	return ok && self.rsa.Equal(o.rsa) && self.mlDsa.Equal(o.mlDsa)
+}
+
+// The pair's kid: "pair-" and the base64url sha256 of the RSA key's PKIX DER
+// followed by the ML-DSA-65 public key's encoding.
+func (self *byJwtPairPublicKey) kid() (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(self.rsa)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(append(der, self.mlDsa.Bytes()...))
+	return byJwtPairKidPrefix + base64.RawURLEncoding.EncodeToString(sum[:]), nil
+}
+
+// Two pkcs 8 blocks, an RSA-3072 key with exponent 65537 then an ML-DSA-65 key.
+func parseByJwtPairPrivateKey(rsaBlock *pem.Block, mlDsaBlock *pem.Block) (*byJwtPairPrivateKey, error) {
+	if rsaBlock.Type != "PRIVATE KEY" || mlDsaBlock.Type != "PRIVATE KEY" {
+		return nil, errors.New("a pair is two PRIVATE KEY pem blocks")
+	}
+	parsedRsa, err := x509.ParsePKCS8PrivateKey(rsaBlock.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("the pair's first block: %w", err)
+	}
+	rsaKey, ok := parsedRsa.(*rsa.PrivateKey)
+	if !ok || rsaKey.N.BitLen() != byJwtPairRsaBitCount || rsaKey.E != 65537 {
+		return nil, fmt.Errorf("the pair's first block is not an RSA-%d key", byJwtPairRsaBitCount)
+	}
+	parsedMlDsa, err := x509.ParsePKCS8PrivateKey(mlDsaBlock.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("the pair's second block: %w", err)
+	}
+	mlDsaKey, ok := parsedMlDsa.(*mldsa.PrivateKey)
+	if !ok || mlDsaKey.PublicKey().Parameters() != mldsa.MLDSA65() {
+		return nil, errors.New("the pair's second block is not an ML-DSA-65 key")
+	}
+	return &byJwtPairPrivateKey{rsa: rsaKey, mlDsa: mlDsaKey}, nil
+}
+
+// The pair's JWS method. It signs with a *byJwtPairPrivateKey and verifies
+// with a *byJwtPairPublicKey, both halves required. Registered under the alg
+// so a holder's unverified read of a pair token decodes in a process that
+// does not import oauth, whose own method for the same alg (oauth/keys.go)
+// replaces it where it does; session verifies pair tokens itself
+// (verifyByJwtPair), never through the registry.
+type byJwtSigningMethodPair struct{}
+
+var byJwtPairMethod = &byJwtSigningMethodPair{}
+
+func init() {
+	gojwt.RegisterSigningMethod(byJwtAlgPair, func() gojwt.SigningMethod {
+		return byJwtPairMethod
+	})
+}
+
+func (self *byJwtSigningMethodPair) Alg() string {
+	return byJwtAlgPair
+}
+
+func (self *byJwtSigningMethodPair) Sign(signingString string, key any) ([]byte, error) {
+	pairKey, ok := key.(*byJwtPairPrivateKey)
+	if !ok {
+		return nil, gojwt.ErrInvalidKeyType
+	}
+	digest := sha256.Sum256([]byte(signingString))
+	rsaSignature, err := rsa.SignPSS(rand.Reader, pairKey.rsa, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+	if err != nil {
+		return nil, err
+	}
+	mlDsaSignature, err := pairKey.mlDsa.Sign(nil, []byte(signingString), nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(rsaSignature) != byJwtPairRsaSignatureByteCount || len(mlDsaSignature) != byJwtPairMlDsaSignatureByteCount {
+		return nil, errors.New("a pair signature of the wrong length")
+	}
+	return append(rsaSignature, mlDsaSignature...), nil
+}
+
+// Both halves must verify, and the signature must be the two exactly.
+func (self *byJwtSigningMethodPair) Verify(signingString string, sig []byte, key any) error {
+	publicKey, ok := key.(*byJwtPairPublicKey)
+	if !ok || publicKey == nil {
+		return gojwt.ErrInvalidKeyType
+	}
+	if len(sig) != byJwtPairSignatureByteCount {
+		return gojwt.ErrSignatureInvalid
+	}
+	digest := sha256.Sum256([]byte(signingString))
+	rsaErr := rsa.VerifyPSS(publicKey.rsa, crypto.SHA256, digest[:], sig[:byJwtPairRsaSignatureByteCount], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+	mlDsaErr := mldsa.Verify(publicKey.mlDsa, []byte(signingString), sig[byJwtPairRsaSignatureByteCount:], nil)
+	if rsaErr != nil || mlDsaErr != nil {
+		return gojwt.ErrSignatureInvalid
+	}
+	return nil
 }
