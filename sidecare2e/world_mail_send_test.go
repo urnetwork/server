@@ -326,7 +326,7 @@ func worldConsentedMemberKey(device *sidecart3.T3Device, sidecarId sidecar.Id) e
 	if !acl.ConsentedFor(identity.SidecarId, own.MemberId) || !acl.ConsentedFor(sidecarId, own.MemberId) {
 		return nil
 	}
-	key := other.Row.GetIdentityPublicKey()
+	key := other.IdentityKey
 	if len(key) != ed25519.PublicKeySize {
 		return nil
 	}

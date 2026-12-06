@@ -121,12 +121,15 @@ func sidecarSigningKeyStateKeys(state *sidecar.ConfigState) [][]byte {
 	if genesis := state.Genesis(); genesis != nil {
 		keys = append(keys, genesis.GetOwnerIdentityPublicKey())
 	}
+	// admission and Delegation rows hold the key's hash (D-TEAM-44, QD-1729), which the state resolves
 	rows := state.Rows()
 	for _, row := range rows.GetSidecars() {
-		keys = append(keys, row.GetIdentityPublicKey())
+		if sidecarId, err := sidecar.IdFromBytes(row.GetSidecarId()); err == nil {
+			keys = append(keys, state.IdentityKey(sidecarId))
+		}
 	}
 	for _, row := range rows.GetDelegations() {
-		keys = append(keys, row.GetPubkey())
+		keys = append(keys, state.DelegationKey(row.GetDelegationId()))
 	}
 	for _, row := range rows.GetRegisteredKeys() {
 		keys = append(keys, row.GetPublicKey())
