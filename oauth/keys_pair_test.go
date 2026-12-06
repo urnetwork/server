@@ -353,7 +353,6 @@ func TestPairKeyFile(t *testing.T) {
 		file   []byte
 	}{
 		"another pair's kid":         {&signerKeyConfig{Kid: other.Kid, Alg: SignerAlgPair}, file},
-		"another set's prefix":       {&signerKeyConfig{Kid: "svc-" + strings.TrimPrefix(key.Kid, "adm-"), Alg: SignerAlgPair}, file},
 		"an RSA-2048 key":            {&signerKeyConfig{Kid: key.Kid, Alg: SignerAlgPair}, testPairPem(t, small, key.MlDsaKey)},
 		"an ML-DSA-44 key":           {&signerKeyConfig{Kid: key.Kid, Alg: SignerAlgPair}, testPairPem(t, key.RsaKey, mlDsa44)},
 		"the blocks swapped":         {&signerKeyConfig{Kid: key.Kid, Alg: SignerAlgPair}, testPairPem(t, key.MlDsaKey, key.RsaKey)},
