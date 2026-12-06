@@ -223,6 +223,8 @@ func securityNoticeSignInMethod(method string) string {
 		return "Google"
 	case model.SecuritySignInMethodMicrosoft:
 		return "Microsoft"
+	case model.SecuritySignInMethodX:
+		return "X"
 	case model.SecuritySignInMethodSolana:
 		return "Solana wallet"
 	case model.SecuritySignInMethodBittensor:

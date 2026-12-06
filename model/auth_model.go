@@ -38,6 +38,7 @@ const (
 	AuthTypeApple      AuthType = "apple"
 	AuthTypeGoogle     AuthType = "google"
 	AuthTypeMicrosoft  AuthType = "microsoft"
+	AuthTypeX          AuthType = "x" // the api's own token for an X account (session/x_jwt.go)
 	AuthTypeBringYour  AuthType = "bringyour"
 	AuthTypeGuest      AuthType = "guest"
 	AuthTypeSolana     AuthType = "solana"
@@ -84,6 +85,9 @@ type AuthLoginResult struct {
 	AuthAllowed *[]string               `json:"auth_allowed,omitempty"`
 	Error       *AuthLoginResultError   `json:"error,omitempty"`
 	Network     *AuthLoginResultNetwork `json:"network,omitempty"`
+	// a new account signing in with X: the network name its sign-up starts
+	// with, the X handle's free name (network_name_x.go)
+	NetworkName *string `json:"network_name,omitempty"`
 }
 
 // MarshalJSON dual-emits the deprecated `wallet_login` alias alongside the spec
@@ -123,6 +127,7 @@ const (
 	SsoAuthTypeApple     SsoAuthType = "apple"
 	SsoAuthTypeGoogle    SsoAuthType = "google"
 	SsoAuthTypeMicrosoft SsoAuthType = "microsoft"
+	SsoAuthTypeX         SsoAuthType = "x"
 )
 
 func AuthLogin(
@@ -367,6 +372,8 @@ type parsedAuthJwtLoginStore struct {
 	addSsoAuth                func(args *AddSsoAuthArgs, ctx context.Context) error
 	setUserAuthAttemptSuccess func(ctx context.Context, userAuthAttemptId UserAuthAttemptId)
 	signByJwt                 func(ctx context.Context, networkId server.Id, userId server.Id, networkName string) string
+	// the network name a new X account's sign-up starts with
+	suggestXNetworkName func(ctx context.Context, handle string) string
 }
 
 var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
@@ -449,7 +456,8 @@ var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
 		})
 		return
 	},
-	addSsoAuth: addSsoAuth,
+	addSsoAuth:          addSsoAuth,
+	suggestXNetworkName: suggestXNetworkName,
 	setUserAuthAttemptSuccess: func(ctx context.Context, userAuthAttemptId UserAuthAttemptId) {
 		SetUserAuthAttemptSuccess(ctx, userAuthAttemptId, true)
 	},
@@ -467,7 +475,7 @@ var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
 			isPro,
 		)
 		kind, _ := ctx.Value(sessionSignInKindKey{}).(string)
-		if kind != "apple" && kind != "google" && kind != "microsoft" {
+		if kind != "apple" && kind != "google" && kind != "microsoft" && kind != "x" {
 			kind = "sso"
 		}
 		signed, err := session.MintNetworkSession(ctx, credential, kind)
@@ -605,9 +613,15 @@ func handleLoginParsedAuthJwtWithStore(
 	if userId == nil {
 
 		// new user - direct to create network
-		return &AuthLoginResult{
+		result := &AuthLoginResult{
 			UserName: &authJwt.UserName,
-		}, nil
+		}
+		// a new X account's network is named after its handle
+		if authJwt.AuthType == AuthTypeX && authJwt.XUsername != "" && store.suggestXNetworkName != nil {
+			networkName := store.suggestXNetworkName(ctx, authJwt.XUsername)
+			result.NetworkName = &networkName
+		}
+		return result, nil
 	}
 
 	networkId, networkName, networkFound := store.adminNetwork(ctx, *userId)

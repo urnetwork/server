@@ -390,6 +390,15 @@ func NetworkCreate(
 		return result, nil
 	}
 
+	// an X sign-up is named after its X handle when it asks for no name or
+	// for the handle's own name, resolved to a free one now
+	// (network_name_x.go): the name never fails such a sign-up. Like
+	// checkNetworkNameAvailability below, it only reads, and only for a token
+	// that verifies.
+	if networkCreate.UserAuth == nil && networkCreate.AuthJwt != nil && networkCreate.AuthJwtType != nil && AuthType(*networkCreate.AuthJwtType) == AuthTypeX {
+		networkCreate.NetworkName = xSignUpNetworkName(clientSession.Ctx, networkCreate.NetworkName, *networkCreate.AuthJwt, networkNameTaken, suggestXNetworkName)
+	}
+
 	validatedNetworkName, error := ValidateNetworkName(networkCreate.NetworkName)
 
 	if error != nil {

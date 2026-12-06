@@ -58,3 +58,31 @@ sign_in_oauth:
 		t.Fatalf("after microsoft.yml was removed: %v, want [google apple]", got)
 	}
 }
+
+// X is listed, last, only while x.yml has its client.
+func TestSignInMethodsListXOnlyWhenConfigured(t *testing.T) {
+	withSignInMethodsTestVault(t)
+	methods := func() []string {
+		result, err := SignInMethods(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Methods
+	}
+	if got := methods(); !slices.Equal(got, []string{"google", "apple"}) {
+		t.Fatalf("without x.yml: %v, want [google apple]", got)
+	}
+	popX := server.Vault.PushSimpleResource("x.yml", []byte(`sign_in_oauth:
+  client_id: "synthetic-x-client"
+  client_secret: "synthetic-x-secret"
+`))
+	defer popX()
+	if got := methods(); !slices.Equal(got, []string{"google", "apple", "x"}) {
+		t.Fatalf("with x.yml: %v, want [google apple x]", got)
+	}
+	popMicrosoft := server.Vault.PushSimpleResource("microsoft.yml", []byte(signInMethodsTestMicrosoftYml))
+	defer popMicrosoft()
+	if got := methods(); !slices.Equal(got, []string{"google", "apple", "microsoft", "x"}) {
+		t.Fatalf("with both: %v, want [google apple microsoft x]", got)
+	}
+}
