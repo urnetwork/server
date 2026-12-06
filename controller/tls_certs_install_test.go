@@ -144,7 +144,7 @@ func (self *tlsInstallTestNetwork) device(targets []string, actions ...protocol.
 	if err != nil {
 		t.Fatal(err)
 	}
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

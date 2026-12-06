@@ -101,7 +101,7 @@ func (self *tlsTestWorld) device(networkId sidecar.Id, label string) *tlsTestDev
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		self.t.Fatal(err)
 	}

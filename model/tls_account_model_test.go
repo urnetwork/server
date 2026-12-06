@@ -72,7 +72,7 @@ func newTestTlsCustomWorld(t testing.TB, ctx context.Context) *testTlsCustomWorl
 		t.Fatal(err)
 	}
 	world.store = store
-	world.caKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	world.caKey, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func newTestTlsCustomDevice(t testing.TB) *testTlsCustomDevice {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestTlsCustomQueueOrderRefusesAndSupersedes(t *testing.T) {
 			t.Fatalf("the same CSR again: %+v, %v", again, err)
 		}
 		rotated := &testTlsCustomDevice{sidecarId: device.sidecarId, clientId: device.clientId, identityKey: device.identityKey}
-		rotated.tlsKey, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		rotated.tlsKey, _ = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		second, err := world.store.QueueOrder(ctx, world.caller(rotated, false), world.orderArgs(t, rotated, world.host), server.NewId(), time.Second)
 		if err != nil || second.CertId == first.CertId {
 			t.Fatalf("a new key: %+v, %v", second, err)
