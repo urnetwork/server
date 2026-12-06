@@ -50,6 +50,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 )
 
 // The edge network every ticket names, which the fronts' test listener takes as urnetwork-edge.
@@ -397,16 +398,9 @@ func (self t3ChargeIssuerTransport) RoundTrip(request *http.Request) (*http.Resp
 	return response.Result(), nil
 }
 
-// A generated key's public document in the format each verifier reads.
-func t3ChargeJwks(key *ecdsa.PublicKey, kid string, issuer string) []byte {
-	point := elliptic.Marshal(elliptic.P256(), key.X, key.Y)
-	document, _ := json.Marshal(map[string]any{
-		"issuer": issuer,
-		"keys": []map[string]string{{
-			"kid": kid, "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig",
-			"x": base64.RawURLEncoding.EncodeToString(point[1:33]), "y": base64.RawURLEncoding.EncodeToString(point[33:]),
-		}},
-	})
+// A generated pair's public document in the format each verifier reads (oauth.PublicJwksDocument).
+func t3ChargeJwks(key *oauth.SignerKey, issuer string) []byte {
+	document, _ := json.Marshal(&oauth.PublicJwksDocument{Issuer: issuer, Keys: []*oauth.Jwk{oauth.NewSignerPairJwk(key.PairPublicKey())}})
 	return document
 }
 
@@ -469,15 +463,9 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 		}
 		t.Cleanup(removeGate)
 
-		chargeKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		chargeKid, err := sidecar.TlsChargeGrantKid(&chargeKey.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		chargeJwks := t3ChargeJwks(&chargeKey.PublicKey, chargeKid, issuer)
+		chargeKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetCharge)
+		chargeKid := chargeKey.Kid
+		chargeJwks := t3ChargeJwks(chargeKey, issuer)
 		_, ticketKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
@@ -578,26 +566,24 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 			Host: serverName, Port: 443, Prefix: t3EdgeVisitorAddress + "/32", VisitorPays: sidecar.TlsChargeVisitorPaysRequired,
 			IssuedAt: now.Unix(), ExpireAt: now.Add(time.Hour).Unix(),
 		}
-		grant, err := sidecar.SignTlsChargeGrant(claim, chargeKid, chargeKey, nil)
+		grant, err := sidecar.SignTlsChargeGrant(claim, chargeKid, &sidecar.TokenPairPrivateKey{Rsa: chargeKey.RsaKey, MlDsa: chargeKey.MlDsaKey}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		idKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		const idKid, content = "id-fixture", "bytes paid by the visitor"
+		idKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetId)
+		idKid := idKey.Kid
+		const content = "bytes paid by the visitor"
 		var nonce atomic.Pointer[string]
 		issuerClient := &http.Client{Transport: t3ChargeIssuerTransport(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/.well-known/ur/id-jwks.json":
-				w.Write(t3ChargeJwks(&idKey.PublicKey, idKid, issuer))
+				w.Write(t3ChargeJwks(idKey, issuer))
 			case "/oauth/token":
 				if nonce.Load() == nil || r.ParseForm() != nil || r.Form.Get("code") != "fixture-code" {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+				token := jwt.NewWithClaims(oauth.SigningMethodPair, jwt.MapClaims{
 					"iss": issuer, "aud": origin, "sub": visitorUserId.String(), "nonce": *nonce.Load(),
 					"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "network_id": visitorNetworkId.String(), "network_name": "visitor",
 				})

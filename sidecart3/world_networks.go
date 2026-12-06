@@ -569,11 +569,10 @@ func newT3WorldReportKeySource(cache *sidecar.AclGateCache, api *T3Api, clock si
 // a resource's tokens with (mcp's among them); and the verifier holding the svc- key, as a block's mounted jwks gives
 // one, which the world hands each host it builds (HostDeps.ServiceTokens' way), so no host reads the process's.
 func installT3WorldOauth(origin string) (*oauth.ServiceTokenVerifier, func(), error) {
-	// the svc- set's pair signs service tokens and its ES256 key rev/ objects, until sig-token-verify
+	// the svc- set's pair signs service tokens and rev/ objects
 	key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
-	revocationKey := oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)
 	accessKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetMcp)
-	pops := []func(){oauth.Testing_SetIssuer(origin), oauth.Testing_SetSignerKeys(key, revocationKey, accessKey)}
+	pops := []func(){oauth.Testing_SetIssuer(origin), oauth.Testing_SetSignerKeys(key, accessKey)}
 	popAll := func() {
 		for index := len(pops) - 1; 0 <= index; index -= 1 {
 			pops[index]()
