@@ -107,7 +107,7 @@ func VerifyAccessToken(tokenStr string, expectedAudience string) (*AccessTokenCl
 		tokenStr,
 		claims,
 		verificationKeyFunc,
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		gojwt.WithValidMethods([]string{SignerAlgPair}),
 		gojwt.WithIssuer(Issuer()),
 		gojwt.WithAudience(expectedAudience),
 		gojwt.WithExpirationRequired(),
@@ -141,7 +141,7 @@ func VerifyAccessTokenAnyResource(tokenStr string) (*AccessTokenClaims, error) {
 		tokenStr,
 		claims,
 		verificationKeyFunc,
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		gojwt.WithValidMethods([]string{SignerAlgPair}),
 		gojwt.WithIssuer(Issuer()),
 		gojwt.WithExpirationRequired(),
 	)
@@ -217,7 +217,7 @@ func MintIdToken(args *MintIdTokenArgs) (string, error) {
 		claims.AccessTokenHash = accessTokenHash(args.AccessToken)
 	}
 
-	return sign(claims)
+	return signIdToken(claims)
 }
 
 // Verifies an id token addressed to a client. Used by our own clients and by
@@ -228,8 +228,8 @@ func VerifyIdToken(tokenStr string, clientId string) (*IdTokenClaims, error) {
 	_, err := gojwt.ParseWithClaims(
 		tokenStr,
 		claims,
-		verificationKeyFunc,
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		idTokenVerificationKeyFunc,
+		gojwt.WithValidMethods([]string{signerAlgRs256}),
 		gojwt.WithIssuer(Issuer()),
 		gojwt.WithAudience(clientId),
 		gojwt.WithExpirationRequired(),
@@ -241,30 +241,44 @@ func VerifyIdToken(tokenStr string, clientId string) (*IdTokenClaims, error) {
 	return claims, nil
 }
 
+// Signs an access token with the mcp set's newest pair (§7.8).
 func sign(claims gojwt.Claims) (string, error) {
 	signingKey := SigningKey()
 
-	token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+	token := gojwt.NewWithClaims(SigningMethodPair, claims)
 	// the kid lets a verifier select the key directly, and lets a rotated key
 	// be identified in a token that is still in flight
 	token.Header["kid"] = signingKey.Kid
 
-	return token.SignedString(signingKey.PrivateKey)
+	return token.SignedString(signingKey)
+}
+
+// Signs an id token, for a relying party outside URnetwork, RS256 by the mcp
+// set's newest pair's RSA key alone, which is what a standard library checks
+// (§7.8).
+func signIdToken(claims gojwt.Claims) (string, error) {
+	signingKey := SigningKey()
+
+	token := gojwt.NewWithClaims(gojwt.SigningMethodRS256, claims)
+	token.Header["kid"] = signingKey.Kid
+
+	return token.SignedString(signingKey.RsaKey)
 }
 
 // Selects the verification key by kid. A token with no kid, or an unknown one,
 // is rejected rather than tried against every key: these tokens are always
 // minted by us with a kid, so a missing one is a malformed token.
 func verificationKeyFunc(token *gojwt.Token) (any, error) {
-	kid, ok := token.Header["kid"].(string)
-	if !ok {
-		return nil, fmt.Errorf("no kid")
+	return pairVerificationKey(SignerKeySetMcp, token)
+}
+
+// An id token's key: the RSA half of the mcp pair its kid names.
+func idTokenVerificationKeyFunc(token *gojwt.Token) (any, error) {
+	publicKey, err := pairVerificationKey(SignerKeySetMcp, token)
+	if err != nil {
+		return nil, err
 	}
-	signerKey := VerificationKey(kid)
-	if signerKey == nil {
-		return nil, fmt.Errorf("unknown kid %s", kid)
-	}
-	return &signerKey.PrivateKey.PublicKey, nil
+	return publicKey.Rsa, nil
 }
 
 // openid connect core 3.1.3.6: the base64url of the left-most half of the
