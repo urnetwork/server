@@ -8,13 +8,15 @@ package model
 // name taken in between never fails the sign-up.
 //
 // The name follows the network name rules (ValidateNetworkName: lowercase
-// letters, digits and dashes, 5 to 50 characters) and must be free (the fuzzy
-// network name search, as for /auth/network-check, and the exact name): the
-// handle normalized (lowercase, "_" as "-", other characters dropped), as is
-// when that is valid and free, else with the smallest numeric suffix that is
-// ("alice-b" taken: "alice-b-1"; "bob", too short: "bob-1"). An existing
-// account keeps its name: only a new network is named, and adding X as a
-// sign-in method renames nothing.
+// letters, digits and dashes, at most 50 characters) with the apps' minimum of
+// 6 characters (their sign-up field refuses fewer, "Network names must be 6
+// characters or more"), and must be free (the fuzzy network name search, as
+// for /auth/network-check, and the exact name): the handle normalized
+// (lowercase, "_" as "-", other characters dropped), as is when that is valid
+// and free, else with the smallest numeric suffix that is ("alice-b" taken:
+// "alice-b-1"; "bob", too short: "bob-10"). An existing account keeps its
+// name: only a new network is named, and adding X as a sign-in method renames
+// nothing.
 
 import (
 	"context"
@@ -30,6 +32,10 @@ const xHandleNetworkNameFallbackBase = "x-user"
 
 // Room for a suffix within the 50 characters of a network name.
 const xHandleNetworkNameMaxBaseLength = 40
+
+// The apps' sign-up field takes 6 characters or more (network_name_length_error),
+// one more than the server's own minimum, so a suggestion is never shorter.
+const xHandleNetworkNameMinLength = 6
 
 // The suffixes tried against the name search, and the ones of those also
 // checked against the database, before a random name is used instead.
@@ -66,17 +72,22 @@ func xHandleNetworkNameBase(handle string) string {
 }
 
 // The candidate names of a handle, in order: its base, then the base with
-// the suffixes 1, 2, ... Only valid network names are yielded.
+// the suffixes 1, 2, ... Only valid network names of at least
+// xHandleNetworkNameMinLength characters are yielded.
 func xHandleNetworkNameCandidates(handle string, yield func(networkName string) bool) {
+	valid := func(candidate string) bool {
+		_, err := ValidateNetworkName(candidate)
+		return err == nil && xHandleNetworkNameMinLength <= len(candidate)
+	}
 	base := xHandleNetworkNameBase(handle)
-	if _, err := ValidateNetworkName(base); err == nil {
+	if valid(base) {
 		if !yield(base) {
 			return
 		}
 	}
 	for suffix := 1; suffix <= xHandleNetworkNameMaxCandidates; suffix += 1 {
 		candidate := fmt.Sprintf("%s-%d", base, suffix)
-		if _, err := ValidateNetworkName(candidate); err != nil {
+		if !valid(candidate) {
 			continue
 		}
 		if !yield(candidate) {

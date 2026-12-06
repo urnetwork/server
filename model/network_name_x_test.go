@@ -44,9 +44,11 @@ func TestXHandleNetworkNameOfAnInvalidHandleIsNormalized(t *testing.T) {
 	for handle, want := range map[string]string{
 		// uppercase and underscores
 		"@Alice_B_Smith": "alice-b-smith",
-		// too short for a network name: the smallest suffix that makes it one
-		"bob": "bob-1",
-		"ab":  "ab-10",
+		// too short for the apps' 6 characters: the smallest suffix that
+		// makes it long enough
+		"bob":   "bob-10",
+		"ab":    "ab-100",
+		"alice": "alice-1",
 		// nothing usable
 		"___": "x-user",
 		// runs of separators and edge dashes
@@ -56,8 +58,8 @@ func TestXHandleNetworkNameOfAnInvalidHandleIsNormalized(t *testing.T) {
 		if got != want {
 			t.Errorf("handle %q: %q, want %q", handle, got, want)
 		}
-		if _, err := ValidateNetworkName(got); err != nil {
-			t.Errorf("handle %q: %q is not a valid network name: %v", handle, got, err)
+		if _, err := ValidateNetworkName(got); err != nil || len(got) < 6 {
+			t.Errorf("handle %q: %q is not a valid network name of 6 characters or more: %v", handle, got, err)
 		}
 	}
 }
