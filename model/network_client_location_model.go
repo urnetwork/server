@@ -4239,7 +4239,10 @@ func (self providerCountFilter) passesHealth(clientId server.Id) bool {
 
 // A connected, valid, publicly reachable provider and its rollup diagnostics.
 type providerCountRow struct {
-	clientId          server.Id
+	clientId server.Id
+	// the provider's network, which the URL-success rule's country guard
+	// counts the country's providers by (its outlier networks)
+	networkId         server.Id
 	cityLocationId    server.Id
 	regionLocationId  server.Id
 	countryLocationId server.Id
@@ -4283,7 +4286,9 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 	        	-- it has written counts by the new rules, one it has not by the
 	        	-- old ones
 	        	network_client_location_reliability.egress_index,
-	        	network_client_location_reliability.egress_quality
+	        	network_client_location_reliability.egress_quality,
+	        	-- the network the URL-success rule's country guard counts by
+	        	network_client.network_id
 
 	        FROM network_client_location_reliability
 
@@ -4360,6 +4365,7 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 					&row.claimedCountryCode,
 					&row.egressIndex,
 					&row.egressQuality,
+					&row.networkId,
 				))
 				providerCountRows = append(providerCountRows, row)
 				clientIds = append(clientIds, row.clientId)
@@ -4372,7 +4378,7 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 	}
 	// the URL-success rule's country guard over this same population, its
 	// margin held against the export's last published guard
-	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(providerCountRows), egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the location counts"))
+	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(providerCountRows), providerCountRowNetworkIds(providerCountRows), egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the location counts"))
 	// The providers the last score export's country floor admitted
 	// (network_client_score_country_floor.go), counted as that export serves
 	// them, so a floored country stays listed. Without a readable set the
@@ -5938,16 +5944,18 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	countFilter.healthCounts, countFilter.healthWindowEnd = getAllProviderEgressHealthCountsSnapshot(ctx)
 	// The URL-success rule's country guard over the public cohort, the
 	// population of the location counts and the dashboard, from the evidence
-	// just loaded, its margin held against the guard the last export
-	// published, whichever process ran it.
+	// just loaded, by country and network, its margin held against the guard
+	// the last export published, whichever process ran it.
 	onlineSuccessBaseline := func() *providerOnlineSuccessBaseline {
 		clientIdCountryCodes := map[server.Id]string{}
+		clientIdNetworkIds := map[server.Id]server.Id{}
 		for _, row := range pendingScores {
 			if !row.score.NetworkOnly {
 				clientIdCountryCodes[row.score.ClientId] = normalizeCountryCode(row.egress.publishedCountryCode)
+				clientIdNetworkIds[row.score.ClientId] = row.score.NetworkId
 			}
 		}
-		return newProviderOnlineSuccessBaseline(countFilter, clientIdCountryCodes, egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the score export"))
+		return newProviderOnlineSuccessBaseline(countFilter, clientIdCountryCodes, clientIdNetworkIds, egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the score export"))
 	}()
 	countFilter.onlineSuccessBaseline = onlineSuccessBaseline
 
