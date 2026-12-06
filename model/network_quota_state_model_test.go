@@ -90,6 +90,8 @@ func TestNetworkStorageOverAtTheExactLimit(t *testing.T) {
 		ctx := t.Context()
 		defer Testing_SetEnforceSidecarLimits(true)()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"storage": 1000})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer Testing_SetCommunityStorageLimited(true)()
 		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"storage": 20000})()
 		under := server.NewId()
 		at := server.NewId()
@@ -125,6 +127,8 @@ func TestQuotaOverLimitDarkKeepsSpent(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"storage": 1000})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer Testing_SetCommunityStorageLimited(true)()
 		over := server.NewId()
 		spent := server.NewId()
 		both := server.NewId()
@@ -159,6 +163,8 @@ func TestStoredByteDeltaClampsAndCountsTheDrift(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"storage": 1000})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer Testing_SetCommunityStorageLimited(true)()
 		networkId := server.NewId()
 		testingApplyStoredByteDelta(t, ctx, networkId, 600)
 		connect.AssertEqual(t, *testingNetworkQuotaState(t, ctx, networkId), NetworkQuotaState{NetworkId: networkId, StoredByteCount: 600})
@@ -180,6 +186,8 @@ func TestNightlyCountCorrectsAnInjectedDrift(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"storage": 1000})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer Testing_SetCommunityStorageLimited(true)()
 		networkId := server.NewId()
 		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, 900), nil)
 		// a freed object reported twice: the count drifts below the bytes stored
