@@ -337,6 +337,11 @@ func TestPairKeyFile(t *testing.T) {
 	connect.AssertEqual(t, loaded.RsaKey.Equal(key.RsaKey), true)
 	connect.AssertEqual(t, loaded.MlDsaKey.Equal(key.MlDsaKey), true)
 
+	// the chg- set takes pairs too now that sidecar's grant reader checks them
+	charged, err := parseSignerKey(&signerKeyConfig{Kid: "chg-" + strings.TrimPrefix(key.Kid, "adm-"), Alg: SignerAlgPair}, file)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, charged.Set, SignerKeySetCharge)
+
 	other := Testing_NewSignerKeyPair(SignerKeySetAdmin)
 	small, err := rsa.GenerateKey(rand.Reader, 2048)
 	connect.AssertEqual(t, err, nil)
@@ -358,7 +363,6 @@ func TestPairKeyFile(t *testing.T) {
 		"an ES256 key in adm-":       {&signerKeyConfig{Kid: "adm-old", Alg: "ES256"}, es256Pem},
 		"a pair named ES256":         {&signerKeyConfig{Kid: key.Kid, Alg: "ES256"}, file},
 		"an alg no set takes":        {&signerKeyConfig{Kid: key.Kid, Alg: "PS256"}, file},
-		"a pair in the chg- set":     {&signerKeyConfig{Kid: "chg-" + strings.TrimPrefix(key.Kid, "adm-"), Alg: SignerAlgPair}, file},
 		"an ES256 key in the id set": {&signerKeyConfig{Kid: "id-old", Alg: "ES256"}, es256Pem},
 		"an ES256 key in svc-":       {&signerKeyConfig{Kid: "svc-old", Alg: "ES256"}, es256Pem},
 		"an ES256 key in chg-":       {&signerKeyConfig{Kid: "chg-old", Alg: "ES256"}, es256Pem},
