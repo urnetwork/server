@@ -10,6 +10,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/asn1"
 	"fmt"
 	"io"
@@ -161,7 +162,7 @@ func (self *dnsCeremonyTest) sign(t testing.TB, plan *dnsservice.DnsCeremonyPlan
 	t.Helper()
 	paths := []string{}
 	for index, window := range plan.Windows {
-		digest := sha256.Sum256(window.SigningInput)
+		digest := sha512.Sum384(window.SigningInput)
 		signature, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
 		if err != nil {
 			t.Fatal(err)
@@ -174,9 +175,9 @@ func (self *dnsCeremonyTest) sign(t testing.TB, plan *dnsservice.DnsCeremonyPlan
 			if _, err := asn1.Unmarshal(signature, &value); err != nil {
 				t.Fatal(err)
 			}
-			signature = make([]byte, 64)
-			value.R.FillBytes(signature[:32])
-			value.S.FillBytes(signature[32:])
+			signature = make([]byte, 96)
+			value.R.FillBytes(signature[:48])
+			value.S.FillBytes(signature[48:])
 		}
 		name := fmt.Sprintf("window-%02d.sig", index)
 		self.write(t, name, signature)
