@@ -114,6 +114,9 @@ type subscriptionStoreState struct {
 	PastDue bool
 	// the store's free trial, while the subscription is in it
 	Trial *SubscriptionTrial
+	// why the subscription ended or will end, as the market says (D-QUOTA-18; downgrade_grace_kind.go);
+	// MarketEndReasonUnknown where it does not say
+	EndReason MarketEndReason
 }
 
 // subscriptionStoreLookupSet are the per-store questions. Replaceable by tests;
@@ -467,6 +470,10 @@ type stripeCustomerSubscription struct {
 	Status            string            `json:"status"`
 	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
 	Metadata          map[string]string `json:"metadata"`
+	// why it was canceled: cancellation_requested, payment_failed or payment_disputed (downgrade_grace_kind.go)
+	CancellationDetails struct {
+		Reason string `json:"reason"`
+	} `json:"cancellation_details"`
 	// on the subscription before API version 2025-03-31, on the items since
 	CurrentPeriodEnd int64 `json:"current_period_end"`
 	Created          int64 `json:"created"`
@@ -558,6 +565,7 @@ func stripeSubscriptionState(sub *stripeCustomerSubscription) *subscriptionStore
 		StoreSubscriptionId: sub.Id,
 		Active:              active,
 		PastDue:             stripeSubscriptionRetrying(sub.Status),
+		EndReason:           stripeMarketEndReason(sub.CancelAtPeriodEnd, sub.CancellationDetails.Reason),
 		Trial:               stripeSubscriptionTrial(sub, server.NowUtc()),
 	}
 }
@@ -807,6 +815,9 @@ func appleSubscriptionState(statuses *appleSubscriptionStatusesResponse) *subscr
 			if v, ok := claims["autoRenewStatus"].(float64); ok {
 				autoRenewSwitch = int(v)
 			}
+			if v, ok := claims["expirationIntent"].(float64); ok {
+				state.EndReason = appleMarketEndReason(int(v))
+			}
 			if productId, _ := appleControllerStringClaim(claims, "autoRenewProductId"); productId != "" {
 				state.Cadence = subscriptionCadenceFromProductId(productId)
 			}
@@ -924,6 +935,7 @@ func playSubscriptionState(sub *PlaySubscription) *subscriptionStoreState {
 	if state.Active {
 		state.Trial = playSubscriptionTrial(sub, now)
 	}
+	state.EndReason = playMarketEndReason(sub.CanceledStateContext)
 	return state
 }
 

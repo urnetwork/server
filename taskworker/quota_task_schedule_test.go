@@ -31,6 +31,8 @@ func TestInitTasksArmsTheQuotaChains(t *testing.T) {
 		for range 2 {
 			InitTasks(ctx)
 			connect.AssertEqual(t, count(`["quota_spent_pass"]`), 1)
+			// §19.4's downgrade grace pass, hourly (storage-grace-pass)
+			connect.AssertEqual(t, count(`["quota_downgrade_grace_pass"]`), 1)
 			for shard := range model.ServiceDebitShardCount {
 				connect.AssertEqual(t, count(fmt.Sprintf(`["%s"]`, model.ServiceDebitFlushRunOnceKey(shard))), 1)
 			}
