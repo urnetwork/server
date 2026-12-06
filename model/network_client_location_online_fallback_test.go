@@ -105,7 +105,7 @@ func TestFindProviders2OnlineFallbackAnswersEmptyBuckets(t *testing.T) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()
 		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
-			for _, forceMinimum := range []bool{false, true} {
+			for _, forceMinimum := range []bool{true, false} {
 				locationId := server.NewId()
 				online := onlineBackfillScore(true, 1)
 				// the Online bucket's source holds the online member; the other
@@ -141,7 +141,7 @@ func TestFindProviders2OnlineFallbackKeepsATcpRequestToTcpClasses(t *testing.T) 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()
-		for _, forceMinimum := range []bool{false, true} {
+		for _, forceMinimum := range []bool{true, false} {
 			country := egressTestCity(ctx, "Fallback City", "Fallback Region", "Fallback Country", "zz")
 			// class D: v4-only, UDP dropped
 			tcp := onlineBackfillScore(true, 1)

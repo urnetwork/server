@@ -138,6 +138,9 @@ func TestFindProviders2SelectionStageReleasedOnCanceledAndPanickedExit(t *testin
 
 // One explicit cache page per mode eliminates random page draw. The selector
 // result and the completed-request explanation must agree for each boundary.
+// The candidate is an online member of both pages and neither bucket holds a
+// native, so the answer that returns it is the online fallback's (owner
+// decision 2026-12-06), whatever its size.
 func TestFindProviders2SelectionExplainsIntentCacheAndRequestFilters(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -195,7 +198,7 @@ func TestFindProviders2SelectionExplainsIntentCacheAndRequestFilters(t *testing.
 			})
 			metricReason := reason
 			if reason == "returned" {
-				metricReason = "returned_small_sample"
+				metricReason = "online_fallback"
 			} else if reason == "filtered_explicit" {
 				metricReason = "filtered_client_ids"
 			}

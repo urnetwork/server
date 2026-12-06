@@ -146,6 +146,9 @@ func TestBackfillOnlineUnionsSamplesWithoutRepeatingEarlierTiers(t *testing.T) {
 
 // The additional online sample is usable only after the same hard, network,
 // explicit-destination, and family exclusions as the original mode's sample.
+// Neither bucket holds a native here, so the answer is the online fallback's,
+// drawn uniformly (owner decision 2026-12-06): which members it holds is the
+// contract, not their order.
 func TestBackfillOnlineOtherModePreservesRequestFilters(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
@@ -180,7 +183,11 @@ func TestBackfillOnlineOtherModePreservesRequestFilters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(egressTestIds(result.Providers), []server.Id{allowed.ClientId, sameNetwork.ClientId}) {
+		returnedClientIds := egressTestIds(result.Providers)
+		slices.SortFunc(returnedClientIds, func(a server.Id, b server.Id) int { return a.Cmp(b) })
+		wantClientIds := []server.Id{allowed.ClientId, sameNetwork.ClientId}
+		slices.SortFunc(wantClientIds, func(a server.Id, b server.Id) int { return a.Cmp(b) })
+		if !slices.Equal(returnedClientIds, wantClientIds) {
 			t.Fatalf("other-mode online eligibility changed: returned=%d want=2", len(result.Providers))
 		}
 	})
