@@ -121,7 +121,7 @@ func (self *contractLegacyExportPlan) differSql(leaf *ContractLegacyExportLeaf) 
 			SELECT count(*)
 			FROM ONLY public.%[1]s AS archived
 			JOIN %[3]s AS live ON live.contract_id = archived.contract_id
-			WHERE $1 <= archived.contract_id AND archived.contract_id < $2 AND $1 <= live.contract_id AND live.contract_id < $2
+			WHERE $1 <= archived.contract_id AND archived.contract_id < $2
 		)`,
 		quoteIdentifier(leaf.Leaf), self.stage(leaf), contractLegacyExportLeafSql("transfer_contract"))
 }

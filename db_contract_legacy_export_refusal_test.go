@@ -7,6 +7,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -833,6 +834,107 @@ func TestContractLegacyExportCaptureCrossesTheReapersDeletes(t *testing.T) {
 		places := self.places()
 		for _, id := range live {
 			connect.AssertEqual(t, places[id], testLegacyExportPlace{archived: 1})
+		}
+	})
+}
+
+// The capture's check of an archive batch (differSql) finds the archived
+// contracts still live by one key probe of the legacy each. With the batch's
+// range on the legacy side too, the planner scanned that range of the legacy's
+// key once per archived row, the equality only a join filter (Main,
+// 2026-12-06: 4.2 s a batch on average and 47 s at most for 2,000 to 3,000
+// rows, near the reaper's front, where the key holds the contracts it has just
+// deleted).
+func TestContractLegacyExportDifferProbesTheLegacyByKey(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		self.populate()
+		self.must("prepare")
+		// the reaper's front: contracts deleted, which their deletes archive,
+		// and whose index entries a snapshot from before the deletes keeps
+		const reaped = 1000
+		lower, upper := self.fromWeek.Add(time.Hour), self.fromWeek.Add(3*time.Hour)
+		ids := self.fill(lower, upper, reaped, "settled")
+		holding := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- partitionRegistryRun(func() {
+				MaintenanceTx(self.ctx, func(tx PgTx) {
+					var one int64
+					Raise(tx.QueryRow(self.ctx, `SELECT 1`).Scan(&one))
+					close(holding)
+					<-release
+				}, pgx.RepeatableRead, OptNoRetry())
+			})
+		}()
+		<-holding
+		for _, table := range []string{"contract_close_report", "contract_close", "transfer_escrow", "transfer_escrow_sweep", "contract_extender", "transfer_contract"} {
+			self.exec(fmt.Sprintf(`DELETE FROM %s WHERE contract_id = ANY($1)`, quoteIdentifier(table)), ids)
+		}
+		archived := testLegacyExportQuery[int64](self, `SELECT count(*) FROM st_provider_usage_archive WHERE contract_id = ANY($1)`, ids)
+		if archived < reaped/2 {
+			t.Fatalf("only %d of %d deleted contracts archived", archived, reaped)
+		}
+		plan, _, err := contractLegacyExportPlanOfRun(self.ctx, "test", self.settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var explained string
+		Tx(self.ctx, func(tx PgTx) {
+			// as the batch's transaction reads it
+			for _, setting := range contractLegacyExportBitmapSql {
+				RaisePgResult(tx.Exec(self.ctx, setting))
+			}
+			Raise(tx.QueryRow(self.ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+plan.differSql(plan.leaves[0]), ContractIdFloor(lower), ContractIdFloor(upper)).Scan(&explained))
+		}, TxReadCommitted, OptNoRetry())
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		var explains []struct {
+			Plan          map[string]any `json:"Plan"`
+			ExecutionTime float64        `json:"Execution Time"`
+		}
+		if err := json.Unmarshal([]byte(explained), &explains); err != nil || len(explains) != 1 {
+			t.Fatalf("the plan does not parse (%v): %s", err, explained)
+		}
+		// every read of the legacy: a key probe by equality, not a range
+		probes, blocks := 0, float64(0)
+		var walk func(node map[string]any)
+		walk = func(node map[string]any) {
+			if node["Relation Name"] == "transfer_contract_legacy" {
+				condition, _ := node["Index Cond"].(string)
+				if condition == "" {
+					// a bitmap heap scan, its bitmap's condition
+					condition, _ = node["Recheck Cond"].(string)
+				}
+				equality := strings.Contains(condition, "contract_id = ") || strings.Contains(condition, "= contract_id")
+				if !equality || strings.Contains(condition, ">=") || strings.Contains(condition, " < ") {
+					t.Errorf("the legacy is read by %s %q, not a key probe by equality", node["Node Type"], condition)
+				}
+				probes += 1
+				hit, _ := node["Shared Hit Blocks"].(float64)
+				read, _ := node["Shared Read Blocks"].(float64)
+				blocks += hit + read
+			}
+			children, _ := node["Plans"].([]any)
+			for _, child := range children {
+				if child, ok := child.(map[string]any); ok {
+					walk(child)
+				}
+			}
+		}
+		walk(explains[0].Plan)
+		if probes == 0 {
+			t.Fatalf("the check does not read the legacy: %s", explained)
+		}
+		// a probe reads a few index pages and a page of the heap
+		if float64(20*archived) < blocks {
+			t.Errorf("the check read %g blocks of the legacy for %d archived rows", blocks, archived)
+		}
+		if 2000 < explains[0].ExecutionTime {
+			t.Errorf("the check took %.0f ms for %d archived rows", explains[0].ExecutionTime, archived)
 		}
 	})
 }
