@@ -28,7 +28,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -133,7 +132,7 @@ func (self *tlsChallengeE2eTransport) RoundTrip(request *http.Request) (*http.Re
 type tlsChallengeE2eDevice struct {
 	sidecarId   server.Id
 	clientId    server.Id
-	identityKey ed25519.PrivateKey
+	identityKey *bridge.SigningSeamKey
 	tlsKey      *ecdsa.PrivateKey
 	admin       bool
 	token       string
@@ -368,10 +367,7 @@ func writeTlsChallengeE2eFile(directory string, name string, content string) err
 // A granted sidecar of the network with a certs token, an admin's when admin.
 func (self *tlsChallengeE2eWorld) device(admin bool) *tlsChallengeE2eDevice {
 	self.t.Helper()
-	_, identityKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		self.t.Fatal(err)
-	}
+	identityKey := bridge.TestSigningKey(server.NewId().String())
 	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		self.t.Fatal(err)
@@ -402,7 +398,7 @@ func (self *tlsChallengeE2eWorld) modelCaller(device *tlsChallengeE2eDevice) *mo
 		SidecarId:         device.sidecarId,
 		PublishGranted:    func(ownerLabel string) bool { return ownerLabel == "shop" },
 		Admin:             device.admin,
-		IdentityPublicKey: device.identityKey.Public().(ed25519.PublicKey),
+		IdentityPublicKey: device.identityKey.PublicKey(),
 	}
 }
 
@@ -446,7 +442,7 @@ func (self *tlsChallengeE2eWorld) orderArgs(device *tlsChallengeE2eDevice) *side
 		return &bridge.Signed{
 			Body:      body,
 			SignerId:  device.sidecarId.Bytes(),
-			Signature: ed25519.Sign(device.identityKey, bridge.SignedBytes(purpose, signedType, body)),
+			Signature: device.identityKey.Sign(purpose, signedType, body),
 			Type:      uint32(signedType),
 		}, nil
 	})
