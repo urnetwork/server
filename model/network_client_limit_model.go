@@ -353,10 +353,16 @@ func networkConcurrentClientLimitTier(ctx context.Context, networkId server.Id) 
 // network that already has its plan's full complement of connected top-level
 // clients, or nil when there is room. While enforcement is dark it is nil at
 // once, with no redis and no db lookup. See concurrentClientLimitRefusal for
-// what the refusal offers.
+// what the refusal offers. A network whose peers are off counts only its
+// providers (CountProviderIntentConnection), so the ordinary clients this gate
+// creates are not held against them, as CanConnectNetworkPeer does not hold
+// their connections.
 func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.Id) *AuthNetworkClientError {
 	// dark, or no pro.yml at all -> no limit, and no i/o to find that out
 	if !Pro().EnforceConcurrentClients {
+		return nil
+	}
+	if !NetworkPeersEnabled(ctx, networkId) {
 		return nil
 	}
 	limit, override, isPro := networkConcurrentClientLimitTier(ctx, networkId)
