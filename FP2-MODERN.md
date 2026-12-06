@@ -155,9 +155,10 @@ stops once the band's quota is met.
 | Named | providers named by `client_id`, placed ahead of discovery | 0 |
 | Native | the requested mode's members | the mode's tier, 0–3 |
 | Borrowed | the other mode's members (Quality borrows only Speed members within its own cutoffs) | their tier + `backfill_tier_offset` (11) |
-| Online fallback | the Online bucket, once both native sources run out | 2 × offset (22) |
+| Online fallback | the Online bucket, once both native sources run out; when neither answered anything, `force_minimum` included, the Online bucket's members drawn uniformly, as a `rank_mode: online` request draws them (owner decision 2026-12-06) | 2 × offset (22) |
 
-A `rank_mode: online` answer is one band, and so is a `force_minimum` answer.
+A `rank_mode: online` answer is one band, and so is a `force_minimum` answer,
+whose forced pool falls back to the Online band only when it answers nothing.
 Within a band today, the draw takes family facets in preference order, then
 evidence ranks (with `rank_measured_first`), then a weighted draw listed by
 tier.
