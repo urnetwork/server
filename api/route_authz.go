@@ -130,6 +130,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /auth/google/callback":                     routeAccessPublic,
 	"GET /auth/microsoft/start":                     routeAccessPublic,
 	"GET /auth/microsoft/callback":                  routeAccessPublic,
+	"GET /auth/sign-in-methods":                     routeAccessPublic,
 	"POST /auth/add-auth":                           routeAccessAppAdmin,  // adds a sign-in method (takeover)
 	"POST /auth/remove-auth":                        routeAccessAppAdmin,  // removes a sign-in method (takeover)
 	"GET /auth/email-change":                        routeAccessNetwork,   // the account's waiting email change
