@@ -86,34 +86,36 @@ var ErrConfigLogRestoreOffChain = errors.New("the restored network_acl_head is n
 // a document, nil with no log; ErrConfigLogRestoreOffChain when the log does
 // not pass through head where it could tell.
 func (self *ConfigLogSequencer) verifiedTip(ctx context.Context, networkId server.Id, head *bridge.AuthPin) (*bridge.AuthPin, bool, error) {
-	network := self.network(networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	// Verify the store afresh before replacing the last verified state and its indexes.
-	fresh := newConfigLogNetwork(networkId)
-	if err := fresh.loadWithLock(ctx, self, nil); err != nil {
+	// the verified tip this instance held, then the store verified afresh by
+	// the core from its first retained entry, never from that memory
+	var held *bridge.AuthPin
+	_ = self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
+		if log != nil {
+			held = log.Pin()
+		}
+		return nil
+	})
+	if err := self.Core().Forget(ctx, sidecar.Id(networkId)); err != nil {
+		return nil, false, configLogCoreReadError(err)
+	}
+	self.forgetSide(networkId)
+	state, err := self.CaughtUpState(ctx, networkId)
+	if err != nil {
 		return nil, false, err
 	}
-	if fresh.log == nil {
-		if network.log != nil {
+	if state == nil {
+		if held != nil {
 			return nil, false, fmt.Errorf("%w: the verified log is absent", ErrConfigLogRestoreOffChain)
 		}
 		return nil, false, nil
 	}
-	state := fresh.log.State()
 	pin := state.Pin()
 	if head.GetVersion() <= pin.GetVersion() && state.RetentionPoint() <= head.GetVersion() && !state.OnChain(head) {
 		return nil, false, fmt.Errorf("%w: at %d", ErrConfigLogRestoreOffChain, head.GetVersion())
 	}
-	if network.log != nil {
-		held := network.log.Pin()
-		if pin.GetVersion() < held.GetVersion() || (state.RetentionPoint() <= held.GetVersion() && !state.OnChain(held)) {
-			return nil, false, fmt.Errorf("%w: at the verified tip %d", ErrConfigLogRestoreOffChain, held.GetVersion())
-		}
+	if held != nil && (pin.GetVersion() < held.GetVersion() || (state.RetentionPoint() <= held.GetVersion() && !state.OnChain(held))) {
+		return nil, false, fmt.Errorf("%w: at the verified tip %d", ErrConfigLogRestoreOffChain, held.GetVersion())
 	}
-	network.log, network.signedGenesis = fresh.log, fresh.signedGenesis
-	network.basePins, network.bases = fresh.basePins, fresh.bases
-	network.lastTickTimeMs, network.lastTick = fresh.lastTickTimeMs, fresh.lastTick
 	hasDocument := false
 	if acl, err := state.Acl(); err == nil {
 		hasDocument = acl.HasDocument()
@@ -128,11 +130,11 @@ func ReapplyRemovalEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 	if settings == nil {
 		settings = DefaultConfigLogEffectsSettings()
 	}
-	network := sequencer.network(networkId)
 	func() {
-		network.stateLock.Lock()
-		defer network.stateLock.Unlock()
-		network.effectsThrough = 0
+		side := sequencer.side(networkId)
+		side.stateLock.Lock()
+		defer side.stateLock.Unlock()
+		side.effectsThrough = 0
 	}()
 	appliedCount := 0
 	for {

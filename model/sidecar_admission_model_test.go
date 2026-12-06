@@ -163,13 +163,11 @@ func TestConfigAdmissionsCapAtTheTiersLimit(t *testing.T) {
 // The verifier's state at the tip.
 func (self *testAdmissionLog) sequencerState(t testing.TB) *sidecar.ConfigState {
 	t.Helper()
-	network := self.sequencer.network(self.networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	if err := network.loadWithLock(self.ctx, self.sequencer, nil); err != nil {
+	state, err := self.sequencer.Core().State(self.ctx, sidecar.Id(self.networkId))
+	if err != nil {
 		t.Fatal(err)
 	}
-	return network.log.State()
+	return state
 }
 
 // A row past its not_after and a revoked tombstone count for nothing; a parked
