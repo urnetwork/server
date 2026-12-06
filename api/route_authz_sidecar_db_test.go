@@ -35,6 +35,7 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 // The classes whose routes stage 1 adds a refusal to.
@@ -199,7 +200,7 @@ func mintStrictExpBearer(t *testing.T, self *routeAccessDbFixture) *strictExpBea
 
 	byJwt, err := session.ParseByJwt(context.Background(), bearer.token)
 	server.Raise(err)
-	identitySeed := make([]byte, ed25519.SeedSize)
+	identitySeed := make([]byte, bridge.SigningSeedByteCount)
 	_, err = rand.Read(identitySeed)
 	server.Raise(err)
 	signedBinding, err := sidecar.NewSidecarIdentityBinding(&sidecar.SidecarIdentityBinding{

@@ -67,13 +67,10 @@ func newTestAdmissionLog(t testing.TB) *testAdmissionLog {
 	return &testAdmissionLog{ctx: ctx, networkId: networkId, ownerUserId: ownerUserId, cluster: cluster, world: world, sequencer: sequencer}
 }
 
-// A new Ed25519 identity key.
+// A new identity key.
 func testAdmissionIdentityKey(t testing.TB) ed25519.PublicKey {
 	t.Helper()
-	publicKey, _, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	publicKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
 	return publicKey
 }
 
