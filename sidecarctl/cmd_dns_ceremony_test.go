@@ -40,17 +40,17 @@ type dnsCeremonyTest struct {
 	ksk string
 }
 
-// A fresh P-256 key and its DNSKEY RDATA with flags.
+// A fresh P-384 key and its DNSKEY RDATA with flags.
 func newDnsCeremonyTestKey(t testing.TB, flags uint16) (*ecdsa.PrivateKey, string) {
 	t.Helper()
 	record := &dns.DNSKEY{
 		Hdr:       dns.RR_Header{Name: dnsCeremonyTestRoot, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 3600},
 		Flags:     flags,
 		Protocol:  3,
-		Algorithm: dns.ECDSAP256SHA256,
+		Algorithm: dns.ECDSAP384SHA384,
 	}
 	for {
-		private, err := record.Generate(256)
+		private, err := record.Generate(384)
 		if err != nil {
 			t.Fatal(err)
 		}
