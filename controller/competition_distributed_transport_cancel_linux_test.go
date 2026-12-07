@@ -243,7 +243,8 @@ func TestCompetitionAgentCancelProcess(t *testing.T) {
 		}
 	}
 	child := exec.Command(os.Args[0], "-test.run=^TestCompetitionAgentCancelProcess$", "--", "leaf", address)
-	child.Env = []string{"PATH=/usr/bin:/bin", "GOMAXPROCS=1", "GOMEMLIMIT=32MiB"}
+	// Keep the fixture leaf's race exit delay out of its owner's join window.
+	child.Env = []string{"PATH=/usr/bin:/bin", "GOMAXPROCS=1", "GOMEMLIMIT=32MiB", "GORACE=atexit_sleep_ms=0"}
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
 		os.Exit(96)
