@@ -759,9 +759,15 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 	if err != nil {
 		return err
 	}
-	mobileAsns, err := loadMobileAsns(ctx, catalogPath, catalog.LabelSources)
-	if err != nil {
-		return err
+	// the mobile mark is auxiliary: it changes no classification, so a tag
+	// list that cannot be read marks nothing, as a catalog without one does,
+	// and the manifest says why, rather than failing the release
+	mobileAsns, mobileErr := loadMobileAsns(ctx, catalogPath, catalog.LabelSources)
+	if mobileErr != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mobileAsns = nil
 	}
 	usableRoutePrefixes := len(routes)
 	minimumPeers := catalog.minimumOriginPeers()
@@ -974,6 +980,9 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 	// pins none), and the partitions marked origin_mobile
 	if mobileAsns != nil {
 		manifest["mobile_asns"] = len(mobileAsns)
+	}
+	if mobileErr != nil {
+		manifest["mobile_asns_unavailable"] = mobileErr.Error()
 	}
 	manifest["origin_mobile_partitions"] = mobile
 	manifest["decoded_record_cache"] = map[string]any{"limit_per_reader": subscriberRecordCacheLimit, "base_hits": baseRecords.hits, "base_misses": baseRecords.misses, "origin_hits": originRecords.hits, "origin_misses": originRecords.misses}

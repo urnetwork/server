@@ -138,3 +138,35 @@ func TestSubscriberOriginBuildMarksMobileRoutesFromThePinnedTag(t *testing.T) {
 		t.Fatalf("a catalog without the mobile tag reported %+v", plainManifest)
 	}
 }
+
+// A mobile tag list the build cannot read marks nothing and says why in the
+// manifest; the release is not failed for an auxiliary mark.
+func TestSubscriberOriginBuildWithAnUnreadableMobileTagMarksNothing(t *testing.T) {
+	// a row without an ASN, which the tag reader refuses
+	mobileTag := []byte("not-an-asn,Synthetic Mobile Carrier\n")
+	source := "  - id: mobile\n    url: https://labels.example/mobile.csv\n    file: mobile.csv\n    sha256: SHA256_MOBILE_CSV\n    observed_at: OBSERVED\n    expires_at: EXPIRES\n    format: " + labelFormatBgpToolsTag + "\n    tag: mobile\n"
+	fixture := newSubscriberBuildFixture(t, "64500 192.0.2.0/25 40\n", map[string][]byte{"mobile.csv": mobileTag}, subscriberFixtureCatalogHeader+"label_sources:\n"+source+subscriberFixtureOperators)
+	out, err := fixture.augment(t, "out", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := mmdb.Open(filepath.Join(out, "arin.mmdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if record := lookupSubscriberRecord(t, db, "192.0.2.1"); record["origin_mobile"] != nil {
+		t.Fatalf("an unreadable mobile tag list marked %+v", record)
+	}
+	content, err := os.ReadFile(filepath.Join(out, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := map[string]any{}
+	if err := json.Unmarshal(content, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := manifest["mobile_asns"]; ok || manifest["mobile_asns_unavailable"] == nil || manifest["origin_mobile_partitions"] != float64(0) {
+		t.Fatalf("the manifest does not say the mobile list was unavailable: %+v", manifest)
+	}
+}
