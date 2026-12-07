@@ -1,8 +1,10 @@
 package main
 
-// Tests of the key file commands against temporary files, the records and
-// the bundle they print, and a probe of a local edge that serves the file's
-// keys as the front does (nginx.NewEchKeySet), with a synthetic authority.
+// Tests of the key file commands against temporary files, the create-only
+// first write, the public name's certificate copy, the check of a vault as a
+// front starts from it, the records and the bundle they print, and a probe
+// of a local edge that serves the file's keys as the front does
+// (nginx.NewEchKeySet), with a synthetic authority.
 
 import (
 	"bytes"
@@ -341,5 +343,310 @@ func TestProbeReportsWhatTheEdgeDid(t *testing.T) {
 	}
 	if !strings.Contains(output, "rejected; the edge advertises "+strconv.Itoa(int(contents.Keys[0].Config.ConfigId))+" ("+testPublicName+")") {
 		t.Fatalf("stale probe %q", output)
+	}
+}
+
+// A synthetic authority's leaf for name, valid from notBefore to notAfter,
+// as PEM: the leaf then the authority, as lego's chain is, and its key.
+func newTestCertificatePair(t *testing.T, name string, notBefore time.Time, notAfter time.Time) ([]byte, []byte) {
+	t.Helper()
+	authorityKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorityTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "echctl test issuer"},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	authorityDer, err := x509.CreateCertificate(rand.Reader, authorityTemplate, authorityTemplate, &authorityKey.PublicKey, authorityKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := x509.ParseCertificate(authorityDer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafDer, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: name},
+		DNSNames:     []string{name},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, authority, &leafKey.PublicKey, authorityKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDer, err := x509.MarshalPKCS8PrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBytes := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDer}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: authorityDer})...)
+	return pemBytes, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDer})
+}
+
+// Writes a pair as `warpctl certs issue --names=<name>` leaves it in
+// all/tls.pending: <tree>/<version>/<name>/<name>.pem and .key.
+func writeTestPendingPair(t *testing.T, tree string, version string, name string, pemBytes []byte, keyBytes []byte) {
+	t.Helper()
+	dir := filepath.Join(tree, version, name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".pem"), pemBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".key"), keyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Fails unless the file at path has mode perm.
+func assertMode(t *testing.T, path string, perm os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != perm {
+		t.Fatalf("%s has mode %v, want %v", path, info.Mode().Perm(), perm)
+	}
+}
+
+// The first generate creates the key file, and the vault folder it sits in,
+// create-only: the folder 0700, the file 0600. A file another run created
+// is never written over by a create, which fails and leaves it as it was.
+func TestGenerateCreatesTheKeyFileCreateOnly(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "main", "ech")
+	path := filepath.Join(folder, "ech.yml")
+	output, err := runTestCommand(t, nil, "generate", "--file="+path, "--public-name="+testPublicName)
+	if err != nil {
+		t.Fatalf("generate into a missing folder: %v", err)
+	}
+	if !strings.Contains(output, "created "+path) {
+		t.Fatalf("generate %q", output)
+	}
+	assertNoPrivateKey(t, path, output)
+	assertMode(t, folder, 0o700)
+	assertMode(t, path, 0o600)
+	if contents := testKeyFile(t, path); len(contents.Keys) != 1 {
+		t.Fatalf("created with %d keys", len(contents.Keys))
+	}
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createPrivateFile(path, []byte("public_names: []\n")); err == nil {
+		t.Fatal("a create wrote over an existing key file")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a refused create changed the key file")
+	}
+}
+
+// certificate copies the public name's pair beside the key file, where the
+// front looks first: from a tls.pending tree it takes the pair valid
+// longest that covers the name, create-only and 0600, and prints no key. A
+// renewal replaces the pair only with one valid longer; a name the file
+// does not list, or a tree with no usable pair, is refused.
+func TestCertificateCopiesThePublicNamePair(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	folder := filepath.Join(t.TempDir(), "ech")
+	path := filepath.Join(folder, "ech.yml")
+	if _, err := runTestCommand(t, nil, "generate", "--file="+path, "--public-name="+testPublicName); err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(t.TempDir(), "tls.pending")
+	shortPem, shortKey := newTestCertificatePair(t, testPublicName, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+	longPem, longKey := newTestCertificatePair(t, testPublicName, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	otherPem, otherKey := newTestCertificatePair(t, "other.ech-test.example", now.Add(-time.Hour), now.Add(120*24*time.Hour))
+	writeTestPendingPair(t, pending, "2026.11.30", testPublicName, shortPem, shortKey)
+	writeTestPendingPair(t, pending, "2026.12.1", testPublicName, longPem, longKey)
+	// a pair under the name's folder that covers another name is refused
+	writeTestPendingPair(t, pending, "2026.12.2", testPublicName, otherPem, otherKey)
+
+	output, err := runTestCommand(t, nil, "certificate", "--file="+path, "--public-name="+testPublicName, "--from="+pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemPath := filepath.Join(folder, testPublicName+".pem")
+	keyPath := filepath.Join(folder, testPublicName+".key")
+	for _, copied := range []struct {
+		path string
+		want []byte
+	}{
+		{path: pemPath, want: longPem},
+		{path: keyPath, want: longKey},
+	} {
+		got, err := os.ReadFile(copied.path)
+		if err != nil || !bytes.Equal(got, copied.want) {
+			t.Fatalf("%s is not the pair valid longest: %v", copied.path, err)
+		}
+		assertMode(t, copied.path, 0o600)
+	}
+	if strings.Contains(output, "PRIVATE KEY") || !strings.Contains(output, "2026.12.1") {
+		t.Fatalf("certificate %q", output)
+	}
+
+	if _, err := runTestCommand(t, nil, "certificate", "--file="+path, "--public-name="+testPublicName, "--from="+pending); err == nil {
+		t.Fatal("a pair valid no longer replaced the copy")
+	}
+	renewedPem, renewedKey := newTestCertificatePair(t, testPublicName, now.Add(-time.Hour), now.Add(150*24*time.Hour))
+	writeTestPendingPair(t, pending, "2027.1.30", testPublicName, renewedPem, renewedKey)
+	if output, err := runTestCommand(t, nil, "certificate", "--file="+path, "--public-name="+testPublicName, "--from="+pending); err != nil || !strings.Contains(output, "replaced") {
+		t.Fatalf("a renewal: %q, %v", output, err)
+	}
+	if got, err := os.ReadFile(keyPath); err != nil || !bytes.Equal(got, renewedKey) {
+		t.Fatalf("the renewal did not replace the key: %v", err)
+	}
+	assertMode(t, pemPath, 0o600)
+
+	if _, err := runTestCommand(t, nil, "certificate", "--file="+path, "--public-name=other.ech-test.example", "--from="+pending); err == nil {
+		t.Fatal("a pair for a name the file does not list was copied")
+	}
+	if _, err := runTestCommand(t, nil, "certificate", "--file="+path, "--public-name="+testPublicName, "--from="+t.TempDir()); err == nil {
+		t.Fatal("a folder with no pair was taken")
+	}
+}
+
+// check loads a vault's key file and certificates as a front of the env
+// starts from them: the pair beside the file, else a tls/ pair covering the
+// name, and it reports what would fail connect's start. A vault without the
+// file serves no ECH, which is no error. It prints no private key.
+func TestCheckLoadsTheVaultAsTheFrontStarts(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	vault := t.TempDir()
+	output, err := runTestCommand(t, nil, "check", "--vault="+vault, "--env=main")
+	if err != nil || !strings.Contains(output, "serve no ECH") {
+		t.Fatalf("a vault without the key file: %q, %v", output, err)
+	}
+
+	path := filepath.Join(vault, "main", "ech", "ech.yml")
+	if _, err := runTestCommand(t, nil, "generate", "--file="+path, "--public-name="+testPublicName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTestCommand(t, nil, "check", "--vault="+vault, "--env=main"); err == nil || !strings.Contains(err.Error(), "would fail to start") {
+		t.Fatalf("a public name without a certificate: %v, want the start's failure", err)
+	}
+
+	// a tls/ pair covering the name, a wildcard over its domain
+	wildcardPem, wildcardKey := newTestCertificatePair(t, "*.ech-test.example", now.Add(-time.Hour), now.Add(60*24*time.Hour))
+	writeTestPendingPair(t, filepath.Join(vault, "all", "tls"), "2026.11.30", "star.ech-test.example", wildcardPem, wildcardKey)
+	output, err = runTestCommand(t, nil, "check", "--vault="+vault, "--env=main")
+	if err != nil || !strings.Contains(output, "certificate the tls/ tree's pair") || !strings.Contains(output, "ok: a front of main starts with 1 keys, 0 advertised") {
+		t.Fatalf("with a tls/ wildcard: %q, %v", output, err)
+	}
+
+	// the pair beside the file comes first, and one lapsing soon is flagged
+	soonPem, soonKey := newTestCertificatePair(t, testPublicName, now.Add(-time.Hour), now.Add(10*24*time.Hour))
+	for name, fileBytes := range map[string][]byte{testPublicName + ".pem": soonPem, testPublicName + ".key": soonKey} {
+		if err := os.WriteFile(filepath.Join(vault, "main", "ech", name), fileBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output, err = runTestCommand(t, nil, "check", "--vault="+vault, "--env=main")
+	if err != nil || !strings.Contains(output, "certificate "+filepath.Join(vault, "main", "ech", testPublicName+".pem")) || !strings.Contains(output, "warning: under 21 days") {
+		t.Fatalf("with the pair beside the file: %q, %v", output, err)
+	}
+	assertNoPrivateKey(t, path, output)
+	if strings.Contains(output, "PRIVATE KEY") {
+		t.Fatal("check printed a certificate key")
+	}
+	if _, err := runTestCommand(t, nil, "check", "--vault="+vault, "--env=../main"); err == nil {
+		t.Fatal("an env outside the vault was taken")
+	}
+}
+
+// A rotation needs no config id: publish --newest advertises the key
+// created last and accepts the rest, and retire --older then removes every
+// key accepted only that is older than the advertised one, keeping a newer
+// one. retire --all, the rollback, removes every key and keeps the public
+// name. Each refuses what it can't decide: no advertised key, no older key,
+// or two selectors at once.
+func TestRotationByNewestAndOlder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ech.yml")
+	clock := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	run := func(args ...string) (string, error) {
+		var output bytes.Buffer
+		err := runCommand(context.Background(), args, &output, commandDependencies{
+			now:   func() time.Time { return clock },
+			roots: func() (*x509.CertPool, error) { return nil, nil },
+		})
+		return output.String(), err
+	}
+	if _, err := run("generate", "--file="+path, "--public-name="+testPublicName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("retire", "--file="+path, "--older"); err == nil {
+		t.Fatal("retire --older ran with no advertised key")
+	}
+	if _, err := run("publish", "--file="+path, "--newest"); err != nil {
+		t.Fatal(err)
+	}
+	first := testKeyFile(t, path).Keys[0].Config.ConfigId
+
+	// a month later: the next key, accepted only, then advertised
+	clock = clock.Add(30 * 24 * time.Hour)
+	if _, err := run("generate", "--file="+path, "--public-name="+testPublicName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("retire", "--file="+path, "--older"); err == nil {
+		t.Fatal("retire --older removed a key newer than the advertised one")
+	}
+	if _, err := run("publish", "--file="+path, "--newest", "--config-id=1"); err == nil {
+		t.Fatal("publish took both selectors")
+	}
+	output, err := run("publish", "--file="+path, "--newest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := testKeyFile(t, path)
+	second := contents.Keys[1].Config.ConfigId
+	if contents.Keys[0].Retry || !contents.Keys[1].Retry || !strings.Contains(output, "key "+strconv.Itoa(int(second))+" is the advertised key") {
+		t.Fatalf("after publish --newest: %+v, %q", contents.Keys, output)
+	}
+
+	// the following rotation's key exists before the overlap ends; only the
+	// first key goes
+	clock = clock.Add(7 * 24 * time.Hour)
+	if _, err := run("generate", "--file="+path, "--public-name="+testPublicName); err != nil {
+		t.Fatal(err)
+	}
+	output, err = run("retire", "--file="+path, "--older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = testKeyFile(t, path)
+	if len(contents.Keys) != 2 || contents.Keys[0].Config.ConfigId != second || !contents.Keys[0].Retry || contents.Keys[1].Retry || output != "keys "+strconv.Itoa(int(first))+" removed\n" {
+		t.Fatalf("after retire --older: %+v, %q", contents.Keys, output)
+	}
+	assertNoPrivateKey(t, path, output)
+
+	// the rollback: every key goes, the advertised one included, and the
+	// public name stays, so the fronts still answer it
+	if _, err := run("retire", "--file="+path, "--all", "--older"); err == nil {
+		t.Fatal("retire took two selectors")
+	}
+	if _, err := run("retire", "--file="+path, "--all"); err != nil {
+		t.Fatal(err)
+	}
+	contents = testKeyFile(t, path)
+	if len(contents.Keys) != 0 || len(contents.PublicNames) != 1 || contents.PublicNames[0] != testPublicName {
+		t.Fatalf("after retire --all: %+v", contents)
 	}
 }
