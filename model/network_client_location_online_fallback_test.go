@@ -1,10 +1,11 @@
 // The online fallback of FindProviders2 (owner decision 2026-12-06), through
 // the public FindProviders2 entry point with the test environment's database
-// and Redis: a request whose requested bucket and other bucket answer nothing,
-// force_minimum included, is answered from the target's online members, in
-// the Online band, and the selection outcome names it online_fallback. A
-// target with no online member either still answers nothing, classified as
-// before.
+// and Redis: a force_minimum request whose forced pool answers nothing is
+// answered from the target's online members, in the Online band, and the
+// selection outcome names it online_fallback. A request without force_minimum
+// whose buckets answer nothing is answered by the Online union exactly as
+// before, untagged. A target with no online member still answers nothing,
+// classified as before.
 package model
 
 import (
@@ -95,11 +96,12 @@ func onlineFallbackTestFind(ctx context.Context, t testing.TB, locationId server
 
 // A target whose Quality and Speed pages hold no native of either mode and
 // whose online pages hold one online member answers it to a Quality and a
-// Speed request, with and without force_minimum, in the Online band, and the
-// answer's selection outcome is online_fallback. On the code before, a
-// non-forced answer was the Online union's, counted by its size, and a
-// force_minimum answer was empty: force_minimum read its forced pool alone.
-// The fixed Quality profile requests rank_mode quality, as auto does.
+// Speed request, with and without force_minimum, in the Online band. A
+// force_minimum answer is the online fallback's and its selection outcome is
+// online_fallback; on the code before it was empty, since force_minimum read
+// its forced pool alone. A request without force_minimum is answered by the
+// Online union, as before, and is not counted as the fallback. The fixed
+// Quality profile requests rank_mode quality, as auto does.
 func TestFindProviders2OnlineFallbackAnswersEmptyBuckets(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
@@ -124,8 +126,12 @@ func TestFindProviders2OnlineFallbackAnswersEmptyBuckets(t *testing.T) {
 				if providers[0].Tier != 2*egressTestBackfillOffset() {
 					t.Fatalf("%s force_minimum=%t: tier %d, want the Online band's %d", rankMode, forceMinimum, providers[0].Tier, 2*egressTestBackfillOffset())
 				}
-				if after := onlineFallbackTestOutcomes(t, rankMode, "nonempty", "online_fallback"); after != before+1 {
-					t.Fatalf("%s force_minimum=%t: the answer was not counted as the online fallback (%v -> %v)", rankMode, forceMinimum, before, after)
+				wantFallbackCount := before
+				if forceMinimum {
+					wantFallbackCount += 1
+				}
+				if after := onlineFallbackTestOutcomes(t, rankMode, "nonempty", "online_fallback"); after != wantFallbackCount {
+					t.Fatalf("%s force_minimum=%t: online fallback count %v -> %v, want %v", rankMode, forceMinimum, before, after, wantFallbackCount)
 				}
 			}
 		}
@@ -134,9 +140,11 @@ func TestFindProviders2OnlineFallbackAnswersEmptyBuckets(t *testing.T) {
 
 // The limited window's shape, a tcp selector request (ip ipv4, protocol tcp)
 // for a country, whose target holds no native of either mode in the tcp
-// classes: the online fallback reads the request's own classes, so it answers
-// the target's online tcp member, labelled tcp, and never the online
-// dualproto members the same pages hold, with and without force_minimum.
+// classes: the online fallback of a force_minimum request, and the Online
+// union of one without, read the request's own classes, so each answers the
+// target's online tcp member, labelled tcp, and never the online dualproto
+// members the same pages hold. Only the force_minimum answer is counted as
+// the fallback; on the code before it was empty.
 func TestFindProviders2OnlineFallbackKeepsATcpRequestToTcpClasses(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
@@ -171,8 +179,12 @@ func TestFindProviders2OnlineFallbackKeepsATcpRequestToTcpClasses(t *testing.T) 
 			connect.AssertEqual(t, answer.protocol, ProviderCapabilityProtocolTcp)
 			connect.AssertEqual(t, answer.overflowStep, 0)
 			connect.AssertEqual(t, answer.tier, 2*egressTestBackfillOffset())
-			if after := onlineFallbackTestOutcomes(t, RankModeQuality, "nonempty", "online_fallback"); after != before+1 {
-				t.Fatalf("force_minimum=%t: the answer was not counted as the online fallback (%v -> %v)", forceMinimum, before, after)
+			wantFallbackCount := before
+			if forceMinimum {
+				wantFallbackCount += 1
+			}
+			if after := onlineFallbackTestOutcomes(t, RankModeQuality, "nonempty", "online_fallback"); after != wantFallbackCount {
+				t.Fatalf("force_minimum=%t: online fallback count %v -> %v, want %v", forceMinimum, before, after, wantFallbackCount)
 			}
 		}
 	})

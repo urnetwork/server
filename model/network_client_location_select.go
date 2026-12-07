@@ -22,13 +22,13 @@
 // mode's natives, then the other mode's natives at the backfill offset,
 // then the Online union at twice the offset; an Online request draws the
 // pool's Online members uniformly, and force_minimum the pool's forced
-// records. A phase whose natives and borrowed natives answered nothing,
-// force_minimum included, takes the online fallback instead: the pool's
-// Online members drawn uniformly, as an Online request draws them, at twice
-// the offset (owner decision 2026-12-06). A phase never redraws a provider
-// an earlier phase or a name answered. The location fallback climbs only
-// while every pool the level read was published without an admitted
-// provider, so a level whose Online members answer is not climbed past.
+// records. A force_minimum phase whose forced records answered nothing
+// takes the online fallback: the pool's Online members drawn uniformly, as
+// an Online request draws them, at twice the offset (owner decision
+// 2026-12-06). A phase never redraws a provider an earlier phase or a name
+// answered. The location fallback climbs only while every pool the level
+// read was published without an admitted provider, so a level whose Online
+// members answer is not climbed past.
 //
 // This is the legacy body of FindProviders2 per pool. Legacy mode is left
 // exactly as it was, at the cost of the duplication; a fix to one is checked
@@ -668,8 +668,8 @@ type findProviders2SelectAnswer struct {
 	modern   bool
 	overflow bool
 	need     bool
-	// drawn by the online fallback of a pool whose native and borrowed draws
-	// answered nothing
+	// drawn by the online fallback of a force_minimum pool whose forced
+	// records answered nothing
 	fallback bool
 }
 
@@ -1400,17 +1400,20 @@ func findProviders2WithSelect(
 					return n - answered
 				}
 
-				// The online fallback (owner decision 2026-12-06): a pool whose
-				// requested bucket and other bucket answered nothing, force_minimum
-				// included, is answered as an Online request draws: the pool's
-				// online members of the non-forced union pages, the Online
-				// bucket's source first, every member equally likely, in the
-				// Online band at twice the offset. Both modes' pages are read, as
-				// the Online union reads them, since each is a sample of the
+				// The online fallback (owner decision 2026-12-06): a force_minimum
+				// pool whose forced records answered nothing, the one answer that
+				// read no online member, is answered as an Online request draws:
+				// the pool's online members of the non-forced union pages, the
+				// Online bucket's source first, every member equally likely, in
+				// the Online band at twice the offset. Both modes' pages are read,
+				// as the Online union reads them, since each is a sample of the
 				// target. The pool's classes, every hard exclusion, liveness,
 				// capability refusal and request filter hold as in the Online
 				// union, and a tcp request is never widened to dualproto classes.
-				onlineFallback := func(pastCutoffClientScores map[server.Id]*ClientScore) error {
+				// A request without force_minimum whose natives and borrowed
+				// natives answered nothing already reads these members, in the
+				// Online union below, and is unchanged.
+				onlineFallback := func() error {
 					answeredClientScores := map[server.Id]*ClientScore{}
 					for _, provider := range providers {
 						answeredClientScores[provider.ClientId] = &ClientScore{ClientId: provider.ClientId}
@@ -1452,18 +1455,6 @@ func findProviders2WithSelect(
 							}
 						}
 					}
-					// the other bucket's natives held back past Quality's cutoffs
-					// are online members, weighted as every other one
-					pastCutoffOnlineClientScores := map[server.Id]*ClientScore{}
-					for clientId, clientScore := range pastCutoffClientScores {
-						if answeredClientScores[clientId] == nil && onlineClientScores[clientId] == nil && !offlineClientIds[clientId] {
-							pastCutoffOnlineClientScores[clientId] = clientScore
-						}
-					}
-					if 0 < len(pastCutoffOnlineClientScores) {
-						filterPool(requestFilter, pastCutoffOnlineClientScores, RankModeOnline, hardExcludedClientIds)
-						maps.Copy(onlineClientScores, pastCutoffOnlineClientScores)
-					}
 					observation.enter("select")
 					drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
 					for _, clientId := range selectOnlineUniformly(onlineClientScores, remainingCount()) {
@@ -1480,7 +1471,7 @@ func findProviders2WithSelect(
 					// best-available request's caller's country leaves that to
 					// the US fill, as it leaves the Online union.
 					if answered == 0 && !bestAvailable.homeLevel() {
-						if err := onlineFallback(nil); err != nil {
+						if err := onlineFallback(); err != nil {
 							return answered, err
 						}
 					}
@@ -1546,10 +1537,6 @@ func findProviders2WithSelect(
 				// provider: the US fill draws the rest first
 				if remainingCount() <= 0 || bestAvailable.homeLevel() {
 					return answered, nil
-				}
-				// neither bucket answered: the online fallback, drawn uniformly
-				if answered == 0 {
-					return answered, onlineFallback(pastCutoffClientScores)
 				}
 
 				// then the pool's Online union

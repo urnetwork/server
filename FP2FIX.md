@@ -717,9 +717,9 @@ score export alone:
   in an Online request's single draw, an admitted provider is ordered with
   the bar's other Online members by the existing order, reliability weight
   times URL weight, where its URL weight is below every measured member's.
-  An answer neither native bucket answered at all takes the online fallback
-  instead (owner decision 2026-12-06): the band drawn uniformly, as an
-  Online request draws it, `force_minimum` answers included.
+  A `force_minimum` answer whose forced pool answered nothing takes the
+  online fallback instead (owner decision 2026-12-06): the band drawn
+  uniformly, as an Online request draws it.
   So an answer shorter than the country's online providers, three at most
   where the floor acts, can hold an admitted provider in place of a member
   only the Online fallback lends (an unprobed provider, say), but never in
