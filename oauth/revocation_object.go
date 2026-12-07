@@ -1,8 +1,10 @@
 package oauth
 
 // The signature on §7.8's rev/ objects: a compact JWS (RFC 7515) under the svc-
-// key set, the set evs, gkm and sockets already mount to verify service tokens. The
-// payload is sidecar.EncodeRevocationPayload's bytes, signed as they are, and
+// key set's ES256 key, the old form, until sig-token-verify gives sidecar's
+// reader (sidecar/config_rev.go, whose 2 KiB limit a pair's 3.7 KB signature
+// does not fit) the pair and deletes it (keys.go). It is the set evs, gkm and
+// sockets already mount to verify service tokens. The payload is sidecar.EncodeRevocationPayload's bytes, signed as they are, and
 // the header names the type sidecar.RevocationJwsType:
 //
 //	header   {"alg":"ES256","kid":"svc-...","typ":"ur-rev+jwt"}
@@ -41,7 +43,7 @@ type revocationObjectHeader struct {
 // Signs payload under the svc- set's newest key, as a compact JWS: what api
 // writes to rev/. An issuer with no svc- key signs nothing.
 func SignRevocation(payload []byte) ([]byte, error) {
-	signingKey, err := SigningKeyOf(SignerKeySetService)
+	signingKey, err := signingKeyOfAlg(SignerKeySetService, signerAlgEs256)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +51,9 @@ func SignRevocation(payload []byte) ([]byte, error) {
 }
 
 func signRevocationWith(signingKey *SignerKey, payload []byte) ([]byte, error) {
+	if signingKey.Alg != signerAlgEs256 || signingKey.PrivateKey == nil {
+		return nil, fmt.Errorf("%s is no ES256 key", signingKey.Kid)
+	}
 	header, err := json.Marshal(&revocationObjectHeader{
 		Alg: signerAlgEs256,
 		Kid: signingKey.Kid,
@@ -74,7 +79,7 @@ func (self *ServiceTokenVerifier) VerifyRevocation(object []byte) ([]byte, error
 		if SignerKeySetOfKid(kid) != SignerKeySetService {
 			return nil
 		}
-		return self.keys[kid]
+		return self.revocationKeys[kid]
 	})
 }
 

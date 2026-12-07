@@ -4,9 +4,6 @@ package api
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -66,14 +63,7 @@ func TestTeamMemberSignsInAtThePublishedOrigin(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer oauth.Testing_SetIssuer("https://issuer.team.example")()
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		server.Raise(err)
-		kid, err := oauth.SignerKid(&key.PublicKey)
-		server.Raise(err)
-		defer oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-			Kid: oauth.SignerKeySetId.KidPrefix() + kid,
-			Alg: "ES256", Set: oauth.SignerKeySetId, PrivateKey: key,
-		})()
+		defer oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetId))()
 
 		personal, team := newRouteAccessDbFixture(t, ctx), newRouteAccessDbFixture(t, ctx)
 		membership := &model.AddNetworkMemberArgs{
