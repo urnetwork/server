@@ -272,13 +272,19 @@ func (self *stClientKeyEvidenceStoreTest) awaitActive(t testing.TB, n int) {
 var stClientKeyEvidenceThrottleTest = minio.ErrorResponse{StatusCode: http.StatusTooManyRequests, Code: "TooManyRequests", Message: "Please reduce your request rate"}
 
 // A burst many times the cap never holds more than Workers storage requests
-// at once, reaches the cap, and stores every object.
+// at once, reaches the cap, and stores every object. The store holds its first
+// requests until it holds Workers of them, so the cap is reached whatever the
+// host's load.
 func TestStClientKeyEvidenceWriterNeverExceedsItsConcurrency(t *testing.T) {
 	wrappers := newStClientKeyEvidenceWrappersTest(t, 400)
 	settings := stClientKeyEvidenceWriterSettingsTest()
 	writer := newStClientKeyEvidenceWriterTest(t, settings)
 	store := newStClientKeyEvidenceStoreTest()
 	store.latency = 2 * time.Millisecond
+	gate := make(chan struct{})
+	store.gate = gate
+	opened := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(opened)
 	var burst sync.WaitGroup
 	for _, wrapper := range wrappers {
 		burst.Go(func() {
@@ -288,6 +294,8 @@ func TestStClientKeyEvidenceWriterNeverExceedsItsConcurrency(t *testing.T) {
 		})
 	}
 	burst.Wait()
+	store.awaitActive(t, settings.Workers)
+	opened()
 	waitStClientKeyEvidenceIdleTest(t, writer)
 	puts, gets, maxActive := store.counts()
 	if maxActive != settings.Workers {

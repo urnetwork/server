@@ -142,6 +142,8 @@ type testUniqueExitSource struct {
 	confirms  [][]byte
 	failings  []string
 	confirmed []server.Id
+	// what a confirm answers; empty answers match
+	outcome string
 }
 
 func (self *testUniqueExitSource) GetProxyExitForDevice(ctx context.Context, proxyClientId server.Id) *model.ProxyExitForDevice {
@@ -159,6 +161,9 @@ func (self *testUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyCli
 	defer self.mutex.Unlock()
 	self.confirms = append(self.confirms, observedKey)
 	self.confirmed = append(self.confirmed, assignmentId)
+	if self.outcome != "" {
+		return self.outcome
+	}
 	return model.ProxyExitConfirmMatch
 }
 
@@ -175,6 +180,8 @@ type testUniqueExitDevice struct {
 	locations []*sdk.ConnectLocation
 	echoIp    netip.Addr
 	echoErr   error
+	// called during each echo
+	echoHook func()
 }
 
 func newTestUniqueExitDevice(initialProvider *server.Id, exit *model.ProxyExitForDevice) *testUniqueExitDevice {
@@ -191,6 +198,9 @@ func newTestUniqueExitDevice(initialProvider *server.Id, exit *model.ProxyExitFo
 			device.locations = append(device.locations, location)
 		},
 		echo: func(ctx context.Context) (netip.Addr, error) {
+			if device.echoHook != nil {
+				device.echoHook()
+			}
 			return device.echoIp, device.echoErr
 		},
 		share:             newUniqueExitShare(device.clock.Now),

@@ -12,14 +12,17 @@ import (
 
 // Lock the existing contract/balance primary-key tuples before reading the
 // reservation snapshot. The offset boundary prevents a global partial-index
-// scan when historical statistics incorrectly estimate no unsettled rows.
-const settlementReservationRowsSQL = `
+// scan when historical statistics incorrectly estimate no unsettled rows. The
+// escrow read is bound to the contract's day (contract_id_day_bound.go): the
+// lateral's contract id is a parameter of the outer row, so without the bound
+// even a custom plan keeps every escrow partition.
+var settlementReservationRowsSQL = `
  SELECT escrow.balance_id, escrow.balance_byte_count, escrow.settled, escrow.redis_reserved
  FROM unnest(ARRAY[$1::uuid]) AS requested(contract_id)
  CROSS JOIN LATERAL (
      SELECT balance_id, balance_byte_count, settled, redis_reserved
      FROM transfer_escrow
-     WHERE contract_id = requested.contract_id
+     WHERE contract_id = requested.contract_id AND ` + contractIdDaysBoundSql("contract_id") + `
      ORDER BY balance_id
      OFFSET 0 FOR UPDATE
  ) AS escrow
@@ -39,23 +42,31 @@ func lockSettlementReservations(ctx context.Context, tx server.PgTx, contractId 
 	}
 	positive := map[server.Id]ByteCount{}
 	var approximate []server.Id
-	rows, err := tx.Query(ctx, settlementReservationRowsSQL, contractId)
+	rows, err := tx.Query(ctx, renderContractIdDays(settlementReservationRowsSQL, contractId), contractId)
 	server.WithPgResult(rows, err, func() {
 		for rows.Next() {
 			var id server.Id
 			var amount ByteCount
 			var settled, redisReserved bool
 			server.Raise(rows.Scan(&id, &amount, &settled, &redisReserved))
-			if allowed[id] && !settled && amount > 0 {
-				if redisReserved {
-					approximate = append(approximate, id)
-				} else {
-					positive[id] = amount
-				}
-			}
+			approximate = addSettlementReservation(allowed, positive, approximate, id, amount, settled, redisReserved)
 		}
 	})
 	return positive, approximate
+}
+
+// Where one locked reservation row goes: an unsettled positive reservation on
+// one of the settlement's balances is exact (positive) unless Redis reserved
+// it (approximate); any other row is neither.
+func addSettlementReservation(allowed map[server.Id]bool, positive map[server.Id]ByteCount, approximate []server.Id, id server.Id, amount ByteCount, settled bool, redisReserved bool) []server.Id {
+	if allowed[id] && !settled && amount > 0 {
+		if redisReserved {
+			approximate = append(approximate, id)
+		} else {
+			positive[id] = amount
+		}
+	}
+	return approximate
 }
 
 func settlementReservationIds(positive map[server.Id]ByteCount) []server.Id {
@@ -174,12 +185,16 @@ func settleEscrowOwnedMetadataInTx(ctx context.Context, tx server.PgTx, contract
 	return true
 }
 
+// settleEscrowMetadataInTx's contract lock, bound to the contract's day
+// (contract_id_day_bound.go).
+var settlementMetadataContractLockSql = boundContractIdEqualities(`SELECT outcome IS NOT NULL FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, "contract_id=$1", 1)
+
 // Metadata is still a separate post. Read committed authority here, never a
 // prediction captured before the outcome commit: callbacks after rollback or
 // ambiguous commits must not reuse an abandoned transaction's revision.
 func settleEscrowMetadataInTx(ctx context.Context, tx server.PgTx, contractId server.Id, settleTime time.Time, sweepPayouts map[server.Id]sweepPayout) {
 	var terminal bool
-	rows, err := tx.Query(ctx, `SELECT outcome IS NOT NULL FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contractId)
+	rows, err := tx.Query(ctx, renderContractIdDays(settlementMetadataContractLockSql, contractId), contractId)
 	server.WithPgResult(rows, err, func() {
 		if rows.Next() {
 			server.Raise(rows.Scan(&terminal))

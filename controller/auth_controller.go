@@ -268,9 +268,10 @@ func authVerifySend(
 	)
 	if err != nil {
 		// a text the send caps refused (aws_sms_send_cap.go) is a rate limit
-		// with its wait, as the code budgets answer
-		if capError := smsSendCapVerifySendError(err); capError != nil {
-			result.Error = capError
+		// with its wait, as the code budgets answer; a text to a blocked
+		// country (aws_sms_blocked_country.go) asks for another sign-in method
+		if refusalError := smsSendRefusalVerifySendError(err); refusalError != nil {
+			result.Error = refusalError
 			return result, nil
 		}
 		// the sender counts the failure and reports it at most once per
@@ -287,11 +288,12 @@ func authVerifySend(
 }
 
 // The error status /auth/verify-send answered before `result_errors`: 429 with
-// a Retry-After for a rate limit (unchanged), and 502 for a failed send, which
-// older clients show as a failed send instead of a 200 that claimed one.
+// a Retry-After for a rate limit (unchanged), a country's included, and 502 for
+// a failed send, which older clients show as a failed send instead of a 200
+// that claimed one.
 func legacyAuthVerifySendError(sendError *AuthVerifySendError) error {
 	switch sendError.Code {
-	case model.AuthVerifySendErrorCodeRateLimited:
+	case model.AuthVerifySendErrorCodeRateLimited, model.AuthVerifySendErrorCodeSmsCountryRateLimited:
 		return &verifySendStatusError{
 			message:           fmt.Sprintf("429 %s", sendError.Message),
 			retryAfterSeconds: sendError.RetryAfterSeconds,
@@ -420,9 +422,10 @@ func authPasswordReset(
 	)
 	if err != nil {
 		// a text the send caps refused (aws_sms_send_cap.go) is a rate limit
-		// with its wait, as the code budgets answer
-		if capError := smsSendCapVerifySendError(err); capError != nil {
-			result.Error = capError
+		// with its wait, as the code budgets answer; a text to a blocked
+		// country (aws_sms_blocked_country.go) asks for another sign-in method
+		if refusalError := smsSendRefusalVerifySendError(err); refusalError != nil {
+			result.Error = refusalError
 			return result, nil
 		}
 		// the sender counts the failure and reports it at most once per

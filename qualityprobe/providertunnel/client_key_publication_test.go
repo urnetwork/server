@@ -22,7 +22,7 @@ func captureTunnelClientSettings(t *testing.T, cfg Config) func() *connect.Clien
 		newApiMultiClientGenerator, createTun = originalGenerator, originalTun
 	}()
 	stopBeforeTun := errors.New("synthetic stop before tun construction")
-	createTun = func(context.Context, *connect.DnsResolverSettings) (*connect.Tun, error) {
+	createTun = func(context.Context, *connect.DnsResolverSettings, providerDohResultCallback) (*connect.Tun, error) {
 		return nil, stopBeforeTun
 	}
 	var captured func() *connect.ClientSettings

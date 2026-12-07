@@ -27,8 +27,8 @@ type Manifest struct {
 	WeekStart       string `json:"week_start"`
 	LowerContractId string `json:"lower_contract_id"`
 	UpperContractId string `json:"upper_contract_id"`
-	// the figures PostgreSQL read in the export's snapshot; the COPY stream
-	// and the stored file both match them
+	// the figures PostgreSQL read in the export's batches, each in its own
+	// snapshot, summed; the COPY stream and the stored file both match them
 	Rows          int64  `json:"rows"`
 	NullCloseRows int64  `json:"null_close_rows"`
 	MinContractId string `json:"min_contract_id"`
@@ -42,8 +42,9 @@ type Manifest struct {
 	File       string `json:"file"`
 	FileSha256 string `json:"file_sha256"`
 	FileBytes  int64  `json:"file_bytes"`
-	// the export transaction's clock (UTC, PostgreSQL's text), the host that
-	// wrote the file, and when the stored file was read back and matched
+	// the first batch's transaction's clock (UTC, PostgreSQL's text), the
+	// host that wrote the file, and when the stored file was read back and
+	// matched
 	SnapshotTime string `json:"snapshot_time"`
 	ExportHost   string `json:"export_host"`
 	VerifiedTime string `json:"verified_time,omitempty"`
@@ -114,20 +115,38 @@ type ExportSettings struct {
 	Level zstd.EncoderLevel
 	// zstd's threads
 	Concurrency int
-	// now, for the names of the files; nil is time.Now
+	// now, for the names of the files and the batches' pace; nil is time.Now
 	Clock func() time.Time
+	// the batches' bounds; nil is DefaultExportBatchSettings
+	Batch *ExportBatchSettings
+	// the export stops at the first batch boundary at or past it, and leaves
+	// no file; zero is none (usagearchivectl's --max-duration sets it)
+	Deadline time.Time
+	// progress and pauses; nil prints nothing
+	Logf func(format string, args ...any)
+	// called after each batch's transaction ends, with the batch's number
+	// (from 1) and rows; an error stops the export
+	AfterBatch func(batch int, rows int64) error
+	// a pause; nil waits on the context
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
-// Exports one week leaf to settings.Dir and verifies the stored file: in one
-// REPEATABLE READ READ ONLY transaction it reads the week's figures and its
-// COPY, which must agree line for line; the file is synced and renamed into
-// place, then read back from storage and matched again. Returns the verified
-// manifest, which is also on disk. A failed export leaves no file.
+// Exports one week leaf to settings.Dir and verifies the stored file. It
+// reads the week in batches of rows in contract_id order (export_batch.go),
+// each in a REPEATABLE READ READ ONLY transaction of its own whose figures and
+// COPY must agree line for line, and holds no transaction between batches.
+// The manifest's figures are the batches' sums, which the whole stream's own
+// figures must equal. The archive only grows, so a row archived into a batch
+// already read leaves the leaf with more rows than the copy, and the drop
+// fence's count and digest of the leaf keep the week. The file is synced and
+// renamed into place, then read back from storage and matched again. Returns
+// the verified manifest, which is also on disk. A failed or stopped export
+// leaves no file.
 func ExportWeek(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, settings *ExportSettings) (manifest *Manifest, returnErr error) {
-	clock := settings.Clock
-	if clock == nil {
-		clock = time.Now
+	if !contractIdPattern.MatchString(leaf.LowerContractId) || !contractIdPattern.MatchString(leaf.UpperContractId) || leaf.UpperContractId <= leaf.LowerContractId {
+		return nil, fmt.Errorf("%s has bounds [%q, %q), not two contract ids in order", leaf.Leaf, leaf.LowerContractId, leaf.UpperContractId)
 	}
+	clock := settings.now
 	base := filepath.Join(settings.Dir, fmt.Sprintf("%s-%s", leaf.Leaf, clock().UTC().Format("20060102T150405Z")))
 	copyPath := base + copySuffix
 	partialPath := copyPath + partialSuffix
@@ -172,47 +191,21 @@ func ExportWeek(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, settings *Ex
 	copyCount := &countingWriter{}
 	figures := &streamFigures{}
 
-	table := `public."` + leaf.Leaf + `"`
-	err = func() error {
-		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-		if err != nil {
-			return err
-		}
-		// read only, so a rollback ends it
-		defer tx.Rollback(context.WithoutCancel(ctx))
-		for _, setting := range sessionSettingsSql {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				return err
-			}
-		}
-		for _, setting := range []string{`SET LOCAL statement_timeout = 0`, `SET LOCAL idle_in_transaction_session_timeout = 0`} {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				return err
-			}
-		}
-		// a server without transaction_timeout (before PostgreSQL 17) has
-		// nothing to lift
-		if _, err := tx.Exec(ctx, `SELECT set_config('transaction_timeout', '0', true) WHERE current_setting('transaction_timeout', true) IS NOT NULL`); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `SELECT (now() AT TIME ZONE 'UTC')::text`).Scan(&manifest.SnapshotTime); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, StatsSql(table)).Scan(
-			&manifest.Rows, &manifest.NullCloseRows,
-			&manifest.MinContractId, &manifest.MaxContractId,
-			&manifest.MinCloseTime, &manifest.MaxCloseTime,
-			&manifest.RowDigest,
-		); err != nil {
-			return err
-		}
-		_, err = tx.Conn().PgConn().CopyTo(ctx, io.MultiWriter(encoder, copyHash, copyCount, figures), CopyOutSql(table))
-		return err
-	}()
+	totals, err := exportWeekBatches(ctx, conn, leaf, settings, io.MultiWriter(encoder, copyHash, copyCount, figures))
 	if err != nil {
 		encoder.Close()
 		return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
 	}
+	// the first batch's clock: the copy holds the rows each batch read from
+	// then on
+	manifest.SnapshotTime = totals.snapshotTime
+	manifest.Rows = totals.rows
+	manifest.NullCloseRows = totals.nullCloseRows
+	manifest.MinContractId = totals.minContractId
+	manifest.MaxContractId = totals.maxContractId
+	manifest.MinCloseTime = totals.minCloseText
+	manifest.MaxCloseTime = totals.maxCloseText
+	manifest.RowDigest = totals.digest.String()
 	if err := encoder.Close(); err != nil {
 		return nil, err
 	}

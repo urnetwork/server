@@ -11,9 +11,9 @@ subscription ends.{{end}}{{end}}
 {{if .ActionRequired}}{{if .Final}}
 Your bank still needs you to confirm the payment of {{.Amount}} for your
 UR Pro subscription. This is our last reminder: if the payment isn't
-confirmed, your UR Pro subscription will end.
+confirmed, your {{.PlanName}} subscription will end.
 {{else}}
-Your bank needs you to confirm the payment of {{.Amount}} for your UR Pro
+Your bank needs you to confirm the payment of {{.Amount}} for your {{.PlanName}}
 subscription before it can go through. Confirm the payment to keep
 UR Pro.
 {{end}}{{if .HostedInvoiceUrl}}
@@ -33,12 +33,12 @@ or update your payment method.
 If you already confirmed the payment, you can ignore this email.
 Questions? Contact support@ur.io.
 {{else}}{{if .Final}}
-We still couldn't collect {{.Amount}} for your UR Pro renewal. This is
-our last reminder: if the payment doesn't go through, your UR Pro
+We still couldn't collect {{.Amount}} for your {{.PlanName}} renewal. This is
+our last reminder: if the payment doesn't go through, your {{.PlanName}}
 subscription will end.{{if .NextAttemptDate}} The next automatic attempt is on
 {{.NextAttemptDate}}.{{end}}
 {{else}}
-We tried to renew your UR Pro subscription, but the payment of
+We tried to renew your {{.PlanName}} subscription, but the payment of
 {{.Amount}} didn't go through.{{if .NextAttemptDate}} We'll try again automatically on
 {{.NextAttemptDate}}.{{end}} To keep UR Pro, pay the invoice with another
 card, or update your payment method.

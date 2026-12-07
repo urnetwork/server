@@ -3,10 +3,15 @@ package startifact
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
+
+	"github.com/minio/minio-go/v7"
 
 	"github.com/urnetwork/server"
 )
@@ -91,5 +96,65 @@ func TestLedgerObjectRefusals(t *testing.T) {
 	}
 	if _, err := GetLedgerObject(ctx, store, ref); err == nil || !strings.Contains(err.Error(), "does not match its reference") {
 		t.Fatalf("corrupted object read: %v", err)
+	}
+}
+
+// A store over another whose Get opens every key and leaves the failure to the
+// first read, as MinIO's GetObject does: a missing key fails with NoSuchKey,
+// and with readErr set every key fails with it.
+type lazyReadLedgerStoreTest struct {
+	server.BlobStore
+	readErr error
+}
+
+func (self *lazyReadLedgerStoreTest) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if self.readErr != nil {
+		return io.NopCloser(iotest.ErrReader(self.readErr)), nil
+	}
+	reader, err := self.BlobStore.Get(ctx, key)
+	if server.IsBlobNotFound(err) {
+		missing := minio.ErrorResponse{StatusCode: http.StatusNotFound, Code: minio.NoSuchKey, Message: "The specified key does not exist."}
+		return io.NopCloser(iotest.ErrReader(missing)), nil
+	}
+	return reader, err
+}
+
+// A missing object is ErrLedgerObjectNotFound whether the store reports the
+// missing key at the open or, as MinIO's GetObject does, at the first read,
+// through the actual MinIO client too. A first read that fails otherwise is
+// the read's error.
+// SV-3 (object immutability)
+func TestGetLedgerObjectMissingBehindLazyNotFound(t *testing.T) {
+	object := []byte("a chunk")
+	ref := LedgerObjectRef(object)
+	stores := []struct {
+		name  string
+		store func(t *testing.T) server.BlobStore
+	}{
+		{"missing at the open", func(t *testing.T) server.BlobStore { return ledgerObjectTestStore(t) }},
+		{"missing at the first read", func(t *testing.T) server.BlobStore {
+			return &lazyReadLedgerStoreTest{BlobStore: ledgerObjectTestStore(t)}
+		}},
+		{"the actual MinIO client", func(t *testing.T) server.BlobStore { return newEvidenceContentS3Test(t).store(t) }},
+	}
+	for _, c := range stores {
+		t.Run(c.name, func(t *testing.T) {
+			store := c.store(t)
+			if _, err := GetLedgerObject(t.Context(), store, ref); !errors.Is(err, ErrLedgerObjectNotFound) {
+				t.Fatalf("a missing object read as %v", err)
+			}
+			if _, err := PutLedgerObject(t.Context(), store, object); err != nil {
+				t.Fatal(err)
+			}
+			if read, err := GetLedgerObject(t.Context(), store, ref); err != nil || string(read) != string(object) {
+				t.Fatalf("the object read back as %q: %v", read, err)
+			}
+		})
+	}
+
+	refused := minio.ErrorResponse{StatusCode: http.StatusForbidden, Code: "AccessDenied", Message: "synthetic refusal"}
+	store := &lazyReadLedgerStoreTest{BlobStore: ledgerObjectTestStore(t), readErr: refused}
+	if _, err := GetLedgerObject(t.Context(), store, ref); err == nil || errors.Is(err, ErrLedgerObjectNotFound) || !strings.Contains(err.Error(), "synthetic refusal") {
+		t.Fatalf("a refused first read: %v", err)
 	}
 }

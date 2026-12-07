@@ -1,5 +1,5 @@
-// Test support for a package whose tests need a local blob store with its own
-// root, prefix or allocation.
+// Test support for a package whose tests need a blob store of their own: a local
+// one with its own root, prefix or allocation, or any other.
 package server
 
 import (
@@ -8,7 +8,7 @@ import (
 )
 
 // The store a test stands in for LoadBlobStore's selection. Only
-// UseLocalBlobStoreForTest installs one, and it refuses to run outside a test
+// UseBlobStoreForTest installs one, and it refuses to run outside a test
 // binary, so a production binary always reads nil.
 var blobStoreForTest atomic.Pointer[BlobStore]
 
@@ -24,8 +24,18 @@ func UseLocalBlobStoreForTest(t testing.TB, root string, prefix string, maxBytes
 	if !testing.Testing() {
 		panic("UseLocalBlobStoreForTest runs only in a test binary")
 	}
+	UseBlobStoreForTest(t, NewLocalBlobStoreWithMaxBytes(root, prefix, maxBytes))
+}
+
+// Makes LoadBlobStore return store, under the same terms: a store that fails as
+// the local one cannot, such as MinIO's, which opens a missing key and reports
+// it at the first read.
+func UseBlobStoreForTest(t testing.TB, store BlobStore) {
+	t.Helper()
+	if !testing.Testing() {
+		panic("UseBlobStoreForTest runs only in a test binary")
+	}
 	t.Setenv("URNETWORK_TEST_LOCAL_BLOB_STORE", "1")
-	store := NewLocalBlobStoreWithMaxBytes(root, prefix, maxBytes)
 	previous := blobStoreForTest.Swap(&store)
 	t.Cleanup(func() {
 		blobStoreForTest.Store(previous)

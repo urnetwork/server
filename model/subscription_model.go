@@ -481,7 +481,8 @@ func Testing_DeleteNetEscrow(ctx context.Context, balanceId server.Id) {
 // direction that starves the available balance and produces spurious
 // "Insufficient balance". Only networks with nonzero net drift are returned.
 func ReconcileNetEscrow(ctx context.Context, apply bool) (driftByNetworkId map[server.Id]ByteCount, balanceCount int) {
-	return reconcileNetEscrow(ctx, apply, false)
+	driftByNetworkId, balanceCount, _ = reconcileNetEscrow(ctx, server.NowUtc(), apply, false, nil)
+	return
 }
 
 // ReconcileCachedNetEscrow repairs scheduled mirror drift using a durable
@@ -492,13 +493,20 @@ func ReconcileNetEscrow(ctx context.Context, apply bool) (driftByNetworkId map[s
 // Fleet repair never writes the cache. Operators use ReconcileNetEscrow for an independent
 // exact audit, including detection of a corrupted same-revision cache entry.
 func ReconcileCachedNetEscrow(ctx context.Context) (driftByNetworkId map[server.Id]ByteCount, balanceCount int) {
-	return reconcileNetEscrow(ctx, true, true)
+	driftByNetworkId, balanceCount, _ = reconcileNetEscrow(ctx, server.NowUtc(), true, true, nil)
+	return
 }
 
 // Both callers retain page-local authority and the same Redis revision fence.
 // Only scheduled repair may reuse the durable snapshot cache.
-func reconcileNetEscrow(ctx context.Context, apply, useCache bool) (driftByNetworkId map[server.Id]ByteCount, balanceCount int) {
-	now := server.NowUtc()
+//
+// With checkEndedFrom nil every non-current balance is checked for an open
+// contract. Otherwise only those that end at or after it are; the others are
+// read and paged as before and count as having none, which a scheduled pass
+// may assume only below its horizon (subscription_net_escrow_reconcile_horizon.go).
+// oldestOpenEndTime is the earliest end of a balance found with an open
+// contract, nil when none was.
+func reconcileNetEscrow(ctx context.Context, now time.Time, apply, useCache bool, checkEndedFrom *time.Time) (driftByNetworkId map[server.Id]ByteCount, balanceCount int, oldestOpenEndTime *time.Time) {
 	driftByNetworkId = map[server.Id]ByteCount{}
 
 	// visit every active balance -- the same set `createTransferEscrowInTx`
@@ -582,12 +590,14 @@ func reconcileNetEscrow(ctx context.Context, apply, useCache bool) (driftByNetwo
 		rows := []balanceRow{}
 		candidateCount := 0
 		nextCursor := cursor
+		var pageOldestOpenEndTime *time.Time
 		server.Tx(ctx, func(tx server.PgTx) {
 			// A transaction retry must restart from the same input cursor and
 			// discard any rows returned by its previous attempt.
 			pageRows := []balanceRow{}
 			pageCount := 0
 			pageCursor := cursor
+			var pageOldest *time.Time
 			configureNetEscrowReservationPageTimeout(ctx, tx, netEscrowReservationPageStatementTimeout)
 			result, err := tx.Query(
 				ctx,
@@ -595,22 +605,30 @@ func reconcileNetEscrow(ctx context.Context, apply, useCache bool) (driftByNetwo
 				now,
 				cursor,
 				batchSize,
+				checkEndedFrom,
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var row balanceRow
+					var endTime time.Time
 					var hasOpenEscrow bool
-					server.Raise(result.Scan(&row.balanceId, &row.networkId, &hasOpenEscrow))
+					server.Raise(result.Scan(&row.balanceId, &row.networkId, &endTime, &hasOpenEscrow))
 					pageCount++
 					pageCursor = row.balanceId
 					if hasOpenEscrow {
 						pageRows = append(pageRows, row)
+						if pageOldest == nil || endTime.Before(*pageOldest) {
+							pageOldest = &endTime
+						}
 					}
 				}
 			})
-			rows, candidateCount, nextCursor = pageRows, pageCount, pageCursor
+			rows, candidateCount, nextCursor, pageOldestOpenEndTime = pageRows, pageCount, pageCursor, pageOldest
 		}, server.TxReadCommitted, pgx.ReadOnly)
 		cursor = nextCursor
+		if pageOldestOpenEndTime != nil && (oldestOpenEndTime == nil || pageOldestOpenEndTime.Before(*oldestOpenEndTime)) {
+			oldestOpenEndTime = pageOldestOpenEndTime
+		}
 		if len(rows) == 0 {
 			if candidateCount < batchSize {
 				break
@@ -676,11 +694,19 @@ const netEscrowOpenBalanceWitnessSQL = `
 // or zero-byte rows for a single balance before returning the first page.
 // Returning the witness flag also lets an empty candidate page advance the
 // caller's cursor without reconciling balances that have no live reservation.
+//
+// The witness is tested only for a balance that ends at or after $4, or for
+// every balance when $4 is NULL. The candidates and their pages do not depend
+// on $4, so a pass that skips the old balances' tests reads the same pages in
+// the same plan, and the reads of those tests, nearly all of the statement's
+// cost (CPUOPT10 data 9), are not made.
 const netEscrowNoncurrentOpenBalancePageSQL = `
-    SELECT transfer_balance.balance_id, transfer_balance.network_id,
-        ` + netEscrowOpenBalanceWitnessSQL + ` AS has_open_escrow
+    SELECT transfer_balance.balance_id, transfer_balance.network_id, transfer_balance.end_time,
+        CASE WHEN (transfer_balance.end_time >= $4) IS NOT FALSE THEN
+        ` + netEscrowOpenBalanceWitnessSQL + `
+        ELSE false END AS has_open_escrow
     FROM (
-        SELECT balance_id, network_id
+        SELECT balance_id, network_id, end_time
         FROM transfer_balance
         WHERE
             NOT (
@@ -1770,7 +1796,10 @@ func SetContractStream(
 //
 // $1 contract, $2 source client, $3 destination client, $4 source party,
 // $5 destination party.
-const contractExtenderInsertSql = `
+//
+// The join of the contract is bound to its day (contract_id_day_bound.go);
+// callers render it with the contract's id.
+var contractExtenderInsertSql = boundContractIdEqualities(`
 	INSERT INTO contract_extender (
 		contract_id,
 		extender_id,
@@ -1821,7 +1850,7 @@ const contractExtenderInsertSql = `
 			FROM provide_key
 			WHERE
 				provide_key.client_id = endpoint.client_id AND
-				provide_key.provide_mode = ` + contractExtenderPublicProvideModeSql + `
+				provide_key.provide_mode = `+contractExtenderPublicProvideModeSql+`
 		) AND
 		-- an extender reached over the webrtc carrier alone carries only a
 		-- client that signaled it from a connection elsewhere (S8)
@@ -1832,7 +1861,7 @@ const contractExtenderInsertSql = `
 				WHERE
 					network_extender_address.extender_id = endpoint.extender_id AND
 					network_extender_address.active AND
-					network_extender_address.carriers ~ '` + contractExtenderWebRtcCarriersSql + `'
+					network_extender_address.carriers ~ '`+contractExtenderWebRtcCarriersSql+`'
 			) OR
 			EXISTS (
 				SELECT 1
@@ -1840,7 +1869,7 @@ const contractExtenderInsertSql = `
 				WHERE
 					network_extender_address.extender_id = endpoint.extender_id AND
 					network_extender_address.active AND
-					network_extender_address.carriers ~ '` + contractExtenderFirstContactCarriersSql + `'
+					network_extender_address.carriers ~ '`+contractExtenderFirstContactCarriersSql+`'
 			) OR
 			EXISTS (
 				SELECT 1
@@ -1860,7 +1889,7 @@ const contractExtenderInsertSql = `
 				WHERE network_client.client_id = endpoint.client_id
 			)
 		)
-`
+`, "transfer_contract.contract_id = $1", 1)
 
 // The ProvideModePublic key that marks a public provider in
 // contractExtenderInsertSql, as the literal the statement compares
@@ -2167,7 +2196,7 @@ func createTransferEscrowInTx(
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
 
 		if 0 < contractTransferByteCount {
-			batch.Queue(contractExtenderInsertSql, contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+			batch.Queue(renderContractIdDays(contractExtenderInsertSql, contractId), contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
 			// The same commit publishes only the exact expected revision. A
 			// legacy or concurrent writer leaves a miss rather than stale credit.
 			completedAt = queueContractPublicationClock(batch, netEscrowPublishAdmissionCacheSQL, netEscrowPublishAdmissionCacheCompletionClockSql,
@@ -3177,7 +3206,7 @@ func createContractNoEscrowInTx(
 	).Scan(&expirationTime))
 	server.RaisePgResult(tx.Exec(
 		ctx,
-		contractExtenderInsertSql,
+		renderContractIdDays(contractExtenderInsertSql, contractId),
 		contractId,
 		sourceId,
 		destinationId,
@@ -3351,6 +3380,30 @@ func applyContractCloseReportUsageInTx(ctx context.Context, tx server.PgTx,
 	return
 }
 
+// applyContractCloseReportOrderInTx's lock of the contract row, which orders
+// the contract's reports, bound to the contract's day (contract_id_day_bound.go).
+var lockContractForCloseReportOrderSql = `
+	SELECT
+		source_id,
+		destination_id,
+		outcome,
+		dispute
+	FROM transfer_contract
+	WHERE
+		contract_id = $1 AND
+		` + contractIdDaysBoundSql("contract_id") + `
+	FOR UPDATE
+`
+
+// applyContractCloseReportOrderInTx's read of a report it may have applied,
+// bound to the contract's day.
+var contractCloseReportOrderPriorSql = `
+	SELECT used_transfer_byte_count, checkpoint
+	FROM contract_close_report
+	WHERE contract_id = $1 AND party = $2 AND report_id = $3 AND
+		` + contractIdDaysBoundSql("contract_id") + `
+`
+
 // Also retains the applied report's completion decision. Legacy client reports
 // may authorize zero-final completion; internal legacy closes may not.
 func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
@@ -3370,17 +3423,7 @@ func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
 
 	result, err := tx.Query(
 		ctx,
-		`
-                SELECT
-                    source_id,
-                    destination_id,
-                    outcome,
-                    dispute
-                FROM transfer_contract
-                WHERE
-                    contract_id = $1
-                FOR UPDATE
-            `,
+		renderContractIdDays(lockContractForCloseReportOrderSql, contractId),
 		contractId,
 	)
 	server.WithPgResult(result, err, func() {
@@ -3407,8 +3450,7 @@ func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
 		var priorBytes ByteCount
 		var priorCheckpoint bool
 		foundReport := false
-		rows, err := tx.Query(ctx, `SELECT used_transfer_byte_count,checkpoint
- FROM contract_close_report WHERE contract_id=$1 AND party=$2 AND report_id=$3`, contractId, party, *reportId)
+		rows, err := tx.Query(ctx, renderContractIdDays(contractCloseReportOrderPriorSql, contractId), contractId, party, *reportId)
 		server.WithPgResult(rows, err, func() {
 			if rows.Next() {
 				server.Raise(rows.Scan(&priorBytes, &priorCheckpoint))
@@ -3444,23 +3486,11 @@ func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
 	return
 }
 
-// Accumulates one report under the contract lock the caller holds. One
-// statement applies the increment, publishes an identified report's receipt and
-// retains the settlement decision. Every close takes the contract lock before
-// writing, so the statement's snapshot proves each party's report order without
-// comparing the clocks of the servers that accepted them.
-func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
-	contractId, sourceId, destinationId server.Id, party ContractParty,
-	usedTransferByteCount ByteCount, checkpoint bool, reportId *server.Id,
-	clientReport bool,
-) (applied bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool) {
-	// The existing contract row lock serializes the receipt with its party
-	// increment. No shared payer/network row is acquired here.
-	var senderFinal bool
-	var receiverFinal bool
-	var receiverCheckpointed bool
-	var partyUsedTransferByteCount ByteCount
-	result, err := tx.Query(ctx, `WITH prior AS MATERIALIZED (
+// applyLockedContractCloseReportInTx's statement. Each read of the contract's
+// closes and reports is bound to the contract's day (contract_id_day_bound.go),
+// so the statement plans and locks one partition of each table, in a generic
+// plan as in a custom one.
+var applyLockedContractCloseReportSql = boundContractIdEqualities(`WITH prior AS MATERIALIZED (
 		SELECT used_transfer_byte_count,legacy_checkpoint_byte_count,identified_checkpoint_byte_count
 		FROM contract_close WHERE contract_id=$1 AND party=$2
 	), identified AS MATERIALIZED (
@@ -3523,7 +3553,25 @@ func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
 		EXISTS(SELECT 1 FROM contract_close WHERE contract_id=$1 AND party=$9 AND NOT checkpoint),
 		EXISTS(SELECT 1 FROM contract_close WHERE contract_id=$1 AND party=$9 AND checkpoint),
 		changed.used_transfer_byte_count
-	FROM changed`,
+	FROM changed`, "contract_id=$1", 9)
+
+// Accumulates one report under the contract lock the caller holds. One
+// statement applies the increment, publishes an identified report's receipt and
+// retains the settlement decision. Every close takes the contract lock before
+// writing, so the statement's snapshot proves each party's report order without
+// comparing the clocks of the servers that accepted them.
+func applyLockedContractCloseReportInTx(ctx context.Context, tx server.PgTx,
+	contractId, sourceId, destinationId server.Id, party ContractParty,
+	usedTransferByteCount ByteCount, checkpoint bool, reportId *server.Id,
+	clientReport bool,
+) (applied bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool) {
+	// The existing contract row lock serializes the receipt with its party
+	// increment. No shared payer/network row is acquired here.
+	var senderFinal bool
+	var receiverFinal bool
+	var receiverCheckpointed bool
+	var partyUsedTransferByteCount ByteCount
+	result, err := tx.Query(ctx, renderContractIdDays(applyLockedContractCloseReportSql, contractId),
 		contractId, party, usedTransferByteCount, server.NowUtc(), checkpoint, reportId == nil, reportId, ContractPartySource, ContractPartyDestination,
 		contractCheckpointAfterSenderFinal, contractSenderFinalAfterCheckpoint, contractSenderZeroFinalUnreported, clientReport)
 	server.WithPgResult(result, err, func() {
@@ -3707,6 +3755,17 @@ func observeContractSettlementTxForTest(ctx context.Context, contractId server.I
 	}
 }
 
+// settleContractWithOptions' statements by the contract's id, each bound to
+// the contract's day (contract_id_day_bound.go).
+var (
+	// the contract lock under which a checkpoint completion is decided
+	settleContractCompletionLockSql = boundContractIdEqualities(`SELECT destination_id,outcome,dispute,usage_unverified FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, "contract_id=$1", 1)
+	// whether the contract holds escrow
+	settleContractHasEscrowSql = boundContractIdEqualities(`SELECT balance_id FROM transfer_escrow WHERE contract_id = $1 LIMIT 1`, "contract_id = $1", 1)
+	// the outcome owner's lock before a free close
+	settleContractOutcomeLockSql = boundContractIdEqualities(`SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, "contract_id=$1", 1)
+)
+
 // Settlement fires when both parties have done a non-checkpoint close. A
 // checkpoint means the sender may send again on this contract
 // (ReceiveSequence.Run checkpoints its current contract), so it otherwise
@@ -3812,7 +3871,7 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 			var destinationId server.Id
 			var outcome *ContractOutcome
 			var dispute, expiryStarted bool
-			err := tx.QueryRow(ctx, `SELECT destination_id,outcome,dispute,usage_unverified FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contractId).Scan(&destinationId, &outcome, &dispute, &expiryStarted)
+			err := tx.QueryRow(ctx, renderContractIdDays(settleContractCompletionLockSql, contractId), contractId).Scan(&destinationId, &outcome, &dispute, &expiryStarted)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return
 			}
@@ -3870,11 +3929,7 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 
 			result, err := tx.Query(
 				ctx,
-				`
-                    SELECT balance_id FROM transfer_escrow
-                    WHERE contract_id = $1
-                    LIMIT 1
-                `,
+				renderContractIdDays(settleContractHasEscrowSql, contractId),
 				contractId,
 			)
 			server.WithPgResult(result, err, func() {
@@ -3903,7 +3958,7 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 				// The report transaction has ended. Take the outcome owner's
 				// lock before interpreting absent escrow as a free close.
 				var currentOutcome *ContractOutcome
-				outcomeErr := tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contractId).Scan(&currentOutcome)
+				outcomeErr := tx.QueryRow(ctx, renderContractIdDays(settleContractOutcomeLockSql, contractId), contractId).Scan(&currentOutcome)
 				if errors.Is(outcomeErr, pgx.ErrNoRows) {
 					// The reaper takes no contract lock before it removes the
 					// closes and the contract. One removed after its closes were
@@ -3972,22 +4027,10 @@ func claimContractOutcomeWithUsageInTx(ctx context.Context, tx server.PgTx, cont
 	return claimContractOutcomeWithUsageValueInTx(ctx, tx, contractId, outcome, usage, false, nil)
 }
 
-// Forced reconciliation can retain an existing raw snapshot exactly, including
-// damaged historical evidence. It never replaces immutable attribution.
-//
-// A deadline close passes its retirement time. The outcome write then also
-// clears the dispute, marks the usage unverified and caps the stored expiration
-// at that time, in the same row version. Retiring with a separate UPDATE first
-// wrote one more full row version per close: by its deadline a contract's page
-// is usually full, so that version moved page and added an entry to every
-// transfer_contract index, only to be replaced by the outcome before commit.
-func claimContractOutcomeWithUsageValueInTx(ctx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome, usage any, reconcile bool, retirementTime *time.Time) (bool, error) {
-	ctx = providerWorkSessionContext(ctx)
-	// Return the database clock from the outcome write, avoiding another round
-	// trip while grants are held. The signed original uses this exact stored time.
-	var closedAt time.Time
-	var sourceId, destinationId server.Id
-	claimSql := `
+// claimContractOutcomeWithUsageValueInTx's outcome writes, bound to the
+// contract's day (contract_id_day_bound.go).
+var (
+	claimContractOutcomeSql = boundContractIdEqualities(`
             UPDATE transfer_contract
             SET
                 outcome = $2,
@@ -3997,10 +4040,9 @@ func claimContractOutcomeWithUsageValueInTx(ctx context.Context, tx server.PgTx,
                 contract_id = $1 AND
                 outcome IS NULL
             RETURNING close_time, source_id, destination_id
-        `
-	claimArgs := []any{contractId, outcome, usage}
-	if retirementTime != nil {
-		claimSql = `
+        `, "contract_id = $1", 1)
+	// a retired contract's outcome, which also ends its dispute and deadline
+	claimRetiredContractOutcomeSql = boundContractIdEqualities(`
             UPDATE transfer_contract
             SET
                 outcome = $2,
@@ -4013,14 +4055,22 @@ func claimContractOutcomeWithUsageValueInTx(ctx context.Context, tx server.PgTx,
                 contract_id = $1 AND
                 outcome IS NULL
             RETURNING close_time, source_id, destination_id
-        `
-		claimArgs = append(claimArgs, *retirementTime)
-	}
-	err := tx.QueryRow(ctx, claimSql, claimArgs...).Scan(&closedAt, &sourceId, &destinationId)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+        `, "contract_id = $1", 1)
+)
+
+// Forced reconciliation can retain an existing raw snapshot exactly, including
+// damaged historical evidence. It never replaces immutable attribution.
+//
+// A deadline close passes its retirement time. The outcome write then also
+// clears the dispute, marks the usage unverified and caps the stored expiration
+// at that time, in the same row version. Retiring with a separate UPDATE first
+// wrote one more full row version per close: by its deadline a contract's page
+// is usually full, so that version moved page and added an entry to every
+// transfer_contract index, only to be replaced by the outcome before commit.
+func claimContractOutcomeWithUsageValueInTx(ctx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome, usage any, reconcile bool, retirementTime *time.Time) (bool, error) {
+	ctx = providerWorkSessionContext(ctx)
+	claimed, closedAt, sourceId, destinationId, err := claimContractOutcomeRowInTx(ctx, tx, contractId, outcome, usage, retirementTime)
+	if err != nil || !claimed {
 		return false, err
 	}
 	server.AddTxCommitCount(tx, &contractClosedCounter, 1)
@@ -4031,6 +4081,27 @@ func claimContractOutcomeWithUsageValueInTx(ctx context.Context, tx server.PgTx,
 	providerWorkRetainOutcomeWithEvidencePolicyInTx(ctx, tx, contractId, outcome, closedAt, reconcile)
 	contractHoleEventInTx(ctx, tx, contractId, sourceId, destinationId, "remove")
 	return true, nil
+}
+
+// The outcome write alone. Only an open contract is claimed: one whose
+// outcome is already set returns false and no error.
+func claimContractOutcomeRowInTx(ctx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome, usage any, retirementTime *time.Time) (claimed bool, closedAt time.Time, sourceId server.Id, destinationId server.Id, returnErr error) {
+	// Return the database clock from the outcome write, avoiding another round
+	// trip while grants are held. The signed original uses this exact stored time.
+	claimSql := claimContractOutcomeSql
+	claimArgs := []any{contractId, outcome, usage}
+	if retirementTime != nil {
+		claimSql = claimRetiredContractOutcomeSql
+		claimArgs = append(claimArgs, *retirementTime)
+	}
+	err := tx.QueryRow(ctx, renderContractIdDays(claimSql, contractId), claimArgs...).Scan(&closedAt, &sourceId, &destinationId)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, time.Time{}, server.Id{}, server.Id{}, nil
+	}
+	if err != nil {
+		return false, time.Time{}, server.Id{}, server.Id{}, err
+	}
+	return true, closedAt, sourceId, destinationId, nil
 }
 
 // contractParticipantsInTx returns the service side of a contract: the
@@ -4109,6 +4180,16 @@ func contractParticipantsWithUsageOriginInTx(
 	}, usageOriginIsSource)
 }
 
+// The retained participants of a contract: its stream's members, read only
+// when the contract has a stream, then its extenders.
+const (
+	contractParticipantStreamSql = `SELECT contract_participant.client_id,contract_participant.network_id
+            FROM transfer_contract INNER JOIN contract_participant ON
+                contract_participant.stream_id=transfer_contract.stream_id
+            WHERE transfer_contract.contract_id=$1`
+	contractParticipantExtenderSql = `SELECT client_id,network_id FROM contract_extender WHERE contract_id=$1`
+)
+
 // Reuse only the locked contract's header. Shared stream membership is not
 // protected by this contract's lock, so each caller still reads fresh rows.
 func contractParticipantsFromOwnerInTx(ctx context.Context, tx server.PgTx, contractId server.Id, owner contractParticipantOwner, usageOriginIsSource *bool) ([]ContractParticipant, server.Id, error) {
@@ -4124,12 +4205,9 @@ func contractParticipantsFromOwnerInTx(ctx context.Context, tx server.PgTx, cont
 		})
 	}
 	if owner.streamId != nil {
-		read(`SELECT contract_participant.client_id,contract_participant.network_id
-            FROM transfer_contract INNER JOIN contract_participant ON
-                contract_participant.stream_id=transfer_contract.stream_id
-            WHERE transfer_contract.contract_id=$1`)
+		read(contractParticipantStreamSql)
 	}
-	read(`SELECT client_id,network_id FROM contract_extender WHERE contract_id=$1`)
+	read(contractParticipantExtenderSql)
 	return contractParticipantsFromRows(contractId, owner, usageOriginIsSource, retained)
 }
 
@@ -4304,6 +4382,28 @@ func settleEscrowForegroundWithExpiryScopeInTx(ctx context.Context, tx server.Pg
 	return settleEscrowWithOptionsInTx(ctx, tx, contractId, outcome, true, scope == nil)
 }
 
+// settleEscrowWithOptionsInTx's statements by the contract's id, each bound to
+// the contract's day (contract_id_day_bound.go).
+var (
+	// the contract lock, taken before any balance lock
+	settleEscrowContractLockSql = boundContractIdEqualities(`SELECT contract_id FROM transfer_contract WHERE contract_id = $1 FOR UPDATE`, "contract_id = $1", 1)
+	// the escrow's reservation mode
+	settleEscrowModeSql = boundContractIdEqualities(`SELECT COALESCE(bool_and(redis_reserved),false),count(*)>0 FROM transfer_escrow WHERE contract_id=$1`, "contract_id=$1", 1)
+	// a native close's escrow balances
+	settleEscrowBalanceIdsSql = boundContractIdEqualities(`SELECT balance_id FROM transfer_escrow WHERE contract_id=$1 ORDER BY balance_id`, "contract_id=$1", 1)
+	// a legacy close's escrow balances, locked
+	settleEscrowLegacyBalanceLockSql = boundContractIdEqualities(`
+		SELECT transfer_balance.balance_id
+		FROM transfer_balance INNER JOIN transfer_escrow USING (balance_id)
+		WHERE transfer_escrow.contract_id=$1
+		ORDER BY transfer_balance.balance_id FOR UPDATE OF transfer_balance
+	`, "transfer_escrow.contract_id=$1", 1)
+)
+
+// A native close's debit of one balance, applied later by the debit worker.
+const settlementDebitJournalInsertSql = `INSERT INTO transfer_debit_journal
+                (contract_id,balance_id,debit_byte_count,shard) VALUES($1,$2,$3,$4)`
+
 // Current Redis contracts append independent consumption records. A legacy
 // (unmarked) reservation, admitted before Redis admission became the only
 // path, settles in the caller's transaction through its original atomic
@@ -4314,22 +4414,28 @@ func settleEscrowForegroundWithExpiryScopeInTx(ctx context.Context, tx server.Pg
 //
 // With wakeDebitFlush, a journaled debit's posts kick its partition's
 // backed-off flush chain.
+//
+// The statements go out in fewer round trips than one each
+// (subscription_settlement_round_trips.go): a native close's take four round
+// trips here where they took one each, twelve or more.
 func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome, inlineFinancial bool, wakeDebitFlush bool) (posts []func() any, closed bool, returnErr error) {
-	// CloseContract already owns this lock; direct and recovery settlement
-	// must acquire it before balance locks to keep the same lock order.
-	server.RaisePgResult(tx.Exec(ctx, `SELECT contract_id FROM transfer_contract WHERE contract_id = $1 FOR UPDATE`, contractId))
-	// The immutable reservation mode is read under the owning contract lock.
-	// Current contracts must never queue behind another contract's grant debit.
-	var asyncDebit, hasEscrow bool
-	server.Raise(tx.QueryRow(ctx, `SELECT COALESCE(bool_and(redis_reserved),false),count(*)>0
-        FROM transfer_escrow WHERE contract_id=$1`, contractId).Scan(&asyncDebit, &hasEscrow))
-	var result pgx.Rows
-	var err error
-	if asyncDebit {
-		// Native close writes no shared grant and publishes no queued task, so
-		// it needs no ownership beyond the contract lock it holds.
-		result, err = tx.Query(ctx, `SELECT balance_id FROM transfer_escrow WHERE contract_id=$1 ORDER BY balance_id`, contractId)
-	} else {
+	if settle, ok := ctx.Value(contractSettlementTestKey{}).(contractSettlementFunc); ok {
+		return settle(ctx, tx, contractId, outcome, inlineFinancial, wakeDebitFlush)
+	}
+	// CloseContract already owns the contract lock; direct and recovery
+	// settlement must acquire it before balance locks to keep the same lock
+	// order. The immutable reservation mode is read under the owning contract
+	// lock. Both go in the first round trip, with a native close's balances
+	// and settlement owner (readSettlementHeadInTx).
+	head := readSettlementHeadInTx(ctx, tx, contractId)
+	asyncDebit, hasEscrow := head.asyncDebit, head.hasEscrow
+	lockedBalanceIds, settlementRows, settlementRowsErr := head.balanceIds, head.owner, head.ownerErr
+	if !asyncDebit {
+		// Current contracts must never queue behind another contract's grant
+		// debit: a native close writes no shared grant and publishes no queued
+		// task, so it needs no ownership beyond the contract lock it holds. A
+		// legacy close owns its grants and locks their balances, then reads
+		// its owner under those locks.
 		admitted, ownershipErr := tryLegacyFinancialOwnershipInTx(ctx, tx, []server.Id{contractId})
 		if ownershipErr != nil {
 			return nil, false, ownershipErr
@@ -4337,34 +4443,49 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 		if !admitted {
 			return nil, false, errTransferBalanceOwnershipBusy
 		}
-		result, err = tx.Query(ctx, `
-			SELECT transfer_balance.balance_id
-			FROM transfer_balance INNER JOIN transfer_escrow USING (balance_id)
-			WHERE transfer_escrow.contract_id=$1
-			ORDER BY transfer_balance.balance_id FOR UPDATE OF transfer_balance
-		`, contractId)
+		result, err := tx.Query(ctx, renderContractIdDays(settleEscrowLegacyBalanceLockSql, contractId), contractId)
+		lockedBalanceIds = []server.Id{}
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var balanceId server.Id
+				server.Raise(result.Scan(&balanceId))
+				lockedBalanceIds = append(lockedBalanceIds, balanceId)
+			}
+		})
+		settlementRows, settlementRowsErr = readContractSettlementRowsInTx(ctx, tx, contractId)
 	}
-	lockedBalanceIds := []server.Id{}
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			var balanceId server.Id
-			server.Raise(result.Scan(&balanceId))
-			lockedBalanceIds = append(lockedBalanceIds, balanceId)
-		}
-	})
-	var usedTransferByteCount ByteCount
-	var clockTransferByteCount ByteCount
-	settlementOwner, err := readContractSettlementOwnerInTx(ctx, tx, contractId)
+	if settlementRowsErr != nil {
+		return nil, false, settlementRowsErr
+	}
+	settlementOwner, err := resolveContractSettlementOwnerInTx(ctx, tx, contractId, settlementRows)
 	if err != nil {
 		return nil, false, err
 	}
 
+	var usedTransferByteCount ByteCount
+	var clockTransferByteCount ByteCount
 	usedTransferByteCount, clockTransferByteCount, returnErr = contractSettlementReportAmounts(settlementOwner.reports, outcome)
 	if returnErr != nil {
 		return
 	}
 
-	contractParticipants, originNetworkId, err := contractParticipantsFromOwnerInTx(ctx, tx, contractId, settlementOwner.participants, nil)
+	// The participants refuse a contract without an origin before they look
+	// at a row. Such a settlement sends its participant reads alone and stops
+	// with their refusal, as it always has: no reservation lock follows.
+	if _, _, _, originErr := contractOrigin(contractId, settlementOwner.participants, nil); originErr != nil {
+		_, _, returnErr = contractParticipantsFromOwnerInTx(ctx, tx, contractId, settlementOwner.participants, nil)
+		return
+	}
+	// The usage snapshot's own facts come from the owner alone. Its error is
+	// returned where the snapshot was always taken, below.
+	usage, usageByteCount, usageReadsParticipants, usageErr := settlementOwner.usageSnapshotPlan(outcome)
+	// The payout participants, the reservation lock and the escrow read share
+	// the second round trip. A native close's usage participants follow them:
+	// a native close has no exact reservation, so it sends nothing between
+	// (readSettlementRowsInTx).
+	rows := readSettlementRowsInTx(ctx, tx, contractId, settlementOwner.participants, lockedBalanceIds,
+		asyncDebit && usageErr == nil && usageReadsParticipants)
+	contractParticipants, originNetworkId, err := contractParticipantsFromRows(contractId, settlementOwner.participants, nil, rows.payoutRetained)
 	if err != nil {
 		returnErr = err
 		return
@@ -4372,24 +4493,11 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 
 	// Keep each positive reservation's exact tuple stable through the outcome
 	// transition, including when a legacy writer does not take balance locks.
-	positiveReservations, redisReservations := lockSettlementReservations(ctx, tx, contractId, lockedBalanceIds)
+	positiveReservations, redisReservations := rows.positive, rows.approximate
 
 	// order balances in the funding order: paid Pro grants first, then by end
 	// date, ascending; take from the earlier before the later
-	result, err = tx.Query(
-		ctx,
-		settlementEscrowReadSql,
-		contractId,
-	)
-
-	escrows := []contractSettlementEscrow{}
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			var escrow contractSettlementEscrow
-			server.Raise(result.Scan(&escrow.balanceId, &escrow.amount, &escrow.start, &escrow.revenue))
-			escrows = append(escrows, escrow)
-		}
-	})
+	escrows := rows.escrows
 	sweepPayouts, returnErr := contractSettlementSweepPayouts(usedTransferByteCount, escrows)
 	if returnErr != nil {
 		return
@@ -4402,9 +4510,36 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 	)
 
 	reservationSnapshots := readSettlementNetEscrowSnapshots(ctx, tx, settlementReservationIds(positiveReservations))
-	usage, err := settlementOwner.usageSnapshotInTx(ctx, tx, contractId, outcome)
-	if err != nil {
-		return nil, false, err
+	if usageErr != nil {
+		return nil, false, usageErr
+	}
+	if usageReadsParticipants {
+		if rows.usageRead && len(positiveReservations) == 0 {
+			usage, err = settlementOwner.usageSnapshotFromRows(contractId, usageByteCount, rows.usageRetained)
+		} else {
+			// read after the reservation snapshots, one statement at a time
+			usage, err = settlementOwner.usageSnapshotInTx(ctx, tx, contractId, outcome)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if asyncDebit && len(positiveReservations) == 0 {
+		// A native close writes no balance, reservation snapshot, escrow
+		// metadata or mirror; its claim's writes share a round trip.
+		return claimNativeSettlementOutcomeInTx(ctx, tx, nativeSettlementOutcome{
+			contractId:              contractId,
+			outcome:                 outcome,
+			usage:                   usage,
+			participants:            settlementOwner.participants,
+			hasEscrow:               hasEscrow,
+			usedTransferByteCount:   usedTransferByteCount,
+			clockTransferByteCount:  clockTransferByteCount,
+			balanceIds:              lockedBalanceIds,
+			sweepPayouts:            sweepPayouts,
+			participantSweepPayouts: participantSweepPayouts,
+			wakeDebitFlush:          wakeDebitFlush,
+		})
 	}
 	closed, returnErr = claimContractOutcomeWithUsageInTx(ctx, tx, contractId, outcome, usage)
 	if returnErr != nil || !closed {
@@ -4427,8 +4562,7 @@ func settleEscrowWithOptionsInTx(ctx context.Context, tx server.PgTx, contractId
 		// Journal insertion and outcome claim share a commit. No provider payout
 		// row is used as a proxy for payer consumption or as the replay fence.
 		for _, balanceId := range lockedBalanceIds {
-			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO transfer_debit_journal
-                (contract_id,balance_id,debit_byte_count,shard) VALUES($1,$2,$3,$4)`,
+			server.RaisePgResult(tx.Exec(ctx, settlementDebitJournalInsertSql,
 				contractId, balanceId, sweepPayouts[balanceId].payoutByteCount, transferDebitShard(balanceId)))
 		}
 		if wakeDebitFlush && 0 < len(lockedBalanceIds) {

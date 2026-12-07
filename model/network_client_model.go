@@ -225,6 +225,11 @@ type ProxyConfig struct {
 
 	HttpsRequireAuth bool `json:"https_require_auth"`
 	EnableWg         bool `json:"enable_wg"`
+	// WgPresharedKey, with EnableWg, asks for a WireGuard config with a shared
+	// secret (network_client_proxy_wg_peer_model.go). A create that cannot give
+	// it one is refused. Without it the config has none, unless the server
+	// gives every config one (ProxyWgSecretModeAlways).
+	WgPresharedKey bool `json:"wg_preshared_key,omitempty"`
 
 	InitialDeviceState *ExtendedProxyDeviceState `json:"initial_device_state,omitempty"`
 
@@ -234,8 +239,21 @@ type ProxyConfig struct {
 	// name one provider.
 	UniqueExit bool `json:"unique_exit,omitempty"`
 	// UniqueExitReplace is "auto" (the default: a failed exit is replaced by a
-	// new unique one) or "manual" (the exit is held until rotate-exit).
+	// new unique one), "manual" (the exit is held until rotate-exit) or
+	// "strict" (manual, and the device carries traffic only while its exit
+	// answers from the address it was pinned to:
+	// HOSTED-PROXY-RESIDENTIAL-LOCK.md).
 	UniqueExitReplace string `json:"unique_exit_replace,omitempty"`
+
+	// ExitClass "residential" limits the proxy's exits to providers whose
+	// egress and connection addresses our ARIN classification places on a
+	// consumer access ISP (proxy_exit_class_model.go). Pro only. Empty allows
+	// any exit, as before.
+	ExitClass string `json:"exit_class,omitempty"`
+	// ExitLocationIds, with UniqueExit, draws the exit from any of these
+	// countries, regions or cities in place of the device location: a set of
+	// states, for example. At most UniqueExitSettings.MaxExitLocationIds.
+	ExitLocationIds []server.Id `json:"exit_location_ids,omitempty"`
 }
 
 type ExtendedProxyDeviceState struct {
@@ -265,8 +283,16 @@ type AuthNetworkClientError struct {
 	// a unique-exit create found no exit the network could take in the
 	// location. Nothing was created, and neither the proxy cap nor the create
 	// rate was spent.
-	NoUniqueSupply bool   `json:"no_unique_supply,omitempty"`
-	Message        string `json:"message"`
+	NoUniqueSupply bool `json:"no_unique_supply,omitempty"`
+	// a residential-locked create (exit_class) without unique_exit found no
+	// residential exit in the location. Nothing was created, and neither the
+	// proxy cap nor the create rate was spent.
+	NoResidentialSupply bool `json:"no_residential_supply,omitempty"`
+	// a WireGuard config with a shared secret was asked for and cannot be made
+	// right now. Nothing was created, and neither the proxy cap nor the create
+	// rate was spent.
+	WgPresharedKeyUnavailable bool   `json:"wg_preshared_key_unavailable,omitempty"`
+	Message                   string `json:"message"`
 }
 
 type ProxyConfigResult struct {
@@ -533,6 +559,14 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// and an exit the network can take. A refusal here spends neither the
 		// network's proxy cap nor its create rate.
 		var uniqueExitPlan *uniqueExitCreatePlan
+		if authClient.ProxyConfig != nil && !authClient.ProxyConfig.UniqueExit {
+			// a residential lock without a unique exit is decided the same way,
+			// before the create is counted (proxy_exit_class_model.go)
+			if refusal := planExitClassCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState); refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+		}
 		if authClient.ProxyConfig != nil && authClient.ProxyConfig.UniqueExit {
 			plan, refusal := planUniqueExitCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState)
 			if refusal != nil {
@@ -540,6 +574,26 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				return
 			}
 			uniqueExitPlan = plan
+		}
+		// a WireGuard config with a shared secret needs a proxy host that sets
+		// secrets. Without one the create is refused here, before its rate is
+		// counted and anything is created; it never goes on without the secret.
+		// nil for a create that needs none.
+		var proxyWgSecretHosts map[string]map[string]map[string]int
+		proxyWgSecretWanted := false
+		if authClient.ProxyConfig != nil && authClient.ProxyConfig.EnableWg {
+			mode := GetProxyWgSecretMode()
+			hosts := LoadServerProxyConfig().Hosts
+			proxyWgSecretWanted = authClient.ProxyConfig.WgPresharedKey || mode == ProxyWgSecretModeAlways
+			if proxyWgSecretWanted && 0 < len(hosts) &&
+				NetworkFeatureAllowed(clientSession.Ctx, clientSession.ByJwt.NetworkId, FeatureWireguardProxy) {
+				capableHosts, refusal := proxyWgSecretCreateHosts(clientSession.Ctx, mode, hosts)
+				if refusal != nil {
+					authClientResult = &AuthNetworkClientResult{Error: refusal}
+					return
+				}
+				proxyWgSecretHosts = capableHosts
+			}
 		}
 		// the device state the proxy is created with, and the exit it is pinned
 		// to; each try of the transaction below sets them again
@@ -591,11 +645,13 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// a server with no proxy hosts refuses with nothing created, and the
 		// plan's features are read live, outside the transaction.
 		var serverProxyConfig ServerProxyConfig
+		var proxyAliasHosts ProxyAliasHosts
 		var proxyClientOptions CreateProxyClientOptions
 		if authClient.ProxyConfig != nil {
 			networkId := clientSession.ByJwt.NetworkId
 
 			serverProxyConfig = LoadServerProxyConfig()
+			proxyAliasHosts = LoadProxyAliasHosts()
 			if len(serverProxyConfig.Hosts) == 0 {
 				// Log the real cause. The message returned to the caller
 				// stays generic on purpose -- it crosses a trust boundary
@@ -632,6 +688,13 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				EnableSocks:      NetworkFeatureAllowed(clientSession.Ctx, networkId, FeatureSocksProxy),
 				EnableWg: authClient.ProxyConfig.EnableWg &&
 					NetworkFeatureAllowed(clientSession.Ctx, networkId, FeatureWireguardProxy),
+			}
+			if proxyWgSecretWanted {
+				// a plan that came to allow WireGuard only since the check
+				// above gets none, never one without the secret
+				proxyClientOptions.EnableWg = proxyClientOptions.EnableWg && proxyWgSecretHosts != nil
+				proxyClientOptions.WgPresharedKey = proxyClientOptions.EnableWg
+				proxyClientOptions.WgPresharedKeyHosts = proxyWgSecretHosts
 			}
 		}
 
@@ -746,7 +809,14 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				return
 			}
 			if authClient.ProxyConfig != nil {
-				proxyLimit := proxyClientLimitFor(isPro, proxyLimitOverride, proxyLimitOverridden)
+				// a Pro network that holds Pro (Founder) keeps the cap of the
+				// cutoff (network_founder_model.go), read in this tx: one key
+				// lookup, and for a trial at the cutoff whether it converted
+				founderProxyLimit := 0
+				if isPro && !proxyLimitOverridden {
+					founderProxyLimit = networkFounderProxyLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, isPro)
+				}
+				proxyLimit := proxyClientLimitFor(isPro, founderProxyLimit, proxyLimitOverride, proxyLimitOverridden)
 				if 0 < proxyLimit {
 					activeProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit))
 					if proxyClientLimitReached(proxyLimit, activeProxyCount) {
@@ -777,7 +847,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					server.NowUtc(),
 				)
 				if uniqueExitAssignment == nil {
-					authClientResult = &AuthNetworkClientResult{Error: uniqueExitNoSupplyError()}
+					authClientResult = &AuthNetworkClientResult{Error: uniqueExitNoSupplyError(uniqueExitPlan.exitClass)}
 					return
 				}
 				insertProxyUniqueExitInTx(
@@ -787,6 +857,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					clientSession.ByJwt.NetworkId,
 					uniqueExitPlan.replaceMode,
 					uniqueExitPlan.specs,
+					uniqueExitPlan.exitClass,
 					server.NowUtc(),
 				)
 				pinnedState := *proxyInitialDeviceState
@@ -1040,6 +1111,10 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					LockSubnets:        proxyLockSubnets,
 					InitialDeviceState: proxyCreateDeviceState,
 					UniqueExit:         uniqueExitAssignment != nil,
+					UniqueExitStrict:   uniqueExitAssignment != nil && uniqueExitPlan.replaceMode == UniqueExitReplaceStrict,
+					// validated by the plans above; the proxy's device sets it
+					// on every discovery it makes
+					ExitClass: authClient.ProxyConfig.ExitClass,
 				}
 				var err error
 				proxyDeviceConfigJson, err = createProxyDeviceConfigInTx(clientSession.Ctx, tx, proxyDeviceConfig)
@@ -1048,6 +1123,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					clientSession.Ctx,
 					tx,
 					serverProxyConfig,
+					proxyAliasHosts,
 					proxyDeviceConfig.ProxyId,
 					proxyDeviceConfig.ClientId,
 					proxyDeviceConfig.InstanceId,
@@ -1087,6 +1163,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 						clientSession.Ctx,
 						uniqueExitAssignment,
 						uniqueExitPlan.replaceMode,
+						uniqueExitPlan.exitClass,
 					)
 				}
 			}
@@ -1116,6 +1193,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			})
 
 			if proxyClient != nil {
+				if proxyClient.WgConfig != nil {
+					countProxyWgConfigRequest(proxyWgConfigOpCreate, proxyClient.WgConfig.HasPresharedKey, proxyWgConfigResultOk)
+				}
 				server.HandleError(func() {
 					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson)
 				})
@@ -2403,6 +2483,7 @@ func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsRes
 	if err != nil || result == nil {
 		return result, err
 	}
+	addProxyWgPeersToClientList(clientSession.Ctx, result)
 	addProxyExitsToClientList(clientSession.Ctx, result)
 	addProxyProFeaturesToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	return result, nil
@@ -5055,6 +5136,7 @@ func removeReapedClientRedisState(ctx context.Context, clientIds []server.Id) {
 			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 				for i, clientId := range chunk {
 					pipe.Del(ctx, clientPublicKeyRedisKey(clientId))
+					pipe.Del(ctx, clientPostQuantumKeyRedisKey(clientId))
 					// the whole provide mirror, whatever its keys were: they are
 					// deleted at deactivation, and that post can be lost. One
 					// client's keys share a slot

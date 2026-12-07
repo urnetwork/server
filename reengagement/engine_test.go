@@ -64,11 +64,13 @@ func TestLapsedStream(t *testing.T) {
 	if d := Decide(StepR2, f, s); d.Action != ActionSend || d.Template != TemplateR2Reason || d.NextStep != StepR3 || d.NextDay != 30 {
 		t.Errorf("r2: %+v", d)
 	}
-	// R3 is the episode's last email: the episode ends with it
-	if d := Decide(StepR3, f, s); d.Action != ActionSend || d.Template != TemplateR3Keep || d.NextStep != "" || d.Suppress != "" {
+	// R3 is the episode's last email, the one-tap reconnect, once its
+	// template is uploaded: the episode ends with it
+	f.ReconnectTemplate = true
+	if d := Decide(StepR3, f, s); d.Action != ActionSend || d.Template != TemplateR3Reconnect || d.Variant != VariantLapsed || d.NextStep != "" || d.Suppress != "" {
 		t.Errorf("r3: %+v", d)
 	}
-	// a click or an answer means a live reader: no keep-or-go
+	// a click or an answer means a live reader: no R3
 	clicked := f
 	clicked.Clicked = true
 	if d := Decide(StepR3, clicked, s); d.ExitReason != ExitEngaged {
@@ -100,19 +102,25 @@ func TestLapsedStream(t *testing.T) {
 // 30 days later that suppressed every mailed network that hadn't tapped "Keep
 // me posted", clicked or answered. R3 is now the episode's last step, mailed or
 // virtual, and a task left for the old "end" step exits done without a
-// suppression.
+// suppression. The lapsed R3 is the one-tap reconnect since 2026-11-30
+// (reconnect.go); N's R3 is still r3_keep.
 func TestR3SilenceSuppressesNobody(t *testing.T) {
 	s := DefaultSchedule
 	for _, stream := range []string{StreamLapsed, StreamNeverActivated} {
 		for _, holdout := range []bool{false, true} {
 			f := healthy(stream)
 			f.Holdout = holdout
+			f.ReconnectTemplate = true
 			r3 := Decide(StepR3, f, s)
 			want := ActionSend
 			if holdout {
 				want = ActionVirtual
 			}
-			if r3.Action != want || r3.Template != TemplateR3Keep || r3.NextStep != "" || r3.Suppress != "" {
+			template := TemplateR3Keep
+			if stream == StreamLapsed {
+				template = TemplateR3Reconnect
+			}
+			if r3.Action != want || r3.Template != template || r3.NextStep != "" || r3.Suppress != "" {
 				t.Errorf("%s holdout=%t r3: %+v, want the last email of the episode", stream, holdout, r3)
 			}
 			if d := Decide("end", f, s); d.Action != ActionExit || d.ExitReason != ExitDone || d.Suppress != "" {
@@ -138,10 +146,19 @@ func TestNeverActivatedStream(t *testing.T) {
 	if d := Decide(StepN1, f, s); d.Action != ActionExit || d.JoinFix != onboarding.ReasonNotWorking {
 		t.Errorf("n1 not working joins the fix list: %+v", d)
 	}
+	// no answer: the setup help, the episode's only email (owner,
+	// 2026-11-30: it replaced r3_keep, "Should I keep writing to you?");
+	// until its template is uploaded the episode ends without mail
+	// (TestNeverActivatedSetupHelp has the rest)
 	for _, reason := range []string{"", "other", "4"} {
 		f.OnboardingReason = reason
-		if d := Decide(StepN1, f, s); d.Action != ActionSend || d.Template != TemplateR3Keep || d.NextStep != "" {
-			t.Errorf("n1 %q goes straight to keep-or-go, the episode's last email: %+v", reason, d)
+		f.SetupHelpTemplate = true
+		if d := Decide(StepN1, f, s); d.Action != ActionSend || d.Template != TemplateN1Nudge || d.Variant != VariantSetupHelp || d.NextStep != "" {
+			t.Errorf("n1 %q sends the setup help, the episode's last email: %+v", reason, d)
+		}
+		f.SetupHelpTemplate = false
+		if d := Decide(StepN1, f, s); d.Action != ActionExit || d.ExitReason != ExitSetupHelpNoTemplate {
+			t.Errorf("n1 %q without the setup help's template: %+v, want an exit without mail", reason, d)
 		}
 	}
 	f.OnboardingReason = "not_needed"
@@ -344,7 +361,8 @@ func TestParamsMatchManifests(t *testing.T) {
 	for _, tv := range [][2]string{
 		{TemplateR1News, VariantLapsed}, {TemplateR1News, VariantFixFollowup}, {TemplateR2Reason, VariantLapsed},
 		{TemplateR3Keep, VariantDefault}, {TemplateN1Nudge, VariantNotNeeded}, {TemplateN1Nudge, VariantTrust},
-		{TemplateW1Winback, VariantDefault}, {TemplateW1Winback, VariantOffer},
+		{TemplateN1Nudge, VariantSetupHelp},
+		{TemplateW1Winback, VariantDefault}, {TemplateW1Winback, VariantOffer}, {TemplateR3Reconnect, VariantLapsed},
 	} {
 		data, err := os.ReadFile(filepath.Join(root, tv[0], tv[1], "manifest.json"))
 		if err != nil {

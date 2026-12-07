@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/gossip"
@@ -122,6 +123,20 @@ type ExtenderConfig struct {
 	Seed ExtenderSeedConfig `yaml:"seed"`
 	// the camouflage report route (extender_camouflage_report.go)
 	CamouflageReport ExtenderCamouflageReportConfig `yaml:"camouflage_report"`
+
+	// the last gossip peer id derived, with the key text it came from
+	gossipPeerIdMemo atomic.Pointer[extenderGossipPeerIdMemo]
+}
+
+// A gossip peer id and the key text it was derived from. Hello serves the id
+// on every call, and the derivation (an ed25519 key from the seed, then the
+// peer id encoding) cost 0.15 api cores at 1.9k calls a second (CPUOPT10.md,
+// api item 8). The derivation is a function of the text alone, so an error is
+// kept as well as an id.
+type extenderGossipPeerIdMemo struct {
+	gossipIdentityKeyHex string
+	gossipPeerId         string
+	err                  error
 }
 
 // The camouflage report route. Disabled, the default, it answers disabled to
@@ -351,10 +366,14 @@ func (self *ExtenderConfig) RootPublicKeys() []string {
 // every redeploy and every member would be left dialing a peer id that no
 // longer answers.
 func (self *ExtenderConfig) GossipIdentityKeySeed() ([]byte, error) {
-	if strings.TrimSpace(self.GossipIdentityKeyHex) == "" {
+	return extenderGossipIdentityKeySeed(self.GossipIdentityKeyHex)
+}
+
+func extenderGossipIdentityKeySeed(gossipIdentityKeyHex string) ([]byte, error) {
+	if strings.TrimSpace(gossipIdentityKeyHex) == "" {
 		return nil, fmt.Errorf("the extender network has no gossip_identity_key_hex")
 	}
-	seed, err := connect.ParseExtenderKeySeedHex(self.GossipIdentityKeyHex)
+	seed, err := connect.ParseExtenderKeySeedHex(gossipIdentityKeyHex)
 	if err != nil {
 		return nil, fmt.Errorf("the extender gossip_identity_key_hex is not readable: %w", err)
 	}
@@ -365,8 +384,26 @@ func (self *ExtenderConfig) GossipIdentityKeySeed() ([]byte, error) {
 // member demand the operator it meant to reach at the other end of its dial
 // (D3). A member with no peer id makes no operator dial at all, so an operator
 // with no gossip key answers with none rather than with something unverifiable.
+//
+// The answer is derived once per key text and kept on the config. A config
+// whose key text changes derives again, so the answer is always the one of the
+// text read at the call. Safe for concurrent use.
 func (self *ExtenderConfig) GossipPeerId() (string, error) {
-	seed, err := self.GossipIdentityKeySeed()
+	gossipIdentityKeyHex := self.GossipIdentityKeyHex
+	if memo := self.gossipPeerIdMemo.Load(); memo != nil && memo.gossipIdentityKeyHex == gossipIdentityKeyHex {
+		return memo.gossipPeerId, memo.err
+	}
+	gossipPeerId, err := extenderGossipPeerId(gossipIdentityKeyHex)
+	self.gossipPeerIdMemo.Store(&extenderGossipPeerIdMemo{
+		gossipIdentityKeyHex: gossipIdentityKeyHex,
+		gossipPeerId:         gossipPeerId,
+		err:                  err,
+	})
+	return gossipPeerId, err
+}
+
+func extenderGossipPeerId(gossipIdentityKeyHex string) (string, error) {
+	seed, err := extenderGossipIdentityKeySeed(gossipIdentityKeyHex)
 	if err != nil {
 		return "", err
 	}

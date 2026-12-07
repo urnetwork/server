@@ -130,6 +130,11 @@ type NetworkCreateArgs struct {
 	// latest values, never with the request.
 	TimeZone string   `json:"time_zone,omitempty"`
 	Locales  []string `json:"locales,omitempty"`
+	// where the sign-up came from, as the client saw it first: optional,
+	// first-party and allowlisted (network_acquisition_model.go). Kept once
+	// for the created network; a malformed value decodes as empty and never
+	// refuses the sign-up. Not in the network-create audit.
+	Acquisition *NetworkAcquisitionArgs `json:"acquisition,omitempty"`
 }
 
 type NetworkCreateResult struct {

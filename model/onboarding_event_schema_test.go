@@ -91,9 +91,10 @@ func TestValidateClientEvent(t *testing.T) {
 
 func TestEventSchemaLists(t *testing.T) {
 	clientNames := ClientEventNames()
-	// 15 onboarding events, the apps' 10 in-app re-engagement events and the
-	// 3 product-updates prompt events
-	connect.AssertEqual(t, 28, len(clientNames))
+	// 15 onboarding events, the apps' 10 in-app re-engagement events, the
+	// welcome offer decision (offer.screen.eligible), the paywall impression
+	// (paywall.shown) and the 3 product-updates prompt events
+	connect.AssertEqual(t, 30, len(clientNames))
 	for _, name := range clientNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, false, spec.ServerOnly)
@@ -101,8 +102,9 @@ func TestEventSchemaLists(t *testing.T) {
 	}
 	serverNames := ServerEventNames()
 	// 15 onboarding events, feedback.tapped, the 12 reengage.* events, the
-	// two sign-up cohort events and the offer email exposure
-	connect.AssertEqual(t, 31, len(serverNames))
+	// two sign-up cohort events, the offer email exposure and the
+	// never-connected offer test's exposure
+	connect.AssertEqual(t, 32, len(serverNames))
 	for _, name := range serverNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, true, spec.ServerOnly)

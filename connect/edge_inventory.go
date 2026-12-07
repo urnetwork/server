@@ -212,11 +212,17 @@ func (self *EdgeInventory) Host(host string) (EdgeInventoryHost, bool) {
 // The inventory host of this process: the one WARP_HOST names, either as the
 // inventory name or qualified with the services domain.
 func (self *EdgeInventory) LocalHost() (EdgeInventoryHost, bool) {
+	return self.WarpHost(self.processHost)
+}
+
+// The inventory host a process's WARP_HOST names, either as the inventory name
+// or qualified with the services domain, as a resident record's host does.
+func (self *EdgeInventory) WarpHost(warpHost string) (EdgeInventoryHost, bool) {
 	inventory := self.currentInventory()
 	if inventory == nil {
 		return EdgeInventoryHost{}, false
 	}
-	processHost := strings.ToLower(strings.TrimSpace(self.processHost))
+	processHost := strings.ToLower(strings.TrimSpace(warpHost))
 	if processHost == "" {
 		return EdgeInventoryHost{}, false
 	}

@@ -26,7 +26,10 @@ package controller
 // The answer is the verify endpoints' VerifyStorePurchaseResult. credited,
 // already_credited, wrong_network and invalid are terminal; pending (Stripe
 // has not finished taking the payment) and a non-2xx answer are retried with
-// the sdk's PurchaseReportBackoffMillis.
+// the sdk's PurchaseReportBackoffMillis. A Pro purchase's credited,
+// already_credited or pending answer names its invoice (invoice_id), which
+// the app's purchase events carry, so they join the stripe_invoice ledger and
+// the renewals.
 
 import (
 	"encoding/json"
@@ -216,6 +219,9 @@ func (self *stripeVerifyInvoice) paidThrough() *time.Time {
 //	it names no network (no client_reference_id / network_id) -> invalid
 //	it names another network                                  -> wrong_network
 //	checkout open, or complete and not yet paid               -> pending
+//	checkout expired for card cycling, its cool-down running  -> invalid, with error
+//	                                                             too_many_attempts and
+//	                                                             the wait
 //	checkout expired, setup mode                              -> invalid
 //	subscription incomplete, its invoice open or draft        -> pending
 //	subscription incomplete_expired or canceled unpaid,
@@ -224,6 +230,9 @@ func (self *stripeVerifyInvoice) paidThrough() *time.Time {
 //	a trial (payment sheet or checkout) whose card failed its
 //	  CVC check when it was attached                          -> invalid, with error
 //	                                                             incorrect_cvc
+//	a trial whose card its bank declined, or that no
+//	  authorization could judge                               -> invalid, with error
+//	                                                             card_declined
 //	paid and this report landed the credit                    -> credited
 //	paid and the credit was there (webhook, reconcile, report)-> already_credited
 //	Stripe api or database failure                            -> error (non-2xx, retry)
@@ -298,8 +307,15 @@ func verifyStripeCheckoutSession(
 		// the customer has not finished the checkout
 		return verifyStatusResult(VerifyPurchaseStatusPending), nil
 	case "complete":
+	case "expired":
+		if refusal := stripeCheckoutClosedRefusal(clientSession.Ctx, sessionId); refusal != nil {
+			// closed for card cycling: the wait is the answer
+			// (subscription_stripe_checkout_cycling.go)
+			return &VerifyStorePurchaseResult{Status: VerifyPurchaseStatusInvalid, Error: refusal}, nil
+		}
+		return NewVerifyStorePurchaseInvalid(), nil
 	default:
-		// expired, or a status this server does not know
+		// a status this server does not know
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 
@@ -326,7 +342,8 @@ func verifyStripeCheckoutSession(
 				return verifyStatusResult(VerifyPurchaseStatusPending), nil
 			}
 		}
-		return verifyStripeInvoice(invoiceId, clientSession)
+		result, err := verifyStripeInvoice(invoiceId, clientSession)
+		return stripeVerifyNamingInvoice(result, invoiceId), err
 
 	case "payment":
 		// a data pack: only once its money is in (a delayed payment method
@@ -388,22 +405,34 @@ func verifyStripePaymentSheetSubscription(
 	}
 
 	invoiceId := stripeIdFromRaw(subscription.LatestInvoice)
+	result, err := verifyStripePaymentSheetInvoice(subscription, invoiceId, clientSession)
+	return stripeVerifyNamingInvoice(result, invoiceId), err
+}
+
+// The answer for a payment sheet's subscription of the caller's own network,
+// by its latest invoice (invoiceId, "" when it names none).
+func verifyStripePaymentSheetInvoice(
+	subscription *stripeVerifySubscription,
+	invoiceId string,
+	clientSession *session.ClientSession,
+) (*VerifyStorePurchaseResult, error) {
 	switch subscription.Status {
 	case "incomplete":
 		// the sheet has not confirmed the first payment yet
 		return verifyStatusResult(VerifyPurchaseStatusPending), nil
 	case "active", "trialing", "past_due", "unpaid", "paused":
 	case "canceled":
+		if stamp := subscription.Metadata[stripeMetadataCardCheck]; stripeCardCheckRefusedStamp(stamp) {
+			// a sheet refused for its card, and replaced since, or one whose
+			// credit raced the refusal and was ended with the trial
+			return verifyStripeCardRefused(stamp), nil
+		}
 		// a cancel can come with a refund: a report never credits a canceled
 		// subscription, and only says whether its last invoice was credited
 		if invoiceId != "" {
 			if result, done := stripeVerifyLedgerStatus(clientSession, invoiceId, nil); done {
 				return result, nil
 			}
-		}
-		if subscription.Metadata[stripeMetadataCardCheck] == stripeCardCheckCvcFailed {
-			// a sheet refused for its card, and replaced since
-			return verifyStripeCardRefused(), nil
 		}
 		return NewVerifyStorePurchaseInvalid(), nil
 	default:
@@ -412,6 +441,27 @@ func verifyStripePaymentSheetSubscription(
 	}
 	if invoiceId == "" {
 		return verifyStatusResult(VerifyPurchaseStatusPending), nil
+	}
+
+	if stamp := subscription.Metadata[stripeMetadataCardCheck]; stripeCardCheckRefusedStamp(stamp) &&
+		subscription.Metadata[stripeMetadataPaymentSheet] != stripePaymentSheetPending {
+		// a sheet attached by a pass that raced its card's refusal: the
+		// invoice.paid handler ends a window credited all the same, with the
+		// trial (subscription_stripe_card_check.go), and the refusal is the
+		// answer whatever the ledger holds
+		invoice, found, err := stripeVerifyGet[*stripeVerifyInvoice](
+			clientSession,
+			fmt.Sprintf("%s/v1/invoices/%s", stripeApiBaseUrl, url.PathEscape(invoiceId)),
+		)
+		if err != nil {
+			return nil, err
+		}
+		if found && invoice != nil && invoice.Id == invoiceId && invoice.Status == "paid" && invoice.Total == 0 {
+			if _, err := stripeVerifyCreditInvoiceFunc(invoice.eventObject(), clientSession); err != nil {
+				glog.Infof("[sub]verify stripe invoice %s: the refused trial's credit could not be ended now: %s\n", invoiceId, err)
+			}
+		}
+		return verifyStripeCardRefused(stamp), nil
 	}
 
 	if subscription.Metadata[stripeMetadataPaymentSheet] == stripePaymentSheetPending && subscription.Status == "trialing" {
@@ -426,10 +476,10 @@ func verifyStripePaymentSheetSubscription(
 		}
 		paymentMethodId := stripeIdFromRaw(subscription.DefaultPaymentMethod)
 		if paymentMethodId == "" {
-			if subscription.Metadata[stripeMetadataCardCheck] == stripeCardCheckCvcFailed {
+			if stamp := subscription.Metadata[stripeMetadataCardCheck]; stripeCardCheckRefusedStamp(stamp) {
 				// refused when its card was attached, by a webhook or an earlier
 				// report, and no card since (subscription_stripe_card_check.go)
-				return verifyStripeCardRefused(), nil
+				return verifyStripeCardRefused(stamp), nil
 			}
 			return verifyStatusResult(VerifyPurchaseStatusPending), nil
 		}
@@ -443,8 +493,8 @@ func verifyStripePaymentSheetSubscription(
 		// through the stripe-go sdk
 		stripe.Key = stripeApiToken()
 		finalized := stripeVerifyFinalizeCustomerFunc(clientSession, customerId, stripeVerifyPaymentMethodCountry(paymentMethodId))
-		if finalized != nil && finalized.Refused[subscriptionId] {
-			return verifyStripeCardRefused(), nil
+		if finalized != nil && finalized.Refused[subscription.Id] {
+			return verifyStripeCardRefused(finalized.RefusalReasons[subscription.Id]), nil
 		}
 		result, err := stripeVerifyInvoiceCreditStatus(clientSession, invoiceId, nil)
 		if err == nil && result.Status == VerifyPurchaseStatusPending && finalized != nil && finalized.Err != nil {
@@ -528,6 +578,21 @@ func verifyStripeInvoice(
 		return nil, err
 	}
 	return stripeVerifyInvoiceCreditStatus(clientSession, invoiceId, paidThrough)
+}
+
+// The answer about invoiceId, the invoice of the caller's own purchase, naming
+// it when the purchase stands on it: credited, already_credited or pending.
+// Never on wrong_network (the invoice is another network's), and never on
+// invalid, refused or not, which no credit follows.
+func stripeVerifyNamingInvoice(result *VerifyStorePurchaseResult, invoiceId string) *VerifyStorePurchaseResult {
+	if result == nil || invoiceId == "" {
+		return result
+	}
+	switch result.Status {
+	case VerifyPurchaseStatusCredited, VerifyPurchaseStatusAlreadyCredited, VerifyPurchaseStatusPending:
+		result.InvoiceId = invoiceId
+	}
+	return result
 }
 
 // The answer for an invoice the ledger already holds: already_credited for

@@ -362,10 +362,12 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 		}
 		sliceStart := checkpoint.through
 		sliceEnd := nextEnd(sliceStart)
+		began := time.Now()
 		reader, rows, err := readStEpochUsageCheckpointSlice(ctx, spec.Epoch, newReader, sliceStart, sliceEnd, slicing)
 		if err != nil {
 			return nil, err
 		}
+		elapsed := time.Since(began)
 		if err := checkpoint.usage.merge(reader); err != nil {
 			// a merge that refuses may have added part of the slice
 			refused = true
@@ -383,6 +385,12 @@ func advanceStEpochUsage(ctx context.Context, spec *StEpochUsageSpec, endTime *t
 		lastSavable := savable(checkpoint.through) && checkpoint.through.Before(target) && !savable(nextEnd(checkpoint.through))
 		if checkpoint.through.Before(target) && (saveEvery <= 0 || saveEvery <= time.Since(lastSave) || lastSavable) {
 			save(ctx)
+		}
+		// the reader's own pace: a stop keeps what is read, saved on the way out
+		if pace := slicing.Pace; pace != nil && checkpoint.through.Before(target) {
+			if err := pace(sliceStart, elapsed, rows); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return progress, nil

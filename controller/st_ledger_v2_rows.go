@@ -63,6 +63,17 @@ func stLedgerV2NewAmendedEpochRows(ctx context.Context, epoch uint64, amendment 
 // epoch's relay bytes with its settings; nil reads none, for a caller that
 // compares rows only.
 func stLedgerV2AmendedEpochRows(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig, retain bool, slicing model.StEpochUsageSlices, relay *model.StEpochRelaySettings) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
+	return stLedgerV2AmendedEpochRowsAt(ctx, epoch, amendment, pool, retain, slicing, relay, StEpoch8LateBindingValidatorReleaseBlock)
+}
+
+// As stLedgerV2AmendedEpochRows, with the epoch 8 late-binding window's
+// provider pool credit (st_late_binding_epoch8.go) cut at the validator
+// release live from releaseBlock: StEpoch8LateBindingValidatorReleaseBlock,
+// or a test's own. On the SN25 mainnet coordinator, epoch 8 is refused while
+// it is unset, before any usage is read, and its rows give a device bound
+// only through the window its usage before the release, not head excluded.
+// Every other epoch and deployment ignores it.
+func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig, retain bool, slicing model.StEpochUsageSlices, relay *model.StEpochRelaySettings, releaseBlock uint64) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
 	cfg, client, err := stRequire()
 	if err != nil {
 		return nil, nil, nil, err
@@ -73,6 +84,12 @@ func stLedgerV2AmendedEpochRows(ctx context.Context, epoch uint64, amendment mod
 	}
 	if authority == nil || authority.Epoch != epoch || authority.PolicyHash != cfg.PolicyHash {
 		return nil, nil, nil, fmt.Errorf("st ledger v2: the payout authority of epoch %d is absent or differs", epoch)
+	}
+	// nil for every epoch but epoch 8 of the SN25 mainnet coordinator, which
+	// refuses here while the validator release block is unset
+	credit, err := stEpoch8LateBindingPoolCreditAt(ctx, cfg, client, epoch, authority, releaseBlock)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	transition, err := server.LoadProviderPayoutEarningPolicy(ctx)
 	if err != nil {
@@ -88,8 +105,16 @@ func stLedgerV2AmendedEpochRows(ctx context.Context, epoch uint64, amendment mod
 		}
 		measurementNetworkIds = stExtenderPoolMeasurementNetworks(ctx, pool)
 	}
-	// the census is canonical: one usage per client, in client id order
-	usages, extenders, err := model.GetStEpochAmendedUsageInSlices(ctx, epoch, authority.StartTime, authority.EndTime, amendment, measurementNetworkIds, slicing)
+	// the census is canonical: one usage per client, in client id order; with
+	// the credit, the read is cut at the validator release, and before holds
+	// each client's usage up to it
+	var usages, before []*model.StProviderUsage
+	var extenders *model.StEpochExtenderPool
+	if credit != nil {
+		usages, before, extenders, err = model.GetStEpochAmendedUsageSplitInSlices(ctx, epoch, authority.StartTime, authority.EndTime, credit.Split, amendment, measurementNetworkIds, slicing)
+	} else {
+		usages, extenders, err = model.GetStEpochAmendedUsageInSlices(ctx, epoch, authority.StartTime, authority.EndTime, amendment, measurementNetworkIds, slicing)
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -136,8 +161,14 @@ func stLedgerV2AmendedEpochRows(ctx context.Context, epoch uint64, amendment mod
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	for i := range rows {
-		rows[i].HeadExcluded = excluded[rows[i].ClientID] != nil
+	if credit != nil {
+		if rows, err = stEpoch8LateBindingPoolRows(rows, before, excluded); err != nil {
+			return nil, nil, nil, err
+		}
+	} else {
+		for i := range rows {
+			rows[i].HeadExcluded = excluded[rows[i].ClientID] != nil
+		}
 	}
 	if !retain {
 		return rows, extenders, relayed, nil

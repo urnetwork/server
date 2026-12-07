@@ -105,11 +105,16 @@ func TestStLedgerV2EpochStepTimesOutThroughItsPost(t *testing.T) {
 	}
 }
 
-// A precompute step has its own task bound, past its reads' own.
+// A precompute step has its own task bound, past its reads' own and past the
+// bound of recording a recovery source epoch's rows ahead, with time to spare
+// for the reads before it, so the task's MaxTime never cuts a record.
 func TestStLedgerV2PrecomputeStepBound(t *testing.T) {
 	settings := DefaultStLedgerV2UsageStepSettings()
 	reads := controller.DefaultStLedgerV2EpochReadSettings()
 	if got := settings.maxTimeOf(controller.StLedgerV2UsageStepPrecompute); got != settings.PrecomputeMaxTime || got <= reads.PrecomputeRunTime {
 		t.Fatalf("precompute step bound %s, its reads %s", got, reads.PrecomputeRunTime)
+	}
+	if settings.PrecomputeMaxTime < controller.StLedgerV2RecoveryRecordTime+5*time.Minute {
+		t.Fatalf("precompute step bound %s, a recovery record's %s", settings.PrecomputeMaxTime, controller.StLedgerV2RecoveryRecordTime)
 	}
 }

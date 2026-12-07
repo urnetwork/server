@@ -130,6 +130,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /auth/google/callback":                     routeAccessPublic,
 	"GET /auth/microsoft/start":                     routeAccessPublic,
 	"GET /auth/microsoft/callback":                  routeAccessPublic,
+	"GET /auth/sign-in-methods":                     routeAccessPublic,
 	"POST /auth/add-auth":                           routeAccessAppAdmin,  // adds a sign-in method (takeover)
 	"POST /auth/remove-auth":                        routeAccessAppAdmin,  // removes a sign-in method (takeover)
 	"GET /auth/email-change":                        routeAccessNetwork,   // the account's waiting email change
@@ -167,6 +168,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/clients":                          routeAccessAppAdmin, // lists every client of the network
 	"GET /network/proxies":                          routeAccessNetwork,  // lists the network's proxy clients
 	"POST /network/proxy/rotate-exit":               routeAccessNetwork,  // moves a network's unique-exit proxy to a new exit
+	"POST /network/proxy/wg-config":                 routeAccessNetwork,  // makes a proxy a new WireGuard config and shows it once
 	"GET /network/peers":                            routeAccessClient,
 	"GET /network/provider-locations":               routeAccessPublic,
 	"POST /network/find-provider-locations":         routeAccessPublic,

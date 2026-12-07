@@ -921,6 +921,11 @@ func findProviders2WithSelect(
 						return true
 					})
 				}
+				// the residential lock, as in legacy mode (proxy_exit_class_model.go)
+				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, incapableClientIds, exclusionReadClientIds, requestTime)
+				if err != nil {
+					return err
+				}
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
 					return err
@@ -1703,6 +1708,10 @@ func findProviders2WithSelect(
 					hardExcludedClientIds[clientId] = true
 				}
 			}
+		}
+		// the residential lock, as in legacy mode
+		if _, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, slices.Clone(specClientIds), hardExcludedClientIds, nil, requestTime); err != nil {
+			return nil, err
 		}
 		if err := appendSpecProviders(hardExcludedClientIds); err != nil {
 			return nil, err

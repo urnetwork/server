@@ -184,12 +184,18 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 	}
 	if cfg.StreamEnabled(reengagement.StreamNeverActivated) {
 		signupDay := today.Add(-time.Duration(s.NeverActiveDay) * day)
+		// the stream's gates (owner, 2026-11-30; reengagement_never_activated.go)
+		gates := neverActivatedScanGates(ctx, cfg, now, result.DryRun)
 		for _, c := range model.ListNeverActivatedReengagementCandidates(ctx, signupDay.Add(-catchUp), signupDay.Add(day), limit) {
 			if _, connected := model.NetworkConnectDays(ctx, c.NetworkId, time.Time{}); connected {
 				continue
 			}
+			if !gates.admit(ctx, c.NetworkId) {
+				continue
+			}
 			open(reengagement.StreamNeverActivated, c, reengagement.StepN1, nil)
 		}
+		gates.log()
 	}
 	if cfg.StreamEnabled(reengagement.StreamFix) {
 		answeredAfter := now.Add(-time.Duration(s.FixWindowDays) * day)
@@ -223,6 +229,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 			}
 		}
 	}
+	reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
 
 	if !result.DryRun {
 		// a connection renews the relationship a sunset or a "switched" ended
@@ -284,7 +291,10 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		Country:       mailContext.Country,
 		NextStep:      firstStep,
 	}
-	if a := cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceForStream(stream), now); a != nil {
+	// the program-wide holdout comes first (onboarding.yml's registry): a
+	// network it holds out runs the episode as virtual sends under it, and the
+	// stream's own test assigns only the networks it does not hold out
+	if a := reengagementEpisodeAssignment(model.Onboarding(), cfg, networkId, stream, now); a != nil {
 		row.ExperimentId = a.ExperimentId
 		row.Variant = a.Variant
 	}
@@ -314,6 +324,17 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, 0, at)
 	})
 	return true
+}
+
+// reengagementEpisodeAssignment is the experiment and variant an episode of
+// `stream` opens with: the program-wide holdout's when it holds the network
+// out (model.OnboardingConfig.ProgramHoldout), else the stream's own test's,
+// else nil (no test covers the stream).
+func reengagementEpisodeAssignment(onboardingConfig *model.OnboardingConfig, cfg *model.ReengagementConfig, networkId server.Id, stream string, now time.Time) *model.ExperimentAssignment {
+	if a := onboardingConfig.ProgramHoldout(networkId, now); a != nil {
+		return a
+	}
+	return cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceForStream(stream), now)
 }
 
 // ----- the step task -----
@@ -489,11 +510,18 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 	case reengagement.StreamNeverActivated:
 		_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, time.Time{})
 		f.OnboardingReason, _ = model.NetworkOnboardingAnswer(ctx, row.NetworkId)
+		// the setup help's template, the stream's latched stop and the
+		// update button (reengagement_never_activated.go)
+		f.SetupHelpTemplate = cfg.Brevo.HasTemplateVariant(reengagement.TemplateN1Nudge, reengagement.VariantSetupHelp)
+		f.StreamStopped = neverActivatedStopLatched(now)
+		f.SetupUpdate = setupHelpAppUpdateDue(ctx, row.NetworkId, row.Platform)
 	case reengagement.StreamLapsed:
 		_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, dayStart(row.StartedAt))
 		if row.LastConnectAt != nil {
 			f.Highlights = reengagement.NewsHighlights(cfg.ParsedHighlights(), row.Platform, row.Country, *row.LastConnectAt, now)
 		}
+		// R3, the one-tap reconnect, goes once the release uploaded it
+		f.ReconnectTemplate = cfg.Brevo.HasTemplateVariant(reengagement.TemplateR3Reconnect, reengagement.VariantLapsed)
 	case reengagement.StreamFix:
 		if row.FixReasonAt != nil {
 			_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, dayStart(*row.FixReasonAt).Add(day))
@@ -507,6 +535,8 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		// the comeback offer (Google Play and Stripe, the offer arm); the App
 		// Store's is decided at the send, where Apple is asked
 		f.OfferAllowed = winbackComebackOfferAllowed(winbackOfferFacts(ctx, row, now))
+	case reengagement.StreamTrial:
+		f.Trial = loadReengagementTrialFacts(ctx, row, now)
 	}
 	f.Clicked = model.NetworkHasEventSince(ctx, row.NetworkId, model.EventReengageLandingClicked, row.StartedAt)
 	return f
@@ -552,9 +582,17 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 	if !ok || templateId <= 0 {
 		return nil, fmt.Errorf("no Brevo template for %s/%s/%s", decision.Template, decision.Variant, row.Locale)
 	}
+	// the landing page routes by the token's slug: R3's button opens the new
+	// version when the reader's app is older than the news it names
+	slug := reengagement.CtaSlug(decision.Template, decision.Variant)
+	reconnectUpdate := false
+	if decision.Template == reengagement.TemplateR3Reconnect {
+		reconnectUpdate = reengagementReconnectUpdate(ctx, row, facts.Highlights)
+		slug = reengagement.ReconnectSlug(reconnectUpdate)
+	}
 	token, err := onboarding.NewToken(&onboarding.TokenClaims{
 		NetworkId: row.NetworkId,
-		Step:      reengagement.CtaSlug(decision.Template, decision.Variant),
+		Step:      slug,
 		FlowStep:  step,
 		ExpiresAt: now.Add(30 * day).Unix(),
 	})
@@ -573,8 +611,16 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 		DailyDataGb:   float64(model.Pro().Free.Data) / float64(model.Gib),
 		LastConnectAt: row.LastConnectAt,
 		ReasonAt:      row.FixReasonAt,
-		Highlights:    facts.Highlights,
-		PqReady:       cfg.PqReady,
+		// R3 reconnect's button (reengagement.ReconnectUpdate)
+		ReconnectUpdate: reconnectUpdate,
+		Highlights:      facts.Highlights,
+		PqReady:         cfg.PqReady,
+	}
+	if decision.Template == reengagement.TemplateN1Nudge && decision.Variant == reengagement.VariantSetupHelp {
+		// the setup help's device name in the template's language, and its
+		// update button (reengagement_never_activated.go)
+		in.SetupPlatform = onboarding.DeviceName(row.Platform, locale)
+		in.SetupUpdate = facts.SetupUpdate
 	}
 	if decision.Template == reengagement.TemplateW1Winback {
 		in.ProEndedAt = reengagementProEndedAt(ctx, row.NetworkId)
@@ -589,6 +635,9 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 			expiresAt := now.Add(cfg.WinbackOfferValidity())
 			in.OfferExpiresAt = &expiresAt
 		}
+	}
+	if decision.Template == reengagement.TemplateT1Pro {
+		reengagementTrialParams(&in, facts)
 	}
 	return &ReengagementSendPlan{
 		Step:       step,
@@ -768,6 +817,11 @@ func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs)
 	case model.EventReengageEmailBounced:
 		SuppressNetworkMarketing(ctx, email.NetworkId, reengagement.ExitBounced, at)
 		applyReengagementExit(ctx, row, reengagement.ExitBounced, "", "", false, at)
+		if email.Step == reengagement.StepN1 {
+			// an N1 bounce may trip stream N's hard-bounce stop
+			// (reengagement_never_activated.go)
+			neverActivatedStreamStopped(ctx, server.NowUtc(), true)
+		}
 	case model.EventReengageEmailComplained:
 		SuppressNetworkMarketing(ctx, email.NetworkId, reengagement.ExitComplained, at)
 		applyReengagementExit(ctx, row, reengagement.ExitComplained, "", "", false, at)

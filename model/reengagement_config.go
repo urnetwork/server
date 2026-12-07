@@ -12,7 +12,7 @@ package model
 //	    reply_to: support@ur.io
 //	    company_line: ""
 //	  schedule: { dormant_days: 30, r2_after_r1_days: 7, ... }
-//	  streams: { lapsed: true, never_activated: true, fix: true, winback: true }
+//	  streams: { lapsed: true, never_activated: true, fix: true, winback: true, trial: true }
 //	  scan: { batch_limit: 2000, catch_up_days: 3 }
 //	  pq_ready: false
 //	  highlights:
@@ -80,6 +80,8 @@ type ReengagementStreamsConfig struct {
 	NeverActivated bool `yaml:"never_activated"`
 	Fix            bool `yaml:"fix"`
 	Winback        bool `yaml:"winback"`
+	// stream T: T1 early in a network's first free Pro trial
+	Trial bool `yaml:"trial"`
 }
 
 type ReengagementScanConfig struct {
@@ -199,6 +201,7 @@ const (
 	ExperimentSurfaceReengagementNeverActivated = "reengagement.never_activated"
 	ExperimentSurfaceReengagementFix            = "reengagement.fix"
 	ExperimentSurfaceReengagementWinback        = "reengagement.winback"
+	ExperimentSurfaceReengagementTrial          = "reengagement.trial"
 )
 
 // ExperimentSurfaceReengageReminder is the surface of the apps' local reminder
@@ -337,6 +340,8 @@ func (c *ReengagementConfig) StreamEnabled(stream string) bool {
 		return c.Streams.Fix
 	case reengagement.StreamWinback:
 		return c.Streams.Winback
+	case reengagement.StreamTrial:
+		return c.Streams.Trial
 	}
 	return false
 }

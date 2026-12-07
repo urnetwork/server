@@ -199,6 +199,18 @@ type StripeEventChargeObject struct {
 	// embedded on older API versions' charge.refunded payloads; newer
 	// versions omit it and the refunds are listed by charge instead
 	Refunds *StripeEventChargeRefundList `json:"refunds"`
+	// false for an authorization that was never captured; nil when the
+	// payload does not say
+	Captured *bool `json:"captured"`
+}
+
+// Whether the charge is an authorization that was never captured, such as a
+// trial's card check released at once
+// (subscription_stripe_card_authorization.go): its "refund" is the hold's
+// release, and no money ever moved, so nothing it bought is clawed back and
+// no operator needs to look at it. A charge that does not say is a payment.
+func (self *StripeEventChargeObject) neverCaptured() bool {
+	return self.Captured != nil && !*self.Captured
 }
 
 // Whether the charge still holds part of its money with this refund of
@@ -541,9 +553,11 @@ func StripeWebhook(
 
 		/**
 		 * the onboarding trial outcome: a subscription deleted within its
-		 * trial is trial.cancelled (onboarding_stripe_controller.go). Pro
-		 * follows within the hour: the reconciler ends a window no payment
-		 * paid for when Stripe cancels for non-payment (reconcileStripe)
+		 * trial is trial.cancelled (onboarding_stripe_controller.go). Its
+		 * windows no payment paid for (a trial's) end at once
+		 * (subscription_stripe_deleted.go); a paid window keeps the period it
+		 * paid for, which the hourly reconciler ends once it is over
+		 * (reconcileStripe)
 		 */
 
 		glog.Infof("type: customer.subscription.deleted")
@@ -552,7 +566,15 @@ func StripeWebhook(
 		// not bring it back (subscription_stripe_dunning.go)
 		stripeResolveDeletedSubscriptionPaymentFailures(stripeWebhook.Data.Object, clientSession)
 
-		return stripeHandleSubscriptionDeleted(stripeWebhook.Data.Object, clientSession)
+		result, err := stripeHandleSubscriptionDeleted(stripeWebhook.Data.Object, clientSession)
+		if err != nil {
+			return result, err
+		}
+		if err := stripeEndDeletedSubscriptionUnpaidWindows(stripeWebhook.Data.Object, clientSession); err != nil {
+			glog.Errorf("[stripe]customer.subscription.deleted: %s\n", err)
+			return nil, err
+		}
+		return result, nil
 
 	} else if stripeWebhook.Type == "customer.subscription.trial_will_end" && stripeWebhook.Data != nil {
 
@@ -1373,6 +1395,11 @@ func stripeHandleChargeRefunded(
 	charge *StripeEventChargeObject,
 	clientSession *session.ClientSession,
 ) (*StripeWebhookResult, error) {
+	if charge.neverCaptured() {
+		// a released authorization: nothing was paid, so nothing ends
+		glog.Infof("[sub]charge.refunded %s: an authorization released, never captured; nothing to claw back\n", charge.Id)
+		return &StripeWebhookResult{}, nil
+	}
 	refunds := []*StripeEventRefundObject{}
 	if charge.Refunds != nil && 0 < len(charge.Refunds.Data) {
 		refunds = charge.Refunds.Data
@@ -1432,6 +1459,11 @@ func stripeHandleRefundCreated(
 	charge, err := stripeFetchCharge(clientSession.Ctx, refund.Charge)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch charge %s: %v", refund.Charge, err)
+	}
+	if charge.neverCaptured() {
+		// a released authorization: nothing was paid, so nothing ends
+		glog.Infof("[sub]refund.created %s (charge %s): an authorization released, never captured; nothing to claw back\n", refund.Id, charge.Id)
+		return &StripeWebhookResult{}, nil
 	}
 	if err := stripeHandleRefund(
 		clientSession,

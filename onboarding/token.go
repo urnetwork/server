@@ -142,12 +142,14 @@ const (
 	StepN1 = "n1"
 	StepF1 = "f1"
 	StepW1 = "w1"
+	// stream T's trial email (reengagement/trial.go)
+	StepT1 = "t1"
 )
 
 // IsReengagementFlowStep reports whether step is a re-engagement position.
 func IsReengagementFlowStep(step string) bool {
 	switch step {
-	case StepR1, StepR2, StepR3, StepN1, StepF1, StepW1:
+	case StepR1, StepR2, StepR3, StepN1, StepF1, StepW1, StepT1:
 		return true
 	default:
 		return false
@@ -156,7 +158,7 @@ func IsReengagementFlowStep(step string) bool {
 
 // ReengagementFlowSteps returns the re-engagement vocabulary, in order.
 func ReengagementFlowSteps() []string {
-	return []string{StepR1, StepR2, StepR3, StepN1, StepF1, StepW1}
+	return []string{StepR1, StepR2, StepR3, StepN1, StepF1, StepW1, StepT1}
 }
 
 // IsTokenFlowStep reports whether a token may carry step: an onboarding or a

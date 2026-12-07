@@ -32,6 +32,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urnetwork/glog"
+
+	"github.com/urfoundation/sn/protocol"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -72,12 +76,21 @@ type StLedgerV2EpochReadSettings struct {
 	// epoch not readable now. The chain stays pending, so a sync turn starts no
 	// other.
 	PrecomputeIdleDelay time.Duration
+	// A precompute slice whose read takes longer than this means Main is
+	// struggling (an hour slice reads in 15 to 20 s on a healthy Main): the
+	// precompute stops after it, its totals saved, and its chain waits
+	// PrecomputeSlowDelay before it reads again. Zero never pauses. A root's
+	// build never pauses.
+	PrecomputeSlowSlice time.Duration
+	// How long a paused precompute chain waits before it reads again.
+	PrecomputeSlowDelay time.Duration
 }
 
 // Hour slices, each tried three times 15 s apart; a checkpoint at most every
 // 10 minutes of reading; slices precomputed an hour after they end, 6 hours
 // at a time, 40 minutes per attempt, for the running epoch and the two
-// before it; a chain with nothing to read looks again hourly.
+// before it; a chain with nothing to read looks again hourly; a slice over a
+// minute, three times a healthy one, pauses the precompute for 15 minutes.
 func DefaultStLedgerV2EpochReadSettings() *StLedgerV2EpochReadSettings {
 	return &StLedgerV2EpochReadSettings{
 		ReadSliceSpan:         1 * time.Hour,
@@ -89,6 +102,23 @@ func DefaultStLedgerV2EpochReadSettings() *StLedgerV2EpochReadSettings {
 		PrecomputeRunTime:     40 * time.Minute,
 		PrecomputeEndedEpochs: 2,
 		PrecomputeIdleDelay:   1 * time.Hour,
+		PrecomputeSlowSlice:   1 * time.Minute,
+		PrecomputeSlowDelay:   15 * time.Minute,
+	}
+}
+
+// errStLedgerV2PrecomputeSlow stops a precompute read after a slice that took
+// longer than PrecomputeSlowSlice.
+var errStLedgerV2PrecomputeSlow = errors.New("st ledger v2: a precompute slice read slowly")
+
+// The precompute's pace (model.StEpochUsageSlices.Pace): it stops after a
+// slice slower than the settings' PrecomputeSlowSlice.
+func stLedgerV2PrecomputePace(epoch uint64, settings *StLedgerV2EpochReadSettings) func(time.Time, time.Duration, int) error {
+	return func(sliceStart time.Time, elapsed time.Duration, rows int) error {
+		if 0 < settings.PrecomputeSlowSlice && settings.PrecomputeSlowSlice < elapsed {
+			return fmt.Errorf("%w: epoch %d's slice from %s (%d rows) took %s, over %s", errStLedgerV2PrecomputeSlow, epoch, sliceStart.UTC().Format(time.RFC3339), rows, elapsed.Round(time.Millisecond), settings.PrecomputeSlowSlice)
+		}
+		return nil
 	}
 }
 
@@ -278,6 +308,13 @@ func StLedgerV2PrecomputeSync(ctx context.Context, state *StEpochState) ([]*StLe
 	if err != nil {
 		return nil, err
 	}
+	// and the recovery source epochs whose rows are recorded ahead
+	// (st_ledger_v2_recovery.go)
+	sources, err := stLedgerV2RecoverySourceEpochs(ctx, cfg, v2, state, firstEpoch)
+	if err != nil {
+		return nil, err
+	}
+	epochs = append(sources, epochs...)
 	steps := []*StLedgerV2UsageStep{}
 	for _, epoch := range epochs {
 		steps = append(steps, &StLedgerV2UsageStep{Kind: StLedgerV2UsageStepPrecompute, Epoch: epoch, RunAt: server.NowUtc()})
@@ -353,8 +390,45 @@ func stLedgerV2PlanPrecompute(ctx context.Context, cfg *StConfig, client StClien
 	if amendment.InForce(epoch) {
 		spec.MeasurementNetworkIds = stExtenderPoolMeasurementNetworks(ctx, amendments.pool)
 	}
+	// epoch 8's cut at the validator release, as its build reads it
+	split, read, err := stLedgerV2PrecomputeSplit(ctx, cfg, client, state, epoch, authority, plan.endTime == nil, StEpoch8LateBindingValidatorReleaseBlock)
+	if err != nil || !read {
+		return nil, err
+	}
+	spec.Split = split
 	plan.spec = spec
 	return plan, nil
+}
+
+// The split an epoch's build cuts its read at (stEpoch8LateBindingPoolCreditAt:
+// the epoch 8 late-binding window's validator release, on the SN25 mainnet
+// coordinator), for its precompute: nil for every other epoch and deployment.
+// read is false when the precompute must leave the epoch to its build: the
+// release block is unset, which the build refuses before any usage is read,
+// or the running epoch's cut is its end, which is not known yet. A running
+// epoch's authority holds no end, so the release is placed against its epoch
+// clock's end block and that block's estimated time.
+func stLedgerV2PrecomputeSplit(ctx context.Context, cfg *StConfig, client StClient, state *StEpochState, epoch uint64, authority *StPayoutEpochAuthority, running bool, releaseBlock uint64) (split *time.Time, read bool, returnErr error) {
+	creditAuthority := authority
+	if running {
+		end := *authority
+		end.End = protocol.ClientKeyEffectiveBoundary{Block: state.EpochStartBlock + state.TEpochBlocks, Epoch: epoch + 1}
+		end.EndTime = stEstimateBlockTime(state.HeadBlock, state.HeadBlockTime, end.End.Block, stLedgerV2BlockSeconds(cfg))
+		creditAuthority = &end
+	}
+	credit, err := stEpoch8LateBindingPoolCreditAt(ctx, cfg, client, epoch, creditAuthority, releaseBlock)
+	switch {
+	case errors.Is(err, ErrStEpoch8LateBindingValidatorReleaseBlockUnset):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case credit == nil:
+		return nil, true, nil
+	case running && !credit.Split.Before(creditAuthority.EndTime):
+		return nil, false, nil
+	}
+	at := credit.Split
+	return &at, true, nil
 }
 
 // Reads one epoch ahead of its root's build, up to PrecomputeRunTime: the
@@ -365,7 +439,18 @@ func stLedgerV2PlanPrecompute(ctx context.Context, cfg *StConfig, client StClien
 // build reads it.
 func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient, v2 StLedgerV2Client, epoch uint64) *StPublishOutcome {
 	settings := stLedgerV2EpochReadSettings()
-	if !stLedgerV2EpochRowsPending(ctx, cfg, epoch) {
+	// a recovery's source epoch is read until its rows are recorded ahead
+	// (st_ledger_v2_recovery.go), a covered epoch until its rows are recorded
+	source := stLedgerV2IsRecoverySource(cfg, epoch)
+	if source {
+		record, err := stLedgerV2ReadRecoveryRecord(ctx, cfg, epoch)
+		if err != nil {
+			return stLedgerV2UsageRetry(fmt.Sprintf("epoch %d precompute: %s", epoch, err))
+		}
+		if record != nil {
+			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("recovery source epoch %d rows are recorded", epoch)}
+		}
+	} else if !stLedgerV2EpochRowsPending(ctx, cfg, epoch) {
 		return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d rows are recorded", epoch)}
 	}
 	state, err := client.Epoch(ctx)
@@ -379,7 +464,12 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	if !registered {
 		return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: "the pool is not registered"}
 	}
-	epochs, err := stLedgerV2PrecomputeEpochs(ctx, cfg, v2, state, firstEpoch, settings)
+	var epochs []uint64
+	if source {
+		epochs, err = stLedgerV2RecoverySourceEpochs(ctx, cfg, v2, state, firstEpoch)
+	} else {
+		epochs, err = stLedgerV2PrecomputeEpochs(ctx, cfg, v2, state, firstEpoch, settings)
+	}
 	if err != nil {
 		return stLedgerV2UsageRetry(err.Error())
 	}
@@ -400,8 +490,26 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	}
 	slicing := stLedgerV2BuildSlicing(ctx, epoch)
 	epochState := "running"
-	if plan.endTime != nil {
+	switch {
+	case source:
+		epochState = "recovery_source"
+	case plan.endTime != nil:
 		epochState = "ended"
+	}
+	// the whole epoch is read: an ended epoch waits for its root's build, and a
+	// source epoch's rows are built from it and recorded, which ends its chain
+	complete := func(through time.Time) *StPublishOutcome {
+		stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
+		if !source {
+			return idle(model.StPublishStatusConfirmed, fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339)))
+		}
+		recordCtx, cancel := context.WithTimeout(ctx, StLedgerV2RecoveryRecordTime)
+		defer cancel()
+		record, err := stLedgerV2RecordRecoveryAhead(recordCtx, cfg, epoch)
+		if err != nil {
+			return idle(model.StPublishStatusFailed, fmt.Sprintf("recovery source epoch %d rows could not be recorded: %s", epoch, stScrubEndpoints(err.Error())))
+		}
+		return &StPublishOutcome{Status: model.StPublishStatusConfirmed, Reason: fmt.Sprintf("recovery source epoch %d rows recorded in %d chunks", epoch, len(record.ProviderChunks))}
 	}
 	through, earningStart, found, err := model.StEpochUsageCheckpointThrough(ctx, plan.spec, slicing)
 	if err != nil {
@@ -411,8 +519,7 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 		through = earningStart
 	}
 	if plan.endTime != nil && !through.Before(*plan.endTime) {
-		stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
-		return idle(model.StPublishStatusConfirmed, fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339)))
+		return complete(through)
 	}
 	// what may be read now: the epoch's end, or the last slice past the lag;
 	// read once that is the end, or a batch past the checkpoint
@@ -422,8 +529,20 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	if due {
 		runCtx, cancel := context.WithTimeout(ctx, settings.PrecomputeRunTime)
 		var done bool
+		// the precompute yields to a struggling Main; a root's build never does
+		slicing.Pace = stLedgerV2PrecomputePace(epoch, settings)
 		through, done, err = model.AdvanceStEpochUsageCheckpoint(runCtx, plan.spec, plan.endTime, plan.until, slicing)
 		cancel()
+		if errors.Is(err, errStLedgerV2PrecomputeSlow) {
+			// what it read is saved; the chain reads again once Main has had time
+			next := server.NowUtc().Add(settings.PrecomputeSlowDelay)
+			stLedgerV2PrecomputePauses.WithLabelValues(epochState).Inc()
+			glog.Warningf("[st]v2 usage_precompute step epoch %d paused: %s; it reads again from %s\n", epoch, err, next.Format(time.RFC3339))
+			if saved, _, found, err := model.StEpochUsageCheckpointThrough(ctx, plan.spec, slicing); err == nil && found {
+				stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(saved)), now)
+			}
+			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d precompute paused: %s; it reads again from %s", epoch, err, next.Format(time.RFC3339)), Retry: true, RetryAt: next}
+		}
 		if err != nil && !(errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil) {
 			return stLedgerV2UsageRetry(fmt.Sprintf("epoch %d precompute: %s", epoch, err))
 		}
@@ -434,9 +553,12 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 			}
 			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d precompute ran its %s; it goes on", epoch, settings.PrecomputeRunTime), Retry: true, RetryAt: server.NowUtc()}
 		}
+		if done && source {
+			// the rows are built on the next attempt, with its whole bound
+			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("recovery source epoch %d usage checkpoint holds the whole epoch through %s; its rows are built next", epoch, through.UTC().Format(time.RFC3339)), Retry: true, RetryAt: server.NowUtc()}
+		}
 		if done {
-			stLedgerV2UsageCheckpointMetrics(epochState, 0, now)
-			return idle(model.StPublishStatusConfirmed, fmt.Sprintf("epoch %d usage checkpoint holds the whole epoch through %s", epoch, through.UTC().Format(time.RFC3339)))
+			return complete(through)
 		}
 	}
 	stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(through)), now)
@@ -467,4 +589,32 @@ func stLedgerV2PrecomputeTarget(earningStart time.Time, plan *stLedgerV2Precompu
 		return *plan.endTime
 	}
 	return target
+}
+
+// How long a usage checkpoint is kept (owner decision 2026-11-30). A
+// checkpoint is read only until its epoch's rows are recorded: the running
+// epoch and at most the two before it, about three weeks after it was
+// written. One gone sooner costs a read from the start, never a different
+// total.
+const stLedgerV2UsageCheckpointTtl = 30 * 24 * time.Hour
+
+// How long a usage checkpoint's noncurrent version is kept once an expiry
+// leaves it behind.
+const stLedgerV2UsageCheckpointNoncurrentTtl = 24 * time.Hour
+
+// The usage checkpoints' retention in the ledger object store, which
+// ApplyBlobRetention applies with the store's other code-owned rules (a merge
+// by rule id, so every other rule of the bucket stays). The bucket is
+// versioned, so the versions an expiry leaves behind go a day later, and the
+// bytes are reclaimed. Only a process with settlement v2 configured writes
+// checkpoints, so only it sets the rule.
+func stLedgerV2UsageCheckpointLifecycleRules(store server.BlobStore) []server.BlobLifecycleRule {
+	if store == nil || !stConfig().LedgerV2Enabled() {
+		return nil
+	}
+	return []server.BlobLifecycleRule{{
+		KeyPrefix:     path.Join(store.Prefix(), "st", "v2", "usage-checkpoint") + "/",
+		TTL:           stLedgerV2UsageCheckpointTtl,
+		NoncurrentTTL: stLedgerV2UsageCheckpointNoncurrentTtl,
+	}}
 }

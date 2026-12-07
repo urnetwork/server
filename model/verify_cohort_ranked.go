@@ -73,7 +73,7 @@ type VerifyCohortRankedProvider struct {
 // SelectVerifyCohortRanked picks tier B's representatives, in rank order: for
 // each unclaimed network ranked 1 to 400 now and in at least 3 of the last 4
 // folds (recentTop, newest first, the current fold first), one eligible
-// provider not on dead-hop probation whose prefix no higher-ranked network's
+// provider not on the dead-hop bench whose prefix no higher-ranked network's
 // representative holds; a provider already counted first, then one with a
 // prefix pin, then the lowest client id. A network with no such provider has
 // no representative this fold.
@@ -154,7 +154,7 @@ func SelectVerifyCohortRanked(
 }
 
 // GetVerifyCohortRankedLookups reads, for tier B's candidates, which are
-// already counted in the rolling census and which are on dead-hop probation.
+// already counted in the rolling census and which are on the dead-hop bench.
 func GetVerifyCohortRankedLookups(ctx context.Context, settings *VerifySettings, clientIds []server.Id) (counted map[server.Id]bool, probation map[server.Id]bool) {
 	counted, probation = map[server.Id]bool{}, map[server.Id]bool{}
 	if settings.CohortSize <= 0 || settings.CohortDeploymentKey == "" || len(clientIds) == 0 {

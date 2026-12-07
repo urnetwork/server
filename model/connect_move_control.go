@@ -13,6 +13,10 @@
 //   - `placement`: whether platform-hosted clients dial the edge the load
 //     model chooses (server edgeplacement, MOVE.md §13); true or false. Read
 //     by the processes that place, not by the mover.
+//   - `localPlacement`: whether a platform-hosted process on an edge host
+//     places its clients on that host first (server edgeplacement local.go,
+//     MOVE.md §13.1); true or false. Read by the processes that place, not by
+//     the mover.
 //   - `transportDelay`: whether the connect handlers accept the per-message
 //     delay header on new connections (connect DELAY.md §11); true or false.
 //     Read by the connect handlers, not by the mover.
@@ -31,6 +35,10 @@
 //     off turns the handover off in the apps from their next listing, and on
 //     leaves each app's own setting; true or false, 1 or 0, on or off. Read by
 //     the api processes. Hosted devices discover in process and never see it.
+//   - `keyExchangeMinVersion`: the first app release whose connections are
+//     refused when their tls has no post-quantum key exchange (connect
+//     transport_key_exchange.go), such as 2026.12.15. Read by the connect
+//     handlers, not by the mover.
 //
 // Retired fields, ignored while they are still in the hash, until ops removes
 // them: `stuckProviderSignal` and `stuckProviderRecycle`, which chose the api
@@ -47,6 +55,8 @@
 //     more clients.
 //   - `drainMoves` can turn drain moves off, never on past `EnableDrainMoves`.
 //   - `placement` can turn placement off, never on past `EnablePlacement`.
+//   - `localPlacement` can turn the preference for the process's own host off,
+//     never on past `EnableLocalPlacement`.
 //   - `transportDelay` can turn the delay header off, never on past
 //     `EnableTransportDelay`.
 //   - `localTransport` chooses the blocks, never past `EnableLocalTransport`.
@@ -57,19 +67,22 @@
 //     control sets none. The two switches never read each other's field.
 //   - `windowStrictHandover` can turn the apps' handover off, never on past an
 //     app's own setting.
+//   - `keyExchangeMinVersion` refuses connections that are accepted while it is
+//     absent, and accepts none that are not.
 //
 // A field that does not parse narrows as far as it can: mode off,
 // maxPerMinute 0, an infinite tolerance (no balance sources), drain moves off,
-// placement off, transport delay off. A `localTransport` or `localForward`
-// list names only the blocks it lists, so a value that is neither off nor all
-// and names no real block turns its switch off everywhere. A
-// `windowStrictHandover` that does not parse overrides nothing, as an absent
+// placement off, local placement off, transport delay off. A `localTransport`
+// or `localForward` list names only the blocks it lists, so a value that is
+// neither off nor all and names no real block turns its switch off everywhere.
+// A `windowStrictHandover` that does not parse overrides nothing, as an absent
 // one does: the field is an off switch whose default is each app's own
-// setting.
+// setting. A `keyExchangeMinVersion` that is no release refuses nothing, as an
+// absent one: a misspelled one must not lock clients out.
 // An absent key or field leaves the code default. A reader that cannot read
 // the control acts as if the mode were off (the mover does); the connect
-// handlers keep the transport delay of their last read, and the exchanges
-// the local transport and local forward of theirs.
+// handlers keep the transport delay and the key exchange minimum of their last
+// read, and the exchanges the local transport and local forward of theirs.
 package model
 
 import (
@@ -92,11 +105,14 @@ const (
 	ConnectMoveControlFieldEvacuateHosts  = "evacuateHosts"
 	ConnectMoveControlFieldDrainMoves     = "drainMoves"
 	ConnectMoveControlFieldPlacement      = "placement"
+	ConnectMoveControlFieldLocalPlacement = "localPlacement"
 	ConnectMoveControlFieldTransportDelay = "transportDelay"
 	ConnectMoveControlFieldLocalTransport = "localTransport"
 	ConnectMoveControlFieldLocalForward   = "localForward"
 
 	ConnectMoveControlFieldWindowStrictHandover = "windowStrictHandover"
+
+	ConnectMoveControlFieldKeyExchangeMinVersion = "keyExchangeMinVersion"
 )
 
 // The values of a block list field (`localTransport`, `localForward`) that
@@ -162,6 +178,10 @@ type ConnectMoveControlCeiling struct {
 	// The placing process's switch for edge placement. The mover leaves it
 	// false and ignores the control's placement.
 	EnablePlacement bool
+	// The placing process's switch for the preference for its own edge host.
+	// Every other reader leaves it false and ignores the control's
+	// localPlacement.
+	EnableLocalPlacement bool
 	// The connect handler's switch for the delay header,
 	// `EnableTransportDelay`. The mover and the placement leave it false and
 	// ignore the control's transportDelay.
@@ -198,6 +218,9 @@ type ConnectMoveControl struct {
 	DrainMoves bool
 	// Platform-hosted clients dial the edge the load model chooses.
 	Placement bool
+	// Platform-hosted processes on an edge host place their clients on that
+	// host first.
+	LocalPlacement bool
 	// Connect handlers accept the delay header on new connections that offer
 	// it.
 	TransportDelay bool
@@ -214,6 +237,9 @@ type ConnectMoveControl struct {
 	// The platform's override of the apps' strict window handover: false turns
 	// it off, true leaves each app's own setting. Nil overrides nothing.
 	WindowStrictHandover *bool
+	// The first app release refused without a post-quantum key exchange. Empty
+	// refuses none.
+	KeyExchangeMinVersion string
 }
 
 // Whether the exchanges of block deliver transports in process.
@@ -236,6 +262,7 @@ func NarrowConnectMoveControl(fields map[string]string, ceiling ConnectMoveContr
 		EvacuateHosts:  map[string]bool{},
 		DrainMoves:     ceiling.EnableDrainMoves,
 		Placement:      ceiling.EnablePlacement,
+		LocalPlacement: ceiling.EnableLocalPlacement,
 		TransportDelay: ceiling.EnableTransportDelay,
 	}
 
@@ -281,6 +308,11 @@ func NarrowConnectMoveControl(fields map[string]string, ceiling ConnectMoveContr
 		control.Placement = ceiling.EnablePlacement && parsed && placement
 	}
 
+	if value, ok := fields[ConnectMoveControlFieldLocalPlacement]; ok {
+		localPlacement, parsed := parseConnectMoveControlBool(value)
+		control.LocalPlacement = ceiling.EnableLocalPlacement && parsed && localPlacement
+	}
+
 	if value, ok := fields[ConnectMoveControlFieldTransportDelay]; ok {
 		transportDelay, parsed := parseConnectMoveControlBool(value)
 		control.TransportDelay = ceiling.EnableTransportDelay && parsed && transportDelay
@@ -306,6 +338,13 @@ func NarrowConnectMoveControl(fields map[string]string, ceiling ConnectMoveContr
 		// a value that does not parse overrides nothing
 		if windowStrictHandover, parsed := parseConnectMoveControlBool(value); parsed {
 			control.WindowStrictHandover = &windowStrictHandover
+		}
+	}
+
+	if value, ok := fields[ConnectMoveControlFieldKeyExchangeMinVersion]; ok {
+		// a value that is no release refuses nothing
+		if value = strings.TrimSpace(value); server.IsAppVersion(value) {
+			control.KeyExchangeMinVersion = value
 		}
 	}
 

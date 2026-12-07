@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -35,6 +36,14 @@ const (
 	EventFeedbackSubmitted       = "feedback.submitted"
 	EventSignupOptoutChanged     = "signup.optout_changed"
 )
+
+// The onboarding's in-app welcome offer decision, recorded in every arm
+// where the flow decides whether to show the offer
+// (sdk client_events_exposure.go): the surface it is for, and whether this
+// client shows it (false for the in-app offer holdout). The in-app offer
+// experiments read their triggered exposure from it ("<experiment>@exposed"
+// in the results rollup). Stored once per network and surface.
+const EventOfferScreenEligible = "offer.screen.eligible"
 
 // The apps' in-app re-engagement events (mmm/reengagement/PLAN.md "IN THE
 // APP"; the sdk's ReengageInApp sends them). The controller stamps each with
@@ -117,6 +126,12 @@ const (
 	// branch, the only one either arm differs in, carrying the experiment and
 	// the arm. The rollup counts a network exposed from its first.
 	EventOfferEmailExposed = "offer.email.exposed"
+	// EventOfferNeverConnectedExposed is a network's exposure to the
+	// never-connected offer test (surface offer.never_connected): its day 7
+	// decision on path B, having never connected, carrying the experiment
+	// and the arm, whatever was sent (the setup help, the offer or nothing).
+	// Recorded once per network; the rollup counts a network exposed from it.
+	EventOfferNeverConnectedExposed = "offer.never_connected.exposed"
 )
 
 // The re-engagement program's events (mmm/reengagement/PLAN.md
@@ -139,10 +154,10 @@ const (
 )
 
 // ReengagementFlowStepValues are the re-engagement positions events may carry.
-var ReengagementFlowStepValues = []string{"r1", "r2", "r3", "n1", "f1", "w1"}
+var ReengagementFlowStepValues = []string{"r1", "r2", "r3", "n1", "f1", "w1", "t1"}
 
 // ReengagementStreamValues are the streams.
-var ReengagementStreamValues = []string{"lapsed", "never_activated", "fix", "winback"}
+var ReengagementStreamValues = []string{"lapsed", "never_activated", "fix", "winback", "trial"}
 
 // ReengagementCountrySourceValues are where an episode's country came from
 // (reengagement.CountrySources): the evidence kept with each episode.
@@ -187,6 +202,8 @@ type EventPropSpec struct {
 	Max     float64
 	// Required props must be present
 	Required bool
+	// a token must also match Pattern, when set
+	Pattern *regexp.Regexp
 }
 
 type EventSpec struct {
@@ -195,6 +212,9 @@ type EventSpec struct {
 	// ServerOnly events are written by the server and refused from clients
 	ServerOnly bool
 	Owner      string
+	// Check, when set, refuses a combination of props that are each valid
+	// (it reads the normalized props)
+	Check func(props map[string]any) error
 }
 
 const (
@@ -255,8 +275,11 @@ func stepProps() map[string]*EventPropSpec {
 	}
 }
 
-func purchaseProps() map[string]*EventPropSpec {
-	return map[string]*EventPropSpec{
+// A purchase event's props. Every one carries its attempt's purchase_id, and
+// a terminal one that can name the store's record carries store_ref
+// (onboarding_event_paywall_schema.go).
+func purchaseProps(terminal bool) map[string]*EventPropSpec {
+	props := map[string]*EventPropSpec{
 		"store":       propEnum(true, EventStores...),
 		"product":     propToken(false),
 		"plan":        propEnum(false, EventPlans...),
@@ -264,7 +287,12 @@ func purchaseProps() map[string]*EventPropSpec {
 		"price":       propNumber(false, 0, 100000),
 		"currency":    &EventPropSpec{Kind: EventPropToken, MaxLen: 3},
 		"error_class": propToken(false),
+		"purchase_id": propPurchaseId(),
 	}
+	if terminal {
+		props["store_ref"] = propStoreRef()
+	}
+	return props
 }
 
 func reengageEmailProps() map[string]*EventPropSpec {
@@ -300,6 +328,15 @@ var eventSpecs = func() map[string]*EventSpec {
 			"currency":     &EventPropSpec{Kind: EventPropToken, MaxLen: 3},
 			"expires_in_s": propInt(false, 0, 366*24*60*60),
 		}},
+		{Name: EventOfferScreenEligible, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			// the onboarding surface the decision is for
+			"surface": propEnum(true, OnboardingOfferSurfaceIntroStep, OnboardingOfferSurfaceFinalScreen),
+			// whether this client shows the offer there
+			"shows": propBool(true),
+			// the plan response's assignment the client decided with
+			"experiment": propToken(false),
+			"variant":    propToken(false),
+		}},
 		{Name: EventOfferCardTapped, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			"plan": propEnum(true, EventPlans...),
 		}},
@@ -311,10 +348,10 @@ var eventSpecs = func() map[string]*EventSpec {
 			"control":    propEnumWithAliases(true, EventDeclineControlAliases, EventDeclineControl...),
 			"elapsed_ms": propInt(false, 0, maxElapsedMs),
 		}},
-		{Name: EventPurchaseStarted, Props: purchaseProps(), Owner: EventOwnerClient},
-		{Name: EventPurchaseCompleted, Props: purchaseProps(), Owner: EventOwnerClient},
-		{Name: EventPurchaseCancelled, Props: purchaseProps(), Owner: EventOwnerClient},
-		{Name: EventPurchaseFailed, Props: purchaseProps(), Owner: EventOwnerClient},
+		{Name: EventPurchaseStarted, Props: purchaseProps(false), Owner: EventOwnerClient},
+		{Name: EventPurchaseCompleted, Props: purchaseProps(true), Owner: EventOwnerClient, Check: checkPurchaseProps},
+		{Name: EventPurchaseCancelled, Props: purchaseProps(false), Owner: EventOwnerClient},
+		{Name: EventPurchaseFailed, Props: purchaseProps(true), Owner: EventOwnerClient, Check: checkPurchaseProps},
 		{Name: EventConnectFirst, Props: map[string]*EventPropSpec{}, Owner: EventOwnerClient},
 		{Name: EventWidgetAdded, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			"kind": propToken(true),
@@ -329,6 +366,8 @@ var eventSpecs = func() map[string]*EventSpec {
 		{Name: EventSignupOptoutChanged, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			"product_updates": propBool(true),
 		}},
+		// the paywall impression (onboarding_event_paywall_schema.go)
+		{Name: EventPaywallShown, Owner: EventOwnerClient, Props: paywallShownProps(), Check: checkPaywallShownProps},
 		{Name: EventReengageReminderScheduled, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			// the experiment and arm the device applied; absent before any plan response
 			"experiment": propToken(false),
@@ -429,6 +468,11 @@ var eventSpecs = func() map[string]*EventSpec {
 			"experiment": propToken(true),
 			"variant":    propToken(true),
 			"flow_step":  propEnum(true, "e3", "e4", "e5"),
+		}},
+		{Name: EventOfferNeverConnectedExposed, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
+			"experiment": propToken(true),
+			"variant":    propToken(true),
+			"flow_step":  propEnum(true, "e4"),
 		}},
 		{Name: EventReengageEpisodeStarted, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
 			"stream":     propEnum(true, ReengagementStreamValues...),
@@ -580,6 +624,11 @@ func validateEventProps(spec *EventSpec, props map[string]any) (map[string]any, 
 			}
 		}
 	}
+	if spec.Check != nil {
+		if err := spec.Check(out); err != nil {
+			return nil, eventInvalid("event %q: %s", spec.Name, err.Error())
+		}
+	}
 	return out, nil
 }
 
@@ -597,6 +646,9 @@ func (self *EventPropSpec) normalize(value any) (any, error) {
 		}
 		if !IsEventToken(s, maxLen) {
 			return nil, fmt.Errorf("must be a token of at most %d characters", maxLen)
+		}
+		if self.Pattern != nil && !self.Pattern.MatchString(s) {
+			return nil, fmt.Errorf("must match %s", self.Pattern.String())
 		}
 		return s, nil
 	case EventPropEnum:

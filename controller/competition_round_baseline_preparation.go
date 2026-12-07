@@ -306,12 +306,12 @@ func ConfigureCompetitionRoundBaselinePreparation(settings *Settings, path, expe
 // The ordinary Claim starts the submission clock. A cold round instead owns
 // one separate producer first; publication and the real first Claim are atomic.
 func (self *Worker) claimWithPreparedRoundBaseline(ctx context.Context, host HostSelfCheck) (*queuedJob, error) {
-	return self.claimWithPreparedRoundBaselineOwned(ctx, host, nil)
+	return self.claimWithPreparedRoundBaselineOwned(ctx, host, nil, nil)
 }
 
 // A configured profile alone never resets idle liveness. Only a real reserved
 // producer transfers and joins the idle owner before its own heartbeat begins.
-func (self *Worker) claimWithPreparedRoundBaselineOwned(ctx context.Context, host HostSelfCheck, beforeProducer func() (HostSelfCheck, error)) (*queuedJob, error) {
+func (self *Worker) claimWithPreparedRoundBaselineOwned(ctx context.Context, host HostSelfCheck, idle *competitionIdleHostHeartbeat, beforeProducer func() (HostSelfCheck, error)) (*queuedJob, error) {
 	if competitionDistributedEnabled(self.settings) {
 		// Qualification proves this runtime class, not that an earlier remote
 		// run has joined. Read physical custody before every fresh FIFO claim;
@@ -320,6 +320,10 @@ func (self *Worker) claimWithPreparedRoundBaselineOwned(ctx context.Context, hos
 		if !ok {
 			return nil, errors.New("distributed evaluator cannot observe physical slot custody")
 		}
+		var acknowledged uint64
+		if idle != nil {
+			acknowledged = idle.freshClaimWindow().acknowledgement
+		}
 		available, err := availability.Available(ctx)
 		if err != nil {
 			return nil, err
@@ -327,7 +331,28 @@ func (self *Worker) claimWithPreparedRoundBaselineOwned(ctx context.Context, hos
 		selected := *self.settings
 		selected.executorReconcileOnly = !available
 		selected.executorFreshOnly = competitionExistingControlEnabled(self.settings)
-		return self.store.Claim(ctx, &selected, self.workerId, self.workerImageDigest)
+		// The first running heartbeat cannot dispatch at or past the host
+		// expiry. Availability cannot replace a registered authenticated check.
+		expiry, idleJoined := self.confirmedHostLeaseExpiresAt, true
+		if idle != nil {
+			window := idle.freshClaimWindow()
+			expiry, idleJoined = window.expiry, window.joined && window.acknowledgement == acknowledged
+		}
+		selected.executorFreshClaimBefore = expiry.Add(-time.Duration(self.settings.WorkerHeartbeatSeconds) * time.Second)
+		if !idleJoined || !self.heartbeatNow().Before(selected.executorFreshClaimBefore) {
+			selected.executorReconcileOnly = true
+		}
+		if selected.executorReconcileOnly || idle == nil {
+			return self.store.Claim(ctx, &selected, self.workerId, self.workerImageDigest)
+		}
+		// An overlapping newer ACK can wake another poll, but cannot lend its
+		// extended window to the older physical response; do not probe in a tx.
+		handoff := &competitionIdleFreshClaim{idle: idle, acknowledgement: acknowledged}
+		resume := false
+		defer func() { handoff.finish(resume) }()
+		job, err := self.store.Claim(context.WithValue(ctx, competitionIdleFreshClaimKey{}, handoff), &selected, self.workerId, self.workerImageDigest)
+		resume = job == nil && (err == nil || errors.Is(err, ErrAutomationHeld))
+		return job, err
 	}
 	if self.settings.roundBaselinePreparation == nil {
 		if self.settings.distributedPreparationOnly || self.settings.intakeFirstActivation != nil {

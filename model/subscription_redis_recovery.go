@@ -193,21 +193,28 @@ func recoverRedisReservationInTx(ctx context.Context, tx server.PgTx, balanceId 
 	return recoverRedisReservationWithFenceInTx(ctx, tx, balanceId, candidate)
 }
 
-// Caller already holds this contract's v2 advisory fence in the supplied
-// transaction, and retains it through Redis release or marker acknowledgement.
-func recoverRedisReservationWithFenceInTx(ctx context.Context, tx server.PgTx, balanceId server.Id, candidate redisReservationRecoveryCandidate) (bool, error) {
-	var contract, escrow, matching, terminal, debitPending bool
-	server.Raise(tx.QueryRow(ctx, `SELECT
+// recoverRedisReservationWithFenceInTx's read of the contract's state, every
+// contract table bound to the contract's day (contract_id_day_bound.go). The
+// escrow of the join is bound by its own column: the join's equality carries
+// the contract id to it, but not the bound.
+var redisReservationRecoveryStateSql = boundContractIdEqualities(boundContractIdEqualities(boundContractIdEqualities(`SELECT
 		EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1),
 		EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$1),
 		EXISTS(SELECT 1 FROM transfer_contract c JOIN transfer_escrow e USING(contract_id)
-			JOIN transfer_balance b USING(balance_id) WHERE c.contract_id=$1 AND e.balance_id=$2
+			JOIN transfer_balance b USING(balance_id) WHERE c.contract_id=$1 AND `+contractIdDaysBoundSql("e.contract_id")+` AND e.balance_id=$2
 			AND e.redis_reserved AND c.payer_network_id=b.network_id
 			AND (e.balance_byte_count=$3 OR (c.outcome IS NOT NULL AND EXISTS(
 				SELECT 1 FROM transfer_debit_journal j WHERE j.contract_id=$1 AND j.balance_id=$2
 				AND j.applied AND j.debit_byte_count=$3 AND j.debit_byte_count<=e.balance_byte_count)))),
 		EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1 AND outcome IS NOT NULL),
 		EXISTS(SELECT 1 FROM transfer_debit_journal WHERE contract_id=$1 AND balance_id=$2 AND NOT applied)`,
+	"contract_id=$1", 4), "c.contract_id=$1", 1), "j.contract_id=$1", 1)
+
+// Caller already holds this contract's v2 advisory fence in the supplied
+// transaction, and retains it through Redis release or marker acknowledgement.
+func recoverRedisReservationWithFenceInTx(ctx context.Context, tx server.PgTx, balanceId server.Id, candidate redisReservationRecoveryCandidate) (bool, error) {
+	var contract, escrow, matching, terminal, debitPending bool
+	server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisReservationRecoveryStateSql, candidate.contractId),
 		candidate.contractId, balanceId, candidate.amount).Scan(&contract, &escrow, &matching, &terminal, &debitPending))
 	if debitPending {
 		// The same SQL snapshot must cover outcome and consumption. Terminal

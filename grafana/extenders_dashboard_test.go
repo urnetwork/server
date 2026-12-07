@@ -391,9 +391,13 @@ func TestExtendersDashboardRanksRefusingTargetsByEvidence(t *testing.T) {
 	const evidencePings = `urnetwork_stats_extender_ping_evidence_pings_total{env="$env"}`
 	const rejections = `urnetwork_stats_extender_ping_rejections_total{env="$env"}`
 
+	// the ranking names targets, so it leaves out those over the exporter's cap
+	const namedEvidenceRejections = `urnetwork_stats_extender_ping_evidence_rejections_total{env="$env",extender_id!="other"}`
+	const namedEvidencePings = `urnetwork_stats_extender_ping_evidence_pings_total{env="$env",extender_id!="other"}`
+
 	ranking := panelTitled("targets refusing the most")
-	wantRanking := "topk(20, sum by (extender_id) (increase(" + evidenceRejections + "[$__range])) / " +
-		"(sum by (extender_id) (increase(" + evidencePings + "[$__range])) >= 10))"
+	wantRanking := "topk(20, sum by (extender_id) (increase(" + namedEvidenceRejections + "[$__range])) / " +
+		"(sum by (extender_id) (increase(" + namedEvidencePings + "[$__range])) >= 10))"
 	if len(ranking.Targets) != 1 || ranking.Targets[0].Expr != wantRanking {
 		t.Errorf("targets refusing the most does not rank the evidence refusals over the pings of their hours: %+v", ranking.Targets)
 	}

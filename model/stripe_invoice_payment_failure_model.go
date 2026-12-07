@@ -20,6 +20,10 @@ const (
 	StripeInvoicePaymentFailureResolveVoided            = "voided"
 	StripeInvoicePaymentFailureResolveUncollectible     = "uncollectible"
 	StripeInvoicePaymentFailureResolveSubscriptionEnded = "subscription_ended"
+	// a free trial's first charge declined for good: its subscription was
+	// canceled instead of retried
+	// (controller/subscription_stripe_trial_first_charge.go)
+	StripeInvoicePaymentFailureResolvePermanentDecline = "permanent_decline"
 )
 
 // One failed renewal invoice.
@@ -350,4 +354,36 @@ func GetAccountEmailInTx(ctx context.Context, tx server.PgTx, networkId server.I
 		}
 	})
 	return email
+}
+
+// NetworkHasPaidStripeRenewal reports whether a Stripe window of the network
+// took money: a failing payment of a network that never paid on Stripe is its
+// free trial's first charge, not a renewal (the past-due notice's
+// first_charge).
+func NetworkHasPaidStripeRenewal(ctx context.Context, networkId server.Id) (paid bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM subscription_renewal
+					WHERE
+						network_id = $1 AND
+						subscription_type = $2 AND
+						market = $3 AND
+						0 < net_revenue_nano_cents
+				)
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			SubscriptionMarketStripe,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&paid))
+			}
+		})
+	})
+	return
 }

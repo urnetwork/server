@@ -34,7 +34,7 @@ func TestNetEscrowSettlementCacheCustomGenericPointPlan(t *testing.T) {
 			contractId := server.NewId()
 			server.RaisePgResult(conn.Exec(ctx, `INSERT INTO settlement_cache_plan_escrow(contract_id,balance_id,balance_byte_count,settled)
 			 VALUES($1,$2,17,false),($1,$3,0,false),($1,$4,23,true)`, contractId, server.NewId(), server.NewId(), server.NewId()))
-			query := strings.ReplaceAll(settlementReservationRowsSQL, "transfer_escrow", "settlement_cache_plan_escrow")
+			query := strings.ReplaceAll(renderContractIdDays(settlementReservationRowsSQL, contractId), "transfer_escrow", "settlement_cache_plan_escrow")
 			server.RaisePgResult(conn.Exec(ctx, `PREPARE settlement_cache_rows(uuid) AS `+query))
 			defer conn.Exec(context.Background(), `DEALLOCATE settlement_cache_rows`)
 			defer conn.Exec(context.Background(), `RESET plan_cache_mode`)

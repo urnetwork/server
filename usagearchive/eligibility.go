@@ -185,6 +185,11 @@ func ExportCandidate(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, floor t
 	if blocker := ReaperProgressBlocker(live, total); blocker != "" {
 		return false, blocker, nil
 	}
+	// the count reads the whole leaf (90 s for the week of 2026-10-05 on
+	// Main), and only a stored copy needs it
+	if len(manifests) == 0 {
+		return true, fmt.Sprintf("no stored copy, latest close %s", maxClose), nil
+	}
 	var rows int64
 	if err := conn.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s`, quoted)).Scan(&rows); err != nil {
 		return false, "", err

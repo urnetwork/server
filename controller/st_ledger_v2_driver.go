@@ -749,7 +749,7 @@ func stLedgerV2Input(ctx context.Context, cfg *StConfig, client StLedgerV2Client
 		return nil, fmt.Errorf("st ledger v2: a root for epoch %d cannot cover epochs %d to %d", epoch, covered+1, epoch)
 	}
 	records := model.GetStLedgerV2EpochRows(ctx, cfg.DeploymentKey(), cfg.NoId, covered+1, epoch)
-	input := &StLedgerV2BuildInput{NoId: cfg.NoId, Epoch: epoch, Previous: previous}
+	input := &StLedgerV2BuildInput{NoId: cfg.NoId, Epoch: epoch, Previous: previous, FirstEpoch: firstEpoch}
 	var before uint256.Int
 	if firstEpoch <= covered {
 		var err error
@@ -806,11 +806,17 @@ func stLedgerV2Commitment(ctx context.Context, input *StLedgerV2BuildInput, buil
 	return tree, &StLedgerV2Commitment{Root: root, Total: total, LeafCount: tree.LeafCount(), LedgerHash: sha256.Sum256(build.Header)}, nil
 }
 
-// stLedgerV2Publish writes the chunks, records the newly built epochs' rows,
-// then writes the header, so nothing published names a missing object.
+// stLedgerV2Publish writes the chunks, records the newly built epochs' rows
+// and recovery source rows, then writes the header, so nothing published
+// names a missing object.
 func stLedgerV2Publish(ctx context.Context, cfg *StConfig, input *StLedgerV2BuildInput, build *StLedgerV2Build) error {
 	for _, chunk := range build.Chunks {
 		if _, err := PutStLedgerV2Object(ctx, chunk); err != nil {
+			return err
+		}
+	}
+	for _, source := range build.Recoveries {
+		if err := stLedgerV2WriteRecoveryRecord(ctx, cfg, source.Epoch, source.ProviderChunks); err != nil {
 			return err
 		}
 	}
@@ -1022,6 +1028,8 @@ func stLedgerV2RunRecord(ctx context.Context, cfg *StConfig, client StLedgerV2Cl
 			return stLedgerV2Retry(fmt.Errorf("st ledger v2: epoch %d of root %d has no recorded provider rows", covered.Epoch, *root.RootIndex)), nil
 		}
 	}
+	// and its recovery source rows, recorded when it was published
+	input.RecordedRowsOnly = true
 	builder := stLedgerBuilder()
 	if builder == nil {
 		return stLedgerV2Retry(errors.New("st ledger v2: no ledger builder is installed")), nil

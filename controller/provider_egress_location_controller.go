@@ -235,14 +235,45 @@ func SubmitProviderEgressLocation(
 	})
 
 	// the keyed egress a unique-exit allocation compares
-	// (model/proxy_unique_exit_model.go): the address is hashed and dropped
-	// here, as the location's is above. ResolveProviderEgressExit already parsed
-	// it, so this parse cannot fail.
+	// (model/proxy_unique_exit_model.go), and the class the residential lock
+	// reads (model/proxy_exit_class_model.go): the address is classified,
+	// hashed and dropped here, as the location's is above.
+	// ResolveProviderEgressExit already parsed it, so this parse cannot fail.
 	if addr, err := netip.ParseAddr(strings.TrimSpace(args.ExitIp)); err == nil {
-		model.SetProviderEgressKey(ctx, args.ClientId, addr, args.ObservedAt)
+		egressClass, classDatabaseBuildEpoch := classifyProviderEgress(addr.Unmap())
+		model.SetProviderEgressKeyAndClass(ctx, args.ClientId, addr, egressClass, classDatabaseBuildEpoch, args.ObservedAt)
 	}
 
 	return &SubmitProviderEgressLocationResult{LocationId: exit.Location.LocationId}, nil
+}
+
+// classifyProviderEgress is the ARIN class of a probed exit address, read
+// from the latest database this process opened: the database that classifies
+// every connection address (network_client_location_controller.go), so a
+// provider's egress and its connection are judged by one set of facts. A
+// lookup that fails, or panics on an unopenable database, leaves the address
+// unclassified, which the residential lock never admits. Injectable for
+// tests.
+var classifyProviderEgress = func(addr netip.Addr) (egressClass string, databaseBuildEpoch int64) {
+	server.HandleError(func() {
+		info, err := server.GetArinInfo(addr)
+		if err != nil {
+			return
+		}
+		egressClass = model.ProviderEgressClassForArinInfo(info)
+		if egressClass != model.ProviderEgressClassUnclassified {
+			databaseBuildEpoch = info.DatabaseBuildEpoch
+		}
+	})
+	return
+}
+
+func Testing_SetProviderEgressClassifier(classify func(addr netip.Addr) (egressClass string, databaseBuildEpoch int64)) func() {
+	previous := classifyProviderEgress
+	classifyProviderEgress = classify
+	return func() {
+		classifyProviderEgress = previous
+	}
 }
 
 // maxProbeFailureLen bounds the failure class as submitted:

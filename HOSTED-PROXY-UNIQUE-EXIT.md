@@ -402,18 +402,30 @@ A busy candidate is skipped. A busy key update or confirm waits for the next pas
 - The device reports an unreachable exit at each 3 failed confirms, not on every poll.
 - WireGuard packets over the share are dropped and counted. A batch is policed all or nothing, so the batch contract holds.
 
-**The sweeper** (taskworker `sweep_proxy_exits`, every 30 s):
+**The sweeper** is two taskworker tasks. Each run schedules the next 30 s after it ends, and each walks with its own cursor.
+
+The health pass (`sweep_proxy_exits`) walks the pending and active exits, all of them in one run:
 - releases removed proxies;
 - replaces on verdicts and collisions at once;
 - updates or replaces on key changes;
 - marks offline exits and replaces them after the grace;
 - clears recovered exits;
-- retries held proxies in `auto` mode, each at most once per 5 minutes (`HeldRetryInterval`), since a retry may draw from find-providers2;
-- enforces 6 replacements an hour per proxy and max(1, ceil(10% of the network's unique-exit proxies)) an hour per network, over failure releases;
-- excludes released providers for 24 h;
 - in `manual` mode holds the proxy as `replacing`, reason `manual`.
 
+The held lane (`retry_held_proxy_exits`) walks the held (`replacing`) exits:
+- releases removed proxies;
+- retries held proxies in `auto` mode, each at most once per 5 minutes (`HeldRetryInterval`), longer after empty searches, since a retry may draw from find-providers2.
+
+Both:
+- enforce 6 replacements an hour per proxy and max(1, ceil(10% of the network's unique-exit proxies)) an hour per network, over failure releases;
+- exclude released providers for 24 h.
+
 Each assignment is swept in isolation, so one failure doesn't stop the pass.
+
+**Why two tasks (2026-12-04).** Until then one walk did both. A retry is a replacement search, about 90 ms on Main, and about 23,200 held proxies were due at every pass. A pass took 31 to 41 minutes. An exit that failed waited that long to be reached. An offline exit, which needs two visits the grace apart, waited about an hour to be moved.
+- The health pass makes no search for a held proxy, so it checks every working exit about every 35 s.
+- The held lane keeps the retries' pace and back-off.
+- The grace, the caps and the back-off are unchanged.
 
 **Tunables.** All of them are in `UniqueExitSettings` (`DefaultUniqueExitSettings`).
 

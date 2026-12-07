@@ -53,6 +53,13 @@ type SubscriptionDetail struct {
 	Store string `json:"store"`
 	// the wire plan value ("supporter"); the ui names it Pro
 	Plan string `json:"plan"`
+	// the plan's name: "Pro", or "Pro (Founder)" for a network that keeps the
+	// limits of the Founder cutoff (model.PlanLabel). Empty from an older
+	// server, which a client reads as "Pro".
+	PlanLabel string `json:"plan_label,omitempty"`
+	// the network holds Pro (Founder): a client that names the plan in its own
+	// language reads this rather than the label
+	Founder bool `json:"founder,omitempty"`
 	// yearly | monthly | "" when the store did not say and the window is ambiguous
 	Cadence string `json:"cadence"`
 	// the active renewal window; EndTime is the expiry, or the next renewal
@@ -83,6 +90,10 @@ type SubscriptionDetail struct {
 	// the failing renewal's Stripe-hosted invoice page, where another card pays
 	// it at once; "" when none is on file
 	PaymentUrl string `json:"payment_url,omitempty"`
+	// the store's free trial, while this entry is in it: when it ends and what
+	// the store charges then (subscription_trial_status.go); nil otherwise, and
+	// when the store did not say
+	Trial *SubscriptionTrial `json:"trial,omitempty"`
 }
 
 type SubscriptionDetailsResult struct {
@@ -108,6 +119,8 @@ type subscriptionStoreState struct {
 	Active bool
 	// the store is retrying a failed renewal (Stripe status past_due/unpaid)
 	PastDue bool
+	// the store's free trial, while the subscription is in it
+	Trial *SubscriptionTrial
 }
 
 // subscriptionStoreLookupSet are the per-store questions. Replaceable by tests;
@@ -231,6 +244,8 @@ func SubscriptionDetails(clientSession *session.ClientSession) (*SubscriptionDet
 		model.SubscriptionMarketStripe,
 	)
 	result := buildSubscriptionDetails(clientSession.Ctx, renewals, lastStripeRenewal, stripeCustomerId, &subscriptionStoreLookups)
+	isPro := model.IsProNetwork(clientSession.Ctx, networkId)
+	applySubscriptionPlanLabel(result, model.IsNetworkFounder(clientSession.Ctx, networkId, isPro))
 	settings := stripeDunningSettingsFunc()
 	now := stripeDunningNow()
 	applyStripePaymentFailure(
@@ -242,6 +257,15 @@ func SubscriptionDetails(clientSession *session.ClientSession) (*SubscriptionDet
 	}
 	setSubscriptionDetailsCachedIfCurrent(clientSession.Ctx, networkId, generation, result)
 	return result, nil
+}
+
+// Names the plan of every entry: each is a Pro subscription, "Pro (Founder)"
+// while the network holds it (model.IsNetworkFounder).
+func applySubscriptionPlanLabel(result *SubscriptionDetailsResult, founder bool) {
+	for _, detail := range result.Subscriptions {
+		detail.PlanLabel = model.PlanLabel(true, founder)
+		detail.Founder = founder
+	}
 }
 
 // Folds the network's open failed Stripe renewal (nil when none) into the
@@ -410,6 +434,7 @@ func applySubscriptionStoreState(detail *SubscriptionDetail, state *subscription
 		detail.AutoRenew = state.AutoRenew
 		detail.CancelAtPeriodEnd = state.CancelAtPeriodEnd
 		detail.PastDue = state.PastDue
+		detail.Trial = state.Trial
 		if state.EndTime != nil && !state.EndTime.IsZero() {
 			detail.EndTime = *state.EndTime
 		}
@@ -463,17 +488,25 @@ type stripeCustomerSubscription struct {
 	// on the subscription before API version 2025-03-31, on the items since
 	CurrentPeriodEnd int64 `json:"current_period_end"`
 	Created          int64 `json:"created"`
-	Items            struct {
-		Data []struct {
-			CurrentPeriodEnd int64 `json:"current_period_end"`
-			Price            struct {
-				Id        string `json:"id"`
-				Recurring *struct {
-					Interval string `json:"interval"`
-				} `json:"recurring"`
-			} `json:"price"`
-		} `json:"data"`
+	// when the free trial ends, unix seconds; 0 for none
+	TrialEnd int64 `json:"trial_end"`
+	Items    struct {
+		Data []stripeCustomerSubscriptionItem `json:"data"`
 	} `json:"items"`
+}
+
+// An item of a subscription: its price, and its period on newer API versions.
+type stripeCustomerSubscriptionItem struct {
+	CurrentPeriodEnd int64 `json:"current_period_end"`
+	Price            struct {
+		Id        string `json:"id"`
+		Recurring *struct {
+			Interval string `json:"interval"`
+		} `json:"recurring"`
+		// in the currency's smallest unit
+		UnitAmount int64  `json:"unit_amount"`
+		Currency   string `json:"currency"`
+	} `json:"price"`
 }
 
 type stripeCustomerSubscriptionList struct {
@@ -543,6 +576,7 @@ func stripeSubscriptionState(sub *stripeCustomerSubscription) *subscriptionStore
 		StoreSubscriptionId: sub.Id,
 		Active:              active,
 		PastDue:             stripeSubscriptionRetrying(sub.Status),
+		Trial:               stripeSubscriptionTrial(sub, server.NowUtc()),
 	}
 }
 
@@ -778,8 +812,11 @@ func appleSubscriptionState(statuses *appleSubscriptionStatusesResponse) *subscr
 	// in billing grace the customer is entitled to the grace period's end, past
 	// the lapsed expiry
 	var graceExpires *time.Time
+	// the decoded payloads, for the free trial (appleSubscriptionTrial)
+	var renewalClaims, transactionClaims map[string]any
 	if transaction.SignedRenewalInfo != "" {
 		if claims, err := appleDecodeJwsPayload(transaction.SignedRenewalInfo); err == nil {
+			renewalClaims = claims
 			if transaction.Status == appleStatusBillingGrace {
 				if t, ok := appleGracePeriodExpires(claims); ok {
 					graceExpires = &t
@@ -795,6 +832,7 @@ func appleSubscriptionState(statuses *appleSubscriptionStatusesResponse) *subscr
 	}
 	if transaction.SignedTransactionInfo != "" {
 		if claims, err := appleDecodeJwsPayload(transaction.SignedTransactionInfo); err == nil {
+			transactionClaims = claims
 			if v, ok := claims["expiresDate"].(float64); ok && 0 < v {
 				t := time.UnixMilli(int64(v)).UTC()
 				state.EndTime = &t
@@ -820,6 +858,9 @@ func appleSubscriptionState(statuses *appleSubscriptionStatusesResponse) *subscr
 	default:
 		// entitled, renewal info missing: unknown
 		state.AutoRenew = nil
+	}
+	if transaction.entitled() {
+		state.Trial = appleSubscriptionTrial(transactionClaims, renewalClaims, server.NowUtc())
 	}
 	return state
 }
@@ -897,6 +938,9 @@ func playSubscriptionState(sub *PlaySubscription) *subscriptionStoreState {
 	default:
 		// expired, cancelled purchase, unspecified
 		state.AutoRenew = boolPtr(false)
+	}
+	if state.Active {
+		state.Trial = playSubscriptionTrial(sub, now)
 	}
 	return state
 }

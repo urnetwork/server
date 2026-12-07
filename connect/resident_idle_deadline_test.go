@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,20 +28,31 @@ func TestResidentIdleDeadlineAfterBlockedConstruction(t *testing.T) {
 				t.Error("resident ownership did not join")
 			}
 		}()
-		release := holdResidentProfileTable(t, ctx)
-		defer release()
 		captured := make(chan *Resident, 1)
-		exchange.beforeResidentProfileForTest = func(r *Resident) { captured <- r }
+		// the table is locked once construction reaches the resident's own
+		// profile query: with the concurrent client limit enforced, the
+		// nomination's gate reads the same table before it constructs
+		profileLocked := make(chan struct{})
+		releaseConstruction := sync.OnceFunc(func() { close(profileLocked) })
+		defer releaseConstruction()
+		exchange.beforeResidentProfileForTest = func(r *Resident) {
+			captured <- r
+			<-profileLocked
+		}
 		admitted := make(chan bool, 1)
-		go func() {
+		// a raise ends the nomination without a result, not the test binary
+		go server.HandleError(func() {
 			admitted <- exchange.NominateLocalResidentWithContext(ctx, server.NewId(), server.NewId(), nil)
-		}()
+		})
 		var resident *Resident
 		select {
 		case resident = <-captured:
 		case <-ctx.Done():
 			t.Fatal("resident did not reach actual profile query")
 		}
+		release := holdResidentProfileTable(t, ctx)
+		defer release()
+		releaseConstruction()
 		waitForBlockedResidentProfiles(t, ctx, 1)
 		lastActivity := time.Unix(0, resident.lastActivityNanos.Load())
 		deadline := lastActivity.Add(allowance)

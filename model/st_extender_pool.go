@@ -507,6 +507,12 @@ type StEpochUsageSlices struct {
 	// inputs resumes where this one stopped (st_epoch_usage_checkpoint.go). An
 	// epoch the amendment does not cover is then sliced too.
 	Checkpoints *StEpochUsageCheckpoints
+	// Pace, when set, is called by a checkpointed read after each slice is
+	// read and counted, with how long the slice's read took and its rows. An
+	// error stops the read there, its totals saved as when it is cut short.
+	// The usage precompute paces itself by it (controller
+	// st_ledger_v2_epoch_read.go); a root's build never does.
+	Pace func(sliceStart time.Time, elapsed time.Duration, rows int) error
 }
 
 // Called before each attempt of a slice of a sliced read is read, and again,

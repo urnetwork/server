@@ -14,8 +14,8 @@ import (
 	"testing"
 
 	"github.com/ChainSafe/go-schnorrkel"
-	"github.com/gagliardetto/solana-go"
 	"github.com/mr-tron/base58"
+	"github.com/solana-foundation/solana-go/v2"
 	"golang.org/x/crypto/blake2b"
 
 	"github.com/urnetwork/server"

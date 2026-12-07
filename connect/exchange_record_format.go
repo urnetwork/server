@@ -15,31 +15,32 @@ import (
 // file keeps every default.
 const connectConfigResourceName = "connect.yml"
 
-// The formats of the records connect writes (CPUOPT7.md §12). Readers from
-// CPUOPT7 §12 on read both formats of each; a reader from before reads only
-// gob. Each flag waits until every reader of its record runs a build that
-// reads the typed format, and goes off before any reader rolls back below
-// it. A connect run reads them from connect.yml once, at its start
-// (exchangeSettingsForRun), so a change is a config release and a connect
-// roll, and turning a flag off is its rollback.
+// The formats of the records connect writes (CPUOPT7.md §12). Both are typed
+// by default (CPUOPT10.md, connect item 4): every reader of each record runs
+// a build that reads both formats, since CPUOPT7 §12's readers (server
+// f0e522aa2, in every release from 2026-11-27 on). A reader from before reads
+// only gob, so before any reader rolls back below those readers, connect.yml
+// sets its record back to gob (CPUOPT7.md §12.6, "Rollback floor"). A connect
+// run reads them from connect.yml once, at its start (exchangeSettingsForRun),
+// so a change is a config release and a connect roll.
 type ExchangeRecordFormatSettings struct {
 	// Whether nominations write the resident record (model.NetworkClientResident,
 	// `ncr_<client id>`) in the typed format instead of gob. Connect, the api
-	// and the taskworker read it. False, the default, writes gob.
-	// `typed_resident_records` in connect.yml.
+	// and the taskworker read it. True, the default, writes typed; false
+	// writes gob. `typed_resident_records` in connect.yml.
 	TypedResidentRecords bool
 	// Whether exchange connections write their header in the typed format
 	// instead of gob: a dialer's header and an acceptor's echo. Only connect
-	// reads it. False, the default, writes gob. `typed_exchange_headers` in
-	// connect.yml.
+	// reads it. True, the default, writes typed; false writes gob.
+	// `typed_exchange_headers` in connect.yml.
 	TypedExchangeHeaders bool
 }
 
 func DefaultExchangeRecordFormatSettings() *ExchangeRecordFormatSettings {
 	return &ExchangeRecordFormatSettings{
-		// gob until every reader runs CPUOPT7 §12 (owner, config release)
-		TypedResidentRecords: false,
-		TypedExchangeHeaders: false,
+		// every reader reads both formats (CPUOPT10.md, connect item 4)
+		TypedResidentRecords: true,
+		TypedExchangeHeaders: true,
 	}
 }
 
@@ -61,9 +62,9 @@ type exchangeRecordFormatConfig struct {
 // The defaults with connect.yml's record format keys over them, read once at
 // the start of a run. A warp container sees only the config version it was
 // created with, so a config release reaches connect with its next roll. A
-// missing file or key keeps the default, gob. A file that cannot be read, or
-// a key that is not a bool or is given twice, writes gob too and says so: gob
-// is what every reader reads.
+// missing file or key keeps the default, typed. A file that cannot be read, or
+// a key that is not a bool or is given twice, writes gob and says so: the keys
+// are there to set a record back to gob, and gob is what every reader reads.
 func exchangeRecordFormatSettingsFromConfig() *ExchangeRecordFormatSettings {
 	settings := DefaultExchangeRecordFormatSettings()
 	config, err := func() (*exchangeRecordFormatConfig, error) {
@@ -85,6 +86,9 @@ func exchangeRecordFormatSettingsFromConfig() *ExchangeRecordFormatSettings {
 		return &config, nil
 	}()
 	if err != nil {
+		// the file may be the one that sets a record back to gob
+		settings.TypedResidentRecords = false
+		settings.TypedExchangeHeaders = false
 		glog.Errorf("[connect]%s is unreadable (%s); resident records and exchange headers are written as gob\n", connectConfigResourceName, err)
 		return settings
 	}

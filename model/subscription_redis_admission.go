@@ -322,6 +322,10 @@ redis.call('PEXPIRE',KEYS[6],90000000)
 return amount
 `
 
+// Sent by its digest (server.RedisScript): the text is 5.8 KB. A node
+// without it gets the text.
+var redisContractReservationRedisScript = server.NewRedisScript("contract_reservation", redisContractReservationScript)
+
 // A call outside a PostgreSQL transaction passes
 // server.OptRedisKeepLateReplies, so that a reply after its deadline does not
 // cost the connection; one inside a transaction keeps its deadline on the
@@ -336,7 +340,7 @@ func redisContractReservation(ctx context.Context, operation string, balanceId, 
 	// each reservation, release and recovery a round trip and a pool turn on
 	// that node, and a slow node failed the call there.
 	err := server.RedisWithDeadline(bounded, func(r server.RedisClient) error {
-		value, err := r.Eval(bounded, redisContractReservationScript, redisContractReservationKeys(balanceId),
+		value, err := redisContractReservationRedisScript.Run(bounded, r, redisContractReservationKeys(balanceId),
 			operation, contractId.String(), strconv.FormatInt(credit, 10), strconv.FormatInt(requested, 10), lease.Milliseconds()).Text()
 		var reply redis.Error
 		if errors.As(err, &reply) && reply.Error() == "reservation is not pending" {
@@ -508,6 +512,10 @@ func reserveRedisTransferEscrowBeforeTx(ctx context.Context, sourceNetworkId, so
 	return context.WithValue(ctx, redisPendingReservationContextKey{}, reservation), finish, nil
 }
 
+// Whether the admitted contract id already has its contract, bound to the id's
+// day (contract_id_day_bound.go).
+var redisAdmissionPublishedSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1)`, "contract_id=$1", 1)
+
 // Publishes the attempt's pending reservation. Only SQL runs here: the
 // reservation preceded BEGIN, and its acknowledgement follows commit.
 func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admission *redisContractAdmission,
@@ -524,7 +532,7 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 		return nil, nil, err
 	}
 	var published bool
-	server.Raise(tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1)`, admission.contractId).Scan(&published))
+	server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisAdmissionPublishedSql, admission.contractId), admission.contractId).Scan(&published))
 	if published {
 		// This attempt's pending tokens are not the published contract's,
 		// whose tokens are no longer pending. Compensation releases them.

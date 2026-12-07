@@ -11,13 +11,14 @@ const safeLogMaxDepth = 32
 
 // SafeHttpHeadersForLog returns only low-sensitivity request metadata. It is
 // intentionally an allowlist: newly introduced credential headers cannot
-// silently become loggable.
+// silently become loggable. User-Agent is deliberately not on it: it describes
+// the client's device and software, and service output holds no client details
+// (owner 2026-12-01: no logs, full stop).
 func SafeHttpHeadersForLog(header http.Header) map[string][]string {
 	safe := map[string][]string{}
 	for _, name := range []string{
 		"Content-Length",
 		"Content-Type",
-		"User-Agent",
 		"X-Ur-Appversion",
 		"X-Ur-Transportversion",
 	} {

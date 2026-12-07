@@ -192,7 +192,7 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 			row.Country = model.NormalizeCountryCode(ipInfo.CountryCode)
 		}
 	}
-	if a := cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceEmailSequence, now); a != nil {
+	if a := onboardingEnrollmentAssignment(cfg, networkId, now); a != nil {
 		row.ExperimentId = a.ExperimentId
 		row.EmailVariant = a.Variant
 	}
@@ -254,6 +254,19 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 			glog.Warningf("[onboarding]brevo contact upsert failed for network %s: %s\n", networkId, err)
 		}
 	}
+}
+
+// onboardingEnrollmentAssignment is the experiment and variant a campaign row
+// is enrolled with. The program-wide holdout comes first
+// (model.OnboardingConfig.ProgramHoldout): a network it holds out gets no
+// campaign email, so no email experiment assigns it, and its row exits as
+// holdout. Otherwise the sequence's own experiment (surface email.sequence),
+// or nil when none runs.
+func onboardingEnrollmentAssignment(cfg *model.OnboardingConfig, networkId server.Id, now time.Time) *model.ExperimentAssignment {
+	if a := cfg.ProgramHoldout(networkId, now); a != nil {
+		return a
+	}
+	return cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceEmailSequence, now)
 }
 
 // recordOnboardingSignupCohort records an email sign-up's cohort from its
@@ -645,6 +658,11 @@ func OnboardingCampaignStep(
 		Variant:  decision.Variant,
 		NextStep: decision.NextStep,
 	}
+	if decision.NeverConnectedExposure {
+		// the never-connected offer test's exposure, whatever day 7 sends
+		// (onboarding/offer_gate.go)
+		recordNeverConnectedExposure(ctx, row, facts.NeverConnectedExperiment, facts.NeverConnectedArm, args.Step, now)
+	}
 
 	if decision.Action == onboarding.ActionExit {
 		if model.ExitNetworkOnboarding(ctx, row.NetworkId, decision.ExitReason, now) {
@@ -785,6 +803,13 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 	// the reader's app also decides who bills them (the offer emails' price)
 	// and whether the offer may be emailed
 	platform, distribution, widgetBuild := onboardingClientBuild(row, model.GetNetworkNewestClientBuild(ctx, row.NetworkId), cfg.EffectiveWidgetSettings())
+	// the never-connected offer test (onboarding/offer_gate.go): its own
+	// surface, with no family fallback, so with no test running the gate's
+	// rule holds
+	neverConnectedExperiment, neverConnectedArm := "", ""
+	if a := cfg.AssignmentForSurface(row.NetworkId, model.ExperimentSurfaceOfferNeverConnected, now); a != nil {
+		neverConnectedExperiment, neverConnectedArm = a.ExperimentId, a.Variant
+	}
 	facts := onboarding.Facts{
 		Path:           path,
 		HasEmail:       row.Email,
@@ -817,6 +842,10 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		FeedbackSubmitted: feedbackSubmitted,
 		FeedbackEmailSent: onboardingFeedbackEmailSent(model.ListNetworkOnboardingEmails(ctx, row.NetworkId)),
 		EmailOpens:        model.CountOnboardingEvents(ctx, row.NetworkId, model.EventEmailOpened),
+
+		NeverConnectedExperiment: neverConnectedExperiment,
+		NeverConnectedArm:        neverConnectedArm,
+		SetupHelpTemplate:        cfg.Brevo.HasTemplateVariant(onboarding.TemplateE4bSetupHelp, onboarding.VariantDefault),
 	}
 	return facts, offer
 }
@@ -974,6 +1003,12 @@ func buildOnboardingSendPlan(ctx context.Context, row *model.NetworkOnboarding, 
 		Token:           token,
 		SiteUrl:         cfg.EffectiveSiteUrl(),
 		CompanyLine:     cfg.EffectiveCompanyLine(),
+	}
+	if decision.Template == onboarding.TemplateE4bSetupHelp {
+		// the setup help's button: the update when the reader's app is older
+		// than the release with the connection fixes
+		// (reengagement_never_activated.go)
+		in.Update = setupHelpAppUpdateDue(ctx, row.NetworkId, onboardingSetupHelpPlatform(ctx, row))
 	}
 	tags := onboarding.CampaignTags("onboarding", decision.Template, decision.Variant, row.ExperimentId, row.EmailVariant)
 	if offerExperiment != "" && offerVariant != "" {

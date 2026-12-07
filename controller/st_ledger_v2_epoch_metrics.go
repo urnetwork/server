@@ -37,20 +37,27 @@ var (
 	})
 	stLedgerV2UsageCheckpointLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_checkpoint_lag_seconds",
-		Help: "How far the usage checkpoint of an epoch a root will read is behind what the precompute may read (the last slice past the precompute lag, or an ended epoch's end), as this process's last precompute of the epoch_state (running, ended) left it.",
+		Help: "How far the usage checkpoint of an epoch a root will read is behind what the precompute may read (the last slice past the precompute lag, or an ended epoch's end), as this process's last precompute of the epoch_state (running, ended, or recovery_source: a recovery's source epoch until its rows are recorded ahead) left it.",
+	}, []string{"epoch_state"})
+	stLedgerV2PrecomputePauses = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_precompute_pauses_total",
+		Help: "Usage precompute reads stopped after a slice slower than PrecomputeSlowSlice (Main struggling), by epoch_state (running, ended, recovery_source); each chain then waits PrecomputeSlowDelay, its totals saved.",
 	}, []string{"epoch_state"})
 	stLedgerV2UsageCheckpointSample = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "usage_checkpoint_sample_timestamp_seconds",
-		Help: "When this process's last precompute of the epoch_state (running, ended) set usage_checkpoint_lag_seconds.",
+		Help: "When this process's last precompute of the epoch_state (running, ended, recovery_source) set usage_checkpoint_lag_seconds.",
 	}, []string{"epoch_state"})
 )
 
 func init() {
 	prometheus.MustRegister(stLedgerV2CommitWindowOpen, stLedgerV2CommitWindowClose, stLedgerV2CommitWindowSample,
-		stLedgerV2StepTimeouts, stLedgerV2MissedCommitWindows, stLedgerV2UsageCheckpointLag, stLedgerV2UsageCheckpointSample)
+		stLedgerV2StepTimeouts, stLedgerV2MissedCommitWindows, stLedgerV2UsageCheckpointLag, stLedgerV2UsageCheckpointSample, stLedgerV2PrecomputePauses)
 	// every kind starts at 0, so the first timeout is an increase
 	for _, kind := range []string{StLedgerV2StepEpoch, StLedgerV2StepFinalize, StLedgerV2StepAnswer, StLedgerV2StepRecord} {
 		stLedgerV2StepTimeouts.WithLabelValues(kind)
+	}
+	for _, state := range []string{"running", "ended", "recovery_source"} {
+		stLedgerV2PrecomputePauses.WithLabelValues(state)
 	}
 }
 

@@ -348,10 +348,14 @@ func (self PostgresStore) AutomationResult(ctx context.Context, settings *Settin
 			server.Raise(loadErr)
 			var publicationAt time.Time
 			loadErr = tx.QueryRow(ctx, `SELECT publication_at FROM competition_evaluation_seal WHERE round_id=$1`, roundId).Scan(&publicationAt)
-			if errors.Is(loadErr, pgx.ErrNoRows) || self.nowUtc().Before(publicationAt) {
+			if errors.Is(loadErr, pgx.ErrNoRows) {
 				panic(ErrAutomationNotPublished)
 			}
+			// Scan can fill publicationAt before returning a later read error.
 			server.Raise(loadErr)
+			if self.nowUtc().Before(publicationAt) {
+				panic(ErrAutomationNotPublished)
+			}
 			observed := automationResultInTx(ctx, tx, roundId)
 			// Claim/finalization holds cannot retract an already published result.
 			// New elections remain held; integrity invalidations remain visible.

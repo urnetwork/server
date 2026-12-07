@@ -375,6 +375,13 @@ func TestOnboardingStepPlacesInTheDeviceZone(t *testing.T) {
 			Email: true, Path: onboarding.PathA, NextStep: onboarding.StepE3, NextSendAt: &now}) {
 			t.Fatal("campaign fixture missing")
 		}
+		// E3a goes only to a network that connected (owner 2026-11-30: offers
+		// only to connected networks): this one connected on its first day
+		server.Raise(model.AddOnboardingEvent(ctx, &model.OnboardingEvent{
+			NetworkId: networkId,
+			Name:      model.EventConnectDay,
+			At:        createdAt.Add(time.Hour),
+		}))
 		if !model.RecordNetworkMailContext(ctx, networkId, &model.NetworkMailContextReport{TimeZone: "Asia/Tokyo"}, now, onboarding.DefaultMailContextSettings()) {
 			t.Fatal("mail context fixture missing")
 		}

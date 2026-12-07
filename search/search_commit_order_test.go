@@ -25,12 +25,11 @@ func pollTestSearch(ctx context.Context, realm string) (*SearchLocal, *SearchDb)
 	initialSync, initialSyncDone := context.WithCancel(cancelCtx)
 	initialSyncDone()
 	searchLocal := &SearchLocal{
-		ctx:                       cancelCtx,
-		cancel:                    cancel,
-		impl:                      searchDb,
-		settings:                  DefaultSearchLocalSettings(),
-		initialSync:               initialSync,
-		valueIdVariantProjections: map[server.Id]map[int]*localProjection{},
+		ctx:         cancelCtx,
+		cancel:      cancel,
+		impl:        searchDb,
+		settings:    DefaultSearchLocalSettings(),
+		initialSync: initialSync,
 	}
 	return searchLocal, searchDb
 }

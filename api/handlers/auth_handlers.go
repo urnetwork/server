@@ -88,6 +88,12 @@ func AuthMicrosoftOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	controller.MicrosoftOAuthCallback(w, r)
 }
 
+// AuthSignInMethods lists the sign-in providers this api completes, in the
+// apps' stack order. No auth: the sign-in screen asks before any sign-in.
+func AuthSignInMethods(w http.ResponseWriter, r *http.Request) {
+	router.WrapNoAuth(controller.SignInMethods, w, r)
+}
+
 func AuthConnect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, controller.SsoRedirectUrl(), http.StatusSeeOther)
 }

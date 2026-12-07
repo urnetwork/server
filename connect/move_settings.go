@@ -102,6 +102,18 @@ type ExchangeMoverSettings struct {
 	// Move a client that just arrived on a source host before it has state
 	// (D9). Off until idle moves prove out.
 	EnableArrivalMoves bool
+	// Affinity moves (move_affinity.go): on a host that is neither evacuating,
+	// in emergency nor above the band, advisory moves of clients whose
+	// forwards deliver most of their socket payload to one other host, to
+	// that host while it is within the band. They share the budget, the
+	// cooldown and the control's mode with balance moves.
+	EnableAffinityMoves bool
+	// An affinity candidate's forwards delivered at least this many payload
+	// bytes over sockets to its affinity host since the last tick...
+	MoveAffinityMinByteCount uint64
+	// ...and at least this share of all the payload they delivered over
+	// sockets, so a client of several hosts, or a provider, is left in place.
+	MoveAffinityMinShare float64
 	// Pause the tick while this process's Postgres pool acquire wait exceeds
 	// this. Zero or negative disables the guard.
 	MoveDbWaitPauseThreshold time.Duration
@@ -143,6 +155,9 @@ func DefaultExchangeMoverSettings() *ExchangeMoverSettings {
 		MoveMinResidentAge:            10 * time.Minute,
 		MoveClientCooldown:            6 * time.Hour,
 		EnableArrivalMoves:            false,
+		EnableAffinityMoves:           true,
+		MoveAffinityMinByteCount:      1024 * 1024,
+		MoveAffinityMinShare:          0.8,
 		MoveDbWaitPauseThreshold:      50 * time.Millisecond,
 		MoveInventoryRefreshInterval:  5 * time.Minute,
 		MoveTargetBreakerRatio:        0.2,

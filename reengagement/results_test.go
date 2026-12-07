@@ -24,11 +24,11 @@ func TestComputeEpisodeOutcomesWindows(t *testing.T) {
 		{"nothing after the step", nil, nil, EpisodeOutcomes{}},
 		{"a connection at the step itself", []time.Time{step}, nil, EpisodeOutcomes{}},
 		{"a connection a second after the step", []time.Time{step.Add(time.Second)}, nil,
-			EpisodeOutcomes{Reactivation7d: true, Reactivation30d: true}},
+			EpisodeOutcomes{Reactivation7d: true, Reactivation14d: true, Reactivation30d: true}},
 		{"a connection exactly 7 days after", []time.Time{d(7)}, nil,
-			EpisodeOutcomes{Reactivation7d: true, Reactivation30d: true}},
+			EpisodeOutcomes{Reactivation7d: true, Reactivation14d: true, Reactivation30d: true}},
 		{"a connection just past 7 days", []time.Time{d(7).Add(time.Second)}, nil,
-			EpisodeOutcomes{Reactivation30d: true}},
+			EpisodeOutcomes{Reactivation14d: true, Reactivation30d: true}},
 		{"a connection exactly 30 days after", []time.Time{d(30)}, nil,
 			EpisodeOutcomes{Reactivation30d: true}},
 		{"a connection on day 31", []time.Time{d(30).Add(time.Second)}, nil, EpisodeOutcomes{}},
@@ -75,16 +75,17 @@ func TestComputeEpisodeOutcomesMaturity(t *testing.T) {
 		{step, func(o EpisodeOutcomes) EpisodeOutcomes { return o }},
 		{d(7).Add(-time.Second), func(o EpisodeOutcomes) EpisodeOutcomes { return o }},
 		{d(7), func(o EpisodeOutcomes) EpisodeOutcomes { o.Reactivation7d = true; return o }},
+		{d(14), func(o EpisodeOutcomes) EpisodeOutcomes { o.Reactivation7d, o.Reactivation14d = true, true; return o }},
 		{d(30), func(o EpisodeOutcomes) EpisodeOutcomes {
-			o.Reactivation7d, o.Reactivation30d, o.ProRestart30d = true, true, true
+			o.Reactivation7d, o.Reactivation14d, o.Reactivation30d, o.ProRestart30d = true, true, true, true
 			return o
 		}},
 		{d(90).Add(-time.Second), func(o EpisodeOutcomes) EpisodeOutcomes {
-			o.Reactivation7d, o.Reactivation30d, o.ProRestart30d = true, true, true
+			o.Reactivation7d, o.Reactivation14d, o.Reactivation30d, o.ProRestart30d = true, true, true, true
 			return o
 		}},
 		{d(90), func(o EpisodeOutcomes) EpisodeOutcomes {
-			o.Reactivation7d, o.Reactivation30d, o.ProRestart30d, o.Retention90d = true, true, true, true
+			o.Reactivation7d, o.Reactivation14d, o.Reactivation30d, o.ProRestart30d, o.Retention90d = true, true, true, true, true
 			return o
 		}},
 	} {
@@ -107,8 +108,13 @@ func TestResultsHorizonsCoverTheWindows(t *testing.T) {
 			t.Errorf("connection horizon %s is shorter than a %s window", ResultsConnectHorizon, window)
 		}
 	}
-	if ResultsPaidHorizon < WindowProRestart30d {
-		t.Errorf("paid horizon %s is shorter than the pro restart window", ResultsPaidHorizon)
+	if ResultsConnectHorizon < WindowReactivation14d {
+		t.Errorf("connection horizon %s is shorter than the 14-day reactivation window", ResultsConnectHorizon)
+	}
+	for _, window := range []time.Duration{WindowProRestart30d, WindowTrialToPaid35d} {
+		if ResultsPaidHorizon < window {
+			t.Errorf("paid horizon %s is shorter than a %s window", ResultsPaidHorizon, window)
+		}
 	}
 	if WindowRetention90dTo-WindowRetention90dFrom != 30*24*time.Hour {
 		t.Errorf("retention_90d covers days 61 through 90")

@@ -743,6 +743,8 @@ func testStreamRouteDataPlaneSelection(t *testing.T, delivery localDeliveryTestM
 		defer env.Close()
 		delivery.requireExchange(t, env.exchange)
 		defer delivery.requireLinksSince(t, snapshotLocalLinkCounts(), 2, 1)
+		// a source and a destination for each of the four routes below
+		env.setClientAllowance(8)
 		markerByte := byte(1)
 		measureStreamRouteExchange(
 			t,
@@ -799,6 +801,8 @@ func TestStreamRoutePerformanceComparison(t *testing.T) {
 		defer cancel()
 		env := testing_newPeerDiscoveryEnv(ctx, t)
 		defer env.Close()
+		// a source and a destination for each of the four routes below
+		env.setClientAllowance(8)
 		markerByte := byte(1)
 		selectedRoute := os.Getenv("CONNECT_STREAM_ROUTE_PERFORMANCE_ROUTE")
 		var legacySummary streamRoutePerformanceSummary
