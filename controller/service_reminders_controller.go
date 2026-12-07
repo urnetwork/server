@@ -70,11 +70,18 @@ type ProEndingTemplate struct {
 	EndTime time.Time
 	// solana | monero | zcash (the subscription_renewal market; solana = USDC)
 	Asset string
+	// the network is a Founder (model.HasNetworkFounder), so the plan reads
+	// UR Pro (Founder). A reminder written before it reads as UR Pro.
+	Founder bool `json:",omitempty"`
 	BaseTemplate
 }
 
 func (self *ProEndingTemplate) Name() string {
 	return "pro_ending"
+}
+
+func (self *ProEndingTemplate) PlanName() string {
+	return emailPlanName(self.Founder)
 }
 
 func (self *ProEndingTemplate) EndDate() string {
@@ -578,6 +585,7 @@ func ServiceReminders(args *ServiceRemindersArgs, clientSession *session.ClientS
 				TermEndTime: w.EndTime.Add(-manualPaymentGracePeriod),
 				EndTime:     w.EndTime,
 				Asset:       w.Market,
+				Founder:     model.HasNetworkFounder(ctx, w.NetworkId),
 			}
 			if w.CryptoAsset == model.CryptoAssetSol {
 				template.Asset = cryptoReminderAssetSol

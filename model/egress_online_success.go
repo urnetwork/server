@@ -38,6 +38,29 @@
 // of Online. A country site on probation is in no score at all
 // (provider_egress_url_source.go).
 //
+// The guard reads networks, not only providers (owner decision 2026-12-06).
+// Main's providers are concentrated: one network can hold most of a
+// country's measured providers. On 2026-12-06 two networks failing about 99%
+// of their probes, about 31,000 and 14,000 of the US's 56,000 measured
+// providers, held the US exempt at a share of 0.20 while the rest succeeded
+// at 0.96, keeping over 40,000 providers that carried nothing in Online; the
+// second, whose egress failed before any site answered, held seven more
+// countries exempt the same way. A failure the probe itself causes is the
+// country's: every network there fails together. One network failing far
+// below the rest of its country is that network's own. So the guard decides
+// each country's share without its outlier networks
+// (selectProviderOnlineSuccessOutlierNetworks): those with at least
+// OnlineSuccessOutlierNetworkMinMeasured measured providers there, a share
+// below the floor, and a share at least OnlineSuccessOutlierNetworkGap
+// below the rest of the country, while the rest keeps a success on at least
+// OnlineSuccessOutlierQuorumNetworks networks. The networks are taken worst
+// first, each judged against the rest without every network as bad or
+// worse, so a few failing fleets that would hide each other in the rest are
+// left out together. Leaving out only ever raises the share: the guard can
+// end an exemption failing fleets made, never make one, and a country where
+// every network fails, the probe's own failure, keeps it. The exemption
+// still applies to the whole country, the outliers included.
+//
 // Each fleet pass (the score export, the location counts, the dashboard
 // counts) computes the country guard over its own population from the
 // evidence it already loaded, under its own settings, and holds the floor's
@@ -51,11 +74,14 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"math/big"
 	"slices"
 	"strings"
 	"sync"
@@ -117,11 +143,24 @@ type providerOnlineSuccessCount struct {
 	// with a success but below the Online URL ratio
 	// (providerBelowOnlineUrlRatio); zero while the ratio is off
 	LowSuccess int
+	// The outlier networks the guard left out of the country's share
+	// (selectProviderOnlineSuccessOutlierNetworks), with their measured
+	// providers and those of them with a success, which the counts above
+	// include; zero when it left out none.
+	OutlierNetworks  int
+	OutlierMeasured  int
+	OutlierSucceeded int
 	// The country keeps its providers: the probe has not shown it works
-	// there, because fewer than the floor of the measured providers have a
-	// success, or, for a country the export's last trusted guard exempted,
-	// fewer than the floor plus its margin.
+	// there, because fewer than the floor of the measured providers outside
+	// the outlier networks have a success, or, for a country the export's
+	// last trusted guard exempted, fewer than the floor plus its margin.
 	Exempt bool
+}
+
+// The measured providers the verdict is decided on, and those of them with a
+// success: the country's, without its outlier networks.
+func (self providerOnlineSuccessCount) decided() (measured int, succeeded int) {
+	return self.Measured - self.OutlierMeasured, self.Succeeded - self.OutlierSucceeded
 }
 
 // The country guard of the URL-success rule over one population, with the
@@ -150,6 +189,10 @@ type providerOnlineSuccessBaseline struct {
 	// normalized published country code, "" for none, to its measured
 	// providers and verdict; a country without a measured provider is absent
 	countryCodeCounts map[string]providerOnlineSuccessCount
+	// each country's outlier networks, worst first, for the log of the pass
+	// that computed the guard; nil in a published one, which carries only
+	// their counts
+	countryCodeOutlierNetworkCounts map[string][]providerOnlineSuccessNetworkCount
 }
 
 // Whether the country keeps its providers: no provider is measured there, or
@@ -189,13 +232,14 @@ func (self *providerOnlineSuccessBaseline) belowUrlRatioIn(counts ProviderEgress
 	return self.urlRatioAppliesIn(countryCode) && providerBelowOnlineUrlRatio(counts, urlIndex, self.urlSuccessRatio)
 }
 
-// Decides each measured country's verdict in place. A country becomes exempt
-// when its share is below floor, and one in previouslyExemptCountryCodes
-// stays exempt until its share reaches floor plus margin (at most one), so
-// that a share hovering at the floor does not flip the country, and the
-// providers the exemption keeps, between passes. The band is half-open like
-// the floor: a share of exactly floor plus margin ends the exemption, and a
-// margin of zero is the plain floor.
+// Decides each measured country's verdict in place, on its share without its
+// outlier networks. A country becomes exempt when its share is below floor,
+// and one in previouslyExemptCountryCodes stays exempt until its share
+// reaches floor plus margin (at most one), so that a share hovering at the
+// floor does not flip the country, and the providers the exemption keeps,
+// between passes. The band is half-open like the floor: a share of exactly
+// floor plus margin ends the exemption, and a margin of zero is the plain
+// floor.
 func decideProviderOnlineSuccessCountries(
 	countryCodeCounts map[string]providerOnlineSuccessCount,
 	floor float64,
@@ -207,9 +251,108 @@ func decideProviderOnlineSuccessCountries(
 		if previouslyExemptCountryCodes[countryCode] {
 			threshold = min(1, floor+margin)
 		}
-		count.Exempt = count.Measured <= 0 || providerOnlineSuccessShareBelow(count.Succeeded, count.Measured, threshold)
+		measured, succeeded := count.decided()
+		count.Exempt = measured <= 0 || providerOnlineSuccessShareBelow(succeeded, measured, threshold)
 		countryCodeCounts[countryCode] = count
 	}
+}
+
+// One network's measured Online providers in one published country, as the
+// guard counts them, and those of them with a success. A provider whose
+// network is unknown stands as its own network, under its client id.
+type providerOnlineSuccessNetworkCount struct {
+	networkId server.Id
+	measured  int
+	succeeded int
+}
+
+// The outlier networks of one country (owner decision 2026-12-06): the
+// networks whose providers fail there far more than the rest of the country,
+// which the guard leaves out of the country's share, worst first. A network
+// is an outlier when it has at least minMeasured measured providers in the
+// country (below one is one), a share of them with a success below floor,
+// and a share at least gap below the rest of the country, while the rest
+// keeps a success on at least quorumNetworks networks (below one is one).
+//
+// The rest a network is judged against is the country without every network
+// as bad or worse: the candidates are taken worst first (the lowest share,
+// then the most measured, then by network id), and the outliers are the
+// longest such run whose last, and so every, network is gap below what is
+// left. Judged against the rest with itself in it, a fleet that holds most of
+// a country sets the country's share and is never below it; judged against
+// the rest with the other failing fleets in it, two or three fleets hide each
+// other. Each network taken out is at or below the share of what is left
+// with it, so none lowers the share of the rest, and the outliers never lower
+// a country's share.
+//
+// Where the probe itself fails, every network fails together and none is gap
+// below the rest; where the rest has a success on fewer than quorumNetworks
+// networks, nothing shows the probe works there. Either way none is left out.
+// A network of fewer than minMeasured providers, a household's or an office's
+// failing on its own line, stays in the share whatever it measured. The
+// quorum counts any network, however new: the rest shows the probe works with
+// successes, which only working providers give, and every network's providers
+// already count in the share.
+func selectProviderOnlineSuccessOutlierNetworks(
+	networkCounts []providerOnlineSuccessNetworkCount,
+	floor float64,
+	gap float64,
+	minMeasured int,
+	quorumNetworks int,
+) []providerOnlineSuccessNetworkCount {
+	minMeasured = max(1, minMeasured)
+	quorumNetworks = max(1, quorumNetworks)
+	measured, succeeded, successNetworks := 0, 0, 0
+	candidates := []providerOnlineSuccessNetworkCount{}
+	for _, networkCount := range networkCounts {
+		measured += networkCount.measured
+		succeeded += networkCount.succeeded
+		if 0 < networkCount.succeeded {
+			successNetworks += 1
+		}
+		if minMeasured <= networkCount.measured && providerOnlineSuccessShareBelow(networkCount.succeeded, networkCount.measured, floor) {
+			candidates = append(candidates, networkCount)
+		}
+	}
+	slices.SortFunc(candidates, func(a providerOnlineSuccessNetworkCount, b providerOnlineSuccessNetworkCount) int {
+		// a's share against b's, in integers
+		if c := cmp.Compare(int64(a.succeeded)*int64(b.measured), int64(b.succeeded)*int64(a.measured)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.measured, a.measured); c != 0 {
+			return c
+		}
+		return a.networkId.Cmp(b.networkId)
+	})
+	outlierCount := 0
+	takenMeasured, takenSucceeded, takenSuccessNetworks := 0, 0, 0
+	for index, candidate := range candidates {
+		takenMeasured += candidate.measured
+		takenSucceeded += candidate.succeeded
+		if 0 < candidate.succeeded {
+			takenSuccessNetworks += 1
+		}
+		// the quorum leaves at least one provider in the rest
+		if quorumNetworks <= successNetworks-takenSuccessNetworks &&
+			providerOnlineSuccessShareFarBelow(candidate.succeeded, candidate.measured, succeeded-takenSucceeded, measured-takenMeasured, gap) {
+			outlierCount = index + 1
+		}
+	}
+	return candidates[:outlierCount]
+}
+
+// Whether succeeded of measured is at least gap below restSucceeded of
+// restMeasured, both measured counts positive, compared exactly with the gap
+// in millionths, as the floor is. A gap above one holds for none, and one
+// below zero is zero.
+func providerOnlineSuccessShareFarBelow(succeeded int, measured int, restSucceeded int, restMeasured int, gap float64) bool {
+	if 1 < gap {
+		return false
+	}
+	scaledGap := int64(math.Round(max(0, gap) * providerOnlineSuccessShareScale))
+	share := big.NewRat(int64(succeeded), int64(measured))
+	share.Add(share, big.NewRat(scaledGap, providerOnlineSuccessShareScale))
+	return share.Cmp(big.NewRat(int64(restSucceeded), int64(restMeasured))) <= 0
 }
 
 // The measured countries the guard exempts, none for a nil guard.
@@ -258,29 +401,34 @@ func providerOnlineSuccessShareBelow(succeeded int, measured int, share float64)
 	return int64(succeeded)*providerOnlineSuccessShareScale < scaledShare*int64(measured)
 }
 
-// Counts a pass's population by published country, and decides each country
-// under the settings' floor and margin, holding the margin against the
-// previous guard: every provider the common gates admit, with current URL
-// evidence from the general catalog. Unmeasured providers say nothing about
-// the probe and are left out, and so are providers the common gates exclude,
-// which are in no bucket whatever their URLs. A nil previous guard decides by
-// the plain floor. The guard carries the settings' Online URL ratio, and
+// Counts a pass's population by published country and by network, and
+// decides each country under the settings' floor and margin, without its
+// outlier networks, holding the margin against the previous guard: every
+// provider the common gates admit, with current URL evidence from the
+// general catalog. Unmeasured providers say nothing about the probe and are
+// left out, and so are providers the common gates exclude, which are in no
+// bucket whatever their URLs. A provider absent from clientIdNetworkIds
+// stands as its own network. A nil previous guard decides by the plain floor
+// and the plain gap. The guard carries the settings' Online URL ratio, and
 // counts the providers below it, without deciding any country by it.
 func newProviderOnlineSuccessBaseline(
 	filter providerCountFilter,
 	clientIdCountryCodes map[server.Id]string,
+	clientIdNetworkIds map[server.Id]server.Id,
 	settings *EgressIndexSettings,
 	previous *providerOnlineSuccessBaseline,
 ) *providerOnlineSuccessBaseline {
 	baseline := &providerOnlineSuccessBaseline{
-		computeTime:              filter.now,
-		enabled:                  settings.OnlineRequiresUrlSuccess,
-		floor:                    settings.OnlineSuccessCountryFloor,
-		margin:                   settings.OnlineSuccessCountryFloorMargin,
-		urlSuccessRatio:          settings.OnlineUrlSuccessRatio,
-		urlRatioCountryExemption: settings.OnlineUrlRatioCountryExemption,
-		countryCodeCounts:        map[string]providerOnlineSuccessCount{},
+		computeTime:                     filter.now,
+		enabled:                         settings.OnlineRequiresUrlSuccess,
+		floor:                           settings.OnlineSuccessCountryFloor,
+		margin:                          settings.OnlineSuccessCountryFloorMargin,
+		urlSuccessRatio:                 settings.OnlineUrlSuccessRatio,
+		urlRatioCountryExemption:        settings.OnlineUrlRatioCountryExemption,
+		countryCodeCounts:               map[string]providerOnlineSuccessCount{},
+		countryCodeOutlierNetworkCounts: map[string][]providerOnlineSuccessNetworkCount{},
 	}
+	countryCodeNetworkCounts := map[string]map[server.Id]providerOnlineSuccessNetworkCount{}
 	for clientId, countryCode := range clientIdCountryCodes {
 		// A zero-carry verdict (provider_zero_carry.go) is no common gate
 		// here: its provider stays in the guard as measured without a
@@ -304,11 +452,54 @@ func newProviderOnlineSuccessBaseline(
 			count.LowSuccess += 1
 		}
 		baseline.countryCodeCounts[countryCode] = count
+
+		networkId, ok := clientIdNetworkIds[clientId]
+		if !ok {
+			networkId = clientId
+		}
+		networkCounts, ok := countryCodeNetworkCounts[countryCode]
+		if !ok {
+			networkCounts = map[server.Id]providerOnlineSuccessNetworkCount{}
+			countryCodeNetworkCounts[countryCode] = networkCounts
+		}
+		networkCount := networkCounts[networkId]
+		networkCount.networkId = networkId
+		networkCount.measured += 1
+		if 0 < counts.OKCount {
+			networkCount.succeeded += 1
+		}
+		networkCounts[networkId] = networkCount
 	}
 	if previous != nil {
 		baseline.previousComputeTime = previous.computeTime
 	}
-	decideProviderOnlineSuccessCountries(baseline.countryCodeCounts, baseline.floor, baseline.margin, previous.exemptCountryCodes())
+	previouslyExemptCountryCodes := previous.exemptCountryCodes()
+	for countryCode, networkCounts := range countryCodeNetworkCounts {
+		// the floor's margin holds an exemption against the outliers too
+		gap := settings.OnlineSuccessOutlierNetworkGap
+		if previouslyExemptCountryCodes[countryCode] {
+			gap += baseline.margin
+		}
+		outlierNetworkCounts := selectProviderOnlineSuccessOutlierNetworks(
+			slices.Collect(maps.Values(networkCounts)),
+			baseline.floor,
+			gap,
+			settings.OnlineSuccessOutlierNetworkMinMeasured,
+			settings.OnlineSuccessOutlierQuorumNetworks,
+		)
+		if len(outlierNetworkCounts) == 0 {
+			continue
+		}
+		count := baseline.countryCodeCounts[countryCode]
+		for _, outlierNetworkCount := range outlierNetworkCounts {
+			count.OutlierNetworks += 1
+			count.OutlierMeasured += outlierNetworkCount.measured
+			count.OutlierSucceeded += outlierNetworkCount.succeeded
+		}
+		baseline.countryCodeCounts[countryCode] = count
+		baseline.countryCodeOutlierNetworkCounts[countryCode] = outlierNetworkCounts
+	}
+	decideProviderOnlineSuccessCountries(baseline.countryCodeCounts, baseline.floor, baseline.margin, previouslyExemptCountryCodes)
 	return baseline
 }
 
@@ -321,13 +512,27 @@ func providerCountRowCountryCodes(rows []providerCountRow) map[server.Id]string 
 	return clientIdCountryCodes
 }
 
+// The network of each counted row, which the guard's outlier networks read.
+func providerCountRowNetworkIds(rows []providerCountRow) map[server.Id]server.Id {
+	clientIdNetworkIds := make(map[server.Id]server.Id, len(rows))
+	for _, row := range rows {
+		clientIdNetworkIds[row.clientId] = row.networkId
+	}
+	return clientIdNetworkIds
+}
+
 // One country the guard exempts, with its measured Online providers, those of
-// them with a success, and the providers the exemption keeps in Online.
+// them with a success, the providers the exemption keeps in Online, and the
+// outlier networks the guard left out of the country's share, which those
+// counts include and the exemption still covers.
 type ProviderOnlineSuccessExemptCountry struct {
-	CountryCode string
-	Measured    int
-	Succeeded   int
-	Kept        int
+	CountryCode      string
+	Measured         int
+	Succeeded        int
+	Kept             int
+	OutlierNetworks  int
+	OutlierMeasured  int
+	OutlierSucceeded int
 }
 
 // Every measured country the guard exempts, in country code order. A country
@@ -349,10 +554,13 @@ func (self *providerOnlineSuccessBaseline) exemptCountries() []*ProviderOnlineSu
 				kept = 0
 			}
 			exemptCountries = append(exemptCountries, &ProviderOnlineSuccessExemptCountry{
-				CountryCode: countryCode,
-				Measured:    count.Measured,
-				Succeeded:   count.Succeeded,
-				Kept:        kept,
+				CountryCode:      countryCode,
+				Measured:         count.Measured,
+				Succeeded:        count.Succeeded,
+				Kept:             kept,
+				OutlierNetworks:  count.OutlierNetworks,
+				OutlierMeasured:  count.OutlierMeasured,
+				OutlierSucceeded: count.OutlierSucceeded,
 			})
 		}
 	}
@@ -363,8 +571,11 @@ func (self *providerOnlineSuccessBaseline) exemptCountries() []*ProviderOnlineSu
 }
 
 // One line for a pass's log: the rule's state, the Online URL ratio while it
-// is on, and each exempt country with its successes of measured providers and
-// the providers it keeps, marked when only the margin keeps it exempt.
+// is on, each exempt country with the successes of the measured providers its
+// verdict was decided on and the providers it keeps, marked when only the
+// margin keeps it exempt, and each country whose outlier networks the guard
+// left out, with their successes of measured providers and the largest of
+// them.
 func (self *providerOnlineSuccessBaseline) logSummary() string {
 	if !self.enabled {
 		return "disabled (online_requires_url_success is not true)"
@@ -378,11 +589,39 @@ func (self *providerOnlineSuccessBaseline) logSummary() string {
 		if countryCode == "" {
 			countryCode = "unknown"
 		}
-		exemptText := fmt.Sprintf("%s %d/%d kept %d", countryCode, exemptCountry.Succeeded, exemptCountry.Measured, exemptCountry.Kept)
-		if !providerOnlineSuccessShareBelow(exemptCountry.Succeeded, exemptCountry.Measured, self.floor) {
+		measured := exemptCountry.Measured - exemptCountry.OutlierMeasured
+		succeeded := exemptCountry.Succeeded - exemptCountry.OutlierSucceeded
+		exemptText := fmt.Sprintf("%s %d/%d kept %d", countryCode, succeeded, measured, exemptCountry.Kept)
+		if 0 < exemptCountry.OutlierNetworks {
+			exemptText += fmt.Sprintf(" without %d outlier networks", exemptCountry.OutlierNetworks)
+		}
+		if !providerOnlineSuccessShareBelow(succeeded, measured, self.floor) {
 			exemptText += " by margin"
 		}
 		exemptTexts = append(exemptTexts, exemptText)
+	}
+	outlierTexts := []string{}
+	for _, countryCode := range slices.Sorted(maps.Keys(self.countryCodeCounts)) {
+		count := self.countryCodeCounts[countryCode]
+		if count.OutlierNetworks <= 0 {
+			continue
+		}
+		label := countryCode
+		if label == "" {
+			label = "unknown"
+		}
+		outlierText := fmt.Sprintf("%s %d/%d in %d networks", label, count.OutlierSucceeded, count.OutlierMeasured, count.OutlierNetworks)
+		// a decoded guard carries the counts alone
+		if networkCounts := self.countryCodeOutlierNetworkCounts[countryCode]; 0 < len(networkCounts) {
+			largest := slices.MaxFunc(networkCounts, func(a providerOnlineSuccessNetworkCount, b providerOnlineSuccessNetworkCount) int {
+				if c := cmp.Compare(a.measured, b.measured); c != 0 {
+					return c
+				}
+				return b.networkId.Cmp(a.networkId)
+			})
+			outlierText += fmt.Sprintf(", largest %s %d/%d", largest.networkId, largest.succeeded, largest.measured)
+		}
+		outlierTexts = append(outlierTexts, outlierText)
 	}
 	marginText := "by the plain floor, without a trusted previous guard"
 	if !self.previousComputeTime.IsZero() {
@@ -397,8 +636,13 @@ func (self *providerOnlineSuccessBaseline) logSummary() string {
 			urlRatioText = fmt.Sprintf(", online url ratio %v in every country", self.urlSuccessRatio)
 		}
 	}
+	// nothing without outlier networks, the line as it was before them
+	outlierText := ""
+	if 0 < len(outlierTexts) {
+		outlierText = fmt.Sprintf(", outlier networks left out in %d countries [%s]", len(outlierTexts), strings.Join(outlierTexts, ", "))
+	}
 	return fmt.Sprintf(
-		"country floor %v margin %v %s%s, %d countries exempt keeping %d providers [%s]",
+		"country floor %v margin %v %s%s, %d countries exempt keeping %d providers [%s]%s",
 		self.floor,
 		self.margin,
 		marginText,
@@ -406,6 +650,7 @@ func (self *providerOnlineSuccessBaseline) logSummary() string {
 		len(exemptCountries),
 		kept,
 		strings.Join(exemptTexts, ", "),
+		outlierText,
 	)
 }
 
@@ -451,7 +696,11 @@ const providerOnlineSuccessBaselineRedisTimeout = 2 * time.Second
 
 // The published guard. Every field of its version is required: version 3
 // adds the Online URL ratio's, which version 2 leaves out. The pointers tell
-// a missing one from false or zero.
+// a missing one from false or zero. The outlier networks' counts of a country
+// are optional in both versions and absent for none, as every guard written
+// before them reads: they explain the verdict, which a reader takes as
+// published, so a reader from before them, which ignores them, still decides
+// as the export did and needs no new version.
 type providerOnlineSuccessBaselineDocument struct {
 	Version     int                                           `json:"version"`
 	ComputeTime time.Time                                     `json:"compute_time"`
@@ -473,6 +722,10 @@ type providerOnlineSuccessCountDocument struct {
 	Exempt    *bool `json:"exempt"`
 	// version 3
 	LowSuccess *int `json:"low_success,omitempty"`
+	// either version, absent for none
+	OutlierNetworks  int `json:"outlier_networks,omitempty"`
+	OutlierMeasured  int `json:"outlier_measured,omitempty"`
+	OutlierSucceeded int `json:"outlier_succeeded,omitempty"`
 }
 
 // The guard as the export publishes it at publishTime: version 3 while the
@@ -484,10 +737,13 @@ func encodeProviderOnlineSuccessBaseline(baseline *providerOnlineSuccessBaseline
 	for countryCode, count := range baseline.countryCodeCounts {
 		exempt := count.Exempt
 		countryDocument := providerOnlineSuccessCountDocument{
-			Measured:  count.Measured,
-			Succeeded: count.Succeeded,
-			NoSuccess: count.NoSuccess,
-			Exempt:    &exempt,
+			Measured:         count.Measured,
+			Succeeded:        count.Succeeded,
+			NoSuccess:        count.NoSuccess,
+			Exempt:           &exempt,
+			OutlierNetworks:  count.OutlierNetworks,
+			OutlierMeasured:  count.OutlierMeasured,
+			OutlierSucceeded: count.OutlierSucceeded,
 		}
 		if urlRatioOn {
 			lowSuccess := count.LowSuccess
@@ -788,12 +1044,24 @@ func decodeProviderOnlineSuccessBaseline(value []byte, now time.Time) (*provider
 			}
 			lowSuccess = *count.LowSuccess
 		}
+		// each outlier network has a measured provider, and the outliers are
+		// a part of the country that leaves a part
+		if count.OutlierNetworks < 0 || count.OutlierMeasured < count.OutlierNetworks ||
+			(count.OutlierNetworks == 0) != (count.OutlierMeasured == 0) ||
+			count.OutlierSucceeded < 0 || count.OutlierMeasured < count.OutlierSucceeded ||
+			(0 < count.OutlierMeasured && count.Measured <= count.OutlierMeasured) ||
+			count.Succeeded < count.OutlierSucceeded {
+			return nil, fmt.Errorf("its country %q has inconsistent counts", countryCode)
+		}
 		countryCodeCounts[countryCode] = providerOnlineSuccessCount{
-			Measured:   count.Measured,
-			Succeeded:  count.Succeeded,
-			NoSuccess:  count.NoSuccess,
-			LowSuccess: lowSuccess,
-			Exempt:     *count.Exempt,
+			Measured:         count.Measured,
+			Succeeded:        count.Succeeded,
+			NoSuccess:        count.NoSuccess,
+			LowSuccess:       lowSuccess,
+			OutlierNetworks:  count.OutlierNetworks,
+			OutlierMeasured:  count.OutlierMeasured,
+			OutlierSucceeded: count.OutlierSucceeded,
+			Exempt:           *count.Exempt,
 		}
 	}
 	return &providerOnlineSuccessBaseline{

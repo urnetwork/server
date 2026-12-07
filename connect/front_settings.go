@@ -167,14 +167,16 @@ type FrontServerSettings struct {
 	startedObserverForTest func()
 }
 
-// A new instance on every call, with its own nginx front defaults, the
-// front's requests identified for the identity limit by their bearer tokens
+// A new instance on every call, with its own nginx front defaults, the front's
+// requests identified for the identity limit by their bearer tokens
 // (frontRequestIdentifier), which only an interface whose rate_limit turns
-// the identity limit on asks for, and the api's partner notification and
-// sign-in callback paths counted on their own by TLS version.
+// the identity limit on asks for, its api connections counted by key
+// exchange, and the api's partner notification and sign-in callback paths
+// counted on their own by TLS version.
 func DefaultFrontServerSettings() *FrontServerSettings {
 	frontSettings := nginx.DefaultFrontSettings()
 	frontSettings.Limit.IdentifyRequest = newFrontRequestIdentifier().identify
+	frontSettings.Tls.ApiConnectionObserver = countFrontApiKeyExchange
 	// the api routes that outside senders call, each counted on its own in
 	// urnetwork_front_tls_requests_total, so the TLS version each sender
 	// negotiates shows before the front's oldest version is raised: the

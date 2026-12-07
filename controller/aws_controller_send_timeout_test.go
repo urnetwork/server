@@ -93,8 +93,8 @@ func (self *awsEndpointFixture) sender(sendTimeout time.Duration) *AWSMessageSen
 // Send caps that admit every text.
 type admitEverySms struct{}
 
-func (admitEverySms) admitSms(ctx context.Context, phoneNumber string) error {
-	return nil
+func (admitEverySms) admitSms(ctx context.Context, phoneNumber string) (smsSendCapSlot, error) {
+	return nil, nil
 }
 
 // The oldest request the endpoint read and the test has not taken, or nil.

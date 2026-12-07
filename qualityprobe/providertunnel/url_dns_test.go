@@ -495,6 +495,38 @@ func TestUrlDnsPhaseAttributesOnlyADeliveredAnswer(t *testing.T) {
 	}
 }
 
+// The answer the phase used records how its tls connection was made, as the
+// resolver reported it: under the server's name, or without one by connect's
+// retry after the named handshake ended before the server's hello. A route
+// that reported no tls records nothing.
+func TestUrlDnsPhaseRecordsHowTheAnswersTlsWasMade(t *testing.T) {
+	for _, c := range []struct {
+		route connect.DohRoute
+		want  string
+	}{
+		{route: connect.DohRoute{Local: dnsTestTunnel, Remote: dnsTestServerA, Tls: true, TlsServerName: "resolver.example"}, want: qualityprobe.UrlDnsTlsName},
+		{route: connect.DohRoute{Local: dnsTestTunnel, Remote: dnsTestServerA, Tls: true}, want: qualityprobe.UrlDnsTlsAddress},
+		{route: connect.DohRoute{Local: dnsTestTunnel, Remote: dnsTestServerA}, want: ""},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			path := newDnsTestTunnelPath(t, dnsTestDohSettings(), nil)
+			resolver := path.resolver(func(context.Context, string, string) ([]netip.Addr, bool) {
+				path.connectAndReply(dnsTestServerA, 20*time.Millisecond)
+				route := c.route
+				path.answers.observe(dnsTestHost, []netip.Addr{dnsTestAddress}, &route)
+				return []netip.Addr{dnsTestAddress}, true
+			})
+			phase, _ := path.phase(t.Context(), resolver, 10*time.Second)
+			if phase == nil || phase.Resolver != dnsTestServerA.Addr().String() || len(phase.Attempts) != 1 {
+				t.Fatalf("route %+v: phase %+v, want one answer from %s", c.route, phase, dnsTestServerA)
+			}
+			if attempt := phase.Attempts[0]; attempt.Outcome != qualityprobe.UrlDnsAttemptAnswer || attempt.Tls != c.want {
+				t.Errorf("route %+v: answer attempt %+v, want tls %q", c.route, attempt, c.want)
+			}
+		})
+	}
+}
+
 // An answer that comes when the phase's budget has ended is not used, and
 // names no server as the one that answered.
 func TestUrlDnsPhaseLateAnswerAnswersNothing(t *testing.T) {

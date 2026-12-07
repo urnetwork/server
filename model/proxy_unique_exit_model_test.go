@@ -704,16 +704,20 @@ func TestSweepProxyExitsVerdictsAndCaps(t *testing.T) {
 		SweepProxyExits(ctx, now.Add(2*time.Minute), settings, nil)
 		connect.AssertEqual(t, loadLiveProxyExitAssignment(ctx, a).State, proxyExitAssignmentReplacing)
 
-		// an hour later the caps have room: the held proxies move
+		// an hour later the caps have room: the held lane moves the held
+		// proxies, and the health pass leaves them to it
 		signals.set(nil, nil)
 		sweep = SweepProxyExits(ctx, now.Add(62*time.Minute), settings, nil)
+		connect.AssertEqual(t, sweep.ReplacedCount, 0)
+		sweep = RetryHeldProxyExits(ctx, now.Add(62*time.Minute), settings, nil)
 		connect.AssertEqual(t, 1 <= sweep.ReplacedCount, true)
 	})
 }
 
 // A held proxy is retried at most once a HeldRetryInterval, since each retry
 // may draw from find-providers2: a proxy held for no supply is not retried
-// within the interval even once supply appears, and is moved when it ends.
+// within the interval even once supply appears, and is moved by the held lane
+// when it ends.
 func TestSweepProxyExitsRetriesAHeldProxyAtTheRetryInterval(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -735,12 +739,13 @@ func TestSweepProxyExitsRetriesAHeldProxyAtTheRetryInterval(t *testing.T) {
 		connect.AssertEqual(t, GetProxyExits(ctx, []server.Id{proxyClientId})[proxyClientId].State, ProxyExitStateNoSupply)
 
 		providers = append(providers, testExitProviders(ctx, []string{"192.0.2.161"}, 2)...)
-		sweep = SweepProxyExits(ctx, now.Add(settings.HeldRetryInterval-time.Second), settings, nil)
+		sweep = RetryHeldProxyExits(ctx, now.Add(settings.HeldRetryInterval-time.Second), settings, nil)
 		connect.AssertEqual(t, sweep.HeldCount, 0)
+		connect.AssertEqual(t, sweep.HeldWaitingCount, 1)
 		connect.AssertEqual(t, sweep.ReplacedCount, 0)
 		connect.AssertEqual(t, loadLiveProxyExitAssignment(ctx, proxyClientId).AssignmentId, first.AssignmentId)
 
-		sweep = SweepProxyExits(ctx, now.Add(settings.HeldRetryInterval), settings, nil)
+		sweep = RetryHeldProxyExits(ctx, now.Add(settings.HeldRetryInterval), settings, nil)
 		connect.AssertEqual(t, sweep.ReplacedCount, 1)
 		connect.AssertEqual(t, GetProxyExits(ctx, []server.Id{proxyClientId})[proxyClientId].State, ProxyExitStateAssigned)
 		connect.AssertEqual(t, loadLiveProxyExitAssignment(ctx, proxyClientId).ProviderClientId != first.ProviderClientId, true)
@@ -895,12 +900,17 @@ func TestSweepProxyExitsResumesAfterItsWalkTimeAndReachesTheNewest(t *testing.T)
 		}
 		connect.AssertEqual(t, clock.drawCount()-drawsBefore, 6)
 
-		// past the newest: the next run starts at the oldest, whose holds are
-		// not due yet (the oldest was held at now, for HeldRetryInterval)
+		// past the newest: the next run of the health pass starts at the
+		// oldest, and finds no exit left to check; the held lane walks the
+		// held ones, whose holds are not due yet (the oldest was held at now,
+		// for HeldRetryInterval)
 		third := SweepProxyExits(ctx, now.Add(4*time.Minute+30*time.Second), settings, second.Next)
-		connect.AssertEqual(t, third.WalkedCount, 6)
-		connect.AssertEqual(t, third.HeldWaitingCount, 6)
+		connect.AssertEqual(t, third.WalkedCount, 0)
 		connect.AssertEqual(t, third.Next == nil, true)
+		held := RetryHeldProxyExits(ctx, now.Add(4*time.Minute+30*time.Second), settings, nil)
+		connect.AssertEqual(t, held.WalkedCount, 6)
+		connect.AssertEqual(t, held.HeldWaitingCount, 6)
+		connect.AssertEqual(t, held.Next == nil, true)
 		connect.AssertEqual(t, clock.drawCount()-drawsBefore, 6)
 	})
 }
@@ -908,11 +918,12 @@ func TestSweepProxyExitsResumesAfterItsWalkTimeAndReachesTheNewest(t *testing.T)
 // The other half of CPUOPT6 C #9: held proxies whose searches find nothing were
 // searched for again every HeldRetryInterval, 1,000-1,850 of them a pass, and
 // filled each run before it reached the assignments behind them. Here four held
-// proxies stand before a removed proxy's exit. Two bounded runs reach and
-// release that exit, and after their empty searches the held proxies back off:
-// once the plain 5-minute interval has passed for each, they are still not
-// searched for, and each is searched again only once it has waited as long as
-// it has been held.
+// proxies stand before a removed proxy's exit. The health pass releases that
+// exit at once, with no search: the held proxies are the held lane's. The held
+// lane's bounded runs search for them, and after their empty searches they
+// back off: once the plain 5-minute interval has passed for each, they are
+// still not searched for, and each is searched again only once it has waited
+// as long as it has been held.
 func TestSweepProxyExitsHeldProxiesWithNothingToFindDoNotStarveThePass(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -949,26 +960,34 @@ func TestSweepProxyExitsHeldProxiesWithNothingToFindDoNotStarveThePass(t *testin
 		drawsBefore := clock.drawCount()
 		settings.SweepWalkTime = 150 * time.Second
 
-		// every hold is due: the walk time ends the run after three searches
-		first := SweepProxyExits(ctx, t0.Add(6*time.Minute), settings, nil)
+		// every hold is due, and the health pass releases the removed proxy's
+		// exit in its first run, with no search
+		health := SweepProxyExits(ctx, t0.Add(6*time.Minute), settings, nil)
+		connect.AssertEqual(t, health.WalkedCount, 1)
+		connect.AssertEqual(t, health.ReleasedCount, 1)
+		connect.AssertEqual(t, health.HeldCount, 0)
+		connect.AssertEqual(t, loadLiveProxyExitAssignment(ctx, removedProxy.ProxyClientId) == nil, true)
+		connect.AssertEqual(t, clock.drawCount()-drawsBefore, 0)
+
+		// the held lane: the walk time ends the run after three searches
+		first := RetryHeldProxyExits(ctx, t0.Add(6*time.Minute), settings, nil)
 		connect.AssertEqual(t, first.WalkedCount, 3)
 		connect.AssertEqual(t, first.HeldCount, 3)
 		connect.AssertEqual(t, first.Next != nil, true)
 		connect.AssertEqual(t, first.Next.AssignmentId, order[2].AssignmentId)
 		connect.AssertEqual(t, first.ReleasedCount, 0)
 
-		second := SweepProxyExits(ctx, t0.Add(9*time.Minute), settings, first.Next)
-		connect.AssertEqual(t, second.WalkedCount, 2)
+		second := RetryHeldProxyExits(ctx, t0.Add(9*time.Minute), settings, first.Next)
+		connect.AssertEqual(t, second.WalkedCount, 1)
 		connect.AssertEqual(t, second.HeldCount, 1)
-		connect.AssertEqual(t, second.ReleasedCount, 1)
+		connect.AssertEqual(t, second.ReleasedCount, 0)
 		connect.AssertEqual(t, second.Next == nil, true)
-		connect.AssertEqual(t, loadLiveProxyExitAssignment(ctx, removedProxy.ProxyClientId) == nil, true)
 		connect.AssertEqual(t, clock.drawCount()-drawsBefore, 4)
 
 		// the oldest was searched for at t0+6m, 6 minutes into its hold: 5.5
 		// minutes later is past HeldRetryInterval, which searched for it again
 		// before the back-off, and short of its 6-minute wait
-		third := SweepProxyExits(ctx, t0.Add(11*time.Minute+30*time.Second), settings, nil)
+		third := RetryHeldProxyExits(ctx, t0.Add(11*time.Minute+30*time.Second), settings, nil)
 		connect.AssertEqual(t, third.WalkedCount, 4)
 		connect.AssertEqual(t, third.HeldWaitingCount, 4)
 		connect.AssertEqual(t, third.HeldCount, 0)
@@ -977,7 +996,7 @@ func TestSweepProxyExitsHeldProxiesWithNothingToFindDoNotStarveThePass(t *testin
 		// the oldest is due at t0+12m; the next two, searched for at t0+7m and
 		// t0+8m, are past HeldRetryInterval by the time the walk reaches them
 		// and still wait their 7 and 8 minutes
-		fourth := SweepProxyExits(ctx, t0.Add(12*time.Minute), settings, nil)
+		fourth := RetryHeldProxyExits(ctx, t0.Add(12*time.Minute), settings, nil)
 		connect.AssertEqual(t, fourth.HeldCount, 1)
 		connect.AssertEqual(t, fourth.HeldWaitingCount, 3)
 		connect.AssertEqual(t, clock.drawCount()-drawsBefore, 5)

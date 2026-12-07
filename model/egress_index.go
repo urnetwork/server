@@ -166,6 +166,36 @@ type EgressIndexSettings struct {
 	// (readProviderOnlineSuccessPreviousBaseline). Zero is the plain floor.
 	// `online_success_country_floor_margin` in provider.yml, within [0, 1].
 	OnlineSuccessCountryFloorMargin float64
+	// The guard's outlier networks (egress_online_success.go,
+	// selectProviderOnlineSuccessOutlierNetworks): a network whose providers
+	// in a country mostly fail, far below the rest of the country, is left out
+	// of the country's share, so one fleet with a broken egress cannot exempt
+	// the country it sits in. These three bound it. Code only, with no
+	// provider.yml keys; the rule's kill switch turns it off with the rule.
+	//
+	// The fewest measured providers a network needs in the country before
+	// the guard can leave it out. Ten keeps a household or a small office,
+	// whose few providers can fail together on their own line, in the share,
+	// while a fleet that can move a country's share has far more. Below one
+	// is one.
+	OnlineSuccessOutlierNetworkMinMeasured int
+	// How far below the rest of the country a network's share must be for
+	// the guard to leave it out, in share points, compared exactly like the
+	// floor. At 0.3, against a rest just at the floor (0.36), a network
+	// leaves only with at most 6% of its providers succeeding. A fleet with
+	// a broken egress fails nearly every run (99.1% on Main on 2026-12-06),
+	// while where the probe itself fails every network fails together, so
+	// none is this far below the others. In a country the previous guard
+	// exempted the floor's margin is added, as it is to the floor, so a
+	// network near the line does not move the country in and out of its
+	// exemption between passes. Above one leaves out none.
+	OnlineSuccessOutlierNetworkGap float64
+	// The fewest networks of the rest of the country with a provider that
+	// has a success, the networks that show the probe works there: the
+	// server's distinct-network quorum (ProviderClientVerdictQuorum), so one
+	// or two networks never decide that another's failures are its own.
+	// Below one is one.
+	OnlineSuccessOutlierQuorumNetworks int
 	// The Online URL ratio (egress_online_success.go; the owner is
 	// considering it, 2026-10-15): a provider measured
 	// ProviderOnlineMinMeasuredUrlRuns or more times in the evidence window,
@@ -278,6 +308,13 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// the 0.36 floor on 2026-10-13; the margin keeps such a country's
 		// exemption until its share passes the noise of one pass to the next.
 		OnlineSuccessCountryFloorMargin: 0.03,
+		// Owner decision 2026-12-06: fleets with a broken egress must not
+		// exempt their country. That day two networks failing about 99% of
+		// their probes held the US exempt and kept over 40,000 providers
+		// without a success in Online.
+		OnlineSuccessOutlierNetworkMinMeasured: 10,
+		OnlineSuccessOutlierNetworkGap:         0.3,
+		OnlineSuccessOutlierQuorumNetworks:     ProviderClientVerdictQuorum,
 		// Shadow first (owner decision 2026-10-14); absent is off, since
 		// modern-first priority replaced the gate (owner decision 2026-10-28)
 		QualitySpeedRequiresModernProvider: nil,
@@ -1549,7 +1586,8 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 				network_client_location_reliability.egress_quality,
 				country_location.country_code,
 				network_client_location_reliability.ipv4_proven,
-				network_client_location_reliability.ipv6_proven
+				network_client_location_reliability.ipv6_proven,
+				network_client.network_id
 			FROM network_client_location_reliability
 			INNER JOIN network_client ON
 				network_client.client_id = network_client_location_reliability.client_id
@@ -1573,7 +1611,7 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 			for result.Next() {
 				var row providerCountRow
 				var ipv4Proven, ipv6Proven bool
-				server.Raise(result.Scan(&row.clientId, &row.egressIndex, &row.egressQuality, &row.claimedCountryCode, &ipv4Proven, &ipv6Proven))
+				server.Raise(result.Scan(&row.clientId, &row.egressIndex, &row.egressQuality, &row.claimedCountryCode, &ipv4Proven, &ipv6Proven, &row.networkId))
 				rows = append(rows, row)
 				clientIds = append(clientIds, row.clientId)
 				clientIdIpFamilies[row.clientId] = clientScoreIpFamilies(ipv4Proven, ipv6Proven)
@@ -1585,7 +1623,7 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 	countFilter := newProviderQualityFilterForClients(ctx, clientIds)
 	// the URL-success rule's country guard over this same population, its
 	// margin held against the export's last published guard
-	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(rows), settings, readProviderOnlineSuccessPreviousBaseline(ctx, "the dashboard counts"))
+	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(rows), providerCountRowNetworkIds(rows), settings, readProviderOnlineSuccessPreviousBaseline(ctx, "the dashboard counts"))
 	for _, row := range rows {
 		facts := countFilter.egressFacts(row.clientId, row.claimedCountryCode, row.egressIndex, row.egressQuality, settings)
 		decision := decideProviderEgress(facts, egressTestEnabled)
@@ -1686,6 +1724,12 @@ type ProviderEgressInspection struct {
 	OnlineSuccessCountryMeasured     int
 	OnlineSuccessCountrySucceeded    int
 	OnlineSuccessCountryExempt       bool
+	// the outlier networks the published guard left out of the country's
+	// share, with their measured Online providers and those with a success,
+	// which the two above include
+	OnlineSuccessCountryOutlierNetworks  int
+	OnlineSuccessCountryOutlierMeasured  int
+	OnlineSuccessCountryOutlierSucceeded int
 	// the Online URL ratio the score export applied, zero for off, and
 	// whether it kept the country exemption
 	OnlineUrlSuccessBaselineRatio          float64
@@ -1783,6 +1827,9 @@ func InspectProviderEgress(ctx context.Context, clientId server.Id) *ProviderEgr
 		count := baseline.countryCodeCounts[inspection.PublishedCountryCode]
 		inspection.OnlineSuccessCountryMeasured = count.Measured
 		inspection.OnlineSuccessCountrySucceeded = count.Succeeded
+		inspection.OnlineSuccessCountryOutlierNetworks = count.OutlierNetworks
+		inspection.OnlineSuccessCountryOutlierMeasured = count.OutlierMeasured
+		inspection.OnlineSuccessCountryOutlierSucceeded = count.OutlierSucceeded
 		inspection.OnlineUrlSuccessBaselineRatio = baseline.urlSuccessRatio
 		inspection.OnlineUrlRatioBaselineCountryExemption = baseline.urlRatioCountryExemption
 	}

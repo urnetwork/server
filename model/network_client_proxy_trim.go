@@ -240,8 +240,10 @@ func PlanNetworkProxyTrim(ctx context.Context, options NetworkProxyTrimOptions) 
 			network.Skip = NetworkProxyTrimSkipOverride
 		case network.Pro && !(options.IncludePro && named[networkId]):
 			network.Skip = NetworkProxyTrimSkipPro
-			if len(proxies) <= proProxyClientLimit {
-				// within the Pro cap: nothing to report
+			// a Founder's cap is the one it kept (network_founder_model.go)
+			founderLimit := GetNetworkFounderStatus(ctx, networkId, network.Pro).ProxyLimit
+			if len(proxies) <= proxyClientLimitFor(network.Pro, founderLimit, 0, false) {
+				// within its Pro cap: nothing to report
 				continue
 			}
 		default:

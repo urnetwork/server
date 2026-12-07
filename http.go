@@ -449,6 +449,9 @@ func HttpListenAndServeWithReusePort(ctx context.Context, addr string, handler h
 		WriteTimeout: httpServerOptions.WriteTimeout,
 		IdleTimeout:  httpServerOptions.IdleTimeout,
 		ConnState:    tracker.connState,
+		// net/http's own messages quote the client's address
+		// (http_error_log.go)
+		ErrorLog: newHttpServerErrorLog(),
 	}
 
 	return httpServeWithDrain(
@@ -490,6 +493,9 @@ func HttpListenAndServeTlsWithReusePort(ctx context.Context, network string, add
 		WriteTimeout: httpServerOptions.WriteTimeout,
 		IdleTimeout:  httpServerOptions.IdleTimeout,
 		ConnState:    tracker.connState,
+		// net/http's own messages quote the client's address
+		// (http_error_log.go)
+		ErrorLog: newHttpServerErrorLog(),
 	}
 
 	return httpServeWithDrain(

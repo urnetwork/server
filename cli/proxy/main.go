@@ -272,6 +272,12 @@ Options:
 			glog.Infof("[proxy]initial proxy client sync applied; ready\n")
 			readiness.SetInitialSyncDone()
 		}
+		// from here this instance takes the block's new sessions, until it is
+		// told to stop: the api may give the block's new WireGuard configs a
+		// shared secret
+		go server.HandleError(func() {
+			wg.AnnounceSecretCapability(quitEvent.Ctx)
+		})
 		// Consume the drained instance's endpoint handoff and re-establish
 		// its wg sessions from the server side (PROXYDRAIN1.md §3.4).
 		// ApplyWgHandoff blocks until the old instance's generation-tagged

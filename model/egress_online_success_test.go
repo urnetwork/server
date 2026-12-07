@@ -49,7 +49,7 @@ func onlineSuccessTestFilter(
 		countryCodes:            map[server.Id]string{},
 		healthCounts:            clientIdCounts,
 	}
-	filter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(filter, clientIdCountryCodes, settings, nil)
+	filter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(filter, clientIdCountryCodes, nil, settings, nil)
 	return filter
 }
 
@@ -382,7 +382,7 @@ func TestOnlineUrlSuccessCountryGuardMarginHoldsAnExemption(t *testing.T) {
 		{succeeded: 8, exempt: true},
 	} {
 		filter := onlineSuccessTestCountry("in", 25, c.succeeded)
-		baseline := newProviderOnlineSuccessBaseline(filter, onlineSuccessTestCountryCodes(filter, "in"), settings, previous)
+		baseline := newProviderOnlineSuccessBaseline(filter, onlineSuccessTestCountryCodes(filter, "in"), nil, settings, previous)
 		previous = baseline
 		if exempt := baseline.exempt("in"); exempt != c.exempt {
 			t.Errorf("computation %d, %d of 25: exempt %t, want %t", index, c.succeeded, exempt, c.exempt)
@@ -454,7 +454,7 @@ func TestOnlineUrlSuccessCountryGuardMarginAcrossAlternatingProcesses(t *testing
 			previous = decoded
 		}
 		filter := onlineSuccessTestCountry("za", 25, succeeded)
-		baseline := newProviderOnlineSuccessBaseline(filter, onlineSuccessTestCountryCodes(filter, "za"), settings, previous)
+		baseline := newProviderOnlineSuccessBaseline(filter, onlineSuccessTestCountryCodes(filter, "za"), nil, settings, previous)
 		value, err := encodeProviderOnlineSuccessBaseline(baseline, now)
 		connect.AssertEqual(t, err, nil)
 		published = value
@@ -505,7 +505,7 @@ func TestOnlineUrlSuccessBaselineCountsMeasuredCommonGatePasses(t *testing.T) {
 	for _, clientId := range []server.Id{measured, dead, unmeasured, stale, unreliable, risky, intercepted} {
 		clientIdCountryCodes[clientId] = "us"
 	}
-	baseline := newProviderOnlineSuccessBaseline(filter, clientIdCountryCodes, settings, nil)
+	baseline := newProviderOnlineSuccessBaseline(filter, clientIdCountryCodes, nil, settings, nil)
 	connect.AssertEqual(t, baseline.countryCodeCounts, map[string]providerOnlineSuccessCount{
 		"us": {Measured: 2, Succeeded: 1, NoSuccess: 1},
 	})

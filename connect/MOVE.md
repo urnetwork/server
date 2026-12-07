@@ -510,6 +510,10 @@ phase 0).
   delay header on new connections while it is off (connect DELAY.md §11). The
   mover ignores it. Deleting the whole control turns it back on, since an
   absent field is the code default.
+- `keyExchangeMinVersion`, the first app release whose connections are refused
+  when their TLS has no post-quantum key exchange (transport_key_exchange.go),
+  is read the same way and ignored by the mover. Absent, or no release, refuses
+  nothing; deleting the field, or the whole control, turns it off.
 
 **Cooldown:** `move_cooldown_<clientId>` with a TTL of `MoveClientCooldown`.
 

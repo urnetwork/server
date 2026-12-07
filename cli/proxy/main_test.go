@@ -85,10 +85,15 @@ func TestProxyMainHoldsIdentityRestoreForDeploymentHandoff(t *testing.T) {
 }
 
 // The process closes the devices of a client removed through the api instead
-// of leaving them to their idle timeout (CLIENTCLOSE.md section 5).
+// of leaving them to their idle timeout (CLIENTCLOSE.md section 5), and reads
+// the removal notices for it.
 func TestProxyMainClosesRemovedClientDevices(t *testing.T) {
-	if newProxyDeviceManagerSettings(proxy.DefaultProxySettings(), nil, nil).ClientRemoved == nil {
+	clientRemoved := newProxyDeviceManagerSettings(proxy.DefaultProxySettings(), nil, nil).ClientRemoved
+	if clientRemoved == nil {
 		t.Fatal("the proxy leaves a removed client's devices to their idle timeout")
+	}
+	if clientRemoved.Notices == nil {
+		t.Fatal("the proxy does not read the removal notices")
 	}
 }
 

@@ -16,7 +16,7 @@ package controller
 //	urnetwork_stats_online_providers                 connected valid public providers (db)
 //	urnetwork_stats_countries                        countries with connected valid providers (db)
 //	urnetwork_stats_staked_alpha                     cumulative α staked in the ST reserve (chain)
-//	urnetwork_stats_epoch_demand_deposits_alpha      demand deposits this epoch (st_event mirror)
+//	urnetwork_stats_epoch_demand_deposits_alpha      demand deposits this epoch (st_event mirror and the off-coordinator ledger)
 //	urnetwork_stats_epoch_miner_emissions_alpha      miner emission captured this epoch (st_event mirror)
 //	urnetwork_stats_alpha_usd                        α price in USD (geckoterminal, sourced server side)
 //	urnetwork_stats_prev_epoch_users                 users of the last finished epoch (redis snapshot)
@@ -121,7 +121,9 @@ package controller
 // the epoch accumulators reset when an epoch rolls over, so the feed also
 // serves the finished epoch as a stable reference. deposits, emissions and
 // claims recompute exactly from the st_event mirror over the epoch's chain
-// blocks; users come from a per-epoch redis snapshot frozen forward by this
+// blocks, and deposits add the ones made outside the coordinator to the epoch
+// they were for (stats_off_coordinator_deposits.go); users come from a
+// per-epoch redis snapshot frozen forward by this
 // collector (a last-seen activity marker cannot reconstruct a past window),
 // so prev_epoch_users starts publishing at the first rollover after deploy.
 // the snapshots are keyed by epoch under their own prefix, so a snapshot of a
@@ -886,24 +888,33 @@ func statsPublishEpochClock(window statsEpochWindow) {
 }
 
 // statsEpochSource is what the epoch accumulators read: the users count, its
-// per-epoch redis snapshots, and the st_event mirror sums over chain blocks
-// [minBlock, maxBlock). tests swap it
+// per-epoch redis snapshots, the st_event mirror sums over chain blocks
+// [minBlock, maxBlock), and the deposits made outside the coordinator. tests
+// swap it
 type statsEpochSource struct {
 	countUsersSince  func(ctx context.Context, startTime time.Time) int64
 	setUsersSnapshot func(ctx context.Context, epoch uint64, users int64)
 	getUsersSnapshot func(ctx context.Context, epoch uint64) (int64, bool)
-	depositsRao      func(ctx context.Context, deploymentKey model.StDeploymentKey, minBlock uint64, maxBlock uint64) *big.Int
-	emissionsRao     func(ctx context.Context, deploymentKey model.StDeploymentKey, minBlock uint64, maxBlock uint64) *big.Int
-	claims           func(ctx context.Context, deploymentKey model.StDeploymentKey, minBlock uint64, maxBlock uint64) (*big.Int, int64)
+	// the coordinator's deposits, by block
+	depositsRao func(ctx context.Context, deploymentKey model.StDeploymentKey, minBlock uint64, maxBlock uint64) *big.Int
+	// the transactions of the coordinator's deposits, at any block, in lower
+	// case
+	depositTxHashes func(ctx context.Context, deploymentKey model.StDeploymentKey) map[string]bool
+	// by deployment (stats_off_coordinator_deposits.go)
+	offCoordinatorDeposits map[model.StDeploymentKey][]statsOffCoordinatorDeposit
+	emissionsRao           func(ctx context.Context, deploymentKey model.StDeploymentKey, minBlock uint64, maxBlock uint64) *big.Int
+	claims                 func(ctx context.Context, deploymentKey model.StDeploymentKey, minBlock uint64, maxBlock uint64) (*big.Int, int64)
 }
 
 var statsEpochModelSource = statsEpochSource{
-	countUsersSince:  model.CountTopLevelClientsWithContractSince,
-	setUsersSnapshot: model.SetEpochUsersSnapshot,
-	getUsersSnapshot: model.GetEpochUsersSnapshot,
-	depositsRao:      model.SumStDepositedInBlockRangeRao,
-	emissionsRao:     model.SumStEmissionCapturedInBlockRangeRao,
-	claims:           model.SumStMinerClaimedInBlockRange,
+	countUsersSince:        model.CountTopLevelClientsWithContractSince,
+	setUsersSnapshot:       model.SetEpochUsersSnapshot,
+	getUsersSnapshot:       model.GetEpochUsersSnapshot,
+	depositsRao:            model.SumStDepositedInBlockRangeRao,
+	depositTxHashes:        statsModelDepositTxHashes,
+	offCoordinatorDeposits: statsOffCoordinatorDeposits,
+	emissionsRao:           model.SumStEmissionCapturedInBlockRangeRao,
+	claims:                 model.SumStMinerClaimedInBlockRange,
 }
 
 // the epoch the users gauges were last refreshed for
@@ -945,9 +956,28 @@ func statsPublishEpochUsers(ctx context.Context, window statsEpochWindow, source
 // current epoch, its chain blocks [StartBlock, EndBlock), and of the last
 // finished one, [PrevStartBlock, StartBlock). each recomputes exactly from
 // the event mirror, so the previous epoch is right from the first refresh
-// after deploy
+// after deploy. an epoch's deposits are the coordinator's in its blocks plus
+// the ones made outside the coordinator for it, which count by the epoch they
+// were for rather than the block they landed in
+// (stats_off_coordinator_deposits.go)
 func statsPublishEpochAlpha(ctx context.Context, deploymentKey model.StDeploymentKey, window statsEpochWindow, source statsEpochSource) {
-	statsEpochDemandDepositsAlphaGauge.set(statsRaoToAlpha(source.depositsRao(ctx, deploymentKey, window.StartBlock, window.EndBlock)))
+	offCoordinatorDeposits := source.offCoordinatorDeposits[deploymentKey]
+	// read at most once a refresh, and only for an epoch with a listed deposit
+	var depositTxHashes map[string]bool
+	readDepositTxHashes := func() map[string]bool {
+		if depositTxHashes == nil {
+			depositTxHashes = source.depositTxHashes(ctx, deploymentKey)
+		}
+		return depositTxHashes
+	}
+	depositsRao := func(epoch uint64, minBlock uint64, maxBlock uint64) *big.Int {
+		return new(big.Int).Add(
+			source.depositsRao(ctx, deploymentKey, minBlock, maxBlock),
+			statsOffCoordinatorDepositsRao(offCoordinatorDeposits, epoch, readDepositTxHashes),
+		)
+	}
+
+	statsEpochDemandDepositsAlphaGauge.set(statsRaoToAlpha(depositsRao(window.Epoch, window.StartBlock, window.EndBlock)))
 	statsEpochMinerEmissionsAlphaGauge.set(statsRaoToAlpha(source.emissionsRao(ctx, deploymentKey, window.StartBlock, window.EndBlock)))
 	claimsRao, minersClaimed := source.claims(ctx, deploymentKey, window.StartBlock, window.EndBlock)
 	statsEpochMinerClaimsAlphaGauge.set(statsRaoToAlpha(claimsRao))
@@ -960,7 +990,7 @@ func statsPublishEpochAlpha(ctx context.Context, deploymentKey model.StDeploymen
 		statsPrevEpochMinersClaimedGauge.unset()
 		return
 	}
-	statsPrevEpochDemandDepositsAlphaGauge.set(statsRaoToAlpha(source.depositsRao(ctx, deploymentKey, window.PrevStartBlock, window.StartBlock)))
+	statsPrevEpochDemandDepositsAlphaGauge.set(statsRaoToAlpha(depositsRao(window.Epoch-1, window.PrevStartBlock, window.StartBlock)))
 	statsPrevEpochMinerEmissionsAlphaGauge.set(statsRaoToAlpha(source.emissionsRao(ctx, deploymentKey, window.PrevStartBlock, window.StartBlock)))
 	prevClaimsRao, prevMinersClaimed := source.claims(ctx, deploymentKey, window.PrevStartBlock, window.StartBlock)
 	statsPrevEpochMinerClaimsAlphaGauge.set(statsRaoToAlpha(prevClaimsRao))

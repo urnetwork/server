@@ -803,9 +803,14 @@ func stripeHandleInvoicePaidWithOnboarding(
 
 // stripeCreditInvoiceWithOnboarding is stripeHandleInvoicePaidWithOnboarding,
 // with the card check's refusal for the purchase report: refusal is set, and
-// nothing is credited, when the invoice's trial was refused for its card, by
-// this call or an earlier one. A refusal with an error is still a refusal; the
-// error is a step of it to try again (the webhook's redelivery does).
+// nothing stays credited, when the invoice's trial was refused for its card,
+// by this call or another one. A $0 invoice of ours is credited only to be
+// checked once more: the subscription is read again after the credit, and a
+// refusal stamped meanwhile by a pass that raced this one ends the window the
+// credit wrote (stripeRevokeRefusedTrialCredit; the refusing pass reads the
+// ledger after its stamp, so one of the two always sees the other). A refusal
+// with an error is still a refusal; the error is a step of it to try again
+// (the webhook's redelivery does).
 func stripeCreditInvoiceWithOnboarding(
 	invoice *StripeEventInvoiceObject,
 	clientSession *session.ClientSession,
@@ -832,6 +837,12 @@ func stripeCreditInvoiceWithOnboarding(
 		glog.Infof("[stripe]invoice %s: the trial of subscription %s was refused for its card; not credited\n", invoice.Id, sub.ID)
 		// the stamp names why: the gate leaves it on sub when it refuses
 		return stripeCardCheckRefusalError(sub.Metadata[stripeMetadataCardCheck]), err
+	case stripeTrialCardRevoked:
+		glog.Infof("[stripe]invoice %s: the trial of subscription %s was refused for its card after its credit; the window ends\n", invoice.Id, sub.ID)
+		if revokeErr := stripeRevokeRefusedTrialCredit(ctx, sub, invoice.Id); revokeErr != nil {
+			err = errors.Join(err, revokeErr)
+		}
+		return stripeCardCheckRefusalError(sub.Metadata[stripeMetadataCardCheck]), err
 	}
 	if err != nil {
 		return nil, err
@@ -843,6 +854,19 @@ func stripeCreditInvoiceWithOnboarding(
 			return nil, err
 		}
 		return nil, err
+	}
+	if sub != nil && invoice.Total == 0 && sub.Metadata[stripeMetadataNetworkId] != "" {
+		// the credit is in: a refusal another pass stamped since ends it
+		read, err := subscription.Get(sub.ID, nil)
+		if err != nil {
+			// the credit stands until a later pass (a redelivery, the report)
+			// reads the stamp
+			return nil, fmt.Errorf("read subscription %s after the credit of invoice %s: %w", sub.ID, invoice.Id, err)
+		}
+		if stripeCardCheckRefused(read) {
+			glog.Infof("[stripe]invoice %s: the card of subscription %s was refused while its trial was credited; the window ends\n", invoice.Id, sub.ID)
+			return stripeCardCheckRefusalError(read.Metadata[stripeMetadataCardCheck]), stripeRevokeRefusedTrialCredit(ctx, read, invoice.Id)
+		}
 	}
 	if sub != nil {
 		stripeRecordOnboardingForInvoice(clientSession, sub, invoice.Id)
@@ -933,11 +957,10 @@ func (self *stripeEventSubscriptionObject) plan() string {
 
 // stripeHandleSubscriptionDeleted writes trial.cancelled when a subscription
 // with a trial ends before (or at) the trial's end: the trial never became a
-// paid period. Always 200. It does not end Pro: each window ends on its own
-// (its period plus the grace of its invoice's payment), and the hourly
-// reconciler ends what the deletion takes away sooner (reconcileStripe): a
-// window no payment paid for once Stripe cancels it for non-payment, and a
-// requested cancel's window once its paid period is over.
+// paid period. Always 200. It does not end Pro: the same webhook ends a window
+// no payment paid for at once (stripeEndDeletedSubscriptionUnpaidWindows), and
+// the hourly reconciler ends a requested cancel's paid window once its paid
+// period is over (reconcileStripe).
 func stripeHandleSubscriptionDeleted(object json.RawMessage, clientSession *session.ClientSession) (*StripeWebhookResult, error) {
 	var sub stripeEventSubscriptionObject
 	if err := json.Unmarshal(object, &sub); err != nil {
@@ -1252,12 +1275,16 @@ type stripeFinalizeResult struct {
 // never the customer's default: the sheet puts its card there, and an older
 // default judged before the new card lands would refuse a good card. It is
 // attached once that card passed the card check, which also clears the
-// refusal of an earlier card; a card whose CVC check failed, or whose bank
-// declined its authorization (subscription_stripe_card_authorization.go), is
-// refused instead (stripeRefuseTrialCard), unless the trial was credited
-// before, whose window runs out as it is. Idempotent, so any of the three
-// webhooks, the purchase report and the abandoned-sheet sweep may run it:
-// they share one authorization of a card. stripe.Key must be set.
+// refusal of an earlier card; a card whose CVC check failed, whose bank
+// declined its authorization, or that no authorization could judge
+// (subscription_stripe_card_authorization.go), is refused instead
+// (stripeRefuseTrialCard), unless the trial was credited before the check,
+// whose window runs out as it is. A check that decided nothing (no answer in
+// time) leaves the sheet pending and sets Err. A credit that lands while the
+// card is refused ends again (stripeRevokeRefusedTrialCredit). Idempotent, so
+// any of the three webhooks, the purchase report and the abandoned-sheet
+// sweep may run it: they share the authorizations of a card. stripe.Key must
+// be set.
 func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, customerId string, countryCode string) *stripeFinalizeResult {
 	result := &stripeFinalizeResult{Refused: map[string]bool{}, RefusalReasons: map[string]string{}, Attached: map[string]bool{}}
 	networkId := model.GetStripeCustomerNetworkId(clientSession.Ctx, customerId)
@@ -1319,9 +1346,9 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 			if stripeCardCvcFailed(card) {
 				refusal = stripeCardCheckCvcFailed
 			}
-			// a trial credited before (the reconcile once credited pending
-			// sheets) runs out as it is: never refused, and its card never
-			// authorized
+			// a trial credited before the check (the reconcile once credited
+			// pending sheets) runs out as it is: never refused, and its card
+			// never authorized
 			credited := false
 			if refusal != "" || card.Type == stripe.PaymentMethodTypeCard {
 				credited = stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
@@ -1329,9 +1356,17 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 			if refusal != "" && credited {
 				continue
 			}
-			if refusal == "" && !credited && stripeTrialCardDeclined(sub, card, stripeCardCheckFlowPaymentSheet) {
-				// the card passed its CVC check, and its bank declined it
-				refusal = stripeCardCheckDeclined
+			if refusal == "" && !credited {
+				// the card passed its CVC check: only its bank's approval
+				// starts the trial
+				decided, err := stripeTrialCardRefusal(sub, card, stripeCardCheckFlowPaymentSheet)
+				if err != nil {
+					// nothing decided: the sheet stays pending, uncredited
+					glog.Errorf("[stripe]card check: %s\n", err)
+					result.Err = err
+					continue
+				}
+				refusal = decided
 			}
 			if refusal != "" {
 				result.Refused[sub.ID] = true
@@ -1339,6 +1374,16 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 				if err := stripeRefuseTrialCard(sub, card, refusal); err != nil {
 					glog.Errorf("[stripe]card check: %s\n", err)
 					result.Err = err
+				}
+				// a credit that raced the refusal: the ledger is read again now
+				// the stamp is on, and a window credited meanwhile ends
+				if sub.LatestInvoice != nil && sub.LatestInvoice.ID != "" {
+					if _, credited := stripeInvoiceLedgerNetworkIdFunc(clientSession.Ctx, sub.LatestInvoice.ID); credited {
+						if err := stripeRevokeRefusedTrialCredit(clientSession.Ctx, sub, sub.LatestInvoice.ID); err != nil {
+							glog.Errorf("[stripe]card check: %s\n", err)
+							result.Err = err
+						}
+					}
 				}
 				continue
 			}

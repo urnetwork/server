@@ -575,3 +575,36 @@ func TestConnectMoveControlWindowStrictHandover(t *testing.T) {
 		t.Errorf("the handover override changed the mover's control: %+v", moves)
 	}
 }
+
+// The first app release refused without a post-quantum key exchange. Absent, or
+// no release, refuses nothing, whatever the code settings; it leaves the mover
+// alone.
+func TestConnectMoveControlKeyExchangeMinVersion(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		fields map[string]string
+		want   string
+	}{
+		{name: "absent", fields: nil},
+		{name: "other fields set none", fields: map[string]string{"mode": "on", "transportDelay": "on"}},
+		{name: "a release", fields: map[string]string{"keyExchangeMinVersion": "2026.12.15"}, want: "2026.12.15"},
+		{name: "a release, padded", fields: map[string]string{"keyExchangeMinVersion": " 2026.12.15\n"}, want: "2026.12.15"},
+		{name: "a release with its build", fields: map[string]string{"keyExchangeMinVersion": "2026.12.15-1075"}, want: "2026.12.15-1075"},
+		{name: "empty", fields: map[string]string{"keyExchangeMinVersion": ""}},
+		{name: "on", fields: map[string]string{"keyExchangeMinVersion": "on"}},
+		{name: "a month", fields: map[string]string{"keyExchangeMinVersion": "2026.12"}},
+		{name: "a day that is none", fields: map[string]string{"keyExchangeMinVersion": "2026.2.30"}},
+		{name: "zero, which would refuse every release", fields: map[string]string{"keyExchangeMinVersion": "0.0.0"}},
+		{name: "a field name is exact", fields: map[string]string{"keyexchangeminversion": "2026.12.15"}},
+	} {
+		for _, ceiling := range []ConnectMoveControlCeiling{{}, connectMoveTestCeiling()} {
+			if got := NarrowConnectMoveControl(c.fields, ceiling).KeyExchangeMinVersion; got != c.want {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		}
+	}
+	moves := NarrowConnectMoveControl(map[string]string{"mode": "on", "keyExchangeMinVersion": "2026.12.15"}, connectMoveTestCeiling())
+	if moves.Mode != ConnectMoveModeOn || moves.MaxPerMinute != 120 || moves.Tolerance != 0.10 || !moves.DrainMoves {
+		t.Errorf("the key exchange minimum changed the mover's control: %+v", moves)
+	}
+}

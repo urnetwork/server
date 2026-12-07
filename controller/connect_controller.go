@@ -1686,6 +1686,10 @@ func SetEncryptedKey(
 // (Ed25519, 32 bytes), keyed on `client_id` (rotation overwrites). Served by
 // the unauthenticated `/key/<client_id>` API and attached to every contract
 // destined for this client. An empty/nil key clears it.
+//
+// Once the Ed25519 key is accepted, the post-quantum key published beside it
+// is listed, or the one listed before is removed (client_post_quantum_key.go).
+// That part never changes the result.
 func SetClientKey(
 	ctx context.Context,
 	clientId server.Id,
@@ -1701,12 +1705,17 @@ func SetClientKey(
 		return ErrStClientKeyDomain
 	}
 	if StEnabled() {
-		return StRegisterClientKeyForDomain(ctx, clientId, clientKey.PublicKey, clientKey.HistoryDomainHash)
+		if err := StRegisterClientKeyForDomain(ctx, clientId, clientKey.PublicKey, clientKey.HistoryDomainHash); err != nil {
+			return err
+		}
+		publishClientPostQuantumKey(ctx, clientId, clientKey)
+		return nil
 	}
 	if len(clientKey.HistoryDomainHash) != 0 {
 		return ErrStClientKeyDomain
 	}
 	model.SetClientPublicKey(ctx, clientId, clientKey.PublicKey)
+	publishClientPostQuantumKey(ctx, clientId, clientKey)
 	return nil
 }
 
@@ -1720,6 +1729,9 @@ type GetClientKeyArgs struct {
 
 type GetClientKeyResult struct {
 	PublicKey []byte `json:"public_key"`
+	// The hash of the post-quantum key the client published with this Ed25519
+	// key, absent when it published none. Older readers ignore the field.
+	PostQuantumKey *GetClientPostQuantumKeyResult `json:"post_quantum_key,omitempty"`
 }
 
 func GetClientKey(
@@ -1731,7 +1743,8 @@ func GetClientKey(
 		return nil, err
 	}
 	return &GetClientKeyResult{
-		PublicKey: pub,
+		PublicKey:      pub,
+		PostQuantumKey: lookupClientPostQuantumKey(clientSession.Ctx, args.ClientId, pub),
 	}, nil
 }
 

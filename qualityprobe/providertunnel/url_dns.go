@@ -124,6 +124,9 @@ type providerUrlDnsAnswerWaiter struct {
 type providerUrlDnsAnswerServer struct {
 	addrPort netip.AddrPort
 	name     string
+	// how the tls connection that delivered the answer was made,
+	// qualityprobe.UrlDnsTls*; empty when the cache reported no tls
+	tls string
 }
 
 // The answers of a cache of resolver.
@@ -146,6 +149,14 @@ func (self *providerUrlDnsAnswers) observe(domain string, addrs []netip.Addr, ro
 	server := providerUrlDnsAnswerServer{
 		addrPort: netip.AddrPortFrom(route.Remote.Addr().Unmap(), route.Remote.Port()),
 		name:     qualityprobe.UrlDnsResolverOther,
+	}
+	// connect dials a server addressed by ip under its operator's name, and
+	// once more without one when that handshake ends before the server's hello
+	if route.Tls {
+		server.tls = qualityprobe.UrlDnsTlsAddress
+		if route.TlsServerName != "" {
+			server.tls = qualityprobe.UrlDnsTlsName
+		}
 	}
 	if plain, ok := self.serverPlains[server.addrPort]; ok && !plain {
 		server.name = server.addrPort.Addr().String()
@@ -615,6 +626,9 @@ func (self *providerUrlDnsPhase) attemptWithLock(server *providerUrlDnsServer, a
 	case answered:
 		attempt.Outcome, attempt.Stage = qualityprobe.UrlDnsAttemptAnswer, ""
 		attemptEndAt = self.answer.at
+		if !self.answer.plain {
+			attempt.Tls = self.answer.server.tls
+		}
 	case server.takenAt.IsZero():
 		attempt.Outcome, attempt.Stage = qualityprobe.UrlDnsAttemptUnsent, ""
 	case !server.resetAt.IsZero() && server.payloadAt.IsZero():

@@ -303,12 +303,23 @@ func TestPaymentReconcileMalformedCredentialResourcesSkipAllStores(t *testing.T)
 // ----- stripe fake backend -----
 
 type stripeReconcileTestEnv struct {
-	// raw invoice objects the GET /v1/invoices listing serves
+	// raw invoice objects the GET /v1/invoices listing serves, in its order
 	listInvoices []map[string]any
+	// the listing's page size, which it serves after starting_after; 0 serves
+	// every invoice on one page
+	listPageSize int
+	listRequests atomic.Int64
+	// subscription id -> the invoices GET /v1/invoices?subscription= serves
+	// (the customer.subscription.deleted webhook's listing); none for any
+	// other subscription
+	subscriptionInvoices map[string][]map[string]any
 	// invoice id -> the expanded object GET /v1/invoices/{id} serves
 	fullInvoices   map[string]map[string]any
 	failList       bool
 	statusRequests atomic.Int64
+	// invoice id -> the reads of GET /v1/invoices/{id}
+	invoiceReadsLock sync.Mutex
+	invoiceReads     map[string]int
 	// charge id -> the object GET /v1/charges/{id} serves; any other id is 404
 	charges        map[string]map[string]any
 	chargeRequests atomic.Int64
@@ -351,8 +362,17 @@ func (self *stripeReconcileTestEnv) checkoutSessionReadCount(sessionId string) i
 	return self.checkoutSessionReads[sessionId]
 }
 
+// How many times GET /v1/invoices/{id} served the invoice.
+func (self *stripeReconcileTestEnv) invoiceReadCount(invoiceId string) int {
+	self.invoiceReadsLock.Lock()
+	defer self.invoiceReadsLock.Unlock()
+	return self.invoiceReads[invoiceId]
+}
+
 func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 	env := &stripeReconcileTestEnv{
+		subscriptionInvoices:    map[string][]map[string]any{},
+		invoiceReads:            map[string]int{},
 		fullInvoices:            map[string]map[string]any{},
 		charges:                 map[string]map[string]any{},
 		checkoutSessions:        map[string]map[string]any{},
@@ -362,18 +382,51 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/invoices", func(w http.ResponseWriter, r *http.Request) {
+		env.listRequests.Add(1)
+		if subscriptionId := r.URL.Query().Get("subscription"); subscriptionId != "" {
+			invoices := env.subscriptionInvoices[subscriptionId]
+			if invoices == nil {
+				invoices = []map[string]any{}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{
+				"data":     invoices,
+				"has_more": false,
+			})
+			return
+		}
 		if env.failList {
 			http.Error(w, "backend error", http.StatusInternalServerError)
 			return
 		}
+		// as Stripe: the page after starting_after, in the listing's order
+		invoices := env.listInvoices
+		if startingAfter := r.URL.Query().Get("starting_after"); startingAfter != "" {
+			index := slices.IndexFunc(invoices, func(invoice map[string]any) bool {
+				return invoice["id"] == startingAfter
+			})
+			if index < 0 {
+				http.Error(w, "no such invoice", http.StatusBadRequest)
+				return
+			}
+			invoices = invoices[index+1:]
+		}
+		hasMore := false
+		if 0 < env.listPageSize && env.listPageSize < len(invoices) {
+			invoices = invoices[:env.listPageSize]
+			hasMore = true
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
-			"data":     env.listInvoices,
-			"has_more": false,
+			"data":     invoices,
+			"has_more": hasMore,
 		})
 	})
 	mux.HandleFunc("GET /v1/invoices/{invoiceId}", func(w http.ResponseWriter, r *http.Request) {
 		env.statusRequests.Add(1)
+		env.invoiceReadsLock.Lock()
+		env.invoiceReads[r.PathValue("invoiceId")] += 1
+		env.invoiceReadsLock.Unlock()
 		invoice, ok := env.fullInvoices[r.PathValue("invoiceId")]
 		if !ok {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -820,11 +873,13 @@ func TestPaymentReconcileStoreErrorCountDoesNotCreateResult(t *testing.T) {
 	run := &paymentReconcileRun{
 		storeResults: map[string]*PaymentReconcileStoreResult{},
 	}
-	connect.AssertEqual(t, run.storeErrorCount(model.SubscriptionMarketGoogle), 0)
+	connect.AssertEqual(t, run.watermarkErrorCount(model.SubscriptionMarketGoogle), 0)
 	connect.AssertEqual(t, len(run.storeResults), 0)
 
-	run.storeResult(model.SubscriptionMarketGoogle).Errors = 2
-	connect.AssertEqual(t, run.storeErrorCount(model.SubscriptionMarketGoogle), 2)
+	run.countStoreError(model.SubscriptionMarketGoogle)
+	run.countStoreError(model.SubscriptionMarketGoogle)
+	connect.AssertEqual(t, run.watermarkErrorCount(model.SubscriptionMarketGoogle), 2)
+	connect.AssertEqual(t, run.storeResult(model.SubscriptionMarketGoogle).Errors, 2)
 }
 
 // A store can finish iterating while recording per-object errors. That is not

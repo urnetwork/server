@@ -155,7 +155,7 @@ func TestFrontE2eH3ClientResetMidBodyGetsNoResponse(t *testing.T) {
 			}
 		}
 	})
-	h3ApiServer := newE2eH3ApiServer(t, e2e)
+	h3ApiServer := newE2eH3ApiServer(t, e2e, nil)
 	store := e2e.store(t)
 	createSpillFile := store.createSpillFile
 	spilling := make(chan struct{}, 1)

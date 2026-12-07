@@ -3,10 +3,12 @@ package nginx
 // TLS policy for the fronted names (owner: s-tls). The defaults pin what the
 // lb image's nginx negotiates (warp/warpctl/config.go, its SSL settings:
 // `ssl_protocols TLSv1.3`, `ssl_ciphers EECDH+AESGCM:EDH+AESGCM`,
-// `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1`), with the
-// parity difference LBALT-IMPL.md §4 accepts: TLS 1.2, where a name still
-// allows it (Tls12Names), keeps only the ECDHE AES-GCM suites, since Go has
-// no finite-field DHE. Session tickets are Go's per-process default (D6c)
+// `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1`, the hybrid
+// first since warp 18c1ca1 on an OpenSSL 3.5 lb image; X25519MLKEM768 first
+// was a parity difference LBALT-IMPL.md §4 accepted before that), with the
+// difference §4 still accepts: TLS 1.2, where a name still allows it
+// (Tls12Names), keeps only the ECDHE AES-GCM suites, since Go has no
+// finite-field DHE. Session tickets are Go's per-process default (D6c)
 // unless SessionTicketSecrets sets keys every front shares (tls_ticket.go).
 //
 // TLS 1.3 only: a client that offers nothing newer than TLS 1.2 is refused
@@ -18,6 +20,8 @@ package nginx
 
 import (
 	"crypto/tls"
+	"net/http"
+	"net/netip"
 )
 
 // The front's TLS policy. Read-only once the front is built.
@@ -49,6 +53,12 @@ type TlsSettings struct {
 	// that only decrypt. Empty, the default, keeps Go's automatic
 	// per-process keys (D6c). Secret: never logged or labeled.
 	SessionTicketSecrets [][]byte
+	// given the first request each client connection makes of the api, how the
+	// connection arrived (server.KeyExchangeTransport...) and its address, for
+	// what is counted once a connection, such as its key exchange
+	// (api_connection.go). It must be quick and safe for concurrent use, and
+	// must not keep r. Nil observes nothing.
+	ApiConnectionObserver func(r *http.Request, transport string, clientAddr netip.Addr)
 	// exact request paths that urnetwork_front_tls_requests_total names in
 	// its path label, of whichever service the request is for, such as the
 	// paths partners post their notifications to, so the TLS version each

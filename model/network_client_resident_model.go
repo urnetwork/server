@@ -2,8 +2,10 @@ package model
 
 import (
 	"context"
+	"strconv"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
@@ -51,17 +53,72 @@ func Testing_ResidentRecord(ctx context.Context, clientId server.Id) []byte {
 	return record
 }
 
+// Puts back the expiry of a record that cannot be read, only while the key
+// still holds the same bytes. ARGV[2] is the old expiry in Unix ms, or
+// "persist" for none. A past expiry deletes the key, as it would have expired.
+const residentRestoreExpiryScript = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if ARGV[2] == 'persist' then return redis.call('PERSIST', KEYS[1]) end
+return redis.call('PEXPIREAT', KEYS[1], ARGV[2])
+`
+
+// The resident record of a client. A positive ttl also renews a record that
+// can be read, for the resident heartbeat (every `ExchangeResidentTtl / 4`).
+//
+// The renewal is one round trip: a MULTI of PEXPIRETIME and GETEX. It used to
+// be a GET, then an EXPIRE of a record that could be read: two round trips
+// (CPUOPT10 connect 7). GETEX renews any string it reads, so a record that is
+// empty or cannot be read gets back its old expiry, read in the same MULTI.
+// Every key is left as the GET then EXPIRE left it.
+// GETEX needs Redis 6.2 and PEXPIRETIME Redis 7.0.
 func GetResidentForClient(ctx context.Context, clientId server.Id, ttl time.Duration) (resident *NetworkClientResident) {
 	server.Redis(ctx, func(r server.RedisClient) {
 		key := residentKey(clientId)
-		cmd := r.Get(ctx, key)
-		residentBytes, _ := cmd.Bytes()
+		if ttl <= 0 {
+			residentBytes, _ := r.Get(ctx, key).Bytes()
+			resident, _ = loadResident(residentBytes)
+			return
+		}
+		var expireTimeCmd *redis.Cmd
+		var getCmd *redis.StringCmd
+		r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+			expireTimeCmd = pipe.Do(ctx, "pexpiretime", key)
+			getCmd = pipe.GetEx(ctx, key, residentRenewal(ttl))
+			return nil
+		})
+		residentBytes, err := getCmd.Bytes()
 		resident, _ = loadResident(residentBytes)
-		if resident != nil && 0 < ttl {
-			r.Expire(ctx, key, ttl)
+		if resident != nil || err != nil {
+			return
+		}
+		// a string that is empty or cannot be read, which was never renewed
+		expireTime, err := expireTimeCmd.Int64()
+		var expireArg string
+		switch {
+		case err != nil || expireTime == -2:
+			// not known; the MULTI read it with the value, so this is not expected
+			if glog.V(1) {
+				glog.Infof("[ncrm]resident expiry not restored err=%v expire_time=%d\n", err, expireTime)
+			}
+			return
+		case expireTime == -1:
+			expireArg = "persist"
+		default:
+			expireArg = strconv.FormatInt(expireTime, 10)
+		}
+		err = r.Eval(ctx, residentRestoreExpiryScript, []string{key}, residentBytes, expireArg).Err()
+		if err != nil && glog.V(1) {
+			glog.Infof("[ncrm]resident expiry not restored err=%v\n", err)
 		}
 	})
 	return
+}
+
+// The renewal GETEX sends for ttl, the whole seconds that EXPIRE sent: go-redis
+// sends a positive duration under a second as 1 s and truncates the rest.
+// A whole number of seconds makes GetEx send EX, not PX.
+func residentRenewal(ttl time.Duration) time.Duration {
+	return max(time.Second, ttl.Truncate(time.Second))
 }
 
 func GetResidentForClientWithInstance(ctx context.Context, clientId server.Id, instanceId server.Id, ttl time.Duration) (resident *NetworkClientResident) {
