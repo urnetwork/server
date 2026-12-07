@@ -3,6 +3,7 @@ package work
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
@@ -213,6 +214,64 @@ func TestExtenderSeedMirrorCheckTrustsOnlyTheClientRoots(t *testing.T) {
 	extenderSeedMirrorRootCAs = extenderSeedMirrorClientRootCAs
 	if result := mirror.check(t, mirror.route(t, "example.com", controller.ExtenderSeedPath)); result.outcome != extenderSeedMirrorOutcomeTls || result.observation.up {
 		t.Fatalf("a certificate outside the client's roots: %s up=%t", result.outcome, result.observation.up)
+	}
+}
+
+// A mirror that refuses the handshake with an alert of its own, here the
+// handshake_failure of a mirror that shares no suite with the check, reports
+// tls; a mirror of TLS 1.2 at most gets past tls, as the clients' seed pass,
+// which keeps Go's floor, would find it. Before the change the alert read as
+// unreachable.
+func TestExtenderSeedMirrorCheckReportsAMirrorsAlertAsTls(t *testing.T) {
+	mirror := newTestExtenderSeedMirror(t)
+	for _, c := range []struct {
+		what      string
+		tlsConfig *tls.Config
+		tls       bool
+	}{
+		{
+			what: "a mirror that shares no suite",
+			// an RSA key exchange, which the check doesn't offer
+			tlsConfig: &tls.Config{MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}},
+			tls:       true,
+		},
+		{
+			what:      "a mirror of TLS 1.2 at most",
+			tlsConfig: &tls.Config{MaxVersion: tls.VersionTLS12},
+			tls:       false,
+		},
+		{
+			what:      "a mirror of TLS 1.3",
+			tlsConfig: &tls.Config{MinVersion: tls.VersionTLS13},
+			tls:       false,
+		},
+	} {
+		versionServer := httptest.NewUnstartedServer(http.NotFoundHandler())
+		versionServer.TLS = c.tlsConfig
+		versionServer.StartTLS()
+		t.Cleanup(versionServer.Close)
+		extenderSeedMirrorRootCAs = func() *x509.CertPool {
+			roots := x509.NewCertPool()
+			roots.AddCert(versionServer.Certificate())
+			return roots
+		}
+		serverUrl, err := url.Parse(versionServer.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		route := &controller.ExtenderSeedMirrorRoute{
+			Mirror:      "test",
+			Route:       controller.ExtenderSeedRouteIpv4,
+			Url:         &url.URL{Scheme: "https", Host: "example.com:" + serverUrl.Port(), Path: controller.ExtenderSeedPath},
+			DialAddress: netip.MustParseAddr(serverUrl.Hostname()),
+		}
+		result := mirror.check(t, route)
+		if c.tls != (result.outcome == extenderSeedMirrorOutcomeTls) {
+			t.Errorf("%s: %s", c.what, result.outcome)
+		}
+		if result.outcome == extenderSeedMirrorOutcomeUnreachable {
+			t.Errorf("%s: unreachable", c.what)
+		}
 	}
 }
 

@@ -29,16 +29,39 @@ import (
 
 // read tls host names from config
 // load keys for the host names
+//
+// The TLS that services terminate themselves, without the lb_alt front: the
+// proxy service's https proxy and proxy api, and connect's own QUIC
+// listeners. Every config takes TLS 1.3 only by default: a client that offers
+// nothing newer than TLS 1.2 is refused with a protocol_version alert, as on
+// the front. QUIC is TLS 1.3 whatever the floor. The proxy service keeps TLS
+// 1.2 for now (DefaultProxyTransportTlsSettings).
 
 func DefaultTransportTlsSettings() *TransportTlsSettings {
 	return &TransportTlsSettings{
 		EnableSelfSign: false,
+		MinVersion:     tls.VersionTLS13,
 	}
+}
+
+// The proxy service's settings: its https proxy and proxy api keep TLS 1.2
+// as well as TLS 1.3 for now, while the hosted proxies' TLS 1.2 clients are
+// found and told (owner, 2026-12-07: "1.3 where nothing breaks; keep 1.2 on
+// api + proxy for now"; urnetwork_proxy_tls_requests_total showed about 17K
+// TLS 1.2 requests in 5 hours on the https proxy and a few on the api). To
+// make the proxy TLS 1.3 only, the proxy takes DefaultTransportTlsSettings.
+func DefaultProxyTransportTlsSettings() *TransportTlsSettings {
+	settings := DefaultTransportTlsSettings()
+	settings.MinVersion = tls.VersionTLS12
+	return settings
 }
 
 type TransportTlsSettings struct {
 	EnableSelfSign  bool
 	DefaultHostName string
+	// the oldest version a client may negotiate: TLS 1.3. Zero means Go's
+	// server default, which is TLS 1.2
+	MinVersion uint16
 }
 
 type TransportTls struct {
@@ -156,6 +179,7 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 
 		tlsConfig := &tls.Config{
 			Certificates: []tls.Certificate{cert},
+			MinVersion:   self.settings.MinVersion,
 		}
 
 		self.tlsConfigs[hostName] = tlsConfig
@@ -219,6 +243,7 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 	}
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{cert},
+		MinVersion:   self.settings.MinVersion,
 	}
 	self.tlsConfigs[hostName] = tlsConfig
 

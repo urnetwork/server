@@ -345,10 +345,10 @@ func (self *testFrozenSessionCache) Put(sessionKey string, clientSessionState *t
 // With the setting off, a TLS 1.2 client still resumes on its front.
 func TestSharedTicketKeysGiveTls12ClientsNoTicket(t *testing.T) {
 	vault := newTestTlsVault(t)
-	settings := DefaultTlsSettings()
+	settings := testTls12Settings()
 	settings.SessionTicketSecrets = [][]byte{testTlsTicketSecret(1)}
 	shared, _ := vault.newTlsConfigs(t, settings)
-	unshared, _ := vault.newTlsConfigs(t, DefaultTlsSettings())
+	unshared, _ := vault.newTlsConfigs(t, testTls12Settings())
 
 	for _, serverName := range []string{"test-api.service.example", "connect.service.example", ""} {
 		sessionCache := tls.NewLRUClientSessionCache(0)
