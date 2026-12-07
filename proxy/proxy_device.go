@@ -36,6 +36,7 @@ func DefaultProxyDeviceManagerSettings() *ProxyDeviceManagerSettings {
 		ProxyLockCacheMaxEntries:       16 * 1024,
 		DeviceCreationRetryTimeout:     time.Second,
 		CreationFailureSweepMinEntries: 1024,
+		UnusedReopen:                   DefaultUnusedReopenSettings(),
 		WindowClientStats:              defaultWindowClientStats,
 		DisableStrictWindowHandover:    !proxyWindowStrictHandoverFromConfig(),
 		// the api's per-process budgets (see the field)
@@ -157,6 +158,10 @@ type ProxyDeviceManagerSettings struct {
 	// Initial failure-count threshold for expiry sweeps; later sweeps follow
 	// map growth. Nonpositive starts at one entry.
 	CreationFailureSweepMinEntries int
+	// Holds a client's opens that would build a device for a proxy whose last
+	// devices closed idle without carrying user traffic
+	// (proxy_device_unused_reopen.go). The zero value holds none.
+	UnusedReopen UnusedReopenSettings
 	// HostedMintConcurrency bounds the derived-client registrations in flight
 	// across every device of this manager; past it a registration is refused
 	// as a rate limit (see localclient.MintAdmission). Nonpositive is unbounded.
@@ -321,6 +326,11 @@ type ProxyDeviceManager struct {
 	creationFailures        map[server.Id]deviceCreationFailure
 	creationFailureSweepLen int
 
+	// Each proxy's devices in a row that closed idle without carrying user
+	// traffic, which hold its next cold opens (proxy_device_unused_reopen.go).
+	// Nil holds none.
+	unusedReopens *unusedReopens
+
 	// The ip lock, memoized. ValidCaller runs on EVERY accepted connection, so reading
 	// the device config from redis each time would put a round-trip on the accept path.
 	// The bounded TTL+LRU cache keeps that fast path without retaining every proxy id
@@ -363,6 +373,7 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 			settings.HoldWindowIdentityRestore,
 		),
 		hostedSessions:         newHostedSessionCache(),
+		unusedReopens:          newUnusedReopens(settings.UnusedReopen),
 		mintAdmission:          localclient.NewMintAdmission(settings.HostedMintConcurrency),
 		contractAdmission:      localclient.NewContractAdmission(settings.HostedContractConcurrency),
 		schedulerPauseDetector: connect.NewSchedulerPauseDetector(cancelCtx),
@@ -622,6 +633,14 @@ func (self *ProxyDeviceManager) openProxyDevice(ctx context.Context, proxyId ser
 			return nil, err
 		}
 
+		caller := proxyDeviceCallerFromContext(ctx)
+		// a proxy whose last devices relayed nothing builds again for a client
+		// only on a retry or a probe (proxy_device_unused_reopen.go)
+		if err := self.unusedReopens.admit(proxyId, caller.path, time.Now()); err != nil {
+			pdState.StateLock.Unlock()
+			return nil, err
+		}
+
 		// become the creator: publish an in-flight marker, release the lock, then
 		// create the device (db load + DeviceLocal + tun) with NO lock held so the
 		// cold start never blocks other proxy ids/clients (fix E). The marker
@@ -629,7 +648,7 @@ func (self *ProxyDeviceManager) openProxyDevice(ctx context.Context, proxyId ser
 		// creator's ctx ends with its request, and the caller outlives it here.
 		c := &deviceCreation{
 			done:   make(chan struct{}),
-			caller: proxyDeviceCallerFromContext(ctx),
+			caller: caller,
 		}
 		pdState.creating = c
 		if cancellableCreator {
@@ -670,6 +689,13 @@ func (self *ProxyDeviceManager) createProxyDevice(proxyId server.Id, pdState *pr
 		// once per construction: only the creator runs this, and the openers
 		// waiting on c log nothing
 		self.logBuild(proxyId, pd, c.caller)
+		// before publication, as traffic can come only through the published
+		// device: its first user traffic forgets the proxy's unused closes
+		if unusedReopens := self.unusedReopens; unusedReopens != nil {
+			pd.firstTraffic = func() {
+				unusedReopens.carriedTraffic(proxyId)
+			}
+		}
 	}
 
 	accepted := false
@@ -865,7 +891,10 @@ func (self *ProxyDeviceManager) startProxyDevice(proxyId server.Id, pd *ProxyDev
 			self.clientRemoved.checkInstalledDevice(pd)
 		}
 		for {
-			if pd.CancelIfIdle() {
+			if done, closedUnused := pd.cancelIfIdle(); done {
+				if closedUnused {
+					self.unusedReopens.closedUnused(proxyId, time.Now())
+				}
 				return
 			}
 
@@ -1436,6 +1465,9 @@ type ProxyDevice struct {
 	// Set by the device's first user traffic and never cleared. Until then the
 	// idle close waits only ProxyDeviceUnusedIdleTimeout.
 	carriedTraffic atomic.Bool
+	// Runs once, on the device's first user traffic. The manager sets it
+	// before it publishes the device; nil for none.
+	firstTraffic func()
 	// stateLock guards only the receive-attachment fields below (swapped rarely),
 	// not the activity/liveness state above.
 	stateLock      sync.Mutex
@@ -2523,14 +2555,17 @@ func (self *ProxyDevice) noteOpen() bool {
 
 // Records activity now, and marks the device as having carried user traffic
 // when it is traffic. The mark is read before it is written, so the packet
-// path writes it once per device rather than once per packet.
+// path writes it once per device rather than once per packet, and the one
+// write runs firstTraffic.
 func (self *ProxyDevice) recordActivity(userTraffic bool) bool {
 	select {
 	case <-self.ctx.Done():
 		return false
 	default:
-		if userTraffic && !self.carriedTraffic.Load() {
-			self.carriedTraffic.Store(true)
+		if userTraffic && !self.carriedTraffic.Load() && self.carriedTraffic.CompareAndSwap(false, true) {
+			if self.firstTraffic != nil {
+				self.firstTraffic()
+			}
 		}
 		nowNanos := time.Now().UnixNano()
 		previousNanos := self.lastActivityNanos.Swap(nowNanos)
@@ -2608,9 +2643,16 @@ func (self *ProxyDevice) usedIdleTimeout() time.Duration {
 // the device has carried no user traffic since it opened. True when the
 // device is done, by this call or before it.
 func (self *ProxyDevice) CancelIfIdle() bool {
+	done, _ := self.cancelIfIdle()
+	return done
+}
+
+// CancelIfIdle, and whether this call closed the device having carried no
+// user traffic.
+func (self *ProxyDevice) cancelIfIdle() (done bool, closedUnused bool) {
 	select {
 	case <-self.ctx.Done():
-		return true
+		return true, false
 	default:
 	}
 
@@ -2627,9 +2669,9 @@ func (self *ProxyDevice) CancelIfIdle() bool {
 		} else {
 			proxyDeviceIdleClosesUnusedCounter.Inc()
 		}
-		return true
+		return true, !carriedTraffic
 	}
-	return false
+	return false, false
 }
 
 func (self *ProxyDevice) Done() <-chan struct{} {
