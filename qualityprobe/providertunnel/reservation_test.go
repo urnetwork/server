@@ -169,7 +169,7 @@ func TestOpenUsesContractReservationSettings(t *testing.T) {
 func TestOpenRejectsNegativeContractReservation(t *testing.T) {
 	original := createTun
 	called := false
-	createTun = func(context.Context, *connect.DnsResolverSettings) (*connect.Tun, error) {
+	createTun = func(context.Context, *connect.DnsResolverSettings, providerDohResultCallback) (*connect.Tun, error) {
 		called = true
 		return nil, errors.New("unexpected tun construction")
 	}

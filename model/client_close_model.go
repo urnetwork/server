@@ -1,16 +1,17 @@
-// Client close (CLIENTCLOSE.md). Two per-client Redis keys whose keyspace
-// events reach the connect and proxy processes, modeled on the stream hop set
-// (`clientStreamHopsKey`):
-//   - `{<clientId>}c_removed` is set after an api removal commits. Each connect
-//     process closes the client's transports and resident, and each proxy
-//     process closes the client's devices.
+// Client close (CLIENTCLOSE.md). Two per-client Redis keys:
+//   - `{<clientId>}c_removed` is set after an api removal commits, and the
+//     client's removal notice follows it (client_removed_notice.go). Each
+//     connect process closes the client's transports, and each proxy process
+//     closes the client's devices, on the notice.
 //   - `{<clientId>}c_close` holds close requests for the client: contracts
 //     whose other party sent its final close, and peers removed through the
-//     api. The process that hosts the client's resident takes them and sends
-//     the client one `CloseSequences`.
+//     api. The process that hosts the client's resident takes them, on the
+//     key's keyspace event as for the stream hop set (`clientStreamHopsKey`),
+//     and sends the client one `CloseSequences`.
 //
-// Both are best effort. A lost write or event leaves the contracts to the
-// expiry sweep and the transports to the authorization recheck, as before.
+// Both are best effort. A lost write, notice or event leaves the contracts to
+// the expiry sweep and the transports to the authorization recheck, as before.
+// Nothing reads the removed flag's keyspace events.
 package model
 
 import (
@@ -26,10 +27,6 @@ import (
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 )
-
-// long enough for a process that resubscribes to find the flag of a client it
-// still holds
-const ClientRemovedTtl = 2 * time.Hour
 
 // Renewed by each add. A client that does not connect in this time never
 // takes its requests, and its contracts close at their deadline.
@@ -57,17 +54,6 @@ func clientRemovedKey(clientId server.Id) string {
 
 func clientCloseKey(clientId server.Id) string {
 	return fmt.Sprintf("{%s}%s", clientId, clientCloseKeySuffix)
-}
-
-// The psubscribe pattern for the keyspace channels of every client's removed
-// flag on a db.
-func ClientRemovedKeyEventPattern(db int) string {
-	return fmt.Sprintf("__keyspace@%d__:{*}%s", db, clientRemovedKeySuffix)
-}
-
-// The client id of a keyspace channel matching `ClientRemovedKeyEventPattern`.
-func ParseClientRemovedKeyEvent(channel string) (server.Id, bool) {
-	return parseClientKeyEvent(channel, clientRemovedKeySuffix)
 }
 
 // The psubscribe pattern for the keyspace channels of every client's close
@@ -99,24 +85,43 @@ func parseClientKeyEvent(channel string, suffix string) (clientId server.Id, ok 
 	return
 }
 
-// Sets the removed flag of each client. Each SET is one slot.
+// Sets the removed flag of each client and sends each client's removal notice.
 func SetClientsRemoved(ctx context.Context, clientIds []server.Id) {
-	removeTimeMillis := server.NowUtc().UnixMilli()
+	setClientsRemoved(ctx, clientIds, DefaultClientRemovedSendSettings(), setClientRemovedFlags, sendClientRemovedNotices)
+}
+
+// A chunk's notices follow its flags (client_removed_notice.go has why). They
+// go out when a flag write raises too: the removal has committed, and the
+// write may have set the chunk's other flags. The raise then goes on.
+func setClientsRemoved(
+	ctx context.Context,
+	clientIds []server.Id,
+	settings *ClientRemovedSendSettings,
+	setFlags func(ctx context.Context, clientIds []server.Id, settings *ClientRemovedSendSettings),
+	sendNotices func(ctx context.Context, clientIds []server.Id, settings *ClientRemovedSendSettings),
+) {
 	forEachReapedClientRedisChunk(clientIds, func(chunk []server.Id) {
-		server.Redis(ctx, func(r server.RedisClient) {
-			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-				for _, clientId := range chunk {
-					pipe.Set(ctx, clientRemovedKey(clientId), removeTimeMillis, ClientRemovedTtl)
-				}
-				return nil
-			})
-			server.Raise(err)
+		defer sendNotices(ctx, chunk, settings)
+		setFlags(ctx, chunk, settings)
+	})
+}
+
+// Each SET is one slot.
+func setClientRemovedFlags(ctx context.Context, clientIds []server.Id, settings *ClientRemovedSendSettings) {
+	removeTimeMillis := server.NowUtc().UnixMilli()
+	server.Redis(ctx, func(r server.RedisClient) {
+		_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+			for _, clientId := range clientIds {
+				pipe.Set(ctx, clientRemovedKey(clientId), removeTimeMillis, settings.FlagTtl)
+			}
+			return nil
 		})
+		server.Raise(err)
 	})
 }
 
 // Whether the client's removed flag is set. A process that may have missed
-// the flag's event checks the clients it holds.
+// the removal's notice checks the clients it holds.
 func IsClientRemoved(ctx context.Context, clientId server.Id) (removed bool) {
 	server.Redis(ctx, func(r server.RedisClient) {
 		count, err := r.Exists(ctx, clientRemovedKey(clientId)).Result()
@@ -199,9 +204,9 @@ func addClientCloseRelayPostCommit(ctx context.Context, tx server.PgTx, destinat
 	})
 }
 
-// After an api removal commits, sets the removed flags and queues the read
-// that asks the clients' counterparties to close their open contracts with
-// them (CLIENTCLOSE.md section 4).
+// After an api removal commits, sets the removed flags, sends the removal
+// notices, and queues the read that asks the clients' counterparties to close
+// their open contracts with them (CLIENTCLOSE.md section 4).
 func addClientsRemovedPostCommit(ctx context.Context, tx server.PgTx, clientIds []server.Id) {
 	removedClientIds := slices.Clone(clientIds)
 	server.AddTxPostCommit(tx, "client_close_removed/"+server.NewId().String(), func() any {

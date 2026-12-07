@@ -286,7 +286,17 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 			fixture, credential, cfg, cohorts := newStClientKeyRegistrationFixture(tb, noId, stClientKeyRegistrationCollection)
 			ctx, cancel := context.WithCancel(tb.Context())
 			admitted, seal := make(chan struct{}, 500), make(chan struct{})
-			cohorts.afterAdmissionForTest = func() { admitted <- struct{}{} }
+			// A listener resets connections past its accept queue, which macOS
+			// holds at 128 (kern.ipc.somaxconn), so at most 64 requests are sent
+			// and not yet admitted. The sealed population still holds all 500.
+			unadmitted := make(chan struct{}, 64)
+			cohorts.afterAdmissionForTest = func() {
+				select {
+				case <-unadmitted:
+				default:
+				}
+				admitted <- struct{}{}
+			}
 			cohorts.beforeSealForTest = func(ctx context.Context) {
 				select {
 				case <-ctx.Done():
@@ -347,6 +357,12 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 			for index := range credentials {
 				go func(index int) {
 					defer workers.Done()
+					select {
+					case unadmitted <- struct{}{}:
+					case <-ctx.Done():
+						results <- ctx.Err()
+						return
+					}
 					results <- stClientKeyRegistrationRequest(ctx, endpoint.URL, tokens[index], keys[index])
 				}(index)
 			}

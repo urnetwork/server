@@ -193,6 +193,11 @@ func stLedgerV2ReadRecoveryRecord(ctx context.Context, cfg *StConfig, epoch uint
 	}
 	defer reader.Close()
 	data, err := io.ReadAll(io.LimitReader(reader, stLedgerV2RecoveryRecordMaxBytes+1))
+	// a store that opens lazily, as MinIO's GetObject does, reports the
+	// missing key at the first read
+	if server.IsBlobNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -53,6 +53,13 @@ type SubscriptionDetail struct {
 	Store string `json:"store"`
 	// the wire plan value ("supporter"); the ui names it Pro
 	Plan string `json:"plan"`
+	// the plan's name: "Pro", or "Pro (Founder)" for a network that keeps the
+	// limits of the Founder cutoff (model.PlanLabel). Empty from an older
+	// server, which a client reads as "Pro".
+	PlanLabel string `json:"plan_label,omitempty"`
+	// the network holds Pro (Founder): a client that names the plan in its own
+	// language reads this rather than the label
+	Founder bool `json:"founder,omitempty"`
 	// yearly | monthly | "" when the store did not say and the window is ambiguous
 	Cadence string `json:"cadence"`
 	// the active renewal window; EndTime is the expiry, or the next renewal
@@ -237,6 +244,8 @@ func SubscriptionDetails(clientSession *session.ClientSession) (*SubscriptionDet
 		model.SubscriptionMarketStripe,
 	)
 	result := buildSubscriptionDetails(clientSession.Ctx, renewals, lastStripeRenewal, stripeCustomerId, &subscriptionStoreLookups)
+	isPro := model.IsProNetwork(clientSession.Ctx, networkId)
+	applySubscriptionPlanLabel(result, model.IsNetworkFounder(clientSession.Ctx, networkId, isPro))
 	settings := stripeDunningSettingsFunc()
 	now := stripeDunningNow()
 	applyStripePaymentFailure(
@@ -248,6 +257,15 @@ func SubscriptionDetails(clientSession *session.ClientSession) (*SubscriptionDet
 	}
 	setSubscriptionDetailsCachedIfCurrent(clientSession.Ctx, networkId, generation, result)
 	return result, nil
+}
+
+// Names the plan of every entry: each is a Pro subscription, "Pro (Founder)"
+// while the network holds it (model.IsNetworkFounder).
+func applySubscriptionPlanLabel(result *SubscriptionDetailsResult, founder bool) {
+	for _, detail := range result.Subscriptions {
+		detail.PlanLabel = model.PlanLabel(true, founder)
+		detail.Founder = founder
+	}
 }
 
 // Folds the network's open failed Stripe renewal (nil when none) into the

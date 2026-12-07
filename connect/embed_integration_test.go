@@ -56,6 +56,8 @@ func TestExchangeAclGroupIsolatesAPeer(t *testing.T) {
 		env := testing_newPeerDiscoveryEnv(ctx, t)
 		defer env.Close()
 		model.Testing_EnableNetworkEmbed(ctx, env.networkId)
+		// the Embed plan's allowance covers the test's three installations
+		env.setClientAllowance(3)
 
 		clientIdA, byClientJwtA := env.authClient(&model.AuthNetworkClientArgs{Description: "installation a"})
 		clientIdB, byClientJwtB := env.authClient(&model.AuthNetworkClientArgs{Description: "installation b"})

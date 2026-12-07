@@ -67,6 +67,7 @@ func TestDbTimingRetainsAttemptsAndFailureSemantics(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			var observation DbTiming
+			var releaseTiming DbReleaseTiming
 			original := errors.New("synthetic callback panic")
 			callbacks := 0
 			recovered := captureDbErrorPanic(func() {
@@ -76,7 +77,7 @@ func TestDbTimingRetainsAttemptsAndFailureSemantics(t *testing.T) {
 					if test.name == "body_panic" {
 						panic(original)
 					}
-				}, retry, &observation)
+				}, retry, &observation, &releaseTiming)
 			})
 			if test.name == "body_panic" {
 				if recovered != original {
@@ -94,6 +95,9 @@ func TestDbTimingRetainsAttemptsAndFailureSemantics(t *testing.T) {
 				if sample.Count != want || (want > 0 && sample.Duration <= 0) || (want == 0 && sample.Duration != 0) {
 					t.Fatalf("phase %d: %+v, want count %d", phase, sample, want)
 				}
+			}
+			if releaseTiming.Count != test.counts[DbTimingAcquire] || releaseTiming.Duration <= 0 {
+				t.Fatalf("release timing did not retain synchronous cleanup attempts: %+v", releaseTiming)
 			}
 			fixture.stateLock.Lock()
 			defer fixture.stateLock.Unlock()

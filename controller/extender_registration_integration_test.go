@@ -129,8 +129,10 @@ func waitTestExtenderRegistered(t testing.TB, ctx context.Context, fixture *test
 }
 
 // An extender with a measurement key registers, learns its id, and asks for a
-// certificate for that id's measurement name, which the operator stores
-// pending for the issuance task (C4, C5) and answers the extender's poll with.
+// certificate for that id's measurement names, which the operator stores
+// pending for the issuance task (C4, C5) and answers the extender's poll with:
+// the name itself and the names that resolve in one IP family alone
+// (lag.dev/DRIFTTEST.md K6, 2026-11-17).
 func TestExtenderRegistrationCarriesTheMeasurementRequest(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -150,7 +152,11 @@ func TestExtenderRegistrationCarriesTheMeasurementRequest(t *testing.T) {
 		startTestExtenderRegistration(t, ctx, fixture, apiUrl, measurementCert)
 
 		extenderId := waitTestExtenderRegistered(t, ctx, fixture)
-		name := ExtenderMeasurementName(extenderId, testMeasurementZone)
+		names := []string{
+			extenderId.String() + "." + testMeasurementZone,
+			extenderId.String() + ".ipv4." + testMeasurementZone,
+			extenderId.String() + ".ipv6." + testMeasurementZone,
+		}
 		deadline := time.Now().Add(30 * time.Second)
 		var measurement *model.NetworkExtenderMeasurement
 		for {
@@ -164,8 +170,8 @@ func TestExtenderRegistrationCarriesTheMeasurementRequest(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 		connect.AssertEqual(t, measurement.State, model.NetworkExtenderMeasurementStatePending)
-		if !slices.Equal(measurement.Names, []string{name}) {
-			t.Fatalf("names = %v, expected %v", measurement.Names, []string{name})
+		if !slices.Equal(measurement.Names, names) {
+			t.Fatalf("names = %v, expected %v", measurement.Names, names)
 		}
 		expectedPublicKey, err := x509.MarshalPKIXPublicKey(measurementCert.PublicKey())
 		if err != nil {

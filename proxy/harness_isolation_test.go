@@ -79,6 +79,8 @@ func TestProxyHarnessExchangeIsolatedFromAFixedPortSquatter(t *testing.T) {
 		opts.disableSecurityPolicies = true
 		h := setupProxyTestWithOptions(t, opts)
 		defer h.close(t)
+		// SOCKS is a Pro feature
+		h.givePro(t)
 
 		targetUrl, closeTarget := startLocalTarget(t)
 		defer closeTarget()

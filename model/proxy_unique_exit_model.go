@@ -191,11 +191,26 @@ type UniqueExitSettings struct {
 	// this often
 	ConfirmInterval        time.Duration
 	AssignmentPollInterval time.Duration
-	// a strict proxy's device re-confirms its exit this often instead, and
-	// at every poll while its gate is closed: an address that changes is
-	// carried at most this long before the device closes its gate. Its
-	// cost is one echo through the tunnel per interval per strict proxy.
+	// a strict proxy's device re-confirms its exit this often instead while
+	// the proxy is in use (StrictInUseWindow), and at every poll while its
+	// gate is closed. The default is the poll interval, so every poll of a
+	// proxy in use confirms: a changed address carries traffic at most one
+	// poll (AssignmentPollInterval and its jitter, under 19 s) plus the
+	// confirm itself. Its cost is one echo through the tunnel and one row
+	// write per confirm, about 10 kB of the network's data. Non-positive
+	// confirms at every poll.
 	StrictConfirmInterval time.Duration
+	// a strict proxy that is not in use is confirmed this often: it sends
+	// nothing, and its first traffic makes the next poll confirm. Its device
+	// is held up to 45 minutes past its last traffic, and at the short
+	// interval that quiet time would cost four times as much. Non-positive
+	// confirms at every poll.
+	StrictQuietConfirmInterval time.Duration
+	// a strict proxy is in use for this long after its last user activity,
+	// and always until the first confirm after it. Long enough that a
+	// session with a pause between requests is checked through its pauses.
+	// Non-positive keeps only the confirm after the activity.
+	StrictInUseWindow time.Duration
 	// the most locations one proxy's exit_location_ids may name
 	MaxExitLocationIds int
 	// consecutive failed confirms before the device reports its exit
@@ -208,19 +223,27 @@ type UniqueExitSettings struct {
 	RotatesPerDay     int
 	// released assignments are the audit trail for abuse reports
 	ReleasedRetention time.Duration
-	// the sweeper's cadence, and the most assignments one run walks (at
-	// least one)
-	SweepInterval  time.Duration
+	// the wait between one run of a sweeper lane and the next, the health
+	// pass's and the held lane's alike
+	SweepInterval time.Duration
+	// the most assignments one run of the health pass walks (at least one).
+	// Large enough that one run walks every pending and active exit (13,400 on
+	// Main on 2026-12-04, about 0.2 ms each without a search), so an exit is
+	// checked about every SweepInterval plus a few seconds
 	SweepBatchSize int
-	// the assignments the walk reads, and snapshots the provider signals of,
-	// at a time (at least one)
+	// the most assignments one run of the held lane walks (at least one). Its
+	// runs are bounded by their searches' time well before this
+	HeldSweepBatchSize int
+	// the assignments a walk reads, and snapshots the provider signals of, at
+	// a time (at least one)
 	SweepPageSize int
 	// a run's bound, its task's MaxTime, and the time its walk may take within
-	// that bound. A walk that reaches its time ends the run through its Post,
-	// which schedules the next run from where this one stopped, so a pass
-	// longer than one run still reaches the newest assignments; the rest of
-	// the bound is for the in-flight assignment and the run's cleanup. A walk
-	// time of zero or less walks one assignment a run
+	// that bound, for both lanes. A walk that reaches its time ends the run
+	// through its Post, which schedules the next run from where this one
+	// stopped, so a pass longer than one run still reaches the newest
+	// assignments; the rest of the bound is for the in-flight assignment and
+	// the run's cleanup. A walk time of zero or less walks one assignment a
+	// run
 	SweepMaxTime  time.Duration
 	SweepWalkTime time.Duration
 	// how often the sweeper recomputes the supply gauge
@@ -243,7 +266,9 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 		CandidateDraws:                       3,
 		ConfirmInterval:                      30 * time.Minute,
 		AssignmentPollInterval:               15 * time.Second,
-		StrictConfirmInterval:                time.Minute,
+		StrictConfirmInterval:                15 * time.Second,
+		StrictQuietConfirmInterval:           time.Minute,
+		StrictInUseWindow:                    10 * time.Minute,
 		MaxExitLocationIds:                   64,
 		UnreachableConfirmFailures:           3,
 		ThroughputShare:                      0.5,
@@ -251,7 +276,8 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 		RotatesPerDay:                        60,
 		ReleasedRetention:                    90 * 24 * time.Hour,
 		SweepInterval:                        30 * time.Second,
-		SweepBatchSize:                       10000,
+		SweepBatchSize:                       100000,
+		HeldSweepBatchSize:                   10000,
 		SweepPageSize:                        500,
 		SweepMaxTime:                         10 * time.Minute,
 		SweepWalkTime:                        8 * time.Minute,
@@ -1435,7 +1461,8 @@ const (
 //
 // A strict proxy (HOSTED-PROXY-RESIDENTIAL-LOCK.md) never takes a new key: a
 // new address marks the exit failing ip_changed, which the sweeper holds,
-// and a held strict exit whose pinned address answers again is reactivated.
+// and a held strict exit whose pinned address answers again is reactivated,
+// unless the sweeper would hold it again (strictProxyExitFailure).
 // A residential-locked proxy in another mode cannot take one either, since
 // only a probed address was classified: the new address marks the exit
 // failing exit_class, which the sweeper replaces (auto) or holds (manual).
@@ -1447,7 +1474,11 @@ func ConfirmProxyExit(
 	now time.Time,
 ) (outcome string) {
 	outcome = ProxyExitConfirmStale
+	// the held strict exit whose pinned address answered, and its lock
+	var held *proxyExitAssignment
+	var heldExitClass string
 	server.Tx(ctx, func(tx server.PgTx) {
+		held, heldExitClass = nil, ""
 		assignment := loadLiveProxyExitAssignmentInTx(ctx, tx, proxyClientId)
 		if assignment == nil || assignment.AssignmentId != assignmentId {
 			outcome = ProxyExitConfirmStale
@@ -1455,11 +1486,8 @@ func ConfirmProxyExit(
 		}
 		replaceMode, exitClass := loadProxyUniqueExitModeInTx(ctx, tx, proxyClientId)
 		if assignment.State == proxyExitAssignmentReplacing {
-			if replaceMode == UniqueExitReplaceStrict &&
-				bytes.Equal(assignment.EgressKey, observedKey) &&
-				reactivateStrictProxyExitInTx(ctx, tx, assignment, exitClass, now) {
-				outcome = ProxyExitConfirmMatch
-				return
+			if replaceMode == UniqueExitReplaceStrict && bytes.Equal(assignment.EgressKey, observedKey) {
+				held, heldExitClass = assignment, exitClass
 			}
 			outcome = ProxyExitConfirmStale
 			return
@@ -1561,6 +1589,9 @@ func ConfirmProxyExit(
 		))
 		outcome = ProxyExitConfirmChangedUnique
 	})
+	if held != nil && reactivateStrictProxyExit(ctx, held, heldExitClass, now) {
+		outcome = ProxyExitConfirmMatch
+	}
 	proxyUniqueExitConfirms.WithLabelValues(outcome).Inc()
 	return
 }
@@ -1585,12 +1616,84 @@ func loadProxyUniqueExitModeInTx(ctx context.Context, tx server.PgTx, proxyClien
 	return
 }
 
-// reactivateStrictProxyExitInTx returns a held strict exit to active when its
-// own pinned address answered again: the key must still be free in the
-// network, the provider under its pin cap, and, for a residential-locked
-// proxy, the provider still residential. The writers' locks are tried, never
-// waited for; a busy one leaves the exit held for the next confirm.
-func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignment *proxyExitAssignment, exitClass string, now time.Time) bool {
+// strictProxyExitFailure is the failure the sweeper would hold a strict exit
+// for now, by what it reads about the exit's provider: a bad verdict, an exit
+// that is no longer residential (for a locked proxy), or a provider that is
+// offline. Empty is none.
+//
+// A confirm that just saw the pinned address answers the sweeper's two other
+// reasons itself, through the proxy's own tunnel: that the address is the
+// pinned one (ip_changed), and that the device reaches the exit
+// (unreachable).
+//
+// The reads are the sweeper's own, so the two agree: an exit this passes is not
+// held again at the next pass. A read that fails is an error, and says nothing
+// about the exit: the sweeper decides nothing on it, and a held exit stays
+// held.
+func strictProxyExitFailure(ctx context.Context, providerClientId server.Id, exitClass string, now time.Time) (reason string, returnErr error) {
+	providerIds := []server.Id{providerClientId}
+	excluded, err := uniqueExitProviderExcluded(ctx, providerIds)
+	if err != nil {
+		return "", err
+	}
+	if excluded[providerClientId] {
+		return ProxyExitReasonVerdict, nil
+	}
+	if exitClass != "" {
+		residential, err := ResidentialExitClientIds(ctx, providerIds, now)
+		if err != nil {
+			return "", err
+		}
+		if !residential[providerClientId] {
+			return ProxyExitReasonExitClass, nil
+		}
+	}
+	offline, err := uniqueExitProviderOffline(ctx, providerIds, now)
+	if err != nil {
+		return "", err
+	}
+	if offline[providerClientId] {
+		return ProxyExitReasonOffline, nil
+	}
+	return "", nil
+}
+
+// reactivateStrictProxyExit returns a held strict exit to active when its own
+// pinned address answered again, and reports whether it did. The sweeper must
+// have no reason to hold it (strictProxyExitFailure), its key must still be
+// free in the network, and its provider under its pin cap. What it is held for
+// is read first, without a connection or the assignment's row held. A hold
+// that changed meanwhile is not reopened on what was read: the next confirm
+// reads again.
+func reactivateStrictProxyExit(ctx context.Context, held *proxyExitAssignment, exitClass string, now time.Time) (reactivated bool) {
+	reason, err := strictProxyExitFailure(ctx, held.ProviderClientId, exitClass, now)
+	if err != nil {
+		glog.Infof("[upe]held exit of proxy %s: %s\n", held.ProxyClientId, err)
+		return false
+	}
+	if reason != "" {
+		return false
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		reactivated = false
+		live := loadLiveProxyExitAssignmentInTx(ctx, tx, held.ProxyClientId)
+		if live == nil ||
+			live.AssignmentId != held.AssignmentId ||
+			live.State != held.State ||
+			live.FailingReason != held.FailingReason {
+			// moved, reopened or held for another reason since
+			return
+		}
+		reactivated = reactivateStrictProxyExitInTx(ctx, tx, live, now)
+	})
+	return
+}
+
+// reactivateStrictProxyExitInTx returns a held strict exit to active: its key
+// must still be free in the network and the provider under its pin cap. The
+// writers' locks are tried, never waited for; a busy one leaves the exit held
+// for the next confirm.
+func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignment *proxyExitAssignment, now time.Time) bool {
 	settings := GetUniqueExitSettings()
 	if !tryLockUniqueExitProviderInTx(ctx, tx, assignment.ProviderClientId) ||
 		!tryLockUniqueExitKeyInTx(ctx, tx, assignment.NetworkId, assignment.EgressKey) {
@@ -1626,12 +1729,6 @@ func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignme
 	).Scan(&taken, &pins))
 	if taken || settings.PinsPerProvider <= pins {
 		return false
-	}
-	if exitClass != "" {
-		admitted, err := ResidentialExitClientIds(ctx, []server.Id{assignment.ProviderClientId}, now)
-		if err != nil || !admitted[assignment.ProviderClientId] {
-			return false
-		}
 	}
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
@@ -2223,10 +2320,32 @@ const rotateReleaseTimeout = 5 * time.Second
 // lost reply finds the slot it took and refuses; that errs toward refusing,
 // for one bucket.
 func reserveRotate(ctx context.Context, proxyClientId server.Id, now time.Time, settings *UniqueExitSettings) (reservation *rotateReservation, allowed bool) {
-	bucketSeconds := max(1, int64(settings.RotateMinInterval/time.Second))
+	return reserveRotateCounts(
+		ctx,
+		"upe-rot",
+		"upe-rotd",
+		proxyClientId,
+		now,
+		settings.RotateMinInterval,
+		settings.RotatesPerDay,
+	)
+}
+
+// reserveRotate under the key prefixes and limits of one kind of rotation, so
+// each kind counts on its own.
+func reserveRotateCounts(
+	ctx context.Context,
+	bucketKeyPrefix string,
+	dayKeyPrefix string,
+	proxyClientId server.Id,
+	now time.Time,
+	minInterval time.Duration,
+	rotatesPerDay int,
+) (reservation *rotateReservation, allowed bool) {
+	bucketSeconds := max(1, int64(minInterval/time.Second))
 	reservation = &rotateReservation{
-		bucketKey: fmt.Sprintf("upe-rot-%s-%d", proxyClientId, now.Unix()/bucketSeconds),
-		dayKey:    fmt.Sprintf("upe-rotd-%s-%d", proxyClientId, now.Unix()/86400),
+		bucketKey: fmt.Sprintf("%s-%s-%d", bucketKeyPrefix, proxyClientId, now.Unix()/bucketSeconds),
+		dayKey:    fmt.Sprintf("%s-%s-%d", dayKeyPrefix, proxyClientId, now.Unix()/86400),
 	}
 	allowed = true
 	server.HandleError(func() {
@@ -2244,7 +2363,7 @@ func reserveRotate(ctx context.Context, proxyClientId server.Id, now time.Time, 
 				ctx,
 				r,
 				[]string{reservation.dayKey},
-				settings.RotatesPerDay,
+				rotatesPerDay,
 				int64(rotateDayCountTtl/time.Second),
 			).Int()
 			server.Raise(err)
@@ -2355,6 +2474,26 @@ func RotateProxyExit(rotate *RotateProxyExitArgs, clientSession *session.ClientS
 }
 
 // The sweeper
+//
+// Two tasks walk the live assignments, each in the walk's order with a cursor
+// of its own (HOSTED-PROXY-UNIQUE-EXIT.md §13.3):
+//   - the health pass (SweepProxyExits) walks the pending and active exits,
+//     the ones that carry or may carry traffic. It reads their providers'
+//     signals, and marks, moves (auto) or holds (manual, strict) an exit that
+//     failed;
+//   - the held lane (RetryHeldProxyExits) walks the held exits (replacing).
+//     It retries a held auto proxy once its wait is over
+//     (uniqueExitHeldRetryWait).
+//
+// Both release the exit of a removed proxy. Each lane owns its states, so no
+// exit is decided by both. An exit passes from the health pass to the held
+// lane when it is held, and a move hands the new exit back.
+//
+// Until 2026-12-04 one walk did both. A retry is a replacement search, about
+// 90 ms on Main, and about 23,200 held proxies were due at every pass: a pass
+// took 31 to 41 minutes, and an exit that failed waited that long to be
+// reached. The health pass makes no search for a held proxy, so it walks every
+// pending and active exit in seconds; the held lane keeps the retries' pace.
 
 // Liveness and verdicts, injectable for tests. Production reads the provider
 // liveness lease (offline providers, failing open on unknown) and the hard
@@ -2377,8 +2516,10 @@ func Testing_SetUniqueExitProviderSignals(
 	}
 }
 
+// What one run of either lane did.
 type ProxyExitSweepResult struct {
-	// assignments that are not released, all of them, as the run ended
+	// assignments that are not released, all of them, as the run ended: set by
+	// the health pass, which sets the gauges
 	LiveCount int `json:"live_count"`
 	// assignments this run walked
 	WalkedCount        int `json:"walked_count"`
@@ -2420,31 +2561,48 @@ func Testing_SetUniqueExitSweepClock(clock func() time.Time) func() {
 	}
 }
 
-// loadLiveProxyExitAssignments reads up to limit assignments that are not
-// released, in the walk's order, after the cursor, or from the oldest for a
-// nil cursor. The bound on assigned_at lets the live assigned_at index start
-// the scan at the cursor.
-func loadLiveProxyExitAssignments(ctx context.Context, after *ProxyExitSweepCursor, limit int) []*proxyExitAssignment {
-	assignments := []*proxyExitAssignment{}
-	query := `
-		SELECT ` + proxyExitAssignmentColumns + `
-		FROM proxy_exit_assignment
-		WHERE state IN ('pending', 'active', 'replacing')
-		ORDER BY assigned_at, assignment_id
-		LIMIT $1
-	`
-	args := []any{limit}
-	if after != nil {
-		query = `
+// The assignment states each lane walks, as SQL literals. With literals the
+// planner proves the live assigned_at index's predicate in a generic plan too,
+// which a parameter would not let it do.
+const (
+	proxyExitSweepHealthStatesSql = `'pending', 'active'`
+	proxyExitSweepHeldStatesSql   = `'replacing'`
+)
+
+// proxyExitSweepWalkSql is a lane's read of its next page: $1 is the limit,
+// and with a cursor $2 and $3 are its assigned_at and assignment id. The bound
+// on assigned_at lets the live assigned_at index start the scan at the cursor.
+func proxyExitSweepWalkSql(statesSql string, cursor bool) string {
+	if !cursor {
+		return `
 			SELECT ` + proxyExitAssignmentColumns + `
 			FROM proxy_exit_assignment
-			WHERE
-				state IN ('pending', 'active', 'replacing') AND
-				$2 <= assigned_at AND
-				($2 < assigned_at OR $3 < assignment_id)
+			WHERE state IN (` + statesSql + `)
 			ORDER BY assigned_at, assignment_id
 			LIMIT $1
 		`
+	}
+	return `
+		SELECT ` + proxyExitAssignmentColumns + `
+		FROM proxy_exit_assignment
+		WHERE
+			state IN (` + statesSql + `) AND
+			$2 <= assigned_at AND
+			($2 < assigned_at OR $3 < assignment_id)
+		ORDER BY assigned_at, assignment_id
+		LIMIT $1
+	`
+}
+
+// loadLiveProxyExitAssignments reads up to limit assignments in the states of
+// statesSql, one of the lanes' lists, in the walk's order, after the cursor,
+// or from the oldest for a nil cursor.
+func loadLiveProxyExitAssignments(ctx context.Context, statesSql string, after *ProxyExitSweepCursor, limit int) []*proxyExitAssignment {
+	assignments := []*proxyExitAssignment{}
+	query := proxyExitSweepWalkSql(statesSql, false)
+	args := []any{limit}
+	if after != nil {
+		query = proxyExitSweepWalkSql(statesSql, true)
 		args = append(args, after.AssignedAt.UTC(), after.AssignmentId)
 	}
 	server.Db(ctx, func(conn server.PgConn) {
@@ -2474,57 +2632,197 @@ func uniqueExitHeldRetryWait(config *proxyUniqueExitConfig, assignment *proxyExi
 	return max(wait, min(held, settings.HeldNoSupplyRetryMaxInterval))
 }
 
-// SweepProxyExits keeps every live unique exit honest:
-//   - a removed proxy's exit is released;
-//   - a provider with a bad verdict, or an exit whose key now collides, is
-//     replaced at once;
-//   - a provider that went offline, or that the device cannot reach, is marked
-//     failing, and replaced once the grace has passed;
-//   - a recovered provider is cleared;
-//   - a provider whose probes report a new key gets it, or is replaced when
-//     the new key collides;
-//   - a held proxy (replacing, auto) is retried once its wait is over
-//     (uniqueExitHeldRetryWait).
+// walkProxyExitAssignments is one run of a lane. It walks the assignments in
+// the states of statesSql in order from after the cursor (nil: the oldest),
+// SweepPageSize at a time, and stops at SweepWalkTime, at batchSize or when
+// its context ends. sweep.Next is set to where the next run resumes, and left
+// nil when the walk passed the newest assignment. For each page, readPage
+// reads what the page's decisions need, together, and returns the decision
+// for one assignment. One assignment's failure (a lock timeout, a lost
+// connection) does not stop the walk. Every run walks at least one
+// assignment.
 //
-// A run walks the live assignments in order from after the cursor (nil: the
-// oldest), SweepPageSize at a time with each page's provider signals read
-// together, and stops at SweepWalkTime, at SweepBatchSize or when its context
-// ends; the result's Next is where the next run resumes. The walk stops by
-// itself inside the run's bound (SweepMaxTime), so the run ends through its
-// Post, which carries the cursor on: a run the bound cuts never reaches its
-// Post, and its rerun starts again where it started. Every run walks at least
-// one assignment.
+// The walk stops by itself inside the run's bound (SweepMaxTime), so the run
+// ends through its Post, which carries the cursor on: a run the bound cuts
+// never reaches its Post, and its rerun starts again where it started.
 //
 // now is the run's start; each assignment is decided at now plus the time the
 // walk has taken by the sweep's clock, so a long walk neither marks a failure
-// in the past nor shortens a grace. Released rows past the retention are
-// deleted, and the gauges are set, every run.
-func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSettings, after *ProxyExitSweepCursor) *ProxyExitSweepResult {
-	sweep := &ProxyExitSweepResult{}
+// in the past nor shortens a grace. It returns the time the walk ended.
+func walkProxyExitAssignments(
+	ctx context.Context,
+	now time.Time,
+	settings *UniqueExitSettings,
+	after *ProxyExitSweepCursor,
+	statesSql string,
+	batchSize int,
+	sweep *ProxyExitSweepResult,
+	readPage func(live []*proxyExitAssignment, pageNow time.Time) (decide func(assignment *proxyExitAssignment, now time.Time)),
+) (endNow time.Time) {
 	walkStart := uniqueExitSweepClock()
 	// the walk's decision time, and whether its walk time is left
 	walkNow := func() (time.Time, bool) {
 		elapsed := max(0, uniqueExitSweepClock().Sub(walkStart))
 		return now.Add(elapsed), elapsed < settings.SweepWalkTime
 	}
-
-	sessions := map[server.Id]*session.ClientSession{}
-	networkSession := func(networkId server.Id) *session.ClientSession {
-		if s, ok := sessions[networkId]; ok {
-			return s
+	batchSize = max(1, batchSize)
+	pageSize := max(1, settings.SweepPageSize)
+	position := after
+	for {
+		pageNow, inTime := walkNow()
+		if 0 < sweep.WalkedCount && (!inTime || ctx.Err() != nil) {
+			sweep.Next = position
+			break
 		}
-		s := session.NewLocalClientSession(ctx, "0.0.0.0:0", &session.ByJwt{NetworkId: networkId})
-		sessions[networkId] = s
-		return s
+		limit := min(pageSize, batchSize-sweep.WalkedCount)
+		live := loadLiveProxyExitAssignments(ctx, statesSql, position, limit)
+		if len(live) == 0 {
+			// past the newest assignment: the next run starts at the oldest
+			break
+		}
+		decide := readPage(live, pageNow)
+		stopped := false
+		for _, assignment := range live {
+			assignmentNow, inTime := walkNow()
+			if 0 < sweep.WalkedCount && (!inTime || ctx.Err() != nil) {
+				stopped = true
+				break
+			}
+			if r := server.HandleError(func() {
+				decide(assignment, assignmentNow)
+			}); r != nil {
+				glog.Infof("[upe]sweep proxy %s: %v\n", assignment.ProxyClientId, r)
+			}
+			position = &ProxyExitSweepCursor{
+				AssignedAt:   assignment.AssignedAt,
+				AssignmentId: assignment.AssignmentId,
+			}
+			sweep.WalkedCount += 1
+		}
+		if stopped || (len(live) == limit && batchSize <= sweep.WalkedCount) {
+			sweep.Next = position
+			break
+		}
+		if len(live) < limit {
+			// past the newest assignment: the next run starts at the oldest
+			break
+		}
 	}
-	defer func() {
-		for _, s := range sessions {
-			s.Cancel()
-		}
-	}()
+	endNow, _ = walkNow()
+	return
+}
+
+// proxyExitSweepMoves moves, holds and releases exits for one run of a lane,
+// and counts what it did. A replacement draws under one session per network,
+// kept for the run; close cancels them. Not safe for concurrent use.
+type proxyExitSweepMoves struct {
+	ctx      context.Context
+	settings *UniqueExitSettings
+	sweep    *ProxyExitSweepResult
+	sessions map[server.Id]*session.ClientSession
+}
+
+func newProxyExitSweepMoves(ctx context.Context, settings *UniqueExitSettings, sweep *ProxyExitSweepResult) *proxyExitSweepMoves {
+	return &proxyExitSweepMoves{
+		ctx:      ctx,
+		settings: settings,
+		sweep:    sweep,
+		sessions: map[server.Id]*session.ClientSession{},
+	}
+}
+
+// replace moves the proxy to a new exit, or holds it (manual, strict, a cap,
+// no supply). now is the assignment's decision time.
+func (self *proxyExitSweepMoves) replace(config *proxyUniqueExitConfig, assignment *proxyExitAssignment, reason string, now time.Time) {
+	networkSession, ok := self.sessions[assignment.NetworkId]
+	if !ok {
+		networkSession = session.NewLocalClientSession(self.ctx, "0.0.0.0:0", &session.ByJwt{NetworkId: assignment.NetworkId})
+		self.sessions[assignment.NetworkId] = networkSession
+	}
+	next, removed := replaceProxyExit(self.ctx, networkSession, config, assignment, reason, false, self.settings, now)
+	switch {
+	case next != nil:
+		self.sweep.ReplacedCount += 1
+	case removed:
+		// removed since this run read the active proxies: the next run
+		// releases its exit
+	default:
+		self.sweep.HeldCount += 1
+	}
+}
+
+// release ends a removed proxy's exit, whatever its state, and the proxy's
+// unique-exit row.
+func (self *proxyExitSweepMoves) release(assignment *proxyExitAssignment, now time.Time) {
+	released := false
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		released = releaseProxyExitAssignmentInTx(self.ctx, tx, assignment, ProxyExitReasonProxyRemoved, now)
+		server.RaisePgResult(tx.Exec(
+			self.ctx,
+			`DELETE FROM proxy_unique_exit WHERE proxy_client_id = $1`,
+			assignment.ProxyClientId,
+		))
+	})
+	if released {
+		observeProxyExitLifetime(assignment, now)
+	}
+	self.sweep.ReleasedCount += 1
+}
+
+func (self *proxyExitSweepMoves) close() {
+	for _, s := range self.sessions {
+		s.Cancel()
+	}
+}
+
+// activeProxyClientIds is the set of proxyClientIds whose clients are still
+// active: an assignment of any other proxy is released.
+func activeProxyClientIds(ctx context.Context, proxyClientIds []server.Id) map[server.Id]bool {
+	activeProxies := map[server.Id]bool{}
+	if len(proxyClientIds) == 0 {
+		return activeProxies
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`SELECT client_id FROM network_client WHERE client_id = ANY($1) AND active = true`,
+			proxyClientIds,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var clientId server.Id
+				server.Raise(result.Scan(&clientId))
+				activeProxies[clientId] = true
+			}
+		})
+	})
+	return activeProxies
+}
+
+// SweepProxyExits is the health pass. It keeps every pending and active exit
+// honest:
+//   - a removed proxy's exit is released;
+//   - a provider with a bad verdict, or an exit whose key now collides, is
+//     replaced (auto) or held (manual, strict) at once;
+//   - a locked exit that stops passing its exit class, and a strict exit
+//     whose address changed, are replaced or held at once;
+//   - a provider that went offline, or that the device cannot reach, is marked
+//     failing, and replaced or held once the grace has passed;
+//   - a recovered provider is cleared;
+//   - a provider whose probes report a new key gets it, or is replaced when
+//     the new key collides.
+//
+// A held exit is the held lane's (RetryHeldProxyExits). A run walks the
+// pending and active assignments as walkProxyExitAssignments describes, up
+// to SweepBatchSize, with each page's provider signals read together. Released
+// rows past the retention are deleted, and the gauges are set, every run.
+func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSettings, after *ProxyExitSweepCursor) *ProxyExitSweepResult {
+	sweep := &ProxyExitSweepResult{}
+	moves := newProxyExitSweepMoves(ctx, settings, sweep)
+	defer moves.close()
 
 	// one page: its assignments and the signals read for them
-	sweepPage := func(live []*proxyExitAssignment, pageNow time.Time) (position *ProxyExitSweepCursor, stopped bool) {
+	readPage := func(live []*proxyExitAssignment, pageNow time.Time) func(assignment *proxyExitAssignment, now time.Time) {
 		providerIds := []server.Id{}
 		proxyIds := []server.Id{}
 		seenProviders := map[server.Id]bool{}
@@ -2536,68 +2834,52 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 			}
 		}
 
-		activeProxies := map[server.Id]bool{}
+		activeProxies := activeProxyClientIds(ctx, proxyIds)
 		currentKeys := map[server.Id]*struct {
 			key        []byte
 			observedAt time.Time
 		}{}
-		if 0 < len(live) {
-			server.Db(ctx, func(conn server.PgConn) {
-				result, err := conn.Query(
-					ctx,
-					`SELECT client_id FROM network_client WHERE client_id = ANY($1) AND active = true`,
-					proxyIds,
-				)
-				server.WithPgResult(result, err, func() {
-					for result.Next() {
-						var clientId server.Id
-						server.Raise(result.Scan(&clientId))
-						activeProxies[clientId] = true
-					}
-				})
-				result, err = conn.Query(
-					ctx,
-					`
-						SELECT client_id, egress_key, egress_key_observed_at
-						FROM provider_egress_location
-						WHERE client_id = ANY($1) AND egress_key IS NOT NULL
-					`,
-					providerIds,
-				)
-				server.WithPgResult(result, err, func() {
-					for result.Next() {
-						var clientId server.Id
-						current := &struct {
-							key        []byte
-							observedAt time.Time
-						}{}
-						server.Raise(result.Scan(&clientId, &current.key, &current.observedAt))
-						currentKeys[clientId] = current
-					}
-				})
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT client_id, egress_key, egress_key_observed_at
+					FROM provider_egress_location
+					WHERE client_id = ANY($1) AND egress_key IS NOT NULL
+				`,
+				providerIds,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var clientId server.Id
+					current := &struct {
+						key        []byte
+						observedAt time.Time
+					}{}
+					server.Raise(result.Scan(&clientId, &current.key, &current.observedAt))
+					currentKeys[clientId] = current
+				}
 			})
-		}
+		})
 		offline := map[server.Id]bool{}
 		excluded := map[server.Id]bool{}
-		if 0 < len(providerIds) {
-			if o, err := uniqueExitProviderOffline(ctx, providerIds, pageNow); err == nil {
-				offline = o
-			} else {
-				glog.Infof("[upe]liveness: %s\n", err)
-			}
-			if e, err := uniqueExitProviderExcluded(ctx, providerIds); err == nil {
-				excluded = e
-			} else {
-				glog.Infof("[upe]exclusions: %s\n", err)
-			}
+		if o, err := uniqueExitProviderOffline(ctx, providerIds, pageNow); err == nil {
+			offline = o
+		} else {
+			glog.Infof("[upe]liveness: %s\n", err)
+		}
+		if e, err := uniqueExitProviderExcluded(ctx, providerIds); err == nil {
+			excluded = e
+		} else {
+			glog.Infof("[upe]exclusions: %s\n", err)
 		}
 		configs := loadProxyUniqueExitConfigs(ctx, proxyIds)
-		// the residential lock, read once for the page's locked exits that are
-		// not already held. A failed read decides nothing this pass: the
-		// locked exits keep their state and the next pass reads again
+		// the residential lock, read once for the page's locked exits. A failed
+		// read decides nothing this pass: the locked exits keep their state and
+		// the next pass reads again
 		lockedProviderIds := []server.Id{}
 		for _, assignment := range live {
-			if config, ok := configs[assignment.ProxyClientId]; ok && config.ExitClass != "" && assignment.State != proxyExitAssignmentReplacing {
+			if config, ok := configs[assignment.ProxyClientId]; ok && config.ExitClass != "" {
 				lockedProviderIds = append(lockedProviderIds, assignment.ProviderClientId)
 			}
 		}
@@ -2611,34 +2893,9 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 		}
 
 		// now is the assignment's decision time
-		replace := func(config *proxyUniqueExitConfig, assignment *proxyExitAssignment, reason string, now time.Time) {
-			next, removed := replaceProxyExit(ctx, networkSession(assignment.NetworkId), config, assignment, reason, false, settings, now)
-			switch {
-			case next != nil:
-				sweep.ReplacedCount += 1
-			case removed:
-				// removed since this pass read the active proxies: the next pass
-				// releases its exit
-			default:
-				sweep.HeldCount += 1
-			}
-		}
-
-		sweepOne := func(assignment *proxyExitAssignment, now time.Time) {
+		return func(assignment *proxyExitAssignment, now time.Time) {
 			if !activeProxies[assignment.ProxyClientId] {
-				released := false
-				server.Tx(ctx, func(tx server.PgTx) {
-					released = releaseProxyExitAssignmentInTx(ctx, tx, assignment, ProxyExitReasonProxyRemoved, now)
-					server.RaisePgResult(tx.Exec(
-						ctx,
-						`DELETE FROM proxy_unique_exit WHERE proxy_client_id = $1`,
-						assignment.ProxyClientId,
-					))
-				})
-				if released {
-					observeProxyExitLifetime(assignment, now)
-				}
-				sweep.ReleasedCount += 1
+				moves.release(assignment, now)
 				return
 			}
 			config, ok := configs[assignment.ProxyClientId]
@@ -2646,25 +2903,8 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 				return
 			}
 
-			if assignment.State == proxyExitAssignmentReplacing {
-				if config.ReplaceMode == UniqueExitReplaceAuto {
-					if now.Sub(config.UpdateTime) < uniqueExitHeldRetryWait(config, assignment, settings) {
-						// held recently: the caps rarely change within a few
-						// passes, and a search that found nothing backs off
-						sweep.HeldWaitingCount += 1
-						return
-					}
-					reason := assignment.FailingReason
-					if reason == "" {
-						reason = ProxyExitReasonOffline
-					}
-					replace(config, assignment, reason, now)
-				}
-				return
-			}
-
 			if excluded[assignment.ProviderClientId] {
-				replace(config, assignment, ProxyExitReasonVerdict, now)
+				moves.replace(config, assignment, ProxyExitReasonVerdict, now)
 				return
 			}
 			switch assignment.FailingReason {
@@ -2672,13 +2912,14 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 				// a confirm saw a new address that collides, that no probe
 				// classified for a locked proxy, or that a strict proxy may not
 				// take: no grace
-				replace(config, assignment, assignment.FailingReason, now)
+				moves.replace(config, assignment, assignment.FailingReason, now)
 				return
 			}
-			// a locked exit whose provider no longer passes the lock: its egress
-			// or its connection is not residential, or its class is stale
+			// a locked exit whose provider no longer passes the lock: its
+			// egress or its connection is not residential, or its class is
+			// stale
 			if config.ExitClass != "" && residential != nil && !residential[assignment.ProviderClientId] {
-				replace(config, assignment, ProxyExitReasonExitClass, now)
+				moves.replace(config, assignment, ProxyExitReasonExitClass, now)
 				return
 			}
 
@@ -2690,7 +2931,7 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 				if since.Before(current.observedAt) && config.ReplaceMode == UniqueExitReplaceStrict {
 					// a strict exit keeps the address it was pinned to: a probe
 					// that saw another holds it
-					replace(config, assignment, ProxyExitReasonIpChanged, now)
+					moves.replace(config, assignment, ProxyExitReasonIpChanged, now)
 					return
 				}
 				if since.Before(current.observedAt) {
@@ -2698,7 +2939,7 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 					if updated {
 						sweep.KeyUpdatedCount += 1
 					} else if collision {
-						replace(config, assignment, ProxyExitReasonCollision, now)
+						moves.replace(config, assignment, ProxyExitReasonCollision, now)
 						return
 					}
 				}
@@ -2718,60 +2959,16 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 				if reason == "" {
 					reason = ProxyExitReasonOffline
 				}
-				replace(config, assignment, reason, now)
+				moves.replace(config, assignment, reason, now)
 			case !failing && assignment.FailingReason == ProxyExitReasonOffline:
 				clearProxyExitFailing(ctx, assignment)
 				sweep.ClearedCount += 1
 			}
 		}
-
-		for _, assignment := range live {
-			assignmentNow, inTime := walkNow()
-			if 0 < sweep.WalkedCount && (!inTime || ctx.Err() != nil) {
-				return position, true
-			}
-			// one assignment's failure (a lock timeout, a lost connection) must
-			// not stop the sweep of the rest
-			if r := server.HandleError(func() {
-				sweepOne(assignment, assignmentNow)
-			}); r != nil {
-				glog.Infof("[upe]sweep proxy %s: %v\n", assignment.ProxyClientId, r)
-			}
-			position = &ProxyExitSweepCursor{
-				AssignedAt:   assignment.AssignedAt,
-				AssignmentId: assignment.AssignmentId,
-			}
-			sweep.WalkedCount += 1
-		}
-		return position, false
 	}
 
-	batchSize := max(1, settings.SweepBatchSize)
-	pageSize := max(1, settings.SweepPageSize)
-	position := after
-	for {
-		pageNow, inTime := walkNow()
-		if 0 < sweep.WalkedCount && (!inTime || ctx.Err() != nil) {
-			sweep.Next = position
-			break
-		}
-		limit := min(pageSize, batchSize-sweep.WalkedCount)
-		live := loadLiveProxyExitAssignments(ctx, position, limit)
-		pagePosition, stopped := sweepPage(live, pageNow)
-		if pagePosition != nil {
-			position = pagePosition
-		}
-		if stopped || (len(live) == limit && batchSize <= sweep.WalkedCount) {
-			sweep.Next = position
-			break
-		}
-		if len(live) < limit {
-			// past the newest assignment: the next run starts at the oldest
-			break
-		}
-	}
+	endNow := walkProxyExitAssignments(ctx, now, settings, after, proxyExitSweepHealthStatesSql, settings.SweepBatchSize, sweep, readPage)
 
-	endNow, _ := walkNow()
 	server.Db(ctx, func(conn server.PgConn) {
 		tag := server.RaisePgResult(conn.Exec(
 			ctx,
@@ -2823,6 +3020,58 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 		uniqueExitSupplyGaugeAt.Store(endNow.UnixNano())
 		setUniqueExitSupplyGauge(ctx, endNow, settings)
 	}
+	return sweep
+}
+
+// RetryHeldProxyExits is the held lane. It walks the held exits (replacing):
+//   - a removed proxy's held exit is released;
+//   - a held auto proxy is searched for again once its wait is over
+//     (uniqueExitHeldRetryWait), and moved, or held again with the reason the
+//     customer sees;
+//   - a manual or strict proxy keeps its held exit: only rotate-exit, or a
+//     strict exit's own confirm, ends the hold.
+//
+// A run walks the held assignments as walkProxyExitAssignments describes, up
+// to HeldSweepBatchSize. Each retry is a replacement search, so the lane's
+// runs are its searches' time; the health pass does not wait on them.
+func RetryHeldProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSettings, after *ProxyExitSweepCursor) *ProxyExitSweepResult {
+	sweep := &ProxyExitSweepResult{}
+	moves := newProxyExitSweepMoves(ctx, settings, sweep)
+	defer moves.close()
+
+	readPage := func(live []*proxyExitAssignment, pageNow time.Time) func(assignment *proxyExitAssignment, now time.Time) {
+		proxyIds := []server.Id{}
+		for _, assignment := range live {
+			proxyIds = append(proxyIds, assignment.ProxyClientId)
+		}
+		activeProxies := activeProxyClientIds(ctx, proxyIds)
+		configs := loadProxyUniqueExitConfigs(ctx, proxyIds)
+
+		// now is the assignment's decision time
+		return func(assignment *proxyExitAssignment, now time.Time) {
+			if !activeProxies[assignment.ProxyClientId] {
+				moves.release(assignment, now)
+				return
+			}
+			config, ok := configs[assignment.ProxyClientId]
+			if !ok || config.ReplaceMode != UniqueExitReplaceAuto {
+				return
+			}
+			if now.Sub(config.UpdateTime) < uniqueExitHeldRetryWait(config, assignment, settings) {
+				// held recently: the caps rarely change within a few passes,
+				// and a search that found nothing backs off
+				sweep.HeldWaitingCount += 1
+				return
+			}
+			reason := assignment.FailingReason
+			if reason == "" {
+				reason = ProxyExitReasonOffline
+			}
+			moves.replace(config, assignment, reason, now)
+		}
+	}
+
+	walkProxyExitAssignments(ctx, now, settings, after, proxyExitSweepHeldStatesSql, settings.HeldSweepBatchSize, sweep, readPage)
 	return sweep
 }
 

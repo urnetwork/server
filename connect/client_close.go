@@ -4,7 +4,9 @@ package connect
 
 import (
 	"context"
+	"maps"
 	"math"
+	"slices"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
@@ -193,49 +195,78 @@ func (self *Exchange) registerConnectionAuthorizationClose(connectionId server.I
 	self.connectionAuthorizationCloses[connectionId] = closeAuthorization
 }
 
-// The key-event dispatch of a client's removed flag. Only a process holding
-// the client's transports does any work, off the dispatch.
-func (self *Exchange) handleClientRemoved(clientId server.Id) {
-	held := func() bool {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		return 0 < len(self.connections[clientId])
-	}()
-	if held {
+// Hears of a client's removal (CLIENTCLOSE.md section 4): from its notice, or
+// from a check of its removed flag. The reports of one removal can come together
+// and in any order, and each transport closes once. It must not block, so the
+// closes run off it.
+func (self *Exchange) handleClientRemoved(clientId server.Id) model.ClientRemovedOutcome {
+	closes, held := self.takeRemovedClientCloses(clientId)
+	if 0 < len(closes) {
 		go server.HandleError(func() {
-			self.closeRemovedClient(clientId)
+			closeRemovedClient(closes)
 		})
+		return model.ClientRemovedClosed
 	}
+	if held {
+		return model.ClientRemovedAlreadyClosed
+	}
+	return model.ClientRemovedNotHeld
 }
 
-// Closes the transports this process holds of a client removed through the api
-// (CLIENTCLOSE.md section 4), each with the authorization close its lease
-// recheck would send. A transport that registers after this is refused by its
-// lease's final admission check.
+// The closes of the client's transports on this process that no removal has
+// closed yet, which are then this caller's to run. Each is the authorization
+// close the transport's lease recheck would send. held is whether the client
+// has any transport here, closed ones that have not ended yet included.
+func (self *Exchange) takeRemovedClientCloses(clientId server.Id) (closes []func(), held bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for connectionId, handleCancel := range self.connections[clientId] {
+		held = true
+		if _, ok := self.removedConnections[connectionId]; ok {
+			continue
+		}
+		if self.removedConnections == nil {
+			self.removedConnections = map[server.Id]struct{}{}
+		}
+		self.removedConnections[connectionId] = struct{}{}
+		if closeAuthorization, ok := self.connectionAuthorizationCloses[connectionId]; ok {
+			closes = append(closes, func() {
+				closeAuthorization(session.AuthorizationRejectedCloseCode)
+			})
+		} else {
+			closes = append(closes, handleCancel)
+		}
+	}
+	return
+}
+
+// Closes transports of a client removed through the api. A transport that
+// registers after them is refused by its lease's final admission check.
 //
 // The resident is left to end at its idle ttl, as it did before the removal
 // closes. Canceling it while peers still sent to the client left each of their
 // forwards retrying the resident lookup every second until the forward idled
 // out; at about 370 removals per second that saturated redis (2026-10-28).
-func (self *Exchange) closeRemovedClient(clientId server.Id) {
-	closeAuthorizations := []func(int){}
-	handleCancels := []context.CancelFunc{}
-	func() {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		for connectionId, handleCancel := range self.connections[clientId] {
-			if closeAuthorization, ok := self.connectionAuthorizationCloses[connectionId]; ok {
-				closeAuthorizations = append(closeAuthorizations, closeAuthorization)
-			} else {
-				handleCancels = append(handleCancels, handleCancel)
-			}
-		}
-	}()
-	for _, closeAuthorization := range closeAuthorizations {
-		closeAuthorization(session.AuthorizationRejectedCloseCode)
+func closeRemovedClient(closes []func()) {
+	for _, closeTransport := range closes {
+		server.HandleError(closeTransport)
 	}
-	for _, handleCancel := range handleCancels {
-		handleCancel()
+	clientRemovedCloses.WithLabelValues("transport").Add(float64(len(closes)))
+}
+
+// The exchange's side of the removal notices.
+func (self *Exchange) clientRemovedNoticeHandler() *model.ClientRemovedNoticeHandler {
+	return &model.ClientRemovedNoticeHandler{
+		Removed: func(clientId server.Id, _ model.ClientRemovedTrigger) model.ClientRemovedOutcome {
+			return self.handleClientRemoved(clientId)
+		},
+		HeldClientIds: self.connectionClientIds,
 	}
-	clientRemovedCloses.WithLabelValues("transport").Add(float64(len(closeAuthorizations) + len(handleCancels)))
+}
+
+// The clients with transports on this process.
+func (self *Exchange) connectionClientIds() []server.Id {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Collect(maps.Keys(self.connections))
 }

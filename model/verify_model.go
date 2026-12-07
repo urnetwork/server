@@ -38,9 +38,12 @@ package model
 //	{verify_cohort:<deployment>}e<epoch>       providers admitted for one settlement epoch
 //	{verify_cohort:<deployment>}e<epoch>draws  next hops drawn from that cohort
 //	{verify_cohort:<deployment>}lifetime       every provider ever admitted (no ttl)
-//	verify_dead_hop         set of providers on dead-hop probation (verify_dead_hop.go)
-//	verify_dead_hop_refresh held while the probation set is fresh
-//	{vdhp_<clientId>}       a provider's probe slot while on probation
+//	verify_dead_hop         set of providers on the dead-hop bench (verify_dead_hop.go)
+//	{verify_dead_hop}benched  benched providers -> unix ms they were benched
+//	{verify_dead_hop}released providers whose bench ended in the last window -> unix ms it ended
+//	{verify_dead_hop}state    the last refresh: its generation, whether the outage guard holds, the bench's size
+//	verify_dead_hop_refresh held while the bench is fresh
+//	{vdhp_<clientId>}       a benched provider's probe slot: unix ms of the probe, 0 once its outcome is known
 //
 // The egress index is fed by one bijection-gated feeder
 // (`feedVerifyEgressLease`, applied a chunk at a time by the proxy refresh's
@@ -138,13 +141,20 @@ func DefaultVerifySettings() *VerifySettings {
 		// today; note /48 v6, NOT the /56 of server.ClientIpHash).
 		EgressHashV4Prefix: 29,
 		EgressHashV6Prefix: 48,
-		// Dead-hop probation (verify_dead_hop.go, owner decision 2026-11-04):
-		// no confirmation of at least 50 assignments in 24 h, then one probe
-		// every 4 h until a confirmation.
-		DeadHopAssignments:     50,
-		DeadHopWindow:          24 * time.Hour,
-		DeadHopProbeInterval:   4 * time.Hour,
-		DeadHopRefreshInterval: 5 * time.Minute,
+		// The dead-hop bench (verify_dead_hop.go, owner decision 2026-12-02):
+		// at most 10% confirmed of at least 20 assignments in 24 h, then one
+		// probe every 8 h until one confirms; at most half of the cohort, and
+		// nobody during an outage.
+		DeadHopAssignments:      20,
+		DeadHopConfirmedPercent: 10,
+		DeadHopWindow:           24 * time.Hour,
+		DeadHopProbeInterval:    8 * time.Hour,
+		DeadHopAbsence:          30 * 24 * time.Hour,
+		DeadHopCohortPercent:    50,
+		DeadHopOutageDraws:      50,
+		DeadHopOutagePercent:    50,
+		DeadHopRefreshInterval:  5 * time.Minute,
+		DeadHopRefreshTimeout:   5 * time.Second,
 	}
 }
 
@@ -227,19 +237,35 @@ type VerifySettings struct {
 	// as before, the only record a validator's receipt check accepts until it
 	// takes the moved one; turn it on once every validator does.
 	HopLatencyFromAttributedAttempt bool
-	// DeadHopAssignments, when positive, puts on probation a provider with no
-	// confirmation and at least this many assignments over the trailing
-	// DeadHopWindow of verify_provider_stats (verify_dead_hop.go). Every draw,
-	// cohort or uniform, skips a provider on probation, except that it may be
-	// drawn once per DeadHopProbeInterval (zero or less: never) so that it
-	// can confirm again. Its probation ends at its first confirmation in the
-	// window, or once the window holds no assignment of it. Every
-	// DeadHopRefreshInterval one api process recomputes the probation set.
-	// Zero turns probation off.
-	DeadHopAssignments     int64
-	DeadHopWindow          time.Duration
-	DeadHopProbeInterval   time.Duration
+	// The dead-hop bench (verify_dead_hop.go): a provider with at least
+	// DeadHopAssignments over the trailing DeadHopWindow of
+	// verify_provider_stats, at most DeadHopConfirmedPercent of them confirmed,
+	// is left out of every draw, cohort or uniform, until it confirms. Zero
+	// assignments or a zero window turns the bench off.
+	DeadHopAssignments      int64
+	DeadHopConfirmedPercent int64
+	DeadHopWindow           time.Duration
+	// A benched provider may still be drawn once per this interval, the first
+	// time one interval after its bench, so that it can confirm again. Zero or
+	// less: never.
+	DeadHopProbeInterval time.Duration
+	// A provider benched longer ago than this with no assignment in the window
+	// went away and leaves the bench. Zero or less: never.
+	DeadHopAbsence time.Duration
+	// The most of this epoch's cohort, or of the eligible set without one, the
+	// bench takes; members past it stay in the draw. Zero: none of them, 100:
+	// no cap.
+	DeadHopCohortPercent int
+	// Two adjacent stats periods are an outage, which benches nobody and leaves
+	// every count, when the providers that confirmed in the window before got
+	// fewer than DeadHopOutageDraws of their draws, or confirmed under
+	// DeadHopOutagePercent of those. Zero turns either test off.
+	DeadHopOutageDraws   int64
+	DeadHopOutagePercent int64
+	// How often one api process recomputes the bench, and the most of a draw
+	// that takes. A zero interval turns the bench off.
 	DeadHopRefreshInterval time.Duration
+	DeadHopRefreshTimeout  time.Duration
 }
 
 // TrailTtl is the redis lifetime of one trail's state (VALIDATOR.md §5.5:
@@ -856,9 +882,9 @@ func resolveVerifyEgressAt(
 // v1 approximation: `n` counts eligible-set members minus exclusions; members
 // that fail token validation at the draw are still counted in `n` (tokens
 // refill passively so set membership cannot track them). Members with no
-// provide modes are lazily evicted from the set.
+// provide modes and removed ones are lazily evicted from the set.
 //
-// Either draw skips providers on dead-hop probation, except for a due probe
+// Either draw skips providers on the dead-hop bench, except for a due probe
 // (verify_dead_hop.go). `n` still counts them, as it counts members without a
 // token.
 //
@@ -945,10 +971,10 @@ func SampleVerifyNextHop(
 
 // verifyCandidateAssignable re-checks one drawn provider before it can be
 // assigned: a parseable id, live attributable egresses with at most one per
-// family, and an active provide mode. A failed candidate is lazily evicted
-// from the eligible set, which may outlive an address lease or race a
-// disconnect; it must never spend a token or be assigned as an
-// unattributable source.
+// family, an active provide mode, and a client that was not removed. A failed
+// candidate is lazily evicted from the eligible set, which may outlive an
+// address lease or race a disconnect; it must never spend a token or be
+// assigned as an unattributable source.
 func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candidate string) (server.Id, bool) {
 	candidateId, err := server.ParseId(candidate)
 	if err != nil {
@@ -965,7 +991,35 @@ func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candid
 		r.SRem(ctx, verifyEligibleKey, candidate)
 		return server.Id{}, false
 	}
+	if verifyClientRemoved(ctx, candidateId) {
+		r.SRem(ctx, verifyEligibleKey, candidate)
+		return server.Id{}, false
+	}
 	return candidateId, true
+}
+
+// Whether the client was removed. A removal deletes the client's provide keys
+// with its commit, and then, best effort, their Redis mirror, and has the
+// connect processes close its transports (CLIENTCLOSE.md), so the checks before
+// this one refuse it. A removal that loses what follows its commit leaves the
+// mirror, and the egress lease until the transports' next authorization check
+// or the lease's ttl. The client's row has the last word. A client with no row
+// was not removed, as SetProvide reads it.
+func verifyClientRemoved(ctx context.Context, clientId server.Id) (removed bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		removed = false
+		result, err := conn.Query(
+			ctx,
+			`SELECT NOT active FROM network_client WHERE client_id = $1`,
+			clientId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&removed))
+			}
+		})
+	})
+	return
 }
 
 // PadVerifySample performs the read/write pattern of `SampleVerifyNextHop`
@@ -985,9 +1039,10 @@ func PadVerifySample(
 		}
 		n = int(total)
 		r.SRandMemberN(ctx, verifyEligibleKey, int64(settings.SampleCandidateCount)).Result()
-		// mimic the candidate provide-mode read and token spend
+		// mimic the candidate provide-mode and removal reads and token spend
 		var zeroId server.Id
 		r.Get(ctx, provideModesKey(zeroId)).Result()
+		verifyClientRemoved(ctx, zeroId)
 		if 0 < settings.EligibilityInterval {
 			// only when the bucket is on (D26) does the real path
 			// (SpendVerifyEligibilityToken) write a token — keep the poison pad

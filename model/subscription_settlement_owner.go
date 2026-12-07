@@ -70,6 +70,16 @@ var (
 func readContractSettlementRowsInTx(ctx context.Context, tx server.PgTx, contractId server.Id) (*contractSettlementOwner, error) {
 	owner := &contractSettlementOwner{}
 	batch := &pgx.Batch{}
+	queueContractSettlementRows(batch, contractId, owner)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("read contract settlement owner: %w", err)
+	}
+	return owner, nil
+}
+
+// Queues readContractSettlementRowsInTx's two statements, in its order, into a
+// batch that may carry other statements before them.
+func queueContractSettlementRows(batch *pgx.Batch, contractId server.Id, owner *contractSettlementOwner) {
 	batch.Queue(renderContractIdDays(contractSettlementRowsLockSql, contractId), contractId).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&owner.participants.sourceNetworkId, &owner.participants.sourceId,
 			&owner.participants.destinationNetworkId, &owner.participants.destinationId,
@@ -86,10 +96,6 @@ func readContractSettlementRowsInTx(ctx context.Context, tx server.PgTx, contrac
 		}
 		return rows.Err()
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, fmt.Errorf("read contract settlement owner: %w", err)
-	}
-	return owner, nil
 }
 
 func resolveContractSettlementOwnerInTx(ctx context.Context, tx server.PgTx, contractId server.Id, owner *contractSettlementOwner) (*contractSettlementOwner, error) {
@@ -113,24 +119,46 @@ func resolveContractSettlementOwnerInTx(ctx context.Context, tx server.PgTx, con
 // owned header/reports, then read current retained participants for usage just
 // as the independent usage reader does. All original usage guards remain here.
 func (self *contractSettlementOwner) usageSnapshotInTx(ctx context.Context, tx server.PgTx, contractId server.Id, outcome ContractOutcome) (*contractUsageSnapshot, error) {
+	snapshot, byteCount, readParticipants, err := self.usageSnapshotPlan(outcome)
+	if err != nil || !readParticipants {
+		return snapshot, err
+	}
+	participants, _, err := contractParticipantsFromOwnerInTx(ctx, tx, contractId, self.participants, self.usageOriginIsSource)
+	if err != nil {
+		return nil, err
+	}
+	return newContractUsageSnapshot(byteCount, participants)
+}
+
+// What the usage snapshot takes from its owner alone. Either the snapshot and
+// its error are final, or readParticipants is set and the snapshot is the
+// even split of byteCount among the contract's usage participants.
+func (self *contractSettlementOwner) usageSnapshotPlan(outcome ContractOutcome) (snapshot *contractUsageSnapshot, byteCount ByteCount, readParticipants bool, err error) {
 	if self.priorOutcome != nil {
-		return nil, nil
+		return nil, 0, false, nil
 	}
 	if self.unverified {
-		return retainedContractExpiryUsage(self.retained)
+		snapshot, err = retainedContractExpiryUsage(self.retained)
+		return snapshot, 0, false, err
 	}
 	if self.usageOriginIsSource == nil {
-		return nil, nil
+		return nil, 0, false, nil
 	}
 	closes := map[ContractParty]contractUsageClose{}
 	for _, report := range self.reports {
 		closes[report.party] = contractUsageClose{ByteCount: report.byteCount, Checkpoint: report.checkpoint}
 	}
-	byteCount, err := contractCompletedUsage(outcome, self.capacity, closes)
+	byteCount, err = contractCompletedUsage(outcome, self.capacity, closes)
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
-	participants, _, err := contractParticipantsFromOwnerInTx(ctx, tx, contractId, self.participants, self.usageOriginIsSource)
+	return nil, byteCount, true, nil
+}
+
+// The usage snapshot of a plan that reads participants, from the rows the
+// caller read as contractParticipantsFromOwnerInTx reads them.
+func (self *contractSettlementOwner) usageSnapshotFromRows(contractId server.Id, byteCount ByteCount, retained []ContractParticipant) (*contractUsageSnapshot, error) {
+	participants, _, err := contractParticipantsFromRows(contractId, self.participants, self.usageOriginIsSource, retained)
 	if err != nil {
 		return nil, err
 	}

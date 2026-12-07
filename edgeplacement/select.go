@@ -230,14 +230,10 @@ func choosePlacementHost(
 		if len(interfaces) == 0 {
 			continue
 		}
-		headroom := fleet.bandEdge*host.capacity - float64(host.residents)
-		if math.IsNaN(headroom) || math.IsInf(headroom, 0) {
-			headroom = 0
-		}
 		candidates = append(candidates, candidate{
 			host:       host,
 			interfaces: interfaces,
-			headroom:   max(0, headroom),
+			headroom:   max(0, placementHeadroom(fleet, host)),
 		})
 	}
 	draw := func(weight func(candidate) float64) (*placementHost, []placementInterface, bool) {

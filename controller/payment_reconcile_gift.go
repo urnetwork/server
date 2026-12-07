@@ -65,8 +65,8 @@ package controller
 // missed.
 //
 // Bounds. At most giftCheckoutReconcileMaxCalls sessions are read per run,
-// each one also a call of the Stripe store's budget; the leg runs before the
-// invoice legs, so they cannot spend what it needs. The newest pending orders
+// each one also a call of the leg's own budget (payment_reconcile_budget.go),
+// so the invoice legs cannot spend what it needs. The newest pending orders
 // are read first, so a recent payment is reached at the next run even in a
 // burst of open sessions (a card-testing wave); when more are pending than the
 // cap, giftCheckoutReconcileOldestCalls of it read the oldest, so the oldest
@@ -271,10 +271,10 @@ func giftCheckoutChargeState(charge *stripeReconcileCharge) string {
 }
 
 // reconcileStripeGiftCheckouts is the gift leg (see the header). complete =
-// false only when the Stripe store's budget ran out; the leg's own cap, its
-// stop on failing reads and its orders' failures leave the rest for the next
-// run without holding the store's watermark, which belongs to the invoice
-// listing.
+// false only when the leg's budget ran out, or the run's time budget; the
+// leg's own cap, its stop on failing reads and its orders' failures leave the
+// rest for the next run without holding the store's watermark, which belongs
+// to the invoice listing.
 func reconcileStripeGiftCheckouts(run *paymentReconcileRun) (complete bool) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketStripe

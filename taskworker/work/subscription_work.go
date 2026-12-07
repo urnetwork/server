@@ -524,30 +524,71 @@ func SweepOrphanContractDataPost(
 // compares each active balance with PostgreSQL and applies an additive
 // correction. Page-local source snapshots and additive corrections are
 // required; see model.ReconcileNetEscrow and SIGNALS.md §5.11.
+//
+// Each run hands the next the horizon of the last full pass, so a run tests
+// only the balances that ended since for an open contract, and a full pass
+// runs at least daily (model.ReconcileCachedNetEscrowWithHorizon). A run
+// without a horizon, the first or one scheduled by a build that keeps none,
+// is a full pass.
+//
+// A run starts no sooner than RunStartInterval after the previous run
+// started, 15 minutes (owner, 2026-12-04), so the shorter runs do not run
+// more often. Scheduling at startup asks for no sooner than that from now,
+// which never moves a pending run earlier.
 
 type ReconcileNetEscrowArgs struct {
+	// the last full pass's horizon; nil for a full pass
+	Horizon *model.NetEscrowReconcileHorizon `json:"horizon,omitempty"`
 }
 
 type ReconcileNetEscrowResult struct {
+	// handed by Post to the next run
+	Horizon *model.NetEscrowReconcileHorizon `json:"horizon,omitempty"`
+	// when this run started, which the next run's start follows
+	StartTime time.Time `json:"start_time"`
 }
 
 func ScheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx) {
+	scheduleReconcileNetEscrow(clientSession, tx, nil, server.NowUtc().Add(model.DefaultNetEscrowReconcileSettings().RunStartInterval))
+}
+
+// A pending run keeps its own arguments and the earlier of the two run
+// times, so scheduling it again at startup keeps its horizon and its time.
+func scheduleReconcileNetEscrow(clientSession *session.ClientSession, tx server.PgTx, horizon *model.NetEscrowReconcileHorizon, runAt time.Time) {
 	task.ScheduleTaskInTx(
 		tx,
 		ReconcileNetEscrow,
-		&ReconcileNetEscrowArgs{},
+		&ReconcileNetEscrowArgs{
+			Horizon: horizon,
+		},
 		clientSession,
 		task.RunOnce("reconcile_net_escrow"),
-		task.RunAt(server.NowUtc().Add(5*time.Minute)),
+		task.RunAt(runAt),
 		task.MaxTime(30*time.Minute),
 	)
+}
+
+// The next run starts RunStartInterval after this one started. A run whose
+// start is unknown counts as starting now, so it cannot start the next at
+// once.
+func reconcileNetEscrowNextRunAt(result *ReconcileNetEscrowResult, now time.Time, settings *model.NetEscrowReconcileSettings) time.Time {
+	startTime := result.StartTime
+	if startTime.IsZero() {
+		startTime = now
+	}
+	return startTime.Add(settings.RunStartInterval)
 }
 
 func ReconcileNetEscrow(
 	reconcileNetEscrow *ReconcileNetEscrowArgs,
 	clientSession *session.ClientSession,
 ) (*ReconcileNetEscrowResult, error) {
-	driftByNetworkId, balanceCount := model.ReconcileCachedNetEscrow(clientSession.Ctx)
+	startTime := server.NowUtc()
+	driftByNetworkId, balanceCount, horizon, full := model.ReconcileCachedNetEscrowWithHorizon(
+		clientSession.Ctx,
+		reconcileNetEscrow.Horizon,
+		model.DefaultNetEscrowReconcileSettings(),
+	)
 
 	overReserved := model.ByteCount(0)
 	underReserved := model.ByteCount(0)
@@ -558,6 +599,7 @@ func ReconcileNetEscrow(
 			underReserved += -drift
 		}
 	}
+	// the monitor parses this line exactly (monitor/signal_netescrow.go)
 	glog.Infof(
 		"[sm]reconcile net escrow: %d balances, %d networks drifted, over-reserved %s, under-reserved %s\n",
 		balanceCount,
@@ -565,7 +607,16 @@ func ReconcileNetEscrow(
 		model.ByteCountHumanReadable(overReserved),
 		model.ByteCountHumanReadable(underReserved),
 	)
-	return &ReconcileNetEscrowResult{}, nil
+	// worded so that it is not read as the line above
+	if full {
+		glog.Infof("[sm]net escrow horizon: a full pass; until the next, passes test the balances that ended from %s\n", horizon.EndedBeforeTime.Format(time.RFC3339))
+	} else {
+		glog.Infof("[sm]net escrow horizon: a partial pass tested the balances that ended from %s\n", horizon.EndedBeforeTime.Format(time.RFC3339))
+	}
+	return &ReconcileNetEscrowResult{
+		Horizon:   horizon,
+		StartTime: startTime,
+	}, nil
 }
 
 func ReconcileNetEscrowPost(
@@ -574,7 +625,12 @@ func ReconcileNetEscrowPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	ScheduleReconcileNetEscrow(clientSession, tx)
+	scheduleReconcileNetEscrow(
+		clientSession,
+		tx,
+		reconcileNetEscrowResult.Horizon,
+		reconcileNetEscrowNextRunAt(reconcileNetEscrowResult, server.NowUtc(), model.DefaultNetEscrowReconcileSettings()),
+	)
 	return nil
 }
 

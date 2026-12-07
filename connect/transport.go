@@ -17,6 +17,8 @@ import (
 	"time"
 	// "runtime/debug"
 	"encoding/binary"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -499,6 +501,9 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// within about ten seconds
 		TransportDelayControlRefreshInterval: 10 * time.Second,
 		TransportDelayControlReadTimeout:     5 * time.Second,
+		// an operator's minimum reaches new connections as fast
+		KeyExchangeControlRefreshInterval: 10 * time.Second,
+		KeyExchangeControlReadTimeout:     5 * time.Second,
 		// use the min value from older version of the client
 		// `platformTransportSettings.PingTimeout`
 		MinPingTimeout:   1 * time.Second,
@@ -580,6 +585,11 @@ type ConnectHandlerSettings struct {
 	TransportDelayControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	TransportDelayControlReadTimeout time.Duration
+	// How often the handler reads the Redis control's `keyExchangeMinVersion`
+	// (transport_key_exchange.go). Non-positive reads it once, at start.
+	KeyExchangeControlRefreshInterval time.Duration
+	// Bounds one read of the control.
+	KeyExchangeControlReadTimeout time.Duration
 	// Bounds the complete authentication phase, then each serving read.
 	ReadTimeout time.Duration
 	// MaximumExchangeMessageByteCount ByteCount
@@ -721,6 +731,69 @@ func closeH1AuthorizationSocket(writerDone <-chan struct{}, closeSocket func()) 
 func finishH3ConnectHandlerWorkers(workers *connectHandlerWorkers, stop func()) {
 	stop()
 	workers.wait()
+}
+
+// The connect connections of one QUIC transport, so that its close can first
+// send each of them theirs. Transport.Close sends none: a client whose
+// connection it destroys learns of it only from its own idle timeout. Safe for
+// concurrent use.
+type connectQuicConns struct {
+	stateLock sync.Mutex
+	conns     map[*quic.Conn]bool
+}
+
+// A set of no connection.
+func newConnectQuicConns() *connectQuicConns {
+	return &connectQuicConns{
+		conns: map[*quic.Conn]bool{},
+	}
+}
+
+// Adds a connection, until the returned remove.
+func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.conns[conn] = true
+	return func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		delete(self.conns, conn)
+	}
+}
+
+// Closes every connection together, as the handler closes one it stops
+// serving, with code 0 and no reason, and waits at most timeout for the closes
+// to leave. One that closed already keeps its close. Non-positive doesn't wait.
+func (self *connectQuicConns) close(timeout time.Duration) {
+	conns := func() []*quic.Conn {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.Collect(maps.Keys(self.conns))
+	}()
+	if len(conns) == 0 {
+		return
+	}
+	var closing sync.WaitGroup
+	for _, conn := range conns {
+		closing.Add(1)
+		go server.HandleError(func() {
+			defer closing.Done()
+			conn.CloseWithError(0, "")
+		})
+	}
+	if timeout <= 0 {
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		closing.Wait()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(timeout):
+		glog.Infof("[c]%d h3 connections did not close within %s\n", len(conns), timeout)
+	}
 }
 
 // Joins final connection registration cleanup before handler idle can expose
@@ -954,6 +1027,10 @@ type ConnectHandler struct {
 	// the Redis control's switch for the delay header
 	// (transport_delay_control.go)
 	transportDelayControl *connectTransportDelayControl
+
+	// the Redis control's first app release refused without a post-quantum key
+	// exchange (transport_key_exchange.go)
+	keyExchangeControl *connectKeyExchangeControl
 }
 
 // ConnectHandlerPacketConns contains already-bound packet sockets for the QUIC
@@ -1163,6 +1240,7 @@ func newConnectHandlerWithPacketConns(
 			&settings.ConnectionReconcileSettings,
 		),
 		transportDelayControl: newConnectTransportDelayControl(cancelCtx, settings),
+		keyExchangeControl:    newConnectKeyExchangeControl(cancelCtx, settings),
 	}
 	h.refusalHold = newConnectRefusalHold(cancelCtx, exchange.IsDraining, settings)
 
@@ -1549,6 +1627,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	}
 	err, disconnect := rateLimit.Connect()
 	defer disconnect()
+	noteConnectRateLimitOpen(connectTransportH1, rateLimit.OpenErr())
 	if authCtx.Err() != nil {
 		if connectRequestCanceled(authCtx) {
 			// the client left during the delay; no one reads an answer
@@ -1613,6 +1692,28 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 
 		return nil, transportVersion
 	}()
+
+	// set once the auth, in the headers or the first frame, says who connects
+	var keyExchange *server.KeyExchangeConnection
+	refuseKeyExchange := func() bool {
+		keyExchange = newKeyExchangeConnection(
+			server.KeyExchangeTargetConnect,
+			r.TLS,
+			server.KeyExchangeTransportH1,
+			residentTransportClientIp(clientAddress),
+			session.ParseClientInfo(auth.ClientInfo, auth.AppVersion),
+		)
+		if !self.refuseKeyExchange(keyExchange) {
+			return false
+		}
+		h1Observation.result = connectH1ResultKeyExchange
+		return true
+	}
+	// refused before the 101, which every client takes as a failed dial
+	if auth != nil && refuseKeyExchange() {
+		writeConnectH1KeyExchangeRefusal(w)
+		return
+	}
 
 	custom := connect.IsFramedUpgrade(r, connect.H1FramerProtocol)
 	upgradeStart := time.Now()
@@ -1703,6 +1804,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			}
 
 			authEcho = append([]byte(nil), authFrameBytes...)
+			if refuseKeyExchange() {
+				_ = writeConnectH1KeyExchangeClose(ws, min(self.settings.WriteTimeout, time.Until(authDeadline)))
+				return
+			}
 		}
 	}
 	// A WebSocket refusal follows its 101, so a refusal of the credential
@@ -1900,6 +2005,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	// Its deadline must never become the resident or financial-control lifetime.
 	authCancel()
 	h1Observation.admit()
+	self.countKeyExchange(keyExchange)
 
 	// the declared family rides with the connection record; the observed
 	// family is re-derived from the same address at the model
@@ -2450,6 +2556,9 @@ func (self *ConnectHandler) listenQuic(
 	defer packetConn.Close()
 	quicTransport := self.NewQuicTransport(packetConn)
 	defer quicTransport.Close()
+	// each connection's close leaves before the transport's
+	servedConns := newConnectQuicConns()
+	defer servedConns.close(self.settings.WriteTimeout)
 	listener, err := quicTransport.ListenEarly(tlsConfig, quicConfig)
 	if err != nil {
 		return &connectListenerError{stage: "listen_early", err: err}
@@ -2469,7 +2578,9 @@ func (self *ConnectHandler) listenQuic(
 		}
 
 		glog.Infof("[c]h3 accept connection %s\n", listenAddress)
+		removeServedConn := servedConns.add(conn)
 		if !self.startHandle(func() {
+			defer removeServedConn()
 			self.serveQuicConn(conn, listenAddress, residentCarrierForQuicListener(key.transport))
 		}) {
 			conn.CloseWithError(0, "")
@@ -2782,10 +2893,18 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		glog.Infof("[t]rate limit init err = %s\n", err)
 		return err
 	}
-	err, disconnect := rateLimit.Connect()
+	err, disconnect := rateLimit.Admit()
 	defer disconnect()
+	noteConnectRateLimitOpen(connectTransportH3, rateLimit.OpenErr())
 	if err != nil {
 		glog.Infof("[t]rate limit err = %s\n", err)
+		var limitErr *server.ConnectionRateLimitError
+		if errors.As(err, &limitErr) {
+			// at once, with the code the front's connection cap closes with: a
+			// client waits on it before its next dial, where one kept waiting
+			// for its auth answer only times out and holds this connection
+			_ = conn.CloseWithError(frontQuicErrorCodeRateLimited, "too many connections")
+		}
 		return err
 	}
 
@@ -2815,6 +2934,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	// both lanes carry the delay header after the auth exchange
 	useTransportDelay := false
 	connectionRegistered := false
+	var keyExchange *server.KeyExchangeConnection
 	// set only when the credential itself was refused, not a check failed
 	var refusalErr error
 	refusalAppVersion := ""
@@ -2835,6 +2955,19 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				refusalErr = err
 				refusalAppVersion = auth.AppVersion
 				return err
+			}
+			clientInfo = session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
+			tlsState := conn.ConnectionState().TLS
+			keyExchange = newKeyExchangeConnection(
+				server.KeyExchangeTargetConnect,
+				&tlsState,
+				keyExchangeTransportForCarrier(carrier),
+				residentTransportClientIp(clientAddress),
+				clientInfo,
+			)
+			if self.refuseKeyExchange(keyExchange) {
+				_ = closeConnectQuicKeyExchange(conn)
+				return errConnectKeyExchange
 			}
 			var authErr error
 			byJwt, authErr = session.ParseByJwtForAudience(
@@ -2860,7 +2993,6 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			clientId = *byJwt.ClientId
 
 			ipVersion, ipFamilyIntent = connectionIpFamily(clientId, clientAddress, auth)
-			clientInfo = session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
 			appVersion = clientInfo.AppVersion
 			provideIntent = auth.ProvideIntent
 			residentMoveVersion = auth.ResidentMoveVersion
@@ -2925,6 +3057,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		return authCtx.Err()
 	}
 	authCancel()
+	self.countKeyExchange(keyExchange)
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
@@ -3251,14 +3384,16 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		}
 
 		workers.start(func() {
-			defer handleCancel()
-			if streamSend != nil {
-				defer func() {
+			// The dispatcher closes streamSend only once the session ends, so a
+			// failed write ends the session before its queue is drained.
+			defer func() {
+				handleCancel()
+				if streamSend != nil {
 					for message := range streamSend {
 						releaseStreamMessage(message)
 					}
-				}()
-			}
+				}
+			}()
 			// Allocate the stream batch only when a large hybrid message actually
 			// selects it; a small-message-only connection retains DATAGRAM's
 			// bounded scratch profile.

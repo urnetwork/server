@@ -25,6 +25,7 @@ import (
 	connectserver "github.com/urnetwork/server/connect"
 	"github.com/urnetwork/server/localclient"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/qualityprobe"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
@@ -35,6 +36,11 @@ import (
 // back. The same tunnel carries the URL's HTTPS leg to the same origin port
 // over TCP first. Nothing but WebRTC candidate gathering (loopback only) and
 // the provider's egress policy (which refuses loopback) is changed.
+//
+// Each leg's DNS phase is recorded too (url_dns.go), from the packets that
+// crossed the provider: the HTTPS leg's names the in-tunnel DoH server that
+// answered it and the one that took its connection and said nothing, and the
+// HTTP/3 leg's is the answer the tunnel already held.
 func TestH3LegThroughALocalProvider(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -154,6 +160,22 @@ func TestH3LegThroughALocalProvider(t *testing.T) {
 		dns.StartTLS()
 		defer dns.Close()
 
+		// an in-tunnel DoH server that takes connections and answers none
+		stalled, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			tb.Fatal(err)
+		}
+		defer stalled.Close()
+		go func() {
+			for {
+				conn, err := stalled.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+			}
+		}()
+
 		// one origin host, served over TCP and over UDP on the same port
 		const originHost = "h3.localquality.example"
 		leaf, key := issueLeaf(t, originHost)
@@ -188,7 +210,7 @@ func TestH3LegThroughALocalProvider(t *testing.T) {
 		}()
 
 		defer useHermeticTunnelClientSettings()()
-		cfg := Config{ApiUrl: trap.URL, PlatformUrl: "ws" + platform.URL[4:], ByJwt: sourceJwt, ClientId: connect.Id(sourceClientId), DataOnlyProbe: true, KeepClientKeysLocal: true, ClientCredentials: sa, ClientControl: sa, CloseTimeout: 15 * time.Second, DnsResolverSettings: &connect.DnsResolverSettings{EnableRemoteDoh: true, RemoteDohUrlsIpv4: []string{dns.URL + "/dns-query"}}, ContractReservationByteCount: 1 << 20}
+		cfg := Config{ApiUrl: trap.URL, PlatformUrl: "ws" + platform.URL[4:], ByJwt: sourceJwt, ClientId: connect.Id(sourceClientId), DataOnlyProbe: true, KeepClientKeysLocal: true, ClientCredentials: sa, ClientControl: sa, CloseTimeout: 15 * time.Second, DnsResolverSettings: &connect.DnsResolverSettings{EnableRemoteDoh: true, RemoteDohUrlsIpv4: []string{dns.URL + "/dns-query", "https://" + stalled.Addr().String() + "/dns-query"}}, ContractReservationByteCount: 1 << 20}
 		tunnel, err := Open(ctx, cfg, connect.Id(providerClientId))
 		if err != nil {
 			tb.Fatal(err)
@@ -196,27 +218,53 @@ func TestH3LegThroughALocalProvider(t *testing.T) {
 		defer tunnel.Close()
 		client := tunnel.HttpClientForHosts(20*time.Second, []string{originHost})
 		target := "https://" + net.JoinHostPort(originHost, strconv.Itoa(port)) + "/"
-		get := func(client *http.Client) (string, int) {
-			response, err := client.Get(target)
+		get := func(client *http.Client) (string, int, *qualityprobe.UrlDnsPhase) {
+			recorder := &qualityprobe.UrlDnsRecorder{}
+			request, err := http.NewRequestWithContext(qualityprobe.WithUrlDnsRecorder(ctx, recorder), http.MethodGet, target, nil)
 			if err != nil {
-				tb.Fatal("leg through the provider", err)
+				tb.Fatal(err)
+			}
+			response, err := client.Do(request)
+			if err != nil {
+				tb.Fatalf("leg through the provider: %v after the DNS phase %+v", err, recorder.Phase())
 			}
 			defer response.Body.Close()
 			body, err := io.ReadAll(response.Body)
 			if err != nil {
 				tb.Fatal(err)
 			}
-			return string(body), response.ProtoMajor
+			return string(body), response.ProtoMajor, recorder.Phase()
 		}
-		if body, major := get(client); body != "origin over HTTP/1.1" || major != 1 {
+		body, major, phase := get(client)
+		if body != "origin over HTTP/1.1" || major != 1 {
 			tb.Fatalf("HTTPS leg: %q HTTP/%d", body, major)
+		}
+		if phase == nil || phase.Outcome != qualityprobe.UrlDnsOutcomeAnswer || phase.Resolver != "127.0.0.1" || len(phase.Attempts) != 2 {
+			tb.Fatalf("HTTPS leg's DNS phase %+v", phase)
+		}
+		outcomes := map[string]int{}
+		for _, attempt := range phase.Attempts {
+			outcomes[attempt.Outcome]++
+			if attempt.Server != "127.0.0.1" || attempt.Plain || attempt.Elapsed <= 0 {
+				tb.Fatalf("HTTPS leg's DNS attempt %+v", attempt)
+			}
+			if attempt.Outcome == qualityprobe.UrlDnsAttemptBeaten && attempt.Stage != qualityprobe.UrlDnsStageConnect && attempt.Stage != qualityprobe.UrlDnsStageResponse {
+				tb.Fatalf("a DoH server that answered nothing got to %+v", attempt)
+			}
+		}
+		if outcomes[qualityprobe.UrlDnsAttemptAnswer] != 1 || outcomes[qualityprobe.UrlDnsAttemptBeaten] != 1 {
+			tb.Fatalf("HTTPS leg's DNS attempts %+v", phase.Attempts)
 		}
 		h3 := client.Transport.(*providerHttpTransport).ProviderUrlProbeH3RoundTripper()
 		if h3 == nil {
 			tb.Fatal("the tunnel offers no HTTP/3 leg")
 		}
-		if body, major := get(&http.Client{Transport: h3, Timeout: 20 * time.Second}); body != "origin over HTTP/3.0" || major != 3 {
+		body, major, phase = get(&http.Client{Transport: h3, Timeout: 20 * time.Second})
+		if body != "origin over HTTP/3.0" || major != 3 {
 			tb.Fatalf("HTTP/3 leg: %q HTTP/%d", body, major)
+		}
+		if phase == nil || phase.Outcome != qualityprobe.UrlDnsOutcomeAnswer || phase.Resolver != qualityprobe.UrlDnsResolverUnattributed || len(phase.Attempts) != 0 {
+			tb.Fatalf("HTTP/3 leg's DNS phase %+v", phase)
 		}
 		if httpsCalls.Load() != 1 || h3Calls.Load() != 1 {
 			tb.Fatalf("origin saw https=%d h3=%d requests", httpsCalls.Load(), h3Calls.Load())

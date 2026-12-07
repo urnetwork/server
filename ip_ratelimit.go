@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -86,6 +87,12 @@ type ConnectionRateLimitSettings struct {
 	MaxTotalConnectionCount int
 	TotalConnectionDelay    time.Duration
 	TotalExpiration         time.Duration
+
+	// How long an admission waits for its counters. One whose store fails or
+	// takes longer is admitted uncounted (ConnectionRateLimit.OpenErr). Well
+	// within the 5 s a client waits for its auth answer. Non-positive waits for
+	// as long as the store does.
+	StoreTimeout time.Duration
 }
 
 // Owns the counters for one Connect admission attempt.
@@ -94,6 +101,20 @@ type ConnectionRateLimit struct {
 	client    *RateLimitClient
 	handlerId Id
 	settings  *ConnectionRateLimitSettings
+	// set by Connect when it admits uncounted
+	openErr error
+}
+
+// The counters' store answered within no StoreTimeout.
+var ErrConnectionRateLimitStoreTimeout = errors.New("the connection rate limit store timed out")
+
+// One admission's charge of the counters, or why there is none.
+type connectionRateLimitCharge struct {
+	burstCount int64
+	totalCount int64
+	err        error
+	// what the Redis wrapper raised, for the admission's own goroutine
+	raised any
 }
 
 type rateLimitWindowCounter func(
@@ -168,6 +189,7 @@ func DefaultConnectionRateLimitSettings() *ConnectionRateLimitSettings {
 		MaxTotalConnectionCount: 200,
 		TotalConnectionDelay:    30 * time.Second,
 		TotalExpiration:         7 * 24 * time.Hour,
+		StoreTimeout:            2 * time.Second,
 	}
 }
 
@@ -657,11 +679,58 @@ func newConnectionRateLimit(
 	}
 }
 
-// Records one Connect admission and returns its mandatory release callback.
-// Excluded infrastructure returns before touching Redis.
+// The refusal of an address over one of its connection limits.
+type ConnectionRateLimitError struct {
+	// the limit, in words
+	Message string
+	// how long Connect keeps the connection waiting before it refuses it
+	Delay time.Duration
+}
+
+// Names the limit.
+func (self *ConnectionRateLimitError) Error() string {
+	return self.Message
+}
+
+// Why Admit admitted its connection uncounted, or nil when it counted it: the
+// store failed, or did not answer within StoreTimeout.
+func (self *ConnectionRateLimit) OpenErr() error {
+	return self.openErr
+}
+
+// Records one Connect admission and returns its mandatory release callback. An
+// address over a limit is kept waiting its delay, or until ctx ends, before it
+// is refused: the caller has no refusal a client understands.
 func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
+	err, disconnect = self.Admit()
+	var limitErr *ConnectionRateLimitError
+	if !errors.As(err, &limitErr) {
+		return
+	}
+	select {
+	case <-self.ctx.Done():
+		err = fmt.Errorf("Done.")
+	case <-time.After(limitErr.Delay):
+	}
+	return
+}
+
+// Records one Connect admission and returns its mandatory release callback. An
+// address over a limit is refused at once, with a ConnectionRateLimitError:
+// the caller tells its client which. Excluded infrastructure returns before
+// touching Redis.
+//
+// A store that fails, or takes longer than StoreTimeout, admits the connection
+// uncounted: an address's connections are still bound by the front's own caps,
+// which need no store, and an outage of the store would otherwise refuse every
+// new connection whose counters it holds. Only a count past a limit refuses.
+func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 	disconnect = func() {}
 	if self.client.excluded {
+		return
+	}
+	// a connection that already ended charges nothing
+	if err = self.ctx.Err(); err != nil {
 		return
 	}
 
@@ -678,11 +747,7 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 		self.handlerId,
 	)
 
-	totalIncremented := false
-	disconnect = func() {
-		if !totalIncremented {
-			return
-		}
+	release := func() {
 		// Cleanup must survive cancellation of the admitted connection.
 		cleanupCtx := context.Background()
 		var cleanupErr error
@@ -702,23 +767,118 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 			}
 			totalCount, cleanupErr = totalCmd.Result()
 		})
+		// the connect limit lines name no caller: not its address, and not the
+		// address hash its counters are keyed by, which is reversible over the
+		// ipv4 address space (owner 2026-12-01: no logs, full stop)
 		if cleanupErr != nil {
 			glog.Errorf(
-				"[ratelimit][connect][%s]total could not decrement err = %s\n",
-				self.client.clientIpHashHex,
+				"[ratelimit][connect]total could not decrement err = %s\n",
 				cleanupErr,
 			)
 		} else if glog.V(1) {
 			glog.Infof(
-				"[ratelimit][connect][%s]total -1 @%d\n",
-				self.client.clientIpHashHex,
+				"[ratelimit][connect]total -1 @%d\n",
 				totalCount,
 			)
 		}
 	}
 
-	var burstCount int64
-	var totalCount int64
+	charged := make(chan connectionRateLimitCharge, 1)
+	go func() {
+		charge := connectionRateLimitCharge{}
+		defer func() {
+			charge.raised = recover()
+			charged <- charge
+		}()
+		self.charge(burstKey, totalKey, &charge)
+	}()
+	// what the store charges once nothing waits for it is released when it has
+	releaseLate := func() {
+		go HandleError(func() {
+			if charge := <-charged; charge.raised == nil && charge.err == nil {
+				release()
+			}
+		})
+	}
+	var storeTimeout <-chan time.Time
+	if 0 < self.settings.StoreTimeout {
+		storeTimeout = time.After(self.settings.StoreTimeout)
+	}
+	var charge connectionRateLimitCharge
+	select {
+	case charge = <-charged:
+	case <-storeTimeout:
+		releaseLate()
+		self.openErr = ErrConnectionRateLimitStoreTimeout
+		return
+	case <-self.ctx.Done():
+		releaseLate()
+		err = self.ctx.Err()
+		return
+	}
+	if err = self.ctx.Err(); err != nil {
+		// its store's failure is the end of its context
+		if charge.raised == nil && charge.err == nil {
+			disconnect = release
+		}
+		return
+	}
+	if charge.raised != nil {
+		panic(charge.raised)
+	}
+	if charge.err != nil {
+		self.openErr = charge.err
+		return
+	}
+	disconnect = release
+	burstCount := charge.burstCount
+	totalCount := charge.totalCount
+
+	if glog.V(1) {
+		glog.Infof(
+			"[ratelimit][connect]total +1 @%d\n",
+			totalCount,
+		)
+	}
+	if int64(self.settings.MaxTotalConnectionCount) < totalCount {
+		delay := self.settings.TotalConnectionDelay
+		if glog.V(1) {
+			glog.Infof(
+				"[ratelimit][connect]total limit @%d (+%.2fs delay)\n",
+				totalCount,
+				float64(delay/time.Millisecond)/1000.0,
+			)
+		}
+		err = &ConnectionRateLimitError{
+			Message: "Total connection count exceeded.",
+			Delay:   delay,
+		}
+		return
+	}
+
+	if int64(self.settings.BurstConnectionCount) < burstCount {
+		delay := time.Duration(
+			burstCount-int64(self.settings.BurstConnectionCount),
+		) * self.settings.BurstConnectionDelay
+		if glog.V(1) {
+			glog.Infof(
+				"[ratelimit][connect]burst limit @%d (+%.2fs delay)\n",
+				burstCount,
+				float64(delay/time.Millisecond)/1000.0,
+			)
+		}
+		err = &ConnectionRateLimitError{
+			Message: "Burst connection count exceeded.",
+			Delay:   delay,
+		}
+		return
+	}
+
+	return
+}
+
+// Charges both counters for one connection.
+func (self *ConnectionRateLimit) charge(burstKey string, totalKey string, charge *connectionRateLimitCharge) {
 	Redis(self.ctx, func(r RedisClient) {
 		var burstCmd *redis.IntCmd
 		var totalCmd *redis.IntCmd
@@ -731,72 +891,15 @@ func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
 			return nil
 		})
 		if pipelineErr != nil {
-			err = pipelineErr
+			charge.err = pipelineErr
 			return
 		}
-		burstCount, err = burstCmd.Result()
-		if err != nil {
+		charge.burstCount, charge.err = burstCmd.Result()
+		if charge.err != nil {
 			return
 		}
-		totalCount, err = totalCmd.Result()
-		if err == nil {
-			totalIncremented = true
-		}
+		charge.totalCount, charge.err = totalCmd.Result()
 	})
-	if err != nil {
-		return
-	}
-
-	if glog.V(1) {
-		glog.Infof(
-			"[ratelimit][connect][%s]total +1 @%d\n",
-			self.client.clientIpHashHex,
-			totalCount,
-		)
-	}
-	if int64(self.settings.MaxTotalConnectionCount) < totalCount {
-		delay := self.settings.TotalConnectionDelay
-		if glog.V(1) {
-			glog.Infof(
-				"[ratelimit][connect][%s]total limit @%d (+%.2fs delay)\n",
-				self.client.clientIpHashHex,
-				totalCount,
-				float64(delay/time.Millisecond)/1000.0,
-			)
-		}
-		select {
-		case <-self.ctx.Done():
-			err = fmt.Errorf("Done.")
-			return
-		case <-time.After(delay):
-		}
-		err = fmt.Errorf("Total connection count exceeded.")
-		return
-	}
-
-	if int64(self.settings.BurstConnectionCount) < burstCount {
-		delay := time.Duration(
-			burstCount-int64(self.settings.BurstConnectionCount),
-		) * self.settings.BurstConnectionDelay
-		if glog.V(1) {
-			glog.Infof(
-				"[ratelimit][connect][%s]burst limit @%d (+%.2fs delay)\n",
-				self.client.clientIpHashHex,
-				burstCount,
-				float64(delay/time.Millisecond)/1000.0,
-			)
-		}
-		select {
-		case <-self.ctx.Done():
-			err = fmt.Errorf("Done.")
-			return
-		case <-time.After(delay):
-		}
-		err = fmt.Errorf("Burst connection count exceeded.")
-		return
-	}
-
-	return
 }
 
 // Records and checks one caller against a fixed Redis window.

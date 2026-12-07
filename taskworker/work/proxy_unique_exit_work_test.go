@@ -49,6 +49,35 @@ func TestSweepProxyExitsArgsCarryTheCursor(t *testing.T) {
 	}
 }
 
+// Pure: the held lane's cursor survives its task args' JSON exactly, as the
+// health pass's does, and args without a cursor start at the oldest held exit.
+func TestRetryHeldProxyExitsArgsCarryTheCursor(t *testing.T) {
+	cursor := &model.ProxyExitSweepCursor{
+		AssignedAt:   time.Date(2026, 12, 4, 14, 22, 23, 654321000, time.UTC),
+		AssignmentId: server.NewId(),
+	}
+	argsJson, err := json.Marshal(&RetryHeldProxyExitsArgs{Cursor: cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args RetryHeldProxyExitsArgs
+	if err := json.Unmarshal(argsJson, &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.Cursor == nil || !args.Cursor.AssignedAt.Equal(cursor.AssignedAt) || args.Cursor.AssignmentId != cursor.AssignmentId {
+		t.Fatalf("cursor %+v from %s, want %+v", args.Cursor, argsJson, cursor)
+	}
+	for _, empty := range []string{`{}`, `{"cursor":null}`} {
+		var args RetryHeldProxyExitsArgs
+		if err := json.Unmarshal([]byte(empty), &args); err != nil {
+			t.Fatal(err)
+		}
+		if args.Cursor != nil {
+			t.Fatalf("%s resumes at %+v, want the oldest", empty, args.Cursor)
+		}
+	}
+}
+
 // Pure: the run's bound stays 10 minutes, and its walk stops inside it with
 // time left for the assignment in flight and the run's cleanup.
 func TestSweepProxyExitsWalkStopsInsideItsBound(t *testing.T) {

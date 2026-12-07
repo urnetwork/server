@@ -44,8 +44,24 @@ const PgConnectTimeout = 5 * time.Second
 
 // Bounds validation of an established PostgreSQL connection. Protocol reads
 // need a shorter budget than dialing so a stale socket cannot consume the
-// caller's remaining work horizon.
+// caller's remaining work horizon. A checkout's ping runs detached from its
+// caller for at most this long (third_party/pgx/URNETWORK.md), so a caller
+// that stops mid-ping leaves the connection in the pool instead of breaking it.
 const PgPingTimeout = 5 * time.Second
+
+// PgIdlePingThreshold is how long a pooled connection must have sat idle
+// before a checkout pings it (`configurePgPoolLiveness`). Every ping is a
+// round trip that waits in the transaction pooler's queue like a query. With
+// pgx's one second, a pool larger than its steady load pings its spare
+// connections whenever a burst reaches them, which is when that queue is
+// longest. Nothing closes a healthy idle client this soon: PgBouncer's
+// client_idle_timeout is five hours (xops pgbouncer.ini.j2), and the pool
+// closes its own extra idle connections after conn_max_idle_time (five
+// minutes, the config repository's db.yml). A socket that dies within the
+// threshold was cut by a restart or an outage; a statement on it fails before
+// writing anything, and Db and Tx rerun the callback on a fresh connection
+// (`rerunOnConnectionError`).
+const PgIdlePingThreshold = 30 * time.Second
 
 // Bounds best-effort disposal of an unusable PostgreSQL connection.
 const PgCloseTimeout = 5 * time.Second
@@ -414,10 +430,30 @@ func ConfigureLocalPgDial(config *pgx.ConnConfig) {
 // Only a completed successful initial Ping establishes this connection's freshness.
 const pgPoolInitialPingAtKey = "github.com/urnetwork/server.initialPingAt"
 
+// The checkout ping policy: ping a connection idle for longer than threshold,
+// unless its initial Ping completed within threshold.
+func pgIdlePingPolicy(threshold time.Duration) func(context.Context, pgxpool.ShouldPingParams) bool {
+	return func(_ context.Context, params pgxpool.ShouldPingParams) bool {
+		if params.IdleDuration <= threshold {
+			return false
+		}
+		// Puddle starts its idle clock before construction. A slow successful
+		// initial Ping can therefore look idle immediately on first checkout.
+		// Keep the normal idle check once that validation is itself older than
+		// the threshold; no registry or state survives this physical connection.
+		// With PgIdlePingThreshold, longer than the whole construction budget
+		// (lookup, connect and initial Ping, each bounded to 5 s), this matters
+		// only for a shorter threshold.
+		validatedAt, _ := params.Conn.PgConn().CustomData()[pgPoolInitialPingAtKey].(time.Time)
+		age := time.Since(validatedAt)
+		return validatedAt.IsZero() || age < 0 || threshold < age
+	}
+}
+
 // Validate a new socket before first use, then validate connections idle for
-// more than a second. A freshly validated checkout needs no second round trip to
-// the transaction pooler; failed callback connections still follow disposal
-// and safe-retry classification in dbWithPool.
+// longer than PgIdlePingThreshold. A freshly validated checkout needs no second
+// round trip to the transaction pooler; failed callback connections still
+// follow disposal and safe-retry classification in dbWithPool.
 func configurePgPoolLiveness(config *pgxpool.Config) *pgPoolStartupMetrics {
 	startupMetrics := &pgPoolStartupMetrics{}
 	if config.ConnConfig.ConnectTimeout <= 0 || PgConnectTimeout < config.ConnConfig.ConnectTimeout {
@@ -432,18 +468,7 @@ func configurePgPoolLiveness(config *pgxpool.Config) *pgPoolStartupMetrics {
 		return lookup(lookupCtx, host)
 	}
 	config.PingTimeout = PgPingTimeout
-	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
-		if params.IdleDuration <= time.Second {
-			return false
-		}
-		// Puddle starts its idle clock before construction. A slow successful
-		// initial Ping can therefore look idle immediately on first checkout.
-		// Keep the normal idle check once that validation is itself older than
-		// a second; no registry or state survives this physical connection.
-		validatedAt, _ := params.Conn.PgConn().CustomData()[pgPoolInitialPingAtKey].(time.Time)
-		age := time.Since(validatedAt)
-		return validatedAt.IsZero() || age < 0 || time.Second < age
-	}
+	config.ShouldPing = pgIdlePingPolicy(PgIdlePingThreshold)
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		pgxRegisterIdType(conn.TypeMap())
 		pgxRegisterUtcTimestampType(conn.TypeMap())
@@ -807,6 +832,7 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 	retryOptions := OptRetryDefault()
 	rwOptions := OptReadOnly()
 	var timing *DbTiming
+	var releaseTiming *DbReleaseTiming
 	phase := dbPhaseObservation(options)
 	var acquireObservation *DbAcquireObservation
 	var readObservation *DbReadObservation
@@ -822,6 +848,8 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 			rwOptions = v
 		case *DbTiming:
 			timing = v
+		case *DbReleaseTiming:
+			releaseTiming = v
 		case *DbAcquireObservation:
 			acquireObservation = v
 		case *DbReadObservation:
@@ -901,6 +929,13 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 				// A stopped caller, or a deadline from other work, is a
 				// net.Error but no evidence against an idle, in-sync session.
 				// Retry and replay decisions still use the classified error.
+				if releaseTiming != nil {
+					started := time.Now()
+					defer func() {
+						releaseTiming.Count++
+						releaseTiming.Duration += time.Since(started)
+					}()
+				}
 				discard := connErr != nil && pgConnectionErrorDiscards(connErr, physical)
 				needsCleanup := discard || physical.IsClosed() || physical.IsBusy() || physical.TxStatus() != 'I'
 				lifecycle.beginRelease()

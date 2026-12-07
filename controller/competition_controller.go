@@ -652,6 +652,9 @@ type Settings struct {
 	executorSlotId               int
 	executorReconcileExpiredOnly bool
 	executorReconcileOnly        bool
+	// Deadline for an ordinary fresh claim, reserving one job heartbeat interval
+	// under the last acknowledged host check. Not used for existing custody.
+	executorFreshClaimBefore time.Time
 	// Existing custody is separate from admission; only a minted, short-lived
 	// native observation can authorize an attach without a fresh host check.
 	executorExistingWitness       *competitionExistingRunWitness
@@ -4441,6 +4444,8 @@ type PostgresStore struct {
 	beforeAutomationLeaseAuthorityForTest func()
 	// Nil preserves normal baseline work; tests advance time at its completion.
 	afterCompletionBaselineForTest func()
+	// Nil preserves normal claim completion; tests hold its final write edge.
+	beforeDistributedClaimCommitForTest func()
 	// bounds the admission upload in Enqueue; zero selects defaultSubmissionArchiveTimeout
 	submissionArchiveTimeout time.Duration
 }
@@ -7060,6 +7065,9 @@ type queuedJob struct {
 	SlotFencingToken   int64
 	ExecutionDeadline  *time.Time
 	executorSettings   *Settings
+	// Only a committed fresh distributed claim carries its acquisition time.
+	// This never rewrites the original submission/cycle clock or its deadline.
+	executorFreshClaimAt time.Time
 }
 
 type HostSelfCheck struct {
@@ -7287,7 +7295,7 @@ func (self *Worker) Run(ctx context.Context) (resultErr error) {
 		var job *queuedJob
 		if err == nil {
 			hostCheck = idle.latest()
-			job, err = self.claimWithPreparedRoundBaselineOwned(workCtx, hostCheck, func() (HostSelfCheck, error) {
+			job, err = self.claimWithPreparedRoundBaselineOwned(workCtx, hostCheck, idle, func() (HostSelfCheck, error) {
 				// Only a genuinely reserved producer transfers ownership. Ordinary
 				// polls retain one ticker even with a configured baseline profile.
 				err := stopIdle()
@@ -7536,6 +7544,18 @@ func (self *Worker) evaluateOneOwned(parent context.Context, job *queuedJob, hos
 		}
 		return nil
 	}
+	if existing == nil && !job.executorFreshClaimAt.IsZero() {
+		now := self.heartbeatNow()
+		// A detached COMMIT can return late. Neither the old host ACK nor
+		// the newly allocated job lease permits launch after its own expiry.
+		if !now.Before(self.confirmedHostLeaseExpiresAt) || !now.Before(confirmedLeaseExpiresAt) {
+			cause := ErrLeaseLost
+			if err := self.handBackJob(job, "heartbeat_failed", cause); err != nil {
+				cause = errors.Join(cause, fmt.Errorf("hand back committed authority: %w", safeCompetitionHeartbeatError(err)))
+			}
+			return fmt.Errorf("start competition job %s: %w", job.JobId, cause)
+		}
+	}
 	newEvaluationContext := context.WithDeadline
 	if self.evaluationContextForTest != nil {
 		newEvaluationContext = self.evaluationContextForTest
@@ -7552,12 +7572,26 @@ func (self *Worker) evaluateOneOwned(parent context.Context, job *queuedJob, hos
 		}
 	}()
 	joinPreservingReceive := func() { result := <-done; result.outcome.closeReceiveCustody() }
-	heartbeatTicker := time.NewTicker(time.Duration(self.settings.WorkerHeartbeatSeconds) * time.Second)
-	defer heartbeatTicker.Stop()
-	heartbeatTick := heartbeatTicker.C
-	if self.evaluationTickForTest != nil {
-		heartbeatTick = self.evaluationTickForTest
+	heartbeatInterval := time.Duration(self.settings.WorkerHeartbeatSeconds) * time.Second
+	heartbeatTick := self.evaluationTickForTest
+	var firstHeartbeatTimer *time.Timer
+	var heartbeatTicker *time.Ticker
+	if heartbeatTick == nil {
+		if existing == nil && !job.executorFreshClaimAt.IsZero() {
+			// Acknowledging the claim cannot reset its first due heartbeat.
+			firstHeartbeatTimer = time.NewTimer(job.executorFreshClaimAt.Add(heartbeatInterval).Sub(self.heartbeatNow()))
+			defer firstHeartbeatTimer.Stop()
+			heartbeatTick = firstHeartbeatTimer.C
+		} else {
+			heartbeatTicker = time.NewTicker(heartbeatInterval)
+			heartbeatTick = heartbeatTicker.C
+		}
 	}
+	defer func() {
+		if heartbeatTicker != nil {
+			heartbeatTicker.Stop()
+		}
+	}()
 	budgetExpired := false
 	evaluationDone := evalCtx.Done()
 	// Scoring never restarts. The same evaluator may still be retaining its
@@ -7677,6 +7711,11 @@ func (self *Worker) evaluateOneOwned(parent context.Context, job *queuedJob, hos
 			evaluationDone = nil
 			observeBudget()
 		case <-heartbeatTick:
+			if firstHeartbeatTimer != nil {
+				firstHeartbeatTimer = nil
+				heartbeatTicker = time.NewTicker(heartbeatInterval)
+				heartbeatTick = heartbeatTicker.C
+			}
 			if parent.Err() != nil {
 				cancel()
 				joinPreservingReceive()

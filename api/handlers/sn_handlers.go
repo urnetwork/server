@@ -282,6 +282,12 @@ func SnEvidence(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Large evidence read busy.", http.StatusTooManyRequests)
 			return
 		}
+		// OpenEvidenceContent answers for the sharded key only; a remote store
+		// reports the legacy key it fell back to missing at this read
+		if server.IsBlobNotFound(readErr) {
+			http.Error(w, "Evidence not found.", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "Evidence read failed.", http.StatusBadGateway)
 		return
 	}
@@ -374,6 +380,11 @@ func SnEvidenceHistory(w http.ResponseWriter, r *http.Request) {
 		if readErr != nil {
 			if errors.Is(readErr, errSnEvidencePlanReadBusy) {
 				http.Error(w, "Large evidence history read busy.", http.StatusTooManyRequests)
+				return
+			}
+			// a remote store opens a missing key and reports it at the first read
+			if server.IsBlobNotFound(readErr) {
+				http.Error(w, "Evidence history object not found.", http.StatusNotFound)
 				return
 			}
 			http.Error(w, "Evidence history object unavailable.", http.StatusBadGateway)

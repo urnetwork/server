@@ -1141,6 +1141,15 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// where a sign-up came from, one row per network, versioned by its
 	// position
 	[]snMainnetMigrationContract{networkAcquisitionMigrationContract},
+	// the email answer a feedback carries, a nullable column on
+	// account_feedback, versioned by its position
+	[]snMainnetMigrationContract{accountFeedbackEmailReasonMigrationContract},
+	// the hosted proxies' WireGuard peers with a shared secret, versioned by
+	// its position
+	[]snMainnetMigrationContract{proxyClientWgPeerMigrationContract},
+	// the Pro (Founder) table, then its cutoff, each versioned by its position
+	[]snMainnetMigrationContract{networkFounderMigrationContract},
+	[]snMainnetMigrationContract{networkFounderCutoffMigrationContract},
 	// transfer_contract's escrow revision trigger with its escrow read
 	// bounded by the ids of its contracts, under custom plans, versioned by
 	// its position

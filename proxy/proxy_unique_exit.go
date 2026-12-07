@@ -6,7 +6,7 @@ package proxy
 //     provider changes (a replacement or a rotate);
 //   - it confirms its exit through its own tunnel with the operator's /ip echo,
 //     and the model compares the keyed address with the network's other
-//     exits;
+//     exits; a strict device in use confirms at every poll;
 //   - repeated failed confirms report the exit unreachable, which the sweeper
 //     replaces after the grace;
 //   - the throughput share holds a pinned proxy to its provider's estimate
@@ -147,9 +147,11 @@ func (self *uniqueExitShare) chunk() int {
 // uniqueExitGate is a strict unique-exit device's fail-closed switch
 // (HOSTED-PROXY-RESIDENTIAL-LOCK.md): while it is closed the device opens no
 // proxied connection, ends the ones it has at their next read or write, and
-// drops WireGuard packets, so no traffic leaves through an exit that is not
-// confirmed as the pinned address. Only the exit confirm's own echo, which
-// dials the tunnel directly, passes. A device that is not strict has no gate.
+// drops WireGuard packets, so no traffic leaves through an exit whose last
+// confirm was not the pinned address. An address that changes between two
+// confirms carries traffic until the second (proxyUniqueExit.confirmInterval).
+// Only the exit confirm's own echo, which dials the tunnel directly, passes. A
+// device that is not strict has no gate.
 type uniqueExitGate struct {
 	closed atomic.Bool
 }
@@ -259,6 +261,9 @@ type proxyUniqueExit struct {
 	initialProviderId *server.Id
 	// a strict device's fail-closed switch; nil for every other device
 	gate *uniqueExitGate
+	// whether the device had user activity (traffic or an open) at or after
+	// a time; nil reads as always in use
+	userActivitySince func(since time.Time) bool
 
 	// owned by the loop
 	providerClientId *server.Id
@@ -271,7 +276,8 @@ type proxyUniqueExit struct {
 // set) closes its gate whenever the exit is not active, is marked failing, or
 // changed, and opens it only on a confirm that matched the pinned address:
 // while the gate is closed it confirms at every step, so a pinned address
-// that comes back reopens it within a poll.
+// that comes back reopens it within a poll. The model answers no match for a
+// held exit while the sweeper would hold it again (a bad verdict, for example).
 func (self *proxyUniqueExit) step(ctx context.Context) {
 	exit := self.source.GetProxyExitForDevice(ctx, self.clientId)
 	if exit == nil {
@@ -311,14 +317,7 @@ func (self *proxyUniqueExit) step(ctx context.Context) {
 		return
 	}
 	now := self.now()
-	interval := self.settings.ConfirmInterval
-	if self.gate != nil {
-		interval = self.settings.StrictConfirmInterval
-		if self.gate.isClosed() {
-			interval = 0
-		}
-	}
-	if !self.lastConfirm.IsZero() && now.Sub(self.lastConfirm) < interval {
+	if !self.lastConfirm.IsZero() && now.Sub(self.lastConfirm) < self.confirmInterval(now) {
 		return
 	}
 	ip, err := self.echo(ctx)
@@ -345,11 +344,40 @@ func (self *proxyUniqueExit) step(ctx context.Context) {
 	}
 }
 
+// confirmInterval is how long after the last confirm the next one is due. A
+// strict device confirms at every step while its gate is closed. While the gate
+// is open, it confirms at the strict interval when there was user activity
+// within the in-use window or since the last confirm, and at the quiet interval
+// otherwise. The last confirm's time is taken before its echo, so traffic that
+// moved during or after an echo is always seen by the next step.
+func (self *proxyUniqueExit) confirmInterval(now time.Time) time.Duration {
+	if self.gate == nil {
+		return self.settings.ConfirmInterval
+	}
+	if self.gate.isClosed() {
+		return 0
+	}
+	inUseSince := now.Add(-self.settings.StrictInUseWindow)
+	if self.lastConfirm.Before(inUseSince) {
+		inUseSince = self.lastConfirm
+	}
+	if self.userActivitySince == nil || self.userActivitySince(inUseSince) {
+		return self.settings.StrictConfirmInterval
+	}
+	return self.settings.StrictQuietConfirmInterval
+}
+
 // closeIfSet closes a strict device's gate; a nil gate has nothing to close.
 func (self *uniqueExitGate) closeIfSet() {
 	if self != nil {
 		self.close()
 	}
+}
+
+// uniqueExitPollJitter is the most that is added to the wait between two polls:
+// a few seconds keep a host's devices from polling together.
+func uniqueExitPollJitter(settings *model.UniqueExitSettings) time.Duration {
+	return max(time.Second, settings.AssignmentPollInterval/4)
 }
 
 func (self *proxyUniqueExit) run(ctx context.Context) {
@@ -359,10 +387,8 @@ func (self *proxyUniqueExit) run(ctx context.Context) {
 		}); r != nil {
 			glog.Infof("[upe]device %s step: %v\n", self.clientId, r)
 		}
-		// a few seconds of jitter keeps a host's devices from polling together
-		interval := self.settings.AssignmentPollInterval
-		jitter := time.Duration(rand.Int64N(int64(max(time.Second, interval/4))))
-		timer := time.NewTimer(interval + jitter)
+		jitter := time.Duration(rand.Int64N(int64(uniqueExitPollJitter(self.settings))))
+		timer := time.NewTimer(self.settings.AssignmentPollInterval + jitter)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -426,6 +452,13 @@ const uniqueExitEchoTimeout = 20 * time.Second
 // A strict proxy's device gets its gate, closed until the first confirm
 // matches.
 func (self *ProxyDevice) startUniqueExit(apiUrl string, initialProviderClientId *server.Id, strict bool) {
+	loop := self.newUniqueExitLoop(apiUrl, initialProviderClientId, strict)
+	go loop.run(self.ctx)
+}
+
+// newUniqueExitLoop gives the device its share, and a strict one its gate, and
+// returns the loop that drives them.
+func (self *ProxyDevice) newUniqueExitLoop(apiUrl string, initialProviderClientId *server.Id, strict bool) *proxyUniqueExit {
 	share := newUniqueExitShare(time.Now)
 	self.uniqueExitShare = share
 	var gate *uniqueExitGate
@@ -433,7 +466,7 @@ func (self *ProxyDevice) startUniqueExit(apiUrl string, initialProviderClientId 
 		gate = newUniqueExitGate()
 		self.uniqueExitGate = gate
 	}
-	loop := &proxyUniqueExit{
+	return &proxyUniqueExit{
 		clientId: self.clientId,
 		settings: model.GetUniqueExitSettings(),
 		source:   modelProxyUniqueExitSource{},
@@ -447,8 +480,8 @@ func (self *ProxyDevice) startUniqueExit(apiUrl string, initialProviderClientId 
 		now:               server.NowUtc,
 		initialProviderId: initialProviderClientId,
 		gate:              gate,
+		userActivitySince: self.userActivitySince,
 	}
-	go loop.run(self.ctx)
 }
 
 // policeUniqueExitPacket spends one WireGuard packet from the share, and

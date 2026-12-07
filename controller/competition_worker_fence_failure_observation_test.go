@@ -300,7 +300,7 @@ func TestCompetitionWorkerFenceOwnerReportIdentityCopyAndPrivacy(t *testing.T) {
 	owner.finishStore(ctx, false, nil)
 	owner.returning(competitionHeartbeatOwnerStoreError, ctx, ctx)
 	cause := &pgconn.PgError{Code: "55P03", Message: "synthetic-private-query-or-arguments"}
-	if returned := observeCompetitionWorkerFenceReturn(observation, cause, cause, owner); returned != cause {
+	if returned := observeCompetitionWorkerFenceReturn(observation, cause, cause, owner, nil); returned != cause {
 		t.Fatal("publishing wrapped or replaced the exact error")
 	}
 	copy := observation.workerFenceSnapshot(cause)
@@ -315,14 +315,14 @@ func TestCompetitionWorkerFenceOwnerReportIdentityCopyAndPrivacy(t *testing.T) {
 		}
 	}
 	uncomparable := error(competitionWorkerFenceUncomparableFailure{"synthetic"})
-	returned := observeCompetitionWorkerFenceReturn(observation, uncomparable, uncomparable, owner)
+	returned := observeCompetitionWorkerFenceReturn(observation, uncomparable, uncomparable, owner, nil)
 	actual, ok := returned.(competitionWorkerFenceUncomparableFailure)
 	original := uncomparable.(competitionWorkerFenceUncomparableFailure)
 	if !ok || len(actual) != len(original) || &actual[0] != &original[0] {
 		t.Fatal("uncomparable cause was replaced")
 	}
 	nested := competitionWorkerFenceNestedFailure{cause: uncomparable}
-	returned = observeCompetitionWorkerFenceReturn(observation, nested, nested, owner)
+	returned = observeCompetitionWorkerFenceReturn(observation, nested, nested, owner, nil)
 	actualNested, ok := returned.(competitionWorkerFenceNestedFailure)
 	if !ok || &actualNested.cause.(competitionWorkerFenceUncomparableFailure)[0] != &original[0] {
 		t.Fatal("nested uncomparable cause was replaced")
@@ -368,7 +368,7 @@ func TestCompetitionWorkerFenceOwnerDecoderRejectsUnknownNestedFacts(t *testing.
 	ctx, observation := ObserveCompetitionWorkerFailure(t.Context())
 	owner := newCompetitionHeartbeatOwnerObservation(ctx, time.Now().Add(time.Minute), time.Time{})
 	owner.returning(competitionHeartbeatOwnerAttemptBeforeDispatch, ctx, ctx)
-	observeCompetitionWorkerFenceReturn(observation, context.DeadlineExceeded, context.DeadlineExceeded, owner)
+	observeCompetitionWorkerFenceReturn(observation, context.DeadlineExceeded, context.DeadlineExceeded, owner, nil)
 	content, err := MarshalCompetitionWorkerFailureReportObserved(context.DeadlineExceeded, observation)
 	if err != nil {
 		t.Fatal(err)

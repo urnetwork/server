@@ -68,7 +68,15 @@ func ownStClientKeySigner(key *ecdsa.PrivateKey) (*ecdsa.PrivateKey, error) {
 // Refuses row tamper and mismatched wrappers before returning a usable record.
 // The signed registration bytes are the evidence wrapper's exact payload, so a
 // row's registration_hash names them and readers never need a second copy.
+// A row whose exact bytes decoded before answers from the checked records
+// (st_client_key_record_cache.go) with the same record.
 func decodeStClientKeyHistoryRecord(registrationHash, evidenceBytes []byte, evidenceHash string) (StClientKeyHistoryRecord, error) {
+	return stClientKeyRecords.decodeRecord(registrationHash, evidenceBytes, evidenceHash)
+}
+
+// The full decode of decodeStClientKeyHistoryRecord, a pure function of its
+// inputs.
+func decodeStClientKeyHistoryRecordBytes(registrationHash, evidenceBytes []byte, evidenceHash string) (StClientKeyHistoryRecord, error) {
 	if len(evidenceBytes) == 0 || len(evidenceBytes) > startifact.MaxClientKeyEvidenceBytes {
 		return StClientKeyHistoryRecord{}, errors.New("stored client-key registration byte identity differs")
 	}

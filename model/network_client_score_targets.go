@@ -227,8 +227,8 @@ func newClientScoreTargetKeys(forceMinimum bool, rankMode RankMode, target clien
 // at most one sample each, rather than every encoded sample for their current
 // provider location. The returned bytes move directly into the 512-item/8MiB
 // streaming writer and are cleared after the synchronous Exec.
-func splitClientScoreSamples(clientScores []*ClientScore, format clientScorePageFormat) (countsBytes []byte, counts []int, encodeSample func(int) []byte) {
-	counts, encodeSample = pageClientScoreSamples(clientScores, format)
+func splitClientScoreSamples(clientScores []*ClientScore, format clientScorePageFormat, pieces *clientScorePagePieces) (countsBytes []byte, counts []int, encodeSample func(int) []byte) {
+	counts, encodeSample = pageClientScoreSamples(clientScores, format, pieces)
 	countsBytes = encodeClientScoreGobValue(updateClientScoresPhaseMetrics, counts)
 	return
 }
@@ -239,11 +239,12 @@ func splitClientScoreSamples(clientScores []*ClientScore, format clientScorePage
 // The counts document lists the page sizes in that order, in the format
 // readers before the partition read. The pages are gob.
 func splitClientScoreSamplesModernFirst(clientScores []*ClientScore) clientScoreFacetPayload {
-	return splitClientScoreSamplesModernFirstInFormat(clientScores, clientScorePageFormatGob)
+	return splitClientScoreSamplesModernFirstInFormat(clientScores, clientScorePageFormatGob, nil)
 }
 
-// splitClientScoreSamplesModernFirst with its pages in format.
-func splitClientScoreSamplesModernFirstInFormat(clientScores []*ClientScore, format clientScorePageFormat) clientScoreFacetPayload {
+// splitClientScoreSamplesModernFirst with its pages in format, typed scores
+// copied from pieces (clientScorePagePieces; nil encodes each in its page).
+func splitClientScoreSamplesModernFirstInFormat(clientScores []*ClientScore, format clientScorePageFormat, pieces *clientScorePagePieces) clientScoreFacetPayload {
 	modernClientScores := make([]*ClientScore, 0, len(clientScores))
 	otherClientScores := make([]*ClientScore, 0, len(clientScores))
 	for _, clientScore := range clientScores {
@@ -253,8 +254,8 @@ func splitClientScoreSamplesModernFirstInFormat(clientScores []*ClientScore, for
 			otherClientScores = append(otherClientScores, clientScore)
 		}
 	}
-	modernCounts, encodeModernSample := pageClientScoreSamples(modernClientScores, format)
-	otherCounts, encodeOtherSample := pageClientScoreSamples(otherClientScores, format)
+	modernCounts, encodeModernSample := pageClientScoreSamples(modernClientScores, format, pieces)
+	otherCounts, encodeOtherSample := pageClientScoreSamples(otherClientScores, format, pieces)
 	counts := append(modernCounts, otherCounts...)
 	modernPageCount := len(modernCounts)
 	return clientScoreFacetPayload{
@@ -271,8 +272,9 @@ func splitClientScoreSamplesModernFirstInFormat(clientScores []*ClientScore, for
 }
 
 // Shuffles one list of scores and buckets it into balanced samples of at most
-// ClientScoreSampleCount, encoding each on demand in format.
-func pageClientScoreSamples(clientScores []*ClientScore, format clientScorePageFormat) (counts []int, encodeSample func(int) []byte) {
+// ClientScoreSampleCount, encoding each on demand in format, typed scores
+// copied from pieces (nil encodes each in its page).
+func pageClientScoreSamples(clientScores []*ClientScore, format clientScorePageFormat, pieces *clientScorePagePieces) (counts []int, encodeSample func(int) []byte) {
 	mathrand.Shuffle(len(clientScores), func(i int, j int) {
 		clientScores[i], clientScores[j] = clientScores[j], clientScores[i]
 	})
@@ -292,7 +294,7 @@ func pageClientScoreSamples(clientScores []*ClientScore, format clientScorePageF
 	encodeSample = func(i int) []byte {
 		i0 := i * clientsPerSample
 		i1 := min((i+1)*clientsPerSample, len(clientScores))
-		return encodeClientScorePage(updateClientScoresPhaseMetrics, format, clientScores[i0:i1])
+		return encodeClientScorePageWithPieces(updateClientScoresPhaseMetrics, format, clientScores[i0:i1], pieces)
 	}
 	return
 }
@@ -310,6 +312,13 @@ func exportClientScores(forceMinimum bool, rankMode RankMode, s map[server.Id]*C
 // (network_client_score_page_codec.go). The counts, filter and partition
 // documents stay gob in either format.
 func exportClientScoresInFormat(forceMinimum bool, rankMode RankMode, s map[server.Id]*ClientScore, format clientScorePageFormat) clientScoreExportPayload {
+	return exportClientScoresWithPieces(forceMinimum, rankMode, s, format, nil)
+}
+
+// exportClientScoresInFormat with the typed scores copied from pieces, the
+// encoded scores of the current target visit (clientScorePagePieces). A nil
+// pieces encodes every score in each of its pages.
+func exportClientScoresWithPieces(forceMinimum bool, rankMode RankMode, s map[server.Id]*ClientScore, format clientScorePageFormat, pieces *clientScorePagePieces) clientScoreExportPayload {
 	mapSpan := updateClientScoresPhaseMetrics.start(updateClientScoresPhaseTargetMap)
 	defer mapSpan.finish()
 	clientScores := []*ClientScore{}
@@ -376,25 +385,25 @@ func exportClientScoresInFormat(forceMinimum bool, rankMode RankMode, s map[serv
 	}
 	updateClientScoresPhaseMetrics.addWork(updateClientScoresPhaseTargetMap, len(s), 0)
 	mapSpan.finish()
-	payload.countsBytes, payload.counts, payload.encodeSample = splitClientScoreSamples(clientScores, format)
+	payload.countsBytes, payload.counts, payload.encodeSample = splitClientScoreSamples(clientScores, format, pieces)
 	// the facets, native and union, are partitioned modern first; the
 	// un-faceted union is read only from exporters that predate the facets
 	if !forceMinimum {
 		payload.nativeFacets = map[ipFamilyFacet]clientScoreFacetPayload{}
 		for _, facet := range ipFamilyFacets {
-			payload.nativeFacets[facet] = splitClientScoreSamplesModernFirstInFormat(nativeFacetClientScores[facet], format)
+			payload.nativeFacets[facet] = splitClientScoreSamplesModernFirstInFormat(nativeFacetClientScores[facet], format, pieces)
 		}
 	}
 	// every facet, an empty one included: see the key layout comment
 	for _, facet := range ipFamilyFacets {
-		payload.facets[facet] = splitClientScoreSamplesModernFirstInFormat(facetClientScores[facet], format)
+		payload.facets[facet] = splitClientScoreSamplesModernFirstInFormat(facetClientScores[facet], format, pieces)
 	}
 	if !forceMinimum {
 		payload.capabilityFacets = map[ipFamilyFacet]clientScoreFacetPayload{}
 		payload.nativeCapabilityFacets = map[ipFamilyFacet]clientScoreFacetPayload{}
 		for _, facet := range clientScoreCapabilityFacets {
-			payload.capabilityFacets[facet] = splitClientScoreSamplesModernFirstInFormat(capabilityFacetClientScores[facet], format)
-			payload.nativeCapabilityFacets[facet] = splitClientScoreSamplesModernFirstInFormat(nativeCapabilityFacetClientScores[facet], format)
+			payload.capabilityFacets[facet] = splitClientScoreSamplesModernFirstInFormat(capabilityFacetClientScores[facet], format, pieces)
+			payload.nativeCapabilityFacets[facet] = splitClientScoreSamplesModernFirstInFormat(nativeCapabilityFacetClientScores[facet], format, pieces)
 		}
 	}
 

@@ -31,6 +31,11 @@ type DbTimingSample struct {
 	Duration time.Duration
 }
 
+// DbReleaseTiming is a separate optional Db/Tx observation for synchronous
+// pool release/disposal. It does not wait for transferred physical cleanup or
+// change the established DbTiming phase array.
+type DbReleaseTiming struct{ DbTimingSample }
+
 func (self *DbTiming) start() time.Time {
 	if self == nil {
 		return time.Time{}

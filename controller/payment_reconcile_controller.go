@@ -24,8 +24,9 @@ package controller
 //
 // Every repair is a payment_reconciliation_event row; a run that repairs
 // nothing writes only a heartbeat. Missing store credentials (local/test envs)
-// skip that store with a skipped_store row, never fail. Per-store API budgets
-// and panic isolation keep one broken store from starving the other three.
+// skip that store with a skipped_store row, never fail. Per-leg API budgets
+// (payment_reconcile_budget.go) and panic isolation keep one broken store, or
+// one leg of a store, from starving the others.
 
 import (
 	"context"
@@ -54,25 +55,12 @@ import (
 // renewal or a missed revocation hides.
 const paymentReconcileWindow = 48 * time.Hour
 
-// paymentReconcileLapsedWindow is how far back the App Store and Play legs
-// re-check a subscription whose last credited window has already ended. A
-// renewal that neither its notification nor a run inside paymentReconcileWindow
-// credited (a refused notification, a store or credential outage longer than
-// two days, a billing retry or account hold that recovers weeks after expiry)
-// is still paid, and the store's status for the subscription names it. Within
-// this window the subscriber keeps being checked instead of being forgotten
-// two days after the lapse. A lapsed row can only be credited: the end
-// direction acts only on a window that is still open.
-const paymentReconcileLapsedWindow = 90 * 24 * time.Hour
+// How far back the App Store and Play legs re-check a subscription whose last
+// credited window has already ended is the run's
+// PaymentReconcileSettings.LapsedWindow.
 
-// paymentReconcileApiBudget caps the reconciler-initiated store API requests
-// per store per run. Work left over is picked up by the next hourly run.
-// Replaceable by tests.
-var paymentReconcileApiBudget = 500
-
-// paymentReconcileRenewalLimit bounds the renewal rows iterated per store per
-// run.
-var paymentReconcileRenewalLimit = 1000
+// The store API budgets and the rows read per query are the run's
+// PaymentReconcileSettings (payment_reconcile_budget.go).
 
 // appleUnknownToStoreRetryRuns bounds the retry for a renewal whose
 // transaction no App Store environment the deployment accepts knows
@@ -606,6 +594,14 @@ type PaymentReconcileRunOptions struct {
 	// The Solana store's receiver leg (solana_receiver_sweep.go); nil runs
 	// it with DefaultSolanaReceiverSweepSettings.
 	SolanaReceiverSweepSettings *SolanaReceiverSweepSettings
+	// The legs' budgets and the run's time budget
+	// (payment_reconcile_budget.go); nil runs with
+	// DefaultPaymentReconcileSettings.
+	Settings *PaymentReconcileSettings
+
+	// the clock the run's time budget is read on; nil reads server.NowUtc.
+	// Set only by tests.
+	clock func() time.Time
 }
 
 // PaymentReconcileStoreResult is one store's tally for the run. In a dry run,
@@ -656,9 +652,24 @@ type paymentReconcileRun struct {
 	dryRun        bool
 	// the Solana receiver leg's tunables; nil reads the defaults
 	solanaReceiverSweepSettings *SolanaReceiverSweepSettings
+	// the legs' budgets and the time budget; nil reads the defaults
+	// (runSettings)
+	settings *PaymentReconcileSettings
+	// past it no leg spends a store call; zero sets none
+	deadline time.Time
+	// the clock deadline is read on; nil reads server.NowUtc
+	clock func() time.Time
 
-	// remaining store API budget for the store currently reconciling
+	// the leg currently reconciling, with its own budget
+	// (payment_reconcile_budget.go); nil for a run built by a test, whose
+	// store spends budget alone
+	leg *paymentReconcileLeg
+	// remaining store API budget of the current leg
 	budget int
+	// per store, the errors that hold its watermark (countStoreError)
+	watermarkErrors map[string]int
+	// per store, the time its watermark advances to when not the run's start
+	watermarkTimes map[string]time.Time
 
 	credited             int
 	ended                int
@@ -695,8 +706,7 @@ func (self *paymentReconcileRun) record(
 		self.entitlementsRepaired += 1
 		self.storeResult(store).EntitlementsRepaired += 1
 	case model.PaymentReconcileActionError:
-		self.errors += 1
-		self.storeResult(store).Errors += 1
+		self.countStoreError(store)
 	case model.PaymentReconcileActionSkippedStore:
 		self.skipped = append(self.skipped, store)
 		self.storeResult(store).Skipped = true
@@ -742,8 +752,7 @@ func (self *paymentReconcileRun) recordCreditUnfulfillableDetails(store string, 
 		evidence,
 		details,
 	) {
-		self.errors += 1
-		self.storeResult(store).Errors += 1
+		self.countStoreError(store)
 	}
 }
 
@@ -791,8 +800,7 @@ func (self *paymentReconcileRun) recordOnce(
 		// the only durable handle was not written: count a store error so the
 		// run shows it and the next run writes it
 		glog.Errorf("[reconcile]could not record %s/%s event: %s\n", store, action, err)
-		self.errors += 1
-		self.storeResult(store).Errors += 1
+		self.countStoreError(store)
 	}
 }
 
@@ -823,14 +831,22 @@ func (self *paymentReconcileRun) recordStripeCreditError(invoice *StripeEventInv
 	}
 }
 
-// spend takes one unit of the current store's API budget. false means the
-// budget is exhausted: stop store work for this run (the next hourly run
-// continues where the watermark left off).
+// spend takes one unit of the current leg's API budget. false means the budget
+// is exhausted, or the run's time budget has passed: stop the leg's work for
+// this run (its next run continues where its checkpoint or the watermark left
+// off). The store's other legs keep their own budgets.
 func (self *paymentReconcileRun) spend(store string) bool {
-	if self.budget <= 0 {
+	deadline := self.pastDeadline()
+	if self.budget <= 0 || deadline {
 		detail := self.storeDetail(store)
 		detail["budget_exhausted"] = true
 		self.storeResult(store).BudgetExhausted = true
+		if self.leg != nil {
+			self.leg.exhausted = true
+			if deadline {
+				self.leg.deadline = true
+			}
+		}
 		return false
 	}
 	self.budget -= 1
@@ -976,13 +992,6 @@ func (self *paymentReconcileRun) storeResult(store string) *PaymentReconcileStor
 	return summary
 }
 
-func (self *paymentReconcileRun) storeErrorCount(store string) int {
-	if summary := self.storeResults[store]; summary != nil {
-		return summary.Errors
-	}
-	return 0
-}
-
 func (self *paymentReconcileRun) storeDetail(store string) map[string]any {
 	detail, ok := self.storeDetails[store]
 	if !ok {
@@ -1095,7 +1104,9 @@ type paymentReconcileStoreLeg struct {
 	store          string
 	hasCredentials func() bool
 	// reconcile returns complete = false when it stopped early (budget);
-	// the watermark only advances on a complete, error-free pass
+	// the watermark only advances on a complete, error-free pass. A store
+	// with its own legs (paymentReconcileStoreOwnLegs) begins each of them;
+	// any other store's pass is the one leg paymentReconcileLegAll.
 	reconcile func(run *paymentReconcileRun, since time.Time) (complete bool, err error)
 }
 
@@ -1104,16 +1115,16 @@ type paymentReconcileStoreLeg struct {
 // made for each run.
 func paymentReconcileStoreLegs() []paymentReconcileStoreLeg {
 	return []paymentReconcileStoreLeg{
-		{model.SubscriptionMarketStripe, stripeReconcileHasCredentials, reconcileStripe},
-		{model.SubscriptionMarketApple, appleReconcileHasCredentials, reconcileApple},
-		{model.SubscriptionMarketGoogle, playReconcileHasCredentials, reconcilePlay},
-		{model.SubscriptionMarketSolana, solanaReconcileHasCredentials, reconcileSolana},
-		{model.SubscriptionMarketX402, x402ReconcileHasCredentials, reconcileX402},
-		{model.SubscriptionMarketMonero, moneroReconcileHasCredentials, reconcileMonero},
-		{model.SubscriptionMarketZcash, zcashReconcileHasCredentials, reconcileZcash},
-		{model.SubscriptionMarketBittensor, cryptoRailReconcileHasCredentials, reconcileBittensor},
-		{model.SubscriptionMarketBitcoin, cryptoRailReconcileHasCredentials, reconcileBitcoin},
-		{model.SubscriptionMarketEthereum, cryptoRailReconcileHasCredentials, reconcileEthereum},
+		{store: model.SubscriptionMarketStripe, hasCredentials: stripeReconcileHasCredentials, reconcile: reconcileStripe},
+		{store: model.SubscriptionMarketApple, hasCredentials: appleReconcileHasCredentials, reconcile: reconcileApple},
+		{store: model.SubscriptionMarketGoogle, hasCredentials: playReconcileHasCredentials, reconcile: reconcilePlay},
+		{store: model.SubscriptionMarketSolana, hasCredentials: solanaReconcileHasCredentials, reconcile: reconcileSolana},
+		{store: model.SubscriptionMarketX402, hasCredentials: x402ReconcileHasCredentials, reconcile: reconcileX402},
+		{store: model.SubscriptionMarketMonero, hasCredentials: moneroReconcileHasCredentials, reconcile: reconcileMonero},
+		{store: model.SubscriptionMarketZcash, hasCredentials: zcashReconcileHasCredentials, reconcile: reconcileZcash},
+		{store: model.SubscriptionMarketBittensor, hasCredentials: cryptoRailReconcileHasCredentials, reconcile: reconcileBittensor},
+		{store: model.SubscriptionMarketBitcoin, hasCredentials: cryptoRailReconcileHasCredentials, reconcile: reconcileBitcoin},
+		{store: model.SubscriptionMarketEthereum, hasCredentials: cryptoRailReconcileHasCredentials, reconcile: reconcileEthereum},
 	}
 }
 
@@ -1129,11 +1140,16 @@ func runPaymentReconciliation(
 		now:                         server.NowUtc(),
 		dryRun:                      options.DryRun,
 		solanaReceiverSweepSettings: options.SolanaReceiverSweepSettings,
+		settings:                    options.Settings,
+		clock:                       options.clock,
 		storeDetails:                map[string]map[string]any{},
 		storeResults:                map[string]*PaymentReconcileStoreResult{},
 	}
 	if run.solanaReceiverSweepSettings == nil {
 		run.solanaReceiverSweepSettings = DefaultSolanaReceiverSweepSettings()
+	}
+	if runTimeBudget := run.runSettings().RunTimeBudget; 0 < runTimeBudget {
+		run.deadline = run.now.Add(runTimeBudget)
 	}
 
 	stores := paymentReconcileStoreLegs()
@@ -1160,9 +1176,16 @@ func runPaymentReconciliation(
 			continue
 		}
 
-		run.budget = paymentReconcileApiBudget
 		since := run.sinceWatermark(storeReconcile.store)
-		storeErrorsBefore := run.storeErrorCount(storeReconcile.store)
+		watermarkErrorsBefore := run.watermarkErrorCount(storeReconcile.store)
+		if _, ownLegs := paymentReconcileStoreOwnLegs[storeReconcile.store]; !ownLegs {
+			run.beginLeg(storeReconcile.store, paymentReconcileLegAll, true)
+		} else {
+			// the store begins each of its legs; a spend before the first one
+			// has no budget
+			run.endLeg()
+			run.budget = 0
+		}
 
 		// one store's failure -- error or panic -- never stops the others
 		func() {
@@ -1178,8 +1201,13 @@ func runPaymentReconciliation(
 					)
 				}
 			}()
+			// the store's last leg, or the leg a panic left
+			defer run.endLeg()
 
 			complete, err := storeReconcile.reconcile(run, since)
+			// a store's returned error is recorded after its legs end, so it
+			// holds the watermark whichever leg returned it
+			run.endLeg()
 			if err != nil {
 				glog.Errorf("[reconcile]%s: %s\n", storeReconcile.store, err)
 				run.record(
@@ -1192,17 +1220,20 @@ func runPaymentReconciliation(
 			} else if paymentReconcileStoreCanAdvanceWatermark(
 				complete,
 				run.dryRun,
-				storeErrorsBefore,
-				run.storeErrorCount(storeReconcile.store),
+				watermarkErrorsBefore,
+				run.watermarkErrorCount(storeReconcile.store),
 			) {
 				// the next run's listing starts here (minus the overlap
 				// backoff); a dry run never advances the watermark -- the
 				// un-eaten window is what the later real run reconciles
-				if err := model.SetPaymentReconcileWatermarkInConn(connOwner, clientSession.Ctx, storeReconcile.store, run.now); err != nil {
+				if err := model.SetPaymentReconcileWatermarkInConn(connOwner, clientSession.Ctx, storeReconcile.store, run.completedWatermarkTime(storeReconcile.store)); err != nil {
 					glog.Errorf("[reconcile]%s: could not advance watermark: %s\n", storeReconcile.store, err)
 				}
 			}
 		}()
+	}
+	if !run.dryRun {
+		paymentReconcileRunTimestamp.Set(float64(server.NowUtc().Unix()))
 	}
 
 	// every run leaves a heartbeat -- a run that repaired nothing writes ONLY
@@ -1269,297 +1300,498 @@ func runPaymentReconciliation(
 //	    (through stripeFulfillGiftCheckoutInConn, the webhook's path; the gift
 //	    leg, payment_reconcile_gift.go, has the gift rows of this table)
 //	anything else                                                              -> nothing
+//
+// Three legs, each with its own budget (payment_reconcile_budget.go): the gift
+// orders, the invoice listing and the open renewals, so none of them runs the
+// others out of calls. The store's watermark is the listing's: it advances to
+// a listing pass's start once the pass completes with no error in it, whatever
+// the other legs did, so a gift order or an open renewal that keeps failing
+// never holds it (their failures are still the store's errors). The listing
+// and the renewals leave checkpoints, and each run continues them where the
+// last one stopped.
 func reconcileStripe(run *paymentReconcileRun, since time.Time) (bool, error) {
-	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketStripe
 
 	// the gift leg: card gift orders still pending whose Checkout session
 	// Stripe says is paid, a missed checkout.session.completed
-	// (payment_reconcile_gift.go). It keeps its own call cap and runs first,
-	// so the invoice legs cannot spend the budget it needs.
-	if !reconcileStripeGiftCheckouts(run) {
-		return false, nil
-	}
+	// (payment_reconcile_gift.go). It keeps its own call cap, and an order's
+	// failure never holds the watermark.
+	run.beginLeg(store, paymentReconcileLegGiftCheckouts, false)
+	reconcileStripeGiftCheckouts(run)
 
 	// leg 1: store-side listing -- paid invoices created since the watermark
 	// whose credit never landed (the lost invoice.paid repair)
-	startingAfter := ""
-	for {
-		if !run.spend(store) {
-			return false, nil
-		}
-
-		listUrl := fmt.Sprintf(
-			"%s/v1/invoices?%s",
-			stripeApiBaseUrl,
-			url.Values{
-				"status":       []string{"paid"},
-				"created[gte]": []string{fmt.Sprintf("%d", since.Unix())},
-				"limit":        []string{"100"},
-			}.Encode(),
-		)
-		if startingAfter != "" {
-			listUrl = fmt.Sprintf("%s&starting_after=%s", listUrl, url.QueryEscape(startingAfter))
-		}
-		invoiceList, err := server.HttpGetRequireStatusOk[*stripeReconcileInvoiceList](
-			ctx,
-			listUrl,
-			func(header http.Header) {
-				header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
-			},
-			server.ResponseJsonObject[*stripeReconcileInvoiceList],
-		)
-		if err != nil {
-			return false, fmt.Errorf("list invoices: %w", err)
-		}
-
-		for _, invoice := range invoiceList.Data {
-			if invoice.Id == "" {
-				continue
-			}
-			run.examine(store)
-			if _, credited := model.GetStripeInvoiceNetworkIdInConn(run.connOwner, ctx, invoice.Id); credited {
-				// the webhook already handled this one
-				continue
-			}
-			if stripeReconcileTrialInvoiceTooOld(invoice, run.now) {
-				// a $0 invoice over a day old: its webhook, its report and the
-				// abandoned-sheet sweep have had it, and a held one is never
-				// settled into the ledger, so it is not read again every run
-				continue
-			}
-			if !run.spend(store) {
-				return false, nil
-			}
-			if invoice.Total == 0 {
-				// a trial's $0 invoice is credited here only as invoice.paid
-				// would: never while its payment sheet waits on the card, and
-				// never for a trial refused for its card
-				// (subscription_stripe_card_check.go). Before this, the repair
-				// credited every abandoned sheet's trial. Only invoices the
-				// ledger does not hold reach this, so a window already credited
-				// stays as it is (the owner, 2026-11-16: "ok just let them run
-				// out"). Its two reads (the invoice, its subscription) are
-				// spent from the budget.
-				for range 2 {
-					if !run.spend(store) {
-						return false, nil
-					}
-				}
-				held, err := stripeReconcileTrialInvoiceHeld(invoice, run.clientSession, run.now, run.dryRun)
-				if err != nil {
-					run.recordStripeCreditError(invoice, err)
-					continue
-				}
-				if held {
-					continue
-				}
-			}
-			if run.dryRun {
-				credit, err := stripeResolveInvoiceCredit(invoice.Id, run.clientSession)
-				if err != nil {
-					run.recordStripeCreditError(invoice, err)
-					continue
-				}
-				if credit == nil {
-					// a non-subscription invoice -- the real run would do nothing
-					continue
-				}
-				if !model.NetworkExistsInConn(run.connOwner, ctx, credit.networkId) {
-					// Match the real credit's lifecycle-lock refusal without
-					// consuming its ledger or pretending a different destination
-					// would receive the paid invoice.
-					run.recordCreditUnfulfillable(store, invoice.Id, "destination_deleted")
-					continue
-				}
-				run.record(
-					store,
-					model.PaymentReconcileActionWouldCredit,
-					&credit.networkId,
-					invoice.Id,
-					map[string]any{
-						"total":        invoice.Total,
-						"subscription": credit.subscriptionId,
-					},
-				)
-				continue
-			}
-			// the repair IS the webhook path: same network resolution, same
-			// stripe_invoice ledger gate, so a racing late webhook delivery for
-			// the same invoice credits exactly once between the two of them
-			if _, err := stripeHandleInvoicePaidInConn(run.connOwner, invoice, run.clientSession); err != nil {
-				run.recordStripeCreditError(invoice, err)
-				continue
-			}
-			if networkId, credited := model.GetStripeInvoiceNetworkIdInConn(run.connOwner, ctx, invoice.Id); credited {
-				run.record(
-					store,
-					model.PaymentReconcileActionCredited,
-					&networkId,
-					invoice.Id,
-					map[string]any{"total": invoice.Total},
-				)
-			}
-			// not credited and no error: a non-subscription invoice -- nothing to do
-		}
-
-		if !invoiceList.HasMore || len(invoiceList.Data) == 0 {
-			break
-		}
-		startingAfter = invoiceList.Data[len(invoiceList.Data)-1].Id
-	}
+	run.beginLeg(store, paymentReconcileLegInvoices, true)
+	listingComplete := run.reconcileStripeInvoices(since)
 
 	// leg 2: server-side -- for every open renewal, does Stripe agree the
-	// subscription that paid for it is still alive? Each renewal is checked
-	// against its own invoice: a network can hold several subscriptions at
-	// once, and one subscription's end must never close another's paid window.
-	// An invoice can also sit on more than one network (a subscription moved
-	// by support), so each network's renewal is checked on its own.
-	renewals := model.GetReconcileSubscriptionRenewalsInConn(run.connOwner,
-		ctx,
-		store,
-		run.now.Add(-paymentReconcileWindow),
-		paymentReconcileRenewalLimit,
-	)
-	type stripeRenewalInvoice struct {
-		networkId server.Id
-		invoiceId string
-	}
-	checkedRenewalInvoices := map[stripeRenewalInvoice]bool{}
-	for _, renewal := range renewals {
-		if !renewal.EndTime.After(run.now) {
-			// already over on our side -- nothing to end
-			continue
-		}
-		if renewal.TransactionId == "" {
-			continue
-		}
-		renewalInvoice := stripeRenewalInvoice{networkId: renewal.NetworkId, invoiceId: renewal.TransactionId}
-		if checkedRenewalInvoices[renewalInvoice] {
-			continue
-		}
-		checkedRenewalInvoices[renewalInvoice] = true
-		run.examine(store)
-		if !run.spend(store) {
-			return false, nil
-		}
+	// subscription that paid for it is still alive?
+	run.beginLeg(store, paymentReconcileLegRenewals, false)
+	run.reconcileStripeRenewals()
+	run.endLeg()
 
-		invoiceUrl := fmt.Sprintf(
-			"%s/v1/invoices/%s?expand[]=subscription",
-			stripeApiBaseUrl,
-			renewal.TransactionId,
-		)
-		fullInvoice, err := server.HttpGetRequireStatusOk[*stripeReconcileInvoiceExpanded](
-			ctx,
-			invoiceUrl,
-			func(header http.Header) {
-				header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
-			},
-			server.ResponseJsonObject[*stripeReconcileInvoiceExpanded],
-		)
-		if err != nil {
-			run.record(
-				store,
-				model.PaymentReconcileActionError,
-				&renewal.NetworkId,
-				renewal.TransactionId,
-				map[string]any{"error": err.Error(), "leg": "status"},
+	return listingComplete, nil
+}
+
+// The invoice listing's checkpoint. PassStart is set while a pass is in
+// progress: a run left it before it listed every paid invoice since PassSince.
+type stripeInvoicesCheckpoint struct {
+	// the pass's window starts here (created at or after)
+	PassSince *time.Time `json:"pass_since,omitempty"`
+	// when the pass began: the watermark it advances to once complete
+	PassStart *time.Time `json:"pass_start,omitempty"`
+	// the last invoice the pass handled; "" when it handled none yet
+	StartingAfter string `json:"starting_after,omitempty"`
+	// the pass's errors so far: a pass with any completes without moving the
+	// watermark, so the next pass lists its window again
+	PassErrors int `json:"pass_errors,omitempty"`
+	// the run's invoices examined, for the operator
+	Examined int `json:"examined"`
+	// the run completed a pass
+	Complete bool `json:"complete,omitempty"`
+}
+
+// reconcileStripeInvoices is the listing leg: the paid invoices created since
+// the watermark, newest first, each credited through the webhook's path when
+// its credit never landed. A pass the budget cuts short is continued by the
+// next run from the leg's checkpoint, over the same window after the last
+// invoice handled; before, every run started again at the newest invoice, and
+// from 2026-12-03 spent its whole budget on the last day's held trial
+// invoices without reaching the rest. true when the run completed a pass with
+// no error in it: the watermark advances to the pass's start, so the invoices
+// made while it ran are in the next pass.
+func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketStripe
+
+	passSince := since
+	passStart := self.now
+	passErrors := 0
+	startingAfter := ""
+	checkpoint := &stripeInvoicesCheckpoint{}
+	resumed := self.readCheckpoint(store, paymentReconcileLegInvoices, checkpoint) &&
+		checkpoint.PassSince != nil && checkpoint.PassStart != nil
+	if resumed {
+		// a pass a run left: the same window, after the last invoice it
+		// handled
+		passSince = *checkpoint.PassSince
+		passStart = *checkpoint.PassStart
+		passErrors = checkpoint.PassErrors
+		startingAfter = checkpoint.StartingAfter
+	}
+	examinedBefore := self.storeResult(store).Examined
+	errorsBefore := self.watermarkErrorCount(store)
+	// a page Stripe did not serve: listed again by the next run, so not an
+	// error of the pass
+	listErrors := 0
+	complete := false
+	restart := false
+	// where the pass continues: the last invoice it handled
+	lastHandled := startingAfter
+
+	func() {
+		for {
+			if !self.spend(store) {
+				return
+			}
+
+			listUrl := fmt.Sprintf(
+				"%s/v1/invoices?%s",
+				stripeApiBaseUrl,
+				url.Values{
+					"status":       []string{"paid"},
+					"created[gte]": []string{fmt.Sprintf("%d", passSince.Unix())},
+					"limit":        []string{"100"},
+				}.Encode(),
 			)
-			continue
-		}
-		if fullInvoice.Subscription == nil {
-			continue
-		}
-		paidPeriodEnd, paidWindow := stripeRenewalPaidPeriodEndInConn(run.connOwner, ctx, renewal, fullInvoice)
-		// Preserve a verified paid window through manual-payment grace even
-		// if Stripe marks the renewal unpaid or auto-cancels it early. A
-		// customer-requested cancellation is not a payment failure, and a
-		// window no payment paid for has no manual-payment grace.
-		if paidWindow && stripeNonPaymentLeavesManualPaymentGrace(fullInvoice) {
-			continue
-		}
-		tookPayment := stripeInvoiceTookPayment(fullInvoice.Status, fullInvoice.AmountPaid)
-		if stripeSubscriptionOver(fullInvoice.Subscription.Status) {
-			details := map[string]any{
-				"subscription_status": fullInvoice.Subscription.Status,
-				"took_payment":        tookPayment,
+			if lastHandled != "" {
+				listUrl = fmt.Sprintf("%s&starting_after=%s", listUrl, url.QueryEscape(lastHandled))
 			}
-			if reason := fullInvoice.Subscription.CancellationDetails.Reason; reason != "" {
-				details["cancellation_reason"] = reason
+			invoiceList, err := server.HttpGetRequireStatusOk[*stripeReconcileInvoiceList](
+				ctx,
+				listUrl,
+				func(header http.Header) {
+					header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
+				},
+				server.ResponseJsonObject[*stripeReconcileInvoiceList],
+			)
+			if err != nil {
+				glog.Errorf("[reconcile]%s: list invoices: %s\n", store, err)
+				self.record(
+					store,
+					model.PaymentReconcileActionError,
+					nil,
+					"",
+					map[string]any{"error": fmt.Sprintf("list invoices: %s", err), "leg": "list"},
+				)
+				listErrors += 1
+				var statusErr *server.HttpStatusError
+				if lastHandled != "" && errors.As(err, &statusErr) &&
+					400 <= statusErr.StatusCode && statusErr.StatusCode < 500 &&
+					statusErr.StatusCode != http.StatusTooManyRequests {
+					// Stripe refuses to list after the checkpoint's invoice: the
+					// next run begins the pass again rather than ask the same
+					restart = true
+				}
+				return
 			}
-			// A cancel inside the paid period keeps the window this invoice
-			// paid for until the period ends, unless its charge gave money back.
-			// A refund or dispute also ends it through its own webhook.
-			if paidWindow && stripeCancelLeavesPaidPeriod(fullInvoice, paidPeriodEnd, run.now) {
-				details["paid_period_end"] = paidPeriodEnd.UTC().Format(time.RFC3339)
-				// with no charge named, what came back can't be read: end, as before
-				if chargeId := stripeIdFromRaw(fullInvoice.Charge); chargeId != "" {
-					if !run.spend(store) {
-						return false, nil
-					}
-					charge, err := stripeReconcileFetchCharge(ctx, chargeId)
-					if err != nil {
-						// as for an invoice that can't be read: nothing ends this run
-						run.record(
-							store,
-							model.PaymentReconcileActionError,
-							&renewal.NetworkId,
-							renewal.TransactionId,
-							map[string]any{"error": err.Error(), "leg": "charge", "charge": chargeId},
-						)
-						continue
-					}
-					if charge.keptWholePayment() {
-						run.countCanceledPaidThrough(store)
-						// the paid window is confirmed, so its Pro metadata is
-						// repaired as an active subscription's is
-						run.repairEntitlement(store, renewal, fullInvoice.Subscription.Id, details)
-						continue
-					}
-					details["charge"] = charge.Id
-					details["charge_amount_refunded"] = charge.AmountRefunded
-					details["charge_disputed"] = charge.Disputed
+
+			for _, invoice := range invoiceList.Data {
+				if invoice.Id == "" {
+					continue
+				}
+				if !self.reconcileStripeInvoice(invoice) {
+					// out of budget before the invoice was done: the next run
+					// starts at it
+					return
+				}
+				lastHandled = invoice.Id
+			}
+
+			if !invoiceList.HasMore || len(invoiceList.Data) == 0 {
+				complete = true
+				return
+			}
+		}
+	}()
+
+	passErrors += self.watermarkErrorCount(store) - errorsBefore - listErrors
+	next := &stripeInvoicesCheckpoint{
+		Examined: self.storeResult(store).Examined - examinedBefore,
+		Complete: complete,
+	}
+	if !complete && !restart {
+		next.PassSince = &passSince
+		next.PassStart = &passStart
+		next.StartingAfter = lastHandled
+		next.PassErrors = passErrors
+	}
+	// a run that begins and completes its pass leaves nothing to continue,
+	// and a checkpoint that says so is already the latest
+	if resumed || next.PassStart != nil {
+		self.writeCheckpoint(store, paymentReconcileLegInvoices, next)
+	}
+	self.publishPagedLeg(store, paymentReconcileLegInvoices, passStart, -1)
+
+	if complete && passErrors == 0 {
+		self.setCompletedWatermarkTime(store, passStart)
+		return true
+	}
+	return false
+}
+
+// reconcileStripeInvoice examines one listed paid invoice and credits it through
+// the webhook's path when its credit never landed. false when the budget ran
+// out before the invoice was done: nothing of it was acted on.
+func (self *paymentReconcileRun) reconcileStripeInvoice(invoice *StripeEventInvoiceObject) bool {
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketStripe
+
+	self.examine(store)
+	if _, credited := model.GetStripeInvoiceNetworkIdInConn(self.connOwner, ctx, invoice.Id); credited {
+		// the webhook already handled this one
+		return true
+	}
+	if stripeReconcileTrialInvoiceTooOld(invoice, self.now) {
+		// a $0 invoice over a day old: its webhook, its report and the
+		// abandoned-sheet sweep have had it, and a held one is never
+		// settled into the ledger, so it is not read again every run
+		return true
+	}
+	if !self.spend(store) {
+		return false
+	}
+	if invoice.Total == 0 {
+		// a trial's $0 invoice is credited here only as invoice.paid
+		// would: never while its payment sheet waits on the card, and
+		// never for a trial refused for its card
+		// (subscription_stripe_card_check.go). Before this, the repair
+		// credited every abandoned sheet's trial. Only invoices the
+		// ledger does not hold reach this, so a window already credited
+		// stays as it is (the owner, 2026-11-16: "ok just let them run
+		// out"). Its two reads (the invoice, its subscription) are
+		// spent from the budget.
+		for range 2 {
+			if !self.spend(store) {
+				return false
+			}
+		}
+		held, err := stripeReconcileTrialInvoiceHeld(invoice, self.clientSession, self.now, self.dryRun)
+		if err != nil {
+			self.recordStripeCreditError(invoice, err)
+			return true
+		}
+		if held {
+			return true
+		}
+	}
+	if self.dryRun {
+		credit, err := stripeResolveInvoiceCredit(invoice.Id, self.clientSession)
+		if err != nil {
+			self.recordStripeCreditError(invoice, err)
+			return true
+		}
+		if credit == nil {
+			// a non-subscription invoice -- the real run would do nothing
+			return true
+		}
+		if !model.NetworkExistsInConn(self.connOwner, ctx, credit.networkId) {
+			// Match the real credit's lifecycle-lock refusal without
+			// consuming its ledger or pretending a different destination
+			// would receive the paid invoice.
+			self.recordCreditUnfulfillable(store, invoice.Id, "destination_deleted")
+			return true
+		}
+		self.record(
+			store,
+			model.PaymentReconcileActionWouldCredit,
+			&credit.networkId,
+			invoice.Id,
+			map[string]any{
+				"total":        invoice.Total,
+				"subscription": credit.subscriptionId,
+			},
+		)
+		return true
+	}
+	// the repair IS the webhook path: same network resolution, same
+	// stripe_invoice ledger gate, so a racing late webhook delivery for
+	// the same invoice credits exactly once between the two of them
+	if _, err := stripeHandleInvoicePaidInConn(self.connOwner, invoice, self.clientSession); err != nil {
+		self.recordStripeCreditError(invoice, err)
+		return true
+	}
+	if networkId, credited := model.GetStripeInvoiceNetworkIdInConn(self.connOwner, ctx, invoice.Id); credited {
+		self.record(
+			store,
+			model.PaymentReconcileActionCredited,
+			&networkId,
+			invoice.Id,
+			map[string]any{"total": invoice.Total},
+		)
+	}
+	// not credited and no error: a non-subscription invoice -- nothing to do
+	return true
+}
+
+// The open-renewal leg's checkpoint. CycleStart is set while a cycle is in
+// progress: a run left it before it examined every open renewal.
+type stripeRenewalsCheckpoint struct {
+	// the last (network, invoice) pair the cycle examined; none when it
+	// examined none yet
+	AfterNetworkId     *server.Id `json:"after_network_id,omitempty"`
+	AfterTransactionId string     `json:"after_transaction_id,omitempty"`
+	// when the cycle began
+	CycleStart *time.Time `json:"cycle_start,omitempty"`
+	// the run's renewals examined, and the pairs the cycle has left after it,
+	// for the operator
+	Examined int `json:"examined"`
+	Backlog  int `json:"backlog"`
+	// the run completed a cycle
+	Complete bool `json:"complete,omitempty"`
+}
+
+// reconcileStripeRenewals is the open-renewal leg: for every open renewal, does
+// Stripe agree the subscription that paid for it is still alive? Each renewal
+// is checked against its own invoice: a network can hold several
+// subscriptions at once, and one subscription's end must never close
+// another's paid window. An invoice can also sit on more than one network (a
+// subscription moved by support), so each network's renewal is checked on its
+// own.
+//
+// A cycle walks every open (network, invoice) pair in order, and a run the
+// budget cuts short leaves a checkpoint where the next run continues. Before,
+// every run read the renewals latest-ending first and stopped where the budget
+// ran out, so the windows ending soonest (the trials) were reached last, and
+// once the listing spent the whole budget, never.
+func (self *paymentReconcileRun) reconcileStripeRenewals() {
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketStripe
+
+	cursor := model.ReconcileStripeRenewalCursor{}
+	cycleStart := self.now
+	checkpoint := &stripeRenewalsCheckpoint{}
+	resumed := self.readCheckpoint(store, paymentReconcileLegRenewals, checkpoint) && checkpoint.CycleStart != nil
+	if resumed {
+		// a cycle a run left, after the last pair it examined
+		cycleStart = *checkpoint.CycleStart
+		if checkpoint.AfterNetworkId != nil && checkpoint.AfterTransactionId != "" {
+			cursor = model.ReconcileStripeRenewalCursor{
+				NetworkId:     *checkpoint.AfterNetworkId,
+				TransactionId: checkpoint.AfterTransactionId,
+			}
+		}
+	}
+	examinedBefore := self.storeResult(store).Examined
+	pageSize := max(self.runSettings().RowLimit, 1)
+	complete := false
+
+	func() {
+		for {
+			renewals := model.GetReconcileStripeRenewalPageInConn(self.connOwner, ctx, self.now, cursor, pageSize)
+			for _, renewal := range renewals {
+				if !self.spend(store) {
+					// out of budget: the next run starts at this pair
+					return
+				}
+				self.examine(store)
+				if !self.reconcileStripeRenewal(renewal) {
+					return
+				}
+				cursor = model.ReconcileStripeRenewalCursor{
+					NetworkId:     renewal.NetworkId,
+					TransactionId: renewal.TransactionId,
 				}
 			}
-			// only the window this invoice paid for; the subscription's other
-			// open invoices are checked on their own
-			run.end(
-				store,
-				renewal.NetworkId,
-				paymentReconcileEndScope{transactionIds: []string{renewal.TransactionId}},
-				fullInvoice.Subscription.Id,
-				details,
-			)
-		} else if stripeSubscriptionEntitled(fullInvoice.Subscription.Status) {
-			if paidWindow {
-				run.repairEntitlement(
-					store,
-					renewal,
-					fullInvoice.Subscription.Id,
-					map[string]any{"subscription_status": fullInvoice.Subscription.Status},
-				)
+			if len(renewals) < pageSize {
+				complete = true
+				return
 			}
-		} else if paidWindow && !tookPayment &&
-			!run.now.Before(paidPeriodEnd.Add(stripeGraceSettingsFunc().periodGrace(false))) {
-			// Stripe still retries the first charge after a period no payment
-			// paid for (past_due): the window gets the free period's grace, as
-			// one credited now does. A window credited before that carried the
-			// 30-day manual-payment grace (subscription_stripe_grace.go).
-			run.end(
+		}
+	}()
+
+	next := &stripeRenewalsCheckpoint{
+		Examined: self.storeResult(store).Examined - examinedBefore,
+		Complete: complete,
+	}
+	if !complete {
+		next.CycleStart = &cycleStart
+		if !cursor.IsStart() {
+			next.AfterNetworkId = &cursor.NetworkId
+			next.AfterTransactionId = cursor.TransactionId
+		}
+		next.Backlog = model.CountReconcileStripeRenewalsAfterInConn(self.connOwner, ctx, self.now, cursor)
+	}
+	// a run that begins and completes its cycle leaves nothing to continue,
+	// and a checkpoint that says so is already the latest
+	if resumed || !complete {
+		self.writeCheckpoint(store, paymentReconcileLegRenewals, next)
+	}
+	self.publishPagedLeg(store, paymentReconcileLegRenewals, cycleStart, next.Backlog)
+}
+
+// reconcileStripeRenewal checks one open renewal against the subscription of
+// the invoice that paid for it (the decision table above), its invoice read
+// already spent. false when the budget ran out before the renewal was done:
+// nothing of it was acted on.
+func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.ReconcileSubscriptionRenewal) bool {
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketStripe
+
+	invoiceUrl := fmt.Sprintf(
+		"%s/v1/invoices/%s?expand[]=subscription",
+		stripeApiBaseUrl,
+		renewal.TransactionId,
+	)
+	fullInvoice, err := server.HttpGetRequireStatusOk[*stripeReconcileInvoiceExpanded](
+		ctx,
+		invoiceUrl,
+		func(header http.Header) {
+			header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
+		},
+		server.ResponseJsonObject[*stripeReconcileInvoiceExpanded],
+	)
+	if err != nil {
+		self.record(
+			store,
+			model.PaymentReconcileActionError,
+			&renewal.NetworkId,
+			renewal.TransactionId,
+			map[string]any{"error": err.Error(), "leg": "status"},
+		)
+		return true
+	}
+	if fullInvoice.Subscription == nil {
+		return true
+	}
+	paidPeriodEnd, paidWindow := stripeRenewalPaidPeriodEndInConn(self.connOwner, ctx, renewal, fullInvoice)
+	// Preserve a verified paid window through manual-payment grace even
+	// if Stripe marks the renewal unpaid or auto-cancels it early. A
+	// customer-requested cancellation is not a payment failure, and a
+	// window no payment paid for has no manual-payment grace.
+	if paidWindow && stripeNonPaymentLeavesManualPaymentGrace(fullInvoice) {
+		return true
+	}
+	tookPayment := stripeInvoiceTookPayment(fullInvoice.Status, fullInvoice.AmountPaid)
+	if stripeSubscriptionOver(fullInvoice.Subscription.Status) {
+		details := map[string]any{
+			"subscription_status": fullInvoice.Subscription.Status,
+			"took_payment":        tookPayment,
+		}
+		if reason := fullInvoice.Subscription.CancellationDetails.Reason; reason != "" {
+			details["cancellation_reason"] = reason
+		}
+		// A cancel inside the paid period keeps the window this invoice
+		// paid for until the period ends, unless its charge gave money back.
+		// A refund or dispute also ends it through its own webhook.
+		if paidWindow && stripeCancelLeavesPaidPeriod(fullInvoice, paidPeriodEnd, self.now) {
+			details["paid_period_end"] = paidPeriodEnd.UTC().Format(time.RFC3339)
+			// with no charge named, what came back can't be read: end, as before
+			if chargeId := stripeIdFromRaw(fullInvoice.Charge); chargeId != "" {
+				if !self.spend(store) {
+					return false
+				}
+				charge, err := stripeReconcileFetchCharge(ctx, chargeId)
+				if err != nil {
+					// as for an invoice that can't be read: nothing ends this run
+					self.record(
+						store,
+						model.PaymentReconcileActionError,
+						&renewal.NetworkId,
+						renewal.TransactionId,
+						map[string]any{"error": err.Error(), "leg": "charge", "charge": chargeId},
+					)
+					return true
+				}
+				if charge.keptWholePayment() {
+					self.countCanceledPaidThrough(store)
+					// the paid window is confirmed, so its Pro metadata is
+					// repaired as an active subscription's is
+					self.repairEntitlement(store, renewal, fullInvoice.Subscription.Id, details)
+					return true
+				}
+				details["charge"] = charge.Id
+				details["charge_amount_refunded"] = charge.AmountRefunded
+				details["charge_disputed"] = charge.Disputed
+			}
+		}
+		// only the window this invoice paid for; the subscription's other
+		// open invoices are checked on their own
+		self.end(
+			store,
+			renewal.NetworkId,
+			paymentReconcileEndScope{transactionIds: []string{renewal.TransactionId}},
+			fullInvoice.Subscription.Id,
+			details,
+		)
+	} else if stripeSubscriptionEntitled(fullInvoice.Subscription.Status) {
+		if paidWindow {
+			self.repairEntitlement(
 				store,
-				renewal.NetworkId,
-				paymentReconcileEndScope{transactionIds: []string{renewal.TransactionId}},
+				renewal,
 				fullInvoice.Subscription.Id,
-				map[string]any{
-					"subscription_status": fullInvoice.Subscription.Status,
-					"took_payment":        tookPayment,
-					"paid_period_end":     paidPeriodEnd.UTC().Format(time.RFC3339),
-				},
+				map[string]any{"subscription_status": fullInvoice.Subscription.Status},
 			)
 		}
+	} else if paidWindow && !tookPayment &&
+		!self.now.Before(paidPeriodEnd.Add(stripeGraceSettingsFunc().periodGrace(false))) {
+		// Stripe still retries the first charge after a period no payment
+		// paid for (past_due): the window gets the free period's grace, as
+		// one credited now does. A window credited before that carried the
+		// 30-day manual-payment grace (subscription_stripe_grace.go).
+		self.end(
+			store,
+			renewal.NetworkId,
+			paymentReconcileEndScope{transactionIds: []string{renewal.TransactionId}},
+			fullInvoice.Subscription.Id,
+			map[string]any{
+				"subscription_status": fullInvoice.Subscription.Status,
+				"took_payment":        tookPayment,
+				"paid_period_end":     paidPeriodEnd.UTC().Format(time.RFC3339),
+			},
+		)
 	}
-
-	return true, nil
+	return true
 }
 
 // The end of the paid period the invoice bills, when the renewal is exactly the
@@ -1640,8 +1872,8 @@ func stripeRenewalPaidPeriodEndInConn(connOwner server.PgConn,
 //	    error, and nothing is credited or ended from it
 //
 // Subscriptions whose last credited window ended up to
-// paymentReconcileLapsedWindow ago are checked too; a lapsed row is only ever
-// credited, never ended. A transaction the pre-ledger handler already
+// PaymentReconcileSettings.LapsedWindow ago are checked too; a lapsed row is
+// only ever credited, never ended. A transaction the pre-ledger handler already
 // credited is never credited again (appleCreditSubscriptionTransactionInTx).
 //
 // A deployment whose apple.yml app_store_notifications.environments lists
@@ -1671,8 +1903,8 @@ func reconcileApple(run *paymentReconcileRun, since time.Time) (bool, error) {
 	renewals := model.GetReconcileSubscriptionRenewalsInConn(run.connOwner,
 		ctx,
 		store,
-		run.now.Add(-paymentReconcileLapsedWindow),
-		paymentReconcileRenewalLimit,
+		run.now.Add(-run.runSettings().LapsedWindow),
+		run.runSettings().RowLimit,
 	)
 	seenNetworkIds := map[server.Id]bool{}
 	for _, renewal := range renewals {
@@ -2093,240 +2325,323 @@ func appleReconcileCreditTransactionInConn(connOwner server.PgConn,
 //	PAUSED / ON_HOLD / PENDING                                     -> nothing
 //
 // Purchases whose last credited window ended up to
-// paymentReconcileLapsedWindow ago are checked too; a lapsed row is only ever
-// credited, never ended.
+// PaymentReconcileSettings.LapsedWindow ago are checked too; a lapsed row is
+// only ever credited, never ended.
 //
-// Data plans first (reconcilePlayDataPlans): there are few, and the renewal
-// loop can spend the whole budget.
+// Two legs, each with its own budget (payment_reconcile_budget.go): the data
+// plans (reconcilePlayDataPlans), and the purchases with a renewal row, whose
+// cycle continues from its checkpoint when a run's budget runs out. The
+// watermark advances when the data plans and a cycle are complete with no
+// error in them.
 func reconcilePlay(run *paymentReconcileRun, since time.Time) (bool, error) {
-	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketGoogle
 	packageName := playPackageNameFunc()
 
-	if !reconcilePlayDataPlans(run, packageName) {
-		return false, nil
-	}
+	run.beginLeg(store, paymentReconcileLegDataPlans, true)
+	dataPlansComplete := reconcilePlayDataPlans(run, packageName)
 
+	run.beginLeg(store, paymentReconcileLegRenewals, true)
+	renewalsComplete := run.reconcilePlayRenewals(packageName)
+	run.endLeg()
+
+	return dataPlansComplete && renewalsComplete, nil
+}
+
+// The Play renewal leg's checkpoint. CycleStart is set while a cycle is in
+// progress: a run left it before it examined every purchase.
+type playRenewalsCheckpoint struct {
+	// the last purchase token the cycle examined; "" when it examined none yet
+	AfterPurchaseToken string `json:"after_purchase_token,omitempty"`
+	// when the cycle began
+	CycleStart *time.Time `json:"cycle_start,omitempty"`
+	// the cycle's errors so far: a cycle with any completes without moving the
+	// watermark
+	CycleErrors int `json:"cycle_errors,omitempty"`
+	// the run's purchases examined, and the purchases the cycle has left after
+	// it, for the operator
+	Examined int `json:"examined"`
+	Backlog  int `json:"backlog"`
+	// the run completed a cycle
+	Complete bool `json:"complete,omitempty"`
+}
+
+// reconcilePlayRenewals is the renewal leg: each purchase with a window in the
+// lapsed window, read from Play once per cycle. A cycle walks the purchases in
+// token order, and a run the budget cuts short leaves a checkpoint where the
+// next run continues. Before, every run read them latest-ending first and
+// stopped where the budget ran out, from 2026-11-14 at about 250 of some 660
+// purchases, so the lapsed purchases and the open ones ending soonest were
+// never read. true when the run completed a cycle with no error in it.
+func (self *paymentReconcileRun) reconcilePlayRenewals(packageName string) bool {
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketGoogle
+
+	afterPurchaseToken := ""
+	cycleStart := self.now
+	cycleErrors := 0
+	checkpoint := &playRenewalsCheckpoint{}
+	resumed := self.readCheckpoint(store, paymentReconcileLegRenewals, checkpoint) && checkpoint.CycleStart != nil
+	if resumed {
+		// a cycle a run left, after the last purchase it examined
+		afterPurchaseToken = checkpoint.AfterPurchaseToken
+		cycleStart = *checkpoint.CycleStart
+		cycleErrors = checkpoint.CycleErrors
+	}
+	examinedBefore := self.storeResult(store).Examined
+	errorsBefore := self.watermarkErrorCount(store)
 	// lapsed purchases too: an account-hold recovery or a renewal whose RTDN
 	// and scheduled poll both missed stays visible after the window ends
-	renewals := model.GetReconcileSubscriptionRenewalsInConn(run.connOwner,
-		ctx,
-		store,
-		run.now.Add(-paymentReconcileLapsedWindow),
-		paymentReconcileRenewalLimit,
-	)
-	seenPurchaseTokens := map[string]bool{}
-	for _, renewal := range renewals {
-		purchaseToken := renewal.PurchaseToken
-		if purchaseToken == "" || seenPurchaseTokens[purchaseToken] {
-			continue
-		}
-		seenPurchaseTokens[purchaseToken] = true
-		run.examine(store)
-		if !run.spend(store) {
-			return false, nil
-		}
+	minEndTime := self.now.Add(-self.runSettings().LapsedWindow)
+	pageSize := max(self.runSettings().RowLimit, 1)
+	complete := false
 
-		subUrl := fmt.Sprintf(
-			"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-			playPublisherApiBaseUrl,
-			packageName,
+	func() {
+		for {
+			renewals := model.GetReconcilePlayRenewalPageInConn(self.connOwner, ctx, minEndTime, afterPurchaseToken, pageSize)
+			for _, renewal := range renewals {
+				if !self.spend(store) {
+					// out of budget: the next run starts at this purchase
+					return
+				}
+				self.examine(store)
+				if !self.reconcilePlayRenewal(packageName, renewal) {
+					return
+				}
+				afterPurchaseToken = renewal.PurchaseToken
+			}
+			if len(renewals) < pageSize {
+				complete = true
+				return
+			}
+		}
+	}()
+
+	cycleErrors += self.watermarkErrorCount(store) - errorsBefore
+	next := &playRenewalsCheckpoint{
+		Examined: self.storeResult(store).Examined - examinedBefore,
+		Complete: complete,
+	}
+	if !complete {
+		next.AfterPurchaseToken = afterPurchaseToken
+		next.CycleStart = &cycleStart
+		next.CycleErrors = cycleErrors
+		next.Backlog = model.CountReconcilePlayRenewalsAfterInConn(self.connOwner, ctx, minEndTime, afterPurchaseToken)
+	}
+	// a run that begins and completes its cycle leaves nothing to continue,
+	// and a checkpoint that says so is already the latest
+	if resumed || !complete {
+		self.writeCheckpoint(store, paymentReconcileLegRenewals, next)
+	}
+	self.publishPagedLeg(store, paymentReconcileLegRenewals, cycleStart, next.Backlog)
+	return complete && cycleErrors == 0
+}
+
+// reconcilePlayRenewal reads one purchase from Play and acts on it (the
+// decision table above), its read already spent. false when the budget ran
+// out before the purchase was done.
+func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewal *model.ReconcileSubscriptionRenewal) bool {
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketGoogle
+	purchaseToken := renewal.PurchaseToken
+
+	subUrl := fmt.Sprintf(
+		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
+		playPublisherApiBaseUrl,
+		packageName,
+		purchaseToken,
+	)
+	sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
+		ctx,
+		subUrl,
+		func(header http.Header) {
+			playAuthHeaderFunc(ctx, header)
+		},
+		server.ResponseJsonObject[*PlaySubscription],
+	)
+	if err != nil {
+		if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
+			// the purchase is gone from the store entirely
+			if renewal.EndTime.After(self.now) {
+				self.end(store, renewal.NetworkId, paymentReconcileEndScope{purchaseToken: purchaseToken}, purchaseToken, map[string]any{"subscription_state": "GONE"})
+			}
+			return true
+		}
+		self.record(
+			store,
+			model.PaymentReconcileActionError,
+			&renewal.NetworkId,
 			purchaseToken,
+			map[string]any{"error": err.Error(), "leg": "status"},
 		)
-		sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-			ctx,
-			subUrl,
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
+		return true
+	}
+	if len(sub.LineItems) == 0 {
+		return true
+	}
+
+	maxExpiryTime := sub.LineItems[0].RequireExpiryTime()
+	for _, item := range sub.LineItems[1:] {
+		if maxExpiryTime.Before(item.RequireExpiryTime()) {
+			maxExpiryTime = item.RequireExpiryTime()
+		}
+	}
+
+	over := false
+	switch sub.SubscriptionState {
+	case "SUBSCRIPTION_STATE_EXPIRED", "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED":
+		over = true
+	case "SUBSCRIPTION_STATE_CANCELED":
+		// cancelled ≠ expired: a cancel with paid-through time remaining
+		// keeps its entitlement until expiry
+		over = !maxExpiryTime.After(self.now)
+	}
+
+	if over {
+		if renewal.EndTime.After(self.now) {
+			self.end(store, renewal.NetworkId, paymentReconcileEndScope{purchaseToken: purchaseToken}, purchaseToken, map[string]any{"subscription_state": sub.SubscriptionState})
+		}
+		return true
+	}
+
+	// a grace period whose notification and poll both missed it. A purchase
+	// without an account link that is bound elsewhere is left to its owner.
+	if sub.SubscriptionState == "SUBSCRIPTION_STATE_IN_GRACE_PERIOD" && !self.dryRun &&
+		!playUnlinkedBoundElsewhereInConn(self.connOwner, self.clientSession, sub, renewal) {
+		if !self.spend(store) {
+			return false
+		}
+		result, err := PlaySubscriptionRenewalInConn(self.connOwner,
+			&PlaySubscriptionRenewalArgs{
+				NetworkId:      renewal.NetworkId,
+				PackageName:    packageName,
+				SubscriptionId: sub.LineItems[0].ProductId,
+				PurchaseToken:  purchaseToken,
 			},
-			server.ResponseJsonObject[*PlaySubscription],
+			self.clientSession,
 		)
 		if err != nil {
-			if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
-				// the purchase is gone from the store entirely
-				if renewal.EndTime.After(run.now) {
-					run.end(store, renewal.NetworkId, paymentReconcileEndScope{purchaseToken: purchaseToken}, purchaseToken, map[string]any{"subscription_state": "GONE"})
-				}
-				continue
-			}
-			run.record(
+			self.record(
 				store,
 				model.PaymentReconcileActionError,
 				&renewal.NetworkId,
 				purchaseToken,
-				map[string]any{"error": err.Error(), "leg": "status"},
+				map[string]any{"error": err.Error(), "leg": "grace"},
 			)
-			continue
-		}
-		if len(sub.LineItems) == 0 {
-			continue
-		}
-
-		maxExpiryTime := sub.LineItems[0].RequireExpiryTime()
-		for _, item := range sub.LineItems[1:] {
-			if maxExpiryTime.Before(item.RequireExpiryTime()) {
-				maxExpiryTime = item.RequireExpiryTime()
-			}
-		}
-
-		over := false
-		switch sub.SubscriptionState {
-		case "SUBSCRIPTION_STATE_EXPIRED", "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED":
-			over = true
-		case "SUBSCRIPTION_STATE_CANCELED":
-			// cancelled ≠ expired: a cancel with paid-through time remaining
-			// keeps its entitlement until expiry
-			over = !maxExpiryTime.After(run.now)
-		}
-
-		if over {
-			if renewal.EndTime.After(run.now) {
-				run.end(store, renewal.NetworkId, paymentReconcileEndScope{purchaseToken: purchaseToken}, purchaseToken, map[string]any{"subscription_state": sub.SubscriptionState})
-			}
-			continue
-		}
-
-		// a grace period whose notification and poll both missed it. A purchase
-		// without an account link that is bound elsewhere is left to its owner.
-		if sub.SubscriptionState == "SUBSCRIPTION_STATE_IN_GRACE_PERIOD" && !run.dryRun &&
-			!playUnlinkedBoundElsewhereInConn(run.connOwner, run.clientSession, sub, renewal) {
-			if !run.spend(store) {
-				return false, nil
-			}
-			result, err := PlaySubscriptionRenewalInConn(run.connOwner,
-				&PlaySubscriptionRenewalArgs{
-					NetworkId:      renewal.NetworkId,
-					PackageName:    packageName,
-					SubscriptionId: sub.LineItems[0].ProductId,
-					PurchaseToken:  purchaseToken,
+		} else if result.GraceHeld {
+			self.record(
+				store,
+				model.PaymentReconcileActionEntitlementRepaired,
+				&renewal.NetworkId,
+				purchaseToken,
+				map[string]any{
+					"subscription_state": sub.SubscriptionState,
+					"expiry_time":        result.ExpiryTime.UTC().Format(time.RFC3339),
 				},
-				run.clientSession,
 			)
-			if err != nil {
-				run.record(
-					store,
-					model.PaymentReconcileActionError,
-					&renewal.NetworkId,
-					purchaseToken,
-					map[string]any{"error": err.Error(), "leg": "grace"},
-				)
-			} else if result.GraceHeld {
-				run.record(
-					store,
-					model.PaymentReconcileActionEntitlementRepaired,
-					&renewal.NetworkId,
-					purchaseToken,
-					map[string]any{
-						"subscription_state": sub.SubscriptionState,
-						"expiry_time":        result.ExpiryTime.UTC().Format(time.RFC3339),
-					},
-				)
-			}
-			continue
 		}
+		return true
+	}
 
-		// not over: a CANCELED purchase here is paid through maxExpiryTime and
-		// its period is entitled exactly like an active one
-		if sub.SubscriptionState == "SUBSCRIPTION_STATE_ACTIVE" || sub.SubscriptionState == "SUBSCRIPTION_STATE_CANCELED" {
-			if playUnlinkedBoundElsewhereInConn(run.connOwner, run.clientSession, sub, renewal) {
-				// a purchase without an account link is bound to a different
-				// network than this renewal row: never credit the row's
-				// network, and never pick one -- record it once for the owner
-				run.recordCreditUnfulfillableOnce(
-					store,
-					&renewal.NetworkId,
-					purchaseToken,
-					map[string]any{
-						"reason":             "bound_to_another_network",
-						"subscription_state": sub.SubscriptionState,
-						"expiry_time":        maxExpiryTime.UTC().Format(time.RFC3339),
-					},
-				)
-				continue
-			}
-			repairMatches, matchErr := playRenewalMatchesSubscriptionInConn(run.connOwner,
-				run.clientSession,
-				renewal,
-				sub,
-				maxExpiryTime,
-			)
-			if matchErr != nil {
-				run.record(
-					store,
-					model.PaymentReconcileActionError,
-					&renewal.NetworkId,
-					purchaseToken,
-					map[string]any{"error": matchErr.Error(), "leg": "validate"},
-				)
-				continue
-			}
-			if run.dryRun {
-				// the renewal path's overlap gate, read-only: an existing
-				// balance overlapping this expiry means the real run would
-				// no-op, otherwise it would credit the renewal
-				if _, err := model.GetOverlappingTransferBalanceInConn(run.connOwner, ctx, purchaseToken, maxExpiryTime); err != nil {
-					run.record(
-						store,
-						model.PaymentReconcileActionWouldCredit,
-						&renewal.NetworkId,
-						purchaseToken,
-						map[string]any{"expiry_time": maxExpiryTime.UTC().Format(time.RFC3339)},
-					)
-				} else if repairMatches {
-					run.repairEntitlement(
-						store,
-						renewal,
-						purchaseToken,
-						map[string]any{"subscription_state": sub.SubscriptionState},
-					)
-				}
-				continue
-			}
-			// credit direction: run the existing renewal path -- it re-fetches,
-			// takes the purchase-token advisory lock, and re-checks the overlap
-			// inside the credit tx, so a racing RTDN delivery credits exactly once
-			if !run.spend(store) {
-				return false, nil
-			}
-			result, err := PlaySubscriptionRenewalInConn(run.connOwner,
-				&PlaySubscriptionRenewalArgs{
-					NetworkId:      renewal.NetworkId,
-					PackageName:    packageName,
-					SubscriptionId: sub.LineItems[0].ProductId,
-					PurchaseToken:  purchaseToken,
+	// not over: a CANCELED purchase here is paid through maxExpiryTime and
+	// its period is entitled exactly like an active one
+	if sub.SubscriptionState == "SUBSCRIPTION_STATE_ACTIVE" || sub.SubscriptionState == "SUBSCRIPTION_STATE_CANCELED" {
+		if playUnlinkedBoundElsewhereInConn(self.connOwner, self.clientSession, sub, renewal) {
+			// a purchase without an account link is bound to a different
+			// network than this renewal row: never credit the row's
+			// network, and never pick one -- record it once for the owner
+			self.recordCreditUnfulfillableOnce(
+				store,
+				&renewal.NetworkId,
+				purchaseToken,
+				map[string]any{
+					"reason":             "bound_to_another_network",
+					"subscription_state": sub.SubscriptionState,
+					"expiry_time":        maxExpiryTime.UTC().Format(time.RFC3339),
 				},
-				run.clientSession,
 			)
-			if err != nil {
-				run.record(
+			return true
+		}
+		repairMatches, matchErr := playRenewalMatchesSubscriptionInConn(self.connOwner,
+			self.clientSession,
+			renewal,
+			sub,
+			maxExpiryTime,
+		)
+		if matchErr != nil {
+			self.record(
+				store,
+				model.PaymentReconcileActionError,
+				&renewal.NetworkId,
+				purchaseToken,
+				map[string]any{"error": matchErr.Error(), "leg": "validate"},
+			)
+			return true
+		}
+		if self.dryRun {
+			// the renewal path's overlap gate, read-only: an existing
+			// balance overlapping this expiry means the real run would
+			// no-op, otherwise it would credit the renewal
+			if _, err := model.GetOverlappingTransferBalanceInConn(self.connOwner, ctx, purchaseToken, maxExpiryTime); err != nil {
+				self.record(
 					store,
-					model.PaymentReconcileActionError,
+					model.PaymentReconcileActionWouldCredit,
 					&renewal.NetworkId,
 					purchaseToken,
-					map[string]any{"error": err.Error(), "leg": "credit"},
-				)
-				continue
-			}
-			if result.Renewed {
-				run.record(
-					store,
-					model.PaymentReconcileActionCredited,
-					&renewal.NetworkId,
-					purchaseToken,
-					map[string]any{"expiry_time": result.ExpiryTime.UTC().Format(time.RFC3339)},
+					map[string]any{"expiry_time": maxExpiryTime.UTC().Format(time.RFC3339)},
 				)
 			} else if repairMatches {
-				run.repairEntitlement(
+				self.repairEntitlement(
 					store,
 					renewal,
 					purchaseToken,
 					map[string]any{"subscription_state": sub.SubscriptionState},
 				)
 			}
+			return true
+		}
+		// credit direction: run the existing renewal path -- it re-fetches,
+		// takes the purchase-token advisory lock, and re-checks the overlap
+		// inside the credit tx, so a racing RTDN delivery credits exactly once
+		if !self.spend(store) {
+			return false
+		}
+		result, err := PlaySubscriptionRenewalInConn(self.connOwner,
+			&PlaySubscriptionRenewalArgs{
+				NetworkId:      renewal.NetworkId,
+				PackageName:    packageName,
+				SubscriptionId: sub.LineItems[0].ProductId,
+				PurchaseToken:  purchaseToken,
+			},
+			self.clientSession,
+		)
+		if err != nil {
+			self.record(
+				store,
+				model.PaymentReconcileActionError,
+				&renewal.NetworkId,
+				purchaseToken,
+				map[string]any{"error": err.Error(), "leg": "credit"},
+			)
+			return true
+		}
+		if result.Renewed {
+			self.record(
+				store,
+				model.PaymentReconcileActionCredited,
+				&renewal.NetworkId,
+				purchaseToken,
+				map[string]any{"expiry_time": result.ExpiryTime.UTC().Format(time.RFC3339)},
+			)
+		} else if repairMatches {
+			self.repairEntitlement(
+				store,
+				renewal,
+				purchaseToken,
+				map[string]any{"subscription_state": sub.SubscriptionState},
+			)
 		}
 	}
-
-	return true, nil
+	return true
 }
 
 // reconcilePlayDataPlans keeps every active Google Play data plan polled. A
@@ -2350,7 +2665,7 @@ func reconcilePlayDataPlans(run *paymentReconcileRun, packageName string) bool {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketGoogle
 
-	plans := model.GetActivePlayDataPlansInConn(run.connOwner, ctx, run.now, paymentReconcileRenewalLimit)
+	plans := model.GetActivePlayDataPlansInConn(run.connOwner, ctx, run.now, run.runSettings().RowLimit)
 	if len(plans) == 0 {
 		return true
 	}
@@ -2536,7 +2851,7 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	unfulfilledPayments := model.ListUnfulfilledSolanaPaymentsInConn(run.connOwner,
 		ctx,
 		model.SolanaUnfulfilledReasonNoIntent,
-		paymentReconcileRenewalLimit,
+		run.runSettings().RowLimit,
 	)
 	for _, payment := range unfulfilledPayments {
 		run.examine(store)
@@ -2615,7 +2930,7 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 		ctx,
 		store,
 		run.now.Add(-paymentReconcileWindow),
-		paymentReconcileRenewalLimit,
+		run.runSettings().RowLimit,
 	)
 	type verifyTarget struct {
 		renewal   *model.ReconcileSubscriptionRenewal
@@ -2760,7 +3075,7 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 	store := model.SubscriptionMarketX402
 	ctx := run.clientSession.Ctx
 
-	events := x402ListUnresolvedSettledNotGranted(run.connOwner, ctx, paymentReconcileRenewalLimit)
+	events := x402ListUnresolvedSettledNotGranted(run.connOwner, ctx, run.runSettings().RowLimit)
 	for _, event := range events {
 		if !run.spend(store) {
 			return false, nil
@@ -2915,7 +3230,7 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 		ctx,
 		asset,
 		[]string{model.CryptoReceiptStateReview},
-		paymentReconcileRenewalLimit,
+		run.runSettings().RowLimit,
 	)
 	intentIds := []server.Id{}
 	seenIntents := map[server.Id]bool{}
@@ -2966,7 +3281,7 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 		asset,
 		run.now.Add(-paymentReconcileWindow),
 		run.now.Add(-cryptoReconcileStaleCredit),
-		paymentReconcileRenewalLimit,
+		run.runSettings().RowLimit,
 	)
 	wallet, _, err := cryptoWalletForAsset(config, asset)
 	if err != nil {
