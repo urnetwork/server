@@ -45,6 +45,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "the email answer a feedback carries", sql: accountFeedbackEmailReasonSchemaSql, version: AccountFeedbackEmailReasonSchemaVersion},
 		{name: "Pro (Founder) table", sql: networkFounderSchemaSql, version: NetworkFounderSchemaMigrationVersion},
 		{name: "Pro (Founder) cutoff", sql: NetworkFounderCutoffSql, version: NetworkFounderCutoffMigrationVersion},
+		{name: "escrow revision trigger bounded by its contracts", sql: netEscrowContractsBoundedRevisionSql, version: NetEscrowContractsBoundedRevisionMigrationVersion},
 		{name: "product updates email", sql: productUpdatesEmailSchemaSql, version: ProductUpdatesEmailSchemaMigrationVersion},
 	} {
 		registered := 0

@@ -1150,6 +1150,10 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the Pro (Founder) table, then its cutoff, each versioned by its position
 	[]snMainnetMigrationContract{networkFounderMigrationContract},
 	[]snMainnetMigrationContract{networkFounderCutoffMigrationContract},
+	// transfer_contract's escrow revision trigger with its escrow read
+	// bounded by the ids of its contracts, under custom plans, versioned by
+	// its position
+	[]snMainnetMigrationContract{netEscrowContractsBoundedRevisionMigrationContract},
 	// the product-updates email of a network with no email login, with its
 	// consent evidence and double opt-in, versioned by its position
 	[]snMainnetMigrationContract{productUpdatesEmailMigrationContract},
