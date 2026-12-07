@@ -49,9 +49,9 @@ func newHostTestKeys(t testing.TB, start time.Time) *hostTestKeys {
 			Hdr:       dns.RR_Header{Name: hostTestRoot, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 3600},
 			Flags:     flags,
 			Protocol:  3,
-			Algorithm: dns.ECDSAP256SHA256,
+			Algorithm: dns.ECDSAP384SHA384,
 		}
-		private, err := record.Generate(256)
+		private, err := record.Generate(384)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,7 +64,7 @@ func newHostTestKeys(t testing.TB, start time.Time) *hostTestKeys {
 	notAfter := start.Add(13 * 24 * time.Hour)
 	rrsig := &dns.RRSIG{
 		Hdr:        dns.RR_Header{Name: hostTestRoot, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 3600},
-		Algorithm:  dns.ECDSAP256SHA256,
+		Algorithm:  dns.ECDSAP384SHA384,
 		KeyTag:     self.kskRecord.KeyTag(),
 		SignerName: hostTestRoot,
 		Inception:  uint32(notBefore.Unix()),
@@ -137,7 +137,7 @@ func TestEdgeHostNotReadyWithoutItsKeys(t *testing.T) {
 		files    map[string]string
 		settings *dnsservice.DnsSettings
 	}{
-		{name: "a bad zsk", files: map[string]string{HostZskFileName: "Private-key-format: v1.3\nAlgorithm: 13 (ECDSAP256SHA256)\nPrivateKey: bm90IGEga2V5\n"}, settings: hostTestSettings(t, keys)},
+		{name: "a bad zsk", files: map[string]string{HostZskFileName: "Private-key-format: v1.3\nAlgorithm: 14 (ECDSAP384SHA384)\nPrivateKey: bm90IGEga2V5\n"}, settings: hostTestSettings(t, keys)},
 		{name: "no zsk", files: map[string]string{}, settings: hostTestSettings(t, keys)},
 		{name: "no anchors", files: map[string]string{HostZskFileName: zskFile}, settings: hostTestSettings(t, nil)},
 	}

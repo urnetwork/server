@@ -901,9 +901,9 @@ func mintEdgeIdToken(args *EdgeIdTokenArgs, now time.Time, settings *EdgeLoginSe
 	} else {
 		claims.UrClientId = args.ClientId
 	}
-	token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+	token := gojwt.NewWithClaims(SigningMethodPair, claims)
 	token.Header["kid"] = signingKey.Kid
-	return token.SignedString(signingKey.PrivateKey)
+	return token.SignedString(signingKey)
 }
 
 var ErrEdgeIdTokenInvalid = errors.New("edge id token invalid")
@@ -926,9 +926,9 @@ func VerifyEdgeIdToken(tokenStr string, origin string, nonce string, now time.Ti
 			if key == nil {
 				return nil, fmt.Errorf("no id- key %s", kid)
 			}
-			return &key.PrivateKey.PublicKey, nil
+			return key.PairPublicKey(), nil
 		},
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		gojwt.WithValidMethods([]string{SignerAlgPair}),
 		gojwt.WithIssuer(Issuer()),
 		gojwt.WithAudience(origin),
 		gojwt.WithExpirationRequired(),
