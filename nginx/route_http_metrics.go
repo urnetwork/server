@@ -6,7 +6,9 @@ package nginx
 // zone and the class of the name, the earliest expiry of the certificates it
 // serves, a counter of the
 // QUIC ClientHellos its QUIC TLS config reads, by interface, port kind, the
-// class of the name and whether h3 was offered, gauges of how its connect connections
+// class of the name and whether h3 was offered, its ECH keys, their age, the
+// expiry of their public names' certificates and its ECH handshakes by
+// result (ech.go), gauges of how its connect connections
 // concentrate on source addresses (concentration.go), by family and bound,
 // a counter of the requests over TLS by service, counted path and negotiated
 // version (route_http_tls_metrics.go), and an optional access log at V(1),
@@ -57,6 +59,16 @@ type frontMetrics struct {
 	certificateExpiry *prometheus.GaugeVec
 	// every ClientHello the QUIC TLS config reads (newTlsConfigs)
 	quicClientHellos *prometheus.CounterVec
+	// the ECH keys the front loaded, by whether each is advertised, the
+	// newest key's created time and the earliest NotAfter of the public
+	// names' certificates (ech.go), set when NewFront builds it. The time
+	// gauges have no value without keys or certificates
+	echKeys              *prometheus.GaugeVec
+	echNewestKeyTime     *prometheus.GaugeVec
+	echCertificateExpiry *prometheus.GaugeVec
+	// completed handshakes by transport and what they did with ECH
+	// (Front.ObserveEchHandshake)
+	echHandshakes *prometheus.CounterVec
 	// the source addresses holding connect connections, and the connections
 	// they hold, by family and bound (frontConcentration)
 	connectAddresses          *prometheus.GaugeVec
@@ -108,6 +120,30 @@ func newFrontMetrics(registerer prometheus.Registerer) *frontMetrics {
 			Name:      "quic_client_hellos_total",
 			Help:      "QUIC ClientHellos the lb_alt front read, by interface (the route table interface whose address the ClientHello arrived at; other for none), port kind (quic, whodis, other), the class of the server name (connect, api, lb, forwarded, redirect for a served name; alt for alt, alt-v4 or alt-v6 on any domain, unknown for another name and none for a missing or invalid one, which the front doesn't serve on QUIC, so their handshakes fail) and whether the client offered h3 (true, false). Neither the name nor an address is ever a label",
 		}, []string{"interface", "port", "name_class", "h3_offered"}),
+		echKeys: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "ech_keys",
+			Help:      "The ECH keys the lb_alt front loaded from the vault's ech/ech.yml, by retry: true for the keys it advertises (the retry configs of a rejection and the config list header of the api names), false for the keys it only accepts, as during a rotation's overlap. 0 for both without the file (connect/ECH.md)",
+		}, []string{"retry"}),
+		echNewestKeyTime: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "ech_newest_key_timestamp_seconds",
+			Help:      "The created time of the newest ECH key the lb_alt front loaded, as a Unix time; the age the rotation is judged by. Absent without keys (connect/ECH.md)",
+		}, nil),
+		echCertificateExpiry: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "ech_certificate_expiry_timestamp_seconds",
+			Help:      "The earliest NotAfter of the ECH public names' certificates the lb_alt front serves, as a Unix time: a client checks a rejection against them, so a lapsed one fails the ECH dials of every client holding a config. Absent without ech/ech.yml (connect/ECH.md)",
+		}, nil),
+		echHandshakes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "ech_handshakes_total",
+			Help:      "Completed handshakes on the public lb_alt sockets that used ECH, by transport (tcp, quic) and result: accepted, the front opened the client's config and served the name inside; rejected, the client offered a config the front could not open and completed the handshake under a public name to read the retry configs. Handshakes without ECH, a browser's GREASE included, are not counted (connect/ECH.md)",
+		}, []string{"transport", "result"}),
 		connectAddresses: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "urnetwork",
 			Subsystem: "front",
@@ -134,11 +170,33 @@ func newFrontMetrics(registerer prometheus.Registerer) *frontMetrics {
 		metrics.validatorClassRequests,
 		metrics.certificateExpiry,
 		metrics.quicClientHellos,
+		metrics.echKeys,
+		metrics.echNewestKeyTime,
+		metrics.echCertificateExpiry,
+		metrics.echHandshakes,
 		metrics.connectAddresses,
 		metrics.connectAddressConnections,
 		metrics.tlsRequests,
 	)
 	return metrics
+}
+
+// Sets the ECH gauges from the front's key set, nil for none.
+func (self *frontMetrics) setEch(keySet *EchKeySet) {
+	if keySet == nil {
+		self.echKeys.WithLabelValues("true").Set(0)
+		self.echKeys.WithLabelValues("false").Set(0)
+		return
+	}
+	keyCount, retryKeyCount := keySet.KeyCounts()
+	self.echKeys.WithLabelValues("true").Set(float64(retryKeyCount))
+	self.echKeys.WithLabelValues("false").Set(float64(keyCount - retryKeyCount))
+	if newestKeyTime := keySet.NewestKeyTime(); !newestKeyTime.IsZero() {
+		self.echNewestKeyTime.WithLabelValues().Set(float64(newestKeyTime.Unix()))
+	}
+	if certificateExpiry := keySet.EarliestCertificateExpiry(); !certificateExpiry.IsZero() {
+		self.echCertificateExpiry.WithLabelValues().Set(float64(certificateExpiry.Unix()))
+	}
 }
 
 // The process's front metrics, registered once, as the router's are.

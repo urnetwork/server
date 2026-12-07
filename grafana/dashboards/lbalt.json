@@ -1465,6 +1465,256 @@
           "legendFormat": "{{result}}"
         }
       ]
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "ECH handshakes / s by transport and result",
+      "description": "Completed handshakes that used ECH (connect/ECH.md), by transport and result: accepted, the front opened the client's config and served the name inside; rejected, the client's config was one the front could not open, so it completed the handshake under the public name to read the retry configs and dialed again. A rejection rate that does not fall after a rotation is clients holding a config no block accepts.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 136
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (transport, result) (rate(urnetwork_front_ech_handshakes_total{env=\"$env\",block=~\"$block\",host=~\"$host\"}[$__rate_interval]))",
+          "legendFormat": "{{transport}} {{result}}"
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "type": "timeseries",
+      "title": "share of api and connect TCP handshakes using ECH",
+      "description": "Accepted ECH handshakes over TCP divided by every completed TCP handshake for an api or connect name (an accepted ECH handshake counts there under the name inside). It is the share of clients no longer presenting the platform's names in the clear; it rises as clients learn the config list and stays low where ECH is blocked, where clients dial as before.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 136
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(urnetwork_front_ech_handshakes_total{env=\"$env\",block=~\"$block\",host=~\"$host\",transport=\"tcp\",result=\"accepted\"}[$__rate_interval])) / sum(rate(urnetwork_connect_front_tls_handshake_offers_total{env=\"$env\",block=~\"$block\",host=~\"$host\",name_class=~\"api|connect\"}[$__rate_interval]))",
+          "legendFormat": "ech share"
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "type": "timeseries",
+      "title": "ECH rejections / (accepted + rejected)",
+      "description": "The share of ECH handshakes the front rejected, by transport. Each rejection costs its client one more handshake with the retry configs. Brief rises follow a rotation's publish step; a lasting one means a block serves keys the others don't advertise, or the advertised key is missing somewhere.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 144
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (transport) (rate(urnetwork_front_ech_handshakes_total{env=\"$env\",block=~\"$block\",host=~\"$host\",result=\"rejected\"}[$__rate_interval])) / sum by (transport) (rate(urnetwork_front_ech_handshakes_total{env=\"$env\",block=~\"$block\",host=~\"$host\"}[$__rate_interval]))",
+          "legendFormat": "{{transport}}"
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "type": "timeseries",
+      "title": "ECH keys loaded, min and max across blocks",
+      "description": "The ECH keys the fronts loaded from the vault's ech/ech.yml, by retry: true, advertised; false, accepted only, as in a rotation's overlap. Min and max across the selected blocks differ while a deploy rolls a key change through, and should meet once it completes; 0 for both is a front without ECH.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 144
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min by (retry) (urnetwork_front_ech_keys{env=\"$env\",block=~\"$block\",host=~\"$host\"})",
+          "legendFormat": "min retry={{retry}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (retry) (urnetwork_front_ech_keys{env=\"$env\",block=~\"$block\",host=~\"$host\"})",
+          "legendFormat": "max retry={{retry}}"
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "type": "timeseries",
+      "title": "newest ECH key age, days",
+      "description": "Days since the newest ECH key the fronts loaded was created, the oldest of the selected blocks. Keys rotate monthly (connect/ECH.md); past 45 days the rotation is overdue.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 152
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(time() - min(urnetwork_front_ech_newest_key_timestamp_seconds{env=\"$env\",block=~\"$block\",host=~\"$host\"})) / 86400",
+          "legendFormat": "age"
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "type": "timeseries",
+      "title": "ECH public name certificate, days left",
+      "description": "Days until the earliest ECH public name certificate the fronts serve lapses. Clients check every rejection against it, so a lapsed one fails the ECH dials of every client holding a config until they judge ECH blocked. Renew it 30 days ahead, as the other certificates.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 152
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(min(urnetwork_front_ech_certificate_expiry_timestamp_seconds{env=\"$env\",block=~\"$block\",host=~\"$host\"}) - time()) / 86400",
+          "legendFormat": "days left"
+        }
+      ]
     }
   ]
 }

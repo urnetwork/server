@@ -40,6 +40,11 @@ type TlsSettings struct {
 	// that only decrypt. Empty, the default, keeps Go's automatic
 	// per-process keys (D6c). Secret: never logged or labeled.
 	SessionTicketSecrets [][]byte
+	// the front's ECH keys and their public names' certificates (ech.go,
+	// connect/ECH.md), from the vault's ech/ech.yml. Nil, the default and
+	// a vault without the file, serves no ECH: every handshake is what it
+	// was before. Secret: never logged or labeled.
+	Ech *EchKeySet
 	// given the first request each client connection makes of the api, how the
 	// connection arrived (server.KeyExchangeTransport...) and its address, for
 	// what is counted once a connection, such as its key exchange
