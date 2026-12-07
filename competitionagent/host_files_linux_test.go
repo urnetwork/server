@@ -190,7 +190,11 @@ func TestHostFilesFileSwapUsesCapturedInodeOnly(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside.json")
 	inside := filepath.Join(fixture.output, "inside.json")
 	for _, path := range []string{outside, inside} {
-		if err := os.WriteFile(path, []byte("synthetic preserved data"), 0444); err != nil {
+		if err := os.WriteFile(path, []byte("synthetic preserved data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Set the fixture mode explicitly so it is independent of umask.
+		if err := os.Chmod(path, 0444); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,7 +234,10 @@ func TestHostFilesRejectHardLinkedOutputBeforeMetadataWrite(t *testing.T) {
 	fixture := newHostFilesTest(t)
 	fixture.verify(t)
 	outside := filepath.Join(filepath.Dir(fixture.output), "outside.json")
-	if err := os.WriteFile(outside, []byte("synthetic unchanged"), 0444); err != nil {
+	if err := os.WriteFile(outside, []byte("synthetic unchanged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outside, 0444); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Link(outside, filepath.Join(fixture.output, "shared.json")); err != nil {

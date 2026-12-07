@@ -2,8 +2,10 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"reflect"
 	"strings"
 	"sync"
@@ -35,7 +37,12 @@ func getResidentForClientGetThenExpire(ctx context.Context, clientId server.Id, 
 // EX, for every ttl. The commands are built in a pipeline that never runs, so
 // this needs no Redis.
 func TestResidentRenewalSendsTheExpireSeconds(t *testing.T) {
-	client := redis.NewClient(&redis.Options{Addr: "192.0.2.1:6379"})
+	client := redis.NewClient(&redis.Options{
+		Addr: "192.0.2.1:6379",
+		Dialer: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("resident renewal pipeline test forbids dialing")
+		},
+	})
 	defer client.Close()
 	pipe := client.Pipeline()
 	ctx := context.Background()

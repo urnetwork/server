@@ -51,6 +51,8 @@ func TestManagementSshCanceledOwnerPhysicallyJoinsServiceBeforeRetirement(t *tes
 			defer read.Close()
 			defer write.Close()
 			command := exec.CommandContext(watchdog, os.Args[0], "-test.run=^TestManagementSshCleanupProcess$", "--", mode)
+			// Keep the race runtime's exit delay out of the fixture join window.
+			command.Env = append(command.Environ(), "GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
 			command.Stdin, command.Stdout, command.Stderr = files[0], files[1], files[2]
 			command.ExtraFiles = []*os.File{write}
 			if stop != nil {

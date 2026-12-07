@@ -1142,37 +1142,37 @@ func TestSuiteProxyHelperProvesContainerAbsenceAndRecoversName(t *testing.T) {
 	proxyId := strings.Repeat("d", 64)
 	script := `source "$1"
 source "$2"
-proxy_id="$3"
+expected_proxy_id="$3"
 suite_proxy_inspect_value() { return 1; }
 suite_proxy_docker() { return 1; }
 status=0
-suite_proxy_proxy_ownership_matches "$proxy_id" urnetwork-suite-proxy-pg postgres upstream || status=$?
+suite_proxy_proxy_ownership_matches "$expected_proxy_id" urnetwork-suite-proxy-pg postgres upstream || status=$?
 [[ "$status" == 1 ]]
 suite_proxy_docker() {
   [[ "$1" == container && "$2" == ls ]]
 }
 status=0
-suite_proxy_proxy_ownership_matches "$proxy_id" urnetwork-suite-proxy-pg postgres upstream || status=$?
+suite_proxy_proxy_ownership_matches "$expected_proxy_id" urnetwork-suite-proxy-pg postgres upstream || status=$?
 [[ "$status" == 2 ]]
 suite_proxy_proxy_ownership_matches() { return 0; }
 suite_proxy_docker() {
   if [[ "$1" == container && "$2" == ls ]]; then
-    printf '%s\n' "$proxy_id"
+    printf '%s\n' "$expected_proxy_id"
     return 0
   fi
   return 1
 }
 suite_proxy_recover_proxy_id "" "$4" urnetwork-suite-proxy-pg postgres upstream
-[[ "$SUITE_PROXY_RECOVERED_PROXY_ID" == "$proxy_id" ]]
+[[ "$SUITE_PROXY_RECOVERED_PROXY_ID" == "$expected_proxy_id" ]]
 suite_proxy_proxy_ownership_matches() { return 0; }
 suite_proxy_docker() {
   if [[ "$1" == rm ]]; then return 1; fi
   if [[ "$1" == container && "$2" == ls ]]; then return 0; fi
   return 1
 }
-suite_proxy_remove_owned_proxy "$proxy_id" urnetwork-suite-proxy-pg postgres upstream
+suite_proxy_remove_owned_proxy "$expected_proxy_id" urnetwork-suite-proxy-pg postgres upstream
 suite_proxy_docker() { return 1; }
-if suite_proxy_remove_owned_proxy "$proxy_id" urnetwork-suite-proxy-pg postgres upstream; then
+if suite_proxy_remove_owned_proxy "$expected_proxy_id" urnetwork-suite-proxy-pg postgres upstream; then
   exit 95
 fi`
 	cmd := exec.Command(
