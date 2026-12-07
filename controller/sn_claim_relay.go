@@ -20,7 +20,7 @@ package controller
 //     at most once per coldkey per 30 days. The 30 days start when the relay
 //     pays a tapped claim it would not have sent by itself, so a tap that sends
 //     nothing, or only moves an automatic claim ahead, uses nothing up;
-//   - claims spend at most 0.01 TAO a day. Past that they wait for the next UTC
+//   - claims spend at most 0.05 TAO a day. Past that they wait for the next UTC
 //     day, which costs nothing: v2 credit never expires.
 //
 // The receipts that prove each claim paid also name its transaction: the latest
@@ -125,8 +125,9 @@ const (
 )
 
 var (
-	// 0.01 TAO a day, in wei: 1 TAO is 10^18 wei on the chain's EVM.
-	snClaimRelayDailyCapWei = big.NewInt(10_000_000_000_000_000)
+	// 0.05 TAO a day, in wei: 1 TAO is 10^18 wei on the chain's EVM (owner, 2026-12-07:
+	// raised from 0.01, which held 81 claims a day back).
+	snClaimRelayDailyCapWei = big.NewInt(50_000_000_000_000_000)
 	// 10 gwei, twice the chain's usual 5. A claim's gas stays near a tenth of a
 	// claim at the automatic threshold.
 	snClaimRelayGasPriceCeilingWei = big.NewInt(10_000_000_000)
