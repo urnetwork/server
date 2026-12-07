@@ -2000,6 +2000,9 @@ func (self *ProxyDevice) deliverReturnPackets(packets [][]byte) {
 			observeWireGuardPacket("destination_to_client", "dropped", len(packet))
 			continue
 		}
+		// an exit's syn-ack announces its own packetizer's mss; the peer must
+		// send no segment larger than the tunnel carries (wg_mss_clamp.go)
+		clampTcpMss(packet, self.wireGuardMssCap())
 		if !self.deliverWireGuardReturn(receive, receiveNotify, packet) {
 			return
 		}
@@ -2074,6 +2077,9 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
 		return false
 	}
+	// the peer's syn announces its own interface's mss; the exit must return
+	// no segment larger than the tunnel carries (wg_mss_clamp.go)
+	clampTcpMss(ownedPacket, self.wireGuardMssCap())
 	recorder := self.flowTrace.Load()
 	var dnsEvent flowtrace.Event
 	if recorder != nil {
@@ -2124,12 +2130,14 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 	// caller's packets were consumed. The remainder is reported not-sent and
 	// the caller re-offers it.
 	ownedPackets := make([][]byte, 0, len(packets))
+	mssCap := self.wireGuardMssCap()
 	for _, packet := range packets {
 		ownedPacket := connect.MessagePoolCopy(packet[offset:])
 		if !self.natRewriteEgress(ownedPacket) {
 			connect.MessagePoolReturn(ownedPacket)
 			break
 		}
+		clampTcpMss(ownedPacket, mssCap)
 		ownedPackets = append(ownedPackets, ownedPacket)
 	}
 	if len(ownedPackets) == 0 {
