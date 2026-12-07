@@ -3061,7 +3061,11 @@ func TestDockerDaemonConfigurationIsFailClosed(t *testing.T) {
 	}
 	hostCheck := string(hostCheckBytes)
 	for _, required := range []string{
-		`readonly DOCKER_DAEMON_CONFIG=/etc/docker/daemon.json`,
+		`docker_daemon_config=/etc/docker/daemon.json`,
+		`docker_daemon_config="$(jq -er '.engine_config.path' "$private_boundary")" || exit 2`,
+		`secure_host_path "$docker_daemon_config" file || exit 2`,
+		`[ "$(sha256sum "$docker_daemon_config" | awk '{print $1}')" = "$(jq -er '.engine_config.sha256' "$private_boundary")" ] || exit 2`,
+		`readonly DOCKER_DAEMON_CONFIG="$docker_daemon_config"`,
 		`[ ! -L "$DOCKER_DAEMON_CONFIG" ]`,
 		`[ "$(stat -c %u "$DOCKER_DAEMON_CONFIG"`,
 		`& 0022)) -eq 0`,
