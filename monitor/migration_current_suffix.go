@@ -1150,6 +1150,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the Pro (Founder) table, then its cutoff, each versioned by its position
 	[]snMainnetMigrationContract{networkFounderMigrationContract},
 	[]snMainnetMigrationContract{networkFounderCutoffMigrationContract},
+	// the product-updates email of a network with no email login, with its
+	// consent evidence and double opt-in, versioned by its position
+	[]snMainnetMigrationContract{productUpdatesEmailMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
