@@ -76,7 +76,7 @@ func proCycleGrantTestPlan(t testing.TB) {
 // calendar grant ended five days ago, so the network holds no Pro now.
 func proCycleGrantTestNetwork(t testing.TB, ctx context.Context, now time.Time) server.Id {
 	networkId := server.NewId()
-	model.Testing_CreateNetwork(ctx, networkId, "pro-cycle-grant-"+networkId.String()[:8], server.NewId())
+	model.Testing_CreateNetwork(ctx, networkId, "pro-cycle-grant-"+networkId.String()[24:], server.NewId())
 	yearStart := now.Add(-330 * 24 * time.Hour)
 	if err := model.AddSubscriptionRenewal(ctx, &model.SubscriptionRenewal{
 		NetworkId:          networkId,
@@ -231,7 +231,7 @@ func TestProCycleGrantRefusesANetworkWithNothingDue(t *testing.T) {
 		ctx := context.Background()
 		proCycleGrantTestPlan(t)
 		networkId := server.NewId()
-		model.Testing_CreateNetwork(ctx, networkId, "pro-cycle-grant-free-"+networkId.String()[:8], server.NewId())
+		model.Testing_CreateNetwork(ctx, networkId, "pro-cycle-grant-free-"+networkId.String()[24:], server.NewId())
 		for _, args := range [][]string{
 			{"pro", "cycle-grant", "--network_id=" + networkId.String()},
 			{"pro", "cycle-grant", "--network_id=" + server.NewId().String()},
