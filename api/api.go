@@ -564,6 +564,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §6.16's summons of another admitted device of the caller's member, dark until MG1 and the wake switch
 		// (PROTO-M8-02)
 		router.NewRoute("POST", "/sidecar/wake", handlers.SidecarWake),
+		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
+		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
+		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),
 		// §18.8's unload beacon of an ephemeral page, by its close capability (TEAM-M1-10)
 		router.NewRoute("POST", "/sidecar/close", handlers.SidecarClose),
 		// §15.15's mail routes: mail on for a network, and its status; dark until MG7 and a dns root (MAIL-M7-22)
