@@ -546,7 +546,9 @@ var routeAccessByRoute = map[string]routeAccess{
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04): a sidecar's token, for the sidecar its client is bound
 	// to, or the network's own credential, which the mount resolves into the caller and the frame narrows by §9.10's
 	// rights, as /smtp/reports' handler narrows a client token (sidecar_handler_mount.go); on the strict_exp
-	// allowlist, so a sidecar reaches them, and off the forwarding one, so a forwarding client's token is refused
+	// allowlist, so a sidecar reaches them, and off the forwarding one, so a forwarding client's token is refused. On
+	// Community (D-CACL-9), where api holds no projection, the purchases, the charges and the spend view take the
+	// network credential, the owner's sign-in, counting to the owner, and a sidecar's token reads the balance alone
 	"GET /compute/balance":       routeAccessClient,
 	"POST /compute/checkout":     routeAccessClient,
 	"GET /compute/auto-renew":    routeAccessClient,
