@@ -1160,6 +1160,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the Embed monthly data grant, one row per network, versioned by its
 	// position
 	[]snMainnetMigrationContract{networkEmbedGrantMigrationContract},
+	// the mobile carrier filter's columns and index, each versioned by its
+	// position
+	providerCarrierMigrationContracts,
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

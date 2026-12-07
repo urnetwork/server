@@ -48,6 +48,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "escrow revision trigger bounded by its contracts", sql: netEscrowContractsBoundedRevisionSql, version: NetEscrowContractsBoundedRevisionMigrationVersion},
 		{name: "product updates email", sql: productUpdatesEmailSchemaSql, version: ProductUpdatesEmailSchemaMigrationVersion},
 		{name: "Embed monthly data grant", sql: networkEmbedGrantSchemaSql, version: NetworkEmbedGrantSchemaMigrationVersion},
+		{name: "carrier facts on provider egress locations", sql: providerCarrierEgressColumnsSql, version: func() int { return ProviderCarrierMigrationVersion().EgressColumns }},
 	} {
 		registered := 0
 		for _, migration := range migrations {
