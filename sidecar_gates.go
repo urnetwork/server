@@ -192,6 +192,39 @@ func (self *SidecarFormat2Gate) Drop() SidecarFormat2Mode {
 	return SidecarFormat2On
 }
 
+// §19.4's downgrade grace pass's mode (storage-grace-pass; D-OPS-23): observe logs each warning and deletion it
+// would make and still writes the grace's kind and end; warn sends the warnings and queues no deletion; on does both.
+// Anything but exactly warn or on, an absent key and an unreadable file among them, reads observe, so every failure
+// sends nothing and deletes nothing.
+type SidecarDowngradeGraceMode string
+
+const (
+	SidecarDowngradeGraceObserve SidecarDowngradeGraceMode = "observe"
+	SidecarDowngradeGraceWarn    SidecarDowngradeGraceMode = "warn"
+	SidecarDowngradeGraceOn      SidecarDowngradeGraceMode = "on"
+)
+
+func parseSidecarDowngradeGraceMode(mode string) SidecarDowngradeGraceMode {
+	switch SidecarDowngradeGraceMode(mode) {
+	case SidecarDowngradeGraceWarn:
+		return SidecarDowngradeGraceWarn
+	case SidecarDowngradeGraceOn:
+		return SidecarDowngradeGraceOn
+	default:
+		return SidecarDowngradeGraceObserve
+	}
+}
+
+// Whether the mode sends the warnings: warn and on.
+func (self SidecarDowngradeGraceMode) Sends() bool {
+	return self == SidecarDowngradeGraceWarn || self == SidecarDowngradeGraceOn
+}
+
+// Whether the mode queues the deletion: on alone.
+func (self SidecarDowngradeGraceMode) Deletes() bool {
+	return self == SidecarDowngradeGraceOn
+}
+
 // plan-EVSB-settle-gate's entry for one file cluster. A cluster's settle check
 // passes only while every host's MinIO build equals SettlePassedBuild, which
 // EVSB-M2-18 compares with admin info, so the zero value has passed nothing.
@@ -201,6 +234,14 @@ type SidecarFileCluster struct {
 	// what §22.8's M3 hdd run measured, in drive operations a second; zero,
 	// unmeasured, so evs refuses no upload on HDD grounds and drop jobs pause
 	HddCapacityOps int64
+}
+
+// §19.4's downgrade grace pass's mode, observe unless the file says warn or on.
+func (self *SidecarConfig) DowngradeGraceMode() SidecarDowngradeGraceMode {
+	if self == nil {
+		return SidecarDowngradeGraceObserve
+	}
+	return parseSidecarDowngradeGraceMode(string(self.downgradeGraceMode))
 }
 
 // The named service's gate. A service the file holds no gate for, or one this

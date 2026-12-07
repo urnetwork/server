@@ -120,6 +120,8 @@ tables:
     columns:
       grace_end_time: api-13
       grace_kind: api-13
+      grace_warned_lead_days: api-13
+      grace_warned_time: api-13
       network_id: api-13
       spent_time: api-13
       storage_over: api-13

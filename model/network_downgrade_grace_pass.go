@@ -1,0 +1,576 @@
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/urnetwork/glog"
+
+	"github.com/urnetwork/server"
+)
+
+// Taskworker's hourly downgrade grace pass (storage-grace-pass; DESIGN.md §19.4's downgrade grace, §20.7, §20.14,
+// D-OPS-23; owner decision 816's answers 7, 13 and 18; D-QUOTA-18 as QD-1680 adopted it). Over the networks that hold
+// an ended pro balance and none in window, read from the balances and never the tier cache, and the networks already
+// in a grace, it takes each in its own transaction:
+//
+//   - re-reads the tier (loadNetworkTierInConn) and the fall (NetworkDowngradeTime); a network that is no longer on
+//     Community, or that left no tier, has its grace cleared, both columns NULL and its warning rows gone
+//   - starts the grace of a Community network that keeps a hosted store, its end written once: NetworkDowngradeTime
+//     plus LapseGrace, the lapse's, the kind unknown (StartNetworkDowngradeGraceInTx)
+//   - reads the kind from the market (deps.ReadEndReason, outside any transaction) until KindReadMax past the fall,
+//     sets it once, chosen only for a reason in ChosenEndReasons, and moves a chosen downgrade's end to the fall plus
+//     ChosenGrace in that same transaction; with no reason by then the kind is set a lapse
+//   - once the kind is set, sends the warning leads from the longest down, one a run once due, to
+//     securityNoticeBillingRecipientsInTx through the outbox, keyed storage_grace:<network>:<NDT ms>:<lead>:<address>,
+//     the shortest lead sent and its time kept on the grace (grace_warned_lead_days, grace_warned_time), so a rerun
+//     and the outbox's 7-day retention send none again; the first lead sent more than
+//     WarningLateAfter past its due time moves the end to its send time plus its lead, in the same transaction, once
+//   - at the end, once every lead was sent and the last of them had its lead's time, and the mode is on, queues
+//     storage-grace-delete's job (deps.QueueDelete)
+//
+// observe mode logs each send and deletion it would make and still writes the kind and end, which the read-only list
+// needs; warn sends and deletes nothing; on does both (server.SidecarDowngradeGraceMode).
+
+// Errors.
+var (
+	// A deletion the pass would queue, while nothing can queue it.
+	ErrDowngradeGraceDeleteUnavailable = errors.New("downgrade grace: no deletion job to queue")
+)
+
+// The account message template of a grace's warning, which controller.StorageGraceWarningTemplate renders.
+const StorageGraceWarningTemplateName = "storage_grace_warning"
+
+// D-QUOTA-18's end reasons as the model sees them: controller.MarketEndReason's values.
+const (
+	DowngradeGraceEndReasonCustomerCancel = "customer_cancel"
+	DowngradeGraceEndReasonUnknown        = "unknown"
+)
+
+// The pass's tunables. Every limit is a field (QD-702).
+type DowngradeGraceSettings struct {
+	// How long past the fall the market is asked for the reason: a day. With none by then the kind is a lapse
+	// (question storage-plan-grace-detection).
+	KindReadMax time.Duration
+	// The end reasons that make a fall a chosen downgrade, every other a lapse (D-QUOTA-18, QD-1680:
+	// {customer_cancel}).
+	ChosenEndReasons []string
+	// The warnings' leads in days before the end, a lapse's and a chosen downgrade's (§20.7).
+	LapseLeadDays  []int
+	ChosenLeadDays []int
+	// How long past its due time a first warning counts as late, so the end moves to give it its whole lead. Past one
+	// pass interval, so an hourly run is never late.
+	WarningLateAfter time.Duration
+	// The most networks one run takes; a run that stops short names where the next starts.
+	PageSize int
+}
+
+func DefaultDowngradeGraceSettings() *DowngradeGraceSettings {
+	return &DowngradeGraceSettings{
+		KindReadMax:      24 * time.Hour,
+		ChosenEndReasons: []string{DowngradeGraceEndReasonCustomerCancel},
+		LapseLeadDays:    []int{30, 7, 1},
+		ChosenLeadDays:   []int{7, 1},
+		WarningLateAfter: 6 * time.Hour,
+		PageSize:         500,
+	}
+}
+
+// What the pass needs from outside model, so model imports no controller.
+type DowngradeGraceDeps struct {
+	// The market's reason the network's paid tier ended (controller.ReadNetworkFallEndReason): one of
+	// controller.MarketEndReason's values, unknown or an error while the market has not said.
+	ReadEndReason func(ctx context.Context, networkId server.Id) (string, error)
+	// The mode, read at each network (server.CurrentSidecarConfig().DowngradeGraceMode()).
+	Mode func() server.SidecarDowngradeGraceMode
+	// Queues storage-grace-delete's job for the network's hosted copies in tx. nil, or an error, queues nothing and
+	// the network stays overdue.
+	QueueDelete func(ctx context.Context, tx server.PgTx, networkId server.Id, grace *NetworkDowngradeGrace) error
+}
+
+// One run's counts.
+type DowngradeGracePassResult struct {
+	LookedCount  int
+	StartedCount int
+	KindCount    int
+	WarnedCount  int
+	MovedCount   int
+	QueuedCount  int
+	ClearedCount int
+	// where the next run starts when this one stopped short; nil at the end
+	LastNetworkId *server.Id
+}
+
+// The warning's fields, as the template renders them: the kind, the lead, the hosted count and the deletion day,
+// never a repo name.
+type StorageGraceWarning struct {
+	Kind            string    `json:"kind"`
+	LeadDays        int       `json:"lead_days"`
+	HostedByteCount int64     `json:"hosted_byte_count"`
+	DeletionTime    time.Time `json:"deletion_time"`
+	// the tier the network fell from: pro or team
+	FromTier string `json:"from_tier,omitempty"`
+}
+
+// The outbox key of one warning to one address.
+func StorageGraceWarningKey(networkId server.Id, downgradeTime time.Time, leadDays int, address string) string {
+	return fmt.Sprintf("storage_grace:%s:%d:%d:%s", networkId, downgradeTime.UnixMilli(), leadDays, address)
+}
+
+var (
+	downgradeGraceNetworksGauge = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: "urnetwork",
+			Name:      "downgrade_grace_networks",
+			Help:      "Networks the last downgrade grace pass found in a grace, by state",
+		},
+		[]string{"state"},
+	)
+	downgradeGraceWarningsCounter = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "urnetwork",
+			Name:      "downgrade_grace_warnings_total",
+			Help:      "Downgrade grace warnings, by kind, lead in days and result",
+		},
+		[]string{"kind", "lead", "result"},
+	)
+	downgradeGraceOverdueGauge = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: "urnetwork",
+			Name:      "downgrade_grace_overdue",
+			Help:      "Networks past their grace's end the last pass did not queue for deletion, by reason",
+		},
+		[]string{"reason"},
+	)
+)
+
+func init() {
+	prometheus.MustRegister(downgradeGraceNetworksGauge, downgradeGraceWarningsCounter, downgradeGraceOverdueGauge)
+}
+
+// The states and reasons the gauges name.
+const (
+	downgradeGraceStateUnknown = "unknown"
+	downgradeGraceStateLapse   = "lapse"
+	downgradeGraceStateChosen  = "chosen"
+	downgradeGraceStateQueued  = "queued"
+
+	downgradeGraceOverdueWarnings = "warnings"
+	downgradeGraceOverdueMode     = "mode"
+	downgradeGraceOverdueQueue    = "queue"
+
+	downgradeGraceWarningSent        = "sent"
+	downgradeGraceWarningObserved    = "observed"
+	downgradeGraceWarningNoRecipient = "no_recipient"
+)
+
+// One run of the pass at now, from after in network order. Gauges count the networks this run looked at.
+func RunDowngradeGracePass(
+	ctx context.Context,
+	now time.Time,
+	after *server.Id,
+	settings *DowngradeGraceSettings,
+	deps *DowngradeGraceDeps,
+) (result DowngradeGracePassResult, returnErr error) {
+	if !server.SidecarMg2Linked() {
+		return result, ErrNetworkQuotaStateUnavailable
+	}
+	if settings == nil {
+		settings = DefaultDowngradeGraceSettings()
+	}
+	if deps == nil {
+		deps = &DowngradeGraceDeps{}
+	}
+	now = now.UTC()
+	pageSize := max(settings.PageSize, 1)
+	networkIds := downgradeGraceCandidates(ctx, now, after, pageSize)
+	states := map[string]int{}
+	overdue := map[string]int{}
+	for _, networkId := range networkIds {
+		result.LookedCount += 1
+		step := runDowngradeGraceStep(ctx, now, networkId, settings, deps)
+		result.StartedCount += step.started
+		result.KindCount += step.kind
+		result.WarnedCount += step.warned
+		result.MovedCount += step.moved
+		result.QueuedCount += step.queued
+		result.ClearedCount += step.cleared
+		if step.state != "" {
+			states[step.state] += 1
+		}
+		if step.overdue != "" {
+			overdue[step.overdue] += 1
+		}
+	}
+	for _, state := range []string{downgradeGraceStateUnknown, downgradeGraceStateLapse, downgradeGraceStateChosen, downgradeGraceStateQueued} {
+		downgradeGraceNetworksGauge.WithLabelValues(state).Set(float64(states[state]))
+	}
+	for _, reason := range []string{downgradeGraceOverdueWarnings, downgradeGraceOverdueMode, downgradeGraceOverdueQueue} {
+		downgradeGraceOverdueGauge.WithLabelValues(reason).Set(float64(overdue[reason]))
+	}
+	if pageSize <= len(networkIds) {
+		last := networkIds[len(networkIds)-1]
+		result.LastNetworkId = &last
+	}
+	return result, nil
+}
+
+// The networks the pass looks at, from after: those that hold an ended pro balance and none in window at now (from
+// the balances, never the tier cache), and those already in a grace.
+func downgradeGraceCandidates(ctx context.Context, now time.Time, after *server.Id, pageSize int) (networkIds []server.Id) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT network_id FROM (
+					SELECT DISTINCT ended.network_id
+					FROM transfer_balance ended
+					WHERE
+						ended.pro = true AND
+						ended.end_time <= $1 AND
+						NOT EXISTS (
+							SELECT 1
+							FROM transfer_balance current
+							WHERE
+								current.network_id = ended.network_id AND
+								current.pro = true AND
+								current.start_time <= $1 AND
+								$1 < current.end_time
+						)
+					UNION
+					SELECT network_id
+					FROM network_quota_state
+					WHERE grace_end_time IS NOT NULL
+				) candidate
+				WHERE $2::uuid IS NULL OR $2 < network_id
+				ORDER BY network_id
+				LIMIT $3
+			`,
+			now,
+			after,
+			pageSize,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var networkId server.Id
+				server.Raise(result.Scan(&networkId))
+				networkIds = append(networkIds, networkId)
+			}
+		})
+	})
+	return
+}
+
+// One network's counts and its state for the gauges.
+type downgradeGraceStepResult struct {
+	started int
+	kind    int
+	warned  int
+	moved   int
+	queued  int
+	cleared int
+	state   string
+	overdue string
+}
+
+// The row's grace columns and hosted count, read in tx and locked.
+type downgradeGraceRow struct {
+	exists          bool
+	storedByteCount int64
+	kind            string
+	endTime         *time.Time
+	// the shortest lead sent so far and when, nil before the first
+	warnedLeadDays *int
+	warnedTime     *time.Time
+}
+
+func loadDowngradeGraceRowInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (row downgradeGraceRow) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT stored_byte_count, grace_kind, grace_end_time, grace_warned_lead_days, grace_warned_time
+			FROM network_quota_state
+			WHERE network_id = $1
+			FOR UPDATE
+		`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var kind *string
+			server.Raise(result.Scan(&row.storedByteCount, &kind, &row.endTime, &row.warnedLeadDays, &row.warnedTime))
+			row.exists = true
+			if kind != nil {
+				row.kind = *kind
+			}
+			if row.endTime != nil {
+				endTime := row.endTime.UTC()
+				row.endTime = &endTime
+			}
+			if row.warnedTime != nil {
+				warnedTime := row.warnedTime.UTC()
+				row.warnedTime = &warnedTime
+			}
+		}
+	})
+	return
+}
+
+// Ends the network's grace and forgets its warnings, in tx.
+func clearDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_quota_state
+			SET grace_warned_lead_days = NULL, grace_warned_time = NULL
+			WHERE network_id = $1 AND grace_warned_lead_days IS NOT NULL
+		`,
+		networkId,
+	))
+	return ClearNetworkDowngradeGraceInTx(ctx, tx, networkId)
+}
+
+// Records the shortest lead sent and its time, in tx.
+func setDowngradeGraceWarnedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, leadDays int, sendTime time.Time) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_quota_state
+			SET grace_warned_lead_days = $2, grace_warned_time = $3
+			WHERE network_id = $1
+		`,
+		networkId,
+		leadDays,
+		sendTime.UTC(),
+	))
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+}
+
+// The kind a market reason reads as: chosen only for a reason in ChosenEndReasons; ok false while the market has not
+// said.
+func DowngradeGraceKindOfEndReason(settings *DowngradeGraceSettings, reason string) (kind string, ok bool) {
+	if reason == "" || reason == DowngradeGraceEndReasonUnknown {
+		return "", false
+	}
+	if slices.Contains(settings.ChosenEndReasons, reason) {
+		return NetworkDowngradeGraceKindChosen, true
+	}
+	return NetworkDowngradeGraceKindLapse, true
+}
+
+func runDowngradeGraceStep(
+	ctx context.Context,
+	now time.Time,
+	networkId server.Id,
+	settings *DowngradeGraceSettings,
+	deps *DowngradeGraceDeps,
+) (step downgradeGraceStepResult) {
+	graceSettings := GetNetworkDowngradeGraceSettings()
+	mode := server.SidecarDowngradeGraceObserve
+	if deps.Mode != nil {
+		mode = deps.Mode()
+	}
+
+	// the tier and the fall from the source of truth
+	_, tierEntitlement := loadNetworkTierInConn(nil, ctx, networkId)
+	downgradeTime, fromTier, fell := NetworkDowngradeTime(ctx, networkId)
+	if tierEntitlement.tier != NetworkTierFree || !fell {
+		server.Tx(ctx, func(tx server.PgTx) {
+			if clearDowngradeGraceInTx(ctx, tx, networkId) {
+				step.cleared = 1
+				glog.Infof("[quota][grace]%s left its grace: tier %s\n", networkId, tierEntitlement.tier)
+			}
+		})
+		return
+	}
+
+	// the market's reason, asked outside any transaction, while the kind may still be read
+	var readReason string
+	readReasonOk := false
+	kindDeadline := downgradeTime.Add(settings.KindReadMax)
+	var peek downgradeGraceRow
+	server.Tx(ctx, func(tx server.PgTx) {
+		peek = loadDowngradeGraceRowInTx(ctx, tx, networkId)
+	})
+	if peek.kind == "" && now.Before(kindDeadline) && deps.ReadEndReason != nil && (peek.endTime != nil || 0 < peek.storedByteCount) {
+		reason, err := deps.ReadEndReason(ctx, networkId)
+		if err != nil {
+			glog.Infof("[quota][grace]%s end reason not read yet: %s\n", networkId, err)
+		} else {
+			readReason, readReasonOk = reason, true
+		}
+	}
+
+	server.Tx(ctx, func(tx server.PgTx) {
+		// read again in the step's transaction: the tier and the row
+		if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
+			if clearDowngradeGraceInTx(ctx, tx, networkId) {
+				step.cleared = 1
+			}
+			return
+		}
+		row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
+		if row.endTime == nil {
+			if row.storedByteCount <= 0 {
+				// keeps no hosted store: nothing to hold or delete
+				return
+			}
+			endTime := downgradeTime.Add(graceSettings.LapseGrace)
+			if StartNetworkDowngradeGraceInTx(ctx, tx, networkId, endTime) {
+				step.started = 1
+				glog.Infof("[quota][grace]%s grace started, ends %s\n", networkId, endTime.Format(time.RFC3339))
+			}
+			row.endTime = &endTime
+		}
+		endTime := *row.endTime
+
+		// the kind, set once
+		if row.kind == "" {
+			kind, known := "", false
+			if readReasonOk {
+				kind, known = DowngradeGraceKindOfEndReason(settings, readReason)
+			}
+			if !known && !now.Before(kindDeadline) {
+				kind, known = NetworkDowngradeGraceKindLapse, true
+			}
+			if known {
+				set, err := SetNetworkDowngradeGraceKindInTx(ctx, tx, networkId, kind)
+				server.Raise(err)
+				if set {
+					step.kind = 1
+					row.kind = kind
+					if kind == NetworkDowngradeGraceKindChosen {
+						chosenEnd := downgradeTime.Add(graceSettings.ChosenGrace)
+						if chosenEnd.Before(endTime) && MoveNetworkDowngradeGraceEndInTx(ctx, tx, networkId, endTime, chosenEnd) {
+							step.moved += 1
+							endTime = chosenEnd
+						}
+					}
+				}
+			}
+		}
+		if row.kind == "" {
+			step.state = downgradeGraceStateUnknown
+			return
+		}
+		step.state = row.kind
+
+		// the warnings
+		leads := slices.Clone(settings.LapseLeadDays)
+		if row.kind == NetworkDowngradeGraceKindChosen {
+			leads = slices.Clone(settings.ChosenLeadDays)
+		}
+		slices.Sort(leads)
+		slices.Reverse(leads)
+		// sent from the longest lead down: a lead is sent when it is at least the shortest sent
+		sentLead := func(lead int) bool {
+			return row.warnedLeadDays != nil && *row.warnedLeadDays <= lead
+		}
+		// the longest due lead not sent, one a run
+		dueLead := -1
+		for _, lead := range leads {
+			if sentLead(lead) {
+				continue
+			}
+			if !now.Before(endTime.Add(-time.Duration(lead) * 24 * time.Hour)) {
+				dueLead = lead
+			}
+			break
+		}
+		if 0 <= dueLead {
+			first := row.warnedLeadDays == nil
+			leadDuration := time.Duration(dueLead) * 24 * time.Hour
+			dueTime := endTime.Add(-leadDuration)
+			late := first && settings.WarningLateAfter < now.Sub(dueTime)
+			deletionTime := endTime
+			if late {
+				deletionTime = now.Add(leadDuration)
+			}
+			leadLabel := strconv.Itoa(dueLead)
+			if !mode.Sends() {
+				glog.Infof("[quota][grace]%s observe: would warn %d days ahead of %s\n", networkId, dueLead, deletionTime.Format(time.RFC3339))
+				downgradeGraceWarningsCounter.WithLabelValues(row.kind, leadLabel, downgradeGraceWarningObserved).Inc()
+			} else {
+				recipients := securityNoticeBillingRecipientsInTx(ctx, tx, networkId)
+				if len(recipients) == 0 {
+					glog.Infof("[quota][grace]%s has no address to warn %d days ahead\n", networkId, dueLead)
+					downgradeGraceWarningsCounter.WithLabelValues(row.kind, leadLabel, downgradeGraceWarningNoRecipient).Inc()
+				} else {
+					if late && MoveNetworkDowngradeGraceEndInTx(ctx, tx, networkId, endTime, deletionTime) {
+						step.moved += 1
+						glog.Infof("[quota][grace]%s first warning late: end moved to %s\n", networkId, deletionTime.Format(time.RFC3339))
+						endTime = deletionTime
+					}
+					warning := &StorageGraceWarning{
+						Kind:            row.kind,
+						LeadDays:        dueLead,
+						HostedByteCount: row.storedByteCount,
+						DeletionTime:    endTime,
+						FromTier:        string(fromTier),
+					}
+					warningJson, err := json.Marshal(warning)
+					server.Raise(err)
+					argsList := []*AccountMessageArgs{}
+					for _, address := range recipients {
+						argsList = append(argsList, &AccountMessageArgs{
+							Key:          StorageGraceWarningKey(networkId, downgradeTime, dueLead, address),
+							NetworkId:    &networkId,
+							UserAuth:     address,
+							TemplateName: StorageGraceWarningTemplateName,
+							TemplateJson: string(warningJson),
+						})
+					}
+					AddAccountMessagesInTx(ctx, tx, argsList)
+					setDowngradeGraceWarnedInTx(ctx, tx, networkId, dueLead, now)
+					row.warnedLeadDays, row.warnedTime = &dueLead, &now
+					step.warned = 1
+					downgradeGraceWarningsCounter.WithLabelValues(row.kind, leadLabel, downgradeGraceWarningSent).Inc()
+				}
+			}
+		}
+
+		// the end
+		if now.Before(endTime) {
+			return
+		}
+		// every lead sent, and the shortest had its lead's time
+		allSent := len(leads) == 0
+		if 0 < len(leads) {
+			shortest := leads[len(leads)-1]
+			allSent = sentLead(shortest) && row.warnedTime != nil && !now.Before(row.warnedTime.Add(time.Duration(shortest)*24*time.Hour))
+		}
+		switch {
+		case !mode.Deletes():
+			glog.Infof("[quota][grace]%s %s: would queue its deletion\n", networkId, mode)
+			step.overdue = downgradeGraceOverdueMode
+		case !allSent:
+			step.overdue = downgradeGraceOverdueWarnings
+		case deps.QueueDelete == nil:
+			step.overdue = downgradeGraceOverdueQueue
+		default:
+			grace := &NetworkDowngradeGrace{
+				NetworkId:       networkId,
+				Kind:            row.kind,
+				EndTime:         endTime,
+				DowngradeTime:   downgradeTime,
+				FromTier:        fromTier,
+				StoredByteCount: row.storedByteCount,
+			}
+			if err := deps.QueueDelete(ctx, tx, networkId, grace); err != nil {
+				glog.Errorf("[quota][grace]%s deletion not queued: %s\n", networkId, err)
+				step.overdue = downgradeGraceOverdueQueue
+				return
+			}
+			step.queued = 1
+			step.state = downgradeGraceStateQueued
+		}
+	})
+	return
+}
