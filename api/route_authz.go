@@ -171,6 +171,10 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/proxies":                          routeAccessNetwork,  // lists the network's proxy clients
 	"POST /network/proxy/rotate-exit":               routeAccessNetwork,  // moves a network's unique-exit proxy to a new exit
 	"POST /network/proxy/wg-config":                 routeAccessNetwork,  // makes a proxy a new WireGuard config and shows it once
+	"GET /network/client-exit":                      routeAccessClient,   // the caller's own device's unique exit; the model refuses a credential without a client
+	"POST /network/client-exit":                     routeAccessClient,   // sets the caller's own device's unique exit (UR Pro)
+	"POST /network/client-exit/rotate":              routeAccessClient,   // rotates the caller's own device's unique exit (UR Pro)
+	"POST /network/client-exit/release":             routeAccessClient,   // ends the caller's own device's unique exit
 	"GET /network/peers":                            routeAccessClient,
 	"GET /network/provider-locations":               routeAccessPublic,
 	"POST /network/find-provider-locations":         routeAccessPublic,
