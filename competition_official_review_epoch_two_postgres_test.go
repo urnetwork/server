@@ -49,7 +49,8 @@ func TestCompetitionEpochTwoOfficialReviewPostgresPrereviewAndGates(t *testing.T
 		oldControl := "CREATE FUNCTION synthetic_official_old_deferral_findings(request jsonb) RETURNS boolean LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $old_deferral$" + oldBody + "$old_deferral$;"
 		Db(tb.Context(), func(conn PgConn) {
 			RaisePgResult(conn.Exec(tb.Context(), prepare+before+competitionOfficialReviewEpochTwoMigration()+oldControl+competitionOfficialEpochTwoAfterSql+
-				competitionOfficialEpochTwoAstra62BeforeSql+competitionOfficialReviewEpochTwoAstra62Migration()+competitionOfficialEpochTwoAstra62AfterSql, pgx.QueryExecModeSimpleProtocol))
+				competitionOfficialEpochTwoAstra62BeforeSql+competitionOfficialReviewEpochTwoAstra62Migration()+competitionOfficialEpochTwoAstra62AfterSql+
+				competitionEpochThreeFinaleReviewMigration()+competitionEpochThreeFinaleReviewAssertionsSql, pgx.QueryExecModeSimpleProtocol))
 		}, OptReadWrite(), OptNoRetry())
 	})
 }

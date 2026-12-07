@@ -23,7 +23,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/connect"
-	"github.com/urnetwork/proxy"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 )
@@ -204,6 +203,15 @@ type ProxyDeviceConfig struct {
 	// (proxy_unique_exit_model.go): its device follows the proxy's exit
 	// assignment and confirms it through its own tunnel.
 	UniqueExit bool `json:"unique_exit,omitempty"`
+	// UniqueExitStrict marks a unique-exit proxy in strict mode: its device
+	// starts with its gate closed and carries traffic only while its last
+	// confirm matched the pinned address (proxy/proxy_unique_exit.go).
+	UniqueExitStrict bool `json:"unique_exit_strict,omitempty"`
+	// ExitClass is the class every exit of the proxy must have
+	// (proxy_exit_class_model.go): its device's local authority sets it on
+	// every discovery the device makes, so no window of the proxy can draw an
+	// exit outside it. Empty for any.
+	ExitClass string `json:"exit_class,omitempty"`
 }
 
 type ProxyDeviceState struct {
@@ -629,8 +637,29 @@ type ProxyClient struct {
 	ApiPort        int       `json:"api_port"`
 
 	WgConfig *WgConfig `json:"wg_config"`
+
+	// the rows of proxy_client_wg_peer, for a proxy host and the proxies list;
+	// never part of any json (network_client_proxy_wg_peer_model.go)
+	wgPeers []*ProxyWgPeer
+	// when the read that loaded them began; zero when none did
+	wgPeersReadTime time.Time
 }
 
+// Printed, a proxy client names the proxy and nothing that opens it: neither its
+// auth token nor a WireGuard key or secret. See fmt.Stringer.
+func (self ProxyClient) String() string {
+	return fmt.Sprintf("proxy client %s", self.ProxyId)
+}
+
+// See fmt.GoStringer.
+func (self ProxyClient) GoString() string {
+	return self.String()
+}
+
+// A WireGuard config. The answer that makes it has every field; a config
+// without a secret also keeps them in the proxy's json, which the proxies list
+// shows. Of a config with a secret the list shows the public fields only.
+// Printed, it names its peer and no key that opens it.
 type WgConfig struct {
 	WgProxyPort      int        `json:"wg_proxy_port"`
 	ClientPrivateKey string     `json:"client_private_key"`
@@ -638,6 +667,22 @@ type WgConfig struct {
 	ProxyPublicKey   string     `json:"proxy_public_key"`
 	ClientIpv4       netip.Addr `json:"client_ipv4"`
 	Config           string     `json:"config"`
+	// the shared secret, in the answer that makes the config and nowhere else
+	PresharedKey WgSecret `json:"preshared_key,omitempty"`
+	// the config has a shared secret
+	HasPresharedKey bool `json:"has_preshared_key,omitempty"`
+	// when the config before this one stops working, in the list
+	PreviousExpireTime *time.Time `json:"previous_expire_time,omitempty"`
+}
+
+// See fmt.Stringer.
+func (self WgConfig) String() string {
+	return fmt.Sprintf("wg config of %s at %s", self.ClientPublicKey, self.ClientIpv4)
+}
+
+// See fmt.GoStringer.
+func (self WgConfig) GoString() string {
+	return self.String()
 }
 
 type CreateProxyClientOptions struct {
@@ -649,6 +694,12 @@ type CreateProxyClientOptions struct {
 	// enforce_features rollout switch.
 	EnableSocks bool
 	EnableWg    bool
+	// WgPresharedKey, with EnableWg, gives the WireGuard config a shared
+	// secret. WgPresharedKeyHosts are then the hosts the proxy may be placed
+	// on: the blocks that set secrets (proxyWgSecretCreateHosts). With none the
+	// create fails.
+	WgPresharedKey      bool
+	WgPresharedKeyHosts map[string]map[string]map[string]int
 }
 
 // The server's proxy config has no hosts (proxy.yml has no hosts block), so
@@ -669,12 +720,14 @@ func CreateProxyClient(
 	returnErr error,
 ) {
 	serverProxyConfig := LoadServerProxyConfig()
+	proxyAliasHosts := LoadProxyAliasHosts()
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		proxyClient, returnErr = createProxyClientInTx(
 			ctx,
 			tx,
 			serverProxyConfig,
+			proxyAliasHosts,
 			proxyId,
 			clientId,
 			instanceId,
@@ -699,11 +752,13 @@ func CreateProxyClient(
 // that the proxy hosts poll. A block with no free ipv4 panics with
 // server.PgRetry, so the transaction retries with a new host, block and start.
 // An error returns before anything is written. The caller publishes the proxy
-// client after the commit (see publishProxyClient).
+// client after the commit (see publishProxyClient). proxyAliasHosts are the
+// alias hosts of the vault's proxy_sizing.yml (LoadProxyAliasHosts).
 func createProxyClientInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	serverProxyConfig ServerProxyConfig,
+	proxyAliasHosts ProxyAliasHosts,
 	proxyId server.Id,
 	clientId server.Id,
 	instanceId server.Id,
@@ -714,14 +769,19 @@ func createProxyClientInTx(
 ) {
 	signedProxyId := SignProxyId(proxyId)
 
-	hosts := slices.Collect(maps.Keys(serverProxyConfig.Hosts))
+	hostBlockServicePorts := serverProxyConfig.Hosts
+	if opts.EnableWg && opts.WgPresharedKey {
+		// never a host that cannot set the secret
+		hostBlockServicePorts = opts.WgPresharedKeyHosts
+	}
+	hosts := slices.Collect(maps.Keys(hostBlockServicePorts))
 	if len(hosts) == 0 {
 		returnErr = errNoProxyHosts
 		return
 	}
 	proxyHost := hosts[mathrand.IntN(len(hosts))]
 
-	blockServicePorts := serverProxyConfig.Hosts[proxyHost]
+	blockServicePorts := hostBlockServicePorts[proxyHost]
 
 	blocks := slices.Collect(maps.Keys(blockServicePorts))
 	block := blocks[mathrand.IntN(len(blocks))]
@@ -790,78 +850,28 @@ func createProxyClientInTx(
 		ApiPort:        apiPort,
 	}
 
+	// set exactly for a config with a secret
+	sealedPresharedKey := ""
 	if opts.EnableWg {
-
-		var clientIpv4 int64
-
-		result, err := tx.Query(
-			ctx,
-			`
-			SELECT
-				proxy_client_ipv4.client_ipv4
-			FROM proxy_client_ipv4
-			LEFT JOIN proxy_client ON
-				proxy_client.proxy_host = $1 AND
-				proxy_client.block = $2 AND
-				proxy_client.client_ipv4 = proxy_client_ipv4.client_ipv4
-			WHERE
-				$3 <= proxy_client_ipv4.sequence_id AND
-				proxy_client.client_ipv4 IS NULL
-			ORDER BY proxy_client_ipv4.sequence_id
-			LIMIT 1
-			`,
+		clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, proxyAliasHosts, proxyHost, block)
+		wgConfig, err := newProxyWgConfig(
 			proxyHost,
-			block,
-			mathrand.IntN((31*ProxyClientIpv4Count)/32),
+			wgPort,
+			serverProxyConfig.Wg.PublicKey,
+			clientIpv4,
+			opts.WgPresharedKey,
 		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&clientIpv4))
-			} else {
-				panic(&server.PgRetry{})
-			}
-		})
-
-		clientPrivateKey, clientPublicKey, err := proxy.WgGenKeyPairStrings()
 		if err != nil {
 			returnErr = err
 			return
 		}
-
-		proxyPublicKey := serverProxyConfig.Wg.PublicKey
-
-		clientAddr := IntToIpv4(clientIpv4)
-
-		// PersistentKeepalive keeps the client sending even when idle, so it
-		// detects a dead session (e.g. proxy instance restart) and
-		// re-handshakes on its own within the rekey/reject window (~2-3min).
-		// It also keeps the client's NAT mapping open. Without it an idle
-		// client never notices a server restart and the tunnel appears
-		// permanently dead until new client traffic.
-		config := fmt.Sprintf(
-			`[Interface]
-PrivateKey = %s
-Address = %s/32
-DNS = 1.1.1.1
-
-[Peer]
-PublicKey = %s
-Endpoint = %s
-AllowedIPs = 0.0.0.0/0
-PersistentKeepalive = 25`,
-			clientPrivateKey,
-			clientAddr,
-			proxyPublicKey,
-			fmt.Sprintf("%s:%d", proxyHost, wgPort),
-		)
-
-		proxyClient.WgConfig = &WgConfig{
-			WgProxyPort:      wgPort,
-			ClientPrivateKey: clientPrivateKey,
-			ClientPublicKey:  clientPublicKey,
-			ProxyPublicKey:   proxyPublicKey,
-			ClientIpv4:       clientAddr,
-			Config:           config,
+		proxyClient.WgConfig = wgConfig
+		if opts.WgPresharedKey {
+			sealedPresharedKey, err = sealProxyWgSecret(proxyId, wgConfig.ClientPublicKey, wgConfig.PresharedKey)
+			if err != nil {
+				returnErr = err
+				return
+			}
 		}
 	}
 
@@ -873,7 +883,7 @@ PersistentKeepalive = 25`,
 		clientPublicKey = &proxyClient.WgConfig.ClientPublicKey
 	}
 
-	proxyClientJson, err := json.Marshal(proxyClient)
+	proxyClientJson, err := proxyClientStoredJson(proxyClient)
 	if err != nil {
 		returnErr = err
 		return
@@ -904,28 +914,42 @@ PersistentKeepalive = 25`,
 		proxyClientJson,
 	))
 
-	result, err := tx.Query(
-		ctx,
-		`
-		INSERT INTO proxy_client_change (
-			proxy_host,
-			block,
-			proxy_id
+	if sealedPresharedKey != "" {
+		insertProxyWgPeerInTx(
+			ctx,
+			tx,
+			proxyId,
+			proxyClient.ProxyHost,
+			proxyClient.Block,
+			proxyClient.WgConfig,
+			sealedPresharedKey,
+			proxyClient.CreateTime,
 		)
-		VALUES ($1, $2, $3)
-		RETURNING change_id
-		`,
-		proxyClient.ProxyHost,
-		proxyClient.Block,
-		proxyId,
-	)
-	server.WithPgResult(result, err, func() {
-		if result.Next() {
-			server.Raise(result.Scan(&proxyClient.ChangeId))
-		}
-	})
+	}
+
+	proxyClient.ChangeId = insertProxyClientChangeInTx(ctx, tx, proxyClient.ProxyHost, proxyClient.Block, proxyId)
+	proxyClient.setCreatedWgPeers()
 
 	return
+}
+
+// The json a proxy client is stored as. A config with a shared secret is not in
+// it: neither its secret nor its private key is kept, and a proxy host of an
+// older release, which reads only the json, sees no peer to add.
+func proxyClientStoredJson(proxyClient *ProxyClient) ([]byte, error) {
+	stored := *proxyClient
+	if stored.WgConfig != nil && stored.WgConfig.HasPresharedKey {
+		stored.WgConfig = nil
+	}
+	return json.Marshal(&stored)
+}
+
+func parseProxyClientJson(proxyClientJson string) (*ProxyClient, error) {
+	var proxyClient ProxyClient
+	if err := json.Unmarshal([]byte(proxyClientJson), &proxyClient); err != nil {
+		return nil, err
+	}
+	return &proxyClient, nil
 }
 
 // Wakes the proxy hosts of the proxy client's block. The hosts also poll the
@@ -967,6 +991,7 @@ func GetProxyClientsSince(
 	proxyClients = map[server.Id]*ProxyClient{}
 	maxChangeId = changeId
 	server.Db(ctx, func(conn server.PgConn) {
+		readTime := server.NowUtc()
 		result, err := conn.Query(
 			ctx,
 			`
@@ -992,12 +1017,12 @@ func GetProxyClientsSince(
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
-				var changeId int64
+				var rowChangeId int64
 				var proxyId server.Id
 				var proxyClientJson *string
 				var active bool
-				server.Raise(result.Scan(&changeId, &proxyId, &proxyClientJson, &active))
-				maxChangeId = max(maxChangeId, changeId)
+				server.Raise(result.Scan(&rowChangeId, &proxyId, &proxyClientJson, &active))
+				maxChangeId = max(maxChangeId, rowChangeId)
 				if proxyClientJson == nil || !active {
 					// removed, or its client is deactivated: never deliverable
 					continue
@@ -1012,6 +1037,68 @@ func GetProxyClientsSince(
 				}
 			}
 		})
+		// read after the clients, so a new config committed in between is the
+		// one that counts
+		if changeId <= 0 {
+			setProxyClientWgPeers(proxyClients, loadBlockProxyWgPeersInConn(ctx, conn, proxyHost, block), readTime)
+		} else {
+			setProxyClientWgPeers(proxyClients, loadProxyWgPeersInConn(ctx, conn, true, slices.Collect(maps.Keys(proxyClients))), readTime)
+		}
+	})
+	return
+}
+
+// GetActiveProxyWgClients reads the WireGuard proxy clients of a (host,
+// block): the rows with a client ipv4 whose client is active. A host serving
+// an alias (ProxyAliasHosts) reads the alias's clients with it. An alias takes
+// no new clients, so its whole set is read instead of its change rows, which
+// also hold every client without WireGuard. The read uses the
+// (proxy_host, block, client_ipv4) unique index.
+func GetActiveProxyWgClients(
+	ctx context.Context,
+	proxyHost string,
+	block string,
+) (
+	proxyClients map[server.Id]*ProxyClient,
+	returnErr error,
+) {
+	proxyClients = map[server.Id]*ProxyClient{}
+	server.Db(ctx, func(conn server.PgConn) {
+		readTime := server.NowUtc()
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT
+				proxy_client.proxy_id,
+				proxy_client.proxy_client_json
+			FROM proxy_client
+			INNER JOIN network_client ON
+				network_client.client_id = proxy_client.client_id AND
+				network_client.active
+			WHERE
+				proxy_client.proxy_host = $1 AND
+				proxy_client.block = $2 AND
+				proxy_client.client_ipv4 IS NOT NULL
+			`,
+			proxyHost,
+			block,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var proxyId server.Id
+				var proxyClientJson string
+				server.Raise(result.Scan(&proxyId, &proxyClientJson))
+
+				var proxyClient ProxyClient
+				err := json.Unmarshal([]byte(proxyClientJson), &proxyClient)
+				if err == nil {
+					proxyClients[proxyId] = &proxyClient
+				} else {
+					returnErr = errors.Join(returnErr, err)
+				}
+			}
+		})
+		setProxyClientWgPeers(proxyClients, loadBlockProxyWgPeersInConn(ctx, conn, proxyHost, block), readTime)
 	})
 	return
 }
@@ -1050,6 +1137,7 @@ func GetProxyIdsSince(ctx context.Context, proxyHost string, block string, chang
 
 func GetProxyClient(ctx context.Context, proxyId server.Id) (proxyClient *ProxyClient, returnErr error) {
 	server.Db(ctx, func(conn server.PgConn) {
+		readTime := server.NowUtc()
 		result, err := conn.Query(
 			ctx,
 			`
@@ -1072,6 +1160,13 @@ func GetProxyClient(ctx context.Context, proxyId server.Id) (proxyClient *ProxyC
 				}
 			}
 		})
+		if proxyClient != nil {
+			setProxyClientWgPeers(
+				map[server.Id]*ProxyClient{proxyId: proxyClient},
+				loadProxyWgPeersInConn(ctx, conn, true, []server.Id{proxyId}),
+				readTime,
+			)
+		}
 	})
 	return
 }

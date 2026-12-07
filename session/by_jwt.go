@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus"
@@ -366,6 +368,20 @@ func authCredentialKind(byJwt *ByJwt) AuthCredentialKind {
 	return AuthCredentialNetwork
 }
 
+// AuthKeyState is what the key that verified a token is to this process.
+type AuthKeyState string
+
+const (
+	// the key this process signs with now
+	AuthKeySigning AuthKeyState = "signing"
+	// another key jwt.yml lists
+	AuthKeyListed AuthKeyState = "listed"
+	// a key jwt.yml no longer lists, which verifies until this process restarts
+	AuthKeyRetired AuthKeyState = "retired"
+	// the token names no held key, and one of them verified it
+	AuthKeyUnnamed AuthKeyState = "unnamed"
+)
+
 var authRejectionCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
@@ -386,8 +402,24 @@ var authLegacyAcceptCounter = prometheus.NewCounterVec(
 	[]string{"cause", "kind"},
 )
 
+// Counts each token verified in full, by the key that verified it. A token
+// answered from the verified claims cache is not counted again: a process
+// counts a token it sees often about once per cache age. A key other than the
+// signing one can be taken out of jwt.yml once its counts fall to what may be
+// signed out. The count is of signatures, before the claims and state checks, so
+// tokens of removed clients are in it.
+var authKeyVerificationCounter = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Namespace: "urnetwork",
+		Subsystem: "auth",
+		Name:      "jwt_key_verifications_total",
+		Help:      "Tokens whose signature was verified in full, by signing algorithm, by what the verifying key is to the process (signing, listed, retired or unnamed) and by credential kind",
+	},
+	[]string{"algorithm", "key", "kind"},
+)
+
 func init() {
-	prometheus.MustRegister(authRejectionCounter, authLegacyAcceptCounter)
+	prometheus.MustRegister(authRejectionCounter, authLegacyAcceptCounter, authKeyVerificationCounter)
 }
 
 // A definitive credential refusal with its caller-facing message, distinct from
@@ -445,22 +477,27 @@ func parseByJwtSigned(keyring *byJwtKeyring, jwtSigned string) (*ByJwt, error) {
 	if byJwt := keyring.verifiedCache.lookup(jwtSigned, keys.removalGeneration); byJwt != nil {
 		return byJwt.clone(), nil
 	}
-	byJwt, verifiedKeys, err := verifyByJwtSigned(keyring, keys, jwtSigned)
+	byJwt, verifiedKeys, token, err := verifyByJwtSigned(keyring, keys, jwtSigned)
 	if err != nil {
 		return nil, err
 	}
+	authKeyVerificationCounter.WithLabelValues(
+		token.Method.Alg(),
+		string(keyring.keyState(verifiedKeys, token)),
+		string(authCredentialKind(byJwt)),
+	).Inc()
 	keyring.verifiedCache.store(jwtSigned, byJwt, verifiedKeys.removalGeneration)
 	return byJwt, nil
 }
 
 // The verification of parseByJwtSigned against keys, rereading once as it
-// describes, with the key set that verified the token.
-func verifyByJwtSigned(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string) (*ByJwt, *byJwtKeys, error) {
+// describes, with the key set that verified the token and the parsed token.
+func verifyByJwtSigned(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string) (*ByJwt, *byJwtKeys, *gojwt.Token, error) {
 	parserOptions := []gojwt.ParserOption{
 		gojwt.WithValidMethods([]string{"ES256", "ES384", "ES512", "RS512"}),
 		gojwt.WithoutClaimsValidation(),
 	}
-	parse := func(keys *byJwtKeys) (byJwt *ByJwt, kidMissed bool, err error) {
+	parse := func(keys *byJwtKeys) (byJwt *ByJwt, token *gojwt.Token, kidMissed bool, err error) {
 		keyFunc := func(token *gojwt.Token) (any, error) {
 			if kid, ok := token.Header["kid"].(string); ok {
 				if matchedPublicKey, ok := keys.kidPublicKeys[kid]; ok {
@@ -471,19 +508,19 @@ func verifyByJwtSigned(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string)
 			return gojwt.VerificationKeySet{Keys: keys.verificationKeys}, nil
 		}
 		byJwt = &ByJwt{}
-		_, err = gojwt.ParseWithClaims(jwtSigned, byJwt, keyFunc, parserOptions...)
+		token, err = gojwt.ParseWithClaims(jwtSigned, byJwt, keyFunc, parserOptions...)
 		return
 	}
 
-	byJwt, kidMissed, err := parse(keys)
+	byJwt, token, kidMissed, err := parse(keys)
 	if err != nil && kidMissed && errors.Is(err, gojwt.ErrTokenSignatureInvalid) && keyring.reread(keys) {
 		keys = keyring.heldKeys()
-		byJwt, _, err = parse(keys)
+		byJwt, token, _, err = parse(keys)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return byJwt, keys, nil
+	return byJwt, keys, token, nil
 }
 
 // ParseByJwtForAudience verifies the signature and the registered lifetime
@@ -845,15 +882,81 @@ func ByJwtLagGuestUnverified(jwtStr string) bool {
 
 // ByJwtLagGuestUnverified, reading keyring's verified claims of the token when
 // it holds them (by_jwt_verified_cache.go): the claims the token decodes to.
+//
+// Most tokens are not a guest's, and their claims do not spell the claim's
+// name. Such a token answers false without decoding its claims, the answer the
+// decode gives: the claim is false, or the token is one the decode refuses
+// (CPUOPT10.md, api item 8).
 func byJwtLagGuestUnverified(keyring *byJwtKeyring, jwtStr string) bool {
 	if byJwt := keyring.verifiedClaims(jwtStr); byJwt != nil {
 		return byJwt.LagGuest
+	}
+	if !byJwtTokenMayClaimLagGuest(jwtStr) {
+		return false
 	}
 	byJwt := &ByJwt{}
 	if _, _, err := gojwt.NewParser().ParseUnverified(jwtStr, byJwt); err != nil {
 		return false
 	}
 	return byJwt.LagGuest
+}
+
+// Reads a token's segments the way ParseUnverified does. A parser holds only
+// its options, so one serves every call.
+var byJwtUnverifiedParser = gojwt.NewParser()
+
+// Whether decoding the token's claims can set the lag guest claim. False when
+// ParseUnverified would refuse the token at its segments (not exactly three, or
+// claims that are not base64), or when the decoded claims hold no spelling of
+// the claim's name that the json package could match to the field.
+func byJwtTokenMayClaimLagGuest(jwtStr string) bool {
+	_, remain, ok := strings.Cut(jwtStr, ".")
+	if !ok {
+		return false
+	}
+	claimSegment, remain, ok := strings.Cut(remain, ".")
+	if !ok || strings.Contains(remain, ".") {
+		return false
+	}
+	claimBytes, err := byJwtUnverifiedParser.DecodeSegment(claimSegment)
+	if err != nil {
+		return false
+	}
+	return byJwtClaimsMayNameLagGuest(claimBytes)
+}
+
+// Whether claims, a token's decoded claims, can name the lag guest claim
+// ("lag_guest"). The json package matches a name ignoring case, also through
+// letters outside ASCII that fold to ASCII ones (the Kelvin sign is a k), and
+// one of its modes also ignores '-' and '_'. A name can also be spelled with
+// escapes. So any backslash or byte outside ASCII counts as a possible name,
+// as does the letters "lagguest" in any case with any '-' and '_' among them.
+func byJwtClaimsMayNameLagGuest(claims []byte) bool {
+	const letters = "lagguest"
+	for i, b := range claims {
+		if b == '\\' || utf8.RuneSelf <= b {
+			return true
+		}
+		if b|0x20 != letters[0] {
+			continue
+		}
+		// every letter of the name is lower case, so b|0x20 matches its two cases
+		k := 0
+		for j := i; j < len(claims) && k < len(letters); j += 1 {
+			c := claims[j]
+			if c == '-' || c == '_' {
+				continue
+			}
+			if c|0x20 != letters[k] {
+				break
+			}
+			k += 1
+		}
+		if k == len(letters) {
+			return true
+		}
+	}
+	return false
 }
 
 // ByJwtNamesClientUnverified reports whether the token's claims, read without
@@ -1214,7 +1317,7 @@ func signWithKeyring(keyring *byJwtKeyring, claims gojwt.Claims) string {
 			signingMethod = gojwt.SigningMethodES256
 		case 384:
 			signingMethod = gojwt.SigningMethodES384
-		case 512:
+		case 521:
 			signingMethod = gojwt.SigningMethodES512
 		default:
 			panic(fmt.Errorf("Unsupported ECDSA bit len %d", bitLen))

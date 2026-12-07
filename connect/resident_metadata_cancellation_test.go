@@ -151,13 +151,21 @@ func TestResidentTransportCancellationAbortsBlockedNominationCohort(t *testing.T
 		exchange.memoryOwnerLedger = &ledger
 		const count = 8
 		prepared := make(chan *Resident, count)
-		exchange.beforeResidentProfileForTest = func(resident *Resident) { prepared <- resident }
-		release := holdResidentProfileTable(t, ctx)
-		defer release()
+		// the table is locked once every constructor reaches its own profile
+		// query: with the concurrent client limit enforced, each nomination's
+		// gate reads the same table before it constructs
+		profileLocked := make(chan struct{})
+		releaseConstruction := sync.OnceFunc(func() { close(profileLocked) })
+		exchange.beforeResidentProfileForTest = func(resident *Resident) {
+			prepared <- resident
+			<-profileLocked
+		}
+		release := func() {}
 		transports := make([]*ResidentTransport, 0, count)
 		residents := make([]*Resident, 0, count)
 		done := make(chan struct{}, count)
 		defer func() {
+			releaseConstruction()
 			for _, transport := range transports {
 				transport.Close()
 			}
@@ -188,6 +196,8 @@ func TestResidentTransportCancellationAbortsBlockedNominationCohort(t *testing.T
 				t.Fatal("nomination did not reach the real constructor")
 			}
 		}
+		release = holdResidentProfileTable(t, ctx)
+		releaseConstruction()
 		waitForBlockedResidentProfiles(t, ctx, count)
 		for _, transport := range transports {
 			transport.Cancel()

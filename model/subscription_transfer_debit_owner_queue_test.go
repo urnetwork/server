@@ -2,7 +2,8 @@
 // to back. A flush that only probed the owner met it held on every pass, so
 // its grant applied no batch and deleted no applied batch for hours
 // (2026-11-25). Queued, the flush is admitted when a turn releases the owner,
-// ahead of the turn that follows, for the apply and again for the cleanup.
+// ahead of the turn that follows, and keeps the owner from its apply through
+// its cleanup.
 package model
 
 import (
@@ -34,11 +35,11 @@ func transferDebitTestTurnProbe(ctx context.Context, balanceId server.Id) bool {
 
 // Turn A holds the owner when the flush starts. The flush must queue rather
 // than skip; when A releases, the next turn's probe is refused and the flush
-// applies. Turn C takes the owner in the gap before the cleanup; the cleanup
-// queues, and when C releases, the next probe is refused again and the
-// cleanup deletes. Each step is ordered by an ownership event or by the
-// flush's own waiting lock in pg_locks, never by elapsed time; the seam lifts
-// the wait's bound above the test's deadline.
+// applies, releases in Redis and deletes on that one admission, so no turn
+// can take the owner before its cleanup and the cleanup never waits. Each
+// step is ordered by an ownership event or by the flush's own waiting lock in
+// pg_locks, never by elapsed time; the seam lifts the wait's bound above the
+// test's deadline.
 func TestAsyncDebitFlushQueuesBehindBackToBackOwnerTurns(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -68,7 +69,7 @@ func TestAsyncDebitFlushQueuesBehindBackToBackOwnerTurns(t *testing.T) {
 			}
 		}
 		open := func(g *gate) { g.released.Do(func() { close(g.proceed) }) }
-		applyAdmitted, applyReleased, cleanupAdmitted := newGate(), newGate(), newGate()
+		applyAdmitted := newGate()
 		var stateLock sync.Mutex
 		var waitingPids []uint32
 		var refused, admitted, released int
@@ -85,23 +86,18 @@ func TestAsyncDebitFlushQueuesBehindBackToBackOwnerTurns(t *testing.T) {
 				refused++
 			case server.PgOwnershipAdmitted:
 				admitted++
-				hold = map[int]*gate{1: applyAdmitted, 2: cleanupAdmitted}[admitted]
+				if admitted == 1 {
+					hold = applyAdmitted
+				}
 			case server.PgOwnershipReleased:
 				released++
-				if released == 1 {
-					hold = applyReleased
-				}
 			}
 			stateLock.Unlock()
 			if hold != nil {
 				pass(hold)
 			}
 		})
-		defer func() {
-			for _, g := range []*gate{applyAdmitted, applyReleased, cleanupAdmitted} {
-				open(g)
-			}
-		}()
+		defer open(applyAdmitted)
 
 		type flushResult struct {
 			applied  int
@@ -174,19 +170,6 @@ func TestAsyncDebitFlushQueuesBehindBackToBackOwnerTurns(t *testing.T) {
 		}
 		open(applyAdmitted)
 
-		// The apply committed and released the owner; turn C takes it
-		// before the cleanup asks again.
-		await(applyReleased, "after the apply")
-		releaseTurnC := holdTransferBalanceTestOwner(t, ctx, []server.Id{f.balanceId})
-		open(applyReleased)
-		awaitQueued(1, "while turn C held the owner")
-		releaseTurnC()
-		await(cleanupAdmitted, "after turn C")
-		if transferDebitTestTurnProbe(ctx, f.balanceId) {
-			t.Fatal("the turn after C was admitted ahead of the queued cleanup")
-		}
-		open(cleanupAdmitted)
-
 		var result flushResult
 		select {
 		case result = <-done:
@@ -195,11 +178,12 @@ func TestAsyncDebitFlushQueuesBehindBackToBackOwnerTurns(t *testing.T) {
 			t.Fatal("the flush did not finish", ctx.Err())
 		}
 		stateLock.Lock()
-		waits, refusals, admissions := len(waitingPids), refused, admitted
+		waits, refusals, admissions, releases := len(waitingPids), refused, admitted, released
 		stateLock.Unlock()
+		// One wait and one admission for the apply and the cleanup together.
 		if result.err != nil || result.applied != 1 || result.released != 1 || result.busy ||
-			waits != 2 || refusals != 0 || admissions != 2 {
-			t.Fatal("the queued flush did not apply and delete its debit once", result, waits, refusals, admissions)
+			waits != 1 || refusals != 0 || admissions != 1 || releases != 1 {
+			t.Fatal("the queued flush did not apply and delete its debit on one admission", result, waits, refusals, admissions, releases)
 		}
 		credit, pending, applied := asyncDebitTestState(t, ctx, f.balanceId)
 		if credit != 989 || pending+applied != 0 || Testing_NetEscrowByteCount(ctx, f.balanceId) != 200 {

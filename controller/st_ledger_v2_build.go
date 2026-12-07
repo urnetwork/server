@@ -94,6 +94,22 @@ func (self stLedgerV2Builder) Build(ctx context.Context, input *StLedgerV2BuildI
 		funded.Add(&funded, &covered.Funding)
 		in.FundedThrough[covered.Epoch] = funded
 	}
+	// the recovery components the chain calls for, with their source epochs'
+	// rows (st_ledger_v2_recovery.go)
+	firstEpoch, p := input.FirstEpoch, uint64(0)
+	if input.Previous != nil {
+		p = input.Previous.Epoch
+	} else if 0 < len(input.Epochs) {
+		firstEpoch = input.Epochs[0].Epoch
+		p = firstEpoch - 1
+	}
+	recoveries, err := stLedgerV2RecoveryInputs(ctx, cfg, amendments, input, firstEpoch, p)
+	if err != nil {
+		return nil, err
+	}
+	for i := range in.Epochs {
+		in.Epochs[i].Recovery = recoveries[in.Epochs[i].Epoch]
+	}
 	built, err := ledger.Build(ctx, in)
 	if errors.Is(err, ledger.ErrEpochNotAllocated) {
 		return nil, fmt.Errorf("%w: epoch %d", ErrStLedgerV2NoRoot, input.Epoch)
@@ -135,11 +151,26 @@ func (self stLedgerV2Builder) Build(ctx context.Context, input *StLedgerV2BuildI
 			}
 		}
 		build.Epochs = append(build.Epochs, providers)
-		for _, delta := range epoch.Deltas {
-			if !delta.Delta.IsZero() {
-				build.Amounts = append(build.Amounts, &model.StLedgerV2Amount{NoId: input.NoId, Epoch: epoch.Epoch, Coldkey: delta.Coldkey, Amount: delta.Delta})
+		// a recovery component's source rows: recorded ones are published, and
+		// rows first built here are recorded by the publish
+		for j := range epoch.Recovery {
+			component := &epoch.Recovery[j]
+			if component.Null {
+				continue
+			}
+			recorded := in.Epochs[i].Recovery[j].Chunks != nil
+			for _, ref := range component.Providers {
+				published[ref] = published[ref] || recorded
+			}
+			if !recorded && !slices.ContainsFunc(build.Recoveries, func(source *StLedgerV2EpochProviders) bool { return source.Epoch == component.Epoch }) {
+				chunks := make([]string, len(component.Providers))
+				for k, ref := range component.Providers {
+					chunks[k] = ref.String()
+				}
+				build.Recoveries = append(build.Recoveries, &StLedgerV2EpochProviders{Epoch: component.Epoch, ProviderChunks: chunks})
 			}
 		}
+		build.Amounts = append(build.Amounts, stLedgerV2EpochAmounts(input.NoId, &built.Epochs[i])...)
 	}
 	refs := []ledger.Ref{}
 	for ref := range built.Objects {

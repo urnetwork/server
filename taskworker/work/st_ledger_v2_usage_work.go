@@ -56,6 +56,11 @@ type StLedgerV2UsageStepSettings struct {
 	// an epoch only until the next one ends, starts no other: an epoch of 7
 	// days, and a day more.
 	ShadowGiveUpHold time.Duration
+	// Bound of one usage precompute step, past its own reads' bound
+	// (controller.StLedgerV2EpochReadSettings.PrecomputeRunTime) and the save
+	// of what it read, and past the 80 minutes a recovery source epoch's rows
+	// may take to build and record (controller st_ledger_v2_recovery.go).
+	PrecomputeMaxTime time.Duration
 }
 
 // The defaults the usage steps have always had, and the v2 driver's two hours
@@ -75,6 +80,7 @@ func DefaultStLedgerV2UsageStepSettings() *StLedgerV2UsageStepSettings {
 		ShadowAttemptTime: 110 * time.Minute,
 		ShadowMaxTimeouts: 2,
 		ShadowGiveUpHold:  8 * 24 * time.Hour,
+		PrecomputeMaxTime: 90 * time.Minute,
 	}
 }
 
@@ -85,8 +91,11 @@ func (self *StLedgerV2UsageStepSettings) shadowGivenUp(args *StLedgerV2UsageStep
 
 // A usage step's time limit by kind.
 func (self *StLedgerV2UsageStepSettings) maxTimeOf(kind string) time.Duration {
-	if kind == controller.StLedgerV2UsageStepExtenderShadow {
+	switch kind {
+	case controller.StLedgerV2UsageStepExtenderShadow:
 		return self.ShadowMaxTime
+	case controller.StLedgerV2UsageStepPrecompute:
+		return self.PrecomputeMaxTime
 	}
 	return self.MaxTime
 }
@@ -105,6 +114,28 @@ func scheduleStLedgerV2UsageSteps(clientSession *session.ClientSession, deployme
 		glog.Infof("[st]v2 usage sync failed: %s\n", err)
 		return
 	}
+	scheduleStLedgerV2UsageStepList(clientSession, deploymentKey, steps)
+}
+
+// scheduleStLedgerV2PrecomputeSteps starts a usage precompute chain for each
+// epoch whose usage a root will read and that has none
+// (controller/st_ledger_v2_epoch_read.go). It is planned on its own, so neither
+// it nor the usage statement's steps can stop the other's, or the sync turn.
+func scheduleStLedgerV2PrecomputeSteps(clientSession *session.ClientSession, deploymentKey model.StDeploymentKey, state *controller.StEpochState) {
+	defer func() {
+		if r := recover(); r != nil {
+			glog.Errorf("[st]v2 usage precompute sync failed: %v\n", r)
+		}
+	}()
+	steps, err := controller.StLedgerV2PrecomputeSync(clientSession.Ctx, state)
+	if err != nil {
+		glog.Infof("[st]v2 usage precompute sync failed: %s\n", err)
+		return
+	}
+	scheduleStLedgerV2UsageStepList(clientSession, deploymentKey, steps)
+}
+
+func scheduleStLedgerV2UsageStepList(clientSession *session.ClientSession, deploymentKey model.StDeploymentKey, steps []*controller.StLedgerV2UsageStep) {
 	settings := DefaultStLedgerV2UsageStepSettings()
 	for _, step := range steps {
 		args := &StLedgerV2UsageStepArgs{DeploymentKey: string(deploymentKey), Kind: step.Kind, Epoch: step.Epoch}

@@ -59,6 +59,10 @@ type ParamsInput struct {
 	// the offer email's crypto arm (OfferEmailVariantCrypto): the card branch
 	// adds that checkout also takes a one-time crypto payment for the year
 	CryptoLine bool
+	// the setup help (TemplateE4bSetupHelp): the reader's app is older than
+	// the release with the connection fixes (AppUpdateDue), so the button
+	// goes to /o/update and the step says to get the new version first
+	Update bool
 
 	// the network's zone for the local date/time strings
 	Location *time.Location
@@ -90,6 +94,10 @@ func StepLandingSlug(template string) string {
 		return "offer"
 	case TemplateE4Feedback:
 		return "feedback"
+	case TemplateE4bSetupHelp:
+		// the update branch's button carries /o/update in its url, which the
+		// landing page routes by (setupHelpCtaUrl)
+		return "connect"
 	}
 	return "connect"
 }
@@ -312,6 +320,13 @@ func BuildParams(in ParamsInput) map[string]string {
 		p["offer_price"] = FormatUsd(in.OfferPriceUsd)
 		p["regular_price"] = FormatUsd(in.RegularYearUsd)
 		p["offer_expires_at"] = offerExpires
+	case TemplateE4bSetupHelp:
+		// day 7 for a never-connected network (offer_gate.go): the button is
+		// Connect, or the update when the reader's app is out of date
+		p["cta_url"] = setupHelpCtaUrl(in.SiteUrl, in.Token, in.Update)
+		p["daily_data_gb"] = FormatGb(in.DailyDataGb)
+		p["platform"] = in.Platform
+		p["update"] = flagParam(in.Update)
 	case TemplateE4Feedback:
 		if in.Variant == VariantEngaged {
 			p["connect_days"] = FormatCount(connectDaysOfFirst(in.ConnectDays, daysActive), in.Locale)

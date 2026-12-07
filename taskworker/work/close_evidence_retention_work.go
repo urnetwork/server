@@ -16,10 +16,12 @@ import (
 // maintain_contract_partitions, a third of each run, and from the C1 cutover
 // that task gives the contract days its run first. Each run reads the
 // evidence brake once for the window (server.WithCloseEvidenceRetentionControl:
-// 7 days while the brake is on, 91 otherwise), deletes for up to its budget at
-// the brake's rate, read before every batch, and returns its cursor. Post
-// hands the cursor to the next run: MaxBatchWait later while the pass has work
-// left, 15 minutes later once it is done or the brake stops it.
+// 7 days while the brake is on), deletes for up to its budget at the brake's
+// rate, read before every batch, and returns its cursor. A run whose read
+// fails, or finds the brake off, deletes nothing and returns its cursor as it
+// was (incident 2026-11-30). Post hands the cursor to the next run:
+// MaxBatchWait later while the pass has work left, 15 minutes later once it is
+// done or the brake stops it.
 
 type RemoveExpiredCloseEvidenceArgs struct {
 	// where the previous run stopped; the zero value starts a pass from the

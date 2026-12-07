@@ -23,6 +23,19 @@ const (
 	providerUrlProbeRunRetention = 2 * 24 * time.Hour
 )
 
+// The completion failure classes that are the probe's own misses, never a
+// verdict on the provider: its run never started (health_not_run), no quality
+// trial could be measured because the local path or the measurement was
+// unavailable (run_not_measured), its ingest did not acknowledge what it
+// measured (submit_failed), or a run guard held its batch back
+// (ProbeRunBatchGuardClass). The prober names them (qualityprobe/prober), and
+// TestProviderUrlProbeMissClassesAreTheProbersOwn holds the two lists
+// together. A completion with one is a finished turn: it paces and orders the
+// provider's next turn, and is no evidence that the provider was probed. A
+// reader that judges a provider counts it neither as a failure nor as an
+// attempt, as the eight-hour window counts no unmeasured turn.
+var providerUrlProbeMissClasses = []string{"health_not_run", "run_not_measured", "submit_failed", ProbeRunBatchGuardClass}
+
 // One completed turn, including setup failures; retries retain every field.
 // AllowPacing is false when platform readiness forbids a provider verdict.
 // Its first durable completion can still release its exact live-claim lease

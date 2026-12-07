@@ -34,6 +34,7 @@ type arinOrganization struct {
 }
 type arinNetwork struct {
 	Handle    string      `xml:"handle"`
+	Name      string      `xml:"name"`
 	Parent    string      `xml:"parentNetHandle"`
 	OrgHandle string      `xml:"orgHandle"`
 	Blocks    []arinBlock `xml:"netBlocks>netBlock"`
@@ -50,6 +51,8 @@ type arinAllocation struct {
 	organization string
 	blockType    string
 	network      string
+	// The network's own registered name (arinNetworkNames).
+	name string
 }
 
 // One effective prefix may retain several incomparable direct registrations.
@@ -573,7 +576,7 @@ func buildArinDatabaseAt(ctx context.Context, source string, geolite2 string, ru
 				return err
 			}
 			allocations = append(allocations, arinAllocation{prefix: prefix, organization: network.OrgHandle,
-				blockType: strings.ToUpper(strings.TrimSpace(block.Type)), network: network.Handle})
+				blockType: strings.ToUpper(strings.TrimSpace(block.Type)), network: network.Handle, name: strings.TrimSpace(network.Name)})
 		}
 		return nil
 	}); err != nil {
@@ -623,6 +626,7 @@ func buildArinDatabaseAt(ctx context.Context, source string, geolite2 string, ru
 	}
 	var partitions, riskCount, nonQualityCount int
 	var multipleOwnerAllocations, conflictingCountryAllocations, unknownCountryAllocations, ambiguousQualityPartitions int
+	var hostingNamedAllocations, hostingNamedPartitions int
 	countryEvidencePartitions := map[string]int{}
 	qualityStates := map[string]int{}
 	var networkRiskCount int
@@ -705,6 +709,21 @@ func buildArinDatabaseAt(ctx context.Context, source string, geolite2 string, ru
 		}
 		if len(owners) > 1 {
 			multipleOwnerAllocations++
+		}
+		// A direct ARIN registration named for hosting (arinRegistrationNameKind).
+		hostingName, hostingNameSource, hostingNamed := "", "", false
+		for _, owner := range owners {
+			if owner.registrationScope != "arin" {
+				continue
+			}
+			ownerName := organizations[owner.allocation.organization].Name
+			if arinRegistrationNameKind(owner.allocation.name, ownerName) == "hosting" {
+				hostingName, hostingNameSource, hostingNamed = owner.allocation.name, arinRegistrationHostingNameSource(owner.allocation.name, ownerName), true
+				break
+			}
+		}
+		if hostingNamed {
+			hostingNamedAllocations++
 		}
 		if countryAmbiguous {
 			conflictingCountryAllocations++
@@ -813,6 +832,12 @@ func buildArinDatabaseAt(ctx context.Context, source string, geolite2 string, ru
 				if len(ownerRecords) > 0 {
 					data["owner_evidence"] = ownerRecords
 				}
+				if hostingNamed {
+					data[registrationNameKindKey] = mmdbtype.String("hosting")
+					data[registrationHostingNameKey] = mmdbtype.String(truncateRunes(hostingName, registrationNameLimit))
+					data[registrationHostingNameSourceKey] = mmdbtype.String(hostingNameSource)
+					hostingNamedPartitions++
+				}
 				_, network, err := net.ParseCIDR(prefix.String())
 				if err != nil {
 					return err
@@ -875,6 +900,8 @@ func buildArinDatabaseAt(ctx context.Context, source string, geolite2 string, ru
 		manifest["quality_state_partitions"] = qualityStates
 	}
 	manifest["network_risk_partitions"] = networkRiskCount
+	manifest["registration_hosting_named_allocations"] = hostingNamedAllocations
+	manifest["registration_hosting_named_partitions"] = hostingNamedPartitions
 	if len(rules.allocationRules) != 0 {
 		manifest["reviewed_subscriber_allocations"] = len(rules.allocationRules)
 	}

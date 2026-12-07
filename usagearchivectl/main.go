@@ -15,7 +15,11 @@
 // ledger: the payments' rows, guarded by their values and by a verified
 // export, behind a --commit with the plan's digest.
 //
-//	usagearchivectl export --pg=<yml> --dir=<dir> [--floor=<date>|rolling] [--max-weeks=<n>] [--week=<date>] [--register] [--location=<where>] [--threads=<n>] [--plan]
+// An export reads each week in batches of rows, each in a snapshot of its own
+// that PostgreSQL ends within minutes, pauses while Main reads slowly, and
+// starts no batch past --max-duration (usagearchive/export_batch.go).
+//
+//	usagearchivectl export --pg=<yml> --dir=<dir> [--floor=<date>|rolling] [--max-weeks=<n>] [--max-duration=<d>] [--week=<date>] [--register] [--location=<where>] [--threads=<n>] [--plan]
 //	usagearchivectl verify --dir=<dir> [--manifest=<path>]
 //	usagearchivectl register --pg=<yml> --location=<where> <manifest>...
 //	usagearchivectl restore --pg=<yml> --manifest=<path> --table=<name>
@@ -146,6 +150,28 @@ func connectWith(ctx context.Context, path string, readOnly bool) (*pgx.Conn, er
 	return pgx.ConnectConfig(ctx, config)
 }
 
+// Bounds every statement and transaction of the session as an export batch's
+// are (usagearchive.ExportBatchSettings), so no read outside a batch holds a
+// snapshot longer than a batch may either.
+func boundSession(ctx context.Context, conn *pgx.Conn, settings *usagearchive.ExportBatchSettings) error {
+	for _, statement := range boundSessionSql(settings) {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func boundSessionSql(settings *usagearchive.ExportBatchSettings) []string {
+	return []string{
+		fmt.Sprintf(`SET statement_timeout = %d`, settings.StatementTimeout.Milliseconds()),
+		fmt.Sprintf(`SET lock_timeout = %d`, settings.LockTimeout.Milliseconds()),
+		fmt.Sprintf(`SET idle_in_transaction_session_timeout = %d`, settings.IdleTimeout.Milliseconds()),
+		// a server before PostgreSQL 17 has no transaction_timeout
+		fmt.Sprintf(`SELECT set_config('transaction_timeout', '%d', false) WHERE current_setting('transaction_timeout', true) IS NOT NULL`, settings.TransactionTimeout.Milliseconds()),
+	}
+}
+
 // One run at a time per directory.
 func lockDir(dir string) (func(), error) {
 	file, err := os.OpenFile(filepath.Join(dir, ".usagearchivectl.lock"), os.O_RDWR|os.O_CREATE, 0o640)
@@ -182,12 +208,17 @@ func runExport(ctx context.Context, args []string) error {
 	freePath := flags.String("free-path", "", "the filesystem whose free space --min-free-bytes guards (default --dir)")
 	requireMountpoint := flags.Bool("require-mountpoint", false, "refuse to run unless --dir is a mount point of its own, such as a dataset that must be mounted")
 	plan := flags.Bool("plan", false, "print what would be exported and export nothing")
+	maxDuration := flags.Duration("max-duration", 3*time.Hour, "the run starts no week and no batch after this long; a week it stops inside leaves no file and waits for the next run")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *dir == "" {
 		return errors.New("--dir is required")
 	}
+	if *maxDuration <= 0 {
+		return errors.New("--max-duration must be positive")
+	}
+	deadline := time.Now().Add(*maxDuration)
 	floorTime, effectiveFloor, err := exportFloor(*floor, time.Now())
 	if err != nil {
 		return err
@@ -214,6 +245,11 @@ func runExport(ctx context.Context, args []string) error {
 		return err
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
+	// the statements outside the batches (the weeks' checks, the ledger's
+	// rows) are bounded as a batch's are
+	if err := boundSession(ctx, conn, usagearchive.DefaultExportBatchSettings()); err != nil {
+		return err
+	}
 
 	leaves, err := usagearchive.ListWeekLeaves(ctx, conn)
 	if err != nil {
@@ -227,7 +263,7 @@ func runExport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("floor %s (effective %s), %d week leaves, ledger present: %t\n", usagearchive.FormatCloseTimeFloor(floorTime), effectiveFloor.Format(time.RFC3339), len(leaves), ledgerExists)
+	fmt.Printf("floor %s (effective %s), %d week leaves, ledger present: %t, no batch after %s\n", usagearchive.FormatCloseTimeFloor(floorTime), effectiveFloor.Format(time.RFC3339), len(leaves), ledgerExists, deadline.UTC().Format(time.RFC3339))
 	if *register && ledgerExists {
 		// copies verified before the ledger existed, or whose registration
 		// failed, are recorded now; each is read back once more first
@@ -260,6 +296,10 @@ func runExport(ctx context.Context, args []string) error {
 			fmt.Printf("%s: left for the next run (--max-weeks %d)\n", leaf.Leaf, *maxWeeks)
 			continue
 		}
+		if !time.Now().Before(deadline) {
+			fmt.Printf("%s: left for the next run (--max-duration %s)\n", leaf.Leaf, *maxDuration)
+			continue
+		}
 		if free, err := freeBytes(*freePath); err != nil {
 			return err
 		} else if free < *minFree {
@@ -271,7 +311,19 @@ func runExport(ctx context.Context, args []string) error {
 			continue
 		}
 		start := time.Now()
-		manifest, err := usagearchive.ExportWeek(ctx, conn, leaf, &usagearchive.ExportSettings{Dir: *dir, Host: host, Concurrency: *threads})
+		fmt.Printf("%s: exporting (%s) in batches, each in its own snapshot\n", leaf.Leaf, reason)
+		manifest, err := usagearchive.ExportWeek(ctx, conn, leaf, &usagearchive.ExportSettings{
+			Dir:         *dir,
+			Host:        host,
+			Concurrency: *threads,
+			Deadline:    deadline,
+			Logf: func(format string, args ...any) {
+				fmt.Printf(format, args...)
+			},
+		})
+		if errors.Is(err, usagearchive.ErrExportDeadline) {
+			return fmt.Errorf("stopped at --max-duration %s, %s into %s: %w; it left no file, and the week waits for the next run", *maxDuration, time.Since(start).Round(time.Second), leaf.Leaf, err)
+		}
 		if err != nil {
 			return err
 		}

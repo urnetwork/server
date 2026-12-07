@@ -360,6 +360,11 @@ func getStEpochProviderUsageWithCensus(ctx context.Context, epoch uint64, startT
 		}
 		census.Records = []payoutartifact.ClosedWorkRecord{}
 	}
+	if hook := stEpochUsageWindowHook; hook != nil {
+		if err := hook(epoch, queryStart, queryEnd); err != nil {
+			return nil, err
+		}
+	}
 	usagesByClientId := map[server.Id]*StProviderUsage{}
 	usageRows := 0
 	var returnErr error

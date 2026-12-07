@@ -33,6 +33,24 @@
 // turns cached plans on the plain tables to the contract id indexes
 // (TestCompanionCoveredRequestActualQueryAvoidsEligibleMaximum). PostgreSQL
 // estimates the floor by its value, as before, and the days hold it.
+//
+// The day bounds are one-element ALL arrays, `>= ALL (ARRAY['…'::uuid])` and
+// `< ALL (ARRAY['…'::uuid])`, not plain comparisons. PostgreSQL prunes by them
+// at plan time all the same, but an ALL array is never an index condition, and
+// the planner does not pair it with the floor into a range. A new day's leaf
+// reads never analyzed until its first ANALYZE, a minute or more into the day
+// (ClearEmptyLeafStatistics, AnalyzeOpenLeaves), and with no statistics
+// PostgreSQL estimates a two-sided range at 0.5% of a table, the same as an
+// equality. With the floor and a plain upper day bound as that range, the plans
+// made for the removed client's read, which binds one endpoint, added the range
+// on the new day's transfer_contract leaf's primary key to its endpoint index
+// (a BitmapAnd); every contract the day had made was in the range, so each
+// execution read all of their primary key entries, until the leaf's first
+// ANALYZE. On Main that saturated the database for 4 to 13 minutes after
+// midnight (2026-11-28 to 2026-11-30). With no statistics a one-sided bound is
+// estimated at a third, so every read keeps to the index of its endpoints; with
+// statistics the floor decides the estimate, as before
+// (TestUnexpiredContractReadsReadANewDaysUnanalyzedLeafByTheirEndpoints).
 package model
 
 import (
@@ -117,22 +135,29 @@ var unexpiredContractIdFloorSql = contractIdFloorSql(fmt.Sprintf(
 
 // Where a statement takes the bounds of its contract days: SQL comments, so a
 // statement run without rendering them fails to parse instead of reading
-// unbounded.
+// unbounded. The array forms render as one-element uuid arrays, for the hot
+// reads' ALL bounds (unexpiredContractIdBoundSql), whose empty `ALL ()` fails
+// to parse the same way. All four start with one prefix, and none is the
+// prefix of another, which render relies on.
 const (
-	contractDaysLowerSql = `/*contract days: lower*/`
-	contractDaysUpperSql = `/*contract days: upper*/`
+	contractDaysPrefixSql     = `/*contract days: `
+	contractDaysLowerSql      = contractDaysPrefixSql + `lower*/`
+	contractDaysUpperSql      = contractDaysPrefixSql + `upper*/`
+	contractDaysLowerArraySql = contractDaysPrefixSql + `lower array*/`
+	contractDaysUpperArraySql = contractDaysPrefixSql + `upper array*/`
 )
 
 // A hot read's bound on a contract id column: the floor, which decides the
-// rows, and the unexpired contract days, which only prune. The statement runs
-// rendered with unexpiredContractDaysAt.
+// rows, and the unexpired contract days, which only prune, each a one-element
+// ALL array (see the file comment). The statement runs rendered with
+// unexpiredContractDaysAt.
 func unexpiredContractIdBoundSql(column string) string {
 	return fmt.Sprintf(
-		`%[1]s >= %[2]s AND %[1]s >= %[3]s AND %[1]s < %[4]s`,
+		`%[1]s >= %[2]s AND %[1]s >= ALL (%[3]s) AND %[1]s < ALL (%[4]s)`,
 		column,
 		unexpiredContractIdFloorSql,
-		contractDaysLowerSql,
-		contractDaysUpperSql,
+		contractDaysLowerArraySql,
+		contractDaysUpperArraySql,
 	)
 }
 
@@ -165,15 +190,67 @@ func unexpiredContractDaysAt(now time.Time) contractDays {
 	)
 }
 
-// The statement with the days' bounds written in as uuid literals.
+// The statement with the days' bounds written in as uuid literals, and as
+// one-element uuid arrays where it takes their array forms.
+//
+// The text is exactly what a strings.Replacer of the four placeholders gives,
+// without building one on every call (CPUOPT10 api 5): every contract statement
+// renders its days, and building the replacer was nearly all of the cost. The
+// replacer goes left to right and replaces a placeholder where one starts,
+// then goes on after it; a byte where none starts stays as it is. A
+// placeholder starts only where the common prefix does, so the bytes up to the
+// next prefix are copied whole. Where the prefix starts no placeholder, its
+// first byte stays and the search goes on from the next byte, as the
+// replacer's does, so placeholders that touch or overlap are replaced the same.
 func (self contractDays) render(sql string) string {
-	return strings.NewReplacer(
-		contractDaysLowerSql, contractIdLiteralSql(self.lower),
-		contractDaysUpperSql, contractIdLiteralSql(self.upper),
-	).Replace(sql)
+	next := strings.Index(sql, contractDaysPrefixSql)
+	if next < 0 {
+		return sql
+	}
+	lowerSql := contractIdLiteralSql(self.lower)
+	upperSql := contractIdLiteralSql(self.upper)
+	lowerArraySql := contractIdLiteralArraySql(lowerSql)
+	upperArraySql := contractIdLiteralArraySql(upperSql)
+	var out strings.Builder
+	// at most one replacement where the prefix starts, none longer than an array
+	out.Grow(len(sql) + strings.Count(sql, contractDaysPrefixSql)*max(len(lowerArraySql), len(upperArraySql)))
+	for 0 <= next {
+		out.WriteString(sql[:next])
+		sql = sql[next:]
+		switch {
+		case strings.HasPrefix(sql, contractDaysLowerSql):
+			out.WriteString(lowerSql)
+			sql = sql[len(contractDaysLowerSql):]
+		case strings.HasPrefix(sql, contractDaysUpperSql):
+			out.WriteString(upperSql)
+			sql = sql[len(contractDaysUpperSql):]
+		case strings.HasPrefix(sql, contractDaysLowerArraySql):
+			out.WriteString(lowerArraySql)
+			sql = sql[len(contractDaysLowerArraySql):]
+		case strings.HasPrefix(sql, contractDaysUpperArraySql):
+			out.WriteString(upperArraySql)
+			sql = sql[len(contractDaysUpperArraySql):]
+		default:
+			out.WriteByte(sql[0])
+			sql = sql[1:]
+		}
+		next = strings.Index(sql, contractDaysPrefixSql)
+	}
+	out.WriteString(sql)
+	return out.String()
 }
 
 // A contract id as a uuid literal.
 func contractIdLiteralSql(contractId server.Id) string {
 	return "'" + contractId.String() + "'::uuid"
+}
+
+// A contract id as a one-element uuid array.
+func contractIdArraySql(contractId server.Id) string {
+	return contractIdLiteralArraySql(contractIdLiteralSql(contractId))
+}
+
+// A uuid literal (contractIdLiteralSql) as a one-element uuid array.
+func contractIdLiteralArraySql(literalSql string) string {
+	return "ARRAY[" + literalSql + "]"
 }

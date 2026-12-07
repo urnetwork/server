@@ -44,9 +44,9 @@ package model
 // providers take it. A trail that cannot find an unused member may admit past
 // that gate, never past a cap.
 //
-// Every source skips a provider on dead-hop probation (verify_dead_hop.go):
-// one with no confirmation of at least 50 assignments in 24 h. Without that,
-// a carried member that never confirms is re-admitted every epoch, since
+// Every source skips a provider on the dead-hop bench (verify_dead_hop.go): one
+// that confirmed at most a tenth of at least 20 assignments in 24 h. Without
+// that, a carried member that never confirms is re-admitted every epoch, since
 // admission checks the member's identity, egress and provide mode but never
 // its outcomes, and each of its assignments ends a trail.
 //
@@ -512,7 +512,7 @@ func verifyCohortEpoch(ctx context.Context, deploymentKey StDeploymentKey) (uint
 
 // drawVerifyCohortCandidate draws up to count members of source and returns
 // one at random that is not excluded, is currently in the eligible set, is
-// not on dead-hop probation unless its probe is due (verify_dead_hop.go),
+// not on the dead-hop bench unless its probe is due (verify_dead_hop.go),
 // and, when notIn is set, is not a member of notIn. Cohort sets keep members
 // that disconnect, or that stop confirming, so these checks keep such members
 // from using up the sampler's attempts. probe is true for a due probe, which
@@ -596,7 +596,7 @@ const (
 //     its restore, and against the lifetime set before rotation's first run;
 //  5. otherwise an existing member of this epoch's cohort.
 //
-// Each source leaves out providers on dead-hop probation whose probe is not
+// Each source leaves out providers on the dead-hop bench whose probe is not
 // due. The admission script then decides, in the mode it reads itself; a
 // refused candidate is excluded and the next attempt re-reads the cohort. A
 // cap that refuses a new provider refuses the rest of its tier, and a claimed

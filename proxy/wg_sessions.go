@@ -31,6 +31,12 @@ type wgSessionMetrics struct {
 	started prometheus.Counter
 	ended   prometheus.Counter
 	seconds prometheus.Summary
+	// the peers in session, and those on the device that never completed a
+	// handshake, by whether they have a shared secret. A peer is on the device
+	// because its client began a handshake, so one that has a secret and never
+	// completes is a client whose config has another one, or none.
+	activeBySecret      *prometheus.GaugeVec
+	unconfirmedBySecret *prometheus.GaugeVec
 
 	stateLock sync.Mutex
 	sessions  map[netip.Addr]wgSession
@@ -62,9 +68,24 @@ func newWgSessionMetrics(registerer prometheus.Registerer) *wgSessionMetrics {
 			Help:       "Ended WireGuard session duration, first completed handshake to last",
 			Objectives: nil,
 		}),
+		activeBySecret: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "urnetwork", Subsystem: "proxy", Name: "wg_sessions_by_secret",
+			Help: "WireGuard peers in session by whether their config has a shared secret (yes, no)",
+		}, []string{"secret"}),
+		unconfirmedBySecret: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "urnetwork", Subsystem: "proxy", Name: "wg_unconfirmed_peers",
+			Help: "WireGuard peers whose client began a handshake and never completed one, by whether they have a shared secret (yes, no). With a secret, the client's config has another one or none",
+		}, []string{"secret"}),
 		sessions: map[netip.Addr]wgSession{},
 	}
-	registerer.MustRegister(metrics.active, metrics.started, metrics.ended, metrics.seconds)
+	registerer.MustRegister(
+		metrics.active,
+		metrics.started,
+		metrics.ended,
+		metrics.seconds,
+		metrics.activeBySecret,
+		metrics.unconfirmedBySecret,
+	)
 	return metrics
 }
 
@@ -114,6 +135,25 @@ func (self *wgSessionMetrics) sample(
 		self.seconds.Observe(max(0, session.lastHandshake.Sub(session.firstHandshake)).Seconds())
 	}
 	self.active.Set(float64(len(self.sessions)))
+
+	activeCounts := map[string]int{wgSecretLabelYes: 0, wgSecretLabelNo: 0}
+	unconfirmedCounts := map[string]int{wgSecretLabelYes: 0, wgSecretLabelNo: 0}
+	for _, status := range statuses {
+		if status == nil {
+			continue
+		}
+		if inWindow(status) {
+			activeCounts[wgSecretLabel(status.Preshared)] += 1
+		} else if status.LastHandshake.IsZero() {
+			unconfirmedCounts[wgSecretLabel(status.Preshared)] += 1
+		}
+	}
+	for label, count := range activeCounts {
+		self.activeBySecret.WithLabelValues(label).Set(float64(count))
+	}
+	for label, count := range unconfirmedCounts {
+		self.unconfirmedBySecret.WithLabelValues(label).Set(float64(count))
+	}
 }
 
 // runSessionMetrics samples the peer table on the session cadence while the

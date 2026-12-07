@@ -197,8 +197,8 @@ func TestCloseEvidenceRemovalOrder(t *testing.T) {
 // A pass in progress resumes at its leaf and key; a cursor from before
 // 2026-11-02 holds only a contract id, and one from before leaves were recorded
 // is the plain table's; a leaf no longer a target starts the pass over at its
-// floor. A new pass starts at the low water, or from the first key when there
-// is none or the day's first pass is due.
+// floor. A new pass starts at the low water, whatever the day, or from the
+// first key when there is none.
 func TestCloseEvidenceRemovalCursorStart(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	today := now.Format(time.DateOnly)
@@ -247,7 +247,14 @@ func TestCloseEvidenceRemovalCursorStart(t *testing.T) {
 			floor:       &lowWater,
 			fullPassDay: today,
 		},
-		{name: "the day's first pass", cursor: CloseEvidenceRemovalCursor{LowWater: &lowWater, FullPassDay: "2026-11-19"}, targets: targets, fullPassDay: today},
+		{
+			name:        "the day's first pass, at the low water too",
+			cursor:      CloseEvidenceRemovalCursor{LowWater: &lowWater, FullPassDay: "2026-11-19"},
+			targets:     targets,
+			after:       closeEvidenceKey{contractId: lowWater},
+			floor:       &lowWater,
+			fullPassDay: "2026-11-19",
+		},
 	} {
 		start, after, pass := test.cursor.startIn(test.targets, now)
 		if start != test.start || after != test.after {

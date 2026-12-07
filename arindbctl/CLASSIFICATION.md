@@ -39,7 +39,18 @@ pinned reviewed snapshots:
 - Operator-published egress geofeeds: Apple iCloud Private Relay
   `https://mask-api.icloud.com/egress-ip-ranges.csv` (about 285,000 rows) and
   Cloudflare WARP `https://api.cloudflare.com/local-ip-ranges.csv`, both RFC 8805
-  CSV, usable as `vpn` lists after review.
+  CSV, pinned as `vpn` lists by every update since 2026-11-28 (owner's decision).
+- Spamhaus DROP `https://www.spamhaus.org/drop/drop_v4.json` and DROPv6
+  `https://www.spamhaus.org/drop/drop_v6.json`: netblocks hijacked or leased by
+  spam and cyber-crime operations, pinned as `hijacked` lists by every update
+  on 2026-11-28 and not pinned since 2026-11-29. The first release with them
+  marked a leased hosting range that a large share of live providers connect
+  from as risk, which removed 0.40 of Online supply (ARINDB.md). The DROP terms make the lists free for any use, grant no
+  licence of Spamhaus's rights, can be revoked, bar the Spamhaus name from
+  marketing or other commercial materials, ask for credit to The Spamhaus
+  Project with the date and copyright kept with the data (each source's reason
+  carries the credit and the pinned file is stored as downloaded), and allow
+  at most one automated fetch per hour.
 
 Assessed and deferred, with the reason:
 
@@ -49,9 +60,9 @@ Assessed and deferred, with the reason:
   Quality outcome where a cloud prefix is originated by a reviewed subscriber
   ASN; unknown space is already excluded. Worth ingesting as `hosting` prefix
   evidence once the catalog's positive coverage makes that overlap measurable.
-- Spamhaus DROP/ASN-DROP (free, credit required) is a small high-precision
-  negative list; add when a `hosting`/`proxy` address-list category policy is
-  reviewed for it.
+- Spamhaus ASN-DROP (same terms as DROP) names ASNs rather than networks; it
+  would need an origin-level risk rule, and the DROP networks already cover
+  most of what those ASNs announce.
 - APNIC Labs per-ASN user estimates (`https://stats.labs.apnic.net/cgi-bin/aspop?cc=XX&ff=2`,
   attribution required), bgp.tools `asns.csv` class and `dsl`/`mobile`/`vpn`/`vpsh`
   tags, PeeringDB `info_types` (operational use only, no bulk redistribution),

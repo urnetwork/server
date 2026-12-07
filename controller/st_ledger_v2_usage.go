@@ -336,6 +336,12 @@ func StLedgerV2RunUsageStep(ctx context.Context, step *StLedgerV2UsageStep) (*St
 			return nil, err
 		}
 		return stLedgerV2PublishStatement(ctx, cfg, client, v2, step.Epoch), nil
+	case StLedgerV2UsageStepPrecompute:
+		_, v2, err := stLedgerV2Require()
+		if err != nil {
+			return nil, err
+		}
+		return stLedgerV2RunPrecompute(ctx, cfg, client, v2, step.Epoch), nil
 	}
 	return nil, fmt.Errorf("st ledger v2: unknown usage step %q", step.Kind)
 }

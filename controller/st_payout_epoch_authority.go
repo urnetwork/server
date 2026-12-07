@@ -113,20 +113,32 @@ func (self *CoreStClient) PayoutEpochAuthority(ctx context.Context, epoch uint64
 		}
 		// Raw identities are essential on Subtensor: recomputing an Ethereum
 		// header hash would authenticate a different block representation.
-		headers := make([]json.RawMessage, 2)
+		// An endpoint without the epoch's history answers that it does not
+		// hold the blocks, and the Finney archive is asked for these two
+		// headers alone, which it then witnesses (st_archive_fallback.go).
 		blocks := []uint64{start.Uint64(), end.Uint64()}
-		batch = make([]rpc.BatchElem, 2)
-		for index, block := range blocks {
-			batch[index] = rpc.BatchElem{Method: "eth_getBlockByNumber", Args: []any{hexutil.EncodeUint64(block), false}, Result: &headers[index]}
+		headers, err := stReadBoundaryHeaders(callCtx, client, blocks)
+		witness := client
+		if errors.Is(err, errStHistoricalBlockMissing) {
+			archive, archiveErr := stDialArchive(callCtx)
+			if archiveErr != nil {
+				return errors.Join(err, archiveErr)
+			}
+			defer archive.Close()
+			if headers, archiveErr = stReadBoundaryHeaders(callCtx, archive, blocks); archiveErr != nil {
+				return errors.Join(err, archiveErr)
+			}
+			stLogArchiveRead("payout epoch %d boundary headers %d and %d", epoch, blocks[0], blocks[1])
+			witness, err = archive, nil
 		}
-		if err := client.Client().BatchCallContext(callCtx, batch); err != nil {
+		if err != nil {
 			return err
 		}
 		boundaries := []protocol.ClientKeyEffectiveBoundary{boundary}
 		times := make([]time.Time, 2)
 		for index, block := range blocks {
-			if batch[index].Error != nil || len(headers[index]) == 0 || len(headers[index]) > 1024*1024 {
-				return errors.Join(errors.New("st: payout epoch header unavailable or excessive"), batch[index].Error)
+			if len(headers[index]) == 0 || len(headers[index]) > 1024*1024 {
+				return errors.New("st: payout epoch header unavailable or excessive")
 			}
 			var header *struct {
 				Number    *hexutil.Big    `json:"number"`
@@ -148,8 +160,19 @@ func (self *CoreStClient) PayoutEpochAuthority(ctx context.Context, epoch uint64
 			return errors.New("st: payout epoch timestamps do not advance")
 		}
 		limits := stabi.ClientKeyAuthorityRpcLimits{MaximumRequests: protocol.MaxClientKeyObservationBatchRpcRequests, MaximumMethods: protocol.MaxClientKeyObservationBatchRpcMethods, MaximumBytes: protocol.MaxClientKeyObservationBatchControlBytes}
-		if _, err := stabi.WitnessClientKeyAuthorityBoundariesContext(callCtx, client, domain, boundaries, limits); err != nil {
-			return err
+		if witness == client {
+			if _, err := stabi.WitnessClientKeyAuthorityBoundariesContext(callCtx, client, domain, boundaries, limits); err != nil {
+				return err
+			}
+		} else {
+			// the current boundary by the configured endpoint, the epoch's by
+			// the archive that served them
+			if _, err := stabi.WitnessClientKeyAuthorityBoundariesContext(callCtx, client, domain, boundaries[:1], limits); err != nil {
+				return err
+			}
+			if _, err := stabi.WitnessClientKeyAuthorityBoundariesContext(callCtx, witness, domain, boundaries[1:], limits); err != nil {
+				return err
+			}
 		}
 		if err := callCtx.Err(); err != nil {
 			return err

@@ -74,6 +74,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /status":                                   routeAccessPublic,
 	"GET /clock":                                    routeAccessPublic,
 	"GET /health":                                   routeAccessPublic,
+	"GET /blocker/update":                           routeAccessPublic, // a signed public file, the same for every caller
 	"GET /competition/healthz":                      routeAccessPublic,
 	"GET /competition/readyz":                       routeAccessPublic,
 	"GET /competition/info":                         routeAccessPublic,
@@ -127,8 +128,15 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /auth/apple/callback":                     routeAccessPublic,
 	"GET /auth/apple/callback":                      routeAccessPublic,
 	"GET /auth/google/callback":                     routeAccessPublic,
+	"GET /auth/microsoft/start":                     routeAccessPublic,
+	"GET /auth/microsoft/callback":                  routeAccessPublic,
+	"GET /auth/sign-in-methods":                     routeAccessPublic,
 	"POST /auth/add-auth":                           routeAccessAppAdmin,  // adds a sign-in method (takeover)
 	"POST /auth/remove-auth":                        routeAccessAppAdmin,  // removes a sign-in method (takeover)
+	"GET /auth/email-change":                        routeAccessNetwork,   // the account's waiting email change
+	"POST /auth/email-change":                       routeAccessNetwork,   // starts a verified email change (takeover)
+	"POST /auth/email-change/confirm":               routeAccessNetwork,   // completes it with both codes (takeover)
+	"POST /auth/email-change/cancel":                routeAccessNetwork,   // ends the waiting email change
 	"POST /auth/regenerate-seedphrase":              routeAccessAppAdmin,  // returns a sign-in seedphrase (escalation)
 	"POST /auth/generate-seedphrase":                routeAccessAppAdmin,  // returns a sign-in seedphrase (escalation)
 	"POST /network/auth-client":                     routeAccessOwnClient, // mint/reissue client tokens
@@ -160,6 +168,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/clients":                          routeAccessAppAdmin, // lists every client of the network
 	"GET /network/proxies":                          routeAccessNetwork,  // lists the network's proxy clients
 	"POST /network/proxy/rotate-exit":               routeAccessNetwork,  // moves a network's unique-exit proxy to a new exit
+	"POST /network/proxy/wg-config":                 routeAccessNetwork,  // makes a proxy a new WireGuard config and shows it once
 	"GET /network/peers":                            routeAccessClient,
 	"GET /network/provider-locations":               routeAccessPublic,
 	"POST /network/find-provider-locations":         routeAccessPublic,
@@ -287,6 +296,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sn/wallet/hotkey-delegation/history":     routeAccessPublic,
 	"GET /sn/wallet":                                routeAccessOwnClientPayout, // wallet read
 	"POST /sn/wallet/validate":                      routeAccessPublic,
+	"POST /sn/wallet/disconnect-code":               routeAccessNetwork, // the network owner's payout wallet disconnect code (re-auth)
+	"POST /sn/wallet/disconnect":                    routeAccessNetwork, // disconnects the network's payout wallet
 	"GET /sn/head":                                  routeAccessClient,
 	"GET /sn/top":                                   routeAccessPublic, // the public board; a token only adds the caller's own row
 	"GET /sn/top/me":                                routeAccessClient,

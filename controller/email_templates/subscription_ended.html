@@ -1,5 +1,5 @@
 {{define "title"}}{{if .DataOnly}}Data subscription ended{{else}}UR Pro subscription ended{{end}}{{end}}
-{{define "preheader"}}{{if .DataOnly}}Your URnetwork data subscription through Google Play was not renewed, so it has ended.{{else}}Your UR Pro subscription through Google Play was not renewed, so it has ended.{{end}}{{end}}
+{{define "preheader"}}{{if .DataOnly}}Your URnetwork data subscription through Google Play was not renewed, so it has ended.{{else}}Your {{.PlanName}} subscription through Google Play was not renewed, so it has ended.{{end}}{{end}}
 {{define "eyebrow"}}Subscription{{end}}
 {{define "accent"}}#d6e6f4{{end}}
 {{define "headline"}}{{if .DataOnly}}Data subscription ended{{else}}UR Pro subscription ended{{end}}{{end}}
@@ -9,6 +9,6 @@
 <p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">Your URnetwork data subscription through Google Play was not renewed, so it has ended.</p>
 <p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">If you think this is a mistake, check your subscriptions in Google Play, or contact <a class="ur-link" href="mailto:support@ur.io" style="color:#0039de; text-decoration:underline;">support@ur.io</a>.</p>
 {{else -}}
-<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">Your UR Pro subscription through Google Play was not renewed, so it has ended.</p>
+<p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">Your {{.PlanName}} subscription through Google Play was not renewed, so it has ended.</p>
 <p class="ur-text" style="margin:16px 0 0; font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; line-height:26px; color:#2b3036;">To keep UR Pro, subscribe again in the URnetwork app. If you think this is a mistake, check your subscriptions in Google Play, or contact <a class="ur-link" href="mailto:support@ur.io" style="color:#0039de; text-decoration:underline;">support@ur.io</a>.</p>
 {{end}}{{end}}

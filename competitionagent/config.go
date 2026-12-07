@@ -88,6 +88,19 @@ func LoadDockerProbeConfig(path string) (*Config, error) {
 
 // Parsing and all protected path/pin checks are identical for both purposes.
 func loadConfigForPurpose(path string, dockerProbe bool) (*Config, error) {
+	config, err := readProtectedAgentConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := config.validateForPurpose(true, dockerProbe); err != nil {
+		return nil, err
+	}
+	return config, nil
+}
+
+// Reading identifies the exact protected document. It does not authorize use
+// of any of its fields until the caller validates the selected role.
+func readProtectedAgentConfig(path string) (*Config, error) {
 	settings := DefaultAgentSettings()
 	if err := protectedRootPath(path, false, true); err != nil {
 		return nil, err
@@ -101,9 +114,6 @@ func loadConfigForPurpose(path string, dockerProbe bool) (*Config, error) {
 	digest := sha256.Sum256(content)
 	config.configSha256 = hex.EncodeToString(digest[:])
 	if err := decodeStrict(content, config); err != nil {
-		return nil, err
-	}
-	if err := config.validateForPurpose(true, dockerProbe); err != nil {
 		return nil, err
 	}
 	return config, nil

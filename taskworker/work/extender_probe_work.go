@@ -117,9 +117,8 @@ const (
 // out ExtenderProbeAddressTimeout: such a pass runs in rounds of the pool's
 // size, so it ends within WebRtcPassTimeout when its rounds are no more than
 // the whole address budgets that fit in it. At the activation's cap
-// (controller ExtenderActivateSettings.MaxWebRtcOnlyExtenders, 2,000), with
-// one address on each family, the most an extender holds, that is 4,000
-// addresses on 250 workers.
+// (controller ExtenderActivateSettings.MaxWebRtcOnlyAddresses, 4,000), which
+// counts these addresses, that is 250 workers.
 //
 // What one webrtc probe in flight holds in a taskworker: its own carrier and
 // pion peer connection on one family (controller.ProbeExtenderWebRtcUptime),
@@ -156,12 +155,11 @@ type ExtenderProbeSettings struct {
 	// client takes the relayed offer and none answers, 256 BLPOPs on the
 	// taskworker's Redis pools of 32 connections a node (config redis.yml):
 	// about 8 on each of the 32 nodes, about 16 on the busiest. It fits the
-	// activation's cap with one address on each family, 4,000 addresses,
-	// within WebRtcPassTimeout. A pass with more addresses than fit runs
-	// longer, its active addresses first, up to the pass's probe window
-	// (ExtenderProbeMaxTime less ExtenderProbeRecordReserve); an address left
-	// unprobed is the oldest probed of the next pass. Values below one probe
-	// one address at a time.
+	// activation's cap of 4,000 addresses within WebRtcPassTimeout. A pass
+	// with more addresses than fit runs longer, its active addresses first,
+	// up to the pass's probe window (ExtenderProbeMaxTime less
+	// ExtenderProbeRecordReserve); an address left unprobed is the oldest
+	// probed of the next pass. Values below one probe one address at a time.
 	MaxWebRtcConcurrency int
 }
 
@@ -692,7 +690,7 @@ func (self *extenderProbePass) probe(
 	items := []probeItem{}
 	webRtcItems := []probeItem{}
 	addItem := func(item probeItem) {
-		// as the activation's cap counts an extender on webrtc without tcp
+		// as the activation's cap counts an address on webrtc without tcp
 		if model.ExtenderAddressWebRtcOnly(item.target.Carriers) {
 			webRtcItems = append(webRtcItems, item)
 		} else {

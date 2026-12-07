@@ -77,6 +77,13 @@ func (self *providerEgressProbePass) runUrlProbes(ctx context.Context, args *Pro
 	retirements := providertunnel.NewRetirements(2 * execution.Full.Concurrency)
 	defer retirements.Close()
 	pass.fullOptions.TunnelConfig.Retirements = retirements
+	// The pass's own process stalls, so a turn that failed while this process
+	// ran nothing, as when a client-score export saturates it, is not measured
+	// rather than scored against its provider (qualityprobe/local_stall.go).
+	// The detector runs for the pass and stops with it.
+	stalls := qualityprobe.NewLocalStallDetector(ctx, qualityprobe.DefaultLocalStallSettings())
+	defer stalls.Close()
+	pass.fullOptions.LocalStall = stalls.Stalled
 	startedAt := time.Now()
 	result, runErr := pass.drainUrlProbes(ctx, &execution, pins, pool, observation)
 	urlProbePassSeconds.Observe(time.Since(startedAt).Seconds())

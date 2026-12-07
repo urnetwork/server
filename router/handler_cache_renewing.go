@@ -42,6 +42,23 @@ func renewingHandlerCacheValueTtl(ttl time.Duration, fillTimeout time.Duration, 
 	return max(ttl, min(handlerCacheRenewingValueTtlFactor*fillDuration, limit))
 }
 
+// How long a fill that ran its whole budget fences its key: as long as a value
+// from a fill of that length would have lived (renewingHandlerCacheValueTtl),
+// 5 minutes for the provider list. A key whose fill cannot finish inside its
+// budget then fills no more often than a key whose fill just finishes, once
+// per budget and fence, and a miss inside the fence answers the key's last
+// good value, or 503 without one, without a fill.
+//
+// Before 2026-11-28 such a fill left the short failure fence
+// (handlerCacheFailureFenceTtl, 5 s) like any failed fill. The provider lists
+// of the largest networks ran past their 2-minute budget on every fill, so no
+// fill published, and the next once-a-minute poll started the next one: about
+// 24 fills an hour from 2026-11-26, each holding its database reads to the
+// budget, with the list answering 503 throughout.
+func renewingHandlerCacheBudgetFenceTtl(ttl time.Duration, fillTimeout time.Duration) time.Duration {
+	return renewingHandlerCacheValueTtl(ttl, fillTimeout, fillTimeout)
+}
+
 // Only explicitly selected expensive handlers renew their fill ownership.
 // Ordinary cache callers retain their existing lease-expiry behavior.
 type handlerCacheRenewingStore interface {
@@ -86,6 +103,9 @@ type handlerCacheRenewingAttempt struct {
 	valueTtl     time.Duration
 	fillTimeout  time.Duration
 	fillDuration time.Duration
+	// whether this attempt's fill ran to the end of its budget, which fences
+	// the key for renewingHandlerCacheBudgetFenceTtl (fence)
+	fillBudgetEnded bool
 }
 
 func (self *handlerCacheRenewingAttempt) acquire(
@@ -117,6 +137,27 @@ func (self *handlerCacheRenewingAttempt) publish(
 		_ = self.handlerCacheRenewingStore.set(ctx, keys.last, value, handlerCacheLastGoodTtl, false)
 	}
 	return published, err
+}
+
+// The fence of an attempt whose fill ran its whole budget lasts
+// renewingHandlerCacheBudgetFenceTtl instead of the short failure fence. A
+// fence only shortens a lease, so the lease is first renewed to that length;
+// when the renewal does not apply (a lost lease, Redis), the short fence is
+// left as before. Every other failure leaves the short fence.
+func (self *handlerCacheRenewingAttempt) fence(
+	ctx context.Context,
+	key string,
+	token string,
+	ttl time.Duration,
+) (bool, error) {
+	if self.fillBudgetEnded {
+		if budgetTtl := renewingHandlerCacheBudgetFenceTtl(self.valueTtl, self.fillTimeout); ttl < budgetTtl {
+			if renewed, err := self.handlerCacheRenewingStore.renew(ctx, key, token, budgetTtl); err == nil && renewed {
+				ttl = budgetTtl
+			}
+		}
+	}
+	return self.handlerCacheRenewingStore.fence(ctx, key, token, ttl)
 }
 
 // Renew within both the old lease's conservative lifetime and a short Redis
@@ -217,7 +258,8 @@ func renewingHandlerCacheFill[R any](
 		return nil, ctx.Err()
 	}
 	if fillCtx.Err() == context.DeadlineExceeded {
-		glog.Infof("[h]renewing cache fill ended at its %s budget\n", fillTimeout)
+		attempt.fillBudgetEnded = true
+		glog.Infof("[h]renewing cache fill ended at its %s budget; the key is fenced for %s\n", fillTimeout, renewingHandlerCacheBudgetFenceTtl(attempt.valueTtl, fillTimeout))
 		return nil, context.DeadlineExceeded
 	}
 	if renewalErr != nil {

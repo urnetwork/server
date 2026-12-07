@@ -1437,7 +1437,7 @@ func TestFindProviders2ReliabilityDeployGap(t *testing.T) {
 		// it, the first deploy candidate has fewer than the minimum ten prior
 		// observations and is deliberately left unclassified.
 		baseBlockNumber := reliabilityBlockNumber(base)
-		for blockNumber := baseBlockNumber - reliabilityDegradedMinBlockCount + 1; blockNumber <= baseBlockNumber; blockNumber += 1 {
+		for blockNumber := baseBlockNumber - DefaultClientReliabilitySettings().DegradedMinBlockCount + 1; blockNumber <= baseBlockNumber; blockNumber += 1 {
 			recordClientReliabilityBlockHealth(ctx, blockNumber)
 		}
 		RollupClientReliabilityStats(ctx, base)

@@ -193,10 +193,16 @@ type ProxyDeviceManagerSettings struct {
 	// owns it; nil resolves the platform host.
 	PlatformPlacement connect.PlatformPlacement
 
-	// Closes the devices of a client removed through the api, on the
-	// client's removed flag (CLIENTCLOSE.md section 5). Nil leaves them to
-	// their idle timeout. It subscribes to Redis keyspace events, so the
-	// process sets it and tests that do not exercise removal leave it nil.
+	// The address a dial of the api name tries first, the process's own edge
+	// host's (server edgeplacement local.go), for the api calls the devices do
+	// not make in process. The process owns it; nil resolves the name. A
+	// NetworkSpace of the caller's keeps its own settings.
+	DialPreference connect.DialPreference
+
+	// Closes the devices of a client removed through the api, on the client's
+	// removal notice (CLIENTCLOSE.md section 5). Nil leaves them to their idle
+	// timeout. It subscribes to Redis, so the process sets it and tests that do
+	// not exercise removal leave it nil.
 	ClientRemoved *ClientRemovedSettings
 
 	// The counters every window of every device this manager opens counts
@@ -365,7 +371,9 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 		// its goroutines park without I/O until a request registers a watch
 		manager.contractOriginNotifications = model.NewContractOriginNotifications(cancelCtx, settings.ContractOriginNotificationSettings)
 	}
-	manager.networkSpaceBuilder = newProxyDeviceManagerNetworkSpace
+	manager.networkSpaceBuilder = func(ctx context.Context) *sdk.NetworkSpace {
+		return newProxyDeviceManagerNetworkSpace(ctx, settings.DialPreference)
+	}
 	manager.networkSpaceCloser = func(networkSpace *sdk.NetworkSpace) {
 		networkSpace.Close()
 	}
@@ -402,17 +410,25 @@ func (self *ProxyDeviceManager) ReleaseWindowIdentityRestore() {
 // newProxyDeviceManagerNetworkSpace builds the one production NetworkSpace
 // owned by a manager. It is lazy so construction-only unit tests do not need
 // environment configuration.
-func newProxyDeviceManagerNetworkSpace(ctx context.Context) *sdk.NetworkSpace {
-	connectSettings := connect.DefaultConnectSettings()
-	// Embedded devices must be silent: this host runs thousands of clients.
-	connectSettings.Log = connect.NewNoopLogger()
-	forceIpv4ProxyDeviceTransport(connectSettings)
+func newProxyDeviceManagerNetworkSpace(ctx context.Context, dialPreference connect.DialPreference) *sdk.NetworkSpace {
 	return sdk.NewPlatformNetworkSpace(
 		ctx,
 		server.RequireEnv(),
 		server.RequireDomain(),
-		connectSettings,
+		newProxyDeviceConnectSettings(dialPreference),
 	)
+}
+
+// The connect settings of the hosted devices' space, which every device's own
+// strategy copies.
+func newProxyDeviceConnectSettings(dialPreference connect.DialPreference) *connect.ConnectSettings {
+	connectSettings := connect.DefaultConnectSettings()
+	// Embedded devices must be silent: this host runs thousands of clients.
+	connectSettings.Log = connect.NewNoopLogger()
+	forceIpv4ProxyDeviceTransport(connectSettings)
+	// after the wrapper, whose own dials it must not be asked for again
+	connectSettings.DialPreference = dialPreference
+	return connectSettings
 }
 
 // Main's hosted proxy clients use IPv4 for their API and Connect carriers.
@@ -904,14 +920,12 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 			return err
 		}
 
-		// log the peppered hash of the caller, not the raw address (and not the
-		// lock subnets, which for a LockCallerIp config are the customer's /32) —
-		// the rest of the request path (transport_announce, rate limits) already
-		// logs hex(ClientIpHash), so a refused caller stays correlatable with its
-		// other log lines, and with the build lines (proxyCallerHash), without
-		// putting the address itself in the logs
+		// the refusal lines name neither the caller's address nor any hash of it
+		// (a peppered hash of an ipv4 address is reversible over the address
+		// space), nor the lock subnets, which for a LockCallerIp config are the
+		// customer's /32 (owner 2026-12-01: no logs, full stop)
 		if !entry.found {
-			glog.Infof("[proxy]caller %s refused: proxy %s has no config\n", proxyCallerHash(addr), proxyId)
+			glog.Infof("[proxy]caller refused: proxy %s has no config\n", proxyId)
 			return errProxyDeviceNotFound
 		}
 
@@ -927,8 +941,8 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 		}
 
 		glog.Infof(
-			"[proxy]caller %s refused: outside the ip lock for proxy %s (%d subnets)\n",
-			proxyCallerHash(addr), proxyId, len(entry.lockSubnets),
+			"[proxy]caller refused: outside the ip lock for proxy %s (%d subnets)\n",
+			proxyId, len(entry.lockSubnets),
 		)
 		return errCallerNotAuthorized
 	}, func(err error) error {
@@ -1104,23 +1118,26 @@ func (self *ProxyDeviceManager) removeClientDevice(proxyId server.Id, pd *ProxyD
 
 // Cancels each installed device of the client, as an idle device is canceled:
 // the device's worker then uninstalls and closes it. Canceling never blocks.
-// Returns the number of devices this call canceled.
-func (self *ProxyDeviceManager) cancelClientDevices(clientId server.Id) int {
+// The reports of one removal can come together, and each device is canceled by
+// one of them. Returns the number of devices this call canceled, and the number
+// installed, canceled ones that are not uninstalled yet included.
+func (self *ProxyDeviceManager) cancelClientDevices(clientId server.Id) (canceledCount int, installedCount int) {
 	pds := func() []*ProxyDevice {
 		self.clientLock.Lock()
 		defer self.clientLock.Unlock()
 		return slices.Collect(maps.Values(self.clientDevices[clientId]))
 	}()
-	canceledCount := 0
 	for _, pd := range pds {
 		select {
 		case <-pd.Done():
 		default:
-			pd.Cancel()
-			canceledCount += 1
+			if pd.clientRemoved.CompareAndSwap(false, true) {
+				pd.Cancel()
+				canceledCount += 1
+			}
 		}
 	}
-	return canceledCount
+	return canceledCount, len(pds)
 }
 
 // The clients with installed devices.
@@ -1410,6 +1427,9 @@ type ProxyDevice struct {
 	// per-device lock and — crucially — is never serialized under the wg proxy's
 	// single global state lock.
 	lastActivityNanos atomic.Int64
+	// Set when a removal of the device's client cancels it, so that the other
+	// reports of the removal do not.
+	clientRemoved atomic.Bool
 	// Set by the device's first user traffic and never cleared. Until then the
 	// idle close waits only ProxyDeviceUnusedIdleTimeout.
 	carriedTraffic atomic.Bool
@@ -1459,6 +1479,9 @@ type ProxyDevice struct {
 	// The throughput share of a unique-exit proxy (proxy_unique_exit.go); nil
 	// for every other device. Set once at construction.
 	uniqueExitShare *uniqueExitShare
+	// The fail-closed gate of a strict unique-exit proxy (proxy_unique_exit.go);
+	// nil for every other device. Set once at construction.
+	uniqueExitGate *uniqueExitGate
 
 	// How the manager opened the device, and its setup-time observations
 	// (setup_metrics.go).
@@ -1520,6 +1543,10 @@ func NewProxyDevice(
 	// until the device can route, its window clients may take the manager's
 	// reserved registrations (proxy_device_route_priority.go)
 	localControl.SetRoutable(proxyDeviceRoutable(&activityDevice))
+	// a residential-locked proxy (model/proxy_exit_class_model.go): every
+	// discovery the device makes requires the class, set before the device
+	// exists, so its first window already draws under the lock
+	localControl.SetExitClass(proxyDeviceConfig.ExitClass)
 	deviceLocal, err := sdk.NewPlatformDeviceLocal(
 		nil,
 		networkSpace,
@@ -1653,7 +1680,7 @@ func NewProxyDevice(
 			providerClientId := server.RequireIdFromBytes(initialDeviceState.Location.ConnectLocationId.ClientId.Bytes())
 			initialProviderClientId = &providerClientId
 		}
-		proxyDevice.startUniqueExit(networkSpace.GetApiUrl(), initialProviderClientId)
+		proxyDevice.startUniqueExit(networkSpace.GetApiUrl(), initialProviderClientId, proxyDeviceConfig.UniqueExitStrict)
 	}
 
 	// the manager logs each construction's one line, with its caller
@@ -2275,12 +2302,18 @@ func (self *ProxyDevice) Tun() *connect.Tun {
 // are independently selected by destination address in Run, so starting a Tun
 // connection must not detach or interrupt an active WireGuard peer.
 func (self *ProxyDevice) DialContext(ctx context.Context, network string, addr string) (net.Conn, error) {
+	// a strict unique-exit proxy whose exit is not confirmed opens nothing:
+	// the request fails rather than leave through another address
+	if self.uniqueExitGate.isClosed() {
+		return nil, errUniqueExitGateClosed
+	}
 	conn, err := self.dialTun(ctx, network, addr)
 	if err != nil || self.uniqueExitShare == nil {
 		return conn, err
 	}
-	// a unique-exit proxy's connections are paced to its throughput share
-	return &uniqueExitShareConn{Conn: conn, ctx: self.ctx, share: self.uniqueExitShare}, nil
+	// a unique-exit proxy's connections are paced to its throughput share, and
+	// a strict one's end when its gate closes
+	return &uniqueExitShareConn{Conn: conn, ctx: self.ctx, share: self.uniqueExitShare, gate: self.uniqueExitGate}, nil
 }
 
 func (self *ProxyDevice) dialTun(ctx context.Context, network string, addr string) (net.Conn, error) {
@@ -2511,6 +2544,11 @@ func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64) bool {
 	return int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
 }
 
+// Whether the device had activity, user traffic or an open, at or after `since`.
+func (self *ProxyDevice) userActivitySince(since time.Time) bool {
+	return since.UnixNano() <= self.lastActivityNanos.Load()
+}
+
 // The windows' read of the device's record of user traffic: whether the
 // device in `activityDevice` moved user traffic at or after `since`. Before
 // the device is stored, while it is being created, it reads as active, so no
@@ -2518,7 +2556,7 @@ func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64) bool {
 func proxyDeviceUserActivitySince(activityDevice *atomic.Pointer[ProxyDevice]) func(since time.Time) bool {
 	return func(since time.Time) bool {
 		device := activityDevice.Load()
-		return device == nil || since.UnixNano() <= device.lastActivityNanos.Load()
+		return device == nil || device.userActivitySince(since)
 	}
 }
 

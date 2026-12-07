@@ -83,6 +83,12 @@ type ProviderAppearanceSettings struct {
 	MaxPendingCounts int
 	// the least time between two flush failure log lines
 	FailureLogInterval time.Duration
+	// the most providers whose last applied write the owner keeps, so that the
+	// next write removes only the minutes that went stale since (see
+	// newProviderAppearanceWriteSince). A provider past the bound removes the
+	// whole stale range at each write. The default matches MaxPendingCounts,
+	// about 5 MB at the bound. Nonpositive keeps none.
+	MaxLastWrites int
 }
 
 // The settings of the API router and proxy process owners.
@@ -93,6 +99,7 @@ func DefaultProviderAppearanceSettings() *ProviderAppearanceSettings {
 		FlushParallel:      8,
 		MaxPendingCounts:   128 * 1024,
 		FailureLogInterval: time.Minute,
+		MaxLastWrites:      128 * 1024,
 	}
 }
 
@@ -209,8 +216,31 @@ type providerAppearanceWrite struct {
 }
 
 // Builds a provider's write at nowMinute. Counts for minutes the window no
-// longer holds are dropped, never written.
+// longer holds are dropped, never written. The write removes every stale minute
+// of the range.
 func newProviderAppearanceWrite(clientId server.Id, minuteCounts map[int64]int64, nowMinute int64) (write *providerAppearanceWrite, staleCount int64) {
+	return newProviderAppearanceWriteSince(clientId, minuteCounts, nowMinute, 0, false)
+}
+
+// newProviderAppearanceWrite for an owner whose last applied write to the
+// provider was at lastWriteMinute, when hasLastWrite. That write removed the
+// stale range of its own minute, so this one removes only the minutes that
+// went stale since: none within the same minute, one a minute after. The hash
+// ends the same as with the whole range, because no write adds a minute that
+// old after that write: counts are written seconds after they are recorded,
+// and the writers' clocks are well within the five minutes of skew the range
+// allows, far from the hour it would take. With no recent last write, or a
+// clock that went back, the write removes the whole range.
+//
+// Most writes come seconds after the last one, so most now remove nothing:
+// before, each removed 70 names (CPUOPT10.md, data item 8).
+func newProviderAppearanceWriteSince(
+	clientId server.Id,
+	minuteCounts map[int64]int64,
+	nowMinute int64,
+	lastWriteMinute int64,
+	hasLastWrite bool,
+) (write *providerAppearanceWrite, staleCount int64) {
 	write = &providerAppearanceWrite{
 		clientId:        clientId,
 		key:             providerAppearanceKey(clientId),
@@ -226,7 +256,12 @@ func newProviderAppearanceWrite(clientId server.Id, minuteCounts map[int64]int64
 		write.fieldIncrements[providerAppearanceField(minute)] += count
 		write.count += count
 	}
-	for minute := oldestMinute - providerAppearanceStaleBuckets; minute < oldestMinute; minute += 1 {
+	staleStartMinute := oldestMinute - providerAppearanceStaleBuckets
+	if hasLastWrite && lastWriteMinute <= nowMinute {
+		// the minutes before the last write's oldest one were removed by it
+		staleStartMinute = max(staleStartMinute, lastWriteMinute-int64(providerAppearanceRetainedBuckets)+1)
+	}
+	for minute := staleStartMinute; minute < oldestMinute; minute += 1 {
 		write.staleFields = append(write.staleFields, providerAppearanceField(minute))
 	}
 	return
@@ -364,6 +399,10 @@ type ProviderAppearances struct {
 	failedProviderCount int
 	lastFailure         error
 	lastFailureLog      time.Time
+	// the minute of each provider's last write that redis applied, at most
+	// MaxLastWrites, and the minute they were last pruned
+	clientLastWriteMinutes map[server.Id]int64
+	lastWritesPruneMinute  int64
 
 	// nil without the flush loop
 	loopDone  chan struct{}
@@ -388,13 +427,14 @@ func newProviderAppearancesWithoutRun(
 ) *ProviderAppearances {
 	cancelCtx, cancel := context.WithCancel(ctx)
 	return &ProviderAppearances{
-		ctx:      cancelCtx,
-		cancel:   cancel,
-		settings: settings,
-		counter:  newProviderAppearanceCounter(settings.MaxPendingCounts),
-		store:    store,
-		nowFunc:  nowFunc,
-		logFunc:  glog.Infof,
+		ctx:                    cancelCtx,
+		cancel:                 cancel,
+		settings:               settings,
+		counter:                newProviderAppearanceCounter(settings.MaxPendingCounts),
+		store:                  store,
+		nowFunc:                nowFunc,
+		logFunc:                glog.Infof,
+		clientLastWriteMinutes: map[server.Id]int64{},
 	}
 }
 
@@ -470,9 +510,20 @@ func (self *ProviderAppearances) flush(ctx context.Context) (result providerAppe
 	}
 	now := self.nowFunc()
 	nowMinute := providerAppearanceMinute(now)
+	lastWriteMinutes := make(map[server.Id]int64, len(clientMinuteCounts))
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		for clientId := range clientMinuteCounts {
+			if lastWriteMinute, ok := self.clientLastWriteMinutes[clientId]; ok {
+				lastWriteMinutes[clientId] = lastWriteMinute
+			}
+		}
+	}()
 	writes := make([]*providerAppearanceWrite, 0, len(clientMinuteCounts))
 	for clientId, minuteCounts := range clientMinuteCounts {
-		write, staleCount := newProviderAppearanceWrite(clientId, minuteCounts, nowMinute)
+		lastWriteMinute, hasLastWrite := lastWriteMinutes[clientId]
+		write, staleCount := newProviderAppearanceWriteSince(clientId, minuteCounts, nowMinute, lastWriteMinute, hasLastWrite)
 		result.staleCount += staleCount
 		if 0 < len(write.fieldIncrements) {
 			writes = append(writes, write)
@@ -482,7 +533,8 @@ func (self *ProviderAppearances) flush(ctx context.Context) (result providerAppe
 	if 0 < len(writes) {
 		flushCtx, cancel := context.WithTimeout(ctx, self.settings.FlushTimeout)
 		defer cancel()
-		for i, err := range self.store.writeAll(flushCtx, writes, self.settings.FlushParallel) {
+		errs := self.store.writeAll(flushCtx, writes, self.settings.FlushParallel)
+		for i, err := range errs {
 			if err == nil {
 				result.writtenCount += writes[i].count
 				continue
@@ -493,6 +545,7 @@ func (self *ProviderAppearances) flush(ctx context.Context) (result providerAppe
 				result.firstErr = err
 			}
 		}
+		self.updateLastWrites(writes, errs, nowMinute)
 	}
 
 	providerAppearancesWritten.Add(float64(result.writtenCount))
@@ -500,6 +553,31 @@ func (self *ProviderAppearances) flush(ctx context.Context) (result providerAppe
 	providerAppearancesDroppedWrite.Add(float64(result.failedCount))
 	self.logFailures(now, result)
 	return
+}
+
+// Keeps the minute of each applied write. A failed write may or may not have
+// been applied, so its provider's next write removes the whole stale range.
+// Once a minute, first drops the minutes too old to narrow a write.
+func (self *ProviderAppearances) updateLastWrites(writes []*providerAppearanceWrite, errs []error, nowMinute int64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.lastWritesPruneMinute != nowMinute {
+		self.lastWritesPruneMinute = nowMinute
+		for clientId, lastWriteMinute := range self.clientLastWriteMinutes {
+			if lastWriteMinute < nowMinute-providerAppearanceStaleBuckets || nowMinute < lastWriteMinute {
+				delete(self.clientLastWriteMinutes, clientId)
+			}
+		}
+	}
+	for i, write := range writes {
+		if errs[i] != nil {
+			delete(self.clientLastWriteMinutes, write.clientId)
+			continue
+		}
+		if _, ok := self.clientLastWriteMinutes[write.clientId]; ok || len(self.clientLastWriteMinutes) < self.settings.MaxLastWrites {
+			self.clientLastWriteMinutes[write.clientId] = nowMinute
+		}
+	}
 }
 
 // At most one line per FailureLogInterval, summarizing every drop since the

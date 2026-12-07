@@ -393,3 +393,88 @@ func TestProxyPathSignalSyntheticProblems(t *testing.T) {
 		}
 	}
 }
+
+// On an edge the proxy sits beside one of the host's fronts
+// (proxy/UNIFYPROXY.md): its public interface is the one its host override
+// names, with that interface's routing table and lb unit, even though no
+// interface of the edge is transparent. The transparent host keeps its single
+// transparent interface.
+func TestActiveProxyPathsUsesTheHostOverrideInterfaceOnAnEdge(t *testing.T) {
+	services := servicesYaml{
+		Domain: "example.test",
+		Versions: []servicesVersionYaml{{
+			RoutingTables: "100-103",
+			HostServices: map[string][]string{
+				"alpha.example.test": {"proxy"},
+			},
+			Services: map[string]servicesServiceYaml{
+				"proxy": {
+					Hosts: []string{"alpha.example.test", "edge.example.test"},
+					HostOverrides: map[string]servicesHostOverrideYaml{
+						"edge.example.test": {Interface: "public1"},
+					},
+				},
+			},
+			LB: servicesLBYaml{Interfaces: map[string]map[string]servicesLBInterfaceYaml{
+				"alpha.example.test": {
+					"proxy0": {IPv4: "192.0.2.10", Transparent: true},
+				},
+				"edge.example.test": {
+					"public0": {IPv4: "192.0.2.30", IPv6: "2001:db8::30"},
+					"public1": {IPv4: "192.0.2.31", IPv6: "2001:db8::31"},
+				},
+			}},
+		}},
+	}
+	tables, err := assignedLBRoutingTables(services.Versions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, configured, err := activeProxyPathsFromServices("synthetic", services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !configured {
+		t.Fatal("active proxy service was reported absent")
+	}
+	want := map[string]*ProxyHostSettings{
+		"alpha": {
+			PublicHostname: "alpha.example.test", PublicInterface: "proxy0",
+			RoutingTable: tables["alpha.example.test-proxy0"], LoadBalancerUnit: "warp-synthetic-lb-proxy0.service",
+			AddressFamilies: []string{"ipv4"},
+		},
+		"edge": {
+			PublicHostname: "edge.example.test", PublicInterface: "public1",
+			RoutingTable: tables["edge.example.test-public1"], LoadBalancerUnit: "warp-synthetic-lb-public1.service",
+			AddressFamilies: []string{"ipv4", "ipv6"},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("proxy paths = %#v, want %#v", got, want)
+	}
+	if want["edge"].RoutingTable == 0 || want["edge"].RoutingTable == tables["edge.example.test-public0"] {
+		t.Fatalf("edge routing tables = %v", tables)
+	}
+
+	// an override naming an interface the host does not have is a config error
+	broken := services
+	broken.Versions = []servicesVersionYaml{services.Versions[0]}
+	broken.Versions[0].Services = map[string]servicesServiceYaml{
+		"proxy": {
+			Hosts:         []string{"alpha.example.test", "edge.example.test"},
+			HostOverrides: map[string]servicesHostOverrideYaml{"edge.example.test": {Interface: "public9"}},
+		},
+	}
+	if _, _, err := activeProxyPathsFromServices("synthetic", broken); err == nil || !strings.Contains(err.Error(), `host override interface "public9" is not an lb interface of the host`) {
+		t.Fatalf("missing override interface: err = %v", err)
+	}
+	// a front host the proxy is placed on without an override has no path
+	unplaced := services
+	unplaced.Versions = []servicesVersionYaml{services.Versions[0]}
+	unplaced.Versions[0].Services = map[string]servicesServiceYaml{
+		"proxy": {Hosts: []string{"alpha.example.test", "edge.example.test"}},
+	}
+	if _, _, err := activeProxyPathsFromServices("synthetic", unplaced); err == nil || !strings.Contains(err.Error(), "no host override interface") {
+		t.Fatalf("front host without an override: err = %v", err)
+	}
+}

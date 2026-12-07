@@ -94,7 +94,9 @@ cycle.
 
 - **At renewal.** Every credit path calls `model.GrantProCycleInTx` in the
   transaction that writes the renewal. A new or renewing subscriber gets the
-  cycle's grant in the same commit as the payment.
+  cycle's grant in the same commit as the payment. The App Store offer-code
+  binding credits at RepeatableRead, where the cycle is not granted, so it grants
+  it in a ReadCommitted transaction of its own as soon as the credit commits.
 - **Sweep.** The taskworker task `RefreshProCycleTransferBalances` runs
   hourly. It finds networks covered by a supporter renewal whose chain has no
   running cycle, and grants each the cycle that is due. This covers the

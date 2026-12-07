@@ -136,7 +136,11 @@ var TaskLeaseTimeout = 5 * time.Minute
 // session-scoped advisory lock prevents a live-but-starved worker from losing
 // ownership when that timestamp expires. The lock is held on a direct postgres
 // connection (never transaction-pooled PgBouncer), so PostgreSQL releases it
-// automatically when the worker process/connection dies.
+// automatically when the worker process/connection dies. A worker whose close
+// never reaches the server, such as one cut off by a network stall, leaves the
+// session to TCP keepalive: the direct session's server-side keepalive ends it
+// within server.PgDirectDeadClientBound, inside half of TaskLeaseTimeout, where
+// the operating system's default kept the lock, and the tasks, two hours.
 const taskAdvisoryLockNamespace = uint64(0x75726e7461736b31)
 
 func taskAdvisoryLockKey(taskId server.Id) int64 {
@@ -1305,15 +1309,21 @@ func NewTaskTargetWithCommitPost[T any, R any](
 	}
 }
 
+// The /vXXXX segments of a versioned module path, which a task's canonical name
+// leaves out. Compiled once: a task's name is normalized at every claim and run,
+// and compiling the pattern at each call was 4-5% of a quiet taskworker
+// (CPUOPT10.md, api item 8). A compiled pattern is safe for concurrent use.
+var taskFunctionNameVersionPattern = regexp.MustCompile("/v\\d+")
+
 func functionName[T any, R any](targetFunction TaskFunction[T, R]) string {
 	targetFunctionName := runtime.FuncForPC(reflect.ValueOf(targetFunction).Pointer()).Name()
 	// remove all /vXXXX paths in the canonical module
-	return regexp.MustCompile("/v\\d+").ReplaceAllString(targetFunctionName, "")
+	return taskFunctionNameVersionPattern.ReplaceAllString(targetFunctionName, "")
 }
 
 func updateFunctionName(targetFunctionName string) string {
 	// remove all /vXXXX paths in the canonical module
-	return regexp.MustCompile("/v\\d+").ReplaceAllString(targetFunctionName, "")
+	return taskFunctionNameVersionPattern.ReplaceAllString(targetFunctionName, "")
 }
 
 func (self *TaskTarget[T, R]) TargetFunctionName() string {

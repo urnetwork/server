@@ -548,7 +548,7 @@ func solanaChainLegTestRun(dryRun bool) *paymentReconcileRun {
 		runId:         server.NewId(),
 		now:           time.Date(2026, 11, 10, 18, 0, 0, 0, time.UTC),
 		dryRun:        dryRun,
-		budget:        paymentReconcileApiBudget,
+		budget:        DefaultPaymentReconcileSettings().LegApiBudget,
 		storeDetails:  map[string]map[string]any{},
 		storeResults:  map[string]*PaymentReconcileStoreResult{},
 	}

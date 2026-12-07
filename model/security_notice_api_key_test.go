@@ -22,8 +22,13 @@ func TestEveryApiKeyWriteOwesTheSecurityNotice(t *testing.T) {
 	want := map[string]int{
 		// CreateApiKey's insert and DeleteApiKey's delete
 		"model/account_api_key_model.go": 2,
+		// the delete of every key when a sign-in is claimed by its verified
+		// owner, which owes a notice for each key
+		"model/auth_verify_claim.go": 1,
 		// Testing_CreateApiKey
 		"apikey/apikey.go": 1,
+		// the synthetic rows of the account deletion's test helper
+		"model/network_deletion_cleanup_testing.go": 1,
 	}
 	root := ".."
 	got := map[string]int{}

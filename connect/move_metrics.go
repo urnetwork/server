@@ -20,7 +20,7 @@ var movesSentCounter = prometheus.NewCounterVec(
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "moves_sent_total",
-		Help:      "Moves the mover sent, by kind (advisory or compulsory), trigger (balance, arrival, evacuation or emergency), source host and target host",
+		Help:      "Moves the mover sent, by kind (advisory or compulsory), trigger (balance, arrival, affinity, evacuation or emergency), source host and target host",
 	},
 	[]string{"kind", "trigger", "source_host", "target_host"},
 )
@@ -154,6 +154,7 @@ func init() {
 	for _, kindTrigger := range [][2]string{
 		{moveKindAdvisory, moveTriggerBalance},
 		{moveKindAdvisory, moveTriggerArrival},
+		{moveKindAdvisory, moveTriggerAffinity},
 		{moveKindCompulsory, moveTriggerEvacuation},
 		{moveKindCompulsory, moveTriggerEmergency},
 	} {

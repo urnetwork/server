@@ -23,6 +23,10 @@ import (
 // The first-count panel of the competition automation dashboard.
 const competitionReceiveCleanupPanel = 16
 
+// The onboarding dashboard's client event intake panel, by platform and
+// outcome.
+const onboardingClientEventsPanel = 101
+
 // Each panel, evaluated by promtool an hour into its series: a series that
 // began within the hour reads its whole count, where a plain increase reads 0
 // (the defect the form exists for); an older series reads its increase, 0
@@ -55,6 +59,7 @@ func TestCounterPanelsCountTheFirstCountOfANewSeries(t *testing.T) {
 		{dashboard: "taskworker.json", id: ctfAlertsPanel, metric: "urnetwork_st_ctf_alerts_total", labels: []string{"alert"}},
 		{dashboard: "taskworker.json", id: ctfDrandPanel, metric: "urnetwork_st_ctf_drand_fetches_total", labels: []string{"result"}},
 		{dashboard: "competition-automation.json", id: competitionReceiveCleanupPanel, metric: "urnetwork_competition_receive_cleanup_failures_total", labels: []string{"phase"}},
+		{dashboard: "onboarding.json", id: onboardingClientEventsPanel, metric: "urnetwork_onboarding_client_events_total", labels: []string{"platform", "outcome"}},
 	}
 	variables := strings.NewReplacer(`"$env"`, `"synthetic"`, `"$block"`, `".*"`, `"$host"`, `".*"`)
 	windowIncrease := regexp.MustCompile(`increase\(([^\[]+)\[1h\]\)`)

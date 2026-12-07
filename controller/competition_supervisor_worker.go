@@ -79,6 +79,14 @@ func checkCompetitionSupervisorWorkerFence(ctx context.Context, store PostgresSt
 // expiry. Reading it never extends a dead parent's lease or changes its token.
 func readCompetitionSupervisorWorkerFence(ctx context.Context, store PostgresStore, settings *Settings, lease model.CompetitionSupervisorLease) (time.Time, error) {
 	observation := newCompetitionSupervisorRenewObservation()
+	attempt, _ := ctx.Value(competitionWorkerFenceStoreAttemptKey{}).(*CompetitionWorkerFenceStoreAttempt)
+	options := []any{&observation.phase, &observation.timing, &observation.acquire, observation.read, &observation.transaction}
+	var statementTiming time.Duration
+	var releaseTiming server.DbReleaseTiming
+	if attempt != nil {
+		observation.workerFenceStatementTiming = &statementTiming
+		options = append(options, &releaseTiming)
+	}
 	entered := server.ObserveDbContextBudget(ctx)
 	var expiresAt time.Time
 	err := observation.capture(func() {
@@ -101,11 +109,15 @@ func readCompetitionSupervisorWorkerFence(ctx context.Context, store PostgresSto
 			}
 			server.Raise(err)
 			server.Raise(setAutomationLeaseGuardsInTx(ctx, tx, settings, lease))
-		}, &observation.phase, &observation.timing, &observation.acquire, observation.read, &observation.transaction)
+		}, options...)
 	})
 	if proof, ok := err.(competitionSupervisorRenewError); ok {
 		proof.entered, proof.returned = entered, server.ObserveDbContextBudget(ctx)
 		err = proof
+	}
+	if attempt != nil {
+		attempt.recordDatabase(observation.phase.Phase(), observation.timing, statementTiming, releaseTiming.Duration,
+			observation.readPrefix, observation.transaction.Snapshot())
 	}
 	if err != nil {
 		return time.Time{}, err

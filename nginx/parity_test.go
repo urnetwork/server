@@ -15,6 +15,11 @@ package nginx_test
 //
 //	LBALT_PARITY_FIXTURE_OUT=<server>/nginx/testdata/parity go test -count=1 -run '^TestLbAltParityFixture$' ./warpctl
 //
+// The pinned image's nginx must load the fixture's config: since warp 18c1ca1
+// the config offers X25519MLKEM768 first, which needs OpenSSL 3.5 or newer
+// (warp lb/Dockerfile), so the pin is an lb release built from that warp or
+// later; the 2026.11.16 image (OpenSSL 3.0) refuses the config.
+//
 // Running it (opt-in; it needs Docker and the pinned image, and takes about
 // a minute and a half after the build, the longest case being a streamed
 // upload that outlasts its route's 60 s proxy timeouts):
@@ -121,7 +126,7 @@ type parityHarnessSettings struct {
 // A new instance on every call.
 func defaultParityHarnessSettings() *parityHarnessSettings {
 	return &parityHarnessSettings{
-		Image:              "bringyour/main-lb:2026.11.16-outerwerld-1100770680",
+		Image:              "bringyour/main-lb:2026.12.4-outerwerld-1116315370",
 		MinHostFreeBytes:   25 * 1000 * 1000 * 1000,
 		MinDockerFreeBytes: 4 * 1024 * 1024 * 1024,
 		ContainerTimeout:   20 * time.Minute,

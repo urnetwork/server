@@ -46,6 +46,8 @@ func TestReengagementResultsRowJsonContract(t *testing.T) {
 		"reason_answers", "keeps", "reactivation_7d", "reactivation_30d",
 		"retention_90d", "pro_restart_30d", "unsubscribe", "complaint", "hard_bounce",
 		"matured_days", "computed_at",
+		// the decision metrics of 2026-11-30, last
+		"reactivation_14d", "trial_to_paid_35d",
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("row JSON names = %v, want %v", names, want)
@@ -59,6 +61,7 @@ func TestReengagementResultsRowJsonContract(t *testing.T) {
 		Virtual: true, Sent: true, Delivered: true, LandingClicked: true, ReasonAnswered: true, Kept: true,
 		Reactivation7d: true, Reactivation30d: true, Retention90d: true, ProRestart30d: true,
 		Unsubscribe: true, Complaint: true, HardBounce: true,
+		Reactivation14d: true, TrialToPaid35d: true,
 	})
 	row.Add(reengagement.EpisodeOutcomes{})
 	b, err = json.Marshal(row)
@@ -69,7 +72,7 @@ func TestReengagementResultsRowJsonContract(t *testing.T) {
 	if err := json.Unmarshal(b, &counts); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range want[6:20] {
+	for _, name := range append(slices.Clone(want[6:20]), want[22:]...) {
 		expected := float64(1)
 		if name == "exposures" {
 			expected = 2
@@ -327,5 +330,112 @@ func TestListReengagementCohortEpisodes(t *testing.T) {
 			{n: 8, at: "2026-09-30 23:59:59.999", stream: reengagement.StreamLapsed, flowStep: "r2", platform: "android", flags: "sent"},
 		})
 		check("2026-09-29", []want{})
+	})
+}
+
+// trial_to_paid_35d's facts: the paid periods that began after the first step,
+// by the subscription metrics' paid rule. A Stripe trial ($0) is none and its
+// first paid invoice is one; an App Store trial transaction (no price, a $0.01
+// marker revenue) is none, though it is one of PaidStarts, and the first paid
+// transaction is one; every window of a Google Play purchase starts at the
+// purchase's start, so its charged window's period begins at the trial
+// window's expiry. Pending the local test environment on 2026-11-30 (written,
+// not run, on the campaign measurement branch).
+func TestListReengagementCohortEpisodesPaidPeriods(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		day := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+		step := day.Add(16 * time.Hour)
+		networks := []server.Id{server.NewId(), server.NewId(), server.NewId(), server.NewId()}
+		stripe, apple, play, appleTrialOnly := networks[0], networks[1], networks[2], networks[3]
+		for _, networkId := range networks {
+			server.Raise(AddOnboardingEvent(ctx, &OnboardingEvent{
+				NetworkId: networkId, Name: EventReengageEpisodeStarted, At: step.Add(-14 * time.Hour),
+				Props: map[string]any{"stream": "trial"},
+			}))
+			server.Raise(AddOnboardingEvent(ctx, &OnboardingEvent{
+				NetworkId: networkId, Name: EventReengageEmailSent, At: step, Platform: "android",
+				Experiment: "reengage_trial_test", Variant: "control",
+				Props: map[string]any{"step": "t1_pro", "flow_step": "t1", "variant": "default"},
+			}))
+		}
+		renewal := func(networkId server.Id, market string, start time.Time, end time.Time, revenue int64, transactionId string, purchaseToken *string) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO subscription_renewal (network_id, subscription_type, start_time, end_time, net_revenue_nano_cents, market, transaction_id, purchase_token)
+						VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+					`,
+					networkId, SubscriptionTypeSupporter, start, end, revenue, market, transactionId, purchaseToken,
+				))
+			})
+		}
+		appleLedger := func(networkId server.Id, transactionId string, priceMilliunits int64) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO apple_subscription_transaction (transaction_id, notification_uuid, network_id, product_id, price_milliunits, currency)
+						VALUES ($1, $2, $3, 'supporter_yearly_26', $4, 'USD')
+					`,
+					transactionId, server.NewId(), networkId, priceMilliunits,
+				))
+			})
+		}
+		trialStart := step.Add(-30 * time.Hour)
+		trialEnd := trialStart.Add(14 * 24 * time.Hour)
+		year := 365 * 24 * time.Hour
+
+		// Stripe: the $0 trial invoice, then the first paid invoice at the trial's end
+		renewal(stripe, SubscriptionMarketStripe, trialStart, trialEnd.Add(30*24*time.Hour), 0, "in_trial", nil)
+		renewal(stripe, SubscriptionMarketStripe, trialEnd, trialEnd.Add(year+30*24*time.Hour), 39_990_000_000, "in_paid", nil)
+		// the App Store: the trial transaction, then the first paid one
+		appleLedger(apple, "apple_trial", 0)
+		appleLedger(apple, "apple_paid", 39_990)
+		renewal(apple, SubscriptionMarketApple, trialStart, trialEnd.Add(24*time.Hour), 10_000_000, "apple_trial", nil)
+		renewal(apple, SubscriptionMarketApple, trialEnd, trialEnd.Add(year+24*time.Hour), 27_993_000_000, "apple_paid", nil)
+		// Google Play: both windows of the purchase start at its start
+		token := "play-token-" + server.NewId().String()
+		renewal(play, SubscriptionMarketGoogle, trialStart, trialEnd.Add(24*time.Hour), 10_000_000, "", &token)
+		renewal(play, SubscriptionMarketGoogle, trialStart, trialEnd.Add(year+24*time.Hour), 10_000_000, "", &token)
+		// an App Store trial that started after the step: a paid start, no paid period
+		appleLedger(appleTrialOnly, "apple_late_trial", 0)
+		renewal(appleTrialOnly, SubscriptionMarketApple, step.Add(time.Hour), step.Add(15*24*time.Hour), 10_000_000, "apple_late_trial", nil)
+
+		byNetwork := map[server.Id]*ReengagementCohortEpisode{}
+		for _, e := range ListReengagementCohortEpisodes(ctx, day) {
+			byNetwork[e.NetworkId] = e
+		}
+		equal := func(got []time.Time, want ...time.Time) bool {
+			return slices.EqualFunc(got, want, func(a time.Time, b time.Time) bool { return a.Equal(b) })
+		}
+		for _, c := range []struct {
+			name        string
+			networkId   server.Id
+			paidPeriods []time.Time
+		}{
+			{"stripe", stripe, []time.Time{trialEnd}},
+			{"apple", apple, []time.Time{trialEnd}},
+			{"play", play, []time.Time{trialEnd}},
+			{"apple trial only", appleTrialOnly, nil},
+		} {
+			e := byNetwork[c.networkId]
+			if e == nil {
+				t.Fatalf("%s: no episode", c.name)
+			}
+			if !equal(e.Facts.PaidPeriodStarts, c.paidPeriods...) {
+				t.Errorf("%s: paid period starts = %v, want %v", c.name, e.Facts.PaidPeriodStarts, c.paidPeriods)
+			}
+			o := reengagement.ComputeEpisodeOutcomes(e.Facts, step.Add(36*24*time.Hour))
+			if o.TrialToPaid35d != (0 < len(c.paidPeriods)) {
+				t.Errorf("%s: trial_to_paid_35d = %t", c.name, o.TrialToPaid35d)
+			}
+		}
+		if !equal(byNetwork[appleTrialOnly].Facts.PaidStarts, step.Add(time.Hour)) {
+			t.Errorf("the late App Store trial's window should be one of PaidStarts: %v", byNetwork[appleTrialOnly].Facts.PaidStarts)
+		}
 	})
 }

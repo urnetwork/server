@@ -348,10 +348,14 @@ func (self PostgresStore) AutomationResult(ctx context.Context, settings *Settin
 			server.Raise(loadErr)
 			var publicationAt time.Time
 			loadErr = tx.QueryRow(ctx, `SELECT publication_at FROM competition_evaluation_seal WHERE round_id=$1`, roundId).Scan(&publicationAt)
-			if errors.Is(loadErr, pgx.ErrNoRows) || self.nowUtc().Before(publicationAt) {
+			if errors.Is(loadErr, pgx.ErrNoRows) {
 				panic(ErrAutomationNotPublished)
 			}
+			// Scan can fill publicationAt before returning a later read error.
 			server.Raise(loadErr)
+			if self.nowUtc().Before(publicationAt) {
+				panic(ErrAutomationNotPublished)
+			}
 			observed := automationResultInTx(ctx, tx, roundId)
 			// Claim/finalization holds cannot retract an already published result.
 			// New elections remain held; integrity invalidations remain visible.
@@ -457,7 +461,7 @@ func (self PostgresStore) recordIntegrityReview(ctx context.Context, settings *S
 				observedAt := self.nowUtc()
 				if modelCompletedAt != nil {
 					observedAt = *modelCompletedAt
-				} else if official != nil && current.Seal.Epoch == 2 {
+				} else if official != nil && (current.Seal.Epoch == 2 || competitionEpochThreeFinale(current.Seal.RoundId, current.Seal.Epoch, current.Seal.Staging)) {
 					observedAt, loadErr = reviewHandoffDatabaseTime(ctx, tx)
 					server.Raise(loadErr)
 				}
@@ -489,7 +493,7 @@ func (self PostgresStore) recordIntegrityReview(ctx context.Context, settings *S
 			now := self.nowUtc()
 			result = &model.CompetitionIntegrityReviewResult{ReviewId: server.NewId(), RoundId: roundId, ActorId: actorId, CreatedAt: now, Request: request, RequestSha256: requestDigest}
 			result.ModelCompletedAt = modelCompletedAt
-			if modelCompletedAt != nil || official != nil && current.Seal.Epoch == 2 {
+			if modelCompletedAt != nil || official != nil && (current.Seal.Epoch == 2 || competitionEpochThreeFinale(current.Seal.RoundId, current.Seal.Epoch, current.Seal.Staging)) {
 				now, loadErr = reviewHandoffDatabaseTime(ctx, tx)
 				server.Raise(loadErr)
 				result.CreatedAt = now

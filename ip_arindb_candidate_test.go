@@ -380,7 +380,7 @@ func TestArinCandidateReadback(t *testing.T) {
 			t.Fatal("network risk has no matching reviewed evidence")
 		}
 		for _, evidence := range record.NetworkRiskEvidence {
-			if evidence.Rule == "" || evidence.Source == "" || evidence.Reason == "" || !slices.Contains([]string{"virtual_isp", "proxy", "vpn", "tor"}, evidence.Category) {
+			if evidence.Rule == "" || evidence.Source == "" || evidence.Reason == "" || !slices.Contains([]string{"virtual_isp", "proxy", "vpn", "tor", "hijacked"}, evidence.Category) {
 				t.Fatal("candidate network risk has invalid attribution")
 			}
 		}

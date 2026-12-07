@@ -40,11 +40,16 @@
 // The tasks that delete or drop evidence read the evidence brake
 // ({close_evidence_retention}control) once per run, before any transaction,
 // and carry the window in their context only while the brake is on
-// (WithCloseEvidenceRetentionControl). A run that finds the brake off, or
-// cannot read it, keeps ContractRetention, so setting the brake's mode off
-// stops the row deletes from their next batch and the weekly drops below 91
-// days from the next run. The contract horizon reaper's control no longer
-// moves the evidence: its mode, rate and horizon reach the contracts alone.
+// (WithCloseEvidenceRetentionControl). A run of the weekly drops that finds
+// the brake off, or cannot read it, keeps ContractRetention, so setting the
+// brake's mode off stops the weekly drops below 91 days from the next run. A
+// run of the row deletes that finds it off, or cannot read it, deletes
+// nothing and leaves its pass where it stood (closeEvidenceRetentionControlStop):
+// its window would be ContractRetention while the brake, read again before
+// its first batch, could let it delete, and on 2026-11-30 such a run read past
+// its pass below the 91-day bound, ended the pass and reset its cursor. The
+// contract horizon reaper's control no longer moves the evidence: its mode,
+// rate and horizon reach the contracts alone.
 //
 // The installed evidence guard bounds the retention as well
 // (closeEvidenceRetentionIn): until the window guard migration is applied the
@@ -101,20 +106,37 @@ func WithCloseEvidenceWindow(ctx context.Context, window time.Duration) context.
 }
 
 // ctx carrying CloseEvidenceRetentionWindow while the evidence brake is on, as
-// one bounded Redis read finds it now. With the brake off, or unread, ctx is
-// returned as is, so the evidence keeps ContractRetention: the brake stops the
-// weekly drops below 91 days too, from the next run. Call it once per task
-// run, before any transaction.
+// one bounded Redis read finds it now. With the brake off, or unread, ctx
+// carries no window, so the evidence keeps ContractRetention: the brake stops
+// the weekly drops below 91 days too, from the next run. It carries the read's
+// outcome as well, and a row retention run on a ctx whose read failed or found
+// the brake off deletes nothing (closeEvidenceRetentionControlStop). Call it
+// once per task run, before any transaction.
 func WithCloseEvidenceRetentionControl(ctx context.Context) context.Context {
 	brake, err := GetCloseEvidenceRetentionControl(ctx, DefaultCloseEvidenceRetentionSettings())
 	if err != nil {
-		glog.V(1).Infof("[cp]close evidence retention control unread, close evidence keeps %s: %s\n", ContractRetention, err)
-		return ctx
+		glog.V(1).Infof("[cp]close evidence retention control unread, close evidence keeps %s and the row deletes stop for this run: %s\n", ContractRetention, err)
+		return context.WithValue(ctx, closeEvidenceRetentionControlReadContextKey{}, CloseEvidenceRemovalStopBrakeUnread)
 	}
 	if !brake.On {
-		return ctx
+		return context.WithValue(ctx, closeEvidenceRetentionControlReadContextKey{}, CloseEvidenceRemovalStopBrakeOff)
 	}
 	return WithCloseEvidenceWindow(ctx, CloseEvidenceRetentionWindow)
+}
+
+type closeEvidenceRetentionControlReadContextKey struct{}
+
+// The stop a row retention run makes before anything else, when ctx's brake
+// read (WithCloseEvidenceRetentionControl) failed, brake_unread, or found the
+// brake off, brake_off; false when it found the brake on, or when ctx carries
+// no read. The run would otherwise keep ContractRetention while the read
+// before its first batch could find the brake on and let it delete: a pass in
+// progress above the 91-day bound would then read nothing, end, and leave its
+// low water at that bound (incident 2026-11-30). A run whose read failed stops
+// with its cursor as it was, and the next one reads again.
+func closeEvidenceRetentionControlStop(ctx context.Context) (stop string, ok bool) {
+	stop, ok = ctx.Value(closeEvidenceRetentionControlReadContextKey{}).(string)
+	return
 }
 
 // How long close evidence is kept past its acceptance: ctx's window, between
@@ -133,14 +155,21 @@ func CloseEvidenceRetention(ctx context.Context) time.Duration {
 // CloseEvidenceRetentionFloor when its body is the window guard's, the
 // horizon guard's 35 days when it is that one's, and ContractRetention for any
 // other body (857's, the move guard's, or one an operator restored to stop the
-// deletes). Read through conn, which may be the drop's own transaction.
+// deletes). Read through conn, which may be the drop's own transaction. A
+// read that fails admits ContractRetention here; the row retention reads the
+// body itself and stops instead (closeEvidenceRemovalStore.Retention).
 func closeEvidenceGuardFloor(ctx context.Context, conn PgQuerier) time.Duration {
-	var body string
-	err := conn.QueryRow(
+	return closeEvidenceGuardFloorOf(readCloseEvidenceGuardBody(ctx, conn))
+}
+
+// The installed evidence guard's body, read through conn: empty when the
+// function is missing.
+func readCloseEvidenceGuardBody(ctx context.Context, conn PgQuerier) (body string, err error) {
+	err = conn.QueryRow(
 		ctx,
 		`SELECT coalesce((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.contract_close_report_evidence_guard()')), '')`,
 	).Scan(&body)
-	return closeEvidenceGuardFloorOf(body, err)
+	return
 }
 
 // The guard floor of a read of the installed body: the window guard's body

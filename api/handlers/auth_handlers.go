@@ -74,6 +74,26 @@ func AuthGoogleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	controller.GoogleOAuthCallback(w, r)
 }
 
+// AuthMicrosoftOAuthStart sends the browser of an app or ur.io on to
+// Microsoft's authorize page with the server's own client. No auth, no body
+// wrapper: the request is a browser navigation, not an api call.
+func AuthMicrosoftOAuthStart(w http.ResponseWriter, r *http.Request) {
+	controller.MicrosoftOAuthStart(w, r)
+}
+
+// AuthMicrosoftOAuthCallback receives Microsoft's redirect (authorization
+// code), exchanges the code for the identity token and hands it back to the
+// app's scheme or ur.io's callback page. No auth, no body wrapper.
+func AuthMicrosoftOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	controller.MicrosoftOAuthCallback(w, r)
+}
+
+// AuthSignInMethods lists the sign-in providers this api completes, in the
+// apps' stack order. No auth: the sign-in screen asks before any sign-in.
+func AuthSignInMethods(w http.ResponseWriter, r *http.Request) {
+	router.WrapNoAuth(controller.SignInMethods, w, r)
+}
+
 func AuthConnect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, controller.SsoRedirectUrl(), http.StatusSeeOther)
 }
@@ -181,4 +201,26 @@ func AuthAdd(w http.ResponseWriter, r *http.Request) {
 
 func AuthRemove(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.RemoveAuth, w, r)
+}
+
+// AuthEmailChange backs `POST /auth/email-change`: starts a verified email
+// change. Network credential only (route_authz.go); the controller refuses an
+// API key.
+func AuthEmailChange(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.AuthEmailChange, w, r)
+}
+
+// AuthEmailChangeStatus backs `GET /auth/email-change`.
+func AuthEmailChangeStatus(w http.ResponseWriter, r *http.Request) {
+	router.WrapRequireAuth(controller.AuthEmailChangeStatus, w, r)
+}
+
+// AuthEmailChangeConfirm backs `POST /auth/email-change/confirm`.
+func AuthEmailChangeConfirm(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.AuthEmailChangeConfirm, w, r)
+}
+
+// AuthEmailChangeCancel backs `POST /auth/email-change/cancel`.
+func AuthEmailChangeCancel(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.AuthEmailChangeCancel, w, r)
 }

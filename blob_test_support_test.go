@@ -110,3 +110,19 @@ func TestUseLocalBlobStoreForTestRefusesAParallelTest(t *testing.T) {
 	}
 	connect.AssertEqual(t, blobStoreForTest.Load() == before, true)
 }
+
+// Any store stands in, not only a local one, and the configured selection is
+// back when the test ends.
+func TestUseBlobStoreForTestStandsInUntilTheTestEnds(t *testing.T) {
+	store := NewLocalBlobStore(t.TempDir(), "any")
+	cleanups := &blobTestCleanups{TB: t}
+	UseBlobStoreForTest(cleanups, store)
+	loaded, ok := LoadBlobStore()
+	connect.AssertEqual(t, ok, true)
+	connect.AssertEqual(t, loaded == store, true)
+
+	for i := len(cleanups.cleanups) - 1; 0 <= i; i -= 1 {
+		cleanups.cleanups[i]()
+	}
+	connect.AssertEqual(t, blobStoreForTest.Load() == nil, true)
+}

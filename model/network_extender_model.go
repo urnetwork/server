@@ -413,8 +413,7 @@ var extenderFirstContactCarriersPattern = fmt.Sprintf(
 // without tcp (connect/EXTENDER.md S8): it lists webrtc, which the activation
 // tests only where the tcp path failed or was not offered, and not tcp. Such
 // an address is probed for uptime over webrtc, and the operator caps how many
-// extenders hold one (controller ExtenderActivateSettings.
-// MaxWebRtcOnlyExtenders).
+// there are (controller ExtenderActivateSettings.MaxWebRtcOnlyAddresses).
 func ExtenderAddressWebRtcOnly(carriers []string) bool {
 	return slices.Contains(carriers, connect.ExtenderCarrierWebRtc) &&
 		!slices.Contains(carriers, connect.ExtenderCarrierTcp)
@@ -429,11 +428,10 @@ var (
 )
 
 // How many active extenders hold an active address accepted on the webrtc
-// carrier without tcp (ExtenderAddressWebRtcOnly), which the activation's cap
-// compares with its bound before it runs a webrtc test. The extender of
-// excludePublicKey is left out, so an extender already counted activates
-// again, on either family; nil leaves none out.
-func CountActiveWebRtcOnlyNetworkExtenders(ctx context.Context, excludePublicKey []byte) int {
+// carrier without tcp (ExtenderAddressWebRtcOnly), each once however many
+// such addresses it has: the population beside the activation's cap, which
+// counts their addresses (CountActiveWebRtcOnlyNetworkExtenderAddresses).
+func CountActiveWebRtcOnlyNetworkExtenders(ctx context.Context) int {
 	count := 0
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -447,12 +445,60 @@ func CountActiveWebRtcOnlyNetworkExtenders(ctx context.Context, excludePublicKey
 			WHERE
 				network_extender.active AND
 				network_extender_address.carriers ~ $1 AND
+				network_extender_address.carriers !~ $2
+			`,
+			extenderWebRtcCarriersPattern,
+			extenderTcpCarriersPattern,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&count))
+			}
+		})
+	})
+	return count
+}
+
+// How many active addresses of active extenders are accepted on the webrtc
+// carrier without tcp (ExtenderAddressWebRtcOnly), which the activation's cap
+// compares with its bound before it runs a webrtc test (controller
+// ExtenderActivateSettings.MaxWebRtcOnlyAddresses). It is the unit the uptime
+// pass probes over webrtc, one address of an extender on each family it holds:
+// an extender on both families is two, and every extender on a shared ip is
+// one of its own, since each is probed through its own client. The address of
+// excludePublicKey on excludeIpVersion is left out, the one an activation of
+// that key on that family replaces, so an extender already counted activates
+// that family again; its address on the other family is counted, so one that
+// adds a family takes room for one more. A nil key leaves none out.
+func CountActiveWebRtcOnlyNetworkExtenderAddresses(
+	ctx context.Context,
+	excludePublicKey []byte,
+	excludeIpVersion int,
+) int {
+	count := 0
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT COUNT(*)
+			FROM network_extender
+			INNER JOIN network_extender_address ON
+				network_extender_address.extender_id = network_extender.extender_id AND
+				network_extender_address.active
+			WHERE
+				network_extender.active AND
+				network_extender_address.carriers ~ $1 AND
 				network_extender_address.carriers !~ $2 AND
-				($3::bytea IS NULL OR network_extender.public_key != $3::bytea)
+				(
+					$3::bytea IS NULL OR
+					network_extender.public_key != $3::bytea OR
+					network_extender_address.ip_version != $4::int
+				)
 			`,
 			extenderWebRtcCarriersPattern,
 			extenderTcpCarriersPattern,
 			excludePublicKey,
+			excludeIpVersion,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {

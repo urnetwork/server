@@ -74,8 +74,8 @@ const (
 	// the forward arrived on the other family (A7)
 	extenderActivationOutcomeOtherFamily = extenderProbeRefusalOtherFamily
 	// the webrtc stage: the webrtc test was not tried, since the operator had
-	// as many extenders on webrtc without tcp as it takes for now
-	// (ExtenderActivateSettings.MaxWebRtcOnlyExtenders, connect/EXTENDER.md
+	// as many addresses on webrtc without tcp as it takes for now
+	// (ExtenderActivateSettings.MaxWebRtcOnlyAddresses, connect/EXTENDER.md
 	// S8). A cap that could not be read is counted as error.
 	extenderActivationOutcomeCap = "cap"
 	// the busy stage: the process's concurrent probes were all taken, or a

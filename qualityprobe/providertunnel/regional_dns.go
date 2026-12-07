@@ -74,16 +74,19 @@ func providerDnsResolvers(cfg Config) (tunResolver *connect.DnsResolverSettings,
 // cache, so it shares no answers, connections or resolution slots with the
 // tunnel's, that dials through the tunnel as the tunnel's own cache does
 // (connect Tun.buildDohCache). It is a var so a test can supply the dialer and
-// observe what Open asks for.
-var newRaceDohCache = func(tun *connect.Tun, resolver *connect.DnsResolverSettings) *connect.DohCache {
-	return newTunnelDohCache(tun.DialContext, tun.Ipv6Enabled(), resolver)
+// observe what Open asks for. dohResult, nil for none, is told the server
+// that delivered each answer over DNS over HTTPS (url_dns.go).
+var newRaceDohCache = func(tun *connect.Tun, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) *connect.DohCache {
+	return newTunnelDohCache(tun.DialContext, tun.Ipv6Enabled(), resolver, dohResult)
 }
 
-// A DoH cache over dial with the tunnel cache's timeouts. Over an IPv4-only
+// A DoH cache over dial with the tunnel cache's timeouts, telling dohResult,
+// nil for none, the server that delivered each answer. Over an IPv4-only
 // tunnel the IPv6 servers are left out, as the tunnel's own cache leaves them
 // out; the caller's settings are not changed.
-func newTunnelDohCache(dial connect.DialContextFunction, ipv6Enabled bool, resolver *connect.DnsResolverSettings) *connect.DohCache {
+func newTunnelDohCache(dial connect.DialContextFunction, ipv6Enabled bool, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) *connect.DohCache {
 	settings := connect.DefaultDohSettings()
+	settings.DohResultCallback = dohResult
 	settings.RequestTimeout = connect.DefaultTunSettings().DohRequestTimeout
 	settings.TlsTimeout = 30 * time.Second
 	settings.DialContextSettings = &connect.DialContextSettings{DialContext: dial}

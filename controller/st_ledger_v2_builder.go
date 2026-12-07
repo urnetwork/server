@@ -46,6 +46,14 @@ type StLedgerV2BuildInput struct {
 	Previous *StLedgerV2FinalizedRoot
 	// Epochs are the covered epochs p+1 … e in order.
 	Epochs []*StLedgerV2CoveredEpoch
+	// FirstEpoch is the pool's first v2 epoch, from which the recovery's
+	// surplus is placed (st_ledger_v2_recovery.go); zero places it from the
+	// first epoch with surplus, the same epochs, since vault2 assigns surplus
+	// only to the pool's epochs.
+	FirstEpoch uint64
+	// RecordedRowsOnly refuses to build a recovery source epoch's rows when
+	// none are recorded, as for a root already committed.
+	RecordedRowsOnly bool
 }
 
 // StLedgerV2CoveredEpoch is one covered epoch's funding and recorded rows.
@@ -69,8 +77,13 @@ type StLedgerV2Build struct {
 	// Accounts are all of the root's accounts in position order. The driver
 	// builds the sum tree from them for the commitment.
 	Accounts []merkle.LedgerAccount
-	// Amounts are each covered epoch's positive amount per coldkey.
+	// Amounts are each covered epoch's positive amount per coldkey, its
+	// recovery components' included.
 	Amounts []*model.StLedgerV2Amount
+	// Recoveries are the recovery source epochs whose rows this build first
+	// built, with the chunks the header lists for them; the publish records
+	// them, after the chunks.
+	Recoveries []*StLedgerV2EpochProviders
 }
 
 // StLedgerV2EpochProviders is a covered epoch's provider chunk references;

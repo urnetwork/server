@@ -14,8 +14,9 @@
 // either deleted from or kept, deletedNetworkKeptTables):
 //   - at once, the network's and its users' own rows: settings, API keys,
 //     auth codes, OAuth grants, referral code and its referee link, feedback,
-//     log upload records, the email campaigns' state and the app analytics
-//     events, device associations, reset and verification codes;
+//     log upload records, the email campaigns' state, where the sign-up came
+//     from and the app analytics events, device associations, reset and
+//     verification codes;
 //   - its active clients are deactivated (deactivateLockedNetworkClientsInTx:
 //     the revocation records, the provide keys, and the connect, proxy and
 //     contract closes that follow);
@@ -244,6 +245,8 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_referral_referee", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_referral_app_day", keyColumn: "network_id", keyColumns: []string{"network_id", "day"}},
 	{table: "network_mail_context", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// where the sign-up came from (network_acquisition_model.go)
+	{table: "network_acquisition", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_onboarding", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_onboarding_email", keyColumn: "network_id", keyColumns: []string{"message_id"}},
 	{table: "network_onboarding_event", keyColumn: "network_id", keyColumns: []string{"event_id"}},
@@ -256,6 +259,9 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_winback_offer", keyColumn: "network_id", keyColumns: []string{"offer_id"}},
 	{table: "network_embed", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_top_level_client_limit", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the Pro (Founder) plan the network held (network_founder_model.go): no
+	// payment record, which the renewals keep
+	{table: "network_founder", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// small: no network index
 	{table: "bulk_client_removal_quota", keyColumn: "network_id", keyColumns: []string{"bulk_client_removal_quota_id"}},
 	{table: "exclude_network_client_location", keyColumn: "network_id", keyColumns: []string{"network_id", "client_location_id"}},
@@ -490,6 +496,8 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 		"network_user_auth_seedphrase": true,
 		// the cascade of network's delete
 		"network_client_registration": true,
+		// the cascade of proxy_client's delete
+		"proxy_client_wg_peer": true,
 		// the cleanup's own statements
 		"network_client":             true,
 		"device":                     true,

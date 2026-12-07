@@ -166,7 +166,10 @@ type Front struct {
 	ech *EchKeySet
 	// the request metrics' series, by service and block (observe)
 	requestMetrics *frontRequestMetricsTable
-	limits         *frontLimits
+	// the series of the requests over TLS, by service, counted path and
+	// version (observe)
+	tlsRequestMetrics *frontTlsRequestMetricsTable
+	limits            *frontLimits
 	// the connect connections by source address (LBALTOPT2 R16)
 	concentration *frontConcentration
 	interfaces    map[string]*frontInterface
@@ -270,6 +273,9 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 	if err := checkFrontArguments(connectHandler, settings); err != nil {
 		return nil, err
 	}
+	if err := checkTlsVersionCountPaths(settings.Tls.VersionCountPaths, routeTable); err != nil {
+		return nil, err
+	}
 	routes, err := newRouteHttpTable(routeTable, dependencies.serviceForwarders)
 	if err != nil {
 		return nil, err
@@ -301,6 +307,7 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 		routes:            routes,
 		ech:               settings.Tls.Ech,
 		requestMetrics:    newFrontRequestMetricsTable(dependencies.metrics, routes),
+		tlsRequestMetrics: newFrontTlsRequestMetricsTable(dependencies.metrics, routes, settings.Tls.VersionCountPaths),
 		limits:            newFrontLimits(frontCtx, settings.Limit, dependencies.now),
 		concentration:     newFrontConcentration(dependencies.metrics),
 		interfaces:        map[string]*frontInterface{},

@@ -61,7 +61,7 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 The final names, including additions to this design (`replace_mode`, `state_reason`, the error flags, the route's access), are in §13.
 
 **Option.** `proxy_config.unique_exit: true` on `/network/auth-client`. `ProxyConfig` today has `lock_caller_ip`, `lock_ip_list`, `https_require_auth`, `enable_wg` and `initial_device_state` (`model/network_client_model.go:219-227`).
-- **Location constraint:** reuse the existing `initial_device_state.location` or `country_code`. Today the server resolves these at `model/network_client_model.go:466-491`, and a missing location is refused as "Invalid location" (`:479-486`). The constraint limits the candidate pool. `best_available` means any country.
+- **Location constraint:** reuse the existing `initial_device_state.location` or `country_code`. Today the server resolves these at `model/network_client_model.go:466-491`, and a missing location is refused as "Invalid location" (`:479-486`). The constraint limits the candidate pool. `best_available` means any country (as built, the US: §13.3).
 - **Optional `unique_exit_replace: "auto" | "manual"`.** The default `auto` replaces on failure (§6). `manual` keeps the proxy pinned and failing until the customer rotates it, for session-sticky use.
 
 **Result.** `proxy_config_result.exit` and the proxies list both report:
@@ -368,6 +368,7 @@ Without that key it falls back to the client-IP pepper. The egress ingest (`cont
 
 **The allocator** (`model/proxy_unique_exit_model.go`):
 - Candidates come from find-providers2's `quality` bucket under the location specs, with the network's live providers excluded.
+- A `best_available` location draws from the US (`uniqueExitDrawSpecs`). Since 2026-11-28 an app's best available reads its caller's own country first (`model/network_client_location_best_available.go`), and one proxy's draws run under the customer's session (create, rotate) and under one without an address (the sweeper), so the caller's country would give a proxy exits in two countries. Every hosted proxy's best available is the US: a hosted device discovers without a caller address.
 - A candidate needs a key no older than 24 h. A slot-like provider needs a key stable across 2 probes; slot-like means its connection address is shared by 10 or more connected clients.
 - Stable keys rank first.
 - The pin cap is K = 3 live pins per provider, across networks.
@@ -401,18 +402,30 @@ A busy candidate is skipped. A busy key update or confirm waits for the next pas
 - The device reports an unreachable exit at each 3 failed confirms, not on every poll.
 - WireGuard packets over the share are dropped and counted. A batch is policed all or nothing, so the batch contract holds.
 
-**The sweeper** (taskworker `sweep_proxy_exits`, every 30 s):
+**The sweeper** is two taskworker tasks. Each run schedules the next 30 s after it ends, and each walks with its own cursor.
+
+The health pass (`sweep_proxy_exits`) walks the pending and active exits, all of them in one run:
 - releases removed proxies;
 - replaces on verdicts and collisions at once;
 - updates or replaces on key changes;
 - marks offline exits and replaces them after the grace;
 - clears recovered exits;
-- retries held proxies in `auto` mode, each at most once per 5 minutes (`HeldRetryInterval`), since a retry may draw from find-providers2;
-- enforces 6 replacements an hour per proxy and max(1, ceil(10% of the network's unique-exit proxies)) an hour per network, over failure releases;
-- excludes released providers for 24 h;
 - in `manual` mode holds the proxy as `replacing`, reason `manual`.
 
+The held lane (`retry_held_proxy_exits`) walks the held (`replacing`) exits:
+- releases removed proxies;
+- retries held proxies in `auto` mode, each at most once per 5 minutes (`HeldRetryInterval`), longer after empty searches, since a retry may draw from find-providers2.
+
+Both:
+- enforce 6 replacements an hour per proxy and max(1, ceil(10% of the network's unique-exit proxies)) an hour per network, over failure releases;
+- exclude released providers for 24 h.
+
 Each assignment is swept in isolation, so one failure doesn't stop the pass.
+
+**Why two tasks (2026-12-04).** Until then one walk did both. A retry is a replacement search, about 90 ms on Main, and about 23,200 held proxies were due at every pass. A pass took 31 to 41 minutes. An exit that failed waited that long to be reached. An offline exit, which needs two visits the grace apart, waited about an hour to be moved.
+- The health pass makes no search for a held proxy, so it checks every working exit about every 35 s.
+- The held lane keeps the retries' pace and back-off.
+- The grace, the caps and the back-off are unchanged.
 
 **Tunables.** All of them are in `UniqueExitSettings` (`DefaultUniqueExitSettings`).
 

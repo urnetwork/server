@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -362,6 +363,61 @@ func TestFindProviders2CountsReturnedProviderAppearances(t *testing.T) {
 			}
 			if total != want {
 				t.Fatalf("%s: %d appearances, want %d", clientId, total, want)
+			}
+		}
+	})
+}
+
+// Against redis, an owner's writes narrowed to the minutes gone stale since
+// its last write leave the same hash and expiry as the same counts written
+// with the whole stale range: two providers get the same counts, one through
+// an owner, one through whole-range writes, over two and a half hours with
+// gaps, and their hashes are compared after every flush.
+func TestProviderAppearanceRedisNarrowedWritesLeaveTheSameHash(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		store := redisProviderAppearanceStore{}
+		narrowClientId := server.NewId()
+		wholeClientId := server.NewId()
+		now := time.Now().Add(-150 * time.Minute)
+		appearances := newProviderAppearancesWithoutRun(ctx, DefaultProviderAppearanceSettings(), store, func() time.Time { return now })
+
+		readHash := func(clientId server.Id) (map[string]string, time.Duration) {
+			var fields map[string]string
+			var ttl time.Duration
+			server.Redis(ctx, func(r server.RedisClient) {
+				var err error
+				fields, err = r.HGetAll(ctx, providerAppearanceKey(clientId)).Result()
+				connect.AssertEqual(t, err, nil)
+				ttl, err = r.PTTL(ctx, providerAppearanceKey(clientId)).Result()
+				connect.AssertEqual(t, err, nil)
+			})
+			return fields, ttl
+		}
+
+		for step := 0; step < 300; step += 1 {
+			// every 30 s, with a 75 minute gap in the middle
+			now = now.Add(30 * time.Second)
+			if step == 150 {
+				now = now.Add(75 * time.Minute)
+			}
+			appearances.Record([]server.Id{narrowClientId}, now)
+			nowMinute := providerAppearanceMinute(now)
+			write, _ := newProviderAppearanceWrite(wholeClientId, map[int64]int64{nowMinute: 1}, nowMinute)
+			for _, err := range store.writeAll(ctx, []*providerAppearanceWrite{write}, 1) {
+				connect.AssertEqual(t, err, nil)
+			}
+			if result := appearances.flush(ctx); result.writtenCount != 1 {
+				t.Fatalf("step %d: flush %+v", step, result)
+			}
+
+			narrowFields, narrowTtl := readHash(narrowClientId)
+			wholeFields, wholeTtl := readHash(wholeClientId)
+			if !maps.Equal(narrowFields, wholeFields) {
+				t.Fatalf("step %d: narrowed hash %v, whole range %v", step, narrowFields, wholeFields)
+			}
+			if narrowTtl <= ProviderAppearanceTtl-time.Minute || ProviderAppearanceTtl < narrowTtl || wholeTtl <= ProviderAppearanceTtl-time.Minute {
+				t.Fatalf("step %d: ttl %s, whole range %s", step, narrowTtl, wholeTtl)
 			}
 		}
 	})

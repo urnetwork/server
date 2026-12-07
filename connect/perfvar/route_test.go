@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/transport/v4"
+	"github.com/pion/transport/v5"
 	clientconnect "github.com/urnetwork/connect"
 	connectextender "github.com/urnetwork/connect/extender"
 	"github.com/urnetwork/connect/protocol"

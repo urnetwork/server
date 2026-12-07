@@ -66,6 +66,9 @@ func TestConnectH1TransportDelay(t *testing.T) {
 					{carrier: carrierWebSocket, offer: true, provideIntent: true},
 					{carrier: carrierH1Plus, offer: true, provideIntent: true},
 				}
+				// a client per case; a closed case's client can still count as
+				// connected when the next one is created
+				env.setClientAllowance(len(delayCases))
 				for _, delay := range delayCases {
 					name := fmt.Sprintf("enable=%t carrier=%s offer=%t provideIntent=%t", enableTransportDelay, delay.carrier, delay.offer, delay.provideIntent)
 					accepted := enableTransportDelay && delay.offer && !delay.provideIntent
@@ -257,11 +260,15 @@ func testConnectH1TransportDelayExchange(t *testing.T, delivery localDeliveryTes
 			// client b never offers the header
 			legacyB bool
 		}
-		for _, exchange := range []exchangeCase{
+		exchangeCases := []exchangeCase{
 			{enableH1Plus: false},
 			{enableH1Plus: true},
 			{enableH1Plus: true, legacyB: true},
-		} {
+		}
+		// two clients per case; a closed case's clients can still count as
+		// connected when the next case creates its own
+		env.setClientAllowance(2 * len(exchangeCases))
+		for _, exchange := range exchangeCases {
 			enableH1Plus := exchange.enableH1Plus
 			name := fmt.Sprintf("enableH1Plus=%t legacyB=%t", enableH1Plus, exchange.legacyB)
 			func() {

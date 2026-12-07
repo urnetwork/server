@@ -179,11 +179,32 @@ var stLedgerV2AlertSink = func(name string, subject string, message string) {
 	glog.Errorf("[st]v2 ALERT %s %s: %s\n", name, subject, message)
 }
 
-func stLedgerV2Alert(cfg *StConfig, name string, subject string, format string, args ...any) {
+// Raises an alert once per process and subject, and reports whether this call
+// raised it.
+func stLedgerV2Alert(cfg *StConfig, name string, subject string, format string, args ...any) bool {
 	if _, raised := stLedgerV2Alerted.LoadOrStore(fmt.Sprintf("%s|%d|%s|%s", cfg.DeploymentKey(), cfg.NoId, name, subject), true); raised {
-		return
+		return false
 	}
 	stLedgerV2AlertSink(name, subject, fmt.Sprintf(format, args...))
+	return true
+}
+
+// Raises the missed commit window alert for an epoch, and counts the window
+// once per process (stLedgerV2MissedCommitWindows): from the epoch step's
+// conclusion, or from a sync turn when no step concluded the epoch.
+func stLedgerV2AlertMissedCommit(cfg *StConfig, epoch uint64, deadline uint64) {
+	if stLedgerV2Alert(cfg, StLedgerV2AlertMissedCommitWindow, fmt.Sprintf("epoch %d", epoch), "no root committed by block %d", deadline) {
+		stLedgerV2MissedCommitWindows.Inc()
+	}
+}
+
+// StLedgerV2StepTimedOut reports a v2 driver step attempt cut by its own time
+// bound, at Error, and counts it (stLedgerV2StepTimeouts). An epoch step's
+// next attempt resumes its build from the usage checkpoints; one that keeps
+// timing out risks the epoch's commit window.
+func StLedgerV2StepTimedOut(kind string, epoch uint64, attempt int, bound time.Duration) {
+	stLedgerV2StepTimeouts.WithLabelValues(kind).Inc()
+	glog.Errorf("[st]v2 %s step epoch %d ran past its %s bound (attempt %d); the next attempt resumes from the usage checkpoints, and the commit window is at risk while it runs\n", kind, epoch, bound, attempt)
 }
 
 type stLedgerV2Pool struct {
@@ -381,6 +402,8 @@ func StLedgerV2Sync(ctx context.Context, state *StEpochState) ([]*StLedgerV2Step
 	// The mirror has applied every event before this block.
 	mirrored := model.GetStChainCheckpoint(ctx, deploymentKey).NextBlock
 
+	// the latest ended epoch's commit window, while it is open with no root
+	var windowOpened, windowCloses time.Time
 	if firstEpoch < state.Epoch {
 		epoch := state.Epoch - 1
 		end, window, err := stLedgerV2Window(ctx, cfg, client, epoch)
@@ -390,20 +413,33 @@ func StLedgerV2Sync(ctx context.Context, state *StEpochState) ([]*StLedgerV2Step
 		if head <= end+window {
 			if stLedgerV2Outcome(ctx, deploymentKey, epoch, model.StPublishKindV2Commit) == "" {
 				steps = append(steps, &StLedgerV2Step{Kind: StLedgerV2StepEpoch, Epoch: epoch, RunAt: runAt(end)})
+				if end <= head {
+					windowOpened = stEstimateBlockTime(state.HeadBlock, state.HeadBlockTime, end, stLedgerV2BlockSeconds(cfg))
+					windowCloses = stEstimateBlockTime(state.HeadBlock, state.HeadBlockTime, end+window, stLedgerV2BlockSeconds(cfg))
+				}
 			}
 		} else if end+window < mirrored {
 			if funding := model.GetStLedgerV2Funding(ctx, deploymentKey, noId, epoch); funding == nil || funding.Deferred {
 				stLedgerV2Alert(cfg, StLedgerV2AlertMissedClose, fmt.Sprintf("epoch %d", epoch), "no close by block %d; the next close defers the epoch", end+window)
 			}
-			committed := stLedgerV2Outcome(ctx, deploymentKey, epoch, model.StPublishKindV2Commit) == model.StPublishStatusSkipped
+			outcome := stLedgerV2Outcome(ctx, deploymentKey, epoch, model.StPublishKindV2Commit)
+			committed := outcome == model.StPublishStatusSkipped
 			for _, root := range model.GetStLedgerV2RootsFromEpoch(ctx, deploymentKey, noId, epoch) {
 				committed = committed || root.Epoch == epoch
 			}
-			if !committed {
+			switch {
+			case committed:
+			case outcome == "":
+				// no step concluded the epoch: this turn is the first to see the miss
+				stLedgerV2AlertMissedCommit(cfg, epoch, end+window)
+			default:
+				// the epoch step concluded the miss and counted it; a restart
+				// logs it again, and counts nothing
 				stLedgerV2Alert(cfg, StLedgerV2AlertMissedCommitWindow, fmt.Sprintf("epoch %d", epoch), "no root committed by block %d", end+window)
 			}
 		}
 	}
+	stLedgerV2CommitWindowMetrics(windowOpened, windowCloses, now)
 
 	if pending := model.GetStLedgerV2PendingRoot(ctx, deploymentKey, noId); pending != nil {
 		if pending.CommitBlock != nil && stLedgerV2Outcome(ctx, deploymentKey, pending.Epoch, model.StPublishKindV2Finalize) == "" {
@@ -698,7 +734,7 @@ func stLedgerV2Rebuilds(state *StLedgerV2State, input *StLedgerV2BuildInput) {
 }
 
 func stLedgerV2MissedCommit(ctx context.Context, cfg *StConfig, epoch uint64, deadline uint64) *StPublishOutcome {
-	stLedgerV2Alert(cfg, StLedgerV2AlertMissedCommitWindow, fmt.Sprintf("epoch %d", epoch), "no root committed by block %d", deadline)
+	stLedgerV2AlertMissedCommit(cfg, epoch, deadline)
 	return stLedgerV2Conclude(ctx, cfg, epoch, model.StPublishKindV2Commit, model.StPublishStatusMissed, "commit window closed at block %d", deadline)
 }
 
@@ -713,7 +749,7 @@ func stLedgerV2Input(ctx context.Context, cfg *StConfig, client StLedgerV2Client
 		return nil, fmt.Errorf("st ledger v2: a root for epoch %d cannot cover epochs %d to %d", epoch, covered+1, epoch)
 	}
 	records := model.GetStLedgerV2EpochRows(ctx, cfg.DeploymentKey(), cfg.NoId, covered+1, epoch)
-	input := &StLedgerV2BuildInput{NoId: cfg.NoId, Epoch: epoch, Previous: previous}
+	input := &StLedgerV2BuildInput{NoId: cfg.NoId, Epoch: epoch, Previous: previous, FirstEpoch: firstEpoch}
 	var before uint256.Int
 	if firstEpoch <= covered {
 		var err error
@@ -770,11 +806,17 @@ func stLedgerV2Commitment(ctx context.Context, input *StLedgerV2BuildInput, buil
 	return tree, &StLedgerV2Commitment{Root: root, Total: total, LeafCount: tree.LeafCount(), LedgerHash: sha256.Sum256(build.Header)}, nil
 }
 
-// stLedgerV2Publish writes the chunks, records the newly built epochs' rows,
-// then writes the header, so nothing published names a missing object.
+// stLedgerV2Publish writes the chunks, records the newly built epochs' rows
+// and recovery source rows, then writes the header, so nothing published
+// names a missing object.
 func stLedgerV2Publish(ctx context.Context, cfg *StConfig, input *StLedgerV2BuildInput, build *StLedgerV2Build) error {
 	for _, chunk := range build.Chunks {
 		if _, err := PutStLedgerV2Object(ctx, chunk); err != nil {
+			return err
+		}
+	}
+	for _, source := range build.Recoveries {
+		if err := stLedgerV2WriteRecoveryRecord(ctx, cfg, source.Epoch, source.ProviderChunks); err != nil {
 			return err
 		}
 	}
@@ -986,6 +1028,8 @@ func stLedgerV2RunRecord(ctx context.Context, cfg *StConfig, client StLedgerV2Cl
 			return stLedgerV2Retry(fmt.Errorf("st ledger v2: epoch %d of root %d has no recorded provider rows", covered.Epoch, *root.RootIndex)), nil
 		}
 	}
+	// and its recovery source rows, recorded when it was published
+	input.RecordedRowsOnly = true
 	builder := stLedgerBuilder()
 	if builder == nil {
 		return stLedgerV2Retry(errors.New("st ledger v2: no ledger builder is installed")), nil

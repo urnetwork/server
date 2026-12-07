@@ -57,10 +57,31 @@ type Authority struct {
 	reservedMints atomic.Int64
 	// the owner's concurrent contract creation bound; nil admits everything
 	contractAdmission *ContractAdmission
+	// The exit class every discovery through this authority requires
+	// (SetExitClass); unset or empty requires none.
+	exitClass atomic.Pointer[string]
 
 	// Nil in production. Tests hold an admitted contract creation here, with
 	// its slot taken, before its credential is read.
 	afterContractAdmissionForTest func()
+}
+
+// SetExitClass makes every find-providers2 request through this authority
+// require exitClass (model.FindProviders2Args.ExitClass), whatever the
+// request carries: a residential-locked hosted proxy's device sets it at
+// construction (model.ProxyDeviceConfig.ExitClass), before it discovers, so
+// none of its windows, named redials or modern confirmations can reach an
+// exit outside the class. Empty requires none.
+func (self *Authority) SetExitClass(exitClass string) {
+	self.exitClass.Store(&exitClass)
+}
+
+// The request with this authority's exit class, which a request cannot
+// remove or change.
+func (self *Authority) withExitClass(args *model.FindProviders2Args) {
+	if exitClass := self.exitClass.Load(); exitClass != nil && *exitClass != "" {
+		args.ExitClass = *exitClass
+	}
 }
 
 // Owner-supplied bounds and shared services. The owner constructs them once
@@ -408,6 +429,7 @@ func (self *Authority) FindProviders2(ctx context.Context, token string, args *c
 		if err != nil {
 			return nil, err
 		}
+		self.withExitClass(request)
 		result, err := model.FindProviders2(request, s)
 		if err != nil {
 			return nil, err
@@ -525,6 +547,7 @@ func (self *Authority) Post(ctx context.Context, requestUrl string, body []byte,
 		case "/network/find-providers2":
 			var args model.FindProviders2Args
 			if err = json.Unmarshal(body, &args); err == nil {
+				self.withExitClass(&args)
 				result, err = model.FindProviders2(&args, s)
 			}
 		case "/network/find-provider-locations":

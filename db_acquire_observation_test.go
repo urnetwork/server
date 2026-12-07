@@ -275,7 +275,9 @@ func TestDbAcquireObservationHeldInitialPing(t *testing.T) {
 }
 
 // An idle resource can still need validation. Its presence must not become a
-// healthy admission or a queue-only claim, and ordinary disposal stays intact.
+// healthy admission or a queue-only claim. A caller that stops during the
+// validation leaves the healthy connection to finish its ping and return to the
+// pool, so the next borrower reuses it without a dial or another ping.
 func TestDbAcquireObservationIdleValidationRemainsBroad(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entered, releasePing := make(chan struct{}), make(chan struct{})
@@ -298,7 +300,7 @@ func TestDbAcquireObservationIdleValidationRemainsBroad(t *testing.T) {
 			t.Fatal(err)
 		}
 		warm.Release()
-		synctest.Sleep(time.Second + time.Nanosecond)
+		synctest.Sleep(PgIdlePingThreshold + time.Nanosecond)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		observation := &DbAcquireObservation{}
@@ -320,8 +322,8 @@ func TestDbAcquireObservationIdleValidationRemainsBroad(t *testing.T) {
 		release()
 		synctest.Wait()
 		dbWithPool(t.Context(), pool, func(PgConn) {}, OptNoRetry())
-		if fixture.dialCount != 2 || fixture.pingCount != 3 {
-			t.Fatal("observation changed idle disposal or replacement validation")
+		if fixture.dialCount != 1 || fixture.pingCount != 2 {
+			t.Fatal("observation changed idle validation, or the stopped caller's ping cost the healthy connection", fixture.dialCount, fixture.pingCount)
 		}
 	})
 }

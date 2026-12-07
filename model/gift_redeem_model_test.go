@@ -361,7 +361,9 @@ func giftTestReferrer(t testing.TB, ctx context.Context, networkId server.Id) *s
 
 // A giver's code links its redeemer as the giver's referral after commit: set
 // for a network with no referrer; an existing referrer untouched; never the
-// giver itself; and never past the giver's referral cap.
+// giver itself, which redeems a single full-price year (a discounted pack's
+// years are refused on the giver's network); and never past the giver's
+// referral cap.
 func TestRedeemGiftCodeLinksTheGiversReferral(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -369,7 +371,7 @@ func TestRedeemGiftCodeLinksTheGiversReferral(t *testing.T) {
 
 		giverNetworkId := giftTestNetwork(t, ctx, "synthetic-gift-giver")
 		CreateNetworkReferralCode(ctx, giverNetworkId)
-		_, codes := giftTestCodes(t, ctx, 3, &giverNetworkId)
+		_, codes := giftTestCodes(t, ctx, 2, &giverNetworkId)
 
 		// set
 		friendNetworkId := giftTestNetwork(t, ctx, "synthetic-gift-friend")
@@ -395,7 +397,8 @@ func TestRedeemGiftCodeLinksTheGiversReferral(t *testing.T) {
 		}
 
 		// never the giver itself
-		if result := giftTestRedeem(t, ctx, giverNetworkId, codes[2].Secret); result.Error != nil || result.Pro == nil {
+		_, ownCodes := giftTestCodes(t, ctx, 1, &giverNetworkId)
+		if result := giftTestRedeem(t, ctx, giverNetworkId, ownCodes[0].Secret); result.Error != nil || result.Pro == nil {
 			t.Fatalf("the giver's redeem answered %+v", result)
 		}
 		if referrer := giftTestReferrer(t, ctx, giverNetworkId); referrer != nil {

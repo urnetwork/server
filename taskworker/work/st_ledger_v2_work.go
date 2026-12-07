@@ -5,9 +5,18 @@ package work
 // starts a chain for any step that has none; a step retries itself through
 // its Post until it concludes. The v1 tasks keep only the epochs below the
 // pool's first v2 epoch.
+//
+// An epoch step's attempt is bounded on its own, inside the task's bound, so
+// that an attempt whose build runs long returns through the Post: it is
+// logged at Error and counted (controller.StLedgerV2StepTimedOut), and the
+// next attempt, a minute later, resumes the build from its usage checkpoints.
+// On 2026-11-27 epoch 7's build was cut by the task's own two-hour bound
+// twice, each time rescheduled with no Post and logged at Info, and the
+// commit window closed with no root.
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -22,9 +31,30 @@ import (
 const (
 	stLedgerV2StepMaxAttempts = 100
 	stLedgerV2StepRetryDelay  = 1 * time.Minute
-	// A step may build a ledger and wait for several finalized sends.
-	stLedgerV2StepMaxTime = 2 * time.Hour
 )
+
+// Tunables of the v2 driver's step tasks.
+type StLedgerV2StepSettings struct {
+	// Bound of one step task: a step may build a ledger and wait for several
+	// finalized sends.
+	MaxTime time.Duration
+	// Bound of one epoch step attempt's own work, inside MaxTime so that it
+	// ends first and returns through the Post as timed out. Non-positive
+	// leaves the attempt to the task's bound, which records nothing.
+	EpochAttemptTime time.Duration
+}
+
+// The commit window is 1,200 blocks, four hours at 12 s. A root's build reads
+// its epochs' usage ahead in the precompute and resumes from its checkpoints,
+// so an attempt needs minutes, not hours: an attempt's work stops at 80
+// minutes, inside the task's 90, so a timed-out attempt is retried a minute
+// later, at least twice inside the window, each time resuming.
+func DefaultStLedgerV2StepSettings() *StLedgerV2StepSettings {
+	return &StLedgerV2StepSettings{
+		MaxTime:          90 * time.Minute,
+		EpochAttemptTime: 80 * time.Minute,
+	}
+}
 
 // stV1Epoch reports whether the v1 tasks still own an epoch (SV-4). An
 // unknown answer leaves the epoch unscheduled for this turn.
@@ -47,7 +77,7 @@ func scheduleStLedgerV2Steps(clientSession *session.ClientSession, deploymentKey
 	for _, step := range steps {
 		args := &StLedgerV2StepArgs{DeploymentKey: string(deploymentKey), Kind: step.Kind, Epoch: step.Epoch, Seq: step.Seq, RootIndex: step.RootIndex, Index: step.Index}
 		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
-			task.ScheduleTaskInTxIfAbsent(tx, StLedgerV2Step, args, clientSession, stLedgerV2StepRunOnce(args), task.RunAt(step.RunAt), task.MaxTime(stLedgerV2StepMaxTime))
+			task.ScheduleTaskInTxIfAbsent(tx, StLedgerV2Step, args, clientSession, stLedgerV2StepRunOnce(args), task.RunAt(step.RunAt), task.MaxTime(DefaultStLedgerV2StepSettings().MaxTime))
 		})
 	}
 }
@@ -77,12 +107,35 @@ func StLedgerV2Step(
 	stLedgerV2Step *StLedgerV2StepArgs,
 	clientSession *session.ClientSession,
 ) (*StLedgerV2StepResult, error) {
+	return runStLedgerV2Step(stLedgerV2Step, clientSession, DefaultStLedgerV2StepSettings(), controller.StLedgerV2RunStep)
+}
+
+// Runs one driver step with run, under settings. An epoch step's work is
+// bounded by EpochAttemptTime; one cut there is reported as timed out and
+// retried.
+func runStLedgerV2Step(
+	stLedgerV2Step *StLedgerV2StepArgs,
+	clientSession *session.ClientSession,
+	settings *StLedgerV2StepSettings,
+	run func(context.Context, *controller.StLedgerV2Step) (*controller.StPublishOutcome, error),
+) (*StLedgerV2StepResult, error) {
 	if _, current := stTaskDeploymentCurrent(stLedgerV2Step.DeploymentKey); !current {
 		return &StLedgerV2StepResult{}, nil
 	}
-	outcome, err := controller.StLedgerV2RunStep(clientSession.Ctx, &controller.StLedgerV2Step{
+	ctx := clientSession.Ctx
+	bounded := stLedgerV2Step.Kind == controller.StLedgerV2StepEpoch && 0 < settings.EpochAttemptTime
+	if bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, settings.EpochAttemptTime)
+		defer cancel()
+	}
+	outcome, err := run(ctx, &controller.StLedgerV2Step{
 		Kind: stLedgerV2Step.Kind, Epoch: stLedgerV2Step.Epoch, Seq: stLedgerV2Step.Seq, RootIndex: stLedgerV2Step.RootIndex, Index: stLedgerV2Step.Index,
 	})
+	if bounded && (err != nil || outcome.Retry) && errors.Is(ctx.Err(), context.DeadlineExceeded) && clientSession.Ctx.Err() == nil {
+		controller.StLedgerV2StepTimedOut(stLedgerV2Step.Kind, stLedgerV2Step.Epoch, stLedgerV2Step.Attempt, settings.EpochAttemptTime)
+		return &StLedgerV2StepResult{Retry: true}, nil
+	}
 	if err != nil {
 		glog.Infof("[st]v2 %s step epoch %d seq %d root %d index %d failed (attempt %d): %s\n", stLedgerV2Step.Kind, stLedgerV2Step.Epoch, stLedgerV2Step.Seq, stLedgerV2Step.RootIndex, stLedgerV2Step.Index, stLedgerV2Step.Attempt, err)
 		return &StLedgerV2StepResult{Retry: true}, nil
@@ -112,7 +165,7 @@ func StLedgerV2StepPost(
 		}
 		next := *stLedgerV2Step
 		next.Attempt += 1
-		task.ScheduleTaskInTx(tx, StLedgerV2Step, &next, clientSession, stLedgerV2StepRunOnce(&next), task.RunAt(runAt), task.MaxTime(stLedgerV2StepMaxTime))
+		task.ScheduleTaskInTx(tx, StLedgerV2Step, &next, clientSession, stLedgerV2StepRunOnce(&next), task.RunAt(runAt), task.MaxTime(DefaultStLedgerV2StepSettings().MaxTime))
 	}
 	return nil
 }

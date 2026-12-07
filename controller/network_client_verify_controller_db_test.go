@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 
@@ -58,6 +59,16 @@ func TestAuthNetworkClientVerifyEgressFeedFailureKeepsClient(t *testing.T) {
 		networkId := server.NewId()
 		userId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "test", userId)
+		// WireGuard is a Pro feature, and pro.yml enforces it (config 66239cd,
+		// 2026-12-03): the network gets Pro as a paid period gives it, a 0-byte
+		// Pro balance in its window, and its cached plan is refreshed
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(model.AddProTransferBalanceInTx(tx, ctx, networkId, 0, now.Add(-time.Hour), now.Add(24*time.Hour)))
+		})
+		if !model.UpdateProNetwork(ctx, networkId) {
+			t.Fatal("the network has no Pro after its Pro balance")
+		}
 		userSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
 			NetworkId: networkId,
 			UserId:    userId,

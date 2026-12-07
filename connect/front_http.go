@@ -519,17 +519,22 @@ func frontTlsHandshakeReason(text string) string {
 	}
 }
 
-// A net/http panic message without the client address it quotes: the
-// "http: panic serving <address>: " prefix becomes "http: panic serving: ".
+// A net/http panic message without the client address it quotes, and with its
+// stack's lines indented: "http: panic serving <address>: <value>\n<stack>"
+// becomes "http: panic serving: <value>\n\t<stack>". The address ends at the
+// first ": ", which an IPv6 address in brackets never holds. The indent keeps
+// the stack's "goroutine N [running]:" from starting a line, which would trip
+// the process scrubber's crash-dump latch (scrubPassthroughMarkers) and leave
+// the rest of the process's output unscrubbed, as http_error_log.go does.
 func scrubFrontHttpPanic(text string) string {
 	const panicPrefix = "panic serving "
-	before, after, found := strings.Cut(text, panicPrefix)
-	if !found {
-		return text
+	text = strings.TrimRight(text, "\n")
+	if before, after, found := strings.Cut(text, panicPrefix); found {
+		if _, rest, found := strings.Cut(after, ": "); found {
+			text = before + "panic serving: " + rest
+		} else {
+			text = before + "panic serving"
+		}
 	}
-	_, rest, found := strings.Cut(after, ": ")
-	if !found {
-		return before + "panic serving"
-	}
-	return before + "panic serving: " + rest
+	return strings.ReplaceAll(text, "\n", "\n\t")
 }

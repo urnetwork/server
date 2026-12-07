@@ -57,6 +57,12 @@ type OnboardingResultsRow struct {
 	// than this has not been measured yet (its count is provisional).
 	MaturedDays int       `json:"matured_days"`
 	ComputedAt  time.Time `json:"computed_at"`
+	// the decision metrics added after the first columns, last in the JSON:
+	// ProStartD1To14d is email_sequence_2's pre-registered decision metric
+	// (onboarding.Outcomes.ProStartD1To14d), ConnectD7To21d
+	// offer_never_connected_1's primary metric (onboarding.Outcomes.ConnectD7To21d)
+	ProStartD1To14d int `json:"pro_start_d1_14d"`
+	ConnectD7To21d  int `json:"connect_d7_21d"`
 }
 
 // Key is the ordering tuple, the admin endpoint's keyset cursor.
@@ -97,6 +103,8 @@ func (r *OnboardingResultsRow) Add(o onboarding.Outcomes) {
 	inc(o.RetentionD30, &r.RetentionD30)
 	inc(o.Unsubscribe, &r.Unsubscribe)
 	inc(o.Complaint, &r.Complaint)
+	inc(o.ProStartD1To14d, &r.ProStartD1To14d)
+	inc(o.ConnectD7To21d, &r.ConnectD7To21d)
 }
 
 // Guardrail is the row's contribution to a guardrail check.
@@ -143,21 +151,24 @@ func ReplaceOnboardingResults(ctx context.Context, from time.Time, to time.Time,
 						exposures, sent, delivered, opened, clicked, landing_clicked,
 						app_open_48h, connect_7d, widget_7d, feedback_7d, purchase_started_7d, pro_start_14d,
 						trial_to_paid_35d, refund_60d, retention_d7, retention_d30,
-						unsubscribe, complaint, matured_days, computed_at
+						unsubscribe, complaint, matured_days, computed_at,
+						pro_start_d1_14d, connect_d7_21d
 					)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 					ON CONFLICT (cohort_day, experiment, variant, surface, platform, tier, path) DO UPDATE
 					SET
 						exposures = $8, sent = $9, delivered = $10, opened = $11, clicked = $12, landing_clicked = $13,
 						app_open_48h = $14, connect_7d = $15, widget_7d = $16, feedback_7d = $17, purchase_started_7d = $18, pro_start_14d = $19,
 						trial_to_paid_35d = $20, refund_60d = $21, retention_d7 = $22, retention_d30 = $23,
-						unsubscribe = $24, complaint = $25, matured_days = $26, computed_at = $27
+						unsubscribe = $24, complaint = $25, matured_days = $26, computed_at = $27,
+						pro_start_d1_14d = $28, connect_d7_21d = $29
 				`,
 				r.CohortDay, r.Experiment, r.Variant, r.Surface, r.Platform, r.Tier, r.Path,
 				r.Exposures, r.Sent, r.Delivered, r.Opened, r.Clicked, r.LandingClicked,
 				r.AppOpen48h, r.Connect7d, r.Widget7d, r.Feedback7d, r.PurchaseStarted7d, r.ProStart14d,
 				r.TrialToPaid35d, r.Refund60d, r.RetentionD7, r.RetentionD30,
 				r.Unsubscribe, r.Complaint, r.MaturedDays, computedAt,
+				r.ProStartD1To14d, r.ConnectD7To21d,
 			))
 		}
 	})
@@ -189,7 +200,8 @@ const onboardingResultsColumns = `
 	exposures, sent, delivered, opened, clicked, landing_clicked,
 	app_open_48h, connect_7d, widget_7d, feedback_7d, purchase_started_7d, pro_start_14d,
 	trial_to_paid_35d, refund_60d, retention_d7, retention_d30,
-	unsubscribe, complaint, matured_days, computed_at
+	unsubscribe, complaint, matured_days, computed_at,
+	pro_start_d1_14d, connect_d7_21d
 `
 
 const onboardingResultsSelect = `SELECT ` + onboardingResultsColumns + ` FROM onboarding_results_daily`
@@ -202,6 +214,7 @@ func scanOnboardingResultsRow(result pgx.Rows) *OnboardingResultsRow {
 		&r.AppOpen48h, &r.Connect7d, &r.Widget7d, &r.Feedback7d, &r.PurchaseStarted7d, &r.ProStart14d,
 		&r.TrialToPaid35d, &r.Refund60d, &r.RetentionD7, &r.RetentionD30,
 		&r.Unsubscribe, &r.Complaint, &r.MaturedDays, &r.ComputedAt,
+		&r.ProStartD1To14d, &r.ConnectD7To21d,
 	))
 	r.CohortDayStr = r.CohortDay.UTC().Format(cohortDayLayout)
 	return r

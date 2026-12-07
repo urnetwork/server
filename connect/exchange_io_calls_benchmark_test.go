@@ -28,8 +28,10 @@ type exchangeIOCallsSnapshot struct {
 func snapshotExchangeIOCalls() exchangeIOCallsSnapshot {
 	frames := func(direction exchangeIODirection) float64 {
 		total := 0.0
-		for kind := exchangeIOFrameKind(0); kind < exchangeIOFrameKindCount; kind++ {
-			total += testutil.ToFloat64(exchangeIOCollectorsByLabel[exchangeIOOpForward][direction][kind].frames)
+		for peer := exchangeIOPeer(0); peer < exchangeIOPeerCount; peer++ {
+			for kind := exchangeIOFrameKind(0); kind < exchangeIOFrameKindCount; kind++ {
+				total += testutil.ToFloat64(exchangeIOCollectorsByLabel[peer][exchangeIOOpForward][direction][kind].frames)
+			}
 		}
 		return total
 	}

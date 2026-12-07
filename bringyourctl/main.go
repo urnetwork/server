@@ -80,6 +80,7 @@ Usage:
     bringyourctl network remove --network_id=<network_id> --user_id=<user_id>
     bringyourctl network cleanup-deleted [--network_ids=<network_ids>] [--ids_file=<path>] [--page=<count>] [--count_chunk=<count>] [--count_statement_timeout=<duration>] [--client_batch=<count>] [--row_batch=<count>] [--network_pause=<duration>] [--start_after=<network_id>] [--max_networks=<count>] [--run_tag=<tag>] [(--commit --expect=<digest>)]
     bringyourctl network client-limit --network_id=<network_id> [--set=<limit> | --clear]
+    bringyourctl network founder --network_id=<network_id>
     bringyourctl network embed --network_id=<network_id> [--enable [--client-limit=<limit>] | --disable]
     bringyourctl network drift-test --network_id=<network_id> [--origins=<origins> | --clear] [--enable | --disable]
     bringyourctl lag drift-test --drift_test_id=<drift_test_id> [--revoke]
@@ -111,6 +112,7 @@ Usage:
     bringyourctl reengagement send-test --email=<email> --template=<template> [--variant=<variant>] [--locale=<locale>]
     bringyourctl reengagement mirror-suppressions
     bringyourctl reengagement suppress (--network_id=<network_id> | --network_ids_file=<path>) --reason=<reason> [(--apply --expect=<digest>)]
+    bringyourctl reengagement winback-backfill --ended-from=<date> --ended-to=<date> [--include-play] [--dry-run]
     bringyourctl payments reconcile [--dry-run] [--store=<store>]
     bringyourctl payments stripe-dunning [--send]
     bringyourctl crypto list [--asset=<asset>] [--state=<state>] [--limit=<n>]
@@ -510,6 +512,8 @@ func main() {
 			os.Exit(networkCleanupDeletedCommand(opts))
 		} else if clientLimit, _ := opts.Bool("client-limit"); clientLimit {
 			networkClientLimit(opts)
+		} else if founder, _ := opts.Bool("founder"); founder {
+			networkFounder(opts)
 		} else if embed, _ := opts.Bool("embed"); embed {
 			networkEmbed(opts)
 		} else if driftTest, _ := opts.Bool("drift-test"); driftTest {
@@ -577,6 +581,8 @@ func main() {
 			reengagementMirrorSuppressions(opts)
 		} else if suppress, _ := opts.Bool("suppress"); suppress {
 			os.Exit(reengagementSuppressCommand(opts))
+		} else if winbackBackfill, _ := opts.Bool("winback-backfill"); winbackBackfill {
+			os.Exit(reengagementWinbackBackfillCommand(opts, os.Stdout))
 		}
 	} else if onboarding_, _ := opts.Bool("onboarding"); onboarding_ {
 		if status, _ := opts.Bool("status"); status {
@@ -1715,6 +1721,24 @@ func networkClientLimit(opts docopt.Opts) {
 	}
 }
 
+// networkFounder shows a network's Pro (Founder) plan
+// (model/network_founder_model.go): the plan it holds now, and its row from
+// the cutoff with its trial, lapse and loss. Read only.
+func networkFounder(opts docopt.Opts) {
+	ctx := context.Background()
+
+	networkIdStr, _ := opts.String("--network_id")
+	networkId, err := server.ParseId(networkIdStr)
+	if err != nil {
+		panic(err)
+	}
+
+	isPro := model.IsProNetworkFresh(ctx, networkId)
+	status := model.GetNetworkFounderStatus(ctx, networkId, isPro)
+	row := model.GetNetworkFounder(ctx, networkId)
+	fmt.Printf("network %s\n%s\n", networkId, model.FormatNetworkFounder(row, status, isPro, model.DefaultNetworkFounderSettings()))
+}
+
 // networkEmbed enables, disables or shows Embed for a network
 // (model/network_embed_model.go). The team enables Embed once a network's sales
 // contract is signed: its data-cap and ACL-group APIs open and, with
@@ -1995,8 +2019,9 @@ func sendPayoutEmail(opts docopt.Opts) {
 
 // paymentsStripeDunning lists every subscription Stripe is retrying (past_due,
 // unpaid) with what the failed-payment follow-up owes its latest invoice now
-// (controller/subscription_stripe_dunning.go): the network, whether the account
-// has an email, the invoice, the amount, the attempt count and the notice. It
+// (controller/subscription_stripe_dunning.go): the network, whether the notice
+// has an email address (the account's, else the one on the invoice), the
+// invoice, the amount, the attempt count and the notice. It
 // only reads Stripe and the database. --send owes those notices, through the
 // same processing as the invoice.payment_failed webhook, so an invoice the
 // webhook already noticed gets nothing more; the account message delivery task
@@ -2693,6 +2718,15 @@ func providerInspect(opts docopt.Opts) {
 			inspection.OnlineSuccessCountryMeasured,
 			optionalString(inspection.PublishedCountryCode),
 		)
+		// the verdict is decided without the outlier networks
+		if 0 < inspection.OnlineSuccessCountryOutlierNetworks {
+			countryGuard += fmt.Sprintf(
+				", %d of them in %d outlier networks the guard left out, which have %d with a success",
+				inspection.OnlineSuccessCountryOutlierMeasured,
+				inspection.OnlineSuccessCountryOutlierNetworks,
+				inspection.OnlineSuccessCountryOutlierSucceeded,
+			)
+		}
 	}
 	fmt.Printf("  online url-success rule: %s; country exempt %t (this host's provider.yml: rule %t, country floor %v, margin %v)\n", countryGuard, inspection.OnlineSuccessCountryExempt, inspection.Settings.OnlineRequiresUrlSuccess, inspection.Settings.OnlineSuccessCountryFloor, inspection.Settings.OnlineSuccessCountryFloorMargin)
 	// the online url ratio as the same guard published it, this host's

@@ -1092,6 +1092,7 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// started, versioned by its position
 	[]snMainnetMigrationContract{verifyCohortRollingMigrationContract},
 	lagDriftMigrationContracts,
+	competitionEpochThreeFinaleMigrationContracts,
 	[]snMainnetMigrationContract{
 		competitionOfficialReviewEpochTwoAstra62MigrationContract.removedAt(server.CompetitionSilleStorageRecoveryMigrationVersion()),
 		competitionSilleStorageRecoveryMigrationContract.removedAt(server.CompetitionEpochThreeSourceRecoveryMigrationVersion()),
@@ -1125,6 +1126,30 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// a network's unreleased unique-exit assignments, built online, versioned
 	// by its position
 	[]snMainnetMigrationContract{proxyExitAssignmentNetworkLiveIndexMigrationContract},
+	// discounted gift packs' redeem rule on gift_order, versioned by its
+	// position
+	[]snMainnetMigrationContract{giftDiscountRedeemRuleSchemaMigrationContract},
+	// the onboarding results' decision metrics, pro_start_d1_14d and
+	// connect_d7_21d, versioned by its position
+	[]snMainnetMigrationContract{onboardingResultsDecisionMetricsMigrationContract},
+	// the re-engagement results' decision metrics, reactivation_14d and
+	// trial_to_paid_35d, versioned by its position
+	[]snMainnetMigrationContract{reengagementResultsDecisionMetricsMigrationContract},
+	// the residential exit lock's egress class and unique-exit class columns,
+	// each versioned by its position
+	proxyResidentialLockMigrationContracts,
+	// where a sign-up came from, one row per network, versioned by its
+	// position
+	[]snMainnetMigrationContract{networkAcquisitionMigrationContract},
+	// the email answer a feedback carries, a nullable column on
+	// account_feedback, versioned by its position
+	[]snMainnetMigrationContract{accountFeedbackEmailReasonMigrationContract},
+	// the hosted proxies' WireGuard peers with a shared secret, versioned by
+	// its position
+	[]snMainnetMigrationContract{proxyClientWgPeerMigrationContract},
+	// the Pro (Founder) table, then its cutoff, each versioned by its position
+	[]snMainnetMigrationContract{networkFounderMigrationContract},
+	[]snMainnetMigrationContract{networkFounderCutoffMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

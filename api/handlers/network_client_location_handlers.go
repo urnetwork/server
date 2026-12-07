@@ -37,7 +37,50 @@ func NetworkFindProviders(w http.ResponseWriter, r *http.Request) {
 }
 
 func NetworkFindProviders2(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputNoAuth(model.FindProviders2, w, r)
+	serveFindProviders2(findProviders2WithExitClassGate(model.FindProviders2), w, r)
+}
+
+// Serves find-providers2 to any caller, as a public route, and authenticates
+// only a request with `exit_class`: the residential lock is answered for the
+// caller its Authorization header names (findProviders2WithExitClassGate), and
+// a credential that does not verify is a 401. Every other request reads no
+// credential, as before, so a stale or bad token never refuses an ordinary
+// find, and the route's hot path does no credential work.
+func serveFindProviders2(
+	find func(*model.FindProviders2Args, *session.ClientSession) (*model.FindProviders2Result, error),
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	router.WrapWithInputOptionalAuthWhen(
+		func(args *model.FindProviders2Args) bool {
+			return args != nil && args.ExitClass != ""
+		},
+		find,
+		w,
+		r,
+	)
+}
+
+// find, with `exit_class` refused to a caller that is not on UR Pro
+// (model.FindProviders2ExitClassRefusal) as auth-client refuses a Pro feature:
+// HTTP 200, `error.upgrade_required` with a message, and no providers. The
+// caller is the one serveFindProviders2 authenticated. Hosted devices discover
+// in process (localclient), where the proxy's own lock sets the field, and
+// never pass through here.
+func findProviders2WithExitClassGate(
+	find func(*model.FindProviders2Args, *session.ClientSession) (*model.FindProviders2Result, error),
+) func(*model.FindProviders2Args, *session.ClientSession) (*model.FindProviders2Result, error) {
+	return func(args *model.FindProviders2Args, clientSession *session.ClientSession) (*model.FindProviders2Result, error) {
+		if args != nil {
+			if refusal := model.FindProviders2ExitClassRefusal(clientSession, args.ExitClass); refusal != nil {
+				return &model.FindProviders2Result{
+					Providers: []*model.FindProvidersProvider{},
+					Error:     refusal,
+				}, nil
+			}
+		}
+		return find(args, clientSession)
+	}
 }
 
 // Bind the router-owned appearance counter without replacing the HTTP
@@ -55,12 +98,12 @@ func NetworkFindProviders2WithAppearances(appearances *model.ProviderAppearances
 // over http see the override: hosted devices discover in process
 // (localclient), without it.
 func NetworkFindProviders2WithOwners(appearances *model.ProviderAppearances, windowStrictHandover *controller.WindowStrictHandoverControl) http.HandlerFunc {
-	findProviders2 := findProviders2WithWindowStrictHandover(model.FindProviders2, windowStrictHandover)
+	findProviders2 := findProviders2WithWindowStrictHandover(findProviders2WithExitClassGate(model.FindProviders2), windowStrictHandover)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if appearances != nil {
 			r = r.WithContext(model.WithProviderAppearances(r.Context(), appearances))
 		}
-		router.WrapWithInputNoAuth(findProviders2, w, r)
+		serveFindProviders2(findProviders2, w, r)
 	}
 }
 

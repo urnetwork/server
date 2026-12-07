@@ -1693,7 +1693,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_contracts_total{env=\"$env\"}[$__range])))",
+     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_contracts_total{env=\"$env\",extender_id!=\"other\"}[$__range])))",
      "legendFormat": "{{extender_id}}",
      "format": "table",
      "instant": true,
@@ -1705,7 +1705,7 @@
      }
     }
    ],
-   "description": "Contracts carried per extender over the dashboard's time range, most first, top 20. Derived from a single per-extender counter accumulated from closed hour buckets, so the same metric answers any range without a new gauge; widen the time picker to rank over a week. sum by extender_id merges a redeploy's overlapping processes, and increase() handles the counter reset a restart causes."
+   "description": "Contracts carried per extender over the dashboard's time range, most first, top 20. Derived from a single per-extender counter accumulated from closed hour buckets, so the same metric answers any range without a new gauge; widen the time picker to rank over a week. Each closed hour is added by one taskworker (server controller/stats_extender_counters.go), so the sum over the processes is the count, and a max would be a part of it; increase() handles the counter resets, a restart's and those of an extender counted again after its series were dropped. The extenders over the exporter's cap count as other, which the ranking leaves out. Samples from before that file are not comparable: every taskworker then added the first minutes of each hour, so the sum was ten times a part of the count."
   },
   {
    "id": 31,
@@ -1757,12 +1757,12 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_contracts_total{env=\"$env\"}[1h])))",
+     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_contracts_total{env=\"$env\",extender_id!=\"other\"}[1h])))",
      "refId": "A",
      "legendFormat": "{{extender_id}}"
     }
    ],
-   "description": "Contracts per hour for the twenty busiest extenders, as a time series. This is the view the leaderboard cannot give: whether load is concentrated on a few extenders or spread, and whether that changes over the day. Each line is one extender; a fleet where everyone carries a similar load and one where three carry everything are visibly different here."
+   "description": "Contracts per hour for the twenty busiest extenders, as a time series. This is the view the leaderboard cannot give: whether load is concentrated on a few extenders or spread, and whether that changes over the day. Each line is one extender; a fleet where everyone carries a similar load and one where three carry everything are visibly different here. An hour is added once, after it has closed, by the taskworker that counted it."
   },
   {
    "id": 32,
@@ -2231,7 +2231,7 @@
      "legendFormat": "provider to extender"
     }
    ],
-   "description": "Pings stored per hour by pinger kind, from the per-extender counter: extenders pinging each other, the edges between the nodes with the most stable positions (GEOMAP \u00a72), beside providers pinging extenders. An extender with P peers pings about 2P times a day, so the extender series should grow with the square of the fleet. The counter is fed from closed hour buckets, so the last hour is always a step behind; a flat zero with extenders online means the peer pinger or its reporter is down, not that nobody measured."
+   "description": "Pings stored per hour by pinger kind, from the per-extender counter: extenders pinging each other, the edges between the nodes with the most stable positions (GEOMAP \u00a72), beside providers pinging extenders. An extender with P peers pings about 2P times a day, so the extender series should grow with the square of the fleet. The counter is fed from closed hour buckets, each added once by the taskworker that counted it, so the last hour is always a step behind; a flat zero with extenders online means the peer pinger or its reporter is down, not that nobody measured. The extenders over the exporter's cap are counted, as other."
   },
   {
    "id": 37,
@@ -2267,7 +2267,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_pings_total{env=\"$env\"}[$__range])))",
+     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_pings_total{env=\"$env\",extender_id!=\"other\"}[$__range])))",
      "legendFormat": "{{extender_id}}",
      "format": "table",
      "instant": true,
@@ -2279,7 +2279,7 @@
      }
     }
    ],
-   "description": "Pings per target extender over the dashboard's time range, every pinger kind and verdict, most first, top 20. The counter is the same shape as the contracts counter: one series per extender and pinger kind fed from closed hour buckets, capped with topk so an open population never renders one line per extender, read through increase() so a restart's counter reset does not show as a drop. sum by extender_id merges the pinger kinds and a redeploy's overlapping processes."
+   "description": "Pings per target extender over the dashboard's time range, every pinger kind and verdict, most first, top 20. The counter is the same shape as the contracts counter: one series per extender and pinger kind fed from closed hour buckets, capped with topk so an open population never renders one line per extender, read through increase() so a counter reset does not show as a drop. sum by extender_id merges the pinger kinds and the taskworkers, each of which holds the hours it counted. The extenders over the exporter's cap count as other, which the ranking leaves out."
   },
   {
    "id": 38,
@@ -2331,7 +2331,7 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_pings_total{env=\"$env\"}[1h])))",
+     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_pings_total{env=\"$env\",extender_id!=\"other\"}[1h])))",
      "refId": "A",
      "legendFormat": "{{extender_id}}"
     }
@@ -2372,7 +2372,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_ping_evidence_rejections_total{env=\"$env\"}[$__range])) / (sum by (extender_id) (increase(urnetwork_stats_extender_ping_evidence_pings_total{env=\"$env\"}[$__range])) >= 10))",
+     "expr": "topk(20, sum by (extender_id) (increase(urnetwork_stats_extender_ping_evidence_rejections_total{env=\"$env\",extender_id!=\"other\"}[$__range])) / (sum by (extender_id) (increase(urnetwork_stats_extender_ping_evidence_pings_total{env=\"$env\",extender_id!=\"other\"}[$__range])) >= 10))",
      "legendFormat": "{{extender_id}}",
      "format": "table",
      "instant": true,
@@ -2384,7 +2384,7 @@
      }
     }
    ],
-   "description": "The share of each target's pings that were refused as evidence against it over the dashboard's time range, highest first, top 20, among targets with at least ten such pings in the range so one refused ping is not a 100% row. This is the evidence the co-signature exists for (GEOMAP \u00a72.3, \u00a72.7): an extender that never co-signs, or refuses far more than its peers, is one rejecting valid readings -- or one many pingers lie about, which is why a refusal is only the pinger's word and is weighed in aggregate by the reputation of \u00a75.5. Only the refusals the derive counts against the target are ranked: a round trip below the one observed, a bad nonce, the wrong extender, a bad signature, and a refusal with no reason, which is an acceptance whose co-signature did not verify. unknown_pinger and rate_limited are evidence against no one and are left out: an unknown pinger is a target whose directory does not hold the extender pinger's record, and when directories go stale, as after gossip publishing stopped on 2026-11-06, a ranking of every refusal lists stale directories, not targets rejecting valid readings. The refusals by reason panel shows them. A ping with no verdict is not a refusal and is not counted here. Both counts come from the per-target tally's evidence count; an hour a release from before that count stored has none and is left out of both, so the share is over the hours that count evidence, never an unknown hour read as no refusals. Both counters are per-extender, fed from closed hour buckets, capped with topk and read through increase()."
+   "description": "The share of each target's pings that were refused as evidence against it over the dashboard's time range, highest first, top 20, among targets with at least ten such pings in the range so one refused ping is not a 100% row. This is the evidence the co-signature exists for (GEOMAP \u00a72.3, \u00a72.7): an extender that never co-signs, or refuses far more than its peers, is one rejecting valid readings -- or one many pingers lie about, which is why a refusal is only the pinger's word and is weighed in aggregate by the reputation of \u00a75.5. Only the refusals the derive counts against the target are ranked: a round trip below the one observed, a bad nonce, the wrong extender, a bad signature, and a refusal with no reason, which is an acceptance whose co-signature did not verify. unknown_pinger and rate_limited are evidence against no one and are left out: an unknown pinger is a target whose directory does not hold the extender pinger's record, and when directories go stale, as after gossip publishing stopped on 2026-11-06, a ranking of every refusal lists stale directories, not targets rejecting valid readings. The refusals by reason panel shows them. A ping with no verdict is not a refusal and is not counted here. Both counts come from the per-target tally's evidence count; an hour a release from before that count stored has none and is left out of both, so the share is over the hours that count evidence, never an unknown hour read as no refusals. Both counters are per-extender, fed from closed hour buckets, each added once by the taskworker that counted it, capped with topk and read through increase(). The targets over the exporter's cap, which took the fewest pings of their hour, count as other and are left out."
   },
   {
    "id": 44,
@@ -4748,7 +4748,7 @@
   {
    "id": 187,
    "type": "timeseries",
-   "title": "extenders on webrtc without tcp, and the cap's refusals (per hour)",
+   "title": "extenders and addresses on webrtc without tcp, and the cap's refusals (per hour)",
    "datasource": {
     "type": "prometheus",
     "uid": "warp-mimir"
@@ -4797,7 +4797,16 @@
      },
      "expr": "max(urnetwork_stats_webrtc_only_extenders{env=\"$env\"})",
      "refId": "A",
-     "legendFormat": "on webrtc without tcp"
+     "legendFormat": "extenders on webrtc without tcp"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max(urnetwork_stats_webrtc_only_extender_addresses{env=\"$env\"})",
+     "refId": "C",
+     "legendFormat": "their addresses, which the cap counts"
     },
     {
      "datasource": {
@@ -4809,7 +4818,7 @@
      "legendFormat": "refused at the cap"
     }
    ],
-   "description": "Active extenders with an active address accepted on the webrtc carrier without tcp (urnetwork_stats_webrtc_only_extenders), which the activation caps at ExtenderActivateSettings.MaxWebRtcOnlyExtenders (2,000 from 2026-11-16, a safety limit; 100 from 2026-11-12, which filled on 11-14; connect/EXTENDER.md S8), and the activations the cap refused with their webrtc test untried in the hour. A population at the cap with refusals beside it is the cap binding: hosts that the internet reaches only over webrtc are being turned away."
+   "description": "Active extenders with an active address accepted on the webrtc carrier without tcp (urnetwork_stats_webrtc_only_extenders), and those addresses, one for each family an extender holds (urnetwork_stats_webrtc_only_extender_addresses). The activation caps the addresses at ExtenderActivateSettings.MaxWebRtcOnlyAddresses (4,000 from 2026-11-29, a safety limit the uptime pass's webrtc pool is sized for; before, it capped extenders, at 2,000 from 2026-11-16 and 100 from 2026-11-12, which filled on 11-14; connect/EXTENDER.md S8). Beside them, the activations the cap refused with their webrtc test untried in the hour. Addresses at the cap with refusals beside them is the cap binding: hosts that the internet reaches only over webrtc are being turned away."
   },
   {
    "id": 189,

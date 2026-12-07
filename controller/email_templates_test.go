@@ -24,6 +24,8 @@ func TestEmailTemplatesRender(t *testing.T) {
 	// where another card pays it at once (owner request 2026-10-26)
 	templateLinkPrefixes := map[string]string{
 		(&SubscriptionPaymentFailedTemplate{}).Name(): stripeHostedInvoiceUrlPrefix,
+		// and the trial's first charge's notice, its stand-in after a trial
+		(&TrialPaymentFailedTemplate{}).Name(): stripeHostedInvoiceUrlPrefix,
 	}
 	paymentFailedNextAttempt := server.NowUtc().Add(3 * 24 * time.Hour)
 	samples := []struct {
@@ -103,6 +105,14 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{securityWalletNoticeSample(), false},
 		{securitySignInNoticeSample(model.SecuritySignInAdded, model.SecuritySignInRemoved), false},
 		{securityApiKeyNoticeSample(model.SecurityApiKeyCreated, model.SecurityApiKeyDeleted), false},
+		// the payout wallet disconnect's confirmation code, email only
+		{&WalletDisconnectCodeTemplate{Code: "482917", Minutes: 15}, false},
+		// the email change's codes, email only: to the current address and to
+		// the new one, and the sign-in notices of the request and the change
+		{&AuthEmailChangeCodeTemplate{Code: "482917", Minutes: 30, Current: true, OtherEmail: "n…@example.com"}, false},
+		{&AuthEmailChangeCodeTemplate{Code: "482917", Minutes: 30, Current: false, OtherEmail: "j…@example.com"}, false},
+		{securitySignInNoticeSample(model.SecuritySignInChangeRequested), false},
+		{securitySignInNoticeSample(model.SecuritySignInChanged), false},
 		{&AuthPasswordSetTemplate{PasswordSetNotice: model.PasswordSetNotice{ChangeTime: &paymentFailedNextAttempt, Via: model.SecurityNoticeViaWeb}}, true},
 		// the service reminders (service_reminders_controller.go)
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-16 * 24 * time.Hour), EndTime: server.NowUtc().Add(14 * 24 * time.Hour), Asset: model.SubscriptionMarketMonero}, true},
@@ -110,6 +120,26 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Store: model.OnboardingStoreApple}, true},
 		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Store: model.OnboardingStorePlay}, true},
 		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Store: model.OnboardingStoreStripe}, true},
+		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(3 * 24 * time.Hour), Store: model.OnboardingStoreStripe, SubscriptionId: "sub_sample", Price: &TrialPrice{Amount: 3999, Currency: "usd", Interval: "year"}}, true},
+		{&TrialPriceChangedTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Price: "$39.99"}, false},
+		// the reminder states the price (owner 2026-11-30 decision 1)
+		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Store: model.OnboardingStoreStripe, Price: &TrialPrice{Amount: 2999, RegularAmount: 3999, Currency: "usd", Interval: "year"}}, true},
+		{&TrialEndingTemplate{EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Store: model.OnboardingStoreApple, Price: &TrialPrice{StoreYearlyUsd: 39.99, StoreFirstYearUsd: 29.99}}, true},
+		// the trial end confirmations in English (every locale is in
+		// TestTrialMailEveryLocaleRenders)
+		{&TrialConvertedTemplate{Lang: "en", Store: model.OnboardingStoreStripe, TrialEndTime: server.NowUtc(), Amount: 2999, Currency: "usd"}, true},
+		{&TrialConvertedTemplate{Lang: "en", Store: model.OnboardingStorePlay, TrialEndTime: server.NowUtc()}, true},
+		{&TrialEndedTemplate{Lang: "en", Store: model.OnboardingStoreApple, TrialEndTime: server.NowUtc(), DailyDataGb: "30 GiB"}, true},
+		{&TrialPaymentFailedTemplate{
+			Lang:             "en",
+			TrialEndTime:     server.NowUtc(),
+			HostedInvoiceUrl: "https://invoice.stripe.com/i/acct_synthetic/live_synthetic?s=ap",
+			AmountDue:        2999,
+			Currency:         "usd",
+			NextAttemptTime:  &paymentFailedNextAttempt,
+			Crypto:           true,
+		}, true},
+		{&TrialPaymentFailedTemplate{Lang: "en", TrialEndTime: server.NowUtc(), AmountDue: 2999, Currency: "usd", ActionRequired: true, Final: true}, true},
 		// email only: the task queues it to email logins (every language is
 		// in TestGiftEndingTemplateText)
 		{&GiftEndingTemplate{EndTime: server.NowUtc().Add(14 * 24 * time.Hour), Lang: "en", TimeZone: "America/Chicago"}, false},
