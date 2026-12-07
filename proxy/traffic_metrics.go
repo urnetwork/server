@@ -65,8 +65,8 @@ func newProxyTrafficMetrics(registerer prometheus.Registerer) *proxyTrafficMetri
 	metrics := &proxyTrafficMetrics{
 		admissions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "urnetwork", Subsystem: "proxy", Name: "ingress_admissions_total",
-			Help: "Proxy ingress admissions by finite protocol and bounded result.",
-		}, []string{"protocol", "outcome"}),
+			Help: "Proxy requests by finite protocol, by their one final outcome (admitted, unauthorized, refused, client_gone, timeout, dial_failed) and the bounded stage of their last attempt (reason; none when admitted). A request retried within its budget counts once.",
+		}, []string{"protocol", "outcome", "reason"}),
 		sessions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "urnetwork", Subsystem: "proxy", Name: "sessions_total",
 			Help: "Completed HTTP/SOCKS upstream sessions by finite protocol and bounded terminal outcome.",
@@ -178,6 +178,7 @@ func (self *proxyTrafficMetrics) Collect(metrics chan<- prometheus.Metric) {
 		stats := socksSource.Stats()
 		emitProxyIngressEvents(metrics, self.ingressEventsDesc, "socks", []proxyIngressEvent{
 			{reason: "connect_dial_error", value: stats.ConnectDialErrors},
+			{reason: "connect_client_gone", value: stats.ConnectClientsGone},
 			{reason: "associate_oversize_datagram", value: stats.AssociateOversizeDatagrams},
 			{reason: "associate_malformed_datagram", value: stats.AssociateMalformedDatagrams},
 			{reason: "associate_foreign_datagram", value: stats.AssociateForeignDatagrams},
@@ -236,9 +237,9 @@ func emitProxyIngressEvents(metrics chan<- prometheus.Metric, description *prome
 	}
 }
 
-// recordAdmission increments one finite admission result.
-func (self *proxyTrafficMetrics) recordAdmission(protocol string, outcome string) {
-	self.admissions.WithLabelValues(protocol, outcome).Inc()
+// recordAdmission increments one finite admission outcome and its reason.
+func (self *proxyTrafficMetrics) recordAdmission(protocol string, outcome string, reason string) {
+	self.admissions.WithLabelValues(protocol, outcome, reason).Inc()
 }
 
 // observeSessionClose records one terminal session sample.
@@ -348,10 +349,11 @@ func observeConnectFirstByte(conn net.Conn, firstByte *proxyConnectFirstByte) ne
 	return conn
 }
 
-// instrumentConnection wraps one successful dial with this metric family.
+// instrumentConnection wraps one successful dial with this metric family. The
+// request's admission is recorded once, when the library reports its outcome
+// (admission_outcome.go).
 func (self *proxyTrafficMetrics) instrumentConnection(protocol string, conn net.Conn, activity func() bool) net.Conn {
 	protocol = boundedProxyProtocol(protocol)
-	self.recordAdmission(protocol, "admitted")
 	active := self.sessionsActive.WithLabelValues(protocol)
 	active.Inc()
 	return &proxyMetricsConn{
@@ -364,16 +366,6 @@ func (self *proxyTrafficMetrics) instrumentConnection(protocol string, conn net.
 		writeBytes: self.bytes.WithLabelValues(protocol, "client_to_destination"),
 		active:     active,
 	}
-}
-
-// recordProxyAdmissionFailure maps internal detail to one finite outcome.
-func recordProxyAdmissionFailure(protocol string, unauthorized bool) {
-	protocol = boundedProxyProtocol(protocol)
-	outcome := "dial_failed"
-	if unauthorized {
-		outcome = "unauthorized"
-	}
-	defaultProxyTrafficMetrics.recordAdmission(protocol, outcome)
 }
 
 // observeWireGuardPackets records an aggregate inner-packet batch without
