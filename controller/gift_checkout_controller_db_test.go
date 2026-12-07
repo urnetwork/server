@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/connect"
 
@@ -73,11 +73,11 @@ func newGiftStripeTestApi(t testing.TB) *giftStripeTestApi {
 			"mode":   "payment",
 			"status": "open",
 		}
-		if form.Get("ui_mode") == "embedded" {
-			object["ui_mode"] = "embedded"
+		if form.Get("ui_mode") == "embedded_page" {
+			object["ui_mode"] = "embedded_page"
 			object["client_secret"] = sessionId + "_secret_synthetic"
 		} else {
-			object["ui_mode"] = "hosted"
+			object["ui_mode"] = "hosted_page"
 			object["url"] = "https://checkout.stripe.com/c/pay/" + sessionId
 		}
 		writeJson(w, http.StatusOK, object)
@@ -264,7 +264,7 @@ func TestGiftCardOrderLifecycle(t *testing.T) {
 		connect.AssertEqual(t, embedded.PublishableKey, "pk_test_gift")
 		connect.AssertEqual(t, embedded.Url, "")
 		form = api.sessionForm(t, 2)
-		connect.AssertEqual(t, form.Get("ui_mode"), "embedded")
+		connect.AssertEqual(t, form.Get("ui_mode"), "embedded_page")
 		connect.AssertEqual(t, form.Get("redirect_on_completion"), "never")
 		connect.AssertEqual(t, form.Has("success_url"), false)
 		connect.AssertEqual(t, form.Has("cancel_url"), false)

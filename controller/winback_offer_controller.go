@@ -48,10 +48,10 @@ import (
 	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	"github.com/stripe/stripe-go/v82/coupon"
-	"github.com/stripe/stripe-go/v82/customer"
-	"github.com/stripe/stripe-go/v82/promotioncode"
+	"github.com/stripe/stripe-go/v85"
+	"github.com/stripe/stripe-go/v85/coupon"
+	"github.com/stripe/stripe-go/v85/customer"
+	"github.com/stripe/stripe-go/v85/promotioncode"
 )
 
 var reengagementWinbackOffersTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -525,7 +525,10 @@ func stripeCreateWinbackPromotionCode(customerId string, networkId server.Id, ex
 		return "", err
 	}
 	created, err := promotioncode.New(&stripe.PromotionCodeParams{
-		Coupon:         stripe.String(couponId),
+		Promotion: &stripe.PromotionCodePromotionParams{
+			Type:   stripe.String(string(stripe.PromotionCodePromotionTypeCoupon)),
+			Coupon: stripe.String(couponId),
+		},
 		Customer:       stripe.String(customerId),
 		MaxRedemptions: stripe.Int64(1),
 		ExpiresAt:      stripe.Int64(expiresAt.Unix()),

@@ -6,7 +6,7 @@ import (
 
 	"github.com/urnetwork/connect"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -130,7 +130,7 @@ func TestStripeCheckoutUiModeParamsDoNotMix(t *testing.T) {
 
 	embedded := &stripe.CheckoutSessionParams{}
 	connect.AssertEqual(t, stripeCheckoutApplyUiMode(embedded, StripeUiModeEmbedded, false, urls), true)
-	connect.AssertEqual(t, *embedded.UIMode, string(stripe.CheckoutSessionUIModeEmbedded))
+	connect.AssertEqual(t, *embedded.UIMode, string(stripe.CheckoutSessionUIModeEmbeddedPage))
 	connect.AssertEqual(t, *embedded.ReturnURL, urls.ReturnUrl)
 	// the pair Stripe rejects in this mode must be absent
 	connect.AssertEqual(t, embedded.SuccessURL, nil)
@@ -293,7 +293,7 @@ func TestStripeCheckoutInlineNeverRedirect(t *testing.T) {
 	noUrls := StripeCheckoutUrls{}
 	params := &stripe.CheckoutSessionParams{}
 	connect.AssertEqual(t, stripeCheckoutApplyUiMode(params, StripeUiModeEmbedded, true, noUrls), true)
-	connect.AssertEqual(t, *params.UIMode, string(stripe.CheckoutSessionUIModeEmbedded))
+	connect.AssertEqual(t, *params.UIMode, string(stripe.CheckoutSessionUIModeEmbeddedPage))
 	connect.AssertEqual(t, *params.RedirectOnCompletion, "never")
 	connect.AssertEqual(t, params.ReturnURL, nil)
 	connect.AssertEqual(t, params.SuccessURL, nil)

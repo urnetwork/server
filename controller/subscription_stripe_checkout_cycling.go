@@ -63,8 +63,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
-	"github.com/stripe/stripe-go/v82"
-	stripecheckout "github.com/stripe/stripe-go/v82/checkout/session"
+	"github.com/stripe/stripe-go/v85"
+	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
 
 	"github.com/urnetwork/glog"
 

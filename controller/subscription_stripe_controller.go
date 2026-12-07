@@ -19,14 +19,14 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	"github.com/stripe/stripe-go/v82/customer"
-	"github.com/stripe/stripe-go/v82/ephemeralkey"
+	"github.com/stripe/stripe-go/v85"
+	"github.com/stripe/stripe-go/v85/customer"
+	"github.com/stripe/stripe-go/v85/ephemeralkey"
 
-	stripesession "github.com/stripe/stripe-go/v82/billingportal/session"
-	stripecheckout "github.com/stripe/stripe-go/v82/checkout/session"
-	"github.com/stripe/stripe-go/v82/subscription"
-	stripewebhook "github.com/stripe/stripe-go/v82/webhook"
+	stripesession "github.com/stripe/stripe-go/v85/billingportal/session"
+	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
+	"github.com/stripe/stripe-go/v85/subscription"
+	stripewebhook "github.com/stripe/stripe-go/v85/webhook"
 )
 
 // The key Stripe signs each webhook body with.
@@ -2027,6 +2027,7 @@ func StripeCreatePaymentIntent(
 				{Price: &subPrice.PriceId},
 			},
 			PaymentBehavior: stripe.String("default_incomplete"),
+			BillingMode:     stripeClassicBillingMode(),
 			// Save payment method for future renewals
 			PaymentSettings: &stripe.SubscriptionPaymentSettingsParams{
 				SaveDefaultPaymentMethod: stripe.String("on_subscription"),
@@ -2461,6 +2462,15 @@ func stripeCheckoutRedirectNever(uiMode string, redirectOnCompletion string) (bo
 	return false, false
 }
 
+// stripeClassicBillingMode is the billing mode of every subscription the server
+// makes, which existing ones have. From API version 2025-09-30 on a new
+// subscription is flexible unless it says otherwise.
+func stripeClassicBillingMode() *stripe.SubscriptionBillingModeParams {
+	return &stripe.SubscriptionBillingModeParams{
+		Type: stripe.String(string(stripe.SubscriptionBillingModeTypeClassic)),
+	}
+}
+
 // stripeCheckoutApplyUiMode sets the ui-mode-specific params, and reports whether this
 // env is configured for that mode at all.
 //
@@ -2476,7 +2486,7 @@ func stripeCheckoutApplyUiMode(
 ) bool {
 	switch uiMode {
 	case StripeUiModeEmbedded:
-		params.UIMode = stripe.String(string(stripe.CheckoutSessionUIModeEmbedded))
+		params.UIMode = stripe.String(string(stripe.CheckoutSessionUIModeEmbeddedPage))
 		if redirectNever {
 			// fully inline: Stripe fires onComplete in the client and never navigates.
 			// Stripe rejects a session carrying BOTH return_url and "never", so the
@@ -2635,6 +2645,9 @@ func StripeCreateCheckoutSession(
 		// network: it is acknowledged and recorded for support as a
 		// credit_unfulfillable event, never credited.
 		params.SubscriptionData = &stripe.CheckoutSessionSubscriptionDataParams{
+			BillingMode: &stripe.CheckoutSessionSubscriptionDataBillingModeParams{
+				Type: stripeClassicBillingMode().Type,
+			},
 			Metadata: map[string]string{
 				"network_id": networkId.String(),
 			},
