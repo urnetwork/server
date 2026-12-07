@@ -153,6 +153,7 @@ All dates are 2026-11-12 unless marked. Quotes are verbatim, typos included.
 | D13 (2026-11-13) | merged races take one order by the weighted metrics, whichever window a candidate comes from | "the windows need to merge in order based on the weighted metrics" | §7.5 |
 | D13.1 (2026-11-13) | each window's top always races: the tops first, then the merged order, so a race of two tries the best normal and the best limited candidate together | "if it's 2, i want to make sure a member of the limited window is always tried. I want to combine that with the merged sort, but keep the top from each list to be always included" | §7.5 |
 | D14 (2026-11-13, about 22:25Z) | hosted proxies: the normal windows ask with `ip: ipv4` and a new protocol selector `any`, every class in one pool ranked by the rank mode alone (no IPv6 need, no overflow, no tier offset), and a hosted device has no limited window, so D8's hold of the 32-MiB tier no longer applies to hosted proxies. Apps keep `dualstack` and `dualproto` with the limited window. | "hosted proxies should use main window as the limited window, so that dualproto and dualstack requirements are not applied on the main window for hosted proxies, and there is no need for a separate limited window" | §5.1-5.3, §6.3, §7.4 |
+| D14.1 (2026-12-07) | hosted proxies' normal windows ask with `ip: ipv4` and `protocol: dualproto`: the providers that carry UDP first, and `tcp` providers only as overflow where the `dualproto` ones cannot fill the window (§6.3), so a window is never short for want of UDP. There is still no IPv6 need and no limited window. With `any` a window could hold only `tcp` exits, and a SOCKS or WireGuard client's first UDP flow failed before the UDP swap brought a `dualproto` exit in. `any` stays a valid selector. | the owner asked that a SOCKS proxy select providers that support UDP by default | §6.3, §7.4 |
 
 D11.8 applies D7.5 to the shipped IPv6 local downgrade (B5) too: it is
 retired (§7.9). No owner question is open.
@@ -360,7 +361,8 @@ native. The two decisions get one pass each:
   too few others. Only the windows that take its class draw it (§6.3), from
   their pool's Online union, and connect routes only compatible flows through
   it (§7.2): an app's limited window takes it for TCP flows, and a hosted
-  proxy's normal windows (D14, `ipv4` and `any`) take every class.
+  proxy's normal windows (D14.1, `ipv4` and `dualproto`) take it as
+  overflow.
 
 A provider with negative capability evidence and no failure besides is
 already a native of its class, so the classified pass matters where a
@@ -1105,12 +1107,12 @@ state changes a label between FP2 answers.
 | Old server (no echo) | the window is disabled while the server is known not to echo, and the next echoed answer enables it. Without a capability-aware generator it stays disabled. |
 | Profile change | Handled exactly like the normal windows. An equal profile is a no-op (:3403-3408). Otherwise `SetPerformanceProfile` (:3394-3430) installs the new profile on every window in `self.windows`, the limited window included (:13381-13400: it also forgets sticky and recent exits). `shuffle` then cancels every client (:16231-16238). Those clients' flows go through `removeClient` (:5718): QUIC flows are rebound to compatible candidates, and TCP flows are torn down. The resize loop refills under the new rank mode, with the target recomputed from the new active normal windows. |
 | Count | one per multi client |
-| Hosted proxies (D14) | none, whatever the sizes above say for them. Their normal windows ask for `ipv4` and `any` (§6.3) and hold the `tcp` providers themselves (server/proxy `newProxyDeviceLocalSettings`, sdk `DeviceLocalSettings.NormalWindowSelectors`). Connect builds no limited window beside normal windows that ask for `any` (`MultiClientSettings.NormalWindowSelectors`), and the proxy also sets the fraction to 0 (sdk `DeviceLocalSettings.DisableLimitedWindow`), which the developer override's set and reset do not change. |
+| Hosted proxies (D14, D14.1) | none, whatever the sizes above say for them. Their normal windows ask for `ipv4` and `dualproto` (§6.3) and hold the `tcp` providers the server gives them as overflow themselves (server/proxy `newProxyDeviceLocalSettings`, sdk `DeviceLocalSettings.NormalWindowSelectors`). The proxy sets the limited window's fraction to 0 (sdk `DeviceLocalSettings.DisableLimitedWindow`), so it never fills, and the developer override's set and reset do not change that. From D14 until D14.1 they asked for `ipv4` and `any`, beside which connect builds no limited window at all. |
 
 **Normal windows.**
 - Each request carries `select: {"ip": "dualstack", "protocol": "dualproto"}`
-  (D6.1; a hosted proxy's carry `ipv4` and `any` with every live, unwarned
-  client held and no IPv6 minimum, D14) with:
+  (D6.1; a hosted proxy's carry `ipv4` and `dualproto` with no IPv6
+  minimum, D14.1) with:
   - `target_count`: the window's pre-reserve demand target, seeded from
     config before the first pass;
   - `held_count`: its live, unwarned clients labelled `dualproto`;
@@ -2703,6 +2705,16 @@ model/network_client_location_select.go:529):
   uniform draw.
 - `force_minimum` reads the forced pool, classed by each record's downgrade
   bits.
+- The online fallback (owner decision 2026-12-06): a `force_minimum` phase
+  whose forced records answered nothing, the one answer that read no Online
+  member, draws the pool's Online members uniformly, as an Online request
+  draws them, at +2×offset, from the pool's own classes only: a `tcp`
+  request never gets a `dualproto` provider this way either. Its answers are
+  counted under the selection reason `online_fallback`. A phase without
+  `force_minimum` whose natives and borrowed natives answered nothing reads
+  the same members in its Online union, in that union's order, as before. A
+  level whose Online members answer is not climbed past; one with no Online
+  member climbs as before.
 - Overflow gets tier + `findProviders2OverflowBand` (3, :53) ×
   `BackfillTierOffset`, and `overflow_step` 1. No phase redraws a provider
   that an earlier phase or a name answered.

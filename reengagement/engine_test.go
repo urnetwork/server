@@ -24,6 +24,7 @@ func TestGlobalExits(t *testing.T) {
 	}{
 		{func(f *Facts) { f.HasEmail = false }, ExitNoEmail},
 		{func(f *Facts) { f.NetworkExists = false }, ExitNetworkDeleted},
+		{func(f *Facts) { f.Paused = true }, ExitPaused},
 		{func(f *Facts) { f.ProductUpdates = false }, ExitOptOut},
 		{func(f *Facts) { f.Suppressed = true }, ExitSuppressed},
 		{func(f *Facts) { f.PolicyExit = onboarding.ExitCountryNoMarketing }, onboarding.ExitCountryNoMarketing},

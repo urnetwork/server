@@ -700,6 +700,7 @@ func (self *ProxyDeviceManager) createProxyDevice(proxyId server.Id, pdState *pr
 
 	if accepted {
 		pd.setup.installed(pd.proxyDeviceState())
+		pd.route.watch(pd.proxyDeviceState())
 		self.startProxyDevice(proxyId, pd)
 	} else {
 		if pd != nil {
@@ -1486,6 +1487,9 @@ type ProxyDevice struct {
 	// How the manager opened the device, and its setup-time observations
 	// (setup_metrics.go).
 	setup proxyDeviceSetup
+	// Whether the window holds an exit, and since when it has not, from the
+	// manager's install to Close (proxy_device_unroutable.go).
+	route proxyDeviceRouteWatch
 }
 
 func NewProxyDeviceWithDefaults(
@@ -1775,18 +1779,23 @@ func newProxyDeviceLocalSettings(
 	// be one stored signed registration per window candidate. A post-quantum
 	// performance profile needs the key: connect publishes it anyway.
 	deviceLocalSettings.KeepWindowClientKeysLocal = true
-	// the normal windows take every provider, tcp ones included, ranked by
-	// their rank mode alone and with no ipv6 need, and there is no limited
-	// window, whatever connect's default fraction or the developer override
-	// says (owner, 2026-11-13: "hosted proxies should use main window as the
+	// the normal windows have no ipv6 need, and there is no limited window,
+	// whatever connect's default fraction or the developer override says
+	// (owner, 2026-11-13: "hosted proxies should use main window as the
 	// limited window, so that dualproto and dualstack requirements are not
 	// applied on the main window for hosted proxies, and there is no need for
-	// a separate limited window"). Apps and iOS, which share the low-memory
-	// profile, keep connect's dualstack and dualproto windows. A flow still
-	// races only the exits whose labels carry it: udp never reaches a tcp exit.
+	// a separate limited window"). They take the providers that carry udp
+	// first (dualproto), and tcp providers only as overflow, where the
+	// dualproto ones cannot fill the window, so the window is never short (the
+	// owner, 2026-12-07: a socks proxy selects devices that support udp by
+	// default). A SOCKS or WireGuard client's udp races only the exits that
+	// carry it: with every provider in one pool by rank alone (protocol any), a
+	// window could hold only tcp exits, and the first udp flow failed before a
+	// dualproto exit was swapped in. Apps and iOS, which share the low-memory
+	// profile, keep connect's dualstack and dualproto windows.
 	deviceLocalSettings.NormalWindowSelectors = &connect.ProviderSelectors{
 		Ip:       connect.ProviderIpCapabilityIpv4,
-		Protocol: connect.ProviderProtocolCapabilityAny,
+		Protocol: connect.ProviderProtocolCapabilityDualproto,
 	}
 	deviceLocalSettings.DisableLimitedWindow = true
 	// a free device's windows hold FreeQualityWindowSize and
@@ -1996,6 +2005,9 @@ func (self *ProxyDevice) deliverReturnPackets(packets [][]byte) {
 			observeWireGuardPacket("destination_to_client", "dropped", len(packet))
 			continue
 		}
+		// an exit's syn-ack announces its own packetizer's mss; the peer must
+		// send no segment larger than the tunnel carries (wg_mss_clamp.go)
+		clampTcpMss(packet, self.wireGuardMssCap())
 		if !self.deliverWireGuardReturn(receive, receiveNotify, packet) {
 			return
 		}
@@ -2070,6 +2082,9 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
 		return false
 	}
+	// the peer's syn announces its own interface's mss; the exit must return
+	// no segment larger than the tunnel carries (wg_mss_clamp.go)
+	clampTcpMss(ownedPacket, self.wireGuardMssCap())
 	recorder := self.flowTrace.Load()
 	var dnsEvent flowtrace.Event
 	if recorder != nil {
@@ -2120,12 +2135,14 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 	// caller's packets were consumed. The remainder is reported not-sent and
 	// the caller re-offers it.
 	ownedPackets := make([][]byte, 0, len(packets))
+	mssCap := self.wireGuardMssCap()
 	for _, packet := range packets {
 		ownedPacket := connect.MessagePoolCopy(packet[offset:])
 		if !self.natRewriteEgress(ownedPacket) {
 			connect.MessagePoolReturn(ownedPacket)
 			break
 		}
+		clampTcpMss(ownedPacket, mssCap)
 		ownedPackets = append(ownedPackets, ownedPacket)
 	}
 	if len(ownedPackets) == 0 {
@@ -2650,6 +2667,7 @@ func (self *ProxyDevice) Close() error {
 			self.hostedEvaluationPoolSub.Close()
 		}
 		self.setup.closed()
+		self.route.close()
 		// No receive state lock may be held while callbacks drain.
 		if self.closeDeviceLocalForTest != nil {
 			self.closeDeviceLocalForTest()

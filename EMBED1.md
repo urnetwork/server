@@ -447,9 +447,11 @@ Every changed file has tests; the coverage table is in the branch's final report
   isolation; the server sends it nothing afterward. An explicit empty update on
   isolation would clear it, at the cost of a resident change.
 - A network over the peer valve registers no peers at all, so its connected
-  count, and with it the concurrent gate, sees none of its clients (this
-  predates the branch). Isolated installations do not count toward the valve, so
-  isolating an embedded fleet keeps registration and counting on.
+  count, and with it the concurrent gate, sees none of its ordinary clients
+  (this predates the branch). Its provider installs and intent connections are
+  counted all the same (PRO_ENFORCEMENT_PLAN.md, "Limit of the count").
+  Isolated installations do not count toward the valve, so isolating an
+  embedded fleet keeps registration and counting on.
 
 - A cap row for a client the inactive reap deletes lingers. The list hides it
   (inner join), and a capped one in the snapshot is harmless (the client makes no

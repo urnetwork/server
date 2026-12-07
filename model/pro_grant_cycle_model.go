@@ -214,8 +214,13 @@ type proRenewalRow struct {
 	purchaseToken string
 	// For a row with no paid end, written before the column: whether it
 	// credited a period. A market without billing grace holds always did. An
-	// App Store or Play row did when its activation balance (positive bytes,
-	// the same window) exists; a hold's marker has none.
+	// App Store or Play row did when it carries revenue, or when its
+	// activation balance (positive bytes, the same window) exists. A hold has
+	// neither: it is written with no revenue, and its marker has no bytes.
+	// Revenue alone counts because an activation balance need not have the
+	// row's window: the yearly App Store activations credited a month, so a
+	// paid year matched no balance and read as a hold, and its subscriber got
+	// no cycle once the calendar grant ended (2026-12-02).
 	legacyCredit bool
 }
 
@@ -376,6 +381,7 @@ func readProCycleStateInTx(tx server.PgTx, ctx context.Context, networkId server
 				(
 					renewal.paid_end_time IS NULL AND (
 						COALESCE(renewal.market, '') NOT IN ($3, $4) OR
+						0 < renewal.net_revenue_nano_cents OR
 						EXISTS (
 							SELECT 1
 							FROM transfer_balance balance
@@ -465,6 +471,15 @@ func Testing_GrantProCycleInTx(tx server.PgTx, ctx context.Context, networkId se
 	return grantProCycleInTx(tx, ctx, networkId, now)
 }
 
+// Whether the due cycle carries a grant. A cycle that continues the chain and
+// ends inside the one-day grace of the grant before it is covered by that
+// grant: the hours between a legacy grant's month and a cycle boundary just
+// after it, or the sliver of a second market's period that ends just after the
+// first's. It is recorded without a grant, so the next cycle gets one.
+func proCycleCarriesGrant(state *proCycleState, cycle ProCycle) bool {
+	return !cycle.StartTime.Equal(state.head) || state.head.Add(ProGrantGrace).Before(cycle.EndTime)
+}
+
 func grantProCycleInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time) (granted bool) {
 	byteCount := Pro().DataAmount(true)
 	if byteCount <= 0 {
@@ -485,13 +500,8 @@ func grantProCycleInTx(tx server.PgTx, ctx context.Context, networkId server.Id,
 		return false
 	}
 
-	// A cycle that continues the chain and ends inside the one-day grace of the
-	// grant before it is covered by that grant: the hours between a legacy
-	// grant's month and a cycle boundary just after it, or the sliver of a
-	// second market's period that ends just after the first's. It is recorded
-	// without a grant, so the next cycle gets one.
 	var balanceId *server.Id
-	if !cycle.StartTime.Equal(state.head) || state.head.Add(ProGrantGrace).Before(cycle.EndTime) {
+	if proCycleCarriesGrant(state, cycle) {
 		id := server.NewId()
 		balanceId = &id
 	}
@@ -742,6 +752,157 @@ func endProCycleGrant(ctx context.Context, clawback proCycleClawback, now time.T
 	return
 }
 
+// The sweep's grant for one network: under the network's lifecycle lock, in a
+// ReadCommitted tx of its own, the cycle that is due at `now` if it is not yet
+// granted, then the Pro cache refresh once that commits. granted is false when
+// nothing was due, the cycle was already recorded, or the network is gone.
+func grantProCycleForNetwork(ctx context.Context, networkId server.Id, now time.Time) (granted bool) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		granted = false
+		if err := LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
+			// deleted since the scan
+			return
+		}
+		granted = grantProCycleInTx(tx, ctx, networkId, now)
+	}, server.TxReadCommitted)
+	if granted {
+		UpdateProNetwork(ctx, networkId)
+	}
+	return
+}
+
+// GrantProCycleForNetwork is the hourly sweep's grant for one network, now
+// (grantProCycleForNetwork): for an operator who grants a network its due cycle
+// without waiting for the sweep (bringyourctl pro cycle-grant). It writes
+// exactly what the sweep would, once: the cycle is keyed by its start, so the
+// sweep finds it granted, and a second call grants nothing.
+func GrantProCycleForNetwork(ctx context.Context, networkId server.Id) (granted bool) {
+	return grantProCycleForNetwork(ctx, networkId, server.NowUtc())
+}
+
+// ProCycleGrantPlan is what the sweep's grant would write for one network at
+// a time, read without writing: the network's paid periods and chain head as
+// the grant reads them, the cycle due, whether it carries a grant, and the
+// grant's bytes and window.
+type ProCycleGrantPlan struct {
+	NetworkId server.Id
+	Time      time.Time
+	// the end of the chain so far; zero when the network has none
+	Head    time.Time
+	Periods []ProPaidPeriod
+	// a cycle is due at Time
+	Due   bool
+	Cycle ProCycle
+	// the due cycle carries a grant; false when the grant before it covers it
+	CarriesGrant bool
+	// the due cycle is already recorded (granted by an earlier run)
+	Recorded bool
+	// the grant a write would add: the plan's full data, from the cycle's
+	// start to its end plus ProGrantGrace
+	ByteCount         ByteCount
+	GrantEndTime      time.Time
+	SubsidyNetRevenue NanoCents
+	// whether the network holds a Pro balance at Time, from the database
+	Pro bool
+}
+
+// Whether a run of the sweep's grant at the plan's time would write a grant.
+func (self *ProCycleGrantPlan) WouldGrant() bool {
+	return self.Due && self.CarriesGrant && !self.Recorded && 0 < self.ByteCount
+}
+
+// PlanProCycleGrant reads the network's cycle state at `now` as the grant reads
+// it, takes no lock and writes nothing. A grant that runs after it may still
+// differ if a renewal or a grant lands in between.
+func PlanProCycleGrant(ctx context.Context, networkId server.Id, now time.Time) *ProCycleGrantPlan {
+	plan := &ProCycleGrantPlan{
+		NetworkId: networkId,
+		Time:      now,
+		ByteCount: Pro().DataAmount(true),
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		state := readProCycleStateInTx(tx, ctx, networkId, now)
+		plan.Head = state.head
+		plan.Periods = state.periods
+		plan.Cycle, plan.Due = NextProCycle(state.periods, state.head, now)
+		if plan.Due {
+			plan.CarriesGrant = proCycleCarriesGrant(state, plan.Cycle)
+			plan.GrantEndTime = plan.Cycle.EndTime.Add(ProGrantGrace)
+			plan.SubsidyNetRevenue = proCycleSubsidyNetRevenue(state.periods, plan.Cycle)
+			server.Raise(tx.QueryRow(
+				ctx,
+				`
+					SELECT EXISTS (
+						SELECT 1
+						FROM pro_grant_cycle
+						WHERE network_id = $1 AND cycle_start_time = $2
+					)
+				`,
+				networkId,
+				plan.Cycle.StartTime,
+			).Scan(&plan.Recorded))
+		}
+		plan.Pro = isProNetworkAtWithConn(ctx, tx, networkId, now)
+	}, server.TxReadCommitted)
+	return plan
+}
+
+// One recorded cycle of a network and its grant, as pro_grant_cycle and
+// transfer_balance hold them.
+type ProGrantCycleRecord struct {
+	CycleStartTime time.Time
+	CycleEndTime   time.Time
+	EndedTime      *time.Time
+	// nil when the cycle carries no grant
+	BalanceId      *server.Id
+	GrantStartTime time.Time
+	GrantEndTime   time.Time
+	ByteCount      ByteCount
+	Pro            bool
+}
+
+// GetProGrantCycle reads the network's cycle that starts at cycleStartTime,
+// with its grant; nil when no such cycle is recorded.
+func GetProGrantCycle(ctx context.Context, networkId server.Id, cycleStartTime time.Time) (record *ProGrantCycleRecord) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT
+					cycle.cycle_start_time,
+					cycle.cycle_end_time,
+					cycle.ended_time,
+					cycle.balance_id,
+					COALESCE(balance.start_time, cycle.cycle_start_time),
+					COALESCE(balance.end_time, cycle.cycle_start_time),
+					COALESCE(balance.start_balance_byte_count, 0),
+					COALESCE(balance.pro, false)
+				FROM pro_grant_cycle cycle
+				LEFT JOIN transfer_balance balance ON balance.balance_id = cycle.balance_id
+				WHERE cycle.network_id = $1 AND cycle.cycle_start_time = $2
+			`,
+			networkId,
+			cycleStartTime,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				record = &ProGrantCycleRecord{}
+				server.Raise(result.Scan(
+					&record.CycleStartTime,
+					&record.CycleEndTime,
+					&record.EndedTime,
+					&record.BalanceId,
+					&record.GrantStartTime,
+					&record.GrantEndTime,
+					&record.ByteCount,
+					&record.Pro,
+				))
+			}
+		})
+	})
+	return
+}
+
 // GrantDueProCycles is the hourly sweep: it grants every network the cycle that
 // is due now and that no renewal path granted. This covers the monthly cycles
 // inside a yearly period, a renewal recorded by a path that did not grant (an
@@ -763,17 +924,7 @@ func grantDueProCycles(ctx context.Context, now time.Time) (grantedNetworkIds []
 	grantedNetworkIds = []server.Id{}
 	endedNetworkIds = []server.Id{}
 	for _, networkId := range proCycleGrantCandidates(ctx, now) {
-		granted := false
-		server.Tx(ctx, func(tx server.PgTx) {
-			granted = false
-			if err := LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
-				// deleted since the scan
-				return
-			}
-			granted = grantProCycleInTx(tx, ctx, networkId, now)
-		}, server.TxReadCommitted)
-		if granted {
-			UpdateProNetwork(ctx, networkId)
+		if grantProCycleForNetwork(ctx, networkId, now) {
 			grantedNetworkIds = append(grantedNetworkIds, networkId)
 		}
 	}

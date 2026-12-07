@@ -163,6 +163,7 @@ const (
 	SecuritySignInMethodApple      = "apple"
 	SecuritySignInMethodGoogle     = "google"
 	SecuritySignInMethodMicrosoft  = "microsoft"
+	SecuritySignInMethodX          = "x"
 	SecuritySignInMethodSolana     = "solana"
 	SecuritySignInMethodBittensor  = "bittensor"
 	SecuritySignInMethodSeedphrase = "seedphrase"
