@@ -12,6 +12,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -933,6 +935,185 @@ func TestSocketStoreListenerPagesBatch(t *testing.T) {
 			if _, _, err := store.ListListenerPage(ctx, networkId, registration.NameKey(), bad, 2); !errors.Is(err, socketsservice.ErrSocketStoreRequest) {
 				t.Fatalf("cursor %q: %v", bad, err)
 			}
+		}
+	})
+}
+
+// The glob a live-names walk matches by is its prefix's own bytes and then anything: what HSCAN's MATCH reads as a
+// pattern in a prefix is escaped.
+func TestSocketStoreLiveNamesMatchIsThePrefixItself(t *testing.T) {
+	for prefix, want := range map[string]string{
+		"":          `*`,
+		"tls/":      `tls/*`,
+		"tls/443/":  `tls/443/*`,
+		`a*b?[c]\d`: `a\*b\?\[c\]\\d*`,
+	} {
+		if got := socketMatchPrefix(prefix); got != want {
+			t.Errorf("prefix %q matches by %q, want %q", prefix, got, want)
+		}
+	}
+}
+
+// A store whose live-names walk asks scanCount fields a step and whose reader takes at most maxCount names.
+func testSocketStoreLiveNames(clock sidecar.Clock, scanCount int, maxCount int) *SocketStore {
+	return NewSocketStore(clock, &SocketStoreSettings{
+		Store:              socketsservice.DefaultSocketStoreSettings(),
+		CallTimeout:        10 * time.Second,
+		LiveNamesScanCount: scanCount,
+		LiveNamesMaxCount:  maxCount,
+	})
+}
+
+// One whole-set page of clientId's holding registrations, every entry of which must take its lease.
+func testSocketStoreApplyWhole(t testing.TB, ctx context.Context, store *SocketStore, networkId connect.Id, clientId connect.Id, setVersion uint64, registrations ...*sidecar.SocketRegistration) {
+	t.Helper()
+	sorted := append([]*sidecar.SocketRegistration(nil), registrations...)
+	sort.Slice(sorted, func(i int, j int) bool {
+		return bytes.Compare(sorted[i].NameKey(), sorted[j].NameKey()) < 0
+	})
+	result, err := store.ApplyPage(ctx, &socketsservice.SocketStorePage{
+		NetworkId: networkId, ListenerClientId: clientId, SetVersion: setVersion, SidecarId: &clientId, Registrations: sorted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Stale {
+		t.Fatal("a fresh page was stale")
+	}
+	for index, outcome := range result.Outcomes {
+		if outcome.Taken {
+			t.Fatalf("entry %d was taken", index)
+		}
+	}
+}
+
+// An edge registration of name with §9.5's defaults.
+func testSocketStoreEdgeRegistration(name string) *sidecar.SocketRegistration {
+	registration := testSocketStoreRegistration()
+	registration.NameToken = nil
+	registration.SealedName = nil
+	registration.Name = name
+	return registration
+}
+
+// Community's tls_endpoints reading on Redis (D-TLS-16, D-SOCK-19): the listing is a hash table HSCAN walks a few
+// fields a step, and a walk of many steps counts every live tls/ name once, with its exclusions left out, the
+// blinded names, another namespace's and another network's never counted, and a prefix's pattern bytes read as
+// themselves. The model's reader lists the same names sorted, the system publish's among them, and refuses a network
+// that holds more than its most rather than answer part of them. A lease that ended on the store's clock is not live,
+// whatever Redis still holds of its field.
+func TestSocketStoreLiveNamesWalkTheListingInSteps(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		store := testSocketStoreLiveNames(clock, 3, 64)
+		networkId := testSocketStoreId()
+		otherNetworkId := testSocketStoreId()
+		firstClientId := testSocketStoreId()
+		secondClientId := testSocketStoreId()
+		want := []string{sidecar.SocketSystemPublishName}
+		first := []*sidecar.SocketRegistration{
+			testSocketStoreEdgeRegistration(sidecar.SocketSystemPublishName),
+			testSocketStoreEdgeRegistration("smtp/25/mx"),
+		}
+		for index := range 40 {
+			name := fmt.Sprintf("tls/443/host%02d", index)
+			want = append(want, name)
+			first = append(first, testSocketStoreEdgeRegistration(name))
+		}
+		// blinded names beside them, whose seals alone make the listing a hash table
+		for range 24 {
+			first = append(first, testSocketStoreRegistration())
+		}
+		testSocketStoreApplyWhole(t, ctx, store, networkId, firstClientId, 1, first...)
+		testSocketStoreApplyWhole(t, ctx, store, otherNetworkId, testSocketStoreId(), 1, testSocketStoreEdgeRegistration("tls/443/elsewhere"))
+		server.Redis(ctx, func(client server.RedisClient) {
+			encoding, err := client.ObjectEncoding(ctx, socketNamesKey(networkId)).Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if encoding != "hashtable" {
+				t.Fatalf("the listing is a %s, which HSCAN answers in one step", encoding)
+			}
+			fieldCount, err := client.HLen(ctx, socketNamesKey(networkId)).Result()
+			if err != nil || fieldCount != int64(len(first)) {
+				t.Fatalf("the listing holds %d fields of %d, %v", fieldCount, len(first), err)
+			}
+		})
+		slices.Sort(want)
+
+		names, err := store.LiveTlsNames(ctx, networkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(names, want) {
+			t.Fatalf("the reader lists %q, want %q", names, want)
+		}
+		for _, c := range []struct {
+			prefix  string
+			exclude []string
+			count   int
+		}{
+			{prefix: "tls/", count: 41},
+			{prefix: "tls/", exclude: []string{sidecar.SocketSystemPublishName}, count: 40},
+			{prefix: "tls/", exclude: []string{sidecar.SocketSystemPublishName, "tls/443/host07", "tls/443/absent"}, count: 39},
+			{prefix: "tls/443/host0", count: 10},
+			{prefix: "smtp/", count: 1},
+			{prefix: "tls/443/host1", exclude: want, count: 0},
+			// pattern bytes are the prefix's own: no name holds them
+			{prefix: "tls/44?/", count: 0},
+			{prefix: "tls/*/host0", count: 0},
+			{prefix: "tls/443/host[0-9]", count: 0},
+			// every edge name of the network, and no blinded one
+			{prefix: "", count: 42},
+		} {
+			count, err := store.CountLiveNames(ctx, networkId, c.prefix, c.exclude)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count != c.count {
+				t.Errorf("prefix %q less %d exclusions: %d live names, want %d", c.prefix, len(c.exclude), count, c.count)
+			}
+		}
+		if names, err := store.LiveTlsNames(ctx, otherNetworkId); err != nil || !slices.Equal(names, []string{"tls/443/elsewhere"}) {
+			t.Fatalf("the other network lists %q, %v", names, err)
+		}
+		if names, err := store.LiveTlsNames(ctx, testSocketStoreId()); err != nil || len(names) != 0 {
+			t.Fatalf("a network with no names lists %q, %v", names, err)
+		}
+
+		// the reader's most: at it the names are answered, and past it none is
+		if names, err := testSocketStoreLiveNames(clock, 3, 41).LiveTlsNames(ctx, networkId); err != nil || len(names) != 41 {
+			t.Fatalf("at its most the reader lists %d, %v", len(names), err)
+		}
+		if names, err := testSocketStoreLiveNames(clock, 3, 40).LiveTlsNames(ctx, networkId); !errors.Is(err, ErrSocketStoreTooManyLiveNames) || names != nil {
+			t.Fatalf("past its most the reader lists %d, %v", len(names), err)
+		}
+		// the count has no most
+		if count, err := testSocketStoreLiveNames(clock, 3, 1).CountLiveNames(ctx, networkId, "tls/", nil); err != nil || count != 41 {
+			t.Fatalf("the count beside a most of 1: %d, %v", count, err)
+		}
+
+		// half a lease on, a second client holds one of the names and a new one; the first's leases then end on the
+		// store's clock while Redis, on real time, still holds their fields
+		lease := socketsservice.DefaultSocketStoreSettings().Lease
+		clock.Advance(lease / 2)
+		testSocketStoreApplyWhole(t, ctx, store, networkId, secondClientId, 1,
+			testSocketStoreEdgeRegistration("tls/443/host07"), testSocketStoreEdgeRegistration("tls/8443/later"))
+		if count, err := store.CountLiveNames(ctx, networkId, "tls/", nil); err != nil || count != 42 {
+			t.Fatalf("a second holder of a name and a new name: %d live names, %v", count, err)
+		}
+		clock.Advance(lease - lease/2)
+		names, err = store.LiveTlsNames(ctx, networkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(names, []string{"tls/443/host07", "tls/8443/later"}) {
+			t.Fatalf("once the first client's leases end the reader lists %q", names)
+		}
+		if count, err := store.CountLiveNames(ctx, networkId, "tls/", []string{"tls/443/host07"}); err != nil || count != 1 {
+			t.Fatalf("once the first client's leases end: %d live names, %v", count, err)
 		}
 	})
 }
