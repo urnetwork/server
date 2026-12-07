@@ -108,6 +108,7 @@ func registry() []specEndpoint {
 		{"GET", "/network/peers", nil, rt(model.NetworkPeersResult{})},
 		{"GET", "/network/provider-locations", nil, rt(model.FindLocationsResult{})},
 		{"POST", "/network/find-provider-locations", rt(model.FindLocationsArgs{}), rt(model.FindLocationsResult{})},
+		{"POST", "/network/find-provider-carriers", rt(model.FindProviderCarriersArgs{}), rt(model.FindProviderCarriersResult{})},
 		{"POST", "/network/find-providers2", rt(model.FindProviders2Args{}), rt(model.FindProviders2Result{})}, {"GET", "/network/ranking", nil, rt(controller.GetNetworkRankingResult{})},
 		{"POST", "/network/ranking-visibility", rt(controller.SetNetworkRankingPublicArgs{}), rt(controller.SetNetworkRankingPublicResult{})},
 		{"POST", "/network/block-location", rt(controller.NetworkBlockLocationArgs{}), rt(controller.NetworkBlockLocationResult{})},

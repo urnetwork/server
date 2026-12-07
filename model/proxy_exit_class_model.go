@@ -25,6 +25,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -128,11 +129,9 @@ func Testing_SetResidentialExitSettings(settings *ResidentialExitSettings) func(
 	}
 }
 
-// SetProviderEgressKeyAndClass stores the keyed egress of a probe the location
-// ingest just placed, and the class its address was given, in one write: the
-// class always describes the key beside it. The address is hashed here and
-// dropped. A probe that sees the same key again counts it stable; a new key
-// restarts the count. Older probes never overwrite newer ones.
+// SetProviderEgressKeyAndClass stores the keyed egress of a probe and the
+// class its address was given, with no carrier facts
+// (SetProviderEgressKeyClassAndCarrier).
 func SetProviderEgressKeyAndClass(
 	ctx context.Context,
 	clientId server.Id,
@@ -141,7 +140,33 @@ func SetProviderEgressKeyAndClass(
 	classDatabaseBuildEpoch int64,
 	observedAt time.Time,
 ) {
+	SetProviderEgressKeyClassAndCarrier(ctx, clientId, exitIp, egressClass, classDatabaseBuildEpoch, nil, observedAt)
+}
+
+// SetProviderEgressKeyClassAndCarrier stores the keyed egress of a probe the
+// location ingest just placed, the class its address was given, and its
+// carrier facts (provider_carrier_model.go), in one write: the class and the
+// carrier always describe the key beside them, and a key stored without
+// carrier facts (nil) clears the previous key's. The address is hashed here
+// and dropped. A probe that sees the same key again counts it stable; a new
+// key restarts the count. Older probes never overwrite newer ones.
+func SetProviderEgressKeyClassAndCarrier(
+	ctx context.Context,
+	clientId server.Id,
+	exitIp netip.Addr,
+	egressClass string,
+	classDatabaseBuildEpoch int64,
+	carrier *ProviderEgressCarrier,
+	observedAt time.Time,
+) {
 	key := UniqueExitEgressKey(exitIp)
+	if carrier == nil {
+		carrier = &ProviderEgressCarrier{}
+	}
+	asnOrg := strings.ToValidUTF8(strings.TrimSpace(carrier.AsnOrg), "")
+	if runes := []rune(asnOrg); providerEgressAsnOrgMaxLength < len(runes) {
+		asnOrg = string(runes[:providerEgressAsnOrgMaxLength])
+	}
 	server.Db(ctx, func(conn server.PgConn) {
 		server.RaisePgResult(conn.Exec(
 			ctx,
@@ -156,7 +181,10 @@ func SetProviderEgressKeyAndClass(
 					egress_key_observed_at = $3,
 					egress_class = $4,
 					egress_class_epoch = $5,
-					egress_class_observed_at = $3
+					egress_class_observed_at = $3,
+					egress_asn = $6,
+					egress_asn_org = $7,
+					egress_mobile = $8
 				WHERE
 					client_id = $1 AND
 					(egress_key_observed_at IS NULL OR egress_key_observed_at < $3)
@@ -166,6 +194,9 @@ func SetProviderEgressKeyAndClass(
 			observedAt.UTC(),
 			egressClass,
 			classDatabaseBuildEpoch,
+			int64(carrier.Asn),
+			asnOrg,
+			carrier.Mobile,
 		))
 	})
 }

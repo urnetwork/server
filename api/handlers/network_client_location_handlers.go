@@ -28,6 +28,13 @@ func NetworkFindProviderLocations(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputNoAuth(model.FindProviderLocations, w, r)
 }
 
+// The mobile carriers of a location, aggregate only, for the find-providers2
+// carrier filter (model/provider_carrier_model.go). Public, as the location
+// lists are.
+func NetworkFindProviderCarriers(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputNoAuth(model.FindProviderCarriers, w, r)
+}
+
 func NetworkFindLocations(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputNoAuth(model.FindLocations, w, r)
 }
