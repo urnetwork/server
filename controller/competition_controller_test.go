@@ -2710,7 +2710,9 @@ func TestEvaluatorUsesAttemptLocalSourceCheckouts(t *testing.T) {
 		`if [ "$staging" = true ]; then`,
 		`REPOSITORIES=(server connect sdk proxy glog goidenticons userwireguard sn warp gvisor)`,
 		`readonly REPOSITORIES`,
-		`docker cp "$source_container:/workspace/$repository" "$destination/"`,
+		`source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/subevaluation-ownership.sh"
+subevaluation_ownership_init`,
+		`evaluation_docker_copy_tree "$source_container:/workspace/$repository" "$destination/"`,
 		`checkout --quiet -B "$source_branch" "$expected_commit"`,
 		`source_branch=sim-latency`,
 		`source_branch=sim-latency-staging`,
