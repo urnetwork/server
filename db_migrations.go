@@ -12062,6 +12062,13 @@ var migrations = []any{
 	// never reads it. Apply before deploying the api and taskworker that
 	// write it.
 	newSqlMigration(productUpdatesEmailSchemaSql),
+
+	// The Embed monthly data grant (network_embed_grant_schema.go,
+	// model/network_embed_grant_model.go, EMBED1.md §6): one new empty table,
+	// created only when absent, under a five-second lock bound. Nothing
+	// existing is locked or rewritten, and the running release never reads
+	// it. Apply before deploying the taskworker and bringyourctl that use it.
+	networkEmbedGrantMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

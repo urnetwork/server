@@ -1,15 +1,16 @@
 # EMBED1: server support for embedding URnetwork
 
-Status: implemented on `feat/embed-business`; migrations 797–800 **not applied**
-(owner rule: merge to main, pull and push before any migration, including DB test
-suites). Companion work: the ur.io Embed guide and Services page (mmm), the embed
+Status: §1–§5 are on main, and their migrations 797–802 are applied on Main
+(checked 2026-12-07: database version 1025, every table and column present).
+The monthly data grant (§6, migration 1028) landed on main on 2026-12-07; the
+next `db migrate` applies it, before the taskworker and bringyourctl that use
+it. Companion work: the ur.io Embed guide and Services page (mmm), the embed
 examples and `EMBED_CONTRACT.md` (examples repo), and the OpenAPI entries in
-`connect/api/bringyour.yml`. The per-network Embed flag (§5, migration 801) is
-on `feat/embed-flag`, likewise not applied.
+`connect/api/bringyour.yml`.
 
 A customer embeds the SDK in its own app. Its backend holds the network's root
 token (or an API key), authenticates its own users, and provisions **one
-top-level client per running installation** with `POST /network/auth-client`. Five
+top-level client per running installation** with `POST /network/auth-client`. Six
 server features support that:
 
 1. **The Embed plan client allowance**: a per-network override of both client
@@ -24,6 +25,9 @@ server features support that:
 5. **Per-network Embed enablement**: the team enables Embed network by network
    once the plan's contract is signed, and the data-cap and ACL-group APIs
    refuse every other network.
+6. **The monthly data grant**: an Embed plan's data allowance, granted in full
+   at the start of each UTC month of its term, with nothing carried over; one
+   ops command sets up a plan with it.
 
 ## 1. The Embed plan client allowance
 
@@ -337,6 +341,68 @@ network by network, and the flag gates the Embed APIs
   that reads `disable_time` serves. A network disabled before 802 has no row,
   so it is not remembered; re-enabling and disabling it records it.
 
+## 6. The monthly data grant
+
+An Embed plan can carry a monthly data allowance, such as a starter plan of
+1 TiB a month with a client allowance of 100,000
+(`model/network_embed_grant_model.go`).
+
+- **Each month in full, nothing carried over.** At the start of each UTC
+  calendar month of the term, the network gets the allowance's bytes as one
+  balance: grant kind `embed`, free (no revenue, not paid), never Pro, valid
+  to the end of the month plus `EmbedGrantGrace` (1 hour). The next month's
+  grant is the full allowance again, whatever the month before left, so
+  unused data expires with its month. Consecutive months' grants overlap by
+  the grace, and the balance summary shows only the newer one
+  (`SupersededGrants`).
+- **The month is the per-client caps' month** (§2), so a customer that splits
+  its allowance across its users' monthly caps sees both reset at the same
+  time.
+- **The term** counts the month it starts in as its first and ends at the
+  start of a month. The first month is granted in full from the start.
+- **Spending order**: the funding order is unchanged
+  (`transfer_balance_funding_order.go`). The network's daily free grant,
+  which every network gets, ends first and is spent first each day; the
+  monthly grant funds the rest.
+- **Storage**: `network_embed_grant (network_id PK, monthly_byte_count,
+  start_time, end_time, cycle_start_time, balance_id, create_time,
+  update_time)`. `cycle_start_time` is the last month granted and
+  `balance_id` its balance.
+- **Exactly once a month.** The grant advances `cycle_start_time`, only from
+  an earlier month, in the ReadCommitted transaction that writes the balance,
+  under the network's lifecycle lock (`LockPaymentNetworkInTx`). A concurrent
+  grant waits on the row lock, then reads the month as granted and writes
+  nothing.
+- **The sweep**: the taskworker task `RefreshEmbedTransferBalances` grants
+  every due month. It runs hourly and at the start of each month
+  (`NextNetworkEmbedGrantSweepTime`), so a month's grant starts with the
+  month. A network deleted since the scan is skipped; one network's failure
+  is logged and left for the next run.
+- **Changes** apply from the next month: the current month keeps the grant it
+  has. A stop ends the term at once; the current month's grant runs to its
+  end. A set after the term ended starts a new term, and a month already
+  granted is never granted again.
+- **Ops**: `bringyourctl network embed-starter`:
+  - `--network_id=<id>` alone shows the network's Embed state, client
+    allowance, monthly allowance and what the last month's grant has left.
+  - `--network_id=<id> --monthly-bytes=<bytes> --client-limit=<n>
+    [--months=<n>]` (12 months by default) plans a set: enable Embed, set the
+    client allowance (§1), set the monthly allowance, and grant the current
+    month when it is due. `--monthly-bytes` takes `model.ParseByteCount`
+    syntax: `1tib` is 1,099,511,627,776 bytes; a plain number is bytes.
+  - `--network_id=<id> --stop` plans the end of the term now.
+  - Without `--commit` it is a dry run in a read-only process. It prints the
+    plan and a digest that binds the inputs, the month, the Embed flag, the
+    client allowance and every field of the allowance row, then the exact
+    commit command. `--commit --expect=<digest>` takes the network's
+    lifecycle lock, reads the state again, and writes the whole plan with an
+    `audit_network_event` (`embed_starter`) in one transaction, or nothing
+    when the digest no longer matches.
+- Rollout: migration 1028 must be applied before a taskworker or bringyourctl
+  that reads the table runs. An api or connect that predates the grant kind
+  reads an `embed` balance as an ordinary balance: it is spent and shown
+  like any other.
+
 ## Migrations (appended after 796)
 
 | # | Change |
@@ -347,9 +413,10 @@ network by network, and the flag gates the Embed APIs
 | 800 | `network_client_acl_group` |
 | 801 | `network_embed` |
 | 802 | `network_embed.disable_time` (nullable) |
+| 1028 | `network_embed_grant` (§6), created only when absent under a five-second lock bound |
 
-797 to 801 are new tables and 802 adds a nullable column: nothing is
-rewritten. Each must exist before a binary that reads it serves (the peer
+797 to 801 and 1028 are new tables and 802 adds a nullable column: nothing
+is rewritten. Each must exist before a binary that reads it serves (the peer
 profile and the peer valve query 800; the gated routes query 801; the gated
 routes and the client token gate read 802).
 
@@ -440,6 +507,30 @@ Every changed file has tests; the coverage table is in the branch's final report
     `TestContractParticipantPayoutDisputeOutcomes`,
     `TestContractExtenderPayoutParticipantMatrix`,
     `TestCompanionContractExtenderPayoutPaysTheReversedParties`.
+- The monthly data grant (§6):
+  - Pure: `model/network_embed_grant_model_unit_test.go` (the UTC month, the
+    term's end, each month's window and the grace, the once-a-month due rule,
+    the sweep time at the month's start, the summary superseding the previous
+    month, the plan of a new, rerun, ended and stopped allowance, the
+    refusals, and the digest binding the inputs and every field of the
+    state); `network_embed_grant_schema_test.go` (the migration appended,
+    bounded and creating only its table) and
+    `TestSchemaMigrationVersionsNameTheirMigrations`;
+    `bringyourctl/network_embed_starter_test.go` (the three command forms,
+    the arguments, the commit line round trip, the read-only dry run);
+    `taskworker/embed_grant_registration_test.go`.
+  - DB-backed: `TestNetworkEmbedStarterCommitGrantsTheMonthOnce` (the commit
+    enables Embed, sets both allowances and grants the month once; a stale
+    digest and the sweep write nothing; a rerun changes the next month),
+    `TestNetworkEmbedGrantSweepGrantsEachMonthOnceWithoutCarryOver` (three
+    months walked, each exactly the allowance, overlapping by the grace, none
+    after the term), `TestNetworkEmbedGrantConcurrentGrantsWriteOneBalance`,
+    `TestNetworkEmbedStarterStopEndsTheTerm`,
+    `TestNetworkEmbedStarterRefusesAnUnknownNetwork`,
+    `TestRefreshEmbedTransferBalancesGrantsEachMonthOnce` (controller: a
+    replayed and a distinct run grant nothing more; the successor is
+    scheduled), and `TestNetworkEmbedStarterCommand` (bringyourctl: the dry
+    run, its commit line, a repeated commit, the show).
 
 ## Follow-ups
 
@@ -459,3 +550,17 @@ Every changed file has tests; the coverage table is in the branch's final report
 - The create cap's refusal text is unchanged (`Client limit exceeded.`), so
   existing clients and tests keep matching. Pointing customers at the Embed plan
   belongs in the docs and the SDK's error mapping.
+- The session cap is per network and does not follow the allowance. A client
+  that an API key creates gets a session of its own
+  (`authClientMintKind`, `session.PrepareSessionMint`), and once
+  `session_creation_enabled` is on, pro.yml `max_sessions` (5,000, enforced)
+  refuses the next one with `session_limit_reached`. Clients a network JWT
+  creates share that JWT's session. An allowance above the session cap needs
+  the cap to follow the allowance, or the backend to provision with a
+  network JWT.
+- The create cap counts the network's active top-level clients up to its
+  limit + 1 in each create's transaction (`countNetworkActiveTopLevelClients`),
+  so an allowance of 100,000 reads up to that many rows per new installation
+  once the network is near it. A maintained count would bound it.
+- One allowance sets both limits. A concurrent connection limit below the
+  top-level client limit needs a second column.

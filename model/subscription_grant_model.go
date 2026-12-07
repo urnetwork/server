@@ -70,6 +70,8 @@ const (
 	GrantKindReferral GrantKind = "referral"
 	// an admitted SN25 validator's data grant (validator_data_grant_model.go)
 	GrantKindSn25Validator GrantKind = "sn25_validator"
+	// an Embed network's monthly data grant (network_embed_grant_model.go)
+	GrantKindEmbed GrantKind = "embed"
 )
 
 // An optional durable execution identity makes all grants in the caller's
@@ -102,19 +104,37 @@ func grantGrace(grantKind GrantKind) (time.Duration, bool) {
 		// that, in the renewal window, so the summary never leaves out an active
 		// validator grant
 		return 0, true
+	case GrantKindEmbed:
+		return EmbedGrantGrace, true
 	default:
 		return 0, false
 	}
 }
 
 // Adds one recurring grant at no cost -- the daily free grant, the monthly Pro grant,
-// a referral bonus or an SN25 validator's data grant -- and records its kind. The Pro
-// grant carries pro = true, which is what confers the entitlement (see pro_model.go);
-// the caller must refresh the Pro cache (UpdateProNetwork) once the tx commits. Free,
-// referral and validator grants never confer Pro.
+// a referral bonus, an SN25 validator's data grant or an Embed network's monthly
+// grant -- and records its kind. The Pro grant carries pro = true, which is what
+// confers the entitlement (see pro_model.go); the caller must refresh the Pro cache
+// (UpdateProNetwork) once the tx commits. Free, referral, validator and Embed grants
+// never confer Pro.
 func AddGrantTransferBalanceInTx(
 	tx server.PgTx,
 	ctx context.Context,
+	networkId server.Id,
+	grantKind GrantKind,
+	transferBalance ByteCount,
+	startTime time.Time,
+	endTime time.Time,
+) (returnErr error) {
+	return addGrantTransferBalanceWithIdInTx(tx, ctx, server.NewId(), networkId, grantKind, transferBalance, startTime, endTime)
+}
+
+// AddGrantTransferBalanceInTx with the balance id the caller chose, so the caller
+// can record the grant's balance in the same transaction.
+func addGrantTransferBalanceWithIdInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	balanceId server.Id,
 	networkId server.Id,
 	grantKind GrantKind,
 	transferBalance ByteCount,
@@ -142,7 +162,7 @@ func AddGrantTransferBalanceInTx(
                 )
                 VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8)
             `,
-		server.NewId(),
+		balanceId,
 		networkId,
 		startTime,
 		endTime,

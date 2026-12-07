@@ -68,20 +68,7 @@ func EnableNetworkEmbed(ctx context.Context, networkId server.Id, clientLimit *i
 			return
 		}
 		now := server.NowUtc()
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				INSERT INTO network_embed (
-					network_id,
-					enable_time
-				)
-				VALUES ($1, $2)
-				ON CONFLICT (network_id) DO UPDATE
-				SET disable_time = NULL
-			`,
-			networkId,
-			now,
-		))
+		enableNetworkEmbedInTx(ctx, tx, networkId, now)
 		if clientLimit != nil {
 			upsertNetworkTopLevelClientLimitInTx(ctx, tx, networkId, *clientLimit, now)
 		}
@@ -92,6 +79,26 @@ func EnableNetworkEmbed(ctx context.Context, networkId server.Id, clientLimit *i
 		networkClientLimitLocal.Remove(networkId)
 	}
 	return returnErr
+}
+
+// Writes the network's network_embed row, or clears its disable time. The row
+// keeps the network's first enable time. The caller refreshes the caches once
+// the transaction commits.
+func enableNetworkEmbedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_embed (
+				network_id,
+				enable_time
+			)
+			VALUES ($1, $2)
+			ON CONFLICT (network_id) DO UPDATE
+			SET disable_time = NULL
+		`,
+		networkId,
+		now,
+	))
 }
 
 // DisableNetworkEmbed disables Embed for a network and returns it to the

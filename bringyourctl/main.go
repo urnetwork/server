@@ -83,6 +83,9 @@ Usage:
     bringyourctl network client-limit --network_id=<network_id> [--set=<limit> | --clear]
     bringyourctl network founder --network_id=<network_id>
     bringyourctl network embed --network_id=<network_id> [--enable [--client-limit=<limit>] | --disable]
+    bringyourctl network embed-starter --network_id=<network_id>
+    bringyourctl network embed-starter --network_id=<network_id> --monthly-bytes=<bytes> --client-limit=<limit> [--months=<months>] [(--commit --expect=<digest>)]
+    bringyourctl network embed-starter --network_id=<network_id> --stop [(--commit --expect=<digest>)]
     bringyourctl network drift-test --network_id=<network_id> [--origins=<origins> | --clear] [--enable | --disable]
     bringyourctl lag drift-test --drift_test_id=<drift_test_id> [--revoke]
     bringyourctl network sign-out-all --network_id=<network_id> [--remove-clients] [(--commit --expect=<digest>)]
@@ -345,7 +348,14 @@ Options:
                    signed: its data-cap and ACL-group APIs open.
     --client-limit=<limit>  With --enable, also set the network's client
                    allowance: the top-level client limit and the concurrent
-                   connection limit.
+                   connection limit. With network embed-starter, set it.
+    --monthly-bytes=<bytes>  With network embed-starter, the data the network
+                   gets at the start of each UTC month of the term, such as
+                   1tib; unused data is not carried over.
+    --months=<months>  With network embed-starter, the term in months, the
+                   current month first (default 12).
+    --stop         With network embed-starter, end the monthly allowance's
+                   term now; this month's grant runs to its end.
     --disable      Disable Embed for the network and return it to the default
                    limits. Caps and ACL groups already set stay enforced, and
                    the network's client tokens stay refused on admin routes.
@@ -375,7 +385,7 @@ Options:
     --signing-key-file=<path>  With crypto alchemy-webhook, the file the webhook's signing key is written to (mode 0600) when Alchemy returns it; it is never printed.
     --tx=<signature>  With crypto credit-usdc, the Solana transaction signature of the payment recorded unfulfilled (no_intent) that pays the invoice: owner's go only, for a memo-less payment whose amount is not the quote's.
     --address=<payout_address>  The address the account holder gave for a refund, in the invoice's coin.
-    --expect=<digest>  The digest the account-points backfill-blocks, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, crypto credit-usdc, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets or db contract-legacy-settle dry run printed; --commit and --apply refuse any other census.
+    --expect=<digest>  The digest the account-points backfill-blocks, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, crypto credit-usdc, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets or db contract-legacy-settle dry run printed; --commit and --apply refuse any other census.
     --network_ids_file=<path>  With reengagement suppress, the networks to suppress: one network id a line; blank lines and lines starting with # are skipped. With pro cycle-grant, the networks to grant: one network id a line; blank lines are skipped.
     --after=<event_id>  With db scrub-network-create-secrets, scrub only the audit rows after this event id: a stopped --apply prints the last one it committed.
     --through=<event_id>  With db scrub-network-create-secrets, the newest audit event id in scope; the dry run defaults to the newest row and prints it, and --apply needs the one the dry run printed.
@@ -409,7 +419,7 @@ Options:
     --before=<before>  With contracts close-due, the deadline bound (RFC 3339) of the contracts to retire; the dry run defaults to a minute ago and prints it, and --commit needs the one the dry run printed.
     --file=<file>  For account-points backfill-blocks, the awards the dry run saves and --commit commits (omitted, operator-block-points-<digest>.json).
     --blocks=<blocks>  With account-points backfill-blocks, the operator blocks to award, comma separated; omitted, every completed block past the earning boundary that has not expired. A block that has its points is skipped; an expired block, past client_reliability retention or recorded expired by the daily award, is refused.
-    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect. Without it the run is a read-only dry run.
+    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect. Without it the run is a read-only dry run.
     --remove-clients  With network sign-out-all, also deactivate every active client of the network as /network/remove-clients does.
     --forfeit=<payment_ids>  With payouts close-attempted, close these payments, comma separated, as the owner forfeited them, without reading Circle: each must be a canceled payment an attempt of which reached Circle, not completed and not closed, or the run refuses them all and writes nothing.
     --network_ids=<network_ids>  With network trim-proxies, the networks to trim, comma separated; omitted, every network that holds a hosted proxy (a paged scan of proxy_client).
@@ -546,6 +556,8 @@ func main() {
 			networkFounder(opts)
 		} else if embed, _ := opts.Bool("embed"); embed {
 			networkEmbed(opts)
+		} else if embedStarter, _ := opts.Bool("embed-starter"); embedStarter {
+			os.Exit(networkEmbedStarterCommand(opts, os.Stdout, os.Stderr))
 		} else if driftTest, _ := opts.Bool("drift-test"); driftTest {
 			networkDriftTest(opts)
 		} else if signOutAll, _ := opts.Bool("sign-out-all"); signOutAll {
