@@ -156,6 +156,9 @@ func initTaskSchedule(ctx context.Context) {
 		// renewal, swept hourly), referral every referral period
 		controller.ScheduleRefreshFreeTransferBalances(clientSession, tx)
 		controller.ScheduleRefreshProCycleTransferBalances(clientSession, tx)
+		// each Embed allowance's month (hourly, and at the start of each
+		// month; model/network_embed_grant_model.go)
+		controller.ScheduleRefreshEmbedTransferBalances(clientSession, tx)
 		// records each Pro (Founder) row's conversion, lapse and loss (hourly)
 		controller.ScheduleSweepNetworkFounders(clientSession, tx)
 		controller.ScheduleRefreshReferralTransferBalances(clientSession, tx)
@@ -555,6 +558,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.RefreshProCycleTransferBalances,
 			controller.RefreshProCycleTransferBalancesPost,
+		),
+		task.NewTaskTargetWithPost(
+			controller.RefreshEmbedTransferBalances,
+			controller.RefreshEmbedTransferBalancesPost,
 		),
 		task.NewTaskTargetWithPost(
 			controller.SweepNetworkFounders,
