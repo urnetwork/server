@@ -85,7 +85,7 @@ func TestNetEscrowRevisionTriggerUsesContractKeyAfterUpgrade(t *testing.T) {
 					server.ApplyDbMigrations(ctx)
 					var body string
 					server.Raise(conn.QueryRow(ctx, `SELECT prosrc FROM pg_proc WHERE oid='transfer_contract_escrow_revision()'::regprocedure`).Scan(&body))
-					if body != server.NetEscrowContractsRedisRevisionFunctionBodySql {
+					if body != server.NetEscrowContractsBoundedRevisionFunctionBodySql {
 						t.Fatal("appended migration did not install current function on existing session")
 					}
 				}
