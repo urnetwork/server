@@ -199,6 +199,15 @@ func ActiveExtenderIdForAddress(ip netip.Addr) (server.Id, bool) {
 	return activeExtenderAddressCacheSnapshot().extenderIdForAddress(ip)
 }
 
+// ActiveExtenderAddressPublished reports whether ip is an active extender's
+// address by the published snapshot, without loading or refreshing it: false
+// for every address until the connect path first loads it. For a metric's label,
+// which must not wait.
+func ActiveExtenderAddressPublished(ip netip.Addr) bool {
+	_, found := currentExtenderAddressCache.snapshot.Load().extenderIdForAddress(ip)
+	return found
+}
+
 // The cached address set, loading it on first use and starting one background
 // refresh once it is stale. Nil only while the very first load is in flight or
 // failing.

@@ -1236,6 +1236,14 @@ func startWgClient(t testing.TB, ctx context.Context, wgConfig *model.WgConfig, 
 	if err != nil {
 		t.Fatalf("wg: parse server public key: %v", err)
 	}
+	var presharedKey *wgtypes.Key
+	if wgConfig.PresharedKey != "" {
+		key, err := wgtypes.ParseKey(wgConfig.PresharedKey.Reveal())
+		if err != nil {
+			t.Fatalf("wg: parse shared secret: %v", err)
+		}
+		presharedKey = &key
+	}
 
 	mtu := 1420
 
@@ -1253,7 +1261,8 @@ func startWgClient(t testing.TB, ctx context.Context, wgConfig *model.WgConfig, 
 		ReplacePeers: true,
 		Peers: []wgtypes.PeerConfig{
 			{
-				PublicKey: serverPublic,
+				PublicKey:    serverPublic,
+				PresharedKey: presharedKey,
 				Endpoint: &net.UDPAddr{
 					IP:   net.IPv4(127, 0, 0, 1),
 					Port: wgPort,

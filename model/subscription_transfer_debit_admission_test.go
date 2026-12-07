@@ -102,7 +102,7 @@ func (self *asyncDebitPausedReleaseHook) ProcessPipelineHook(next redis.ProcessP
 	return func(ctx context.Context, commands []redis.Cmder) error {
 		for _, command := range commands {
 			a := command.Args()
-			if command.Name() != "eval" || len(a) <= 3 {
+			if !redisScriptCommand(command) || len(a) <= 3 {
 				continue
 			}
 			if keyCount, ok := a[2].(int); ok && 0 < keyCount && 3+keyCount < len(a) && a[3] == self.key && a[3+keyCount] == "release" {

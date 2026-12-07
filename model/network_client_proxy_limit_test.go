@@ -60,12 +60,18 @@ func TestProxyClientLimitMessageNamesTheProxiesPage(t *testing.T) {
 func TestProxyClientLimitMessageForTheFreeCapOfOne(t *testing.T) {
 	connect.AssertEqual(
 		t,
-		proxyClientLimitMessage(proxyClientLimitFor(false, 0, false), false),
+		proxyClientLimitMessage(proxyClientLimitFor(false, 0, 0, false), false),
 		"Your plan's limit of 1 active proxy is reached. Remove proxies you no longer use at https://ur.io/app/proxies to create another, or upgrade to UR Pro for more.",
+	)
+	// new Pro, 20 since 2026-11-24, and a Founder's 1000
+	connect.AssertEqual(
+		t,
+		proxyClientLimitMessage(proxyClientLimitFor(true, 0, 0, false), true),
+		"Your plan's limit of 20 active proxies is reached. Remove proxies you no longer use at https://ur.io/app/proxies to create another.",
 	)
 	connect.AssertEqual(
 		t,
-		proxyClientLimitMessage(proxyClientLimitFor(true, 0, false), true),
+		proxyClientLimitMessage(proxyClientLimitFor(true, 1000, 0, false), true),
 		"Your plan's limit of 1000 active proxies is reached. Remove proxies you no longer use at https://ur.io/app/proxies to create another.",
 	)
 }
@@ -370,15 +376,24 @@ func TestAuthNetworkClientProxyCapFollowsTheEmbedRow(t *testing.T) {
 	})
 }
 
-// Pure: the plan caps (free 1 since 2026-11-24, Pro 1000), and the Embed row
-// wins over either plan, above or below its cap. Before, free was 5.
+// Pure: the plan caps (owner, 2026-11-24: free 1, was 5; new Pro 20, was
+// 1000; Pro (Founder) keeps the 1000 of the cutoff), and the Embed row wins
+// over every plan, above or below its cap.
 func TestProxyClientLimitFor(t *testing.T) {
-	connect.AssertEqual(t, proxyClientLimitFor(false, 0, false), 1)
-	connect.AssertEqual(t, proxyClientLimitFor(true, 0, false), 1000)
-	connect.AssertEqual(t, proxyClientLimitFor(false, 3, true), 3)
-	connect.AssertEqual(t, proxyClientLimitFor(false, 1, true), 1)
-	connect.AssertEqual(t, proxyClientLimitFor(true, 1, true), 1)
-	connect.AssertEqual(t, proxyClientLimitFor(true, 5000, true), 5000)
+	connect.AssertEqual(t, proxyClientLimitFor(false, 0, 0, false), 1)
+	connect.AssertEqual(t, proxyClientLimitFor(true, 0, 0, false), 20)
+	connect.AssertEqual(t, proxyClientLimitFor(true, 1000, 0, false), 1000)
+	// a Founder's cap needs Pro
+	connect.AssertEqual(t, proxyClientLimitFor(false, 1000, 0, false), 1)
+	// a Founder never gets less than new Pro
+	connect.AssertEqual(t, proxyClientLimitFor(true, 10, 0, false), 20)
+	connect.AssertEqual(t, proxyClientLimitFor(false, 0, 3, true), 3)
+	connect.AssertEqual(t, proxyClientLimitFor(false, 0, 1, true), 1)
+	connect.AssertEqual(t, proxyClientLimitFor(true, 1000, 1, true), 1)
+	connect.AssertEqual(t, proxyClientLimitFor(true, 1000, 5000, true), 5000)
+	// lifted caps stay lifted for a Founder
+	defer Testing_SetProxyClientLimits(0, 0)()
+	connect.AssertEqual(t, proxyClientLimitFor(true, 1000, 0, false), 0)
 }
 
 // Pure: the minute block, the key, and the rate's decision (free 5, Pro 20 a

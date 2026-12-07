@@ -189,19 +189,38 @@ var clientScorePageEncodesTyped = clientScorePageEncodes.WithLabelValues("typed"
 var clientScorePageEncodesGobFallback = clientScorePageEncodes.WithLabelValues("gob_fallback")
 
 func init() {
-	prometheus.MustRegister(clientScorePageDecodes, clientScorePageEncodes)
+	prometheus.MustRegister(clientScorePageDecodes, clientScorePageEncodes, clientScorePagePieceCounts)
 }
+
+// The pieces the export's typed pages used (clientScorePagePieces): a score
+// encoded into its piece, a piece copied into a page, and a score a page
+// encoded itself because its piece did not fit the page or the score cannot
+// be typed.
+var clientScorePagePieceCounts = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "urnetwork_client_score_page_pieces_total",
+	Help: "Scores of the client score export's typed pages by how a page got them: encoded into a piece, a piece copied, or encoded directly in the page",
+}, []string{"result"})
+
+var clientScorePagePiecesEncoded = clientScorePagePieceCounts.WithLabelValues("encoded")
+var clientScorePagePiecesCopied = clientScorePagePieceCounts.WithLabelValues("copied")
+var clientScorePagePiecesDirect = clientScorePagePieceCounts.WithLabelValues("direct")
 
 // The page of sample in format, measured as a gob_encode span like every
 // other value the export encodes. A typed page the format cannot hold is
 // written as gob, the bytes every reader reads, as before.
 func encodeClientScorePage(metrics *updateClientScoresPhaseMetricSet, format clientScorePageFormat, sample []*ClientScore) []byte {
+	return encodeClientScorePageWithPieces(metrics, format, sample, nil)
+}
+
+// encodeClientScorePage with the typed scores copied from pieces where they
+// fit (clientScorePagePieces). A nil pieces encodes every score in the page.
+func encodeClientScorePageWithPieces(metrics *updateClientScoresPhaseMetricSet, format clientScorePageFormat, sample []*ClientScore, pieces *clientScorePagePieces) []byte {
 	if format != clientScorePageFormatTyped {
 		clientScorePageEncodesGob.Inc()
 		return encodeClientScoreGobValue(metrics, sample)
 	}
 	span := metrics.start(updateClientScoresPhaseGobEncode)
-	page, err := encodeClientScorePageTyped(sample)
+	page, err := encodeClientScorePageTypedWithPieces(sample, pieces)
 	if err != nil {
 		span.finish()
 		clientScorePageEncodesGobFallback.Inc()
@@ -241,6 +260,12 @@ var clientScorePageEncoders = sync.Pool{
 const clientScorePageMaxRetainedBytes = 4 * 1024 * 1024
 
 func (self *clientScorePageEncoder) release() {
+	self.reset()
+	clientScorePageEncoders.Put(self)
+}
+
+// Empties the encoder for another page.
+func (self *clientScorePageEncoder) reset() {
 	if clientScorePageMaxRetainedBytes < cap(self.body) {
 		self.body = nil
 	} else {
@@ -254,14 +279,22 @@ func (self *clientScorePageEncoder) release() {
 	clear(self.strings)
 	self.strings = self.strings[:0]
 	self.scoreCount, self.idCount, self.timeCount = 0, 0, 0
-	clientScorePageEncoders.Put(self)
 }
 
 // The typed page of sample: the same scores in the same order.
 func encodeClientScorePageTyped(sample []*ClientScore) ([]byte, error) {
+	return encodeClientScorePageTypedWithPieces(sample, nil)
+}
+
+// encodeClientScorePageTyped with each score copied from its piece where the
+// piece fits the page so far, the same bytes (clientScorePagePieces).
+func encodeClientScorePageTypedWithPieces(sample []*ClientScore, pieces *clientScorePagePieces) ([]byte, error) {
 	encoder := clientScorePageEncoders.Get().(*clientScorePageEncoder)
 	defer encoder.release()
 	for _, score := range sample {
+		if pieces != nil && pieces.appendScore(encoder, score) {
+			continue
+		}
 		if err := encoder.appendScore(score, 0); err != nil {
 			return nil, err
 		}
@@ -294,6 +327,204 @@ func (self *clientScorePageEncoder) stringIndex(s string) uint64 {
 		self.strings = append(self.strings, s)
 	}
 	return index
+}
+
+// The encoded scores of one target visit of a score export worker, so that a
+// score is encoded once for the visit rather than once for each page it is in.
+// A visit writes a score into its family facet, its native facet and the
+// un-faceted union while that is written, and all of them again for each
+// caller location whose blocked networks change the target. A target's scores
+// are its own objects (newClientScoreTargetMaps), and nothing changes a score
+// while the export writes pages.
+//
+// A piece is the bytes appendScore writes for a score into an empty page, and
+// the page strings those bytes name, in index order. appendScore's bytes
+// depend on the page only through the index of each string it names, and a
+// string new to the page takes the next index. So when the page's strings so
+// far and the piece's strings agree at every index they both have (one list is
+// the start of the other), appendScore would write the piece's bytes and add
+// the piece's remaining strings in the piece's order: the page copies the
+// piece and is the page appendScore writes, byte for byte
+// (TestClientScorePagePiecesMatchTheEncoder). Otherwise the page encodes the
+// score itself, as it always did: a score whose failed names are not the
+// page's next string, a map with other keys first, and a score the typed
+// format cannot hold, which fails the page as before.
+//
+// The worker resets its pieces after each visit, so they hold the scores of
+// one target at a time: about 500 bytes a score of export shape, with its map
+// entry (BenchmarkClientScorePagePiecesMemory). Keeping them for all four
+// visits of a target would encode a score once a run rather than once a visit,
+// but would hold every score of the export at once. Not safe for concurrent
+// use.
+type clientScorePagePieces struct {
+	settings    clientScoreExportSettings
+	scorePieces map[*ClientScore]clientScorePagePiece
+	// every piece's bytes, back to back in blocks of the settings'
+	// pieceBlockBytes, so that the pieces grow without copying
+	bodyBlocks [][]byte
+	// the block the next piece goes into, or past the last block
+	bodyBlockIndex int
+	// the pieces' strings, back to back; a piece whose strings equal the
+	// previous piece's shares them
+	strings []string
+	// the previous piece's strings
+	lastStringStart int32
+	lastStringEnd   int32
+	// encodes one piece at a time from an empty page
+	encoder clientScorePageEncoder
+	// the counts not yet added to clientScorePagePieceCounts
+	encodedCount int
+	copiedCount  int
+	directCount  int
+}
+
+// One score's bytes and strings in its clientScorePagePieces, and what the
+// page counts for it. A piece of a score the typed format cannot hold is the
+// zero piece.
+type clientScorePagePiece struct {
+	bodyBlock   int32
+	bodyStart   int32
+	bodyEnd     int32
+	stringStart int32
+	stringEnd   int32
+	scoreCount  int32
+	idCount     int32
+	timeCount   int32
+	ok          bool
+}
+
+func newClientScorePagePieces(settings clientScoreExportSettings) *clientScorePagePieces {
+	return &clientScorePagePieces{
+		settings:    settings,
+		scorePieces: map[*ClientScore]clientScorePagePiece{},
+		encoder:     clientScorePageEncoder{stringIndexes: map[string]uint64{}},
+	}
+}
+
+// Forgets every piece, for a target whose scores are other scores, and adds
+// the counts so far to clientScorePagePieceCounts. Keeps the room the
+// settings allow for the next target's pieces.
+func (self *clientScorePagePieces) reset() {
+	self.flushCounts()
+	if self.settings.pieceRetainedScores < len(self.scorePieces) {
+		self.scorePieces = map[*ClientScore]clientScorePagePiece{}
+	} else {
+		clear(self.scorePieces)
+	}
+	retainedBytes := 0
+	retainedCount := 0
+	for _, block := range self.bodyBlocks {
+		if self.settings.pieceRetainedBytes < retainedBytes+cap(block) {
+			break
+		}
+		retainedBytes += cap(block)
+		retainedCount += 1
+	}
+	clear(self.bodyBlocks[retainedCount:])
+	self.bodyBlocks = self.bodyBlocks[:retainedCount]
+	for i := range self.bodyBlocks {
+		self.bodyBlocks[i] = self.bodyBlocks[i][:0]
+	}
+	self.bodyBlockIndex = 0
+	clear(self.strings)
+	if self.settings.pieceRetainedBytes < cap(self.strings)*int(unsafe.Sizeof("")) {
+		self.strings = nil
+	} else {
+		self.strings = self.strings[:0]
+	}
+	self.lastStringStart, self.lastStringEnd = 0, 0
+}
+
+// Adds the counts so far to clientScorePagePieceCounts.
+func (self *clientScorePagePieces) flushCounts() {
+	if 0 < self.encodedCount {
+		clientScorePagePiecesEncoded.Add(float64(self.encodedCount))
+	}
+	if 0 < self.copiedCount {
+		clientScorePagePiecesCopied.Add(float64(self.copiedCount))
+	}
+	if 0 < self.directCount {
+		clientScorePagePiecesDirect.Add(float64(self.directCount))
+	}
+	self.encodedCount, self.copiedCount, self.directCount = 0, 0, 0
+}
+
+// Appends score to the page in encoder from its piece, encoding the piece on
+// the score's first page of the visit. False, with nothing appended, when the
+// page must encode the score itself: the piece does not fit the page's
+// strings so far, or the typed format cannot hold the score.
+func (self *clientScorePagePieces) appendScore(encoder *clientScorePageEncoder, score *ClientScore) bool {
+	piece, ok := self.scorePieces[score]
+	if !ok {
+		piece = self.encodePiece(score)
+		self.scorePieces[score] = piece
+	}
+	if !piece.ok {
+		self.directCount += 1
+		return false
+	}
+	pieceStrings := self.strings[piece.stringStart:piece.stringEnd]
+	sharedCount := min(len(encoder.strings), len(pieceStrings))
+	for i := range sharedCount {
+		if encoder.strings[i] != pieceStrings[i] {
+			self.directCount += 1
+			return false
+		}
+	}
+	encoder.body = append(encoder.body, self.bodyBlocks[piece.bodyBlock][piece.bodyStart:piece.bodyEnd]...)
+	// the piece's strings the page does not have yet, at the indexes
+	// stringIndex gives them
+	for _, s := range pieceStrings[sharedCount:] {
+		encoder.stringIndexes[s] = uint64(len(encoder.strings))
+		encoder.strings = append(encoder.strings, s)
+	}
+	encoder.scoreCount += int(piece.scoreCount)
+	encoder.idCount += int(piece.idCount)
+	encoder.timeCount += int(piece.timeCount)
+	self.copiedCount += 1
+	return true
+}
+
+// The piece of score: its bytes in an empty page.
+func (self *clientScorePagePieces) encodePiece(score *ClientScore) clientScorePagePiece {
+	encoder := &self.encoder
+	defer encoder.reset()
+	if err := encoder.appendScore(score, 0); err != nil {
+		// the page encodes it itself, and fails as it always did
+		return clientScorePagePiece{}
+	}
+	if math.MaxInt32 < len(encoder.body) || math.MaxInt32 <= len(self.bodyBlocks) || math.MaxInt32 < len(self.strings)+len(encoder.strings) {
+		// past what a piece can address: the page encodes it itself
+		return clientScorePagePiece{}
+	}
+	for self.bodyBlockIndex < len(self.bodyBlocks) && cap(self.bodyBlocks[self.bodyBlockIndex])-len(self.bodyBlocks[self.bodyBlockIndex]) < len(encoder.body) {
+		self.bodyBlockIndex += 1
+	}
+	if self.bodyBlockIndex == len(self.bodyBlocks) {
+		self.bodyBlocks = append(self.bodyBlocks, make([]byte, 0, max(self.settings.pieceBlockBytes, len(encoder.body))))
+	}
+	blockIndex := self.bodyBlockIndex
+	block := self.bodyBlocks[blockIndex]
+	piece := clientScorePagePiece{
+		bodyBlock:  int32(blockIndex),
+		bodyStart:  int32(len(block)),
+		bodyEnd:    int32(len(block) + len(encoder.body)),
+		scoreCount: int32(encoder.scoreCount),
+		idCount:    int32(encoder.idCount),
+		timeCount:  int32(encoder.timeCount),
+		ok:         true,
+	}
+	self.bodyBlocks[blockIndex] = append(block, encoder.body...)
+	if slices.Equal(encoder.strings, self.strings[self.lastStringStart:self.lastStringEnd]) {
+		piece.stringStart, piece.stringEnd = self.lastStringStart, self.lastStringEnd
+	} else {
+		piece.stringStart = int32(len(self.strings))
+		self.strings = append(self.strings, encoder.strings...)
+		piece.stringEnd = int32(len(self.strings))
+		self.lastStringStart, self.lastStringEnd = piece.stringStart, piece.stringEnd
+	}
+	self.encodedCount += 1
+	return piece
 }
 
 func (self *clientScorePageEncoder) appendScore(score *ClientScore, depth int) error {
@@ -460,9 +691,38 @@ func (self *clientScorePageEncoder) appendTime(t time.Time) error {
 	return nil
 }
 
+// The keys of the export's string-keyed maps, its rank modes, in sorted
+// order.
+var clientScorePageMapKeys = [...]string{RankModeQuality, RankModeSpeed}
+
 // Appends a string-keyed map's entries in key order, each value by
 // appendValue.
 func appendClientScorePageStringMap[V any](encoder *clientScorePageEncoder, m map[string]V, appendValue func([]byte, V) []byte) {
+	// A map that holds only the export's keys is written by looking them up
+	// in their sorted order, rather than by collecting and sorting its keys:
+	// the same entries in the same order. A map with any other key is
+	// written as before.
+	var knownValues [len(clientScorePageMapKeys)]V
+	var knownFound [len(clientScorePageMapKeys)]bool
+	knownCount := 0
+	for i, key := range clientScorePageMapKeys {
+		if value, ok := m[key]; ok {
+			knownValues[i] = value
+			knownFound[i] = true
+			knownCount += 1
+		}
+	}
+	if knownCount == len(m) {
+		encoder.body = binary.AppendUvarint(encoder.body, uint64(knownCount))
+		for i, key := range clientScorePageMapKeys {
+			if knownFound[i] {
+				encoder.body = binary.AppendUvarint(encoder.body, encoder.stringIndex(key))
+				encoder.body = appendValue(encoder.body, knownValues[i])
+			}
+		}
+		return
+	}
+
 	var keyBuffer [8]string
 	keys := keyBuffer[:0]
 	for key := range m {

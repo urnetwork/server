@@ -33,6 +33,9 @@ package controller
 //   - and each burst holds what made it (owner, 2026-11-28): for 24 hours no
 //     card purchase starts for its network or from its address
 //     (subscription_stripe_card_hold.go).
+//   - is matched to the open Checkout session it was tried in, which a Radar
+//     block or the third declined card closes (owner, 2026-12-05;
+//     subscription_stripe_checkout_cycling.go).
 //
 // The bookkeeping never fails the webhook: a count that cannot be kept is
 // logged and the event is answered 200 as before, so Stripe never retries or
@@ -223,6 +226,13 @@ type stripeCardFailure struct {
 	ReasonClass string
 	OwnerKind   string
 	OwnerId     string
+	// the Stripe customer and the payment intent (pi_) the check names, ""
+	// for none: where its Checkout session is found
+	CustomerId      string
+	PaymentIntentId string
+	// the card, by its fingerprint, else its payment method id, "" when the
+	// event names neither: a session's declined cards are counted by it
+	CardKey string
 }
 
 // The owner's key in Redis.
@@ -243,8 +253,12 @@ type stripeCardFailureChargeObject struct {
 	Customer             json.RawMessage   `json:"customer"`
 	PaymentIntent        json.RawMessage   `json:"payment_intent"`
 	Metadata             map[string]string `json:"metadata"`
+	PaymentMethod        json.RawMessage   `json:"payment_method"`
 	PaymentMethodDetails *struct {
 		Type string `json:"type"`
+		Card *struct {
+			Fingerprint string `json:"fingerprint"`
+		} `json:"card"`
 	} `json:"payment_method_details"`
 }
 
@@ -257,7 +271,11 @@ type stripeCardFailureSetupIntentObject struct {
 		Code          string `json:"code"`
 		DeclineCode   string `json:"decline_code"`
 		PaymentMethod *struct {
+			Id   string `json:"id"`
 			Type string `json:"type"`
+			Card *struct {
+				Fingerprint string `json:"fingerprint"`
+			} `json:"card"`
 		} `json:"payment_method"`
 	} `json:"last_setup_error"`
 }
@@ -314,7 +332,10 @@ type stripeCardFailureRecorder struct {
 	reportBurst func(line string)
 	// holds what made a burst (subscription_stripe_card_hold.go); never fails
 	holdBurst func(ctx context.Context, failure *stripeCardFailure)
-	now       func() time.Time
+	// matches each new failure to the open Checkout session it was tried in
+	// (subscription_stripe_checkout_cycling.go); nil for none. Never fails
+	watchCheckout func(ctx context.Context, failure *stripeCardFailure)
+	now           func() time.Time
 }
 
 // The process's recorder. Replaceable only by tests.
@@ -327,6 +348,9 @@ var stripeCardFailures = &stripeCardFailureRecorder{
 	},
 	holdBurst: func(ctx context.Context, failure *stripeCardFailure) {
 		stripeCardHolds.holdBurst(ctx, failure)
+	},
+	watchCheckout: func(ctx context.Context, failure *stripeCardFailure) {
+		stripeCheckoutCycling.watch(ctx, failure)
 	},
 	now: server.NowUtc,
 }
@@ -343,9 +367,15 @@ func (self *stripeCardFailureRecorder) record(ctx context.Context, event *Stripe
 		countFailure := func() {
 			stripeCardFailuresTotal.WithLabelValues(failure.Kind, failure.ReasonClass).Inc()
 		}
+		watchCheckout := func() {
+			if self.watchCheckout != nil {
+				self.watchCheckout(ctx, failure)
+			}
+		}
 		if failure.OwnerKind == "" || self.settings.BurstCount <= 0 || self.settings.BurstWindow <= 0 {
 			// nothing to count a burst for, or bursts are off
 			countFailure()
+			watchCheckout()
 			return
 		}
 		count, added, err := func() (int64, bool, error) {
@@ -356,13 +386,15 @@ func (self *stripeCardFailureRecorder) record(ctx context.Context, event *Stripe
 		if err != nil {
 			countFailure()
 			glog.Warningf("[stripe]card failure %s (%s %s) was counted but not added to its owner's window: %s\n", event.Id, failure.Kind, failure.ReasonClass, err)
+			watchCheckout()
 			return
 		}
 		if !added {
-			// a redelivered event: counted when it first came
+			// a redelivered event: counted and watched when it first came
 			return
 		}
 		countFailure()
+		watchCheckout()
 		if !stripeCardFailureBurstDue(count, self.settings.BurstCount) {
 			return
 		}
@@ -410,8 +442,13 @@ func (self *stripeCardFailureRecorder) readFailure(ctx context.Context, event *S
 		customerId = stripeIdFromRaw(charge.Customer)
 		metadata = charge.Metadata
 		intentId = stripeIdFromRaw(charge.PaymentIntent)
+		failure.PaymentIntentId = intentId
 		if intentId == "" {
 			intentId = charge.Id
+		}
+		failure.CardKey = stripeIdFromRaw(charge.PaymentMethod)
+		if details := charge.PaymentMethodDetails; details != nil && details.Card != nil && details.Card.Fingerprint != "" {
+			failure.CardKey = "card:" + details.Card.Fingerprint
 		}
 	case "setup_intent.setup_failed":
 		var setupIntent stripeCardFailureSetupIntentObject
@@ -425,6 +462,12 @@ func (self *stripeCardFailureRecorder) readFailure(ctx context.Context, event *S
 				return nil
 			}
 			code, declineCode = setupError.Code, setupError.DeclineCode
+			if paymentMethod := setupError.PaymentMethod; paymentMethod != nil {
+				failure.CardKey = paymentMethod.Id
+				if paymentMethod.Card != nil && paymentMethod.Card.Fingerprint != "" {
+					failure.CardKey = "card:" + paymentMethod.Card.Fingerprint
+				}
+			}
 		}
 		failure.Kind = stripeCardFailureKindSetup
 		failure.ReasonClass = stripeCardFailureReasonClass(code, declineCode, "")
@@ -435,6 +478,7 @@ func (self *stripeCardFailureRecorder) readFailure(ctx context.Context, event *S
 		return nil
 	}
 
+	failure.CustomerId = customerId
 	// the owner: the network when the object names it, else the customer,
 	// else the intent every attempt of one checkout shares
 	if networkId, err := server.ParseId(metadata[stripeMetadataNetworkId]); err == nil {

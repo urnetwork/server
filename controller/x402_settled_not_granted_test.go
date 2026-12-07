@@ -147,7 +147,7 @@ func x402ReconcileTestRun(dryRun bool) *paymentReconcileRun {
 		runId:         server.NewId(),
 		now:           time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC),
 		dryRun:        dryRun,
-		budget:        paymentReconcileApiBudget,
+		budget:        DefaultPaymentReconcileSettings().LegApiBudget,
 		storeDetails:  map[string]map[string]any{},
 		storeResults:  map[string]*PaymentReconcileStoreResult{},
 	}

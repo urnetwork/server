@@ -2320,10 +2320,32 @@ const rotateReleaseTimeout = 5 * time.Second
 // lost reply finds the slot it took and refuses; that errs toward refusing,
 // for one bucket.
 func reserveRotate(ctx context.Context, proxyClientId server.Id, now time.Time, settings *UniqueExitSettings) (reservation *rotateReservation, allowed bool) {
-	bucketSeconds := max(1, int64(settings.RotateMinInterval/time.Second))
+	return reserveRotateCounts(
+		ctx,
+		"upe-rot",
+		"upe-rotd",
+		proxyClientId,
+		now,
+		settings.RotateMinInterval,
+		settings.RotatesPerDay,
+	)
+}
+
+// reserveRotate under the key prefixes and limits of one kind of rotation, so
+// each kind counts on its own.
+func reserveRotateCounts(
+	ctx context.Context,
+	bucketKeyPrefix string,
+	dayKeyPrefix string,
+	proxyClientId server.Id,
+	now time.Time,
+	minInterval time.Duration,
+	rotatesPerDay int,
+) (reservation *rotateReservation, allowed bool) {
+	bucketSeconds := max(1, int64(minInterval/time.Second))
 	reservation = &rotateReservation{
-		bucketKey: fmt.Sprintf("upe-rot-%s-%d", proxyClientId, now.Unix()/bucketSeconds),
-		dayKey:    fmt.Sprintf("upe-rotd-%s-%d", proxyClientId, now.Unix()/86400),
+		bucketKey: fmt.Sprintf("%s-%s-%d", bucketKeyPrefix, proxyClientId, now.Unix()/bucketSeconds),
+		dayKey:    fmt.Sprintf("%s-%s-%d", dayKeyPrefix, proxyClientId, now.Unix()/86400),
 	}
 	allowed = true
 	server.HandleError(func() {
@@ -2341,7 +2363,7 @@ func reserveRotate(ctx context.Context, proxyClientId server.Id, now time.Time, 
 				ctx,
 				r,
 				[]string{reservation.dayKey},
-				settings.RotatesPerDay,
+				rotatesPerDay,
 				int64(rotateDayCountTtl/time.Second),
 			).Int()
 			server.Raise(err)

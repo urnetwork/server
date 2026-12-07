@@ -144,11 +144,14 @@ func TestWgSessionSampleNotesWireguardUseOfPeersInSession(t *testing.T) {
 	addrB := netip.MustParseAddr("10.30.0.2")
 	addrC := netip.MustParseAddr("10.30.0.3")
 	proxyA, proxyB := server.NewId(), server.NewId()
+	read := func(proxyClient model.ProxyClient) *model.ProxyClient {
+		return model.Testing_NewProxyClientWithWgPeers(proxyClient, server.NowUtc())
+	}
 	proxyClients := []*model.ProxyClient{
-		{ProxyId: proxyA, WgConfig: &model.WgConfig{ClientIpv4: addrA, ClientPublicKey: "key-a"}},
+		read(model.ProxyClient{ProxyId: proxyA, WgConfig: &model.WgConfig{ClientIpv4: addrA, ClientPublicKey: "key-a"}}),
 		// the registered client at B holds another key: not this proxy's peer
-		{ProxyId: proxyB, WgConfig: &model.WgConfig{ClientIpv4: addrB, ClientPublicKey: "key-b"}},
-		{ProxyId: server.NewId()},
+		read(model.ProxyClient{ProxyId: proxyB, WgConfig: &model.WgConfig{ClientIpv4: addrB, ClientPublicKey: "key-b"}}),
+		read(model.ProxyClient{ProxyId: server.NewId()}),
 		nil,
 	}
 	wg.indexWgProxyIds(proxyClients, map[netip.Addr]*proxylib.WgClient{
@@ -180,7 +183,7 @@ func TestWgSessionSampleNotesWireguardUseOfPeersInSession(t *testing.T) {
 	// the address goes to another proxy: its handshakes are that proxy's
 	proxyA2 := server.NewId()
 	wg.indexWgProxyIds(
-		[]*model.ProxyClient{{ProxyId: proxyA2, WgConfig: &model.WgConfig{ClientIpv4: addrA, ClientPublicKey: "key-a2"}}},
+		[]*model.ProxyClient{read(model.ProxyClient{ProxyId: proxyA2, WgConfig: &model.WgConfig{ClientIpv4: addrA, ClientPublicKey: "key-a2"}})},
 		map[netip.Addr]*proxylib.WgClient{addrA: {PublicKey: "key-a2", ClientIpv4: addrA}},
 	)
 	wg.noteWgFeatureUses(statuses, now)

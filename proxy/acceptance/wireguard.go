@@ -50,6 +50,14 @@ func newWireGuardTransport(ctx context.Context, proxyHost string, config *wireGu
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse WireGuard proxy key: %w", err)
 	}
+	var presharedKey *wgtypes.Key
+	if config.PresharedKey != "" {
+		key, err := wgtypes.ParseKey(config.PresharedKey)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse WireGuard shared secret: %w", err)
+		}
+		presharedKey = &key
+	}
 	clientIPv4, err := netip.ParseAddr(config.ClientIPv4)
 	if err != nil || !clientIPv4.Is4() {
 		return nil, nil, fmt.Errorf("WireGuard client IPv4 is invalid")
@@ -89,6 +97,7 @@ func newWireGuardTransport(ctx context.Context, proxyHost string, config *wireGu
 		ReplacePeers: true,
 		Peers: []wgtypes.PeerConfig{{
 			PublicKey:                   proxyPublic,
+			PresharedKey:                presharedKey,
 			Endpoint:                    endpoint,
 			PersistentKeepaliveInterval: &keepalive,
 			ReplaceAllowedIPs:           true,

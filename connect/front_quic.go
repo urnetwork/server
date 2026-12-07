@@ -622,6 +622,9 @@ func (self *frontQuicRun) serveApi(conn *quic.Conn) {
 	// what it accepted, before its slot is let go
 	defer conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	apiServer := self.frontServer.newApiServer(self.group.apiHandler)
+	apiServer.ConnContext = func(ctx context.Context, conn *quic.Conn) context.Context {
+		return nginx.WithObservedConnection(ctx, keyExchangeTransportForCarrier(self.carrier()))
+	}
 	if refusal := self.addApiServer(apiServer); refusal != "" {
 		self.countConnection(refusal)
 		return

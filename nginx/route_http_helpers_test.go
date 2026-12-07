@@ -66,6 +66,7 @@ func newTestFrontNames(routeTable *RouteTable) *testFrontNames {
 	}
 	for _, name := range routeTable.Lb.Names {
 		names.exactNameMatches[name] = nameMatch{
+			name:    name,
 			service: nil,
 			class:   NameClassLb,
 		}
@@ -83,6 +84,7 @@ func newTestFrontNames(routeTable *RouteTable) *testFrontNames {
 		}
 		for _, name := range service.Names {
 			nameMatch := nameMatch{
+				name:    name,
 				service: service,
 				class:   class,
 			}
@@ -94,6 +96,7 @@ func newTestFrontNames(routeTable *RouteTable) *testFrontNames {
 		}
 		for _, redirectAlias := range service.RedirectAliases {
 			names.exactNameMatches[redirectAlias.Name] = nameMatch{
+				name:           redirectAlias.Name,
 				service:        service,
 				class:          NameClassRedirect,
 				redirectTarget: redirectAlias.Target,

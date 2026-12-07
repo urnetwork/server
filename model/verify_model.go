@@ -882,7 +882,7 @@ func resolveVerifyEgressAt(
 // v1 approximation: `n` counts eligible-set members minus exclusions; members
 // that fail token validation at the draw are still counted in `n` (tokens
 // refill passively so set membership cannot track them). Members with no
-// provide modes are lazily evicted from the set.
+// provide modes and removed ones are lazily evicted from the set.
 //
 // Either draw skips providers on the dead-hop bench, except for a due probe
 // (verify_dead_hop.go). `n` still counts them, as it counts members without a
@@ -971,10 +971,10 @@ func SampleVerifyNextHop(
 
 // verifyCandidateAssignable re-checks one drawn provider before it can be
 // assigned: a parseable id, live attributable egresses with at most one per
-// family, and an active provide mode. A failed candidate is lazily evicted
-// from the eligible set, which may outlive an address lease or race a
-// disconnect; it must never spend a token or be assigned as an
-// unattributable source.
+// family, an active provide mode, and a client that was not removed. A failed
+// candidate is lazily evicted from the eligible set, which may outlive an
+// address lease or race a disconnect; it must never spend a token or be
+// assigned as an unattributable source.
 func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candidate string) (server.Id, bool) {
 	candidateId, err := server.ParseId(candidate)
 	if err != nil {
@@ -991,7 +991,35 @@ func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candid
 		r.SRem(ctx, verifyEligibleKey, candidate)
 		return server.Id{}, false
 	}
+	if verifyClientRemoved(ctx, candidateId) {
+		r.SRem(ctx, verifyEligibleKey, candidate)
+		return server.Id{}, false
+	}
 	return candidateId, true
+}
+
+// Whether the client was removed. A removal deletes the client's provide keys
+// with its commit, and then, best effort, their Redis mirror, and has the
+// connect processes close its transports (CLIENTCLOSE.md), so the checks before
+// this one refuse it. A removal that loses what follows its commit leaves the
+// mirror, and the egress lease until the transports' next authorization check
+// or the lease's ttl. The client's row has the last word. A client with no row
+// was not removed, as SetProvide reads it.
+func verifyClientRemoved(ctx context.Context, clientId server.Id) (removed bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		removed = false
+		result, err := conn.Query(
+			ctx,
+			`SELECT NOT active FROM network_client WHERE client_id = $1`,
+			clientId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&removed))
+			}
+		})
+	})
+	return
 }
 
 // PadVerifySample performs the read/write pattern of `SampleVerifyNextHop`
@@ -1011,9 +1039,10 @@ func PadVerifySample(
 		}
 		n = int(total)
 		r.SRandMemberN(ctx, verifyEligibleKey, int64(settings.SampleCandidateCount)).Result()
-		// mimic the candidate provide-mode read and token spend
+		// mimic the candidate provide-mode and removal reads and token spend
 		var zeroId server.Id
 		r.Get(ctx, provideModesKey(zeroId)).Result()
+		verifyClientRemoved(ctx, zeroId)
 		if 0 < settings.EligibilityInterval {
 			// only when the bucket is on (D26) does the real path
 			// (SpendVerifyEligibilityToken) write a token — keep the poison pad

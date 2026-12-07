@@ -21,8 +21,10 @@
 // the previous set held raises the removal generation, which ends every
 // remembered verification at once; gaining keys ends none.
 //
-// Signing uses the newest key version that has settled: its key file was
-// modified at least the signing delay ago. A new version directory keeps the
+// Signing uses the first listed key that has settled (the key paths in jwt.yml
+// order, each path's versions newest first): its key file was modified at least
+// the signing delay ago. A key listed after another settled one is accepted and
+// does not sign. A new version directory keeps the
 // modification time it had in the vault checkout through the vault push, so
 // every host dates the version alike, by when it was written to the vault
 // (a push that rewrites a file in place dates it by the push). The delay lets
@@ -223,6 +225,23 @@ func (self *byJwtKeyring) signingKey() *byJwtKey {
 		panic(fmt.Errorf("No signing key found"))
 	}
 	return key
+}
+
+// What the key that verified token is, among keys, the set that verified it.
+func (self *byJwtKeyring) keyState(keys *byJwtKeys, token *gojwt.Token) AuthKeyState {
+	kid, _ := token.Header["kid"].(string)
+	if _, ok := keys.kidPublicKeys[kid]; !ok {
+		return AuthKeyUnnamed
+	}
+	if signingKey := keys.signingKey(self.settings.now(), self.settings.signingDelay); signingKey != nil && signingKey.kid == kid {
+		return AuthKeySigning
+	}
+	for _, key := range keys.keys {
+		if key.kid == kid && !key.retired {
+			return AuthKeyListed
+		}
+	}
+	return AuthKeyRetired
 }
 
 // One key file as read.

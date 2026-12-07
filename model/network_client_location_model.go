@@ -77,6 +77,18 @@ type clientScoreExportSettings struct {
 	maxAttempts int
 	// Positive duration multiplied by the failed attempt number.
 	retryDelay time.Duration
+	// Positive byte size of a block of a worker's encoded score pieces
+	// (clientScorePagePieces); a larger piece gets a block of its own. Small
+	// enough to waste little at the end of a target, large enough that a
+	// target's pieces are few blocks.
+	pieceBlockBytes int
+	// Piece bytes a worker keeps allocated for its next target visit; the rest
+	// are dropped, so a large target's pieces do not stay for the export.
+	// Non-positive keeps none.
+	pieceRetainedBytes int
+	// Scores whose map room a worker keeps for its next target visit; a
+	// larger map is dropped. Non-positive keeps none.
+	pieceRetainedScores int
 }
 
 // Preserve the existing stream limits without shared mutable policy.
@@ -84,6 +96,7 @@ func defaultClientScoreExportSettings() clientScoreExportSettings {
 	return clientScoreExportSettings{
 		batchSize: 512, batchBytes: 8 * 1024 * 1024, nativeBatchBytes: 1024 * 1024,
 		maxAttempts: 3, retryDelay: 250 * time.Millisecond,
+		pieceBlockBytes: 64 * 1024, pieceRetainedBytes: 256 * 1024, pieceRetainedScores: 4 * 1024,
 	}
 }
 
@@ -4226,7 +4239,10 @@ func (self providerCountFilter) passesHealth(clientId server.Id) bool {
 
 // A connected, valid, publicly reachable provider and its rollup diagnostics.
 type providerCountRow struct {
-	clientId          server.Id
+	clientId server.Id
+	// the provider's network, which the URL-success rule's country guard
+	// counts the country's providers by (its outlier networks)
+	networkId         server.Id
 	cityLocationId    server.Id
 	regionLocationId  server.Id
 	countryLocationId server.Id
@@ -4270,7 +4286,9 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 	        	-- it has written counts by the new rules, one it has not by the
 	        	-- old ones
 	        	network_client_location_reliability.egress_index,
-	        	network_client_location_reliability.egress_quality
+	        	network_client_location_reliability.egress_quality,
+	        	-- the network the URL-success rule's country guard counts by
+	        	network_client.network_id
 
 	        FROM network_client_location_reliability
 
@@ -4347,6 +4365,7 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 					&row.claimedCountryCode,
 					&row.egressIndex,
 					&row.egressQuality,
+					&row.networkId,
 				))
 				providerCountRows = append(providerCountRows, row)
 				clientIds = append(clientIds, row.clientId)
@@ -4359,7 +4378,7 @@ func UpdateClientLocations(ctx context.Context, ttl time.Duration) (returnErr er
 	}
 	// the URL-success rule's country guard over this same population, its
 	// margin held against the export's last published guard
-	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(providerCountRows), egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the location counts"))
+	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(providerCountRows), providerCountRowNetworkIds(providerCountRows), egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the location counts"))
 	// The providers the last score export's country floor admitted
 	// (network_client_score_country_floor.go), counted as that export serves
 	// them, so a floored country stays listed. Without a readable set the
@@ -5065,10 +5084,12 @@ func GetProviderLocations(
 		if err == nil {
 			clientLocationId = countryCodeLocationIds()[ipInfo.CountryCode]
 		} else {
-			glog.V(2).Infof("[GetProviderLocations] could not get ip info for %s: %s\n", clientIp, err)
+			glog.V(2).Infof("[GetProviderLocations] could not get ip info for the caller: %s\n", err)
 		}
 	} else {
-		glog.V(2).Infof("[GetProviderLocations] could not parse client ip: %s\n", err)
+		// the parse error echoes the caller's address, so it is not logged
+		// (owner 2026-12-01: no logs, full stop)
+		glog.V(2).Infof("[GetProviderLocations] could not parse client ip\n")
 	}
 
 	observation.enter("initial_cache")
@@ -5923,16 +5944,18 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	countFilter.healthCounts, countFilter.healthWindowEnd = getAllProviderEgressHealthCountsSnapshot(ctx)
 	// The URL-success rule's country guard over the public cohort, the
 	// population of the location counts and the dashboard, from the evidence
-	// just loaded, its margin held against the guard the last export
-	// published, whichever process ran it.
+	// just loaded, by country and network, its margin held against the guard
+	// the last export published, whichever process ran it.
 	onlineSuccessBaseline := func() *providerOnlineSuccessBaseline {
 		clientIdCountryCodes := map[server.Id]string{}
+		clientIdNetworkIds := map[server.Id]server.Id{}
 		for _, row := range pendingScores {
 			if !row.score.NetworkOnly {
 				clientIdCountryCodes[row.score.ClientId] = normalizeCountryCode(row.egress.publishedCountryCode)
+				clientIdNetworkIds[row.score.ClientId] = row.score.NetworkId
 			}
 		}
-		return newProviderOnlineSuccessBaseline(countFilter, clientIdCountryCodes, egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the score export"))
+		return newProviderOnlineSuccessBaseline(countFilter, clientIdCountryCodes, clientIdNetworkIds, egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the score export"))
 	}()
 	countFilter.onlineSuccessBaseline = onlineSuccessBaseline
 
@@ -6246,6 +6269,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		go func() {
 			defer wg.Done()
 			connect.HandleError(func() {
+				// the encoded scores of the target this worker visits, so that
+				// a score is encoded once for all its pages of the visit
+				pieces := newClientScorePagePieces(defaultClientScoreExportSettings())
+				defer pieces.reset()
 				server.Redis(ctx, func(r server.RedisClient) {
 					for _, forceMinimum := range []bool{false, true} {
 						for rankMode, _ := range clientScorePerformanceTargets {
@@ -6285,7 +6312,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 										excludeLocationNetworkIds,
 										keys,
 										func(clientScores map[server.Id]*ClientScore) clientScoreExportPayload {
-											return exportClientScoresInFormat(forceMinimum, rankMode, clientScores, pageFormat)
+											return exportClientScoresWithPieces(forceMinimum, rankMode, clientScores, pageFormat, pieces)
 										},
 										writeLegacyUnchanged,
 										writeUnfacetedPayload,
@@ -6294,6 +6321,8 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 									); err != nil {
 										return err
 									}
+									// the next target's scores are other scores
+									pieces.reset()
 									glog.V(2).Infof(
 										"[nclm]updated client score target %s=%s for %d callers\n",
 										kind,

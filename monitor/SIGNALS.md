@@ -20292,6 +20292,23 @@ summary accepts this cause; older sources without it are unqualified for its
 absence. The local regression establishes a measurement defect, not its Main
 frequency or the causes of previously accepted outcomes.
 
+A URL turn also watches its own process (qualityprobe/local_stall.go). On
+2026-12-06 a taskworker's client-score export saturated the process's cores for
+seconds at a time; turns already open got their contracts late inside the
+five-second DNS phase and were stored as measured `dial_dns` failures, many
+times more than the turns that ended `local_contract_acquisition`. Each URL pass
+now runs a timer every 100 ms; a wait that comes back at least 100 ms late is a
+stall over its late part. A load whose last attempt failed while the stalls
+inside its own fetch span add up to a second is `NotMeasured`, stage
+`local_stall`, out of measured total and quota, and its claim completes as
+`run_not_measured`. A provider cannot make the prober's timers late. A pass
+stands, and so does a failure that came back whatever the prober's timing: TLS
+authentication, the address policy, a judged response or redirect. A stall that
+lasts a whole pass leaves that pass's failures unmeasured while its passes
+count, so a persistently starved prober would read its providers by what passed
+alone; `failure_stages=local_stall` in the egress-health records and the
+`run_not_measured` attempt rate show how much it holds back.
+
 URL Due admission has a separate storage-maintenance boundary. The 2026-10-04
 13:12–13:14 paired four-API sample observed 56 returned calls with 3.175 seconds
 mean model time. Claim acquisition/begin averaged 0.931/0.542 seconds, while

@@ -3,6 +3,12 @@ package model
 // Concurrent requests for one watched pair may share only a recent missing
 // origin. The absence is a scheduling hint; final reads and every successful
 // contract creation retain their own transaction and result.
+//
+// Only requests whose read is fenced (`ContractOriginWatch.Update`) share: the
+// pair's subscription was acknowledged when they armed, so the edge of an
+// origin that commits later reaches this owner and clears the hint. Before
+// that acknowledgement an edge reaches no one, and a shared miss would outlive
+// its origin, so each request reads for itself.
 
 import (
 	"context"
@@ -45,7 +51,7 @@ func (self *ContractOriginWatch) Lookup(ctx context.Context, force bool, create 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if self == nil || force || self.owner.ctx.Err() != nil {
+	if self == nil || force || self.owner.ctx.Err() != nil || !self.readFenced() {
 		return create()
 	}
 	state := &self.pair.lookup

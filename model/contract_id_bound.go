@@ -137,12 +137,14 @@ var unexpiredContractIdFloorSql = contractIdFloorSql(fmt.Sprintf(
 // statement run without rendering them fails to parse instead of reading
 // unbounded. The array forms render as one-element uuid arrays, for the hot
 // reads' ALL bounds (unexpiredContractIdBoundSql), whose empty `ALL ()` fails
-// to parse the same way.
+// to parse the same way. All four start with one prefix, and none is the
+// prefix of another, which render relies on.
 const (
-	contractDaysLowerSql      = `/*contract days: lower*/`
-	contractDaysUpperSql      = `/*contract days: upper*/`
-	contractDaysLowerArraySql = `/*contract days: lower array*/`
-	contractDaysUpperArraySql = `/*contract days: upper array*/`
+	contractDaysPrefixSql     = `/*contract days: `
+	contractDaysLowerSql      = contractDaysPrefixSql + `lower*/`
+	contractDaysUpperSql      = contractDaysPrefixSql + `upper*/`
+	contractDaysLowerArraySql = contractDaysPrefixSql + `lower array*/`
+	contractDaysUpperArraySql = contractDaysPrefixSql + `upper array*/`
 )
 
 // A hot read's bound on a contract id column: the floor, which decides the
@@ -190,13 +192,52 @@ func unexpiredContractDaysAt(now time.Time) contractDays {
 
 // The statement with the days' bounds written in as uuid literals, and as
 // one-element uuid arrays where it takes their array forms.
+//
+// The text is exactly what a strings.Replacer of the four placeholders gives,
+// without building one on every call (CPUOPT10 api 5): every contract statement
+// renders its days, and building the replacer was nearly all of the cost. The
+// replacer goes left to right and replaces a placeholder where one starts,
+// then goes on after it; a byte where none starts stays as it is. A
+// placeholder starts only where the common prefix does, so the bytes up to the
+// next prefix are copied whole. Where the prefix starts no placeholder, its
+// first byte stays and the search goes on from the next byte, as the
+// replacer's does, so placeholders that touch or overlap are replaced the same.
 func (self contractDays) render(sql string) string {
-	return strings.NewReplacer(
-		contractDaysLowerSql, contractIdLiteralSql(self.lower),
-		contractDaysUpperSql, contractIdLiteralSql(self.upper),
-		contractDaysLowerArraySql, contractIdArraySql(self.lower),
-		contractDaysUpperArraySql, contractIdArraySql(self.upper),
-	).Replace(sql)
+	next := strings.Index(sql, contractDaysPrefixSql)
+	if next < 0 {
+		return sql
+	}
+	lowerSql := contractIdLiteralSql(self.lower)
+	upperSql := contractIdLiteralSql(self.upper)
+	lowerArraySql := contractIdLiteralArraySql(lowerSql)
+	upperArraySql := contractIdLiteralArraySql(upperSql)
+	var out strings.Builder
+	// at most one replacement where the prefix starts, none longer than an array
+	out.Grow(len(sql) + strings.Count(sql, contractDaysPrefixSql)*max(len(lowerArraySql), len(upperArraySql)))
+	for 0 <= next {
+		out.WriteString(sql[:next])
+		sql = sql[next:]
+		switch {
+		case strings.HasPrefix(sql, contractDaysLowerSql):
+			out.WriteString(lowerSql)
+			sql = sql[len(contractDaysLowerSql):]
+		case strings.HasPrefix(sql, contractDaysUpperSql):
+			out.WriteString(upperSql)
+			sql = sql[len(contractDaysUpperSql):]
+		case strings.HasPrefix(sql, contractDaysLowerArraySql):
+			out.WriteString(lowerArraySql)
+			sql = sql[len(contractDaysLowerArraySql):]
+		case strings.HasPrefix(sql, contractDaysUpperArraySql):
+			out.WriteString(upperArraySql)
+			sql = sql[len(contractDaysUpperArraySql):]
+		default:
+			out.WriteByte(sql[0])
+			sql = sql[1:]
+		}
+		next = strings.Index(sql, contractDaysPrefixSql)
+	}
+	out.WriteString(sql)
+	return out.String()
 }
 
 // A contract id as a uuid literal.
@@ -206,5 +247,10 @@ func contractIdLiteralSql(contractId server.Id) string {
 
 // A contract id as a one-element uuid array.
 func contractIdArraySql(contractId server.Id) string {
-	return "ARRAY[" + contractIdLiteralSql(contractId) + "]"
+	return contractIdLiteralArraySql(contractIdLiteralSql(contractId))
+}
+
+// A uuid literal (contractIdLiteralSql) as a one-element uuid array.
+func contractIdLiteralArraySql(literalSql string) string {
+	return "ARRAY[" + literalSql + "]"
 }

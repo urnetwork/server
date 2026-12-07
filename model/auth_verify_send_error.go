@@ -7,6 +7,14 @@ const (
 	AuthVerifySendErrorCodeSendFailed = "verify_send_failed"
 	// the user auth attempt limit refused a new code; see `RetryAfterSeconds`
 	AuthVerifySendErrorCodeRateLimited = "verify_rate_limited"
+	// texts are not sent to the phone number's country, so no code can be
+	// sent there by text; `Message` asks the user to use another sign-in
+	// method. Apps that do not know the code show `Message`.
+	AuthVerifySendErrorCodeSmsCountryBlocked = "verify_sms_country_blocked"
+	// the phone number's country has had all the texts it may have for now;
+	// see `RetryAfterSeconds`. `Message` asks the user to try again later or to
+	// use an email address. Apps that do not know the code show `Message`.
+	AuthVerifySendErrorCodeSmsCountryRateLimited = "verify_sms_country_rate_limited"
 )
 
 // Why a verification code was not sent.

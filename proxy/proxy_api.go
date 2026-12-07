@@ -180,8 +180,11 @@ func (self *apiServer) httpConfiguration() (http.Handler, server.HttpServerOptio
 
 	// warp exposes this port by DNAT, with no nginx in front to set the
 	// forwarding headers the session trusts, so the api is its own ingress
-	// (router/ingress.go)
-	handler := router.NewIngressHandler(router.NewRouter(self.ctx, routes))
+	// (router/ingress.go). Each request is counted by its TLS version first
+	handler := newProxyTlsCountingHandler(
+		proxyTlsListenerApi,
+		router.NewIngressHandler(router.NewRouter(self.ctx, routes)),
+	)
 
 	httpServerOptions := server.HttpServerOptions{
 		ReadTimeout:     15 * time.Second,

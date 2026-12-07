@@ -145,37 +145,36 @@ func ResolveClientAddress(req *http.Request) (string, error) {
 
 	forwardedValues := req.Header.Values(urForwardedForHeader)
 	if len(forwardedValues) == 0 {
-		noteClientAddressSource(clientAddressSourcePeerAbsent, remote)
+		noteClientAddressSource(clientAddressSourcePeerAbsent)
 		return remote.String(), nil
 	}
 	if len(forwardedValues) != 1 {
-		noteClientAddressSource(clientAddressSourcePeerRepeated, remote)
-		glog.Errorf(
-			"[session]%s must be one ingress-overwritten ip:port value; using peer %s\n",
+		noteClientAddressSource(clientAddressSourcePeerRepeated)
+		clientAddressErrorf(
+			"[session]%s must be one ingress-overwritten ip:port value; using the peer address\n",
 			urForwardedForHeader,
-			remote.Addr(),
 		)
 		return remote.String(), nil
 	}
 
 	forwardedValue := strings.TrimSpace(forwardedValues[0])
 	if forwardedValue == "" {
-		noteClientAddressSource(clientAddressSourcePeerEmpty, remote)
+		noteClientAddressSource(clientAddressSourcePeerEmpty)
 		return remote.String(), nil
 	}
 	forwarded, err := parseRequestAddress(forwardedValue)
 	if err != nil {
-		noteClientAddressSource(clientAddressSourcePeerMalformed, remote)
-		// Do not log the value: a future ingress regression could make it
-		// caller-controlled. The peer and fixed header name are actionable.
-		glog.Errorf(
-			"[session]%s from ingress peer %s was not one ip:port value; using the peer address\n",
+		noteClientAddressSource(clientAddressSourcePeerMalformed)
+		// Log neither the value, which a future ingress regression could make
+		// caller-controlled, nor the peer, which is the client on a direct
+		// request. The fixed header name and the source counter are actionable.
+		clientAddressErrorf(
+			"[session]%s from the ingress peer was not one ip:port value; using the peer address\n",
 			urForwardedForHeader,
-			remote.Addr(),
 		)
 		return remote.String(), nil
 	}
-	noteClientAddressSource(clientAddressSourceUrHeader, remote)
+	noteClientAddressSource(clientAddressSourceUrHeader)
 	return forwarded.String(), nil
 }
 

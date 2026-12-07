@@ -605,6 +605,9 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 	}
 	if location != nil && location.service != nil {
 		exchange.serviceName = location.service.service.Name
+		if location.service.class == NameClassApi {
+			self.front.observeApiConnection(r, request.clientAddrPort.Addr())
+		}
 	}
 	if location != nil {
 		if location.serviceHeaders {
