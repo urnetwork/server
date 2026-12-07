@@ -14,10 +14,10 @@ func TestParticipantSweepTimestampUsesUTC(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		for _, zone := range []string{"UTC", "America/Los_Angeles", "Asia/Tokyo"} {
-			contractId, balanceId, networkId, destinationId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+			contractId, balanceId, networkId := server.NewId(), server.NewId(), server.NewId()
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `SELECT set_config('TimeZone',$1,true)`, zone))
-				server.RaisePgResult(tx.Exec(ctx, participantSweepInsertSQL, contractId, balanceId, networkId, 1024, 17000, destinationId, nil))
+				server.RaisePgResult(tx.Exec(ctx, participantSweepInsertSQL, contractId, balanceId, networkId, 1024, 17000, nil))
 				var offsetSeconds float64
 				var recent NanoCents
 				server.Raise(tx.QueryRow(ctx, `
@@ -32,7 +32,7 @@ func TestParticipantSweepTimestampUsesUTC(t *testing.T) {
 				// clock, even when today's transaction has a different timestamp.
 				original := server.NowUtc().Add(-20 * time.Minute).Truncate(time.Microsecond)
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_escrow_sweep SET sweep_time=$4 WHERE contract_id=$1 AND balance_id=$2 AND network_id=$3`, contractId, balanceId, networkId, original))
-				server.RaisePgResult(tx.Exec(ctx, participantSweepInsertSQL, contractId, balanceId, networkId, 1024, 17000, destinationId, nil))
+				server.RaisePgResult(tx.Exec(ctx, participantSweepInsertSQL, contractId, balanceId, networkId, 1024, 17000, nil))
 				var replayTime time.Time
 				var amount NanoCents
 				var rows int
