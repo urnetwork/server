@@ -12,7 +12,9 @@ package connect
 //     carries the advertised config list, which is how the apps learn it;
 //   - a client with a stale or unknown config is rejected under the public
 //     name with the advertised configs as retry configs, and its retry with
-//     them is accepted.
+//     them is accepted;
+//   - a vault with no ech/ folder, or an empty one, starts the front as
+//     before, with ECH off, as every edge is until the owner delivers keys.
 //
 // The key file is written here in its documented format, so these tests
 // pin the vault layout and format a front starts from, not only the parser.
@@ -110,11 +112,13 @@ type testFrontEchUpstreamRequest struct {
 	path string
 }
 
-// A front started from the env over a vault with ECH keys, with what its
-// clients reach: connect's in-process route and the api's upstream blocks.
+// A front started from the env over a vault with ECH keys, or without, with
+// what its clients reach: connect's in-process route and the api's upstream
+// blocks.
 type testFrontEchEnv struct {
 	t            testing.TB
 	ctx          context.Context
+	frontServer  *frontServer
 	routeTable   *nginx.RouteTable
 	roots        *x509.CertPool
 	leaf         *x509.Certificate
@@ -132,6 +136,28 @@ type testFrontEchEnv struct {
 // from the env as a block does, and points the api's blocks at local
 // upstreams. The front closes with the test.
 func newTestFrontEchEnv(t testing.TB, keys []*testFrontEchKey, advertised []bool) *testFrontEchEnv {
+	t.Helper()
+	return startTestFrontEchEnv(t, func(vaultHome string, identity *testFrontIdentity) {
+		if err := os.MkdirAll(filepath.Join(vaultHome, testFrontEchFolder), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pemBytes, keyBytes := identity.pem(t)
+		for path, fileBytes := range map[string][]byte{
+			testFrontEchKeyFilePath: testFrontEchKeyFile(keys, advertised),
+			testFrontEchFolder + "/" + testFrontEchPublicName + ".pem": pemBytes,
+			testFrontEchFolder + "/" + testFrontEchPublicName + ".key": keyBytes,
+		} {
+			if err := os.WriteFile(filepath.Join(vaultHome, filepath.FromSlash(path)), fileBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// Writes the vault's tls/ tree, then what writeEch adds to the vault, when
+// set, starts the front from the env as a block does, and points the api's
+// blocks at local upstreams. The front closes with the test.
+func startTestFrontEchEnv(t testing.TB, writeEch func(vaultHome string, identity *testFrontIdentity)) *testFrontEchEnv {
 	t.Helper()
 	routeFile := newTestFrontRouteFile(t)
 	routeTable, err := nginx.ParseRouteTable(routeFile)
@@ -152,18 +178,8 @@ func newTestFrontEchEnv(t testing.TB, keys []*testFrontEchKey, advertised []bool
 	warpHome := t.TempDir()
 	vaultHome := filepath.Join(warpHome, "vault")
 	writeTestFrontVault(t, vaultHome, routeTable, identity)
-	if err := os.MkdirAll(filepath.Join(vaultHome, testFrontEchFolder), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	pemBytes, keyBytes := identity.pem(t)
-	for path, fileBytes := range map[string][]byte{
-		testFrontEchKeyFilePath: testFrontEchKeyFile(keys, advertised),
-		testFrontEchFolder + "/" + testFrontEchPublicName + ".pem": pemBytes,
-		testFrontEchFolder + "/" + testFrontEchPublicName + ".key": keyBytes,
-	} {
-		if err := os.WriteFile(filepath.Join(vaultHome, filepath.FromSlash(path)), fileBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if writeEch != nil {
+		writeEch(vaultHome, identity)
 	}
 	t.Setenv(frontRouteFileEnvName, routeFilePath)
 	t.Setenv(frontGenerationEnvName, routeTable.Generation)
@@ -181,6 +197,7 @@ func newTestFrontEchEnv(t testing.TB, keys []*testFrontEchKey, advertised []bool
 	env := &testFrontEchEnv{
 		t:               t,
 		ctx:             ctx,
+		frontServer:     publicFront,
 		routeTable:      publicFront.routeTable,
 		roots:           identity.roots,
 		leaf:            leaf,
@@ -481,5 +498,63 @@ func TestFrontEchStaleOrUnknownConfigGetsTheRetryConfigs(t *testing.T) {
 	outgoingConn, err := env.dialTls(env.clientTlsConfig(testFrontApiName, testFrontEchConfigList(t, outgoing), "http/1.1"))
 	if err != nil || !outgoingConn.ConnectionState().ECHAccepted {
 		t.Fatalf("the outgoing key, accepted but not advertised: %v", err)
+	}
+}
+
+// The next connect roll may come before any ECH file reaches the edges: a
+// vault with no ech/ folder, or an empty one, starts the front as before, with
+// ECH off. Its TLS configs hold no ECH keys, the connect and api names are
+// served to clients without ECH, no api response carries a config list, and a
+// client that offers a config is not accepted, so it dials as before.
+func TestFrontWithoutTheVaultEchFolderStartsWithEchOff(t *testing.T) {
+	cases := []struct {
+		description string
+		writeEch    func(vaultHome string, identity *testFrontIdentity)
+	}{
+		{description: "no ech folder"},
+		{description: "an empty ech folder", writeEch: func(vaultHome string, identity *testFrontIdentity) {
+			if err := os.MkdirAll(filepath.Join(vaultHome, testFrontEchFolder), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, c := range cases {
+		env := startTestFrontEchEnv(t, c.writeEch)
+		if keys := env.frontServer.tlsConfig.EncryptedClientHelloKeys; len(keys) != 0 {
+			t.Fatalf("%s: the tcp config holds %d ech keys", c.description, len(keys))
+		}
+		if keys := env.frontServer.quicTlsConfig.EncryptedClientHelloKeys; len(keys) != 0 {
+			t.Fatalf("%s: the quic config holds %d ech keys", c.description, len(keys))
+		}
+
+		conn, err := env.dialTls(env.clientTlsConfig(testFrontConnectName, nil, "http/1.1"))
+		if err != nil {
+			t.Fatalf("%s: a handshake for the connect name: %v", c.description, err)
+		}
+		if response, body := env.get(conn, testFrontConnectName, "/"); response.StatusCode != http.StatusOK || body != "connect" {
+			t.Fatalf("%s: GET / of the connect name = %d %q", c.description, response.StatusCode, body)
+		}
+		if host := env.nextConnectRequest(); host != testFrontConnectName {
+			t.Fatalf("%s: connect's route served %q", c.description, host)
+		}
+		apiConn, err := env.dialTls(env.clientTlsConfig(testFrontApiName, nil, "http/1.1"))
+		if err != nil {
+			t.Fatalf("%s: a handshake for the api name: %v", c.description, err)
+		}
+		response, body := env.get(apiConn, testFrontApiName, "/hello")
+		if response.StatusCode != http.StatusOK || body != "api" {
+			t.Fatalf("%s: GET /hello of the api name = %d %q", c.description, response.StatusCode, body)
+		}
+		if values := response.Header.Values(connect.EchConfigListHeader); len(values) != 0 {
+			t.Fatalf("%s: the api response carries %q", c.description, values)
+		}
+		if request := env.nextApiRequest(); request.host != testFrontApiName {
+			t.Fatalf("%s: the api upstream served %+v", c.description, request)
+		}
+
+		echConn, err := env.dialTls(env.clientTlsConfig(testFrontApiName, testFrontEchConfigList(t, newTestFrontEchKey(t, 5)), "http/1.1"))
+		if err == nil && echConn.ConnectionState().ECHAccepted {
+			t.Fatalf("%s: a front without ech accepted an ech hello", c.description)
+		}
 	}
 }
