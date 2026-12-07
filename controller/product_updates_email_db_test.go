@@ -11,6 +11,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
+	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 )
 
@@ -403,6 +404,192 @@ func TestProductUpdatesEmailRefusedWithAnEmailLogin(t *testing.T) {
 		}
 		if address, ok := model.GetNetworkMailAddress(ctx, networkId); !ok || !strings.HasSuffix(address, "@bringyour.com") {
 			t.Fatalf("the login is the address: %q %t", address, ok)
+		}
+	})
+}
+
+// The confirmation email respects suppression: no confirmation goes for a
+// network whose marketing is suppressed, for an address a suppressed network
+// mails (its login, or an address it gave for product updates), or for a
+// consent from a country that gets no marketing. Each consent stays on file,
+// unconfirmed, and never becomes mailable. A consent no suppression touches
+// gets its email beside them, so the test fails if the check were skipped.
+func TestProductUpdatesEmailConfirmationRespectsSuppression(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		sender := &productUpdatesEmailCapturingSender{}
+		previousSender := GetAWSMessageSender()
+		SetMessageSender(sender)
+		defer SetMessageSender(previousSender)
+		now := server.NowUtc()
+
+		unique := func(label string, networkId server.Id) string {
+			return label + "-" + strings.ReplaceAll(networkId.String(), "-", "") + "@example.com"
+		}
+		consent := func(clientSession *session.ClientSession, address string) *model.ProductUpdatesEmail {
+			t.Helper()
+			result, err := AccountPreferencesSetBySettings(testingProductUpdatesConsentArgs(address, "settings"), clientSession)
+			if err != nil || result.Error != nil {
+				t.Fatalf("consent %+v %v", result, err)
+			}
+			row := model.GetLatestProductUpdatesEmail(ctx, clientSession.ByJwt.NetworkId)
+			if row == nil || !row.Live() {
+				t.Fatalf("no live consent for %s", address)
+			}
+			return row
+		}
+		// the confirmation task, as the worker runs it
+		worker := session.NewLocalClientSession(ctx, "", nil)
+		defer worker.Cancel()
+		send := func(row *model.ProductUpdatesEmail) string {
+			t.Helper()
+			result, err := SendProductUpdatesEmailConfirmation(
+				&SendProductUpdatesEmailConfirmationArgs{ConsentId: row.ConsentId},
+				worker,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Outcome
+		}
+		requireSuppressed := func(label string, row *model.ProductUpdatesEmail) {
+			t.Helper()
+			sends := sender.count()
+			if outcome := send(row); outcome != "suppressed" {
+				t.Fatalf("%s: the confirmation's outcome is %q", label, outcome)
+			}
+			if sender.count() != sends {
+				t.Fatalf("%s: a confirmation email went out", label)
+			}
+			after := model.GetProductUpdatesEmail(ctx, row.ConsentId)
+			if !after.Live() || after.ConfirmSentTime != nil || after.ConfirmSendCount != 0 || after.ConfirmTime != nil {
+				t.Fatalf("%s: the consent %+v", label, after)
+			}
+			if address, ok := model.GetNetworkMailAddress(ctx, row.NetworkId); ok {
+				t.Fatalf("%s: mailable at %s", label, address)
+			}
+		}
+
+		// a network suppressed after its consent (an operator's suppression):
+		// neither the first email nor "Send the link again" goes
+		suppressedId, suppressedSession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-suppressed")
+		suppressedRow := consent(suppressedSession, unique("suppressed", suppressedId))
+		SuppressNetworkMarketing(ctx, suppressedId, reengagement.SuppressSanctions, now)
+		requireSuppressed("a suppressed network", suppressedRow)
+		requireSuppressed("a suppressed network's resend", consent(suppressedSession, suppressedRow.Email))
+
+		// the login of a network that complained, given by another network
+		loginId, loginUserId := server.NewId(), server.NewId()
+		login := model.Testing_CreateNetwork(ctx, loginId, "synthetic-product-updates-complained", loginUserId)
+		SuppressNetworkMarketing(ctx, loginId, reengagement.ExitComplained, now)
+		_, loginAddressSession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-login-address")
+		requireSuppressed("a complained login", consent(loginAddressSession, strings.ToUpper(login)))
+
+		// an address a network gave for product updates before it bounced,
+		// given again by another network
+		bouncedId, bouncedSession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-bounced")
+		bounced := unique("bounced", bouncedId)
+		consent(bouncedSession, bounced)
+		SuppressNetworkMarketing(ctx, bouncedId, reengagement.ExitBounced, now)
+		_, bouncedAddressSession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-bounced-address")
+		requireSuppressed("a bounced network's address", consent(bouncedAddressSession, bounced))
+
+		// a consent from a country that gets no marketing (the request's
+		// address placed it in Iran)
+		countryId, countrySession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-country")
+		countryRow := consent(countrySession, unique("country", countryId))
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_product_updates_email SET consent_ip_country = 'IR' WHERE consent_id = $1`, countryRow.ConsentId))
+		})
+		requireSuppressed("a no-marketing country", countryRow)
+
+		// the control: a consent no suppression touches gets its email
+		freeId, freeSession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-free")
+		free := consent(freeSession, unique("free", freeId))
+		if outcome := send(free); outcome != "sent" {
+			t.Fatalf("the control's outcome is %q", outcome)
+		}
+		if sender.count() != 1 || sender.last(t).to != free.Email {
+			t.Fatalf("%d emails, the last to %s", sender.count(), sender.last(t).to)
+		}
+	})
+}
+
+// The double opt-in reaches every campaign path: an address waits off Brevo's
+// product-updates list, outside every scan and with no address for the
+// engine until its link confirms it; only then does the sync list it, and a
+// suppression takes it off again. The sync of a waiting address makes no
+// Brevo call at all, so the test fails if the opt-in or the suppression were
+// skipped.
+func TestProductUpdatesEmailListedOnlyOnceConfirmed(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		sender := &productUpdatesEmailCapturingSender{}
+		previousSender := GetAWSMessageSender()
+		SetMessageSender(sender)
+		defer SetMessageSender(previousSender)
+		settings := DefaultProductUpdatesEmailSettings()
+
+		networkId, clientSession := testingOpenNetworkWithoutEmailLogin(tb, ctx, "synthetic-product-updates-list")
+		address := "list-" + strings.ReplaceAll(networkId.String(), "-", "") + "@example.com"
+		previousNetworks, previousUpdates := newNetworksListId, productUpdatesListId
+		newNetworksListId, productUpdatesListId = func() int { return 101 }, func() int { return 102 }
+		defer func() { newNetworksListId, productUpdatesListId = previousNetworks, previousUpdates }()
+		brevo := newBrevoListFixture(t, address)
+		owner := session.NewLocalClientSession(ctx, "", nil)
+		defer owner.Cancel()
+		sync := func(label string) {
+			tb.Helper()
+			if _, err := SyncProductUpdatesForUser(&SyncProductUpdatesForUserArgs{UserId: clientSession.ByJwt.UserId}, owner); err != nil {
+				tb.Fatal(label, err)
+			}
+		}
+
+		// the consent: product updates on, the address waiting
+		if result, err := AccountPreferencesSetBySettings(testingProductUpdatesConsentArgs(address, "settings"), clientSession); err != nil || result.Error != nil {
+			tb.Fatalf("consent %+v %v", result, err)
+		}
+		row := model.GetLatestProductUpdatesEmail(ctx, networkId)
+		sync("waiting")
+		if brevo.requests.Load() != 0 || brevo.on(102) {
+			tb.Fatalf("a waiting address reached Brevo: %d requests, listed %t", brevo.requests.Load(), brevo.on(102))
+		}
+		for _, stream := range []string{reengagement.StreamLapsed, reengagement.StreamWinback, reengagement.StreamTrial} {
+			if address, ok := reengagementMailAddress(ctx, networkId, stream); ok {
+				tb.Fatalf("stream %s mails a waiting address: %s", stream, address)
+			}
+		}
+
+		// the link confirms: listed, and the campaigns' address, except
+		// stream T's, which mails email logins only
+		if result, err := sendProductUpdatesEmailConfirmation(ctx, row.ConsentId, settings, sender, server.NowUtc()); err != nil || result.Outcome != "sent" {
+			tb.Fatalf("send %+v %v", result, err)
+		}
+		if confirm, _ := ProductUpdatesEmailConfirm(&ProductUpdatesEmailConfirmArgs{Token: testingProductUpdatesEmailToken(tb, sender.last(tb))}, clientSession); confirm.Status != model.ProductUpdatesEmailConfirmConfirmed {
+			tb.Fatalf("confirm %+v", confirm)
+		}
+		sync("confirmed")
+		if !brevo.on(102) || brevo.on(101) {
+			tb.Fatalf("the confirmed address's lists: network_users %t, new_networks %t", brevo.on(102), brevo.on(101))
+		}
+		for _, stream := range []string{reengagement.StreamLapsed, reengagement.StreamWinback} {
+			if mailed, ok := reengagementMailAddress(ctx, networkId, stream); !ok || mailed != address {
+				tb.Fatalf("stream %s does not mail the confirmed address: %q %t", stream, mailed, ok)
+			}
+		}
+		if mailed, ok := reengagementMailAddress(ctx, networkId, reengagement.StreamTrial); ok {
+			tb.Fatalf("stream T mails a product-updates address: %s", mailed)
+		}
+
+		// a suppression takes it off the list
+		SuppressNetworkMarketing(ctx, networkId, reengagement.ExitComplained, server.NowUtc())
+		sync("suppressed")
+		if brevo.on(102) {
+			tb.Fatal("a suppressed network's address stays on the list")
 		}
 	})
 }
