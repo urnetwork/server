@@ -243,8 +243,8 @@ func TestDowngradeGraceSignalBlind(t *testing.T) {
 	}
 }
 
-// Every limit reaches the statement from the settings (QD-702), a limit that is none fails the run before any read,
-// and a furthest network past any duration still reads.
+// Every limit reaches the statement from the settings (QD-702), a limit that is none fails each run under on before
+// Postgres is read, and a furthest network past any duration still reads.
 func TestDowngradeGraceSignalStatementHoldsItsSettings(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 500000000, time.FixedZone("east", 2*60*60))
 	settings := DefaultDowngradeGraceMonitorSettings()

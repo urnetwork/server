@@ -52428,7 +52428,8 @@ the cadence) is a field of `DowngradeGraceMonitorSettings`; the leads, the day
 a kind may stay unset and a lapse's grace are the pass's own
 (`model.DefaultDowngradeGraceSettings`,
 `model.DefaultNetworkDowngradeGraceSettings`). A limit below zero or a lead
-that is no positive count of days fails the run before any read.
+that is no positive count of days fails each run under `on` before Postgres is
+read.
 
 Classes:
 
