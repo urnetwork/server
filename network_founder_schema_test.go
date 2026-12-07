@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
-// Both are plain SQL migrations at the end of the list, the table before the
-// cutoff that fills it, each registered once, after H3's WireGuard peer table
-// (1023): the table is 1024 and the cutoff 1025, the list's head.
+// Both are plain SQL migrations, the table before the cutoff that fills it,
+// each registered once, after H3's WireGuard peer table (1023): the table is
+// 1024 and the cutoff 1025. They were the list's head when they landed; the
+// migrations appended since follow them, and a published version never moves.
 func TestNetworkFounderMigrationsAreAppendedInOrder(t *testing.T) {
 	schemaVersion := NetworkFounderSchemaMigrationVersion()
 	cutoffVersion := NetworkFounderCutoffMigrationVersion()
@@ -24,8 +25,8 @@ func TestNetworkFounderMigrationsAreAppendedInOrder(t *testing.T) {
 	if ProxyClientWgPeerMigrationVersion() >= schemaVersion {
 		t.Fatalf("Pro (Founder) table %d is not after the hosted proxies' WireGuard peer table %d", schemaVersion, ProxyClientWgPeerMigrationVersion())
 	}
-	if cutoffVersion != len(migrations) {
-		t.Fatalf("Pro (Founder) cutoff %d is not the list's head %d", cutoffVersion, len(migrations))
+	if schemaVersion != 1024 || cutoffVersion != 1025 {
+		t.Fatalf("Pro (Founder) migrations at %d and %d, published as 1024 and 1025", schemaVersion, cutoffVersion)
 	}
 }
 

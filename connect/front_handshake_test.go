@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -272,7 +273,8 @@ func (self *testFrontEnv) completeTlsHandshake(address netip.Addr, tlsConfig *tl
 // configs negotiated: h2 for an api name, http/1.1 alone for a connect name,
 // none for a client that offers no protocol. A ticket from the first
 // handshake resumes on the next, on TLS 1.3 and on TLS 1.2, since every
-// socket shares the front's one base config (D6c).
+// socket shares the front's one base config (D6c). TLS 1.2 is the api's
+// name's, which the default settings keep it on for now.
 func TestFrontHttpsCountsCompletedHandshakesByVersionResumptionAndAlpn(t *testing.T) {
 	var handshakes chan testFrontTlsHandshake
 	connectHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -452,6 +454,10 @@ func TestFrontHttpsCountsNoFailedHandshakeAsCompleted(t *testing.T) {
 	refusingTlsConfig := env.clientTlsConfig(testFrontApiName, []string{"h2", "http/1.1"})
 	refusingTlsConfig.MinVersion = tls.VersionTLS13
 	refusingTlsConfig.RootCAs = x509.NewCertPool()
+	// the front takes TLS 1.3 only on connect's names; the api's names keep
+	// TLS 1.2 for now
+	tls12TlsConfig := env.clientTlsConfig(testFrontConnectName, []string{"http/1.1"})
+	tls12TlsConfig.MaxVersion = tls.VersionTLS12
 	cases := []struct {
 		what      string
 		tlsConfig *tls.Config
@@ -466,6 +472,11 @@ func TestFrontHttpsCountsNoFailedHandshakeAsCompleted(t *testing.T) {
 			what:      "a client of an application protocol the front doesn't speak",
 			tlsConfig: env.clientTlsConfig(testFrontApiName, []string{"acme-tls/1"}),
 			reason:    frontTlsHandshakeReasonAlpn,
+		},
+		{
+			what:      "a client of TLS 1.2 at most",
+			tlsConfig: tls12TlsConfig,
+			reason:    frontTlsHandshakeReasonVersion,
 		},
 	}
 	for _, c := range cases {
@@ -872,6 +883,59 @@ func TestFrontQuicCountsClientHellosByNameClass(t *testing.T) {
 		}
 		if after := testFrontDefaultCounterValue(t, "urnetwork_front_quic_client_hellos_total", labels); after != before+1 {
 			t.Fatalf("%s counted %v times under %v", what, after-before, labels)
+		}
+	}
+}
+
+// With the default settings, the front's TLS policy for now (owner,
+// 2026-12-07: "1.3 where nothing breaks; keep 1.2 on api for now"): every
+// name of the api, its env name and redirect alias included, takes a client
+// of TLS 1.2 at most; connect's names, its wildcard included, the other
+// forwarded services, an unknown name and a hello without a name refuse it
+// with a protocol_version alert, while every one of them takes TLS 1.3.
+// Before the change the api's names refused TLS 1.2 as well.
+func TestFrontDefaultSettingsKeepTls12OnTheApiAlone(t *testing.T) {
+	env := newTestNginxFrontEnv(t, nil, http.NotFoundHandler())
+	if !env.settings.Front.Tls.ApiTakesTls12 || env.settings.Front.Tls.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("the default settings are TLS %#x with ApiTakesTls12 %t", env.settings.Front.Tls.MinVersion, env.settings.Front.Tls.ApiTakesTls12)
+	}
+	address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
+	dial := func(serverName string, maxVersion uint16) (tls.ConnectionState, error) {
+		tlsConfig := env.clientTlsConfig(serverName, []string{"http/1.1"})
+		tlsConfig.MaxVersion = maxVersion
+		if serverName == "" || serverName == testFrontUnknownName {
+			// the default server's certificate names neither
+			tlsConfig.InsecureSkipVerify = true
+			tlsConfig.VerifyConnection = nil
+		}
+		dialer := &net.Dialer{Timeout: testFrontProgressTimeout}
+		conn, err := tls.DialWithDialer(dialer, "tcp", env.bindAddress(address, frontPortHttps), tlsConfig)
+		if err != nil {
+			return tls.ConnectionState{}, err
+		}
+		defer conn.Close()
+		return conn.ConnectionState(), nil
+	}
+
+	for _, serverName := range []string{testFrontApiName, testFrontApiEnvName, testFrontRedirectName} {
+		for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+			state, err := dial(serverName, version)
+			if err != nil {
+				t.Fatalf("%q: a client of TLS %#x was refused: %v", serverName, version, err)
+			}
+			if state.Version != version {
+				t.Errorf("%q: a client of TLS %#x negotiated %#x", serverName, version, state.Version)
+			}
+		}
+	}
+	for _, serverName := range []string{testFrontConnectName, testFrontConnectWild, testFrontForwardedName, testFrontUnknownName, ""} {
+		if state, err := dial(serverName, tls.VersionTLS13); err != nil || state.Version != tls.VersionTLS13 {
+			t.Fatalf("%q: a client of TLS 1.3: %#x, %v", serverName, state.Version, err)
+		}
+		if _, err := dial(serverName, tls.VersionTLS12); err == nil {
+			t.Fatalf("%q: a client of TLS 1.2 completed the handshake", serverName)
+		} else if !strings.Contains(err.Error(), "protocol version") {
+			t.Fatalf("%q: a client of TLS 1.2 was refused with %v, want a protocol_version alert", serverName, err)
 		}
 	}
 }

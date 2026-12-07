@@ -56,6 +56,9 @@ func TestFrontE2eCountsTlsRequestsByServicePathAndVersion(t *testing.T) {
 	countedPath := "/pay/example-notification"
 	settings := e2eFrontSettings(t)
 	settings.Tls.VersionCountPaths = []string{countedPath}
+	// every name takes TLS 1.2, as before TLS 1.3 only, so the TLS 1.2
+	// clients' requests of any path are answered and counted
+	settings.Tls.MinVersion = tls.VersionTLS12
 	e2e := newE2eFront(t, settings, nil)
 	eth1 := e2e.iface(t, "eth1")
 	apiTls12Client := e2e.newH1ClientWithMaxTlsVersion(t, eth1.httpsAddr, "api.service.example", tls.VersionTLS12)
