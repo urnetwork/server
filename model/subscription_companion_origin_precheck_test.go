@@ -68,7 +68,11 @@ func TestCompanionWithOriginSelectsItBeforeTransaction(t *testing.T) {
 			t.Fatalf("a companion with an origin = %+v, %v", companion, err)
 		}
 		reads := statements.take()
-		begin, end, selection, recheck, fence := -1, -1, -1, -1, -1
+		deadlineQuery := strings.Join(strings.Fields(renderContractIdDays(companionContractUnexpiredSql, origin.ContractId)), " ")
+		if !strings.Contains(deadlineQuery, "AND COALESCE(expiration_time, create_time + interval '60 minutes') > clock_timestamp() AT TIME ZONE 'UTC'") {
+			t.Fatalf("want the origin expiration predicate: %q", deadlineQuery)
+		}
+		begin, end, selection, recheck, fence, publish := -1, -1, -1, -1, -1, -1
 		for i, statement := range reads {
 			lower := strings.ToLower(statement)
 			switch {
@@ -88,15 +92,22 @@ func TestCompanionWithOriginSelectsItBeforeTransaction(t *testing.T) {
 			if strings.Contains(statement, "contract_lifecycle_write_boundary") {
 				fence = i
 			}
-			if strings.HasPrefix(statement, "SELECT EXISTS(SELECT 1 FROM transfer_contract WHERE contract_id=$1 AND COALESCE(expiration_time") {
+			target, _, hasColumns := strings.Cut(lower, "(")
+			if publish < 0 && hasColumns && strings.TrimSpace(target) == "insert into transfer_escrow" {
+				publish = i
+			}
+			if statement == deadlineQuery {
+				if 0 <= recheck {
+					t.Fatalf("the transaction rechecked the origin deadline more than once: %q", reads)
+				}
 				recheck = i
 			}
 		}
 		if len(reads) == 0 || !strings.HasPrefix(reads[0], "SELECT EXISTS") || selection < 1 || begin < selection {
 			t.Fatalf("want the existence read, then the origin selection, then BEGIN: %q", reads)
 		}
-		if fence < begin || recheck < fence || end < recheck {
-			t.Fatalf("want the origin deadline recheck after the client fence, inside the transaction: %q", reads)
+		if fence <= begin || recheck <= fence || publish <= recheck || end <= publish {
+			t.Fatalf("want the origin deadline recheck between the client fence and the reservation insert, inside the transaction: %q", reads)
 		}
 	})
 }
