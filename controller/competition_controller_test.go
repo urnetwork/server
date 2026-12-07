@@ -2482,10 +2482,12 @@ func TestSubmissionBuilderProtectsSimulatorTree(t *testing.T) {
 	}
 	script := string(scriptBytes)
 	for _, required := range []string{
-		`protected_simulator_tree="$(git -C "$source_root/server" rev-parse --verify HEAD:connect/sim-latency)"`,
-		`git -C "$source_root/server" diff --quiet -- connect/sim-latency`,
+		`protected_simulator_tree="$(evaluation_git -C "$source_root/server" rev-parse --verify HEAD:connect/sim-latency)"`,
+		`[[ "$protected_simulator_tree" =~ ^[0-9a-f]{40}$ ]] ||`,
+		`evaluation_git -C "$source_root/server" diff --quiet -- connect/sim-latency`,
 		`status --porcelain=v1 --untracked-files=all -- connect/sim-latency`,
-		`candidate_simulator_tree="$(git -C "$source_root/server" rev-parse --verify HEAD:connect/sim-latency)"`,
+		`candidate_simulator_tree="$(evaluation_git -C "$source_root/server" rev-parse --verify HEAD:connect/sim-latency)"`,
+		`[[ "$candidate_simulator_tree" =~ ^[0-9a-f]{40}$ ]] ||`,
 		`[ "$candidate_simulator_tree" = "$protected_simulator_tree" ]`,
 	} {
 		if !strings.Contains(script, required) {
@@ -3227,7 +3229,22 @@ func TestSubmissionBuilderAuthenticatesEveryCandidateBuildInput(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatal("submission builder does not independently inspect final image labels")
 	}
-	verification := parts[1]
+	if !strings.Contains(parts[1], `validate_submission_labels "$actual_labels" || {`) ||
+		!strings.Contains(parts[1], `validate_submission_runtime_identity "$runtime_identity" || {`) {
+		t.Fatal("fresh image readback does not invoke both fail-closed identity validators")
+	}
+	_, labelAndRuntimeValidators, found := strings.Cut(parts[0], "\nvalidate_submission_labels() {\n")
+	if !found {
+		t.Fatal("submission image label validator is missing")
+	}
+	imageLabels, runtimeValidator, found := strings.Cut(labelAndRuntimeValidators, "\nvalidate_submission_runtime_identity() {\n")
+	if !found {
+		t.Fatal("submission runtime identity validator is missing")
+	}
+	runtimeIdentity, _, found := strings.Cut(runtimeValidator, "\nusage() {\n")
+	if !found {
+		t.Fatal("could not isolate the runtime identity validator")
+	}
 
 	for _, requiredCheck := range []string{
 		`."com.urnetwork.competition.base-sha" == $base_sha`,
@@ -3236,12 +3253,18 @@ func TestSubmissionBuilderAuthenticatesEveryCandidateBuildInput(t *testing.T) {
 		`."com.urnetwork.competition.policy-sha256" == $policy_sha256`,
 		`."com.urnetwork.competition.builder-sha256" == $builder_sha256`,
 		`."com.urnetwork.competition.image-key" == $image_key`,
+	} {
+		if !strings.Contains(imageLabels, requiredCheck) {
+			t.Errorf("submission image label validator is missing %q", requiredCheck)
+		}
+	}
+	for _, requiredCheck := range []string{
 		`.policy_sha256 == $policy_sha256`,
 		`.builder_sha256 == $builder_sha256`,
 		`.image_key == $image_key`,
 	} {
-		if !strings.Contains(verification, requiredCheck) {
-			t.Errorf("submission builder is missing final identity check %q", requiredCheck)
+		if !strings.Contains(runtimeIdentity, requiredCheck) {
+			t.Errorf("submission runtime identity validator is missing %q", requiredCheck)
 		}
 	}
 }
