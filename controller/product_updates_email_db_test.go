@@ -69,14 +69,21 @@ func testingProductUpdatesEmailToken(t testing.TB, send productUpdatesEmailCaptu
 }
 
 // testingOpenNetworkWithoutEmailLogin is a network whose admin signs in with
-// no email (as a seed phrase or a wallet does), and its session.
+// no email (as a seed phrase or a wallet does), and its session: no address on
+// the user, and none among its sign-in methods, which the product-updates sync
+// reads (network_user_auth_password, network_user_auth_sso).
 func testingOpenNetworkWithoutEmailLogin(t testing.TB, ctx context.Context, name string) (server.Id, *session.ClientSession) {
 	networkId := server.NewId()
 	userId := server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, name, userId)
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user SET user_auth = NULL WHERE user_id = $1`, userId))
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_user_auth_password WHERE user_id = $1`, userId))
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_user_auth_sso WHERE user_id = $1`, userId))
 	})
+	if _, _, _, emails := model.GetProductUpdateUserEmailsForUser(ctx, userId); len(emails) != 0 {
+		t.Fatalf("the fixture network still has email sign-ins: %v", emails)
+	}
 	if model.NetworkHasEmailLogin(ctx, networkId) {
 		t.Fatal("the fixture network still has an email login")
 	}
