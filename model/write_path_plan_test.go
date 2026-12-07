@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/server"
 )
@@ -91,16 +92,18 @@ func writePathTestRootIndexes(t testing.TB, ctx context.Context, indexes map[str
 }
 
 // The flush's oldest-age gauge reads a shard's journal through the
-// (shard, create_time) index, oldest first, in either applied state. No index
-// keys applied any more. On the daily partitions it reads each partition's
-// copy of that index.
+// (shard, create_time) index, oldest first from its bound, in either applied
+// state, unbounded or bounded. No index keys applied any more. On the daily
+// partitions it reads each partition's copy of that index.
 func TestTransferDebitOldestAgeReadsTheShardTimeIndex(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		for _, applied := range []bool{false, true} {
-			indexes := writePathTestRootIndexes(t, ctx, writePathTestPlanIndexes(t, ctx, transferDebitOldestAgeSql, 3, applied))
-			if len(indexes) != 1 || !indexes["transfer_debit_journal_shard_create_time"] {
-				t.Fatalf("applied=%t: the age gauge reads %v, want transfer_debit_journal_shard_create_time", applied, writePathTestIndexNames(indexes))
+			for _, bound := range []time.Time{{}, server.NowUtc().Add(-time.Minute)} {
+				indexes := writePathTestRootIndexes(t, ctx, writePathTestPlanIndexes(t, ctx, transferDebitOldestAgeSql, 3, applied, bound))
+				if len(indexes) != 1 || !indexes["transfer_debit_journal_shard_create_time"] {
+					t.Fatalf("applied=%t bound=%v: the age gauge reads %v, want transfer_debit_journal_shard_create_time", applied, bound, writePathTestIndexNames(indexes))
+				}
 			}
 		}
 	})
