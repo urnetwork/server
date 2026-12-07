@@ -49,16 +49,16 @@ type rescueCancelSite struct {
 var reviewedRescueCancelSites = map[rescueCancelSite]int{
 	// The run function's first defer calls the same cancel, so the handler
 	// only repeats it.
-	{path: "connect/resident.go", function: "(*Exchange).handleExchangeConnection", handler: "handleCancel"}:   2,
-	{path: "connect/resident.go", function: "NewExchangeConnection", handler: "cancel"}:                        1,
-	{path: "connect/resident.go", function: "(*ExchangeConnection).Run", handler: "self.cancel"}:               1,
-	{path: "connect/resident.go", function: "newResidentDuringAdmission", handler: "cancel"}:                   1,
-	{path: "connect/transport.go", function: "newConnectHandlerWithPacketConns", handler: "cancel"}:            1,
-	{path: "connect/transport_announce.go", function: "newConnectionAnnounceWithReconcile", handler: "cancel"}: 1,
-	{path: "proxy/proxy_client_notification.go", function: "newProxyClientNotification", handler: "cancel"}:    1,
-	{path: "proxy/server.go", function: "NewWgServer", handler: "cancel"}:                                      1,
-	{path: "search/search_local.go", function: "NewSearchLocal", handler: "cancel"}:                            1,
-	{path: "session/jwk_validator.go", function: "NewJwkValidator", handler: "cancel"}:                         1,
+	{path: "connect/resident.go", function: "(*Exchange).handleExchangeConnection", handler: "handleCancel"}:              2,
+	{path: "connect/resident.go", function: "newExchangeConnectionFrom", handler: "cancel"}:                               1,
+	{path: "connect/resident.go", function: "(*ExchangeConnection).Run", handler: "self.cancel"}:                          1,
+	{path: "connect/resident.go", function: "newResidentDuringAdmission", handler: "cancel"}:                              1,
+	{path: "connect/transport.go", function: "newConnectHandlerWithPacketConns", handler: "cancel"}:                       1,
+	{path: "connect/transport_announce.go", function: "newConnectionAnnounceWithReconcile", handler: "cancel"}:            1,
+	{path: "proxy/proxy_client_notification.go", function: "newProxyClientNotificationWithAliasHosts", handler: "cancel"}: 1,
+	{path: "proxy/server.go", function: "NewWgServer", handler: "cancel"}:                                                 1,
+	{path: "search/search_local.go", function: "NewSearchLocal", handler: "cancel"}:                                       1,
+	{path: "session/jwk_validator.go", function: "NewJwkValidator", handler: "cancel"}:                                    1,
 	// The worker's owner should end with it: a raise leaves the resident
 	// without the consumer, and the client reconnects to a fresh resident.
 	{path: "connect/resident.go", function: "(*Resident).startClientCallbackWorkers", handler: "self.cancel"}: 1,
