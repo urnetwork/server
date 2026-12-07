@@ -1221,11 +1221,17 @@ func (self *ConfigLogSequencer) AdmittedIdentityKey(ctx context.Context, network
 	if network.log == nil {
 		return nil, nil
 	}
-	row := network.log.State().SidecarRow(sidecarId)
-	if row == nil || row.GetRevokedAt() != 0 || row.GetParkedAt() != 0 || len(row.GetIdentityPublicKey()) == 0 {
+	// the row holds the key's hash (D-TEAM-44); the state finds the key by it, and none found is no key
+	state := network.log.State()
+	row := state.SidecarRow(sidecarId)
+	if row == nil || row.GetRevokedAt() != 0 || row.GetParkedAt() != 0 {
 		return nil, nil
 	}
-	return bytes.Clone(row.GetIdentityPublicKey()), nil
+	identityKey := state.IdentityKey(sidecarId)
+	if len(identityKey) == 0 {
+		return nil, nil
+	}
+	return bytes.Clone(identityKey), nil
 }
 
 // This process's sequencers, in two slots (§19.4's writers that share a
