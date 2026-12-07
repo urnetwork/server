@@ -31,17 +31,29 @@ package model
 //	pass      every hour taskworker walks the networks with a log in id order, each one's published names and
 //	          scope labels from the process's DnsEdgePublishedSource (taskworker's gate cache, whose states QD-770's
 //	          published names read), and syncs each (ReconcileDnsEdgeRecords): a grant that expired, which no entry
-//	          marks, loses its records, and a sync a crash lost between an entry's PUT and its write is made
+//	          marks, loses its records, and a sync a crash lost between an entry's PUT and its write is made. The
+//	          same walk takes Community's zones (the community row)
 //	sync      a zone whose flags and scope sets already hold the grants is not written, and no zone is made for a
 //	          network with no grant: only a first publish, a scope host's included, draws a label (§12.5).
 //	          Otherwise one DnsSyncEdgeRecords for the zone's flags and one write for each scope set that differs,
 //	          each one journal row a transition in a transaction of its own, since §7.9 commits by a conditional
 //	          PUT and has no transaction to join
+//	community D-DNS-13 (owner decision 816): a Community network, one with no network_acl_head row whose tier is
+//	          free while Community's rules hold at api (dns_zone_model.go's isDnsCommunityNetworkWithQuery), has no
+//	          projection, so no grant reaches dns: its * and @ carry A and AAAA while it holds network_verified, with
+//	          no grant or registration behind them, and no Team scope. Every write of its zone sets both from the
+//	          verification (ensureNetworkZoneInTx), the verification refresh reconciles them where it reconciles
+//	          _mta-sts (ReconcileNetworkZoneMailPolicy), and the pass walks its zones in root beside the networks with
+//	          a log, rewriting one whose flags no longer follow, so a verification that ended with no writer loses its
+//	          records within the hour. The pass makes no zone for it: its label's first need does (§12.5). A
+//	          downgrade's grace, its head row standing, stays grant-driven from the frozen projection the source
+//	          reads; a paid network with no log, one whose upgrade's adoption has not come, is left as it stands
 //
 // Two syncs of one network may race, each from the state it read, so the later commit may carry the older state;
 // the next entry's sync or the hourly pass brings it back, the lag §12.7 accepts. A scope's mail is read under the
 // zone's lock where its set is written, so a mail toggle is never written back over. Whether a listener is up never
-// shows: §9.4's FirstListen and LastUnlisten have no DNS consumer.
+// shows: §9.4's FirstListen and LastUnlisten have no DNS consumer, and a Community zone's records follow its
+// verification alone, never its live registrations.
 
 import (
 	"context"
@@ -418,7 +430,8 @@ func SetDnsEdgePublishedSource(source DnsEdgePublishedSource) (remove func()) {
 
 // Tunables of the hourly pass.
 type DnsEdgeRecordsReconcileSettings struct {
-	// Networks read from network_acl_head, and their zones' flags, at a time. Non-positive reads one at a time.
+	// Networks read from network_acl_head, and from the root's zones with no log where Community's rules hold, and
+	// their zones' flags, at a time. Non-positive reads one at a time.
 	NetworkBatchCount int
 	// The most networks one run reads; past it the run answers where it stopped and the next run resumes there.
 	// Non-positive reads one a run, so a run always moves the walk on.
@@ -434,7 +447,7 @@ func DefaultDnsEdgeRecordsReconcileSettings() *DnsEdgeRecordsReconcileSettings {
 
 // What one run of the pass did. Counts only: no network, scope or name.
 type DnsEdgeRecordsReconcileResult struct {
-	// networks whose grants were read
+	// networks whose grants were read, and Community zones whose verification was
 	NetworkCount int `json:"network_count"`
 	// journal writes, each one zone's flags or one scope's set
 	WriteCount int `json:"write_count"`
@@ -470,11 +483,102 @@ func getDnsZoneEdgeStates(ctx context.Context, root string, networkIds []server.
 	return states
 }
 
+// One network the pass reads: one with a log, whose grants the source gives, or one with a zone in root and no log,
+// whose * and @ only D-DNS-13's rule writes (the file header's community row).
+type dnsEdgeRecordsNetwork struct {
+	networkId server.Id
+	head      bool
+}
+
+// The pass's networks after afterNetworkId in id order, at most limit: those with a log (network_acl_head), and where
+// community, every network with a zone in root and no log. Each side reads at most limit rows in its own key's order,
+// so a page reads at most twice limit however many networks there are.
+func dnsEdgeRecordsNetworks(ctx context.Context, root string, afterNetworkId server.Id, limit int, community bool) []*dnsEdgeRecordsNetwork {
+	networks := []*dnsEdgeRecordsNetwork{}
+	if !community {
+		for _, networkId := range tlsPublishedNamesNetworks(ctx, afterNetworkId, false, limit) {
+			networks = append(networks, &dnsEdgeRecordsNetwork{networkId: networkId, head: true})
+		}
+		return networks
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT network_id, head
+				FROM (
+					(
+						SELECT network_id, true AS head
+						FROM network_acl_head
+						WHERE $1 < network_id
+						ORDER BY network_id
+						LIMIT $3
+					)
+					UNION ALL
+					(
+						SELECT network_dns_zone.network_id, false AS head
+						FROM network_dns_zone
+						WHERE
+							network_dns_zone.root = $2 AND
+							$1 < network_dns_zone.network_id AND
+							NOT EXISTS (
+								SELECT 1
+								FROM network_acl_head
+								WHERE network_acl_head.network_id = network_dns_zone.network_id
+							)
+						ORDER BY network_dns_zone.network_id
+						LIMIT $3
+					)
+				) networks
+				ORDER BY network_id
+				LIMIT $3
+			`,
+			afterNetworkId,
+			root,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				network := &dnsEdgeRecordsNetwork{}
+				server.Raise(result.Scan(&network.networkId, &network.head))
+				networks = append(networks, network)
+			}
+		})
+	})
+	return networks
+}
+
+// D-DNS-13's rule in one zone of a network with no log (the file header's community row), from zone, its state as the
+// pass read it: where the zone's * and @ do not follow the network's verification at now and the network is
+// Community, the zone's set is written again (EnsureNetworkZone), which reads both again under the zone's lock. A zone
+// that follows already writes nothing, nor does one of a network that is not Community, a paid one before its
+// upgrade's adoption. Answers the write, nil when nothing was written, and EnsureNetworkZone's refusals.
+func syncDnsCommunityEdgeZone(ctx context.Context, networkId server.Id, root string, zone *DnsZoneState, now time.Time) (*DnsWriteResult, error) {
+	if zone == nil {
+		return nil, nil
+	}
+	stale := false
+	server.Db(ctx, func(conn server.PgConn) {
+		verified := isNetworkVerifiedWithQuery(ctx, conn, networkId, now)
+		// the tier only where the flags do not follow the verification
+		stale = (zone.EdgeWildcard != verified || zone.EdgeApex != verified) && isDnsCommunityNetworkWithQuery(ctx, conn, networkId)
+	})
+	if !stale {
+		return nil, nil
+	}
+	return EnsureNetworkZone(ctx, networkId, root)
+}
+
 // One run of the hourly pass at now (the file header's pass row), from the network after afterNetworkId, nil for
 // the first, in DnsUserRoot. A process with no published-state source answers ErrDnsEdgePublishedUnavailable and
 // writes nothing, as does a source that fails for a network: a pass that cannot read the grants must not take them
 // for none, so the run stops there and is tried again. A zone's own write that fails is logged and counted, and the
 // run goes on. A binary that links no zones, or a process that serves no root, reads nothing.
+//
+// Where Community's rules hold at api (NetworkLogLocalSettings.CommunityLocal) the walk takes, in the same id order,
+// each zone in root of a network with no log, and writes its * and @ from the network's verification where they no
+// longer follow it (syncDnsCommunityEdgeZone; the file header's community row): such a zone needs no source, but it
+// is walked only by a run that has one, as one walk with one cursor.
 func ReconcileDnsEdgeRecords(
 	ctx context.Context,
 	now time.Time,
@@ -492,6 +596,7 @@ func ReconcileDnsEdgeRecords(
 	}
 	source := *sourcePointer
 	root = dnsLabelRoot(root)
+	community := GetNetworkLogLocalSettings().CommunityLocal
 	after := server.Id{}
 	if afterNetworkId != nil {
 		after = *afterNetworkId
@@ -505,24 +610,40 @@ func ReconcileDnsEdgeRecords(
 			result.AfterNetworkId = &stopped
 			return result, nil
 		}
-		networkIds := tlsPublishedNamesNetworks(ctx, after, false, limit)
-		if len(networkIds) == 0 {
+		networks := dnsEdgeRecordsNetworks(ctx, root, after, limit, community)
+		if len(networks) == 0 {
 			return result, nil
 		}
+		networkIds := make([]server.Id, 0, len(networks))
+		for _, network := range networks {
+			networkIds = append(networkIds, network.networkId)
+		}
 		zones := getDnsZoneEdgeStates(ctx, root, networkIds)
-		for _, networkId := range networkIds {
-			published, err := source(ctx, networkId, now)
-			if err != nil {
-				return nil, err
+		for _, network := range networks {
+			networkId := network.networkId
+			var grants *DnsEdgeZoneGrants
+			if network.head {
+				published, err := source(ctx, networkId, now)
+				if err != nil {
+					return nil, err
+				}
+				grants = DnsEdgeZoneGrantsOf(published, now, func() bool {
+					return GetMailNetwork(ctx, networkId) != nil
+				})
 			}
-			grants := DnsEdgeZoneGrantsOf(published, now, func() bool {
-				return GetMailNetwork(ctx, networkId) != nil
-			})
 			result.NetworkCount += 1
 			after = networkId
 			var synced *DnsEdgeSyncResult
 			var syncErr error
 			if r := server.HandleError(func() {
+				if grants == nil {
+					var written *DnsWriteResult
+					written, syncErr = syncDnsCommunityEdgeZone(ctx, networkId, root, zones[networkId], now)
+					if written != nil {
+						synced = &DnsEdgeSyncResult{WriteCount: 1}
+					}
+					return
+				}
 				synced, syncErr = syncDnsEdgeZones(ctx, networkId, root, zones[networkId], grants)
 			}); r != nil {
 				syncErr = fmt.Errorf("the zone's write failed: %v", r)
