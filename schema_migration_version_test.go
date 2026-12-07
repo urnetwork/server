@@ -46,6 +46,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "Pro (Founder) table", sql: networkFounderSchemaSql, version: NetworkFounderSchemaMigrationVersion},
 		{name: "Pro (Founder) cutoff", sql: NetworkFounderCutoffSql, version: NetworkFounderCutoffMigrationVersion},
 		{name: "escrow revision trigger bounded by its contracts", sql: netEscrowContractsBoundedRevisionSql, version: NetEscrowContractsBoundedRevisionMigrationVersion},
+		{name: "product updates email", sql: productUpdatesEmailSchemaSql, version: ProductUpdatesEmailSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

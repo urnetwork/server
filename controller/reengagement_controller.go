@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -495,12 +494,12 @@ func reengagementArmFacts(f *reengagement.Facts, row *model.NetworkReengagement)
 // loadReengagementFacts reads everything a decision looks at, as of now.
 func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, now time.Time) reengagement.Facts {
 	cfg := model.Reengagement()
-	_, userAuth, ok := model.GetNetworkAdminUserAuth(ctx, row.NetworkId)
+	_, hasAddress := reengagementMailAddress(ctx, row.NetworkId, row.Stream)
 	mail := model.GetNetworkMailState(ctx, row.NetworkId)
 	onb := model.GetNetworkOnboarding(ctx, row.NetworkId)
 	f := reengagement.Facts{
 		Stream:         row.Stream,
-		HasEmail:       ok && strings.Contains(userAuth, "@"),
+		HasEmail:       hasAddress,
 		NetworkExists:  model.NetworkExists(ctx, row.NetworkId),
 		ProductUpdates: mail.ProductUpdates,
 		Suppressed:     mail.SuppressedAt != nil,
@@ -676,6 +675,18 @@ func brevoSendReengagementTemplate(ctx context.Context, to string, plan *Reengag
 	})
 }
 
+// reengagementMailAddress is the address a stream's email goes to: the
+// admin's email login, else a confirmed product-updates address
+// (model.GetNetworkMailAddress). Stream T's trial mail goes to email logins
+// only (model.ListTrialStartsForReengagement), as onboarding and gift mail
+// do: a product-updates address is consent to product news and tips.
+func reengagementMailAddress(ctx context.Context, networkId server.Id, stream string) (string, bool) {
+	if stream == reengagement.StreamTrial {
+		return model.GetNetworkEmailLogin(ctx, networkId)
+	}
+	return model.GetNetworkMailAddress(ctx, networkId)
+}
+
 // sendReengagementEmail renders and sends one step. Returns "sent" or
 // "dry_run" and the decision the email went out with (W1 drops to its default
 // variant when no offer could be issued); an error means retry. W1 issues its
@@ -683,8 +694,8 @@ func brevoSendReengagementTemplate(ctx context.Context, to string, plan *Reengag
 // send, so the offer's deadline starts with the email; a dry run issues
 // nothing.
 func sendReengagementEmail(ctx context.Context, row *model.NetworkReengagement, reader mailReader, step string, decision reengagement.Decision, facts reengagement.Facts, now time.Time) (string, reengagement.Decision, error) {
-	_, userAuth, ok := model.GetNetworkAdminUserAuth(ctx, row.NetworkId)
-	if !ok || !strings.Contains(userAuth, "@") {
+	userAuth, ok := reengagementMailAddress(ctx, row.NetworkId, row.Stream)
+	if !ok {
 		return "", decision, fmt.Errorf("network %s has no admin email", row.NetworkId)
 	}
 	if !ReengagementEnabled() {

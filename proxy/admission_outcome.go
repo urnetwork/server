@@ -18,7 +18,8 @@ package proxy
 //   - unauthorized: the request was refused for its credential, its caller or
 //     its plan, at a SOCKS sign-in or a dial
 //   - refused: any other refusal answered at once, such as a device whose
-//     window is known to hold no exit or a destination name that does not exist
+//     window is known to hold no exit, a proxy whose last devices relayed
+//     nothing (unused_reopen) or a destination name that does not exist
 //   - client_gone: the client left, or the proxy shut down, while the request
 //     was dialing
 //   - timeout: the request's dial budget ran out
@@ -53,6 +54,10 @@ const (
 	proxyDialReasonPlanCheck = "plan_check"
 	// the device did not open
 	proxyDialReasonDeviceOpen = "device_open"
+	// the device was not opened: the proxy's last devices closed having
+	// relayed nothing, and this open was not a retry or a probe
+	// (proxy_device_unused_reopen.go)
+	proxyDialReasonUnusedReopen = "unused_reopen"
 	// the device's window is known to hold no exit (proxy_device_unroutable.go)
 	proxyDialReasonDeviceUnroutable = "device_unroutable"
 	// the device's window held no exit while the request waited for one
@@ -124,6 +129,10 @@ func proxyCallerCheckReason(err error) string {
 func proxyDeviceOpenReason(err error) string {
 	if errors.Is(err, errProxyDeviceNotFound) {
 		return proxyDialReasonUnknownProxy
+	}
+	var unusedReopen *proxyDeviceUnusedReopenRefusal
+	if errors.As(err, &unusedReopen) {
+		return proxyDialReasonUnusedReopen
 	}
 	return proxyDialReasonDeviceOpen
 }

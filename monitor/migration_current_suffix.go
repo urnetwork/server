@@ -1154,6 +1154,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// bounded by the ids of its contracts, under custom plans, versioned by
 	// its position
 	[]snMainnetMigrationContract{netEscrowContractsBoundedRevisionMigrationContract},
+	// the product-updates email of a network with no email login, with its
+	// consent evidence and double opt-in, versioned by its position
+	[]snMainnetMigrationContract{productUpdatesEmailMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

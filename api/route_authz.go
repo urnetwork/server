@@ -195,6 +195,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
+	"POST /preferences/confirm-email":               routeAccessPublic,   // the product-updates email's confirmation link; the token is the proof
 	"GET /preferences":                              routeAccessClient,
 	"POST /feedback/send-feedback":                  routeAccessClient,
 	"POST /pay/stripe":                              routeAccessPublic,

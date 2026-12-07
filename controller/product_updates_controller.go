@@ -174,11 +174,14 @@ func BrevoWebhook(
 
 	if webhookArgs.Event == "unsubscribe" || webhookArgs.Event == "unsubscribed" {
 		glog.Infof("[product_updates]unsubscribe %s\n", maskEmail(webhookArgs.Email))
+		now := server.NowUtc()
 		model.AccountProductUpdatesUnsubscribeForEmail(
 			clientSession.Ctx,
 			webhookArgs.Email,
-			server.NowUtc(),
+			now,
 		)
+		// an address on file for a network with no email login ends too
+		model.UnsubscribeProductUpdatesEmailForEmail(clientSession.Ctx, webhookArgs.Email, now)
 	}
 
 	// the campaigns' delivery events (attributed by message id)
@@ -650,6 +653,13 @@ func SyncProductUpdatesForUser(
 		userId,
 	)
 	noMarketingCountry := model.Onboarding().MailPolicy().NoMarketing(country)
+	// the network's confirmed product-updates address, for a network with no
+	// email login (product_updates_email_controller.go), follows the same rule
+	if networkId, ok := model.GetAdminNetworkId(clientSession.Ctx, userId); ok {
+		if err := syncProductUpdatesEmail(clientSession, networkId, productUpdates && !marketingSuppressed && !noMarketingCountry); err != nil {
+			return nil, err
+		}
+	}
 	if productUpdates && !marketingSuppressed && !noMarketingCountry {
 		for i, userEmail := range userEmails {
 			glog.Infof("[product_updates][%d/%d]add to product updates %s\n", i+1, len(userEmails), maskEmail(userEmail))

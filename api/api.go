@@ -278,6 +278,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 
 		router.NewRoute("POST", "/preferences/set-preferences", handlers.AccountPreferencesSet),
 		router.NewRoute("GET", "/preferences", handlers.AccountPreferencesGet),
+		router.NewRoute("POST", "/preferences/confirm-email", handlers.ProductUpdatesEmailConfirm),
 		router.NewRoute("POST", "/feedback/send-feedback", handlers.FeedbackSend),
 		router.NewRoute("POST", "/pay/stripe", handlers.StripeWebhook),
 		router.NewRoute("POST", "/pay/coinbase", handlers.CoinbaseWebhook),

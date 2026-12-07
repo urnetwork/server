@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	// "fmt"
 	"io"
 	"net"
@@ -242,6 +243,13 @@ func (self *apiServer) HandleWarmup(w http.ResponseWriter, r *http.Request) {
 		proxyId,
 	)
 	if err != nil {
+		// the proxy's last devices relayed nothing (proxy_device_unused_reopen.go)
+		var unusedReopen *proxyDeviceUnusedReopenRefusal
+		if errors.As(err, &unusedReopen) {
+			w.Header().Set("Retry-After", strconv.Itoa(unusedReopen.retryAfterSeconds()))
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

@@ -1,0 +1,9 @@
+{{define "headline"}}{{Upper (T "headline")}}{{end}}
+{{define "why"}}{{T "why"}}{{end}}
+{{define "content"}}
+{{T "body"}}
+
+{{T "button"}}: {{.ConfirmUrl}}
+
+{{T "note"}}
+{{end}}
