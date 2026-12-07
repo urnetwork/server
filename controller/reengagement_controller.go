@@ -233,7 +233,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 	reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
 
 	if !result.DryRun {
-		// a connection renews the relationship a sunset or a "switched" ended
+		// a connection renews the relationship a "switched" answer ended
 		liftable := reengagement.LiftableSuppressions()
 		for _, networkId := range model.ListLiftableSuppressedNetworksConnectedOn(ctx, today.Add(-day), today.Add(day), liftable, limit) {
 			if LiftNetworkMarketingSuppression(ctx, networkId, liftable) {

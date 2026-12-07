@@ -7,6 +7,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/reengagement"
 	//
 	// "github.com/urnetwork/server/session"
 )
@@ -43,8 +44,10 @@ func TestProductUpdates(t *testing.T) {
 // The sync reads the suppression with the preference. The initial sync never
 // adds a suppressed network's logins and adds them once a lift clears the
 // suppression. The first suppression's time stays, and so does its reason
-// unless a reason no connection lifts follows a liftable one; a bounce or
-// complaint is not liftable.
+// unless a reason no connection lifts follows a liftable one. The liftable
+// reasons are the program's own (reengagement.LiftableSuppressions: only the
+// reader's "switched" answer since the sunset was dropped, owner 2026-11-15);
+// a bounce or complaint is not liftable.
 func TestProductUpdatesHonorMarketingSuppression(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -53,7 +56,8 @@ func TestProductUpdatesHonorMarketingSuppression(t *testing.T) {
 		networkId, userId := server.NewId(), server.NewId()
 		email := Testing_CreateNetwork(ctx, networkId, "synthetic-suppression-sync", userId)
 		AccountPreferencesSetForNetwork(ctx, networkId, true)
-		liftable := []string{"sunset", "switched"}
+		liftable := reengagement.LiftableSuppressions()
+		switched := reengagement.SuppressSwitched
 		now := server.NowUtc().Truncate(time.Second)
 
 		expect := func(label string, productUpdates bool, suppressed bool, reason string) {
@@ -98,18 +102,15 @@ func TestProductUpdatesHonorMarketingSuppression(t *testing.T) {
 
 		expect("subscribed", true, false, "")
 
-		suppress("sunset", now)
-		expect("sunset", true, true, "sunset")
+		suppress(switched, now)
+		expect("switched", true, true, switched)
 		// a replay keeps the first suppression's time and reason
-		suppress("sunset", now.Add(time.Hour))
-		expect("replayed sunset", true, true, "sunset")
-		expectFirstTime("replayed sunset")
-		// a liftable reason never replaces another
-		suppress("switched", now.Add(time.Hour))
-		expect("switched after a sunset", true, true, "sunset")
+		suppress(switched, now.Add(time.Hour))
+		expect("replayed switched", true, true, switched)
+		expectFirstTime("replayed switched")
 
 		if !lift() {
-			t.Fatal("a sunset was not lifted")
+			t.Fatal("a switched answer was not lifted")
 		}
 		expect("lifted", true, false, "")
 		if lift() {
@@ -126,21 +127,21 @@ func TestProductUpdatesHonorMarketingSuppression(t *testing.T) {
 		}
 
 		// a reason no connection lifts, after a liftable one, replaces it and
-		// keeps the first time. Before 2026-11-13 the sunset's reason stayed,
+		// keeps the first time. Before 2026-11-13 the liftable reason stayed,
 		// and the next connection lifted the complaint, the bounce or the
 		// operator's suppression with it.
 		for _, reason := range []string{"complained", "bounced", "sanctions", "automated_signup"} {
-			suppress("sunset", now)
+			suppress(switched, now)
 			suppress(reason, now.Add(time.Hour))
-			expect(reason+" after a sunset", true, true, reason)
-			expectFirstTime(reason + " after a sunset")
+			expect(reason+" after a switched answer", true, true, reason)
+			expectFirstTime(reason + " after a switched answer")
 			if lift() {
-				t.Fatalf("a %s suppression recorded after a sunset was lifted", reason)
+				t.Fatalf("a %s suppression recorded after a switched answer was lifted", reason)
 			}
 			expect(reason+" after a connection", true, true, reason)
 			// a liftable reason after it changes nothing, nor does another
 			// reason no connection lifts
-			suppress("switched", now.Add(2*time.Hour))
+			suppress(switched, now.Add(2*time.Hour))
 			expect("switched after "+reason, true, true, reason)
 			suppress("unsubscribe", now.Add(2*time.Hour))
 			expect("another reason after "+reason, true, true, reason)
@@ -150,8 +151,8 @@ func TestProductUpdatesHonorMarketingSuppression(t *testing.T) {
 		// an opt-out reads as such with or without a suppression
 		AccountPreferencesSetForNetwork(ctx, networkId, false)
 		expect("opted out", false, false, "")
-		suppress("switched", now)
-		expect("opted out and suppressed", false, true, "switched")
+		suppress(switched, now)
+		expect("opted out and suppressed", false, true, switched)
 		if !lift() {
 			t.Fatal("a switched answer was not lifted")
 		}
@@ -276,23 +277,24 @@ func TestSuppressNetworksMarketingInTx(t *testing.T) {
 				SuppressNetworkMarketingInTx(tx, ctx, networkId, reason, earlier)
 			})
 		}
-		// no preference row, a subscriber, a sunset, a complaint, a missing id
+		// no preference row, a subscriber, a liftable "switched" answer, a
+		// complaint, a missing id
 		freshNetworkId, freshUserId := create("synthetic-batch-fresh")
 		subscribedNetworkId, subscribedUserId := create("synthetic-batch-subscribed")
 		AccountPreferencesSetForNetwork(ctx, subscribedNetworkId, true)
-		sunsetNetworkId, sunsetUserId := create("synthetic-batch-sunset")
-		suppress(sunsetNetworkId, "sunset")
+		switchedNetworkId, switchedUserId := create("synthetic-batch-switched")
+		suppress(switchedNetworkId, reengagement.SuppressSwitched)
 		complainedNetworkId, _ := create("synthetic-batch-complained")
 		suppress(complainedNetworkId, "complained")
 		missingNetworkId := server.NewId()
-		networkIds := []server.Id{freshNetworkId, subscribedNetworkId, sunsetNetworkId, complainedNetworkId, missingNetworkId}
+		networkIds := []server.Id{freshNetworkId, subscribedNetworkId, switchedNetworkId, complainedNetworkId, missingNetworkId}
 
 		states := GetNetworksMarketingSuppression(ctx, networkIds)
 		if _, ok := states[missingNetworkId]; ok || len(states) != 4 {
 			t.Fatal("states of", len(states), "networks")
 		}
 		if states[freshNetworkId].SuppressedAt != nil || states[subscribedNetworkId].SuppressedAt != nil ||
-			states[sunsetNetworkId].SuppressedReason != "sunset" || states[complainedNetworkId].SuppressedReason != "complained" {
+			states[switchedNetworkId].SuppressedReason != reengagement.SuppressSwitched || states[complainedNetworkId].SuppressedReason != "complained" {
 			t.Fatal("states before")
 		}
 
@@ -303,7 +305,7 @@ func TestSuppressNetworksMarketingInTx(t *testing.T) {
 			}
 			written = SuppressNetworksMarketingInTx(tx, ctx, networkIds, "sanctions", now)
 		})
-		wantAdmins := map[server.Id]server.Id{freshNetworkId: freshUserId, subscribedNetworkId: subscribedUserId, sunsetNetworkId: sunsetUserId}
+		wantAdmins := map[server.Id]server.Id{freshNetworkId: freshUserId, subscribedNetworkId: subscribedUserId, switchedNetworkId: switchedUserId}
 		if len(written) != len(wantAdmins) {
 			t.Fatal("wrote", len(written), "networks")
 		}
@@ -322,8 +324,8 @@ func TestSuppressNetworksMarketingInTx(t *testing.T) {
 				t.Fatal("a new suppression", state.SuppressedAt, state.SuppressedReason)
 			}
 		}
-		if state := states[sunsetNetworkId]; !state.SuppressedAt.Equal(earlier) || state.SuppressedReason != "sanctions" {
-			t.Fatal("the sunset was not replaced with its first time kept", state.SuppressedAt, state.SuppressedReason)
+		if state := states[switchedNetworkId]; !state.SuppressedAt.Equal(earlier) || state.SuppressedReason != "sanctions" {
+			t.Fatal("the switched answer was not replaced with its first time kept", state.SuppressedAt, state.SuppressedReason)
 		}
 		if state := states[complainedNetworkId]; !state.SuppressedAt.Equal(earlier) || state.SuppressedReason != "complained" {
 			t.Fatal("a complaint was replaced", state.SuppressedAt, state.SuppressedReason)
@@ -339,8 +341,8 @@ func TestSuppressNetworksMarketingInTx(t *testing.T) {
 			if again := SuppressNetworksMarketingInTx(tx, ctx, networkIds, "sanctions", now.Add(time.Hour)); len(again) != 0 {
 				t.Fatal("a repeat wrote", len(again), "networks")
 			}
-			for _, networkId := range []server.Id{freshNetworkId, subscribedNetworkId, sunsetNetworkId} {
-				if LiftNetworkMarketingSuppressionInTx(tx, ctx, networkId, []string{"sunset", "switched"}) {
+			for _, networkId := range []server.Id{freshNetworkId, subscribedNetworkId, switchedNetworkId} {
+				if LiftNetworkMarketingSuppressionInTx(tx, ctx, networkId, reengagement.LiftableSuppressions()) {
 					t.Fatal("a connection lifted an operator's suppression")
 				}
 			}
