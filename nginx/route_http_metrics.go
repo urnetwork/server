@@ -346,17 +346,30 @@ func (self *Front) observe(exchange *routeHttpExchange) {
 		return
 	}
 	seconds := self.now().Sub(exchange.startTime).Seconds()
+	// The line names the served name the host matched, as the route table
+	// writes it (the name, or the wildcard that covers it), and "-" for a host
+	// that matched none: the host itself is the client's, as the SNI is, on a
+	// refused request and under a wildcard. No User-Agent either: it describes
+	// the client's device and software. Service output holds no client details
+	// (owner 2026-12-01: no logs, full stop).
+	loggedHost := "-"
+	if request != nil {
+		if request.hostMatched {
+			loggedHost = request.hostMatch.name
+		}
+	} else if match, ok := self.names.match(host); ok {
+		loggedHost = match.name
+	}
 	self.accessLog.write(fmt.Sprintf(
-		"access %s %q %q %d %d %.3f %s %s %q",
+		"access %s %q %q %d %d %.3f %s %s",
 		exchange.frontInterface.limits.name,
-		self.redact(host),
+		self.redact(loggedHost),
 		self.redact(exchange.r.Method+" "+path+" "+exchange.r.Proto),
 		response.statusCode,
 		response.bodyBytes,
 		seconds,
 		service,
 		block,
-		self.redact(exchange.r.Header.Get("User-Agent")),
 	))
 }
 

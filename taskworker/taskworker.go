@@ -140,6 +140,7 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveRetiredHostedNetworkClients(clientSession, tx)
 		work.ScheduleRemoveRetiredHostedProxyClients(clientSession, tx)
 		work.ScheduleSweepProxyExits(clientSession, tx)
+		work.ScheduleRetryHeldProxyExits(clientSession, tx)
 		work.ScheduleRemoveGoneStClientKeyHistory(clientSession, tx)
 		work.ScheduleRemoveExpiredSessionState(clientSession, tx)
 		// the lingering origins' side table past its prune time
@@ -155,6 +156,8 @@ func initTaskSchedule(ctx context.Context) {
 		// renewal, swept hourly), referral every referral period
 		controller.ScheduleRefreshFreeTransferBalances(clientSession, tx)
 		controller.ScheduleRefreshProCycleTransferBalances(clientSession, tx)
+		// records each Pro (Founder) row's conversion, lapse and loss (hourly)
+		controller.ScheduleSweepNetworkFounders(clientSession, tx)
 		controller.ScheduleRefreshReferralTransferBalances(clientSession, tx)
 		controller.ScheduleRebuildPointsLeaderboard(clientSession, tx)
 		// the SN Top board: one snapshot per tempo (LEADERTOP.md §8)
@@ -484,6 +487,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.SweepProxyExitsPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.RetryHeldProxyExits,
+			work.RetryHeldProxyExitsPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.RemoveGoneStClientKeyHistory,
 			work.RemoveGoneStClientKeyHistoryPost,
 		),
@@ -548,6 +555,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			controller.RefreshProCycleTransferBalances,
 			controller.RefreshProCycleTransferBalancesPost,
+		),
+		task.NewTaskTargetWithPost(
+			controller.SweepNetworkFounders,
+			controller.SweepNetworkFoundersPost,
 		),
 		task.NewTaskTargetWithPost(
 			controller.RefreshReferralTransferBalances,

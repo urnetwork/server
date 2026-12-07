@@ -43,8 +43,13 @@ func TestEgressHealthCompleteProducerRecordsRemainMeasurement(t *testing.T) {
 		Checks:  []egresshealth.CheckResult{{Name: "synthetic-site", FailureStage: "request_timeout", DnsMeasured: true, DnsLookupLatency: time.Millisecond}},
 	}
 	line := "egress-health: provider=synthetic-provider " + result.Summary() + " failure_stages=" + result.FailureStageSummary() + " " + result.TimingSummary() + " failed=" + strings.Join(result.FailedNames(), ",")
+	// a load not measured because the probing process stalled across it
+	stalled := &egresshealth.Result{NotMeasured: 1, TableTotal: 120,
+		Checks: []egresshealth.CheckResult{{Name: "synthetic-site", NotMeasured: true, FailureStage: egresshealth.FailureStageLocalStall}}}
 	lines := []string{
 		line,
+		"egress-health: provider=synthetic-provider " + stalled.Summary() + " failure_stages=" + stalled.FailureStageSummary() +
+			" not-measured=" + strings.Join(stalled.NotMeasuredNames(), ",") + " -- nothing measured; not submitted",
 		"2026/11/02 01:00:00 " + line,
 		"[synthetic-host][taskworker][g1][cid:synthetic-correlation][2026-11-02T01:00:00Z]2026/11/02 01:00:00 " + line,
 		"egress-health: provider=synthetic-provider ok=0/0 failed=synthetic-site -- nothing measured; not submitted",

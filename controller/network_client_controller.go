@@ -155,6 +155,33 @@ func feedAuthNetworkClientVerifyEgress(
 	})
 }
 
+// CreateProxyWgConfig makes a hosted proxy a new WireGuard config
+// (model.CreateProxyWgConfig) and feeds the proxy's new tunnel address to the
+// verify egress, as the create of a proxy does. The address before it ages out.
+func CreateProxyWgConfig(
+	args *model.ProxyWgConfigArgs,
+	clientSession *session.ClientSession,
+) (*model.ProxyWgConfigResult, error) {
+	var verifySettings *model.VerifySettings
+	if StEnabled() {
+		// validated before the model commits, as for a create
+		verifySettings = VerifySettings()
+	}
+	result, err := model.CreateProxyWgConfig(args, clientSession, model.DefaultProxyWgSettings())
+	if err != nil || result == nil || result.WgConfig == nil || verifySettings == nil {
+		return result, err
+	}
+	server.HandleError(func() {
+		model.FeedVerifyEgress(
+			clientSession.Ctx,
+			args.ClientId,
+			result.WgConfig.ClientIpv4,
+			verifySettings,
+		)
+	})
+	return result, nil
+}
+
 // ConnectNetworkClient records a legacy, family-agnostic connection (intent
 // 0). Family-pinned transports use ConnectNetworkClientWithIpFamily.
 func ConnectNetworkClient(

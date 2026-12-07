@@ -1459,6 +1459,36 @@ gate matrix.
     0.36, confirmed by the owner 2026-10-14, exempts them all. HK, the lowest
     country of a hundred or more providers where the probe works, measured
     0.46.
+  - **Outlier networks** (owner decision 2026-12-06). Counted provider by
+    provider, one fleet whose egress fails decides its country's share: on
+    2026-12-06 two failing fleets of about 31,000 and 14,000 providers, at
+    about 1% success, held the US exempt at 0.20, though the US's other
+    measured providers succeeded at 0.96, and the second, present in eight
+    other countries, held seven of them exempt the same way. So each pass
+    counts every country by network too, and
+    decides its share without its outlier networks: those with at least 10
+    measured providers there, a share below the floor, and a share at least
+    0.3 below the rest of the country, while the rest keeps a success on at
+    least 3 networks, the server's distinct-network quorum. Candidates are
+    taken worst first and each is judged against the rest without every
+    network as bad or worse, so fleets that would hide each other in the rest
+    leave together. Leaving out only raises a share, so it can end an
+    exemption and never make one. Where the probe itself fails every network
+    fails together and none is 0.3 below the others, and one or two working
+    networks never decide another's failures, so such a country keeps its
+    exemption; a network of fewer than 10 providers, a household's or an
+    office's, stays in the share. In a country the previous guard exempted,
+    the margin is added to the gap as to the floor. The exemption still covers
+    the whole country, the outliers included. The three bounds are code
+    defaults (`EgressIndexSettings`), with no provider.yml keys. The published
+    guard carries each country's outlier counts as optional fields of
+    versions 2 and 3, which readers from before ignore, since they decide by
+    the published verdict; the export's log line names the outlier networks
+    of each country and its largest, and `bringyourctl provider inspect`
+    shows their counts beside the country's. Estimated read-only on Main's
+    population of 2026-12-06, without the common gates, it ends the exemption
+    of 10 of 29 exempt countries, and the providers without a success the
+    exemptions keep fall from about 73,000 to about 4,000.
 - **Kill switch.** `online_requires_url_success: false` in provider.yml takes
   effect at each pass's next settings read once the process sees the new
   file. A running taskworker or API container keeps the config version it was

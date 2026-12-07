@@ -251,7 +251,12 @@ type providerEgressSitesYaml struct {
 //     pool whose country lists overlap it;
 //   - a country site the prober could not run, or a list under a key that is
 //     not a lower-case country code: a country list is coverage, and its
-//     absence is a coverage gap, never a reason to stop measuring.
+//     absence is a coverage gap, never a reason to stop measuring;
+//   - an entry of any list whose URL names an IP address rather than a host
+//     (providerEgressIpLiteralDetail): the prober could run it, but its
+//     handshakes carry no server name, so a path that resets those fails it
+//     for every provider behind the path. A file whose every destination is
+//     one is refused whole.
 //
 // What the parse accepts is therefore served as parsed, with no candidate
 // promoted or every one.
@@ -372,13 +377,37 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 		}
 		return rows, nil
 	}
-	if sites.Destinations, err = parseGeneral(document.Destinations); err != nil {
+	// a general entry whose URL names an IP address is refused alone; list is
+	// the file's key the rows are under, "" for the candidates
+	keepHostNamed := func(rows []*model.ProviderEgressDestination, list string) []*model.ProviderEgressDestination {
+		named := make([]*model.ProviderEgressDestination, 0, len(rows))
+		for _, row := range rows {
+			if detail := providerEgressIpLiteralDetail(row.Url); detail != "" {
+				sites.Refused = append(sites.Refused, ProviderEgressCatalogRefusal{
+					Reason: ProviderEgressRefusalIpLiteral,
+					Name:   row.Name,
+					Detail: detail,
+					List:   list,
+				})
+				continue
+			}
+			named = append(named, row)
+		}
+		return named
+	}
+	destinations, err := parseGeneral(document.Destinations)
+	if err != nil {
 		return nil, err
+	}
+	sites.Destinations = keepHostNamed(destinations, "destinations")
+	if len(sites.Destinations) == 0 {
+		return nil, errors.New("qualityprobe.yml names no destination by host: every one names an IP address")
 	}
 	candidates, err := parseGeneral(document.Candidates)
 	if err != nil {
 		return nil, err
 	}
+	candidates = keepHostNamed(candidates, "")
 
 	// a candidate never takes a destination's name
 	general := newProviderEgressGeneralIndex()
@@ -401,8 +430,9 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 		general.add(row.Name, row.Url)
 	}
 
-	// each country site is refused alone: one the prober could not run, or
-	// one that collides with a destination or a candidate
+	// each country site is refused alone: one the prober could not run, one
+	// that names an IP address, or one that collides with a destination or a
+	// candidate
 	sites.Countries = map[string][]egresshealth.Destination{}
 	sites.listedCountries = map[string][]egresshealth.Destination{}
 	for _, country := range providerEgressCountryCodes(document.Countries) {
@@ -439,6 +469,15 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 				continue
 			}
 			sites.listedCountries[country] = append(sites.listedCountries[country], destination)
+			if detail := providerEgressIpLiteralDetail(destination.Url); detail != "" {
+				sites.Refused = append(sites.Refused, ProviderEgressCatalogRefusal{
+					Reason:  ProviderEgressRefusalIpLiteral,
+					Country: country,
+					Name:    destination.Name,
+					Detail:  detail,
+				})
+				continue
+			}
 			if conflict := general.conflict(destination.Name, destination.Url); conflict != "" {
 				sites.Refused = append(sites.Refused, ProviderEgressCatalogRefusal{
 					Reason:  ProviderEgressRefusalCountryConflict,

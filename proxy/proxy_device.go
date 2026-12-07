@@ -199,10 +199,10 @@ type ProxyDeviceManagerSettings struct {
 	// NetworkSpace of the caller's keeps its own settings.
 	DialPreference connect.DialPreference
 
-	// Closes the devices of a client removed through the api, on the
-	// client's removed flag (CLIENTCLOSE.md section 5). Nil leaves them to
-	// their idle timeout. It subscribes to Redis keyspace events, so the
-	// process sets it and tests that do not exercise removal leave it nil.
+	// Closes the devices of a client removed through the api, on the client's
+	// removal notice (CLIENTCLOSE.md section 5). Nil leaves them to their idle
+	// timeout. It subscribes to Redis, so the process sets it and tests that do
+	// not exercise removal leave it nil.
 	ClientRemoved *ClientRemovedSettings
 
 	// The counters every window of every device this manager opens counts
@@ -920,14 +920,12 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 			return err
 		}
 
-		// log the peppered hash of the caller, not the raw address (and not the
-		// lock subnets, which for a LockCallerIp config are the customer's /32) —
-		// the rest of the request path (transport_announce, rate limits) already
-		// logs hex(ClientIpHash), so a refused caller stays correlatable with its
-		// other log lines, and with the build lines (proxyCallerHash), without
-		// putting the address itself in the logs
+		// the refusal lines name neither the caller's address nor any hash of it
+		// (a peppered hash of an ipv4 address is reversible over the address
+		// space), nor the lock subnets, which for a LockCallerIp config are the
+		// customer's /32 (owner 2026-12-01: no logs, full stop)
 		if !entry.found {
-			glog.Infof("[proxy]caller %s refused: proxy %s has no config\n", proxyCallerHash(addr), proxyId)
+			glog.Infof("[proxy]caller refused: proxy %s has no config\n", proxyId)
 			return errProxyDeviceNotFound
 		}
 
@@ -943,8 +941,8 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 		}
 
 		glog.Infof(
-			"[proxy]caller %s refused: outside the ip lock for proxy %s (%d subnets)\n",
-			proxyCallerHash(addr), proxyId, len(entry.lockSubnets),
+			"[proxy]caller refused: outside the ip lock for proxy %s (%d subnets)\n",
+			proxyId, len(entry.lockSubnets),
 		)
 		return errCallerNotAuthorized
 	}, func(err error) error {
@@ -1120,23 +1118,26 @@ func (self *ProxyDeviceManager) removeClientDevice(proxyId server.Id, pd *ProxyD
 
 // Cancels each installed device of the client, as an idle device is canceled:
 // the device's worker then uninstalls and closes it. Canceling never blocks.
-// Returns the number of devices this call canceled.
-func (self *ProxyDeviceManager) cancelClientDevices(clientId server.Id) int {
+// The reports of one removal can come together, and each device is canceled by
+// one of them. Returns the number of devices this call canceled, and the number
+// installed, canceled ones that are not uninstalled yet included.
+func (self *ProxyDeviceManager) cancelClientDevices(clientId server.Id) (canceledCount int, installedCount int) {
 	pds := func() []*ProxyDevice {
 		self.clientLock.Lock()
 		defer self.clientLock.Unlock()
 		return slices.Collect(maps.Values(self.clientDevices[clientId]))
 	}()
-	canceledCount := 0
 	for _, pd := range pds {
 		select {
 		case <-pd.Done():
 		default:
-			pd.Cancel()
-			canceledCount += 1
+			if pd.clientRemoved.CompareAndSwap(false, true) {
+				pd.Cancel()
+				canceledCount += 1
+			}
 		}
 	}
-	return canceledCount
+	return canceledCount, len(pds)
 }
 
 // The clients with installed devices.
@@ -1426,6 +1427,9 @@ type ProxyDevice struct {
 	// per-device lock and — crucially — is never serialized under the wg proxy's
 	// single global state lock.
 	lastActivityNanos atomic.Int64
+	// Set when a removal of the device's client cancels it, so that the other
+	// reports of the removal do not.
+	clientRemoved atomic.Bool
 	// Set by the device's first user traffic and never cleared. Until then the
 	// idle close waits only ProxyDeviceUnusedIdleTimeout.
 	carriedTraffic atomic.Bool

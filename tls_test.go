@@ -169,6 +169,35 @@ func TestTransportTlsRejectsLeavesWithoutCommonResolverLocation(t *testing.T) {
 	}
 }
 
+// The server name is the client's SNI, and net/http writes a failed
+// handshake's error to its ErrorLog, so no error GetTlsConfig returns holds it
+// (owner 2026-12-01: no logs, full stop).
+func TestTransportTlsErrorsHoldNoServerName(t *testing.T) {
+	t.Setenv("WARP_ENV", "local")
+	t.Setenv("WARP_VAULT_HOME", t.TempDir())
+	hostName := "client-chosen-sni.example"
+
+	requireNoServerName := func(err error, want string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v; want %q", err, want)
+		}
+		if strings.Contains(err.Error(), "client-chosen-sni") {
+			t.Fatalf("err %q holds the client's server name", err)
+		}
+	}
+
+	_, err := NewTransportTls(map[string]bool{}, DefaultTransportTlsSettings()).GetTlsConfig(hostName)
+	requireNoServerName(err, "not allowed")
+
+	// allowed, with no key: the first miss, then the remembered one
+	transportTls := NewTransportTls(map[string]bool{hostName: true}, DefaultTransportTlsSettings())
+	_, err = transportTls.GetTlsConfig(hostName)
+	requireNoServerName(err, "Missing lookup key")
+	_, err = transportTls.GetTlsConfig(hostName)
+	requireNoServerName(err, "Missing key")
+}
+
 // Wildcard lookup shares the same pair selection and falls back past partial
 // direct and newer locations without combining them.
 func TestTransportTlsWildcardFallsBackFromPartialRotations(t *testing.T) {

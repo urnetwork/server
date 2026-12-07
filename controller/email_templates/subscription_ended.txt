@@ -9,7 +9,7 @@ it has ended.
 If you think this is a mistake, check your subscriptions in Google Play,
 or contact support@ur.io.
 {{else -}}
-Your UR Pro subscription through Google Play was not renewed, so it has
+Your {{.PlanName}} subscription through Google Play was not renewed, so it has
 ended.
 
 To keep UR Pro, subscribe again in the URnetwork app. If you think this

@@ -14,9 +14,10 @@ package controller
 //     through unpaid and a payment_failed cancel only for a window whose invoice
 //     took payment, as it keeps a requested cancel's paid period
 //     (stripeCancelLeavesPaidPeriod). It ends a window no payment paid for once
-//     its subscription is over, or, while its first charge is retried, a day
-//     after its period. That also brings the windows credited before this rule,
-//     whose free periods carried the 30-day grace, to it.
+//     its subscription is over (customer.subscription.deleted ends it at once,
+//     subscription_stripe_deleted.go), or, while its first charge is retried, a
+//     day after its period. That also brings the windows credited before this
+//     rule, whose free periods carried the 30-day grace, to it.
 //
 // Whether a window was paid for is read from the invoice that credited it, not
 // from the network's history: a network that paid on another subscription or

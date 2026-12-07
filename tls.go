@@ -129,20 +129,24 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 
-	glog.V(1).Infof("[tls]try %s\n", hostName)
+	// hostName is the client's SNI, so neither a log line nor a returned error
+	// holds it: net/http writes a failed handshake's error to its ErrorLog, and
+	// service output holds no client details (owner 2026-12-01: no logs, full
+	// stop)
+	glog.V(1).Infof("[tls]try\n")
 
 	if tlsConfig, ok := self.tlsConfigs[hostName]; ok {
 		// note a nil entry might have been entered for a previous key miss
 		if tlsConfig == nil {
-			glog.Errorf("[tls]did not find tls config for %s\n", hostName)
-			return nil, fmt.Errorf("Missing key for server name \"%s\".", hostName)
+			glog.Errorf("[tls]did not find tls config for the server name\n")
+			return nil, fmt.Errorf("Missing key for server name.")
 		}
-		glog.V(1).Infof("[tls]found tls config for %s\n", hostName)
+		glog.V(1).Infof("[tls]found tls config\n")
 		return tlsConfig.Clone(), nil
 	}
 
 	selfSigned := func() (*tls.Config, error) {
-		glog.Infof("[tls]creating self-signed cert for %s\n", hostName)
+		glog.Infof("[tls]creating self-signed cert\n")
 
 		organizationName := hostName
 		// back-dated against clock skew, and valid for the same period ahead
@@ -176,7 +180,7 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 			if !allowed {
 				parts := strings.Split(baseName, ".")
 				for !allowed && 0 < len(parts) {
-					glog.Infof("[tls]check %s...", fmt.Sprintf("**.%s", strings.Join(parts, ".")))
+					glog.Infof("[tls]check wildcard suffix...")
 					allowed = self.allowedHosts[fmt.Sprintf("**.%s", strings.Join(parts, "."))]
 					parts = parts[1:]
 				}
@@ -186,7 +190,7 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 			if self.settings.EnableSelfSign {
 				return selfSigned()
 			} else {
-				return nil, fmt.Errorf("Server name \"%s\" not allowed.", hostName)
+				return nil, fmt.Errorf("Server name not allowed.")
 			}
 		}
 	}
@@ -201,10 +205,10 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 			if self.settings.EnableSelfSign {
 				return selfSigned()
 			} else {
-				glog.Errorf("[tls]did not find tls config for %s\n", hostName)
+				glog.Errorf("[tls]did not find tls config for the server name\n")
 				// add a missing entry to avoid future lookups
 				self.tlsConfigs[hostName] = nil
-				return nil, fmt.Errorf("Missing lookup key for server name \"%s\".", hostName)
+				return nil, fmt.Errorf("Missing lookup key for server name.")
 			}
 		}
 	}
@@ -228,7 +232,7 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 	}
 	self.tlsConfigs[hostName] = tlsConfig
 
-	glog.V(1).Infof("[tls]found tls config for %s\n", hostName)
+	glog.V(1).Infof("[tls]found tls config\n")
 
 	return tlsConfig.Clone(), nil
 }
@@ -332,7 +336,7 @@ func selfSign(
 }
 
 func baseName(hostName string) (string, bool) {
-	glog.V(2).Infof("[tls]base name %s\n", hostName)
+	glog.V(2).Infof("[tls]base name\n")
 	if net.ParseIP(hostName) != nil {
 		return "", false
 	}

@@ -339,6 +339,42 @@ func TestActiveExtenderIdForAddressUnmapsAV4MappedCaller(t *testing.T) {
 	})
 }
 
+// The label's lookup reads the published snapshot and never the directory: before
+// a first load no address is an extender's, and afterwards the same ones are as
+// on the connect path.
+func TestActiveExtenderAddressPublishedNeverLoads(t *testing.T) {
+	state := newExtenderAddressCacheState()
+	previous := currentExtenderAddressCache
+	currentExtenderAddressCache = state
+	t.Cleanup(func() {
+		currentExtenderAddressCache = previous
+	})
+	addresses := []netip.Addr{netip.MustParseAddr("192.0.2.80"), netip.MustParseAddr("2001:db8:80::1")}
+	for _, address := range append(addresses, netip.Addr{}) {
+		if ActiveExtenderAddressPublished(address) {
+			t.Errorf("%s is an extender's before the first load", address)
+		}
+	}
+	if state.snapshot.Load() != nil || state.loading.Load() != nil {
+		t.Fatal("the lookup started a load")
+	}
+	extenderId := server.NewId()
+	if !state.publish(state.generation.Load(), map[netip.Addr]server.Id{addresses[0]: extenderId, addresses[1]: extenderId}) {
+		t.Fatal("not published")
+	}
+	for ip, want := range map[string]bool{
+		"192.0.2.80": true, "::ffff:192.0.2.80": true, "2001:db8:80::1": true, "2001:db8:80::9": true,
+		"192.0.2.81": false, "2001:db8:81::1": false,
+	} {
+		if got := ActiveExtenderAddressPublished(netip.MustParseAddr(ip)); got != want {
+			t.Errorf("%s: %t, want %t", ip, got, want)
+		}
+	}
+	if ActiveExtenderAddressPublished(netip.Addr{}) {
+		t.Error("no address is an extender's")
+	}
+}
+
 // Every connection made while a snapshot is current is tagged from that one
 // snapshot. The snapshot is immutable and swapped whole, so concurrent connects
 // read one consistent directory rather than a map another goroutine is filling.

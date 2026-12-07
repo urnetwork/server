@@ -1666,7 +1666,7 @@
             "id": 46,
             "type": "timeseries",
             "title": "contract-origin notifications / s, and held pairs",
-            "description": "Advisory notification operations by event class. A drop requires the authoritative timed recheck. Received edges also count what they found: matched_waiter, matched_refusal, unmatched. Pair channels (CPUOPT7-ORIGIN-DELIVERY): subscribed_pair, pair_acknowledged, pair_released, subscribe_failed, pair_cap, bucket_closed, and the shadow pair v1_for_acknowledged_pair and v2_received, equal once every publisher runs Build A. Held pairs (a gauge, not a rate): pairs the owners hold past a miss, each subscribed on its own channel.",
+            "description": "Advisory notification operations by event class. A drop requires the authoritative timed recheck. Received edges also count what they found: matched_waiter, matched_refusal, unmatched. Pair channels (CPUOPT7-ORIGIN-DELIVERY): subscribed_pair, pair_acknowledged, pair_released, subscribe_failed, pair_cap, bucket_closed. Held pairs (a gauge, not a rate): pairs the owners hold past a miss, each subscribed on its own channel.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -3274,7 +3274,7 @@
             "id": 83,
             "type": "timeseries",
             "title": "removed-client transport closes and key events dispatched / s",
-            "description": "Transports closed because their client was removed through the api, by kind, and the key events behind them: client-removed events dispatched to the exchange, and close-request events dispatched to registered listeners. A removal keeps the client's resident until its idle ttl (CLIENTCLOSE.md).",
+            "description": "Transports closed because their client was removed through the api, by kind, and the messages behind them: close-request events dispatched to registered listeners, and the removal notices. connect's notices by event: received is every removal, used closed something here, ignored found nothing of the client here, duplicate came after another report of the same removal, and check_used is a removal a flag read found after a subscription started. Every service's notices sent, and the listening sockets Redis delivered them to. A removal keeps the client's resident until its idle ttl (CLIENTCLOSE.md).",
             "gridPos": {
                 "h": 8,
                 "w": 8,
@@ -3310,14 +3310,24 @@
                     "legendFormat": "closed {{service}} {{kind}}"
                 },
                 {
-                    "refId": "B",
-                    "expr": "sum by (service) (rate(urnetwork_key_events_dispatched_client_removed_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
-                    "legendFormat": "removed event {{service}}"
-                },
-                {
                     "refId": "C",
                     "expr": "sum by (service) (rate(urnetwork_key_events_dispatched_client_close_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "close-request event {{service}}"
+                },
+                {
+                    "refId": "D",
+                    "expr": "sum by (event) (rate(urnetwork_client_removed_notices_total{env=\"$env\",service=\"connect\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "connect notice {{event}}"
+                },
+                {
+                    "refId": "E",
+                    "expr": "sum by (service, event) (rate(urnetwork_client_removed_notices_total{env=\"$env\",event=~\"sent|send_failed|resent\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{service}} notice {{event}}"
+                },
+                {
+                    "refId": "F",
+                    "expr": "sum by (service) (rate(urnetwork_client_removed_notice_deliveries_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{service}} notice deliveries"
                 }
             ]
         },
@@ -4527,7 +4537,7 @@
             "id": 116,
             "type": "timeseries",
             "title": "resident record decodes / s by service, format and result; records written / s by format",
-            "description": "Every read of a client's resident record (ncr_), in every service that reads it (connect, api, taskworker), by record format, gob or typed (CPUOPT7 §12), and result; and the records connect's nominations write, by format. Typed records are written only once typed_resident_records is on in connect.yml, which waits until every reader runs a build that reads them; a reader from before treats a typed record as corrupt and replaces it. A decode error is a record this process could not read: none is expected. Before any reader rolls back below that build, the flag goes off, connect rolls, and typed decodes read zero for the resident ttl (the rollback floor). Every process from that build exports these series, at zero until it reads or writes a record; a process from before has none.",
+            "description": "Every read of a client's resident record (ncr_), in every service that reads it (connect, api, taskworker), by record format, gob or typed (CPUOPT7 §12), and result; and the records connect's nominations write, by format. Connect writes typed records by default, since every reader runs a build that reads them; typed_resident_records: false in connect.yml writes gob. A reader from before that build treats a typed record as corrupt and replaces it. A decode error is a record this process could not read: none is expected. Before any reader rolls back below that build, typed_resident_records goes false, connect rolls, and typed decodes read zero for the resident ttl (the rollback floor). Every process from that build exports these series, at zero until it reads or writes a record; a process from before has none.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -4573,7 +4583,7 @@
             "id": 117,
             "type": "timeseries",
             "title": "exchange header decodes / s by format and result; headers written / s by format",
-            "description": "The header of each exchange connection, which its dialer writes and its acceptor reads and echoes in its own format, by format, gob or typed (CPUOPT7 §12). Only connect reads it. Typed headers are written only once typed_exchange_headers is on in connect.yml, which waits until every connect process runs a build that reads them; a connect from before fails a typed header and the connection with it. A decode error is a header this process could not read: none is expected. Before connect rolls back below that build, the flag goes off and connect rolls (the rollback floor).",
+            "description": "The header of each exchange connection, which its dialer writes and its acceptor reads and echoes in its own format, by format, gob or typed (CPUOPT7 §12). Only connect reads it. Connect writes typed headers by default, since every connect process runs a build that reads them; typed_exchange_headers: false in connect.yml writes gob. A connect from before that build fails a typed header and the connection with it. A decode error is a header this process could not read: none is expected. Before connect rolls back below that build, typed_exchange_headers goes false and connect rolls (the rollback floor).",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -5022,6 +5032,406 @@
                     "legendFormat": "{{endpoint}}"
                 }
             ]
-        }
+        },
+        {
+            "id": 129,
+            "type": "row",
+            "title": "tls key exchange of client connections (connect/transport_key_exchange.go)",
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 470
+            },
+            "collapsed": false,
+            "panels": []
+        },
+        {
+            "id": 130,
+            "type": "timeseries",
+            "title": "client connections / s by target, transport and key exchange",
+            "description": "Client connections by what they connected to (connect: admitted transports; api: connections that made a request), how they arrived and the key exchange their tls settled on. X25519MLKEM768 and other_hybrid are post-quantum; unknown is tls that ended before this process.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 471
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (target, transport, group) (rate(urnetwork_connect_key_exchange_connections_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "{{target}} {{transport}} {{group}}"
+                }
+            ]
+        },
+        {
+            "id": 131,
+            "type": "timeseries",
+            "title": "plain key exchanges / s by app release month and platform (top 15)",
+            "description": "Client connections whose key exchange has no post-quantum part, by the app release month (the newest three, older, unknown, other) and the platform they report.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 471
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "topk(15, sum by (target, version, platform) (rate(urnetwork_connect_key_exchange_connections_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\",group!~\"X25519MLKEM768|other_hybrid|unknown\"}[$__rate_interval])))",
+                    "legendFormat": "{{target}} {{version}} {{platform}}"
+                }
+            ]
+        },
+        {
+            "id": 132,
+            "type": "timeseries",
+            "title": "plain key exchanges: share of connections",
+            "description": "The share of client connections without a post-quantum key exchange, of those whose key exchange is known.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 479
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "percentunit",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (target, transport) (rate(urnetwork_connect_key_exchange_connections_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\",group!~\"X25519MLKEM768|other_hybrid|unknown\"}[$__rate_interval])) / sum by (target, transport) (rate(urnetwork_connect_key_exchange_connections_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\",group!=\"unknown\"}[$__rate_interval]))",
+                    "legendFormat": "{{target}} {{transport}}"
+                }
+            ]
+        },
+        {
+            "id": 133,
+            "type": "timeseries",
+            "title": "key exchange refusals / s, the dry run and the switch",
+            "description": "Refusals: connections of new app releases refused for a plain key exchange, while the Redis control's keyExchangeMinVersion is set. Dry run: admitted connections a minimum of 2026.12.1 would refuse, while none is set. Switch: the processes that have read a minimum, and all that report.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 479
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (transport, version, platform) (rate(urnetwork_connect_key_exchange_refusals_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "refused {{transport}} {{version}} {{platform}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (transport, version, platform) (rate(urnetwork_connect_key_exchange_would_refuse_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "dry run {{transport}} {{version}} {{platform}}"
+                },
+                {
+                    "refId": "C",
+                    "expr": "sum(urnetwork_connect_key_exchange_refusal_enabled{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+                    "legendFormat": "switch: processes with a minimum"
+                },
+                {
+                    "refId": "D",
+                    "expr": "count(urnetwork_connect_key_exchange_refusal_enabled{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+                    "legendFormat": "switch: processes reporting"
+                }
+            ]
+        },
+        {
+            "id": 134,
+            "type": "row",
+            "title": "client post-quantum keys: published and looked up (controller/client_post_quantum_key.go)",
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 487
+            }
+        },
+        {
+            "id": 135,
+            "type": "timeseries",
+            "title": "client key publications / s by post-quantum key and result",
+            "description": "Every ClientKey publication, by the post-quantum identity key published beside the Ed25519 key (post_quantum: none, ml-dsa-87, other) and what the platform lists now: stored, absent (none published, none listed), removed (none published, the one listed before removed: a client went back to an older release, or stopped sending it), refused (published, but its binding did not verify; none listed now), error (the store failed). The Ed25519 key is kept as before in every case. post_quantum=\"none\" is the share still publishing Ed25519 alone. Every service that takes client keys: the block and host filters do not apply.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 488
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (post_quantum, result) (rate(urnetwork_client_key_post_quantum_publications_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{post_quantum}} {{result}}"
+                }
+            ]
+        },
+        {
+            "id": 136,
+            "type": "timeseries",
+            "title": "client key lookups / s by the looked-up client's post-quantum key",
+            "description": "Answers of GET /key/<client_id>, which a peer asks before it opens a session with the client, by the looked-up client's post-quantum key: ml-dsa-87 (its hash is served), none (the client publishes Ed25519 alone), stale (listed with an Ed25519 key that is no longer current; not served), no_key (no Ed25519 key either), error (could not be read; not served). The share of none is the share of sessions that could only check Ed25519. Every api process: the block and host filters do not apply.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 488
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (post_quantum) (rate(urnetwork_client_key_post_quantum_lookups_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0",
+                    "legendFormat": "{{post_quantum}}"
+                }
+            ]
+        },
+        {
+            "id": 137,
+            "type": "row",
+            "title": "stream permission reads (stream_authorization.go)",
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 496
+            },
+            "panels": []
+        },
+        {
+            "id": 138,
+            "type": "timeseries",
+            "title": "stream permission reads / s by what they found",
+            "description": "A resident reads the permission of every stream in its client's list every 30 s, and at once when the list changes. live: the stream is allowed. withdrawn: its permission was taken away for good. not_bound: a participant is not authorized now, so nothing is decided yet. missing: nothing is stored for the stream. error: the read failed, and the receivers' leases bound the stream. Only live reads send the client anything new. A resident reads a withdrawn stream once and then remembers it until the stream leaves the list; the last series counts the reads it did not make.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 497
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "ops",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (outcome) (rate(urnetwork_connect_stream_authorization_reads_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "{{outcome}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum(rate(urnetwork_connect_stream_authorization_remembered_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "not read, remembered as withdrawn"
+                }
+            ]
+        },
+        {
+            "id": 139,
+            "type": "row",
+            "title": "connection rate limit without its store",
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 505
+            }
+        },
+        {
+            "id": 140,
+            "type": "timeseries",
+            "title": "connections admitted without the rate limit / s",
+            "description": "New connections admitted uncounted because the rate limit's Redis failed them (error) or did not answer within the store timeout (timeout), by transport. Zero while Redis is healthy; an outage shows as the new connections whose counters it holds. The front's own caps of an address still hold.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 506
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (transport, failure) (rate(urnetwork_connect_rate_limit_open_admissions_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "{{transport}} {{failure}}"
+                }
+            ]
+        },
+    {"id": 141, "type": "row", "title": "front requests by TLS version (nginx/route_http_tls_metrics.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 514}, "panels": []},
+    {"id": 142, "type": "timeseries", "title": "front requests / s by service, path and TLS version", "description": "Requests the front served, by the service a request is for, its path (the api's partner notification and sign-in callback paths on their own, every other path as other) and the TLS version its connection negotiated (urnetwork_front_tls_requests_total; measurement only, for the owner's TLS 1.3 plan: what each sender negotiates before the front's oldest version is raised).", "gridPos": {"h": 8, "w": 24, "x": 0, "y": 515}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "reqps", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (upstream_service, path, version) (rate(urnetwork_front_tls_requests_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{upstream_service}} {{path}} {{version}}"}]}
     ]
 }

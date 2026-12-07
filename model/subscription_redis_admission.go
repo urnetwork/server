@@ -322,6 +322,10 @@ redis.call('PEXPIRE',KEYS[6],90000000)
 return amount
 `
 
+// Sent by its digest (server.RedisScript): the text is 5.8 KB. A node
+// without it gets the text.
+var redisContractReservationRedisScript = server.NewRedisScript("contract_reservation", redisContractReservationScript)
+
 // A call outside a PostgreSQL transaction passes
 // server.OptRedisKeepLateReplies, so that a reply after its deadline does not
 // cost the connection; one inside a transaction keeps its deadline on the
@@ -336,7 +340,7 @@ func redisContractReservation(ctx context.Context, operation string, balanceId, 
 	// each reservation, release and recovery a round trip and a pool turn on
 	// that node, and a slow node failed the call there.
 	err := server.RedisWithDeadline(bounded, func(r server.RedisClient) error {
-		value, err := r.Eval(bounded, redisContractReservationScript, redisContractReservationKeys(balanceId),
+		value, err := redisContractReservationRedisScript.Run(bounded, r, redisContractReservationKeys(balanceId),
 			operation, contractId.String(), strconv.FormatInt(credit, 10), strconv.FormatInt(requested, 10), lease.Milliseconds()).Text()
 		var reply redis.Error
 		if errors.As(err, &reply) && reply.Error() == "reservation is not pending" {
