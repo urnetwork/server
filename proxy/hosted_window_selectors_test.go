@@ -15,7 +15,9 @@ import (
 // The hosted window policy (owner, 2026-11-13: "hosted proxies should use
 // main window as the limited window, so that dualproto and dualstack
 // requirements are not applied on the main window for hosted proxies, and
-// there is no need for a separate limited window").
+// there is no need for a separate limited window"), with the providers that
+// carry udp first (owner, 2026-12-07: a socks proxy selects devices that
+// support udp by default).
 
 // Records each find-providers2 request a device's windows send and holds it
 // until its context ends, as a platform that has not answered yet.
@@ -49,9 +51,11 @@ func (self *hostedWindowSelectorsTestDiscovery) recorded() ([]connect.FindProvid
 	return append([]connect.FindProviders2Args{}, self.requests...), append([]*connect.FindProvidersSelect{}, self.selects...)
 }
 
-// Every hosted device's windows ask for ipv4 and any, and it has no limited
-// window.
-func TestHostedDevicesAskEveryProviderWithoutALimitedWindow(t *testing.T) {
+// Every hosted device's windows ask for ipv4 and dualproto, the providers that
+// carry udp first and tcp ones as overflow, and it has no limited window. A
+// window that asked for any held tcp and dualproto providers in one pool by
+// rank alone, so it could hold no exit for a SOCKS or WireGuard client's udp.
+func TestHostedDevicesAskUdpProvidersFirstWithoutALimitedWindow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	proxyDeviceSettings := DefaultProxyDeviceSettings()
@@ -59,9 +63,9 @@ func TestHostedDevicesAskEveryProviderWithoutALimitedWindow(t *testing.T) {
 	deviceLocalSettings := newProxyDeviceLocalSettings(ctx, &model.ProxyDeviceConfig{}, proxyDeviceSettings, false)
 	if deviceLocalSettings.NormalWindowSelectors == nil || *deviceLocalSettings.NormalWindowSelectors != (connect.ProviderSelectors{
 		Ip:       connect.ProviderIpCapabilityIpv4,
-		Protocol: connect.ProviderProtocolCapabilityAny,
+		Protocol: connect.ProviderProtocolCapabilityDualproto,
 	}) {
-		t.Fatalf("hosted normal windows ask %v, want ipv4 and any", deviceLocalSettings.NormalWindowSelectors)
+		t.Fatalf("hosted normal windows ask %v, want ipv4 and dualproto", deviceLocalSettings.NormalWindowSelectors)
 	}
 	if !deviceLocalSettings.DisableLimitedWindow {
 		t.Fatal("a hosted device keeps a limited window")
@@ -75,11 +79,11 @@ func TestHostedDevicesAskEveryProviderWithoutALimitedWindow(t *testing.T) {
 }
 
 // A hosted device built as the proxy builds it asks find-providers2 from each
-// normal window with ipv4 and any and no ipv6 minimum, and reads a limited
-// window fraction of 0 that the developer override's set and reset do not
-// change, so no limited window fills, where the same settings without the
-// hosted policy read the low-memory tier's own fraction.
-func TestHostedDeviceWindowsAskWithIpv4AndAny(t *testing.T) {
+// normal window with ipv4 and dualproto and no ipv6 minimum, and reads a
+// limited window fraction of 0 that the developer override's set and reset do
+// not change, so no limited window fills or asks, where the same settings
+// without the hosted policy read the low-memory tier's own fraction.
+func TestHostedDeviceWindowsAskWithIpv4AndDualproto(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -167,8 +171,8 @@ func TestHostedDeviceWindowsAskWithIpv4AndAny(t *testing.T) {
 			t.Errorf("request %d (%s) asked in legacy mode", i, request.RankMode)
 			continue
 		}
-		if providerSelect.Ip != connect.ProviderIpCapabilityIpv4 || providerSelect.Protocol != connect.ProviderProtocolCapabilityAny || providerSelect.DualstackTargetCount != 0 {
-			t.Errorf("request %d (%s) asked %+v, want ipv4 and any with no ipv6 minimum", i, request.RankMode, *providerSelect)
+		if providerSelect.Ip != connect.ProviderIpCapabilityIpv4 || providerSelect.Protocol != connect.ProviderProtocolCapabilityDualproto || providerSelect.DualstackTargetCount != 0 {
+			t.Errorf("request %d (%s) asked %+v, want ipv4 and dualproto with no ipv6 minimum", i, request.RankMode, *providerSelect)
 		}
 	}
 	if windowStatus := deviceLocal.GetWindowStatus(); windowStatus == nil || windowStatus.LimitedWindowSize != 0 {

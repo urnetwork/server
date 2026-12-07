@@ -1775,18 +1775,23 @@ func newProxyDeviceLocalSettings(
 	// be one stored signed registration per window candidate. A post-quantum
 	// performance profile needs the key: connect publishes it anyway.
 	deviceLocalSettings.KeepWindowClientKeysLocal = true
-	// the normal windows take every provider, tcp ones included, ranked by
-	// their rank mode alone and with no ipv6 need, and there is no limited
-	// window, whatever connect's default fraction or the developer override
-	// says (owner, 2026-11-13: "hosted proxies should use main window as the
+	// the normal windows have no ipv6 need, and there is no limited window,
+	// whatever connect's default fraction or the developer override says
+	// (owner, 2026-11-13: "hosted proxies should use main window as the
 	// limited window, so that dualproto and dualstack requirements are not
 	// applied on the main window for hosted proxies, and there is no need for
-	// a separate limited window"). Apps and iOS, which share the low-memory
-	// profile, keep connect's dualstack and dualproto windows. A flow still
-	// races only the exits whose labels carry it: udp never reaches a tcp exit.
+	// a separate limited window"). They take the providers that carry udp
+	// first (dualproto), and tcp providers only as overflow, where the
+	// dualproto ones cannot fill the window, so the window is never short (the
+	// owner, 2026-12-07: a socks proxy selects devices that support udp by
+	// default). A SOCKS or WireGuard client's udp races only the exits that
+	// carry it: with every provider in one pool by rank alone (protocol any), a
+	// window could hold only tcp exits, and the first udp flow failed before a
+	// dualproto exit was swapped in. Apps and iOS, which share the low-memory
+	// profile, keep connect's dualstack and dualproto windows.
 	deviceLocalSettings.NormalWindowSelectors = &connect.ProviderSelectors{
 		Ip:       connect.ProviderIpCapabilityIpv4,
-		Protocol: connect.ProviderProtocolCapabilityAny,
+		Protocol: connect.ProviderProtocolCapabilityDualproto,
 	}
 	deviceLocalSettings.DisableLimitedWindow = true
 	// a free device's windows hold FreeQualityWindowSize and
