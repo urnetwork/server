@@ -634,6 +634,9 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 			proxyId,
 		)
 		if err != nil {
+			// a proxy whose last devices relayed nothing is refused as
+			// unused_reopen (proxy_device_unused_reopen.go), answered host
+			// unreachable
 			return nil, newProxyDialError(proxyDeviceOpenReason(err), err)
 		}
 
@@ -851,6 +854,13 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		if err != nil {
 			if errors.Is(err, errProxyDeviceNotFound) {
 				return nil, newProxyDialError(proxyDialReasonUnknownProxy, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, err))
+			}
+			// answered 502 at once, with the retry time in the body: a retry
+			// within the connect budget would come too soon to be admitted
+			// (proxy_device_unused_reopen.go)
+			var unusedReopen *proxyDeviceUnusedReopenRefusal
+			if errors.As(err, &unusedReopen) {
+				return nil, newProxyDialError(proxyDialReasonUnusedReopen, proxy.NewConnectRefusal(proxy.ConnectRefusalReset, err))
 			}
 			return nil, newProxyDialError(proxyDeviceOpenReason(err), err)
 		}
