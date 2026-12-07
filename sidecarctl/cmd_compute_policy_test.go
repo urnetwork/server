@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -406,6 +407,11 @@ func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 	if err := os.Mkdir(notAFile, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	safeRegistry := writeRegistry("safe", entry+"\r\nAnother fixture\r\n")
+	safeLink := filepath.Join(directory, "link-"+pathMarker)
+	if err := os.Symlink(filepath.Base(safeRegistry), safeLink); err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name            string
 		path            string
@@ -427,7 +433,8 @@ func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 		{name: "whitespace", path: writeRegistry("space", entry+" "), commandError: "deny configuration is invalid"},
 		{name: "control character", path: writeRegistry("control", entry+"\x00"), commandError: "deny configuration is invalid"},
 		{name: "matching text", path: writeRegistry("match", strings.ToUpper(deniedText)), commandError: "contains staging-only text"},
-		{name: "safe", path: writeRegistry("safe", entry+"\r\nAnother fixture\r\n"), wantIdentifiers: entry + "\nAnother fixture"},
+		{name: "safe", path: safeRegistry, wantIdentifiers: entry + "\nAnother fixture"},
+		{name: "safe symlink", path: safeLink, wantIdentifiers: entry + "\nAnother fixture"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -500,6 +507,36 @@ func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A FIFO with no writer must be refused without waiting for another process to open it.
+func TestComputePolicyProductionDenyRegistryRefusesFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fifo-registry-path-fixture")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		identifiers []string
+		err         error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		identifiers, err := readComputePolicyProductionDenyFile(path)
+		done <- outcome{identifiers, err}
+	}()
+	select {
+	case result := <-done:
+		if result.identifiers != nil || result.err == nil ||
+			result.err.Error() != "the production policy deny file must be a readable regular file" {
+			t.Fatalf("unexpected FIFO result: %v", result.err)
+		}
+	case <-time.After(5 * time.Second):
+		// Release an open waiting for a writer on a regression path before failing.
+		if writer, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			writer.Close()
+		}
+		t.Fatal("opening the production policy deny file blocked on a FIFO")
 	}
 }
 

@@ -53,6 +53,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -232,11 +233,17 @@ func readComputePolicyProductionDenyFile(path string) ([]string, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("%s must name an absolute path", computePolicyProductionDenyFileEnv)
 	}
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+	// Open nonblocking so a FIFO can be rejected using its descriptor even if the path changes.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
 		return nil, errors.New("the production policy deny file must be a readable regular file")
 	}
-	data, err := readComputePolicyFile(path, "production policy deny file", computePolicyProductionDenyFileMaxByteCount)
-	if err != nil {
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("the production policy deny file must be a readable regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, computePolicyProductionDenyFileMaxByteCount+1))
+	if err != nil || computePolicyProductionDenyFileMaxByteCount < len(data) {
 		return nil, fmt.Errorf("the production policy deny file must be readable and at most %d bytes", computePolicyProductionDenyFileMaxByteCount)
 	}
 	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("\ufeff")) {
