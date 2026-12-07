@@ -292,18 +292,17 @@ func TestCompetitionPrivateScoreMissingStoredJobFailsClosed(t *testing.T) {
 	}
 }
 
-// A durable public hold never re-exposes the full document from an earlier
-// publication. Private owner measurements remain distinct from public release.
+// During an evaluation hold, an unpublished v2 result keeps its sanitized
+// owner score and fails closed if the hold status is unavailable.
 func TestCompetitionPrivateScoreHeldV2ResultStaysSanitized(t *testing.T) {
 	settings := automationApiSettings()
 	policy, err := policySnapshot(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	publicationAt := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	job := &queuedJob{
 		ScoreJobResult: ScoreJobResult{JobId: server.NewId(), RoundId: server.NewId(), State: "succeeded", Score: privateScoreFeedbackFixture()},
-		Round:          roundRecord{CompetitionId: settings.CompetitionId, PolicyJson: policy, AutomationPublicationAt: &publicationAt},
+		Round:          roundRecord{CompetitionId: settings.CompetitionId, PolicyJson: policy},
 	}
 	store := &fakeStore{getJob: job, holdStatus: competitionAutomationHoldStatus{Evaluation: true}}
 	service := newServiceWithImageDigest(settings, store, testApiImageDigest(), nil)
