@@ -1386,7 +1386,15 @@ Observed origins add `origin_use_state` and `origin_asns`, including unidentifie
 origins whose use remains unknown. Known origin decisions additionally add
 `origin_operator_ids`, `origin_evidence_source`, `origin_peers` and, when RPKI
 payloads were supplied, `origin_rpki_validity`. Withheld decisions add
-`origin_withheld_reason`. New inferred approvals also carry
+`origin_withheld_reason`. A route originated only by ASNs the pinned bgp.tools
+`mobile` tag lists adds `origin_mobile: true`, in any state: it names the
+network an address is on, a mobile carrier's, and changes no classification.
+The audit folds the same tag into its generic eyeball evidence; the
+augmentation is its only other reader. The server reads the mark at the egress
+probe's ingest for the find-providers2 carrier filter
+(`model/provider_carrier_model.go`), and a catalog without the tag list marks
+nothing. The manifest counts the listed ASNs (`mobile_asns`) and the marked
+partitions (`origin_mobile_partitions`). New inferred approvals also carry
 `subscriber_evidence_kind: isp_inferred` and
 `classification_rule: identified-subscriber-isp-default`; direct approvals keep
 their existing classification provenance. Address-level findings add

@@ -1160,6 +1160,13 @@ type ArinInfo struct {
 	ClassifierVersion    uint32
 	QualityPolicyVersion uint32
 	QualityState         string
+	// The address's route is originated only by ASNs bgp.tools tags as
+	// mobile networks (`origin_mobile`, written by the subscriber
+	// augmentation from its pinned tag snapshot, arindbctl ARINDB.md
+	// "Output and provenance"). Independent of the classification: it never
+	// changes risk or subscriber state. False for an address without the
+	// field, which every database before it is.
+	Mobile bool
 	// Metadata of the database actually queried, even when no record matched.
 	// Explicit IP overrides do not query a database and retain zero here.
 	DatabaseBuildEpoch int64
@@ -1208,6 +1215,8 @@ func (self *ArinInfo) unmarshalArinDb(d *mmdbdata.Decoder) error {
 			self.QualityPolicyVersion, err = d.ReadUint32()
 		case "quality_state":
 			self.QualityState, err = d.ReadString()
+		case "origin_mobile":
+			self.Mobile, err = d.ReadBool()
 		case "org_country_codes":
 			iter, n, err := d.ReadSlice()
 			if err != nil {
