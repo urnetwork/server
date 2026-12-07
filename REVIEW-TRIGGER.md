@@ -1,10 +1,10 @@
 # transfer_contract's escrow revision trigger locked every escrow partition (incident 2026-12-01)
 
 Branch `fix/escrow-revision-trigger-bounds-1201`, from `fix/contract-partition-lock-fanout-1201`
-(333cc80b6, on main 2cea6c4c9), merged with main 1458d7887. A new migration, 1022 on that main.
+(333cc80b6, on main 2cea6c4c9), merged with main 1458d7887 and, to land, with main 9fcff2ce8 and 63fbf5155. A new migration: **1026**, its final number.
 
-- **1022 is not its final number.** Another branch's migration lands on main first and takes 1022, so this one lands as 1023 or later (Landing, below).
-- **It needs the monitor developer before it ships** (Monitor, below).
+- **It lands as migration 1026.** It was 1022 on main 1458d7887. Main's own 1022 to 1025 (the feedback's email answer, the hosted proxies' WireGuard peer table, the Pro (Founder) table and its cutoff) landed first, and the landing merge kept this migration last (Landing, below).
+- **The monitor must be updated before or with the roll that applies it** (Monitor, below).
 
 ## Root cause
 
@@ -64,38 +64,51 @@ Every filter, branch and result is the Redis body's.
 - **`TestSchemaMigrationVersionsNameTheirMigrations`** registers the new migration and passes.
 - **Vet** is clean on the server, model and monitor packages.
 
+**After the landing merges** (local test env, PostgreSQL 18.6). This branch was merged with main 9fcff2ce8, then tested on the 12-07 landing sweep's server tip 63fbf5155, which then became main unchanged:
+- `go build ./...` and `go vet` of the server, model and monitor packages are clean.
+- `TestEscrowRevisionTriggerLocksOnlyTheContractsDay`, `TestEscrowRevisionTriggerBoundsAdvanceTheSameRevisions` and `TestContractIdStatementsPlanAndLockOnlyTheirDay` pass again, with the same figures:
+  - the bounded body locks no escrow partition outside the contract's day, where the Redis body locks 10;
+  - both bodies advance 2, 2, 1, 2, 0 and 2 revisions;
+  - the outcome claim takes 19 relation locks.
+
+  The benchmark is opt-in, and the upgrade test still needs auto_explain.
+- The root package's 67 migration tests pass. Among them are `TestApplyDbMigrations`, the migration catalog tests, `TestSchemaMigrationVersionsNameTheirMigrations` and `TestNetworkFounderMigrationsAreAppendedInOrder`.
+- The 108 model tests of the net escrow cache and the contract day bounds pass; the 109th is an opt-in benchmark.
+- `go test ./grafana/` (224 tests) and `TestBuildsForDarwin` pass.
+
 ## Monitor: needed from the monitor developer, NOT verified here
 
 No monitor test or binary ran for this branch (owner rule: they run on the monitor's host). The branch carries the contract changes, type-checked only (`go vet ./monitor/`):
 
-- **`monitor/migration_net_escrow_revision_bounds.go`** (new): the new migration's contract, versioned by its position (`server.NetEscrowContractsBoundedRevisionMigrationVersion()`). It pins the function's body and `proconfig = {plan_cache_mode=force_custom_plan}`. It is registered at the end of `migrationCurrentSuffixContracts`.
+- **`monitor/migration_net_escrow_revision_bounds.go`** (new): the new migration's contract, versioned by its position (`server.NetEscrowContractsBoundedRevisionMigrationVersion()`, 1026). It pins the function's body and `proconfig = {plan_cache_mode=force_custom_plan}`. It is registered at the end of `migrationCurrentSuffixContracts`.
 - **`monitor/migrations_net_escrow.go`**: `netEscrowRevisionArtifactQuery` accepts the bounded body from the new version on.
 - **`monitor/migrations_prober_shard_snapshot.go`**: `netEscrowContractPointRevisionArtifactQuery` accepts the bounded body and its configuration from the new version on. Before, it required `proconfig IS NULL` at every version.
 
 The monitor developer should run, on the monitor's host:
 - the catalog tests: `TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts`, `TestMigrationsCompiledHeadBeyondCatalogStaysUnknown`;
-- the net escrow and prober shard snapshot migration tests (`monitor/signal_migrations_net_escrow_test.go`, `monitor/signal_migrations_merge_test.go` — the latter replaces this function's body as a fault, and its restore puts back the Redis body without the configuration, which from the new version on is itself drift, so the restore likely needs the bounded body and `SET plan_cache_mode = force_custom_plan`);
+- the net escrow and prober shard snapshot migration tests (`monitor/signal_migrations_net_escrow_test.go`, `monitor/signal_migrations_merge_test.go` — the latter replaces this function's body as a fault, and its restore puts back the Redis body without the configuration, which from the new version on is itself drift, so the test fails from 1026 on until its restore installs the bounded body with `SET plan_cache_mode = force_custom_plan`);
 - a contract test for the new migration in the style of `migration_proxy_residential_lock_test.go`: it refuses the schema one version behind, admits its version's, and refuses a body or configuration fault.
 
 Without the contract change, the monitor would report migration drift on this function as soon as the migration is applied.
 
-## Landing: renumber to the next free version
+## Landing: migration 1026
 
-The migration is versioned by its position. 1022 is its number only on main 1458d7887: another branch's migration lands first and takes 1022, so this one will be 1023 or later. When landing:
+The migration is versioned by its position. It was 1022 on main 1458d7887; main's own migrations took 1022 to 1025 before it landed (the feedback's email answer, the hosted proxies' WireGuard peer table, the Pro (Founder) table and its cutoff). It landed on 2026-12-07 (owner: "Next roll regardless"):
 
-1. **Merge the then-current main** into this branch with `git merge --no-ff origin/main`. Don't rebase.
-2. **Renumber by keeping this branch's three entries last,** after whatever main holds:
-   - `newSqlMigration(netEscrowContractsBoundedRevisionSql)` at the end of `migrations` in `db_migrations.go`;
+1. **Merged main into this branch** with `git merge --no-ff origin/main`, no rebase: main 9fcff2ce8, then main 63fbf5155 after that day's landing sweep, which added no migration.
+2. **Kept this branch's three entries last,** after main's:
+   - `newSqlMigration(netEscrowContractsBoundedRevisionSql)` at the end of `migrations` in `db_migrations.go`: version **1026**;
    - its row at the end of the list in `schema_migration_version_test.go`;
    - `netEscrowContractsBoundedRevisionMigrationContract` at the end of `migrationCurrentSuffixContracts` in `monitor/migration_current_suffix.go`.
 
-   It then takes the next free version after main's last migration. `NetEscrowContractsBoundedRevisionMigrationVersion()` and the monitor's version cases follow its position; no code names 1022.
-3. **Rerun the tests on the merged tree:** the schema version test and the monitor's catalog tests. Then land with `git merge --no-ff`.
+   `NetEscrowContractsBoundedRevisionMigrationVersion()` and the monitor's version cases follow its position; no code names the number.
+3. **One test pinned main's head.** `TestNetworkFounderMigrationsAreAppendedInOrder` required the Pro (Founder) cutoff to be the list's last migration. It now pins their published versions, 1024 and 1025.
+4. **Reran the tests on the merged tree** (Tests, above), then landed with `git merge --no-ff`. The monitor's tests run on the monitor's host (Monitor, above).
 
 ## Rollout
 
 - **Migration only.** `CREATE OR REPLACE FUNCTION` takes a short lock on the function and invalidates every session's cached plans of the old body. Nothing is scanned or rewritten.
-- **No release needs it, and every release runs it.** Apply it before or after any deploy.
+- **Apply it before the services that carry it roll.** No code reads the new body, and every release runs the triggers it installs. But a service built from a main with 1026 reports ready only at migration head 1026 (`MinimumRuntimeMigrationVersion` has no allowance for it), so the roll's db migrate applies it first.
 - **The order with the contract statement bounds doesn't matter.**
 - **Watch** the claim's and the insert's relation locks per backend, and `transfer_escrow` partitions in `pg_locks`.
 
