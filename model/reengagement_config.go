@@ -456,7 +456,8 @@ func (c *ReengagementConfig) WinbackAppleOfferUrl() string {
 
 // AssignmentForSurface is the network's variant of the experiment running on a
 // surface at `now`, or nil. Paused variants are served as control, as in
-// onboarding.
+// onboarding, and with every variant paused none is: the episode it opens
+// sends nothing (onboarding.AssignmentStopped).
 func (c *ReengagementConfig) AssignmentForSurface(networkId server.Id, surface string, now time.Time) *ExperimentAssignment {
 	for _, e := range c.Experiments {
 		if e.Surface != surface || !e.Active(now) {

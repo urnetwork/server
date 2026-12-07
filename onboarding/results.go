@@ -296,6 +296,12 @@ type GuardrailInput struct {
 	Complaint   int
 	ProStart14d int
 	Refund60d   int
+	// Unmailed is an arm the experiment sends no mail: an email surface's
+	// holdout. Its sends, unsubscribes and complaints come from other mail
+	// (the transactional account email, another program), so the mail
+	// guardrails (MailGuardrail) never judge it. The refund guardrail does:
+	// purchases come in every arm.
+	Unmailed bool
 }
 
 // GuardrailDecision is the outcome of checking one variant against the
@@ -323,9 +329,16 @@ const (
 // handful of refunds on three subscriptions is noise, not a breach.
 const guardrailMinDenominator = 20
 
+// MailGuardrail reports whether a guardrail judges the mail an arm got: only
+// the arms an experiment mails are judged on it (GuardrailInput.Unmailed).
+func MailGuardrail(name string) bool {
+	return name == GuardrailUnsubscribeRate || name == GuardrailComplaintRate
+}
+
 // DecideGuardrails checks the rates in registry order (sorted names, so the
 // decision is deterministic). Insufficient volume (exposures under
-// minExposures, or a denominator under guardrailMinDenominator) never breaches.
+// minExposures, or a denominator under guardrailMinDenominator) never breaches,
+// and an unmailed arm is never judged on mail.
 func DecideGuardrails(guardrails map[string]float64, minExposures int, in GuardrailInput) GuardrailDecision {
 	if len(guardrails) == 0 {
 		return GuardrailDecision{Reason: "no guardrails"}
@@ -341,6 +354,9 @@ func DecideGuardrails(guardrails map[string]float64, minExposures int, in Guardr
 	for _, name := range names {
 		threshold := guardrails[name]
 		if threshold <= 0 {
+			continue
+		}
+		if in.Unmailed && MailGuardrail(name) {
 			continue
 		}
 		var numerator, denominator int
@@ -376,15 +392,16 @@ func DecideGuardrails(guardrails map[string]float64, minExposures int, in Guardr
 // EffectiveVariant applies the pause overlay to the registry's hash assignment:
 // an assigned variant that is not paused stands; a paused one falls to
 // `control` when it exists and is not paused, else to the first non-paused
-// variant in sorted order, else "" (the experiment is effectively off). The
-// fallback is deterministic, so every server agrees, and it applies to existing
-// networks too: a breached variant stops for everyone, which is the point of
-// the pause.
+// variant in sorted order, else "": every variant is paused, and the
+// experiment has stopped (AssignmentStopped). The fallback is deterministic,
+// so every server agrees, and it applies to existing networks too: a breached
+// variant stops for everyone, which is the point of the pause.
 func EffectiveVariant(assigned string, variants []string, paused map[string]bool) string {
 	if !paused[assigned] {
 		return assigned
 	}
-	if _, ok := paused["control"]; !ok {
+	// the overlay may name control without pausing it
+	if !paused["control"] {
 		for _, name := range variants {
 			if name == "control" {
 				return name
@@ -399,6 +416,17 @@ func EffectiveVariant(assigned string, variants []string, paused map[string]bool
 		}
 	}
 	return ""
+}
+
+// AssignmentStopped reports whether an experiment's assignment names no
+// variant: every variant is paused (EffectiveVariant), or the experiment has
+// none. The experiment has stopped for the network, so an email surface sends
+// it nothing: enrollment exits it and every step after ends it, as a paused
+// variant's are (the 2026-12-07 correctness audit of Main found such
+// sign-ups enrolled with no variant and mailed). A network no experiment
+// assigns (experimentId "") is not stopped: the program's own rules apply.
+func AssignmentStopped(experimentId string, variant string) bool {
+	return experimentId != "" && variant == ""
 }
 
 // ----- admin results cursor -----
