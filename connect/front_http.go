@@ -104,6 +104,7 @@ func (self *frontServer) countTlsHandshake(connectionState tls.ConnectionState, 
 	frontTlsHandshakesCounter.WithLabelValues(version, resumed, alpn).Inc()
 	nameClass, resumption, versions := clientOffer.Labels()
 	frontTlsHandshakeOffersCounter.WithLabelValues(alpn, resumed, nameClass, resumption, versions).Inc()
+	self.front.ObserveEchHandshake(frontEchTransportTcp, connectionState)
 	if observer := self.settings.tlsHandshakeObserverForTest; observer != nil {
 		observer(version, resumed, alpn)
 	}

@@ -53,6 +53,7 @@ Usage:
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
     bringyourctl db contract-legacy-compact [--dry-run] [--table=<table>] [--max-rows=<n>] [--count-timeout=<duration>] [--compact-timeout=<duration>]
+    bringyourctl db contract-legacy-export <export_step> [--from-week=<date>] [--inputs=<path>] [--dry-run] [--horizon=<duration>] [--drop-within-horizon] [--min-close-age=<duration>] [--sn-amended-from-epoch=<n>] [--sn-margin=<duration>] [--max-keep=<n>] [--max-rows-per-second=<n>] [--export-batch-rows=<n>] [--max-duration=<duration>] [--cancel-routine-vacuums] [--swap-lock-timeout=<duration>] [--swap-work-timeout=<duration>] [--max-locked-check=<duration>] [--free-bytes=<n>] [--gates-at=<time>] [--deploy-lock=<owner>] [--validator-idle=<duration>] [--table=<table>] [--owner-go=<go>] [--confirm-table=<table>] [--confirm-rows=<n>]
     bringyourctl db contract-legacy-settle [--min-close-age=<duration>] [--max-contract-id=<contract_id>] [--max-contracts-per-second=<n>] [--max-contracts=<n>] [--charge-live-grants] [(--apply --expect=<digest>)]
     bringyourctl evidence move-flat [--checkpoint=<path>] [--journal=<path>] [--snapshot=<path>] [--objects-per-second=<n>] [--workers=<n>] [--batch-rows=<n>] [--max-moves=<n>] [--until-created=<time>] [--dry-run]
     bringyourctl evidence snapshot-hashes --out=<path> [--pages-per-second=<n>] [--batch-pages=<n>]
@@ -168,6 +169,8 @@ Usage:
     bringyourctl st status [--epoch=<epoch>]
     bringyourctl st deposit [--alpha_rao=<alpha_rao>] [--convert]
     bringyourctl st demand-status
+    bringyourctl st demand-fund --alpha_rao=<alpha_rao> [--dry-run]
+    bringyourctl st demand-transfer-stake --alpha_rao=<alpha_rao> [--dry-run]
     bringyourctl st commit --epoch=<epoch>
     bringyourctl st finalize --epoch=<epoch>
     bringyourctl st payout-dry-run --epoch=<epoch> [--out=<path>]
@@ -253,6 +256,8 @@ Options:
                    10s). Statements on that leaf wait behind it.
     --table=<table>  With db contract-legacy-compact, the one contract table
                    whose legacy leaf to compact; every one when omitted. With
+                   db contract-legacy-export drop, the detached table to drop,
+                   by its schema qualified name. With
                    model migrate table-swap, the table whose live rows
                    are copied into a fresh twin and swapped in under its name
                    (PARTITION-CANDIDATES.md §4.4): pending_task, with every
@@ -277,6 +282,8 @@ Options:
     --max-rows-per-second=<n>  With db close-evidence-retention, set the
                    brake's rate: rows deleted a second, at most 5000; 0 stops
                    the deletes.
+                   With db contract-legacy-export capture, the rows staged a
+                   second (default 30000).
     --remove       With db close-evidence-retention, delete the brake, so the
                    code's default rate (1000 a second) applies. With db
                    usage-archive-export, delete the export control, so no
@@ -374,7 +381,27 @@ Options:
     --through=<event_id>  With db scrub-network-create-secrets, the newest audit event id in scope; the dry run defaults to the newest row and prints it, and --apply needs the one the dry run printed.
     --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default).
     --batch-pause=<duration>  With db scrub-network-create-secrets, the wait after each batch (Go duration; default 2s).
-    --min-close-age=<duration>  With db contract-legacy-settle, settle only contracts that closed at least this long ago (Go duration; default 48h).
+    --min-close-age=<duration>  With db contract-legacy-settle, settle only contracts that closed at least this long ago (Go duration; default 48h). With db contract-legacy-export, never drop a contract that closed less than this long ago (default 192h, at least 168h).
+    --from-week=<date>  With db contract-legacy-export, the first archive week whose contracts are captured (a Monday, YYYY-MM-DD). Every contract of the legacy minted before it is kept. A run in progress carries its own.
+    --inputs=<path>  With db contract-legacy-export plan, a file of what inputs-sql read (its one SELECT through psql -At) instead of the database.
+    --horizon=<duration>  With db contract-legacy-export, the contract horizon reaper's horizon (default 432h): a contract minted or closed within it is kept, unless --drop-within-horizon.
+    --drop-within-horizon  With db contract-legacy-export, contracts inside the horizon go too (owner decision F4), down to --min-close-age.
+    --sn-amended-from-epoch=<n>  With db contract-legacy-export, the first SN epoch the extender amendment covers, signed off by the SN25 owner (F3). Without it every epoch not recorded counts as amended, and a contract that closed in one stays live.
+    --sn-margin=<duration>  With db contract-legacy-export, how long before an amended epoch's placed window a contract's live row stays (default 168h, at least 24h).
+    --max-keep=<n>  With db contract-legacy-export, the most contracts kept (default 20000, at most 200000).
+    --export-batch-rows=<n>  With db contract-legacy-export, the rows of a capture batch (default 250000).
+    --max-duration=<duration>  With db contract-legacy-export capture, stop between batches after this long; run again to go on.
+    --cancel-routine-vacuums  With db contract-legacy-export swap and undo, cancel a routine autovacuum of a legacy leaf right before the lock request: never an anti-wraparound one, nor one of a leaf 400M transaction ids old.
+    --swap-lock-timeout=<duration>  With db contract-legacy-export swap and undo, the longest wait for their ACCESS EXCLUSIVE locks (default 1.2s).
+    --swap-work-timeout=<duration>  With db contract-legacy-export swap and undo, the longest they hold the locks (default 700ms, at most 5s). With the wait it reaches the application's 2s lock bound at 800ms: past it, a statement queued behind them may fail.
+    --max-locked-check=<duration>  With db contract-legacy-export check and swap, the longest the checks under the locks may take when rehearsed without them (default 350ms).
+    --free-bytes=<n>  With db contract-legacy-export, the free bytes on the database host's data filesystem, read at --gates-at.
+    --gates-at=<time>  With db contract-legacy-export, when the host's gates were read (RFC 3339); at most 10 minutes ago.
+    --deploy-lock=<owner>  With db contract-legacy-export, the owner line of the deploy lock this run holds.
+    --validator-idle=<duration>  With db contract-legacy-export, how long the SN25 validator stays idle; swap, undo and drop need 15m.
+    --owner-go=<go>  With db contract-legacy-export drop, the owner's words, when, and who relayed them.
+    --confirm-table=<table>  With db contract-legacy-export drop, the table's schema qualified name, typed again.
+    --confirm-rows=<n>  With db contract-legacy-export drop, the row count verify printed for the table, typed.
     --max-contract-id=<contract_id>  With db contract-legacy-settle, the contract id bound of the scope; omitted reads the upper bound of the legacy partition (no bound while the contract tables are not partitioned).
     --max-contracts-per-second=<n>  With db contract-legacy-settle --apply, the most contracts settled a second, one transaction each (default 50).
     --max-contracts=<n>  With db contract-legacy-settle --apply, the most planned contracts settled in this run; omitted settles every one.
@@ -449,6 +476,8 @@ func main() {
 			dbReindexIndex(opts)
 		} else if contractLegacyCompact, _ := opts.Bool("contract-legacy-compact"); contractLegacyCompact {
 			dbContractLegacyCompact(opts)
+		} else if contractLegacyExport, _ := opts.Bool("contract-legacy-export"); contractLegacyExport {
+			os.Exit(dbContractLegacyExportCommand(opts))
 		} else if contractLegacySettle, _ := opts.Bool("contract-legacy-settle"); contractLegacySettle {
 			os.Exit(dbContractLegacySettleCommand(opts))
 		}
@@ -742,6 +771,10 @@ func main() {
 			stStatus(opts)
 		} else if demandStatus, _ := opts.Bool("demand-status"); demandStatus {
 			stDemandStatus()
+		} else if demandFund, _ := opts.Bool("demand-fund"); demandFund {
+			stDemandFund(opts)
+		} else if demandTransferStake, _ := opts.Bool("demand-transfer-stake"); demandTransferStake {
+			stDemandTransferStake(opts)
 		} else if deposit, _ := opts.Bool("deposit"); deposit {
 			stDeposit(opts)
 		} else if commit, _ := opts.Bool("commit"); commit {

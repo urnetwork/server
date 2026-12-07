@@ -625,6 +625,9 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 		if location.serviceHeaders {
 			exchange.response.headers.security = true
 			exchange.response.headers.cors = location.service.cors
+			if location.service.class == NameClassApi {
+				exchange.response.headers.echConfigList = self.front.echConfigListHeader
+			}
 		}
 		exchange.response.headers.jsonContentType = location.jsonContentType
 	}

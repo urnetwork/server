@@ -82,6 +82,10 @@ const (
 	tlsQuicNameClassUnknown = "unknown"
 	// no name, or one nginx's rule refuses (normalizeHost)
 	tlsQuicNameClassNone = "none"
+	// an ECH public name: a client whose config the front could not open,
+	// which completes its handshake under the public name's certificate to
+	// read the retry configs, or a probe (ech.go)
+	tlsQuicNameClassEch = "ech"
 )
 
 // The port a QUIC ClientHello arrived on, as the ClientHello metric labels
@@ -132,12 +136,7 @@ func LoadCertificateStore(vaultDir string, env string, routeTable *RouteTable) (
 	if env == "" || env == "." || env == ".." || strings.ContainsAny(env, `/\`) {
 		return nil, fmt.Errorf("certificates: env %q is not a vault directory name", env)
 	}
-	tlsHomes := []string{
-		filepath.Join(vaultDir, env),
-		filepath.Join(vaultDir, "all"),
-		// a host's vault, which xops merges from all and the env
-		vaultDir,
-	}
+	tlsHomes := tlsHomes(vaultDir, env)
 	now := time.Now()
 
 	// whether leaf covers name, the server name it serves
@@ -266,6 +265,17 @@ func (self *CertificateStore) certificate(name string) (*tls.Certificate, bool) 
 		}
 	}
 	return nil, false
+}
+
+// The homes findLatestTls searches in a vault for env, in order: the build
+// machine's <vault>/<env> and <vault>/all, then the flat <vault> a host has,
+// which xops merges from both.
+func tlsHomes(vaultDir string, env string) []string {
+	return []string{
+		filepath.Join(vaultDir, env),
+		filepath.Join(vaultDir, "all"),
+		vaultDir,
+	}
 }
 
 // The files of one certificate and key pair in the vault.
@@ -525,6 +535,47 @@ func newTlsConfigs(
 		}
 	}
 
+	// With ECH keys (ech.go), both bases hold every key, so each decrypts a
+	// ClientHello whose config it can open before GetConfigForClient reads
+	// the inner hello and its real name. A ClientHello whose config it can't
+	// open keeps its outer hello, whose name is a public name: that name gets
+	// its own certificate, so the client can check the rejection, and the
+	// keys, whose advertised configs crypto/tls sends as the retry configs.
+	var echKeys []tls.EncryptedClientHelloKey
+	tcpPublicNameTlsConfigs := map[string]*tls.Config{}
+	tcpNoTicketPublicNameTlsConfigs := map[string]*tls.Config{}
+	quicH3PublicNameTlsConfigs := map[string]*tls.Config{}
+	quicRawPublicNameTlsConfigs := map[string]*tls.Config{}
+	if settings.Ech != nil {
+		echKeys = settings.Ech.encryptedClientHelloKeys()
+		withEchKeys := func(nameTlsConfig *tls.Config) *tls.Config {
+			nameTlsConfig.EncryptedClientHelloKeys = settings.Ech.encryptedClientHelloKeys()
+			return nameTlsConfig
+		}
+		for _, publicName := range settings.Ech.PublicNames() {
+			certificate, _ := settings.Ech.publicNameCertificate(publicName)
+			tcpPublicNameTlsConfigs[publicName] = withEchKeys(newNameTlsConfig(publicName, certificate, slices.Clone(otherNextProtos)))
+			if ticketKeys != nil {
+				tcpNoTicketPublicNameTlsConfigs[publicName] = withEchKeys(newNoTicketNameTlsConfig(publicName, certificate, slices.Clone(otherNextProtos)))
+			}
+			quicH3PublicNameTlsConfigs[publicName] = withEchKeys(newNameTlsConfig(publicName, certificate, []string{tlsNextProtoH3}))
+			quicRawPublicNameTlsConfigs[publicName] = withEchKeys(newNameTlsConfig(publicName, certificate, nil))
+		}
+	}
+	// the config among publicNameTlsConfigs for a ClientHello's server name,
+	// or false when the name is no public name
+	publicNameTlsConfig := func(serverName string, publicNameTlsConfigs map[string]*tls.Config) (*tls.Config, bool) {
+		if len(publicNameTlsConfigs) == 0 {
+			return nil, false
+		}
+		name, ok := normalizeHost(serverName)
+		if !ok {
+			return nil, false
+		}
+		nameTlsConfig, ok := publicNameTlsConfigs[name]
+		return nameTlsConfig, ok
+	}
+
 	// the config among nameTlsConfigs for a TCP ClientHello's server name,
 	// nil for the default server's, and the class its offer is counted
 	// under: a served name's, none for no name, or unknown
@@ -542,19 +593,26 @@ func newTlsConfigs(
 		return nil, NameClassUnknown.String()
 	}
 	tlsConfig = &tls.Config{
-		NextProtos:       slices.Clone(otherNextProtos),
-		MinVersion:       settings.MinVersion,
-		CipherSuites:     slices.Clone(settings.CipherSuites),
-		CurvePreferences: slices.Clone(settings.CurvePreferences),
+		NextProtos:               slices.Clone(otherNextProtos),
+		MinVersion:               settings.MinVersion,
+		CipherSuites:             slices.Clone(settings.CipherSuites),
+		CurvePreferences:         slices.Clone(settings.CurvePreferences),
+		EncryptedClientHelloKeys: slices.Clone(echKeys),
 		GetConfigForClient: func(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
 			nameTlsConfigs := tcpNameTlsConfigs
 			serverDefaultTlsConfig := defaultTlsConfig
+			publicNameTlsConfigs := tcpPublicNameTlsConfigs
 			if ticketKeys != nil {
 				ticketKeys.refresh()
 				if !slices.Contains(clientHello.SupportedVersions, tls.VersionTLS13) {
 					nameTlsConfigs = tcpNoTicketNameTlsConfigs
 					serverDefaultTlsConfig = defaultNoTicketTlsConfig
+					publicNameTlsConfigs = tcpNoTicketPublicNameTlsConfigs
 				}
+			}
+			if nameTlsConfig, ok := publicNameTlsConfig(clientHello.ServerName, publicNameTlsConfigs); ok {
+				recordTlsClientOffer(clientHello, tlsClientOfferNameEch)
+				return nameTlsConfig, nil
 			}
 			nameTlsConfig, nameClass := tcpNameTlsConfig(clientHello.ServerName, nameTlsConfigs)
 			recordTlsClientOffer(clientHello, nameClass)
@@ -628,20 +686,27 @@ func newTlsConfigs(
 		return nil, tlsQuicNameClassUnknown
 	}
 	quicTlsConfig = &tls.Config{
-		MinVersion:       settings.MinVersion,
-		CipherSuites:     slices.Clone(settings.CipherSuites),
-		CurvePreferences: slices.Clone(settings.CurvePreferences),
+		MinVersion:               settings.MinVersion,
+		CipherSuites:             slices.Clone(settings.CipherSuites),
+		CurvePreferences:         slices.Clone(settings.CurvePreferences),
+		EncryptedClientHelloKeys: slices.Clone(echKeys),
 		GetConfigForClient: func(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
 			if ticketKeys != nil {
 				ticketKeys.refresh()
 			}
 			h3Offered := quicNegotiableNextProtos(clientHello.SupportedProtos) != nil
 			nameTlsConfigs := quicRawNameTlsConfigs
+			publicNameTlsConfigs := quicRawPublicNameTlsConfigs
 			if h3Offered {
 				nameTlsConfigs = quicH3NameTlsConfigs
+				publicNameTlsConfigs = quicH3PublicNameTlsConfigs
+			}
+			interfaceName, portKind := quicLocalLabels(clientHello)
+			if nameTlsConfig, ok := publicNameTlsConfig(clientHello.ServerName, publicNameTlsConfigs); ok {
+				metrics.quicClientHellos.WithLabelValues(interfaceName, portKind, tlsQuicNameClassEch, strconv.FormatBool(h3Offered)).Inc()
+				return nameTlsConfig, nil
 			}
 			nameTlsConfig, nameClass := quicNameTlsConfig(clientHello.ServerName, nameTlsConfigs)
-			interfaceName, portKind := quicLocalLabels(clientHello)
 			metrics.quicClientHellos.WithLabelValues(interfaceName, portKind, nameClass, strconv.FormatBool(h3Offered)).Inc()
 			if nameTlsConfig == nil {
 				return nil, ErrTlsNoCertificate
