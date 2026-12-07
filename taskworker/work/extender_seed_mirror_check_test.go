@@ -217,14 +217,37 @@ func TestExtenderSeedMirrorCheckTrustsOnlyTheClientRoots(t *testing.T) {
 	}
 }
 
-// A mirror that speaks nothing newer than TLS 1.2 reports tls, as the clients'
-// seed pass, which offers TLS 1.3 only, would find it; the same mirror with
-// TLS 1.3 gets past tls. Before the change the TLS 1.2 mirror got past tls.
-func TestExtenderSeedMirrorCheckHoldsMirrorsToTls13(t *testing.T) {
+// A mirror that refuses the handshake with an alert of its own, here the
+// handshake_failure of a mirror that shares no suite with the check, reports
+// tls; a mirror of TLS 1.2 at most gets past tls, as the clients' seed pass,
+// which keeps Go's floor, would find it. Before the change the alert read as
+// unreachable.
+func TestExtenderSeedMirrorCheckReportsAMirrorsAlertAsTls(t *testing.T) {
 	mirror := newTestExtenderSeedMirror(t)
-	for _, maxVersion := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+	for _, c := range []struct {
+		what      string
+		tlsConfig *tls.Config
+		tls       bool
+	}{
+		{
+			what: "a mirror that shares no suite",
+			// an RSA key exchange, which the check doesn't offer
+			tlsConfig: &tls.Config{MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}},
+			tls:       true,
+		},
+		{
+			what:      "a mirror of TLS 1.2 at most",
+			tlsConfig: &tls.Config{MaxVersion: tls.VersionTLS12},
+			tls:       false,
+		},
+		{
+			what:      "a mirror of TLS 1.3",
+			tlsConfig: &tls.Config{MinVersion: tls.VersionTLS13},
+			tls:       false,
+		},
+	} {
 		versionServer := httptest.NewUnstartedServer(http.NotFoundHandler())
-		versionServer.TLS = &tls.Config{MaxVersion: maxVersion}
+		versionServer.TLS = c.tlsConfig
 		versionServer.StartTLS()
 		t.Cleanup(versionServer.Close)
 		extenderSeedMirrorRootCAs = func() *x509.CertPool {
@@ -243,8 +266,11 @@ func TestExtenderSeedMirrorCheckHoldsMirrorsToTls13(t *testing.T) {
 			DialAddress: netip.MustParseAddr(serverUrl.Hostname()),
 		}
 		result := mirror.check(t, route)
-		if tls12 := maxVersion == tls.VersionTLS12; tls12 != (result.outcome == extenderSeedMirrorOutcomeTls) {
-			t.Errorf("a mirror of TLS %#x at most: %s", maxVersion, result.outcome)
+		if c.tls != (result.outcome == extenderSeedMirrorOutcomeTls) {
+			t.Errorf("%s: %s", c.what, result.outcome)
+		}
+		if result.outcome == extenderSeedMirrorOutcomeUnreachable {
+			t.Errorf("%s: unreachable", c.what)
 		}
 	}
 }

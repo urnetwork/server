@@ -221,8 +221,9 @@ func fetchExtenderSeedMirrorRoute(ctx context.Context, route *controller.Extende
 	transport := &http.Transport{
 		Proxy:       nil,
 		DialContext: dialer.DialContext,
-		// a mirror is held to TLS 1.3, as the clients' seed pass holds it
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: extenderSeedMirrorRootCAs()},
+		// Go's floor, as the clients' seed pass keeps it: a mirror may be any
+		// operator's server
+		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: extenderSeedMirrorRootCAs()},
 		TLSHandshakeTimeout:    extenderSeedMirrorStepTimeout,
 		ResponseHeaderTimeout:  extenderSeedMirrorStepTimeout,
 		DisableKeepAlives:      true,
@@ -277,9 +278,9 @@ func fetchExtenderSeedMirrorRoute(ctx context.Context, route *controller.Extende
 
 // A transport error's outcome: a certificate or handshake refusal is tls,
 // everything else unreachable. A refusal the mirror sends, such as the
-// protocol_version alert of a mirror without TLS 1.3, reaches the client as
-// crypto/tls's "remote error", which is no tls.AlertError: that type is only
-// an alert of the client's own.
+// handshake_failure alert of a mirror that shares no suite with the check,
+// reaches the client as crypto/tls's "remote error", which is no
+// tls.AlertError: that type is only an alert of the client's own.
 func extenderSeedMirrorFetchErrorOutcome(err error) string {
 	var certificateErr *tls.CertificateVerificationError
 	var unknownAuthority x509.UnknownAuthorityError
