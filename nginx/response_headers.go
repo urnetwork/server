@@ -13,7 +13,12 @@ package nginx
 //
 // nginx appends each added header to what the response already has: an
 // upstream's own Vary or Access-Control-Allow-Origin stays beside the added
-// one. The one change made here is Content-Type on the status routes, which
+// one.
+//
+// One header is the front's own, which nginx never sent: while the front
+// advertises ECH configs (ech.go), every response of an api name carries
+// them in EchConfigListHeader, so a client learns the edge's current list
+// from the edge itself, over a connection its chain verified. The one change made here is Content-Type on the status routes, which
 // replaces instead of being sent twice (LBALT-IMPL.md §4).
 
 import (
@@ -122,6 +127,9 @@ type responseHeaders struct {
 	corsAllowOrigin string
 	// Content-Type: application/json, not always: the lb status routes
 	jsonContentType bool
+	// the advertised ECH config list, always, on an api name's responses
+	// while the front advertises one (ech.go); "" sends none
+	echConfigList string
 	// the preflight's Access-Control-Max-Age, Content-Type and
 	// Content-Length, not always
 	preflight bool
@@ -164,6 +172,9 @@ func (self *responseHeaders) apply(header http.Header, statusCode int) {
 		if !self.cors.wildcard {
 			header.Add("Vary", responseCorsVary)
 		}
+	}
+	if self.echConfigList != "" {
+		header.Set(EchConfigListHeader, self.echConfigList)
 	}
 	if addsNotAlways && self.preflight {
 		header.Set("Access-Control-Max-Age", responseCorsMaxAge)
