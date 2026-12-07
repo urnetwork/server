@@ -213,8 +213,19 @@ func GetProductUpdatesEmail(ctx context.Context, consentId server.Id) (row *Prod
 // email address: the address the campaigns mail, so no product-updates email
 // is asked for.
 func NetworkHasEmailLogin(ctx context.Context, networkId server.Id) bool {
-	_, userAuth, ok := GetNetworkAdminUserAuth(ctx, networkId)
-	return ok && strings.Contains(userAuth, "@")
+	_, ok := GetNetworkEmailLogin(ctx, networkId)
+	return ok
+}
+
+// GetNetworkEmailLogin is the network admin's email login. ok is false for a
+// network whose admin signs in with a seed phrase, a wallet, a phone or as a
+// guest, and for a network that does not exist.
+func GetNetworkEmailLogin(ctx context.Context, networkId server.Id) (address string, ok bool) {
+	_, userAuth, exists := GetNetworkAdminUserAuth(ctx, networkId)
+	if !exists || !strings.Contains(userAuth, "@") {
+		return "", false
+	}
+	return userAuth, true
 }
 
 // GetNetworkMailAddress is the address the campaigns mail for the network:
@@ -232,6 +243,51 @@ func GetNetworkMailAddress(ctx context.Context, networkId server.Id) (address st
 		return row.Email, true
 	}
 	return "", false
+}
+
+// ProductUpdatesEmailAddressSuppressed reports whether the address belongs to
+// a network whose marketing is suppressed (SuppressNetworkMarketingInTx: a
+// bounce, a complaint, a "switched" answer or an operator's suppression): a
+// network whose admin signs in with the address, or one that gave it for
+// product updates, live or ended. A confirmation email to it would be mail
+// that suppression stopped, asked for from another network.
+func ProductUpdatesEmailAddressSuppressed(ctx context.Context, email string) (suppressed bool) {
+	email = NormalizeProductUpdatesEmail(email)
+	if email == "" {
+		return false
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM account_preferences
+					WHERE
+						account_preferences.marketing_suppressed_at IS NOT NULL AND
+						account_preferences.network_id IN (
+							SELECT network.network_id
+							FROM network_user
+							INNER JOIN network ON network.admin_user_id = network_user.user_id
+							WHERE network_user.user_auth = lower($1)
+
+							UNION
+
+							SELECT network_product_updates_email.network_id
+							FROM network_product_updates_email
+							WHERE lower(network_product_updates_email.email) = lower($1)
+						)
+				)
+			`,
+			email,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&suppressed))
+			}
+		})
+	})
+	return
 }
 
 // RecordProductUpdatesEmailConsentInTx records a consent: the live row, if

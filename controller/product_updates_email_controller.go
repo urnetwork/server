@@ -451,8 +451,43 @@ type SendProductUpdatesEmailConfirmationArgs struct {
 }
 
 type SendProductUpdatesEmailConfirmationResult struct {
-	// sent, or why not: ended, confirmed, rate_limited, missing
+	// sent, or why not: ended, confirmed, suppressed, rate_limited, missing
 	Outcome string `json:"outcome"`
+}
+
+// Why a confirmation email does not go although its consent waits for it
+// (productUpdatesConfirmationSuppression).
+const (
+	// the network's marketing is suppressed
+	productUpdatesConfirmationSuppressedNetwork = "network_suppressed"
+	// a network whose marketing is suppressed mails the address
+	productUpdatesConfirmationSuppressedAddress = "address_suppressed"
+	// the consent came from a country that gets no marketing
+	productUpdatesConfirmationNoMarketingCountry = "no_marketing_country"
+)
+
+// productUpdatesConfirmationSuppression is why the consent's confirmation
+// email must not go, or "" when it may. The confirmation asks for the
+// campaigns' consent, so what keeps their mail from an address keeps it too:
+//   - the network's marketing is suppressed (a bounce, a complaint, a
+//     "switched" answer or an operator's suppression);
+//   - the address is one a suppressed network mails, its login or an address
+//     it gave for product updates (model.ProductUpdatesEmailAddressSuppressed);
+//   - the consent's request came from a country the mail policy keeps every
+//     campaign from (no_marketing_countries), which would never mail it.
+//
+// The consent stays on file, unconfirmed, so nothing is ever mailed to it.
+func productUpdatesConfirmationSuppression(ctx context.Context, row *model.ProductUpdatesEmail) string {
+	if model.GetNetworkMailState(ctx, row.NetworkId).SuppressedAt != nil {
+		return productUpdatesConfirmationSuppressedNetwork
+	}
+	if model.ProductUpdatesEmailAddressSuppressed(ctx, row.Email) {
+		return productUpdatesConfirmationSuppressedAddress
+	}
+	if model.Onboarding().MailPolicy().NoMarketing(row.ConsentIpCountry) {
+		return productUpdatesConfirmationNoMarketingCountry
+	}
+	return ""
 }
 
 func scheduleProductUpdatesEmailConfirmationInTx(tx server.PgTx, clientSession *session.ClientSession, consentId server.Id) {
@@ -466,8 +501,9 @@ func scheduleProductUpdatesEmailConfirmationInTx(tx server.PgTx, clientSession *
 }
 
 // SendProductUpdatesEmailConfirmation sends a consent's confirmation email
-// with a new link, unless the consent ended or confirmed meanwhile or the
-// limits refuse it. A failed send returns the error, and the task retries
+// with a new link, unless the consent ended or confirmed meanwhile, its
+// network or address is suppressed (productUpdatesConfirmationSuppression), or
+// the limits refuse it. A failed send returns the error, and the task retries
 // with a new link.
 func SendProductUpdatesEmailConfirmation(
 	args *SendProductUpdatesEmailConfirmationArgs,
@@ -491,6 +527,10 @@ func sendProductUpdatesEmailConfirmation(
 		return &SendProductUpdatesEmailConfirmationResult{Outcome: "ended"}, nil
 	case row.ConfirmTime != nil:
 		return &SendProductUpdatesEmailConfirmationResult{Outcome: "confirmed"}, nil
+	}
+	if suppression := productUpdatesConfirmationSuppression(ctx, row); suppression != "" {
+		glog.Infof("[product_updates]no confirmation for consent %s: %s\n", row.ConsentId, suppression)
+		return &SendProductUpdatesEmailConfirmationResult{Outcome: "suppressed"}, nil
 	}
 	if productUpdatesEmailRateLimitedNow(ctx, settings, row, now) {
 		return &SendProductUpdatesEmailConfirmationResult{Outcome: "rate_limited"}, nil
