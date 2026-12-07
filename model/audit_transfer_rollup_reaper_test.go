@@ -17,9 +17,10 @@ func TestRollupTransferAuditKeepsDaysTheReaperCanReach(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		const day = 24 * time.Hour
-		now := server.NowUtc()
-		reachable := startOfUtcDay(now.Add(-40 * day))
-		whole := startOfUtcDay(now.Add(-20 * day))
+		today := startOfUtcDay(server.NowUtc())
+		// Leave room between the fixture days and the rollup cutoff at midnight.
+		reachable := today.Add(-21 * day)
+		whole := today.Add(-7 * day)
 		// the rows earlier rolls wrote; neither day has a contract left
 		server.Tx(ctx, func(tx server.PgTx) {
 			for _, dayStart := range []time.Time{reachable, whole} {
@@ -42,10 +43,10 @@ func TestRollupTransferAuditKeepsDaysTheReaperCanReach(t *testing.T) {
 
 		RollupTransferAuditEvents(ctx, reachable, whole.Add(day))
 		if count, byteCount := rollupRows(reachable); count != 1 || byteCount != 4242 {
-			t.Fatalf("a rollup replaced the row of a day 40 days old: %d rows, %d bytes", count, byteCount)
+			t.Fatalf("a rollup replaced the row for %s: %d rows, %d bytes", reachable.Format(time.DateOnly), count, byteCount)
 		}
 		if count, byteCount := rollupRows(whole); count != 1 || byteCount != 0 {
-			t.Fatalf("a rollup did not roll a day 20 days old again: %d rows, %d bytes", count, byteCount)
+			t.Fatalf("a rollup did not roll %s again: %d rows, %d bytes", whole.Format(time.DateOnly), count, byteCount)
 		}
 	})
 }
