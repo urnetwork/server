@@ -260,9 +260,31 @@ func networkCreateAuthShapeError(networkCreate NetworkCreateArgs) *NetworkCreate
 	return &NetworkCreateResultError{Message: message, refusalStatus: http.StatusBadRequest}
 }
 
+// How a seedphrase sign-up names its network.
+type NetworkCreateSeedphraseSettings struct {
+	// GenerateName draws the network's name: a random word-word-NN name
+	// (generateRandomNetworkName).
+	GenerateName func() (string, error)
+}
+
+func DefaultNetworkCreateSeedphraseSettings() *NetworkCreateSeedphraseSettings {
+	return &NetworkCreateSeedphraseSettings{
+		GenerateName: generateRandomNetworkName,
+	}
+}
+
 func NetworkCreate(
 	networkCreate NetworkCreateArgs,
 	clientSession *session.ClientSession,
+) (*NetworkCreateResult, error) {
+	return networkCreateWithSeedphraseSettings(networkCreate, clientSession, DefaultNetworkCreateSeedphraseSettings())
+}
+
+// NetworkCreate with the seedphrase path's settings.
+func networkCreateWithSeedphraseSettings(
+	networkCreate NetworkCreateArgs,
+	clientSession *session.ClientSession,
+	seedphraseSettings *NetworkCreateSeedphraseSettings,
 ) (*NetworkCreateResult, error) {
 	userAuth, _ := NormalUserAuthV1(networkCreate.UserAuth)
 
@@ -295,7 +317,7 @@ func NetworkCreate(
 			return nil, err
 		}
 
-		validatedNetworkName, err := generateRandomNetworkName()
+		validatedNetworkName, err := seedphraseSettings.GenerateName()
 		if err != nil {
 			result := &NetworkCreateResult{
 				Error: &NetworkCreateResultError{
