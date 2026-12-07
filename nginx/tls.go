@@ -450,6 +450,11 @@ func quicNegotiableNextProtos(offeredNextProtos []string) []string {
 // GetConfigForClient, and a TCP client that offers no TLS 1.3 gets a config
 // that issues and accepts no ticket: one built alongside each per-name
 // config and the default server's. Without them, nothing sets keys.
+//
+// The oldest version is settings' MinVersion for every config, and TLS 1.2
+// for the configs of tls12Names, the served names that still take it
+// (tls12NamesOf). crypto/tls chooses the version with the config
+// GetConfigForClient returns, so the floor is the name's.
 func newTlsConfigs(
 	certificateStore *CertificateStore,
 	matcher *nameMatcher,
@@ -457,14 +462,19 @@ func newTlsConfigs(
 	listen *RouteListen,
 	interfaces []*RouteInterface,
 	settings *TlsSettings,
+	tls12Names map[string]bool,
 	metrics *frontMetrics,
 	now func() time.Time,
 ) (tlsConfig *tls.Config, quicTlsConfig *tls.Config) {
-	newNameTlsConfig := func(certificate *tls.Certificate, nextProtos []string) *tls.Config {
+	newNameTlsConfig := func(name string, certificate *tls.Certificate, nextProtos []string) *tls.Config {
+		minVersion := settings.MinVersion
+		if tls12Names[name] && (minVersion == 0 || tls.VersionTLS12 < minVersion) {
+			minVersion = tls.VersionTLS12
+		}
 		return &tls.Config{
 			Certificates:     []tls.Certificate{*certificate},
 			NextProtos:       nextProtos,
-			MinVersion:       settings.MinVersion,
+			MinVersion:       minVersion,
 			CipherSuites:     slices.Clone(settings.CipherSuites),
 			CurvePreferences: slices.Clone(settings.CurvePreferences),
 		}
@@ -473,8 +483,8 @@ func newTlsConfigs(
 	ticketKeys := newTlsTicketKeys(settings.SessionTicketSecrets, now)
 	// a name's config for a TCP client offering no TLS 1.3 while the keys are
 	// shared: no ticket issued or accepted
-	newNoTicketNameTlsConfig := func(certificate *tls.Certificate, nextProtos []string) *tls.Config {
-		nameTlsConfig := newNameTlsConfig(certificate, nextProtos)
+	newNoTicketNameTlsConfig := func(name string, certificate *tls.Certificate, nextProtos []string) *tls.Config {
+		nameTlsConfig := newNameTlsConfig(name, certificate, nextProtos)
 		nameTlsConfig.SessionTicketsDisabled = true
 		return nameTlsConfig
 	}
@@ -498,19 +508,20 @@ func newTlsConfigs(
 		if match.class == NameClassConnect {
 			tcpNextProtos = connectNextProtos
 		}
-		tcpNameTlsConfigs[match.name] = newNameTlsConfig(certificate, slices.Clone(tcpNextProtos))
+		tcpNameTlsConfigs[match.name] = newNameTlsConfig(match.name, certificate, slices.Clone(tcpNextProtos))
 		if ticketKeys != nil {
-			tcpNoTicketNameTlsConfigs[match.name] = newNoTicketNameTlsConfig(certificate, slices.Clone(tcpNextProtos))
+			tcpNoTicketNameTlsConfigs[match.name] = newNoTicketNameTlsConfig(match.name, certificate, slices.Clone(tcpNextProtos))
 		}
-		quicH3NameTlsConfigs[match.name] = newNameTlsConfig(certificate, []string{tlsNextProtoH3})
-		quicRawNameTlsConfigs[match.name] = newNameTlsConfig(certificate, nil)
+		// QUIC itself requires TLS 1.3, whatever the config's floor
+		quicH3NameTlsConfigs[match.name] = newNameTlsConfig(match.name, certificate, []string{tlsNextProtoH3})
+		quicRawNameTlsConfigs[match.name] = newNameTlsConfig(match.name, certificate, nil)
 	}
 	var defaultTlsConfig *tls.Config
 	var defaultNoTicketTlsConfig *tls.Config
 	if certificate, ok := certificateStore.certificate(defaultName); ok {
-		defaultTlsConfig = newNameTlsConfig(certificate, slices.Clone(otherNextProtos))
+		defaultTlsConfig = newNameTlsConfig(defaultName, certificate, slices.Clone(otherNextProtos))
 		if ticketKeys != nil {
-			defaultNoTicketTlsConfig = newNoTicketNameTlsConfig(certificate, slices.Clone(otherNextProtos))
+			defaultNoTicketTlsConfig = newNoTicketNameTlsConfig(defaultName, certificate, slices.Clone(otherNextProtos))
 		}
 	}
 
@@ -642,4 +653,48 @@ func newTlsConfigs(
 		ticketKeys.install(tlsConfig, quicTlsConfig)
 	}
 	return tlsConfig, quicTlsConfig
+}
+
+// The served names a client may still negotiate TLS 1.2 on, as the matcher
+// holds them. While settings' ApiTakesTls12 is set: every name of the api
+// service, its wildcards and redirect aliases included. Otherwise, the
+// carve-out: the api service's env names, <env>-<api service>.<domain> for
+// each of the route table's domains, where the api serves it as an exact
+// name, while settings' Tls12Paths gives TLS 1.2 something to answer; none
+// otherwise. The warp lb's nginx keeps TLS 1.2 on the same names. Every warp
+// env serves the env names, with a certificate and DNS, so no env needs a
+// name of its own for its senders without TLS 1.3.
+func tls12NamesOf(routeTable *RouteTable, matcher *nameMatcher, settings *TlsSettings) map[string]bool {
+	tls12Names := map[string]bool{}
+	if settings.ApiTakesTls12 {
+		for _, match := range matcher.servedMatches() {
+			if match.service != nil && match.service.Name == routeTable.Front.ApiService {
+				tls12Names[match.name] = true
+			}
+		}
+		return tls12Names
+	}
+	if len(settings.Tls12Paths) == 0 {
+		return tls12Names
+	}
+	for _, domain := range routeTable.Domains {
+		name := strings.ToLower(routeTable.Env + "-" + routeTable.Front.ApiService + "." + domain)
+		// the api's own exact name, never one a wildcard or another service
+		// covers
+		if match, ok := matcher.match(name); ok && match.name == name && match.class == NameClassApi {
+			tls12Names[name] = true
+		}
+	}
+	return tls12Names
+}
+
+// Refuses TLS 1.2 paths that can't be a request's path: each must start
+// with /.
+func checkTls12Paths(tls12Paths []string) error {
+	for i, tls12Path := range tls12Paths {
+		if !strings.HasPrefix(tls12Path, "/") {
+			return fmt.Errorf("lbalt front: tls 1.2 path %d must start with /", i)
+		}
+	}
+	return nil
 }
