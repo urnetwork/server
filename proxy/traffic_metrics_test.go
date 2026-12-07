@@ -34,7 +34,7 @@ func TestProxyIngressCollectorExportsCompleteBoundedLibrarySnapshots(t *testing.
 	metrics := newProxyTrafficMetrics(registry)
 	metrics.setIngressSources(
 		proxyMetricsSocksSource{
-			stats:  proxylib.SocksStatsSnapshot{ConnectDialErrors: 3, AssociateFlowsOpened: 5},
+			stats:  proxylib.SocksStatsSnapshot{ConnectDialErrors: 3, AssociateFlowsOpened: 5, AssociateQueueDrops: 19, AssociateRelayReadErrors: 23},
 			active: 2,
 		},
 		proxyMetricsHttpSource{
@@ -43,11 +43,18 @@ func TestProxyIngressCollectorExportsCompleteBoundedLibrarySnapshots(t *testing.
 		},
 	)
 	families := gatherProxyMetricFamilies(t, registry)
-	if got := len(families["urnetwork_proxy_ingress_events_total"].Metric); got != 24 {
-		t.Fatalf("bounded ingress event series = %d, want 24", got)
+	if got := len(families["urnetwork_proxy_ingress_events_total"].Metric); got != 26 {
+		t.Fatalf("bounded ingress event series = %d, want 26", got)
 	}
 	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "socks", "reason": "connect_dial_error"}); got != 3 {
 		t.Fatalf("SOCKS connect dial errors = %v, want 3", got)
+	}
+	// the shared udp relay's drops and read errors
+	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "socks", "reason": "associate_queue_drop"}); got != 19 {
+		t.Fatalf("SOCKS associate queue drops = %v, want 19", got)
+	}
+	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "socks", "reason": "associate_relay_read_error"}); got != 23 {
+		t.Fatalf("SOCKS associate relay read errors = %v, want 23", got)
 	}
 	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "http", "reason": "response_aborted"}); got != 11 {
 		t.Fatalf("HTTP response aborts = %v, want 11", got)
