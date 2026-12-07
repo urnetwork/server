@@ -58,7 +58,7 @@ var labelSignalSources = []string{"bgp.tools", "apnic", "asdb", "ipverse", "linn
 // neither is evidence either way.
 var (
 	labelContraryTags   = []string{"vpsh", "vpn", "cdn"}
-	labelEyeballTags    = []string{"dsl", "mobile", "satnet", "biznet"}
+	labelEyeballTags    = []string{"dsl", labelMobileTag, "satnet", "biznet"}
 	labelEyeballClasses = []string{"Eyeball"}
 	labelContraryClass  = []string{"Content"}
 	asdbEyeballLayer2   = []string{"Internet Service Provider (ISP)", "Phone Provider"}
@@ -66,6 +66,13 @@ var (
 	linnaeusEyeballCols = []string{"Access_LargeISP", "Access_SmallISP", "Mobile", "Satellite"}
 	linnaeusHostingCols = []string{"ContentProvider_Cloud", "ContentProvider_Hosting", "ContentProvider_CDN", "VPNs"}
 )
+
+// The bgp.tools tag that marks a mobile network. The audit folds it into the
+// generic eyeball evidence with the other access tags; the augmentation also
+// keeps it apart (loadMobileAsns), so the database can say an address is on a
+// mobile carrier's network (origin_mobile) for the carrier filter
+// (server model/provider_carrier_model.go).
+const labelMobileTag = "mobile"
 
 // Minimum APNIC user estimate treated as observed eyeball traffic. APNIC
 // documents roughly 20% error and noisy small samples; this floor separates
@@ -460,6 +467,33 @@ func loadAsnLabels(ctx context.Context, catalogPath string, sources []labelSourc
 	}
 	labels.deriveSignals()
 	return labels, nil
+}
+
+// The ASNs the catalog's pinned bgp.tools mobile tag lists, the one label
+// the augmentation reads: a route originated only by them is marked
+// origin_mobile. nil when the catalog pins no mobile tag list, as a release
+// whose bgp.tools download failed does: that release marks no address.
+func loadMobileAsns(ctx context.Context, catalogPath string, sources []labelSource) (map[uint32]bool, error) {
+	mobileSources := []labelSource{}
+	for _, source := range sources {
+		if source.Format == labelFormatBgpToolsTag && source.Tag == labelMobileTag {
+			mobileSources = append(mobileSources, source)
+		}
+	}
+	if len(mobileSources) == 0 {
+		return nil, nil
+	}
+	labels, err := loadAsnLabels(ctx, catalogPath, mobileSources)
+	if err != nil {
+		return nil, err
+	}
+	mobileAsns := map[uint32]bool{}
+	for asn, tags := range labels.tags {
+		if slices.Contains(tags, labelMobileTag) {
+			mobileAsns[asn] = true
+		}
+	}
+	return mobileAsns, nil
 }
 
 func readLabelSource(ctx context.Context, source labelSource, reader io.Reader, labels *asnLabels) error {

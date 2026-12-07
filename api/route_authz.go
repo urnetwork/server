@@ -174,6 +174,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/peers":                            routeAccessClient,
 	"GET /network/provider-locations":               routeAccessPublic,
 	"POST /network/find-provider-locations":         routeAccessPublic,
+	"POST /network/find-provider-carriers":          routeAccessPublic, // aggregate only: carriers with at least 5 providers in a location
 	"POST /network/find-providers2":                 routeAccessPublic,
 	"GET /network/user":                             routeAccessAppAdmin, // account email/phone and sign-in methods
 	"GET /network/provider-status":                  routeAccessClient,

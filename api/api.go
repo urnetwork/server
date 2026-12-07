@@ -232,6 +232,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/peers", handlers.NetworkPeers),
 		router.NewRoute("GET", "/network/provider-locations", handlers.NetworkGetProviderLocations),
 		router.NewRoute("POST", "/network/find-provider-locations", handlers.NetworkFindProviderLocations),
+		router.NewRoute("POST", "/network/find-provider-carriers", handlers.NetworkFindProviderCarriers),
 		router.NewRoute("POST", "/network/find-providers2", findProviders2),
 		router.NewRoute("GET", "/network/user", handlers.GetNetworkUser),
 		// the caller's own providers: why each is or is not offered to clients,

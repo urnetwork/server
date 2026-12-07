@@ -12069,6 +12069,15 @@ var migrations = []any{
 	// existing is locked or rewritten, and the running release never reads
 	// it. Apply before deploying the taskworker and bringyourctl that use it.
 	networkEmbedGrantMigration,
+
+	// The mobile carrier filter (db_provider_carrier_schema.go,
+	// model/provider_carrier_model.go): three constant-default columns on
+	// provider_egress_location under a two-second lock bound, a catalog change
+	// that rewrites no row, then a partial index of the mobile rows built
+	// online. The running release never reads either. Apply before deploying
+	// the api that writes and reads them; the nightly's migrate does.
+	newSqlMigration(providerCarrierEgressColumnsSql),
+	providerCarrierEgressMobileIndexMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App
