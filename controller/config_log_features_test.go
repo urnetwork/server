@@ -198,7 +198,7 @@ func testFeatureMemberDevice(t testing.TB, ctx context.Context, ownerSession *se
 		NetworkId:         sidecar.Id(networkId).Bytes(),
 		SidecarId:         sidecar.Id(keys.sidecarId).Bytes(),
 		IdentityPublicKey: keys.identityPublicKey(t),
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          memberId.Bytes(),
 		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
 	})}, ownerSession)

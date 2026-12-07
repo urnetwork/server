@@ -364,7 +364,7 @@ func TestTlsCertOrderUsesSignedScopeOwnership(t *testing.T) {
 		t.Fatalf("certificates unavailable: %v", world.lines)
 	}
 	device := world.tlsTestWorld.device(networkId, "network")
-	memberKey, err := bridge.SigningKeyFromSeed(member.Key.Seed())
+	memberKey, err := bridge.TestSigningKeyFromSeed(member.Key.Seed())
 	if err != nil {
 		t.Fatal(err)
 	}

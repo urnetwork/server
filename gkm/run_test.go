@@ -170,10 +170,11 @@ func newHostTestDevice(t testing.TB) *hostTestDevice {
 	return &hostTestDevice{sidecarId: sidecarId, publicKey: privateKey.PublicKey(), privateKey: privateKey}
 }
 
-// The test device of a sidecartest admission, whose identity key sidecartest still holds as raw Ed25519.
+// The test device of a sidecartest admission, whose identity seed sidecartest holds as an ed25519.PrivateKey: the
+// double key of that seed (sidecartest.SigningKeyOf).
 func hostTestDeviceOfAdmission(t testing.TB, device *sidecartest.AdmissionDevice) *hostTestDevice {
 	t.Helper()
-	privateKey, err := bridge.SigningKeyFromSeed(device.Key.Seed())
+	privateKey, err := bridge.TestSigningKeyFromSeed(device.Key.Seed())
 	if err != nil {
 		t.Fatal(err)
 	}

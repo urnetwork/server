@@ -475,7 +475,7 @@ func (self *testTlsCertChains) device(networkId sidecar.Id, label string) *testT
 	self.exec(
 		`
 			INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-			VALUES ($1, $2, $3, 'ed25519', $4, $5)
+			VALUES ($1, $2, $3, 'mldsa65-ed25519', $4, $5)
 		`,
 		server.Id(device.sidecarId),
 		server.Id(networkId),

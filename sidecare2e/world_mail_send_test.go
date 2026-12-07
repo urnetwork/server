@@ -18,7 +18,6 @@ package sidecare2e
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +27,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/sidecart3"
@@ -227,7 +227,7 @@ func (self *World) startMailSender(ctx context.Context, device *sidecart3.T3Devi
 	}
 	sender.Dkim = sidecar.NewSmtpDkimKeys(secrets, &worldDkimPublisher{world: self, device: device}, senderSettings, clock, log)
 	sender.Dkim.SetDomainAnswers(&sidecar.SmtpDkimDomainAnswers{Doh: self.dnssec, Root: strings.TrimSuffix(zone.Root, ".")})
-	memberKey := func(sidecarId sidecar.Id) ed25519.PublicKey {
+	memberKey := func(sidecarId sidecar.Id) []byte {
 		return worldConsentedMemberKey(device, sidecarId)
 	}
 	sender.Sender, err = sidecar.NewSmtpSender(&sidecar.SmtpSenderArgs{
@@ -303,8 +303,9 @@ func (self *WorldMailSender) Events() []sidecar.SidecarEvent {
 }
 
 // The identity key of sidecarId where device's verified state holds it a consented device of device's own member
-// (§8.5; owner decision 126), as the daemon's composition reads it, nil otherwise.
-func worldConsentedMemberKey(device *sidecart3.T3Device, sidecarId sidecar.Id) ed25519.PublicKey {
+// (§8.5; owner decision 126), as the daemon's composition reads it: the double key's 1,984 bytes (owner decision
+// 821), nil otherwise.
+func worldConsentedMemberKey(device *sidecart3.T3Device, sidecarId sidecar.Id) []byte {
 	follower := device.Follower()
 	identity := device.Sidecar().Identity()
 	if follower == nil || identity == nil {
@@ -327,10 +328,10 @@ func worldConsentedMemberKey(device *sidecart3.T3Device, sidecarId sidecar.Id) e
 		return nil
 	}
 	key := other.IdentityKey
-	if len(key) != ed25519.PublicKeySize {
+	if len(key) != bridge.SigningPublicKeyByteCount {
 		return nil
 	}
-	return ed25519.PublicKey(slices.Clone(key))
+	return slices.Clone(key)
 }
 
 // device's network's zone, as its DnsClient reads it.

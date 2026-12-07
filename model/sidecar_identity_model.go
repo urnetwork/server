@@ -41,8 +41,10 @@ const (
 	SidecarIdentityStatusRevoked = "revoked"
 )
 
-// The identity key's algorithm in v0 (owner decision 44).
-const SidecarIdentityAlgEd25519 = "ed25519"
+// The identity key's algorithm: the double key's, Ed25519 and ML-DSA-65 of one
+// seed (§6.9, §7.9; owner decision 821), the one value. Nothing migrates: a
+// network made before the switch is made again.
+const SidecarIdentityAlgDouble = "mldsa65-ed25519"
 
 // The most bindings one page of GET /sidecar/identity/<sidecar_id> lists
 // (plan-CORE-client-to-sidecar-lookup): a format value of the route.
@@ -213,7 +215,7 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 			record.SidecarId,
 			record.NetworkId,
 			record.IdentityPublicKey,
-			SidecarIdentityAlgEd25519,
+			SidecarIdentityAlgDouble,
 			SidecarIdentityStatusActive,
 			now,
 		))

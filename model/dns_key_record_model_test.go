@@ -67,7 +67,7 @@ func newTestDnsReceiver(t testing.TB, ctx context.Context, networkId server.Id) 
 			receiver.sidecarId,
 			networkId,
 			identityKey.PublicKey(),
-			SidecarIdentityAlgEd25519,
+			SidecarIdentityAlgDouble,
 			SidecarIdentityStatusActive,
 			server.NowUtc(),
 		))

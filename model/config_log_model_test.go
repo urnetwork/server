@@ -461,7 +461,7 @@ func TestConfigLogSequencesRepoPrefixRulesAsReadersJudgeThem(t *testing.T) {
 	}))
 	post("the device's SidecarAdmit", world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		Header: world.Header(), NetworkId: world.NetworkId().Bytes(), SidecarId: deviceId.Bytes(), IdentityPublicKey: publicKey,
-		IdentityAlg: "ed25519", MemberId: memberId.Bytes(),
+		IdentityAlg: "mldsa65-ed25519", MemberId: memberId.Bytes(),
 	}))
 	// the admission's row holds the key's hash, and api finds the key by it (D-TEAM-44)
 	if admitted, err := sequencer.AdmittedIdentityKey(ctx, networkId, deviceId); err != nil || !bytes.Equal(admitted, publicKey) {
