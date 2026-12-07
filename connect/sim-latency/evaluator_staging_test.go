@@ -3,7 +3,7 @@
 package main
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
 	"go/version"
 	"math"
@@ -263,17 +263,56 @@ func TestEvaluatorBaseGoPinSupportsFrozenServerModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := sourceGitText(context.Background(), repositoryRoot, "rev-parse", "HEAD")
+	// Bind both inputs to the trusted checkout's resolved commit.
+	sourceTestPrivateGlobalIdentity(t, "Synthetic Go Pin Fixture", "go-pin@fixture.example")
+	head := sourceTestGit(t, repositoryRoot, "--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}")
+	readCommitted := func(path string) []byte {
+		command := exec.CommandContext(t.Context(), "git", "--no-optional-locks", "-C", repositoryRoot, "cat-file", "blob", head+":"+path)
+		content, err := command.Output()
+		if err != nil {
+			t.Fatalf("read %s at %s: %v", path, head, err)
+		}
+		return content
+	}
+	moduleAtHead := readCommitted("go.mod")
+	dockerfileAtHead := readCommitted("connect/sim-latency/evaluator/container/Dockerfile.base")
+
+	// Keep the strict source reader on a test-owned ordinary repository.
+	repositories := t.TempDir()
+	const snapshotName = "go-pin"
+	sourceTestRepository(t, repositories, snapshotName)
+	snapshot := filepath.Join(repositories, snapshotName)
+	for _, file := range []struct {
+		name    string
+		content []byte
+	}{
+		{name: "go.mod", content: moduleAtHead},
+		{name: "Dockerfile.base", content: dockerfileAtHead},
+	} {
+		if err := os.WriteFile(filepath.Join(snapshot, file.name), file.content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sourceTestGit(t, snapshot, "add", "--", "go.mod", "Dockerfile.base")
+	sourceTestGit(t, snapshot, "commit", "--quiet", "--no-gpg-sign", "-m", "freeze Go toolchain test inputs")
+	snapshotHead, err := sourceGitText(t.Context(), snapshot, "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lockedModule, err := sourceGitBlobAtCommit(context.Background(), repositoryRoot, head, "go.mod", maximumSourceConfigBytes)
-	if err != nil {
-		t.Fatal(err)
+	readSnapshot := func(path string, expected []byte) []byte {
+		content, err := sourceGitBlobAtCommit(t.Context(), snapshot, snapshotHead, path, maximumSourceConfigBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(content, expected) {
+			t.Fatalf("snapshot %s differs from server commit %s", path, head)
+		}
+		return content
 	}
-	dockerfile, err := os.ReadFile("evaluator/container/Dockerfile.base")
-	if err != nil || !evaluatorGoPinSupportsModule(lockedModule, dockerfile) {
-		t.Fatalf("new evaluator toolchain is older than frozen server %s: %v", head, err)
+	lockedModule := readSnapshot("go.mod", moduleAtHead)
+	lockedDockerfile := readSnapshot("Dockerfile.base", dockerfileAtHead)
+	if !evaluatorGoPinSupportsModule(lockedModule, lockedDockerfile) {
+		t.Fatalf("new evaluator toolchain is older than frozen server %s", head)
 	}
 }
 

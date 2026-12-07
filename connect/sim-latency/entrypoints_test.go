@@ -153,10 +153,15 @@ func TestHostBuildAndRunEntrypoints(t *testing.T) {
 		"failure or suspected flake must be handed to Sol 6.1 (`gpt-6.1-sol`) with max reasoning to diagnose the root cause, implement the correction, and add a deterministic regression test",
 		"A separate Sol 6.1 low agent then reruns the affected test and required suite",
 		"do not accept a debugging agent's test run as the independent completion result",
-		"The prospective production policy uses Snow's two reviewers:",
-		"`qwen3.8-27b` (`xhigh`) and `gemma-4-26b-a4b` (`high`)",
-		"Both must approve. Retain the union of all attributed findings",
-		"missing, malformed, unavailable or uncertain evidence holds progression",
+		"Use GPT-6.2 Astra at `max` for competition code review and honesty/safety review.",
+		"Review the authenticated patch and frozen evidence, including useful traffic preservation and production-client benefit.",
+		"Record the actual reviewer model and reasoning effort.",
+		"Missing evidence holds progression; it is not an approval or a finding of dishonesty.",
+		"The frozen `elected_winner_snow_union_v2` policy still requires genuine Qwen and Gemma evidence and all twelve attributed findings.",
+		"use an authorized Astra import for that round; if no such path is authorized, hold review and obtain the policy change before closing.",
+		"Never label Astra findings as Snow output or waive independent evaluator qualification.",
+		"manual approval binds the current elected decision, job/patch/review and exact selected product source lock.",
+		"Uncertainty blocks; it must not be fabricated as either approval or misconduct.",
 		"Sol 6.1 max retains implementation, debugging, and source/config merge/push ownership after the required independent review",
 		"The low-reasoning test agent must not approve candidates, merge branches, or push source/config refs",
 		"Sol 6.1 max owns the source pull/merge and release review; Sol 6.1 low owns independent regression and image validation",
@@ -170,8 +175,8 @@ func TestHostBuildAndRunEntrypoints(t *testing.T) {
 			t.Errorf("RUN-MAIN.md is missing agent handoff contract %q", required)
 		}
 	}
-	// The separately authorized official review is not a general agent role.
-	// Limit the historical/new Astra references to that documented exception.
+	// The Epoch 2 amendment binds the official import and historical reviewer
+	// identity to the original record.
 	const officialHeading = "\n### Epoch 2 official Astra amendment (2026-11-17)\n"
 	const legacyHeading = "\n\nLegacy v1 candidate honesty review"
 	beforeOfficial, remainder, hasOfficial := strings.Cut(string(seasonRunbook), officialHeading)
@@ -194,7 +199,7 @@ func TestHostBuildAndRunEntrypoints(t *testing.T) {
 	for _, stale := range []string{
 		"gpt-6-sol",
 		"gpt-6-astra",
-		"Astra",
+		"The prospective production policy uses Snow's two reviewers:",
 		"Sol medium",
 		"Terra max",
 		"Use Terra (`gpt-5.6-terra`) with max reasoning",
@@ -203,7 +208,7 @@ func TestHostBuildAndRunEntrypoints(t *testing.T) {
 		"Terra must not",
 	} {
 		checked := runbook
-		if stale == "gpt-6-astra" || stale == "Astra" {
+		if stale == "gpt-6-astra" {
 			checked = roleRunbook
 		}
 		if strings.Contains(checked, stale) {
@@ -227,16 +232,18 @@ func TestHostBuildAndRunEntrypoints(t *testing.T) {
 	}
 }
 
-// Active automation policy must retain the same review/test role split as
-// the main handoff, without changing historical captured validation records.
+// The current and recorded automation contracts retain their review
+// requirements and the same test and implementation roles.
 func TestActiveHarnessDocumentationUsesSol61Roles(t *testing.T) {
 	cases := []struct {
 		path     string
 		required []string
 	}{
 		{path: "AUTOMATION.md", required: []string{
-			"Snow's two reviewers, `qwen3.8-27b` (`xhigh`) and `gemma-4-26b-a4b` (`high`)",
-			"Both must approve; retain the union of their attributed findings",
+			"For reviews going forward, use GPT-6.2 Astra at `max`.",
+			"Record `gpt-6.2-astra` and `max` for new authorized Astra code and honesty/safety reviews.",
+			"Use an authorized Astra import where the frozen contract still expects Snow; do not change provider attribution.",
+			"Retain authenticated provider evidence for both members under `elected_winner_snow_union_v2`.",
 			"missing, malformed, unavailable or uncertain evidence holds progression",
 			"Sol 6.1 max retains implementation, debugging, correction and source/config merges",
 			"an independent Sol 6.1 low agent executes tests",

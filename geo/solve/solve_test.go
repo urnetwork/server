@@ -833,13 +833,13 @@ func TestPublishRefusalsAreCounted(t *testing.T) {
 	}
 }
 
-// The objective's stagnation stops a solve before the cap, on the same sweep
-// every time, and a solve without it runs on: on the acceptance continent with
-// a step tolerance nothing meets, only the stagnation or the cap can stop it.
+// The objective's stagnation stops a solve before the cap on the same sweep
+// every time. Step lengths are nonnegative, so a zero step tolerance leaves
+// the stagnation check and the sweep cap as the two stopping conditions.
 func TestSolveStopsOnStagnation(t *testing.T) {
 	settings := DefaultSettings()
 	settings.ReputationRounds = 1
-	settings.MinStepKm = 1e-12
+	settings.MinStepKm = 0
 	settings.MaxIterations = 300
 	network := newSyntheticNetwork(2, settings, true)
 	aggregator := NewAggregator(settings)
@@ -848,12 +848,9 @@ func TestSolveStopsOnStagnation(t *testing.T) {
 
 	stopped := Solve(network.nodes, terms, nil, nil, settings)
 	again := Solve(network.nodes, terms, nil, nil, settings)
-	noStop := DefaultSettings()
-	noStop.ReputationRounds = 1
-	noStop.MinStepKm = 1e-12
-	noStop.MaxIterations = 300
+	noStop := *settings
 	noStop.StagnationSweeps = 0
-	capped := Solve(network.nodes, terms, nil, nil, noStop)
+	capped := Solve(network.nodes, terms, nil, nil, &noStop)
 	stoppedRmsKm, _ := network.errorsKm(stopped, nil)
 	cappedRmsKm, _ := network.errorsKm(capped, nil)
 	t.Logf("stopped after %v sweeps (RMS %.4f km), the cap after %v (RMS %.4f km)", stopped.Sweeps, stoppedRmsKm, capped.Sweeps, cappedRmsKm)

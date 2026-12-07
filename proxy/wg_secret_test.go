@@ -239,6 +239,18 @@ func TestWgServerAddsEachPeerWithItsSecret(t *testing.T) {
 // older read that arrives late brings none of them back, and another proxy that
 // took an address keeps it.
 func TestWgServerDropsThePeersOfEndedConfigs(t *testing.T) {
+	testWgServerDropsThePeersOfEndedConfigs(t, false)
+}
+
+// A scripted read can be newer than the fixture's raw removal timestamp even
+// when the actual WireGuard device applied its peer before that timestamp.
+func TestWgServerDropsEndedPeerViewsAfterScriptedReads(t *testing.T) {
+	testWgServerDropsThePeersOfEndedConfigs(t, true)
+}
+
+// Exercises the real WireGuard sync, optionally controlling the final
+// snapshot cutoff and the last proxy read independently.
+func testWgServerDropsThePeersOfEndedConfigs(t *testing.T, forceReadAhead bool) {
 	if testing.Short() {
 		return
 	}
@@ -251,6 +263,11 @@ func TestWgServerDropsThePeersOfEndedConfigs(t *testing.T) {
 		wg := newTestAliasWgServer(t, ctx, nil)
 
 		proxyA := newTestSecretProxy(t, "10.21.0.1")
+		if forceReadAhead {
+			// Only scripted reads use this clock. Peer expiry and device
+			// application retain their actual wall clocks.
+			proxyA.readTime = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+		}
 		other := newTestSecretProxy(t, "10.21.0.100")
 		connect.AssertEqual(t, wg.AddProxyClients(proxyA.read(), other.read()), nil)
 		requireTestWgAddrs(t, "first delivery", wg, "10.21.0.1", "10.21.0.100")
@@ -290,10 +307,43 @@ func TestWgServerDropsThePeersOfEndedConfigs(t *testing.T) {
 		requireTestWgAddrs(t, "run out", wg, "10.21.0.1", "10.21.0.3", "10.21.0.100")
 
 		// a removed proxy goes with the sync, and its view with it
-		connect.AssertEqual(t, wg.SyncProxyClients([]*model.ProxyClient{other.read(), taker.read()}, server.NowUtc()), nil)
+		remainingProxyClients := []*model.ProxyClient{other.read(), taker.read()}
+		syncStartTime = server.NowUtc()
+		if forceReadAhead {
+			syncStartTime = proxyA.readTime.Add(-time.Microsecond)
+			view, hasView := wg.wgProxyViews[proxyA.proxyClient.ProxyId]
+			appliedAt, hasPeer := wg.wgProxy.Clients()[second.ClientIpv4]
+			if !hasPeer || !appliedAt.Before(syncStartTime) ||
+				!hasView || !view.readTime.Equal(proxyA.readTime) ||
+				view.readTime.Sub(syncStartTime) != time.Microsecond {
+				t.Fatal("the removal snapshot must follow the real peer application and precede the stored view by one microsecond")
+			}
+			t.Log("WireGuard removal cutoff witnessed: applied_before_snapshot=true view_ahead_us=1")
+		}
+		// The snapshot follows both the last scripted read and actual peer additions.
+		if syncStartTime.Before(proxyA.readTime) {
+			syncStartTime = proxyA.readTime
+		}
+		syncStartTime = syncStartTime.Add(time.Microsecond)
+		connect.AssertEqual(t, wg.SyncProxyClients(remainingProxyClients, syncStartTime), nil)
 		requireTestWgAddrs(t, "removed", wg, "10.21.0.1", "10.21.0.100")
+		if forceReadAhead {
+			if count := wg.wgProxy.PeerCount(); count != 2 {
+				t.Fatalf("device has %d peers after removal, want 2", count)
+			}
+			t.Log("WireGuard removal device census witnessed: peers=2 omitted_peer_absent=true")
+		}
 		if len(wg.wgProxyViews) != 2 {
 			t.Fatalf("%d proxy views, want 2", len(wg.wgProxyViews))
+		}
+		if forceReadAhead {
+			_, hasRemoved := wg.wgProxyViews[proxyA.proxyClient.ProxyId]
+			_, hasOther := wg.wgProxyViews[other.proxyClient.ProxyId]
+			_, hasTaker := wg.wgProxyViews[taker.proxyClient.ProxyId]
+			if hasRemoved || !hasOther || !hasTaker {
+				t.Fatal("the removal snapshot changed the wrong proxy views")
+			}
+			t.Log("WireGuard removal view census witnessed: views=2 omitted_view_absent=true")
 		}
 	})
 }
