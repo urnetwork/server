@@ -375,6 +375,18 @@ func recordProxyAdmissionFailure(protocol string, unauthorized bool) {
 	defaultProxyTrafficMetrics.recordAdmission(protocol, outcome)
 }
 
+// Counts an open of a device refused because the proxy's last devices relayed
+// nothing (proxy_device_unused_reopen.go), as the outcome "held"; any other
+// failure of the open as recordProxyAdmissionFailure does.
+func recordProxyOpenFailure(protocol string, err error) {
+	var unusedReopen *proxyDeviceUnusedReopenRefusal
+	if errors.As(err, &unusedReopen) {
+		defaultProxyTrafficMetrics.recordAdmission(boundedProxyProtocol(protocol), "held")
+		return
+	}
+	recordProxyAdmissionFailure(protocol, false)
+}
+
 // observeWireGuardPackets records an aggregate inner-packet batch without
 // identity or destination labels. offset is the non-payload prefix stripped
 // before the provider device consumes each packet.
