@@ -2134,8 +2134,16 @@ func playHoldGraceEntitlementInTx(
 // an open window (the cycle grants, the new-purchase guard, the cancel path)
 // that pays for no period, and a zero-byte Pro marker with its exact window,
 // so the end paths retire it. No bytes, no revenue, no sales notice and no
-// onboarding or win-back record. held is false when an earlier hold has the
-// window.
+// onboarding or win-back record.
+//
+// The purchase keeps one open hold. Play moves the expiry again and again
+// while it retries a charge, and each poll wrote a new hold row for the moved
+// expiry: the window collected open rows that differ only by their end, and
+// ending the purchase moved them all to one end, which the renewal key refuses
+// (subscription_renewal_pkey), so a refund, revocation or expiry failed on
+// every retry and the network stayed Pro. A poll now moves the open hold's
+// end, with its marker (model.ExtendPlayHoldInTx). held is false when the
+// open hold already runs through endTime with its marker.
 func playHoldEntitlementLockedInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -2143,25 +2151,53 @@ func playHoldEntitlementLockedInTx(
 	startTime time.Time,
 	endTime time.Time,
 ) (held bool, returnErr error) {
-	renewal := &model.SubscriptionRenewal{
-		NetworkId:          playSubscriptionRenewal.NetworkId,
-		StartTime:          startTime,
-		EndTime:            endTime,
-		NetRevenue:         0,
-		PurchaseToken:      playSubscriptionRenewal.PurchaseToken,
-		SubscriptionType:   model.SubscriptionTypeSupporter,
-		SubscriptionMarket: model.SubscriptionMarketGoogle,
+	holdEndTime := endTime
+	openEndTime, open := model.GetOpenPlayHoldEndTimeInTx(
+		tx,
+		ctx,
+		playSubscriptionRenewal.NetworkId,
+		playSubscriptionRenewal.PurchaseToken,
+		startTime,
+		server.NowUtc(),
+	)
+	switch {
+	case !open:
+		renewal := &model.SubscriptionRenewal{
+			NetworkId:          playSubscriptionRenewal.NetworkId,
+			StartTime:          startTime,
+			EndTime:            endTime,
+			NetRevenue:         0,
+			PurchaseToken:      playSubscriptionRenewal.PurchaseToken,
+			SubscriptionType:   model.SubscriptionTypeSupporter,
+			SubscriptionMarket: model.SubscriptionMarketGoogle,
+		}
+		if err := model.AddSubscriptionRenewalInTx(tx, ctx, renewal); err != nil {
+			return false, err
+		}
+	case openEndTime.Before(endTime):
+		if model.ExtendPlayHoldInTx(
+			tx,
+			ctx,
+			playSubscriptionRenewal.NetworkId,
+			playSubscriptionRenewal.PurchaseToken,
+			startTime,
+			openEndTime,
+			endTime,
+		) {
+			return true, nil
+		}
+		// a hold without a marker gets one below
+	default:
+		// the open hold runs through the window already
+		holdEndTime = openEndTime
 	}
-	if err := model.AddSubscriptionRenewalInTx(tx, ctx, renewal); err != nil {
-		return false, err
-	}
-	if model.HasPlayGraceHoldInTx(tx, ctx, playSubscriptionRenewal.PurchaseToken, startTime, endTime) {
+	if model.HasPlayGraceHoldInTx(tx, ctx, playSubscriptionRenewal.PurchaseToken, startTime, holdEndTime) {
 		return false, nil
 	}
 	model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
 		NetworkId:             playSubscriptionRenewal.NetworkId,
 		StartTime:             startTime,
-		EndTime:               endTime,
+		EndTime:               holdEndTime,
 		StartBalanceByteCount: 0,
 		NetRevenue:            0,
 		SubsidyNetRevenue:     0,

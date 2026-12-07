@@ -135,6 +135,49 @@ func (self *salesLedgerTx) Exec(ctx context.Context, sql string, args ...any) (p
 		self.balances = append(self.balances, balance)
 		return salesLedgerTag(1), nil
 
+	case strings.Contains(sql, "play-hold-marker-extend"):
+		// model.ExtendPlayHoldInTx: the hold's zero-byte Pro marker moves with
+		// its row
+		networkId := args[0].(server.Id)
+		purchaseToken := args[1].(string)
+		startTime := args[2].(time.Time)
+		endTime := args[3].(time.Time)
+		newEndTime := args[4].(time.Time)
+		moved := 0
+		for i := range self.balances {
+			balance := &self.balances[i]
+			if balance.networkId == networkId && balance.purchaseToken == purchaseToken && balance.pro && balance.byteCount == 0 &&
+				balance.startTime.Equal(startTime) && balance.endTime.Equal(endTime) {
+				balance.endTime = newEndTime
+				moved += 1
+			}
+		}
+		return salesLedgerTag(moved), nil
+
+	case strings.Contains(sql, "play-hold-extend"):
+		// model.ExtendPlayHoldInTx: the open hold's row moves to the new end,
+		// unless a row of the window already ends there
+		networkId := args[0].(server.Id)
+		market := args[2].(string)
+		purchaseToken := args[3].(string)
+		startTime := args[4].(time.Time)
+		endTime := args[5].(time.Time)
+		newEndTime := args[6].(time.Time)
+		for _, renewal := range self.renewals {
+			if renewal.networkId == networkId && renewal.market == market && renewal.startTime.Equal(startTime) && renewal.endTime.Equal(newEndTime) {
+				return salesLedgerTag(0), nil
+			}
+		}
+		for i := range self.renewals {
+			renewal := &self.renewals[i]
+			if renewal.networkId == networkId && renewal.market == market && renewal.purchaseToken == purchaseToken &&
+				renewal.netRevenue == 0 && renewal.startTime.Equal(startTime) && renewal.endTime.Equal(endTime) {
+				renewal.endTime = newEndTime
+				return salesLedgerTag(1), nil
+			}
+		}
+		return salesLedgerTag(0), nil
+
 	case strings.Contains(sql, "INSERT INTO subscription_renewal"):
 		self.renewals = append(self.renewals, salesLedgerRenewal{
 			networkId:     args[0].(server.Id),
@@ -155,6 +198,24 @@ func (self *salesLedgerTx) Query(ctx context.Context, sql string, args ...any) (
 	defer self.stateLock.Unlock()
 
 	switch {
+	case strings.Contains(sql, "play-open-hold"):
+		// model.GetOpenPlayHoldEndTimeInTx: the latest end of the purchase's
+		// holds open at now
+		networkId := args[0].(server.Id)
+		market := args[2].(string)
+		purchaseToken := args[3].(string)
+		startTime := args[4].(time.Time)
+		now := args[5].(time.Time)
+		rows := [][]any{}
+		for _, renewal := range self.renewals {
+			if renewal.networkId == networkId && renewal.market == market && renewal.purchaseToken == purchaseToken &&
+				renewal.netRevenue == 0 && renewal.startTime.Equal(startTime) && now.Before(renewal.endTime) &&
+				(len(rows) == 0 || rows[0][0].(time.Time).Before(renewal.endTime)) {
+				rows = [][]any{{renewal.endTime}}
+			}
+		}
+		return &salesLedgerRows{rows: rows}, nil
+
 	case strings.Contains(sql, "FROM apple_subscription_transaction ledger"):
 		// HasPreLedgerAppleRenewalInTx: no credit from before the ledger
 		return &salesLedgerRows{rows: [][]any{{false}}}, nil
