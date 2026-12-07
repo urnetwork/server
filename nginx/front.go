@@ -165,7 +165,8 @@ type Front struct {
 	// version (observe)
 	tlsRequestMetrics *frontTlsRequestMetricsTable
 	// the paths a request over a connection older than the oldest version
-	// may ask for (TlsSettings.Tls12Paths)
+	// may ask for (TlsSettings.Tls12Paths); nil while no path is held to them,
+	// as while every api name takes TLS 1.2 (TlsSettings.ApiTakesTls12)
 	tls12Paths map[string]bool
 	limits     *frontLimits
 	// the connect connections by source address (LBALTOPT2 R16)
@@ -265,9 +266,14 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 	if err := checkTls12Paths(settings.Tls.Tls12Paths); err != nil {
 		return nil, err
 	}
-	tls12Paths := map[string]bool{}
-	for _, tls12Path := range settings.Tls.Tls12Paths {
-		tls12Paths[tls12Path] = true
+	// the carve-out's paths, looked at only once the api is TLS 1.3 only:
+	// while every api name takes TLS 1.2, nothing is held to them
+	var tls12Paths map[string]bool
+	if !settings.Tls.ApiTakesTls12 && 0 < len(settings.Tls.Tls12Paths) {
+		tls12Paths = map[string]bool{}
+		for _, tls12Path := range settings.Tls.Tls12Paths {
+			tls12Paths[tls12Path] = true
+		}
 	}
 	routes, err := newRouteHttpTable(routeTable, dependencies.serviceForwarders)
 	if err != nil {

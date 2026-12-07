@@ -655,15 +655,25 @@ func newTlsConfigs(
 	return tlsConfig, quicTlsConfig
 }
 
-// The served names a client may still negotiate TLS 1.2 on: the api
-// service's env names, <env>-<api service>.<domain> for each of the route
-// table's domains, where the api serves it as an exact name, while settings'
-// Tls12Paths gives TLS 1.2 something to answer; none otherwise. The warp lb's
-// nginx keeps TLS 1.2 on the same names. Every warp env serves them, with a
-// certificate and DNS, so no env needs a name of its own for its senders
-// without TLS 1.3.
+// The served names a client may still negotiate TLS 1.2 on, as the matcher
+// holds them. While settings' ApiTakesTls12 is set: every name of the api
+// service, its wildcards and redirect aliases included. Otherwise, the
+// carve-out: the api service's env names, <env>-<api service>.<domain> for
+// each of the route table's domains, where the api serves it as an exact
+// name, while settings' Tls12Paths gives TLS 1.2 something to answer; none
+// otherwise. The warp lb's nginx keeps TLS 1.2 on the same names. Every warp
+// env serves the env names, with a certificate and DNS, so no env needs a
+// name of its own for its senders without TLS 1.3.
 func tls12NamesOf(routeTable *RouteTable, matcher *nameMatcher, settings *TlsSettings) map[string]bool {
 	tls12Names := map[string]bool{}
+	if settings.ApiTakesTls12 {
+		for _, match := range matcher.servedMatches() {
+			if match.service != nil && match.service.Name == routeTable.Front.ApiService {
+				tls12Names[match.name] = true
+			}
+		}
+		return tls12Names
+	}
 	if len(settings.Tls12Paths) == 0 {
 		return tls12Names
 	}

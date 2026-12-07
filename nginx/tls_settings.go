@@ -19,8 +19,9 @@ package nginx
 // <env>-<api service>.<domain>, keeps TLS 1.2 while Tls12Paths lists the
 // paths such senders post to, and a connection of TLS 1.2 is answered for
 // those paths alone. warp gives every service's env name a certificate and
-// DNS, so the carve-out needs no new name. The warp lb's nginx keeps TLS 1.2
-// on the same names (warpctl, the api's server blocks).
+// DNS, so the carve-out needs no new name. Until then (ApiTakesTls12),
+// every api name keeps TLS 1.2 for every path. The warp lb's nginx keeps
+// TLS 1.2 on the same names (warpctl, the api's server blocks).
 
 import (
 	"crypto/tls"
@@ -31,17 +32,26 @@ import (
 // The front's TLS policy. Read-only once the front is built.
 type TlsSettings struct {
 	// the oldest version a client may negotiate on every name but the TLS 1.2
-	// names (Tls12Paths): TLS 1.3, as nginx's `ssl_protocols TLSv1.3`. Zero
-	// means Go's server default, which is TLS 1.2.
+	// names (ApiTakesTls12, Tls12Paths): TLS 1.3, as nginx's `ssl_protocols
+	// TLSv1.3`. Zero means Go's server default, which is TLS 1.2.
 	MinVersion uint16
+	// whether every name of the api service, its redirect aliases included,
+	// still takes TLS 1.2 as well as TLS 1.3, for every path. The api keeps
+	// TLS 1.2 while its TLS 1.2 clients are found and told; then this goes
+	// false and only Tls12Paths' carve-out keeps it. False, the default,
+	// leaves TLS 1.2 to the carve-out alone. The warp lb's nginx follows the
+	// same switch (warpctl's lbApiTakesTls12).
+	ApiTakesTls12 bool
+	// the carve-out once the api is TLS 1.3 only (ApiTakesTls12 false):
 	// exact request paths that senders without TLS 1.3 post to, such as the
 	// partners' notifications. While it lists any, the api service's env
 	// names, <env>-<api service>.<domain> in each of the route table's
 	// domains, still take TLS 1.2 (tls12NamesOf), and a request over a
 	// connection older than MinVersion, which only those names take, is
 	// answered only when its path is one of these, with 421 otherwise, on
-	// whichever name it asks for. Each starts with /. Empty, the default,
-	// leaves TLS 1.2 nowhere.
+	// whichever name it asks for. Each starts with /. While ApiTakesTls12 is
+	// true, every api name takes TLS 1.2 for every path, and these are not
+	// looked at. Empty, the default, leaves the carve-out out.
 	Tls12Paths []string
 	// the TLS 1.2 suites of the TLS 1.2 names: ECDHE with AES-GCM, as
 	// nginx's `EECDH+AESGCM`. Go orders them itself, and TLS 1.3 suites are

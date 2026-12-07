@@ -1,12 +1,14 @@
 package nginx
 
-// End-to-end tests of TLS 1.3 only with its one carve-out
-// (TlsSettings.Tls12Paths): the api's env name still takes TLS 1.2, and a
-// connection of TLS 1.2 is answered only for the TLS 1.2 paths; every other
-// name refuses TLS 1.2 in the handshake.
+// End-to-end tests of TLS 1.3 only with its exceptions: every api name keeps
+// TLS 1.2 for now (TlsSettings.ApiTakesTls12), and once it doesn't, the
+// carve-out (TlsSettings.Tls12Paths): the api's env name still takes TLS 1.2,
+// and a connection of TLS 1.2 is answered only for the TLS 1.2 paths. Every
+// other name refuses TLS 1.2 in the handshake.
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -121,4 +123,43 @@ func (self *e2eFront) dialTlsWithMaxVersion(t *testing.T, addr string, sni strin
 		return nil, err
 	}
 	return conn.(*tls.Conn), nil
+}
+
+// With ApiTakesTls12, as connect's front runs for now, the api's own name and
+// its env name serve every path over TLS 1.2, forwarded to the api with no
+// 421, even with the carve-out's paths listed; connect's and mcp's names
+// still refuse TLS 1.2 in the handshake. Before the change the api's names
+// refused TLS 1.2.
+func TestFrontE2eServesTheApiOverTls12ForNow(t *testing.T) {
+	settings := e2eFrontSettings(t)
+	settings.Tls.ApiTakesTls12 = true
+	settings.Tls.Tls12Paths = []string{"/pay/example-notification"}
+	e2e := newE2eFront(t, settings, nil)
+	eth1 := e2e.iface(t, "eth1")
+
+	for i, serverName := range []string{"api.service.example", "test-api.service.example"} {
+		client := e2e.newH1ClientWithMaxTlsVersion(t, eth1.httpsAddr, serverName, tls.VersionTLS12)
+		target := fmt.Sprintf("/not-a-notification-example?case=%d", i)
+		response, _ := e2eDo(t, client, newE2eRequest(t, "POST", "https://"+serverName+target, nil))
+		if response.TLS == nil || response.TLS.Version != tls.VersionTLS12 {
+			t.Fatalf("%s: the connection is not of TLS 1.2", serverName)
+		}
+		if response.StatusCode != http.StatusOK {
+			t.Errorf("%s%s over TLS 1.2: %d, want 200", serverName, target, response.StatusCode)
+		}
+		eth1.httpsServed.await(t, target)
+		if count := e2e.apiRequestCount(target); count != 1 {
+			t.Errorf("%s%s: the api received it %d times, want 1", serverName, target, count)
+		}
+	}
+
+	for _, serverName := range []string{"connect.service.example", "mcp.service.example", "test-lb.service.example"} {
+		conn, err := e2e.dialTlsWithMaxVersion(t, eth1.httpsAddr, serverName, tls.VersionTLS12)
+		if err == nil {
+			conn.Close()
+			t.Errorf("%s: a client of TLS 1.2 completed the handshake", serverName)
+		} else if !strings.Contains(err.Error(), testTlsProtocolVersionAlert) {
+			t.Errorf("%s: refused with %v, want a protocol_version alert", serverName, err)
+		}
+	}
 }

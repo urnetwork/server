@@ -172,8 +172,8 @@ type FrontServerSettings struct {
 // (frontRequestIdentifier), which only an interface whose rate_limit turns
 // the identity limit on asks for, its api connections counted by key
 // exchange, the api's partner notification and sign-in callback paths
-// counted on their own by TLS version, and TLS 1.2 kept for the partner
-// notifications alone, on the api's env name.
+// counted on their own by TLS version, and TLS 1.2 kept on the api's names,
+// every other name being TLS 1.3 only.
 func DefaultFrontServerSettings() *FrontServerSettings {
 	frontSettings := nginx.DefaultFrontSettings()
 	frontSettings.Limit.IdentifyRequest = newFrontRequestIdentifier().identify
@@ -199,14 +199,19 @@ func DefaultFrontServerSettings() *FrontServerSettings {
 		"/auth/google/callback",
 		"/auth/microsoft/callback",
 	}
-	// the partner notification paths, the only requests a connection of TLS
-	// 1.2 is answered for: the front is TLS 1.3 only but for the api's env
-	// name, <env>-api.<domain> (main-api.bringyour.com on main), which a
-	// sender without TLS 1.3 is given. The App Store's notifications are
-	// sent there, since Apple states only TLS 1.2 or later (owner,
-	// 2026-12-07); the others may be moved there by their consoles alone.
-	// Every one is a counted path, so its sender's version shows
-	// (TestFrontTls12PathsAreCountedApiRoutes)
+	// the api's names keep TLS 1.2, for every path, while its TLS 1.2 clients
+	// are found and told; every other name, connect's included, is TLS 1.3
+	// only (owner, 2026-12-07: "1.3 where nothing breaks; keep 1.2 on api for
+	// now"). TestFrontDefaultSettingsKeepTls12OnTheApiAlone pins it
+	frontSettings.Tls.ApiTakesTls12 = true
+	// the carve-out once the api goes TLS 1.3 only (ApiTakesTls12 false), and
+	// not looked at until then: the partner notification paths, the only
+	// requests a connection of TLS 1.2 is then answered for, on the api's env
+	// name alone, <env>-api.<domain> (main-api.bringyour.com on main). The
+	// App Store's notifications are to be sent there first, since Apple
+	// states only TLS 1.2 or later; the others may be moved there by their
+	// consoles alone. Every one is a counted path, so its sender's version
+	// shows (TestFrontTls12PathsAreCountedApiRoutes)
 	frontSettings.Tls.Tls12Paths = []string{
 		"/pay/stripe",
 		"/pay/coinbase",

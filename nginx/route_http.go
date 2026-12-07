@@ -547,13 +547,15 @@ func (self *routeHttpHandler) serve(exchange *routeHttpExchange, r *http.Request
 
 	switch self.scheme {
 	case routeHttpSchemeHttps:
-		// a connection that negotiated a version older than the oldest,
-		// which only a TLS 1.2 name takes (TlsSettings.Tls12Paths), is
-		// answered for the TLS 1.2 paths alone, whatever name the request
-		// asks for: it doesn't match the connection context any other request
-		// needs (RFC 9110 §15.5.20). A completed handshake always has a
-		// version; a state without one is no such connection
-		if r.TLS != nil && 0 < r.TLS.Version && r.TLS.Version < self.front.settings.Tls.MinVersion && !self.front.tls12Paths[request.uri.path] {
+		// under the carve-out (TlsSettings.Tls12Paths), a connection that
+		// negotiated a version older than the oldest, which only a TLS 1.2
+		// name takes, is answered for the TLS 1.2 paths alone, whatever name
+		// the request asks for: it doesn't match the connection context any
+		// other request needs (RFC 9110 §15.5.20). A completed handshake
+		// always has a version; a state without one is no such connection.
+		// While every api name takes TLS 1.2 (TlsSettings.ApiTakesTls12),
+		// tls12Paths is nil and nothing is held
+		if self.front.tls12Paths != nil && r.TLS != nil && 0 < r.TLS.Version && r.TLS.Version < self.front.settings.Tls.MinVersion && !self.front.tls12Paths[request.uri.path] {
 			exchange.respondError(http.StatusMisdirectedRequest)
 			return
 		}
