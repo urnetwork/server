@@ -16,9 +16,6 @@ package sidecart3
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -77,29 +74,15 @@ func newEvsTier(settings *EvsTierSettings) (*fault.EvsTier, func()) {
 	pops := []func(){}
 	install := func() error {
 		installOnce.Do(func() {
-			privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				installErr = err
-				return
-			}
-			thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-			if err != nil {
-				installErr = err
-				return
-			}
-			key := &oauth.SignerKey{
-				Kid:        oauth.SignerKeySetService.KidPrefix() + thumbprint,
-				Alg:        "ES256",
-				Set:        oauth.SignerKeySetService,
-				PrivateKey: privateKey,
-			}
+			key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
+			revocationKey := oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)
 			stateLock.Lock()
 			defer stateLock.Unlock()
 			if removed {
 				installErr = errEvsTierRemoved
 				return
 			}
-			pops = append(pops, oauth.Testing_SetIssuer(evsTierIssuer), oauth.Testing_SetSignerKeys(key))
+			pops = append(pops, oauth.Testing_SetIssuer(evsTierIssuer), oauth.Testing_SetSignerKeys(key, revocationKey))
 			verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 				Issuer: evsTierIssuer,
 				Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,
