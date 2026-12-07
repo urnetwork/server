@@ -65,3 +65,39 @@ func TestSeedphraseSignupDrawsAnotherNameWhenItsNameIsTaken(t *testing.T) {
 		}
 	})
 }
+
+// A sign-up whose every draw is taken stops after its NameAttempts draws and
+// answers with the sign-up's error rather than raising; each refused attempt
+// rolled back whole, so it left no seedphrase user behind.
+func TestSeedphraseSignupStopsAfterItsNameAttempts(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		takenName := fmt.Sprintf("taken-%s", server.NewId().String()[:13])
+		Testing_CreateNetwork(ctx, server.NewId(), takenName, server.NewId())
+
+		drawCount := 0
+		settings := DefaultNetworkCreateSeedphraseSettings()
+		settings.NameAttempts = 3
+		settings.GenerateName = func() (string, error) {
+			drawCount += 1
+			return takenName, nil
+		}
+
+		clientSession := session.NewLocalClientSession(ctx, "192.0.2.52:40052", nil)
+		defer clientSession.Cancel()
+		result, err := networkCreateWithSeedphraseSettings(NetworkCreateArgs{Terms: true}, clientSession, settings)
+		if err != nil || result == nil || result.Error == nil || result.Network != nil {
+			t.Fatalf("seedphrase sign-up with only taken names = %+v, %v, want its error", result, err)
+		}
+		if drawCount != 3 {
+			t.Fatalf("names drawn = %d, want 3", drawCount)
+		}
+		var seedphraseUsers int
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM network_user WHERE user_name = $1 AND auth_type = $2`, takenName, AuthTypeSeedphrase).Scan(&seedphraseUsers))
+		})
+		if seedphraseUsers != 0 {
+			t.Fatalf("refused attempts left %d seedphrase users", seedphraseUsers)
+		}
+	})
+}
