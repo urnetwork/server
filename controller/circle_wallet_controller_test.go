@@ -149,10 +149,11 @@ func (self *circleUserTestCircle) do(request *http.Request) (*http.Response, err
 		return self.respond(http.StatusCreated, map[string]any{"data": map[string]any{}}), nil
 	case request.Method == http.MethodPost && uri == "/v1/w3s/users/token" && userToken == "":
 		user = self.bodyUser(body)
-		if !self.users[user] {
-			t.Fatalf("user token requested for a user Circle does not hold: %s", user)
-		}
 		self.requests = append(self.requests, fmt.Sprintf("POST %s %s", uri, user))
+		if !self.users[user] {
+			// what Circle answers for a user it does not hold
+			return self.respond(http.StatusNotFound, map[string]any{"code": 155102, "message": "Cannot find the userId in the system."}), nil
+		}
 		n := len(self.tokens) + 1
 		token := fmt.Sprintf("synthetic-user-token-%d", n)
 		self.tokens[token] = user
@@ -442,6 +443,52 @@ func TestWalletBalance(t *testing.T) {
 		}
 		circle.requireRequests(slices.Concat(balanceRead(circleUserIdWithWallet, emptyWallet), balanceRead(circleUserIdWithWalletAndBalance, fundedWallet))...)
 	})
+}
+
+// A network user whose wallet was never initialized has no Circle user, and
+// Circle answers its user token request 404 with code 155102. That is no
+// wallet, which the balance answers as it does a Circle user without one,
+// not a failed request. Nothing else is asked of Circle.
+func TestWalletBalanceWithoutCircleUser(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+
+		circle := newCircleUserTestCircle(t)
+		clientSession := circle.session()
+
+		result, err := WalletBalance(clientSession)
+
+		connect.AssertEqual(t, err, nil)
+		if result == nil {
+			t.Fatal("the balance of a user without a Circle user has no result")
+		}
+		connect.AssertEqual(t, result.WalletInfo, (*CircleWalletInfo)(nil))
+
+		circleUserId := model.GetOrCreateCircleUserId(ctx, clientSession.ByJwt.NetworkId, clientSession.ByJwt.UserId)
+		circle.requireRequests("POST /v1/w3s/users/token " + circleUserId.String())
+	})
+}
+
+// Only Circle's answer that it holds no such user reads as no user: any other
+// status or code, a body that does not read, and an error that is no status
+// stay the failures they were.
+func TestCircleUserNotFoundReadsOnlyCirclesAnswer(t *testing.T) {
+	statusErr := func(status int, body string) error {
+		return fmt.Errorf("[synthetic]%w", &server.HttpStatusError{StatusCode: status, Status: http.StatusText(status), ResponseBody: body})
+	}
+	connect.AssertEqual(t, circleUserNotFound(statusErr(http.StatusNotFound, `{"code":155102,"message":"Cannot find the userId in the system."}`)), true)
+	for _, err := range []error{
+		nil,
+		errors.New("synthetic send failure"),
+		statusErr(http.StatusInternalServerError, `{"code":155102}`),
+		statusErr(http.StatusNotFound, `{"code":155101,"message":"Existing user already created with the provided userId."}`),
+		statusErr(http.StatusNotFound, `{"message":"no code"}`),
+		statusErr(http.StatusNotFound, `not json`),
+	} {
+		if circleUserNotFound(err) {
+			t.Fatalf("%v read as Circle holding no such user", err)
+		}
+	}
 }
 
 // A session without a bound client uses Circle itself: the default transport,
