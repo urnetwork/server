@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -84,7 +83,7 @@ type tlsTestDevice struct {
 	networkId     sidecar.Id
 	clientId      sidecar.Id
 	sidecarId     sidecar.Id
-	identityKey   ed25519.PrivateKey
+	identityKey   *bridge.SigningSeamKey
 	tlsKey        *ecdsa.PrivateKey
 	identifierSet []string
 	token         string
@@ -97,10 +96,8 @@ func (self *tlsTestWorld) device(networkId sidecar.Id, label string) *tlsTestDev
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	identityPublicKey, identityKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		self.t.Fatal(err)
-	}
+	identityKey := bridge.TestSigningKey(sidecar.NewId().String())
+	identityPublicKey := identityKey.PublicKey()
 	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		self.t.Fatal(err)
@@ -162,7 +159,7 @@ func (self *tlsTestWorld) orderArgs(device *tlsTestDevice, names []string) *side
 		return &bridge.Signed{
 			Body:      body,
 			SignerId:  device.sidecarId[:],
-			Signature: ed25519.Sign(device.identityKey, bridge.SignedBytes(purpose, signedType, body)),
+			Signature: device.identityKey.Sign(purpose, signedType, body),
 			Type:      uint32(signedType),
 		}, nil
 	})

@@ -17,7 +17,6 @@ package model
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -41,17 +40,14 @@ import (
 // A receiver: an active sidecar of the network with its identity key, and a P-256 key it holds.
 type testDnsReceiver struct {
 	sidecarId   server.Id
-	identityKey ed25519.PrivateKey
+	identityKey *bridge.SigningSeamKey
 	key         *ecdsa.PrivateKey
 	spki        []byte
 }
 
 func newTestDnsReceiver(t testing.TB, ctx context.Context, networkId server.Id) *testDnsReceiver {
 	t.Helper()
-	publicKey, identityKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	identityKey := bridge.TestSigningKey(server.NewId().String())
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +66,7 @@ func newTestDnsReceiver(t testing.TB, ctx context.Context, networkId server.Id) 
 			`,
 			receiver.sidecarId,
 			networkId,
-			[]byte(publicKey),
+			identityKey.PublicKey(),
 			SidecarIdentityAlgEd25519,
 			SidecarIdentityStatusActive,
 			server.NowUtc(),
@@ -102,7 +98,7 @@ func (self *testDnsReceiver) attest(t testing.TB, networkId server.Id, root stri
 		return &bridge.Signed{
 			Body:      body,
 			SignerId:  self.sidecarId.Bytes(),
-			Signature: ed25519.Sign(self.identityKey, bridge.SignedBytes(purpose, signedType, body)),
+			Signature: self.identityKey.Sign(purpose, signedType, body),
 			Type:      uint32(signedType),
 		}, nil
 	})
