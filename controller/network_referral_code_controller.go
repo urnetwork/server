@@ -29,9 +29,11 @@ func GetNetworkReferralCode(
 	session *session.ClientSession,
 ) (*NetworkReferralResult, error) {
 
-	res := model.GetNetworkReferralCode(session.Ctx, session.ByJwt.NetworkId)
+	// a network without a code, which some older networks are, is given one
+	// now; only a network that is gone has none
+	res := model.GetOrCreateNetworkReferralCode(session.Ctx, session.ByJwt.NetworkId)
 	if res == nil {
-		return nil, fmt.Errorf("Missing referral code.")
+		return nil, fmt.Errorf("404 Missing referral code.")
 	}
 
 	networkReferralsResult := model.GetReferralsByReferralNetworkId(session.Ctx, session.ByJwt.NetworkId)
