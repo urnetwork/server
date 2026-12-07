@@ -55,6 +55,10 @@ func TestUnresolvedPredicateStatisticsReturnThePayerReadsToTheirPartialIndex(t *
 		if !unresolvedPredicateStatisticsExists(t, ctx) {
 			t.Fatal("the migrated schema has no statistics object on the unresolved predicate")
 		}
+		// Restore the predecessor's competing index before seeding so it
+		// retains the pages from the same drained history.
+		server.Raise(unresolvedPredicateStatisticsExec(ctx, `CREATE INDEX IF NOT EXISTS `+openPayerCompositeIndex+`
+			ON transfer_contract (open, payer_network_id, transfer_byte_count)`))
 		buildDrainedOpenSet(t, ctx)
 
 		// the schema before the migration, analyzed as autovacuum leaves it
