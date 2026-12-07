@@ -225,7 +225,7 @@ func (self *stClientKeyRegistrationCohort) run() {
 			return err
 		}
 		if self.parent.pending != self || self.parent.active != nil || self.waiters == 0 {
-			return errors.New("client-key registration cohort lost its exact pending membership")
+			return fmt.Errorf("%w: it lost its exact pending membership", errStClientKeyCohortRefused)
 		}
 		self.parent.pending, self.parent.active = nil, self
 		self.sealed = true

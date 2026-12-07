@@ -207,6 +207,61 @@ func TestEffectiveVariant(t *testing.T) {
 	}
 }
 
+// The overlay names control without pausing it (a resumed control, or a
+// caller's explicit false): a paused variant still falls to control, not to
+// the first unpaused variant in sorted order.
+func TestEffectiveVariantFallsToAnUnpausedControlTheOverlayNames(t *testing.T) {
+	variants := []string{"a_offer", "control", "warm"}
+	if got := EffectiveVariant("warm", variants, map[string]bool{"warm": true, "control": false}); got != "control" {
+		t.Fatalf("paused with control listed as not paused = %q, want control", got)
+	}
+	if got := EffectiveVariant("warm", variants, map[string]bool{"warm": true}); got != "control" {
+		t.Fatalf("paused = %q, want control", got)
+	}
+}
+
+// An arm the experiment does not mail is never judged on mail: its
+// unsubscribes and complaints come from other mail. The refund guardrail still
+// judges it, and a mailed arm is judged on every guardrail.
+func TestDecideGuardrailsJudgesAnUnmailedArmOnlyOnRefunds(t *testing.T) {
+	guardrails := map[string]float64{GuardrailUnsubscribeRate: 0.005, GuardrailComplaintRate: 0.001, GuardrailRefundRate: 0.06}
+	in := GuardrailInput{Exposures: 2000, Sent: 60, Delivered: 60, Unsubscribe: 9, Complaint: 3, ProStart14d: 40, Refund60d: 1}
+	if d := DecideGuardrails(guardrails, 1000, in); !d.Breached || d.Guardrail != GuardrailComplaintRate {
+		t.Fatalf("mailed arm = %+v, want a complaint_rate breach", d)
+	}
+	in.Unmailed = true
+	if d := DecideGuardrails(guardrails, 1000, in); d.Breached {
+		t.Fatalf("unmailed arm judged on mail: %+v", d)
+	}
+	in.Refund60d = 10
+	if d := DecideGuardrails(guardrails, 1000, in); !d.Breached || d.Guardrail != GuardrailRefundRate {
+		t.Fatalf("unmailed arm's refunds = %+v, want a refund_rate breach", d)
+	}
+	for name, want := range map[string]bool{GuardrailUnsubscribeRate: true, GuardrailComplaintRate: true, GuardrailRefundRate: false, "other": false} {
+		if MailGuardrail(name) != want {
+			t.Errorf("MailGuardrail(%q) = %t, want %t", name, !want, want)
+		}
+	}
+}
+
+// An assignment that names an experiment and no variant has stopped; no
+// experiment at all has not, and neither has a variant.
+func TestAssignmentStopped(t *testing.T) {
+	if !AssignmentStopped("email_sequence_test", "") {
+		t.Fatal("an experiment with no variant is stopped")
+	}
+	if AssignmentStopped("", "") {
+		t.Fatal("no experiment is not stopped")
+	}
+	if AssignmentStopped("email_sequence_test", "control") || AssignmentStopped("email_sequence_test", "holdout") {
+		t.Fatal("a variant is not stopped")
+	}
+	// every variant paused serves no variant
+	if got := EffectiveVariant("control", []string{"control", "holdout"}, map[string]bool{"control": true, "holdout": true}); !AssignmentStopped("email_sequence_test", got) {
+		t.Fatalf("every variant paused serves %q", got)
+	}
+}
+
 func TestResultsCursorRoundTrip(t *testing.T) {
 	key := ResultsKey{CohortDay: "2026-09-01", Experiment: "offer_screen", Variant: "control", Surface: "offer.in_app", Platform: "ios", Tier: "standard", Path: "A"}
 	got, err := DecodeResultsCursor(EncodeResultsCursor(key))

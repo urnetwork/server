@@ -288,7 +288,10 @@ func ExtenderMeasurementEligibleAddresses(
 		if otherTcpPort != 0 {
 			return nil, fmt.Sprintf("the extender serves tcp on %d, not %d", otherTcpPort, ExtenderMeasurementPort)
 		}
-		return nil, "the extender has no public inbound address"
+		// reached on webrtc alone, or at no address: a browser reaches the
+		// measurement api on tcp 443 (decision 4), so the owner's fix is the
+		// router's. The extender logs this reason (A8)
+		return nil, fmt.Sprintf("the extender has no public address that serves TCP %d: forward TCP port %d on the router to the device", ExtenderMeasurementPort, ExtenderMeasurementPort)
 	}
 	slices.SortFunc(ips, func(a netip.Addr, b netip.Addr) int {
 		if a.Is4() != b.Is4() {

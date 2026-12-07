@@ -586,6 +586,12 @@ func newProxyWgConfig(
 // the rekey/reject window (~2-3min). It also keeps the client's NAT mapping
 // open. Without it an idle client never notices a server restart and the tunnel
 // appears permanently dead until new client traffic.
+//
+// The config names no MTU, as WireGuard's own configs do, so the client keeps
+// its default (1420 for wg-quick and the desktop apps) (owner, 2026-12-07:
+// "Keep the 1420 default + clamp"). The tunnel carries 1280 byte inner
+// packets; the proxy clamps the tcp mss of the peer's connections to them in
+// both directions (server/proxy wg_mss_clamp.go).
 func proxyWgConfigText(
 	clientPrivateKey string,
 	clientAddr netip.Addr,

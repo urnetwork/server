@@ -185,6 +185,11 @@ type ProviderIntentCheckSettings struct {
 	OverdueCheckTimeout time.Duration
 	// a connection starts a stopped check chain at most once per interval
 	MinScheduleInterval time.Duration
+	// set from ExchangeSettings.EnableNetworkPeers in NewConnectHandler (the
+	// single network-peers switch): an admitted connection of a network whose
+	// peers are off is counted toward its client limit only with registration
+	// on, like every other registration
+	EnableNetworkPeers bool
 }
 
 // Two minutes between observations bound the time to act on a decision of the
@@ -196,6 +201,9 @@ func DefaultProviderIntentCheckSettings() *ProviderIntentCheckSettings {
 		PresenceTimeout:     6 * time.Minute,
 		OverdueCheckTimeout: 5 * time.Minute,
 		MinScheduleInterval: 15 * time.Minute,
+		// overridden in NewConnectHandler from ExchangeSettings.EnableNetworkPeers;
+		// this default is only the pre-wiring value
+		EnableNetworkPeers: false,
 	}
 }
 
@@ -205,6 +213,9 @@ type providerIntentStore interface {
 	connect(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) model.ProviderIntentConnectResult
 	// refreshes the client's presence and reads its live state
 	observe(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) *model.ProviderIntentState
+	// counts the admitted connection toward the client limit of a network whose
+	// peers are off, for a ttl
+	count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration)
 	// starts the client's check chain, or pulls a pending check forward
 	scheduleCheck(ctx context.Context, networkId server.Id, clientId server.Id, runAt time.Time)
 	// enforce_concurrent_clients
@@ -223,6 +234,11 @@ func (self modelProviderIntentStore) connect(ctx context.Context, networkId serv
 // See ObserveProviderIntent.
 func (self modelProviderIntentStore) observe(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) *model.ProviderIntentState {
 	return model.ObserveProviderIntent(ctx, networkId, clientId, presenceTimeout)
+}
+
+// See CountProviderIntentConnection.
+func (self modelProviderIntentStore) count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration) {
+	model.CountProviderIntentConnection(ctx, networkId, clientId, ttl)
 }
 
 // See ScheduleProviderIntentCheck.
@@ -333,7 +349,24 @@ func (self *providerIntentCheck) Start() bool {
 	if result.ScheduleCheck {
 		self.scheduleCheck = true
 	}
-	return self.decide(result.State)
+	admitted := self.decide(result.State)
+	if admitted {
+		self.count()
+	}
+	return admitted
+}
+
+// Counts the admitted connection toward its network's client limit for one
+// presence timeout while the network's peers are off
+// (model.CountProviderIntentConnection); each observation renews it, so a
+// closed connection ages out. A store error fails open.
+func (self *providerIntentCheck) count() {
+	if !self.settings.EnableNetworkPeers {
+		return
+	}
+	self.guard(func() {
+		self.store.count(self.ctx, self.networkId, self.clientId, self.settings.PresenceTimeout)
+	})
 }
 
 // Acts on an observed state: false when the connection must close. An over
@@ -370,7 +403,11 @@ func (self *providerIntentCheck) observe() bool {
 	if !now.Before(state.CheckTime.Add(self.settings.OverdueCheckTimeout)) {
 		self.scheduleCheck = true
 	}
-	return self.decide(state)
+	admitted := self.decide(state)
+	if admitted {
+		self.count()
+	}
+	return admitted
 }
 
 // Starts the check chain when asked, at most once per interval.

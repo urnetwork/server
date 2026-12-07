@@ -197,14 +197,10 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 		row.EmailVariant = a.Variant
 	}
 
-	switch {
-	case !hasEmail:
-		row.ExitReason = onboarding.ExitNoEmail
+	if exitReason := onboardingEnrollmentExit(hasEmail, row.ExperimentId, row.EmailVariant); exitReason != "" {
+		row.ExitReason = exitReason
 		row.ExitedAt = &now
-	case row.EmailVariant == model.ExperimentVariantHoldout:
-		row.ExitReason = onboarding.ExitHoldout
-		row.ExitedAt = &now
-	default:
+	} else {
 		// E1 in the reader's zone as the mail chain resolves it now: a device
 		// may have reported one already (the device path, a sign-in before
 		// verification), else the sign-up IP's, the country's, or the
@@ -256,12 +252,29 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 	}
 }
 
+// onboardingEnrollmentExit is the exit a new campaign row takes at once, or ""
+// when its sequence starts: the network has no email login, it is enrolled in
+// the held-out arm of its experiment, or in an experiment whose every arm is
+// paused, which has stopped (onboarding.AssignmentStopped) and mails nothing.
+func onboardingEnrollmentExit(hasEmail bool, experimentId string, variant string) string {
+	switch {
+	case !hasEmail:
+		return onboarding.ExitNoEmail
+	case variant == model.ExperimentVariantHoldout:
+		return onboarding.ExitHoldout
+	case onboarding.AssignmentStopped(experimentId, variant):
+		return onboarding.ExitPaused
+	}
+	return ""
+}
+
 // onboardingEnrollmentAssignment is the experiment and variant a campaign row
 // is enrolled with. The program-wide holdout comes first
 // (model.OnboardingConfig.ProgramHoldout): a network it holds out gets no
 // campaign email, so no email experiment assigns it, and its row exits as
-// holdout. Otherwise the sequence's own experiment (surface email.sequence),
-// or nil when none runs.
+// holdout, or as paused while every arm of the holdout is paused. Otherwise
+// the sequence's own experiment (surface email.sequence), or nil when none
+// runs.
 func onboardingEnrollmentAssignment(cfg *model.OnboardingConfig, networkId server.Id, now time.Time) *model.ExperimentAssignment {
 	if a := cfg.ProgramHoldout(networkId, now); a != nil {
 		return a
@@ -814,7 +827,7 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		Path:           path,
 		HasEmail:       row.Email,
 		Holdout:        row.EmailVariant == model.ExperimentVariantHoldout,
-		Paused:         row.ExperimentId != "" && model.PausedVariantsForExperiment(row.ExperimentId, now)[row.EmailVariant],
+		Paused:         onboardingRowPaused(row, now),
 		ProductUpdates: model.NetworkProductUpdates(ctx, row.NetworkId),
 		Pro:            model.IsProNetwork(ctx, row.NetworkId),
 		NetworkExists:  model.NetworkExists(ctx, row.NetworkId),
@@ -848,6 +861,18 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		SetupHelpTemplate:        cfg.Brevo.HasTemplateVariant(onboarding.TemplateE4bSetupHelp, onboarding.VariantDefault),
 	}
 	return facts, offer
+}
+
+// onboardingRowPaused is the row's Facts.Paused: the overlay pauses the arm
+// of the experiment the row is enrolled in, or the row was enrolled with no arm
+// while every arm was paused (onboarding.AssignmentStopped), so its sequence
+// ends at the next step. A row with no arm stays stopped once the overlay
+// resumes an arm: it never had one to resume.
+func onboardingRowPaused(row *model.NetworkOnboarding, now time.Time) bool {
+	if onboarding.AssignmentStopped(row.ExperimentId, row.EmailVariant) {
+		return true
+	}
+	return row.ExperimentId != "" && model.PausedVariantsForExperiment(row.ExperimentId, now)[row.EmailVariant]
 }
 
 // onboardingLastChanceAt is the Facts.LastChanceAt of an offer: the moment its

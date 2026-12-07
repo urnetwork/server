@@ -1196,6 +1196,20 @@ func EndReconciledEntitlementForNetworkPurchaseTokenInConn(connOwner server.PgCo
 // every predicate requires end_time > now, so a second delivery of the same
 // refund/revocation finds nothing left to end. Returns the distinct networks
 // whose entitlement was ended.
+//
+// The renewal key is (network, type, end, start, market), so a window, the key
+// without its end, holds one row per end, and rows of one window cannot all end
+// at now. A window can have several open rows. A Play purchase starts all its
+// rows at the purchase's start: a hold is open beside the credit before it, in
+// that credit's grace day, and beside the credit after it, and before
+// playHoldEntitlementLockedInTx kept one hold, each expiry Play moved wrote
+// another. An App Store transaction's credit and its billing grace hold share
+// the purchase time. Moving them all to now failed the whole end on the key
+// (subscription_renewal_pkey), on every retry, and the purchase stayed Pro. So
+// exactly one row of each window ends at now: its latest row that records
+// revenue or a paid period, else its latest hold. The window's other holds,
+// rows with neither, are removed, and their markers end with the rest; its
+// other paid rows keep their revenue and end a microsecond apart before it.
 func endReconciledEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1288,7 +1302,15 @@ func endReconciledEntitlementInTx(
 		ctx,
 		`
 		WITH renewals AS MATERIALIZED (
-			SELECT network_id, subscription_type, start_time, end_time, market
+			-- window_rank 1 is the row of its window that ends at now: the
+			-- latest paid row, else the latest hold
+			SELECT
+				network_id, subscription_type, start_time, end_time, market,
+				net_revenue_nano_cents = 0 AND paid_end_time IS NULL AS hold,
+				row_number() OVER (
+					PARTITION BY network_id, subscription_type, start_time, market
+					ORDER BY net_revenue_nano_cents = 0 AND paid_end_time IS NULL, end_time DESC
+				) AS window_rank
 			FROM subscription_renewal
 			WHERE subscription_type = $1
 			  AND market = $2
@@ -1334,13 +1356,33 @@ func endReconciledEntitlementInTx(
 				SELECT 1 FROM cycle_grants WHERE NOT (balance_id = ANY($7::uuid[]))
 			) AS admitted
 		), ended_renewals AS (
-			UPDATE subscription_renewal AS renewal SET end_time = $3
+			-- the window's row at now, its other paid rows a microsecond apart
+			-- before it
+			UPDATE subscription_renewal AS renewal
+			SET end_time = $3 - (renewals.window_rank - 1) * interval '1 microsecond'
 			FROM renewals
 			WHERE renewal.network_id = renewals.network_id
 			  AND renewal.subscription_type = renewals.subscription_type
 			  AND renewal.start_time = renewals.start_time
 			  AND renewal.end_time = renewals.end_time
 			  AND renewal.market = renewals.market
+			  AND (renewals.window_rank = 1 OR NOT renewals.hold)
+			  AND renewal.end_time > $3
+			  AND ($5::varchar[] IS NULL OR renewal.transaction_id = ANY($5))
+			  AND ($6::varchar = '' OR renewal.purchase_token = $6)
+			  AND (SELECT admitted FROM ownership)
+			RETURNING renewal.network_id
+		), removed_holds AS (
+			-- the window's other holds
+			DELETE FROM subscription_renewal AS renewal
+			USING renewals
+			WHERE renewal.network_id = renewals.network_id
+			  AND renewal.subscription_type = renewals.subscription_type
+			  AND renewal.start_time = renewals.start_time
+			  AND renewal.end_time = renewals.end_time
+			  AND renewal.market = renewals.market
+			  AND 1 < renewals.window_rank AND renewals.hold
+			  AND renewal.net_revenue_nano_cents = 0 AND renewal.paid_end_time IS NULL
 			  AND renewal.end_time > $3
 			  AND ($5::varchar[] IS NULL OR renewal.transaction_id = ANY($5))
 			  AND ($6::varchar = '' OR renewal.purchase_token = $6)

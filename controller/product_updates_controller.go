@@ -14,8 +14,6 @@ import (
 
 	"github.com/urnetwork/glog"
 
-	"maps"
-
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -241,6 +239,7 @@ const (
 	brevoFailureRequestDeadline   brevoProductUpdatesFailureClass = "request-deadline"
 	brevoFailureTransport         brevoProductUpdatesFailureClass = "transport"
 	brevoFailureProtocol          brevoProductUpdatesFailureClass = "protocol"
+	brevoFailureRateLimited       brevoProductUpdatesFailureClass = "rate-limited"
 )
 
 // brevoSafeProviderCode returns only codes whose exact spelling is part of
@@ -311,6 +310,81 @@ func brevoResponseJsonObject[R any](response *http.Response, responseBodyBytes [
 	return server.ResponseJsonObject[R](response, responseBodyBytes)
 }
 
+// brevoRateLimitHeaders are the wait headers of a 429 as Brevo sent them, cut
+// to brevoRateLimitHeaderLength.
+type brevoRateLimitHeaders struct {
+	retryAfter string
+	reset      string
+}
+
+// The longest wait header kept: a number of seconds or an HTTP date is far
+// shorter.
+const brevoRateLimitHeaderLength = 64
+
+// The longest wait a header can name, so that no value overflows a duration.
+const brevoRateLimitHeaderMaxWait = 24 * time.Hour
+
+// brevoResponse decodes a Brevo answer as brevoResponseJsonObject does. A 429
+// is not decoded (its body is not the API's JSON); its wait headers go to
+// limited.
+func brevoResponse[R any](limited *brevoRateLimitHeaders) server.ResponseCallback[R] {
+	return func(response *http.Response, responseBodyBytes []byte) (R, error) {
+		if response.StatusCode == http.StatusTooManyRequests {
+			bounded := func(value string) string {
+				if brevoRateLimitHeaderLength < len(value) {
+					return value[:brevoRateLimitHeaderLength]
+				}
+				return value
+			}
+			limited.retryAfter = bounded(response.Header.Get("Retry-After"))
+			limited.reset = bounded(response.Header.Get("x-sib-ratelimit-reset"))
+			var empty R
+			return empty, nil
+		}
+		return brevoResponseJsonObject[R](response, responseBodyBytes)
+	}
+}
+
+// brevoRateLimitError is Brevo's 429: the account's contacts limit (10 calls a
+// second, 36,000 an hour) refused the call. It renders like every Brevo error,
+// and keeps the wait the provider asked for (wait).
+type brevoRateLimitError struct {
+	operation brevoProductUpdatesOperation
+	headers   brevoRateLimitHeaders
+}
+
+func (self *brevoRateLimitError) Error() string {
+	return brevoProductUpdatesError(
+		self.operation,
+		&server.Status{Code: http.StatusTooManyRequests},
+		"",
+		brevoFailureRateLimited,
+	).Error()
+}
+
+// wait is the wait the 429 names: its Retry-After, in seconds or as an HTTP
+// date, else its x-sib-ratelimit-reset, in seconds; never more than a day. ok
+// is false when it names none that parses.
+func (self *brevoRateLimitError) wait(now time.Time) (wait time.Duration, ok bool) {
+	seconds := func(value string) (time.Duration, bool) {
+		n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		return time.Duration(min(n, int64(brevoRateLimitHeaderMaxWait/time.Second))) * time.Second, true
+	}
+	if wait, ok := seconds(self.headers.retryAfter); ok {
+		return wait, true
+	}
+	if at, err := http.ParseTime(strings.TrimSpace(self.headers.retryAfter)); err == nil {
+		return min(max(0, at.Sub(now)), brevoRateLimitHeaderMaxWait), true
+	}
+	if wait, ok := seconds(self.headers.reset); ok {
+		return wait, true
+	}
+	return 0, false
+}
+
 func BrevoAddContact(ctx context.Context, userEmail string) error {
 	url := brevoApiUrl("contacts")
 	/*
@@ -322,13 +396,17 @@ func BrevoAddContact(ctx context.Context, userEmail string) error {
 	args := &BrevoContactArgs{
 		Email: userEmail,
 	}
+	var limited brevoRateLimitHeaders
 	status, r, err := server.HttpPostWithStatus[BrevoContactResult](
 		ctx,
 		url,
 		args,
 		brevoHeader,
-		brevoResponseJsonObject[BrevoContactResult],
+		brevoResponse[BrevoContactResult](&limited),
 	)
+	if status != nil && status.Code == http.StatusTooManyRequests {
+		return &brevoRateLimitError{operation: brevoOperationAddContact, headers: limited}
+	}
 	if err != nil {
 		return brevoProductUpdatesRequestError(brevoOperationAddContact, status, err)
 	}
@@ -348,12 +426,16 @@ func BrevoAddContact(ctx context.Context, userEmail string) error {
 func BrevoRemoveContact(ctx context.Context, userEmail string) error {
 	url := fmt.Sprintf("%s?identifierType=email_id", brevoApiUrl("contacts/"+brevoPathSegment(userEmail)))
 
+	var limited brevoRateLimitHeaders
 	status, r, err := server.HttpDeleteWithStatus[BrevoContactResult](
 		ctx,
 		url,
 		brevoHeader,
-		brevoResponseJsonObject[BrevoContactResult],
+		brevoResponse[BrevoContactResult](&limited),
 	)
+	if status != nil && status.Code == http.StatusTooManyRequests {
+		return &brevoRateLimitError{operation: brevoOperationRemoveContact, headers: limited}
+	}
 	if err != nil {
 		return brevoProductUpdatesRequestError(brevoOperationRemoveContact, status, err)
 	}
@@ -375,19 +457,28 @@ func BrevoAddToList(ctx context.Context, userEmail string, listId int) error {
 	if err != nil {
 		return err
 	}
+	return brevoAddContactToList(ctx, userEmail, listId)
+}
 
+// brevoAddContactToList adds the contact BrevoAddContact made to the list. An
+// address already on the list answers invalid_parameter, which is done.
+func brevoAddContactToList(ctx context.Context, userEmail string, listId int) error {
 	url := brevoApiUrl(fmt.Sprintf("contacts/lists/%d/contacts/add", listId))
 
 	args := &BrevoListArgs{
 		Emails: []string{userEmail},
 	}
+	var limited brevoRateLimitHeaders
 	status, r, err := server.HttpPostWithStatus[BrevoListResult](
 		ctx,
 		url,
 		args,
 		brevoHeader,
-		brevoResponseJsonObject[BrevoListResult],
+		brevoResponse[BrevoListResult](&limited),
 	)
+	if status != nil && status.Code == http.StatusTooManyRequests {
+		return &brevoRateLimitError{operation: brevoOperationAddToList, headers: limited}
+	}
 	if err != nil {
 		return brevoProductUpdatesRequestError(brevoOperationAddToList, status, err)
 	}
@@ -417,13 +508,17 @@ func BrevoRemoveFromList(ctx context.Context, userEmail string, listId int) erro
 	args := &BrevoListArgs{
 		Emails: []string{userEmail},
 	}
+	var limited brevoRateLimitHeaders
 	status, r, err := server.HttpPostWithStatus[BrevoListResult](
 		ctx,
 		url,
 		args,
 		brevoHeader,
-		brevoResponseJsonObject[BrevoListResult],
+		brevoResponse[BrevoListResult](&limited),
 	)
+	if status != nil && status.Code == http.StatusTooManyRequests {
+		return &brevoRateLimitError{operation: brevoOperationRemoveFromList, headers: limited}
+	}
 	if err != nil {
 		return brevoProductUpdatesRequestError(brevoOperationRemoveFromList, status, err)
 	}
@@ -445,120 +540,6 @@ func BrevoRemoveFromList(ctx context.Context, userEmail string, listId int) erro
 		return nil
 	}
 	return brevoProductUpdatesError(brevoOperationRemoveFromList, status, r.Code, brevoFailureProviderRejection)
-}
-
-// Mark only acknowledged subscriptions, join both lists, and retain partial
-// failures for task retry. Successful markers make a replay idempotent. A
-// network whose sign-up country gets no marketing (the mail policy's
-// no_marketing_countries) joins neither list.
-func SyncInitialProductUpdates(ctx context.Context) error {
-	// this is *2 for both lists
-	// this seems to be the highest brevo will let us go
-	parallelCount := 5
-	noMarketingCountries := model.Onboarding().MailPolicy().NoMarketingCountryCodes()
-
-	var wg sync.WaitGroup
-	var stateLock sync.Mutex
-	var result error
-	failed := func(err error) {
-		stateLock.Lock()
-		defer stateLock.Unlock()
-		result = errors.Join(result, err)
-	}
-
-	// new network sync
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		server.HandleError(func() {
-			userEmailNetworkIds := model.GetNetworkUserEmailsForProductUpdatesSync(ctx, noMarketingCountries)
-			userEmails := slices.Collect(maps.Keys(userEmailNetworkIds))
-
-			var subWg sync.WaitGroup
-
-			n := max(16, len(userEmails)/parallelCount)
-			for j := 0; j < len(userEmails); j += n {
-				i0 := j
-				i1 := min(j+n, len(userEmails))
-				subWg.Add(1)
-				go func() {
-					defer subWg.Done()
-					server.HandleError(func() {
-						networkIdProductUpdatesSync := map[server.Id]bool{}
-
-						for i := i0; i < i1; i += 1 {
-							if err := ctx.Err(); err != nil {
-								failed(err)
-								break
-							}
-							userEmail := userEmails[i]
-							networkId := userEmailNetworkIds[userEmail]
-							glog.Infof("[product_updates][%d+%d/%d]add to new networks %s\n", i0, i-i0+1, i1-i0, maskEmail(userEmail))
-							if err := BrevoAddToList(ctx, userEmail, newNetworksListId()); err == nil {
-								networkIdProductUpdatesSync[networkId] = true
-							} else {
-								failed(err)
-								glog.Infof("[product_updates][%d+%d/%d]could not add to new networks %s. err = %s\n", i0, i-i0+1, i1-i0, maskEmail(userEmail), err)
-							}
-						}
-
-						model.SetNetworkProductUpdatesSyncForUsers(ctx, networkIdProductUpdatesSync)
-					}, failed)
-				}()
-			}
-
-			subWg.Wait()
-		}, failed)
-	}()
-
-	// product updates sync
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		server.HandleError(func() {
-			userEmailUserIds := model.GetUserEmailsForProductUpdatesSync(ctx, noMarketingCountries)
-			userEmails := slices.Collect(maps.Keys(userEmailUserIds))
-
-			var subWg sync.WaitGroup
-
-			n := max(16, len(userEmails)/parallelCount)
-			for j := 0; j < len(userEmails); j += n {
-				i0 := j
-				i1 := min(j+n, len(userEmails))
-				subWg.Add(1)
-				go func() {
-					defer subWg.Done()
-					server.HandleError(func() {
-						userIdProductUpdatesSync := map[server.Id]bool{}
-
-						for i := i0; i < i1; i += 1 {
-							if err := ctx.Err(); err != nil {
-								failed(err)
-								break
-							}
-							userEmail := userEmails[i]
-							userId := userEmailUserIds[userEmail]
-							glog.Infof("[product_updates][%d+%d/%d]add to product updates %s\n", i0, i-i0+1, i1-i0, maskEmail(userEmail))
-							if err := BrevoAddToList(ctx, userEmail, productUpdatesListId()); err == nil {
-								userIdProductUpdatesSync[userId] = true
-							} else {
-								failed(err)
-								glog.Infof("[product_updates][%d+%d/%d]could not add to product updates %s. err = %s\n", i0, i-i0+1, i1-i0, maskEmail(userEmail), err)
-							}
-						}
-
-						model.SetProductUpdatesSyncForUsers(ctx, userIdProductUpdatesSync)
-					}, failed)
-				}()
-			}
-
-			subWg.Wait()
-		}, failed)
-	}()
-
-	wg.Wait()
-
-	return errors.Join(result, ctx.Err())
 }
 
 type SyncProductUpdatesForUserArgs struct {
@@ -740,7 +721,7 @@ func SuppressNetworkMarketing(ctx context.Context, networkId server.Id, reason s
 }
 
 // LiftNetworkMarketingSuppression clears a suppression whose reason is in
-// `liftable` (the scan's: a sunset or a "switched" answer, never a bounce or
+// `liftable` (the scan's: a "switched" answer, never a bounce or
 // complaint) and, when it lifted one, queues the product-updates sync in the
 // same transaction. The sync puts the admin's email logins back on
 // network_users only if product updates are still on when it runs. Returns

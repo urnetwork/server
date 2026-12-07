@@ -232,7 +232,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 	reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
 
 	if !result.DryRun {
-		// a connection renews the relationship a sunset or a "switched" ended
+		// a connection renews the relationship a "switched" answer ended
 		liftable := reengagement.LiftableSuppressions()
 		for _, networkId := range model.ListLiftableSuppressedNetworksConnectedOn(ctx, today.Add(-day), today.Add(day), liftable, limit) {
 			if LiftNetworkMarketingSuppression(ctx, networkId, liftable) {
@@ -482,6 +482,15 @@ func applyReengagementExit(ctx context.Context, row *model.NetworkReengagement, 
 	}
 }
 
+// reengagementArmFacts sets the facts the episode's experiment arm decides: a
+// held-out episode runs as virtual sends, and one opened with no arm, while
+// every arm of its test or of the program-wide holdout was paused, ends at its
+// next step with no mail (onboarding.AssignmentStopped).
+func reengagementArmFacts(f *reengagement.Facts, row *model.NetworkReengagement) {
+	f.Holdout = row.Variant == model.ExperimentVariantHoldout
+	f.Paused = onboarding.AssignmentStopped(row.ExperimentId, row.Variant)
+}
+
 // loadReengagementFacts reads everything a decision looks at, as of now.
 func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, now time.Time) reengagement.Facts {
 	cfg := model.Reengagement()
@@ -495,11 +504,11 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		ProductUpdates: mail.ProductUpdates,
 		Suppressed:     mail.SuppressedAt != nil,
 		Pro:            model.IsProNetwork(ctx, row.NetworkId),
-		Holdout:        row.Variant == model.ExperimentVariantHoldout,
 		PolicyExit:     reengagementPolicyExit(ctx, row.NetworkId, row.Stream, row.Country, now),
 		SentLastYear:   model.CountNetworkReengagementSendsSince(ctx, row.NetworkId, now.Add(-365*day)),
 		Reason:         row.Reason,
 	}
+	reengagementArmFacts(&f, row)
 	if onb != nil {
 		f.Bounced = onb.Bounced
 		f.Complained = onb.Complained

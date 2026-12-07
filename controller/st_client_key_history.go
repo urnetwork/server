@@ -156,21 +156,29 @@ func StRegisterClientKey(ctx context.Context, clientID server.Id, publicKey []by
 // The optional digest is supplied by the actual provider launch domain and is
 // compared against this operation's owned configuration before RPC or mutation.
 // Empty legacy messages retain the existing operator-selected namespace.
+// A failure is marked with the stage that failed (clientKeyFailureClass), or
+// as canceled when the caller's context had ended.
 func StRegisterClientKeyForDomain(ctx context.Context, clientID server.Id, publicKey, domainHash []byte) error {
 	if ctx == nil || clientID == (server.Id{}) || len(publicKey) != 0 && len(publicKey) != 32 {
-		return errors.New("client-key registration context, identity or key length is invalid")
+		return newClientKeyFailure(clientKeyFailureInvalidMessage, errors.New("client-key registration context, identity or key length is invalid"))
 	}
 	if len(domainHash) != 0 && len(domainHash) != 32 {
 		return ErrStClientKeyDomain
 	}
+	failed := func(class string, err error) error {
+		if ctx.Err() != nil {
+			class = clientKeyFailureCanceled
+		}
+		return newClientKeyFailure(class, err)
+	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return failed(clientKeyFailureCanceled, err)
 	}
 	publicKey = bytes.Clone(publicKey)
 	domainHash = bytes.Clone(domainHash)
 	owner, err := newStClientKeyAuthorityOwner()
 	if err != nil {
-		return err
+		return failed(clientKeyFailureAuthorityUnavailable, err)
 	}
 	if len(domainHash) != 0 {
 		actual, err := owner.domain.Digest()
@@ -182,19 +190,25 @@ func StRegisterClientKeyForDomain(ctx context.Context, clientID server.Id, publi
 	defer cancel()
 	reservation, err := owner.client.registrationCohorts().admit(operationCtx, owner)
 	if err != nil {
-		return err
+		return failed(clientKeyFailureCohortRefused, err)
 	}
 	defer reservation.release()
 	boundary, operator, err := reservation.readBoundary(operationCtx)
-	if err != nil || operator.RootSigner != crypto.PubkeyToAddress(owner.rootKey.PublicKey) {
-		return errors.Join(errors.New("client-key registration signer differs from the actual operator version"), err)
+	if err != nil {
+		return failed(clientKeyFailureAuthorityRead, errors.Join(errors.New("client-key registration could not read the actual operator version"), err))
+	}
+	if operator.RootSigner != crypto.PubkeyToAddress(owner.rootKey.PublicKey) {
+		return failed(clientKeyFailureSignerMismatch, errors.New("client-key registration signer differs from the actual operator version"))
 	}
 	record, unchanged, err := model.StoreStClientKeyRegistrationReportingRetry(operationCtx, model.StClientKeyRegistrationInput{Domain: owner.domain, DeploymentID: owner.deploymentID, ClientID: clientID, PublicKey: publicKey, Boundary: boundary, RootKey: owner.rootKey, ArtifactKey: owner.artifactKey, CreatedAt: server.NowUtc()})
 	if err != nil {
-		return err
+		return failed(clientKeyFailureStore, err)
 	}
 	err = reservation.publish(operationCtx, owner.store, record.EvidenceBytes, record.EvidenceHash, unchanged)
-	return errors.Join(err, operationCtx.Err())
+	if err = errors.Join(err, operationCtx.Err()); err != nil {
+		return failed(clientKeyFailurePublish, err)
+	}
+	return nil
 }
 
 // Client identity is separately parsed by the authenticated API. Request bytes
