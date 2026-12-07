@@ -596,6 +596,10 @@ func getCircleWallet(ctx context.Context, circleWalletId string) (*CircleWallet,
 	return (&CoreCircleApiClient{}).getCircleWallet(ctx, circleWalletId)
 }
 
+// The wallets of the session's user. A user whose wallet was never
+// initialized has no Circle user (WalletCircleInit creates it), which Circle
+// answers 404 to the user token request: that user has no wallet, the census
+// of a Circle user without one, and no failure of Circle's.
 func findCircleWallets(clientSession *session.ClientSession) ([]*CircleWalletInfo, error) {
 	if clientSession == nil || clientSession.Ctx == nil {
 		return nil, fmt.Errorf("Circle wallet observation requires a context")
@@ -605,7 +609,31 @@ func findCircleWallets(clientSession *session.ClientSession) ([]*CircleWalletInf
 	}
 	client := circleUserClientOf(clientSession.Ctx)
 	name, chain := client.blockchain()
-	return client.core.findCircleWallets(clientSession, createCircleUserToken, name, chain)
+	wallets, err := client.core.findCircleWallets(clientSession, createCircleUserToken, name, chain)
+	if circleUserNotFound(err) {
+		return []*CircleWalletInfo{}, nil
+	}
+	return wallets, err
+}
+
+// The code of Circle's answer to a user-scoped request for a user it does not
+// hold: 404, "Cannot find the userId in the system."
+const circleUserNotFoundCode = 155102
+
+// Whether err is Circle's answer that it holds no such user. Any other status
+// or code, and a body that does not read, is a failure as it was.
+func circleUserNotFound(err error) bool {
+	var statusErr *server.HttpStatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusNotFound {
+		return false
+	}
+	var response struct {
+		Code *int64 `json:"code"`
+	}
+	if json.Unmarshal([]byte(statusErr.ResponseBody), &response) != nil || response.Code == nil {
+		return false
+	}
+	return *response.Code == circleUserNotFoundCode
 }
 
 type PopulateAccountWalletsArgs struct {

@@ -58,7 +58,10 @@ func playPollChargePending(t testing.TB, result *PlaySubscriptionRenewalResult) 
 // charge, twice. Only the first month and the charge are credited, for UR Pro
 // and for a data plan. Before the fix each pending day was credited as a paid
 // period: a renewal row with a month's revenue for UR Pro, a second full
-// allowance for a data plan.
+// allowance for a data plan. UR Pro holds the pending days with one renewal
+// row, moved to each new expiry. Before that fix each day added a hold row of
+// the same window, and ending the purchase moved them all to one end, which
+// the renewal key refuses (playHoldEntitlementLockedInTx).
 func TestPlayChargePendingWindowIsNotCredited(t *testing.T) {
 	cases := []struct {
 		name string
@@ -128,15 +131,16 @@ func TestPlayChargePendingWindowIsNotCredited(t *testing.T) {
 			connect.AssertEqual(t, credit(moved.Add(24*time.Hour)), false)
 			connect.AssertEqual(t, credits(), 1)
 			if c.sku.Supporter {
-				// UR Pro holds through the moved expiry: a renewal row with no
-				// revenue, and no data
-				held := false
+				// UR Pro holds through the last moved expiry: one renewal row
+				// with no revenue, and no data
+				holdEndTimes := []time.Time{}
 				for _, renewal := range tx.renewals {
-					if renewal.netRevenue == 0 && renewal.endTime.Equal(moved.Add(SubscriptionGracePeriod)) {
-						held = true
+					if renewal.netRevenue == 0 {
+						holdEndTimes = append(holdEndTimes, renewal.endTime)
 					}
 				}
-				connect.AssertEqual(t, held, true)
+				connect.AssertEqual(t, len(holdEndTimes), 1)
+				connect.AssertEqual(t, holdEndTimes[0].Equal(moved.Add(24*time.Hour+SubscriptionGracePeriod)), true)
 				connect.AssertEqual(t, dataBalances(), 0)
 			}
 

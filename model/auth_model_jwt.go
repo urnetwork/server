@@ -10,6 +10,9 @@ type AuthJwt struct {
 	AuthType AuthType
 	UserAuth string
 	UserName string
+	// the X handle, without "@", of an X token; "" for the other providers.
+	// A new account's network name starts from it (xHandleNetworkName).
+	XUsername string
 }
 
 func ParseAuthJwt(authJwt string, authJwtType AuthType) (*AuthJwt, error) {
@@ -43,6 +46,17 @@ func ParseAuthJwt(authJwt string, authJwtType AuthType) (*AuthJwt, error) {
 			AuthType: AuthTypeMicrosoft,
 			UserAuth: microsoftJwt.UserAuth,
 			UserName: microsoftJwt.UserName,
+		}, nil
+	case AuthTypeX:
+		xJwt, err := session.ParseXJwt(authJwt)
+		if err != nil {
+			return nil, err
+		}
+		return &AuthJwt{
+			AuthType:  AuthTypeX,
+			UserAuth:  xJwt.UserAuth,
+			UserName:  xJwt.UserName,
+			XUsername: xJwt.Username,
 		}, nil
 	}
 	return nil, fmt.Errorf("Unknown auth type: %s", authJwtType)
@@ -79,6 +93,17 @@ func ParseAuthJwtUnverified(authJwt string, authJwtType AuthType) (*AuthJwt, err
 			AuthType: AuthTypeMicrosoft,
 			UserAuth: microsoftJwt.UserAuth,
 			UserName: microsoftJwt.UserName,
+		}, nil
+	case AuthTypeX:
+		xJwt, err := session.ParseXJwtUnverified(authJwt)
+		if err != nil {
+			return nil, err
+		}
+		return &AuthJwt{
+			AuthType:  AuthTypeX,
+			UserAuth:  xJwt.UserAuth,
+			UserName:  xJwt.UserName,
+			XUsername: xJwt.Username,
 		}, nil
 	}
 	return nil, fmt.Errorf("Unknown auth type: %s", authJwtType)

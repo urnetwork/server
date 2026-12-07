@@ -547,6 +547,8 @@ func addSsoAuth(
 				method = SecuritySignInMethodApple
 			case AuthTypeMicrosoft:
 				method = SecuritySignInMethodMicrosoft
+			case AuthTypeX:
+				method = SecuritySignInMethodX
 			}
 			watch.noticeInTx(ctx, tx, newSecuritySignInChange(ctx, SecuritySignInAdded, method, maskUserAuth(args.ParsedAuthJwt.UserAuth)))
 		}
@@ -1744,7 +1746,7 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 				userId, authType,
 			))
 			removedChange = newSecuritySignInChange(ctx, SecuritySignInRemoved, authType, identity)
-		case "apple", "google", "microsoft":
+		case "apple", "google", "microsoft", "x":
 			if !removeAuthMethodIsBound(
 				ctx, tx,
 				`SELECT 1 FROM network_user_auth_sso WHERE user_id = $1 AND auth_type = $2`,
@@ -1870,6 +1872,8 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 				 (SELECT auth_type FROM network_user_auth_password  WHERE user_id = $1 LIMIT 1),
 				 (SELECT 'apple'   FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'apple'  LIMIT 1),
 				 (SELECT 'google'  FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'google' LIMIT 1),
+				 (SELECT 'microsoft' FROM network_user_auth_sso     WHERE user_id = $1 AND auth_type = 'microsoft' LIMIT 1),
+				 (SELECT 'x'       FROM network_user_auth_sso       WHERE user_id = $1 AND auth_type = 'x'      LIMIT 1),
 				 (SELECT $2::text  FROM network_user_auth_wallet    WHERE user_id = $1 LIMIT 1),
 				 (SELECT 'seedphrase' FROM network_user_auth_seedphrase WHERE user_id = $1 LIMIT 1),
 				 auth_type

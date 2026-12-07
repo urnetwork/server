@@ -169,7 +169,9 @@ func (self *TransportTls) GetTlsConfig(hostName string) (*tls.Config, error) {
 			if !allowed {
 				parts := strings.Split(baseName, ".")
 				for !allowed && 0 < len(parts) {
-					glog.Infof("[tls]check wildcard suffix...")
+					// a lookup runs for each new server name a client sends,
+					// so the trace is V(2), as the resolver's is
+					glog.V(2).Infof("[tls]check wildcard suffix\n")
 					allowed = self.allowedHosts[fmt.Sprintf("**.%s", strings.Join(parts, "."))]
 					parts = parts[1:]
 				}

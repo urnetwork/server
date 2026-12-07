@@ -88,6 +88,20 @@ func AuthMicrosoftOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	controller.MicrosoftOAuthCallback(w, r)
 }
 
+// AuthXOAuthStart sends the browser of an app or ur.io on to X's authorize
+// page with the server's own client and PKCE. No auth, no body wrapper: the
+// request is a browser navigation, not an api call.
+func AuthXOAuthStart(w http.ResponseWriter, r *http.Request) {
+	controller.XOAuthStart(w, r)
+}
+
+// AuthXOAuthCallback receives X's redirect (authorization code), redeems it,
+// reads the X account and hands the api's identity token back to the app's
+// scheme or ur.io's callback page. No auth, no body wrapper.
+func AuthXOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	controller.XOAuthCallback(w, r)
+}
+
 // AuthSignInMethods lists the sign-in providers this api completes, in the
 // apps' stack order. No auth: the sign-in screen asks before any sign-in.
 func AuthSignInMethods(w http.ResponseWriter, r *http.Request) {

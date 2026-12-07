@@ -193,6 +193,7 @@ type testingProviderIntentStore struct {
 	connectCount  int
 	observeState  *model.ProviderIntentState
 	observePanic  any
+	countCount    int
 	scheduleTimes []time.Time
 	enforcedValue bool
 	nowValue      time.Time
@@ -217,6 +218,13 @@ func (self *testingProviderIntentStore) observe(ctx context.Context, networkId s
 		panic(self.observePanic)
 	}
 	return self.observeState
+}
+
+// Counts the counts.
+func (self *testingProviderIntentStore) count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.countCount += 1
 }
 
 // Records the schedule.

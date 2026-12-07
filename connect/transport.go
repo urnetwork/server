@@ -1200,6 +1200,9 @@ func newConnectHandlerWithPacketConns(
 	// announce settings so enabling peers in one place gates both the announce-time
 	// registration and the exchange-side listener/heartbeat/teardown.
 	settings.ConnectionAnnounceSettings.EnableNetworkPeers = exchange.settings.EnableNetworkPeers
+	// The same switch gates the provider intent check's count of an admitted
+	// connection on a network whose peers are off.
+	settings.ProviderIntentCheckSettings.EnableNetworkPeers = exchange.settings.EnableNetworkPeers
 	// The exchange flag is the single drain-excuse switch: the exchange side
 	// writes the markers on drain, the announce side consumes them.
 	settings.ConnectionAnnounceSettings.EnableDrainExcuse = exchange.settings.EnableDrainExcuse

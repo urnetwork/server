@@ -22,9 +22,13 @@
 // mode's natives, then the other mode's natives at the backfill offset,
 // then the Online union at twice the offset; an Online request draws the
 // pool's Online members uniformly, and force_minimum the pool's forced
-// records. A phase never redraws a provider an earlier phase or a name
+// records. A force_minimum phase whose forced records answered nothing
+// takes the online fallback: the pool's Online members drawn uniformly, as
+// an Online request draws them, at twice the offset (owner decision
+// 2026-12-06). A phase never redraws a provider an earlier phase or a name
 // answered. The location fallback climbs only while every pool the level
-// read was published without an admitted provider.
+// read was published without an admitted provider, so a level whose Online
+// members answer is not climbed past.
 //
 // This is the legacy body of FindProviders2 per pool. Legacy mode is left
 // exactly as it was, at the cost of the duplication; a fix to one is checked
@@ -664,6 +668,9 @@ type findProviders2SelectAnswer struct {
 	modern   bool
 	overflow bool
 	need     bool
+	// drawn by the online fallback of a force_minimum pool whose forced
+	// records answered nothing
+	fallback bool
 }
 
 // FindProviders2 for a request with select (§6.2).
@@ -1386,12 +1393,91 @@ func findProviders2WithSelect(
 				}
 
 				otherRankMode, ok := backfillRankMode(rankMode)
-				if !ok || findProviders2.ForceMinimum || n <= answered {
+				if !ok || n <= answered {
 					return answered, nil
 				}
 				remainingCount := func() int {
 					return n - answered
 				}
+
+				// The online fallback (owner decision 2026-12-06): a force_minimum
+				// pool whose forced records answered nothing, the one answer that
+				// read no online member, is answered as an Online request draws:
+				// the pool's online members of the non-forced union pages, the
+				// Online bucket's source first, every member equally likely, in
+				// the Online band at twice the offset. Both modes' pages are read,
+				// as the Online union reads them, since each is a sample of the
+				// target. The pool's classes, every hard exclusion, liveness,
+				// capability refusal and request filter hold as in the Online
+				// union, and a tcp request is never widened to dualproto classes.
+				// A request without force_minimum whose natives and borrowed
+				// natives answered nothing already reads these members, in the
+				// Online union below, and is unchanged.
+				onlineFallback := func() error {
+					answeredClientScores := map[server.Id]*ClientScore{}
+					for _, provider := range providers {
+						answeredClientScores[provider.ClientId] = &ClientScore{ClientId: provider.ClientId}
+					}
+					onlineClientScores := map[server.Id]*ClientScore{}
+					sourceRankModes := []RankMode{onlineClientScoreSourceRankMode}
+					if sourceOtherRankMode, ok := backfillRankMode(onlineClientScoreSourceRankMode); ok {
+						sourceRankModes = append(sourceRankModes, sourceOtherRankMode)
+					}
+					for _, sourceRankMode := range sourceRankModes {
+						observation.enter("load_backfill")
+						observation.load.privateSource = "online_legacy"
+						pool, cursor, err := loadFindProviders2PoolUnion(false, sourceRankMode, read, newFindProviders2PoolFacets(classes, false))
+						if err != nil {
+							if session.Ctx.Err() != nil {
+								return err
+							}
+							observation.backfillUnavailable = true
+							if cursor != nil {
+								cursor.sourceIncomplete = true
+							}
+						}
+						if pool == nil {
+							pool = map[server.Id]*ClientScore{}
+						}
+						observation.loaded += len(pool)
+						if err := readExclusions(requestFilter, pool, RankModeOnline, false, nil); err != nil {
+							return err
+						}
+						filterPool(requestFilter, pool, RankModeOnline, hardExcludedClientIds)
+						priorScores := maps.Clone(answeredClientScores)
+						maps.Copy(priorScores, onlineClientScores)
+						if err := refillPool(requestFilter, n-answered+len(priorScores), pool, priorScores, RankModeOnline, cursor, hardExcludedClientIds, true, false); err != nil {
+							return err
+						}
+						for clientId, clientScore := range pool {
+							if clientScore.Online && answeredClientScores[clientId] == nil && onlineClientScores[clientId] == nil && !offlineClientIds[clientId] {
+								onlineClientScores[clientId] = clientScore
+							}
+						}
+					}
+					observation.enter("select")
+					drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
+					for _, clientId := range selectOnlineUniformly(onlineClientScores, remainingCount()) {
+						clientScore := onlineClientScores[clientId]
+						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
+						answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
+						clientIdAnswers[clientScore.ClientId].fallback = true
+					}
+					return nil
+				}
+				if findProviders2.ForceMinimum {
+					// force_minimum borrows from no other bucket, and falls back
+					// to online only when its forced pool answered nothing. A
+					// best-available request's caller's country leaves that to
+					// the US fill, as it leaves the Online union.
+					if answered == 0 && !bestAvailable.homeLevel() {
+						if err := onlineFallback(); err != nil {
+							return answered, err
+						}
+					}
+					return answered, nil
+				}
+
 				observation.enter("load_backfill")
 				observation.load.privateSource = "alternate_legacy"
 				otherClientScores, otherCursor, err := loadFindProviders2PoolPreferred(requestSettings.NativeReaderEnabled, false, otherRankMode, read, readFacets)
@@ -1633,6 +1719,9 @@ func findProviders2WithSelect(
 				chosenClientIds = append(chosenClientIds, provider.ClientId)
 				if answer.band != "native" {
 					borrowedCount++
+				}
+				if answer.fallback {
+					observation.onlineFallback = true
 				}
 				if answer.overflow {
 					overflowCount++

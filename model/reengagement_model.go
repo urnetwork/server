@@ -962,8 +962,8 @@ func SetNetworkProductUpdatesSource(ctx context.Context, networkId server.Id, so
 // SuppressNetworkMarketingInTx stops every campaign's mail to the network. The
 // first suppression's time stays, and so does its reason, unless a connection
 // lifts that reason (reengagement.LiftableSuppressions) and not this one: a
-// complaint, a bounce or an operator's suppression after a sunset replaces
-// the sunset, or the next connection would lift it with the sunset.
+// complaint, a bounce or an operator's suppression after a "switched" answer
+// replaces the answer, or the next connection would lift it with the answer.
 //
 // Callers use controller.SuppressNetworkMarketing, which mirrors the
 // suppression to Brevo's lists in the same transaction.
@@ -1101,8 +1101,8 @@ func SuppressNetworksMarketingInTx(tx server.PgTx, ctx context.Context, networkI
 }
 
 // LiftNetworkMarketingSuppressionInTx clears a suppression whose reason is in
-// `liftable` (a connection renews the relationship after a sunset; a bounce,
-// complaint or unsubscribe never lifts). Returns whether it lifted.
+// `liftable` (a connection renews the relationship after a "switched" answer;
+// a bounce, complaint or unsubscribe never lifts). Returns whether it lifted.
 //
 // Callers use controller.LiftNetworkMarketingSuppression, which mirrors the
 // lift to Brevo's lists in the same transaction.

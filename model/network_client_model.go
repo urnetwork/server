@@ -638,6 +638,24 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			}
 			return
 		}
+		// A registration over the concurrent limit or the create cap is
+		// refused here too, before the network's registration gate, its
+		// allocation lock and the transaction, when no binding of it exists: a
+		// fleet that keeps registering against a full network then costs a few
+		// reads a request. A bound registration still resumes in the
+		// transaction, over the limit or not (resumeInTx).
+		if registration != nil {
+			limitRefusal := concurrentLimitRefusal
+			if limitRefusal == nil {
+				limitRefusal = topLevelClientCapRefusalBeforeTx(clientSession.Ctx, clientSession.ByJwt.NetworkId, authClient)
+			}
+			if limitRefusal != nil && !registration.boundBeforeTx(clientSession.Ctx, clientSession.ByJwt.NetworkId) {
+				authClientResult = &AuthNetworkClientResult{
+					Error: limitRefusal,
+				}
+				return
+			}
+		}
 
 		// the proxy's rows are written in the client's own transaction, so a
 		// failure to create the proxy rolls the client back with it and hands
