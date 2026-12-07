@@ -741,3 +741,441 @@ func TestAclEdgeEndpointGrant(t *testing.T) {
 	}
 	connect.AssertEqual(t, AclEdgeEndpointGrant(nil, "web", 443, now) == nil, true)
 }
+
+// Community's edge login (storage-community-edge-login; D-TLS-16, D-TEAM-38, owner decision 816): a network whose log
+// is in a local store has no projection or grant at api, so its endpoints are its names alone, and the visitor_pays its
+// front's request states; Pro's twin, whose log is api's, still needs its grant, and its front's statement counts for
+// nothing.
+
+// The test's origins, resolved from a map as testEdgeLoginSource's are, over the projection source's own endpoints: a
+// local network's CommunityEdgeEndpoint, any other's what the gate's verified state publishes.
+type testCommunityEdgeLoginSource struct {
+	*testEdgeLoginSource
+	projection EdgeLoginSource
+}
+
+func (self *testCommunityEdgeLoginSource) EdgeEndpoint(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (*EdgeEndpoint, error) {
+	return self.projection.EdgeEndpoint(ctx, networkId, host, port, now)
+}
+
+func installTestCommunityEdgeLoginSource(t testing.TB, gate ExchangeGate) *testCommunityEdgeLoginSource {
+	t.Helper()
+	source := &testCommunityEdgeLoginSource{testEdgeLoginSource: newTestEdgeLoginSource(), projection: NewProjectionEdgeLoginSource(gate)}
+	SetEdgeLoginSource(source)
+	t.Cleanup(func() { SetEdgeLoginSource(nil) })
+	return source
+}
+
+// A loaded gate whose verified state, the one it answers for every network, publishes tls/443/<host> to members, with
+// visitors paying off, for each host: an owner's one admitted sidecar's sign-in rules.
+func testEdgeGrantGate(t testing.TB, hosts ...string) *testExchangeGate {
+	t.Helper()
+	view := &testEdgeAclView{memberId: sidecar.NewId(), sidecars: map[sidecar.Id]*sidecar.AclSidecar{}, parked: map[sidecar.Id]bool{}}
+	sidecarId := sidecar.NewId()
+	view.sidecars[sidecarId] = &sidecar.AclSidecar{
+		Row:      &bridge.SidecarRow{SidecarId: sidecarId.Bytes(), AdmittedAt: 1},
+		MemberId: view.memberId,
+	}
+	atom := sidecar.NewId().Bytes()
+	rows := &protocol.AclRows{
+		HasDocument: true,
+		Atoms:       []*protocol.AclAtom{{Atom: atom, SidecarIds: [][]byte{sidecarId.Bytes()}}},
+	}
+	for _, host := range hosts {
+		rows.Rules = append(rows.Rules, &protocol.AclRule{
+			RuleId:      sidecar.NewId().Bytes(),
+			SrcAtoms:    [][]byte{atom},
+			Audience:    protocol.AclAudience_ACL_AUDIENCE_MEMBERS,
+			Actions:     []uint32{uint32(protocol.AclAction_ACL_ACTION_PUBLISH), uint32(protocol.AclAction_ACL_ACTION_LISTEN)},
+			Targets:     []*protocol.AclTarget{{PublicName: host}, {PublicName: "tls/443/" + host}},
+			VisitorPays: protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF,
+		})
+	}
+	state, err := sidecar.NewAclState(rows, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testExchangeGate{status: sidecar.AclGateLoaded, snapshot: &sidecar.AclGateSnapshot{Config: &sidecar.ConfigState{}, Acl: state}}
+}
+
+// Community's rule on for the test (model.NetworkLogLocalSettings.CommunityLocal), with api holding entry 0 of every
+// paid network's log: a free network's log is then local and a Pro one's api's.
+func installTestCommunityLocal(t testing.TB) {
+	t.Helper()
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+	t.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) {
+		return true, nil
+	}))
+}
+
+// The network made Pro: a Pro balance in its window now, its entitlement refreshed.
+func testEdgeProNetwork(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	now := server.NowUtc()
+	model.AddTransferBalance(ctx, &model.TransferBalance{
+		NetworkId:             networkId,
+		StartTime:             now.Add(-time.Hour),
+		EndTime:               now.Add(30 * 24 * time.Hour),
+		StartBalanceByteCount: 1024,
+		BalanceByteCount:      1024,
+		Pro:                   true,
+	})
+	connect.AssertEqual(t, model.NetworkTierOfFresh(ctx, networkId), model.NetworkTierPro)
+}
+
+// A Community endpoint signs in on the network's names alone, whatever any projection holds: a host no grant names and
+// the apex sign the owner in, and a platform host, another network's member and a scope host do not. Pro's twin, under
+// the same verified state, still needs the grant: the host its grant names signs in, and the one it does not is no
+// client. With the rule off the Community network takes the projection, as before; and a code minted on a name alone
+// redeems nothing once the network's log is api's and no grant names the host.
+func TestEdgeLoginCommunityEndpointSignsInOnItsNamesAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		installTestSignerKeys(t)
+		source := installTestCommunityEdgeLoginSource(t, testEdgeGrantGate(t, "web"))
+		installTestCommunityLocal(t)
+		communityId, owner := testEdgeNetwork(t, ctx)
+		proId, proOwner := testEdgeNetwork(t, ctx)
+		testEdgeProNetwork(t, ctx, proId)
+		connect.AssertEqual(t, model.NetworkTierOfFresh(ctx, communityId), model.NetworkTierFree)
+
+		communityWeb := source.add("web.comm1.root.example", communityId, "web", false)
+		communityBlog := source.add("blog.comm1.root.example", communityId, "blog", false)
+		communityApex := source.add("comm1.root.example", communityId, "@", false)
+		communityMtaSts := source.add("mta-sts.comm1.root.example", communityId, "mta-sts", false)
+		communityMail := source.add("mail.comm1.root.example", communityId, "mail", false)
+		communityScope := source.add("web.ops.comm1.root.example", communityId, "web.ops", false)
+		proWeb := source.add("web.pro1.root.example", proId, "web", false)
+		proBlog := source.add("blog.pro1.root.example", proId, "blog", false)
+
+		signIn := func(origin string, user *AuthorizingUser, nonce string) *EdgeIdTokenClaims {
+			t.Helper()
+			client, err := GetClient(ctx, origin)
+			if err != nil {
+				t.Fatalf("%s is no client: %v", origin, err)
+			}
+			connect.AssertEqual(t, client.ClientType, ClientTypeEdge)
+			code, err := Authorize(ctx, testEdgeRequest(origin, nonce), user)
+			if err != nil {
+				t.Fatalf("%s: %v", origin, err)
+			}
+			connect.AssertEqual(t, testEdgeCodeScopes(t, ctx, code), []string{EdgeScopeOpenid})
+			response, err := testEdgeRedeem(ctx, origin, code)
+			if err != nil {
+				t.Fatalf("%s: %v", origin, err)
+			}
+			claims, err := VerifyEdgeIdToken(response.IdToken, origin, nonce, server.NowUtc())
+			if err != nil {
+				t.Fatal(err)
+			}
+			connect.AssertEqual(t, response.ChargeGrant, "")
+			return claims
+		}
+		refused := func(origin string, user *AuthorizingUser) {
+			t.Helper()
+			_, err := GetClient(ctx, origin)
+			connect.AssertEqual(t, errors.Is(err, ErrEdgeOriginRefused), true)
+			_, err = Authorize(ctx, testEdgeRequest(origin, "nonce"), user)
+			connect.AssertEqual(t, errors.Is(err, ErrEdgeOriginRefused), true)
+		}
+
+		// the Community network's names, the one the state would grant and the ones it grants nothing
+		for _, origin := range []string{communityWeb, communityBlog, communityApex} {
+			claims := signIn(origin, owner, "nonce-"+origin)
+			connect.AssertEqual(t, claims.Subject, owner.UserId.String())
+			connect.AssertEqual(t, claims.NetworkId, communityId)
+			connect.AssertEqual(t, claims.Audience[0], origin)
+		}
+		// on 8443 as on 443, each its own origin
+		signIn(communityBlog+":8443", owner, "nonce-ported")
+		// the platform's hosts and a scope host are no names of the network's front
+		for _, origin := range []string{communityMtaSts, communityMail, communityScope} {
+			refused(origin, owner)
+		}
+		// members, the closed reading: another network's owner is refused
+		_, err := Authorize(ctx, testEdgeRequest(communityBlog, "nonce"), proOwner)
+		connect.AssertEqual(t, errors.Is(err, ErrEdgeVisitorRefused), true)
+
+		// Pro's twin: the granted host signs in, the other is no client
+		claims := signIn(proWeb, proOwner, "nonce-pro")
+		connect.AssertEqual(t, claims.NetworkId, proId)
+		refused(proBlog, proOwner)
+
+		// the rule off: every network takes its projection, as before
+		restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: false})
+		refused(communityBlog, owner)
+		signIn(communityWeb, owner, "nonce-off")
+		restore()
+
+		// a code minted on a name alone, its network then Pro, its log api's: the redemption reads the grant, which
+		// names no blog
+		code, err := Authorize(ctx, testEdgeRequest(communityBlog, "nonce-upgrade"), owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testEdgeProNetwork(t, ctx, communityId)
+		_, err = testEdgeRedeem(ctx, communityBlog, code)
+		connect.AssertEqual(t, errors.Is(err, ErrEdgeOriginRefused), true)
+		signIn(communityWeb, owner, "nonce-upgraded")
+	})
+}
+
+// A Community endpoint's visitor_pays is its front's statement (ur_visitor_pays; QD-1712), which the code carries to
+// its redemption: none is off, where accept_charge is malformed; ask asks; required is a condition of entry, and an
+// accepted charge's grant names required; and any other word, off spelled out among them, is refused. The consent page
+// reads the same statement. Pro's twin reads its grant alone: its off stands whatever its front states, a malformed
+// statement included.
+func TestEdgeLoginCommunityVisitorPaysIsTheFrontsStatement(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		installTestSignerKeys(t)
+		source := installTestCommunityEdgeLoginSource(t, testEdgeGrantGate(t, "shop"))
+		installTestCommunityLocal(t)
+		communityId, owner := testEdgeNetwork(t, ctx)
+		proId, proOwner := testEdgeNetwork(t, ctx)
+		testEdgeProNetwork(t, ctx, proId)
+		community := source.add("shop.comm1.root.example", communityId, "shop", false)
+		pro := source.add("shop.pro1.root.example", proId, "shop", false)
+		accepted, declined := true, false
+		request := func(origin string, stated string, acceptCharge *bool) *AuthorizationRequest {
+			request := testEdgeRequest(origin, "nonce")
+			request.UrVisitorPays = stated
+			request.AcceptCharge = acceptCharge
+			return request
+		}
+		authorize := func(origin string, user *AuthorizingUser, stated string, acceptCharge *bool) (string, error) {
+			return Authorize(ctx, request(origin, stated, acceptCharge), user)
+		}
+		describe := func(stated string) (*ConsentResult, error) {
+			resolved, _, err := resolveEdgeOrigin(ctx, community)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return describeEdgeConsent(ctx, resolved, request(community, stated, nil), owner, "")
+		}
+
+		// the consent page, before any sign-in is remembered
+		result, err := describe("ask")
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.VisitorPays, "ask")
+		connect.AssertEqual(t, result.EdgeAudience, EdgeAudienceMembers)
+		connect.AssertEqual(t, result.AcceptChargeUnavailable, !server.SidecarMg5Linked())
+		connect.AssertEqual(t, result.ConsentRequired, server.SidecarMg5Linked())
+		result, err = describe("")
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.VisitorPays, "")
+		connect.AssertEqual(t, result.ConsentRequired, false)
+		result, err = describe("required")
+		if !server.SidecarMg5Linked() {
+			// a binary that cannot write a grant's row issues none, and a site that requires one signs no one in
+			connect.AssertEqual(t, errors.Is(err, ErrEdgeAcceptChargeUnavailable), true)
+		} else {
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.VisitorPays, "required")
+		}
+
+		// none stated: off
+		_, err = authorize(community, owner, "", &accepted)
+		connect.AssertEqual(t, errors.Is(err, ErrInvalidRequest), true)
+		code, err := authorize(community, owner, "", nil)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, testEdgeCodeScopes(t, ctx, code), []string{EdgeScopeOpenid})
+
+		// a word outside the front's grammar
+		for _, stated := range []string{"off", "Ask", "maybe"} {
+			_, err := authorize(community, owner, stated, nil)
+			connect.AssertEqual(t, errors.Is(err, ErrInvalidRequest), true)
+		}
+
+		// ask: declining signs in with no charge, the code carrying the front's word to the redemption
+		code, err = authorize(community, owner, "ask", &declined)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, testEdgeCodeScopes(t, ctx, code), []string{EdgeScopeOpenid, edgeVisitorPaysScopePrefix + "ask"})
+		response, err := testEdgeRedeem(ctx, community, code)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, response.ChargeGrant, "")
+
+		// required: no entry without the charge
+		for _, acceptCharge := range []*bool{nil, &declined} {
+			_, err := authorize(community, owner, "required", acceptCharge)
+			connect.AssertEqual(t, errors.Is(err, ErrEdgeAcceptChargeRequired), true)
+		}
+		code, err = authorize(community, owner, "required", &accepted)
+		if !server.SidecarMg5Linked() {
+			connect.AssertEqual(t, errors.Is(err, ErrEdgeAcceptChargeUnavailable), true)
+		} else {
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, testEdgeCodeScopes(t, ctx, code), []string{EdgeScopeOpenid, edgeVisitorPaysScopePrefix + "required", edgeAcceptChargeScope})
+			response, err := testEdgeRedeem(ctx, community, code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claims, err := sidecar.VerifyTlsChargeGrant(response.ChargeGrant, testChargeVerifierKeys(t), server.NowUtc(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			connect.AssertEqual(t, claims.VisitorPays, sidecar.TlsChargeVisitorPaysRequired)
+			connect.AssertEqual(t, server.Id(claims.EndpointNetworkId), communityId)
+			connect.AssertEqual(t, claims.Host, "shop.comm1.root.example")
+			connect.AssertEqual(t, model.GetTlsSignIn(ctx, owner.UserId, community).AcceptCharge, true)
+		}
+
+		// Pro's twin: its grant's off, whatever its front states
+		for _, stated := range []string{"", "ask", "required", "maybe"} {
+			_, err := authorize(pro, proOwner, stated, &accepted)
+			connect.AssertEqual(t, errors.Is(err, ErrInvalidRequest), true)
+			code, err := authorize(pro, proOwner, stated, nil)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, testEdgeCodeScopes(t, ctx, code), []string{EdgeScopeOpenid})
+		}
+	})
+}
+
+// The projection source reads the Community rule first, fresh, for each endpoint: a local network's endpoint, through
+// a downgrade's grace too, is CommunityEdgeEndpoint's with no projection loaded and none asked for; a read that fails
+// answers its error, on which the issuer refuses the origin, never a guessed endpoint; and any other network takes its
+// verified state, refused while none is loaded, which asks the cache to load it.
+func TestEdgeLoginSourceCommunityAsksNoProjection(t *testing.T) {
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	communityId, graceId, proId, failingId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+	readFailed := errors.New("the tier did not read")
+	previous := edgeLoginNetworkLogLocal
+	edgeLoginNetworkLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) {
+		switch networkId {
+		case communityId:
+			return true, false, nil
+		case graceId:
+			return true, true, nil
+		case failingId:
+			return false, false, readFailed
+		default:
+			return false, false, nil
+		}
+	}
+	t.Cleanup(func() { edgeLoginNetworkLogLocal = previous })
+	gate := &testExchangeGate{status: sidecar.AclGateNotLoaded}
+	source := installTestCommunityEdgeLoginSource(t, gate)
+	local := EdgeEndpoint{Audience: protocol.AclAudience_ACL_AUDIENCE_MEMBERS, VisitorPays: protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, Local: true}
+
+	for _, networkId := range []server.Id{communityId, graceId} {
+		endpoint, err := source.EdgeEndpoint(t.Context(), networkId, "web", 443, now)
+		if err != nil || endpoint == nil || *endpoint != local {
+			t.Fatalf("a local network's endpoint %+v, %v", endpoint, err)
+		}
+	}
+	connect.AssertEqual(t, len(gate.changed), 0)
+
+	_, err := source.EdgeEndpoint(t.Context(), failingId, "web", 443, now)
+	connect.AssertEqual(t, errors.Is(err, readFailed), true)
+	failing := source.add("web.fail1.root.example", failingId, "web", false)
+	_, err = GetClient(t.Context(), failing)
+	connect.AssertEqual(t, errors.Is(err, ErrEdgeOriginRefused), true)
+	connect.AssertEqual(t, errors.Is(err, readFailed), true)
+	connect.AssertEqual(t, len(gate.changed), 0)
+
+	_, err = source.EdgeEndpoint(t.Context(), proId, "web", 443, now)
+	connect.AssertEqual(t, errors.Is(err, ErrExchangeUnavailable), true)
+	connect.AssertEqual(t, gate.changed, []sidecar.Id{sidecar.Id(proId)})
+}
+
+// CommunityEdgeEndpoint answers a host a tls/ registration takes as written, the apex included, on each of the four
+// ports: members, visitors paying off until a statement is read, and Local; and none for a scope host, the platform's
+// hosts, a wildcard, an empty or uncanonical host and any other port. A Local endpoint takes the front's statement,
+// ask, required or none for off, and refuses any other word, never changing the endpoint it was given; an endpoint a
+// grant answered reads nothing of a statement.
+func TestEdgeEndpointOfACommunityNetwork(t *testing.T) {
+	members := protocol.AclAudience_ACL_AUDIENCE_MEMBERS
+	off, ask, required := protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK, protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED
+	local := &EdgeEndpoint{Audience: members, VisitorPays: off, Local: true}
+	for _, c := range []struct {
+		host     string
+		port     int
+		endpoint *EdgeEndpoint
+	}{
+		{host: "web", port: 443, endpoint: local},
+		{host: "web", port: 8443, endpoint: local},
+		{host: "web", port: 8883, endpoint: local},
+		{host: "web", port: 5671, endpoint: local},
+		{host: "@", port: 443, endpoint: local},
+		{host: "shop-2", port: 443, endpoint: local},
+		{host: "web", port: 9443},
+		{host: "web", port: 80},
+		{host: "web", port: 0},
+		{host: "web", port: -443},
+		{host: "", port: 443},
+		{host: "*", port: 443},
+		{host: "*.docs", port: 443},
+		{host: "v2.docs", port: 443},
+		{host: "Web", port: 443},
+		{host: "we/b", port: 443},
+		{host: "b", port: 443},
+		{host: "mx", port: 443},
+		{host: "mail", port: 443},
+		{host: "mta-sts", port: 443},
+	} {
+		endpoint := CommunityEdgeEndpoint(c.host, c.port)
+		if (endpoint == nil) != (c.endpoint == nil) || (endpoint != nil && *endpoint != *c.endpoint) {
+			t.Errorf("%q on %d: endpoint %+v, want %+v", c.host, c.port, endpoint, c.endpoint)
+		}
+	}
+
+	for _, c := range []struct {
+		stated      string
+		visitorPays protocol.AclVisitorPays
+	}{
+		{stated: "", visitorPays: off},
+		{stated: sidecar.TlsChargeVisitorPaysAsk, visitorPays: ask},
+		{stated: sidecar.TlsChargeVisitorPaysRequired, visitorPays: required},
+	} {
+		stated, err := local.withStatement(c.stated)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, *stated, EdgeEndpoint{Audience: members, VisitorPays: c.visitorPays, Local: true})
+	}
+	for _, word := range []string{"off", "ASK", " ask", "required ", "true"} {
+		_, err := local.withStatement(word)
+		connect.AssertEqual(t, errors.Is(err, ErrInvalidRequest), true)
+	}
+	connect.AssertEqual(t, *local, EdgeEndpoint{Audience: members, VisitorPays: off, Local: true})
+
+	granted := &EdgeEndpoint{Audience: protocol.AclAudience_ACL_AUDIENCE_ACCOUNTS, VisitorPays: off, OpenRoutes: true}
+	for _, word := range []string{"", "ask", "required", "maybe"} {
+		stated, err := granted.withStatement(word)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, stated, granted)
+	}
+}
+
+// The consent page passes the front's ur_visitor_pays through unchanged, as the authorization request's UrVisitorPays,
+// and an edge sign-in that carries it is still one.
+func TestEdgeConsentRequestCarriesTheCommunityStatement(t *testing.T) {
+	origin := "https://shop.comm1.root.example"
+	edge := ConsentRequest{
+		ClientId:            origin,
+		RedirectUri:         origin + EdgeCallbackPath,
+		ResponseType:        "code",
+		Scope:               EdgeScopeOpenid,
+		CodeChallenge:       testCodeChallenge(),
+		CodeChallengeMethod: PkceMethodS256,
+		Nonce:               "nonce",
+		UrVisitorPays:       sidecar.TlsChargeVisitorPaysRequired,
+	}
+	raw, err := json.Marshal(edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, strings.Contains(string(raw), `"ur_visitor_pays":"required"`), true)
+	var reread ConsentRequest
+	if err := json.Unmarshal(raw, &reread); err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, reread.authorizationRequest().UrVisitorPays, sidecar.TlsChargeVisitorPaysRequired)
+	connect.AssertEqual(t, IsEdgeSignInRequest(httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(string(raw)))), true)
+
+	// none stated is left out
+	edge.UrVisitorPays = ""
+	raw, err = json.Marshal(edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, strings.Contains(string(raw), "ur_visitor_pays"), false)
+}

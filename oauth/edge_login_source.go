@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -14,9 +15,23 @@ import (
 // An origin under a served root belongs only to the network holding its live label or
 // alias. Its current verified ACL publishes the named HTTP endpoint to the visitors its
 // grant's audience signs in.
+//
+// A network whose log is in a local store, Community's (model.NetworkLogLocal; owner
+// decision 816), has no ACL here: api holds none of its policy, so its names alone
+// answer its endpoints (CommunityEdgeEndpoint; D-TLS-16, D-TEAM-38). That holds through a
+// downgrade's grace too, while api's frozen log stands, since only evs's and gkm's gates
+// judge that state (question storage-plan-gates-in-grace, QD-1546), and for a paid network
+// whose log stays local until its adoption. The rule is read fresh, ahead of the
+// projection, and a read that fails answers an error, so no endpoint is guessed. With the
+// rule off (NetworkLogLocalSettings.CommunityLocal) every network takes the projection, as
+// before.
 type projectionEdgeLoginSource struct {
 	gate ExchangeGate
 }
+
+// Whether the network's log is in a local store, a downgrade's grace included. A test
+// replaces it.
+var edgeLoginNetworkLogLocal = model.NetworkLogLocal
 
 func NewProjectionEdgeLoginSource(gate ExchangeGate) EdgeLoginSource {
 	return &projectionEdgeLoginSource{gate: gate}
@@ -65,12 +80,20 @@ func (self *projectionEdgeLoginSource) ResolveOrigin(ctx context.Context, origin
 	return networkId, host, true, nil
 }
 
-// The grant the network's verified state publishes at host on port (AclEdgeEndpointGrant). A
-// system publish's built-in audience (§13.9), which no grant names, is answered here ahead of
-// the projection once one signs visitors in: the programs plan's share host (DESIGN-COMPUTE
-// §29.11, PROG-M13-18; TLS-SIGNIN.md section 8's seam). mta-sts, today's one system publish, is
-// public and signs no one in, which AclEdgeEndpointGrant already answers.
+// The grant the network's verified state publishes at host on port (AclEdgeEndpointGrant), or a
+// local network's names alone (CommunityEdgeEndpoint; see the type). A system publish's
+// built-in audience (§13.9), which no grant names, is answered here ahead of both once one signs
+// visitors in: the programs plan's share host (DESIGN-COMPUTE §29.11, PROG-M13-18; TLS-SIGNIN.md
+// section 8's seam). mta-sts, today's one system publish, is public and signs no one in, which
+// AclEdgeEndpointGrant and CommunityEdgeEndpoint already answer.
 func (self *projectionEdgeLoginSource) EdgeEndpoint(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (*EdgeEndpoint, error) {
+	local, _, err := edgeLoginNetworkLogLocal(ctx, networkId)
+	if err != nil {
+		return nil, fmt.Errorf("whether the network's log is local: %w", err)
+	}
+	if local {
+		return CommunityEdgeEndpoint(host, port), nil
+	}
 	snapshot, err := verifiedGateSnapshot(self.gate, networkId)
 	if err != nil {
 		return nil, err
