@@ -277,13 +277,20 @@ func (self *CoreStClient) validateDepositAttempt(ctx context.Context, client *et
 	}
 	// Besides deposits, the deposit key signs the configured phase C sweep's v1
 	// close (st_v1_sweep.go), so that close never waits behind the root key's
-	// nonce sequence, and the conversion that funds its own deposits.
+	// nonce sequence, the conversion that funds its own deposits, and the
+	// operator's transfer of its stake to vault2's own coldkey.
 	if self.v1SweepCloseIntent(intent) {
 		return nil
 	}
 	// The conversion's own transactions are checked by their form alone; they
 	// cannot move value out of the wallet (st_demand.go).
 	if self.demandCallIntent(intent) {
+		return nil
+	}
+	// The transfer moves the wallet's stake on the deposit hotkey to vault2's own
+	// coldkey and to no other, under the operation its bytes name
+	// (st_demand_fund.go).
+	if self.demandTransferIntent(intent) {
 		return nil
 	}
 	state, err := self.readDepositCustody(ctx, client, nil)
