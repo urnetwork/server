@@ -382,3 +382,44 @@ func TestTransportTlsTakesTls13OnlyByDefault(t *testing.T) {
 		}
 	}
 }
+
+// With the proxy service's settings, every config the transport gives, a
+// host's certificate from the vault or a self-signed one, takes a client of
+// TLS 1.2 at most as well as a TLS 1.3 one: the hosted https proxy and proxy
+// api keep TLS 1.2 for now, while every other TransportTls takes TLS 1.3 only
+// (TestTransportTlsTakesTls13OnlyByDefault). Before the change the proxy took
+// the TLS 1.3 only default.
+func TestProxyTransportTlsTakesTls12ForNow(t *testing.T) {
+	vaultRoot := t.TempDir()
+	t.Setenv("WARP_ENV", "local")
+	t.Setenv("WARP_VAULT_HOME", vaultRoot)
+	hostName := "proxy.example"
+	writeTestTlsPairLocation(
+		t,
+		filepath.Join(vaultRoot, "all", "tls", "1.0.0", hostName),
+		hostName,
+		newTestTlsPair(t, hostName),
+		true,
+		true,
+	)
+	settings := DefaultProxyTransportTlsSettings()
+	settings.EnableSelfSign = true
+	transportTls := NewTransportTls(map[string]bool{hostName: true}, settings)
+	serverConfig := &tls.Config{GetConfigForClient: transportTls.GetTlsConfigForClient}
+
+	// the vault's pair, and a self-signed one for a host not listed
+	for _, serverName := range []string{hostName, "self-signed.example"} {
+		for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+			state, err := exchangeTestTransportTls(serverConfig, &tls.Config{
+				ServerName:         serverName,
+				InsecureSkipVerify: true,
+				MaxVersion:         version,
+			})
+			if err != nil {
+				t.Errorf("%s: a client of TLS %#x was refused: %v", serverName, version, err)
+			} else if state.Version != version {
+				t.Errorf("%s: a client of TLS %#x negotiated %#x", serverName, version, state.Version)
+			}
+		}
+	}
+}
