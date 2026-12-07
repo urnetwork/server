@@ -700,6 +700,7 @@ func (self *ProxyDeviceManager) createProxyDevice(proxyId server.Id, pdState *pr
 
 	if accepted {
 		pd.setup.installed(pd.proxyDeviceState())
+		pd.route.watch(pd.proxyDeviceState())
 		self.startProxyDevice(proxyId, pd)
 	} else {
 		if pd != nil {
@@ -1486,6 +1487,9 @@ type ProxyDevice struct {
 	// How the manager opened the device, and its setup-time observations
 	// (setup_metrics.go).
 	setup proxyDeviceSetup
+	// Whether the window holds an exit, and since when it has not, from the
+	// manager's install to Close (proxy_device_unroutable.go).
+	route proxyDeviceRouteWatch
 }
 
 func NewProxyDeviceWithDefaults(
@@ -2650,6 +2654,7 @@ func (self *ProxyDevice) Close() error {
 			self.hostedEvaluationPoolSub.Close()
 		}
 		self.setup.closed()
+		self.route.close()
 		// No receive state lock may be held while callbacks drain.
 		if self.closeDeviceLocalForTest != nil {
 			self.closeDeviceLocalForTest()
