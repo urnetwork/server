@@ -23,27 +23,45 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// The one host and block of the fixture config.
-const (
-	testProxyWgHost  = "proxy.local.test"
-	testProxyWgBlock = "test"
-)
+// Identifies the single WireGuard host block supplied by a test fixture.
+type testProxyWgHostBlock struct {
+	host  string
+	block string
+}
+
+// Requires one of the known synthetic fixture blocks before the test runs.
+func requireTestProxyWgHostBlock(t testing.TB, hosts map[string]map[string]map[string]int) testProxyWgHostBlock {
+	t.Helper()
+	if len(hosts) == 1 {
+		for _, fixture := range []testProxyWgHostBlock{
+			{host: "proxy.local.test", block: "test"},
+			{host: "proxy.fixture.example", block: "fixture"},
+		} {
+			if blocks := hosts[fixture.host]; len(blocks) == 1 && 0 < blocks[fixture.block]["wg"] {
+				return fixture
+			}
+		}
+	}
+	t.Fatal("expected one configured synthetic WireGuard fixture block")
+	return testProxyWgHostBlock{}
+}
 
 // A host block that says it can set secrets, and an address pool.
-func setTestProxyWgHost(t testing.TB, ctx context.Context) {
+func setTestProxyWgHost(t testing.TB, ctx context.Context, hostBlock testProxyWgHostBlock) {
 	t.Helper()
 	setTestProxyAliasIpv4Pool(t, ctx, "10.251.0.1", 64)
-	AnnounceProxyWgSecretCapability(ctx, testProxyWgHost, testProxyWgBlock, time.Hour)
+	AnnounceProxyWgSecretCapability(ctx, hostBlock.host, hostBlock.block, time.Hour)
 }
 
 // Runs the test once against a database of its own, with every plan allowed
 // WireGuard.
-func runTestProxyWg(t *testing.T, callback func(t testing.TB)) {
+func runTestProxyWg(t *testing.T, callback func(t testing.TB, hostBlock testProxyWgHostBlock)) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		defer Testing_SetEnforceFeatures(false)()
-		callback(t)
+		hostBlock := requireTestProxyWgHostBlock(t, LoadServerProxyConfig().Hosts)
+		callback(t, hostBlock)
 	})
 }
 
@@ -115,9 +133,9 @@ func testProxyClientRow(ctx context.Context, proxyId server.Id) (clientIpv4 *int
 
 // What the proxy host reads of the proxy, by the full read and by the read of
 // its last change, which must agree.
-func testProxyWgHostPeers(t testing.TB, ctx context.Context, proxyId server.Id, now time.Time) []*ProxyWgPeer {
+func testProxyWgHostPeers(t testing.TB, ctx context.Context, hostBlock testProxyWgHostBlock, proxyId server.Id, now time.Time) []*ProxyWgPeer {
 	t.Helper()
-	all, maxChangeId, err := GetProxyClientsSince(ctx, testProxyWgHost, testProxyWgBlock, 0)
+	all, maxChangeId, err := GetProxyClientsSince(ctx, hostBlock.host, hostBlock.block, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +147,7 @@ func testProxyWgHostPeers(t testing.TB, ctx context.Context, proxyId server.Id, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	active, err := GetActiveProxyWgClients(ctx, testProxyWgHost, testProxyWgBlock)
+	active, err := GetActiveProxyWgClients(ctx, hostBlock.host, hostBlock.block)
 	if err != nil || active[proxyId] == nil {
 		t.Fatalf("the alias read lacks the proxy (%v)", err)
 	}
@@ -138,7 +156,7 @@ func testProxyWgHostPeers(t testing.TB, ctx context.Context, proxyId server.Id, 
 		"alias":     active[proxyId].HostWgPeers(now),
 	}
 	// the changes since the last one, when it is this proxy's
-	if since, _, err := GetProxyClientsSince(ctx, testProxyWgHost, testProxyWgBlock, maxChangeId); err != nil {
+	if since, _, err := GetProxyClientsSince(ctx, hostBlock.host, hostBlock.block, maxChangeId); err != nil {
 		t.Fatal(err)
 	} else if since[proxyId] != nil {
 		reads["last change"] = since[proxyId].HostWgPeers(now)
@@ -200,10 +218,10 @@ func requireNoTestSecrets(t testing.TB, what string, text string, wgConfigs ...*
 // secret, the private key nor the config; the host reads the secret and no
 // older host sees a peer. A create that does not ask is what it was.
 func TestCreateProxyClientWithPresharedKey(t *testing.T) {
-	runTestProxyWg(t, func(t testing.TB) {
+	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()
 		defer Testing_LiftProxyClientLimits()()
-		setTestProxyWgHost(t, ctx)
+		setTestProxyWgHost(t, ctx, hostBlock)
 		_, userSession := authClientTestNetwork(ctx, "test")
 
 		result := createTestWgProxy(t, userSession, true)
@@ -236,7 +254,7 @@ func TestCreateProxyClientWithPresharedKey(t *testing.T) {
 		}
 		requireNoTestSecrets(t, "the row", *rows[0].sealed, wgConfig)
 
-		peers := testProxyWgHostPeers(t, ctx, proxyId, server.NowUtc())
+		peers := testProxyWgHostPeers(t, ctx, hostBlock, proxyId, server.NowUtc())
 		if len(peers) != 1 || peers[0].PresharedKey != wgConfig.PresharedKey || peers[0].ClientPublicKey != wgConfig.ClientPublicKey ||
 			peers[0].ClientIpv4 != wgConfig.ClientIpv4 || peers[0].ProxyPublicKey != wgConfig.ProxyPublicKey {
 			t.Fatalf("the host reads %v", peers)
@@ -267,7 +285,7 @@ func TestCreateProxyClientWithPresharedKey(t *testing.T) {
 			t.Fatal("the config without a secret is no longer listed")
 		}
 		requireNoTestSecrets(t, "the list", listJson, wgConfig)
-		peers = testProxyWgHostPeers(t, ctx, plain.ProxyConfigResult.ProxyId, server.NowUtc())
+		peers = testProxyWgHostPeers(t, ctx, hostBlock, plain.ProxyConfigResult.ProxyId, server.NowUtc())
 		if len(peers) != 1 || peers[0].Preshared || peers[0].ClientPublicKey != plainConfig.ClientPublicKey {
 			t.Fatalf("the host reads %v for a proxy without a secret", peers)
 		}
@@ -278,7 +296,7 @@ func TestCreateProxyClientWithPresharedKey(t *testing.T) {
 // nothing: with secrets off, with no block that says it sets them, and with one
 // that holds other keys. A create that does not need one goes on.
 func TestCreateProxyClientWithPresharedKeyRefusesWithoutAHost(t *testing.T) {
-	runTestProxyWg(t, func(t testing.TB) {
+	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()
 		defer Testing_LiftProxyClientLimits()()
 		setTestProxyAliasIpv4Pool(t, ctx, "10.251.0.1", 64)
@@ -302,7 +320,7 @@ func TestCreateProxyClientWithPresharedKeyRefusesWithoutAHost(t *testing.T) {
 		requireRefused("no block says it sets secrets")
 
 		// another block's word is not this one's
-		AnnounceProxyWgSecretCapability(ctx, testProxyWgHost, "other", time.Hour)
+		AnnounceProxyWgSecretCapability(ctx, hostBlock.host, "other", time.Hour)
 		requireRefused("only another block says so")
 
 		// a block that holds other sealing keys could not open the secret
@@ -310,11 +328,11 @@ func TestCreateProxyClientWithPresharedKeyRefusesWithoutAHost(t *testing.T) {
 			previous := proxyWgSecretKeys
 			proxyWgSecretKeys = func() ([][]byte, error) { return [][]byte{slices.Repeat([]byte{7}, 32)}, nil }
 			defer func() { proxyWgSecretKeys = previous }()
-			AnnounceProxyWgSecretCapability(ctx, testProxyWgHost, testProxyWgBlock, time.Hour)
+			AnnounceProxyWgSecretCapability(ctx, hostBlock.host, hostBlock.block, time.Hour)
 		}()
 		requireRefused("the block holds other keys")
 
-		AnnounceProxyWgSecretCapability(ctx, testProxyWgHost, testProxyWgBlock, time.Hour)
+		AnnounceProxyWgSecretCapability(ctx, hostBlock.host, hostBlock.block, time.Hour)
 		func() {
 			defer server.Config.PushSimpleResource("proxy.yml", []byte("wg_preshared_key: 'off'\n"))()
 			requireRefused("secrets are off")
@@ -330,7 +348,7 @@ func TestCreateProxyClientWithPresharedKeyRefusesWithoutAHost(t *testing.T) {
 			t.Fatalf("always: answered %+v", result.Error)
 		}
 		server.Redis(ctx, func(r server.RedisClient) {
-			server.Raise(r.Del(ctx, proxyWgSecretCapabilityKey(testProxyWgHost, testProxyWgBlock)).Err())
+			server.Raise(r.Del(ctx, proxyWgSecretCapabilityKey(hostBlock.host, hostBlock.block)).Err())
 		})
 		if result := createTestWgProxy(t, userSession, false); result.Error == nil || !result.Error.WgPresharedKeyUnavailable {
 			t.Fatal("always: a create went on without the secret")
@@ -343,10 +361,10 @@ func TestCreateProxyClientWithPresharedKeyRefusesWithoutAHost(t *testing.T) {
 // secret, next to the new one, and then not; an older host keeps serving it. The
 // next new config ends it at once and gives the one between its 30 days.
 func TestCreateProxyWgConfigReplacesAConfig(t *testing.T) {
-	runTestProxyWg(t, func(t testing.TB) {
+	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()
 		defer Testing_LiftProxyClientLimits()()
-		setTestProxyWgHost(t, ctx)
+		setTestProxyWgHost(t, ctx, hostBlock)
 		_, userSession := authClientTestNetwork(ctx, "test")
 		settings := DefaultProxyWgSettings()
 		settings.NewConfigMinInterval = time.Second
@@ -374,15 +392,15 @@ func TestCreateProxyWgConfigReplacesAConfig(t *testing.T) {
 			t.Fatalf("the old config stops at %v", first.PreviousExpireTime)
 		}
 
-		peers := testProxyWgHostPeers(t, ctx, proxyId, now)
+		peers := testProxyWgHostPeers(t, ctx, hostBlock, proxyId, now)
 		if len(peers) != 2 || peers[0].ClientPublicKey != firstConfig.ClientPublicKey || peers[0].PresharedKey != firstConfig.PresharedKey ||
 			peers[1].ClientPublicKey != oldConfig.ClientPublicKey || peers[1].ClientIpv4 != oldConfig.ClientIpv4 || peers[1].Preshared {
 			t.Fatalf("the host reads %v", peers)
 		}
-		if peers := testProxyWgHostPeers(t, ctx, proxyId, now.Add(30*24*time.Hour-time.Second)); len(peers) != 2 {
+		if peers := testProxyWgHostPeers(t, ctx, hostBlock, proxyId, now.Add(30*24*time.Hour-time.Second)); len(peers) != 2 {
 			t.Fatal("the old peer ended before its 30 days")
 		}
-		if peers := testProxyWgHostPeers(t, ctx, proxyId, now.Add(30*24*time.Hour)); len(peers) != 1 || peers[0].ClientPublicKey != firstConfig.ClientPublicKey {
+		if peers := testProxyWgHostPeers(t, ctx, hostBlock, proxyId, now.Add(30*24*time.Hour)); len(peers) != 1 || peers[0].ClientPublicKey != firstConfig.ClientPublicKey {
 			t.Fatal("the old peer outlived its 30 days")
 		}
 		// an older host still serves the old config from the json
@@ -410,7 +428,7 @@ func TestCreateProxyWgConfigReplacesAConfig(t *testing.T) {
 		if err != nil || second.Error != nil {
 			t.Fatalf("the second new config: %v %+v", err, second)
 		}
-		peers = testProxyWgHostPeers(t, ctx, proxyId, now)
+		peers = testProxyWgHostPeers(t, ctx, hostBlock, proxyId, now)
 		if len(peers) != 2 || peers[0].ClientPublicKey != second.WgConfig.ClientPublicKey || peers[1].ClientPublicKey != firstConfig.ClientPublicKey ||
 			peers[1].PresharedKey != firstConfig.PresharedKey || !peers[1].ExpireTime.Equal(now.Add(30*24*time.Hour)) {
 			t.Fatalf("the host reads %v", peers)
@@ -424,7 +442,7 @@ func TestCreateProxyWgConfigReplacesAConfig(t *testing.T) {
 		if err != nil || third.Error != nil || third.PreviousExpireTime != nil {
 			t.Fatalf("the revoking new config: %v %+v", err, third)
 		}
-		peers = testProxyWgHostPeers(t, ctx, proxyId, now)
+		peers = testProxyWgHostPeers(t, ctx, hostBlock, proxyId, now)
 		if len(peers) != 1 || peers[0].ClientPublicKey != third.WgConfig.ClientPublicKey {
 			t.Fatalf("after a revoke the host reads %v", peers)
 		}
@@ -446,10 +464,10 @@ func TestCreateProxyWgConfigReplacesAConfig(t *testing.T) {
 // Revoking a config from before the table leaves no peer of it, for this release
 // and for a host of an older one.
 func TestCreateProxyWgConfigRevokesAConfigWithoutASecret(t *testing.T) {
-	runTestProxyWg(t, func(t testing.TB) {
+	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()
 		defer Testing_LiftProxyClientLimits()()
-		setTestProxyWgHost(t, ctx)
+		setTestProxyWgHost(t, ctx, hostBlock)
 		_, userSession := authClientTestNetwork(ctx, "test")
 		plain := createTestWgProxy(t, userSession, false)
 		result, err := CreateProxyWgConfig(
@@ -460,7 +478,7 @@ func TestCreateProxyWgConfigRevokesAConfigWithoutASecret(t *testing.T) {
 		if err != nil || result.Error != nil {
 			t.Fatalf("%v %+v", err, result)
 		}
-		peers := testProxyWgHostPeers(t, ctx, plain.ProxyConfigResult.ProxyId, server.NowUtc())
+		peers := testProxyWgHostPeers(t, ctx, hostBlock, plain.ProxyConfigResult.ProxyId, server.NowUtc())
 		if len(peers) != 1 || peers[0].ClientPublicKey != result.WgConfig.ClientPublicKey {
 			t.Fatalf("the host reads %v", peers)
 		}
@@ -473,10 +491,10 @@ func TestCreateProxyWgConfigRevokesAConfigWithoutASecret(t *testing.T) {
 // proxy without WireGuard, a removed one, a client token, secrets off, a host
 // that cannot set one, and too many. A refusal does not spend the limit.
 func TestCreateProxyWgConfigRefusals(t *testing.T) {
-	runTestProxyWg(t, func(t testing.TB) {
+	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()
 		defer Testing_LiftProxyClientLimits()()
-		setTestProxyWgHost(t, ctx)
+		setTestProxyWgHost(t, ctx, hostBlock)
 		_, userSession := authClientTestNetwork(ctx, "test")
 		_, otherSession := authClientTestNetwork(ctx, "other")
 		settings := DefaultProxyWgSettings()
@@ -528,9 +546,9 @@ func TestCreateProxyWgConfigRefusals(t *testing.T) {
 		}()
 		func() {
 			server.Redis(ctx, func(r server.RedisClient) {
-				server.Raise(r.Del(ctx, proxyWgSecretCapabilityKey(testProxyWgHost, testProxyWgBlock)).Err())
+				server.Raise(r.Del(ctx, proxyWgSecretCapabilityKey(hostBlock.host, hostBlock.block)).Err())
 			})
-			defer AnnounceProxyWgSecretCapability(ctx, testProxyWgHost, testProxyWgBlock, time.Hour)
+			defer AnnounceProxyWgSecretCapability(ctx, hostBlock.host, hostBlock.block, time.Hour)
 			refuse("a host that cannot set secrets", args, userSession, unavailable)
 		}()
 		func() {
@@ -562,12 +580,12 @@ func TestCreateProxyWgConfigRefusals(t *testing.T) {
 // A tunnel address in use by a replaced config is drawn for nobody else, and
 // removing a proxy removes its rows and frees its addresses.
 func TestProxyWgPeerAddressesAndCleanup(t *testing.T) {
-	runTestProxyWg(t, func(t testing.TB) {
+	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()
 		defer Testing_LiftProxyClientLimits()()
 		// four addresses: the proxy's two, and two others
 		setTestProxyAliasIpv4Pool(t, ctx, "10.251.0.1", 4)
-		AnnounceProxyWgSecretCapability(ctx, testProxyWgHost, testProxyWgBlock, time.Hour)
+		AnnounceProxyWgSecretCapability(ctx, hostBlock.host, hostBlock.block, time.Hour)
 		_, userSession := authClientTestNetwork(ctx, "test")
 
 		proxyResult := createTestWgProxy(t, userSession, false)
@@ -639,10 +657,10 @@ func captureTestProxyWgStderr(t testing.TB, f func()) string {
 // refused one, a list or a host's read, at any log level, and neither is it in
 // the json of an error.
 func TestProxyWgSecretsAreNotLogged(t *testing.T) {
-	runTestProxyWg(t, func(t testing.TB) {
+	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()
 		defer Testing_LiftProxyClientLimits()()
-		setTestProxyWgHost(t, ctx)
+		setTestProxyWgHost(t, ctx, hostBlock)
 		_, userSession := authClientTestNetwork(ctx, "test")
 		wgConfigs := []*WgConfig{}
 		captured := captureTestProxyWgStderr(t, func() {
@@ -672,7 +690,7 @@ func TestProxyWgSecretsAreNotLogged(t *testing.T) {
 					t.Fatalf("a second config at once: %v %+v", err, refused)
 				}
 				testListedWgProxy(t, userSession, *created.ClientId)
-				testProxyWgHostPeers(t, ctx, created.ProxyConfigResult.ProxyId, server.NowUtc())
+				testProxyWgHostPeers(t, ctx, hostBlock, created.ProxyConfigResult.ProxyId, server.NowUtc())
 			}
 		})
 		if !strings.Contains(captured, "the capture sees lines") {
