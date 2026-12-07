@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -490,4 +492,146 @@ func TestInitialProductUpdatesAddOnlyUsersSubscribedWhenSent(t *testing.T) {
 			tb.Fatal("a user who opted out during the add got no per-user sync to take the address off")
 		}
 	})
+}
+
+// A 429's wait is its Retry-After, in seconds or as an HTTP date, else its
+// x-sib-ratelimit-reset, else none; a value that does not parse names none,
+// and no value names more than a day.
+func TestBrevoRateLimitErrorWait(t *testing.T) {
+	now := time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)
+	cases := []struct {
+		retryAfter string
+		reset      string
+		wait       time.Duration
+		ok         bool
+	}{
+		{retryAfter: "7", wait: 7 * time.Second, ok: true},
+		{retryAfter: " 0 ", wait: 0, ok: true},
+		{retryAfter: now.Add(90 * time.Second).Format(http.TimeFormat), wait: 90 * time.Second, ok: true},
+		{retryAfter: now.Add(-time.Minute).Format(http.TimeFormat), wait: 0, ok: true},
+		{retryAfter: "", reset: "42", wait: 42 * time.Second, ok: true},
+		{retryAfter: "soon", reset: "3", wait: 3 * time.Second, ok: true},
+		{retryAfter: "-5", wait: 0, ok: false},
+		{retryAfter: "", reset: "", wait: 0, ok: false},
+		{retryAfter: "99999999999999999", wait: 24 * time.Hour, ok: true},
+	}
+	for _, c := range cases {
+		limited := &brevoRateLimitError{operation: brevoOperationAddContact, headers: brevoRateLimitHeaders{retryAfter: c.retryAfter, reset: c.reset}}
+		wait, ok := limited.wait(now)
+		if wait != c.wait || ok != c.ok {
+			t.Errorf("Retry-After %q, reset %q: %s %t, want %s %t", c.retryAfter, c.reset, wait, ok, c.wait, c.ok)
+		}
+	}
+}
+
+// Every product-updates operation answers a 429 with its rate-limit error and
+// its wait, whatever the body, in the bounded error format.
+func TestBrevoProductUpdateOperationsReportRateLimits(t *testing.T) {
+	const userEmail = "member@example.invalid"
+	newBrevoProtocolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "11")
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte("<html>member@example.invalid fixture-private-value</html>"))
+	}))
+	operations := []struct {
+		operation brevoProductUpdatesOperation
+		request   func(context.Context) error
+	}{
+		{operation: brevoOperationAddContact, request: func(ctx context.Context) error { return BrevoAddContact(ctx, userEmail) }},
+		{operation: brevoOperationRemoveContact, request: func(ctx context.Context) error { return BrevoRemoveContact(ctx, userEmail) }},
+		{operation: brevoOperationAddToList, request: func(ctx context.Context) error { return brevoAddContactToList(ctx, userEmail, 41) }},
+		{operation: brevoOperationRemoveFromList, request: func(ctx context.Context) error { return BrevoRemoveFromList(ctx, userEmail, 41) }},
+	}
+	for _, operation := range operations {
+		err := operation.request(context.Background())
+		var limited *brevoRateLimitError
+		if !errors.As(err, &limited) || limited.operation != operation.operation {
+			t.Fatalf("%s: a 429 was not a rate limit: %v", operation.operation, err)
+		}
+		if wait, ok := limited.wait(time.Now()); !ok || wait != 11*time.Second {
+			t.Fatalf("%s: the wait %s %t", operation.operation, wait, ok)
+		}
+		requireBrevoProtocolError(
+			t,
+			err,
+			fmt.Sprintf("Brevo %s failed (status=429 Too Many Requests; provider_code=unclassified; failure_class=rate-limited)", operation.operation),
+			userEmail,
+			"fixture-private-value",
+			brevoProtocolFixtureApiKey,
+		)
+	}
+}
+
+// The limiter spaces calls 1/CallsPerSecond apart on the run's clock, holds
+// every call while a pause lasts, and takes no slot that starts at or after
+// the deadline.
+func TestProductUpdatesCallLimiterSpacesCallsAndHoldsForPauses(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeProductUpdatesSyncClock()
+	start := clock.Now()
+	limiter := newProductUpdatesCallLimiter(4)
+	deadline := start.Add(10 * time.Second)
+	starts := []time.Duration{}
+	take := func() bool {
+		ok, err := limiter.acquire(ctx, clock, deadline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			starts = append(starts, clock.Now().Sub(start))
+		}
+		return ok
+	}
+	for range 3 {
+		take()
+	}
+	limiter.pause(clock.Now().Add(5 * time.Second))
+	take()
+	want := []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, 5500 * time.Millisecond}
+	if !slices.Equal(starts, want) {
+		t.Fatal("call starts", starts, "want", want)
+	}
+	limiter.pause(deadline)
+	if take() {
+		t.Fatal("a slot at the deadline was taken")
+	}
+	if clock.Now().Sub(start) != 5500*time.Millisecond {
+		t.Fatal("a refused slot waited", clock.Now().Sub(start))
+	}
+
+	unpaced := newProductUpdatesCallLimiter(0)
+	for range 3 {
+		if ok, err := unpaced.acquire(ctx, clock, deadline); !ok || err != nil {
+			t.Fatal("an unpaced call waited or was refused", ok, err)
+		}
+	}
+	if clock.Now().Sub(start) != 5500*time.Millisecond {
+		t.Fatal("unpaced calls waited")
+	}
+}
+
+// The next run starts after a 429's wait, soon while the pass has users left,
+// and an idle delay out once it reached its last user.
+func TestProductUpdatesInitialSyncNextRunDelay(t *testing.T) {
+	settings := DefaultProductUpdatesInitialSyncSettings()
+	cases := []struct {
+		run   ProductUpdatesInitialSyncRun
+		delay time.Duration
+	}{
+		{run: ProductUpdatesInitialSyncRun{}, delay: settings.BacklogRunDelay},
+		{run: ProductUpdatesInitialSyncRun{PassDone: true}, delay: settings.IdleRunDelay},
+		{run: ProductUpdatesInitialSyncRun{RetryAfter: time.Second}, delay: settings.BacklogRunDelay},
+		{run: ProductUpdatesInitialSyncRun{RetryAfter: 3 * time.Minute}, delay: 3 * time.Minute},
+		{run: ProductUpdatesInitialSyncRun{RetryAfter: 3 * time.Minute, PassDone: true}, delay: 3 * time.Minute},
+	}
+	for _, c := range cases {
+		if delay := productUpdatesInitialSyncNextRunDelay(&c.run, settings); delay != c.delay {
+			t.Errorf("%+v: %s, want %s", c.run, delay, c.delay)
+		}
+	}
+	// the defaults fit the task's two minutes
+	if task.DefaultMaxTime <= settings.RunBudget+settings.MaxRetryAfterWait {
+		t.Fatal("a run and its longest wait outlast the task's limit")
+	}
 }

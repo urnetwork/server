@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,17 +27,14 @@ func TestProductUpdates(t *testing.T) {
 		connect.AssertEqual(t, country, "")
 		connect.AssertEqual(t, len(userEmails), 0)
 
-		userEmailUserIds := GetUserEmailsForProductUpdatesSync(ctx, nil)
-		connect.AssertEqual(t, len(userEmailUserIds), 0)
+		connect.AssertEqual(t, len(ListProductUpdatesInitialSyncUserIds(ctx, nil, server.Id{}, 10)), 0)
+		connect.AssertEqual(t, GetProductUpdatesInitialSyncUser(ctx, fakeUserId, nil).Empty(), true)
 
-		userIdProductUpdatesSync := map[server.Id]bool{}
-		SetProductUpdatesSyncForUsers(ctx, userIdProductUpdatesSync)
-
-		userEmailNetworkIds := GetNetworkUserEmailsForProductUpdatesSync(ctx, nil)
-		connect.AssertEqual(t, len(userEmailNetworkIds), 0)
-
-		networkIdProductUpdatesSync := map[server.Id]bool{}
-		SetNetworkProductUpdatesSyncForUsers(ctx, networkIdProductUpdatesSync)
+		subscribed := true
+		server.Tx(ctx, func(tx server.PgTx) {
+			subscribed = SetProductUpdatesInitialSyncMarkersInTx(tx, ctx, fakeUserId, nil, nil, nil)
+		})
+		connect.AssertEqual(t, subscribed, false)
 
 	})
 }
@@ -66,11 +65,13 @@ func TestProductUpdatesHonorMarketingSuppression(t *testing.T) {
 			if (state.SuppressedAt != nil) != suppressed || state.SuppressedReason != reason {
 				t.Fatalf("%s: suppression %v %q, want %t %q", label, state.SuppressedAt, state.SuppressedReason, suppressed, reason)
 			}
-			_, userPending := GetUserEmailsForProductUpdatesSync(ctx, nil)[email]
-			_, networkPending := GetNetworkUserEmailsForProductUpdatesSync(ctx, nil)[email]
+			pending := GetProductUpdatesInitialSyncUser(ctx, userId, nil)
+			userPending := len(pending.Logins) == 1 && pending.Logins[0].Email == email
+			networkPending := len(pending.NetworkIds) == 1 && pending.NetworkIds[0] == networkId
+			listed := slices.Contains(ListProductUpdatesInitialSyncUserIds(ctx, nil, server.Id{}, 100), userId)
 			subscribed := productUpdates && !suppressed
-			if userPending != subscribed || networkPending != subscribed {
-				t.Fatalf("%s: initial sync would add (%t, %t), want %t", label, userPending, networkPending, subscribed)
+			if userPending != subscribed || networkPending != subscribed || listed != subscribed {
+				t.Fatalf("%s: initial sync would add (%t, %t), listed %t, want %t", label, userPending, networkPending, listed, subscribed)
 			}
 		}
 		suppress := func(reason string, at time.Time) {
@@ -205,26 +206,30 @@ func TestProductUpdatesLeaveOutNoMarketingCountries(t *testing.T) {
 			}
 		}
 
-		users := GetUserEmailsForProductUpdatesSync(ctx, noMarketingCountries)
-		networks := GetNetworkUserEmailsForProductUpdatesSync(ctx, noMarketingCountries)
+		listed := ListProductUpdatesInitialSyncUserIds(ctx, noMarketingCountries, server.Id{}, 100)
 		for _, f := range []fixture{iran, syria} {
-			if _, ok := users[f.email]; ok {
+			pending := GetProductUpdatesInitialSyncUser(ctx, f.userId, noMarketingCountries)
+			if 0 < len(pending.Logins) {
 				t.Fatal("the initial sync would add a no-marketing country's login to network_users")
 			}
-			if _, ok := networks[f.email]; ok {
+			if 0 < len(pending.NetworkIds) {
 				t.Fatal("the initial sync would add a no-marketing country's login to new_networks")
+			}
+			if slices.Contains(listed, f.userId) {
+				t.Fatal("the initial sync listed a no-marketing country's user")
 			}
 		}
 		for _, f := range []fixture{unitedStates, withoutRow} {
-			if users[f.email] != f.userId || networks[f.email] != f.networkId {
+			pending := GetProductUpdatesInitialSyncUser(ctx, f.userId, noMarketingCountries)
+			if len(pending.Logins) != 1 || pending.Logins[0].Email != f.email || len(pending.NetworkIds) != 1 || pending.NetworkIds[0] != f.networkId || !slices.Contains(listed, f.userId) {
 				t.Fatal("the initial sync left out a login whose country gets marketing")
 			}
 		}
 		// without a list every subscribed login is added, as before
-		if _, ok := GetUserEmailsForProductUpdatesSync(ctx, nil)[iran.email]; !ok {
+		if GetProductUpdatesInitialSyncUser(ctx, iran.userId, nil).Empty() || !slices.Contains(ListProductUpdatesInitialSyncUserIds(ctx, nil, server.Id{}, 100), iran.userId) {
 			t.Fatal("no list left out a login")
 		}
-		if _, ok := GetNetworkUserEmailsForProductUpdatesSync(ctx, []string{})[iran.email]; !ok {
+		if GetProductUpdatesInitialSyncUser(ctx, iran.userId, []string{}).Empty() {
 			t.Fatal("an empty list left out a login")
 		}
 
@@ -353,5 +358,114 @@ func TestSuppressNetworksMarketingInTx(t *testing.T) {
 				t.Fatal("no networks wrote", len(none))
 			}
 		})
+	})
+}
+
+// The initial sync pages through the users with something left to add in user
+// id order after a cursor, so a run that stops resumes where it stopped. A
+// user leaves the listing once both of its markers are set, stays while
+// either is unset, and a login's marker is set only while the row still holds
+// the address that was added.
+func TestProductUpdatesInitialSyncPagesUsersAndRecordsMarkers(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		type fixture struct {
+			networkId server.Id
+			userId    server.Id
+			email     string
+		}
+		fixtures := []fixture{}
+		for i := range 5 {
+			f := fixture{networkId: server.NewId(), userId: server.NewId()}
+			f.email = Testing_CreateNetwork(ctx, f.networkId, fmt.Sprintf("synthetic-initial-sync-%d", i), f.userId)
+			AccountPreferencesSetForNetwork(ctx, f.networkId, true)
+			fixtures = append(fixtures, f)
+		}
+		slices.SortFunc(fixtures, func(a fixture, b fixture) int {
+			return a.userId.Cmp(b.userId)
+		})
+		userIds := []server.Id{}
+		for _, f := range fixtures {
+			userIds = append(userIds, f.userId)
+		}
+		page := func(after server.Id) []server.Id {
+			return ListProductUpdatesInitialSyncUserIds(ctx, nil, after, 2)
+		}
+		walk := func() []server.Id {
+			walked := []server.Id{}
+			after := server.Id{}
+			for range 10 {
+				ids := page(after)
+				if len(ids) == 0 {
+					return walked
+				}
+				if 2 < len(ids) {
+					t.Fatal("a page held more than its limit", len(ids))
+				}
+				walked = append(walked, ids...)
+				after = ids[len(ids)-1]
+			}
+			t.Fatal("the listing did not end")
+			return nil
+		}
+		if walked := walk(); !slices.Equal(walked, userIds) {
+			t.Fatal("the pages", walked, "want", userIds)
+		}
+		if ids := page(userIds[1]); !slices.Equal(ids, userIds[2:4]) {
+			t.Fatal("the page after the second user", ids)
+		}
+
+		mark := func(f fixture, networks bool, logins bool) bool {
+			pending := GetProductUpdatesInitialSyncUser(ctx, f.userId, nil)
+			networkIds := []server.Id{}
+			if networks {
+				networkIds = pending.NetworkIds
+			}
+			marked := []*ProductUpdatesInitialSyncLogin{}
+			if logins {
+				marked = pending.Logins
+			}
+			subscribed := false
+			server.Tx(ctx, func(tx server.PgTx) {
+				subscribed = SetProductUpdatesInitialSyncMarkersInTx(tx, ctx, f.userId, networkIds, marked, nil)
+			})
+			return subscribed
+		}
+		// both markers: the user leaves the listing
+		if !mark(fixtures[0], true, true) {
+			t.Fatal("a subscribed user read as unsubscribed")
+		}
+		if !GetProductUpdatesInitialSyncUser(ctx, fixtures[0].userId, nil).Empty() {
+			t.Fatal("a synced user has adds left")
+		}
+		// one marker: the user stays, with the other half left
+		mark(fixtures[1], true, false)
+		if pending := GetProductUpdatesInitialSyncUser(ctx, fixtures[1].userId, nil); len(pending.NetworkIds) != 0 || len(pending.Logins) != 1 {
+			t.Fatal("a half-synced user's adds", len(pending.NetworkIds), len(pending.Logins))
+		}
+		if walked := walk(); !slices.Equal(walked, userIds[1:]) {
+			t.Fatal("the pages after the markers", walked)
+		}
+
+		// a login whose address changed after the add keeps its marker unset
+		pending := GetProductUpdatesInitialSyncUser(ctx, fixtures[2].userId, nil)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user_auth_password SET user_auth = $2 WHERE user_id = $1`, fixtures[2].userId, "changed-"+fixtures[2].email))
+			SetProductUpdatesInitialSyncMarkersInTx(tx, ctx, fixtures[2].userId, nil, pending.Logins, nil)
+		})
+		if after := GetProductUpdatesInitialSyncUser(ctx, fixtures[2].userId, nil); len(after.Logins) != 1 || after.Logins[0].Email != "changed-"+fixtures[2].email {
+			t.Fatal("a changed address was recorded as added")
+		}
+
+		// a user who opted out reads as unsubscribed when the markers are set
+		AccountPreferencesSetForNetwork(ctx, fixtures[3].networkId, false)
+		if mark(fixtures[3], false, false) {
+			t.Fatal("an opted-out user read as subscribed")
+		}
+		if !GetProductUpdatesInitialSyncUser(ctx, fixtures[3].userId, nil).Empty() || slices.Contains(walk(), fixtures[3].userId) {
+			t.Fatal("an opted-out user has adds left")
+		}
 	})
 }
