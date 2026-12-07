@@ -95,6 +95,14 @@ func RemoveNetworkAndContacts(
 			for userAuth, _ := range userAuths {
 				ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
 			}
+			// the product-updates addresses of a network with no email login,
+			// with their consent records: deleted with the network, and their
+			// Brevo contacts with them
+			for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, networkId) {
+				if !userAuths[email] {
+					ScheduleRemoveProductUpdates(clientSession, email, tx)
+				}
+			}
 			ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
 		},
 	)

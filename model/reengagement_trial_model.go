@@ -107,7 +107,7 @@ func ListTrialStartsForReengagement(ctx context.Context, startedFrom time.Time, 
 						SELECT 1 FROM network_reengagement_email sent
 						WHERE sent.network_id = candidate.network_id AND sent.step = $6
 					) AND
-					`+reengagementMailableFilter+`
+					`+reengagementLoginMailableFilter+`
 				ORDER BY candidate.start_time, candidate.network_id
 				LIMIT $4
 			`,

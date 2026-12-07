@@ -430,15 +430,35 @@ type ReengagementCandidate struct {
 	Market string
 }
 
-// The mailable-network filter every candidate query applies: an email login,
-// product updates on, no marketing suppression, no open episode.
+// The mailable-network filter of the lapsed, never-activated and win-back
+// scans: an email login or a confirmed product-updates address
+// (ProductUpdatesEmailMailableSql), product updates on, no marketing
+// suppression, no open episode.
 const reengagementMailableFilter = `
+	(
+		` + reengagementEmailLoginSql + ` OR
+		` + ProductUpdatesEmailMailableSql + `
+	) AND
+	` + reengagementMailableStateSql
+
+// The mailable-network filter of stream T's scan: an email login only. Trial
+// mail goes to logins, as onboarding and gift mail do; a product-updates
+// address is consent to product news and tips (product_updates_email.go).
+const reengagementLoginMailableFilter = reengagementEmailLoginSql + ` AND
+	` + reengagementMailableStateSql
+
+// The network's admin signs in with an email.
+const reengagementEmailLoginSql = `
 	EXISTS (
 		SELECT 1
 		FROM network
 		INNER JOIN network_user ON network_user.user_id = network.admin_user_id
 		WHERE network.network_id = candidate.network_id AND network_user.user_auth LIKE '%@%'
-	) AND
+	)
+`
+
+// Product updates on, no marketing suppression, no open episode.
+const reengagementMailableStateSql = `
 	NOT EXISTS (
 		SELECT 1 FROM account_preferences
 		WHERE

@@ -67,6 +67,17 @@ const (
 	EventReengageAutoConnectDismissed = "reengage.auto_connect.dismissed"
 )
 
+// The product-updates email prompt's client events (the sdk's ReengageInApp
+// ProductUpdatesPrompt*): one gentle prompt after the first good week that
+// points a network with no email login to the account Settings tick and its
+// email field. The opt-in itself is the consent record
+// (network_product_updates_email), whose surface says "prompt".
+const (
+	EventProductUpdatesPromptShown     = "product_updates.prompt.shown"
+	EventProductUpdatesPromptOpened    = "product_updates.prompt.opened"
+	EventProductUpdatesPromptDismissed = "product_updates.prompt.dismissed"
+)
+
 // ReengagementReasonValues are the R2 answers, which the welcome-back sheet
 // offers too.
 var ReengagementReasonValues = []string{"stopped", "slow", "not_needed", "switched", "other"}
@@ -399,6 +410,17 @@ var eventSpecs = func() map[string]*EventSpec {
 		}},
 		{Name: EventReengageAutoConnectDismissed, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			"kind": propEnum(true, ReengagementAutoConnectKinds...),
+		}},
+		// the distinct days with a connection the device counted (7 when the
+		// prompt is due)
+		{Name: EventProductUpdatesPromptShown, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"connected_days": propInt(false, 0, 100000),
+		}},
+		{Name: EventProductUpdatesPromptOpened, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"connected_days": propInt(false, 0, 100000),
+		}},
+		{Name: EventProductUpdatesPromptDismissed, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"connected_days": propInt(false, 0, 100000),
 		}},
 
 		// server-written

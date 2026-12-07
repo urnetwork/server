@@ -789,6 +789,17 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.RemoveProductUpdates,
 			controller.RemoveProductUpdatesPost,
 		),
+		// the product-updates email of a network with no email login: its
+		// double opt-in's confirmation email, and an ended address's removal
+		// from Brevo's list
+		task.NewTaskTargetWithPost(
+			controller.SendProductUpdatesEmailConfirmation,
+			controller.SendProductUpdatesEmailConfirmationPost,
+		),
+		task.NewTaskTargetWithPost(
+			controller.RemoveProductUpdatesEmailFromLists,
+			controller.RemoveProductUpdatesEmailFromListsPost,
+		),
 		// the cleanup after an account deletion, queued by every deletion in
 		// its own transaction (owner 2026-11-16)
 		task.NewTaskTargetWithPost(

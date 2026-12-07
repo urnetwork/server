@@ -256,6 +256,12 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_onboarding_apple_offer_code", keyColumn: "network_id", keyColumns: []string{"code"}},
 	{table: "network_reengagement", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_reengagement_email", keyColumn: "network_id", keyColumns: []string{"message_id"}},
+	// the product-updates address of a network with no email login and its
+	// consent records (product_updates_email.go). The account deletion deletes
+	// them itself, with their Brevo contacts (controller
+	// RemoveNetworkAndContacts); this takes any a deletion left, such as a lag
+	// guest's expiry.
+	{table: "network_product_updates_email", keyColumn: "network_id", keyColumns: []string{"consent_id"}},
 	{table: "network_winback_offer", keyColumn: "network_id", keyColumns: []string{"offer_id"}},
 	{table: "network_embed", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_top_level_client_limit", keyColumn: "network_id", keyColumns: []string{"network_id"}},
