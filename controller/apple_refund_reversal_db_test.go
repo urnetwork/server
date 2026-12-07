@@ -56,6 +56,12 @@ func appleReversalDbOpenCycleCount(t testing.TB, ctx context.Context, networkId 
 func TestProcessAppleNotificationRefundReversedRestoresEntitlement(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		// The portable fixture leaves Pro data grants disabled by default.
+		config := model.Pro()
+		previousProData := config.Pro.Data
+		config.Pro.Data = 64 * model.Mib
+		defer func() { config.Pro.Data = previousProData }()
+
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "apple-reversal-test", server.NewId())
 		transactionId := "apple-reversal-" + server.NewId().String()
