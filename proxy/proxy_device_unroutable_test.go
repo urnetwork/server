@@ -39,6 +39,8 @@ func TestHttpConnectThroughAnUnroutableDeviceIsRefusedAtOnce(t *testing.T) {
 		devices := newLazyOpenTestDevices(t, manager, newLazyOpenTestWindow())
 		core := newHttpConnectTestProxy(manager)
 		holdUnroutableTestDevice(t, manager, proxyId, time.Hour)
+		// the caller's ip lock, as ValidCaller keeps it fresh
+		seedHttpConnectTestLock(manager, proxyId, true)
 
 		start := time.Now()
 		responseDone, handlerDone := startHttpBudgetTestConnect(t, core, proxyId)
