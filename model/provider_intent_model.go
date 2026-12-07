@@ -6,10 +6,16 @@
 // Each client gets one qualification attempt per allowance. An attempt starts
 // with a grace in which the client is exempt from the limit. The grace closes
 // only once at least one egress probe has been attempted, so a broken probe
-// system extends it rather than failing providers. At the end of the grace the
-// client qualifies when it is a registered public provider with a passing
-// egress probe in the grace, and passes the 12 hour reliability floor once it
-// has that much history. A qualified client is re-checked every probe refresh.
+// system extends it rather than failing providers. A turn the probe itself
+// missed (providerUrlProbeMissClasses: its run never started, nothing could
+// be measured on the local path, its ingest failed, or a run guard held it
+// back) is no attempt, so a probe fault on one prober host neither closes a
+// grace nor fails a re-check, and never turns the limit on a provider whose
+// kicks would then cost it the serving reliability floor. At the end of the
+// grace the client qualifies when it is a registered public provider with a
+// passing egress probe in the grace, and passes the 12 hour reliability floor
+// once it has that much history. A qualified client is re-checked every probe
+// refresh.
 // A client that fails holds a normal client slot when one is free, otherwise it
 // is over the limit and the connection kicks it while enforcement is on.
 //
@@ -367,7 +373,9 @@ func providerIntentConnectState(state *ProviderIntentState, now time.Time) (next
 type providerIntentEvidence struct {
 	// provide mode public with provide keys registered
 	PublicProvider bool
-	// an egress probe of the client completed in the window, pass or fail
+	// an egress probe of the client completed in the window, pass or fail:
+	// a measured outcome, or a turn that ended other than as a probe miss
+	// (providerUrlProbeMissClasses)
 	ProbeAttempted bool
 	// an egress probe of the client passed in the window
 	ProbePassed bool
@@ -1204,7 +1212,8 @@ func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId se
 
 // Reads what qualifies a provider: a registered public provide key, egress
 // probes since `since`, its creation time and its 12 hour reliability score
-// with the score's valid blocks and window.
+// with the score's valid blocks and window. A completed URL turn the probe
+// missed is not read as an attempt.
 func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since time.Time, now time.Time) *providerIntentEvidence {
 	evidence := &providerIntentEvidence{
 		ReliabilityMinimum: providerReliabilityMinimums()[providerIntentReliabilityLookbackIndex],
@@ -1236,7 +1245,8 @@ func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since ti
 							client_id = $1 AND
 							$3 <= claimed_at AND
 							completed_at IS NOT NULL AND
-							completed_at <= $4
+							completed_at <= $4 AND
+							probe_failure <> ALL($6::text[])
 					) AS probe_attempted,
 					EXISTS (
 						SELECT 1 FROM provider_egress_health_history
@@ -1265,6 +1275,7 @@ func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since ti
 			since.UTC(),
 			now.UTC(),
 			providerIntentReliabilityLookbackIndex,
+			providerUrlProbeMissClasses,
 		).Scan(
 			&evidence.PublicProvider,
 			&evidence.ProbeAttempted,
