@@ -99,6 +99,8 @@ func trialGlobalExit(f Facts) string {
 		return ExitNoEmail
 	case !f.NetworkExists:
 		return ExitNetworkDeleted
+	case f.Paused:
+		return ExitPaused
 	case !f.ProductUpdates:
 		return ExitOptOut
 	case f.Suppressed:

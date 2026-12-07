@@ -1469,6 +1469,92 @@ func AddNetworkProviderPeer(
 	})
 }
 
+// Records one connection that declared provide intent in the provider
+// registry, as networkPeerAddProviderLua does, unless the client is live in the
+// peer registry, where it is already counted. Returns 1 when recorded.
+var networkPeerCountProviderIntentLua = fmt.Sprintf(`%s
+local provider_key = KEYS[1]
+local exempt_key = KEYS[2]
+local pi_key = KEYS[3]
+local present_key = KEYS[4]
+local expire_key = KEYS[5]
+local connected_key = KEYS[6]
+
+local member = ARGV[1]
+local expiry_ms = ARGV[2]
+local now = ARGV[3]
+local key_ttl_seconds = ARGV[4]
+local prune_limit = tonumber(ARGV[5])
+
+local peer_expiry = redis.call('ZSCORE', connected_key, member)
+if peer_expiry and tonumber(now) < tonumber(peer_expiry) then
+	return 0
+end
+
+redis.call('ZADD', provider_key, expiry_ms, member)
+redis.call('EXPIRE', provider_key, key_ttl_seconds)
+sync_exempt_index(exempt_key, 'p', provider_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
+
+local expired = redis.call('ZRANGEBYSCORE', provider_key, '-inf', now, 'LIMIT', 0, prune_limit)
+for _, expired_member in ipairs(expired) do
+	redis.call('ZREM', provider_key, expired_member)
+	redis.call('ZREM', exempt_key, 'p' .. expired_member)
+end
+return 1
+`, providerIntentExemptSyncLua)
+
+// Run by sha, since the body carries the exempt index sync.
+var networkPeerCountProviderIntentScript = redis.NewScript(networkPeerCountProviderIntentLua)
+
+// Counts an admitted connection that declared provide intent toward the client
+// limit of a network whose peers are off (NetworkPeersEnabled). Such a network
+// registers none of its connections as peers, so before this its intent
+// clients were never counted, and every normal slot decision found room under
+// the limit however many of them had failed qualification. The client is
+// recorded in the provider registry like a provider install: counted by the
+// provider intent rules, so it stays exempt while pending or qualified with a
+// live intent connection; never a peer, and no events. A network with peers on
+// counts its clients through the peer registry, and a client still live there
+// (its network's peers were on when it connected) is not recorded twice.
+// Refresh by calling again with a fresh ttl; a closed connection ages out.
+func CountProviderIntentConnection(
+	ctx context.Context,
+	networkId server.Id,
+	clientId server.Id,
+	ttl time.Duration,
+) (counted bool) {
+	if NetworkPeersEnabled(ctx, networkId) {
+		return false
+	}
+	member := string(clientId.Bytes())
+	now := server.NowUtc()
+
+	server.Redis(ctx, func(r server.RedisClient) {
+		recorded, err := networkPeerCountProviderIntentScript.Run(
+			ctx,
+			r,
+			[]string{
+				networkPeerConnectedProviderKey(networkId),
+				providerIntentExemptKey(networkId),
+				providerIntentKey(networkId),
+				providerIntentPresentKey(networkId),
+				providerIntentExpireKey(networkId),
+				networkPeerConnectedKey(networkId),
+			},
+			member,
+			now.Add(ttl).UnixMilli(),
+			now.UnixMilli(),
+			int64(networkPeerKeyTtl/time.Second),
+			providerIntentPruneLimit,
+		).Int()
+		if err != nil {
+			panic(err)
+		}
+		counted = recorded == 1
+	})
+	return
+}
+
 // Removes a connected provider install, with its provider intent exempt index
 // entry.
 func RemoveNetworkProviderPeer(
@@ -1565,19 +1651,27 @@ func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) 
 // public provider without declared intent counts like any client. This is the
 // connection-activation gate; AuthNetworkClient applies the same limit at
 // client creation. It fails open (allows) for an unknown client.
+//
+// A network whose peers are off (NetworkPeersEnabled) registers only its
+// provider installs and intent connections (CountProviderIntentConnection), so
+// its count holds providers alone: an ordinary connection there is neither
+// counted nor checked against it, as before the providers were counted.
 func CanConnectNetworkPeer(ctx context.Context, clientId server.Id, provideIntent bool) bool {
 	// dark, or no pro.yml at all -> allowed, and no i/o to find that out
 	if !Pro().EnforceConcurrentClients {
 		return true
 	}
 
-	networkId, topLevel, _, _, _ := GetNetworkPeerProfile(ctx, clientId)
+	networkId, topLevel, category, _, peersEnabled := GetNetworkPeerProfile(ctx, clientId)
 	if !topLevel {
 		return true
 	}
 	if provideIntent {
 		state := GetProviderIntentState(ctx, networkId, clientId)
 		return state == nil || state.Status != ProviderIntentStatusOverLimit
+	}
+	if !peersEnabled && category != NetworkPeerCategoryProvider {
+		return true
 	}
 	if isNetworkPeerConnected(ctx, networkId, clientId) {
 		return true

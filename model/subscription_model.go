@@ -1112,6 +1112,135 @@ func HasPlayGraceHoldInTx(tx server.PgTx, ctx context.Context, purchaseToken str
 	return
 }
 
+// The end of the network's Play purchase's hold that is open at now, the latest
+// when there are several, locked for the caller's tx: a renewal row of the
+// purchase's window with no revenue and no paid end (controller
+// playHoldEntitlementLockedInTx). open is false when no hold is open. A hold
+// that ended is history and is never extended.
+func GetOpenPlayHoldEndTimeInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	purchaseToken string,
+	startTime time.Time,
+	now time.Time,
+) (endTime time.Time, open bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+		/* play-open-hold */
+		SELECT end_time
+		FROM subscription_renewal
+		WHERE
+			network_id = $1 AND
+			subscription_type = $2 AND
+			market = $3 AND
+			purchase_token = $4 AND
+			start_time = $5 AND
+			net_revenue_nano_cents = 0 AND
+			paid_end_time IS NULL AND
+			$6 < end_time
+		ORDER BY end_time DESC
+		LIMIT 1
+		FOR UPDATE
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		SubscriptionMarketGoogle,
+		purchaseToken,
+		startTime,
+		now,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&endTime))
+			open = true
+		}
+	})
+	return
+}
+
+// Moves the network's Play purchase's hold that ends at endTime, and the
+// zero-byte Pro marker of the same window, to end at newEndTime, in the
+// caller's tx under the purchase's lock. A window keeps one hold row however
+// often Play moves the expiry: a row per move put several open rows on one
+// window, and ending the purchase moved them all to the same end, which the
+// renewal key refuses. The marker carries no bytes and no revenue, so no
+// escrow, debit or settlement writer holds it, and it moves without balance
+// ownership, as a new hold's marker is written without it. extended is false
+// when no hold row moved, or a row of the window already ends at newEndTime, or
+// the hold had no marker to move.
+func ExtendPlayHoldInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	purchaseToken string,
+	startTime time.Time,
+	endTime time.Time,
+	newEndTime time.Time,
+) (extended bool) {
+	renewalTag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		/* play-hold-extend */
+		UPDATE subscription_renewal AS renewal
+		SET end_time = $7
+		WHERE
+			renewal.network_id = $1 AND
+			renewal.subscription_type = $2 AND
+			renewal.market = $3 AND
+			renewal.purchase_token = $4 AND
+			renewal.start_time = $5 AND
+			renewal.end_time = $6 AND
+			renewal.net_revenue_nano_cents = 0 AND
+			renewal.paid_end_time IS NULL AND
+			NOT EXISTS (
+				SELECT 1
+				FROM subscription_renewal AS other
+				WHERE
+					other.network_id = $1 AND
+					other.subscription_type = $2 AND
+					other.end_time = $7 AND
+					other.start_time = $5 AND
+					other.market = $3
+			)
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		SubscriptionMarketGoogle,
+		purchaseToken,
+		startTime,
+		endTime,
+		newEndTime,
+	))
+	if renewalTag.RowsAffected() == 0 {
+		return false
+	}
+	markerTag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		/* play-hold-marker-extend */
+		UPDATE transfer_balance
+		SET end_time = $5
+		WHERE
+			network_id = $1 AND
+			purchase_token = $2 AND
+			start_time = $3 AND
+			end_time = $4 AND
+			pro AND
+			start_balance_byte_count = 0 AND
+			net_revenue_nano_cents = 0 AND
+			subsidy_net_revenue_nano_cents = 0
+		`,
+		networkId,
+		purchaseToken,
+		startTime,
+		endTime,
+		newEndTime,
+	))
+	return 0 < markerTag.RowsAffected()
+}
+
 // How many of a Play purchase's latest credited windows
 // GetPlayPurchaseCreditEndTimesInTx reads: decades of monthly renewals, each
 // with a day Play added before it.

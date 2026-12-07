@@ -260,9 +260,38 @@ func networkCreateAuthShapeError(networkCreate NetworkCreateArgs) *NetworkCreate
 	return &NetworkCreateResultError{Message: message, refusalStatus: http.StatusBadRequest}
 }
 
+// How a seedphrase sign-up names its network.
+type NetworkCreateSeedphraseSettings struct {
+	// GenerateName draws the network's name: a random word-word-NN name
+	// (generateRandomNetworkName).
+	GenerateName func() (string, error)
+	// NameAttempts is how many names one sign-up draws before it fails. A
+	// draw collides with the share of the 2048 x 2048 x 100 word-word-NN
+	// names other networks hold, so with 8 draws a sign-up that meets only
+	// taken names is vanishingly rare, where one draw failed the sign-up on
+	// every collision. Non-positive draws once.
+	NameAttempts int
+}
+
+func DefaultNetworkCreateSeedphraseSettings() *NetworkCreateSeedphraseSettings {
+	return &NetworkCreateSeedphraseSettings{
+		GenerateName: generateRandomNetworkName,
+		NameAttempts: 8,
+	}
+}
+
 func NetworkCreate(
 	networkCreate NetworkCreateArgs,
 	clientSession *session.ClientSession,
+) (*NetworkCreateResult, error) {
+	return networkCreateWithSeedphraseSettings(networkCreate, clientSession, DefaultNetworkCreateSeedphraseSettings())
+}
+
+// NetworkCreate with the seedphrase path's settings.
+func networkCreateWithSeedphraseSettings(
+	networkCreate NetworkCreateArgs,
+	clientSession *session.ClientSession,
+	seedphraseSettings *NetworkCreateSeedphraseSettings,
 ) (*NetworkCreateResult, error) {
 	userAuth, _ := NormalUserAuthV1(networkCreate.UserAuth)
 
@@ -295,8 +324,16 @@ func NetworkCreate(
 			return nil, err
 		}
 
-		validatedNetworkName, err := generateRandomNetworkName()
+		// the name is drawn again while another network holds it
+		resultNetworkCreate, err := networkCreateSeedphrase(
+			clientSession.Ctx,
+			&networkCreate,
+			seedphraseSettings,
+		)
 		if err != nil {
+			if errors.Is(err, errSeedphraseNetworkNamesTaken) {
+				glog.Warningf("[network]seedphrase sign-up: %d drawn network names were all taken\n", max(1, seedphraseSettings.NameAttempts))
+			}
 			result := &NetworkCreateResult{
 				Error: &NetworkCreateResultError{
 					Message: "Failed to generate network name.",
@@ -304,12 +341,7 @@ func NetworkCreate(
 			}
 			return result, nil
 		}
-
-		resultNetworkCreate := networkCreateSeedphrase(
-			clientSession.Ctx,
-			&networkCreate,
-			validatedNetworkName,
-		)
+		validatedNetworkName := resultNetworkCreate.NetworkName
 
 		if resultNetworkCreate.Created {
 			auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, clientSession)
@@ -388,6 +420,15 @@ func NetworkCreate(
 			},
 		}
 		return result, nil
+	}
+
+	// an X sign-up is named after its X handle when it asks for no name or
+	// for the handle's own name, resolved to a free one now
+	// (network_name_x.go): the name never fails such a sign-up. Like
+	// checkNetworkNameAvailability below, it only reads, and only for a token
+	// that verifies.
+	if networkCreate.UserAuth == nil && networkCreate.AuthJwt != nil && networkCreate.AuthJwtType != nil && AuthType(*networkCreate.AuthJwtType) == AuthTypeX {
+		networkCreate.NetworkName = xSignUpNetworkName(clientSession.Ctx, networkCreate.NetworkName, *networkCreate.AuthJwt, networkNameTaken, suggestXNetworkName)
 	}
 
 	validatedNetworkName, error := ValidateNetworkName(networkCreate.NetworkName)
@@ -1169,72 +1210,91 @@ func networkCreateUserAuth(
 
 }
 
+// Every name a seedphrase sign-up drew was held by another network.
+var errSeedphraseNetworkNamesTaken = errors.New("every drawn network name is taken")
+
 /**
  * network create seedphrase
  */
+// Creates the network under a drawn name, drawing again while another
+// network holds it: the name is written through RaiseNetworkNameWrite, so a
+// collision rolls the attempt back whole (user, seedphrase, network, referral
+// code and balance code) rather than failing the sign-up, and the next
+// attempt draws a new name. Returns the name created, the draw's error, or
+// errSeedphraseNetworkNamesTaken after settings.NameAttempts draws.
 func networkCreateSeedphrase(
 	ctx context.Context,
 	networkCreate *NetworkCreateArgs,
-	validatedNetworkName string,
-) networkCreateResult {
-	created := false
-	var createdNetworkId server.Id
-	var createdUserId server.Id
-	var seedphrase string
-	isPro := false
-	var giftRedemption *GiftRedemption
+	settings *NetworkCreateSeedphraseSettings,
+) (networkCreateResult, error) {
+	for attempt := 0; attempt < max(1, settings.NameAttempts); attempt += 1 {
+		networkName, err := settings.GenerateName()
+		if err != nil {
+			return networkCreateResult{}, err
+		}
 
-	server.Tx(ctx, func(tx server.PgTx) {
-		// a rerun starts over
-		isPro = false
-		giftRedemption = nil
-		createdUserId = server.NewId()
-		createdNetworkId = server.NewId()
+		created := false
+		var createdNetworkId server.Id
+		var createdUserId server.Id
+		var seedphrase string
+		isPro := false
+		var giftRedemption *GiftRedemption
 
-		// generate seedphrase
-		entropy, err := bip39.NewEntropy(256)
-		server.Raise(err)
-		seedphrase, err = bip39.NewMnemonic(entropy)
-		server.Raise(err)
+		taken := NetworkNameTx(ctx, func(tx server.PgTx) {
+			// a rerun starts over
+			isPro = false
+			giftRedemption = nil
+			createdUserId = server.NewId()
+			createdNetworkId = server.NewId()
 
-		_, err = tx.Exec(
-			ctx,
-			`INSERT INTO network_user (user_id, user_name, auth_type)
-			 VALUES ($1, $2, $3)`,
-			createdUserId, validatedNetworkName, AuthTypeSeedphrase,
-		)
-		server.Raise(err)
+			// generate seedphrase
+			entropy, err := bip39.NewEntropy(256)
+			server.Raise(err)
+			seedphrase, err = bip39.NewMnemonic(entropy)
+			server.Raise(err)
 
-		err = CreateSeedphraseAuthInTx(tx, ctx, createdUserId, seedphrase)
-		server.Raise(err)
+			_, err = tx.Exec(
+				ctx,
+				`INSERT INTO network_user (user_id, user_name, auth_type)
+				 VALUES ($1, $2, $3)`,
+				createdUserId, networkName, AuthTypeSeedphrase,
+			)
+			server.Raise(err)
 
-		_, err = tx.Exec(
-			ctx,
-			`INSERT INTO network (network_id, network_name, admin_user_id)
-			 VALUES ($1, $2, $3)`,
-			createdNetworkId, validatedNetworkName, createdUserId,
-		)
-		server.Raise(err)
+			err = CreateSeedphraseAuthInTx(tx, ctx, createdUserId, seedphrase)
+			server.Raise(err)
 
-		CreateNetworkReferralCodeInTx(ctx, tx, createdNetworkId)
+			RaiseNetworkNameWrite(tx.Exec(
+				ctx,
+				`INSERT INTO network (network_id, network_name, admin_user_id)
+				 VALUES ($1, $2, $3)`,
+				createdNetworkId, networkName, createdUserId,
+			))
 
-		isPro, giftRedemption = networkCreateRedeemBalanceCodeInTx(
-			networkCreate, createdNetworkId, ctx, tx,
-		)
+			CreateNetworkReferralCodeInTx(ctx, tx, createdNetworkId)
 
-		created = true
-	})
+			isPro, giftRedemption = networkCreateRedeemBalanceCodeInTx(
+				networkCreate, createdNetworkId, ctx, tx,
+			)
 
-	return networkCreateResult{
-		Created:     created,
-		NetworkId:   createdNetworkId,
-		NetworkName: validatedNetworkName,
-		UserId:      createdUserId,
-		Seedphrase:  seedphrase,
-		IsPro:       isPro,
-		// a gift redeemed at sign-up, for the caller once this commits
-		giftRedemption: giftRedemption,
+			created = true
+		})
+		if taken {
+			continue
+		}
+
+		return networkCreateResult{
+			Created:     created,
+			NetworkId:   createdNetworkId,
+			NetworkName: networkName,
+			UserId:      createdUserId,
+			Seedphrase:  seedphrase,
+			IsPro:       isPro,
+			// a gift redeemed at sign-up, for the caller once this commits
+			giftRedemption: giftRedemption,
+		}, nil
 	}
+	return networkCreateResult{}, errSeedphraseNetworkNamesTaken
 }
 
 /**

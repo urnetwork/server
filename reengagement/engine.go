@@ -125,6 +125,10 @@ const (
 	ExitEngaged = "engaged"
 	ExitCapped  = "capped"
 	ExitDone    = "done"
+	// the episode opened with no arm: every arm of its test, or of the
+	// program-wide holdout, was paused, and a stopped experiment mails nothing
+	// (onboarding.AssignmentStopped)
+	ExitPaused = "paused"
 )
 
 // Suppression reasons this program applies (account_preferences.marketing_suppressed_reason):
@@ -268,6 +272,9 @@ type Facts struct {
 	Complained     bool
 	Pro            bool
 	Holdout        bool
+	// the episode's experiment stopped before it opened: it has no arm
+	// (ExitPaused)
+	Paused bool
 	// the mail policy's exit (onboarding/policy.go), or ""
 	PolicyExit       string
 	OnboardingActive bool
@@ -325,6 +332,8 @@ func GlobalExit(f Facts) string {
 		return ExitNoEmail
 	case !f.NetworkExists:
 		return ExitNetworkDeleted
+	case f.Paused:
+		return ExitPaused
 	case !f.ProductUpdates:
 		return ExitOptOut
 	case f.Suppressed:

@@ -197,6 +197,7 @@ func DefaultFrontServerSettings() *FrontServerSettings {
 		"/auth/apple/callback",
 		"/auth/google/callback",
 		"/auth/microsoft/callback",
+		"/auth/x/callback",
 	}
 	return &FrontServerSettings{
 		Front:                     frontSettings,

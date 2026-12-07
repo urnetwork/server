@@ -4740,7 +4740,10 @@ func newResidentDuringAdmission(
 	// only top-level clients are network peers and get peer subscriptions.
 	// Networks over the top-level client limit (created before the limit)
 	// are excluded (`peersEnabled`): their peer replay and event fan-out
-	// would scale with the connected top-level client count.
+	// would scale with the connected top-level client count. A provider
+	// install is registered either way: it is counted but never a peer, so it
+	// adds no fan-out, and without it a network with peers off would count
+	// none of its installs against its client limit.
 	if beforeProfile := exchange.beforeResidentProfileForTest; beforeProfile != nil {
 		beforeProfile(resident)
 	}
@@ -4752,7 +4755,7 @@ func newResidentDuringAdmission(
 	if networkId != (server.Id{}) {
 		resident.sessionNetworkId = &networkId
 	}
-	if topLevel && peersEnabled && peerProfile != nil {
+	if topLevel && peerProfile != nil && (peersEnabled || category == model.NetworkPeerCategoryProvider) {
 		resident.peerNetworkId = &networkId
 		resident.peerProfile = peerProfile
 		resident.peerCategory = category

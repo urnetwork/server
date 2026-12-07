@@ -614,6 +614,15 @@ func TestProgramHoldout(t *testing.T) {
 	// a paused holdout is served as control
 	SetPausedVariantsForTest(map[string]map[string]bool{"program_holdout_1": {ExperimentVariantHoldout: true}})
 	connect.AssertEqual(t, true, c.ProgramHoldout(heldOut, now) == nil)
+	// every arm paused: the entry has stopped and holds out every network,
+	// with no variant
+	SetPausedVariantsForTest(map[string]map[string]bool{"program_holdout_1": {"control": true, ExperimentVariantHoldout: true}})
+	for _, networkId := range []server.Id{heldOut, mailed} {
+		a := c.ProgramHoldout(networkId, now)
+		connect.AssertEqual(t, true, a != nil)
+		connect.AssertEqual(t, "program_holdout_1", a.ExperimentId)
+		connect.AssertEqual(t, "", a.Variant)
+	}
 	SetPausedVariantsForTest(map[string]map[string]bool{})
 
 	held := 0
@@ -625,5 +634,31 @@ func TestProgramHoldout(t *testing.T) {
 	}
 	if share := float64(held) / networks; share < 0.085 || 0.115 < share {
 		t.Fatalf("the program holdout holds out %.3f of networks, want about 0.10", share)
+	}
+}
+
+// The experiment mails every arm but an email surface's holdout: the
+// sequence's and the program-wide holdout's holdout get none of its mail. A
+// holdout elsewhere (the in-app offer) and every other arm are mailed as the
+// surface mails.
+func TestOnboardingExperimentMailsVariant(t *testing.T) {
+	cases := []struct {
+		surface string
+		variant string
+		want    bool
+	}{
+		{ExperimentSurfaceEmailSequence, ExperimentVariantHoldout, false},
+		{ExperimentSurfaceEmailSequence, "control", true},
+		{"email.e4", ExperimentVariantHoldout, false},
+		{ExperimentSurfaceProgram, ExperimentVariantHoldout, false},
+		{ExperimentSurfaceProgram, "control", true},
+		{ExperimentSurfaceOfferEmail, "crypto", true},
+		{ExperimentSurfaceOfferInApp, ExperimentVariantHoldout, true},
+	}
+	for _, c := range cases {
+		e := &OnboardingExperiment{Id: "mails_variant_test", Surface: c.surface}
+		if got := e.MailsVariant(c.variant); got != c.want {
+			t.Errorf("%s/%s mailed = %t, want %t", c.surface, c.variant, got, c.want)
+		}
 	}
 }

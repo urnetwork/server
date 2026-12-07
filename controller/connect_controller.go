@@ -235,11 +235,20 @@ func controlFrameErrorClass(err error) string {
 // detail at V(1). Control frames are client-supplied, so a per-occurrence log
 // line at the default level is a way for any client — or any resend loop — to
 // spam the logs; the counter is the lossless signal. Watch the `other` class
-// for causes that are not yet classified.
-func recordControlFrameFailure(message any, err error) {
+// for causes that are not yet classified. A ClientKey failure is counted
+// under its own class (clientKeyFailureClass), and a line per class is
+// sampled into the default log (clientKeyFailureLog).
+func recordControlFrameFailure(ctx context.Context, message any, err error) {
 	cause := controlFrameErrorClass(err)
+	_, clientKey := message.(*protocol.ClientKey)
+	if clientKey {
+		cause = clientKeyFailureClass(err)
+	}
 	messageLabel := controlFrameMessageLabel(message)
 	controlFrameFailureCounter.WithLabelValues(messageLabel, cause).Inc()
+	if clientKey {
+		defaultClientKeyFailureLog.record(controlFrameIngress(ctx), cause, err)
+	}
 	if glog.V(1) {
 		glog.Infof("[control][error] message=%s class=%s err = %v\n", messageLabel, cause, err)
 	}
@@ -516,7 +525,7 @@ func ConnectControlFrames(
 				return ContractsNoRecord(ctx, clientId, frame.MessageBytes)
 			})
 			if err != nil {
-				recordControlFrameFailure(contractsNoRecordControlMessage{}, err)
+				recordControlFrameFailure(ctx, contractsNoRecordControlMessage{}, err)
 				errs = append(errs, err)
 			}
 			continue
@@ -525,7 +534,7 @@ func ConnectControlFrames(
 		if err != nil {
 			// a frame that will not decode is client-supplied bytes; `nil`
 			// takes the bounded `other` message label
-			recordControlFrameFailure(nil, err)
+			recordControlFrameFailure(ctx, nil, err)
 			_ = observeControlFrame(ctx, nil, defaultControlFrameMetrics, func() error { return err })
 			errs = append(errs, err)
 			continue
@@ -606,7 +615,7 @@ func ConnectControlFrames(
 			// A handler may produce partial replies before reporting an error.
 			// This API does not return those frames, so release them here.
 			returnConnectControlFrames(outFrames)
-			recordControlFrameFailure(message, err)
+			recordControlFrameFailure(ctx, message, err)
 			errs = append(errs, err)
 			continue
 		}
@@ -1689,17 +1698,18 @@ func SetEncryptedKey(
 //
 // Once the Ed25519 key is accepted, the post-quantum key published beside it
 // is listed, or the one listed before is removed (client_post_quantum_key.go).
-// That part never changes the result.
+// That part never changes the result. A failure carries its class
+// (clientKeyFailureClass).
 func SetClientKey(
 	ctx context.Context,
 	clientId server.Id,
 	clientKey *protocol.ClientKey,
 ) error {
 	if clientKey == nil {
-		return errors.New("client public key message is missing")
+		return newClientKeyFailure(clientKeyFailureInvalidMessage, errors.New("client public key message is missing"))
 	}
 	if len(clientKey.PublicKey) != 0 && len(clientKey.PublicKey) != ed25519.PublicKeySize {
-		return fmt.Errorf("Invalid client public key length: %d (expected %d)", len(clientKey.PublicKey), ed25519.PublicKeySize)
+		return newClientKeyFailure(clientKeyFailureInvalidMessage, fmt.Errorf("Invalid client public key length: %d (expected %d)", len(clientKey.PublicKey), ed25519.PublicKeySize))
 	}
 	if len(clientKey.HistoryDomainHash) != 0 && len(clientKey.HistoryDomainHash) != 32 {
 		return ErrStClientKeyDomain

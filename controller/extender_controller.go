@@ -2350,7 +2350,15 @@ func probeExtenderActivation(
 			return probes.carrier(ctx, connect.ExtenderConnectModeTcpTls, tcpPort)
 		})
 		if tcpRun.err != nil {
-			fail(path, tcpRun, connect.ExtenderCarrierTcp, tcpPort, tcpRun.refusal(connect.ExtenderCarrierTcp+" carrier"), tcpRun.step.Outcome)
+			refusal := tcpRun.refusal(connect.ExtenderCarrierTcp + " carrier")
+			if tcpRun.step.Outcome != extenderProbeStepOutcomeCanceled {
+				// nothing of the extender's answered on its tcp port from the
+				// internet, most often a router that does not forward it: the
+				// owner's fix follows the operator's words, whose start the
+				// sdk, connect and the sn miner read the case from
+				refusal += fmt.Sprintf(". Forward TCP port %d on the router to this device and allow it through the firewall", tcpPort)
+			}
+			fail(path, tcpRun, connect.ExtenderCarrierTcp, tcpPort, refusal, tcpRun.step.Outcome)
 			return
 		}
 		var forwardClientAddress string

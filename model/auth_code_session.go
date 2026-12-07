@@ -2,7 +2,9 @@
 package model
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -58,16 +60,19 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 			var name, principal string
 			var lineage, end time.Time
 			found := false
+			refusal := ""
+			now := server.NowUtc()
 			server.Db(ctx, func(conn server.PgConn) {
-				err := conn.QueryRow(ctx, `SELECT c.network_id,c.user_id,c.create_time,c.end_time,c.principal,n.network_name FROM auth_code c JOIN network n ON n.network_id=c.network_id JOIN network_user u ON u.user_id=c.user_id AND n.admin_user_id=u.user_id WHERE c.auth_code=$1 AND c.active AND c.remaining_uses>0 AND $2<c.end_time AND u.credential_change_time<=c.create_time`, args.AuthCode, server.NowUtc()).Scan(&networkId, &userId, &lineage, &end, &principal, &name)
+				err := conn.QueryRow(ctx, `SELECT c.network_id,c.user_id,c.create_time,c.end_time,c.principal,n.network_name FROM auth_code c JOIN network n ON n.network_id=c.network_id JOIN network_user u ON u.user_id=c.user_id AND n.admin_user_id=u.user_id WHERE c.auth_code=$1 AND c.active AND c.remaining_uses>0 AND $2<c.end_time AND u.credential_change_time<=c.create_time`, args.AuthCode, now).Scan(&networkId, &userId, &lineage, &end, &principal, &name)
 				if errors.Is(err, pgx.ErrNoRows) {
+					refusal = authCodeRefusal(ctx, conn, args.AuthCode, codeHash, now)
 					return
 				}
 				server.Raise(err)
 				found = true
 			})
 			if !found {
-				return &AuthCodeLoginResult{Error: &AuthCodeLoginError{Message: "Invalid auth code."}}, nil
+				return &AuthCodeLoginResult{Error: &AuthCodeLoginError{Message: refusal}}, nil
 			}
 			credential = session.NewByJwtWithCreateTime(networkId, userId, name, lineage, false, IsProFresh(ctx, &networkId))
 			credential.Principal = principal
@@ -107,9 +112,11 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 			var codeId server.Id
 			var origin *server.Id
 			var uses int
-			err := tx.QueryRow(ctx, `SELECT auth_code_id,origin_session_id,remaining_uses FROM auth_code WHERE auth_code=$1 AND network_id=$2 AND active AND $3<end_time AND remaining_uses>0 FOR UPDATE`, args.AuthCode, networkId, server.NowUtc()).Scan(&codeId, &origin, &uses)
+			now := server.NowUtc()
+			err := tx.QueryRow(ctx, `SELECT auth_code_id,origin_session_id,remaining_uses FROM auth_code WHERE auth_code=$1 AND network_id=$2 AND active AND $3<end_time AND remaining_uses>0 FOR UPDATE`, args.AuthCode, networkId, now).Scan(&codeId, &origin, &uses)
 			if errors.Is(err, pgx.ErrNoRows) {
-				result = &AuthCodeLoginResult{Error: &AuthCodeLoginError{Message: "Invalid auth code."}}
+				// prepared earlier, and expired, used or revoked since
+				result = &AuthCodeLoginResult{Error: &AuthCodeLoginError{Message: authCodeRefusal(ctx, tx, args.AuthCode, codeHash, now)}}
 				return
 			}
 			server.Raise(err)
@@ -131,4 +138,64 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 		}
 		return result, nil
 	}, func(err error) (*AuthCodeLoginResult, error) { return nil, err })
+}
+
+// The QueryRow of a pooled connection or of a transaction.
+type authCodeRowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// authCodeRefusal is what a code that redeems nothing is answered with: why,
+// as far as the code's own records tell. One "Invalid auth code." for every
+// case left a holder who pasted part of the code unable to tell what to do
+// (the usage review of 2026-12-07). The code is its holder's unguessable
+// secret, so its state is no other account's data. In order:
+//   - not the shape AuthCodeCreate mints (cut short, its padding lost, a
+//     character outside its alphabet): incomplete;
+//   - its row past its end time: expired;
+//   - its row revoked, with no use left or inactive, or the account's
+//     sign-in changed after it was made (sign-out and password reset do
+//     both): replaced;
+//   - no row, and a consumed redemption of it: used (the last use deletes
+//     the row, and a redemption is kept a day past the code's end);
+//   - otherwise never made, or reaped since: invalid.
+func authCodeRefusal(ctx context.Context, conn authCodeRowQuerier, authCode string, codeHash string, now time.Time) string {
+	// the shape AuthCodeCreate mints: the URL-safe base64 of authCodeByteCount
+	// bytes, its padding included
+	if len(authCode) != base64.URLEncoding.EncodedLen(authCodeByteCount) {
+		return authCodeIncompleteMessage
+	}
+	if decoded, err := base64.URLEncoding.DecodeString(authCode); err != nil || len(decoded) != authCodeByteCount {
+		return authCodeIncompleteMessage
+	}
+	var unexpired, redeemable bool
+	err := conn.QueryRow(
+		ctx,
+		`SELECT $2 < c.end_time, c.active AND 0 < c.remaining_uses AND u.credential_change_time <= c.create_time FROM auth_code c JOIN network n ON n.network_id = c.network_id JOIN network_user u ON u.user_id = c.user_id AND n.admin_user_id = u.user_id WHERE c.auth_code = $1`,
+		authCode,
+		now,
+	).Scan(&unexpired, &redeemable)
+	if err == nil {
+		switch {
+		case !unexpired:
+			return authCodeExpiredMessage
+		case !redeemable:
+			return authCodeReplacedMessage
+		}
+		// redeemable as of this read: whatever refused it is gone
+		return authCodeInvalidMessage
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		server.Raise(err)
+	}
+	used := false
+	server.Raise(conn.QueryRow(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM auth_code_redemption WHERE code_sha256 = $1 AND status = 'consumed')`,
+		codeHash,
+	).Scan(&used))
+	if used {
+		return authCodeUsedMessage
+	}
+	return authCodeInvalidMessage
 }

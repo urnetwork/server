@@ -13056,6 +13056,18 @@ for a one-to-two-entry response, in priority order:
 - `returned_small_sample`: the response exhausted the distinct eligible sampled
   union without an observed filter contribution or missing-cache boundary.
 
+A positive response the online fallback drew (owner decision 2026-12-06: a
+force_minimum request whose forced pool answered nothing, so its discovered
+providers are the target's online members drawn uniformly in the Online
+band) uses `online_fallback` whatever its size, in the same schema. A
+request without force_minimum whose buckets answered nothing is answered by
+the Online union and keeps its `returned_*` reason. It describes the
+answer's source, not supply: `cache_empty` and the other zero reasons are
+unchanged for a target whose online members are empty too. The monitor
+accepts it as a positive reason; ship that monitor change before an api that
+emits it, since an older monitor refuses an unknown reason as
+`outcome-reason`.
+
 For zeroes, schema 2 splits `filtered_explicit` into `filtered_client_ids`,
 `filtered_destinations`, and `filtered_explicit_mixed` when actual removals
 establish the source. An ID excluded by both fields stays mixed; a field that
