@@ -206,7 +206,9 @@ func TestChargeGrantAnotherSetsKeyVerifiesNothing(t *testing.T) {
 		}
 		connect.AssertEqual(t, claims.VisitorPays, sidecar.TlsChargeVisitorPaysRequired)
 
-		for _, other := range []*SignerKey{keys.mcp, keys.admin, keys.service, keys.id} {
+		// ES256 keys of the other sets, as a forger holding one would sign: their pairs sign no grant
+		others := []*SignerKey{Testing_NewSignerKeyEs256(SignerKeySetMcp), Testing_NewSignerKeyEs256(SignerKeySetAdmin), keys.revocation, Testing_NewSignerKeyEs256(SignerKeySetId)}
+		for _, other := range others {
 			// under its own kid, which the chg- set does not hold, and signed by it under the chg- key's kid
 			for _, kid := range []string{other.Kid, keys.charge.Kid} {
 				forged := testSignChargeGrantUnchecked(t, claims, kid, other)

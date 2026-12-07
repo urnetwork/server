@@ -64,8 +64,6 @@ package sidecart3
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -571,26 +569,11 @@ func newT3WorldReportKeySource(cache *sidecar.AclGateCache, api *T3Api, clock si
 // a resource's tokens with (mcp's among them); and the verifier holding the svc- key, as a block's mounted jwks gives
 // one, which the world hands each host it builds (HostDeps.ServiceTokens' way), so no host reads the process's.
 func installT3WorldOauth(origin string) (*oauth.ServiceTokenVerifier, func(), error) {
-	signerKey := func(set oauth.SignerKeySet) (*oauth.SignerKey, error) {
-		privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, err
-		}
-		thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-		if err != nil {
-			return nil, err
-		}
-		return &oauth.SignerKey{Kid: set.KidPrefix() + thumbprint, Alg: "ES256", Set: set, PrivateKey: privateKey}, nil
-	}
-	key, err := signerKey(oauth.SignerKeySetService)
-	if err != nil {
-		return nil, nil, err
-	}
-	accessKey, err := signerKey(oauth.SignerKeySetMcp)
-	if err != nil {
-		return nil, nil, err
-	}
-	pops := []func(){oauth.Testing_SetIssuer(origin), oauth.Testing_SetSignerKeys(key, accessKey)}
+	// the svc- set's pair signs service tokens and its ES256 key rev/ objects, until sig-token-verify
+	key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
+	revocationKey := oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)
+	accessKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetMcp)
+	pops := []func(){oauth.Testing_SetIssuer(origin), oauth.Testing_SetSignerKeys(key, revocationKey, accessKey)}
 	popAll := func() {
 		for index := len(pops) - 1; 0 <= index; index -= 1 {
 			pops[index]()
