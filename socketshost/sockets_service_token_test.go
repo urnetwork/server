@@ -8,9 +8,6 @@ package socketshost
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -28,21 +25,8 @@ import (
 // mounted oauth-jwks-svc.json gives it. The verifier's clock is returned for the expiry case.
 func installServiceTokenTestKeys(t testing.TB) *oauth.ServiceTokenVerifier {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.example"))
-	t.Cleanup(oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-		Kid:        oauth.SignerKeySetService.KidPrefix() + thumbprint,
-		Alg:        "ES256",
-		Set:        oauth.SignerKeySetService,
-		PrivateKey: privateKey,
-	}))
+	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService), oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,
