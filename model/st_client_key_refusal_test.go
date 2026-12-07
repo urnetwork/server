@@ -10,6 +10,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/urnetwork/server"
 )
 
@@ -32,12 +34,20 @@ func TestStClientKeyRegistrationRefusalsCarryTheirCause(t *testing.T) {
 			server.RaisePgResult(tx.Exec(tb.Context(), `UPDATE network_client SET active = false WHERE client_id = $1`, input.ClientID))
 		})
 		rotation.Boundary.Block += 2
-		if _, err := StoreStClientKeyRegistration(tb.Context(), rotation); !errors.Is(err, ErrStClientKeyClientInactive) {
+		_, err := StoreStClientKeyRegistration(tb.Context(), rotation)
+		if !errors.Is(err, ErrStClientKeyClientInactive) {
 			tb.Fatalf("a removed client's rotation was refused as %v", err)
 		}
-		history, err := LoadStClientKeyHistory(tb.Context(), input.Domain, input.ClientID, 1, MaxStClientKeyHistoryBytes)
-		if err != nil || len(history) != 1 {
-			tb.Fatalf("a refused registration partly committed: %v", err)
+		// its callers read it as the missing row they read before
+		if !errors.Is(err, pgx.ErrNoRows) {
+			tb.Fatalf("a removed client's refusal %v is no longer the missing row", err)
+		}
+		var count int
+		server.Db(tb.Context(), func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(tb.Context(), `SELECT COUNT(*) FROM st_client_key_history WHERE client_id = $1`, input.ClientID).Scan(&count))
+		})
+		if count != 1 {
+			tb.Fatalf("the refused registrations committed %d generations, want the first one", count)
 		}
 	})
 }

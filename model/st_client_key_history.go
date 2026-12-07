@@ -34,7 +34,8 @@ const (
 // client-key failure classes). Each is wrapped with the refusal's detail.
 var (
 	// The client is not active: removed, or retired, before its registration
-	// committed. A removed client has nothing to register.
+	// committed. A removed client has nothing to register. Raised with the
+	// missing row (pgx.ErrNoRows) it was read as before.
 	ErrStClientKeyClientInactive = errors.New("client-key registration names no active client")
 	// The stored history cannot be extended by this registration.
 	ErrStClientKeyHistoryConflict = errors.New("client-key registration conflicts with its stored history")
@@ -191,7 +192,8 @@ func StoreStClientKeyRegistrationReportingRetry(ctx context.Context, input StCli
 		var networkID server.Id
 		clientErr := tx.QueryRow(ctx, `SELECT network_id FROM network_client WHERE client_id = $1 AND active = true FOR KEY SHARE`, input.ClientID).Scan(&networkID)
 		if errors.Is(clientErr, pgx.ErrNoRows) {
-			server.Raise(ErrStClientKeyClientInactive)
+			// still the missing row its callers have read it as
+			server.Raise(fmt.Errorf("%w: %w", ErrStClientKeyClientInactive, clientErr))
 		}
 		server.Raise(clientErr)
 		var priorRegistration *protocol.ClientKeyRegistration
