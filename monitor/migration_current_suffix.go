@@ -1157,6 +1157,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the product-updates email of a network with no email login, with its
 	// consent evidence and double opt-in, versioned by its position
 	[]snMainnetMigrationContract{productUpdatesEmailMigrationContract},
+	// the Embed monthly data grant, one row per network, versioned by its
+	// position
+	[]snMainnetMigrationContract{networkEmbedGrantMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
