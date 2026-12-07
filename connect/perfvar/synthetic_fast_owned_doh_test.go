@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -87,6 +88,7 @@ func newSyntheticFastOwnedDoh(t testing.TB) (*syntheticFastOwnedDoh, error) {
 		answered: make(chan struct{}), missingRoute: make(chan struct{}), serveDone: make(chan struct{}), handlersDone: make(chan struct{})}
 	owner.report.DefaultUrlsIpv4, owner.report.DefaultUrlsIpv6 = len(resolver.RemoteDohUrlsIpv4), len(resolver.RemoteDohUrlsIpv6)
 	var certificateIps []net.IP
+	var certificateDnsNames []string
 	for family, urls := range [][]string{resolver.RemoteDohUrlsIpv4, resolver.RemoteDohUrlsIpv6} {
 		if len(urls) == 0 {
 			return nil, errors.New("owned DoH default family has no endpoints")
@@ -103,11 +105,14 @@ func newSyntheticFastOwnedDoh(t testing.TB) (*syntheticFastOwnedDoh, error) {
 			if !owner.endpoints[endpoint] {
 				owner.endpoints[endpoint] = true
 				certificateIps = append(certificateIps, net.IP(endpoint.Addr().AsSlice()))
+				if tlsName, ok := clientconnect.DohTlsServerName(parsed.Hostname()); ok && !slices.Contains(certificateDnsNames, tlsName) {
+					certificateDnsNames = append(certificateDnsNames, tlsName)
+				}
 			}
 		}
 	}
 	owner.report.OwnedEndpoints = len(owner.endpoints)
-	serverTls, clientTls, err := syntheticFastOwnedDohTls(certificateIps)
+	serverTls, clientTls, err := syntheticFastOwnedDohTls(certificateIps, certificateDnsNames)
 	if err != nil {
 		return nil, err
 	}
@@ -429,8 +434,8 @@ func (self *syntheticFastOwnedDoh) snapshot() syntheticFastOwnedDohReport {
 	return self.report
 }
 
-// The leaf proves every unchanged default IP SAN under one fixture-only CA.
-func syntheticFastOwnedDohTls(ips []net.IP) (*tls.Config, *tls.Config, error) {
+// The fixture-only CA proves the default endpoint addresses and their TLS names.
+func syntheticFastOwnedDohTls(ips []net.IP, dnsNames []string) (*tls.Config, *tls.Config, error) {
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
@@ -452,7 +457,7 @@ func syntheticFastOwnedDohTls(ips []net.IP) (*tls.Config, *tls.Config, error) {
 		return nil, nil, err
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "synthetic Fast owned DoH service"},
-		NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, IPAddresses: ips,
+		NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, IPAddresses: ips, DNSNames: dnsNames,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafBytes, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, caKey)
 	if err != nil {
