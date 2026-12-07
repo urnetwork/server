@@ -469,6 +469,28 @@ func TestWalletBalanceWithoutCircleUser(t *testing.T) {
 	})
 }
 
+// Only Circle's answer that it holds no such user reads as no user: any other
+// status or code, a body that does not read, and an error that is no status
+// stay the failures they were.
+func TestCircleUserNotFoundReadsOnlyCirclesAnswer(t *testing.T) {
+	statusErr := func(status int, body string) error {
+		return fmt.Errorf("[synthetic]%w", &server.HttpStatusError{StatusCode: status, Status: http.StatusText(status), ResponseBody: body})
+	}
+	connect.AssertEqual(t, circleUserNotFound(statusErr(http.StatusNotFound, `{"code":155102,"message":"Cannot find the userId in the system."}`)), true)
+	for _, err := range []error{
+		nil,
+		errors.New("synthetic send failure"),
+		statusErr(http.StatusInternalServerError, `{"code":155102}`),
+		statusErr(http.StatusNotFound, `{"code":155101,"message":"Existing user already created with the provided userId."}`),
+		statusErr(http.StatusNotFound, `{"message":"no code"}`),
+		statusErr(http.StatusNotFound, `not json`),
+	} {
+		if circleUserNotFound(err) {
+			t.Fatalf("%v read as Circle holding no such user", err)
+		}
+	}
+}
+
 // A session without a bound client uses Circle itself: the default transport,
 // the configured API token and blockchain. A bound client replaces them.
 func TestCircleUserClientDefaultsToCircle(t *testing.T) {
