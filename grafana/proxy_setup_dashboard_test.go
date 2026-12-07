@@ -44,6 +44,10 @@ const (
 	proxyLivenessRefreshPanel  = 221
 	proxyLivenessClientsPanel  = 222
 	proxyLivenessErrorsPanel   = 223
+
+	// dials refused at once for a window known to hold no exit
+	// (proxy/proxy_device_unroutable.go)
+	proxyUnroutableRefusalsPanel = 232
 )
 
 // Each panel and the metric it must read.
@@ -69,6 +73,8 @@ var proxySetupPanelMetrics = map[int][]string{
 	proxyLivenessRefreshPanel:  {"urnetwork_findproviders2_liveness_refreshes_total"},
 	proxyLivenessClientsPanel:  {"urnetwork_findproviders2_liveness_cache_clients"},
 	proxyLivenessErrorsPanel:   {"urnetwork_findproviders2_liveness_read_errors_total"},
+
+	proxyUnroutableRefusalsPanel: {"urnetwork_proxy_connect_unroutable_refusals_total"},
 }
 
 func TestProxyDashboardShowsSetupTimeAndHostSaturation(t *testing.T) {

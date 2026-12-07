@@ -208,6 +208,7 @@ func (self *proxyTrafficMetrics) Collect(metrics chan<- prometheus.Metric) {
 			{reason: "dial_refused_unknown_proxy", value: stats.DialRefusedUnknownProxy},
 			{reason: "dial_refused_reset", value: stats.DialRefusedReset},
 			{reason: "dial_refused_no_such_host", value: stats.DialRefusedNoSuchHost},
+			{reason: "dial_refused_unavailable", value: stats.DialRefusedUnavailable},
 		})
 		metrics <- prometheus.MustNewConstMetric(self.ingressActiveDesc, prometheus.GaugeValue, float64(httpSource.ActiveCount()), "http")
 	}

@@ -38,13 +38,13 @@ func TestProxyIngressCollectorExportsCompleteBoundedLibrarySnapshots(t *testing.
 			active: 2,
 		},
 		proxyMetricsHttpSource{
-			stats:  proxylib.HttpStatsSnapshot{ConnectClientsGone: 7, ResponsesAborted: 11, ConnectTimeouts: 13, DialRefusedReset: 17},
+			stats:  proxylib.HttpStatsSnapshot{ConnectClientsGone: 7, ResponsesAborted: 11, ConnectTimeouts: 13, DialRefusedReset: 17, DialRefusedUnavailable: 19},
 			active: 4,
 		},
 	)
 	families := gatherProxyMetricFamilies(t, registry)
-	if got := len(families["urnetwork_proxy_ingress_events_total"].Metric); got != 24 {
-		t.Fatalf("bounded ingress event series = %d, want 24", got)
+	if got := len(families["urnetwork_proxy_ingress_events_total"].Metric); got != 25 {
+		t.Fatalf("bounded ingress event series = %d, want 25", got)
 	}
 	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "socks", "reason": "connect_dial_error"}); got != 3 {
 		t.Fatalf("SOCKS connect dial errors = %v, want 3", got)
@@ -57,6 +57,9 @@ func TestProxyIngressCollectorExportsCompleteBoundedLibrarySnapshots(t *testing.
 	}
 	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "http", "reason": "dial_refused_reset"}); got != 17 {
 		t.Fatalf("HTTP reset refusals = %v, want 17", got)
+	}
+	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "http", "reason": "dial_refused_unavailable"}); got != 19 {
+		t.Fatalf("HTTP unavailable refusals = %v, want 19", got)
 	}
 	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_active", map[string]string{"protocol": "http"}); got != 4 {
 		t.Fatalf("HTTP active = %v, want 4", got)

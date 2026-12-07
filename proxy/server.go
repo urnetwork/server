@@ -274,6 +274,11 @@ func DefaultProxySettings() *ProxySettings {
 		// every two minutes and a silent one lets its keys expire at three
 		WgSessionWindow:        3 * time.Minute,
 		WgSessionSampleTimeout: 15 * time.Second,
+
+		// a window that lost its exits gets as long to refill as a new window
+		// gets to form (connect's 45 s outcome deadline and its 45 s rebuild),
+		// with margin, before its dials are refused at once
+		ProxyDeviceUnroutableHold: 2 * time.Minute,
 	}
 }
 
@@ -381,6 +386,15 @@ type ProxySettings struct {
 	// <= 0 on either disables the sampling.
 	WgSessionWindow        time.Duration
 	WgSessionSampleTimeout time.Duration
+
+	// How long a device's window may hold no exit, since it last held one or
+	// since the device opened, before the device's dials are refused at once
+	// (proxy_device_unroutable.go): an HTTP CONNECT is answered 503 and a SOCKS
+	// request network unreachable, where each used to wait its whole connect
+	// budget and fail. A window that latched failed is refused at once
+	// whatever its age. Nonpositive refuses no dial for its window: every dial
+	// waits for an exit within its budget.
+	ProxyDeviceUnroutableHold time.Duration
 }
 
 // Owns the supervisor and every listener it starts. Only the supervisor may
@@ -617,6 +631,14 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 			return nil, err
 		}
 
+		// a window known to hold no exit fails the dial at once: the wait
+		// below would hold it to the end of its budget
+		if reason := pd.unroutableReason(self.settings.ProxyDeviceUnroutableHold); reason != "" {
+			countProxyConnectUnroutable("socks", reason)
+			recordProxyAdmissionFailure("socks", false)
+			return nil, errProxyDeviceUnroutable
+		}
+
 		// As for a CONNECT: a window still forming, or refilling after it lost
 		// every provider, drops the dial's SYNs and its DoH queries, and the
 		// dial would wait out the stack's backoff, missing a provider that
@@ -828,6 +850,14 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 				return nil, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, err)
 			}
 			return nil, err
+		}
+
+		// a window known to hold no exit is refused at once: the wait below
+		// would hold the CONNECT to its budget's 504
+		if reason := pd.unroutableReason(self.settings.ProxyDeviceUnroutableHold); reason != "" {
+			countProxyConnectUnroutable("http", reason)
+			recordProxyAdmissionFailure("http", false)
+			return nil, proxy.NewConnectRefusal(proxy.ConnectRefusalUnavailable, errProxyDeviceUnroutable)
 		}
 
 		// A window still forming has no provider to carry the dial. Wait for its
