@@ -128,9 +128,9 @@ func dnsCanaryTestAnchor(t testing.TB) string {
 		Hdr:       dns.RR_Header{Name: dnsCanaryTestRoot, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 3600},
 		Flags:     dns.ZONE | dns.SEP,
 		Protocol:  3,
-		Algorithm: dns.ECDSAP256SHA256,
+		Algorithm: dns.ECDSAP384SHA384,
 	}
-	if _, err := record.Generate(256); err != nil {
+	if _, err := record.Generate(384); err != nil {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(strings.TrimPrefix(record.String(), record.Header().String()))
@@ -390,8 +390,8 @@ func TestDnsCanaryReadsUnboundHost(t *testing.T) {
 			t.Errorf("config lacks %q:\n%s", want, config)
 		}
 	}
-	anchors := dnsCanaryUnboundAnchors(dnsCanaryTestRoot, []string{"257 3 13 abc="})
-	if anchors != "zone.example. 3600 IN DNSKEY 257 3 13 abc=\n" {
+	anchors := dnsCanaryUnboundAnchors(dnsCanaryTestRoot, []string{"257 3 14 abc="})
+	if anchors != "zone.example. 3600 IN DNSKEY 257 3 14 abc=\n" {
 		t.Errorf("anchors %q", anchors)
 	}
 	var ran []string
@@ -399,7 +399,7 @@ func TestDnsCanaryReadsUnboundHost(t *testing.T) {
 		ran = append([]string{path}, args...)
 		return "canary.zone.example has TXT record \"1 site\" (secure)\n", nil
 	}}
-	validation, err := unbound.validate(t.Context(), dnsCanaryTestRoot, []netip.AddrPort{dnsCanaryTestNs1}, []string{"257 3 13 abc="})
+	validation, err := unbound.validate(t.Context(), dnsCanaryTestRoot, []netip.AddrPort{dnsCanaryTestNs1}, []string{"257 3 14 abc="})
 	if err != nil || !validation.secure || len(ran) == 0 || ran[0] != "/unbound-host" || ran[len(ran)-1] != "canary.zone.example." {
 		t.Errorf("validate %+v %v ran %v", validation, err, ran)
 	}

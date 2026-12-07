@@ -5,9 +5,6 @@ package oauth
 // the local vault's.
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -22,18 +19,14 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A new signer key of the set.
+// A new signer key of the set, in the set's token alg: a pair, or the chg- set's
+// ES256 key.
 func newTestSignerKey(t testing.TB, set SignerKeySet) *SignerKey {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	if set.TokenAlg() == signerAlgEs256 {
+		return Testing_NewSignerKeyEs256(set)
 	}
-	thumbprint, err := SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &SignerKey{Kid: set.KidPrefix() + thumbprint, Alg: signerAlgEs256, Set: set, PrivateKey: privateKey}
+	return Testing_NewSignerKeyPair(set)
 }
 
 // The test's issuer, in place of auth.yml's.
@@ -51,6 +44,8 @@ type testSignerKeys struct {
 	service *SignerKey
 	id      *SignerKey
 	charge  *SignerKey
+	// the svc- set's ES256 key, which signs rev/ objects until sig-token-verify
+	revocation *SignerKey
 }
 
 func installTestSignerKeys(t testing.TB) *testSignerKeys {
@@ -62,8 +57,10 @@ func installTestSignerKeys(t testing.TB) *testSignerKeys {
 		service: newTestSignerKey(t, SignerKeySetService),
 		id:      newTestSignerKey(t, SignerKeySetId),
 		charge:  newTestSignerKey(t, SignerKeySetCharge),
+
+		revocation: Testing_NewSignerKeyEs256(SignerKeySetService),
 	}
-	t.Cleanup(Testing_SetSignerKeys(keys.service, keys.mcp, keys.admin, keys.id, keys.charge))
+	t.Cleanup(Testing_SetSignerKeys(keys.service, keys.mcp, keys.admin, keys.id, keys.charge, keys.revocation))
 	return keys
 }
 
@@ -195,16 +192,16 @@ func TestSignerKeySetsAreDisjoint(t *testing.T) {
 				ExpiresAt: gojwt.NewNumericDate(server.NowUtc().Add(time.Minute)),
 			},
 		}
-		token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+		token := gojwt.NewWithClaims(SigningMethodPair, claims)
 		token.Header["kid"] = key.Kid
-		signed, err := token.SignedString(key.PrivateKey)
+		signed, err := token.SignedString(key)
 		connect.AssertEqual(t, err, nil)
 		if _, err := verifier.Verify(signed, "evs"); err == nil {
 			t.Fatalf("a %q key's token verified as a service token", key.Set)
 		}
 		// and a service key's kid under another key's signature
 		token.Header["kid"] = keys.service.Kid
-		signed, err = token.SignedString(key.PrivateKey)
+		signed, err = token.SignedString(key)
 		connect.AssertEqual(t, err, nil)
 		if _, err := verifier.Verify(signed, "evs"); err == nil {
 			t.Fatalf("a %q key's signature verified under an svc- kid", key.Set)
@@ -239,7 +236,7 @@ func TestServiceTokenVerifierTakesOnlyServiceKeys(t *testing.T) {
 	service := newTestSignerKey(t, SignerKeySetService)
 	admin := newTestSignerKey(t, SignerKeySetAdmin)
 	mcp := newTestSignerKey(t, SignerKeySetMcp)
-	jwk := func(key *SignerKey) *Jwk { return NewSignerJwk(key.Kid, key.Alg, &key.PrivateKey.PublicKey) }
+	jwk := func(key *SignerKey) *Jwk { return NewSignerPairJwk(key.PairPublicKey()) }
 
 	_, err := NewServiceTokenVerifier(&PublicJwksDocument{Issuer: "https://auth.example", Keys: []*Jwk{jwk(service)}})
 	connect.AssertEqual(t, err, nil)
@@ -322,9 +319,9 @@ func TestServiceTokenVerifierChecksEveryClaim(t *testing.T) {
 	connect.AssertEqual(t, err != nil, true)
 
 	sign := func(claims *ServiceTokenClaims) string {
-		token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+		token := gojwt.NewWithClaims(SigningMethodPair, claims)
 		token.Header["kid"] = keys.service.Kid
-		signed, err := token.SignedString(keys.service.PrivateKey)
+		signed, err := token.SignedString(keys.service)
 		connect.AssertEqual(t, err, nil)
 		return signed
 	}
