@@ -53,6 +53,8 @@ func TestClientScoreSupplyPublishesThePool(t *testing.T) {
 // The export counts its pool: the providers it put online, and those it left
 // out for a reliability floor.
 func TestUpdateClientScoresCountsItsPool(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Pool City", "Pool Region", "Pool Country", "zz")

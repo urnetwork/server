@@ -89,6 +89,8 @@ func onlineTestMetric(t testing.TB, name string, labels map[string]string) float
 // filter removes. Forced or not, under either reader, it reads no subscriber
 // fact, while Quality on the same fixture stays strict.
 func TestFindProviders2OnlineAnswersEveryOnlineProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)

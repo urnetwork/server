@@ -66,6 +66,8 @@ func modernTestAnswered(providers []*FindProvidersProvider, clientId server.Id) 
 // 2026-11-13, where the named read took a network-only provider's claim for
 // evidence. One measured modern is both, whether it declares or not.
 func TestRequireModernProviderClassifiesNamedProvidersByTheirEvidence(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Named Modern City", "Named Modern Region", "United States", "us")
@@ -191,6 +193,8 @@ func TestRequireModernProviderClassifiesNamedProvidersByTheirEvidence(t *testing
 // only when measured modern, never by its declaration. It marks the index
 // modern-ready once the export completes.
 func TestUpdateClientScoresPublishesTheModernFlag(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Modern Export City", "Modern Export Region", "United States", "us")

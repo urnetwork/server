@@ -79,6 +79,8 @@ func newProviderStatusTestFleet(ctx context.Context, t testing.TB) *providerStat
 // The per-client status gives the decision the bulk filter gives, and ranks
 // each provider exactly as the published export FindProviders2 reads.
 func TestProviderStatusMatchesBulkDecision(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		fleet := newProviderStatusTestFleet(ctx, t)
@@ -160,6 +162,8 @@ func TestProviderStatusMatchesBulkDecision(t *testing.T) {
 // The scoped filter holds exactly the fleet filter's entries for the
 // providers it was asked about, and nothing for any other.
 func TestProviderStatusScopedFilterParity(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		fleet := newProviderStatusTestFleet(ctx, t)
@@ -270,6 +274,8 @@ func TestProviderCountFilterClientSqlParity(t *testing.T) {
 // network's provider is left out, a client without a provide key is not
 // listed, and a network past the cap is truncated in client id order.
 func TestProviderStatusScopedToNetwork(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
@@ -314,6 +320,8 @@ func TestProviderStatusScopedToNetwork(t *testing.T) {
 // A FindProviders2 answer counts one appearance for each provider it
 // returned and none for the rest; an answer without an owner counts nothing.
 func TestFindProviders2CountsReturnedProviderAppearances(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")

@@ -127,6 +127,8 @@ func assertPostQuantumTestAnswer(t testing.TB, label string, providers []*FindPr
 // post-quantum encryption then dialed and failed through each one that
 // cannot seal its session. The capability-blind request still gets them all.
 func TestFindProviders2PostQuantumRequestLeavesOutProvidersWithoutEvidence(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)

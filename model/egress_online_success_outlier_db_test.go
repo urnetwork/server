@@ -65,6 +65,8 @@ func onlineOutlierTestReliable(ctx context.Context, providers ...*egressTestProv
 // providers had a success, under the floor of 0.36, and the exemption kept all
 // 13 that carry nothing in Online.
 func TestOnlineUrlSuccessCountryGuardIgnoresOneFailingFleet(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		egressTestCountryFloorOff(t)
@@ -97,6 +99,8 @@ func TestOnlineUrlSuccessCountryGuardIgnoresOneFailingFleet(t *testing.T) {
 // own. Every provider of both countries stays in Online, the counts and the
 // answers, as before the guard read networks.
 func TestOnlineUrlSuccessCountryGuardKeepsACountryWhereEveryNetworkFails(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		egressTestCountryFloorOff(t)
@@ -142,6 +146,8 @@ func TestOnlineUrlSuccessCountryGuardKeepsACountryWhereEveryNetworkFails(t *test
 // provider stays, and provider status says why. Before the guard read
 // networks, 9 of 47 kept the country exempt.
 func TestOnlineUrlSuccessCountryGuardLeavesOutFailingFleetsTogether(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		egressTestCountryFloorOff(t)

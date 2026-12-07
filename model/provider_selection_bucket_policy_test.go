@@ -16,6 +16,8 @@ import (
 // Real connection facts, measured history, publication, picker reads and FP2
 // must agree that an empty native Quality bucket still has lower-tier supply.
 func TestFindProviders2FallbackUsesSelectedBucketPolicy(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()

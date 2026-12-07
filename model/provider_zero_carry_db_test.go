@@ -301,6 +301,8 @@ func assertZeroCarryTestAnswer(t testing.TB, where string, providers []*FindProv
 // new one, an honest one with little traffic, one with a URL success, one
 // whose empty contracts came from the prober or its own network: all stay.
 func TestZeroCarryJudgeExcludesTheZombieAndKeepsTheRest(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Almaty", "Almaty", "Kazakhstan", "kz")
@@ -393,6 +395,8 @@ func TestZeroCarryJudgeExcludesTheZombieAndKeepsTheRest(t *testing.T) {
 // An operator who updates the app gets the provider back on the judge's next
 // run, and the old build's empty contracts never count against the new one.
 func TestZeroCarryUpgradeReadmitsTheProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Kathmandu", "Bagmati", "Nepal", "np")
@@ -434,6 +438,8 @@ func TestZeroCarryUpgradeReadmitsTheProvider(t *testing.T) {
 // clears the verdict on the judge's next run. A verdict also lapses at its
 // expiry, after which only fresh contracts can make a new one.
 func TestZeroCarryUrlSuccessAndExpiryReadmitTheProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Gaborone", "South-East", "Botswana", "bw")
@@ -523,6 +529,8 @@ func zeroCarryTestHeld(ctx context.Context, provider *egressTestProvider) bool {
 // a legacy, unidentified report, which leaves no evidence either way. An idle
 // checkpoint says nothing of the session's end.
 func TestZeroCarryIdleSessionsDoNotCount(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Tbilisi", "Tbilisi", "Georgia", "ge")
@@ -571,6 +579,8 @@ func TestZeroCarryIdleSessionsDoNotCount(t *testing.T) {
 // nothing: a busy provider whose newest contracts are empty, but which
 // carried earlier that day, is kept. One that carried nothing all day is not.
 func TestZeroCarryTruncatedReadChecksTheRestOfTheDay(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Astana", "Astana", "Kazakhstan", "kz")
@@ -608,6 +618,8 @@ func TestZeroCarryTruncatedReadChecksTheRestOfTheDay(t *testing.T) {
 // nothing is left out as idle, so leaving idle sessions out never removes a
 // byte from what a provider carried.
 func TestZeroCarryCarryingContractsAreNeverIdle(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Shymkent", "Shymkent", "Kazakhstan", "kz")
@@ -662,6 +674,8 @@ func TestZeroCarryCarryingContractsAreNeverIdle(t *testing.T) {
 // bound is still found. The bound is counted as the reason only when the
 // counted contracts alone would have made a verdict.
 func TestZeroCarryCappedOlderSearchMakesNoVerdict(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Karaganda", "Karaganda", "Kazakhstan", "kz")
@@ -729,6 +743,8 @@ func TestZeroCarryCappedOlderSearchMakesNoVerdict(t *testing.T) {
 // fewer than the evidence read's batch: every candidate is confirmed, in
 // whichever batch it falls.
 func TestZeroCarryConfirmsInSmallBatches(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Pavlodar", "Pavlodar", "Kazakhstan", "kz")
@@ -762,6 +778,8 @@ func TestZeroCarryConfirmsInSmallBatches(t *testing.T) {
 // not keep the provider in Online; an outcome on probation counts for
 // nothing; and a provider measured only on its country list is no candidate.
 func TestZeroCarryJudgesByTheGeneralCatalog(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Taraz", "Jambyl", "Kazakhstan", "kz")
@@ -827,6 +845,8 @@ func TestZeroCarryJudgesByTheGeneralCatalog(t *testing.T) {
 // many there are. A contract that carried bytes clears a provider from a
 // network of any age.
 func TestZeroCarryCountsOnlyNetworksTwoWeeksOld(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Aktobe", "Aktobe", "Kazakhstan", "kz")
@@ -888,6 +908,8 @@ func TestZeroCarryCountsOnlyNetworksTwoWeeksOld(t *testing.T) {
 // device reports a new version, even when its client's final lands after the
 // upgrade.
 func TestZeroCarryCountsOnlyContractsOfTheCurrentBuild(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Pokhara", "Gandaki", "Nepal", "np")
@@ -915,6 +937,8 @@ func TestZeroCarryCountsOnlyContractsOfTheCurrentBuild(t *testing.T) {
 // A URL success measured within the eight hours before a verdict but
 // submitted after its page was read is new evidence, and clears it.
 func TestZeroCarryLateUrlSuccessClears(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Francistown", "North-East", "Botswana", "bw")
@@ -939,6 +963,8 @@ func TestZeroCarryLateUrlSuccessClears(t *testing.T) {
 // expiry's unconfirmed snapshot, a deadline close's unverified usage with no
 // excluded reason, and a retained legacy exclusion.
 func TestZeroCarryExcludedContractsDoNotCount(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Kokshetau", "Akmola", "Kazakhstan", "kz")

@@ -22,6 +22,8 @@ import (
 // marker. A request that does not require modern providers answers both, and
 // a caller without a jwt has no own network.
 func TestRequireModernProviderAnswersTheCallersOwnDevices(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		t.Cleanup(clientScorePostQuantumReadyState.reset)
 		ctx := t.Context()

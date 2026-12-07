@@ -11,6 +11,8 @@ import (
 // preserving classification. It must not become a new URL measurement policy
 // or discard the provider's accepted receipts and scheduling progress.
 func TestUrlProbeArinEpochTransitionPreservesProgress(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		const oldEpoch int64 = 1791109251

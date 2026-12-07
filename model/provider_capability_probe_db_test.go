@@ -187,6 +187,8 @@ func (self *capabilityProbeOnlineTestProviders) clientIds() []server.Id {
 // the provider without a success in exempt vn. The provider without a
 // success in us and the one in vn differ only in their published country.
 func TestCapabilityProbeEligibilityIsTheExportsOnlineMembership(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		providers := newCapabilityProbeOnlineTestProviders(ctx, t)
@@ -235,6 +237,8 @@ func TestCapabilityProbeEligibilityIsTheExportsOnlineMembership(t *testing.T) {
 // The hard exclusions stay out whatever the guard, and an empty cohort is
 // judged unguarded by nothing.
 func TestCapabilityProbeEligibilityWithoutAPublishedGuard(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		providers := newCapabilityProbeOnlineTestProviders(ctx, t)

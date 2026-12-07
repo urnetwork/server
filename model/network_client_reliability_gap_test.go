@@ -375,6 +375,8 @@ func TestClientReliabilityGapReplayKeepsThePool(t *testing.T) {
 // providers that were searchable before the gap still are after it, by the
 // stages the taskworker runs.
 func TestFindProvidersKeepsItsPoolAfterReliabilityGap(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Gap City", "Gap Region", "Gap Country", "zz")

@@ -59,6 +59,8 @@ func countryFloorTestFind(ctx context.Context, t testing.TB, location *Location,
 // in the Online fallback's band, where every native and borrowed native would
 // come first. The two below them stay out.
 func TestCountryFloorKeepsACountryBelowTheBarServed(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(countryFloorTestProviderConfig))
@@ -97,6 +99,8 @@ func TestCountryFloorKeepsACountryBelowTheBarServed(t *testing.T) {
 // answered and listed exactly as before the floor: the two below the bar stay
 // out, and the natives keep their tiers.
 func TestCountryFloorLeavesACountryAboveItUnchanged(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(countryFloorTestProviderConfig))
@@ -125,6 +129,8 @@ func TestCountryFloorLeavesACountryAboveItUnchanged(t *testing.T) {
 // the third, answered behind the two in every native mode: the floor fills,
 // it never displaces.
 func TestCountryFloorTopsUpBehindTheProvidersAboveTheBar(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(countryFloorTestProviderConfig))
@@ -160,6 +166,8 @@ func TestCountryFloorTopsUpBehindTheProvidersAboveTheBar(t *testing.T) {
 // a reliability failure, so only the two worse ones are served, and the
 // country stays below the floor rather than take them.
 func TestCountryFloorNeverAdmitsAnExcludedProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(countryFloorTestProviderConfig))
@@ -210,6 +218,8 @@ func TestCountryFloorNeverAdmitsAnExcludedProvider(t *testing.T) {
 // one that can. Selector mode's limited window, which takes tcp exits for
 // tcp flows alone, gets the best two of them from their classified copies.
 func TestCountryFloorKeepsTheUdpGate(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		pop := server.Config.PushSimpleResource(providerConfigResourceName, []byte(countryFloorTestProviderConfig))

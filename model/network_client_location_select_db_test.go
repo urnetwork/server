@@ -167,6 +167,8 @@ func capabilityTestSelect(ip string, protocol string, targetCount int, heldCount
 // downgraded ones to their capability facets, union and native, keeps
 // today's facets strict, and publishes the named-provider sets (§3, §4).
 func TestUpdateClientScoresClassifiesIntoCapabilityFacets(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		fixture := newCapabilityTestFixture(ctx, t, "Classified")
@@ -246,6 +248,8 @@ func TestUpdateClientScoresClassifiesIntoCapabilityFacets(t *testing.T) {
 // every provider carries its labels; a legacy request is answered by the
 // hard gate with none of the new fields (§6, §9).
 func TestFindProviders2SelectModeAnswersByClass(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)
@@ -389,6 +393,8 @@ func TestFindProviders2SelectModeAnswersByClass(t *testing.T) {
 // legacy and selector mode alike, named providers included, and overflow
 // never relaxes it.
 func TestFindProviders2StrictPostQuantumOnAPositiveSignal(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)

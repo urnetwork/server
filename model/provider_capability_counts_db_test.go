@@ -15,6 +15,8 @@ import (
 // decision. Needs the failed_later_legs and pq_outcome columns of the
 // evidence migration.
 func TestCountProviderEgressCountsTheClassifiedCapabilityAndPostQuantumSignal(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Capability Count City", "Capability Count Region", "United States", "us")

@@ -37,6 +37,8 @@ func testingGetUrlProbeFleet(t testing.TB, ctx context.Context, now time.Time) P
 // Ten accepted measured runs finish inside four hours, counting successes and errors.
 // Every call models a fresh worker, so no process-local quota can satisfy it.
 func TestUrlProbeDurablePacingAndQuota(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -118,6 +120,8 @@ func TestUrlProbeDurablePacingAndQuota(t *testing.T) {
 // ARIN non-quality, TLS quarantine and ordinary failures still need URL
 // measurements. Only reliability or ARIN risk exclude this revalidation queue.
 func TestUrlProbeDueUsesReliabilityAndArinRisk(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -156,6 +160,8 @@ func TestUrlProbeDueUsesReliabilityAndArinRisk(t *testing.T) {
 // guard, which counts one turn per network: two providers of one network
 // carry the same network, and a provider of another network its own.
 func TestUrlProbeDueCarriesEachProvidersNetwork(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -191,6 +197,8 @@ func TestUrlProbeDueCarriesEachProvidersNetwork(t *testing.T) {
 // Local infrastructure failures retry promptly but neither advance the success
 // target nor enter the measured URL ratio. A crash still uses the claim lease.
 func TestUrlProbeLocalFailurePreservesQuotaAndEvidence(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -230,6 +238,8 @@ func TestUrlProbeLocalFailurePreservesQuotaAndEvidence(t *testing.T) {
 // The index hint may move a provider into or out of the queue, but cannot
 // manufacture a new cooldown, erase progress, or override authoritative gates.
 func TestUrlProbeEligibilityHintPreservesPacing(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -272,6 +282,8 @@ func TestUrlProbeEligibilityHintPreservesPacing(t *testing.T) {
 // Nine old successes cannot combine with a new one to satisfy a trailing
 // four-hour target. The admission token and source ordinal still survive.
 func TestUrlProbeRollingWindowExpiresOldSuccesses(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -305,6 +317,8 @@ func TestUrlProbeRollingWindowExpiresOldSuccesses(t *testing.T) {
 // Legacy one-URL status reports retain their audit receipt but cannot acquire
 // the newer real-content/timing contract merely by carrying an admission token.
 func TestUrlProbeUnversionedOutcomesNeverFillQuota(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -396,6 +410,8 @@ func TestUrlProbeConcurrentReceiptsKeepRollingProgress(t *testing.T) {
 // ten catalog sites clear it; it never gains a target the aggregate did not
 // name. Local failure still uses the short pace.
 func TestUrlProbeSecurityRechecksContinueAfterRollingQuota(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -479,6 +495,8 @@ func TestUrlProbeSecurityRechecksContinueAfterRollingQuota(t *testing.T) {
 // Warm-up is tied to durable first eligibility, never process startup. Missing
 // admission rows remain explicit deficits, and re-eligibility cannot reset age.
 func TestUrlProbeFleetTracksMissingWarmupAndRollingExpiry(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")

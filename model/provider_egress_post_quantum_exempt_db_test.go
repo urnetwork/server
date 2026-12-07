@@ -35,6 +35,8 @@ func sealedTurnTestOutcome(clientId server.Id, at time.Time, e2e *egresshealth.U
 // pq_outcome 0, so strict selection's eight-hour window is unchanged (owner,
 // 2026-11-24).
 func TestProviderEgressSealedTurnRecordsPostQuantumOnlyInAnExemptCountry(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		exemptCity := egressTestCity(ctx, "Novosibirsk", "Novosibirsk Oblast", "Russia", "ru")

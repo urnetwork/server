@@ -28,6 +28,8 @@ const subscriberLegacyLocationUpsertSql = `
 // Force new -> old -> new transitions against the real writer, live-connection
 // guard, warm cache, and rollup. Identical legacy values still revoke evidence.
 func TestSubscriberQualityMixedWritersInvalidateWarmRequestAndRollup(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		cacheClock, cacheNow := subscriberCacheTestClock()
@@ -112,6 +114,8 @@ func TestSubscriberQualityMixedWritersInvalidateWarmRequestAndRollup(t *testing.
 // An old transaction may begin before a newer classification commits. Its
 // later conflict update must invalidate the committed row, not its earlier view.
 func TestSubscriberQualityOldTransactionAfterNewAttestation(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		cacheClock, cacheNow := subscriberCacheTestClock()

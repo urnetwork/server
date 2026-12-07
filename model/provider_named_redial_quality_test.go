@@ -102,6 +102,8 @@ func namedRedialTestNonQuality() *ConnectionLocationScores {
 // unverified, with an explicit or an empty rank mode; a verified provider is
 // answered as before.
 func TestFindProviders2NamedQualityAnswersLiveNonQualityProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()
@@ -138,6 +140,8 @@ func TestFindProviders2NamedQualityAnswersLiveNonQualityProvider(t *testing.T) {
 // classification finds ARIN risk. With subscriber policy two off, a named
 // request has no live requirement, as before.
 func TestFindProviders2NamedQualityStillNeedsLiveConnection(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()
@@ -195,6 +199,8 @@ func TestFindProviders2NamedQualityStillNeedsLiveConnection(t *testing.T) {
 // lookback's floor, ARIN risk in the published rollup, ARIN risk found on the
 // live connection after that publication, and a TLS finding.
 func TestFindProviders2NamedQualityKeepsCommonExclusions(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()
@@ -249,6 +255,8 @@ func TestFindProviders2NamedQualityKeepsCommonExclusions(t *testing.T) {
 // The request's own exclusions hold: its excluded client ids, and its excluded
 // destinations ending at the provider, whatever hops precede it.
 func TestFindProviders2NamedQualityKeepsRequestExclusions(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()
@@ -271,6 +279,8 @@ func TestFindProviders2NamedQualityKeepsRequestExclusions(t *testing.T) {
 // lower Speed tier, force_minimum Quality leaves them out, and a named spec
 // inside a discovery request keeps the native Quality policy.
 func TestFindProviders2NamedQualityLeavesDiscoveryUnchanged(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()

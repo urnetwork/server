@@ -16,6 +16,8 @@ import (
 // verdict the export decided without them; the gauge lists no exempt
 // country.
 func TestProviderInspectionNamesTheGuardsOutlierNetworks(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		egressTestCountryFloorOff(t)

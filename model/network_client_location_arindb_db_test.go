@@ -31,6 +31,8 @@ func readConnectionArinSlotsForTest(t testing.TB, connectionId server.Id) (slots
 // Each write stores both slots as given, and a later write without old facts,
 // or one by a writer that predates the old slot, leaves no earlier old fact.
 func TestSetConnectionLocationWritesBothArinSlots(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		lookup := server.NowUtc().Truncate(time.Microsecond)

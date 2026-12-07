@@ -843,6 +843,8 @@ func testingProviderIntentProbePriority(ctx context.Context, clientId server.Id)
 // makes its probe cycle due from the start of its attempt. Serving eligibility
 // is not changed.
 func TestProviderIntentProbePriorityAdmitsNewProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -923,6 +925,8 @@ func TestProviderIntentProbePriorityAdmitsNewProvider(t *testing.T) {
 // A new intent provider seeded by the periodic eligibility pass is due from the
 // start of its attempt.
 func TestProviderIntentProbePrioritySeedsBackdatedCycle(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")

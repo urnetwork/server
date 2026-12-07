@@ -82,6 +82,8 @@ func liveStaleTestLocationConnected(ctx context.Context, t testing.TB, clientId 
 // Before, the location update published the location disconnected, which an
 // outage did to every provider at once.
 func TestLocationReliabilityKeepsAStampedStaleHandlerConnected(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		provider := liveStaleTestPublishedProvider(ctx, t)
@@ -100,6 +102,8 @@ func TestLocationReliabilityKeepsAStampedStaleHandlerConnected(t *testing.T) {
 // and the fleet decides: fewer handlers heartbeat than went stale, so the
 // stale handler is judged live and its location stays connected.
 func TestLocationReliabilityKeepsStaleHandlersWhenNoHandlerHeartbeats(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		provider := liveStaleTestPublishedProvider(ctx, t)
@@ -117,6 +121,8 @@ func TestLocationReliabilityKeepsStaleHandlersWhenNoHandlerHeartbeats(t *testing
 // The control: the writer set vouches and the provider's process does not
 // stamp, so the process ended and its location reads disconnected.
 func TestLocationReliabilityDisconnectsAnEndedHandler(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		provider := liveStaleTestPublishedProvider(ctx, t)
@@ -182,6 +188,8 @@ func liveStaleTestQualityProvider(ctx context.Context, t testing.TB) *egressTest
 // Before, native Quality refused it as offline, as it did every candidate in
 // an outage.
 func TestQualitySubscriberReadKeepsAStampedStaleHandlerLive(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		provider := liveStaleTestQualityProvider(ctx, t)
@@ -200,6 +208,8 @@ func TestQualitySubscriberReadKeepsAStampedStaleHandlerLive(t *testing.T) {
 
 // The control for native Quality: an ended process's provider is offline.
 func TestQualitySubscriberReadRefusesAnEndedHandler(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		provider := liveStaleTestQualityProvider(ctx, t)
@@ -221,6 +231,8 @@ func TestQualitySubscriberReadRefusesAnEndedHandler(t *testing.T) {
 // Before, a named Quality request refused it as offline, so a redial that
 // named its exit changed the user's IP.
 func TestNamedQualityReadKeepsAStampedStaleHandlerLive(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		provider := liveStaleTestQualityProvider(ctx, t)
@@ -239,6 +251,8 @@ func TestNamedQualityReadKeepsAStampedStaleHandlerLive(t *testing.T) {
 
 // The control for named Quality: an ended process's provider is offline.
 func TestNamedQualityReadRefusesAnEndedHandler(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		provider := liveStaleTestQualityProvider(ctx, t)
@@ -260,6 +274,8 @@ func TestNamedQualityReadRefusesAnEndedHandler(t *testing.T) {
 // Before, the ARIN coverage readout dropped its connection, and in an outage
 // read an empty fleet.
 func TestArinCoverageCountsAStampedStaleHandler(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Example City", "Example Region", "United States", "us")

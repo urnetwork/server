@@ -20,6 +20,8 @@ import (
 // today, so a network-only provider measured modern adds nothing; and it
 // marks every filter counted, the modern-free country's too.
 func TestUpdateClientScoresCountsModernSupplyForTheLocationList(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		modernCity := egressTestCity(ctx, "Modern List City", "Modern List Region", "United States", "us")

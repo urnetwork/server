@@ -33,6 +33,8 @@ func onlineUrlRatioTestOnlineCount(ctx context.Context) int64 {
 // in Speed and Quality too. The country floor is off: two natives are too
 // few to keep it from admitting the provider this test holds below the bar.
 func TestOnlineUrlRatioLeavesEveryBucketAndCountAndReturns(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		egressTestCountryFloorOff(t)
@@ -133,6 +135,8 @@ func TestOnlineUrlRatioLeavesEveryBucketAndCountAndReturns(t *testing.T) {
 // are no_success. The country floor is off, as vn's providers are too few to
 // keep it from admitting the ones this test holds below the bar.
 func TestOnlineUrlRatioCountryExemptionInThePasses(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Hanoi", "Hanoi", "Vietnam", "vn")
@@ -189,6 +193,8 @@ func TestOnlineUrlRatioCountryExemptionInThePasses(t *testing.T) {
 // the ratio, and an export with the ratio off publishes version 2, which
 // holds it nowhere for a reader at 0.8.
 func TestProviderStatusFollowsTheExportsOnlineUrlRatio(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
