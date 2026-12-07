@@ -164,7 +164,10 @@ type Front struct {
 	// the series of the requests over TLS, by service, counted path and
 	// version (observe)
 	tlsRequestMetrics *frontTlsRequestMetricsTable
-	limits            *frontLimits
+	// the paths a request over a connection older than the oldest version
+	// may ask for (TlsSettings.Tls12Paths)
+	tls12Paths map[string]bool
+	limits     *frontLimits
 	// the connect connections by source address (LBALTOPT2 R16)
 	concentration *frontConcentration
 	interfaces    map[string]*frontInterface
@@ -210,10 +213,8 @@ func NewFront(ctx context.Context, routeTable *RouteTable, revision string, cert
 	}
 
 	matcher := newNameMatcher(routeTable)
-	if err := checkTls12Names(settings.Tls.Tls12Names, matcher); err != nil {
-		return nil, err
-	}
-	tlsConfig, quicTlsConfig := newTlsConfigs(certificateStore, matcher, routeTable.Lb.Names[0], routeTable.Listen, routeTable.Interfaces, settings.Tls, defaultFrontMetrics, time.Now)
+	tls12Names := tls12NamesOf(routeTable, matcher, settings.Tls)
+	tlsConfig, quicTlsConfig := newTlsConfigs(certificateStore, matcher, routeTable.Lb.Names[0], routeTable.Listen, routeTable.Interfaces, settings.Tls, tls12Names, defaultFrontMetrics, time.Now)
 	bodyStore := newBodyStore(settings.Body)
 	serviceForwarders := map[string]serviceForwarder{}
 	for _, service := range routeTable.Services {
@@ -261,6 +262,13 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 	if err := checkTlsVersionCountPaths(settings.Tls.VersionCountPaths, routeTable); err != nil {
 		return nil, err
 	}
+	if err := checkTls12Paths(settings.Tls.Tls12Paths); err != nil {
+		return nil, err
+	}
+	tls12Paths := map[string]bool{}
+	for _, tls12Path := range settings.Tls.Tls12Paths {
+		tls12Paths[tls12Path] = true
+	}
 	routes, err := newRouteHttpTable(routeTable, dependencies.serviceForwarders)
 	if err != nil {
 		return nil, err
@@ -292,6 +300,7 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 		routes:            routes,
 		requestMetrics:    newFrontRequestMetricsTable(dependencies.metrics, routes),
 		tlsRequestMetrics: newFrontTlsRequestMetricsTable(dependencies.metrics, routes, settings.Tls.VersionCountPaths),
+		tls12Paths:        tls12Paths,
 		limits:            newFrontLimits(frontCtx, settings.Limit, dependencies.now),
 		concentration:     newFrontConcentration(dependencies.metrics),
 		interfaces:        map[string]*frontInterface{},

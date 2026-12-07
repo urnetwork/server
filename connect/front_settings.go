@@ -171,8 +171,9 @@ type FrontServerSettings struct {
 // requests identified for the identity limit by their bearer tokens
 // (frontRequestIdentifier), which only an interface whose rate_limit turns
 // the identity limit on asks for, its api connections counted by key
-// exchange, and the api's partner notification and sign-in callback paths
-// counted on their own by TLS version.
+// exchange, the api's partner notification and sign-in callback paths
+// counted on their own by TLS version, and TLS 1.2 kept for the partner
+// notifications alone, on the api's env name.
 func DefaultFrontServerSettings() *FrontServerSettings {
 	frontSettings := nginx.DefaultFrontSettings()
 	frontSettings.Limit.IdentifyRequest = newFrontRequestIdentifier().identify
@@ -197,6 +198,25 @@ func DefaultFrontServerSettings() *FrontServerSettings {
 		"/auth/apple/callback",
 		"/auth/google/callback",
 		"/auth/microsoft/callback",
+	}
+	// the partner notification paths, the only requests a connection of TLS
+	// 1.2 is answered for: the front is TLS 1.3 only but for the api's env
+	// name, <env>-api.<domain> (main-api.bringyour.com on main), which a
+	// sender without TLS 1.3 is given. The App Store's notifications are
+	// sent there, since Apple states only TLS 1.2 or later (owner,
+	// 2026-12-07); the others may be moved there by their consoles alone.
+	// Every one is a counted path, so its sender's version shows
+	// (TestFrontTls12PathsAreCountedApiRoutes)
+	frontSettings.Tls.Tls12Paths = []string{
+		"/pay/stripe",
+		"/pay/coinbase",
+		"/pay/circle",
+		"/account/circle-wallet",
+		"/pay/play",
+		"/pay/solana",
+		"/pay/alchemy",
+		"/apple/notification",
+		"/updates/brevo",
 	}
 	return &FrontServerSettings{
 		Front:                     frontSettings,

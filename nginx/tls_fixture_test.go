@@ -231,8 +231,8 @@ func (self *testTlsVault) newTlsConfigs(t *testing.T, settings *TlsSettings) (tl
 }
 
 // The front's TLS settings with TLS 1.2 allowed on every name, as every name
-// had it before TLS 1.3 only and as a Tls12Names name still has it, for the
-// tests of what a TLS 1.2 handshake gets.
+// had it before TLS 1.3 only and as a TLS 1.2 name (Tls12Paths) still has
+// it, for the tests of what a TLS 1.2 handshake gets.
 func testTls12Settings() *TlsSettings {
 	settings := DefaultTlsSettings()
 	settings.MinVersion = tls.VersionTLS12
@@ -248,7 +248,8 @@ func (self *testTlsVault) newTlsConfigsWithMetrics(t *testing.T, settings *TlsSe
 // As newTlsConfigsWithMetrics, the shared ticket keys' days read from now.
 func (self *testTlsVault) newTlsConfigsAt(t *testing.T, settings *TlsSettings, metrics *frontMetrics, now func() time.Time) (tlsConfig *tls.Config, quicTlsConfig *tls.Config) {
 	t.Helper()
-	return newTlsConfigs(self.load(t), newNameMatcher(self.routeTable), self.routeTable.Lb.Names[0], self.routeTable.Listen, self.routeTable.Interfaces, settings, metrics, now)
+	matcher := newNameMatcher(self.routeTable)
+	return newTlsConfigs(self.load(t), matcher, self.routeTable.Lb.Names[0], self.routeTable.Listen, self.routeTable.Interfaces, settings, tls12NamesOf(self.routeTable, matcher, settings), metrics, now)
 }
 
 // A client session cache that reports each session it stores, so a test

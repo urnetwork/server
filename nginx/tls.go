@@ -452,10 +452,9 @@ func quicNegotiableNextProtos(offeredNextProtos []string) []string {
 // config and the default server's. Without them, nothing sets keys.
 //
 // The oldest version is settings' MinVersion for every config, and TLS 1.2
-// for the configs of the names in settings' Tls12Names, which
-// checkTls12Names has found among the served names. crypto/tls chooses the
-// version with the config GetConfigForClient returns, so the floor is the
-// name's.
+// for the configs of tls12Names, the served names that still take it
+// (tls12NamesOf). crypto/tls chooses the version with the config
+// GetConfigForClient returns, so the floor is the name's.
 func newTlsConfigs(
 	certificateStore *CertificateStore,
 	matcher *nameMatcher,
@@ -463,14 +462,10 @@ func newTlsConfigs(
 	listen *RouteListen,
 	interfaces []*RouteInterface,
 	settings *TlsSettings,
+	tls12Names map[string]bool,
 	metrics *frontMetrics,
 	now func() time.Time,
 ) (tlsConfig *tls.Config, quicTlsConfig *tls.Config) {
-	// the served names that still take TLS 1.2 (TlsSettings.Tls12Names)
-	tls12Names := map[string]bool{}
-	for _, tls12Name := range settings.Tls12Names {
-		tls12Names[tls12Name] = true
-	}
 	newNameTlsConfig := func(name string, certificate *tls.Certificate, nextProtos []string) *tls.Config {
 		minVersion := settings.MinVersion
 		if tls12Names[name] && (minVersion == 0 || tls.VersionTLS12 < minVersion) {
@@ -660,16 +655,35 @@ func newTlsConfigs(
 	return tlsConfig, quicTlsConfig
 }
 
-// Refuses Tls12Names that the route table doesn't serve, exactly as it lists
-// them, so a misspelled name can't leave its sender refused.
-func checkTls12Names(tls12Names []string, matcher *nameMatcher) error {
-	servedNames := map[string]bool{}
-	for _, match := range matcher.servedMatches() {
-		servedNames[match.name] = true
+// The served names a client may still negotiate TLS 1.2 on: the api
+// service's env names, <env>-<api service>.<domain> for each of the route
+// table's domains, where the api serves it as an exact name, while settings'
+// Tls12Paths gives TLS 1.2 something to answer; none otherwise. The warp lb's
+// nginx keeps TLS 1.2 on the same names. Every warp env serves them, with a
+// certificate and DNS, so no env needs a name of its own for its senders
+// without TLS 1.3.
+func tls12NamesOf(routeTable *RouteTable, matcher *nameMatcher, settings *TlsSettings) map[string]bool {
+	tls12Names := map[string]bool{}
+	if len(settings.Tls12Paths) == 0 {
+		return tls12Names
 	}
-	for i, tls12Name := range tls12Names {
-		if !servedNames[tls12Name] {
-			return fmt.Errorf("lbalt front: tls 1.2 name %d is not a served name", i)
+	for _, domain := range routeTable.Domains {
+		name := strings.ToLower(routeTable.Env + "-" + routeTable.Front.ApiService + "." + domain)
+		// the api's own exact name, never one a wildcard or another service
+		// covers
+		if match, ok := matcher.match(name); ok && match.name == name && match.class == NameClassApi {
+			tls12Names[name] = true
+		}
+	}
+	return tls12Names
+}
+
+// Refuses TLS 1.2 paths that can't be a request's path: each must start
+// with /.
+func checkTls12Paths(tls12Paths []string) error {
+	for i, tls12Path := range tls12Paths {
+		if !strings.HasPrefix(tls12Path, "/") {
+			return fmt.Errorf("lbalt front: tls 1.2 path %d must start with /", i)
 		}
 	}
 	return nil

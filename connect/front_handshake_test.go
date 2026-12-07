@@ -272,8 +272,8 @@ func (self *testFrontEnv) completeTlsHandshake(address netip.Addr, tlsConfig *tl
 // configs negotiated: h2 for an api name, http/1.1 alone for a connect name,
 // none for a client that offers no protocol. A ticket from the first
 // handshake resumes on the next, on TLS 1.3 and on TLS 1.2, since every
-// socket shares the front's one base config (D6c). The api name still takes
-// TLS 1.2 here, as a name of nginx.TlsSettings.Tls12Names does.
+// socket shares the front's one base config (D6c). TLS 1.2 is the api's env
+// name's, the one name the default settings keep it on.
 func TestFrontHttpsCountsCompletedHandshakesByVersionResumptionAndAlpn(t *testing.T) {
 	var handshakes chan testFrontTlsHandshake
 	connectHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -281,7 +281,6 @@ func TestFrontHttpsCountsCompletedHandshakesByVersionResumptionAndAlpn(t *testin
 	})
 	env := newTestNginxFrontEnv(t, func(env *testFrontEnv) {
 		handshakes = observeTestFrontTlsHandshakes(env)
-		env.settings.Front.Tls.Tls12Names = []string{testFrontApiName}
 	}, connectHandler)
 	address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
 
@@ -319,7 +318,7 @@ func TestFrontHttpsCountsCompletedHandshakesByVersionResumptionAndAlpn(t *testin
 		},
 		{
 			what:       "an api client of TLS 1.2 offering h2",
-			serverName: testFrontApiName,
+			serverName: testFrontApiEnvName,
 			nextProtos: []string{"h2", "http/1.1"},
 			maxVersion: tls.VersionTLS12,
 			version:    frontTlsVersionTls12,
@@ -454,9 +453,12 @@ func TestFrontHttpsCountsNoFailedHandshakeAsCompleted(t *testing.T) {
 	refusingTlsConfig := env.clientTlsConfig(testFrontApiName, []string{"h2", "http/1.1"})
 	refusingTlsConfig.MinVersion = tls.VersionTLS13
 	refusingTlsConfig.RootCAs = x509.NewCertPool()
-	// the front takes TLS 1.3 only
+	// the front takes TLS 1.3 only, on the api's name too: TLS 1.2 is the
+	// api's env name's alone
 	tls12TlsConfig := env.clientTlsConfig(testFrontConnectName, []string{"http/1.1"})
 	tls12TlsConfig.MaxVersion = tls.VersionTLS12
+	tls12ApiTlsConfig := env.clientTlsConfig(testFrontApiName, []string{"h2", "http/1.1"})
+	tls12ApiTlsConfig.MaxVersion = tls.VersionTLS12
 	cases := []struct {
 		what      string
 		tlsConfig *tls.Config
@@ -475,6 +477,11 @@ func TestFrontHttpsCountsNoFailedHandshakeAsCompleted(t *testing.T) {
 		{
 			what:      "a client of TLS 1.2 at most",
 			tlsConfig: tls12TlsConfig,
+			reason:    frontTlsHandshakeReasonVersion,
+		},
+		{
+			what:      "an api client of TLS 1.2 at most",
+			tlsConfig: tls12ApiTlsConfig,
 			reason:    frontTlsHandshakeReasonVersion,
 		},
 	}
