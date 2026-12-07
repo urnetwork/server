@@ -7,8 +7,9 @@
 // What holds it: every call an edge block (tlsedge, mxedge's two roles, smtpedge) makes to api or sockets over HTTP,
 // PlatformClientSource's asks and the Find and registration transports it hands out, the internal quota surface
 // (quotahost.NewHttpQuotaApi's own client, which every block's quota surface takes, a service's as an edge's, as
-// D-PROTO-29 has it), the platform listener's notice gate and report-key route, and smtpedge's send authorization
-// source. The edges' connect sessions with sidecars hold the same group through sidecar.ApplySidecarClientSettings
+// D-PROTO-29 has it), the platform listener's notice gate and report-key route, smtpedge's send authorization
+// source, and the dns edge's feed and route probes to the dns API (dnshost's edge role, connect's dnsedge among
+// them). The edges' connect sessions with sidecars hold the same group through sidecar.ApplySidecarClientSettings
 // (C24, in sidecar.EdgeClientPool). Not here: the TLS of those clients' platform transports, which waits on question
 // sig-plan-chrome-hello as a sidecar's does (sig-kem-clients). Hosts that are not URnetwork's, smtpedge's MXs and DoH,
 // a visitor's TLS through tlsedge or a sender's through mxedge, never pass through here and keep their own rules.
