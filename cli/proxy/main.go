@@ -180,7 +180,8 @@ Options:
 		_ = proxyDeviceManager.CloseAndWait(context.Background())
 	}()
 
-	transportTls, err := server.NewTransportTlsFromConfigWithDefaults()
+	// the https proxy and proxy api keep TLS 1.2 for now
+	transportTls, err := server.NewTransportTlsFromConfig(server.DefaultProxyTransportTlsSettings())
 	if err != nil {
 		panic(err)
 	}
