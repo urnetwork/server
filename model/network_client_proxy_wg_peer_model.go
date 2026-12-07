@@ -39,6 +39,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/proxy"
 	"github.com/urnetwork/server"
@@ -586,6 +587,16 @@ func newProxyWgConfig(
 // the rekey/reject window (~2-3min). It also keeps the client's NAT mapping
 // open. Without it an idle client never notices a server restart and the tunnel
 // appears permanently dead until new client traffic.
+//
+// MTU is the tunnel's, connect.DefaultTunnelMtu: the proxy device and the
+// providers' packetizers carry inner packets of that size. A config without it
+// leaves the client at its own default, 1420 for wg-quick and the desktop
+// apps: it sends single datagrams the tunnel was not sized for and announces
+// an mss that lets an older exit return 1420 byte packets, which as 1480 byte
+// WireGuard datagrams (1500 over ipv6) are lost on any client path below 1500
+// bytes. At the tunnel mtu a WireGuard datagram is at most 1360 bytes, the
+// client fragments larger udp datagrams itself, and the provider reassembles
+// them.
 func proxyWgConfigText(
 	clientPrivateKey string,
 	clientAddr netip.Addr,
@@ -602,6 +613,7 @@ func proxyWgConfigText(
 PrivateKey = %s
 Address = %s/32
 DNS = 1.1.1.1
+MTU = %d
 
 [Peer]
 PublicKey = %s
@@ -610,6 +622,7 @@ AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25`,
 		clientPrivateKey,
 		clientAddr,
+		connect.DefaultTunnelMtu,
 		proxyPublicKey,
 		presharedKeyLine,
 		endpoint,
