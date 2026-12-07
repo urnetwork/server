@@ -30,6 +30,21 @@ const (
 	MaxStClientKeyHistoryBytes         = uint64(8 * 1024 * 1024)
 )
 
+// The refusals of a registration its callers count apart (the controller's
+// client-key failure classes). Each is wrapped with the refusal's detail.
+var (
+	// The client is not active: removed, or retired, before its registration
+	// committed. A removed client has nothing to register.
+	ErrStClientKeyClientInactive = errors.New("client-key registration names no active client")
+	// The stored history cannot be extended by this registration.
+	ErrStClientKeyHistoryConflict = errors.New("client-key registration conflicts with its stored history")
+	// The registration's operator boundary precedes the current head's: its
+	// authority read lagged the one that registered the head.
+	ErrStClientKeyBoundaryRollback = errors.New("client-key registration rolls back its effective boundary")
+	// The client has registered its lifetime's generations.
+	ErrStClientKeyHistoryBound = errors.New("client-key generation history has reached its finite lifetime bound")
+)
+
 // Both canonical layers are retained before any public write. The outer hash
 // names the existing evidence endpoint; the inner hash names key continuity.
 type StClientKeyHistoryRecord struct {
@@ -174,7 +189,11 @@ func StoreStClientKeyRegistrationReportingRetry(ctx context.Context, input StCli
 		// sharing the row do not.
 		lockClientKeyCustodyInTx(ctx, tx, [16]byte(input.ClientID))
 		var networkID server.Id
-		server.Raise(tx.QueryRow(ctx, `SELECT network_id FROM network_client WHERE client_id = $1 AND active = true FOR KEY SHARE`, input.ClientID).Scan(&networkID))
+		clientErr := tx.QueryRow(ctx, `SELECT network_id FROM network_client WHERE client_id = $1 AND active = true FOR KEY SHARE`, input.ClientID).Scan(&networkID)
+		if errors.Is(clientErr, pgx.ErrNoRows) {
+			server.Raise(ErrStClientKeyClientInactive)
+		}
+		server.Raise(clientErr)
 		var priorRegistration *protocol.ClientKeyRegistration
 		var storedDomain, registrationHash, evidenceBytes []byte
 		var storedNetworkID server.Id
@@ -193,14 +212,14 @@ func StoreStClientKeyRegistrationReportingRetry(ctx context.Context, input StCli
 		}
 		if err == nil {
 			if retired || storedNetworkID != networkID || generation <= 0 {
-				server.Raise(errors.New("client-key registration cannot replace a retired or different-network head"))
+				server.Raise(fmt.Errorf("%w: it cannot replace a retired or different-network head", ErrStClientKeyHistoryConflict))
 			}
 			prior, err := decodeStClientKeyHistoryRecord(registrationHash, evidenceBytes, evidenceHash)
 			server.Raise(err)
 			priorDomainHash, err := prior.Registration.Domain.Digest()
 			server.Raise(err)
 			if !bytes.Equal(storedDomain, priorDomainHash[:]) || prior.Registration.ClientID != [16]byte(input.ClientID) || prior.Registration.NetworkID != [16]byte(networkID) || prior.Registration.Generation != uint64(generation) {
-				server.Raise(errors.New("client-key registration head differs from its signed row"))
+				server.Raise(fmt.Errorf("%w: its head differs from its signed row", ErrStClientKeyHistoryConflict))
 			}
 			if prior.Registration.Domain == input.Domain {
 				if prior.Registration.Present == (len(input.PublicKey) != 0) && prior.Registration.PublicKey == publicKey {
@@ -214,12 +233,12 @@ func StoreStClientKeyRegistrationReportingRetry(ctx context.Context, input StCli
 				previousDomain := prior.Registration.Domain
 				previousDomain.PolicyHash = input.Domain.PolicyHash
 				if previousDomain != input.Domain || input.Boundary.Block <= prior.Registration.EffectiveBoundary.Block || input.Boundary.Epoch < prior.Registration.EffectiveBoundary.Epoch {
-					server.Raise(errors.New("client-key policy transition changes deployment identity or does not advance its boundary"))
+					server.Raise(fmt.Errorf("%w: its policy transition changes deployment identity or does not advance its boundary", ErrStClientKeyHistoryConflict))
 				}
 				var seenDomain bool
 				server.Raise(tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM st_client_key_head WHERE client_id = $1 AND domain_hash = $2)`, input.ClientID, domainHash[:]).Scan(&seenDomain))
 				if seenDomain {
-					server.Raise(errors.New("client-key policy transition cannot reactivate an archived domain"))
+					server.Raise(fmt.Errorf("%w: its policy transition cannot reactivate an archived domain", ErrStClientKeyHistoryConflict))
 				}
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE st_client_key_head SET is_current = false WHERE client_id = $1 AND is_current`, input.ClientID))
 				generation = 0
@@ -228,10 +247,18 @@ func StoreStClientKeyRegistrationReportingRetry(ctx context.Context, input StCli
 		var lifetimeCount int64
 		server.Raise(tx.QueryRow(ctx, `SELECT COUNT(*) FROM st_client_key_history WHERE client_id = $1`, input.ClientID).Scan(&lifetimeCount))
 		if generation == 0 && errors.Is(err, pgx.ErrNoRows) && lifetimeCount != 0 {
-			server.Raise(errors.New("client-key registration has archived history but no current head"))
+			server.Raise(fmt.Errorf("%w: it has archived history but no current head", ErrStClientKeyHistoryConflict))
 		}
 		if lifetimeCount >= int64(MaxStClientKeyHistoryRegistrations) || generation >= int64(MaxStClientKeyHistoryRegistrations) || generation == math.MaxInt64 {
-			server.Raise(errors.New("client-key generation history has reached its finite lifetime bound"))
+			server.Raise(ErrStClientKeyHistoryBound)
+		}
+		if priorRegistration != nil {
+			// Follows' boundary rule, read first so a lagging authority read is
+			// told apart from the other refusals it makes
+			priorBoundary := priorRegistration.EffectiveBoundary
+			if input.Boundary.Epoch < priorBoundary.Epoch || input.Boundary.Block < priorBoundary.Block || input.Boundary.Block == priorBoundary.Block && input.Boundary != priorBoundary {
+				server.Raise(ErrStClientKeyBoundaryRollback)
+			}
 		}
 		registration := protocol.ClientKeyRegistration{Domain: input.Domain, ClientID: [16]byte(input.ClientID), NetworkID: [16]byte(networkID), Generation: uint64(generation + 1), Present: len(input.PublicKey) != 0, PublicKey: publicKey, EffectiveBoundary: input.Boundary}
 		if priorRegistration != nil {
@@ -239,7 +266,9 @@ func StoreStClientKeyRegistrationReportingRetry(ctx context.Context, input StCli
 			server.Raise(err)
 		}
 		server.Raise(protocol.SignClientKeyRegistration(&registration, rootKey))
-		server.Raise(registration.Follows(priorRegistration))
+		if err := registration.Follows(priorRegistration); err != nil {
+			server.Raise(fmt.Errorf("%w: %w", ErrStClientKeyHistoryConflict, err))
+		}
 		registrationBytes, err := registration.Bytes()
 		server.Raise(err)
 		contentHash := sha256.Sum256(registrationBytes)
