@@ -165,6 +165,7 @@ func TestCryptoBitcoinReorgKeepsCreditsAndJudgesTheRestAgain(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
+		cryptoRailReconcileHasCredentials = func() bool { return true }
 		node := newCryptoTestBitcoinNode(t, 975402)
 		node.shift = time.Now().Unix() - 1794381078 - 60
 		cryptoDbBitcoinScanner(t, node)

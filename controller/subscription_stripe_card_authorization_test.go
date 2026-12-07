@@ -2,17 +2,22 @@ package controller
 
 // Hermetic tests (no database) of the trial card authorization
 // (subscription_stripe_card_authorization.go): what the bank's answers decide,
-// that an approved card's hold is released and the bank sees one hold per
-// card, that a card the bank declines refuses a Checkout trial (before this
-// check such a card started its trial and failed its first charge 14 days
-// later), and that the hold's release is never handled as a refund. Stripe
-// is the fake api of subscription_stripe_card_check_fake_test.go.
+// that only an approval passes (owner, 2026-12-05), that an answer that
+// judges nothing is asked again under a new key and refuses the trial when no
+// attempt judged the card, that an approved card's hold is released and the
+// bank sees one hold per attempt, that a card the bank declines refuses a
+// Checkout trial (before this check such a card started its trial and failed
+// its first charge 14 days later), and that the hold's release is never
+// handled as a refund. Stripe is the fake api of
+// subscription_stripe_card_check_fake_test.go.
 
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,38 +29,56 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// What each kind of error from Stripe decides: a card error declines unless
-// the bank could not judge the card now; anything else judges nothing.
+// What each kind of error from Stripe decides, and what the check does next:
+// a card error declines unless the bank could not judge the card now (asked
+// again under a new key) or wants the cardholder (unverified); a request in
+// flight, rate limited or unanswered is asked again under the same key; a
+// server error under the next key; anything else is unverified.
 func TestStripeCardAuthorizationForError(t *testing.T) {
 	cardError := func(code stripe.ErrorCode, declineCode stripe.DeclineCode) error {
-		return &stripe.Error{Type: stripe.ErrorTypeCard, Code: code, DeclineCode: declineCode}
+		return &stripe.Error{Type: stripe.ErrorTypeCard, Code: code, DeclineCode: declineCode, HTTPStatusCode: http.StatusPaymentRequired}
 	}
 	cases := []struct {
 		err        error
 		wantResult string
 		wantReason string
+		wantNext   stripeCardAuthorizationNext
 	}{
-		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeInsufficientFunds), stripeCardAuthorizationDeclined, "insufficient_funds"},
-		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeDoNotHonor), stripeCardAuthorizationDeclined, "do_not_honor"},
-		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeGenericDecline), stripeCardAuthorizationDeclined, "generic_decline"},
-		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeFraudulent), stripeCardAuthorizationDeclined, "fraudulent"},
-		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeCurrencyNotSupported), stripeCardAuthorizationDeclined, "currency_not_supported"},
-		{cardError(stripe.ErrorCodeExpiredCard, ""), stripeCardAuthorizationDeclined, "expired_card"},
-		{cardError(stripe.ErrorCodeCardDeclined, ""), stripeCardAuthorizationDeclined, "card_declined"},
-		{cardError(stripe.ErrorCodeAuthenticationRequired, ""), stripeCardAuthorizationUnverified, "authentication_required"},
-		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeAuthenticationRequired), stripeCardAuthorizationUnverified, "authentication_required"},
-		{cardError(stripe.ErrorCodeProcessingError, ""), stripeCardAuthorizationUnverified, "processing_error"},
-		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeTryAgainLater), stripeCardAuthorizationUnverified, "try_again_later"},
-		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeIssuerNotAvailable), stripeCardAuthorizationUnverified, "issuer_not_available"},
-		{&stripe.Error{Type: stripe.ErrorTypeAPI}, stripeCardAuthorizationUnverified, "api_error"},
-		{&stripe.Error{Type: stripe.ErrorTypeInvalidRequest, Code: stripe.ErrorCodeParameterInvalidEmpty}, stripeCardAuthorizationUnverified, "parameter_invalid_empty"},
-		{errors.New("dial tcp: connection refused"), stripeCardAuthorizationUnverified, "error"},
+		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeInsufficientFunds), stripeCardAuthorizationDeclined, "insufficient_funds", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeDoNotHonor), stripeCardAuthorizationDeclined, "do_not_honor", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeGenericDecline), stripeCardAuthorizationDeclined, "generic_decline", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeFraudulent), stripeCardAuthorizationDeclined, "fraudulent", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeCurrencyNotSupported), stripeCardAuthorizationDeclined, "currency_not_supported", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeExpiredCard, ""), stripeCardAuthorizationDeclined, "expired_card", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeCardDeclined, ""), stripeCardAuthorizationDeclined, "card_declined", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeAuthenticationRequired, ""), stripeCardAuthorizationUnverified, "authentication_required", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeAuthenticationRequired), stripeCardAuthorizationUnverified, "authentication_required", stripeCardAuthorizationNextDone},
+		{cardError(stripe.ErrorCodeProcessingError, ""), stripeCardAuthorizationUnverified, "processing_error", stripeCardAuthorizationNextAttempt},
+		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeTryAgainLater), stripeCardAuthorizationUnverified, "try_again_later", stripeCardAuthorizationNextAttempt},
+		{cardError(stripe.ErrorCodeCardDeclined, stripe.DeclineCodeIssuerNotAvailable), stripeCardAuthorizationUnverified, "issuer_not_available", stripeCardAuthorizationNextAttempt},
+		{&stripe.Error{Type: stripe.ErrorTypeAPI, HTTPStatusCode: http.StatusInternalServerError}, stripeCardAuthorizationUnverified, "api_error", stripeCardAuthorizationNextAttempt},
+		{&stripe.Error{Type: stripe.ErrorTypeInvalidRequest, Code: stripe.ErrorCodeParameterInvalidEmpty, HTTPStatusCode: http.StatusBadRequest}, stripeCardAuthorizationUnverified, "parameter_invalid_empty", stripeCardAuthorizationNextDone},
+		{&stripe.Error{Type: stripe.ErrorTypeIdempotency, Code: stripe.ErrorCodeIdempotencyKeyInUse, HTTPStatusCode: http.StatusConflict}, stripeCardAuthorizationBusy, "idempotency_key_in_use", stripeCardAuthorizationNextSameKey},
+		{&stripe.Error{Type: stripe.ErrorTypeInvalidRequest, Code: stripe.ErrorCodeRateLimit, HTTPStatusCode: http.StatusTooManyRequests}, stripeCardAuthorizationBusy, "rate_limit", stripeCardAuthorizationNextSameKey},
+		{errors.New("dial tcp: connection refused"), stripeCardAuthorizationBusy, "error", stripeCardAuthorizationNextSameKey},
 	}
 	for _, c := range cases {
-		got := stripeCardAuthorizationForError(c.err)
-		if got.Result != c.wantResult || got.Reason != c.wantReason {
-			t.Errorf("%v: got %+v, want %s (%s)", c.err, got, c.wantResult, c.wantReason)
+		got, next := stripeCardAuthorizationForError(c.err)
+		if got.Result != c.wantResult || got.Reason != c.wantReason || next != c.wantNext {
+			t.Errorf("%v: got %+v next %d, want %s (%s) next %d", c.err, got, next, c.wantResult, c.wantReason, c.wantNext)
 		}
+	}
+}
+
+// Each attempt of one check has a key of its own; the first is the key every
+// pass used before retries existed, so passes that judge the same card follow
+// the same answers.
+func TestStripeTrialCardAuthorizationKeys(t *testing.T) {
+	if got := stripeTrialCardAuthorizationKey("sub_a", "pm_b", 0); got != "trial-card-authorization-sub_a-pm_b" {
+		t.Fatalf("first key %q", got)
+	}
+	if got := stripeTrialCardAuthorizationKey("sub_a", "pm_b", 2); got != "trial-card-authorization-sub_a-pm_b-retry-2" {
+		t.Fatalf("retry key %q", got)
 	}
 }
 
@@ -134,34 +157,54 @@ func TestStripeAuthorizeTrialCardOneHoldPerCard(t *testing.T) {
 	}
 }
 
-// The bank's answers: a decline refuses, the answers that judge nothing are
-// unverified, and nothing is asked for a card Stripe cannot authorize this
-// way.
+// The bank's answers: a decline refuses; an answer that judges nothing is
+// asked again under a new key, up to MaxAttempts authorizations, and is
+// unverified when none judged the card; an answer that wants the cardholder
+// is unverified at once; and nothing is asked for a card Stripe cannot
+// authorize this way, or with the check off.
 func TestStripeAuthorizeTrialCardBankAnswers(t *testing.T) {
 	fake := newStripeCardCheckFake(t)
 	settings := defaultStripeTrialCardAuthorizationSettings()
+	settings.RetryDelay = 0
 	cases := []struct {
-		answer     string
-		wantResult string
-		wantReason string
+		answer             string
+		wantResult         string
+		wantReason         string
+		wantAuthorizations int
 	}{
-		{"insufficient_funds", stripeCardAuthorizationDeclined, "insufficient_funds"},
-		{"do_not_honor", stripeCardAuthorizationDeclined, "do_not_honor"},
-		{"try_again_later", stripeCardAuthorizationUnverified, "try_again_later"},
-		{"authentication_required", stripeCardAuthorizationUnverified, "authentication_required"},
-		{"processing_error", stripeCardAuthorizationUnverified, "processing_error"},
-		{"api_error", stripeCardAuthorizationUnverified, "api_error"},
+		{"insufficient_funds", stripeCardAuthorizationDeclined, "insufficient_funds", 1},
+		{"do_not_honor", stripeCardAuthorizationDeclined, "do_not_honor", 1},
+		{"try_again_later", stripeCardAuthorizationUnverified, "try_again_later", 3},
+		{"authentication_required", stripeCardAuthorizationUnverified, "authentication_required", 1},
+		{"processing_error", stripeCardAuthorizationUnverified, "processing_error", 3},
+		{"api_error", stripeCardAuthorizationUnverified, "api_error", 3},
 	}
 	for _, c := range cases {
 		sub := stripeCardAuthorizationTrial(t, fake, "answer_"+c.answer, map[string]string{"plan": "yearly"}, "pass")
 		fake.answerAuthorization("pm_answer_"+c.answer, c.answer)
+		formsBefore, _ := fake.authorizations()
 		got := stripeAuthorizeTrialCard(sub, sub.DefaultPaymentMethod, settings)
 		if got.Result != c.wantResult || got.Reason != c.wantReason {
 			t.Errorf("%s: got %+v, want %s (%s)", c.answer, got, c.wantResult, c.wantReason)
 		}
+		formsAfter, _ := fake.authorizations()
+		if made := len(formsAfter) - len(formsBefore); made != c.wantAuthorizations {
+			t.Errorf("%s: %d authorizations, want %d", c.answer, made, c.wantAuthorizations)
+		}
 	}
 	if _, released := fake.authorizations(); len(released) != 0 {
 		t.Fatalf("released %v: nothing was approved", released)
+	}
+
+	// a processing error that clears on the retry passes, the retry's hold
+	// released
+	cleared := stripeCardAuthorizationTrial(t, fake, "cleared", map[string]string{"plan": "yearly"}, "pass")
+	fake.answerAuthorizations("pm_cleared", "processing_error", "")
+	if got := stripeAuthorizeTrialCard(cleared, cleared.DefaultPaymentMethod, settings); got.Result != stripeCardAuthorizationPassed {
+		t.Fatalf("a processing error that clears: %+v, want passed", got)
+	}
+	if _, released := fake.authorizations(); len(released) != 1 {
+		t.Fatalf("released %v: want the retry's hold", released)
 	}
 
 	// nothing to ask: not a card, no customer, authorization off
@@ -177,11 +220,83 @@ func TestStripeAuthorizeTrialCardBankAnswers(t *testing.T) {
 	}
 	off := defaultStripeTrialCardAuthorizationSettings()
 	off.Amount = 0
-	if got := stripeAuthorizeTrialCard(sub, card, off); got.Result != stripeCardAuthorizationUnverified {
-		t.Errorf("off: %+v, want unverified", got)
+	if got := stripeAuthorizeTrialCard(sub, card, off); got.Result != stripeCardAuthorizationSkipped {
+		t.Errorf("off: %+v, want skipped", got)
 	}
 	if after := fake.requestCount("POST /v1/payment_intents"); after != before {
 		t.Fatalf("%d authorizations asked for cards that need none", after-before)
+	}
+}
+
+// An authorization another pass holds in flight is asked for again under the
+// same key until its answer comes back: the waiting pass gets the first
+// pass's answer, and the bank sees one hold. With no answer within the
+// check's time, nothing is decided.
+func TestStripeAuthorizeTrialCardWaitsForTheAnswerInFlight(t *testing.T) {
+	fake := newStripeCardCheckFake(t)
+	sub := stripeCardAuthorizationTrial(t, fake, "inflight", map[string]string{"plan": "yearly"}, "pass")
+	fake.answerAuthorization("pm_inflight", "insufficient_funds")
+	settings := defaultStripeTrialCardAuthorizationSettings()
+	settings.RetryDelay = time.Millisecond
+
+	// the first pass's authorization stays in flight until the second pass
+	// was answered idempotency_key_in_use
+	inFlight := make(chan struct{})
+	conflicted := make(chan struct{})
+	var holdOnce sync.Once
+	var conflictOnce sync.Once
+	fake.onKeyConflict = func() {
+		conflictOnce.Do(func() { close(conflicted) })
+	}
+	fake.holdAuthorization = func(idempotencyKey string) {
+		holdOnce.Do(func() {
+			close(inFlight)
+			select {
+			case <-conflicted:
+			case <-time.After(10 * time.Second):
+			}
+		})
+	}
+	firstResult := make(chan *stripeCardAuthorization, 1)
+	go func() {
+		firstResult <- stripeAuthorizeTrialCard(sub, sub.DefaultPaymentMethod, settings)
+	}()
+	<-inFlight
+	second := stripeAuthorizeTrialCard(sub, sub.DefaultPaymentMethod, settings)
+	if second.Result != stripeCardAuthorizationDeclined || second.Reason != "insufficient_funds" {
+		t.Fatalf("the waiting pass: %+v, want the first pass's decline", second)
+	}
+	if got := <-firstResult; got.Result != stripeCardAuthorizationDeclined {
+		t.Fatalf("the first pass: %+v, want declined", got)
+	}
+	if forms, _ := fake.authorizations(); len(forms) != 1 {
+		t.Fatalf("authorizations %v: the bank sees one", forms)
+	}
+	if fake.keyConflicts() < 1 {
+		t.Fatalf("the second pass never met the first in flight")
+	}
+
+	// an authorization that never comes back within the check decides nothing
+	stuck := stripeCardAuthorizationTrial(t, fake, "stuck", map[string]string{"plan": "yearly"}, "pass")
+	stuckInFlight := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	var stuckOnce sync.Once
+	fake.holdAuthorization = func(idempotencyKey string) {
+		if strings.Contains(idempotencyKey, "pm_stuck") {
+			stuckOnce.Do(func() {
+				close(stuckInFlight)
+				<-release
+			})
+		}
+	}
+	go stripeAuthorizeTrialCard(stuck, stuck.DefaultPaymentMethod, settings)
+	<-stuckInFlight
+	short := defaultStripeTrialCardAuthorizationSettings()
+	short.RetryDelay = time.Millisecond
+	short.Timeout = 50 * time.Millisecond
+	if got := stripeAuthorizeTrialCard(stuck, stuck.DefaultPaymentMethod, short); got.Result != stripeCardAuthorizationBusy {
+		t.Fatalf("no answer in time: %+v, want busy", got)
 	}
 }
 
@@ -189,8 +304,9 @@ func TestStripeAuthorizeTrialCardBankAnswers(t *testing.T) {
 // even when the card's bank would decline it, and its first charge failed at
 // the trial's end. Now the bank is asked first: a declined card refuses the
 // trial (stamped declined, the card unset and detached, the subscription
-// canceled, the report's card_declined), an approved or unjudged card starts
-// it, and a dry run asks nothing.
+// canceled, the report's card_declined), so does a card the bank could not
+// judge (stamped unverified), only an approved card starts it, and a dry run
+// asks nothing.
 func TestStripeInvoiceTrialCardGateRefusesADeclinedCard(t *testing.T) {
 	fake := newStripeCardCheckFake(t)
 	now := server.NowUtc()
@@ -270,11 +386,17 @@ func TestStripeInvoiceTrialCardGateRefusesADeclinedCard(t *testing.T) {
 		t.Fatalf("passed authorizations counted %v, want 1", got)
 	}
 
-	// a card the bank could not judge starts the trial
+	// a card the bank could not judge is refused too, stamped unverified
 	unjudged := stripeCardAuthorizationTrial(t, fake, "unjudged", checkout, "unavailable")
 	fake.answerAuthorization("pm_unjudged", "authentication_required")
-	if decision, err := gate(unjudged, false); err != nil || decision != stripeTrialCardCredit {
-		t.Fatalf("unjudged card: decision %d, err %v, want credit", decision, err)
+	if decision, err := gate(unjudged, false); err != nil || decision != stripeTrialCardRefused {
+		t.Fatalf("unjudged card: decision %d, err %v, want refused", decision, err)
+	}
+	if fake.metadata("sub_unjudged")["card_check"] != "unverified" || fake.status("sub_unjudged") != "canceled" {
+		t.Fatalf("unjudged subscription at stripe: %v %s", fake.metadata("sub_unjudged"), fake.status("sub_unjudged"))
+	}
+	if refusal := stripeCardCheckRefusalError(unjudged.Metadata[stripeMetadataCardCheck]); refusal.Code != "card_declined" || refusal.Message != purchaseCardUnverifiedMessage {
+		t.Fatalf("unjudged refusal = %+v", refusal)
 	}
 	if got := authorizations(stripeCardAuthorizationUnverified) - unverifiedBefore; got != 1 {
 		t.Fatalf("unverified authorizations counted %v, want 1", got)
@@ -291,8 +413,49 @@ func TestStripeInvoiceTrialCardGateRefusesADeclinedCard(t *testing.T) {
 	if forms, _ := fake.authorizations(); len(forms) != 3 {
 		t.Fatalf("authorizations = %v, want the declined, approved and unjudged cards only", forms)
 	}
-	if _, detachedNow, canceledNow := fake.writes(); len(detachedNow) != 2 || len(canceledNow) != 2 {
-		t.Fatalf("only the declined and cvc cards are detached and canceled: %v %v", detachedNow, canceledNow)
+	if _, detachedNow, canceledNow := fake.writes(); len(detachedNow) != 3 || len(canceledNow) != 3 {
+		t.Fatalf("only the declined, unjudged and cvc cards are detached and canceled: %v %v", detachedNow, canceledNow)
+	}
+}
+
+// A stamped trial is never credited, whatever its sheet says: a sheet
+// attached by a pass that raced the refusal is refused and canceled, and one
+// whose invoice was credited all the same is revoked. A pending sheet's
+// refusal waits for a new card, canceling nothing.
+func TestStripeInvoiceTrialCardGateStampWinsOverAttachAndCredit(t *testing.T) {
+	fake := newStripeCardCheckFake(t)
+	now := server.NowUtc()
+	gate := func(sub *stripe.Subscription, credited bool) (stripeTrialCardDecision, error) {
+		t.Helper()
+		invoice := &StripeEventInvoiceObject{Id: "in_" + strings.TrimPrefix(sub.ID, "sub_"), Total: 0, BillingReason: stripeInvoiceBillingReasonSubscriptionCreate}
+		return stripeInvoiceTrialCardGate(sub, invoice, now, false, func() bool { return credited })
+	}
+
+	attached := stripeCardAuthorizationTrial(t, fake, "stampattached", map[string]string{"plan": "yearly", "payment_sheet": "attached", "card_check": "declined"}, "pass")
+	if decision, err := gate(attached, false); err != nil || decision != stripeTrialCardRefused {
+		t.Fatalf("attached and stamped: decision %d, err %v, want refused", decision, err)
+	}
+	if fake.status("sub_stampattached") != "canceled" {
+		t.Fatalf("attached and stamped: %s, want canceled", fake.status("sub_stampattached"))
+	}
+
+	credited := stripeCardAuthorizationTrial(t, fake, "stampcredited", map[string]string{"plan": "yearly", "payment_sheet": "attached", "card_check": "unverified"}, "pass")
+	if decision, err := gate(credited, true); err != nil || decision != stripeTrialCardRevoked {
+		t.Fatalf("credited and stamped: decision %d, err %v, want revoked", decision, err)
+	}
+	if fake.status("sub_stampcredited") != "canceled" {
+		t.Fatalf("credited and stamped: %s, want canceled", fake.status("sub_stampcredited"))
+	}
+
+	pending := stripeCardAuthorizationTrial(t, fake, "stamppending", map[string]string{"plan": "yearly", "payment_sheet": "pending", "card_check": "declined"}, "pass")
+	if decision, err := gate(pending, false); err != nil || decision != stripeTrialCardRefused {
+		t.Fatalf("pending and stamped: decision %d, err %v, want refused", decision, err)
+	}
+	if fake.status("sub_stamppending") != "trialing" {
+		t.Fatalf("pending and stamped: %s, want left for a new card", fake.status("sub_stamppending"))
+	}
+	if forms, _ := fake.authorizations(); len(forms) != 0 {
+		t.Fatalf("a stamped trial was authorized: %v", forms)
 	}
 }
 
@@ -309,6 +472,10 @@ func TestStripeDeclinedSheetNeverBlocksANewPurchase(t *testing.T) {
 	}
 	if !stripeCardCheckRefused(sub) {
 		t.Fatalf("the declined stamp is not a refusal")
+	}
+	sub.Metadata["card_check"] = "unverified"
+	if stripeSubscriptionBlocksNewPurchase(sub) || !stripeCardCheckRefused(sub) {
+		t.Fatalf("the unverified stamp is not a refusal that frees a new purchase")
 	}
 }
 

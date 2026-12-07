@@ -200,6 +200,16 @@ func (self *peerDiscoveryEnv) authClient(args *model.AuthNetworkClientArgs) (ser
 	return *result.ClientId, *result.ByClientJwt
 }
 
+// Gives the env's network an allowance of `limit` top-level clients, its Embed
+// plan row (model.SetNetworkTopLevelClientLimit), for a test that creates or
+// registers more clients than the free tier's concurrent client limit. The
+// test then sets the plan it needs instead of taking the tier from the
+// environment's pro.yml. The allowance is enforced like any plan's limit, at
+// client creation and at connection.
+func (self *peerDiscoveryEnv) setClientAllowance(limit int) {
+	connect.AssertEqual(self.t, model.SetNetworkTopLevelClientLimit(self.ctx, self.networkId, limit), nil)
+}
+
 // Keeps same-process clients on the fixture's actual loopback topology. The
 // production defaults intentionally gather every interface and query live STUN
 // servers, which makes a local P2P test depend on host networking and the WAN.
@@ -804,6 +814,10 @@ func TestExchangePeerDiscoveryLargeNetwork(t *testing.T) {
 
 		// more peers than one update frame carries
 		initialPeerCount := networkPeersUpdateBatchSize + 10
+		diffPeerCount := 20
+		// every registered peer counts as a connected client of the network,
+		// so its plan allows them all and device a
+		env.setClientAllowance(initialPeerCount + diffPeerCount + 1)
 		registerPeer := func(i int) server.Id {
 			clientId := server.NewId()
 			model.AddNetworkPeer(
@@ -842,7 +856,6 @@ func TestExchangePeerDiscoveryLargeNetwork(t *testing.T) {
 		}
 
 		// diffs after the reset converge too
-		diffPeerCount := 20
 		for i := range diffPeerCount {
 			peerClientIds[registerPeer(initialPeerCount+i)] = true
 		}

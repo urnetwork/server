@@ -119,7 +119,9 @@ type wireGuardConfig struct {
 	ClientPublicKey  string `json:"client_public_key"`
 	ProxyPublicKey   string `json:"proxy_public_key"`
 	ClientIPv4       string `json:"client_ipv4"`
-	Config           string `json:"config"`
+	// the shared secret of a config that has one
+	PresharedKey string `json:"preshared_key"`
+	Config       string `json:"config"`
 }
 
 type provisionResult struct {
@@ -1551,6 +1553,7 @@ func (r *redactor) addProxyConfig(config *proxyConfigResult) {
 	r.add(config.InstanceID)
 	if config.WgConfig != nil {
 		r.add(config.WgConfig.ClientPrivateKey)
+		r.add(config.WgConfig.PresharedKey)
 		r.add(config.WgConfig.Config)
 	}
 }

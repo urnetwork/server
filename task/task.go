@@ -1309,15 +1309,21 @@ func NewTaskTargetWithCommitPost[T any, R any](
 	}
 }
 
+// The /vXXXX segments of a versioned module path, which a task's canonical name
+// leaves out. Compiled once: a task's name is normalized at every claim and run,
+// and compiling the pattern at each call was 4-5% of a quiet taskworker
+// (CPUOPT10.md, api item 8). A compiled pattern is safe for concurrent use.
+var taskFunctionNameVersionPattern = regexp.MustCompile("/v\\d+")
+
 func functionName[T any, R any](targetFunction TaskFunction[T, R]) string {
 	targetFunctionName := runtime.FuncForPC(reflect.ValueOf(targetFunction).Pointer()).Name()
 	// remove all /vXXXX paths in the canonical module
-	return regexp.MustCompile("/v\\d+").ReplaceAllString(targetFunctionName, "")
+	return taskFunctionNameVersionPattern.ReplaceAllString(targetFunctionName, "")
 }
 
 func updateFunctionName(targetFunctionName string) string {
 	// remove all /vXXXX paths in the canonical module
-	return regexp.MustCompile("/v\\d+").ReplaceAllString(targetFunctionName, "")
+	return taskFunctionNameVersionPattern.ReplaceAllString(targetFunctionName, "")
 }
 
 func (self *TaskTarget[T, R]) TargetFunctionName() string {

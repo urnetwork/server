@@ -591,9 +591,23 @@ func TestBackupArchiveDashboardFailsClosedPastTheObjective(t *testing.T) {
 		t.Error("backup host telemetry last-seen panel could be mistaken for current health")
 	}
 
+	// The archive jobs move from planetoid to passenger one job at a time
+	// (owner, 2026-12-05): freshness reads the newest copy on either host,
+	// and storage and telemetry show each host on its own.
+	if strings.Contains(joined, `host="planetoid"`) || strings.Count(joined, `host=~"planetoid|passenger"`) < 15 {
+		t.Errorf("backup archive dashboard does not read both archive hosts: %s", joined)
+	}
+	if !strings.Contains(telemetryLastSeen.Targets[0].Expr, "max by (host)") || telemetryLastSeen.Targets[0].LegendFormat != "{{host}}" {
+		t.Errorf("backup host telemetry last-seen does not show each archive host: %s", telemetryLastSeen.Targets[0].Expr)
+	}
+
 	storage := dashboardPanelById(dashboard, 15)
 	if storage == nil || storage.Type != "bargauge" || storage.Title != "archive volume storage breakdown" || len(storage.Targets) != 2 {
 		t.Fatal("backup archive storage breakdown panel is missing")
+	}
+	if !strings.Contains(storage.Targets[0].Expr, "max by (host, archive)") || !strings.Contains(storage.Targets[1].Expr, "max by (host)") ||
+		storage.Targets[0].LegendFormat != "{{host}} {{archive}}" || storage.Targets[1].LegendFormat != "{{host}} free" {
+		t.Errorf("backup archive storage does not show each archive host: %s / %s", storage.Targets[0].Expr, storage.Targets[1].Expr)
 	}
 	for _, required := range []string{
 		"urnetwork_backup_archive_storage_bytes",
@@ -2759,6 +2773,7 @@ func TestAuthenticationPanelSplitsLegacyAcceptsByCredentialKind(t *testing.T) {
 	for _, want := range []string{
 		`sum by (service, cause, kind) (rate(urnetwork_auth_jwt_legacy_accepts_total{env="$env"}[$__rate_interval]))`,
 		`sum by (service, outcome) (rate(urnetwork_auth_network_refreshes_total{env="$env"}[$__rate_interval]))`,
+		`sum by (service, algorithm, key, kind) (rate(urnetwork_auth_jwt_key_verifications_total{env="$env"}[$__rate_interval]))`,
 	} {
 		if !slices.Contains(expressions, want) {
 			t.Errorf("authentication panel lacks %q", want)

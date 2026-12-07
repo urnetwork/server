@@ -553,9 +553,11 @@ func StripeWebhook(
 
 		/**
 		 * the onboarding trial outcome: a subscription deleted within its
-		 * trial is trial.cancelled (onboarding_stripe_controller.go). Pro
-		 * follows within the hour: the reconciler ends a window no payment
-		 * paid for when Stripe cancels for non-payment (reconcileStripe)
+		 * trial is trial.cancelled (onboarding_stripe_controller.go). Its
+		 * windows no payment paid for (a trial's) end at once
+		 * (subscription_stripe_deleted.go); a paid window keeps the period it
+		 * paid for, which the hourly reconciler ends once it is over
+		 * (reconcileStripe)
 		 */
 
 		glog.Infof("type: customer.subscription.deleted")
@@ -564,7 +566,15 @@ func StripeWebhook(
 		// not bring it back (subscription_stripe_dunning.go)
 		stripeResolveDeletedSubscriptionPaymentFailures(stripeWebhook.Data.Object, clientSession)
 
-		return stripeHandleSubscriptionDeleted(stripeWebhook.Data.Object, clientSession)
+		result, err := stripeHandleSubscriptionDeleted(stripeWebhook.Data.Object, clientSession)
+		if err != nil {
+			return result, err
+		}
+		if err := stripeEndDeletedSubscriptionUnpaidWindows(stripeWebhook.Data.Object, clientSession); err != nil {
+			glog.Errorf("[stripe]customer.subscription.deleted: %s\n", err)
+			return nil, err
+		}
+		return result, nil
 
 	} else if stripeWebhook.Type == "customer.subscription.trial_will_end" && stripeWebhook.Data != nil {
 

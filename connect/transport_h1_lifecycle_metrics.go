@@ -36,6 +36,8 @@ const (
 	// the client left before admission (its request context ended); this is
 	// neither a dependency outage nor the authorization deadline
 	connectH1ResultClientCanceled
+	// refused for its tls key exchange (transport_key_exchange.go)
+	connectH1ResultKeyExchange
 	connectH1ResultAccepted
 )
 
@@ -44,7 +46,7 @@ var connectH1ResultLabels = [...]string{
 	"rate_limit_init", "rate_limit", "auth_deadline", "upgrade_unavailable",
 	"upgrade_invalid", "upgrade_error", "auth_read", "auth_frame", "auth_echo",
 	"jwt_refused", "state_refused", "client_missing", "auth_dependency",
-	"client_canceled", "accepted",
+	"client_canceled", "key_exchange", "accepted",
 }
 
 type connectH1CloseReason uint32

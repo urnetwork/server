@@ -51,6 +51,8 @@ type stripePaymentFailedTestEnv struct {
 	portalForms     []url.Values
 	// refuse a portal session that asks for a flow
 	refusePortalFlow bool
+	// the subscriptions canceled, and the parameters of each cancel
+	cancels []url.Values
 
 	testServer *httptest.Server
 }
@@ -84,6 +86,27 @@ func newStripePaymentFailedTestEnv(t testing.TB) *stripePaymentFailedTestEnv {
 	mux.HandleFunc("GET /v1/subscriptions/{subscriptionId}", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()
 		sub, ok := env.subscriptions[r.PathValue("subscriptionId")]
+		env.stateLock.Unlock()
+		if !ok {
+			notFound(w)
+			return
+		}
+		writeJson(w, http.StatusOK, sub)
+	})
+	mux.HandleFunc("DELETE /v1/subscriptions/{subscriptionId}", func(w http.ResponseWriter, r *http.Request) {
+		// a cancel's parameters come in the query or the body
+		body, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(body))
+		for key, values := range r.URL.Query() {
+			form[key] = values
+		}
+		form.Set("subscription", r.PathValue("subscriptionId"))
+		env.stateLock.Lock()
+		sub, ok := env.subscriptions[r.PathValue("subscriptionId")]
+		if ok {
+			sub["status"] = "canceled"
+			env.cancels = append(env.cancels, form)
+		}
 		env.stateLock.Unlock()
 		if !ok {
 			notFound(w)
@@ -258,6 +281,57 @@ func (self *stripePaymentFailedTestEnv) setInvoicePaymentIntentStatus(invoiceId 
 			},
 		},
 	}}
+}
+
+// Sets the invoice's one open payment as a failed attempt: its payment
+// intent waits on a new payment method after a last payment error of code and
+// declineCode, and its latest charge's outcome is outcomeType (issuer_declined,
+// or blocked for a Radar block) for outcomeReason.
+func (self *stripePaymentFailedTestEnv) setInvoicePaymentDecline(invoiceId string, code string, declineCode string, outcomeType string, outcomeReason string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.invoicePayments[invoiceId] = []map[string]any{{
+		"id":         "inpay_" + invoiceId,
+		"object":     "invoice_payment",
+		"invoice":    invoiceId,
+		"is_default": true,
+		"status":     "open",
+		"payment": map[string]any{
+			"type": "payment_intent",
+			"payment_intent": map[string]any{
+				"id":     "pi_" + invoiceId,
+				"object": "payment_intent",
+				"status": "requires_payment_method",
+				"last_payment_error": map[string]any{
+					"type":         "card_error",
+					"code":         code,
+					"decline_code": declineCode,
+					"charge":       "ch_" + invoiceId,
+				},
+				"latest_charge": map[string]any{
+					"id":      "ch_" + invoiceId,
+					"object":  "charge",
+					"status":  "failed",
+					"outcome": map[string]any{"type": outcomeType, "reason": outcomeReason},
+				},
+			},
+		},
+	}}
+}
+
+// Sets when the subscription's free trial ended: its invoice made then is
+// the trial's first charge.
+func (self *stripePaymentFailedTestEnv) setTrialEnd(subscriptionId string, trialEnd time.Time) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.subscriptions[subscriptionId]["trial_end"] = trialEnd.Unix()
+}
+
+// The subscriptions canceled so far, with each cancel's parameters.
+func (self *stripePaymentFailedTestEnv) canceled() []url.Values {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return append([]url.Values{}, self.cancels...)
 }
 
 // Sets the subscription's latest invoice, as a status listing reports it.

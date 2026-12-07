@@ -50,6 +50,19 @@
 //     the backfill's send over every subscription Stripe is retrying, so a
 //     notice that a lost, failed or mishandled webhook left unowed is owed
 //     within the hour (owner, 2026-11-13: "send now + schedule").
+//   - a free trial's first charge that its bank refused for good, or that
+//     Radar blocked, is not retried (owner, 2026-12-05): the webhook cancels
+//     the subscription at once, with why in its cancellation comment, and
+//     records the failure resolved as permanent_decline, with no notice (the
+//     subscription it would ask to pay is gone). Permanent is one of
+//     stripePermanentDeclineReasons, a Radar block, or a failed CVC check. Of
+//     the 281 trial first charges that failed in the week to 2026-12-05, 254
+//     were retried after such a decline, up to 9 times each, and none of
+//     those recovered; Radar's CVC rule alone blocked 239 retries. A soft
+//     decline (insufficient funds, try again later, ...) keeps the retries and
+//     the notices. Only the webhook cancels: the hourly sweep and the backfill
+//     leave a subscription's retries as they were, and its next failed retry's
+//     webhook decides.
 //
 // The billing portal opens for the caller's own network only
 // (stripeCustomerIdForNetwork): the customer is found from what the server
@@ -562,11 +575,16 @@ type stripeDunningOutcome struct {
 	HasEmail bool
 	// why no notice is owed, when none is
 	Skip string
+	// the permanent decline the trial's first charge was canceled for, ""
+	// when it was not (stripeDunningCancelPermanentDecline)
+	Canceled string
 }
 
 // Processes the invoice's current state, read from Stripe: a failing renewal is
 // recorded in the ledger, and the notice it is due is added to the outbox in the
 // same transaction; an invoice that left the open state resolves its failure.
+// With cancelPermanent (the webhook), a trial's first charge declined for good
+// cancels its subscription instead (stripeDunningCancelPermanentDecline).
 // With dryRun nothing is written: the outcome is what a real run would do now.
 // An error means Stripe or the database could not be read; a webhook answers it
 // with a non-2xx, so Stripe delivers the event again.
@@ -576,6 +594,7 @@ func stripeDunningProcessInvoice(
 	now time.Time,
 	settings *stripeDunningSettings,
 	dryRun bool,
+	cancelPermanent bool,
 ) (*stripeDunningOutcome, error) {
 	outcome := &stripeDunningOutcome{InvoiceId: invoiceId}
 
@@ -635,9 +654,6 @@ func stripeDunningProcessInvoice(
 		return outcome, nil
 	}
 	outcome.NetworkId = networkId
-	// the first charge after a free trial owes the trial's notice instead of
-	// the renewal's (trial_mail_controller.go; owner 2026-11-30 decision 1)
-	trialFirstCharge := stripeDunningTrialFirstCharge(ctx, invoice, sub, *networkId)
 
 	failure := &model.StripeInvoicePaymentFailure{
 		InvoiceId:        invoiceId,
@@ -647,6 +663,25 @@ func stripeDunningProcessInvoice(
 		HostedInvoiceUrl: stripeHostedInvoiceUrlAllowed(invoice.HostedInvoiceUrl),
 		AttemptCount:     invoice.AttemptCount,
 	}
+
+	if cancelPermanent && !dryRun && !invoice.PaymentActionRequired {
+		if _, firstCharge := stripeTrialFirstChargeEnd(invoice, sub); firstCharge {
+			canceled, err := stripeDunningCancelPermanentDecline(ctx, invoice, sub, failure, now, settings)
+			if err != nil {
+				return nil, err
+			}
+			if canceled != "" {
+				outcome.Canceled = canceled
+				outcome.Skip = "the trial's first charge was declined for good (" + canceled + "); the subscription is canceled"
+				clearSubscriptionDetailsCached(ctx, *networkId)
+				return outcome, nil
+			}
+		}
+	}
+
+	// the first charge after a free trial owes the trial's notice instead of
+	// the renewal's (trial_mail_controller.go; owner 2026-11-30 decision 1)
+	trialFirstCharge := stripeDunningTrialFirstCharge(ctx, invoice, sub, *networkId)
 
 	if dryRun {
 		recorded := model.GetStripeInvoicePaymentFailure(ctx, invoiceId)
@@ -711,6 +746,7 @@ func stripeDunningProcessInvoice(
 				AmountDue:        invoice.AmountDue,
 				Currency:         invoice.Currency,
 				NextAttemptTime:  invoice.nextAttemptTime(),
+				Founder:          model.HasNetworkFounderInTx(ctx, tx, recorded.NetworkId),
 			},
 		})
 	}, server.TxReadCommitted)
@@ -825,7 +861,7 @@ func stripeHandleInvoicePaymentFailed(object json.RawMessage, clientSession *ses
 		// invoice: the customer saw the failure there
 		return &StripeWebhookResult{}, nil
 	}
-	outcome, err := stripeDunningProcessInvoice(clientSession.Ctx, invoice.Id, stripeDunningNow(), stripeDunningSettingsFunc(), false)
+	outcome, err := stripeDunningProcessInvoice(clientSession.Ctx, invoice.Id, stripeDunningNow(), stripeDunningSettingsFunc(), false, true)
 	if err != nil {
 		glog.Errorf("[stripe]dunning: invoice %s: %s\n", invoice.Id, err)
 		return nil, err
@@ -1042,7 +1078,7 @@ func StripeDunningReport(ctx context.Context, send bool) ([]*StripeDunningReport
 				row.Skip = "no latest invoice"
 				continue
 			}
-			outcome, err := stripeDunningProcessInvoice(ctx, row.InvoiceId, stripeDunningNow(), settings, !send)
+			outcome, err := stripeDunningProcessInvoice(ctx, row.InvoiceId, stripeDunningNow(), settings, !send, false)
 			if err != nil {
 				row.Skip = "error: " + err.Error()
 				continue

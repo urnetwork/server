@@ -67,39 +67,78 @@ func DefaultExtenderLatencyReportSettings() *ExtenderLatencyReportSettings {
 // returns, which picks the spoof list the client fronts its extender dials
 // with (connect/EXTENDER.md A10). Each is empty when the operator cannot place
 // the caller, which a client treats as no hint rather than as a place.
+//
+// With them, the two points of the client's extender path weight
+// (connect/EXTENDER.md E8): where GeoLite2 places the caller's address, given
+// only with its country, and where the operator's platform is, the configured
+// location of the api host answering, which the connection's expected latency
+// is measured from as well (model.ConnectNetworkClientWithIpFamily). Each is
+// to 0.01 degree, which places a city and no finer, and is omitted when there
+// is none.
 type ExtenderHintResult struct {
-	ContinentCode string `json:"continent_code"`
-	CountryCode   string `json:"country_code"`
+	ContinentCode       string                       `json:"continent_code"`
+	CountryCode         string                       `json:"country_code"`
+	Coordinates         *connect.LocationCoordinates `json:"coordinates,omitempty"`
+	PlatformCoordinates *connect.LocationCoordinates `json:"platform_coordinates,omitempty"`
 }
 
 // Answers `GET /network/extender-hint` (connect/DESIGNNOTES4.md §4). Nothing
 // here can fail the request: an address the operator cannot read or place is
-// an empty hint.
+// an empty hint, which still says where the platform is.
 func ExtenderHint(clientSession *session.ClientSession) (*ExtenderHintResult, error) {
+	platformCoordinates := extenderHintCoordinates(server.HostLatituteLongitude())
 	clientIp, _, err := server.SplitClientAddress(clientSession.ClientAddress)
 	if err != nil {
-		return &ExtenderHintResult{}, nil
+		return extenderHintForLocation(nil, platformCoordinates), nil
 	}
 	location, _, err := GetLocationForIp(clientSession.Ctx, clientIp)
 	if err != nil {
 		if glog.V(2) {
 			glog.Infof("[extender]no location for the hint: %s\n", err)
 		}
-		return &ExtenderHintResult{}, nil
+		return extenderHintForLocation(nil, platformCoordinates), nil
 	}
-	return extenderHintForLocation(location), nil
+	return extenderHintForLocation(location, platformCoordinates), nil
 }
 
-// The hint of one placed address: the continent its country maps to and the
-// country itself. A location with no country is an empty hint.
-func extenderHintForLocation(location *model.Location) *ExtenderHintResult {
+// The hint of one placed address: the continent its country maps to, the
+// country itself and, with the country, the address's point. A location with
+// no country is an empty hint. The platform's point is the caller's, nil for
+// none.
+func extenderHintForLocation(
+	location *model.Location,
+	platformCoordinates *connect.LocationCoordinates,
+) *ExtenderHintResult {
+	result := &ExtenderHintResult{
+		PlatformCoordinates: platformCoordinates,
+	}
 	if location == nil {
-		return &ExtenderHintResult{}
+		return result
 	}
 	countryCode := strings.ToLower(strings.TrimSpace(location.CountryCode))
-	return &ExtenderHintResult{
-		ContinentCode: model.ContinentCodeForCountry(countryCode),
-		CountryCode:   countryCode,
+	result.ContinentCode = model.ContinentCodeForCountry(countryCode)
+	result.CountryCode = countryCode
+	if countryCode != "" {
+		result.Coordinates = extenderHintCoordinates(location.Latitude, location.Longitude)
+	}
+	return result
+}
+
+// A point as the hint carries it, rounded to 0.01 degree. Nil for (0, 0),
+// which is how GeoLite2 leaves an address it has no point for and how the
+// host settings leave a host with no location, and for anything that is not
+// a wgs84 point.
+func extenderHintCoordinates(latitude float64, longitude float64) *connect.LocationCoordinates {
+	if latitude == 0 && longitude == 0 {
+		return nil
+	}
+	if math.IsNaN(latitude) || math.IsNaN(longitude) ||
+		latitude < -90 || 90 < latitude || longitude < -180 || 180 < longitude {
+		return nil
+	}
+	return &connect.LocationCoordinates{
+		Lat: math.Round(latitude*100) / 100,
+		Lon: math.Round(longitude*100) / 100,
 	}
 }
 

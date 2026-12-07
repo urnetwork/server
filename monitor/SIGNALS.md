@@ -15403,7 +15403,7 @@ and a completed `UpdateClientScores` can then refresh a catastrophically narrow
 but nonempty market. Check all four durable boundaries:
 
 1. `client_reliability_running_window.degraded_classification_version` is 1
-   and its current-writer token is nonempty for every lookback;
+   or later and its current-writer token is nonempty for every lookback;
 2. the database classification guard trigger is present and enabled, so a
    legacy writer atomically revokes version-1 trust;
 3. the running numerator and score denominator use the same immutable
@@ -15447,6 +15447,14 @@ Version 1 classifies each block against its own 60-block trailing neighborhood,
 including itself. Because the reliability rollup records blocks sequentially,
 that answer is immutable. Full recompute, entering-block addition,
 leaving-block subtraction, and score normalization therefore use the same set.
+
+Version 2 (the build of 2026-12-03) also excuses the fleet's return after a gap
+in the drain: the first counted block after a missing one opens it, the first block
+back at 95% of the median of the 60 counts before the gap closes it, and it is
+at most 20 blocks. Each block's answer still reads only blocks at or before it.
+The probe's `immutable_local_degraded` count is the local rule alone, so in a
+window that holds a gap's return it is lower than what the writer excused. A
+writer of either version re-anchors the other's sums.
 
 Migration 602 adds a durable version column with default 0. That column alone
 is not a safe mixed-rollout boundary: after a current writer sets version 1, a
@@ -15588,7 +15596,14 @@ still alert alongside a partial-source qualifier.
 
 False-positive qualifiers: a zero usable covered/nondegraded denominator
 deliberately retains previous scores; establish that condition before blaming
-the writer. An active checkpoint can be slow, and the 120-minute task ceiling
+the writer. Since the build of 2026-12-03 so does a denominator too small to
+judge a provider: under 4 blocks of the five minutes, 40 of the hour or 40 of
+the 12 hours. After a gap in the drain of an hour or more the hour's scores are the
+ones from before the gap for 40 to 60 minutes more, and
+`urnetwork_client_reliability_window_held{lookback="1h"}` is 1 on the process
+with the newest `urnetwork_client_reliability_pass_timestamp_seconds`. Runs then
+come within minutes of each other and leave the network stage for later. An
+active checkpoint can be slow, and the 120-minute task ceiling
 does not make an old one-hour admission window current. The diagnostic does
 not attribute elapsed time to a particular SQL stage or establish provider
 misclassification. Use bounded task/progress and physical score reads; do not
@@ -20276,6 +20291,23 @@ clients do not opt into the added write accounting. The finite failure-stage
 summary accepts this cause; older sources without it are unqualified for its
 absence. The local regression establishes a measurement defect, not its Main
 frequency or the causes of previously accepted outcomes.
+
+A URL turn also watches its own process (qualityprobe/local_stall.go). On
+2026-12-06 a taskworker's client-score export saturated the process's cores for
+seconds at a time; turns already open got their contracts late inside the
+five-second DNS phase and were stored as measured `dial_dns` failures, many
+times more than the turns that ended `local_contract_acquisition`. Each URL pass
+now runs a timer every 100 ms; a wait that comes back at least 100 ms late is a
+stall over its late part. A load whose last attempt failed while the stalls
+inside its own fetch span add up to a second is `NotMeasured`, stage
+`local_stall`, out of measured total and quota, and its claim completes as
+`run_not_measured`. A provider cannot make the prober's timers late. A pass
+stands, and so does a failure that came back whatever the prober's timing: TLS
+authentication, the address policy, a judged response or redirect. A stall that
+lasts a whole pass leaves that pass's failures unmeasured while its passes
+count, so a persistently starved prober would read its providers by what passed
+alone; `failure_stages=local_stall` in the egress-health records and the
+`run_not_measured` attempt rate show how much it holds back.
 
 URL Due admission has a separate storage-maintenance boundary. The 2026-10-04
 13:12–13:14 paired four-API sample observed 56 returned calls with 3.175 seconds

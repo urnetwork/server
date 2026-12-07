@@ -21,17 +21,17 @@ func DefaultSearchLocalSettings() *SearchLocalSettings {
 	return &SearchLocalSettings{
 		UpdatePollTimeout: 15 * time.Second,
 		ParallelCount:     8,
+		BlockValueCount:   64,
 	}
 }
 
 type SearchLocalSettings struct {
 	UpdatePollTimeout time.Duration
 	ParallelCount     int
-}
-
-type aliasHisto struct {
-	alias int
-	histo runeHistogram
+	// The most values in one block of the index (see localBlock). A write makes
+	// one block anew, so a smaller count makes writes cheaper, and a larger one
+	// leaves fewer objects in memory. Below 1, each value id has its own block.
+	BlockValueCount int
 }
 
 type runeCount struct {
@@ -39,18 +39,8 @@ type runeCount struct {
 	count int
 }
 
-// Sorted immutable counts avoid hash lookups and map iterators for every
-// candidate alias. Counts remain rune-based, including raw Unicode queries.
+// The runes of a text and how often each one is in it, in rune order.
 type runeHistogram []runeCount
-
-type localProjection struct {
-	value        string
-	valueId      server.Id
-	valueVariant int
-
-	// byte length -> alias value -> histogram
-	lenValueHistos map[int]map[string]aliasHisto
-}
 
 type SearchLocal struct {
 	ctx    context.Context
@@ -62,8 +52,8 @@ type SearchLocal struct {
 	initialSync context.Context
 
 	stateLock sync.RWMutex
-	// value id -> variant -> projection
-	valueIdVariantProjections map[server.Id]map[int]*localProjection
+	// a search reads a copy of the list, so that it holds the lock only to copy
+	blocks localBlocks
 
 	// the update poll's position in the update log; read and written only by
 	// pollUpdates, which only the update loop calls
@@ -82,12 +72,11 @@ func NewSearchLocal(ctx context.Context, impl Search, settings *SearchLocalSetti
 
 	initialSync, initialSyncDone := context.WithCancel(cancelCtx)
 	searchLocal := &SearchLocal{
-		ctx:                       cancelCtx,
-		cancel:                    cancel,
-		impl:                      impl,
-		initialSync:               initialSync,
-		settings:                  settings,
-		valueIdVariantProjections: map[server.Id]map[int]*localProjection{},
+		ctx:         cancelCtx,
+		cancel:      cancel,
+		impl:        impl,
+		initialSync: initialSync,
+		settings:    settings,
 	}
 	go server.HandleError(func() {
 		searchLocal.update(initialSyncDone)
@@ -151,55 +140,31 @@ func (self *SearchLocal) Close() {
 	self.cancel()
 }
 
+// Makes the change of one record in the index. A search that has started goes
+// on with the index as it was.
 func (self *SearchLocal) index(update *SearchValueUpdate) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 
 	if update.Remove {
-		glog.V(1).Infof("[s][%s][%s]index update[%d] remove\n", self.Realm(), update.ValueId, update.UpdateId)
-		delete(self.valueIdVariantProjections, update.ValueId)
+		if glog.V(1) {
+			glog.Infof("[s][%s][%s]index update[%d] remove\n", self.Realm(), update.ValueId, update.UpdateId)
+		}
+		self.blocks.remove(update.ValueId)
 	} else {
 		// update the value
 
-		glog.V(1).Infof("[s][%s][%s/%d]index update[%d] add %s\n", self.Realm(), update.ValueId, update.ValueVariant, update.UpdateId, server.MaskValue(update.Value))
-
-		lenValueHistos := map[int]map[string]aliasHisto{}
-
-		insertOne := func(value string, alias int) {
-			valueHistos, ok := lenValueHistos[len(value)]
-			if !ok {
-				valueHistos = map[string]aliasHisto{}
-				lenValueHistos[len(value)] = valueHistos
-			}
-			_, ok = valueHistos[value]
-			if !ok {
-				valueHistos[value] = aliasHisto{
-					alias: alias,
-					histo: createHisto(value),
-				}
-			}
+		if glog.V(1) {
+			glog.Infof("[s][%s][%s/%d]index update[%d] add %s\n", self.Realm(), update.ValueId, update.ValueVariant, update.UpdateId, server.MaskValue(update.Value))
 		}
 
-		for _, searchAlias := range GenerateAliases(update.Value, self.SearchType(), self.MinAliasLength()) {
-			insertOne(searchAlias.Value, searchAlias.Alias)
+		if self.blocks.has(&update.SearchValue) {
+			// the polls read the update log from its start, and most of it is
+			// what the first load has read already
+			return
 		}
-
-		p := &localProjection{
-			value:          update.Value,
-			valueId:        update.ValueId,
-			valueVariant:   update.ValueVariant,
-			lenValueHistos: lenValueHistos,
-		}
-
-		// Queries retain these maps after releasing stateLock. Publish a new
-		// variant map for this value so both serial and parallel readers can
-		// share an immutable snapshot without cloning the entire index.
-		variantProjections := maps.Clone(self.valueIdVariantProjections[update.ValueId])
-		if variantProjections == nil {
-			variantProjections = map[int]*localProjection{}
-		}
-		variantProjections[update.ValueVariant] = p
-		self.valueIdVariantProjections[update.ValueId] = variantProjections
+		aliases := GenerateAliases(update.Value, self.SearchType(), self.MinAliasLength())
+		self.blocks.set(&update.SearchValue, aliases, self.settings.BlockValueCount)
 	}
 }
 
@@ -268,8 +233,6 @@ func (self *SearchLocal) aroundIdsRawN(ctx context.Context, query string, distan
 		}
 	}
 
-	queryHisto := createHisto(query)
-
 	resultsCtx, resultsCancel := context.WithCancel(ctx)
 	defer resultsCancel()
 	go server.HandleError(func() {
@@ -280,72 +243,22 @@ func (self *SearchLocal) aroundIdsRawN(ctx context.Context, query string, distan
 		}
 	})
 
-	add := func(results map[server.Id]*SearchResult, variantProjections map[int]*localProjection) (candidateCount int) {
-		var r *SearchResult
-
-		addLen := func(i int, minD int) {
-			for _, p := range variantProjections {
-				for v, h := range p.lenValueHistos[i] {
-					if minHistoDistance(queryHisto, h.histo, distance) {
-						candidateCount += 1
-						d := EditDistance(query, v)
-						if d <= distance && (r == nil || d < r.ValueDistance) {
-							r = &SearchResult{
-								Value:         p.value,
-								ValueVariant:  p.valueVariant,
-								Alias:         h.alias,
-								AliasValue:    v,
-								ValueId:       p.valueId,
-								ValueDistance: d,
-							}
-							if d == minD {
-								return
-							}
-						}
-					}
-				}
-			}
-		}
-
-		addLen(len(query), 0)
-		for i := 1; i <= distance && (r == nil || i < r.ValueDistance); i += 1 {
-			if j := len(query) - i; 0 <= j {
-				addLen(j, i)
-			}
-			addLen(len(query)+i, i)
-		}
-
-		if r != nil {
-			results[r.ValueId] = r
-			if 0 < n && n <= len(results) {
-				resultsCancel()
-			}
-		}
-		return
-	}
-
-	var partitions [][]map[int]*localProjection
-	func() {
+	blocks := func() localBlocks {
 		self.stateLock.RLock()
 		defer self.stateLock.RUnlock()
 
-		if 1 < self.settings.ParallelCount {
-			// ceil
-			n := (len(self.valueIdVariantProjections) + self.settings.ParallelCount - 1) / self.settings.ParallelCount
-			partitions = make([][]map[int]*localProjection, self.settings.ParallelCount)
-			i := 0
-			for _, variantProjections := range self.valueIdVariantProjections {
-				if n <= len(partitions[i]) {
-					i += 1
-				}
-				partitions[i] = append(partitions[i], variantProjections)
-			}
-		} else {
-			partitions = [][]map[int]*localProjection{
-				slices.Collect(maps.Values(self.valueIdVariantProjections)),
-			}
-		}
+		return slices.Clone(self.blocks)
 	}()
+
+	var partitions []localBlocks
+	if 0 < len(blocks) {
+		// ceil
+		parallelCount := max(1, self.settings.ParallelCount)
+		n := (len(blocks) + parallelCount - 1) / parallelCount
+		partitions = slices.Collect(slices.Chunk(blocks, n))
+	}
+
+	localScan := newLocalScan(query, distance)
 
 	var resultsMutex sync.Mutex
 	results := map[server.Id]*SearchResult{}
@@ -358,16 +271,19 @@ func (self *SearchLocal) aroundIdsRawN(ctx context.Context, query string, distan
 			defer wg.Done()
 
 			localResults := map[server.Id]*SearchResult{}
-			localCandidateCount := 0
+			scan := *localScan
 
 			func() {
-				for _, variantProjections := range partition {
+				for _, block := range partition {
 					select {
 					case <-resultsCtx.Done():
 						return
 					default:
 					}
-					localCandidateCount += add(localResults, variantProjections)
+					scan.scan(block, localResults)
+					if 0 < n && n <= len(localResults) {
+						resultsCancel()
+					}
 				}
 			}()
 
@@ -376,7 +292,7 @@ func (self *SearchLocal) aroundIdsRawN(ctx context.Context, query string, distan
 				defer resultsMutex.Unlock()
 
 				maps.Copy(results, localResults)
-				stats.CandidateCount += localCandidateCount
+				stats.CandidateCount += scan.candidateCount
 			}()
 		})
 	}

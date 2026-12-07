@@ -194,11 +194,14 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 	if fake.status("sub_stamped") != "canceled" {
 		t.Fatalf("a stamped trial left %s", fake.status("sub_stamped"))
 	}
-	// but never for an invoice the ledger holds: its window stays
+	// and for an invoice the ledger holds all the same (a credit that raced
+	// the refusal): revoked, the trial canceled, its window for the caller to
+	// end (owner, 2026-12-05: a refused check must not leave the credit or
+	// the trial in place)
 	add("stampedcredited", "trialing", map[string]string{"plan": "yearly", "card_check": "cvc_failed"}, "fail", 0)
-	requireDecision("stampedcredited", 0, false, func() bool { return true }, stripeTrialCardCredit)
-	if fake.status("sub_stampedcredited") != "trialing" {
-		t.Fatalf("a credited trial was canceled")
+	requireDecision("stampedcredited", 0, false, func() bool { return true }, stripeTrialCardRevoked)
+	if fake.status("sub_stampedcredited") != "canceled" {
+		t.Fatalf("a stamped trial credited all the same left %s", fake.status("sub_stampedcredited"))
 	}
 
 	// the stamp could not be written: still a refusal, with the error to retry,
@@ -209,7 +212,7 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 	if decision != stripeTrialCardRefused || err == nil {
 		t.Fatalf("stamp failure: decision %d, err %v", decision, err)
 	}
-	if _, detachedNow, canceledNow := fake.writes(); fake.status("sub_stampfails") != "trialing" || len(detachedNow) != 1 || len(canceledNow) != 2 {
+	if _, detachedNow, canceledNow := fake.writes(); fake.status("sub_stampfails") != "trialing" || len(detachedNow) != 1 || len(canceledNow) != 3 {
 		t.Fatalf("a refusal whose stamp failed went on: detached %v, canceled %v", detachedNow, canceledNow)
 	}
 

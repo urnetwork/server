@@ -100,11 +100,13 @@ func (self *salesTestSlack) posts() []string {
 	return append([]string{}, self.bodies...)
 }
 
-// salesTestNetworkName names every network name.
+// salesTestNetworkName names every network name, and reads no network as a
+// Founder.
 func salesTestNetworkName(t *testing.T, name string) {
 	previous := salesPaymentNoticeNetworkName
 	salesPaymentNoticeNetworkName = func(context.Context, server.Id) string { return name }
 	t.Cleanup(func() { salesPaymentNoticeNetworkName = previous })
+	t.Cleanup(Testing_SetSalesPaymentNoticeFounder(func(context.Context, server.Id) bool { return false }))
 }
 
 // salesTestQueue replaces the notice queue with one whose worker never runs:
@@ -482,4 +484,33 @@ func TestWaitSalesPaymentNotices(t *testing.T) {
 	// are put back
 	slack.releaseHangs()
 	connect.AssertEqual(t, WaitSalesPaymentNotices(time.Minute), true)
+}
+
+// A Pro payment of a network that holds Pro (Founder) posts as Pro (Founder),
+// read after the payment; a data payment of the same network does not name a
+// plan, and the Founder read is not made for it.
+func TestDeliverSalesPaymentNoticeNamesAFounder(t *testing.T) {
+	slack := newSalesTestSlack(t)
+	salesTestNetworkName(t, "acme")
+	reads := 0
+	t.Cleanup(Testing_SetSalesPaymentNoticeFounder(func(context.Context, server.Id) bool {
+		reads += 1
+		return true
+	}))
+
+	connect.AssertEqual(t, deliverSalesPaymentNotice(salesTestNotice("stripe_invoice/in_founder")), SalesPaymentNoticeResultOk)
+	data := salesTestNotice("balance_code/cs_founder")
+	data.Item = SalesDataItem(Tib)
+	connect.AssertEqual(t, deliverSalesPaymentNotice(data), SalesPaymentNoticeResultOk)
+	connect.AssertEqual(t, reads, 1)
+
+	posts := slack.posts()
+	connect.AssertEqual(t, len(posts), 2)
+	var message struct {
+		Text string `json:"text"`
+	}
+	connect.AssertEqual(t, json.Unmarshal([]byte(posts[0]), &message), nil)
+	connect.AssertEqual(t, strings.HasPrefix(message.Text, "*Sale:* Pro (Founder) monthly (renewal)\n"), true)
+	connect.AssertEqual(t, json.Unmarshal([]byte(posts[1]), &message), nil)
+	connect.AssertEqual(t, strings.HasPrefix(message.Text, "*Sale:* 1 TiB data (renewal)\n"), true)
 }

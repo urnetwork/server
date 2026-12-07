@@ -1,0 +1,65 @@
+package grafana
+
+import (
+	"strings"
+	"testing"
+)
+
+// The step each failed URL load failed at (taskworker
+// provider_url_probe_step_metrics.go): the failed loads by step, and each
+// step's share of every scored load, so one step breaking fleet-wide reads
+// apart from the rest. Until then the stage was only in the stored history.
+func TestEgressProbeDashboardChartsUrlFailedLoadsByStep(t *testing.T) {
+	dashboard := readTestDashboard(t, "egress-probes.json")
+	const metric = "urnetwork_url_probe_failure_steps_total"
+	const selector = `env="$env",service="taskworker",instance!=""`
+	const rowTitle = "URL failed loads by step"
+
+	rowY := -1
+	for _, panel := range dashboard.Panels {
+		if panel.Type == "row" && panel.Title == rowTitle {
+			rowY = panel.GridPos.Y
+		}
+	}
+	if rowY < 0 {
+		t.Fatalf("missing the row %q", rowTitle)
+	}
+	for _, c := range []struct {
+		title string
+		unit  string
+		expr  string
+		words []string
+	}{
+		{"URL failed loads by step / min", "short",
+			"sum by (step) (rate(" + metric + "{" + selector + "}[$__rate_interval])) * 60",
+			[]string{"dns", "connect", "tls", "first_byte", "response", "h3", "ipv6", "other", "failure_stage"}},
+		{"URL loads failed by step, share of loads (1h)", "percentunit",
+			"sum by (step) (increase(" + metric + "{" + selector + "}[1h])) / clamp_min(sum (increase(urnetwork_url_probe_outcomes_total{" + selector + "}[1h])), 1)",
+			[]string{"passes included", "fleet-wide"}},
+	} {
+		panels := []testPanel{}
+		for _, panel := range dashboard.Panels {
+			if panel.Title == c.title {
+				panels = append(panels, panel)
+			}
+		}
+		if len(panels) != 1 {
+			t.Fatalf("%d panels titled %q, want 1", len(panels), c.title)
+		}
+		panel := panels[0]
+		if panel.GridPos.Y != rowY+1 {
+			t.Errorf("panel %q sits at y=%d, want %d", c.title, panel.GridPos.Y, rowY+1)
+		}
+		if panel.FieldConfig.Defaults.Unit != c.unit {
+			t.Errorf("panel %q shows %q, want %q", c.title, panel.FieldConfig.Defaults.Unit, c.unit)
+		}
+		if len(panel.Targets) != 1 || panel.Targets[0].Expr != c.expr {
+			t.Errorf("panel %q reads %+v, want %s", c.title, panel.Targets, c.expr)
+		}
+		for _, word := range c.words {
+			if !strings.Contains(panel.Description, word) {
+				t.Errorf("panel %q does not say what %q means", c.title, word)
+			}
+		}
+	}
+}
