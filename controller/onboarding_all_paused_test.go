@@ -153,7 +153,7 @@ func TestReengagementStepSendsNothingWhileEveryArmIsPaused(t *testing.T) {
 		}
 		row := &model.NetworkReengagement{NetworkId: networkId, Stream: reengagement.StreamLapsed, ExperimentId: a.ExperimentId, Variant: a.Variant}
 		for _, d := range stepDecisions(row) {
-			if d.Action != reengagement.ActionExit || d.ExitReason != "paused" {
+			if d.Action != reengagement.ActionExit || d.ExitReason != reengagement.ExitPaused {
 				t.Errorf("%s: episode with assignment %+v decided %+v, want exit paused", c.name, *a, d)
 			}
 		}

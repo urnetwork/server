@@ -253,14 +253,17 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 }
 
 // onboardingEnrollmentExit is the exit a new campaign row takes at once, or ""
-// when its sequence starts: the network has no email login, or it is enrolled
-// in the held-out arm of its experiment.
+// when its sequence starts: the network has no email login, it is enrolled in
+// the held-out arm of its experiment, or in an experiment whose every arm is
+// paused, which has stopped (onboarding.AssignmentStopped) and mails nothing.
 func onboardingEnrollmentExit(hasEmail bool, experimentId string, variant string) string {
 	switch {
 	case !hasEmail:
 		return onboarding.ExitNoEmail
 	case variant == model.ExperimentVariantHoldout:
 		return onboarding.ExitHoldout
+	case onboarding.AssignmentStopped(experimentId, variant):
+		return onboarding.ExitPaused
 	}
 	return ""
 }
@@ -269,8 +272,9 @@ func onboardingEnrollmentExit(hasEmail bool, experimentId string, variant string
 // is enrolled with. The program-wide holdout comes first
 // (model.OnboardingConfig.ProgramHoldout): a network it holds out gets no
 // campaign email, so no email experiment assigns it, and its row exits as
-// holdout. Otherwise the sequence's own experiment (surface email.sequence),
-// or nil when none runs.
+// holdout, or as paused while every arm of the holdout is paused. Otherwise
+// the sequence's own experiment (surface email.sequence), or nil when none
+// runs.
 func onboardingEnrollmentAssignment(cfg *model.OnboardingConfig, networkId server.Id, now time.Time) *model.ExperimentAssignment {
 	if a := cfg.ProgramHoldout(networkId, now); a != nil {
 		return a
@@ -860,9 +864,14 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 }
 
 // onboardingRowPaused is the row's Facts.Paused: the overlay pauses the arm
-// of the experiment the row is enrolled in, so its sequence ends at the next
-// step.
+// of the experiment the row is enrolled in, or the row was enrolled with no arm
+// while every arm was paused (onboarding.AssignmentStopped), so its sequence
+// ends at the next step. A row with no arm stays stopped once the overlay
+// resumes an arm: it never had one to resume.
 func onboardingRowPaused(row *model.NetworkOnboarding, now time.Time) bool {
+	if onboarding.AssignmentStopped(row.ExperimentId, row.EmailVariant) {
+		return true
+	}
 	return row.ExperimentId != "" && model.PausedVariantsForExperiment(row.ExperimentId, now)[row.EmailVariant]
 }
 

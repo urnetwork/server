@@ -592,7 +592,11 @@ type onboardingGuardrailBreach struct {
 
 // onboardingGuardrailBreaches decides an experiment's registry guardrails over
 // its variants' totals, in sorted variant order: the variants not already
-// paused whose rates cross a guardrail.
+// paused whose rates cross a guardrail. The mail guardrails judge only the
+// arms the experiment mails (model.OnboardingExperiment.MailsVariant): an
+// email surface's holdout gets none of its mail, and pausing it on mail it
+// got elsewhere would serve it the mailed arm or, with every arm paused, stop
+// the experiment.
 func onboardingGuardrailBreaches(e *model.OnboardingExperiment, totals map[string]onboarding.GuardrailInput, paused map[string]bool) []onboardingGuardrailBreach {
 	variants := make([]string, 0, len(totals))
 	for v := range totals {
@@ -604,7 +608,9 @@ func onboardingGuardrailBreaches(e *model.OnboardingExperiment, totals map[strin
 		if paused[v] {
 			continue
 		}
-		d := onboarding.DecideGuardrails(e.Guardrails, e.MinExposures, totals[v])
+		in := totals[v]
+		in.Unmailed = !e.MailsVariant(v)
+		d := onboarding.DecideGuardrails(e.Guardrails, e.MinExposures, in)
 		if !d.Breached {
 			continue
 		}
