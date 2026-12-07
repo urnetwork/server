@@ -584,6 +584,35 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 	return rows
 }
 
+// One variant a guardrail check pauses, with the decision that pauses it.
+type onboardingGuardrailBreach struct {
+	variant  string
+	decision onboarding.GuardrailDecision
+}
+
+// onboardingGuardrailBreaches decides an experiment's registry guardrails over
+// its variants' totals, in sorted variant order: the variants not already
+// paused whose rates cross a guardrail.
+func onboardingGuardrailBreaches(e *model.OnboardingExperiment, totals map[string]onboarding.GuardrailInput, paused map[string]bool) []onboardingGuardrailBreach {
+	variants := make([]string, 0, len(totals))
+	for v := range totals {
+		variants = append(variants, v)
+	}
+	sort.Strings(variants)
+	breaches := []onboardingGuardrailBreach{}
+	for _, v := range variants {
+		if paused[v] {
+			continue
+		}
+		d := onboarding.DecideGuardrails(e.Guardrails, e.MinExposures, totals[v])
+		if !d.Breached {
+			continue
+		}
+		breaches = append(breaches, onboardingGuardrailBreach{variant: v, decision: d})
+	}
+	return breaches
+}
+
 // checkOnboardingGuardrails sums the last `results.guardrail_days` cohort days
 // per variant of every running experiment and pauses a variant whose rate
 // crosses a registry guardrail. Returns the number of variants paused now.
@@ -609,19 +638,8 @@ func checkOnboardingGuardrails(ctx context.Context, config *model.OnboardingConf
 			t.Refund60d += in.Refund60d
 			totals[r.Variant] = t
 		}
-		variants := make([]string, 0, len(totals))
-		for v := range totals {
-			variants = append(variants, v)
-		}
-		sort.Strings(variants)
-		for _, v := range variants {
-			if states[e.Id][v] {
-				continue
-			}
-			d := onboarding.DecideGuardrails(e.Guardrails, e.MinExposures, totals[v])
-			if !d.Breached {
-				continue
-			}
+		for _, breach := range onboardingGuardrailBreaches(e, totals, states[e.Id]) {
+			v, d := breach.variant, breach.decision
 			reason := fmt.Sprintf("%s %.4f over %.4f on cohorts %s..%s", d.Guardrail, d.Rate, d.Threshold, from.Format("2006-01-02"), to.Format("2006-01-02"))
 			model.SetExperimentVariantState(ctx, &model.ExperimentVariantState{
 				ExperimentId: e.Id,

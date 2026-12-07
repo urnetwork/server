@@ -197,14 +197,10 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 		row.EmailVariant = a.Variant
 	}
 
-	switch {
-	case !hasEmail:
-		row.ExitReason = onboarding.ExitNoEmail
+	if exitReason := onboardingEnrollmentExit(hasEmail, row.ExperimentId, row.EmailVariant); exitReason != "" {
+		row.ExitReason = exitReason
 		row.ExitedAt = &now
-	case row.EmailVariant == model.ExperimentVariantHoldout:
-		row.ExitReason = onboarding.ExitHoldout
-		row.ExitedAt = &now
-	default:
+	} else {
 		// E1 in the reader's zone as the mail chain resolves it now: a device
 		// may have reported one already (the device path, a sign-in before
 		// verification), else the sign-up IP's, the country's, or the
@@ -254,6 +250,19 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 			glog.Warningf("[onboarding]brevo contact upsert failed for network %s: %s\n", networkId, err)
 		}
 	}
+}
+
+// onboardingEnrollmentExit is the exit a new campaign row takes at once, or ""
+// when its sequence starts: the network has no email login, or it is enrolled
+// in the held-out arm of its experiment.
+func onboardingEnrollmentExit(hasEmail bool, experimentId string, variant string) string {
+	switch {
+	case !hasEmail:
+		return onboarding.ExitNoEmail
+	case variant == model.ExperimentVariantHoldout:
+		return onboarding.ExitHoldout
+	}
+	return ""
 }
 
 // onboardingEnrollmentAssignment is the experiment and variant a campaign row
@@ -814,7 +823,7 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		Path:           path,
 		HasEmail:       row.Email,
 		Holdout:        row.EmailVariant == model.ExperimentVariantHoldout,
-		Paused:         row.ExperimentId != "" && model.PausedVariantsForExperiment(row.ExperimentId, now)[row.EmailVariant],
+		Paused:         onboardingRowPaused(row, now),
 		ProductUpdates: model.NetworkProductUpdates(ctx, row.NetworkId),
 		Pro:            model.IsProNetwork(ctx, row.NetworkId),
 		NetworkExists:  model.NetworkExists(ctx, row.NetworkId),
@@ -848,6 +857,13 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		SetupHelpTemplate:        cfg.Brevo.HasTemplateVariant(onboarding.TemplateE4bSetupHelp, onboarding.VariantDefault),
 	}
 	return facts, offer
+}
+
+// onboardingRowPaused is the row's Facts.Paused: the overlay pauses the arm
+// of the experiment the row is enrolled in, so its sequence ends at the next
+// step.
+func onboardingRowPaused(row *model.NetworkOnboarding, now time.Time) bool {
+	return row.ExperimentId != "" && model.PausedVariantsForExperiment(row.ExperimentId, now)[row.EmailVariant]
 }
 
 // onboardingLastChanceAt is the Facts.LastChanceAt of an offer: the moment its

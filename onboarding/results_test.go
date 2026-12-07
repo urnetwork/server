@@ -207,6 +207,19 @@ func TestEffectiveVariant(t *testing.T) {
 	}
 }
 
+// The overlay names control without pausing it (a resumed control, or a
+// caller's explicit false): a paused variant still falls to control, not to
+// the first unpaused variant in sorted order.
+func TestEffectiveVariantFallsToAnUnpausedControlTheOverlayNames(t *testing.T) {
+	variants := []string{"a_offer", "control", "warm"}
+	if got := EffectiveVariant("warm", variants, map[string]bool{"warm": true, "control": false}); got != "control" {
+		t.Fatalf("paused with control listed as not paused = %q, want control", got)
+	}
+	if got := EffectiveVariant("warm", variants, map[string]bool{"warm": true}); got != "control" {
+		t.Fatalf("paused = %q, want control", got)
+	}
+}
+
 func TestResultsCursorRoundTrip(t *testing.T) {
 	key := ResultsKey{CohortDay: "2026-09-01", Experiment: "offer_screen", Variant: "control", Surface: "offer.in_app", Platform: "ios", Tier: "standard", Path: "A"}
 	got, err := DecodeResultsCursor(EncodeResultsCursor(key))

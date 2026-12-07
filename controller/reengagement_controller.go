@@ -483,6 +483,12 @@ func applyReengagementExit(ctx context.Context, row *model.NetworkReengagement, 
 	}
 }
 
+// reengagementArmFacts sets the facts the episode's experiment arm decides: a
+// held-out episode runs as virtual sends.
+func reengagementArmFacts(f *reengagement.Facts, row *model.NetworkReengagement) {
+	f.Holdout = row.Variant == model.ExperimentVariantHoldout
+}
+
 // loadReengagementFacts reads everything a decision looks at, as of now.
 func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, now time.Time) reengagement.Facts {
 	cfg := model.Reengagement()
@@ -496,11 +502,11 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		ProductUpdates: mail.ProductUpdates,
 		Suppressed:     mail.SuppressedAt != nil,
 		Pro:            model.IsProNetwork(ctx, row.NetworkId),
-		Holdout:        row.Variant == model.ExperimentVariantHoldout,
 		PolicyExit:     reengagementPolicyExit(ctx, row.NetworkId, row.Stream, row.Country, now),
 		SentLastYear:   model.CountNetworkReengagementSendsSince(ctx, row.NetworkId, now.Add(-365*day)),
 		Reason:         row.Reason,
 	}
+	reengagementArmFacts(&f, row)
 	if onb != nil {
 		f.Bounced = onb.Bounced
 		f.Complained = onb.Complained
