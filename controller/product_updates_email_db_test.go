@@ -543,6 +543,14 @@ func TestProductUpdatesEmailListedOnlyOnceConfirmed(t *testing.T) {
 
 		networkId, clientSession := testingOpenNetworkWithoutEmailLogin(tb, ctx, "synthetic-product-updates-list")
 		address := "list-" + strings.ReplaceAll(networkId.String(), "-", "") + "@example.com"
+		// the consent: product updates on, the address waiting. It goes before
+		// the Brevo fixture, which points the vault at an empty directory:
+		// queuing the consent's tasks reads the vault's client.yml once
+		if result, err := AccountPreferencesSetBySettings(testingProductUpdatesConsentArgs(address, "settings"), clientSession); err != nil || result.Error != nil {
+			tb.Fatalf("consent %+v %v", result, err)
+		}
+		row := model.GetLatestProductUpdatesEmail(ctx, networkId)
+
 		previousNetworks, previousUpdates := newNetworksListId, productUpdatesListId
 		newNetworksListId, productUpdatesListId = func() int { return 101 }, func() int { return 102 }
 		defer func() { newNetworksListId, productUpdatesListId = previousNetworks, previousUpdates }()
@@ -556,11 +564,6 @@ func TestProductUpdatesEmailListedOnlyOnceConfirmed(t *testing.T) {
 			}
 		}
 
-		// the consent: product updates on, the address waiting
-		if result, err := AccountPreferencesSetBySettings(testingProductUpdatesConsentArgs(address, "settings"), clientSession); err != nil || result.Error != nil {
-			tb.Fatalf("consent %+v %v", result, err)
-		}
-		row := model.GetLatestProductUpdatesEmail(ctx, networkId)
 		sync("waiting")
 		if brevo.requests.Load() != 0 || brevo.on(102) {
 			tb.Fatalf("a waiting address reached Brevo: %d requests, listed %t", brevo.requests.Load(), brevo.on(102))
