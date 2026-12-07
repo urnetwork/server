@@ -13,7 +13,7 @@ import (
 // GetProductUpdateUserEmailsForUser is what the product-updates sync mirrors
 // to Brevo for a user: the preference of the network the user administers,
 // whether the network's marketing is suppressed (a bounce or complaint on any
-// campaign, a re-engagement sunset or "switched" answer, an operator's
+// campaign, a re-engagement "switched" answer, an operator's
 // suppression), the network's sign-up country (network_onboarding.country,
 // "" for a network that never entered the onboarding program), and the user's
 // email logins. A user without a preference row reads as opted out.

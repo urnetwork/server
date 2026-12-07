@@ -730,7 +730,7 @@ func SuppressNetworkMarketing(ctx context.Context, networkId server.Id, reason s
 }
 
 // LiftNetworkMarketingSuppression clears a suppression whose reason is in
-// `liftable` (the scan's: a sunset or a "switched" answer, never a bounce or
+// `liftable` (the scan's: a "switched" answer, never a bounce or
 // complaint) and, when it lifted one, queues the product-updates sync in the
 // same transaction. The sync puts the admin's email logins back on
 // network_users only if product updates are still on when it runs. Returns

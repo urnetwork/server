@@ -72,7 +72,8 @@ const (
 	ExitComplained     = "complained"
 	ExitDone           = "done"
 	// marketing mail is suppressed for the network (a bounce or complaint on
-	// any program, a re-engagement sunset): account_preferences.marketing_suppressed_at
+	// any program, a re-engagement "switched" answer, an operator's
+	// suppression): account_preferences.marketing_suppressed_at
 	ExitSuppressed = "suppressed"
 )
 
