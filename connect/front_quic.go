@@ -444,6 +444,7 @@ func (self *frontQuicRun) awaitHandshake(conn *quic.Conn) bool {
 	version := frontQuicVersionLabel(connectionState.Version)
 	resumed := strconv.FormatBool(connectionState.TLS.DidResume)
 	frontQuicHandshakesCounter.WithLabelValues(self.group.key.interfaceName, self.group.key.portKind, version, resumed).Inc()
+	self.frontServer.front.ObserveEchHandshake(frontEchTransportQuic, connectionState.TLS)
 	if observer := self.frontServer.settings.quicHandshakeObserverForTest; observer != nil {
 		observer(self.group.key.interfaceName, self.group.key.portKind, version, resumed)
 	}

@@ -409,6 +409,10 @@ func (self *testFront) TlsConfig() *tls.Config {
 }
 
 // nginxFront
+func (self *testFront) ObserveEchHandshake(transport string, state tls.ConnectionState) {
+}
+
+// nginxFront
 func (self *testFront) QuicTlsConfig() *tls.Config {
 	return self.quicTlsConfig
 }
