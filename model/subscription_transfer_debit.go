@@ -160,22 +160,8 @@ func ownTransferDebitBalance(ctx context.Context, balanceId server.Id, visit fun
 	return
 }
 
-// The age of a shard's oldest journal row in one applied state, 0 for none. It
-// reads transfer_debit_journal_shard_create_time oldest first and filters the
-// state, since no index keys applied: marking a row applied stays HOT. So the
-// applied state's read passes every pending row older than the first applied
-// one: behind a pending backlog it reads the whole backlog (1.29M rows and
-// 1.3 s on 2026-11-29). A page reads it only when it starts a pass over its
-// shard (sampleTransferDebitOldest).
-const transferDebitOldestAgeSql = `SELECT COALESCE((SELECT GREATEST(0,EXTRACT(epoch FROM (clock_timestamp() AT TIME ZONE 'UTC'-create_time)))::double precision FROM transfer_debit_journal WHERE shard=$1 AND applied=$2 ORDER BY create_time LIMIT 1),0)`
-
-// The shard's oldest pending journal row, its balance and its age: the same
-// index read as transferDebitOldestAgeSql's for the pending state, whose first
-// row is pending unless a batch is between its apply and its cleanup.
-const transferDebitOldestPendingSql = `SELECT balance_id,GREATEST(0,EXTRACT(epoch FROM (clock_timestamp() AT TIME ZONE 'UTC'-create_time)))::double precision FROM transfer_debit_journal WHERE shard=$1 AND applied=false ORDER BY create_time LIMIT 1`
-
 // The balance of a shard's oldest pending debit and that debit's age, as the
-// page's sample read them (transferDebitOldestPendingSql).
+// page's sample read them (readTransferDebitOldestAges).
 type transferDebitOldestPending struct {
 	balanceId server.Id
 	age       time.Duration
@@ -183,28 +169,24 @@ type transferDebitOldestPending struct {
 
 // Samples the shard's oldest pending debit, for its age gauge and the page's
 // stale visit, and, when the page starts a pass over the shard (release), the
-// oldest debit awaiting its Redis release. The release read costs the shard's
-// whole pending backlog (transferDebitOldestAgeSql), and every page paid it: on
-// 2026-11-29 it was 1.3 s of each of shard 1's ~3 s pages, so every pass took
-// longer, more balances journaled debits before the pass reached them, and the
-// pass took longer still. Its gauge now changes once per pass; the monitor
-// reads both states itself.
+// oldest debit awaiting its Redis release. Each read starts at the shard's
+// remembered lower bound of create_time (subscription_transfer_debit_age.go),
+// so the pending read steps over little. The release read still passes every
+// pending row newer than its bound, since the flush may apply any of them, so
+// behind a pending backlog it passes the whole backlog. When every page read
+// it, on 2026-11-29, it was 1.3 s of each of shard 1's ~3 s pages: every pass
+// took longer, more balances journaled debits before the pass reached them,
+// and the pass took longer still. Its gauge now changes once per pass; the
+// monitor reads both states itself.
 func sampleTransferDebitOldest(ctx context.Context, conn server.PgConn, shard int, release bool) (oldest *transferDebitOldestPending) {
 	label := strconv.Itoa(shard)
-	var age float64
-	rows, err := conn.Query(ctx, transferDebitOldestPendingSql, shard)
-	server.WithPgResult(rows, err, func() {
-		if rows.Next() {
-			var balanceId server.Id
-			server.Raise(rows.Scan(&balanceId, &age))
-			oldest = &transferDebitOldestPending{balanceId: balanceId, age: time.Duration(age * float64(time.Second))}
-		}
-	})
-	transferDebitOldestAge.WithLabelValues(label, "pending").Set(age)
+	ages := readTransferDebitOldestAges(ctx, conn, shard, release)
+	if ages.pending.found {
+		oldest = &transferDebitOldestPending{balanceId: ages.pending.balanceId, age: time.Duration(ages.pending.age * float64(time.Second))}
+	}
+	transferDebitOldestAge.WithLabelValues(label, "pending").Set(ages.pending.age)
 	if release {
-		var releaseAge float64
-		server.Raise(conn.QueryRow(ctx, transferDebitOldestAgeSql, shard, true).Scan(&releaseAge))
-		transferDebitOldestAge.WithLabelValues(label, "redis_release").Set(releaseAge)
+		transferDebitOldestAge.WithLabelValues(label, "redis_release").Set(ages.applied.age)
 	}
 	transferDebitSampleTime.WithLabelValues(label).SetToCurrentTime()
 	return
