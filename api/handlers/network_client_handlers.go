@@ -80,6 +80,24 @@ func NetworkProxyRotateExit(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.RotateProxyExit, w, r)
 }
 
+// A device's own unique exit, with its client token
+// (model/client_unique_exit_model.go).
+func NetworkGetClientExit(w http.ResponseWriter, r *http.Request) {
+	router.WrapRequireAuth(model.GetClientExit, w, r)
+}
+
+func NetworkSetClientExit(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.SetClientExit, w, r)
+}
+
+func NetworkRotateClientExit(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.RotateClientExit, w, r)
+}
+
+func NetworkReleaseClientExit(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.ReleaseClientExit, w, r)
+}
+
 func NetworkPeers(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireAuth(model.GetNetworkPeersForSession, w, r)
 }

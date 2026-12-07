@@ -218,9 +218,16 @@ type UniqueExitSettings struct {
 	UnreachableConfirmFailures int
 	// a pinned proxy's throughput, as a share of its provider's estimate
 	ThroughputShare float64
-	// rotate-exit limits per proxy
+	// rotate-exit limits per proxy, and per device for a device's own exit
+	// (client_unique_exit_model.go)
 	RotateMinInterval time.Duration
 	RotatesPerDay     int
+	// a device's new exits, a first one or a move to another location or
+	// exit class (SetClientExit): at most one per this interval and this
+	// many a UTC day, so setting and releasing cannot cycle exits past the
+	// rotate limits. An interval under a second is one second.
+	ClientExitSetMinInterval time.Duration
+	ClientExitSetsPerDay     int
 	// released assignments are the audit trail for abuse reports
 	ReleasedRetention time.Duration
 	// the wait between one run of a sweeper lane and the next, the health
@@ -274,6 +281,8 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 		ThroughputShare:                      0.5,
 		RotateMinInterval:                    time.Minute,
 		RotatesPerDay:                        60,
+		ClientExitSetMinInterval:             10 * time.Second,
+		ClientExitSetsPerDay:                 200,
 		ReleasedRetention:                    90 * 24 * time.Hour,
 		SweepInterval:                        30 * time.Second,
 		SweepBatchSize:                       100000,
