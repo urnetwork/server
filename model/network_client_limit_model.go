@@ -66,6 +66,31 @@ func networkTopLevelClientLimitInTx(ctx context.Context, tx server.PgTx, network
 	return limit
 }
 
+// The create cap's refusal of a device, the check AuthNetworkClient makes in
+// its transaction, read before it on a pooled connection: nil when there is
+// room, while enforcement is dark (no i/o), and for a create the cap exempts (a
+// provider install, a hosted proxy, an ancillary client). A registration over
+// the cap is refused with it before the network's allocation lock
+// (authNetworkClientWithParentState); the transaction decides every other
+// create as before.
+func topLevelClientCapRefusalBeforeTx(ctx context.Context, networkId server.Id, authClient *AuthNetworkClientArgs) *AuthNetworkClientError {
+	if !Pro().EnforceConcurrentClients || authClient.ProvideIntent || authClient.ProxyConfig != nil || authClient.SourceClientId != nil {
+		return nil
+	}
+	exceeded := false
+	server.Db(ctx, func(conn server.PgConn) {
+		limit, _ := readNetworkTopLevelClientLimit(ctx, conn, networkId)
+		exceeded = limit <= countNetworkActiveTopLevelClients(ctx, conn, networkId, limit+1, topLevelClientCountExamineBudget)
+	})
+	if !exceeded {
+		return nil
+	}
+	return &AuthNetworkClientError{
+		ClientLimitExceeded: true,
+		Message:             "Client limit exceeded.",
+	}
+}
+
 // The most active top-level clients the create cap's count reads to find the
 // network's devices among them (countNetworkActiveTopLevelClients). A network
 // whose top-level clients are mostly hosted proxies can hold thousands more of
