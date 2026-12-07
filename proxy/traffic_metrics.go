@@ -184,6 +184,10 @@ func (self *proxyTrafficMetrics) Collect(metrics chan<- prometheus.Metric) {
 			{reason: "associate_foreign_datagram", value: stats.AssociateForeignDatagrams},
 			{reason: "associate_dial_error", value: stats.AssociateDialErrors},
 			{reason: "associate_send_error", value: stats.AssociateSendErrors},
+			// the listener's shared udp relay: an association's full queue,
+			// and a failed read of the relay socket
+			{reason: "associate_queue_drop", value: stats.AssociateQueueDrops},
+			{reason: "associate_relay_read_error", value: stats.AssociateRelayReadErrors},
 			{reason: "associate_oversize_reply", value: stats.AssociateOversizeReplies},
 			{reason: "associate_reply_error", value: stats.AssociateReplyErrors},
 			{reason: "associate_flow_opened", value: stats.AssociateFlowsOpened},
