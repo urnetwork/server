@@ -482,18 +482,6 @@ func applyReengagementExit(ctx context.Context, row *model.NetworkReengagement, 
 	}
 }
 
-// reengagementMailAddress is the address a stream's email goes to: the
-// admin's email login, else a confirmed product-updates address
-// (model.GetNetworkMailAddress). Stream T's trial mail goes to email logins
-// only (model.ListTrialStartsForReengagement), as onboarding and gift mail
-// do: a product-updates address is consent to product news and tips.
-func reengagementMailAddress(ctx context.Context, networkId server.Id, stream string) (string, bool) {
-	if stream == reengagement.StreamTrial {
-		return model.GetNetworkEmailLogin(ctx, networkId)
-	}
-	return model.GetNetworkMailAddress(ctx, networkId)
-}
-
 // loadReengagementFacts reads everything a decision looks at, as of now.
 func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, now time.Time) reengagement.Facts {
 	cfg := model.Reengagement()
@@ -676,6 +664,18 @@ func brevoSendReengagementTemplate(ctx context.Context, to string, plan *Reengag
 		ReplyTo:    &brevoEmailAddress{Email: cfg.EffectiveReplyTo()},
 		Headers:    map[string]string{"X-Mailin-custom": "reengagement:" + plan.Step + ":" + plan.Template + ":" + plan.Variant},
 	})
+}
+
+// reengagementMailAddress is the address a stream's email goes to: the
+// admin's email login, else a confirmed product-updates address
+// (model.GetNetworkMailAddress). Stream T's trial mail goes to email logins
+// only (model.ListTrialStartsForReengagement), as onboarding and gift mail
+// do: a product-updates address is consent to product news and tips.
+func reengagementMailAddress(ctx context.Context, networkId server.Id, stream string) (string, bool) {
+	if stream == reengagement.StreamTrial {
+		return model.GetNetworkEmailLogin(ctx, networkId)
+	}
+	return model.GetNetworkMailAddress(ctx, networkId)
 }
 
 // sendReengagementEmail renders and sends one step. Returns "sent" or
