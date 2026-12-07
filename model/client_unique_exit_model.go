@@ -209,47 +209,109 @@ func sameClientExitSpecs(a []*ProviderSpec, b []*ProviderSpec) bool {
 	return bytes.Equal(aJson, bJson)
 }
 
-// The device's exit as it reads it, or nil without one.
+// The device's unique-exit row and its live assignment, in one statement: the
+// assignment by the partial unique index of a proxy's unreleased assignment.
+const clientExitSql = `
+	SELECT
+		config.network_id,
+		config.replace_mode,
+		config.specs_json,
+		config.exit_class,
+		config.state,
+		config.state_reason,
+		assignment.assignment_id,
+		assignment.provider_client_id,
+		assignment.state,
+		assignment.location_id,
+		assignment.country_code,
+		assignment.assigned_at,
+		assignment.failing_reason
+	FROM proxy_unique_exit AS config
+	INNER JOIN proxy_exit_assignment AS assignment ON
+		assignment.proxy_client_id = config.proxy_client_id AND
+		assignment.state IN ('pending', 'active', 'replacing')
+	WHERE config.proxy_client_id = $1
+`
+
+// The device's exit as it reads it, or nil without one. One statement, which
+// the device's poll repeats every PollSeconds; the place's names come from the
+// process's location directory (clientExitPlace).
 func getClientExit(ctx context.Context, networkId server.Id, clientId server.Id) *ClientExit {
-	config := loadProxyUniqueExitConfigs(ctx, []server.Id{clientId})[clientId]
-	if config == nil || config.NetworkId != networkId {
-		return nil
-	}
-	assignment := loadLiveProxyExitAssignment(ctx, clientId)
-	if assignment == nil {
-		return nil
-	}
-	settings := GetUniqueExitSettings()
-	exit := &ClientExit{
-		ExitId:           assignment.AssignmentId,
-		ProviderClientId: assignment.ProviderClientId,
-		CountryCode:      assignment.CountryCode,
-		ExitSince:        assignment.AssignedAt,
-		ReplaceMode:      config.ReplaceMode,
-		ExitClass:        config.ExitClass,
-		PollSeconds:      max(1, int(settings.AssignmentPollInterval/time.Second)),
-	}
-	exit.State, exit.StateReason = proxyExitApiState(
-		config.ReplaceMode,
-		config.State,
-		config.StateReason,
-		assignment.State,
-		assignment.FailingReason,
-	)
-	if assignment.LocationId != nil {
-		if location, ok := GetLocations(ctx, []server.Id{*assignment.LocationId})[*assignment.LocationId]; ok && location != nil {
-			exit.City = location.City
-			exit.Region = location.Region
-			if exit.CountryCode == "" {
-				exit.CountryCode = location.CountryCode
+	var exit *ClientExit
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, clientExitSql, clientId)
+		server.WithPgResult(result, err, func() {
+			if !result.Next() {
+				return
 			}
-		}
-	}
-	if len(config.Specs) == 1 {
-		exit.LocationId = config.Specs[0].LocationId
-		exit.LocationGroupId = config.Specs[0].LocationGroupId
+			var configNetworkId server.Id
+			var specsJson string
+			var configState, configStateReason, assignmentState, failingReason string
+			var locationId *server.Id
+			read := &ClientExit{}
+			server.Raise(result.Scan(
+				&configNetworkId,
+				&read.ReplaceMode,
+				&specsJson,
+				&read.ExitClass,
+				&configState,
+				&configStateReason,
+				&read.ExitId,
+				&read.ProviderClientId,
+				&assignmentState,
+				&locationId,
+				&read.CountryCode,
+				&read.ExitSince,
+				&failingReason,
+			))
+			if configNetworkId != networkId {
+				return
+			}
+			read.State, read.StateReason = proxyExitApiState(read.ReplaceMode, configState, configStateReason, assignmentState, failingReason)
+			specs := []*ProviderSpec{}
+			if err := json.Unmarshal([]byte(specsJson), &specs); err == nil && len(specs) == 1 {
+				read.LocationId = specs[0].LocationId
+				read.LocationGroupId = specs[0].LocationGroupId
+			}
+			if locationId != nil {
+				read.City, read.Region = clientExitPlace(ctx, *locationId)
+			}
+			exit = read
+		})
+	})
+	if exit != nil {
+		exit.PollSeconds = max(1, int(GetUniqueExitSettings().AssignmentPollInterval/time.Second))
 	}
 	return exit
+}
+
+// The city and region names of an exit's location: from the process's
+// location directory, or the database for a location the directory does not
+// hold yet, and before it loads.
+func clientExitPlace(ctx context.Context, locationId server.Id) (city string, region string) {
+	snapshot := currentLocationDirectory.snapshot.Load()
+	var entry *locationDirectoryEntry
+	if snapshot != nil {
+		entry = snapshot.entries[locationId]
+	}
+	if entry != nil {
+		switch entry.LocationType {
+		case LocationTypeCity:
+			city = entry.Name
+			if entry.RegionLocationId != nil {
+				if regionEntry, ok := snapshot.entries[*entry.RegionLocationId]; ok {
+					region = regionEntry.Name
+				}
+			}
+		case LocationTypeRegion:
+			region = entry.Name
+		}
+		return
+	}
+	if location, ok := GetLocations(ctx, []server.Id{locationId})[locationId]; ok && location != nil {
+		return location.City, location.Region
+	}
+	return
 }
 
 // SetClientExit gives the calling device a unique exit, or returns the one it
