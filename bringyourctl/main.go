@@ -168,6 +168,8 @@ Usage:
     bringyourctl st status [--epoch=<epoch>]
     bringyourctl st deposit [--alpha_rao=<alpha_rao>] [--convert]
     bringyourctl st demand-status
+    bringyourctl st demand-fund --alpha_rao=<alpha_rao> [--dry-run]
+    bringyourctl st demand-transfer-stake --alpha_rao=<alpha_rao> [--dry-run]
     bringyourctl st commit --epoch=<epoch>
     bringyourctl st finalize --epoch=<epoch>
     bringyourctl st payout-dry-run --epoch=<epoch> [--out=<path>]
@@ -742,6 +744,10 @@ func main() {
 			stStatus(opts)
 		} else if demandStatus, _ := opts.Bool("demand-status"); demandStatus {
 			stDemandStatus()
+		} else if demandFund, _ := opts.Bool("demand-fund"); demandFund {
+			stDemandFund(opts)
+		} else if demandTransferStake, _ := opts.Bool("demand-transfer-stake"); demandTransferStake {
+			stDemandTransferStake(opts)
 		} else if deposit, _ := opts.Bool("deposit"); deposit {
 			stDeposit(opts)
 		} else if commit, _ := opts.Bool("commit"); commit {
