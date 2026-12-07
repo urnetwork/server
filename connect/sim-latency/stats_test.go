@@ -191,6 +191,63 @@ func TestBlockBootstrapDeterministic(t *testing.T) {
 	}
 }
 
+// A result row retains metadata by header name and accepts older files and
+// shorter rows where the optional fields are unavailable.
+func TestReadResultsCsvRetainsOptionalMetadata(t *testing.T) {
+	tests := []struct {
+		name string
+		csv  string
+		want resultRow
+	}{
+		{
+			name: "reordered metadata",
+			csv: `path,total_ms,depth,bytes,client,t_start_ms,ttfb_ms,status,bytes_per_s
+"/synthetic,asset",20.250,3,4294967297,synthetic-client,4294967298,1.125,206,12.5
+`,
+			want: resultRow{
+				tStartMs: 4294967298, client: "synthetic-client", path: "/synthetic,asset", depth: 3,
+				status: 206, bytes: 4294967297, ttfbMs: 1.125, totalMs: 20.25,
+			},
+		},
+		{
+			name: "historical numeric header",
+			csv: `t_start_ms,status,bytes,ttfb_ms,total_ms
+synthetic diagnostic line
+1000,200,4096,10.000,20.000
+`,
+			want: resultRow{tStartMs: 1000, status: 200, bytes: 4096, ttfbMs: 10, totalMs: 20},
+		},
+		{
+			name: "short metadata row",
+			csv: `t_start_ms,status,bytes,ttfb_ms,total_ms,path,client,depth
+1000,200,4096,10.000,20.000,/synthetic
+`,
+			want: resultRow{tStartMs: 1000, path: "/synthetic", status: 200, bytes: 4096, ttfbMs: 10, totalMs: 20},
+		},
+		{
+			name: "out of range depth",
+			csv: `t_start_ms,status,bytes,ttfb_ms,total_ms,depth
+1000,200,4096,10.000,20.000,999999999999999999999
+`,
+			want: resultRow{tStartMs: 1000, status: 200, bytes: 4096, ttfbMs: 10, totalMs: 20},
+		},
+	}
+	for _, test := range tests {
+		path := filepath.Join(t.TempDir(), "results.csv")
+		if err := os.WriteFile(path, []byte(test.csv), 0o600); err != nil {
+			t.Fatalf("%s: write results: %v", test.name, err)
+		}
+		rows, err := readResultsCsv(path)
+		if err != nil {
+			t.Errorf("%s: read results: %v", test.name, err)
+			continue
+		}
+		if len(rows) != 1 || rows[0] != test.want {
+			t.Errorf("%s: got %+v, want [%+v]", test.name, rows, test.want)
+		}
+	}
+}
+
 // the CSV emitted by the driver parses back, and loadRunArtifact ties rows to
 // the side-car window (or the explicit override), erroring when neither
 // exists.
