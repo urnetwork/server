@@ -1250,9 +1250,9 @@ const defaultProxyDeviceIdleRefillHold = 10 * time.Minute
 const proxyDeviceActivityWakeGap = time.Second
 
 // The hold of a free device that has carried user traffic
-// (ProxyDeviceSettings.FreeProxyDeviceIdleTimeout): the unused hold, and the
-// activity window of the idle refill hold, in place of a Pro device's 45
-// minutes (owner, 2026-11-24). A free device idle that long is closed and
+// (ProxyDeviceSettings.FreeProxyDeviceIdleTimeout): the activity window of the
+// idle refill hold (and the unused hold until 2026-12-07), in place of a Pro
+// device's 45 minutes (owner, 2026-11-24). A free device idle that long is closed and
 // frees its windows' exits and memory; its next use builds a new device.
 const defaultFreeProxyDeviceIdleTimeout = 10 * time.Minute
 
@@ -1274,7 +1274,7 @@ func DefaultProxyDeviceSettingsWithBufferSize(bufferSize int) *ProxyDeviceSettin
 		ProxyDeviceSpec:              "resident proxy",
 		Mtu:                          connect.DefaultMtu,
 		ProxyDeviceIdleTimeout:       45 * time.Minute,
-		ProxyDeviceUnusedIdleTimeout: 10 * time.Minute,
+		ProxyDeviceUnusedIdleTimeout: 2 * time.Minute,
 		FreeProxyDeviceIdleTimeout:   defaultFreeProxyDeviceIdleTimeout,
 		FreeQualityWindowSize:        defaultFreeProxyDeviceQualityWindowSize,
 		FreeSpeedWindowSize:          defaultFreeProxyDeviceSpeedWindowSize,
@@ -1303,14 +1303,17 @@ type ProxyDeviceSettings struct {
 	// held past its last activity, when that is shorter than
 	// ProxyDeviceIdleTimeout. An open is activity, so a device opened again and
 	// again keeps its hold while the opens keep coming, and its first user
-	// traffic gives it the full hold at once. Ten minutes: on 2026-11-14 a
-	// script walked about 57k bot-made hosted proxies once an hour, and since
-	// devices open on first use each walk opened 17-20k devices that relayed
-	// nothing yet held their windows' consumer connections for the whole 45
-	// minutes (live devices 17k to 46k, connected clients 156k to 300k). Ten
-	// minutes is the activity window of the idle refill hold, and a client
-	// retrying a dial within it never sees its device closed and made again
-	// between tries. Nonpositive holds an unused device as long as a used one.
+	// traffic gives it the full hold at once. On 2026-11-14 a script walked
+	// about 57k bot-made hosted proxies once an hour, and since devices open on
+	// first use each walk opened 17-20k devices that relayed nothing yet held
+	// their windows' consumer connections for the whole 45 minutes (live devices
+	// 17k to 46k, connected clients 156k to 300k); the hold became ten minutes.
+	// Two minutes since 2026-12-07, when the same farm opened such devices at
+	// three times that rate: live devices on the hosted proxy hosts went from
+	// 33k to 66k, garbage collection took 10 to 19 cores a host and mints were
+	// refused at about 1,850 a second. A client that retries a dial more than
+	// two minutes after its last one, having carried nothing, gets a new device.
+	// Nonpositive holds an unused device as long as a used one.
 	ProxyDeviceUnusedIdleTimeout time.Duration
 	// How long a free device that has carried user traffic is held past its
 	// last activity, when that is shorter than ProxyDeviceIdleTimeout. A free

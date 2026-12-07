@@ -1,10 +1,11 @@
 // A hosted device that has carried no user traffic since it opened is closed
-// ten minutes after its last activity; one that has carried traffic keeps the
-// 45-minute hold. These tests drive the production wiring (the HTTP dial
-// callback and its relay connection, the WireGuard packet entry and the
-// manager's idle close) on the synctest clock, with the lazy-open test devices
-// (proxy_device_lazy_open_test.go). They read only what the manager shows,
-// so they also run against the code from before the shorter hold.
+// the unused hold (ProxyDeviceUnusedIdleTimeout, two minutes) after its last
+// activity; one that has carried traffic keeps the 45-minute hold. These tests
+// drive the production wiring (the HTTP dial callback and its relay
+// connection, the WireGuard packet entry and the manager's idle close) on the
+// synctest clock, with the lazy-open test devices
+// (proxy_device_lazy_open_test.go), whose settings are the defaults. They read
+// only what the manager shows.
 package proxy
 
 import (
@@ -16,12 +17,17 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A device whose connection carried nothing is closed and forgotten ten
-// minutes after it opened, not 45. On 2026-11-14 a script walked about 57k
-// bot-made hosted proxies once an hour; since devices open on first use, each
-// walk opened 17-20k devices that relayed nothing, and each held its windows'
-// consumer connections for the whole 45 minutes.
-func TestProxyDeviceThatCarriedNoTrafficClosesAfterTenMinutes(t *testing.T) {
+// The unused hold of the lazy-open test devices (DefaultProxyDeviceSettings).
+func proxyDeviceTestUnusedHold() time.Duration {
+	return DefaultProxyDeviceSettings().ProxyDeviceUnusedIdleTimeout
+}
+
+// A device whose connection carried nothing is closed and forgotten the unused
+// hold after it opened, not 45 minutes. On 2026-11-14 a script walked about
+// 57k bot-made hosted proxies once an hour; since devices open on first use,
+// each walk opened 17-20k devices that relayed nothing, and each held its
+// windows' consumer connections for the whole 45 minutes.
+func TestProxyDeviceThatCarriedNoTrafficClosesAfterTheUnusedHold(t *testing.T) {
 	configureHttpBudgetTest(t)
 	synctest.Test(t, func(t *testing.T) {
 		manager := newHttpConnectTestManager(t)
@@ -44,16 +50,17 @@ func TestProxyDeviceThatCarriedNoTrafficClosesAfterTenMinutes(t *testing.T) {
 		}
 
 		checkTimeout := manager.settings.CheckProxyDeviceIdleTimeout
-		time.Sleep(10*time.Minute - checkTimeout)
+		unusedHold := proxyDeviceTestUnusedHold()
+		time.Sleep(unusedHold - checkTimeout)
 		synctest.Wait()
 		if manager.DeviceCount() != 1 || len(devices.closed()) != 0 {
-			t.Fatal("the device closed before ten minutes without activity")
+			t.Fatalf("the device closed before %s without activity", unusedHold)
 		}
 		time.Sleep(2 * checkTimeout)
 		synctest.Wait()
 		built := devices.built()
 		if closed := devices.closed(); manager.DeviceCount() != 0 || len(closed) != 1 || closed[0] != built[0] {
-			t.Fatalf("%s after an open that carried nothing: %d devices installed, %d closed; want the device closed and forgotten", 10*time.Minute+checkTimeout, manager.DeviceCount(), len(closed))
+			t.Fatalf("%s after an open that carried nothing: %d devices installed, %d closed; want the device closed and forgotten", unusedHold+checkTimeout, manager.DeviceCount(), len(closed))
 		}
 	})
 }
@@ -80,12 +87,13 @@ func TestProxyDeviceThatCarriedTrafficIsHeld45Minutes(t *testing.T) {
 		_ = used.conn.Close()
 
 		checkTimeout := manager.settings.CheckProxyDeviceIdleTimeout
-		time.Sleep(10*time.Minute + checkTimeout)
+		unusedHold := proxyDeviceTestUnusedHold()
+		time.Sleep(unusedHold + checkTimeout)
 		synctest.Wait()
 		if manager.DeviceCount() != 1 || len(devices.closed()) != 0 {
 			t.Fatal("a device that carried traffic closed at the unused hold")
 		}
-		time.Sleep(45*time.Minute - 10*time.Minute - 2*checkTimeout)
+		time.Sleep(45*time.Minute - unusedHold - 2*checkTimeout)
 		synctest.Wait()
 		if manager.DeviceCount() != 1 || len(devices.closed()) != 0 {
 			t.Fatal("a device that carried traffic closed before 45 minutes without activity")
@@ -99,7 +107,7 @@ func TestProxyDeviceThatCarriedTrafficIsHeld45Minutes(t *testing.T) {
 }
 
 // A device in use is never closed early: a relay connection that moves a byte
-// every 30 minutes, three times the unused hold apart, keeps its first device
+// every 30 minutes, many times the unused hold apart, keeps its first device
 // for four hours.
 func TestProxyDeviceInUseIsNeverClosed(t *testing.T) {
 	configureHttpBudgetTest(t)
@@ -128,11 +136,14 @@ func TestProxyDeviceInUseIsNeverClosed(t *testing.T) {
 	})
 }
 
-// A walk that touches a proxy without traffic gets one device for each pass:
-// the touches of a pass hold it, so it is never closed and made again between
-// them, and it closes ten minutes after the pass's last touch. The walk here
-// passes once an hour, as the 2026-11-14 one did, and touches the proxy three
-// times eight minutes apart in each pass.
+// A walk that touches a proxy without traffic gets one device for each pass
+// whose touches come within the unused hold of each other: the touches hold
+// it, so it is never closed and made again between them, and it closes the
+// unused hold after the pass's last touch. The walk here passes once an hour,
+// as the 2026-11-14 one did, and touches the proxy three times in each pass,
+// half the unused hold apart. (That walk's touches came eight minutes apart;
+// since 2026-12-07 such a walk gets a device for each touch, each closed two
+// minutes later.)
 func TestProxyDeviceWalkWithoutTrafficOpensOneDevicePerPass(t *testing.T) {
 	configureHttpBudgetTest(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -144,6 +155,7 @@ func TestProxyDeviceWalkWithoutTrafficOpensOneDevicePerPass(t *testing.T) {
 		devices := newLazyOpenTestDevices(t, manager, window)
 		core := newHttpConnectTestProxy(manager)
 		checkTimeout := manager.settings.CheckProxyDeviceIdleTimeout
+		unusedHold := proxyDeviceTestUnusedHold()
 
 		passStart := time.Now()
 		for pass := range 3 {
@@ -151,7 +163,7 @@ func TestProxyDeviceWalkWithoutTrafficOpensOneDevicePerPass(t *testing.T) {
 			seedHttpConnectTestLock(manager, proxyId, true)
 			for touch := range 3 {
 				if 0 < touch {
-					time.Sleep(8 * time.Minute)
+					time.Sleep(unusedHold / 2)
 				}
 				dial := lazyOpenTestHttpDial(manager.ctx, core, proxyId)
 				if dial.err != nil {
@@ -163,15 +175,15 @@ func TestProxyDeviceWalkWithoutTrafficOpensOneDevicePerPass(t *testing.T) {
 					t.Fatalf("pass %d touch %d: %d devices, %d constructions, %d closed; want the pass's one device held through its touches", pass, touch, manager.DeviceCount(), devices.starts(), len(devices.closed()))
 				}
 			}
-			time.Sleep(10*time.Minute - checkTimeout)
+			time.Sleep(unusedHold - checkTimeout)
 			synctest.Wait()
 			if manager.DeviceCount() != 1 || len(devices.closed()) != pass {
-				t.Fatalf("pass %d: the device closed before ten minutes after the last touch", pass)
+				t.Fatalf("pass %d: the device closed before %s after the last touch", pass, unusedHold)
 			}
 			time.Sleep(2 * checkTimeout)
 			synctest.Wait()
 			if manager.DeviceCount() != 0 || len(devices.closed()) != pass+1 {
-				t.Fatalf("pass %d: %d devices, %d closed %s after the last touch; want the pass's device closed", pass, manager.DeviceCount(), len(devices.closed()), 10*time.Minute+checkTimeout)
+				t.Fatalf("pass %d: %d devices, %d closed %s after the last touch; want the pass's device closed", pass, manager.DeviceCount(), len(devices.closed()), unusedHold+checkTimeout)
 			}
 			passStart = passStart.Add(time.Hour)
 			time.Sleep(time.Until(passStart))
@@ -202,7 +214,7 @@ func TestProxyDeviceReopensAfterTheUnusedClose(t *testing.T) {
 			t.Fatalf("the first CONNECT failed: %v", touch.err)
 		}
 		_ = touch.conn.Close()
-		time.Sleep(10*time.Minute + checkTimeout)
+		time.Sleep(proxyDeviceTestUnusedHold() + checkTimeout)
 		synctest.Wait()
 		if manager.DeviceCount() != 0 || len(devices.closed()) != 1 {
 			t.Fatalf("%d devices, %d closed; want the unused device closed", manager.DeviceCount(), len(devices.closed()))

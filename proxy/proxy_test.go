@@ -111,6 +111,11 @@ type proxyTestOptions struct {
 	deviceRpcH1PlusStats   *connect.H1PlusStats
 	// Set only on an unpublished device, before its lifecycle and idle worker start.
 	proxyDeviceIdleTimeout time.Duration
+	// when true, a device that carries no user traffic is held as long as one
+	// that does (ProxyDeviceUnusedIdleTimeout 0), for a test that watches a
+	// device carry nothing for longer than the two-minute unused hold. Set as
+	// proxyDeviceIdleTimeout is.
+	holdUnusedProxyDevice bool
 	// when true, stand up only what the device rpc CONTROL plane needs: no live
 	// provider client (transport, egress NAT, provide registration) and no wait
 	// for the proxy device to reach a usable egress path. For tests of rpc
@@ -681,13 +686,19 @@ func setupProxyTestWithOptions(t testing.TB, opts *proxyTestOptions) *proxyTestH
 		pdmSettings.FeatureUses = opts.featureUses
 		proxyDeviceManager := NewProxyDeviceManager(ctx, pdmSettings)
 		harness.lifecycle.manager = proxyDeviceManager
-		if idleTimeout := opts.proxyDeviceIdleTimeout; 0 < idleTimeout {
+		if idleTimeout := opts.proxyDeviceIdleTimeout; 0 < idleTimeout || opts.holdUnusedProxyDevice {
 			buildProxyDevice := proxyDeviceManager.proxyDeviceBuilder
+			holdUnused := opts.holdUnusedProxyDevice
 			proxyDeviceManager.proxyDeviceBuilder = func(proxyId server.Id) (*ProxyDevice, error) {
 				pd, err := buildProxyDevice(proxyId)
 				if err == nil {
 					// The builder has not published pd or started CancelIfIdle.
-					pd.settings.ProxyDeviceIdleTimeout = idleTimeout
+					if 0 < idleTimeout {
+						pd.settings.ProxyDeviceIdleTimeout = idleTimeout
+					}
+					if holdUnused {
+						pd.settings.ProxyDeviceUnusedIdleTimeout = 0
+					}
 				}
 				return pd, err
 			}
