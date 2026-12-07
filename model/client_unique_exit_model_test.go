@@ -108,8 +108,9 @@ func testClientExitDevice(ctx context.Context, networkId server.Id) (clientId se
 // The cause, pinned: a VPN device draws its window from the same ranked pool
 // every device and proxy of its network draws from, so two devices of one
 // network share exits. With a unique exit, devices and a unique-exit hosted
-// proxy of one network hold pairwise distinct keys, a farm's address at most
-// once; a device beyond the supply is refused rather than given a duplicate.
+// proxy of one network hold pairwise distinct keys, an address several
+// providers share at most once; a device beyond the supply is refused rather
+// than given a duplicate.
 // The device reads its exit back, without an address, pinned to one provider.
 func TestDeviceUniqueExitsNeverShareAnExitWithTheNetworksOthers(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -117,7 +118,7 @@ func TestDeviceUniqueExitsNeverShareAnExitWithTheNetworksOthers(t *testing.T) {
 		var providers []*testExitProvider
 		defer testUniqueExitEnv(t, func() []*testExitProvider { return providers })()
 		providers = testExitProviders(ctx, []string{
-			// a farm: one address
+			// three providers behind one address
 			"198.51.100.7", "198.51.100.7", "198.51.100.7",
 			"198.51.100.8", "198.51.100.9",
 		}, 2)
