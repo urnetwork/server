@@ -61,6 +61,10 @@ const (
 	testFrontWhodisTld     = "whodis.example."
 )
 
+// The api's env name in the shared route fixture, the one name that still
+// takes TLS 1.2 (nginx.TlsSettings.Tls12Paths).
+const testFrontApiEnvName = "test-api.service.example"
+
 // The interfaces of the synthetic route table. eth1 has 127.0.0.1; eth2 has
 // ::1, and 127.0.0.2 where the host can bind it (Linux; darwin configures
 // only 127.0.0.1 on lo0), so every host tests two interfaces and both
