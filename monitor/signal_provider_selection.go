@@ -156,7 +156,7 @@ func parseProviderSelection(raw, environment string, now time.Time, scope provid
 			validReason := false
 			switch outcome.outcome {
 			case "nonempty":
-				validReason = contains(outcome.reason, "returned|returned_3_9|returned_10_plus|returned_small_direct|returned_small_mixed_direct|returned_small_requested|returned_small_cache_unknown|returned_small_eligible|returned_small_sample|returned_small_filtered_hard|returned_small_filtered_network|returned_small_filtered_family|returned_small_filtered_explicit|returned_small_filtered_client_ids|returned_small_filtered_destinations|returned_small_filtered_explicit_mixed|returned_small_filtered_mixed|returned_small_filtered_capability")
+				validReason = contains(outcome.reason, "returned|online_fallback|returned_3_9|returned_10_plus|returned_small_direct|returned_small_mixed_direct|returned_small_requested|returned_small_cache_unknown|returned_small_eligible|returned_small_sample|returned_small_filtered_hard|returned_small_filtered_network|returned_small_filtered_family|returned_small_filtered_explicit|returned_small_filtered_client_ids|returned_small_filtered_destinations|returned_small_filtered_explicit_mixed|returned_small_filtered_mixed|returned_small_filtered_capability")
 			case "zero":
 				validReason = contains(outcome.reason, "intentional_zero|no_specs|direct_excluded|unresolved_target|backfill_unavailable|cache_page_gap|cache_missing|cache_empty|unsupported_rank|eligible_not_selected|drawable_not_selected|no_drawable_candidates|filtered_hard|filtered_network|filtered_family|filtered_explicit|filtered_client_ids|filtered_destinations|filtered_explicit_mixed|filtered_mixed|filtered_capability|unclassified_zero")
 			case "error", "canceled":

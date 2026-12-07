@@ -2705,6 +2705,16 @@ model/network_client_location_select.go:529):
   uniform draw.
 - `force_minimum` reads the forced pool, classed by each record's downgrade
   bits.
+- The online fallback (owner decision 2026-12-06): a `force_minimum` phase
+  whose forced records answered nothing, the one answer that read no Online
+  member, draws the pool's Online members uniformly, as an Online request
+  draws them, at +2×offset, from the pool's own classes only: a `tcp`
+  request never gets a `dualproto` provider this way either. Its answers are
+  counted under the selection reason `online_fallback`. A phase without
+  `force_minimum` whose natives and borrowed natives answered nothing reads
+  the same members in its Online union, in that union's order, as before. A
+  level whose Online members answer is not climbed past; one with no Online
+  member climbs as before.
 - Overflow gets tier + `findProviders2OverflowBand` (3, :53) ×
   `BackfillTierOffset`, and `overflow_step` 1. No phase redraws a provider
   that an earlier phase or a name answered.
