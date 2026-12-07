@@ -159,6 +159,11 @@ type Front struct {
 	clock             func() time.Time
 
 	routes *routeHttpTable
+	// the advertised ECH config list an api name's responses carry, ""
+	// without one (ech.go)
+	echConfigListHeader string
+	// the ECH keys, nil without them
+	ech *EchKeySet
 	// the request metrics' series, by service and block (observe)
 	requestMetrics *frontRequestMetricsTable
 	// the series of the requests over TLS, by service, counted path and
@@ -210,6 +215,9 @@ func NewFront(ctx context.Context, routeTable *RouteTable, revision string, cert
 	}
 
 	matcher := newNameMatcher(routeTable)
+	if err := checkEchPublicNames(settings.Tls.Ech, matcher); err != nil {
+		return nil, err
+	}
 	tlsConfig, quicTlsConfig := newTlsConfigs(certificateStore, matcher, routeTable.Lb.Names[0], routeTable.Listen, routeTable.Interfaces, settings.Tls, defaultFrontMetrics, time.Now)
 	bodyStore := newBodyStore(settings.Body)
 	serviceForwarders := map[string]serviceForwarder{}
@@ -236,7 +244,17 @@ func NewFront(ctx context.Context, routeTable *RouteTable, revision string, cert
 		return nil, err
 	}
 	front.metrics.certificateExpiry.WithLabelValues().Set(float64(certificateStore.EarliestExpiry().Unix()))
+	front.metrics.setEch(settings.Tls.Ech)
 	return front, nil
+}
+
+// Counts one completed handshake, over transport (tcp or quic), by what it
+// did with ECH (EchKeySet.HandshakeResult): accepted or rejected. A
+// handshake that did neither counts nothing. Safe for concurrent use.
+func (self *Front) ObserveEchHandshake(transport string, state tls.ConnectionState) {
+	if result, ok := self.ech.HandshakeResult(state); ok {
+		self.metrics.echHandshakes.WithLabelValues(transport, result).Inc()
+	}
 }
 
 // Refuses a missing handler, or settings missing a group.
@@ -287,6 +305,7 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 		accessLog:         dependencies.accessLog,
 		clock:             dependencies.now,
 		routes:            routes,
+		ech:               settings.Tls.Ech,
 		requestMetrics:    newFrontRequestMetricsTable(dependencies.metrics, routes),
 		tlsRequestMetrics: newFrontTlsRequestMetricsTable(dependencies.metrics, routes, settings.Tls.VersionCountPaths),
 		limits:            newFrontLimits(frontCtx, settings.Limit, dependencies.now),
@@ -295,6 +314,9 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 		lbStatusBody:      append(lbStatusBody, '\n'),
 		hijackedConns:     map[*responseHijackedConn]bool{},
 		cutDone:           make(chan struct{}),
+	}
+	if settings.Tls.Ech != nil {
+		front.echConfigListHeader = settings.Tls.Ech.EncodedConfigList()
 	}
 	gzipLevel := min(settings.Http.GzipLevel, gzip.BestCompression)
 	front.gzipWriters.New = func() any {

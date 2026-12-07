@@ -170,6 +170,13 @@ const (
 	frontTlsAlpnOther = "other"
 )
 
+// The transports of the nginx front's ECH handshake counter
+// (urnetwork_front_ech_handshakes_total).
+const (
+	frontEchTransportTcp  = "tcp"
+	frontEchTransportQuic = "quic"
+)
+
 var frontTlsHandshakesCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
