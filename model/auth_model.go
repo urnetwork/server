@@ -2041,6 +2041,20 @@ func AuthPasswordSet(
 	return result, nil
 }
 
+// The random bytes of an auth code. Its text is their URL-safe base64, 684
+// characters with its padding.
+const authCodeByteCount = 512
+
+// What a code that redeems nothing is answered with: why, as far as the code's
+// own records tell.
+const (
+	authCodeIncompleteMessage = "This auth code is incomplete. Copy the whole code and try again."
+	authCodeExpiredMessage    = "This auth code has expired. Create a new code and try again."
+	authCodeUsedMessage       = "This auth code was already used. Create a new code and try again."
+	authCodeReplacedMessage   = "This auth code was replaced: the account signed out or changed its sign-in after the code was created. Create a new code and try again."
+	authCodeInvalidMessage    = "Invalid auth code."
+)
+
 const ActiveAuthCodeLimitPerNetwork = 500
 const DefaultAuthCodeDuration = 1 * time.Minute
 const MaxAuthCodeDuration = 24 * time.Hour
@@ -2101,7 +2115,7 @@ func AuthCodeCreate(
 	}
 
 	authCodeId := server.NewId()
-	authCodeBytes := make([]byte, 512)
+	authCodeBytes := make([]byte, authCodeByteCount)
 	if _, err := rand.Read(authCodeBytes); err != nil {
 		return nil, err
 	}
