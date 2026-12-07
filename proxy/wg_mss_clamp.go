@@ -5,16 +5,17 @@ package proxy
 // The inner path is built for packets of the tunnel mtu: the device's
 // ProxyDeviceSettings.Mtu, connect.DefaultTunnelMtu (1280), which the
 // providers' packetizers use too. A peer's WireGuard client sizes its segments
-// by its own interface mtu, which a config that names none leaves at the
-// client's default (1420 for wg-quick and the desktop apps), and an exit sizes
-// the segments it returns by the smaller of its packetizer's mtu and the
-// peer's mss. An exit whose packetizer predates connect's 1280 (1440 before
-// 2026-08-18) returns 1420 byte packets to such a peer: WireGuard datagrams of
-// 1480 bytes over ipv4 and 1500 over ipv6, which any client path below 1500
-// bytes drops with nothing to tell the exit, so a TLS handshake stalls after
-// its first flight. Clamping the mss of the handshake in both directions, as a
-// tunnel router does, keeps every segment of the connection within one packet
-// of the tunnel mtu whatever the peer's mtu and the exit's version.
+// by its own interface mtu, which the config leaves at the client's default by
+// naming none (1420 for wg-quick and the desktop apps; owner, 2026-12-07:
+// "Keep the 1420 default + clamp"), and an exit sizes the segments it returns
+// by the smaller of its packetizer's mtu and the peer's mss. An exit whose
+// packetizer predates connect's 1280 (1440 before 2026-08-18) returns 1420
+// byte packets to such a peer: WireGuard datagrams of 1480 bytes over ipv4
+// and 1500 over ipv6, which any client path below 1500 bytes drops with
+// nothing to tell the exit, so a TLS handshake stalls after its first flight.
+// Clamping the mss of the handshake in both directions, as a tunnel router
+// does, keeps every segment of the connection within one packet of the tunnel
+// mtu whatever the peer's mtu and the exit's version.
 
 import (
 	"encoding/binary"

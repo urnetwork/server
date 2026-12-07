@@ -200,7 +200,6 @@ func TestProxyWgConfigTextHasTheSecretExactlyWhenThereIsOne(t *testing.T) {
 		"PrivateKey = " + without.ClientPrivateKey + "\n" +
 		"Address = 10.66.1.2/32\n" +
 		"DNS = 1.1.1.1\n" +
-		"MTU = 1280\n" +
 		"\n" +
 		"[Peer]\n" +
 		"PublicKey = server-key\n" +
