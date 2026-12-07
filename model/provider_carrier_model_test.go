@@ -51,48 +51,35 @@ func TestFindProviders2RefusesAMalformedCarrierAsABadRequest(t *testing.T) {
 }
 
 // The filter keeps the discovered candidates on the carrier and every named
-// one, which it never reads; the rest leave every draw, read once. A carrier
-// the listing does not list for the request's targets matches no discovered
-// candidate, without a read, and a failed read is the request's error.
+// one; the rest leave every draw, read once. A filter whose carrier the
+// listing lists for none of the request's targets matches no discovered
+// candidate.
 func TestFindProviders2CarrierFilterDropsWhatIsNotOnTheCarrier(t *testing.T) {
 	onCarrier, offCarrier, named, namedOffCarrier := server.NewId(), server.NewId(), server.NewId(), server.NewId()
-	readClientIds := [][]server.Id{}
-	defer Testing_SetProviderCarrierRead(func(ctx context.Context, asn uint32, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
-		connect.AssertEqual(t, asn, uint32(64496))
-		readClientIds = append(readClientIds, slices.Clone(clientIds))
-		return map[server.Id]bool{onCarrier: true, named: true}, nil
-	})()
 	namedClientIds := map[server.Id]bool{named: true, namedOffCarrier: true}
 
 	var none *findProviders2CarrierFilter
-	kept, err := none.drop(context.Background(), []server.Id{onCarrier, offCarrier}, map[server.Id]bool{}, nil)
-	connect.AssertEqual(t, err, nil)
+	kept := none.drop([]server.Id{onCarrier, offCarrier}, map[server.Id]bool{}, nil)
 	connect.AssertEqual(t, kept, []server.Id{onCarrier, offCarrier})
-	connect.AssertEqual(t, len(readClientIds), 0)
 
-	filter := &findProviders2CarrierFilter{asn: 64496, listed: true, namedClientIds: namedClientIds, now: time.Now()}
+	filter := &findProviders2CarrierFilter{
+		carrierClientIds: map[server.Id]bool{onCarrier: true, named: true},
+		namedClientIds:   namedClientIds,
+	}
 	refused, read := map[server.Id]bool{}, map[server.Id]bool{}
-	kept, err = filter.drop(context.Background(), []server.Id{onCarrier, offCarrier, named, namedOffCarrier}, refused, read)
-	connect.AssertEqual(t, err, nil)
+	kept = filter.drop([]server.Id{onCarrier, offCarrier, named, namedOffCarrier}, refused, read)
 	connect.AssertEqual(t, kept, []server.Id{onCarrier, named, namedOffCarrier})
 	connect.AssertEqual(t, refused, map[server.Id]bool{offCarrier: true})
 	connect.AssertEqual(t, read, map[server.Id]bool{offCarrier: true})
-	// the named providers are never read
-	connect.AssertEqual(t, readClientIds, [][]server.Id{{onCarrier, offCarrier}})
 
-	unlisted := &findProviders2CarrierFilter{asn: 64496, listed: false, namedClientIds: namedClientIds, now: time.Now()}
+	unlisted := &findProviders2CarrierFilter{
+		carrierClientIds: map[server.Id]bool{},
+		namedClientIds:   namedClientIds,
+	}
 	refused = map[server.Id]bool{}
-	kept, err = unlisted.drop(context.Background(), []server.Id{onCarrier, offCarrier, named}, refused, nil)
-	connect.AssertEqual(t, err, nil)
+	kept = unlisted.drop([]server.Id{onCarrier, offCarrier, named}, refused, nil)
 	connect.AssertEqual(t, kept, []server.Id{named})
 	connect.AssertEqual(t, refused, map[server.Id]bool{onCarrier: true, offCarrier: true})
-	connect.AssertEqual(t, len(readClientIds), 1)
-
-	defer Testing_SetProviderCarrierRead(func(ctx context.Context, asn uint32, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
-		return nil, errors.New("read failed")
-	})()
-	_, err = filter.drop(context.Background(), []server.Id{onCarrier}, map[server.Id]bool{}, nil)
-	connect.AssertEqual(t, err != nil, true)
 }
 
 // Synthetic locations: a city in a region in a country, a second city of the
@@ -119,6 +106,7 @@ func (self *testCarrierPlaces) rows(asn uint32, org string, city server.Id, n in
 	rows := []*providerCarrierRow{}
 	for range n {
 		rows = append(rows, &providerCarrierRow{
+			ClientId:    server.NewId(),
 			Asn:         asn,
 			AsnOrg:      org,
 			LocationIds: []server.Id{city, self.region, self.country},
@@ -162,6 +150,14 @@ func TestProviderCarrierListingListsOnlyAtTheFloor(t *testing.T) {
 		{CarrierId: "as64496", Name: "Synthetic Mobile", ProviderCount: 5},
 	})
 	connect.AssertEqual(t, listing.carriers(places.otherCity), []*ProviderCarrier{})
+	connect.AssertEqual(t, len(listing.asnClientIds[64496]), 5)
+	connect.AssertEqual(t, len(listing.asnClientIds[64497]), 6)
+
+	// a provider's repeated row counts once
+	repeated := append(slices.Clone(rows), rows[0])
+	connect.AssertEqual(t, buildProviderCarrierListing(repeated, places.locationGroupIds(), DefaultProviderCarrierSettings()).carriers(places.city), []*ProviderCarrier{
+		{CarrierId: "as64496", Name: "Synthetic Mobile", ProviderCount: 5},
+	})
 }
 
 // The process reads the listing once per ttl, however many requests ask at
@@ -266,18 +262,19 @@ func TestFindProviders2CarrierFilterIsListedForItsTargets(t *testing.T) {
 		asn         uint32
 		locationIds map[server.Id]bool
 		groupIds    map[server.Id]bool
-		listed      bool
+		// the providers the filter keeps
+		listed int
 	}{
-		{asn: 64496, locationIds: map[server.Id]bool{places.city: true}, listed: true},
-		{asn: 64496, locationIds: map[server.Id]bool{places.otherCity: true}, listed: false},
-		{asn: 64496, locationIds: map[server.Id]bool{places.otherCity: true, places.country: true}, listed: true},
-		{asn: 64496, groupIds: map[server.Id]bool{places.group: true}, listed: true},
-		{asn: 64497, locationIds: map[server.Id]bool{places.otherCity: true, places.region: true}, listed: false},
-		{asn: 64498, locationIds: map[server.Id]bool{places.country: true}, listed: false},
+		{asn: 64496, locationIds: map[server.Id]bool{places.city: true}, listed: 5},
+		{asn: 64496, locationIds: map[server.Id]bool{places.otherCity: true}, listed: 0},
+		{asn: 64496, locationIds: map[server.Id]bool{places.otherCity: true, places.country: true}, listed: 5},
+		{asn: 64496, groupIds: map[server.Id]bool{places.group: true}, listed: 5},
+		{asn: 64497, locationIds: map[server.Id]bool{places.otherCity: true, places.region: true}, listed: 0},
+		{asn: 64498, locationIds: map[server.Id]bool{places.country: true}, listed: 0},
 	} {
 		filter, err := newFindProviders2CarrierFilter(ctx, c.asn, c.locationIds, c.groupIds, nil, now)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, filter.listed, c.listed)
+		connect.AssertEqual(t, len(filter.carrierClientIds), c.listed)
 	}
 
 	// a listing that cannot be read fails the request
@@ -353,40 +350,6 @@ func TestSetProviderEgressKeyClassAndCarrierStoresTheCarrierBesideTheClass(t *te
 	})
 }
 
-// The filter's read admits exactly the providers whose fresh carrier facts
-// are the carrier's mobile network: not another ASN, not the ASN off a
-// mobile network, not stale facts, not a provider without facts.
-func TestProviderCarrierClientIdsAdmitsOnlyFreshMobileProvidersOfTheCarrier(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		settings := DefaultProviderCarrierSettings()
-		settings.MaxAge = time.Hour
-		defer Testing_SetProviderCarrierSettings(settings)()
-		now := server.NowUtc()
-		provider := func(address string, carrier *ProviderEgressCarrier, age time.Duration) server.Id {
-			clientId := server.NewId()
-			SetProviderEgressLocation(ctx, &ProviderEgressLocation{
-				ClientId:    clientId,
-				LocationId:  server.NewId(),
-				CountryCode: "us",
-				ObservedAt:  now,
-			})
-			SetProviderEgressKeyClassAndCarrier(ctx, clientId, netip.MustParseAddr(address), ProviderEgressClassResidential, 1_764_000_000, carrier, now.Add(-age))
-			return clientId
-		}
-		onCarrier := provider("198.51.100.50", &ProviderEgressCarrier{Asn: 64496, AsnOrg: "Synthetic Mobile", Mobile: true}, time.Minute)
-		otherCarrier := provider("198.51.100.51", &ProviderEgressCarrier{Asn: 64497, AsnOrg: "Synthetic Cellular", Mobile: true}, time.Minute)
-		notMobile := provider("198.51.100.52", &ProviderEgressCarrier{Asn: 64496, AsnOrg: "Synthetic Mobile", Mobile: false}, time.Minute)
-		stale := provider("198.51.100.53", &ProviderEgressCarrier{Asn: 64496, AsnOrg: "Synthetic Mobile", Mobile: true}, 2*time.Hour)
-		withoutFacts := provider("198.51.100.54", nil, time.Minute)
-		unprobed := server.NewId()
-
-		admitted, err := ProviderCarrierClientIds(ctx, 64496, []server.Id{onCarrier, otherCarrier, notMobile, stale, withoutFacts, unprobed, onCarrier}, now)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, admitted, map[server.Id]bool{onCarrier: true})
-	})
-}
-
 // The listing reads the connected providers that provide publicly, whose
 // fresh carrier facts are a mobile network's, each with its rollup's city,
 // region and country, and the groups of each location.
@@ -448,19 +411,26 @@ func TestProviderCarrierRowsReadConnectedPublicMobileProviders(t *testing.T) {
 			return clientId
 		}
 		mobile := &ProviderEgressCarrier{Asn: 64496, AsnOrg: "Synthetic Mobile", Mobile: true}
-		provider("198.51.100.60", mobile, time.Minute, true, ProvideModePublic)
-		provider("198.51.100.61", mobile, time.Minute, true, ProvideModePublic)
-		// disconnected, network-only, stale, not mobile
+		listed := []server.Id{
+			provider("198.51.100.60", mobile, time.Minute, true, ProvideModePublic),
+			provider("198.51.100.61", &ProviderEgressCarrier{Asn: 64497, AsnOrg: "Synthetic Cellular", Mobile: true}, time.Minute, true, ProvideModePublic),
+		}
+		// disconnected, network-only, stale, not mobile, without facts
 		provider("198.51.100.62", mobile, time.Minute, false, ProvideModePublic)
 		provider("198.51.100.63", mobile, time.Minute, true, ProvideModeNetwork)
 		provider("198.51.100.64", mobile, 2*time.Hour, true, ProvideModePublic)
 		provider("198.51.100.65", &ProviderEgressCarrier{Asn: 64497, AsnOrg: "Synthetic Fixed", Mobile: false}, time.Minute, true, ProvideModePublic)
+		provider("198.51.100.66", nil, time.Minute, true, ProvideModePublic)
 
 		rows, locationGroupIds, err := readProviderCarrierRowsFromDb(ctx, now)
 		connect.AssertEqual(t, err, nil)
+		slices.SortFunc(rows, func(a, b *providerCarrierRow) int {
+			return int(a.Asn) - int(b.Asn)
+		})
+		locationIds := []server.Id{places.city, places.region, places.country}
 		connect.AssertEqual(t, rows, []*providerCarrierRow{
-			{Asn: 64496, AsnOrg: "Synthetic Mobile", LocationIds: []server.Id{places.city, places.region, places.country}},
-			{Asn: 64496, AsnOrg: "Synthetic Mobile", LocationIds: []server.Id{places.city, places.region, places.country}},
+			{ClientId: listed[0], Asn: 64496, AsnOrg: "Synthetic Mobile", LocationIds: locationIds},
+			{ClientId: listed[1], Asn: 64497, AsnOrg: "Synthetic Cellular", LocationIds: locationIds},
 		})
 		connect.AssertEqual(t, locationGroupIds[places.country], []server.Id{places.group})
 	})

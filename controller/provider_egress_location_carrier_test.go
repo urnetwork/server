@@ -57,12 +57,6 @@ func TestSubmitProviderEgressLocationStoresTheCarrier(t *testing.T) {
 			})
 			connect.AssertEqual(t, err, nil)
 		}
-		onCarrier := func(asn uint32) bool {
-			admitted, err := model.ProviderCarrierClientIds(ctx, asn, []server.Id{clientId}, server.NowUtc())
-			connect.AssertEqual(t, err, nil)
-			return admitted[clientId]
-		}
-
 		observedAt := server.NowUtc().Add(-time.Minute)
 		submit(observedAt)
 		asn, org, mobile := read()
@@ -70,7 +64,6 @@ func TestSubmitProviderEgressLocationStoresTheCarrier(t *testing.T) {
 		connect.AssertEqual(t, org, "Synthetic Mobile")
 		connect.AssertEqual(t, mobile, true)
 		connect.AssertEqual(t, looked, []netip.Addr{netip.MustParseAddr(testEgressCityExitIp)})
-		connect.AssertEqual(t, onCarrier(64496), true)
 
 		// the next probe finds the address on a fixed network
 		mutex.Lock()
@@ -81,8 +74,6 @@ func TestSubmitProviderEgressLocationStoresTheCarrier(t *testing.T) {
 		connect.AssertEqual(t, asn, int64(64497))
 		connect.AssertEqual(t, org, "Synthetic Fixed")
 		connect.AssertEqual(t, mobile, false)
-		connect.AssertEqual(t, onCarrier(64496), false)
-		connect.AssertEqual(t, onCarrier(64497), false)
 
 		// an older probe replayed late changes nothing
 		mutex.Lock()

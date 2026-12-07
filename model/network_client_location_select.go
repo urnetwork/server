@@ -946,10 +946,7 @@ func findProviders2WithSelect(
 					return err
 				}
 				// the carrier filter, as in legacy mode (provider_carrier_model.go)
-				candidateClientIds, err = carrierFilter.drop(session.Ctx, candidateClientIds, incapableClientIds, exclusionReadClientIds)
-				if err != nil {
-					return err
-				}
+				candidateClientIds = carrierFilter.drop(candidateClientIds, incapableClientIds, exclusionReadClientIds)
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
 					return err

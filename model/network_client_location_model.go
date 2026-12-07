@@ -7166,10 +7166,7 @@ func FindProviders2(
 				// So do a carrier-filtered request's discovered candidates on
 				// another network; a named provider is never filtered
 				// (provider_carrier_model.go).
-				candidateClientIds, err = carrierFilter.drop(session.Ctx, candidateClientIds, incapableClientIds, exclusionReadClientIds)
-				if err != nil {
-					return err
-				}
+				candidateClientIds = carrierFilter.drop(candidateClientIds, incapableClientIds, exclusionReadClientIds)
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
 					return err

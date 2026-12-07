@@ -16,10 +16,15 @@ package model
 // (SetProviderEgressKeyClassAndCarrier), so it always describes the key
 // beside it. The address itself is never stored.
 //
-// Who reads them:
-//   - find-providers2's `carrier` filter keeps the discovered providers whose
-//     latest carrier facts, no older than ProviderCarrierSettings.MaxAge, are
-//     the carrier's mobile network (findProviders2CarrierFilter);
+// Who reads them: one process-wide listing (providerCarrierListings), read
+// at most once per ProviderCarrierSettings.ListingTtl from the replica pool,
+// holds the connected public providers whose latest carrier facts, no older
+// than MaxAge, are a mobile network's, by carrier and by location. From it:
+//   - find-providers2's `carrier` filter keeps the discovered providers the
+//     listing holds for the carrier (findProviders2CarrierFilter). The filter
+//     reads no database on the request's path, so a request with it costs
+//     what one without it costs, and a provider's new facts reach it with the
+//     next listing;
 //   - /network/find-provider-carriers lists the mobile carriers of a location
 //     (FindProviderCarriers).
 //
@@ -81,8 +86,6 @@ type ProviderCarrierSettings struct {
 	// The bound of one listing read. The read is the process's, not the
 	// request's that started it: a request that ends does not end it.
 	ListingReadTimeout time.Duration
-	// Providers read per statement of the filter's read. At least one.
-	ReadBatchSize int
 }
 
 func DefaultProviderCarrierSettings() *ProviderCarrierSettings {
@@ -92,7 +95,6 @@ func DefaultProviderCarrierSettings() *ProviderCarrierSettings {
 		ListingTtl:            5 * time.Minute,
 		ListingFailureBackoff: 30 * time.Second,
 		ListingReadTimeout:    30 * time.Second,
-		ReadBatchSize:         256,
 	}
 }
 
@@ -148,109 +150,18 @@ type ProviderEgressCarrier struct {
 	Mobile bool
 }
 
-// The filter's read
-
-// The providers among $1 whose latest carrier facts, observed since $2, are
-// the mobile network of the autonomous system $3.
-const providerCarrierClientIdsSql = `
-	SELECT client_id
-	FROM provider_egress_location
-	WHERE
-		client_id = ANY($1::uuid[]) AND
-		egress_mobile AND
-		egress_asn = $3 AND
-		$2 <= egress_class_observed_at
-`
-
-// The read, injectable for tests of the callers.
-var readProviderCarrierClientIds = readProviderCarrierClientIdsFromDb
-
-func Testing_SetProviderCarrierRead(read func(ctx context.Context, asn uint32, clientIds []server.Id, now time.Time) (map[server.Id]bool, error)) func() {
-	previous := readProviderCarrierClientIds
-	readProviderCarrierClientIds = read
-	return func() {
-		readProviderCarrierClientIds = previous
-	}
-}
-
-// ProviderCarrierClientIds is the filter's read: the ids among clientIds on
-// the mobile network of asn at now. One read-only statement per batch, by the
-// table's primary key and observing the caller's context; every error is
-// returned, never raised.
-func ProviderCarrierClientIds(ctx context.Context, asn uint32, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
-	return readProviderCarrierClientIds(ctx, asn, clientIds, now)
-}
-
-func readProviderCarrierClientIdsFromDb(ctx context.Context, asn uint32, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
-	settings := GetProviderCarrierSettings()
-	carrierClientIds := map[server.Id]bool{}
-	uniqueClientIds := make([]server.Id, 0, len(clientIds))
-	seenClientIds := make(map[server.Id]bool, len(clientIds))
-	for _, clientId := range clientIds {
-		if !seenClientIds[clientId] {
-			seenClientIds[clientId] = true
-			uniqueClientIds = append(uniqueClientIds, clientId)
-		}
-	}
-	if len(uniqueClientIds) == 0 || settings.MaxAge <= 0 || asn == 0 {
-		return carrierClientIds, nil
-	}
-	batchSize := max(1, settings.ReadBatchSize)
-	minObservedAt := now.UTC().Add(-settings.MaxAge)
-	var returnErr error
-	// a connection that cannot be acquired raises; it is the caller's error
-	// all the same
-	server.HandleError(func() {
-		server.Db(ctx, func(conn server.PgConn) {
-			for start := 0; start < len(uniqueClientIds); start += batchSize {
-				batch := uniqueClientIds[start:min(start+batchSize, len(uniqueClientIds))]
-				if err := ctx.Err(); err != nil {
-					returnErr = err
-					return
-				}
-				rows, err := conn.Query(ctx, providerCarrierClientIdsSql, batch, minObservedAt, int64(asn))
-				if err != nil {
-					returnErr = err
-					return
-				}
-				func() {
-					defer rows.Close()
-					for rows.Next() {
-						var clientId server.Id
-						if err := rows.Scan(&clientId); err != nil {
-							returnErr = err
-							return
-						}
-						carrierClientIds[clientId] = true
-					}
-					returnErr = rows.Err()
-				}()
-				if returnErr != nil {
-					return
-				}
-			}
-		}, server.OptReadOnly(), server.OptNoRetry())
-	}, func(err error) {
-		returnErr = err
-	})
-	if returnErr != nil {
-		return nil, returnErr
-	}
-	return carrierClientIds, nil
-}
-
 // The filter
 
 // One find-providers2 request's carrier filter. A nil filter filters nothing.
+// Immutable once built.
 type findProviders2CarrierFilter struct {
-	asn uint32
-	// whether the listing lists the carrier for one of the request's targets;
-	// without it the filter matches no discovered provider
-	listed bool
+	// the providers on the carrier's mobile network, as the listing holds
+	// them; empty when the listing lists the carrier for none of the request's
+	// targets, so the filter matches no discovered provider
+	carrierClientIds map[server.Id]bool
 	// the providers the request names by client id, which the filter never
-	// reads or drops, in whichever draw they appear
+	// drops, in whichever draw they appear
 	namedClientIds map[server.Id]bool
-	now            time.Time
 }
 
 // parseFindProviders2Carrier checks a request's carrier before any read, as
@@ -296,49 +207,36 @@ func newFindProviders2CarrierFilter(
 			}
 		}
 	}
+	carrierClientIds := map[server.Id]bool{}
+	if listed {
+		// the listing's set, shared read-only
+		carrierClientIds = listing.asnClientIds[asn]
+	}
 	namedClientIdSet := map[server.Id]bool{}
 	for _, clientId := range namedClientIds {
 		namedClientIdSet[clientId] = true
 	}
 	return &findProviders2CarrierFilter{
-		asn:            asn,
-		listed:         listed,
-		namedClientIds: namedClientIdSet,
-		now:            now,
+		carrierClientIds: carrierClientIds,
+		namedClientIds:   namedClientIdSet,
 	}, nil
 }
 
 // drop applies the filter to a draw's candidates: it returns those on the
 // carrier, and marks every other in refused, and in read when the caller
 // keeps one, so the request leaves it out of every draw and does not read it
-// again. A named provider is never read and always kept: the filter does not
-// answer whether one provider is on a carrier. The candidates' backing array
-// is reused.
+// again. A named provider is always kept: the filter does not answer whether
+// one provider is on a carrier. The candidates' backing array is reused.
 func (self *findProviders2CarrierFilter) drop(
-	ctx context.Context,
 	candidateClientIds []server.Id,
 	refused map[server.Id]bool,
 	read map[server.Id]bool,
-) ([]server.Id, error) {
+) []server.Id {
 	if self == nil || len(candidateClientIds) == 0 {
-		return candidateClientIds, nil
-	}
-	carrierClientIds := map[server.Id]bool{}
-	if self.listed {
-		discoveredClientIds := make([]server.Id, 0, len(candidateClientIds))
-		for _, clientId := range candidateClientIds {
-			if !self.namedClientIds[clientId] {
-				discoveredClientIds = append(discoveredClientIds, clientId)
-			}
-		}
-		var err error
-		carrierClientIds, err = ProviderCarrierClientIds(ctx, self.asn, discoveredClientIds, self.now)
-		if err != nil {
-			return nil, err
-		}
+		return candidateClientIds
 	}
 	return slices.DeleteFunc(candidateClientIds, func(clientId server.Id) bool {
-		if self.namedClientIds[clientId] || carrierClientIds[clientId] {
+		if self.namedClientIds[clientId] || self.carrierClientIds[clientId] {
 			return false
 		}
 		refused[clientId] = true
@@ -346,15 +244,16 @@ func (self *findProviders2CarrierFilter) drop(
 			read[clientId] = true
 		}
 		return true
-	}), nil
+	})
 }
 
 // The listing
 
-// One mobile provider as the listing counts it: its carrier, and the
+// One mobile provider as the listing holds it: its carrier, and the
 // locations it counts in, its city, region and country as the reliability
 // rollup places it.
 type providerCarrierRow struct {
+	ClientId    server.Id
 	Asn         uint32
 	AsnOrg      string
 	LocationIds []server.Id
@@ -366,6 +265,7 @@ type providerCarrierRow struct {
 // one's rollup and public provide key by primary key.
 const providerCarrierRowsSql = `
 	SELECT
+		egress.client_id,
 		egress.egress_asn,
 		egress.egress_asn_org,
 		reliability.city_location_id,
@@ -422,16 +322,18 @@ func readProviderCarrierRowsFromDb(ctx context.Context, now time.Time) (rows []*
 			result, err := conn.Query(ctx, providerCarrierRowsSql, minObservedAt, ProvideModePublic)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
+					var clientId server.Id
 					var asn int64
 					var asnOrg string
 					var cityLocationId, regionLocationId, countryLocationId *server.Id
-					server.Raise(result.Scan(&asn, &asnOrg, &cityLocationId, &regionLocationId, &countryLocationId))
+					server.Raise(result.Scan(&clientId, &asn, &asnOrg, &cityLocationId, &regionLocationId, &countryLocationId))
 					if asn <= 0 || int64(^uint32(0)) < asn {
 						continue
 					}
 					row := &providerCarrierRow{
-						Asn:    uint32(asn),
-						AsnOrg: asnOrg,
+						ClientId: clientId,
+						Asn:      uint32(asn),
+						AsnOrg:   asnOrg,
 					}
 					for _, locationId := range []*server.Id{cityLocationId, regionLocationId, countryLocationId} {
 						if locationId != nil {
@@ -457,11 +359,13 @@ func readProviderCarrierRowsFromDb(ctx context.Context, now time.Time) (rows []*
 }
 
 // The mobile carriers of every location and location group, as one process
-// read them. Immutable once built.
+// read them. Immutable once built: requests share its maps read-only.
 type providerCarrierListing struct {
 	minListedProviders int
 	// for each location and group id, the providers of each carrier
 	targetAsnCounts map[server.Id]map[uint32]int
+	// each carrier's providers
+	asnClientIds map[uint32]map[server.Id]bool
 	// each carrier's name: the organization most of its providers carry
 	asnNames map[uint32]string
 }
@@ -472,10 +376,21 @@ func buildProviderCarrierListing(rows []*providerCarrierRow, locationGroupIds ma
 	listing := &providerCarrierListing{
 		minListedProviders: max(1, settings.MinListedProviders),
 		targetAsnCounts:    map[server.Id]map[uint32]int{},
+		asnClientIds:       map[uint32]map[server.Id]bool{},
 		asnNames:           map[uint32]string{},
 	}
 	asnOrgCounts := map[uint32]map[string]int{}
 	for _, row := range rows {
+		clientIds, ok := listing.asnClientIds[row.Asn]
+		if !ok {
+			clientIds = map[server.Id]bool{}
+			listing.asnClientIds[row.Asn] = clientIds
+		}
+		if clientIds[row.ClientId] {
+			// one row per provider: a repeat counts once
+			continue
+		}
+		clientIds[row.ClientId] = true
 		targetIds := map[server.Id]bool{}
 		for _, locationId := range row.LocationIds {
 			targetIds[locationId] = true
