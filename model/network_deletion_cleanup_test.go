@@ -419,6 +419,144 @@ func TestLagGuestExpiryHandsTheGuestToTheCleanup(t *testing.T) {
 	})
 }
 
+// The kinds of rows a deleted account keeps.
+const (
+	// payments, purchases, balances, payouts and the records that tie them
+	// to the account: kept for legal, tax and dispute reasons (owner decides
+	// any retention limit)
+	deletedNetworkKeepFinancial = "financial"
+	// contracts, close reports, signed keys, consents and bindings, the
+	// provider work journal and the epoch and SN25 records: kept as
+	// settlement evidence, each under its own retention
+	deletedNetworkKeepSettlement = "settlement evidence"
+	// rows another retention already ends, or aggregates and statistics
+	// that hold no more than an id
+	deletedNetworkKeepRetention = "own retention or aggregate"
+	// the prober's own system accounts, removed by the prober shard reap
+	deletedNetworkKeepSystem = "system account"
+	// the record that the account was deleted (deleted_network_model.go),
+	// which a store purchase's move to its owner's new account reads
+	deletedNetworkKeepDeletionRecord = "deletion record"
+)
+
+// Every table that names a network, user, client or device and keeps its rows
+// when the account is deleted, with why. Every other such table is deleted
+// from (deletedNetworkDeletedTableNames); TestEveryAccountTableIsClassified
+// checks the schema against both, so a new table must be classified.
+var deletedNetworkKeptTables = map[string]string{
+	"account_balance":                  deletedNetworkKeepFinancial,
+	"account_payment":                  deletedNetworkKeepFinancial,
+	"account_payment_bonus":            deletedNetworkKeepFinancial,
+	"account_point":                    deletedNetworkKeepFinancial,
+	"account_wallet":                   deletedNetworkKeepFinancial,
+	"apple_offer_code_binding":         deletedNetworkKeepFinancial,
+	"apple_subscription_move":          deletedNetworkKeepFinancial,
+	"apple_subscription_transaction":   deletedNetworkKeepFinancial,
+	"circle_transfer_observation":      deletedNetworkKeepFinancial,
+	"circle_transfer_request":          deletedNetworkKeepFinancial,
+	"circle_uc":                        deletedNetworkKeepFinancial,
+	"crypto_payment_intent":            deletedNetworkKeepFinancial,
+	"gamma_account":                    deletedNetworkKeepFinancial,
+	"gamma_deposit_hotkey":             deletedNetworkKeepFinancial,
+	"gamma_payment_intent":             deletedNetworkKeepFinancial,
+	"gift_order":                       deletedNetworkKeepFinancial,
+	"legacy_settlement_intent":         deletedNetworkKeepFinancial,
+	"operator_block_network_traffic":   deletedNetworkKeepFinancial,
+	"payment_plan_assignment":          deletedNetworkKeepFinancial,
+	"payment_plan_reliability_partial": deletedNetworkKeepFinancial,
+	"payment_plan_sweep":               deletedNetworkKeepFinancial,
+	"payment_reconciliation_event":     deletedNetworkKeepFinancial,
+	"payout_wallet":                    deletedNetworkKeepFinancial,
+	"play_purchase_binding":            deletedNetworkKeepFinancial,
+	"pro_grant_cycle":                  deletedNetworkKeepFinancial,
+	"solana_payment_intent":            deletedNetworkKeepFinancial,
+	"solana_unfulfilled_payment":       deletedNetworkKeepFinancial,
+	"stripe_customer":                  deletedNetworkKeepFinancial,
+	"stripe_invoice":                   deletedNetworkKeepFinancial,
+	"stripe_invoice_payment_failure":   deletedNetworkKeepFinancial,
+	"stripe_refund":                    deletedNetworkKeepFinancial,
+	"subscription_payment":             deletedNetworkKeepFinancial,
+	"subscription_renewal":             deletedNetworkKeepFinancial,
+	"test_balance_drain":               deletedNetworkKeepFinancial,
+	"transfer_balance":                 deletedNetworkKeepFinancial,
+	"transfer_balance_code":            deletedNetworkKeepFinancial,
+	"transfer_escrow_sweep":            deletedNetworkKeepFinancial,
+
+	"audit_contract_event":                deletedNetworkKeepSettlement,
+	"audit_extender_event":                deletedNetworkKeepSettlement,
+	"client_reliability":                  deletedNetworkKeepSettlement,
+	"contract_close_report_evidence":      deletedNetworkKeepSettlement,
+	"contract_extender":                   deletedNetworkKeepSettlement,
+	"contract_participant":                deletedNetworkKeepSettlement,
+	"ctf_award":                           deletedNetworkKeepSettlement,
+	"ctf_census_member":                   deletedNetworkKeepSettlement,
+	"ctf_presence":                        deletedNetworkKeepSettlement,
+	"hotkey_network_delegation":           deletedNetworkKeepSettlement,
+	"hotkey_network_delegation_challenge": deletedNetworkKeepSettlement,
+	"hotkey_wallet_mapping_submitter":     deletedNetworkKeepSettlement,
+	"network_extender":                    deletedNetworkKeepSettlement,
+	"network_wallet_mapping_challenge":    deletedNetworkKeepSettlement,
+	"network_wallet_mapping_consent":      deletedNetworkKeepSettlement,
+	"provider_client_verdict":             deletedNetworkKeepSettlement,
+	"provider_egress_exit_day":            deletedNetworkKeepSettlement,
+	"provider_work_owner":                 deletedNetworkKeepSettlement,
+	"provider_work_request":               deletedNetworkKeepSettlement,
+	"provider_work_session_event":         deletedNetworkKeepSettlement,
+	"provider_work_session_head":          deletedNetworkKeepSettlement,
+	"provider_work_session_receipt":       deletedNetworkKeepSettlement,
+	"sn_fleet_auto_authorization":         deletedNetworkKeepSettlement,
+	"sn_fleet_auto_device":                deletedNetworkKeepSettlement,
+	"sn_fleet_auto_generation":            deletedNetworkKeepSettlement,
+	"sn_fleet_auto_member":                deletedNetworkKeepSettlement,
+	"sn_fleet_auto_relay":                 deletedNetworkKeepSettlement,
+	"sn_fleet_auto_top_up":                deletedNetworkKeepSettlement,
+	"sn_fleet_binding":                    deletedNetworkKeepSettlement,
+	"sn_top_fleet":                        deletedNetworkKeepSettlement,
+	"sn_top_network":                      deletedNetworkKeepSettlement,
+	"sn_top_network_daily":                deletedNetworkKeepSettlement,
+	"sn_trail_hop":                        deletedNetworkKeepSettlement,
+	// the client's delete starts their 7-day retention
+	// (st_client_key_history_retention.go)
+	"st_client_key_gone":             deletedNetworkKeepSettlement,
+	"st_client_key_head":             deletedNetworkKeepSettlement,
+	"st_client_key_history":          deletedNetworkKeepSettlement,
+	"st_fleet_binding_original":      deletedNetworkKeepSettlement,
+	"st_fleet_binding_signature":     deletedNetworkKeepSettlement,
+	"st_payout_leaf":                 deletedNetworkKeepSettlement,
+	"st_payout_wallet_resolution":    deletedNetworkKeepSettlement,
+	"st_platform_endpoint":           deletedNetworkKeepSettlement,
+	"st_provider_wallet_history":     deletedNetworkKeepSettlement,
+	"st_verified_wallet_consent":     deletedNetworkKeepSettlement,
+	"st_wallet":                      deletedNetworkKeepSettlement,
+	"transfer_contract":              deletedNetworkKeepSettlement,
+	"verify_cohort_census":           deletedNetworkKeepSettlement,
+	"verify_original_request_closed": deletedNetworkKeepSettlement,
+	"verify_original_request_lookup": deletedNetworkKeepSettlement,
+	"wallet_mapping_challenge":       deletedNetworkKeepSettlement,
+	"wallet_mapping_consent":         deletedNetworkKeepSettlement,
+
+	// the network created and deleted events the network statistics replay
+	"audit_network_event": deletedNetworkKeepRetention,
+	// 180 days (AuditEventExpiration); no index leads with its device
+	"audit_provider_event": deletedNetworkKeepRetention,
+	// 24 hours after it completes (session.ExpireSessionReceipts)
+	"network_session_operation":          deletedNetworkKeepRetention,
+	"network_session_index_outbox":       deletedNetworkKeepRetention,
+	"network_extender_block_report":      deletedNetworkKeepRetention,
+	"network_extender_latency":           deletedNetworkKeepRetention,
+	"provider_bandwidth_quota":           deletedNetworkKeepRetention,
+	"provider_egress_country_site_tally": deletedNetworkKeepRetention,
+	"provider_egress_h3_place":           deletedNetworkKeepRetention,
+	"provider_egress_ipv6_place":         deletedNetworkKeepRetention,
+	// the OAuth applications: its client_id names an application, not ours
+	"oauth_client": deletedNetworkKeepRetention,
+
+	"prober_identity":  deletedNetworkKeepSystem,
+	"prober_shard_run": deletedNetworkKeepSystem,
+
+	"deleted_network": deletedNetworkKeepDeletionRecord,
+}
+
 // Every table that names a network, user, client or device is either deleted
 // from when its account is deleted or kept for a stated reason, so a table
 // added later cannot keep a deleted account's rows unnoticed. Every table the
