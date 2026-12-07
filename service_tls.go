@@ -1,14 +1,20 @@
 // TLS from an edge block toward URnetwork's own services (§6.9; owner decision 821's answer 4; D-PROTO-29;
-// sig-kem-edges). tlsedge's, mxedge's and smtpedge's calls to api (the edge client route, the internal quota
-// gate) and to sockets (Find, platform registrations) hold the client rule sig-kem-clients gave a sidecar: TLS 1.3,
-// the groups of sidecar.DefaultServiceKeyExchangeSettings (X25519MLKEM768 alone), and a chain whose every key is RSA
-// of 2,048 bits or more, or ECDSA P-384 or P-521. A refusal is sidecar.ErrServiceTlsUnavailable with the reason.
-// There is no off switch. The edges' connect clients get the same groups through sidecar.ApplySidecarClientSettings
-// in sidecar.EdgeClientPool. Hosts that are not URnetwork's (smtpedge's MXs, a client's TLS through tlsedge) never
-// pass through here.
+// sig-kem-edges): TLS 1.3, the groups of sidecar.DefaultServiceKeyExchangeSettings (X25519MLKEM768 alone), and a
+// certificate chain whose every key is RSA of 2,048 bits or more, or ECDSA P-384 or P-521, so a host or a middlebox
+// without the group, or a chain with a weaker key (a P-256 certificate authority's among them), gets no connection.
+// A refusal is sidecar.ErrServiceTlsUnavailable, UNAVAILABLE with the reason wrapped. There is no off switch.
 //
-// The sidecar's own config (service_tls.go there) is unexported, so the server holds the same rule here, over the
-// sidecar's exported groups and error, so the group list stays one list.
+// What holds it: every call an edge block (tlsedge, mxedge's two roles, smtpedge) makes to api or sockets over HTTP,
+// PlatformClientSource's asks and the Find and registration transports it hands out, the internal quota surface
+// (quotahost.NewHttpQuotaApi's own client, which every block's quota surface takes, a service's as an edge's, as
+// D-PROTO-29 has it), the platform listener's notice gate and report-key route, and smtpedge's send authorization
+// source. The edges' connect sessions with sidecars hold the same group through sidecar.ApplySidecarClientSettings
+// (C24, in sidecar.EdgeClientPool). Not here: the TLS of those clients' platform transports, which waits on question
+// sig-plan-chrome-hello as a sidecar's does (sig-kem-clients). Hosts that are not URnetwork's, smtpedge's MXs and DoH,
+// a visitor's TLS through tlsedge or a sender's through mxedge, never pass through here and keep their own rules.
+//
+// The sidecar holds the same rule in its service_tls.go, unexported, so the server keeps this copy over the sidecar's
+// exported groups and error: the group list stays one list, and the two checks below stay in step with the sidecar's.
 
 package server
 
@@ -27,24 +33,21 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// The smallest RSA key a service's chain may hold (§6.9).
+// The smallest RSA key a service's chain may hold (§6.9): a cryptographic floor with no off switch, a constant as the
+// sidecar's is, not a tunable.
 const serviceTlsMinRsaBitCount = 2048
 
-// The groups an edge's TLS to our services offers and accepts: the sidecar's default.
-func ServiceKeyExchangeGroups() []tls.CurveID {
-	return slices.Clone(sidecar.DefaultServiceKeyExchangeSettings().Groups)
-}
-
-// base (nil: a fresh config) held to §6.9: TLS 1.3 only, the service groups alone, and a connection whose agreed
-// group or certificate chain falls short refused after base's own VerifyConnection passes. A clone; base untouched.
-func ServiceTlsConfig(base *tls.Config) *tls.Config {
+// base (nil: a fresh config) held to §6.9: TLS 1.3 only, the sidecar's service groups alone, and a connection whose
+// agreed group or certificate chain falls short refused after base's own VerifyConnection passes. A clone, so base's
+// session cache is shared and base itself is untouched.
+func serviceTlsConfig(base *tls.Config) *tls.Config {
 	var config *tls.Config
 	if base == nil {
 		config = &tls.Config{}
 	} else {
 		config = base.Clone()
 	}
-	groups := ServiceKeyExchangeGroups()
+	groups := slices.Clone(sidecar.DefaultServiceKeyExchangeSettings().Groups)
 	config.MinVersion = tls.VersionTLS13
 	config.MaxVersion = tls.VersionTLS13
 	config.CurvePreferences = groups
@@ -60,6 +63,7 @@ func ServiceTlsConfig(base *tls.Config) *tls.Config {
 	return config
 }
 
+// §6.9's check of an established handshake: TLS 1.3, one of groups agreed, and a chain of strong keys.
 func checkServiceTlsState(state tls.ConnectionState, groups []tls.CurveID) error {
 	if state.Version != tls.VersionTLS13 {
 		return fmt.Errorf("%w: TLS version 0x%04x", sidecar.ErrServiceTlsUnavailable, state.Version)
@@ -67,6 +71,12 @@ func checkServiceTlsState(state tls.ConnectionState, groups []tls.CurveID) error
 	if !slices.Contains(groups, state.CurveID) {
 		return fmt.Errorf("%w: key exchange %s", sidecar.ErrServiceTlsUnavailable, state.CurveID)
 	}
+	return checkServiceCertificateChains(state)
+}
+
+// Accepts when some verified chain (or, where nothing verified a chain, the peer's certificates as sent) holds only
+// keys §6.9 admits, the leaf included, so a P-256 authority vouches for nothing.
+func checkServiceCertificateChains(state tls.ConnectionState) error {
 	chains := state.VerifiedChains
 	if len(chains) == 0 {
 		chains = [][]*x509.Certificate{state.PeerCertificates}
@@ -114,9 +124,9 @@ func checkServiceCertificateKey(publicKey any) error {
 	}
 }
 
-// err as sidecar.ErrServiceTlsUnavailable where TLS refused the connection, the server's alert for a group it
-// lacks among them; err itself otherwise.
-func ServiceTlsError(err error) error {
+// err as sidecar.ErrServiceTlsUnavailable where TLS refused the connection, the server's alert for a group or a
+// version it lacks among them; err itself otherwise, a refused dial or an ended context among them.
+func serviceTlsError(err error) error {
 	if err == nil || errors.Is(err, sidecar.ErrServiceTlsUnavailable) {
 		return err
 	}
@@ -132,7 +142,7 @@ func ServiceTlsError(err error) error {
 	return err
 }
 
-// An http.RoundTripper whose refusals are ServiceTlsError's.
+// An http.RoundTripper whose TLS refusals are serviceTlsError's. Safe for concurrent use, as its transport is.
 type serviceTlsTransport struct {
 	transport *http.Transport
 }
@@ -140,26 +150,28 @@ type serviceTlsTransport struct {
 func (self *serviceTlsTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := self.transport.RoundTrip(request)
 	if err != nil {
-		return nil, ServiceTlsError(err)
+		return nil, serviceTlsError(err)
 	}
 	return response, nil
 }
 
+// Drops the idle connections of the transport below, as http.Client's own CloseIdleConnections asks of it.
 func (self *serviceTlsTransport) CloseIdleConnections() {
 	self.transport.CloseIdleConnections()
 }
 
-// A transport of its own toward one of our services, held to §6.9. tlsConfig (nil: the system roots) is the base,
-// such as a test's roots.
+// A transport of its own toward one of our services, held to §6.9, with no proxy from the environment. tlsConfig
+// (nil: the system's roots) is the base, such as a test's roots; it is cloned, never changed.
 func NewServiceHttpTransport(tlsConfig *tls.Config) http.RoundTripper {
 	return &serviceTlsTransport{transport: &http.Transport{
 		Proxy:             nil,
 		ForceAttemptHTTP2: true,
-		TLSClientConfig:   ServiceTlsConfig(tlsConfig),
+		TLSClientConfig:   serviceTlsConfig(tlsConfig),
 	}}
 }
 
-// An http.Client on NewServiceHttpTransport(nil).
+// An http.Client on NewServiceHttpTransport(nil), following redirects by net/http's own rule. A caller whose bearer
+// must reach the service's own url alone sets CheckRedirect.
 func NewServiceHttpClient() *http.Client {
 	return &http.Client{Transport: NewServiceHttpTransport(nil)}
 }

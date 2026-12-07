@@ -23,10 +23,13 @@
 // engine's RemoteAddr is the sender, and a connection that does not open with a header is dropped unanswered:
 // only the lb reaches this port.
 //
-// Service TLS (§6.9, owner decision 821's answer 4, sig-kem-edges): the router's connections to our own services,
-// api's routes and sockets over server.NewServiceHttpTransport and its clients' connect transport through
-// sidecar.ApplySidecarClientSettings, offer TLS 1.3 and X25519MLKEM768 alone and accept only an RSA (2,048 bits or
-// more) or ECDSA P-384/P-521 chain, else sidecar.ErrServiceTlsUnavailable; no switch turns it off. The TLS the
+// Service TLS (§6.9, D-PROTO-29, owner decision 821's answer 4, sig-kem-edges): each role's calls to api and sockets,
+// the router's Quota, its source's asks (the direct-MX prober's outcomes among them) and its Finds, and the platform
+// role's notice and report-key routes, offer TLS 1.3 and X25519MLKEM768 alone and accept only a chain of RSA keys of
+// 2,048 bits or more or ECDSA P-384/P-521 keys (server's service_tls.go), any other answering
+// sidecar.ErrServiceTlsUnavailable, with no switch to turn it off; and the router's clients' sessions with sidecars are
+// on X25519MLKEM768 alone (C24, sidecar.ApplySidecarClientSettings in the pool). The TLS of those clients' platform
+// transports is connect's own still, as a sidecar's is, until question sig-plan-chrome-hello is answered. The TLS the
 // platform role ends for senders, and the senders' TLS the router splices, are not ours and keep their own rules.
 //
 // Nothing here logs an address, an EHLO name, an SNI, a recipient or a byte of a message (I-13): a log line

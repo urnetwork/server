@@ -407,7 +407,9 @@ func (self *httpQuotaApi) ApplyUsageBatch(ctx context.Context, batch *sidecar.Us
 // The Quota a block's main hands its host when the block holds no Postgres: NewApiQuota over NewHttpQuotaApi at
 // apiUrl, on caller's bearer from the block's vault (server.LoadInternalGateCredential), with this process's own
 // Redis for CountRate and the reservations. An error says what is missing, never the bearer, and the block
-// then passes no Quota and stays not ready, failing closed. It runs until ctx ends or Drain.
+// then passes no Quota and stays not ready, failing closed. It runs until ctx ends or Drain. Its calls hold §6.9's
+// service TLS, NewHttpQuotaApi's own client's, an edge's as a service's: between URnetwork's own ends, sidecars,
+// edges and services, X25519MLKEM768 alone and an RSA or P-384 chain (D-PROTO-29).
 func NewBlockQuota(ctx context.Context, caller server.InternalGateCaller, apiUrl string, settings *QuotaSettings) (*HostQuota, error) {
 	if apiUrl == "" {
 		return nil, errors.New("quotahost: no api url for the internal quota surface")
