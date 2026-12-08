@@ -925,25 +925,23 @@ func (self *ConfigLogSequencer) Admitted(ctx context.Context, networkId server.I
 	return admitted, configLogCoreReadError(err)
 }
 
-// The identity key the network's verified state admits sidecarId under, nil
-// when it holds no live admission of it, revoked and parked rows included:
-// what api asks before it takes a restored sidecar's binding again (§5.6,
-// §19.10), so a binding re-registers only an identity key the log admits.
-func (self *ConfigLogSequencer) AdmittedIdentityKey(ctx context.Context, networkId server.Id, sidecarId sidecar.Id) ([]byte, error) {
+// Whether the network's verified state admits sidecarId under exactly
+// identityPublicKey: a live, unparked row whose identity_key_sha256 is that
+// key's hash (D-TEAM-44). What api asks before it takes a restored sidecar's
+// binding again (§5.6, §19.10), so a binding re-registers only an identity key
+// the log admits. The row holds the hash alone and the caller brings the key,
+// so the check needs no key look-up: a Postgres restore that lost the identity
+// row, the one place api kept the key, still finds the row that names it.
+func (self *ConfigLogSequencer) AdmitsIdentityKey(ctx context.Context, networkId server.Id, sidecarId sidecar.Id, identityPublicKey []byte) (bool, error) {
 	state, err := self.Core().State(ctx, sidecar.Id(networkId))
 	if err != nil || state == nil {
-		return nil, configLogCoreReadError(err)
+		return false, configLogCoreReadError(err)
 	}
-	// the row holds the key's hash (D-TEAM-44); the state finds the key by it, and none found is no key
 	row := state.SidecarRow(sidecarId)
 	if row == nil || row.GetRevokedAt() != 0 || row.GetParkedAt() != 0 {
-		return nil, nil
+		return false, nil
 	}
-	identityKey := state.IdentityKey(sidecarId)
-	if len(identityKey) == 0 {
-		return nil, nil
-	}
-	return bytes.Clone(identityKey), nil
+	return state.IdentityKeyMatches(sidecarId, identityPublicKey), nil
 }
 
 // This process's sequencers, in two slots (§19.4's writers that share a
