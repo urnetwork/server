@@ -183,14 +183,31 @@ func AssociateSessionClientInTx(ctx context.Context, tx server.PgTx, credential 
 		return err
 	}
 	credential.RootClientId = &root
+	credential.mintRootResolved = true
 	if credential.SessionId == nil {
 		return nil
 	}
 	if associated != nil && *associated != *credential.SessionId && !rebind {
 		return sessionError("client_session_changed")
 	}
+	if sessionAssociationCurrent(associated, created, credential) {
+		// Already bound: the update would only rewrite the row. On
+		// 2026-12-08 every tagged refresh and every mint under a client's
+		// own session rewrote it (postmortem 2026-12-08-sessions-switch-on).
+		return nil
+	}
 	_, err = tx.Exec(ctx, `UPDATE network_client SET session_id=$3,session_create_time=$4 WHERE client_id=$1 AND network_id=$2`, *credential.ClientId, credential.NetworkId, credential.SessionId, credential.CreateTime)
 	return err
+}
+
+// Whether a client row's session columns already hold the session and lineage
+// time AssociateSessionClientInTx would write, compared at PostgreSQL's
+// microsecond resolution.
+func sessionAssociationCurrent(associated *server.Id, created *time.Time, credential *ByJwt) bool {
+	if associated == nil || created == nil || credential.SessionId == nil || *associated != *credential.SessionId {
+		return false
+	}
+	return created.Truncate(time.Microsecond).Equal(credential.CreateTime.Truncate(time.Microsecond))
 }
 
 func RegisterAndSignInTx(ctx context.Context, tx server.PgTx, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool) (string, error) {
@@ -227,6 +244,7 @@ func RegisterAndSignInTx(ctx context.Context, tx server.PgTx, credential *ByJwt,
 			return "", err
 		}
 	}
+	projectMintedRevocationRecordInTx(ctx, tx, credential)
 	return sign(credential), nil
 }
 

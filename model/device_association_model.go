@@ -929,6 +929,16 @@ func DeviceConfirmAdopt(
 			adoptTime,
 		))
 
+		if mintCredential == nil {
+			mintCredential = session.NewByJwtWithCreateTime(networkId, userId, networkName, mintTime, authType == AuthTypeGuest, isPro).Client(deviceId, clientId)
+			if session.SessionCreationEnabled() {
+				session.StartSessionMint(mintCredential, candidateSessionId)
+			}
+		}
+
+		// inserted with the session it is minted on, so the association
+		// below writes the row no second time (newClientSessionColumns)
+		adoptSessionId, adoptSessionCreateTime := newClientSessionColumns(mintCredential)
 		server.RaisePgResult(tx.Exec(
 			clientSession.Ctx,
 			`
@@ -938,23 +948,21 @@ func DeviceConfirmAdopt(
                     device_id,
                     description,
                     create_time,
-                    auth_time
+                    auth_time,
+                    session_id,
+                    session_create_time
                 )
-                VALUES ($1, $2, $3, $4, $5, $5)
+                VALUES ($1, $2, $3, $4, $5, $5, $6, $7)
             `,
 			clientId,
 			networkId,
 			deviceId,
 			deviceName,
 			adoptTime,
+			adoptSessionId,
+			adoptSessionCreateTime,
 		))
 
-		if mintCredential == nil {
-			mintCredential = session.NewByJwtWithCreateTime(networkId, userId, networkName, mintTime, authType == AuthTypeGuest, isPro).Client(deviceId, clientId)
-			if session.SessionCreationEnabled() {
-				session.StartSessionMint(mintCredential, candidateSessionId)
-			}
-		}
 		server.Raise(session.ValidateByJwtStateInTx(clientSession.Ctx, tx, mintCredential, true))
 		server.Raise(session.AssociateSessionClientInTx(clientSession.Ctx, tx, mintCredential, false))
 		var mintErr error

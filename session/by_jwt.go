@@ -171,6 +171,11 @@ type ByJwt struct {
 	// already covers (session_mint_unextended.go). Never signed or
 	// serialized; kept by a copy.
 	carried *carriedSession
+	// RootClientId was resolved from the client's rows in this mint's
+	// transaction (AssociateSessionClientInTx), so the mint may project the
+	// client into its revocation record (projectMintedRevocationRecordInTx).
+	// Never signed or serialized, and not carried by a renewal or a copy.
+	mintRootResolved bool
 }
 
 func newRegisteredClaims(userId server.Id) gojwt.RegisteredClaims {
@@ -1060,6 +1065,7 @@ func (self *ByJwt) clone() *ByJwt {
 	copy.NotBefore = cloneNumericDate(self.NotBefore)
 	copy.IssuedAt = cloneNumericDate(self.IssuedAt)
 	copy.mintStart = nil
+	copy.mintRootResolved = false
 	if self.carried != nil {
 		carried := *self.carried
 		copy.carried = &carried
@@ -1075,6 +1081,7 @@ func (self *ByJwt) Renew() *ByJwt {
 	copy.Roles = slices.Clone(self.Roles)
 	copy.ClientLimitUpgrade = cloneClientLimitUpgrade(self.ClientLimitUpgrade)
 	copy.mintStart = nil
+	copy.mintRootResolved = false
 	copy.carried = self.carriedByRenewal()
 	return &copy
 }

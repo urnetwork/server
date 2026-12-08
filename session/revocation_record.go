@@ -411,6 +411,9 @@ type revocationRecordFacts struct {
 	deviceId             *server.Id
 	sourceClientId       *server.Id
 	rootMatches          bool
+	// the root's own state was not read: the projection leaves r:<root>
+	// alone (a mint's projection, projectMintedRevocationRecordInTx)
+	rootUnread bool
 }
 
 // The SQL state query decides; the record learns from a valid answer. A
@@ -479,6 +482,20 @@ func validateByJwtStateRecordFallback(ctx context.Context, byJwt *ByJwt, lineage
 // is not the client's actual root, is not projected: deactivation tombstones
 // only the actual root's shard.
 func readRevocationRecordFacts(ctx context.Context, conn server.PgCanQuery, byJwt *ByJwt, lineage server.Id) *revocationRecordFacts {
+	facts := queryRevocationRecordFacts(ctx, conn, byJwt)
+	if facts == nil {
+		return nil
+	}
+	if byJwt.ClientId != nil && facts.clientActive {
+		root, err := ResolveClientRootInTx(ctx, conn, byJwt.NetworkId, *byJwt.ClientId)
+		facts.rootMatches = err == nil && root == lineage
+	}
+	return facts
+}
+
+// The network's credential cutoff and the client's row, in one read: what a
+// projection stores, apart from the client's root.
+func queryRevocationRecordFacts(ctx context.Context, conn server.PgCanQuery, byJwt *ByJwt) *revocationRecordFacts {
 	facts := &revocationRecordFacts{}
 	var clientId *server.Id
 	if byJwt.ClientId != nil {
@@ -510,12 +527,65 @@ func readRevocationRecordFacts(ctx context.Context, conn server.PgCanQuery, byJw
 	if !found {
 		return nil
 	}
-	if byJwt.ClientId != nil && facts.clientActive {
-		root, err := ResolveClientRootInTx(ctx, conn, byJwt.NetworkId, *byJwt.ClientId)
-		facts.rootMatches = err == nil && root == lineage
-	}
 	return facts
 }
+
+// A mint projects the credential it signs into the credential's revocation
+// record, so the first check of the credential, at connect, a proxy or the
+// api, reads the record instead of missing it and asking SQL. On 2026-12-08
+// every credential minted on a new session missed its first check: connect's
+// misses went from about 250 to 1,440 a second, each a session journal read,
+// the state query, this read and the root's (postmortem
+// 2026-12-08-sessions-switch-on).
+//
+// The facts are what the mint's transaction has just checked or written: the
+// network's credential cutoff and the client's row (one read, which sees a
+// row this transaction inserted), the client's root, which the transaction
+// resolved (AssociateSessionClientInTx), and the session, which the mint
+// registered, and so found unrevoked. The root's own field is not projected:
+// the transaction did not read the root's state. The projection runs after the
+// transaction commits and has released its connection (server.AddTxPostCommit),
+// so a rolled back mint projects nothing and no connection waits on Redis. It
+// never overwrites a tombstone, and the script refuses a read older than the
+// freshness bound, as for a fallback's projection: a revocation that commits
+// after this read wrote its tombstone first. A projection that cannot be
+// written leaves the first check to the fallback, as before.
+func projectMintedRevocationRecordInTx(ctx context.Context, tx server.PgTx, credential *ByJwt) {
+	if !RevocationRecordEnabled() {
+		return
+	}
+	lineage, ok := revocationRecordLineage(credential)
+	if !ok {
+		return
+	}
+	if credential.ClientId != nil && !credential.mintRootResolved {
+		return
+	}
+	observed := server.NowUtc()
+	facts := queryRevocationRecordFacts(ctx, tx, credential)
+	if facts == nil {
+		return
+	}
+	facts.rootMatches = credential.ClientId != nil && lineage == *credential.RootClientId
+	facts.rootUnread = true
+	// the claims as signed: a later change of the credential is not this mint's
+	projected := credential.clone()
+	project := func() any {
+		projectCtx, cancelProject := context.WithTimeout(context.WithoutCancel(ctx), mintProjectionBudget)
+		defer cancelProject()
+		projectRevocationRecord(projectCtx, projected, lineage, observed, facts)
+		return nil
+	}
+	if !server.AddTxPostCommit(tx, "session.mint_projection", project) {
+		// a transaction the server does not own runs no posts
+		project()
+	}
+}
+
+// How long a mint's projection waits for Redis, after the mint commits. Far
+// longer than a healthy write takes; one that runs out leaves the credential's
+// first check to the fallback.
+const mintProjectionBudget = 100 * time.Millisecond
 
 const revocationRecordProjectLua = `
 local t=redis.call('TIME')
@@ -556,7 +626,7 @@ func projectRevocationRecord(ctx context.Context, byJwt *ByJwt, lineage server.I
 	}
 	if byJwt.ClientId != nil && facts.clientActive && facts.rootMatches {
 		args = append(args, revocationClientField(*byJwt.ClientId), fmt.Sprintf("%s %s %s", revocationActive, revocationIdOrAbsent(facts.deviceId), revocationIdOrAbsent(facts.sourceClientId)))
-		if byJwt.SessionId == nil && lineage != *byJwt.ClientId {
+		if byJwt.SessionId == nil && lineage != *byJwt.ClientId && !facts.rootUnread {
 			// the state query found this root active in the network
 			args = append(args, revocationRootField(lineage), revocationActive)
 		}

@@ -1059,6 +1059,13 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				))
 			}
 
+			// The new row carries the session its credential is minted on,
+			// so AssociateSessionClientInTx finds it bound and writes the row
+			// no second time: a hosted child or an app's client added an
+			// update of every new row on 2026-12-08, and setting the indexed
+			// session_id from null puts a new entry in every index
+			// (postmortem 2026-12-08-sessions-switch-on).
+			newSessionId, newSessionCreateTime := newClientSessionColumns(mintCredential)
 			server.RaisePgResult(tx.Exec(
 				clientSession.Ctx,
 				`
@@ -1070,9 +1077,11 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 						create_time,
 						auth_time,
 						source_client_id,
-						principal
+						principal,
+						session_id,
+						session_create_time
 					)
-					VALUES ($1, $2, $3, $4, $5, $5, $6, $7)
+					VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9)
 				`,
 				clientId,
 				clientSession.ByJwt.NetworkId,
@@ -1081,6 +1090,8 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				createTime,
 				authClient.SourceClientId,
 				principal,
+				newSessionId,
+				newSessionCreateTime,
 			))
 
 			if authClient.ProvideIntent && authClient.SourceClientId == nil {
@@ -1422,6 +1433,19 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 	}
 
 	return
+}
+
+// The session columns a new client row is inserted with: the session and
+// lineage time its credential is minted on, which AssociateSessionClientInTx
+// would otherwise write in an update of the new row, or none for a credential
+// without a session.
+func newClientSessionColumns(credential *session.ByJwt) (*server.Id, *time.Time) {
+	if credential.SessionId == nil {
+		return nil, nil
+	}
+	sessionId := *credential.SessionId
+	createTime := credential.CreateTime
+	return &sessionId, &createTime
 }
 
 // The kind a client mint registers a new session with: a hosted proxy's own
