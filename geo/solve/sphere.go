@@ -6,6 +6,7 @@ package solve
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/urnetwork/server/geo"
 )
@@ -121,7 +122,15 @@ func (self vec3) latLon() LatLon {
 // arguments scale together, so a vector a rounding off unit length does not
 // bias the angle.
 func surfaceKm(a vec3, b vec3) float64 {
-	return EarthRadiusKm * math.Atan2(a.cross(b).norm(), a.dot(b))
+	crossNorm := a.cross(b).norm()
+	dot := a.dot(b)
+	// Go's portable Atan2 returns Atan(y/x) for finite positive arguments.
+	// s390x uses its own Atan2 implementation.
+	if runtime.GOARCH != "s390x" && 0 < dot && dot <= math.MaxFloat64 &&
+		0 < crossNorm && crossNorm <= math.MaxFloat64 {
+		return EarthRadiusKm * math.Atan(crossNorm/dot)
+	}
+	return EarthRadiusKm * math.Atan2(crossNorm, dot)
 }
 
 // A genesis and the orthonormal north and east directions of the plane
