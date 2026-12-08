@@ -498,9 +498,8 @@ func (self *problem) lineSearch() float64 {
 			}
 			return cost
 		}
-		// the component at a multiple of its moves, and the objective there
-		// without the containment terms
-		trial := func(multiple float64) float64 {
+		// The component's corrections and positions at a multiple of its moves.
+		setTrial := func(multiple float64) {
 			each(func(i int) {
 				self.trialCorrections[i] = Offset{
 					NorthKm: self.corrections[i].NorthKm + multiple*self.moves[i].NorthKm,
@@ -508,6 +507,11 @@ func (self *problem) lineSearch() float64 {
 				}
 				self.trialPositions[i] = self.frames[i].at(self.trialCorrections[i])
 			})
+		}
+		lastTrialMultiple := 0.0
+		trial := func(multiple float64) float64 {
+			setTrial(multiple)
+			lastTrialMultiple = multiple
 			return sum(func(i int) float64 {
 				return nodeCost(i, self.trialCorrections, self.trialPositions)
 			})
@@ -547,7 +551,7 @@ func (self *problem) lineSearch() float64 {
 				vertex := bestMultiple - 0.5*((bestMultiple-lowerMultiple)*lowerSide-(bestMultiple-upperMultiple)*upperSide)/denominator
 				if lowerMultiple < vertex && vertex < upperMultiple && vertex != bestMultiple {
 					if cost := trial(vertex); cost < bestCost {
-						bestMultiple = vertex
+						bestMultiple, bestCost = vertex, cost
 					}
 				}
 			}
@@ -556,8 +560,16 @@ func (self *problem) lineSearch() float64 {
 		currentCost := currentBlindCost + sum(func(i int) float64 {
 			return self.containmentCost(i, self.regionHinges[i], self.countryHinges[i])
 		})
+		// The winner has already been priced. An upper bound or rejected
+		// vertex may have left its own positions in the trial arrays.
+		if lastTrialMultiple != bestMultiple {
+			setTrial(bestMultiple)
+		}
 		for multiple := bestMultiple; 0 < multiple; multiple /= 2 {
-			cost := trial(multiple)
+			cost := bestCost
+			if multiple != bestMultiple {
+				cost = trial(multiple)
+			}
 			// the moving nodes' hinges at the trial positions
 			each(func(i int) {
 				self.trialRegionHinges[i] = self.regionHinges[i]
