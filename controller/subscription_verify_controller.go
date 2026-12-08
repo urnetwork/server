@@ -124,10 +124,14 @@ type VerifyPlayPurchaseArgs struct {
 //	token unknown / malformed (400, 404, 410)                    -> invalid
 //	linked account (obfuscated/external id) != session network   -> wrong_network
 //	no account identifiers                                       -> the unlinked
-//	                                                                binding rules
+//	                                                                binding rules:
+//	                                                                bound to the
+//	                                                                session network
 //	                                                                (credited /
-//	                                                                already_credited
-//	                                                                / invalid)
+//	                                                                already_credited),
+//	                                                                or wrong_network
+//	                                                                when it belongs
+//	                                                                to another
 //	SUBSCRIPTION_STATE_PENDING / PAUSED / ON_HOLD / GRACE        -> pending (retry)
 //	SUBSCRIPTION_STATE_ACTIVE, credit landed                     -> credited
 //	SUBSCRIPTION_STATE_ACTIVE, balance already overlaps expiry   -> already_credited
@@ -240,11 +244,11 @@ func VerifyPlayPurchase(
 	}
 
 	if linkedNetworkId == nil {
-		// no account identifiers: bought outside the app's billing flow (a
-		// Play Store promo code redemption). Credited only through the
-		// binding to the welcome offer this server issued to the session
-		// network (play_purchase_binding_controller.go) -- never to whichever
-		// session reports it first.
+		// no account identifiers: bought outside the app's billing flow (the
+		// Play Store's own pages, a Play promo code). Bound, once, to the
+		// network whose signed-in app reports it, and credited there; a token
+		// that belongs to another network is never moved
+		// (play_purchase_binding_controller.go).
 		return verifyPlayUnlinkedPurchase(clientSession, packageName, purchaseToken, sub)
 	}
 
