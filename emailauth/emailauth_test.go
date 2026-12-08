@@ -55,7 +55,6 @@ func testPublishedRecords() map[string][]string {
 		"brevo1._domainkey.ur.io":                           {"k=rsa;p=" + testRsa2048Spki},
 		"brevo2._domainkey.ur.io":                           {"k=rsa;p=" + testRsa2048Spki},
 		"w4g7i33vibzg67arjy7ydpmh3pvovx5q._domainkey.ur.io": {"p=" + testRsa2048Spki},
-		"intercom._domainkey.ur.io":                         {"k=rsa;p=" + testRsa1024Spki},
 		// the dead SES selector, not expected
 		"gspi5d42v3dgu44z3hxw3oxbrpthkf7n._domainkey.ur.io": {"p="},
 		"ur.xyz":                   {"google-site-verification=synthetic", "v=spf1 include:_spf.google.com ~all"},
@@ -87,10 +86,10 @@ func testDomain(name string) *Domain {
 	return nil
 }
 
-// The records as published pass every check. The only finding is the
-// expected Warning of the 1024-bit key still in use, intercom on ur.io; the
-// retiring google selectors of ur.io and bringyour.com and the dead SES
-// selector are not judged.
+// The records as published pass every check with no finding, not even a
+// Warning: every expected key is 2048 bits. The retiring google selectors of
+// ur.io and bringyour.com, the dead SES selector and the deleted intercom
+// selector are never asked.
 func TestDefaultDomainsPassAsPublished(t *testing.T) {
 	resolver := newTestResolver(testPublishedRecords())
 	findings := []Finding{}
@@ -101,14 +100,11 @@ func TestDefaultDomainsPassAsPublished(t *testing.T) {
 		}
 		findings = append(findings, checked...)
 	}
-	want := []Finding{
-		{Domain: "ur.io", Selector: "intercom", Kind: KindDkim, Code: DkimWeakKey, Detail: "bits=1024", Warning: true},
-	}
-	if !slices.Equal(findings, want) {
-		t.Fatalf("findings = %+v, want %+v", findings, want)
+	if len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none", findings)
 	}
 	for _, name := range resolver.asked {
-		if strings.HasPrefix(name, "google._domainkey.ur.io") || strings.HasPrefix(name, "google._domainkey.bringyour.com") || strings.HasPrefix(name, "gspi5d42v3dgu44z3hxw3oxbrpthkf7n.") {
+		if strings.HasPrefix(name, "google._domainkey.ur.io") || strings.HasPrefix(name, "google._domainkey.bringyour.com") || strings.HasPrefix(name, "gspi5d42v3dgu44z3hxw3oxbrpthkf7n.") || strings.HasPrefix(name, "intercom._domainkey.") {
 			t.Fatalf("a selector that is not expected was asked: %s", name)
 		}
 	}
@@ -149,8 +145,8 @@ func TestRetiredGoogleSelectorsMayDisappear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if codes := testCodes(findings); !slices.Equal(codes, []string{DkimWeakKey}) {
-		t.Fatalf("ur.io codes = %v, want only intercom's weak key", codes)
+	if len(findings) != 0 {
+		t.Fatalf("ur.io findings = %+v", findings)
 	}
 	findings, err = CheckDomain(context.Background(), newTestResolver(records), testDomain("bringyour.com"), DefaultSettings())
 	if err != nil {

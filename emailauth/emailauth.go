@@ -102,10 +102,11 @@ type Domain struct {
 // The domains the monitor judges, with their expected records (owner and
 // coordinator, 2026-12-08). Default on: a change here is a code change.
 //   - ur.io sends through Google Workspace, Amazon SES (the active Easy DKIM
-//     selector), Brevo and Intercom. Its Google selector is google2048; the
-//     1024-bit `google` selector is being retired and is not expected. The
-//     SES CNAME gspi5d42v3dgu44z3hxw3oxbrpthkf7n is dead (an empty key) and
-//     is not expected either. intercom's key is 1024-bit, a Warning.
+//     selector) and Brevo. Its Google selector is google2048; the 1024-bit
+//     `google` selector is being retired and is not expected. The SES CNAME
+//     gspi5d42v3dgu44z3hxw3oxbrpthkf7n is dead (an empty key) and is not
+//     expected either. Intercom is not used: its 1024-bit selector was
+//     deleted on 12-08 and is not expected.
 //   - ur.xyz became a Google Workspace domain on 12-08 (MX smtp.google.com,
 //     SPF including Google), and the owner kept its Google mail the same
 //     day: its SPF is judged as a sending domain's, not held to
@@ -121,7 +122,6 @@ func DefaultDomains() []*Domain {
 				"brevo1",
 				"brevo2",
 				"w4g7i33vibzg67arjy7ydpmh3pvovx5q",
-				"intercom",
 			},
 		},
 		{
