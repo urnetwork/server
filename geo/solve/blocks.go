@@ -194,10 +194,20 @@ func (self *problem) step(i int) {
 	// the node's part of the objective where it is, from the same residuals
 	currentCost := genesisWeight*(correction.NorthKm*correction.NorthKm+correction.EastKm*correction.EastKm) +
 		self.containmentCost(i, self.regionHinges[i], self.countryHinges[i])
-	linearize := func(k uint32) {
+	// Accumulate outgoing terms first, then incoming terms in their stored order.
+	firstOutgoing := self.sourceStarts[i]
+	outgoingCount := int(self.sourceStarts[i+1] - firstOutgoing)
+	incoming := self.incoming[self.incomingStarts[i]:self.incomingStarts[i+1]]
+	for j := 0; j < outgoingCount+len(incoming); j += 1 {
+		var k uint32
+		if j < outgoingCount {
+			k = firstOutgoing + uint32(j)
+		} else {
+			k = incoming[j-outgoingCount]
+		}
 		term := &self.terms[k]
 		if term.weight == 0 {
-			return
+			continue
 		}
 		weight := float64(term.weight)
 		impliedKm := self.impliedKm(term)
@@ -212,12 +222,6 @@ func (self *problem) step(i int) {
 		h22 += termWeight * j2 * j2
 		g1 += termWeight * j1 * residual
 		g2 += termWeight * j2 * residual
-	}
-	for k := self.sourceStarts[i]; k < self.sourceStarts[i+1]; k += 1 {
-		linearize(k)
-	}
-	for _, k := range self.incoming[self.incomingStarts[i]:self.incomingStarts[i+1]] {
-		linearize(k)
 	}
 
 	// A hinge at zero is flat on the side the node is on: it enters the
