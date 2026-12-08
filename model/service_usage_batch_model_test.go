@@ -289,6 +289,8 @@ func TestUsageBatchCarriesStoredDeltasAndTransfer(t *testing.T) {
 		ctx := t.Context()
 		now := time.Date(2026, time.April, 1, 12, 0, 0, 0, time.UTC)
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"storage": 1000})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer Testing_SetCommunityStorageLimited(true)()
 		reader := server.NewId()
 		writer := server.NewId()
 		balance := testingBalance(5000, now.Add(-time.Hour), now.Add(time.Hour))

@@ -298,6 +298,8 @@ func TestFs47T3ClosureGrowthReads(t *testing.T) {
 		// the process's limit snapshot is dropped at the end, so the next test reads limits as a fresh process does
 		defer model.Testing_SetNetworkSidecarLimitSettings(model.DefaultNetworkSidecarLimitSettings())()
 		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, fs47AbuseLimits())()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer model.Testing_SetCommunityStorageLimited(true)()
 		ctx := t.Context()
 		world := newFs47AbuseWorld(t, ctx)
 		growing := world.network(t, fs47AbuseStorageLimit)
@@ -358,6 +360,8 @@ func TestFs47T3ReviewedTightening(t *testing.T) {
 		// the process's limit snapshot is dropped at the end, so the next test reads limits as a fresh process does
 		defer model.Testing_SetNetworkSidecarLimitSettings(model.DefaultNetworkSidecarLimitSettings())()
 		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, fs47AbuseLimits())()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer model.Testing_SetCommunityStorageLimited(true)()
 		ctx := t.Context()
 		world := newFs47AbuseWorld(t, ctx)
 		networkId := world.network(t, fs47AbuseStorageLimit)
