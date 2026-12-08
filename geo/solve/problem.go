@@ -119,7 +119,12 @@ func (self *problem) impliedKm(term *problemTerm) float64 {
 }
 
 func (self *problem) impliedKmFromRtt(rttMs float64) float64 {
-	return self.settings.KmPerMs * max(0, rttMs-self.settings.OverheadMs)
+	return impliedDistanceKm(rttMs, self.settings.KmPerMs, self.settings.OverheadMs)
+}
+
+// Converts a measured round trip to a propagation distance in km.
+func impliedDistanceKm(rttMs float64, kmPerMs float64, overheadMs float64) float64 {
+	return kmPerMs * max(0, rttMs-overheadMs)
 }
 
 // The scale of a term's relative error, max(d̂, DistanceFloorKm).

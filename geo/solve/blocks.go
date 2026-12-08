@@ -157,9 +157,11 @@ func (self *problem) step(i int) {
 		return
 	}
 	settings := self.settings
+	terms := self.terms
+	positions := self.positions
 	frame := &self.frames[i]
 	correction := self.corrections[i]
-	position := self.positions[i]
+	position := positions[i]
 
 	// Each residual's partial derivatives with respect to the node's north and
 	// east offsets, by central differences at these four points.
@@ -173,31 +175,16 @@ func (self *problem) step(i int) {
 	// the offset itself, with the identity as its derivative: w·|Δ|² exactly,
 	// since Move keeps distance from genesis.
 	genesisWeight := self.genesisWeights[i]
-	// A ping residual's weight in the linearized system: the term's weight
-	// times the ratio of the loss's slope to the square's at this residual.
-	// With that reweighting each Gauss–Newton step is a descent step on the
-	// robust objective, and it is exactly the term's weight without D9.
-	linearWeight := func(impliedKm float64, weight float64, residualKm float64) float64 {
-		if settings.Asymmetric && residualKm < 0 {
-			weight *= settings.AsymmetricSlackWeight
-		}
-		if settings.Huber {
-			relative := math.Abs(residualKm) / self.scaleKm(impliedKm)
-			if settings.HuberRelative < relative {
-				weight *= settings.HuberRelative / relative
-			}
-		}
-		return weight
-	}
 	h11, h12, h22 := genesisWeight, 0.0, genesisWeight
 	g1, g2 := genesisWeight*correction.NorthKm, genesisWeight*correction.EastKm
 	// the node's part of the objective where it is, from the same residuals
 	currentCost := genesisWeight*(correction.NorthKm*correction.NorthKm+correction.EastKm*correction.EastKm) +
 		self.containmentCost(i, self.regionHinges[i], self.countryHinges[i])
 	// Accumulate outgoing terms first, then incoming terms in their stored order.
-	firstOutgoing := self.sourceStarts[i]
-	outgoingCount := int(self.sourceStarts[i+1] - firstOutgoing)
+	firstOutgoing, endOutgoing := self.sourceStarts[i], self.sourceStarts[i+1]
+	outgoingCount := int(endOutgoing - firstOutgoing)
 	incoming := self.incoming[self.incomingStarts[i]:self.incomingStarts[i+1]]
+	pricing := self.pingPricing()
 	for j := 0; j < outgoingCount+len(incoming); j += 1 {
 		var k uint32
 		if j < outgoingCount {
@@ -205,18 +192,18 @@ func (self *problem) step(i int) {
 		} else {
 			k = incoming[j-outgoingCount]
 		}
-		term := &self.terms[k]
+		term := &terms[k]
 		if term.weight == 0 {
 			continue
 		}
 		weight := float64(term.weight)
-		impliedKm := self.impliedKm(term)
-		other := self.positions[term.other(i)]
+		impliedKm := pricing.impliedKm(term.rttMsOrImpliedKm)
+		other := positions[term.other(i)]
 		residual := surfaceKm(position, other) - impliedKm
-		currentCost += self.pingCost(impliedKm, weight, residual)
+		currentCost += pricing.loss.cost(impliedKm, weight, residual)
 		j1 := (surfaceKm(northPlus, other) - surfaceKm(northMinus, other)) / (2 * stepKm)
 		j2 := (surfaceKm(eastPlus, other) - surfaceKm(eastMinus, other)) / (2 * stepKm)
-		termWeight := linearWeight(impliedKm, weight, residual)
+		termWeight := pricing.loss.linearWeight(impliedKm, weight, residual)
 		h11 += termWeight * j1 * j1
 		h12 += termWeight * j1 * j2
 		h22 += termWeight * j2 * j2
@@ -260,19 +247,21 @@ func (self *problem) step(i int) {
 	// at a candidate and every other node where it is
 	candidateCost := func(candidate Offset, candidatePosition vec3, regionHinge float64, countryHinge float64) float64 {
 		cost := genesisWeight * (candidate.NorthKm*candidate.NorthKm + candidate.EastKm*candidate.EastKm)
+		// A custom containment callback may have updated the calibration.
+		pricing := self.pingPricing()
 		price := func(k uint32) {
-			term := &self.terms[k]
+			term := &terms[k]
 			if term.weight == 0 {
 				return
 			}
-			impliedKm := self.impliedKm(term)
-			residual := surfaceKm(candidatePosition, self.positions[term.other(i)]) - impliedKm
-			cost += self.pingCost(impliedKm, float64(term.weight), residual)
+			impliedKm := pricing.impliedKm(term.rttMsOrImpliedKm)
+			residual := surfaceKm(candidatePosition, positions[term.other(i)]) - impliedKm
+			cost += pricing.loss.cost(impliedKm, float64(term.weight), residual)
 		}
-		for k := self.sourceStarts[i]; k < self.sourceStarts[i+1]; k += 1 {
+		for k := firstOutgoing; k < endOutgoing; k += 1 {
 			price(k)
 		}
-		for _, k := range self.incoming[self.incomingStarts[i]:self.incomingStarts[i+1]] {
+		for _, k := range incoming {
 			price(k)
 		}
 		return cost + self.containmentCost(i, regionHinge, countryHinge)
@@ -318,23 +307,94 @@ func (self *problem) step(i int) {
 	}
 }
 
+// The calibration and loss terms used throughout one pricing pass for a block.
+type pingPricing struct {
+	loss           pingLoss
+	fixedDistances bool
+	kmPerMs        float64
+	overheadMs     float64
+}
+
+// Reads shared settings once for a block's current or trial price.
+func (self *problem) pingPricing() pingPricing {
+	settings := self.settings
+	pricing := pingPricing{
+		loss:           newPingLoss(settings),
+		fixedDistances: self.fixedTermDistances,
+	}
+	if !pricing.fixedDistances {
+		pricing.kmPerMs = settings.KmPerMs
+		pricing.overheadMs = settings.OverheadMs
+	}
+	return pricing
+}
+
+// Converts a stored round trip when the calibration can still change.
+func (self pingPricing) impliedKm(rttMsOrImpliedKm float64) float64 {
+	if self.fixedDistances {
+		return rttMsOrImpliedKm
+	}
+	return impliedDistanceKm(rttMsOrImpliedKm, self.kmPerMs, self.overheadMs)
+}
+
+// The coefficients of the squared-relative, asymmetric and Huber ping losses.
+type pingLoss struct {
+	distanceFloorKm       float64
+	huberRelative         float64
+	asymmetricSlackWeight float64
+	huber                 bool
+	asymmetric            bool
+}
+
+// Reads the active loss settings before pricing pings or their derivatives.
+func newPingLoss(settings *Settings) pingLoss {
+	loss := pingLoss{huber: settings.Huber, asymmetric: settings.Asymmetric}
+	if loss.huber {
+		loss.distanceFloorKm = settings.DistanceFloorKm
+		loss.huberRelative = settings.HuberRelative
+	}
+	if loss.asymmetric {
+		loss.asymmetricSlackWeight = settings.AsymmetricSlackWeight
+	}
+	return loss
+}
+
+// The weight of a ping in the linearized system, adjusted by the loss slope.
+// With the adjustment the Gauss–Newton step descends the robust objective.
+func (self pingLoss) linearWeight(impliedKm float64, weight float64, residualKm float64) float64 {
+	if self.asymmetric && residualKm < 0 {
+		weight *= self.asymmetricSlackWeight
+	}
+	if self.huber {
+		relative := math.Abs(residualKm) / max(impliedKm, self.distanceFloorKm)
+		if self.huberRelative < relative {
+			weight *= self.huberRelative / relative
+		}
+	}
+	return weight
+}
+
 // One ping term's share of the objective at a residual: v·r², with
 // the refinements of D9 when they are on. The Huber branch is continuous with
 // the square at the threshold and grows linearly past it.
-func (self *problem) pingCost(impliedKm float64, weight float64, residualKm float64) float64 {
-	settings := self.settings
-	if settings.Asymmetric && residualKm < 0 {
-		weight *= settings.AsymmetricSlackWeight
+func (self pingLoss) cost(impliedKm float64, weight float64, residualKm float64) float64 {
+	if self.asymmetric && residualKm < 0 {
+		weight *= self.asymmetricSlackWeight
 	}
-	if settings.Huber {
-		scaleKm := self.scaleKm(impliedKm)
+	if self.huber {
+		scaleKm := max(impliedKm, self.distanceFloorKm)
 		relative := math.Abs(residualKm) / scaleKm
-		if settings.HuberRelative < relative {
-			threshold := settings.HuberRelative
+		if self.huberRelative < relative {
+			threshold := self.huberRelative
 			return weight * scaleKm * scaleKm * (2*threshold*relative - threshold*threshold)
 		}
 	}
 	return weight * residualKm * residualKm
+}
+
+// Prices a ping with the current loss settings outside a block.
+func (self *problem) pingCost(impliedKm float64, weight float64, residualKm float64) float64 {
+	return newPingLoss(self.settings).cost(impliedKm, weight, residualKm)
 }
 
 // The containment terms of node i at the given hinges, those it has enabled.
