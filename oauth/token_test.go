@@ -25,7 +25,7 @@ func TestSignerKeysResolve(t *testing.T) {
 		// here means config and key file agree
 		signingKey := SigningKey()
 		connect.AssertEqual(t, signingKey, keys[0])
-		connect.AssertEqual(t, signingKey.Alg, signerAlgEs256)
+		connect.AssertEqual(t, signingKey.Alg, SignerAlgPair)
 
 		// every signer key is published, so a token signed by any of them can
 		// be verified by a client reading the jwks
@@ -33,11 +33,13 @@ func TestSignerKeysResolve(t *testing.T) {
 		connect.AssertEqual(t, len(jwks.Keys), len(keys))
 		for i, jwk := range jwks.Keys {
 			connect.AssertEqual(t, jwk.Kid, keys[i].Kid)
-			connect.AssertEqual(t, jwk.Kty, "EC")
-			connect.AssertEqual(t, jwk.Crv, "P-256")
+			// an outside relying party's: the RSA key alone, RS256
+			connect.AssertEqual(t, jwk.Kty, "RSA")
+			connect.AssertEqual(t, jwk.Alg, signerAlgRs256)
 			connect.AssertEqual(t, jwk.Use, "sig")
-			connect.AssertEqual(t, jwk.X != "", true)
-			connect.AssertEqual(t, jwk.Y != "", true)
+			connect.AssertEqual(t, jwk.N != "", true)
+			connect.AssertEqual(t, jwk.E, "AQAB")
+			connect.AssertEqual(t, jwk.Pub, "")
 		}
 	})
 }

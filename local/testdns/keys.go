@@ -130,9 +130,9 @@ func newTestDnsKey(flags uint16, ttl uint32) (*dns.DNSKEY, crypto.Signer, error)
 			Hdr:       dns.RR_Header{Name: ".", Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: ttl},
 			Flags:     flags,
 			Protocol:  3,
-			Algorithm: dns.ECDSAP256SHA256,
+			Algorithm: dns.ECDSAP384SHA384,
 		}
-		private, err := record.Generate(256)
+		private, err := record.Generate(384)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -225,8 +225,8 @@ func readTestDnsKey(path string) (*dns.DNSKEY, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	key, ok := record.(*dns.DNSKEY)
-	if !ok || key.Algorithm != dns.ECDSAP256SHA256 || key.Flags&dns.ZONE == 0 {
-		return nil, fmt.Errorf("%s is not a P-256 zone key", path)
+	if !ok || key.Algorithm != dns.ECDSAP384SHA384 || key.Flags&dns.ZONE == 0 {
+		return nil, fmt.Errorf("%s is not a P-384 zone key", path)
 	}
 	return key, nil
 }
@@ -347,10 +347,10 @@ func loadTestDnsKeys(state string, settings *TestDnsSettings) (*testDnsKeys, err
 	}, nil
 }
 
-// Whether a DNSKEY carries public: a P-256 key's X and Y, RFC 6605 §4.
+// Whether a DNSKEY carries public: a P-384 key's X and Y, RFC 6605 §4.
 func testDnsSamePublicKey(record *dns.DNSKEY, public crypto.PublicKey) bool {
 	key, ok := public.(*ecdsa.PublicKey)
-	if !ok || key.Curve != elliptic.P256() {
+	if !ok || key.Curve != elliptic.P384() {
 		return false
 	}
 	// the uncompressed point, 0x04 then X then Y
@@ -388,7 +388,7 @@ func (self *testDnsKeys) Window(root string, now time.Time) *dnsservice.DnsKeyWi
 	}
 	rrsig := &dns.RRSIG{
 		Hdr:        dns.RR_Header{Name: root, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: self.settings.DnskeyTtl},
-		Algorithm:  dns.ECDSAP256SHA256,
+		Algorithm:  dns.ECDSAP384SHA384,
 		KeyTag:     self.ksk.KeyTag(),
 		SignerName: root,
 		Inception:  uint32(notBefore.Unix()),
