@@ -206,9 +206,9 @@ The reason: a password reset sets `credential_change_time = now()`, and in Postg
   - A removal never ends a sign-in or auth-code session, which other clients may share.
 - **Sessions.** These routes are Network class: `GET /network/sessions`, `POST /network/revoke-session`, `POST /network/revoke-other-sessions` and `GET /network/session-operations/…`. Revoking writes a Redis marker that every check reads. See REVOKE-OPERATIONS.md.
 - **Session limit.** A network holds at most 5,000 live sessions, set in config `all/pro.yml`. A top-level client's own session does not count while the concurrent-client limit exempts the client: it declared provide intent, its qualification (a registered Public provide key, a passing egress probe and the 12-hour reliability floor) is pending or qualified, and its intent connection is live; a provider install also counts out for its first six minutes. Both limits use one rule (`intent_exempt_until`). An app with only a Stream key, a hosted proxy, and a network-only or friends-and-family provider count.
-  - While `all/pro.yml` `enforce_session_cap` is false, as shipped, nothing is refused. Each would-be refusal is counted in `urnetwork_session_cap_would_refuse_total`.
-  - Once it is true, a new session over the limit gets 409 `session_limit_reached`, with a message that points to Account → Sessions, the apps' path.
-  - Refreshing a tagged session is never refused, and no session is evicted. A legacy token's first renewal starts its session, so at an enforced limit it is refused; the owner decides that case before the switch flips.
+  - `all/pro.yml` `enforce_session_cap` has been true since 2026-12-03 (config 66239cd); it shipped false. While it is true, a new session over the limit gets 409 `session_limit_reached`, with a message that points to Account → Sessions, the apps' path.
+  - While it is false, nothing is refused. Each would-be refusal is counted in `urnetwork_session_cap_would_refuse_total`.
+  - Refreshing a tagged session is never refused, and no session is evicted. A legacy token's first renewal starts its session, so at an enforced limit it is refused; that case was the owner's to decide before the switch flipped.
 - **API keys.** Removing a key stops it at its next request.
 - **No per-token deny list.** Apart from session markers, a JWT stays valid until expiry, a password reset, or its client's removal.
 
@@ -245,7 +245,7 @@ The reason: a password reset sets `credential_change_time = now()`, and in Postg
 
 The three flags read once per process need a restart to flip. `session_creation_enabled` is read at most every 5 s, and a failed read keeps the last value, so it flips on each host within 5 s of the vault delivery reaching it, with no restart. The fleet follows the delivery, with no per-block canary.
 
-Config `all/pro.yml` holds the session limit beside the concurrent-client limit: `max_sessions` (5,000) and `enforce_session_cap` (false). Both are read once per process, like `enforce_concurrent_clients`, so the switch reaches each service at its next restart after the config release. A network on an Embed plan has the larger of `max_sessions` and its client allowance (owner decision 2026-12-08, model/session_cap.go), so each installation its API key creates keeps a session up to the allowance.
+Config `all/pro.yml` holds the session limit beside the concurrent-client limit: `max_sessions` (5,000) and `enforce_session_cap` (true since 2026-12-03; it shipped false). Both are read once per process, like `enforce_concurrent_clients`, so the switch reaches each service at its next restart after the config release. A network on an Embed plan has the larger of `max_sessions` and its client allowance (owner decision 2026-12-08, model/session_cap.go), so each installation its API key creates keeps a session up to the allowance.
 
 **Before turning on `reject_expired`:**
 
@@ -254,7 +254,7 @@ Config `all/pro.yml` holds the session limit beside the concurrent-client limit:
 
 After the flip, a network token that expired unrenewed needs a new sign-in.
 
-**Turning on `session_creation_enabled`** starts sessions, the Sessions list and revocation for everyone at once (owner decision 5, 2026-11-18). There are no cohorts and no separate management switch. The flip needs the owner's go; the order is in REVOKE-OPERATIONS.md. The session limit stays unenforced until `all/pro.yml` `enforce_session_cap` flips, which is one config change (§6).
+**Turning on `session_creation_enabled`** starts sessions, the Sessions list and revocation for everyone at once (owner decision 5, 2026-11-18). There are no cohorts and no separate management switch. The flip needs the owner's go; the order is in REVOKE-OPERATIONS.md. The session limit is already enforced: `all/pro.yml` `enforce_session_cap` has been true since 2026-12-03 (§6), so the flip starts sessions under the limit.
 
 ## 9. Where it lives
 
