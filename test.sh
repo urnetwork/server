@@ -220,10 +220,24 @@ while IFS= read -r d; do
     fi
     # if [[ $1 == "" || $1 == `basename $d` ]]; then
         pushd "$d"
+        package_launcher=()
+        if [[ "$d" == ./tools/competition-qa-capacity-guard ]]; then
+            guard_dir=$(pwd -P) || exit $?
+            if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum --strict -c SOURCE.sha256 >/dev/null || exit $?
+            else
+                shasum -a 256 --strict -c SOURCE.sha256 >/dev/null || exit $?
+            fi
+            package_launcher=(env
+                "QA_GUARD_NORMAL=$guard_dir/normal.sh"
+                "QA_GUARD_RACE=$guard_dir/race.sh"
+                "QA_GUARD_OLD_NORMAL=$guard_dir/normal-before-measurement-fix.sh"
+                "QA_GUARD_OLD_RACE=$guard_dir/race-before-measurement-fix.sh")
+        fi
         # highlight source files in this dir
         match="/${PWD##*/}/\\S*\.go\|^\\S*_test.go"
         # go test -v "$@" | grep --color=always -e "^" -e "$match"
-        GORACE="log_path=profile/race.out halt_on_error=1" go test -timeout 0 -v -race -cpuprofile profile/cpu -memprofile profile/memory "${package_args[@]}" "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
+        GORACE="log_path=profile/race.out halt_on_error=1" "${package_launcher[@]}" go test -timeout 0 -v -race -cpuprofile profile/cpu -memprofile profile/memory "${package_args[@]}" "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
         pipeline_status=("${PIPESTATUS[@]}")
         test_pipeline_status "${pipeline_status[0]}" "${pipeline_status[1]}" || exit $?
         popd
