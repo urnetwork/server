@@ -89,6 +89,19 @@ func PrepareSessionMint(credential *ByJwt, independent bool) {
 	credential.mintStart = &sessionMintStart{sessionId: sid, fresh: fresh}
 }
 
+// PrepareRenewalSessionMint is PrepareSessionMint for the renewal of a
+// presented token (credential is its Renew()): a token that carried no
+// session, a legacy token, derives its lineage's session, and the mint that
+// starts that session is a legacy token's first renewal (Flag 4,
+// ByJwt.legacyRenewal), admitted at any count and never counted. A token that
+// carries a session keeps it, as with PrepareSessionMint.
+func PrepareRenewalSessionMint(credential *ByJwt) {
+	PrepareSessionMint(credential, false)
+	if credential.mintStart != nil {
+		credential.mintStart.renewal = true
+	}
+}
+
 // PrepareOwnSessionMint gives the client a mint creates a session of its own,
 // whatever the creating credential carries (owner decision 1: every hosted
 // proxy keeps its own listed, revocable session). Its lineage starts at the
@@ -298,7 +311,7 @@ func RenewSessionCredential(clientSession *ClientSession, networkName string, pr
 	if clientLimitUpgrade != nil {
 		credential.ClientLimitUpgrade = cloneClientLimitUpgrade(clientLimitUpgrade)
 	}
-	PrepareSessionMint(credential, false)
+	PrepareRenewalSessionMint(credential)
 	err = sessionTx(clientSession.Ctx, func(tx server.PgTx) error {
 		if err := LockSessionLifecycle(clientSession.Ctx, tx, credential.NetworkId, false); err != nil {
 			return err

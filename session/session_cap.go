@@ -96,7 +96,8 @@ func sessionKindLabel(class string) string {
 type SessionCapPolicy struct {
 	// The most live sessions of a network the cap counts: every live session
 	// except the client sessions whose client is exempt from the client caps
-	// (ClientCapExemptUntilInTx). Zero or less is no cap.
+	// (ClientCapExemptUntilInTx) and the sessions legacy tokens' first renewals
+	// started (Flag 4, ByJwt.legacyRenewal). Zero or less is no cap.
 	Live int
 	// The most retained revocation markers of a network: revoked sessions
 	// whose horizon has not ended. Zero or less is no cap.
@@ -281,13 +282,16 @@ func FreeClientSessions(ctx context.Context, networkId server.Id, sessionIds []s
 
 // Sets until when a live client session is exempt from the cap (its
 // client's exemption from the client caps). Only a live, unrevoked client
-// session changes. KEYS: the shared keys, then s: and r: of the session;
+// session changes, and never one a legacy token's first renewal started:
+// the cap never counts that one (Flag 4), and it stays out of the exempt
+// index. KEYS: the shared keys, then s: and r: of the session;
 // ARGV[3] the session, ARGV[4] the exemption's end in unix milli, or '0'.
 const sessionExemptLua = sessionLuaCommon + `
 local sid=ARGV[3];local S,R=KEYS[SHARED+1],KEYS[SHARED+2]
 local accept=redis.call('ZSCORE',KEYS[1],sid)
 if not accept or tonumber(accept)<=now or redis.call('EXISTS',R)==1 then return '{"changed":0}' end
 if not clientclass[redis.call('HGET',S,'class')] or redis.call('HGET',S,'network')=='1' then return '{"changed":0}' end
+if redis.call('HGET',S,'uncounted')=='1' then return '{"changed":0}' end
 local exemptuntil=tonumber(ARGV[4]) or 0
 local updated=0
 if exemptuntil>now then updated=redis.call('ZADD',KEYS[5],math.min(exemptuntil,tonumber(accept)),sid) else updated=redis.call('ZREM',KEYS[5],sid) end
@@ -313,7 +317,8 @@ const sessionLevelPipeline = 512
 // in the 32 maintenance index shards (session_maintenance.go), which hold
 // every network with session state, that has a live set is observed once in
 // urnetwork_session_live_per_network with the live sessions the cap counts
-// (live minus provider-exempt). Each shard's index is read whole in one
+// (live minus provider-exempt, minus the sessions legacy tokens' first
+// renewals started, Flag 4). Each shard's index is read whole in one
 // command, a snapshot no concurrent review can shift, and a network is in one
 // shard only, so a pass observes each network at most once. It only reads:
 // no script, no prune, no ttl. A pass the context ends is partial: the
@@ -346,13 +351,14 @@ func SampleSessionLevels(ctx context.Context, now time.Time) (observed int, comp
 					networkIds = append(networkIds, networkId)
 				}
 			}
-			var live, provider []*redis.IntCmd
+			var live, provider, uncounted []*redis.IntCmd
 			if err := server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
 				pipeline := r.Pipeline()
-				live, provider = make([]*redis.IntCmd, len(networkIds)), make([]*redis.IntCmd, len(networkIds))
+				live, provider, uncounted = make([]*redis.IntCmd, len(networkIds)), make([]*redis.IntCmd, len(networkIds)), make([]*redis.IntCmd, len(networkIds))
 				for i, networkId := range networkIds {
 					live[i] = pipeline.ZCount(ctx, SessionKey(networkId, "z"), liveFrom, "+inf")
 					provider[i] = pipeline.ZCount(ctx, SessionKey(networkId, "xz"), liveFrom, "+inf")
+					uncounted[i] = pipeline.ZCount(ctx, SessionKey(networkId, "xu"), liveFrom, "+inf")
 				}
 				_, err := pipeline.Exec(ctx)
 				if errors.Is(err, server.RedisNil) {
@@ -367,7 +373,7 @@ func SampleSessionLevels(ctx context.Context, now time.Time) (observed int, comp
 				if count <= 0 {
 					continue
 				}
-				sessionLivePerNetwork.Observe(float64(max(0, count-provider[i].Val())))
+				sessionLivePerNetwork.Observe(float64(max(0, count-provider[i].Val()-uncounted[i].Val())))
 				observed++
 			}
 		}
