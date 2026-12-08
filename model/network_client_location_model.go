@@ -6702,7 +6702,26 @@ func resolveProviderLocation(
 		CountryCode:       countryEntry.CountryCode,
 		CountryLocationId: clientScore.CountryLocationId,
 	}
-	if clientScore.RegionLocationId != nil {
+	// A provider located only to its country, or only to its region, is
+	// stored with its country's id again in place of the missing region and
+	// city (SetConnectionLocation's country fallback: the columns are not
+	// null). That id names no region and no city, so the location leaves them
+	// out and the apps show just the country: a provider read "United States,
+	// United States, United States" (device finding, 2026-12-08). The location
+	// counts skip the same repeat (distinctIds). A provider with no region
+	// still plots at its country's centroid, as before.
+	countryLocationId := *clientScore.CountryLocationId
+	regionRepeated := clientScore.RegionLocationId != nil && *clientScore.RegionLocationId == countryLocationId
+	cityRepeated := clientScore.CityLocationId != nil && (*clientScore.CityLocationId == countryLocationId ||
+		(clientScore.RegionLocationId != nil && *clientScore.CityLocationId == *clientScore.RegionLocationId))
+	if regionRepeated {
+		if lat, lon, ok := centroidFor(countryEntry.CountryCode, ""); ok {
+			location.RegionCoordinates = &LocationCoordinates{
+				Lat: lat,
+				Lon: lon,
+			}
+		}
+	} else if clientScore.RegionLocationId != nil {
 		if regionEntry := directory[*clientScore.RegionLocationId]; regionEntry != nil {
 			location.Region = regionEntry.Name
 			location.RegionLocationId = clientScore.RegionLocationId
@@ -6714,7 +6733,7 @@ func resolveProviderLocation(
 			}
 		}
 	}
-	if clientScore.CityLocationId != nil {
+	if clientScore.CityLocationId != nil && !cityRepeated {
 		if cityEntry := directory[*clientScore.CityLocationId]; cityEntry != nil {
 			location.City = cityEntry.Name
 			location.CityLocationId = clientScore.CityLocationId
