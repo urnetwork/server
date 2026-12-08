@@ -51574,11 +51574,12 @@ incidents. The domains and their expected selectors are in code
 |---|---|---|
 | ur.io | one record, ends in -all or ~all, at most 10 lookups | google2048, brevo1, brevo2, w4g7i33vibzg67arjy7ydpmh3pvovx5q (Amazon SES), intercom |
 | ur.xyz | one record, ends in -all or ~all, at most 10 lookups | none required (it publishes `google`, 2048-bit, since 12-08) |
-| bringyour.com | one record, ends in -all or ~all, at most 10 lookups | google |
+| bringyour.com | one record, ends in -all or ~all, at most 10 lookups | google2048 |
 
 Every domain needs exactly one DMARC record with p=reject, and sp absent
-or reject. ur.io's 1024-bit `google` selector is being retired (about a week
-from 12-08) and is not expected, so its removal raises nothing. The SES
+or reject. The 1024-bit `google` selectors of ur.io and bringyour.com are
+being retired for google2048 (ur.io's about a week from 12-08) and are not
+expected, so their removal raises nothing. The SES
 selector gspi5d42v3dgu44z3hxw3oxbrpthkf7n is dead (an empty key) and is not
 expected either. A selector added to `DefaultDomains` is validated from its
 first run; ur.xyz's `google` selector can be added with one line.
@@ -51649,9 +51650,8 @@ shorter than 2048 bits (`emailauth.Settings.MinRsaKeyBits`) raises
 `email-dkim-weak-key`, per domain and selector, after 2 runs. It is a
 visibility class: a weakness, never an incident.
 
-On 12-08 two warnings are expected and stay until the keys are rotated:
-ur.io's intercom selector and bringyour.com's google selector, 1024 bits
-each.
+On 12-08 one warning is expected and stays until the key is rotated: ur.io's
+intercom selector, 1024 bits. bringyour.com moved to google2048 the same day.
 
 It is a signal of its own because a visibility alert holds every clear of
 its signal. Inside §29.1 a short key would keep a fixed DMARC or SPF
