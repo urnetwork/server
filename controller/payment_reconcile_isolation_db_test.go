@@ -229,10 +229,13 @@ func TestPaymentReconcilePlayEndsAnExpiredTrialWithManyOpenHolds(t *testing.T) {
 		paidEndTime := now.Add(-2 * 24 * time.Hour)
 		revenue := model.UsdToNanoCents(3.5)
 		ends := []time.Time{paidEndTime.Add(SubscriptionGracePeriod)}
-		// a hold per poll and run since, each a day past the moment it was written
-		for i := 0; i < 22; i += 1 {
-			ends = append(ends, now.Add(time.Duration(i)*70*time.Minute-20*time.Hour+time.Duration(i)*time.Millisecond))
+		// a hold per poll and run since, each a day past the moment it was
+		// written: the first few already over, most still open, and the last
+		// at Play's latest moved expiry, as Main held them
+		for i := 0; i < 21; i += 1 {
+			ends = append(ends, now.Add(time.Duration(i)*70*time.Minute-3*time.Hour+time.Duration(i)*time.Millisecond))
 		}
+		ends = append(ends, now.Add(5*24*time.Hour))
 		for i, endTime := range ends {
 			renewal := &model.SubscriptionRenewal{
 				NetworkId:          networkId,
@@ -268,7 +271,24 @@ func TestPaymentReconcilePlayEndsAnExpiredTrialWithManyOpenHolds(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Errors, 0)
 		connect.AssertEqual(t, result.Ended, 1)
-		assertPlayHoldRowsEnded(t, ctx, networkId, purchaseToken, startTime, revenue)
+		// nothing of the purchase is open or Pro, and the credit keeps its
+		// revenue and paid end; the holds that had already ended stay ended
+		if model.IsProNetwork(ctx, networkId) {
+			t.Fatal("the expired trial left the network Pro")
+		}
+		if count := countActivePlayRenewals(t, ctx, networkId, purchaseToken); count != 0 {
+			t.Fatalf("%d renewals of the expired trial still open, want none", count)
+		}
+		credits := 0
+		for _, row := range playHoldRowsWindow(t, ctx, networkId, purchaseToken, startTime) {
+			if server.NowUtc().Before(row.endTime) {
+				t.Fatalf("a row of the window still ends in the future: %s", playHoldRowsString([]playHoldRowsRow{row}))
+			}
+			if row.netRevenue == revenue && row.paidEndTime != nil {
+				credits += 1
+			}
+		}
+		connect.AssertEqual(t, credits, 1)
 
 		// a second run finds nothing left to end
 		result, err = RunPaymentReconciliation(reconcileTestSession(t, ctx))
