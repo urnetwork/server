@@ -221,7 +221,10 @@ while IFS= read -r d; do
     # if [[ $1 == "" || $1 == `basename $d` ]]; then
         pushd "$d"
         package_launcher=()
-        if [[ "$d" == ./tools/competition-qa-capacity-guard ]]; then
+        if [[ "$d" == ./stmonitor && -v WARP_TEST_ENV_STMONITOR_FIXTURE ]]; then
+            source "$script_dir/local/release-gate-services.sh" || exit $?
+            package_launcher=(release_gate_stmonitor_command)
+        elif [[ "$d" == ./tools/competition-qa-capacity-guard ]]; then
             guard_dir=$(pwd -P) || exit $?
             if command -v sha256sum >/dev/null 2>&1; then
                 sha256sum --strict -c SOURCE.sha256 >/dev/null || exit $?
