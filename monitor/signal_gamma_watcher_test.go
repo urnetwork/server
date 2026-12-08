@@ -128,7 +128,7 @@ func TestGammaWatcherClassifiesEachAlarmAndPauseWithoutIdentifiers(t *testing.T)
 		rows = append(rows, Row{"alarm_" + kind, "gamma", "2", "7200", "600", ""})
 	}
 	rows = append(rows,
-		Row{"billing_paused", "gamma", "1", "12", "12", "fee_float_low"},
+		Row{"billing_paused", "gamma", "1", "12", "12", "watcher_behind"},
 		Row{"biller_stalled", "gamma", "1", "1800", "1800", "ready"},
 	)
 	issued := []string{}
@@ -173,7 +173,9 @@ func TestGammaWatcherClassifiesEachAlarmAndPauseWithoutIdentifiers(t *testing.T)
 			"plain TAO", "customer's mistake", "only when the customer asks", "address in their request",
 		}},
 		"gamma-billing-paused": {SeverityPage, gammaWatcherPauseSustain, []string{
-			"paused (fee_float_low)", "customers depend on it", "fee_float_low", "treasury funds the billing key", "within its grace",
+			"paused (watcher_behind)", "customers depend on it", "within its grace",
+			"watcher_behind: the watcher trails the finalized head by more than 100 blocks.",
+			"Check the RPC endpoint the biller reads", "that it answers and follows the finalized head.",
 		}},
 		"gamma-biller-stalled": {SeverityPage, 1, []string{
 			"has not run for 1800 seconds", "gamma_biller", "20 minutes", "last readiness was ready",
@@ -239,7 +241,7 @@ func TestGammaWatcherRejectsUnknownOrMalformedAggregate(t *testing.T) {
 		"unknown readiness":     {{"billing_paused", "gamma", "1", "10", "10", "synthetic"}},
 		"paused while ready":    {{"billing_paused", "gamma", "1", "10", "10", "ready"}},
 		"unknown target":        {{"alarm_" + controller.GammaAlarmKindUnknownReference, "stripe", "1", "10", "5", ""}},
-		"repeated kind":         {{"billing_paused", "gamma", "1", "10", "10", "fee_float_low"}, {"billing_paused", "gamma", "1", "10", "10", "fee_float_low"}},
+		"repeated kind":         {{"billing_paused", "gamma", "1", "10", "10", "watcher_behind"}, {"billing_paused", "gamma", "1", "10", "10", "watcher_behind"}},
 		"nonpositive":           {{"alarm_" + controller.GammaAlarmKindStrayTao, "gamma", "0", "10", "5", ""}},
 		"inverted age":          {{"alarm_" + controller.GammaAlarmKindStrayTao, "gamma", "1", "5", "10", ""}},
 		"negative age":          {{"biller_stalled", "gamma", "1", "-1", "-1", "ready"}},
@@ -248,8 +250,12 @@ func TestGammaWatcherRejectsUnknownOrMalformedAggregate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			issued := []string{}
-			if _, err := NewGammaWatcherSignal().Run(context.Background(), syntheticSettings(gammaWatcherTestSource(head, true, rows, &issued))); err == nil {
+			_, err := NewGammaWatcherSignal().Run(context.Background(), syntheticSettings(gammaWatcherTestSource(head, true, rows, &issued)))
+			if err == nil {
 				t.Fatal("invalid aggregate error = nil")
+			}
+			if name == "repeated kind" && err.Error() != "gamma watcher repeated a group" {
+				t.Fatalf("repeated kind error = %v, want repeated-group error", err)
 			}
 		})
 	}
