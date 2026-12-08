@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -49,10 +50,40 @@ type RedeemBalanceCodeTransferBalance struct {
 
 type RedeemBalanceCodeError struct {
 	// a stable code for a refusal a client words itself (a discounted gift
-	// pack's: GiftRedeemErrorCodeOwnGift, GiftRedeemErrorCodeWelcomeOffer);
-	// "" for the others, which the message words
+	// pack's: GiftRedeemErrorCodeOwnGift, GiftRedeemErrorCodeWelcomeOffer; a
+	// code already redeemed: RedeemErrorCodeAlreadyRedeemed); "" for the
+	// others, which the message words
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
+}
+
+// The code of a redeem refused because the code is already redeemed, by this
+// network or another (beside balanceCodeRedeemedMessage, which an older
+// client reads). Clients word it themselves.
+const RedeemErrorCodeAlreadyRedeemed = "already_redeemed"
+
+// balanceCodeRedeemedRefusal is the refusal of a code that is already
+// redeemed: its words, and its code.
+func balanceCodeRedeemedRefusal() *RedeemBalanceCodeResult {
+	return &RedeemBalanceCodeResult{
+		Error: &RedeemBalanceCodeError{
+			Code:    RedeemErrorCodeAlreadyRedeemed,
+			Message: balanceCodeRedeemedMessage,
+		},
+	}
+}
+
+// RedeemRefusedAsAlreadyRedeemed is whether a redeem refusal says the code is
+// already redeemed: by its code, or by its words from a server before the
+// code (an answer read back after a deploy).
+func RedeemRefusedAsAlreadyRedeemed(refusal *RedeemBalanceCodeError) bool {
+	if refusal == nil {
+		return false
+	}
+	if refusal.Code != "" {
+		return refusal.Code == RedeemErrorCodeAlreadyRedeemed
+	}
+	return strings.Contains(strings.ToLower(refusal.Message), "already redeemed")
 }
 
 // RedeemBalanceCodeInTx consumes one code only after locking its destination
@@ -133,11 +164,7 @@ func RedeemBalanceCodeInTx(
 		redeemBalanceCode.NetworkId,
 	))
 	if redeemTag.RowsAffected() == 0 {
-		redeemBalanceCodeResult = &RedeemBalanceCodeResult{
-			Error: &RedeemBalanceCodeError{
-				Message: "Balance code already redeemed.",
-			},
-		}
+		redeemBalanceCodeResult = balanceCodeRedeemedRefusal()
 		return
 	}
 

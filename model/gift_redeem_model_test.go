@@ -267,6 +267,15 @@ func TestRedeemGiftCodeRefusals(t *testing.T) {
 			if result.Error == nil || result.Error.Message != message || result.Pro != nil || result.TransferBalance != nil || result.gift != nil {
 				t.Fatalf("%s: redeem answered %+v", name, result)
 			}
+			// a redeemed code's refusal carries its code beside its words;
+			// the others carry none
+			wantCode := ""
+			if message == balanceCodeRedeemedMessage {
+				wantCode = RedeemErrorCodeAlreadyRedeemed
+			}
+			if result.Error.Code != wantCode {
+				t.Fatalf("%s: refusal code %q, want %q", name, result.Error.Code, wantCode)
+			}
 		}
 
 		expiredOrder := giftTestOrder(t, ctx, 1, GiftDeliveryMe, nil)

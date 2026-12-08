@@ -80,6 +80,9 @@ func redeemGiftCodeInTx(
 	now time.Time,
 ) (*RedeemBalanceCodeResult, error) {
 	if status := balanceCodeStatusOf(code, now).Status; status != GiftCodeStatusOk {
+		if status == GiftCodeStatusRedeemed {
+			return balanceCodeRedeemedRefusal(), nil
+		}
 		return &RedeemBalanceCodeResult{
 			Error: &RedeemBalanceCodeError{
 				Message: giftCodeStatusMessage(status),
@@ -141,11 +144,7 @@ func redeemGiftCodeInTx(
 		networkId,
 	))
 	if redeemTag.RowsAffected() == 0 {
-		return &RedeemBalanceCodeResult{
-			Error: &RedeemBalanceCodeError{
-				Message: balanceCodeRedeemedMessage,
-			},
-		}, nil
+		return balanceCodeRedeemedRefusal(), nil
 	}
 
 	// a failure past the redeem raises: never commit a spent code without its

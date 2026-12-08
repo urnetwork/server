@@ -791,7 +791,7 @@ func createBalanceCodeForSale(
 		} else if redeemResult != nil && redeemResult.Error != nil {
 			// "already redeemed" IS the retry: the data is already where it belongs.
 			// Anything else (expired, voided by a refund) means it is not.
-			applied = strings.Contains(strings.ToLower(redeemResult.Error.Message), "already redeemed")
+			applied = model.RedeemRefusedAsAlreadyRedeemed(redeemResult.Error)
 			glog.Infof(
 				"[sub]balance code %s redeem into network %s: %s\n",
 				balanceCode.BalanceCodeId, *redeemNetworkId, redeemResult.Error.Message,
