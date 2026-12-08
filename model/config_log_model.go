@@ -223,8 +223,10 @@ func (self *ConfigLogError) HttpErrorResultBody() any {
 }
 
 // The core's answer as api's: a cap's QuotaRefusal and the limiter's 429 as
-// themselves, a tick's spacing as ConfigLogTickSpacingError, a status the core
-// gives as a ConfigLogError with its cause, and anything else 503.
+// themselves, a status the core gives as a ConfigLogError with its cause, and
+// anything else 503. A tick's spacing stays the refusal it is, 403
+// config_refused at the tip, its cause api's ConfigLogTickSpacingError, so a
+// tick task reads both the refusal and when the next tick may go.
 func configLogCoreError(err error) error {
 	if err == nil {
 		return nil
@@ -237,17 +239,23 @@ func configLogCoreError(err error) error {
 	if errors.As(err, &limit) {
 		return limit
 	}
+	var cause error
 	spacing := &sidecar.ConfigSequencerTickSpacingError{}
 	if errors.As(err, &spacing) {
-		return &ConfigLogTickSpacingError{After: spacing.After}
+		cause = &ConfigLogTickSpacingError{After: spacing.After}
 	}
 	status := &sidecar.ConfigSequencerError{}
 	if errors.As(err, &status) {
-		cause := status.Err
+		if cause == nil {
+			cause = status.Err
+		}
 		if cause == nil {
 			cause = errors.New(status.Code)
 		}
 		return &ConfigLogError{Status: status.Status, Code: status.Code, Tip: status.Tip, Err: cause}
+	}
+	if cause != nil {
+		return &ConfigLogError{Status: http.StatusForbidden, Code: "config_refused", Err: cause}
 	}
 	return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 }
