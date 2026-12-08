@@ -173,6 +173,7 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // (endPaidNetworkDowngradeGraceInTx), but for a grace that has moved to its
 // deletion, which stays until the pass's next run. A Community network outside a
 // grace has no head row at all. With the rule off every head is here, as before.
+// The tick tasks skip a network by the same test (NetworkAclLogFrozenInGrace).
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return nil, ErrNetworkAclHeadUnavailable
@@ -186,7 +187,7 @@ func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHea
 			SELECT network_acl_head.network_id, network_acl_head.version, network_acl_head.chain, network_acl_head.has_document
 			FROM network_acl_head
 			LEFT JOIN network_quota_state ON network_quota_state.network_id = network_acl_head.network_id
-			WHERE network_quota_state.grace_end_time IS NULL
+			WHERE NOT (` + networkInDowngradeGraceSql + `)
 		`
 	}
 	heads = map[server.Id]*NetworkAclHead{}
@@ -206,6 +207,45 @@ func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHea
 		})
 	})
 	return
+}
+
+// A network in a downgrade's grace as api's log reads it, on network_quota_state:
+// the grace pass has started its grace, grace_end_time set
+// (network_downgrade_grace_model.go). While Community's rules hold at api,
+// GetNetworkAclHeads leaves such a network out and the tick tasks append nothing
+// to its log (NetworkAclLogFrozenInGrace), the one test both read.
+const networkInDowngradeGraceSql = `network_quota_state.grace_end_time IS NOT NULL`
+
+// Whether api's copy of the network's log is frozen in a downgrade's grace, the
+// test GetNetworkAclHeads leaves a network out by: while Community's rules hold at
+// api (NetworkLogLocalSettings.CommunityLocal), the grace pass has started the
+// network's grace (networkInDowngradeGraceSql). api's log is frozen at its tip
+// through a grace (question storage-plan-gates-in-grace, QD-1546), so the tick
+// tasks append no tick to it (config_log_tick.go; owner decision of 2026-12-08).
+// False with no read where the rule is off or MG2 is not linked. A read that fails
+// answers an error.
+func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (frozen bool, returnErr error) {
+	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
+		return false, nil
+	}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(
+				ctx,
+				`
+					SELECT EXISTS (
+						SELECT 1
+						FROM network_quota_state
+						WHERE network_quota_state.network_id = $1 AND `+networkInDowngradeGraceSql+`
+					)
+				`,
+				networkId,
+			).Scan(&frozen))
+		})
+	}); r != nil {
+		return false, fmt.Errorf("network_quota_state: the network's grace did not read: %v", r)
+	}
+	return frozen, nil
 }
 
 // The gates' tier fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
