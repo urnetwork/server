@@ -82,8 +82,18 @@ var subscriptionMetricsChurnedAccountsDesc = prometheus.NewDesc(
 
 var subscriptionMetricsReconciliationEventsDesc = prometheus.NewDesc(
 	"urnetwork_subscription_reconciliation_events",
-	"Durable non-dry-run payment lifecycle audit events inside the rolling window, by bounded store and action.",
+	"Durable non-dry-run payment audit events inside the rolling window, by bounded store and action. "+
+		"The lifecycle actions (credited, ended, entitlement_repaired, refunded, disputed, revoked) count rows, per tracked store. "+
+		"The alarm actions are per tracked store plus x402 and gift: credit_unfulfillable counts the paid store objects (an invoice, an App Store transaction, a Play purchase, an x402 settlement, a gift checkout) no live network could be credited for, each once however many times it was recorded, while the store's ledger still has no credit for it; error counts rows, one per failed store object or failed leg.",
 	[]string{"store", "action", "window"},
+	nil,
+)
+
+var subscriptionMetricsReconciliationErrorRunsDesc = prometheus.NewDesc(
+	"urnetwork_subscription_reconciliation_error_runs",
+	"Distinct payment reconciliation runs that recorded at least one non-dry-run error for the store inside the rolling window (a webhook's error is a run of its own), per tracked store plus x402 and gift. "+
+		"One run can record an error for every store object it failed on (urnetwork_subscription_reconciliation_events{action=\"error\"} counts those rows); this counts the run once, so a leg that fails on most runs is told apart from one bad run. The runs are about 65 minutes apart.",
+	[]string{"store", "window"},
 	nil,
 )
 
@@ -200,6 +210,7 @@ var subscriptionMetricsDescs = []*prometheus.Desc{
 	subscriptionMetricsEngagedAccountsDesc,
 	subscriptionMetricsChurnedAccountsDesc,
 	subscriptionMetricsReconciliationEventsDesc,
+	subscriptionMetricsReconciliationErrorRunsDesc,
 	subscriptionMetricsReconciliationSourceTimestampDesc,
 	subscriptionMetricsDataPackFulfillmentsDesc,
 	subscriptionMetricsDataPackBytesDesc,
@@ -412,6 +423,30 @@ func (self *subscriptionMetricsCollector) set(snapshot *model.SubscriptionMetric
 			float64(snapshot.ReconciliationHeartbeat.Unix()),
 			"all",
 		))
+	}
+	// the alarm actions and the error runs, every alarm store and window,
+	// zero included
+	for _, store := range model.SubscriptionMetricsReconciliationAlarmStores() {
+		for _, window := range model.SubscriptionMetricsWindows() {
+			for _, action := range model.SubscriptionMetricsReconciliationAlarmActions() {
+				key := model.SubscriptionMetricsStoreActionWindow{Store: store, Action: action, Window: window}
+				metrics = append(metrics, prometheus.MustNewConstMetric(
+					subscriptionMetricsReconciliationEventsDesc,
+					prometheus.GaugeValue,
+					float64(snapshot.ReconciliationEvents[key]),
+					store,
+					action,
+					window,
+				))
+			}
+			metrics = append(metrics, prometheus.MustNewConstMetric(
+				subscriptionMetricsReconciliationErrorRunsDesc,
+				prometheus.GaugeValue,
+				float64(snapshot.ReconciliationErrorRuns[model.SubscriptionMetricsStoreWindow{Store: store, Window: window}]),
+				store,
+				window,
+			))
+		}
 	}
 
 	dataPackSources := []string{
