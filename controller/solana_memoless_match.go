@@ -21,14 +21,24 @@ import (
 // unchanged.
 //
 // The match is credited only when it is unambiguous:
-//   - the transaction has no memo (a memo that matched nothing is a conflicting
-//     signal, not an absent one)
+//   - the transaction has no memo, or it is past the memo grace (see below)
 //   - exactly one USDC transfer to one of our receiving addresses, and the
 //     transaction carries its on-chain time
 //   - exactly one intent, open or consumed, was quoted that exact micro-USDC
 //     amount within the reservation hold of the payment time
 //   - that intent is open, its stored quote is the same amount, and the payment
 //     time is inside its window [created_at - skew, expires_at]
+//   - the crypto invoice the intent is linked from, if any, can take the
+//     credit: not credited, voided or refunded, and no payment to it held for
+//     sanctions screening (model.SolanaPaymentIntent.InvoiceHold)
+//
+// A memo that matched no intent keeps a payment from the amount match while
+// the payment is young: an exchange's withdrawal carries the exchange's own
+// memo, but so could a second payment of an intent whose own payment, naming
+// its reference, is on its way, and the reference must win. The webhook
+// records such a payment; once its on-chain time is the memo grace past, the
+// reconcile's amount leg (solana_unfulfilled_amount_match.go) decides it again
+// with the memo no longer in the way (solanaDecidePaymentPastMemoGrace).
 //
 // Anything else is recorded as unfulfilled (no_intent) with the sender and a
 // note naming the candidates, so support can credit it by hand. Crediting goes
@@ -77,9 +87,11 @@ func solanaTransactionHasMemo(transaction *SolanaTransaction) bool {
 }
 
 // solanaMemolessTransferOf returns the one transfer a memo-less payment must
-// be, or nil and the reason the transaction cannot be matched by amount.
-func solanaMemolessTransferOf(transaction *SolanaTransaction) (*solanaMemolessTransfer, string) {
-	if solanaTransactionHasMemo(transaction) {
+// be, or nil and the reason the transaction cannot be matched by amount. A
+// memo that matched no open intent is that reason until the payment is past
+// the memo grace (pastMemoGrace, see the file header).
+func solanaMemolessTransferOf(transaction *SolanaTransaction, pastMemoGrace bool) (*solanaMemolessTransfer, string) {
+	if !pastMemoGrace && solanaTransactionHasMemo(transaction) {
 		return nil, "memo-less: not matched by amount: the transaction carries a memo that matched no open intent"
 	}
 	transfers := solanaReceivedUsdcTransfers(transaction)
@@ -161,14 +173,50 @@ func solanaFormatMicro(amountMicro int64) string {
 	return fmt.Sprintf("%d.%06d", amountMicro/model.SolanaUsdcMicroPerUsd, amountMicro%model.SolanaUsdcMicroPerUsd)
 }
 
+// solanaMemolessIntentOf is the intent an amount-matchable transfer pays: the
+// intents quoted its exact amount within the reservation hold of its time,
+// the unambiguous match among them (solanaMatchMemolessIntent), and that
+// intent's crypto invoice, if any, able to take the credit. nil and a note
+// for support otherwise; err when the lookup failed.
+func solanaMemolessIntentOf(
+	transfer *solanaMemolessTransfer,
+	lookups solanaPaymentLookups,
+) (*model.SolanaPaymentIntent, string, error) {
+	candidates, err := lookups.intentsByAmountMicro(
+		transfer.amountMicro,
+		transfer.transactionTime.Add(-model.SolanaUniqueAmountHold),
+	)
+	if err != nil {
+		return nil, "", err
+	}
+	intent, note := solanaMatchMemolessIntent(transfer, candidates)
+	if intent == nil {
+		return nil, note, nil
+	}
+	if intent.InvoiceHold != "" {
+		return nil, fmt.Sprintf(
+			"memo-less: intent %s (network %s, plan %s, quoted %s USDC): its crypto invoice is %s",
+			intent.PaymentReference,
+			intent.NetworkId,
+			intent.SubscriptionPlan,
+			solanaFormatMicro(transfer.amountMicro),
+			intent.InvoiceHold,
+		), nil
+	}
+	return intent, "", nil
+}
+
 // solanaDecideMemolessPayment is the webhook's fallback for a payment whose
 // reference matched no open intent and whose signature was not credited:
 // credit the unambiguous amount match, or record the payment with what support
 // needs. unfulfilled is the record solanaDecidePayment would otherwise write.
+// pastMemoGrace: a memo that matched no intent no longer keeps the payment
+// from the amount match (see the file header).
 func solanaDecideMemolessPayment(
 	transaction *SolanaTransaction,
 	lookups solanaPaymentLookups,
 	unfulfilled *model.UnfulfilledSolanaPayment,
+	pastMemoGrace bool,
 ) *solanaPaymentDecision {
 	record := func(note string) *solanaPaymentDecision {
 		if transfers := solanaReceivedUsdcTransfers(transaction); 0 < len(transfers) {
@@ -183,23 +231,18 @@ func solanaDecideMemolessPayment(
 		}
 	}
 
-	transfer, note := solanaMemolessTransferOf(transaction)
+	transfer, note := solanaMemolessTransferOf(transaction, pastMemoGrace)
 	if transfer == nil {
 		return record(note)
 	}
 
-	candidates, err := lookups.intentsByAmountMicro(
-		transfer.amountMicro,
-		transfer.transactionTime.Add(-model.SolanaUniqueAmountHold),
-	)
+	intent, note, err := solanaMemolessIntentOf(transfer, lookups)
 	if err != nil {
 		return &solanaPaymentDecision{
 			action: solanaPaymentActionError,
 			err:    err,
 		}
 	}
-
-	intent, note := solanaMatchMemolessIntent(transfer, candidates)
 	if intent == nil {
 		return record(note)
 	}

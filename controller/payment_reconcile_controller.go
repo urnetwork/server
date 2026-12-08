@@ -594,6 +594,9 @@ type PaymentReconcileRunOptions struct {
 	// The Solana store's receiver leg (solana_receiver_sweep.go); nil runs
 	// it with DefaultSolanaReceiverSweepSettings.
 	SolanaReceiverSweepSettings *SolanaReceiverSweepSettings
+	// The Solana store's amount leg (solana_unfulfilled_amount_match.go); nil
+	// runs it with DefaultSolanaUnfulfilledAmountMatchSettings.
+	SolanaUnfulfilledAmountMatchSettings *SolanaUnfulfilledAmountMatchSettings
 	// The legs' budgets and the run's time budget
 	// (payment_reconcile_budget.go); nil runs with
 	// DefaultPaymentReconcileSettings.
@@ -652,6 +655,8 @@ type paymentReconcileRun struct {
 	dryRun        bool
 	// the Solana receiver leg's tunables; nil reads the defaults
 	solanaReceiverSweepSettings *SolanaReceiverSweepSettings
+	// the Solana amount leg's tunables; nil reads the defaults
+	solanaUnfulfilledAmountMatchSettings *SolanaUnfulfilledAmountMatchSettings
 	// the legs' budgets and the time budget; nil reads the defaults
 	// (runSettings)
 	settings *PaymentReconcileSettings
@@ -1174,19 +1179,23 @@ func runPaymentReconciliation(
 	options *PaymentReconcileRunOptions,
 ) *PaymentReconcileRunResult {
 	run := &paymentReconcileRun{
-		clientSession:               clientSession,
-		connOwner:                   connOwner,
-		runId:                       server.NewId(),
-		now:                         server.NowUtc(),
-		dryRun:                      options.DryRun,
-		solanaReceiverSweepSettings: options.SolanaReceiverSweepSettings,
-		settings:                    options.Settings,
-		clock:                       options.clock,
-		storeDetails:                map[string]map[string]any{},
-		storeResults:                map[string]*PaymentReconcileStoreResult{},
+		clientSession:                        clientSession,
+		connOwner:                            connOwner,
+		runId:                                server.NewId(),
+		now:                                  server.NowUtc(),
+		dryRun:                               options.DryRun,
+		solanaReceiverSweepSettings:          options.SolanaReceiverSweepSettings,
+		solanaUnfulfilledAmountMatchSettings: options.SolanaUnfulfilledAmountMatchSettings,
+		settings:                             options.Settings,
+		clock:                                options.clock,
+		storeDetails:                         map[string]map[string]any{},
+		storeResults:                         map[string]*PaymentReconcileStoreResult{},
 	}
 	if run.solanaReceiverSweepSettings == nil {
 		run.solanaReceiverSweepSettings = DefaultSolanaReceiverSweepSettings()
+	}
+	if run.solanaUnfulfilledAmountMatchSettings == nil {
+		run.solanaUnfulfilledAmountMatchSettings = DefaultSolanaUnfulfilledAmountMatchSettings()
 	}
 	if runTimeBudget := run.runSettings().RunTimeBudget; 0 < runTimeBudget {
 		run.deadline = run.now.Add(runTimeBudget)
@@ -2924,6 +2933,9 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 //	recorded no_intent payment whose reference NOW resolves to an open intent,
 //	    amount >= quote - tolerance -> credit (through the intent one-shot)
 //	recorded no_intent payment already credited elsewhere -> clear the record
+//	recorded no_intent payment past the memo grace whose exact amount names
+//	    one intent, as a payment without a memo is matched -> credit (through
+//	    the intent one-shot), clear the record; anything else stays recorded
 //	active renewal whose credited tx signature is NOT on-chain (per Helius,
 //	    full-history lookup, credited > 1h and < unlink_after ago) -> end
 //	underpaid records -> left for the operator (still underpaid)
@@ -3004,6 +3016,12 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 			model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
 		}
 	}
+
+	// the amount leg: a recorded payment whose memo matched no intent, past
+	// the memo grace, matched by its exact amount as a payment without a memo
+	// is (solana_unfulfilled_amount_match.go). It reads the chain only for a
+	// record whose amount names one intent that can take the credit.
+	reconcileSolanaUnfulfilledByAmount(run)
 
 	// leg 2: verify credited payments still exist on-chain. A signature that
 	// Helius' full-history lookup cannot find means the credited transaction
