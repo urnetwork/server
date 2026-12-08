@@ -101,6 +101,26 @@ func NetworkEmbedGrantTermEnd(startTime time.Time, months int) time.Time {
 	return monthStartTime.AddDate(0, months, 0)
 }
 
+// The end of a term accepted at acceptTime for months, an accepted
+// self-serve offer's (coordinator, 2026-12-08): the first start of a UTC
+// month on or after acceptTime plus months calendar months, so the term holds
+// at least months full months from the acceptance, as the terms promise ("3
+// months from activation"). A day past the end of the later month counts as
+// its last day: accepted on Nov 30, three months reach Feb 28 and the term
+// ends Mar 1. Accepted on Dec 10 it ends Apr 1; at 00:00 UTC on Dec 1, Mar 1.
+func NetworkEmbedAcceptedTermEnd(acceptTime time.Time, months int) time.Time {
+	t := acceptTime.UTC()
+	year, month, day := t.Date()
+	laterMonthStartTime := time.Date(year, month+time.Month(months), 1, 0, 0, 0, 0, time.UTC)
+	lastDay := laterMonthStartTime.AddDate(0, 1, -1).Day()
+	later := time.Date(laterMonthStartTime.Year(), laterMonthStartTime.Month(), min(day, lastDay), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	monthStartTime, monthEndTime := EmbedGrantMonth(later)
+	if later.Equal(monthStartTime) {
+		return monthStartTime
+	}
+	return monthEndTime
+}
+
 // The window of the grant of the month that starts at monthStartTime, for a
 // term [termStartTime, termEndTime): from the later of the month's start and
 // the term's start, to the earlier of the month's end and the term's end, plus
@@ -354,6 +374,11 @@ type NetworkEmbedStarterArgs struct {
 	MonthlyByteCount ByteCount
 	Months           int
 	ClientLimit      int
+	// true: a new term holds at least Months full months from its start
+	// (NetworkEmbedAcceptedTermEnd), as an accepted self-serve offer's does.
+	// false: it ends Months calendar months after its start's month begins
+	// (NetworkEmbedGrantTermEnd), the ops command's.
+	AcceptedTerm bool
 }
 
 // What the ops command reads, decides and, for a commit, writes.
@@ -454,7 +479,11 @@ func decideNetworkEmbedStarterPlan(plan *NetworkEmbedStarterPlan) {
 				next.StartTime = grant.StartTime
 			}
 		}
-		next.EndTime = NetworkEmbedGrantTermEnd(next.StartTime, args.Months)
+		if args.AcceptedTerm {
+			next.EndTime = NetworkEmbedAcceptedTermEnd(next.StartTime, args.Months)
+		} else {
+			next.EndTime = NetworkEmbedGrantTermEnd(next.StartTime, args.Months)
+		}
 		if monthsValid && !now.Before(next.EndTime) {
 			plan.refuse("a term of %d months from %s ends at %s, before now; stop the allowance instead", args.Months, next.StartTime.Format(time.RFC3339), next.EndTime.Format(time.RFC3339))
 		}
@@ -500,6 +529,10 @@ func networkEmbedStarterDigest(plan *NetworkEmbedStarterPlan) string {
 		"month " + formatTime(plan.MonthStartTime),
 		fmt.Sprintf("embed enabled=%t ever=%t", plan.EmbedEnabled, plan.EmbedEverEnabled),
 		fmt.Sprintf("limit %d override=%t", plan.ClientLimit, plan.ClientLimitOverride),
+	}
+	if args.AcceptedTerm {
+		// only then, so the ops command's digests are unchanged
+		lines = append(lines, "term accepted")
 	}
 	if grant := plan.Grant; grant != nil {
 		cycleStartTime := "none"
@@ -597,6 +630,18 @@ func commitNetworkEmbedStarterInTx(ctx context.Context, tx server.PgTx, args Net
 	if plan.Digest != expect {
 		return plan, ErrNetworkEmbedStarterDigestMismatch
 	}
+	applyNetworkEmbedStarterPlanInTx(ctx, tx, plan, "bringyourctl network embed-starter")
+	return plan, nil
+}
+
+// Writes a plan read under the network's lifecycle lock that refuses
+// nothing, in the caller's ReadCommitted transaction: for a set, the Embed
+// flag, the client allowance, the monthly allowance and the current month's
+// grant when it is due; for a stop, the term's end; and an audit_network_event
+// naming command. A failure raises, which rolls the whole transaction back.
+func applyNetworkEmbedStarterPlanInTx(ctx context.Context, tx server.PgTx, plan *NetworkEmbedStarterPlan, command string) {
+	args := plan.Args
+	now := plan.Time
 
 	next := plan.NextGrant
 	switch args.Action {
@@ -653,7 +698,7 @@ func commitNetworkEmbedStarterInTx(ctx context.Context, tx server.PgTx, args Net
 		monthBalanceId = &plan.MonthGrant.BalanceId
 	}
 	details, err := json.Marshal(&networkEmbedStarterAudit{
-		Command:          "bringyourctl network embed-starter",
+		Command:          command,
 		Action:           args.Action,
 		Digest:           plan.Digest,
 		MonthlyByteCount: next.MonthlyByteCount,
@@ -685,7 +730,6 @@ func commitNetworkEmbedStarterInTx(ctx context.Context, tx server.PgTx, args Net
 	))
 	plan.Committed = true
 	plan.AuditEventId = &eventId
-	return plan, nil
 }
 
 // The balance of a month's grant as the census reads it: its window, its

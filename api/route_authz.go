@@ -197,6 +197,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/client-acl-group":                routeAccessNetwork,   // set a client's ACL group
 	"GET /network/client-acl-group":                 routeAccessOwnClient, // read an ACL group
 	"GET /network/embed":                            routeAccessNetwork,   // the network's Embed state; the model refuses a client token too
+	"POST /network/embed/request":                   routeAccessNetwork,   // ask for an Embed starter pack; the model takes the sign-in token only
+	"POST /network/embed/accept":                    routeAccessNetwork,   // accept the offered Embed terms; the model takes the sign-in token only
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences

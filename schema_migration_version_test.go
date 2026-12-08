@@ -49,6 +49,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "product updates email", sql: productUpdatesEmailSchemaSql, version: ProductUpdatesEmailSchemaMigrationVersion},
 		{name: "Embed monthly data grant", sql: networkEmbedGrantSchemaSql, version: NetworkEmbedGrantSchemaMigrationVersion},
 		{name: "carrier facts on provider egress locations", sql: providerCarrierEgressColumnsSql, version: func() int { return ProviderCarrierMigrationVersion().EgressColumns }},
+		{name: "self-serve Embed requests and terms acceptances", sql: embedRequestSchemaSql, version: EmbedRequestSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

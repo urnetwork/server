@@ -12078,6 +12078,14 @@ var migrations = []any{
 	// the api that writes and reads them; the nightly's migrate does.
 	newSqlMigration(providerCarrierEgressColumnsSql),
 	providerCarrierEgressMobileIndexMigration,
+
+	// Self-serve Embed (embed_request_schema.go,
+	// model/network_embed_request_model.go, EMBED1.md §7): two new empty
+	// tables with their indexes, created only when absent, under a five-second
+	// lock bound. Nothing existing is locked or rewritten, and the running
+	// release never reads them. Apply before deploying the api and
+	// bringyourctl that use them; the nightly's migrate does.
+	newSqlMigration(embedRequestSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

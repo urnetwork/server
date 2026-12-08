@@ -142,6 +142,18 @@ type NetworkEmbed struct {
 	ClientLimit int `json:"client_limit"`
 	// exactly what the create cap counts (countNetworkActiveTopLevelClients)
 	ActiveClientCount int `json:"active_client_count"`
+
+	// self-serve Embed (network_embed_request_model.go): none, requested,
+	// approved, declined, active or ended (networkEmbedStatus)
+	Status string `json:"status"`
+	// the network's request, or null
+	Request *NetworkEmbedRequest `json:"request"`
+	// the owner's offer once approved, or null
+	Offer *NetworkEmbedOffer `json:"offer"`
+	// the starter pack once active, or null; also once ended
+	Grant *NetworkEmbedGrantSummary `json:"grant"`
+	// the latest acceptance of the Embed terms, or null
+	AcceptedAt *time.Time `json:"accepted_at"`
 }
 
 type NetworkEmbedError struct {
@@ -154,21 +166,24 @@ type NetworkEmbedResult struct {
 	Error *NetworkEmbedError `json:"error,omitempty"`
 }
 
-// GetNetworkEmbed reads a network's Embed state from the db (not the cache).
+// GetNetworkEmbed reads a network's Embed state from the db (not the cache),
+// with its self-serve status, request, offer, grant and acceptance.
 func GetNetworkEmbed(ctx context.Context, networkId server.Id) *NetworkEmbed {
 	embed := &NetworkEmbed{}
+	now := server.NowUtc()
 	server.Db(ctx, func(conn server.PgConn) {
 		embed.Enabled, embed.EverEnabled = readNetworkEmbedState(ctx, conn, networkId)
 		embed.ClientLimit, _ = readNetworkTopLevelClientLimit(ctx, conn, networkId)
 		embed.ActiveClientCount = countNetworkActiveTopLevelClients(ctx, conn, networkId, MaxNetworkTopLevelClientLimit+1, MaxNetworkTopLevelClientLimit+1)
+		fillNetworkEmbedSelfServe(ctx, conn, embed, networkId, now)
 	})
 	return embed
 }
 
 // GetNetworkEmbedStatus reads the caller's network's Embed state
-// (GET /network/embed). Only a network session — the root JWT or an API key —
-// may read it. It is not gated: a network without Embed, or with Embed
-// disabled, reads enabled=false.
+// (GET /network/embed), with its self-serve status. Only a network session —
+// the root JWT or an API key — may read it. It is not gated: a network
+// without Embed, or with Embed disabled, reads enabled=false.
 func GetNetworkEmbedStatus(clientSession *session.ClientSession) (*NetworkEmbedResult, error) {
 	if !clientDataCapNetworkSession(clientSession) {
 		return &NetworkEmbedResult{Error: &NetworkEmbedError{Message: networkEmbedSessionMessage}}, nil
