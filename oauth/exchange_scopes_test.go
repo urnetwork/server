@@ -11,7 +11,6 @@ package oauth
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"net/http"
@@ -163,11 +162,10 @@ func (self *exchangeScopesWorld) load() *sidecar.AclGateSnapshot {
 	}
 }
 
-// A new identity key.
-func exchangeScopesIdentityKey(t testing.TB) ed25519.PublicKey {
+// A new signing key's public key (an identity's or a Delegation's), through bridge's signing seam.
+func exchangeScopesIdentityKey(t testing.TB) []byte {
 	t.Helper()
-	publicKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
-	return publicKey
+	return bridge.TestSigningKey(server.NewId().String()).PublicKey()
 }
 
 // The owner's admission of another device of its member.
