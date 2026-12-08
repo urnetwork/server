@@ -95,8 +95,8 @@ func TestGiftDiscountRedeemRefusalJson(t *testing.T) {
 	if string(data) != want {
 		t.Fatalf("refusal json = %s\nwant %s", data, want)
 	}
-	data, _ = json.Marshal(&RedeemBalanceCodeError{Message: balanceCodeRedeemedMessage})
-	if string(data) != `{"message":"Balance code already redeemed."}` {
+	data, _ = json.Marshal(&RedeemBalanceCodeError{Message: balanceCodeUnknownMessage})
+	if string(data) != `{"message":"Unknown balance code."}` {
 		t.Fatalf("a refusal with no code = %s", data)
 	}
 }
