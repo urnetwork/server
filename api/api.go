@@ -548,6 +548,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
 		router.NewRoute("GET", "/sidecar/identity/([^/]+)", handlers.GetSidecarIdentity),
 		router.NewRoute("GET", "/sidecar/identity", handlers.GetSidecarIdentityByClient),
+		// §5.15's signing key by its hash (owner decision 821; D-TEAM-44)
+		router.NewRoute("GET", "/sidecar/signing-key/([^/]+)", handlers.GetSidecarSigningKey),
 		// §6.8's sync routes: the long-poll, the versions reset and core (PROTO-M1-10); the topic route
 		// comes last, so poll and versions win their paths
 		router.NewRoute("GET", "/sidecar/sync/poll", handlers.GetSidecarSyncPoll),

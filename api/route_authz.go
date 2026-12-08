@@ -408,6 +408,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
+	"GET /sidecar/signing-key/([^/]+)":              routeAccessClient,   // a signing key the caller's network names, by its hash (§5.15)
 	"GET /sidecar/sync/poll":                        routeAccessClient,   // the bearer's own client's hints (§6.8)
 	"GET /sidecar/sync/versions":                    routeAccessClient,   // the bearer's own client's versions (§6.8)
 	"GET /sidecar/sync/([^/]+)":                     routeAccessClient,   // core: the bearer's own client's state (§6.8)
@@ -607,9 +608,10 @@ var strictExpRoutes = map[string]bool{
 	"GET /key/([^/]+)":            true,
 	"POST /connect/control":       true,
 	// §5.15's sidecar routes (CORE-M1-06)
-	"POST /sidecar/bind":            true,
-	"GET /sidecar/identity/([^/]+)": true,
-	"GET /sidecar/identity":         true,
+	"POST /sidecar/bind":               true,
+	"GET /sidecar/identity/([^/]+)":    true,
+	"GET /sidecar/identity":            true,
+	"GET /sidecar/signing-key/([^/]+)": true,
 	// §6.8's sync routes (PROTO-M1-10)
 	"GET /sidecar/sync/poll":     true,
 	"GET /sidecar/sync/versions": true,
@@ -698,15 +700,16 @@ var strictExpRoutes = map[string]bool{
 // the Public token route's, which takes F's token in its form (oauth's
 // exchange_scopes.go gives it the config's r alone).
 var forwardOnlyRoutes = map[string]bool{
-	"GET /auth/refresh":              true,
-	"POST /network/auth-client":      true,
-	"POST /network/remove-client":    true,
-	"GET /network/config/projection": true,
-	"GET /sidecar/identity/([^/]+)":  true,
-	"GET /sidecar/identity":          true,
-	"GET /sidecar/sync/poll":         true,
-	"GET /key/([^/]+)":               true,
-	"POST /connect/control":          true,
+	"GET /auth/refresh":                true,
+	"POST /network/auth-client":        true,
+	"POST /network/remove-client":      true,
+	"GET /network/config/projection":   true,
+	"GET /sidecar/identity/([^/]+)":    true,
+	"GET /sidecar/identity":            true,
+	"GET /sidecar/signing-key/([^/]+)": true,
+	"GET /sidecar/sync/poll":           true,
+	"GET /key/([^/]+)":                 true,
+	"POST /connect/control":            true,
 }
 
 // The routes where a strict_exp bearer proves its ClientKey (§7.4). The third

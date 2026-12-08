@@ -604,6 +604,7 @@ var forwardOnlyAllowlist = []string{
 	"GET /network/config/projection",
 	"GET /sidecar/identity/([^/]+)",
 	"GET /sidecar/identity",
+	"GET /sidecar/signing-key/([^/]+)",
 	"GET /sidecar/sync/poll",
 	"GET /key/([^/]+)",
 	"POST /connect/control",

@@ -223,8 +223,10 @@ func (self *ConfigLogError) HttpErrorResultBody() any {
 }
 
 // The core's answer as api's: a cap's QuotaRefusal and the limiter's 429 as
-// themselves, a tick's spacing as ConfigLogTickSpacingError, a status the core
-// gives as a ConfigLogError with its cause, and anything else 503.
+// themselves, a status the core gives as a ConfigLogError with its cause, and
+// anything else 503. A tick's spacing stays the refusal it is, 403
+// config_refused at the tip, its cause api's ConfigLogTickSpacingError, so a
+// tick task reads both the refusal and when the next tick may go.
 func configLogCoreError(err error) error {
 	if err == nil {
 		return nil
@@ -237,17 +239,23 @@ func configLogCoreError(err error) error {
 	if errors.As(err, &limit) {
 		return limit
 	}
+	var cause error
 	spacing := &sidecar.ConfigSequencerTickSpacingError{}
 	if errors.As(err, &spacing) {
-		return &ConfigLogTickSpacingError{After: spacing.After}
+		cause = &ConfigLogTickSpacingError{After: spacing.After}
 	}
 	status := &sidecar.ConfigSequencerError{}
 	if errors.As(err, &status) {
-		cause := status.Err
+		if cause == nil {
+			cause = status.Err
+		}
 		if cause == nil {
 			cause = errors.New(status.Code)
 		}
 		return &ConfigLogError{Status: status.Status, Code: status.Code, Tip: status.Tip, Err: cause}
+	}
+	if cause != nil {
+		return &ConfigLogError{Status: http.StatusForbidden, Code: "config_refused", Err: cause}
 	}
 	return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 }
@@ -409,24 +417,30 @@ func newConfigLogSequencer(
 // The shared sequencer core this wrapper runs, with api's hooks.
 func (self *ConfigLogSequencer) Core() *sidecar.ConfigSequencer {
 	self.coreOnce.Do(func() {
-		coreSettings := sidecar.DefaultConfigSequencerSettings()
-		if 0 < self.settings.AppendAttemptCount {
-			coreSettings.AppendAttemptCount = self.settings.AppendAttemptCount
-		}
-		if 0 < self.settings.ReadPageCount {
-			coreSettings.ReadPageCount = self.settings.ReadPageCount
-		}
-		if 0 < self.settings.NetworkCount {
-			coreSettings.NetworkCount = self.settings.NetworkCount
-		}
-		if self.settings.Clock != nil {
-			coreSettings.Clock = self.settings.Clock
-		}
-		coreSettings.Verifier = self.verifierSettings()
-		coreSettings.Control = self.control
-		self.core = sidecar.NewConfigSequencer(self.cluster, coreSettings, self.coreHooks())
+		self.core = sidecar.NewConfigSequencer(self.cluster, self.coreSettings(), self.coreHooks())
 	})
 	return self.core
+}
+
+// The core's settings from this sequencer's: the counts settings set, its
+// clock, its verifiers' settings and a holder's control files.
+func (self *ConfigLogSequencer) coreSettings() *sidecar.ConfigSequencerSettings {
+	coreSettings := sidecar.DefaultConfigSequencerSettings()
+	if 0 < self.settings.AppendAttemptCount {
+		coreSettings.AppendAttemptCount = self.settings.AppendAttemptCount
+	}
+	if 0 < self.settings.ReadPageCount {
+		coreSettings.ReadPageCount = self.settings.ReadPageCount
+	}
+	if 0 < self.settings.NetworkCount {
+		coreSettings.NetworkCount = self.settings.NetworkCount
+	}
+	if self.settings.Clock != nil {
+		coreSettings.Clock = self.settings.Clock
+	}
+	coreSettings.Verifier = self.verifierSettings()
+	coreSettings.Control = self.control
+	return coreSettings
 }
 
 // Spends every proj/ and projrows/ object this sequencer creates from budget,
