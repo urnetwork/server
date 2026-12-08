@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -822,6 +823,7 @@ func TestSessionIndexRepairDrainsABacklogInOneStage(t *testing.T) {
 // than "Web", the device type it shares with the site. Each use kept only the
 // device type and app version.
 func TestSessionListShowsTheClientDistribution(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
