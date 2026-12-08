@@ -280,7 +280,7 @@ func (self *t3World) registration(caller *t3Sidecar, name string) *sidecar.Socke
 	}
 	claim, err := proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 		Body:      body,
-		Signature: ed25519.Sign(caller.device.Key, bridge.SignedBytes(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body)),
+		Signature: socketsSeamKey(caller.device.Key).Sign(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body),
 		Type:      uint32(bridge.SignedType_SIGNED_SOCKET_REGISTRATION),
 	})
 	if err != nil {
@@ -621,7 +621,7 @@ func (self *t3CustomWorld) blogRegistration(caller *t3Sidecar, certified []strin
 	}
 	claim, err := proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 		Body:      body,
-		Signature: ed25519.Sign(caller.device.Key, bridge.SignedBytes(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body)),
+		Signature: socketsSeamKey(caller.device.Key).Sign(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body),
 		Type:      uint32(bridge.SignedType_SIGNED_SOCKET_REGISTRATION),
 	})
 	if err != nil {
@@ -832,4 +832,13 @@ func (self *t3IterationTB) end() {
 	for i := len(cleanups) - 1; 0 <= i; i -= 1 {
 		cleanups[i]()
 	}
+}
+
+// The seam key of a sidecartest device's identity key, which sidecartest still holds as raw Ed25519.
+func socketsSeamKey(identityKey ed25519.PrivateKey) *bridge.SigningSeamKey {
+	seamKey, err := bridge.SigningKeyFromSeed(identityKey.Seed())
+	if err != nil {
+		panic(err)
+	}
+	return seamKey
 }
