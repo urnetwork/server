@@ -514,3 +514,207 @@ func TestTokenHandlerRoutesTheExchange(t *testing.T) {
 	}
 	connect.AssertEqual(t, found, true)
 }
+
+// §7.8's Community rows (D-TEAM-38, storage-community-api): the network's log
+// is in a local store, as answer says, until the test ends; the client is no
+// forwarding client unless forwardOnly says so.
+func (self *exchangeFixture) community(t testing.TB, answer func() (local bool, inGrace bool, err error), forwardOnly bool) {
+	t.Helper()
+	previousLocal := exchangeNetworkLogLocal
+	previousForwardOnly := exchangeScopeClientForwardOnly
+	exchangeNetworkLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) {
+		if networkId != self.networkId {
+			return false, false, errors.New("another network")
+		}
+		return answer()
+	}
+	exchangeScopeClientForwardOnly = func(ctx context.Context, networkId server.Id, clientId server.Id) (bool, error) {
+		return forwardOnly, nil
+	}
+	t.Cleanup(func() {
+		exchangeNetworkLogLocal = previousLocal
+		exchangeScopeClientForwardOnly = previousForwardOnly
+	})
+}
+
+// A source that counts what it is asked and grants nothing: on Community the
+// exchange asks it nothing outside evs and gkm in a grace.
+type countingSource struct {
+	lock     sync.Mutex
+	requests []*ExchangeScopeRequest
+}
+
+func (self *countingSource) Grant(ctx context.Context, request *ExchangeScopeRequest) (*ExchangeScopeGrant, error) {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	self.requests = append(self.requests, request)
+	return nil, fmt.Errorf("%w: the counting source grants nothing", ErrInvalidGrant)
+}
+
+func (self *countingSource) count() int {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	return len(self.requests)
+}
+
+// A Community network's exchange checks no admission and reads no projection:
+// sockets, dns, certs, mail and compute each issue to an active sidecar client
+// with proj_v 0, no scope and no member, naming the client's sidecar, and the
+// installed source is never asked.
+func TestExchangeCommunityIssuesWithNoAdmission(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newExchangeFixture(t)
+		source := &countingSource{}
+		defer SetExchangeScopeSource(source)()
+		self.community(t, func() (bool, bool, error) { return true, false, nil }, false)
+
+		for _, audience := range []string{"sockets", "dns", "certs", "mail", "compute"} {
+			result, err := Exchange(t.Context(), self.args(audience, ""))
+			if err != nil {
+				t.Fatalf("%s: %v", audience, err)
+			}
+			claims, err := newTestServiceTokenVerifier(t).Verify(result.AccessToken, audience)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, claims.NetworkId, self.networkId)
+			connect.AssertEqual(t, claims.ClientId, self.clientId)
+			connect.AssertEqual(t, *claims.SidecarId, self.sidecarId)
+			connect.AssertEqual(t, claims.ProjVersion, uint64(0))
+			connect.AssertEqual(t, claims.MemberId == nil, true)
+			connect.AssertEqual(t, claims.Act == nil, true)
+			connect.AssertEqual(t, len(claims.Scopes()), 0)
+			connect.AssertEqual(t, result.Scope, "")
+		}
+		connect.AssertEqual(t, source.count(), 0)
+		// each line says proj_v 0 and no member
+		for _, line := range self.logLines() {
+			if !strings.Contains(line, "proj_v 0") || !strings.Contains(line, "member none") {
+				t.Fatalf("the exchange's line = %q", line)
+			}
+		}
+	})
+}
+
+// Outside a downgrade's grace a Community network's evs and gkm are its local
+// stores': both audiences are refused invalid_target, whatever is asked, and
+// so is api's own, never issued. A scope at a Community audience is refused
+// invalid_scope, a forwarding client too, and a client bound to no sidecar
+// invalid_grant. None asks the source.
+func TestExchangeCommunityRefusesEvsAndGkmOutsideAGrace(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newExchangeFixture(t)
+		source := &countingSource{}
+		defer SetExchangeScopeSource(source)()
+		self.community(t, func() (bool, bool, error) { return true, false, nil }, false)
+
+		repoScope := "repo:" + server.NewId().String() + ":r"
+		recoveryScope := "recovery:" + self.userId.String()
+		for _, request := range []struct{ audience, scope string }{
+			{audience: "evs"},
+			{audience: "evs", scope: repoScope},
+			{audience: "gkm"},
+			{audience: "gkm", scope: recoveryScope},
+			{audience: "api"},
+		} {
+			_, err := Exchange(t.Context(), self.args(request.audience, request.scope))
+			requireExchangeRefused(t, request.audience+" "+request.scope, err, ErrInvalidTarget)
+		}
+		for _, scope := range []string{repoScope, recoveryScope, "forward_only"} {
+			_, err := Exchange(t.Context(), self.args("sockets", scope))
+			requireExchangeRefused(t, "sockets "+scope, err, ErrInvalidScope)
+		}
+
+		previousSidecarId := exchangeClientSidecarId
+		exchangeClientSidecarId = func(ctx context.Context, networkId server.Id, clientId server.Id) *server.Id {
+			return nil
+		}
+		_, err := Exchange(t.Context(), self.args("sockets", ""))
+		requireExchangeRefused(t, "an unbound client", err, ErrInvalidGrant)
+		exchangeClientSidecarId = previousSidecarId
+
+		self.community(t, func() (bool, bool, error) { return true, false, nil }, true)
+		_, err = Exchange(t.Context(), self.args("sockets", ""))
+		requireExchangeRefused(t, "a forwarding client", err, ErrInvalidScope)
+
+		connect.AssertEqual(t, source.count(), 0)
+	})
+}
+
+// In a downgrade's grace, a lapse's included, evs and gkm come from the source,
+// api's last state, with its position, while sockets and the rest keep the
+// Community rule and never reach it.
+func TestExchangeCommunityGraceTakesEvsAndGkmFromApisLastState(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newExchangeFixture(t)
+		source := &grantEverythingSource{projVersion: 77, memberId: server.NewId()}
+		defer SetExchangeScopeSource(source)()
+		self.community(t, func() (bool, bool, error) { return true, true, nil }, false)
+
+		repoScope := "repo:" + server.NewId().String() + ":r"
+		for _, audience := range []string{"evs", "gkm"} {
+			result, err := Exchange(t.Context(), self.args(audience, repoScope))
+			connect.AssertEqual(t, err, nil)
+			claims, err := newTestServiceTokenVerifier(t).Verify(result.AccessToken, audience)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, claims.ProjVersion, uint64(77))
+			connect.AssertEqual(t, claims.Scopes(), []string{repoScope})
+		}
+		connect.AssertEqual(t, len(source.requests), 2)
+
+		result, err := Exchange(t.Context(), self.args("sockets", ""))
+		connect.AssertEqual(t, err, nil)
+		claims, err := newTestServiceTokenVerifier(t).Verify(result.AccessToken, "sockets")
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, claims.ProjVersion, uint64(0))
+		connect.AssertEqual(t, claims.MemberId == nil, true)
+		connect.AssertEqual(t, len(source.requests), 2)
+	})
+}
+
+// A network whose log is api's takes the source alone, as before the rule; a
+// read of the rule that fails refuses temporarily_unavailable, granting
+// nothing.
+func TestExchangeCommunityRuleOffOrUnreadable(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newExchangeFixture(t)
+		source := &grantEverythingSource{projVersion: 9, memberId: server.NewId()}
+		defer SetExchangeScopeSource(source)()
+
+		// the rule's own default: off, every network's log api's
+		result, err := Exchange(t.Context(), self.args("sockets", ""))
+		connect.AssertEqual(t, err, nil)
+		claims, err := newTestServiceTokenVerifier(t).Verify(result.AccessToken, "sockets")
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, claims.ProjVersion, uint64(9))
+		connect.AssertEqual(t, len(source.requests), 1)
+
+		self.community(t, func() (bool, bool, error) { return false, false, nil }, false)
+		_, err = Exchange(t.Context(), self.args("evs", ""))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(source.requests), 2)
+
+		self.community(t, func() (bool, bool, error) { return false, false, errors.New("tier unreadable") }, false)
+		for _, audience := range []string{"sockets", "evs"} {
+			_, err = Exchange(t.Context(), self.args(audience, ""))
+			requireExchangeRefused(t, audience, err, ErrExchangeUnavailable)
+		}
+		connect.AssertEqual(t, len(source.requests), 2)
+	})
+}
+
+// Re-seed mode holds a Community network's exchange as every other's, and
+// never opens its evs or gkm outside a grace.
+func TestExchangeCommunityUnderReseed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newExchangeFixture(t)
+		defer server.Testing_PushSidecarConfig("sidecar:\n  reseed: true\n")()
+		previousResumed := exchangeReseedResumed
+		exchangeReseedResumed = func(ctx context.Context, networkId server.Id) (bool, error) { return false, nil }
+		defer func() { exchangeReseedResumed = previousResumed }()
+		self.community(t, func() (bool, bool, error) { return true, false, nil }, false)
+
+		_, err := Exchange(t.Context(), self.args("evs", "repo:"+server.NewId().String()+":admin"))
+		requireExchangeRefused(t, "evs", err, ErrInvalidTarget)
+		_, err = Exchange(t.Context(), self.args("sockets", ""))
+		requireExchangeRefused(t, "sockets", err, ErrRestoreRequired)
+	})
+}
