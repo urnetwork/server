@@ -9,9 +9,6 @@ package controller
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -35,21 +32,8 @@ import (
 // The test's issuer and svc- key in place of auth.yml's, and a verifier of the tokens it signs.
 func installSmtpReportKeyTestSigner(t *testing.T) *oauth.ServiceTokenVerifier {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.report.example"))
-	t.Cleanup(oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-		Kid:        oauth.SignerKeySetService.KidPrefix() + thumbprint,
-		Alg:        "ES256",
-		Set:        oauth.SignerKeySetService,
-		PrivateKey: privateKey,
-	}))
+	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.report.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,

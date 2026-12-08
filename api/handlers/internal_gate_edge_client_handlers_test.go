@@ -10,9 +10,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,21 +123,8 @@ func (self *edgeClientTestWorld) post(bearer string, body string) (int, *server.
 // The test's issuer and svc- key in place of auth.yml's, and a verifier of that key, as sockets mounts it.
 func installEdgeClientTestServiceKey(t testing.TB) *oauth.ServiceTokenVerifier {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.edge.example"))
-	t.Cleanup(oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-		Kid:        oauth.SignerKeySetService.KidPrefix() + thumbprint,
-		Alg:        "ES256",
-		Set:        oauth.SignerKeySetService,
-		PrivateKey: privateKey,
-	}))
+	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.edge.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,

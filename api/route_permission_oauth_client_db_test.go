@@ -7,9 +7,6 @@ package api
 // permission, the handler never reached otherwise.
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"net/http"
 	"testing"
 
@@ -27,11 +24,7 @@ func TestOauthClientTokenScopesMeetTheCreatorsRole(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer oauth.Testing_SetIssuer("https://auth.oauth-client.example")()
-		privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		server.Raise(err)
-		thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-		server.Raise(err)
-		defer oauth.Testing_SetSignerKeys(&oauth.SignerKey{Kid: oauth.SignerKeySetAdmin.KidPrefix() + thumbprint, Alg: "ES256", Set: oauth.SignerKeySetAdmin, PrivateKey: privateKey})()
+		defer oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetAdmin))()
 
 		teamId, ownerOfRecordId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, teamId, "team-"+teamId.String(), ownerOfRecordId)

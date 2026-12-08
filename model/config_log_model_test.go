@@ -10,7 +10,6 @@ package model
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -454,10 +453,8 @@ func TestConfigLogSequencesRepoPrefixRulesAsReadersJudgeThem(t *testing.T) {
 
 	// a member's device the owner admits, whose key the test holds: neither a repo admin nor a config writer
 	memberId, deviceId := sidecar.Id(server.NewId()), sidecar.Id(server.NewId())
-	publicKey, privateKey, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	privateKey := bridge.TestSigningKey(deviceId.String())
+	publicKey := privateKey.PublicKey()
 	post("a MemberAdmit", world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
 		Header: world.Header(), MemberId: memberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
 	}))
@@ -474,7 +471,7 @@ func TestConfigLogSequencesRepoPrefixRulesAsReadersJudgeThem(t *testing.T) {
 		signedType := bridge.SignedType_SIGNED_REPO_PREFIX_RULES
 		signed, err := proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 			Body: body, SignerId: deviceId.Bytes(), Type: uint32(signedType),
-			Signature: ed25519.Sign(privateKey, bridge.SignedBytes(bridge.SignedPurposeAcl, signedType, body)),
+			Signature: privateKey.Sign(bridge.SignedPurposeAcl, signedType, body),
 		})
 		if err != nil {
 			t.Fatal(err)
