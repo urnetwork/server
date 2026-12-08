@@ -1,28 +1,21 @@
-// Genuine authenticated Connect dispatch drives the actual Rpc, Sql and
-// immutable publication path, with the real client-side processed retry owner.
+// Genuine authenticated Connect dispatch drives the actual Rpc and Sql path,
+// with the real client-side processed retry owner.
 package controller
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path"
-	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
-	"github.com/urnetwork/server/startifact"
 )
 
 // Carries the actual serialized controller result, paused before the client
@@ -33,35 +26,17 @@ type stClientKeyRegistrationProcessedReply struct {
 	respond chan struct{}
 }
 
-// Two controlled real failures differ only in the external boundary: one
-// refuses actual authority, the other fails the content publication after Sql.
-// Client-key evidence has no history copy, so content is its only route.
-func testStClientKeyRegistrationReadinessRetry(t testing.TB, failPublication bool) {
+// A real authority failure leaves no durable row, so the key cannot become
+// ready; the client's processed retry acquires fresh authority and
+// registers. A registration publishes nothing, so the store stays empty
+// (StRegisterClientKey).
+func testStClientKeyRegistrationReadinessRetry(t testing.TB) {
 	t.Helper()
 	fixture, credential, cfg, _ := newStClientKeyRegistrationFixture(t, 1, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	var blockedContent string
-	if failPublication {
-		store, ok := server.LoadBlobStore()
-		blobRoot := fixture.snapshot().blobRoot
-		if !ok || store.Authority() != "local:"+blobRoot {
-			t.Fatal("actual private local store was not configured")
-		}
-		// a file in place of the content root's sha256 directory, which every
-		// content key of either layout sits under, fails any content write
-		anyLegacyContentKey := stLegacyEvidenceContentKeyTest(t, store, "sha256:"+strings.Repeat("00", sha256.Size))
-		blockedContent = filepath.Join(blobRoot, filepath.FromSlash(path.Dir(anyLegacyContentKey)))
-		if err := os.MkdirAll(filepath.Dir(blockedContent), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(blockedContent, []byte("synthetic failed content directory"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		fixture.stateLock.Lock()
-		fixture.base.fault = "root"
-		fixture.stateLock.Unlock()
-	}
+	fixture.stateLock.Lock()
+	fixture.base.fault = "root"
+	fixture.stateLock.Unlock()
 	replies := make(chan stClientKeyRegistrationProcessedReply, 2)
 	var requests atomic.Int64
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,73 +114,38 @@ func testStClientKeyRegistrationReadinessRetry(t testing.TB, failPublication boo
 	if first.err != nil || first.result.Error == nil || manager.Registered() {
 		t.Fatal("real failed registration was acknowledged", first.err, first.result.Error)
 	}
-	var original model.StClientKeyHistoryRecord
-	if failPublication {
-		history, err := model.LoadStClientKeyHistory(ctx, fixture.snapshot().domain, *credential.ClientId, model.MaxStClientKeyHistoryRegistrations, model.MaxStClientKeyHistoryBytes)
-		if err != nil || len(history) != 1 {
-			t.Fatal("failed content write lost original Sql registration", len(history), err)
-		}
-		original = history[0]
-		store, ok := server.LoadBlobStore()
-		if !ok {
-			t.Fatal("actual store disappeared")
-		}
-		key, err := startifact.EvidenceContentKey(store, original.EvidenceHash)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if reader, err := store.Get(ctx, key); err == nil {
-			reader.Close()
-			t.Fatal("a failed content write left a published object")
-		}
-		// Only the explicitly created test obstruction is removed. The signed
-		// Sql row remains untouched for the exact retry.
-		if err := os.Remove(blockedContent); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		stClientKeyRegistrationAssertNoRow(t, *credential.ClientId)
-		fixture.stateLock.Lock()
-		fixture.base.fault = ""
-		fixture.stateLock.Unlock()
-	}
+	stClientKeyRegistrationAssertNoRow(t, *credential.ClientId)
+	fixture.stateLock.Lock()
+	fixture.base.fault = ""
+	fixture.stateLock.Unlock()
 	first.respond <- struct{}{}
 	second := awaitReply()
 	if second.err != nil || second.result.Error != nil || manager.Registered() {
 		t.Fatal("retry completed before actual response or remained failed", second.err, second.result.Error)
 	}
-	retained := stClientKeyRegistrationAssertStored(t, fixture, cfg, credential, manager.PublicKey(), fixture.snapshot().boundary)
-	if failPublication && (!bytes.Equal(retained.EvidenceBytes, original.EvidenceBytes) || !bytes.Equal(retained.RegistrationBytes, original.RegistrationBytes)) {
-		t.Fatal("retry re-signed or replaced the original partial publication")
-	}
+	stClientKeyRegistrationAssertStored(t, fixture, cfg, credential, manager.PublicKey(), fixture.snapshot().boundary)
 	second.respond <- struct{}{}
 	if err := manager.WaitForRegistration(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !manager.Registered() || requests.Load() != 2 {
-		t.Fatal("actual original publication did not make the current key ready exactly once", requests.Load())
+		t.Fatal("the retried registration did not make the current key ready exactly once", requests.Load())
 	}
 	store, ok := server.LoadBlobStore()
 	if !ok {
 		t.Fatal("actual publication store disappeared")
 	}
 	objects, err := store.List(ctx, store.Prefix())
-	if err != nil || len(objects) != startifact.ClientKeyEvidenceStoredObjects {
-		t.Fatal("registration retry changed the original content-only object census", len(objects), err)
+	if err != nil || len(objects) != 0 {
+		t.Fatal("a registration published objects before any observation", len(objects), err)
 	}
 	if requests, methods := fixture.counts(); requests != 9 || methods != 41 {
 		t.Fatal("retry reused stale completed authority or bypassed original reads", requests, methods)
 	}
 }
 
-// The source-derived regression is a real post-Sql failure hidden inside a
-// successful transport response; neither the retained row nor content is ready.
-func TestStClientKeyRegistrationReadinessRetriesOriginalPublication(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(tb testing.TB) { testStClientKeyRegistrationReadinessRetry(tb, true) })
-}
-
 // A genuine authority failure has no durable row and cannot become ready; a
-// later request must acquire fresh authority before its original publication.
+// later request must acquire fresh authority before it registers.
 func TestStClientKeyRegistrationReadinessRetriesAuthorityFailure(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(tb testing.TB) { testStClientKeyRegistrationReadinessRetry(tb, false) })
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) { testStClientKeyRegistrationReadinessRetry(tb) })
 }
