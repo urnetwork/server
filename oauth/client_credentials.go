@@ -8,7 +8,7 @@ package oauth
 //	request  POST /oauth/token grant_type=client_credentials, the client's id and secret in the form
 //	         (client_secret_post) or HTTP Basic (client_secret_basic), an optional scope within the client's, and an
 //	         optional resource, which is the api's origin
-//	token    an ES256 JWT under the adm- key set with a type no other token has, typ ur-client+jwt:
+//	token    a PS256+ML-DSA-65 JWT under the adm- key set with a type no other token has, typ ur-client+jwt:
 //	         {iss, sub = the client_id, aud "api", network_id, member_id = the creator, oauth_client_id, scope, jti,
 //	         iat, exp <= 1 h}; never stored (§2.8 api-11)
 //	api      takes it as "Bearer <token>" on the routes session.RegisterOauthClientRoute names alone, and checks at
@@ -158,10 +158,10 @@ func mintOauthClientToken(client *model.NetworkOauthClient, scopes []string, set
 			ID:        server.NewId().String(),
 		},
 	}
-	token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+	token := gojwt.NewWithClaims(SigningMethodPair, claims)
 	token.Header["kid"] = signingKey.Kid
 	token.Header["typ"] = oauthClientTokenType
-	signed, err := token.SignedString(signingKey.PrivateKey)
+	signed, err := token.SignedString(signingKey)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -185,7 +185,7 @@ func IsOauthClientTokenType(token string) bool {
 	return json.Unmarshal(decoded, fields) == nil && fields.Typ == oauthClientTokenType
 }
 
-// The claims of token, a network OAuth client's access token of this issuer: alg ES256, its type, an adm- kid the
+// The claims of token, a network OAuth client's access token of this issuer: alg PS256+ML-DSA-65, its type, an adm- kid the
 // issuer lists, iss, the api audience, iat and exp present and exp not passed, a lifetime of at most the grant's, and
 // every claim set. A failure wraps ErrInvalidOauthClientToken.
 func VerifyOauthClientToken(token string) (*OauthClientTokenClaims, error) {
@@ -206,13 +206,13 @@ func verifyOauthClientTokenAt(token string, now func() time.Time) (*OauthClientT
 		if key == nil {
 			return nil, fmt.Errorf("kid %s is no admin key", kid)
 		}
-		return &key.PrivateKey.PublicKey, nil
+		return key.PairPublicKey(), nil
 	}
 	_, err := gojwt.ParseWithClaims(
 		token,
 		claims,
 		keyFunc,
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		gojwt.WithValidMethods([]string{SignerAlgPair}),
 		gojwt.WithIssuer(Issuer()),
 		gojwt.WithAudience(AdminTokenAudience),
 		gojwt.WithExpirationRequired(),
