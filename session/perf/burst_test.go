@@ -167,14 +167,28 @@ func (self *harness) runBurstPhase() {
 	// refreshed once each, as each client refreshes once in the window
 	refreshCount := int(refreshRate*seconds) + 64
 	refreshTokens := make([]*burstCredential, refreshCount)
+	// setup errors from the workers fail the phase on the test goroutine
+	var setupErr atomic.Pointer[error]
+	setupFailed := func(err error) bool {
+		if err != nil {
+			setupErr.CompareAndSwap(nil, &err)
+			return true
+		}
+		return false
+	}
 	runParallel(refreshCount, 16, func(index int) {
 		owner := networkTokens[index%networks]
 		clientSession := self.credentialSession(owner.credential)
 		defer clientSession.Cancel()
 		minted, clientId, _, err := self.authClient(clientSession, false)
-		self.must(err, "untagged client")
+		if setupFailed(err) {
+			return
+		}
 		refreshTokens[index] = &burstCredential{network: owner.network, credential: minted, clientId: clientId}
 	})
+	if err := setupErr.Load(); err != nil {
+		self.must(*err, "untagged client")
+	}
 	// hosted proxies, each with its device credential as the device holds it
 	const proxiesPerNetwork = 2
 	proxies := make([]*burstCredential, networks*proxiesPerNetwork)
@@ -183,14 +197,22 @@ func (self *harness) runBurstPhase() {
 		apiKey := self.apiKeySession(network)
 		defer apiKey.Cancel()
 		created, clientId, _, err := self.authClient(apiKey, true)
-		self.must(err, "untagged hosted proxy")
+		if setupFailed(err) {
+			return
+		}
 		device, err := self.hostedMint(network, *created.claims.DeviceId, clientId)
-		self.must(err, "untagged hosted device credential")
+		if setupFailed(err) {
+			return
+		}
 		if device.claims.SessionId != nil {
-			self.must(errBurstTagged, "the hosted device credential")
+			setupFailed(errBurstTagged)
+			return
 		}
 		proxies[index] = &burstCredential{network: network, credential: device, clientId: clientId}
 	})
+	if err := setupErr.Load(); err != nil {
+		self.must(*err, "untagged hosted proxy")
+	}
 	creationOff()
 	self.logf("burst: %d networks, %d untagged client tokens, %d untagged hosted proxies", networks, refreshCount, len(proxies))
 

@@ -19,8 +19,10 @@
 //   - s:<session>, "a" for a session the network has not revoked.
 //
 // A positive projection is written only after the SQL fallback found the
-// credential valid, from a read at most revocationRecordFreshness old, and
-// expires after revocationRecordPositiveTtl. A revocation writes the tombstone
+// credential valid, or by the mint that signs the credential, from what its
+// transaction checked or wrote (projectMintedRevocationRecordInTx), in both
+// cases from a read at most revocationRecordFreshness old, and it expires
+// after revocationRecordPositiveTtl. A revocation writes the tombstone
 // "x" before its SQL change commits, and no projection overwrites a tombstone
 // while it lives (revocationRecordTombstoneTtl). After the tombstone expires,
 // the absent field sends the next check to SQL, which already refuses. A

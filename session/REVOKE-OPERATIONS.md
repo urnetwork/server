@@ -159,6 +159,7 @@ The owner decided on 2026-10-26 that Redis becomes the authority (REVOKE-FINAL.m
   - `record_valid` and `record_refused` are answered by Redis, and `record_miss` went to the SQL fallback.
   - `record_unavailable` could not reach Redis. Until 2026-11-18 it was refused with 503. Since decision 3 the credential is accepted unchecked and counted in `urnetwork_session_check_unavailable_total`.
   - Expect misses at about one per active credential per hour once projections are warm. `urnetwork_jwt_state_queries_total` should fall by the same amount.
+  - A mint projects the credential it signs, after its transaction commits, so a new credential's first check reads the record instead of missing it (2026-12-08: on the switch-on every credential minted on a new session missed its first check, and connect's misses went from about 250 to 1,440 a second).
 - `urnetwork_session_revocation_record_writes_total{kind,outcome}`: a `failure` is a revocation that did not commit. A `stale` projection is harmless; it only leaves the next check to SQL.
 
 **Failure modes.**
