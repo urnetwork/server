@@ -47,14 +47,13 @@ func emailAuthTestRecords() map[string][]string {
 		"brevo1._domainkey.ur.io":     {"k=rsa;p=" + emailAuthTestRsa2048},
 		"brevo2._domainkey.ur.io":     {"k=rsa;p=" + emailAuthTestRsa2048},
 		"w4g7i33vibzg67arjy7ydpmh3pvovx5q._domainkey.ur.io": {"p=" + emailAuthTestRsa2048},
-		"intercom._domainkey.ur.io":                         {"k=rsa;p=" + emailAuthTestRsa1024},
-		"ur.xyz":                                            {"v=spf1 include:_spf.google.com ~all"},
-		"_dmarc.ur.xyz":                                     {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
-		"google._domainkey.ur.xyz":                          {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa2048},
-		"bringyour.com":                                     {"v=spf1 include:_spf.google.com include:amazonses.com ~all"},
-		"_dmarc.bringyour.com":                              {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
-		"google._domainkey.bringyour.com":                   {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa1024},
-		"google2048._domainkey.bringyour.com":               {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa2048},
+		"ur.xyz":                              {"v=spf1 include:_spf.google.com ~all"},
+		"_dmarc.ur.xyz":                       {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
+		"google._domainkey.ur.xyz":            {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa2048},
+		"bringyour.com":                       {"v=spf1 include:_spf.google.com include:amazonses.com ~all"},
+		"_dmarc.bringyour.com":                {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
+		"google._domainkey.bringyour.com":     {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa1024},
+		"google2048._domainkey.bringyour.com": {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa2048},
 	}
 }
 
@@ -117,8 +116,7 @@ func emailAuthTestFinding(findings []finding, class string, target string) findi
 	return finding{}
 }
 
-// The records as published hold every incident healthy; the 1024-bit key
-// still in use is §29.2's, not a regression.
+// The records as published hold every incident healthy.
 func TestEmailAuthPublishedRecordsAreHealthy(t *testing.T) {
 	records := emailAuthTestRecords()
 	settings := emailAuthTestSettings(map[string]map[string][]string{"1.1.1.1:53": records, "8.8.8.8:53": records})
