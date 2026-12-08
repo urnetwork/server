@@ -1945,32 +1945,41 @@ func reconcileApple(run *paymentReconcileRun, since time.Time) (bool, error) {
 		return false, errors.New("apple credentials disappeared mid-run")
 	}
 
-	// lapsed subscriptions too: a renewal the store charged but nothing
-	// credited stays visible after the last credited window ends
-	renewals := model.GetReconcileSubscriptionRenewalsInConn(run.connOwner,
-		ctx,
-		store,
-		run.now.Add(-run.runSettings().LapsedWindow),
-		run.runSettings().RowLimit,
-	)
-	seenNetworkIds := map[server.Id]bool{}
-	for _, renewal := range renewals {
-		if seenNetworkIds[renewal.NetworkId] {
-			continue
+	// the leg of each network's latest renewal, which holds the watermark
+	run.beginLeg(store, paymentReconcileLegAll, true)
+	renewalsComplete := func() bool {
+		// lapsed subscriptions too: a renewal the store charged but nothing
+		// credited stays visible after the last credited window ends
+		renewals := model.GetReconcileSubscriptionRenewalsInConn(run.connOwner,
+			ctx,
+			store,
+			run.now.Add(-run.runSettings().LapsedWindow),
+			run.runSettings().RowLimit,
+		)
+		seenNetworkIds := map[server.Id]bool{}
+		for _, renewal := range renewals {
+			if seenNetworkIds[renewal.NetworkId] {
+				continue
+			}
+			seenNetworkIds[renewal.NetworkId] = true
+			if renewal.TransactionId == "" {
+				continue
+			}
+			if !run.isolatePurchase(store, &renewal.NetworkId, renewal.TransactionId, func() bool {
+				return run.reconcileAppleRenewal(creds, renewals, renewal)
+			}) {
+				return false
+			}
 		}
-		seenNetworkIds[renewal.NetworkId] = true
-		if renewal.TransactionId == "" {
-			continue
-		}
-		if !run.isolatePurchase(store, &renewal.NetworkId, renewal.TransactionId, func() bool {
-			return run.reconcileAppleRenewal(creds, renewals, renewal)
-		}) {
-			return false, nil
-		}
+		return true
+	}()
 
-	}
+	// every sale the App Store notified, which a network with no App Store
+	// renewal of ours, or a period refused and since ended, can't show above
+	run.beginLeg(store, paymentReconcileLegHistory, false)
+	run.reconcileAppleHistory(creds)
 
-	return true, nil
+	return renewalsComplete, nil
 }
 
 // reconcileAppleRenewal checks one network's latest App Store renewal against

@@ -89,6 +89,29 @@ type PaymentReconcileSettings struct {
 	// 30-minute limit, after which the task is canceled and writes nothing.
 	// Non-positive sets no time budget.
 	RunTimeBudget time.Duration
+	// How far back the App Store's notification history leg reads on its
+	// first pass, when it has no checkpoint yet: 180 days, as far back as the
+	// App Store keeps the history. Later passes read from where the last
+	// complete one ended. Non-positive reads only the overlap.
+	AppleHistoryFirstLookback time.Duration
+	// How far before the end of the last complete pass the next pass of the
+	// App Store's notification history begins, so a notification the App
+	// Store signed late in a pass's window is read again: a day.
+	AppleHistoryOverlap time.Duration
+	// The slack by which an App Store renewal of ours may start after a
+	// transaction's purchase, and end before its expiry, and still cover the
+	// transaction's period (model.HasAppleRenewalCoveringInConn): the history
+	// leg hands an ended period to a person only when nothing covers it. The
+	// windows written over the years, by the handler before the ledger and by
+	// hand, start up to a day or so late and end up to a day early: 2 days
+	// and 26 hours.
+	AppleHistoryCoverStartSlack time.Duration
+	AppleHistoryCoverEndSlack   time.Duration
+	// How long after the App Store signed a notification the history leg
+	// leaves its transaction to the webhook, so the reconciler never races a
+	// notification being delivered: 10 minutes. The overlap reads it again
+	// in a later pass. Non-positive acts at once.
+	AppleHistoryCreditGrace time.Duration
 }
 
 func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
@@ -98,6 +121,12 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		RowLimit:            1000,
 		LapsedWindow:        90 * 24 * time.Hour,
 		RunTimeBudget:       20 * time.Minute,
+		// the App Store keeps 180 days of notification history
+		AppleHistoryFirstLookback:   180 * 24 * time.Hour,
+		AppleHistoryOverlap:         24 * time.Hour,
+		AppleHistoryCoverStartSlack: 2 * 24 * time.Hour,
+		AppleHistoryCoverEndSlack:   26 * time.Hour,
+		AppleHistoryCreditGrace:     10 * time.Minute,
 	}
 }
 
@@ -114,6 +143,9 @@ const (
 	paymentReconcileLegRenewals = "renewals"
 	// Google Play data plans with a window open
 	paymentReconcileLegDataPlans = "data_plans"
+	// the App Store's notification history: every sale it notified, whatever
+	// our records hold (payment_reconcile_apple_history.go)
+	paymentReconcileLegHistory = "history"
 )
 
 // The legs of the stores that run their own (paymentReconcileStoreLeg.legs);
@@ -127,6 +159,12 @@ var paymentReconcileStoreOwnLegs = map[string][]string{
 	model.SubscriptionMarketGoogle: {
 		paymentReconcileLegDataPlans,
 		paymentReconcileLegRenewals,
+	},
+	// the App Store's latest renewal per network keeps the one leg it always
+	// had (all), beside the notification history
+	model.SubscriptionMarketApple: {
+		paymentReconcileLegAll,
+		paymentReconcileLegHistory,
 	},
 }
 

@@ -578,6 +578,11 @@ func newAppleReconcileTestEnv(t testing.TB, productIds []string) *appleReconcile
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(statuses)
 	})
+	// the notification history leg's reads: no notifications
+	mux.HandleFunc("POST /inApps/v1/notifications/history", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"notificationHistory":[],"hasMore":false}`)
+	})
 	env.testServer = httptest.NewServer(mux)
 
 	prevBaseUrl := appleAppStoreServerApiBaseUrl
