@@ -2512,6 +2512,29 @@ func stripeCheckoutApplyUiMode(
 	return false
 }
 
+// StripeSubscriptionTrialDays is the free trial the YEARLY Stripe Pro
+// subscription starts with, in days; the monthly plan has no trial
+// (stripePlanTrialDays). It is the ONE number for the Stripe trial: Checkout
+// and the payment sheet start the subscription with it, and the prices answer
+// states it (StripePricesResult.YearlyTrialDays), which is what the
+// Stripe-billed apps print on the plan card before the purchase starts. The
+// store offers configured elsewhere must match it: the Play Console yearly
+// offer and the App Store yearly introductory offer (which only allows fixed
+// durations, so iOS shows the nearest one StoreKit reports).
+const StripeSubscriptionTrialDays = 14
+
+// stripePlanTrialDays is the free trial a Stripe Pro subscription of the plan
+// starts with, in days: StripeSubscriptionTrialDays for the yearly plan, and
+// 0 (no trial) for the monthly plan or anything else. Checkout, the payment
+// sheet and the prices answer all read it, so the trial the apps promise is
+// the trial the purchase gives.
+func stripePlanTrialDays(plan string) int {
+	if plan == model.PlanYearly {
+		return StripeSubscriptionTrialDays
+	}
+	return 0
+}
+
 // StripeCreateCheckoutSession creates a real Stripe Checkout Session, either hosted
 // (returns Stripe's url) or embedded (returns a client secret for Stripe.js). See the
 // StripeUiMode* consts: Stripe gives a session ONE of the two, never both.
@@ -2519,15 +2542,6 @@ func stripeCheckoutApplyUiMode(
 // The session carries client_reference_id = networkId. That is how BOTH webhooks find
 // the network to fulfil (stripeHandleInvoicePaid for Pro, and the checkout-complete
 // handler for data packs). Removing it would take the money and deliver nothing.
-// StripeSubscriptionTrialDays is the free trial the YEARLY Stripe Pro
-// subscription starts with, in days; the monthly plan has no trial. It is the
-// ONE number for the trial across the products sold through this endpoint; the
-// offers configured elsewhere must match it: the Android app's FREE_TRIAL_DAYS
-// and the yearly Stripe payment link it opens, the Play Console yearly offer,
-// and the App Store yearly introductory offer (which only allows fixed
-// durations, so iOS shows the nearest one StoreKit reports).
-const StripeSubscriptionTrialDays = 14
-
 func StripeCreateCheckoutSession(
 	args *StripeCreateCheckoutSessionArgs,
 	clientSession *session.ClientSession,
@@ -2657,8 +2671,12 @@ func StripeCreateCheckoutSession(
 		}
 		// only the yearly plan starts with the free trial (the web app, windows
 		// and linux sell Pro through these sessions)
+		plan := model.PlanMonthly
 		if args.ItemId == StripeItemProYearly {
-			params.SubscriptionData.TrialPeriodDays = stripe.Int64(StripeSubscriptionTrialDays)
+			plan = model.PlanYearly
+		}
+		if trialDays := stripePlanTrialDays(plan); 0 < trialDays {
+			params.SubscriptionData.TrialPeriodDays = stripe.Int64(int64(trialDays))
 		}
 
 	default:
