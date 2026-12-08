@@ -183,7 +183,7 @@ func TestReportTokenSourceFindsTheZonesNetworkOnPostgres(t *testing.T) {
 func testReportTokenSigner(t testing.TB) *oauth.ServiceTokenVerifier {
 	t.Helper()
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.report.example"))
-	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService), oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)))
+	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.report.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,

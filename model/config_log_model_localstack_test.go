@@ -14,6 +14,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/localstack"
 
@@ -30,7 +31,26 @@ const (
 )
 
 func TestConfigLogSequencerPassesTheStoreSuiteOnMinio(t *testing.T) {
+	sidecartest.RunConfigLogStoreSuite(t, testConfigLogStackCluster(t, configLogStackBucket), testConfigLogSuiteFactory(nil))
+}
+
+// sidecartest's adopt suite on api's wrapper over the local stack's MinIO (FI-34 at api, storage-log-server): a
+// handoff's source and destination in buckets of their own, each a first metadata cluster through FileClusters.
+func TestConfigLogSequencerPassesTheAdoptSuiteOnMinio(t *testing.T) {
+	source := testConfigLogStackCluster(t, configLogStackBucket+"-adopt-source")
+	destination := testConfigLogStackCluster(t, configLogStackBucket+"-adopt-destination")
+	sidecartest.RunConfigLogAdoptSuite(t, source, destination, func(clock sidecartest.Clock, cluster sidecar.BlobCluster, control sidecar.ConfigSequencerControl, hooks *sidecar.ConfigSequencerHooks) *sidecar.ConfigSequencer {
+		settings := DefaultConfigLogSettings()
+		settings.Clock = clock
+		return Testing_NewConfigLogSequencer(cluster, settings, nil, control, hooks).Core()
+	})
+}
+
+// The local stack's MinIO as a first metadata cluster over bucket, made when missing. The adopt suite's networks are
+// new each run, so a bucket left from an earlier run holds only other networks' keys.
+func testConfigLogStackCluster(t *testing.T, bucket string) sidecar.BlobCluster {
 	ctx := t.Context()
+
 	if err := localstack.CheckStackAddress(configLogStackEndpoint); err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +61,12 @@ func TestConfigLogSequencerPassesTheStoreSuiteOnMinio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exists, err := client.BucketExists(ctx, configLogStackBucket)
+	exists, err := client.BucketExists(ctx, bucket)
 	if err != nil {
 		t.Fatalf("the local stack's MinIO does not answer (local/stack.sh up): %v", err)
 	}
 	if !exists {
-		if err := client.MakeBucket(ctx, configLogStackBucket, minio.MakeBucketOptions{Region: "us-east-1"}); err != nil {
+		if err := client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{Region: "us-east-1"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -57,7 +77,7 @@ func TestConfigLogSequencerPassesTheStoreSuiteOnMinio(t *testing.T) {
 		Endpoints: []string{configLogStackEndpoint},
 		AccessKey: configLogStackAccessKey,
 		SecretKey: configLogStackSecretKey,
-		Bucket:    configLogStackBucket,
+		Bucket:    bucket,
 		Region:    "us-east-1",
 	}}, nil)
 	if err != nil {
@@ -69,5 +89,5 @@ func TestConfigLogSequencerPassesTheStoreSuiteOnMinio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sidecartest.RunConfigLogStoreSuite(t, cluster, testConfigLogSuiteFactory(nil))
+	return cluster
 }

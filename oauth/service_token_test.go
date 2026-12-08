@@ -19,13 +19,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A new signer key of the set, in the set's token alg: a pair, or the chg- set's
-// ES256 key.
+// A new signer key of the set: a pair, as every set's is.
 func newTestSignerKey(t testing.TB, set SignerKeySet) *SignerKey {
 	t.Helper()
-	if set.TokenAlg() == signerAlgEs256 {
-		return Testing_NewSignerKeyEs256(set)
-	}
 	return Testing_NewSignerKeyPair(set)
 }
 
@@ -44,7 +40,7 @@ type testSignerKeys struct {
 	service *SignerKey
 	id      *SignerKey
 	charge  *SignerKey
-	// the svc- set's ES256 key, which signs rev/ objects until sig-token-verify
+	// the svc- set's key that signs rev/ objects: the service tokens' own pair
 	revocation *SignerKey
 }
 
@@ -57,10 +53,9 @@ func installTestSignerKeys(t testing.TB) *testSignerKeys {
 		service: newTestSignerKey(t, SignerKeySetService),
 		id:      newTestSignerKey(t, SignerKeySetId),
 		charge:  newTestSignerKey(t, SignerKeySetCharge),
-
-		revocation: Testing_NewSignerKeyEs256(SignerKeySetService),
 	}
-	t.Cleanup(Testing_SetSignerKeys(keys.service, keys.mcp, keys.admin, keys.id, keys.charge, keys.revocation))
+	keys.revocation = keys.service
+	t.Cleanup(Testing_SetSignerKeys(keys.service, keys.mcp, keys.admin, keys.id, keys.charge))
 	return keys
 }
 

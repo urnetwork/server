@@ -44,11 +44,11 @@ func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, ne
 		return nil, err
 	}
 	sequencer := NewConfigLogSequencer(cluster, nil, nil)
-	network := sequencer.network(networkId)
-	if err := network.loadWithLock(ctx, sequencer, nil); err != nil {
+	state, err := sequencer.CaughtUpState(ctx, networkId)
+	if err != nil {
 		return nil, err
 	}
-	if network.log == nil {
+	if state == nil {
 		if head != nil {
 			return nil, ErrHoldPlacementSnapshotUnavailable
 		}
@@ -61,11 +61,11 @@ func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, ne
 		}
 		return nil, nil
 	}
-	pin := network.log.Pin()
-	if network.log.State().NetworkId() != sidecar.Id(networkId) || head == nil || head.Version != pin.GetVersion() || !bytes.Equal(head.Chain, pin.GetChain()) {
+	pin := state.Pin()
+	if state.NetworkId() != sidecar.Id(networkId) || head == nil || head.Version != pin.GetVersion() || !bytes.Equal(head.Chain, pin.GetChain()) {
 		return nil, ErrHoldPlacementSnapshotUnavailable
 	}
-	view, err := network.log.State().Acl()
+	view, err := state.Acl()
 	if err != nil {
 		return nil, err
 	}

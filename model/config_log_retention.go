@@ -98,19 +98,19 @@ type ConfigLogRetentionNetworkResult struct {
 // One network's pass at now: the entries below its retention point and the
 // rows no retained base names, at most DeleteMaxCount objects.
 func (self *ConfigLogSequencer) RetainNetwork(ctx context.Context, networkId server.Id, now time.Time, settings *ConfigLogRetentionSettings) (*ConfigLogRetentionNetworkResult, error) {
-	network := self.network(networkId)
-	bases, loaded, err := func() ([]*configLogBaseInfo, bool, error) {
-		network.stateLock.Lock()
-		defer network.stateLock.Unlock()
-		if err := network.loadWithLock(ctx, self, nil); err != nil {
-			return nil, false, err
-		}
-		return append([]*configLogBaseInfo{}, network.bases...), network.log != nil, nil
-	}()
-	if err != nil {
+	// the bases the store holds, read through the core, which verifies the log
+	// first: a pass deletes nothing of a log that does not verify
+	if _, err := self.CaughtUpState(ctx, networkId); err != nil {
 		return nil, err
 	}
-	if !loaded || len(bases) == 0 {
+	var bases []*configLogBaseInfo
+	if err := self.withSide(ctx, networkId, func(side *configLogSide) error {
+		bases = append([]*configLogBaseInfo{}, side.bases...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(bases) == 0 {
 		return &ConfigLogRetentionNetworkResult{Point: 1}, nil
 	}
 	point := configLogRetentionPoint(bases, now.UnixMilli(), settings.KeepAfterNewerBase)

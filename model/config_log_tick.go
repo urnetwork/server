@@ -51,8 +51,6 @@ import (
 	"slices"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -103,39 +101,16 @@ func (self *ConfigLogTickSpacingError) Error() string {
 	return fmt.Sprintf("the network's next tick waits until %s", self.After.UTC().Format(time.RFC3339))
 }
 
-// Notes a tick entry's time, which spaces the next tick.
-func (self *configLogNetwork) noteTickWithLock(entryBytes []byte) {
-	entry := &bridge.AuthEntry{}
-	if proto.Unmarshal(entryBytes, entry) != nil || entry.GetKind() != bridge.AuthEntryKindTick {
-		return
-	}
-	if !self.lastTick || self.lastTickTimeMs < entry.GetTimeMs() {
-		self.lastTickTimeMs, self.lastTick = entry.GetTimeMs(), true
-	}
-}
-
-// The time_ms from which the network's next tick may be appended at interval,
-// false when nothing spaces it: no interval, or no tick this verifier knows.
-func (self *configLogNetwork) tickSpacedUntilWithLock(interval time.Duration) (int64, bool) {
-	if interval <= 0 || !self.lastTick {
-		return 0, false
-	}
-	return self.lastTickTimeMs + interval.Milliseconds(), true
-}
-
 // The live ephemeral admissions at the network's tip, at most limit: the
 // candidates a reap tick may name.
 func (self *ConfigLogSequencer) LiveEphemeralAdmissions(ctx context.Context, networkId server.Id, limit int) ([]sidecar.Id, error) {
-	network := self.network(networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	if err := network.loadWithLock(ctx, self, nil); err != nil {
-		return nil, err
+	state, err := self.Core().State(ctx, sidecar.Id(networkId))
+	if err != nil {
+		return nil, configLogCoreReadError(err)
 	}
-	if network.log == nil {
+	if state == nil {
 		return nil, nil
 	}
-	state := network.log.State()
 	sidecarIds := []sidecar.Id{}
 	for _, sidecarId := range state.SidecarIds() {
 		if limit <= len(sidecarIds) {
@@ -314,9 +289,8 @@ func AppendConfigLogTickTaskPost(
 // moves a window (a recovery-key signature) or brings a counted signature,
 // each with the end of its window by the verifier's Recovery values. None
 // for an n that carried no such statement.
-func configLogActivationsMoved(log *sidecar.ConfigLog, n uint64) (proposalIds [][]byte, runAts []time.Time) {
-	window := log.RecoverySettings().Window
-	for _, row := range log.State().PendingProposals() {
+func configLogActivationsMoved(state *sidecar.ConfigState, window time.Duration, n uint64) (proposalIds [][]byte, runAts []time.Time) {
+	for _, row := range state.PendingProposals() {
 		moved := row.GetWindowEntry() == n
 		for _, signer := range row.GetSigners() {
 			moved = moved || signer.GetAt() == n
@@ -333,11 +307,11 @@ func configLogActivationsMoved(log *sidecar.ConfigLog, n uint64) (proposalIds []
 // settings' Activation for each proposal configLogActivationsMoved names,
 // none for an entry that is no statement or that the tip has passed. A
 // schedule repeated for a retry merges with the pending one.
-func (self *ConfigLogSequencer) scheduleActivationsWithLock(ctx context.Context, networkId server.Id, network *configLogNetwork, n uint64) {
-	if self.settings.Activation == nil || network.log == nil {
+func (self *ConfigLogSequencer) scheduleActivations(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, n uint64) {
+	if self.settings.Activation == nil || state == nil {
 		return
 	}
-	proposalIds, runAts := configLogActivationsMoved(network.log, n)
+	proposalIds, runAts := configLogActivationsMoved(state, self.recoveryWindow(), n)
 	for i, proposalId := range proposalIds {
 		self.settings.Activation(ctx, networkId, proposalId, runAts[i])
 	}
@@ -346,12 +320,12 @@ func (self *ConfigLogSequencer) scheduleActivationsWithLock(ctx context.Context,
 // Whether api takes tick at the network's tip, sequenced at timeMs: the
 // verdict every reader gives it there (ConfigLog.CheckTick), then settings'
 // ActivationCap, config_admissions for the admissions its activations take.
-func (self *ConfigLogSequencer) checkTickWithLock(ctx context.Context, networkId server.Id, network *configLogNetwork, tick *bridge.ApiTick, timeMs int64) error {
-	if err := network.log.CheckTick(tick, timeMs); err != nil {
+func (self *ConfigLogSequencer) checkTick(ctx context.Context, networkId server.Id, log *sidecar.ConfigLog, tick *bridge.ApiTick, timeMs int64) error {
+	if err := log.CheckTick(tick, timeMs); err != nil {
 		return err
 	}
 	if self.settings.ActivationCap != nil && 0 < len(tick.GetActivatedProposalIds()) {
-		return self.settings.ActivationCap(ctx, networkId, network.log.State(), tick, timeMs)
+		return self.settings.ActivationCap(ctx, networkId, log.State(), tick, timeMs)
 	}
 	return nil
 }
@@ -370,30 +344,44 @@ type configLogActivationRead struct {
 // window's end while that is ahead; the minute's end while the network's
 // newest tick spaces the next; else the tick that activates it, with every
 // other proposal whose window ran, at most settings' count, each kept only
-// if api takes the tick with it (checkTickWithLock); or, when api does not
+// if api takes the tick with it (checkTick); or, when api does not
 // take its own activation yet, short of its cosigns or past config_admissions,
 // a recheck interval on.
 func (self *ConfigLogSequencer) readActivation(ctx context.Context, networkId server.Id, proposalId []byte, settings *ConfigLogTickSettings) (*configLogActivationRead, error) {
-	network := self.network(networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	if err := network.loadWithLock(ctx, self, nil); err != nil {
+	// the newest tick the store holds, which spaces the next
+	var spacedUntil int64
+	spaced := false
+	if err := self.withSide(ctx, networkId, func(side *configLogSide) error {
+		spacedUntil, spaced = side.tickSpacedUntilWithLock(settings.TickInterval)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	read := &configLogActivationRead{}
-	if network.log == nil {
-		return read, nil
+	err := self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
+		if log == nil {
+			return nil
+		}
+		var err error
+		read, err = self.readActivationAt(ctx, networkId, log, proposalId, spacedUntil, spaced, settings)
+		return err
+	})
+	if err != nil {
+		return nil, configLogCoreReadError(err)
 	}
-	if err := network.catchUpWithLock(ctx, self); err != nil {
-		return nil, err
-	}
+	return read, nil
+}
+
+// readActivation at log, the tip, under the core's network lock.
+func (self *ConfigLogSequencer) readActivationAt(ctx context.Context, networkId server.Id, log *sidecar.ConfigLog, proposalId []byte, spacedUntil int64, spaced bool, settings *ConfigLogTickSettings) (*configLogActivationRead, error) {
+	read := &configLogActivationRead{}
 	nowMs := self.now().UnixMilli()
-	state := network.log.State()
+	state := log.State()
 	window, held := state.RecoveryWindow(proposalId)
 	if !held || window.ClosedAt != 0 || window.Row.GetNotAfterMs() < nowMs {
 		return read, nil
 	}
-	windowMs := network.log.RecoverySettings().Window.Milliseconds()
+	windowMs := log.RecoverySettings().Window.Milliseconds()
 	again := func(atMs int64) (*configLogActivationRead, error) {
 		at := time.UnixMilli(atMs)
 		read.runAt = &at
@@ -402,11 +390,11 @@ func (self *ConfigLogSequencer) readActivation(ctx context.Context, networkId se
 	if dueMs := window.Row.GetWindowTimeMs() + windowMs; nowMs < dueMs {
 		return again(dueMs)
 	}
-	if after, spaced := network.tickSpacedUntilWithLock(settings.TickInterval); spaced && nowMs < after {
-		return again(after)
+	if spaced && nowMs < spacedUntil {
+		return again(spacedUntil)
 	}
 	tick := &bridge.ApiTick{ActivatedProposalIds: [][]byte{bytes.Clone(proposalId)}}
-	if err := self.checkTickWithLock(ctx, networkId, network, tick, nowMs); err != nil {
+	if err := self.checkTick(ctx, networkId, log, tick, nowMs); err != nil {
 		if glog.V(1) {
 			glog.Infof("[config]%s the tip takes no activation of a proposal whose window ran: %v\n", networkId, err)
 		}
@@ -422,7 +410,7 @@ func (self *ConfigLogSequencer) readActivation(ctx context.Context, networkId se
 		}
 		tried += 1
 		with := &bridge.ApiTick{ActivatedProposalIds: append(slices.Clone(tick.GetActivatedProposalIds()), bytes.Clone(row.GetProposalId()))}
-		if self.checkTickWithLock(ctx, networkId, network, with, nowMs) == nil {
+		if self.checkTick(ctx, networkId, log, with, nowMs) == nil {
 			tick = with
 		}
 	}
