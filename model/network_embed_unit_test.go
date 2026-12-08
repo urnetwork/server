@@ -195,11 +195,11 @@ func TestNetworkEmbedJsonOmitsEverEnabled(t *testing.T) {
 	} {
 		body, err := json.Marshal(&NetworkEmbedResult{NetworkEmbed: embed})
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, string(body), `{"enabled":false,"client_limit":100,"active_client_count":3,"status":"none","request":null,"offer":null,"grant":null,"accepted_at":null}`)
+		connect.AssertEqual(t, string(body), `{"enabled":false,"client_limit":100,"active_client_count":3,"status":"none","request":null,"offer":null,"grant":null,"accepted_at":null,"request_again_at":null}`)
 	}
 	body, err := json.Marshal(&NetworkEmbedResult{NetworkEmbed: &NetworkEmbed{Enabled: true, EverEnabled: true, ClientLimit: 5000, ActiveClientCount: 12, Status: NetworkEmbedStatusActive}})
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, string(body), `{"enabled":true,"client_limit":5000,"active_client_count":12,"status":"active","request":null,"offer":null,"grant":null,"accepted_at":null}`)
+	connect.AssertEqual(t, string(body), `{"enabled":true,"client_limit":5000,"active_client_count":12,"status":"active","request":null,"offer":null,"grant":null,"accepted_at":null,"request_again_at":null}`)
 }
 
 // Every gated route refuses a network that is not Embed-enabled first: before

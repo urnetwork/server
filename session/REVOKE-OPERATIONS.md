@@ -18,7 +18,8 @@ Session/root-tagged credentials require `exp`. Normal expiry is 30 days; the fle
 - `enforce_session_cap` in the same file has been true since 2026-12-03 (config 66239cd); it shipped false. While it is false, no mint is refused for the live limit or the retained-identity limit. Each would-be refusal counts in `urnetwork_session_cap_would_refuse_total{kind,cap}`, by session kind (`signin`, `code`, `client`) and cap (`live`, `retained`).
 - Turning enforcement on or off is that one config change.
 - While enforced, a new session over the limit gets 409 `session_limit_reached`, pointing to Account → Sessions, and counts in `urnetwork_session_cap_refused_total{kind,cap}`. At the retained-identity limit the code is `session_retention_limit_reached`.
-- Nothing is evicted and no marker is shortened. Refreshing a tagged session remains possible. A legacy token's first renewal starts its session, so at an enforced limit it is refused; that case was the owner's to decide before the switch flipped.
+- Nothing is evicted and no marker is shortened. Refreshing a tagged session remains possible.
+- A legacy token's first renewal is never refused and never counted (Flag 4, owner 2026-11-20: "Renew it uncounted"). That is the renewal of a top-level token (a network token or a top-level client's) that carries no session, which starts the session its lineage derives. It is admitted at any count, live or retained. The session is listed, but the limit does not count it while it is live; the sessions list's `capped` count and the live-per-network sample leave it out too. A child client's legacy token carries its root's lineage and is counted.
 - The retained-identity limit stays at 10,000 per network and counts retained markers only (held minus live). It too refuses only while `enforce_session_cap` is true. Frees write no marker, so only revocations add to it.
 
 **Removal frees (decision 6).**
@@ -79,7 +80,7 @@ Protocol allocations are frame types 33 (session revision hint) and 34 (stream a
 - Even with creation disabled, tagged credentials continue mandatory registration/check-and-extend and revocation enforcement.
 - Enable new mints only after all producer and admission paths, including the oldest supported rollback binary, implement the full invariant.
 - Turning it on starts sessions, the Sessions list and revocation for everyone at once (decision 5). There are no cohorts and no separate management switch, and the flip needs the owner's go.
-- The order: migrations, if any; then api, alt, connect, proxy and taskworker; then the flip. `enforce_session_cap` has been true since 2026-12-03, so sessions start under the enforced limit.
+- The order: migrations, if any; then api, alt, connect, proxy and taskworker; then the flip, with `enforce_session_cap: false` so the limit only counts. Enforcement comes after the would-refuse counts have been reviewed and Flag 4 is deployed.
 - A pre-session binary is not a valid rollback once tagged credentials exist. Neither is one older than the 2026-10-27 record writers, while `revocation_record_enabled` is on.
 
 Redis stays as deployed (owner, 2026-11-18): no replicas and no persistence work.

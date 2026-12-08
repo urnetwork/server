@@ -160,33 +160,73 @@ func testingEmbedRequestArgs() *NetworkEmbedRequestArgs {
 	}
 }
 
-// A request is trimmed, and each field out of its bounds is refused.
+// A request is trimmed, and each field out of its bounds is refused with
+// invalid_field, naming the field.
 func TestNewNetworkEmbedRequestValidates(t *testing.T) {
 	request, refusal := newNetworkEmbedRequest(testingEmbedRequestArgs())
-	connect.AssertEqual(t, refusal, "")
+	connect.AssertEqual(t, refusal == nil, true)
 	connect.AssertEqual(t, request.AppName, "Synthetic App")
 	connect.AssertEqual(t, request.ExpectedMonthlyBytes, ByteCount(2_000_000_000_000))
-	for name, change := range map[string]func(args *NetworkEmbedRequestArgs){
-		"empty app name":       func(args *NetworkEmbedRequestArgs) { args.AppName = " " },
-		"long app name":        func(args *NetworkEmbedRequestArgs) { args.AppName = strings.Repeat("a", 129) },
-		"control in app name":  func(args *NetworkEmbedRequestArgs) { args.AppName = "a\nb" },
-		"empty website":        func(args *NetworkEmbedRequestArgs) { args.Website = "" },
-		"website without host": func(args *NetworkEmbedRequestArgs) { args.Website = "synthetic" },
-		"website with a space": func(args *NetworkEmbedRequestArgs) { args.Website = "app synthetic.example" },
-		"long website":         func(args *NetworkEmbedRequestArgs) { args.Website = strings.Repeat("a", 250) + ".example" },
-		"empty use case":       func(args *NetworkEmbedRequestArgs) { args.UseCase = "" },
-		"long use case":        func(args *NetworkEmbedRequestArgs) { args.UseCase = strings.Repeat("a", 4001) },
-		"no users":             func(args *NetworkEmbedRequestArgs) { args.ExpectedMonthlyUsers = 0 },
-		"too many users":       func(args *NetworkEmbedRequestArgs) { args.ExpectedMonthlyUsers = 1_000_000_001 },
-		"negative data":        func(args *NetworkEmbedRequestArgs) { args.ExpectedMonthlyBytes = -1 },
-		"too much data":        func(args *NetworkEmbedRequestArgs) { args.ExpectedMonthlyBytes = ByteCount(1_000_000_000_000_000_001) },
+	for _, c := range []struct {
+		name   string
+		field  string
+		change func(args *NetworkEmbedRequestArgs)
+	}{
+		{name: "empty app name", field: "app_name", change: func(args *NetworkEmbedRequestArgs) { args.AppName = " " }},
+		{name: "long app name", field: "app_name", change: func(args *NetworkEmbedRequestArgs) { args.AppName = strings.Repeat("a", 129) }},
+		{name: "control in app name", field: "app_name", change: func(args *NetworkEmbedRequestArgs) { args.AppName = "a\nb" }},
+		{name: "empty website", field: "website", change: func(args *NetworkEmbedRequestArgs) { args.Website = "" }},
+		{name: "website without host", field: "website", change: func(args *NetworkEmbedRequestArgs) { args.Website = "synthetic" }},
+		{name: "website with a space", field: "website", change: func(args *NetworkEmbedRequestArgs) { args.Website = "app synthetic.example" }},
+		{name: "long website", field: "website", change: func(args *NetworkEmbedRequestArgs) { args.Website = strings.Repeat("a", 250) + ".example" }},
+		{name: "empty use case", field: "use_case", change: func(args *NetworkEmbedRequestArgs) { args.UseCase = "" }},
+		{name: "long use case", field: "use_case", change: func(args *NetworkEmbedRequestArgs) { args.UseCase = strings.Repeat("a", 4001) }},
+		{name: "no users", field: "expected_monthly_users", change: func(args *NetworkEmbedRequestArgs) { args.ExpectedMonthlyUsers = 0 }},
+		{name: "too many users", field: "expected_monthly_users", change: func(args *NetworkEmbedRequestArgs) { args.ExpectedMonthlyUsers = 1_000_000_001 }},
+		{name: "negative data", field: "expected_monthly_bytes", change: func(args *NetworkEmbedRequestArgs) { args.ExpectedMonthlyBytes = -1 }},
+		{name: "too much data", field: "expected_monthly_bytes", change: func(args *NetworkEmbedRequestArgs) {
+			args.ExpectedMonthlyBytes = ByteCount(1_000_000_000_000_000_001)
+		}},
 	} {
 		args := testingEmbedRequestArgs()
-		change(args)
-		if request, refusal := newNetworkEmbedRequest(args); refusal == "" || request != nil {
-			t.Errorf("%s: accepted", name)
+		c.change(args)
+		request, refusal := newNetworkEmbedRequest(args)
+		if request != nil || refusal == nil || refusal.Code != NetworkEmbedErrorInvalidField || refusal.Field != c.field || refusal.Message == "" {
+			t.Errorf("%s: %+v %+v, want invalid_field on %s", c.name, request, refusal, c.field)
 		}
 	}
+}
+
+// A request in a status that takes none is refused with the status's code,
+// and a declined network's refusal says when it may request again.
+func TestNetworkEmbedRequestRefusalCodes(t *testing.T) {
+	requestAgainAt := testingEmbedRequestTime(t, "2030-02-14T11:00:00Z")
+	for _, c := range []struct {
+		status string
+		code   string
+	}{
+		{status: NetworkEmbedStatusApproved, code: NetworkEmbedErrorAlreadyApproved},
+		{status: NetworkEmbedStatusDeclined, code: NetworkEmbedErrorDeclineCooldown},
+		{status: NetworkEmbedStatusActive, code: NetworkEmbedErrorAlreadyActive},
+		{status: NetworkEmbedStatusEnded, code: NetworkEmbedErrorPackEnded},
+	} {
+		refusal := networkEmbedRequestRefusal(c.status, &requestAgainAt)
+		if refusal.Code != c.code || refusal.Message == "" {
+			t.Errorf("%s: %+v, want %s", c.status, refusal, c.code)
+		}
+	}
+	if message := networkEmbedRequestRefusal(NetworkEmbedStatusDeclined, &requestAgainAt).Message; !strings.Contains(message, "February 14, 2030") {
+		t.Errorf("the cooldown refusal does not say when: %q", message)
+	}
+}
+
+// The decline's cooldown is 30 days by default (owner 2026-12-08), counted
+// from the decline; zero or less is none.
+func TestNetworkEmbedRequestSettingsCooldown(t *testing.T) {
+	declineTime := testingEmbedRequestTime(t, "2030-01-15T11:00:00Z")
+	connect.AssertEqual(t, DefaultNetworkEmbedRequestSettings().requestAgainTime(declineTime), declineTime.Add(30*24*time.Hour))
+	connect.AssertEqual(t, (&NetworkEmbedRequestSettings{DeclineCooldown: time.Hour}).requestAgainTime(declineTime), declineTime.Add(time.Hour))
+	connect.AssertEqual(t, (&NetworkEmbedRequestSettings{DeclineCooldown: -time.Hour}).requestAgainTime(declineTime), declineTime)
 }
 
 // The owner's decision refuses what it cannot write, and its digest binds the

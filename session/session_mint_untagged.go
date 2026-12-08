@@ -41,6 +41,9 @@ type sessionMintStart struct {
 	sessionId server.Id
 	// a new random id, which no client row is bound to before this mint
 	fresh bool
+	// the renewal of a presented token that carried no session, a legacy
+	// token (PrepareRenewalSessionMint)
+	renewal bool
 }
 
 // The session credential starts at this mint, or nil.
@@ -49,6 +52,22 @@ func (self *ByJwt) startsSession() *sessionMintStart {
 		return nil
 	}
 	return self.mintStart
+}
+
+// A legacy token's renewal (Flag 4, owner 2026-11-20, "Renew it uncounted"):
+// the renewal of a top-level token, a network token or a top-level client's,
+// that carried no session, with the session id derived from its lineage. When
+// it starts that session, the mint script admits it at any count and the cap
+// never counts it (sessionMintLua). A child client's token carries its
+// root's lineage, and its renewal is counted as before. The root is resolved
+// in the mint's transaction (AssociateSessionClientInTx) before the mint
+// registers.
+func (self *ByJwt) legacyRenewal() bool {
+	start := self.startsSession()
+	if start == nil || !start.renewal {
+		return false
+	}
+	return self.ClientId == nil || (self.RootClientId != nil && *self.RootClientId == *self.ClientId)
 }
 
 // StartSessionMint gives credential a new session that starts at this mint,

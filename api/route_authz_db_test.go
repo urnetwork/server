@@ -151,6 +151,7 @@ var routeAccessNetworkTables = []string{
 	"network",
 	"embed_request",
 	"embed_terms_acceptance",
+	"embed_request_history",
 	"network_client",
 	"device",
 	"account_api_key",

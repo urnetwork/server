@@ -12086,6 +12086,13 @@ var migrations = []any{
 	// release never reads them. Apply before deploying the api and
 	// bringyourctl that use them; the nightly's migrate does.
 	newSqlMigration(embedRequestSchemaSql),
+
+	// The history of self-serve Embed requests (embed_request_history_schema.go):
+	// a declined network may request again after the cooldown, and the
+	// request it replaces is kept. One new empty table with its index,
+	// created only when absent, under a five-second lock bound; the running
+	// release never reads it. Apply before deploying the api that writes it.
+	newSqlMigration(embedRequestHistorySchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
