@@ -22,8 +22,8 @@ package model
 //	         CountTeamSeatsInTx's members active within 30 days, Auditor and
 //	         Billing admin aside. Owner decision 929's seats, bought up front
 //	         and kept until removed, are decided ahead of their code (§20.5);
-//	         until they land both numbers read the billing as built
-//	         (question sdk-ui-team-server-seats)
+//	         until they land both numbers read the billing as built, and 929's
+//	         track changes this read with the billing (QD-1786)
 //
 // The caller is the team's Owner or Admin, the roles RolePermissionMembers
 // holds, which the route's role gate asks too, signed in as a person
