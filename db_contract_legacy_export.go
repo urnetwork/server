@@ -302,8 +302,13 @@ func DefaultContractLegacyExportSettings() *ContractLegacyExportSettings {
 		GatesMaxAge:      10 * time.Minute,
 		MinValidatorIdle: 15 * time.Minute,
 		MinValidatorLeft: 2 * time.Minute,
-		// the rebuild rounds' gate (owner 2026-11-29: keep 400M, skip and retry)
-		XidAgeMax:         400_000_000,
+		// the rebuild rounds' 400M (owner 2026-11-29) raised to 600M for the
+		// swap (owner 2026-12-08): the six leaves' freeze cycles rarely leave
+		// all of them under 400M at once, and 600M still leaves 200M
+		// transaction ids before an autovacuum_freeze_max_age of 800M starts
+		// its anti-wraparound pass, for verify and the drops of the detached
+		// leaves
+		XidAgeMax:         600_000_000,
 		MxidAgeMax:        200_000_000,
 		DbXidAgeMax:       1_000_000_000,
 		MaxTransactionAge: 10 * time.Minute,
@@ -611,13 +616,19 @@ func (self *ContractLegacyExportSettings) xidAgeProblems(ctx context.Context, re
 				var name string
 				var xidAge, mxidAge int64
 				Raise(result.Scan(&name, &xidAge, &mxidAge))
-				if self.XidAgeMax <= xidAge || self.MxidAgeMax <= mxidAge {
+				if self.leftToVacuum(xidAge, mxidAge) {
 					problems = append(problems, fmt.Sprintf("%s is %d transaction ids and %d multixacts old, left to its vacuum", name, xidAge, mxidAge))
 				}
 			}
 		})
 	})
 	return
+}
+
+// Whether a leaf this old is left to its vacuum: at or over XidAgeMax, or at
+// or over MxidAgeMax.
+func (self *ContractLegacyExportSettings) leftToVacuum(xidAge int64, mxidAge int64) bool {
+	return self.XidAgeMax <= xidAge || self.MxidAgeMax <= mxidAge
 }
 
 // Whether a run is in progress, and its state.
