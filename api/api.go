@@ -273,6 +273,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// counted clients (EMBED1.md); the data-cap and ACL-group routes above
 		// refuse a network that is not. Read with the root token or an API key
 		router.NewRoute("GET", "/network/embed", handlers.NetworkEmbedGet),
+		// self-serve Embed (EMBED1.md §7): ask for a starter pack (editable
+		// while pending), then accept the offered terms once approved, which
+		// starts the pack. The network's sign-in token only
+		router.NewRoute("POST", "/network/embed/request", handlers.NetworkEmbedRequest),
+		router.NewRoute("POST", "/network/embed/accept", handlers.NetworkEmbedAccept),
 
 		// the public Services contact form (EMBED1.md)
 		router.NewRoute("POST", "/services/contact-sales", handlers.ServicesContactSales),

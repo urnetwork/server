@@ -403,6 +403,96 @@ An Embed plan can carry a monthly data allowance, such as a starter plan of
   reads an `embed` balance as an ordinary balance: it is spent and shown
   like any other.
 
+## 7. Self-serve Embed
+
+Owner decisions 2026-12-08: "Anyone can request, we approve", and accepting
+the Embed terms is a visit to ur.io/embed (the Account → Embed page) that
+accepts the terms, which are stored in the database
+(`model/network_embed_request_model.go`, `model/network_embed_terms.go`).
+
+### API
+
+- `GET /network/embed` keeps `enabled`, `client_limit` and
+  `active_client_count`, and adds where the network is:
+  - `status`: `none`, `requested`, `approved`, `declined`, `active` or
+    `ended` (`networkEmbedStatus`). Embed on with a running term, or on
+    without any allowance (enabled by the team before self-serve), is
+    `active`. Otherwise a pending, approved or declined request decides. A
+    network whose term ended, whose Embed was disabled, or whose accepted pack
+    ended is `ended`; any other network is `none`.
+  - `request`: `{app_name, website, use_case, expected_monthly_users,
+    expected_monthly_bytes, requested_at}`, or null.
+  - `offer`: `{client_limit, monthly_bytes, months, terms_version,
+    terms_markdown}` once approved (and after the acceptance), or null.
+  - `grant`: `{start_time, end_time, client_limit, monthly_bytes,
+    used_bytes_this_month, active_clients}` once active (and once ended), or
+    null. `used_bytes_this_month` is what this month's grant balance spent;
+    the daily free data is spent before it each day.
+  - `accepted_at`: the latest acceptance of the terms, or null.
+- `POST /network/embed/request` takes `{app_name, website, use_case,
+  expected_monthly_users, expected_monthly_bytes}` and answers
+  `{status: "requested"}`. It is editable while pending; an edit keeps the
+  request's time. The bounds: the app name 1 to 128 characters, the website 1
+  to 256 (no spaces, a dot), the use case 1 to 4000, the users 1 to
+  1,000,000,000, the data 0 to 10^18 bytes. The first request adds one
+  notification to support@ur.io to the account message outbox, in its
+  transaction (template `embed_request`, keyed by the network and the
+  request's time, so an edit adds nothing): "Embed request: <network name>
+  (<account email>)", with the fields. A request after a decision, or while
+  Embed is active, is refused.
+- `POST /network/embed/accept` takes `{terms_version}` and answers
+  `{status: "active", grant}`. It is allowed only while the status is
+  `approved` and the version is the offer's. In one ReadCommitted
+  transaction under the network's lifecycle lock it records the acceptance
+  (`embed_terms_acceptance`: the network, the user, the version, the SHA-256
+  of the exact markdown served, the time and the client address), marks the
+  request accepted, and starts the pack from the offer with the starter's
+  writes (`applyNetworkEmbedStarterPlanInTx`, audit event `embed_starter`
+  with the command `POST /network/embed/accept`). The taskworker's sweep
+  grants each later month.
+- Both POST routes take only the network's sign-in token. An API key is
+  refused by the model with `error.message`; a client token is refused by
+  the router (403) and the model.
+
+### The owner's commands
+
+- `bringyourctl network embed-requests [--status=pending|approved|declined|accepted]`
+  lists the requests with the network's name, the requester's login, the
+  fields, the offer and the decision and acceptance times.
+- `bringyourctl network embed-approve --network_id=<id> [--client-limit=100000]
+  [--monthly-bytes=10000000000000] [--months=3]` stores an offer, with those
+  defaults and the current terms version; `--monthly-bytes` takes a byte count
+  or decimal units (`10tb`), never binary ones.
+- `bringyourctl network embed-decline --network_id=<id>` declines and clears
+  any offer.
+- Both write only with `--commit --expect=<digest>` of their dry run, which
+  runs in a read-only process; the digest binds the inputs and the request's
+  state, so a stale dry run or a repeated commit writes nothing. Each commit
+  records an audit event (`embed_approve`, `embed_decline`).
+
+### The terms and the term
+
+- The terms are a versioned constant (`EmbedTermsVersion`, `v1`). A change is
+  a new version, never an edit, so an acceptance's SHA-256 names the exact
+  text it was served. Data amounts are decimal: the pack is 1 TB a month,
+  with no billing or cutoff up to 10 TB a month until an agreement, which is
+  the offer's default `monthly_bytes`.
+- An accepted term holds at least its months in full: it ends at the first
+  start of a UTC month on or after the acceptance plus the months
+  (`NetworkEmbedAcceptedTermEnd`; a day past the later month's end counts as
+  its last day). Accepted on Dec 10 for 3 months, it ends Apr 1. The ops
+  command keeps its own rule (the start's month is the first: Dec 10 ends
+  Mar 1); `NetworkEmbedStarterArgs.AcceptedTerm` chooses, and its digest line
+  appears only for an accepted term.
+
+### Tables
+
+- `embed_request`: one row per network (its request, the decision and the
+  offer), indexed by status and request time for the owner's list.
+- `embed_terms_acceptance`: one row per acceptance, indexed by network and
+  time.
+- Both go with their network (`network_deletion_cleanup.go`).
+
 ## Migrations (appended after 796)
 
 | # | Change |
@@ -414,9 +504,10 @@ An Embed plan can carry a monthly data allowance, such as a starter plan of
 | 801 | `network_embed` |
 | 802 | `network_embed.disable_time` (nullable) |
 | 1028 | `network_embed_grant` (§6), created only when absent under a five-second lock bound |
+| 1031 | `embed_request` and `embed_terms_acceptance` with their indexes (§7), created only when absent under a five-second lock bound |
 
-797 to 801 and 1028 are new tables and 802 adds a nullable column: nothing
-is rewritten. Each must exist before a binary that reads it serves (the peer
+797 to 801, 1028 and 1031 are new tables and 802 adds a nullable column:
+nothing is rewritten. Each must exist before a binary that reads it serves (the peer
 profile and the peer valve query 800; the gated routes query 801; the gated
 routes and the client token gate read 802).
 
@@ -531,6 +622,26 @@ Every changed file has tests; the coverage table is in the branch's final report
     replayed and a distinct run grant nothing more; the successor is
     scheduled), and `TestNetworkEmbedStarterCommand` (bringyourctl: the dry
     run, its commit line, a repeated commit, the show).
+- Self-serve Embed (§7):
+  - Pure: `model/network_embed_request_unit_test.go` (the accepted term against
+    the ops command's, the accepted starter plan and its digest, the status,
+    the v1 terms in decimal units and their hash, a request's bounds, the
+    owner's decision and its digest, the decimal units);
+    `embed_request_schema_test.go`; `api/handlers/embed_handlers_test.go` (the
+    routes need a token, the wire names);
+    `bringyourctl/network_embed_request_test.go` (the command lines, the
+    offer's defaults, decimal data, the commit line round trip, the read-only
+    dry run and list).
+  - DB-backed: `TestNetworkEmbedRequestIsEditableWhilePending`,
+    `TestNetworkEmbedApproveThenAcceptStartsThePack`,
+    `TestNetworkEmbedAcceptIsRefusedBeforeApproval`,
+    `TestNetworkEmbedAcceptIsRefusedWithAnotherTermsVersion`,
+    `TestNetworkEmbedDecline`, `TestNetworkEmbedRequestTakesOnlyTheSignInToken`,
+    `TestEmbedRequestNotificationIsSentOnce` (controller: one send through the
+    outbox, with the subject; an edit sends nothing more), and
+    `TestNetworkEmbedDecisionCommands` (bringyourctl: the dry run, its commit,
+    a repeated commit, the list, a decline). In `api`, the route table, the
+    client token refusal and the spec conformance cover both routes.
 
 ## Follow-ups
 

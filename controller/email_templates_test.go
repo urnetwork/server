@@ -40,6 +40,18 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&SubscriptionEndedTemplate{}, true},
 		{&SubscriptionEndedTemplate{DataOnly: true}, true},
 		{&ProviderUpgradeNoticeTemplate{NetworkName: "Synthetic network"}, false},
+		// support's notification of an Embed request, email only
+		{&EmbedRequestTemplate{EmbedRequestNotice: model.EmbedRequestNotice{
+			NetworkId:            server.NewId(),
+			NetworkName:          "synthetic-network",
+			AccountUserAuth:      "partner@synthetic.example",
+			AppName:              "Synthetic App",
+			Website:              "https://app.synthetic.example",
+			UseCase:              "Private browsing for the app's users.\nAbout 40,000 installations.",
+			ExpectedMonthlyUsers: 40_000,
+			ExpectedMonthlyBytes: 2_000_000_000_000,
+			RequestTime:          server.NowUtc(),
+		}}, false},
 		{&EpochEarningsTemplate{
 			Epoch:          42,
 			Points:         1234.5,

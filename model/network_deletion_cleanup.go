@@ -268,6 +268,10 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	// the Embed monthly data allowance (network_embed_grant_model.go); its
 	// balances go with the network's other balances
 	{table: "network_embed_grant", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// self-serve Embed (network_embed_request_model.go): the network's
+	// request with its decision and offer, and its acceptances of the terms
+	{table: "embed_request", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	{table: "embed_terms_acceptance", keyColumn: "network_id", keyColumns: []string{"acceptance_id"}},
 	// the Pro (Founder) plan the network held (network_founder_model.go): no
 	// payment record, which the renewals keep
 	{table: "network_founder", keyColumn: "network_id", keyColumns: []string{"network_id"}},
