@@ -195,6 +195,7 @@ var sidecarAllowlist = []string{
 	"POST /sidecar/bind",
 	"GET /sidecar/identity/([^/]+)",
 	"GET /sidecar/identity",
+	"GET /sidecar/signing-key/([^/]+)",
 	// §8.9's (ACL-M2-12)
 	"POST /acl/ack",
 	// §8.11's invites (ACL-M6-03)

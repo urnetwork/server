@@ -21,7 +21,7 @@ package model
 //	          three over reaped, a since_n over none, an earlier since_n)
 //	          answers that entry's {n, A_n} and appends nothing, which bounds
 //	          the exempt appends by the subjects admissions create
-//	          (chargeStatement)
+//	          (the core's chargeStatement; this limiter is its Limiter hook)
 //
 // The limiter decides nothing about a statement's validity: a statement it
 // admits is still verified at the tip, and a refused one appends nothing.
@@ -34,10 +34,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -267,7 +265,8 @@ func (self *configLogRedisLimiter) charge(ctx context.Context, networkId server.
 	return &ConfigLogLimitError{RetryAfterMs: uint32(retryAfterMs)}
 }
 
-// The exempt statement types (§7.9's limits row).
+// The exempt statement types (§7.9's limits row), which the core charges nothing and checks for a repeat
+// (sidecar.ConfigSequencer's chargeStatement); kept here as api's record of the row.
 var configLogExemptTypes = map[bridge.SignedType]bool{
 	bridge.SignedType_SIGNED_SIDECAR_REVOKE:    true,
 	bridge.SignedType_SIGNED_MEMBER_REVOKE:     true,
@@ -281,160 +280,13 @@ var configLogExemptTypes = map[bridge.SignedType]bool{
 
 // The strength of a SidecarRevoke's reason for §7.9's repeat rule: compromise
 // over lost or removed, any of the three over reaped.
+// The core's rule (sidecar.ConfigRevokeReasonStrength), which judges a repeat.
 func configLogRevokeReasonStrength(reason bridge.SidecarRevokeReason) int {
-	switch reason {
-	case bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE:
-		return 3
-	case bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED:
-		return 2
-	case bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REAPED:
-		return 1
-	}
-	return 0
+	return sidecar.ConfigRevokeReasonStrength(reason)
 }
 
 // Whether a since_n is stronger than one already in force: one over none, an
 // earlier over a later.
 func configLogSinceStronger(sinceN uint64, existingSinceN uint64) bool {
 	return 0 < sinceN && (existingSinceN == 0 || sinceN < existingSinceN)
-}
-
-// Charges a statement once, before its append: an exempt one charges nothing,
-// and one repeating a revocation already in force answers that entry's pin; any
-// other is charged against the limits. Runs under the network's lock, with its
-// verifier at the tip.
-func (self *ConfigLogSequencer) chargeStatement(ctx context.Context, networkId server.Id, network *configLogNetwork, signedBytes []byte) (*bridge.AuthPin, error) {
-	signed := &bridge.Signed{}
-	if err := proto.Unmarshal(signedBytes, signed); err != nil {
-		// the verifier took it, so this does not happen; it counts like any
-		return nil, self.chargeStatementLimit(ctx, networkId)
-	}
-	signedType := bridge.SignedType(signed.GetType())
-	if !configLogExemptTypes[signedType] {
-		return nil, self.chargeStatementLimit(ctx, networkId)
-	}
-	existingN, repeats := configLogRepeatedRevocation(ctx, self, networkId, network, signedType, signed.GetBody())
-	if !repeats {
-		return nil, nil
-	}
-	pin, err := self.pinAt(ctx, networkId, existingN)
-	if err != nil {
-		return nil, &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Tip: network.log.Pin(), Err: err}
-	}
-	return pin, nil
-}
-
-func (self *ConfigLogSequencer) chargeStatementLimit(ctx context.Context, networkId server.Id) error {
-	if self.settings.Limiter == nil {
-		return nil
-	}
-	return self.settings.Limiter.ChargeStatement(ctx, networkId)
-}
-
-// The pin of the entry the store holds at n.
-func (self *ConfigLogSequencer) pinAt(ctx context.Context, networkId server.Id, n uint64) (*bridge.AuthPin, error) {
-	entryBytes, found, err := configLogGet(ctx, self.cluster, sidecar.ConfigEntryKey(sidecar.Id(networkId), n))
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, fmt.Errorf("entry %d is not held", n)
-	}
-	entry := &bridge.AuthEntry{}
-	if err := proto.Unmarshal(entryBytes, entry); err != nil {
-		return nil, err
-	}
-	chain, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
-	if err != nil {
-		return nil, err
-	}
-	return &bridge.AuthPin{Version: n, Chain: chain[:]}, nil
-}
-
-// The statement of type signedType the store holds at n, and whether it is one.
-func (self *ConfigLogSequencer) statementAt(ctx context.Context, networkId server.Id, n uint64, signedType bridge.SignedType) ([]byte, bool) {
-	entryBytes, found, err := configLogGet(ctx, self.cluster, sidecar.ConfigEntryKey(sidecar.Id(networkId), n))
-	if err != nil || !found {
-		return nil, false
-	}
-	entry := &bridge.AuthEntry{}
-	if proto.Unmarshal(entryBytes, entry) != nil {
-		return nil, false
-	}
-	switch entry.GetKind() {
-	case bridge.AuthEntryKindStatement:
-		signed := &bridge.Signed{}
-		if proto.Unmarshal(entry.GetBody(), signed) != nil || bridge.SignedType(signed.GetType()) != signedType {
-			return nil, false
-		}
-		return signed.GetBody(), true
-	}
-	return nil, false
-}
-
-// Whether an exempt revocation repeats one already in force with no stronger
-// reason, and the position of the entry in force. Built for SidecarRevoke,
-// KeyRevoke and DelegationRevoke, whose subjects' rows name the entry that ended
-// them; any other exempt type, and any subject a row does not show ended, is
-// appended as new.
-func configLogRepeatedRevocation(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, network *configLogNetwork, signedType bridge.SignedType, body []byte) (existingN uint64, repeats bool) {
-	state := network.log.State()
-	switch signedType {
-	case bridge.SignedType_SIGNED_SIDECAR_REVOKE:
-		revoke := &bridge.SidecarRevoke{}
-		if proto.Unmarshal(body, revoke) != nil {
-			return 0, false
-		}
-		sidecarId, err := sidecar.IdFromBytes(revoke.GetSidecarId())
-		if err != nil {
-			return 0, false
-		}
-		row := state.SidecarRow(sidecarId)
-		if row == nil || row.GetRevokedAt() == 0 {
-			return 0, false
-		}
-		existingN = row.GetRevokedAt()
-		// a tick's reap, or another statement than a SidecarRevoke: reaped
-		existingReason := bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REAPED
-		existingSinceN := uint64(0)
-		if existingBody, ok := sequencer.statementAt(ctx, networkId, existingN, bridge.SignedType_SIGNED_SIDECAR_REVOKE); ok {
-			existing := &bridge.SidecarRevoke{}
-			if proto.Unmarshal(existingBody, existing) == nil {
-				existingReason = existing.GetReason()
-				existingSinceN = existing.GetSinceN()
-			}
-		}
-		stronger := configLogRevokeReasonStrength(existingReason) < configLogRevokeReasonStrength(revoke.GetReason()) ||
-			configLogSinceStronger(revoke.GetSinceN(), existingSinceN)
-		return existingN, !stronger
-	case bridge.SignedType_SIGNED_KEY_REVOKE:
-		revoke := &protocol.KeyRevoke{}
-		if proto.Unmarshal(body, revoke) != nil {
-			return 0, false
-		}
-		row := state.RegisteredKey(revoke.GetKeyId())
-		if row == nil || row.GetRevokedAt() == 0 {
-			return 0, false
-		}
-		return row.GetRevokedAt(), true
-	case bridge.SignedType_SIGNED_DELEGATION_REVOKE:
-		revoke := &protocol.DelegationRevoke{}
-		if proto.Unmarshal(body, revoke) != nil {
-			return 0, false
-		}
-		row := state.Delegation(revoke.GetDelegationId())
-		if row == nil || row.GetEndedAt() == 0 {
-			return 0, false
-		}
-		existingN = row.GetEndedAt()
-		existingSinceN := uint64(0)
-		if existingBody, ok := sequencer.statementAt(ctx, networkId, existingN, bridge.SignedType_SIGNED_DELEGATION_REVOKE); ok {
-			existing := &protocol.DelegationRevoke{}
-			if proto.Unmarshal(existingBody, existing) == nil {
-				existingSinceN = existing.GetSinceN()
-			}
-		}
-		return existingN, !configLogSinceStronger(revoke.GetSinceN(), existingSinceN)
-	}
-	return 0, false
 }

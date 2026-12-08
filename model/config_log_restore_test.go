@@ -8,7 +8,6 @@ package model
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"testing"
@@ -97,10 +96,7 @@ func TestConfigReseedAdminSidecar(t *testing.T) {
 		owner.pushPreview(t)
 		sidecarClient := owner.mint(t, owner.root, &AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", StrictExp: true})
 		sidecarId := server.NewId()
-		identityKey, _, err := ed25519.GenerateKey(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		identityKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
 		record := testSidecarBindingRecord(t, owner.networkId, sidecarId, identityKey, 1)
 		record.ClientId = *sidecarClient.ClientId
 		if outcome, _ := BindSidecarIdentity(owner.ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
@@ -198,10 +194,7 @@ func TestPostConfigReseedAdoptsWhatTwoMembersDevicesUpload(t *testing.T) {
 		bound := func(sidecarId server.Id) *session.ClientSession {
 			t.Helper()
 			client := owner.mint(t, owner.root, &AuthNetworkClientArgs{Description: "device", DeviceSpec: "test", StrictExp: true})
-			identityKey, _, err := ed25519.GenerateKey(nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			identityKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
 			record := testSidecarBindingRecord(t, owner.networkId, sidecarId, identityKey, 1)
 			record.ClientId = *client.ClientId
 			if outcome, _ := BindSidecarIdentity(owner.ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
