@@ -694,6 +694,40 @@ var addPaymentReconciliationEvent = model.AddPaymentReconciliationEventInConn
 // tests, to fault one purchase; production never sets it.
 var paymentReconcilePurchaseFault func(store string, evidence string)
 
+// isolatePurchase runs one purchase's reconcile step so that a panic in it is
+// that purchase's error, not its leg's. The panic is recorded as the
+// purchase's error event, which holds the store's watermark like any error,
+// and the leg goes on to its next purchase. Without it a panic unwound the
+// whole store at its top-level recover: the purchases after it went
+// unexamined, and a paged leg wrote no checkpoint past it, so every later run
+// stopped at the same purchase. A panic inside a transaction has already
+// rolled it back (server.TxInConn), so the run's connection is idle again.
+// The step's own result passes through (false: the budget ran out); a
+// recovered panic returns true.
+func (self *paymentReconcileRun) isolatePurchase(
+	store string,
+	networkId *server.Id,
+	evidence string,
+	step func() bool,
+) (ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			// the evidence names a customer's purchase: it goes in the audit
+			// row only, never the log
+			glog.Errorf("[reconcile]%s: a purchase's step panicked: %v\n", store, r)
+			self.record(
+				store,
+				model.PaymentReconcileActionError,
+				networkId,
+				evidence,
+				map[string]any{"panic": fmt.Sprintf("%v", r), "scope": "purchase"},
+			)
+			ok = true
+		}
+	}()
+	return step()
+}
+
 func (self *paymentReconcileRun) record(
 	store string,
 	action string,
@@ -1446,7 +1480,9 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 				if invoice.Id == "" {
 					continue
 				}
-				if !self.reconcileStripeInvoice(invoice) {
+				if !self.isolatePurchase(store, nil, invoice.Id, func() bool {
+					return self.reconcileStripeInvoice(invoice)
+				}) {
 					// out of budget before the invoice was done: the next run
 					// starts at it
 					return
@@ -1641,7 +1677,9 @@ func (self *paymentReconcileRun) reconcileStripeRenewals() {
 					return
 				}
 				self.examine(store)
-				if !self.reconcileStripeRenewal(renewal) {
+				if !self.isolatePurchase(store, &renewal.NetworkId, renewal.TransactionId, func() bool {
+					return self.reconcileStripeRenewal(renewal)
+				}) {
 					return
 				}
 				cursor = model.ReconcileStripeRenewalCursor{
@@ -1924,7 +1962,9 @@ func reconcileApple(run *paymentReconcileRun, since time.Time) (bool, error) {
 		if renewal.TransactionId == "" {
 			continue
 		}
-		if !run.reconcileAppleRenewal(creds, renewals, renewal) {
+		if !run.isolatePurchase(store, &renewal.NetworkId, renewal.TransactionId, func() bool {
+			return run.reconcileAppleRenewal(creds, renewals, renewal)
+		}) {
 			return false, nil
 		}
 
@@ -2433,7 +2473,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewals(packageName string) bool 
 					return
 				}
 				self.examine(store)
-				if !self.reconcilePlayRenewal(packageName, renewal) {
+				if !self.isolatePurchase(store, &renewal.NetworkId, renewal.PurchaseToken, func() bool {
+					return self.reconcilePlayRenewal(packageName, renewal)
+				}) {
 					return
 				}
 				afterPurchaseToken = renewal.PurchaseToken
@@ -2711,88 +2753,93 @@ func reconcilePlayDataPlans(run *paymentReconcileRun, packageName string) bool {
 		if pending[keys[i]] {
 			continue
 		}
-		run.examine(store)
-		if !run.spend(store) {
+		if !run.isolatePurchase(store, &plan.NetworkId, plan.PurchaseToken, func() bool {
+			run.examine(store)
+			if !run.spend(store) {
+				return false
+			}
+
+			subUrl := fmt.Sprintf(
+				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
+				playPublisherApiBaseUrl,
+				packageName,
+				plan.PurchaseToken,
+			)
+			sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
+				ctx,
+				subUrl,
+				func(header http.Header) {
+					playAuthHeaderFunc(ctx, header)
+				},
+				server.ResponseJsonObject[*PlaySubscription],
+			)
+			if err != nil {
+				if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
+					// gone from the store: nothing left to poll
+					return true
+				}
+				run.record(
+					store,
+					model.PaymentReconcileActionError,
+					&plan.NetworkId,
+					plan.PurchaseToken,
+					map[string]any{"error": err.Error(), "leg": "data_plan_status"},
+				)
+				return true
+			}
+			if len(sub.LineItems) == 0 {
+				return true
+			}
+
+			minExpiryTime := sub.LineItems[0].RequireExpiryTime()
+			maxExpiryTime := minExpiryTime
+			for _, item := range sub.LineItems[1:] {
+				expiryTime := item.RequireExpiryTime()
+				if expiryTime.Before(minExpiryTime) {
+					minExpiryTime = expiryTime
+				}
+				if maxExpiryTime.Before(expiryTime) {
+					maxExpiryTime = expiryTime
+				}
+			}
+			switch sub.SubscriptionState {
+			case "SUBSCRIPTION_STATE_EXPIRED", "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED":
+				return true
+			case "SUBSCRIPTION_STATE_CANCELED":
+				if !maxExpiryTime.After(run.now) {
+					return true
+				}
+			}
+			// the product names the plan's data, and only a data plan this server
+			// credits is polled: UR Pro has its own loop
+			productId := sub.LineItems[0].ProductId
+			if sku, ok := playSkusFunc()[productId]; !ok || sku.Supporter {
+				return true
+			}
+
+			details := map[string]any{
+				"subscription_id":    productId,
+				"subscription_state": sub.SubscriptionState,
+				"expiry_time":        minExpiryTime.UTC().Format(time.RFC3339),
+			}
+			if run.dryRun {
+				run.record(store, model.PaymentReconcileActionWouldRearmPoll, &plan.NetworkId, plan.PurchaseToken, details)
+				return true
+			}
+			server.TxInConn(ctx, run.connOwner, func(tx server.PgTx) {
+				SchedulePlaySubscriptionRenewal(run.clientSession, tx, &PlaySubscriptionRenewalArgs{
+					NetworkId:      plan.NetworkId,
+					PackageName:    packageName,
+					SubscriptionId: productId,
+					PurchaseToken:  plan.PurchaseToken,
+					CheckTime:      minExpiryTime,
+				})
+			})
+			run.record(store, model.PaymentReconcileActionPollRearmed, &plan.NetworkId, plan.PurchaseToken, details)
+			return true
+		}) {
 			return false
 		}
-
-		subUrl := fmt.Sprintf(
-			"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-			playPublisherApiBaseUrl,
-			packageName,
-			plan.PurchaseToken,
-		)
-		sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-			ctx,
-			subUrl,
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
-			},
-			server.ResponseJsonObject[*PlaySubscription],
-		)
-		if err != nil {
-			if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
-				// gone from the store: nothing left to poll
-				continue
-			}
-			run.record(
-				store,
-				model.PaymentReconcileActionError,
-				&plan.NetworkId,
-				plan.PurchaseToken,
-				map[string]any{"error": err.Error(), "leg": "data_plan_status"},
-			)
-			continue
-		}
-		if len(sub.LineItems) == 0 {
-			continue
-		}
-
-		minExpiryTime := sub.LineItems[0].RequireExpiryTime()
-		maxExpiryTime := minExpiryTime
-		for _, item := range sub.LineItems[1:] {
-			expiryTime := item.RequireExpiryTime()
-			if expiryTime.Before(minExpiryTime) {
-				minExpiryTime = expiryTime
-			}
-			if maxExpiryTime.Before(expiryTime) {
-				maxExpiryTime = expiryTime
-			}
-		}
-		switch sub.SubscriptionState {
-		case "SUBSCRIPTION_STATE_EXPIRED", "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED":
-			continue
-		case "SUBSCRIPTION_STATE_CANCELED":
-			if !maxExpiryTime.After(run.now) {
-				continue
-			}
-		}
-		// the product names the plan's data, and only a data plan this server
-		// credits is polled: UR Pro has its own loop
-		productId := sub.LineItems[0].ProductId
-		if sku, ok := playSkusFunc()[productId]; !ok || sku.Supporter {
-			continue
-		}
-
-		details := map[string]any{
-			"subscription_id":    productId,
-			"subscription_state": sub.SubscriptionState,
-			"expiry_time":        minExpiryTime.UTC().Format(time.RFC3339),
-		}
-		if run.dryRun {
-			run.record(store, model.PaymentReconcileActionWouldRearmPoll, &plan.NetworkId, plan.PurchaseToken, details)
-			continue
-		}
-		server.TxInConn(ctx, run.connOwner, func(tx server.PgTx) {
-			SchedulePlaySubscriptionRenewal(run.clientSession, tx, &PlaySubscriptionRenewalArgs{
-				NetworkId:      plan.NetworkId,
-				PackageName:    packageName,
-				SubscriptionId: productId,
-				PurchaseToken:  plan.PurchaseToken,
-				CheckTime:      minExpiryTime,
-			})
-		})
-		run.record(store, model.PaymentReconcileActionPollRearmed, &plan.NetworkId, plan.PurchaseToken, details)
 	}
 	return true
 }
