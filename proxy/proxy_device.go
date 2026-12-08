@@ -1700,6 +1700,21 @@ func proxyDeviceTunSettings(settings *ProxyDeviceSettings) *connect.TunSettings 
 	return tunSettings
 }
 
+// errHostedLocalRoute is the error of every dial of a hosted device's local
+// route.
+var errHostedLocalRoute = errors.New("a hosted device has no local route")
+
+// The dial settings of a hosted device's local route, the sockets its multi
+// client would open from this host for what it routes locally: every dial is
+// refused, so none of a device's own traffic leaves from the proxy host.
+func hostedLocalDialContextSettings() *connect.DialContextSettings {
+	return &connect.DialContextSettings{
+		DialContext: func(ctx context.Context, network string, address string) (net.Conn, error) {
+			return nil, errHostedLocalRoute
+		},
+	}
+}
+
 // newProxyDeviceLocalSettings builds the immutable hosted-device policy used
 // by every server/proxy device. The shared low profile is explicit even on
 // Linux; it does not change the host's Go limit or process-global pools.
@@ -1743,6 +1758,11 @@ func newProxyDeviceLocalSettings(
 	// a direct connection would leak that the client is hosted, and where it is
 	// hosted, via the host addresses in the direct connection setup.
 	deviceLocalSettings.HostedIncompatible = true
+	// a hosted device's local route dials nothing. HostedIncompatible already
+	// gives its multi client no local route (connect NeverRouteLocally); the
+	// refusing dialer keeps any socket of a device's own traffic off this host
+	// as well, whatever would route it there
+	deviceLocalSettings.LocalDialContextSettings = hostedLocalDialContextSettings()
 	// the windows dial the edge the platform's load model chooses
 	deviceLocalSettings.PlatformPlacement = proxyDeviceSettings.PlatformPlacement
 	// a hosted device's window transports run from this data center to the
