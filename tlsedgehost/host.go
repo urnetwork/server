@@ -34,8 +34,10 @@
 //     and accept only a chain of RSA keys of 2,048 bits or more or ECDSA P-384/P-521 keys (server's service_tls.go),
 //     any other answering sidecar.ErrServiceTlsUnavailable, with no switch to turn it off; and the clients' sessions
 //     with sidecars are on X25519MLKEM768 alone (C24, sidecar.ApplySidecarClientSettings in the pool). The TLS of the
-//     clients' platform transports is connect's own still, as a sidecar's is, until question sig-plan-chrome-hello
-//     is answered. A visitor's TLS through the router is the visitor's and never passes through any of it.
+//     clients' platform transports follows the pool's ServiceKeyExchange switch, as a sidecar's does: connect's
+//     Chrome hello by default, and the same rule in post-quantum mode, the owner's answer to question
+//     sig-plan-chrome-hello (sidecar.DefaultServiceKeyExchangeSettings). A visitor's TLS through the router is the
+//     visitor's and never passes through any of it.
 //   - One key-event subscriber per process (sidecarhost's), never one per client or network: {tes_*}n, the family
 //     model.TlsSuspensionKeyEventPattern names, reaches KillChanged, and after a resubscription KillsResync runs,
 //     since events in the gap are gone. {tcr_*} raises ChargeGrantRevoked with ChargeRevocationsResync on a gap.

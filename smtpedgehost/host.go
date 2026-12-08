@@ -26,9 +26,10 @@
 //     X25519MLKEM768 alone and accept only a chain of RSA keys of 2,048 bits or more or ECDSA P-384/P-521 keys
 //     (server's service_tls.go), any other answering sidecar.ErrServiceTlsUnavailable, with no switch to turn it off;
 //     and the client's sessions with sidecars are on X25519MLKEM768 alone (C24, sidecar.ApplySidecarClientSettings in
-//     the pool). The TLS of the client's platform transport is connect's own still, as a sidecar's is, until question
-//     sig-plan-chrome-hello is answered. The MXs it dials, and the DoH it finds them through, are not ours and keep
-//     their own rules;
+//     the pool). The TLS of the client's platform transport follows the pool's ServiceKeyExchange switch, as a
+//     sidecar's does: connect's Chrome hello by default, and the same rule in post-quantum mode, the owner's answer to
+//     question sig-plan-chrome-hello (sidecar.DefaultServiceKeyExchangeSettings). The MXs it dials, and the DoH it
+//     finds them through, are not ours and keep their own rules;
 //   - the dialer: smtpedgeservice.SmtpMxNetDialer, SO_MARK per sending address;
 //   - the proof verifier: smtpproof.NewVerifier over smtpedge.yml's proof_key_sets (OPS-M9-02; DESIGN-DETAILS
 //     3.2.7; NewProofVerifier), each set's directory opened against its id, a set past its not_after dropped at

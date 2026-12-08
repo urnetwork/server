@@ -29,8 +29,10 @@
 // 2,048 bits or more or ECDSA P-384/P-521 keys (server's service_tls.go), any other answering
 // sidecar.ErrServiceTlsUnavailable, with no switch to turn it off; and the router's clients' sessions with sidecars are
 // on X25519MLKEM768 alone (C24, sidecar.ApplySidecarClientSettings in the pool). The TLS of those clients' platform
-// transports is connect's own still, as a sidecar's is, until question sig-plan-chrome-hello is answered. The TLS the
-// platform role ends for senders, and the senders' TLS the router splices, are not ours and keep their own rules.
+// transports follows the pool's ServiceKeyExchange switch, as a sidecar's does: connect's Chrome hello by default,
+// and the same rule in post-quantum mode, the owner's answer to question sig-plan-chrome-hello
+// (sidecar.DefaultServiceKeyExchangeSettings). The TLS the platform role ends for senders, and the senders' TLS the
+// router splices, are not ours and keep their own rules.
 //
 // Nothing here logs an address, an EHLO name, an SNI, a recipient or a byte of a message (I-13): a log line
 // names a role, a file or a reason, and the engine's own lines follow the same rule.

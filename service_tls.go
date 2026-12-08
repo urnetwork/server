@@ -10,9 +10,11 @@
 // D-PROTO-29 has it), the platform listener's notice gate and report-key route, smtpedge's send authorization
 // source, and the dns edge's feed and route probes to the dns API (dnshost's edge role, connect's dnsedge among
 // them). The edges' connect sessions with sidecars hold the same group through sidecar.ApplySidecarClientSettings
-// (C24, in sidecar.EdgeClientPool). Not here: the TLS of those clients' platform transports, which waits on question
-// sig-plan-chrome-hello as a sidecar's does (sig-kem-clients). Hosts that are not URnetwork's, smtpedge's MXs and DoH,
-// a visitor's TLS through tlsedge or a sender's through mxedge, never pass through here and keep their own rules.
+// (C24, in sidecar.EdgeClientPool). Not here: the TLS of those clients' platform transports, which the pool's
+// ServiceKeyExchange switch sets as a sidecar's (sidecar's service_tls_connect.go; sig-kem-clients): connect's
+// Chrome hello by default, and in post-quantum mode, the owner's answer to question sig-plan-chrome-hello, this same
+// rule. Hosts that are not URnetwork's, smtpedge's MXs and DoH, a visitor's TLS through tlsedge or a sender's through
+// mxedge, never pass through here and keep their own rules.
 //
 // The sidecar holds the same rule in its service_tls.go, unexported, so the server keeps this copy over the sidecar's
 // exported groups and error: the group list stays one list, and the two checks below stay in step with the sidecar's.
