@@ -1,7 +1,7 @@
 // Pending authenticated registrations share only a finalized authority read
 // that starts after their membership closes. No completed boundary is cached,
-// and each caller retains its original Sql/signing/publication result. Ready
-// local publications share only a finite quota window after Sql has returned.
+// and each caller retains its original Sql/signing result. A registration
+// publishes nothing (StRegisterClientKey): the observation routes publish it.
 package controller
 
 import (
@@ -16,7 +16,6 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urfoundation/sn/stabi"
-	"github.com/urnetwork/server"
 )
 
 const (
@@ -36,25 +35,17 @@ type stClientKeyRegistrationAuthority struct {
 }
 
 // Concurrent-safe state is finite per actual CoreStClient. At most one read
-// and one collecting cohort exist. Slots include callers still in Sql or blob
-// publication, so finishing the shared read cannot open an unbounded backlog.
+// and one collecting cohort exist. Slots include callers still in Sql, so
+// finishing the shared read cannot open an unbounded backlog.
 type stClientKeyRegistrationCohorts struct {
-	stateLock          sync.Mutex
-	collection         time.Duration
-	slots              int
-	pending            *stClientKeyRegistrationCohort
-	active             *stClientKeyRegistrationCohort
-	publications       []*stClientKeyRegistrationPublication
-	publicationRunning bool
-	// Remote evidence publication, started by the first remote registration.
-	evidence *stClientKeyEvidenceWriter
+	stateLock  sync.Mutex
+	collection time.Duration
+	slots      int
+	pending    *stClientKeyRegistrationCohort
+	active     *stClientKeyRegistrationCohort
 	// Private timing/observation seams never provide authority or write results.
-	beforeSealForTest                func(context.Context)
-	afterAdmissionForTest            func()
-	beforePublicationForTest         func(context.Context)
-	afterPublicationAdmissionForTest func()
-	afterPublicationForTest          func()
-	afterPublicationWindowForTest    func(*server.LocalBlobWriteBatch, int)
+	beforeSealForTest     func(context.Context)
+	afterAdmissionForTest func()
 }
 
 // One constructor-owned worker ends after its read, cancellation or refusal.
@@ -80,10 +71,9 @@ type stClientKeyRegistrationCohort struct {
 // A member owns exactly one slot until its complete registration returns.
 // Its waiting interest can end earlier without canceling surviving members.
 type stClientKeyRegistrationReservation struct {
-	cohort             *stClientKeyRegistrationCohort
-	waiting            bool
-	released           bool
-	publicationClaimed bool
+	cohort   *stClientKeyRegistrationCohort
+	waiting  bool
+	released bool
 }
 
 // The zero-delay value is used only by serial test fixtures. Actual dispatch
@@ -101,16 +91,6 @@ func (self *CoreStClient) registrationCohorts() *stClientKeyRegistrationCohorts 
 		self.clientKeyRegistrations = newStClientKeyRegistrationCohorts(stClientKeyRegistrationCollection)
 	}
 	return self.clientKeyRegistrations
-}
-
-// The writer that publishes this owner's registrations to remote storage.
-func (self *stClientKeyRegistrationCohorts) evidenceWriter() *stClientKeyEvidenceWriter {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.evidence == nil {
-		self.evidence = newStClientKeyEvidenceWriter(stClientKeyEvidenceWriterSettingsFromConfig(), defaultStClientKeyEvidenceMetrics)
-	}
-	return self.evidence
 }
 
 // Pure comparisons run under the owner lock; no external call is made there.

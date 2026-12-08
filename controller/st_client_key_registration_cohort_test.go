@@ -226,8 +226,9 @@ func stClientKeyRegistrationRequest(ctx context.Context, endpoint, token string,
 	return nil
 }
 
-// Original independently signed Sql bytes must match the immutable content
-// path, and no history copy is written for client-key evidence.
+// The original independently signed Sql row is stored, and nothing is
+// published: neither its content key nor a history copy holds an object until
+// a validator observes the client (StRegisterClientKey).
 func stClientKeyRegistrationAssertStored(t testing.TB, fixture *stClientKeyRegistrationRpcFixture, cfg *StConfig, credential *session.ByJwt, key []byte, boundary protocol.ClientKeyEffectiveBoundary) model.StClientKeyHistoryRecord {
 	t.Helper()
 	base := fixture.snapshot()
@@ -259,18 +260,16 @@ func stClientKeyRegistrationAssertStored(t testing.TB, fixture *stClientKeyRegis
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := store.Get(t.Context(), contentKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	actual, err := io.ReadAll(io.LimitReader(reader, startifact.MaxClientKeyEvidenceBytes+1))
-	err = errors.Join(err, reader.Close())
-	if err != nil || !bytes.Equal(actual, record.EvidenceBytes) {
-		t.Fatal("actual public original differs", contentKey, err)
-	}
-	if reader, err := store.Get(t.Context(), historyKey); err == nil {
-		reader.Close()
-		t.Fatal("client-key registration evidence wrote a history copy", historyKey)
+	for _, key := range []string{contentKey, historyKey} {
+		reader, err := store.Get(t.Context(), key)
+		if err == nil {
+			// a remote store reports a missing object at the first read
+			_, err = reader.Read(make([]byte, 1))
+			reader.Close()
+		}
+		if !server.IsBlobNotFound(err) {
+			t.Fatal("a registration published its evidence before any observation", key, err)
+		}
 	}
 	return record
 }
@@ -305,40 +304,10 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 			}
 			endpoint := stClientKeyRegistrationConnectEndpoint(tb)
 			var workers sync.WaitGroup
-			var progressLock sync.Mutex
-			var sqlReady, published int
-			var firstSqlReady, lastSqlReady, firstPublished, lastPublished time.Duration
-			var publicationWindows []int
 			dispatchStarted := time.Now()
-			cohorts.afterPublicationAdmissionForTest = func() {
-				progressLock.Lock()
-				defer progressLock.Unlock()
-				sqlReady++
-				lastSqlReady = time.Since(dispatchStarted)
-				if sqlReady == 1 {
-					firstSqlReady = lastSqlReady
-				}
-			}
-			cohorts.afterPublicationWindowForTest = func(_ *server.LocalBlobWriteBatch, count int) {
-				progressLock.Lock()
-				defer progressLock.Unlock()
-				publicationWindows = append(publicationWindows, count)
-			}
-			cohorts.afterPublicationForTest = func() {
-				progressLock.Lock()
-				defer progressLock.Unlock()
-				published++
-				lastPublished = time.Since(dispatchStarted)
-				if published == 1 {
-					firstPublished = lastPublished
-				}
-			}
 			tb.Cleanup(func() {
 				cancel()
 				workers.Wait()
-				progressLock.Lock()
-				defer progressLock.Unlock()
-				tb.Logf("actual operator=%d registration_progress sql_ready=%d first_sql_ready=%s last_sql_ready=%s published_before_final_census=%d first_published=%s last_published=%s ready_window_sizes=%v", noId, sqlReady, firstSqlReady, lastSqlReady, published, firstPublished, lastPublished, publicationWindows)
 			})
 			credentials := make([]*session.ByJwt, 500)
 			tokens := make([]string, 500)
@@ -395,7 +364,7 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 					tb.Fatal(ctx.Err())
 				}
 			}
-			tb.Logf("actual operator=%d authenticated_members=500 Connect_dispatch_to_complete_Sql_and_publication_elapsed=%s", noId, time.Since(dispatchStarted))
+			tb.Logf("actual operator=%d authenticated_members=500 Connect_dispatch_to_complete_Sql_elapsed=%s", noId, time.Since(dispatchStarted))
 			requests, methods := fixture.counts()
 			if requests != 5 || methods != 21 {
 				tb.Fatalf("operator%d actual authority+cold dial=%d/%d, want5/21", noId, requests, methods)
@@ -424,9 +393,10 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 			if !ok {
 				tb.Fatal("actual original store disappeared")
 			}
+			// a registration publishes nothing until a validator observes it
 			objects, err := store.List(ctx, store.Prefix())
-			if err != nil || len(objects) != startifact.ClientKeyEvidenceStoredObjects*len(credentials) {
-				tb.Fatal("complete original content-only object census differs", len(objects), err)
+			if err != nil || len(objects) != 0 {
+				tb.Fatal("registrations published objects before any observation", len(objects), err)
 			}
 			cohorts.stateLock.Lock()
 			closed := cohorts.slots == 0 && cohorts.pending == nil && cohorts.active == nil
@@ -439,7 +409,7 @@ func TestStClientKeyRegistrationCohortActualThousandClientsTwoOperators(t *testi
 		if authorityHttp != 8 || authorityMethods != 40 {
 			tb.Fatal("cross-operator cohort census differs", authorityHttp, authorityMethods)
 		}
-		tb.Logf("actual authenticated_clients=1000 operators=2 clients_per_operator=500 observed_pending_slots_per_operator=500 hard_slots_per_Core=1024 cohort_authority_http=8 cohort_authority_methods=40 cold_dial_http=2 cold_dial_methods=2 original_signed_rows=1000 immutable_content_and_history_objects=2000 separately_retried_clients=2 retry_http=8 retry_methods=40 elapsed=%s; logical ownership census, not heap peak or public paced startup latency", time.Since(started))
+		tb.Logf("actual authenticated_clients=1000 operators=2 clients_per_operator=500 observed_pending_slots_per_operator=500 hard_slots_per_Core=1024 cohort_authority_http=8 cohort_authority_methods=40 cold_dial_http=2 cold_dial_methods=2 original_signed_rows=1000 published_objects=0 separately_retried_clients=2 retry_http=8 retry_methods=40 elapsed=%s; logical ownership census, not heap peak or public paced startup latency", time.Since(started))
 	})
 }
 

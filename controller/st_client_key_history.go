@@ -144,11 +144,16 @@ func (self *stClientKeyAuthorityOwner) readBoundary(ctx context.Context, request
 }
 
 // Called directly by the existing authenticated ClientKey control dispatch.
-// Public publication failure does not discard the committed signed generation;
-// the exact same bytes are retried by this API and by observation capture.
-// With remote storage the registration returns once the generation is
-// committed, and the owner's bounded writer publishes it
-// (stClientKeyEvidenceWriter).
+// A registration commits its signed generation, whose exact wrapper
+// st_client_key_history keeps, and publishes nothing. The public copy that
+// GET /sn/evidence serves by content hash is created when a validator first
+// observes the client: the observation routes create and read back every
+// history record before they answer (SnClientKeyObservation,
+// SnClientKeyObservations), so until then the hash answers 404. Nothing reads
+// a registration by hash before observing it; validators receive the
+// wrappers inline from those routes. Owner 2026-12-08: about 6M registrations
+// a day, almost all of short-lived app window clients, filled edge-5's MinIO
+// with objects no reader asked for.
 func StRegisterClientKey(ctx context.Context, clientID server.Id, publicKey []byte) error {
 	return StRegisterClientKeyForDomain(ctx, clientID, publicKey, nil)
 }
@@ -200,14 +205,10 @@ func StRegisterClientKeyForDomain(ctx context.Context, clientID server.Id, publi
 	if operator.RootSigner != crypto.PubkeyToAddress(owner.rootKey.PublicKey) {
 		return failed(clientKeyFailureSignerMismatch, errors.New("client-key registration signer differs from the actual operator version"))
 	}
-	record, unchanged, err := model.StoreStClientKeyRegistrationReportingRetry(operationCtx, model.StClientKeyRegistrationInput{Domain: owner.domain, DeploymentID: owner.deploymentID, ClientID: clientID, PublicKey: publicKey, Boundary: boundary, RootKey: owner.rootKey, ArtifactKey: owner.artifactKey, CreatedAt: server.NowUtc()})
-	if err != nil {
+	if _, _, err := model.StoreStClientKeyRegistrationReportingRetry(operationCtx, model.StClientKeyRegistrationInput{Domain: owner.domain, DeploymentID: owner.deploymentID, ClientID: clientID, PublicKey: publicKey, Boundary: boundary, RootKey: owner.rootKey, ArtifactKey: owner.artifactKey, CreatedAt: server.NowUtc()}); err != nil {
 		return failed(clientKeyFailureStore, err)
 	}
-	err = reservation.publish(operationCtx, owner.store, record.EvidenceBytes, record.EvidenceHash, unchanged)
-	if err = errors.Join(err, operationCtx.Err()); err != nil {
-		return failed(clientKeyFailurePublish, err)
-	}
+	// the generation is committed; the observation routes publish it
 	return nil
 }
 
