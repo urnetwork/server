@@ -114,7 +114,7 @@ func TestApplyBlobRetentionConcurrentInitializersKeepSharedRules(t *testing.T) {
 	writes := fake.Writes()
 	for _, write := range writes {
 		rules := blobRetentionRulesTest(t, write.body)
-		if rules["urnetwork-ttl-logs"].RuleFilter.Prefix != "logs/" || rules[streamId].RuleFilter.Prefix != "blob/"+env+"/findproviders2/" {
+		if rules["urnetwork-ttl-logs"].RuleFilter.Prefix != "logs/" || rules["urnetwork-ttl-crash"].RuleFilter.Prefix != "crash/" || rules[streamId].RuleFilter.Prefix != "blob/"+env+"/findproviders2/" {
 			t.Fatal("shared lifecycle write lost part of the complete desired set", rules)
 		}
 		for _, original := range []lifecycle.Rule{foreign, otherEnv} {
@@ -131,7 +131,9 @@ func TestApplyBlobRetentionConcurrentInitializersKeepSharedRules(t *testing.T) {
 	fake.stateLock.Lock()
 	final := bytes.Clone(fake.lifecycleConfigs["blob"])
 	fake.stateLock.Unlock()
-	if !bytes.Equal(final, writes[len(writes)-1].body) || len(blobRetentionRulesTest(t, final)) != 4 {
+	// the foreign rule, the other env's, the stream's, the feedback logs' and
+	// the crash reports'
+	if !bytes.Equal(final, writes[len(writes)-1].body) || len(blobRetentionRulesTest(t, final)) != 5 {
 		t.Fatal("final bucket state lost a desired or foreign lifecycle rule")
 	}
 }
@@ -158,8 +160,10 @@ func TestApplyBlobRetentionKeepsDistinctBucketsAndDisabledFeedback(t *testing.T)
 			if count != 1 {
 				t.Fatal("disabled feedback wrote another lifecycle configuration", count)
 			}
-		} else if count != 2 || len(blobRetentionRulesTest(t, feedback)) != 1 || blobRetentionRulesTest(t, feedback)["urnetwork-ttl-logs"].RuleFilter.Prefix != "logs/" {
-			t.Fatal("distinct feedback bucket lost its own lifecycle")
+		} else if rules := blobRetentionRulesTest(t, feedback); count != 2 || len(rules) != 2 || rules["urnetwork-ttl-logs"].RuleFilter.Prefix != "logs/" ||
+			rules["urnetwork-ttl-crash"].RuleFilter.Prefix != "crash/" || rules["urnetwork-ttl-crash"].Expiration.Days != 30 {
+			// the crash reports are kept in the feedback log bucket for 30 days
+			t.Fatal("distinct feedback bucket lost its own lifecycle", rules)
 		}
 	}
 }
@@ -183,7 +187,7 @@ func TestApplyBlobRetentionDistinctAuthoritiesSurviveOneStoreFailure(t *testing.
 			return store
 		}
 		streamStore, feedbackStore := newStore(stream, "stats"), newStore(feedback, "logs")
-		ctx, _, done := startBlobRetentionTest(t, func(ctx context.Context) { applyBlobRetention(ctx, streamStore, feedbackStore) })
+		ctx, _, done := startBlobRetentionTest(t, func(ctx context.Context) { applyBlobRetention(ctx, streamStore, feedbackStore, nil) })
 		waitBlobRetentionTest(t, ctx, done)
 		writes := feedback.Writes()
 		if len(writes) != 1 || len(blobRetentionRulesTest(t, writes[0].body)) != 1 || blobRetentionRulesTest(t, writes[0].body)["urnetwork-ttl-logs"].RuleFilter.Prefix != "logs/" {

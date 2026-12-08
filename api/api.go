@@ -355,6 +355,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/onboarding/click", handlers.OnboardingClick),
 		router.NewRoute("GET", "/onboarding/feedback/([^/]+)", handlers.OnboardingFeedbackToken),
 		router.NewRoute("POST", "/client/events", handlers.ClientEventsSend),
+		router.NewRoute("POST", "/client/crash-reports", handlers.ClientCrashReportsSend),
 		// the onboarding results side (PLAN.md "OPTIMIZATION LOOP"): the
 		// nightly aggregate and the registry, behind the vault admin bearers
 		router.NewRoute("GET", "/admin/onboarding/results", handlers.AdminOnboardingResults),
