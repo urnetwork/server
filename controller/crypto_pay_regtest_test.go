@@ -241,9 +241,9 @@ func newCryptoRegtestMonero(harness *cryptoRegtestHarness) *cryptoRegtestMonero 
 	viewUser, viewPassword := cryptoRegtestLogin(harness.Monero.ViewLogin)
 	return &cryptoRegtestMonero{
 		harness: harness,
-		daemon:  newCryptoRpcClient(harness.Monero.DaemonRpcUrl, "", "", cryptoRpcAuthDigest, "2.0"),
-		funder:  newCryptoRpcClient(harness.Monero.FunderRpcUrl, funderUser, funderPassword, cryptoRpcAuthDigest, "2.0"),
-		view:    newCryptoRpcClient(harness.Monero.ViewRpcUrl, viewUser, viewPassword, cryptoRpcAuthDigest, "2.0"),
+		daemon:  newCryptoRpcClient(harness.Monero.DaemonRpcUrl, "", "", cryptoRpcAuthDigest, "2.0", DefaultCryptoRpcSettings()),
+		funder:  newCryptoRpcClient(harness.Monero.FunderRpcUrl, funderUser, funderPassword, cryptoRpcAuthDigest, "2.0", DefaultCryptoRpcSettings()),
+		view:    newCryptoRpcClient(harness.Monero.ViewRpcUrl, viewUser, viewPassword, cryptoRpcAuthDigest, "2.0", DefaultCryptoRpcSettings()),
 	}
 }
 
@@ -770,9 +770,9 @@ func newCryptoRegtestZcash(t testing.TB, harness *cryptoRegtestHarness) *cryptoR
 	viewUser, viewPassword := cryptoRegtestLogin(harness.Zcash.ViewLogin)
 	zec := &cryptoRegtestZcash{
 		harness: harness,
-		node:    newCryptoRpcClient(harness.Zcash.NodeRpcUrl, "", "", cryptoRpcAuthBasic, "1.0"),
-		funder:  newCryptoRpcClient(harness.Zcash.FunderRpcUrl, funderUser, funderPassword, cryptoRpcAuthBasic, "1.0"),
-		view:    newCryptoRpcClient(harness.Zcash.ViewRpcUrl, viewUser, viewPassword, cryptoRpcAuthBasic, "1.0"),
+		node:    newCryptoRpcClient(harness.Zcash.NodeRpcUrl, "", "", cryptoRpcAuthBasic, "1.0", DefaultCryptoRpcSettings()),
+		funder:  newCryptoRpcClient(harness.Zcash.FunderRpcUrl, funderUser, funderPassword, cryptoRpcAuthBasic, "1.0", DefaultCryptoRpcSettings()),
+		view:    newCryptoRpcClient(harness.Zcash.ViewRpcUrl, viewUser, viewPassword, cryptoRpcAuthBasic, "1.0", DefaultCryptoRpcSettings()),
 	}
 	if zcashChainName("regtest") == "regtest" && zcashUnifiedAddressPrefix("regtest") == "uregtest1" {
 		zec.network = "regtest"

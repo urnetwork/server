@@ -80,7 +80,7 @@ type solanaChainRpc interface {
 // The JSON-RPC client for an RPC url. Replaceable only by tests, which answer
 // from recorded fixtures.
 var solanaChainRpcFor = func(rpcUrl string) solanaChainRpc {
-	return newCryptoRpcClient(rpcUrl, "", "", cryptoRpcAuthNone, "2.0")
+	return newCryptoRpcClient(rpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc())
 }
 
 // ----- the jsonParsed shapes read here -----
