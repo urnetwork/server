@@ -50,6 +50,7 @@ func emailAuthTestRecords() map[string][]string {
 		"intercom._domainkey.ur.io":                         {"k=rsa;p=" + emailAuthTestRsa1024},
 		"ur.xyz":                                            {"v=spf1 include:_spf.google.com ~all"},
 		"_dmarc.ur.xyz":                                     {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
+		"google._domainkey.ur.xyz":                          {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa2048},
 		"bringyour.com":                                     {"v=spf1 include:_spf.google.com include:amazonses.com ~all"},
 		"_dmarc.bringyour.com":                              {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
 		"google._domainkey.bringyour.com":                   {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa1024},

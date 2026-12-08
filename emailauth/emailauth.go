@@ -107,8 +107,9 @@ type Domain struct {
 //     SES CNAME gspi5d42v3dgu44z3hxw3oxbrpthkf7n is dead (an empty key) and
 //     is not expected either. intercom's key is 1024-bit, a Warning.
 //   - ur.xyz became a Google Workspace domain on 12-08 (MX smtp.google.com,
-//     SPF including Google): its SPF is judged as a sending domain's, not
-//     held to "v=spf1 -all", and no DKIM selector is required yet.
+//     SPF including Google), and the owner kept its Google mail the same
+//     day: its SPF is judged as a sending domain's, not held to
+//     "v=spf1 -all", and its Google selector `google` (2048-bit) is expected.
 //   - bringyour.com's Google selector is google2048 (12-08); its 1024-bit
 //     `google` selector is being retired, like ur.io's, and is not expected.
 func DefaultDomains() []*Domain {
@@ -124,7 +125,8 @@ func DefaultDomains() []*Domain {
 			},
 		},
 		{
-			Name: "ur.xyz",
+			Name:          "ur.xyz",
+			DkimSelectors: []string{"google"},
 		},
 		{
 			Name:          "bringyour.com",

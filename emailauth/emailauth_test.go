@@ -58,10 +58,11 @@ func testPublishedRecords() map[string][]string {
 		"intercom._domainkey.ur.io":                         {"k=rsa;p=" + testRsa1024Spki},
 		// the dead SES selector, not expected
 		"gspi5d42v3dgu44z3hxw3oxbrpthkf7n._domainkey.ur.io": {"p="},
-		"ur.xyz":               {"google-site-verification=synthetic", "v=spf1 include:_spf.google.com ~all"},
-		"_dmarc.ur.xyz":        {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
-		"bringyour.com":        {"v=spf1 include:_spf.google.com include:amazonses.com ~all"},
-		"_dmarc.bringyour.com": {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
+		"ur.xyz":                   {"google-site-verification=synthetic", "v=spf1 include:_spf.google.com ~all"},
+		"_dmarc.ur.xyz":            {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
+		"google._domainkey.ur.xyz": {"v=DKIM1; k=rsa; p=" + testRsa2048Spki},
+		"bringyour.com":            {"v=spf1 include:_spf.google.com include:amazonses.com ~all"},
+		"_dmarc.bringyour.com":     {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
 		// the retiring 1024-bit selector, not expected
 		"google._domainkey.bringyour.com":     {"v=DKIM1; k=rsa; p=" + testRsa1024Spki},
 		"google2048._domainkey.bringyour.com": {"v=DKIM1; k=rsa; p=" + testRsa2048Spki},
@@ -110,6 +111,31 @@ func TestDefaultDomainsPassAsPublished(t *testing.T) {
 		if strings.HasPrefix(name, "google._domainkey.ur.io") || strings.HasPrefix(name, "google._domainkey.bringyour.com") || strings.HasPrefix(name, "gspi5d42v3dgu44z3hxw3oxbrpthkf7n.") {
 			t.Fatalf("a selector that is not expected was asked: %s", name)
 		}
+	}
+}
+
+// ur.xyz keeps its Google mail (owner, 2026-12-08): its `google` selector
+// is expected, so a missing key is an incident and a short one a Warning.
+func TestUrXyzExpectsItsGoogleSelector(t *testing.T) {
+	records := testPublishedRecords()
+	delete(records, "google._domainkey.ur.xyz")
+	findings, err := CheckDomain(context.Background(), newTestResolver(records), testDomain("ur.xyz"), DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if codes := testCodes(findings); !slices.Equal(codes, []string{DkimMissing}) {
+		t.Fatalf("missing key codes = %v", codes)
+	}
+	records["google._domainkey.ur.xyz"] = []string{"v=DKIM1; k=rsa; p=" + testRsa1024Spki}
+	findings, err = CheckDomain(context.Background(), newTestResolver(records), testDomain("ur.xyz"), DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Finding{
+		{Domain: "ur.xyz", Selector: "google", Kind: KindDkim, Code: DkimWeakKey, Detail: "bits=1024", Warning: true},
+	}
+	if !slices.Equal(findings, want) {
+		t.Fatalf("short key findings = %+v, want %+v", findings, want)
 	}
 }
 

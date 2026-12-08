@@ -19,6 +19,7 @@ func TestEmailDkimKeysWarnsOfShortKeysOnly(t *testing.T) {
 		emailDkimWeakKeyClass + " main/email-dkim-keys/ur.io/brevo2":                           "healthy",
 		emailDkimWeakKeyClass + " main/email-dkim-keys/ur.io/w4g7i33vibzg67arjy7ydpmh3pvovx5q": "healthy",
 		emailDkimWeakKeyClass + " main/email-dkim-keys/ur.io/intercom":                         "unobservable",
+		emailDkimWeakKeyClass + " main/email-dkim-keys/ur.xyz/google":                          "healthy",
 		emailDkimWeakKeyClass + " main/email-dkim-keys/bringyour.com/google2048":               "healthy",
 	}
 	if len(states) != len(want) {

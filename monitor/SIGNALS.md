@@ -51563,7 +51563,8 @@ night DMARC went to p=reject on ur.io and ur.xyz (bringyour.com already had
 it), and ur.io got a 2048-bit Google DKIM key (selector google2048). ur.xyz's
 SPF went to "v=spf1 -all" and, hours later, to Google Workspace's
 "v=spf1 include:_spf.google.com ~all" with an MX at smtp.google.com and a
-Google key at selector `google`, so ur.xyz is judged as a sending domain.
+Google key at selector `google`, so ur.xyz is judged as a sending domain;
+the owner kept its Google mail the same day, so that selector is expected.
 These signals hold that state. The judgment lives in
 the `emailauth` package (server/emailauth), with deterministic tests over a
 table of answers; these files only ask the resolvers and raise the
@@ -51573,7 +51574,7 @@ incidents. The domains and their expected selectors are in code
 | Domain | SPF | DKIM selectors expected |
 |---|---|---|
 | ur.io | one record, ends in -all or ~all, at most 10 lookups | google2048, brevo1, brevo2, w4g7i33vibzg67arjy7ydpmh3pvovx5q (Amazon SES), intercom |
-| ur.xyz | one record, ends in -all or ~all, at most 10 lookups | none required (it publishes `google`, 2048-bit, since 12-08) |
+| ur.xyz | one record, ends in -all or ~all, at most 10 lookups | google |
 | bringyour.com | one record, ends in -all or ~all, at most 10 lookups | google2048 |
 
 Every domain needs exactly one DMARC record with p=reject, and sp absent
@@ -51582,7 +51583,7 @@ being retired for google2048 (ur.io's about a week from 12-08) and are not
 expected, so their removal raises nothing. The SES
 selector gspi5d42v3dgu44z3hxw3oxbrpthkf7n is dead (an empty key) and is not
 expected either. A selector added to `DefaultDomains` is validated from its
-first run; ur.xyz's `google` selector can be added with one line.
+first run.
 
 ### 29.1 Email authentication records
 
