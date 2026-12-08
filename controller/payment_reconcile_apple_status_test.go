@@ -23,6 +23,12 @@ func appleStatusResponseFixture(t testing.TB) func(string) {
 	response.Store(`{"data":[]}`)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		// the notification history leg's reads: no notifications; the
+		// fixture's answer is the subscription statuses'
+		if r.Method == http.MethodPost && r.URL.Path == "/inApps/v1/notifications/history" {
+			fmt.Fprint(w, `{"notificationHistory":[],"hasMore":false}`)
+			return
+		}
 		fmt.Fprint(w, response.Load().(string))
 	}))
 	previousUrl := appleAppStoreServerApiBaseUrl
