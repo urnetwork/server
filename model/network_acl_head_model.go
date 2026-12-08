@@ -164,9 +164,12 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // marker on the internal route beside it. The grace is network_quota_state's
 // grace_end_time (network_downgrade_grace_model.go), read in the same query, so
 // a network shows here as in a grace only once the grace pass has started it,
-// enforcing its stale policy until then, the closed direction. A Community
-// network outside a grace has no head row at all. With the rule off every head
-// is here, as before.
+// enforcing its stale policy until then, the closed direction. A network that
+// pays again is here from its payment's commit: the transaction that writes the
+// balance making it pro or team clears its grace
+// (endPaidNetworkDowngradeGraceInTx), but for a grace that has moved to its
+// deletion, which stays until the pass's next run. A Community network outside a
+// grace has no head row at all. With the rule off every head is here, as before.
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return nil, ErrNetworkAclHeadUnavailable
