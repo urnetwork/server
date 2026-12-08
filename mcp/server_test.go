@@ -3,9 +3,6 @@ package mcp
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -637,21 +634,8 @@ func startTestServerWithSettings(t testing.TB, settings *McpServerSettings) (str
 // test mints and verifies its own tokens wherever it runs. Returns what puts
 // both back.
 func installMcpTestIssuer(t testing.TB) func() {
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate a test signer key: %v", err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatalf("thumbprint the test signer key: %v", err)
-	}
 	popIssuer := oauth.Testing_SetIssuer("https://auth.mcp.example")
-	popSignerKeys := oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-		Kid:        oauth.SignerKeySetMcp.KidPrefix() + thumbprint,
-		Alg:        "ES256",
-		Set:        oauth.SignerKeySetMcp,
-		PrivateKey: privateKey,
-	})
+	popSignerKeys := oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetMcp))
 	return func() {
 		popSignerKeys()
 		popIssuer()

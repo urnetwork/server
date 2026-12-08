@@ -69,7 +69,7 @@ func TestSignerHostReadyOnlyWithItsKeyAndSocket(t *testing.T) {
 		wantText string
 	}{
 		{name: "no zsk", files: map[string]string{}, socket: hostTestSocket(t), wantText: "zsk"},
-		{name: "a refused zsk", files: map[string]string{HostZskFileName: "Private-key-format: v1.3\nAlgorithm: 13 (ECDSAP256SHA256)\nPrivateKey: bm90IGEga2V5\n"}, socket: hostTestSocket(t), wantText: "zsk"},
+		{name: "a refused zsk", files: map[string]string{HostZskFileName: "Private-key-format: v1.3\nAlgorithm: 14 (ECDSAP384SHA384)\nPrivateKey: bm90IGEga2V5\n"}, socket: hostTestSocket(t), wantText: "zsk"},
 		{name: "no socket named", files: map[string]string{HostZskFileName: zskFile}, socket: "", wantText: "signer.socket"},
 		{name: "a path that is no socket", files: map[string]string{HostZskFileName: zskFile}, socket: hostTestSecrets(t, nil), wantText: "socket"},
 	}

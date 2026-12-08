@@ -286,10 +286,10 @@ func mintUrcliConsentReceipt(userId server.Id, request *AuthorizationRequest, no
 			ID:        server.NewId().String(),
 		},
 	}
-	token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+	token := gojwt.NewWithClaims(SigningMethodPair, claims)
 	token.Header["kid"] = signingKey.Kid
 	token.Header["typ"] = urcliConsentReceiptType
-	return token.SignedString(signingKey.PrivateKey)
+	return token.SignedString(signingKey)
 }
 
 // Whether receipt is this issuer's receipt of request for userId, unexpired.
@@ -307,13 +307,13 @@ func verifyUrcliConsentReceipt(receipt string, userId server.Id, request *Author
 		if key == nil {
 			return nil, errors.New("no admin key of that kid")
 		}
-		return &key.PrivateKey.PublicKey, nil
+		return key.PairPublicKey(), nil
 	}
 	_, err := gojwt.ParseWithClaims(
 		receipt,
 		claims,
 		keyFunc,
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		gojwt.WithValidMethods([]string{SignerAlgPair}),
 		gojwt.WithIssuer(Issuer()),
 		gojwt.WithAudience(Issuer()+urcliConsentReceiptAudience),
 		gojwt.WithSubject(userId.String()),

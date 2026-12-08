@@ -129,8 +129,8 @@ func dnsConformanceTrustedKeys(key *dns.DNSKEY) string {
 // Another KSK, which signs nothing here: a validator anchored to it must validate nothing.
 func dnsConformanceOtherAnchor(t testing.TB, root string) *dns.DNSKEY {
 	t.Helper()
-	key := &dns.DNSKEY{Hdr: dns.RR_Header{Name: root, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 3600}, Flags: dns.ZONE | dns.SEP, Protocol: 3, Algorithm: dns.ECDSAP256SHA256}
-	if _, err := key.Generate(256); err != nil {
+	key := &dns.DNSKEY{Hdr: dns.RR_Header{Name: root, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 3600}, Flags: dns.ZONE | dns.SEP, Protocol: 3, Algorithm: dns.ECDSAP384SHA384}
+	if _, err := key.Generate(384); err != nil {
 		t.Fatal(err)
 	}
 	return key
@@ -234,7 +234,7 @@ policy.add(policy.suffix(policy.STUB('{{.EdgeAddress}}@{{.Port}}'), {todname('{{
   dnssec-validation yes;
 };
 trust-anchors {
-  "{{.Root}}" static-key {{.AnchorFlags}} 3 13 "{{.AnchorKey}}";
+  "{{.Root}}" static-key {{.AnchorFlags}} 3 14 "{{.AnchorKey}}";
 };
 zone "{{.Root}}" {
   type forward;
