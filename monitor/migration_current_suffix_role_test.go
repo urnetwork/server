@@ -22,14 +22,37 @@ func migrationPoolRoleSuperuserForTest(t testing.TB, ctx context.Context) bool {
 	return superuser
 }
 
-// The backfill checks its target table from the schema migration onward.
-// The transaction bound accepts a superuser even before its migration.
+// A data-only migration's schema predicate first holds at its target table's
+// migration. The transaction bound also accepts a superuser before its migration.
 func migrationCurrentSuffixExpectedPresenceForTest(artifact migrationArtifact, head int, poolRoleSuperuser bool) bool {
-	if artifact.requiredVersion == deletedNetworkBackfillMigrationContract.artifact.requiredVersion {
+	switch artifact.requiredVersion {
+	case deletedNetworkBackfillMigrationContract.artifact.requiredVersion:
 		return deletedNetworkMigrationContract.artifact.requiredVersion <= head
+	case networkFounderCutoffMigrationContract.artifact.requiredVersion:
+		return networkFounderMigrationContract.artifact.requiredVersion <= head
 	}
 	return artifact.requiredVersion <= head || poolRoleSuperuser &&
 		artifact.requiredVersion == server.CodeMigrationVersion(server.ApplicationTransactionTimeoutMigrationId)
+}
+
+// The Founder cutoff checks the existing table's schema in either pool role.
+func TestMigrationCurrentSuffixFounderCutoffPrefixExpectations(t *testing.T) {
+	schemaVersion := server.NetworkFounderSchemaMigrationVersion()
+	cutoffVersion := server.NetworkFounderCutoffMigrationVersion()
+	if schemaVersion < 1 || cutoffVersion != schemaVersion+1 {
+		t.Fatalf("Founder table and cutoff migrations at %d and %d are not consecutive", schemaVersion, cutoffVersion)
+	}
+	for _, version := range []int{schemaVersion, cutoffVersion} {
+		artifact := migrationCurrentSuffixTestContract(t, version).artifact
+		for _, head := range []int{schemaVersion - 1, schemaVersion, cutoffVersion} {
+			for _, superuser := range []bool{false, true} {
+				want := schemaVersion <= head
+				if got := migrationCurrentSuffixExpectedPresenceForTest(artifact, head, superuser); got != want {
+					t.Fatalf("Founder artifact %d at prefix %d (superuser %t) present=%t, want %t", version, head, superuser, got, want)
+				}
+			}
+		}
+	}
 }
 
 // The old universal-false expectation contradicted the actual superuser
