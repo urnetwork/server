@@ -22,12 +22,25 @@ import (
 	"context"
 	"slices"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
 
 // The reason of a ban for a hosted proxy that sent to SMTP's port 25.
 const NetworkBanReasonHostedProxySmtp = "hosted_proxy_smtp"
+
+// The bans this process recorded, by reason: the only label. No id, address
+// or traffic is a label.
+var networkBansCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "urnetwork_network_bans_total",
+	Help: "Network bans this process recorded, each network once, by reason (model/network_ban_model.go)",
+}, []string{"reason"})
+
+func init() {
+	prometheus.MustRegister(networkBansCounter)
+}
 
 // Records the network's ban once, then removes the network's active hosted
 // proxies. Returns whether this call recorded the ban.
@@ -46,6 +59,9 @@ func BanNetwork(ctx context.Context, networkId server.Id, reason string) (banned
 		))
 		banned = tag.RowsAffected() == 1
 	})
+	if banned {
+		networkBansCounter.WithLabelValues(reason).Inc()
+	}
 	removeBannedNetworkHostedProxies(ctx, networkId)
 	return
 }

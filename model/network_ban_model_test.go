@@ -11,6 +11,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
@@ -44,9 +46,15 @@ func TestBanNetworkRecordsOnceAndRemovesHostedProxies(t *testing.T) {
 		connect.AssertEqual(t, len(proxyIds), 3)
 		connect.AssertEqual(t, len(otherProxyIds), 2)
 
+		bans := func() float64 {
+			return testutil.ToFloat64(networkBansCounter.WithLabelValues(NetworkBanReasonHostedProxySmtp))
+		}
+		bansBefore := bans()
+
 		connect.AssertEqual(t, NetworkBanned(ctx, network.networkId), false)
 		connect.AssertEqual(t, BanNetwork(ctx, network.networkId, NetworkBanReasonHostedProxySmtp), true)
 		connect.AssertEqual(t, NetworkBanned(ctx, network.networkId), true)
+		connect.AssertEqual(t, bans(), bansBefore+1)
 		connect.AssertEqual(t, len(proxyTrimTestActive(t, ctx, network.proxies)), 0)
 		// their configs are gone, so a proxy host refuses them as unknown
 		for _, proxyId := range proxyIds {
@@ -73,6 +81,8 @@ func TestBanNetworkRecordsOnceAndRemovesHostedProxies(t *testing.T) {
 		count, reason := networkBanTestCount(t, ctx, network.networkId)
 		connect.AssertEqual(t, count, 1)
 		connect.AssertEqual(t, reason, NetworkBanReasonHostedProxySmtp)
+		// the repeats counted nothing
+		connect.AssertEqual(t, bans(), bansBefore+1)
 		count, _ = networkBanTestCount(t, ctx, other.networkId)
 		connect.AssertEqual(t, count, 0)
 	})
