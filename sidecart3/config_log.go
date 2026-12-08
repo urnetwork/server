@@ -5,6 +5,10 @@ package sidecart3
 // T3 runs take (server/api/sidecar_admission_t3_test.go). Its ids are sidecar's, and a model.ConfigLogError is the
 // suite's ConfigLogRefusal, as the store suite's factory maps it (model/config_log_model_test.go).
 //
+// The sequencer is a thin wrapper over sidecar's shared core (model.ConfigLogSequencer.Core, storage-log-server), so
+// sidecartest's adopt suite and FS-135's and FS-136's log cuts take the same wrapper through ConfigLogAdoptApi: api's
+// hooks first, then the suite's control files and hooks.
+//
 // One thing server's sequencer does not do, which ConfigLogSuiteSettings says so a row skips it here and logs it: it
 // appends nothing its own check refuses, so a forged clause runs on T2 alone (plan-TEST-small-readings reading 6). A
 // tick that activates a recovery window it judges as every reader does (ConfigLog.CheckTick; TEAM-M2-14, QD-745): one
@@ -112,4 +116,14 @@ func (self *configLogApi) ReadConfigProjection(ctx context.Context, networkId si
 // Refused: server's sequencer appends only what its check takes.
 func (self *configLogApi) SequenceAnyway(ctx context.Context, networkId sidecar.Id, kind uint32, body []byte) (*bridge.AuthPin, error) {
 	return nil, errors.New("server's sequencer appends nothing its check refuses: a forged clause runs on T2 alone")
+}
+
+// The adopt suite's factory on server's sequencer: the wrapper's core, with api's hooks (no limits, caps, effects or
+// hints, as ConfigLogApi's) and the suite's control files and hooks after them.
+func ConfigLogAdoptApi() sidecartest.ConfigLogAdoptFactory {
+	return func(clock sidecartest.Clock, cluster sidecar.BlobCluster, control sidecar.ConfigSequencerControl, hooks *sidecar.ConfigSequencerHooks) *sidecar.ConfigSequencer {
+		settings := model.DefaultConfigLogSettings()
+		settings.Clock = clock
+		return model.Testing_NewConfigLogSequencer(cluster, settings, nil, control, hooks).Core()
+	}
 }
