@@ -810,6 +810,14 @@ var alertClassKinds = map[string]alertClassKind{
 	"worker-memory-skew":                                  incidentAlertClass,
 	"worker-scheduler-capacity":                           incidentAlertClass,
 	"zombie-tx":                                           incidentAlertClass,
+
+	// SIGNALS.md §29 email authentication; a weak DKIM key is a weakness,
+	// never an incident (§29.2)
+	emailDmarcRegressedClass:   incidentAlertClass,
+	emailSpfRegressedClass:     incidentAlertClass,
+	emailDkimRegressedClass:    incidentAlertClass,
+	emailAuthUnobservableClass: visibilityAlertClass,
+	emailDkimWeakKeyClass:      visibilityAlertClass,
 }
 
 // A class missing from alertClassKinds counts as visibility, so a class
