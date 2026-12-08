@@ -114,6 +114,7 @@ func TestEvidenceCommandsAreReadOnly(t *testing.T) {
 		{"func evidenceMoveFlatVerifyCommand(", "ClientKeyHistorySource{}).Next("},
 		{"func evidenceFlatCensusCommand(", "ClientKeyHistoryRowEstimate("},
 		{"func evidenceSnapshotHashesCommand(", "evidencemove.ExportSnapshotPages("},
+		{"func evidenceRemoveVerifyCommand(", "evidencemove.VerifyRemoved("},
 	} {
 		start := strings.Index(text, command.function)
 		if start < 0 {
@@ -136,7 +137,7 @@ func TestEvidenceCommandsAreReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range []string{"evidenceMoveFlatCommand(opts)", "evidenceMoveFlatVerifyCommand(opts)", "evidenceFlatCensusCommand(opts)", "evidenceSnapshotHashesCommand(opts)"} {
+	for _, call := range []string{"evidenceMoveFlatCommand(opts)", "evidenceMoveFlatVerifyCommand(opts)", "evidenceFlatCensusCommand(opts)", "evidenceSnapshotHashesCommand(opts)", "evidenceRemoveVerifyCommand(opts)"} {
 		if !strings.Contains(string(main), call) {
 			t.Fatalf("main does not run %s", call)
 		}
@@ -191,5 +192,70 @@ func TestEvidenceSnapshotCommandParses(t *testing.T) {
 		if _, _, _, err := evidenceMoveFlatOptions(opts); (err == nil) != valid {
 			t.Fatalf("--snapshot=%s gave %v", snapshotPath, err)
 		}
+	}
+}
+
+// A removal's command line parses its cutoff and journal sampling, and
+// refuses a cutoff that does not parse or is younger than the minimum age;
+// --sample needs a dry run over a snapshot; remove-verify parses.
+func TestEvidenceMoveFlatRemovalOptionsParse(t *testing.T) {
+	snapshot := t.TempDir() + "/hashes.bin"
+	if err := os.WriteFile(snapshot, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parse := func(args ...string) docopt.Opts {
+		t.Helper()
+		opts, err := docopt.ParseArgs(bringyourctlUsage, append([]string{"evidence", "move-flat"}, args...), "synthetic")
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return opts
+	}
+	opts := parse("--checkpoint=/tmp/remove.json", "--snapshot="+snapshot, "--remove-created-before=2026-11-01T00:00:00Z", "--journal-removed-every=1000")
+	settings, checkpoint, _, err := evidenceMoveFlatOptions(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.Removing() || !settings.RemoveCreatedBefore.Equal(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)) || settings.JournalRemovedEvery != 1000 || checkpoint != "/tmp/remove.json" {
+		t.Fatalf("%+v %q", settings, checkpoint)
+	}
+	if sample, err := evidenceMoveFlatSample(opts, settings); err != nil || sample != 0 {
+		t.Fatalf("no --sample gave %d, %v", sample, err)
+	}
+	for _, args := range [][]string{
+		{"--checkpoint=/tmp/remove.json", "--remove-created-before=2026-11-01"},
+		{"--checkpoint=/tmp/remove.json", "--remove-created-before=soon"},
+		// younger than the minimum age
+		{"--checkpoint=/tmp/remove.json", "--remove-created-before=" + time.Now().UTC().Format(time.RFC3339)},
+		{"--checkpoint=/tmp/remove.json", "--remove-created-before=2026-11-01T00:00:00Z", "--journal-removed-every=0"},
+	} {
+		if _, _, _, err := evidenceMoveFlatOptions(parse(args...)); err == nil {
+			t.Fatalf("%v was accepted", args)
+		}
+	}
+	opts = parse("--dry-run", "--snapshot="+snapshot, "--remove-created-before=2026-11-01T00:00:00Z", "--sample=20000")
+	settings, _, _, err = evidenceMoveFlatOptions(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sample, err := evidenceMoveFlatSample(opts, settings); err != nil || sample != 20000 {
+		t.Fatalf("--sample=20000 gave %d, %v", sample, err)
+	}
+	for _, args := range [][]string{
+		{"--dry-run", "--sample=100"},
+		{"--checkpoint=/tmp/remove.json", "--snapshot=" + snapshot, "--sample=100"},
+		{"--dry-run", "--snapshot=" + snapshot, "--sample=0"},
+	} {
+		opts := parse(args...)
+		settings, _, _, err := evidenceMoveFlatOptions(opts)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if _, err := evidenceMoveFlatSample(opts, settings); err == nil {
+			t.Fatalf("%v was accepted", args)
+		}
+	}
+	if _, err := docopt.ParseArgs(bringyourctlUsage, []string{"evidence", "remove-verify", "--journal=/tmp/journal.jsonl", "--sample=50"}, "synthetic"); err != nil {
+		t.Fatal(err)
 	}
 }

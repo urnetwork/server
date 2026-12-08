@@ -55,10 +55,11 @@ Usage:
     bringyourctl db contract-legacy-compact [--dry-run] [--table=<table>] [--max-rows=<n>] [--count-timeout=<duration>] [--compact-timeout=<duration>]
     bringyourctl db contract-legacy-export <export_step> [--from-week=<date>] [--inputs=<path>] [--dry-run] [--horizon=<duration>] [--drop-within-horizon] [--min-close-age=<duration>] [--sn-amended-from-epoch=<n>] [--sn-margin=<duration>] [--max-keep=<n>] [--max-rows-per-second=<n>] [--export-batch-rows=<n>] [--max-duration=<duration>] [--cancel-routine-vacuums] [--swap-lock-timeout=<duration>] [--swap-work-timeout=<duration>] [--max-locked-check=<duration>] [--free-bytes=<n>] [--gates-at=<time>] [--deploy-lock=<owner>] [--validator-idle=<duration>] [--table=<table>] [--owner-go=<go>] [--confirm-table=<table>] [--confirm-rows=<n>]
     bringyourctl db contract-legacy-settle [--min-close-age=<duration>] [--max-contract-id=<contract_id>] [--max-contracts-per-second=<n>] [--max-contracts=<n>] [--charge-live-grants] [(--apply --expect=<digest>)]
-    bringyourctl evidence move-flat [--checkpoint=<path>] [--journal=<path>] [--snapshot=<path>] [--objects-per-second=<n>] [--workers=<n>] [--batch-rows=<n>] [--max-moves=<n>] [--until-created=<time>] [--dry-run]
+    bringyourctl evidence move-flat [--checkpoint=<path>] [--journal=<path>] [--snapshot=<path>] [--objects-per-second=<n>] [--workers=<n>] [--batch-rows=<n>] [--max-moves=<n>] [--until-created=<time>] [--remove-created-before=<time>] [--journal-removed-every=<n>] [--sample=<n>] [--dry-run]
     bringyourctl evidence snapshot-hashes --out=<path> [--pages-per-second=<n>] [--batch-pages=<n>]
     bringyourctl evidence move-flat-verify --journal=<path> [--checkpoint=<path>] [--fallback-sample=<n>]
     bringyourctl evidence flat-census [--sample-rows=<n>]
+    bringyourctl evidence remove-verify --journal=<path> [--sample=<n>]
     bringyourctl search --realm=<realm> --type=<type> add <value>
     bringyourctl search --realm=<realm> --type=<type> around --distance=<distance> <value>
     bringyourctl search --realm=<realm> --type=<type> remove <value>
@@ -321,8 +322,10 @@ Options:
                    and check that their flat objects still read through the
                    readers' fallback.
     --journal=<path>  With evidence move-flat, append each object moved,
-                   deduplicated or refused (one JSON line each); with evidence
-                   move-flat-verify, the journal whose moved objects to check.
+                   deduplicated, removed or refused (one JSON line each); with
+                   evidence move-flat-verify, the journal whose moved objects
+                   to check; with evidence remove-verify, the journal whose
+                   removed items to check.
     --objects-per-second=<n>  With evidence move-flat, objects begun a second
                    (default 200).
     --workers=<n>  With evidence move-flat, objects in flight at once
@@ -343,8 +346,26 @@ Options:
     --batch-pages=<n>  With evidence snapshot-hashes, heap pages a statement
                    (default 1000).
     --max-moves=<n>  With evidence move-flat, stop once this many flat objects
-                   are removed (in a dry run, would be); objects in flight
-                   then finish (a canary). Omitted, run to the end.
+                   are removed (in a removal, items removed; in a dry run,
+                   would be); objects in flight then finish (a canary).
+                   Omitted, run to the end.
+    --remove-created-before=<time>  With evidence move-flat, remove instead
+                   of moving (owner 2026-12-08): every object stored for each
+                   row's hash, flat or sharded, once each reads back as a
+                   verified client-key registration created before this RFC
+                   3339 time, which must be at least 22 days ago. An item with
+                   any other object keeps them all. MinIO's error, latency and
+                   host load gates also hold the run. A reader that needs a
+                   removed registration publishes it again from PostgreSQL
+                   (evidencemove/remove.go).
+    --journal-removed-every=<n>  With evidence move-flat, the journal keeps
+                   one in this many removed items, and every other result
+                   (default 1).
+    --sample=<n>   With evidence move-flat --dry-run --snapshot, classify this
+                   many snapshot records drawn uniformly, instead of reading
+                   from the checkpoint, and estimate the whole snapshot; with
+                   evidence remove-verify, the removed items to check (default
+                   200).
     --fallback-sample=<n>  With evidence move-flat-verify, the rows past the
                    checkpoint to check (default 200).
     --sample-rows=<n>  With evidence flat-census, about how many
@@ -508,6 +529,8 @@ func main() {
 	} else if evidence, _ := opts.Bool("evidence"); evidence {
 		if moveFlatVerify, _ := opts.Bool("move-flat-verify"); moveFlatVerify {
 			evidenceMoveFlatVerifyCommand(opts)
+		} else if removeVerify, _ := opts.Bool("remove-verify"); removeVerify {
+			evidenceRemoveVerifyCommand(opts)
 		} else if moveFlat, _ := opts.Bool("move-flat"); moveFlat {
 			evidenceMoveFlatCommand(opts)
 		} else if snapshotHashes, _ := opts.Bool("snapshot-hashes"); snapshotHashes {

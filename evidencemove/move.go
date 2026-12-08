@@ -33,6 +33,10 @@
 // minutes to the next boundary, and MinIO's cluster health answering within a
 // second. Objects are paced to a fixed rate (Pacer), and a failed storage
 // request closes the gates for a growing backoff.
+//
+// With Settings.RemoveCreatedBefore the same source, gates, pacing and
+// checkpoint remove old client-key registrations instead of moving them
+// (remove.go, owner 2026-12-08).
 package evidencemove
 
 import (
@@ -99,13 +103,21 @@ const (
 	OutcomeWouldMove Outcome = "would_move"
 	// dry run: both objects exist; a run would verify and remove the flat one
 	OutcomeWouldDedupe Outcome = "would_dedupe"
+	// a removal: every object stored for the hash, flat or sharded, was a
+	// verified client-key registration created before the cutoff, and is gone
+	OutcomeRemoved Outcome = "removed"
+	// a removal: an object stored for the hash was created at or after the
+	// cutoff, so all of its objects are kept
+	OutcomeKept Outcome = "kept"
+	// dry run of a removal: every object stored for the hash would be removed
+	OutcomeWouldRemove Outcome = "would_remove"
 )
 
-// Whether the flat object is gone because of this outcome (or, in a dry run,
-// would be).
+// Whether this outcome takes stored objects away (or, in a dry run, would):
+// the flat object in a move, every object of the hash in a removal.
 func (self Outcome) Removes() bool {
 	switch self {
-	case OutcomeMoved, OutcomeDeduped, OutcomeWouldMove, OutcomeWouldDedupe:
+	case OutcomeMoved, OutcomeDeduped, OutcomeWouldMove, OutcomeWouldDedupe, OutcomeRemoved, OutcomeWouldRemove:
 		return true
 	}
 	return false
@@ -127,10 +139,17 @@ type Result struct {
 	Time    time.Time `json:"time"`
 	Hash    string    `json:"hash"`
 	Outcome Outcome   `json:"outcome"`
-	// the flat object's size and ETag, when it existed
+	// the flat object's size and ETag, when it existed; in a removal, the
+	// size and ETag of the objects stored for the hash
 	Size   int64  `json:"size,omitempty"`
 	ETag   string `json:"etag,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// a removal: the item's place in the source, so its row can be found
+	// again; the layouts removed ("flat", "sharded"; in a dry run, that would
+	// be); and the registration's creation time
+	Cursor    *Cursor  `json:"cursor,omitempty"`
+	Removed   []string `json:"removed,omitempty"`
+	CreatedAt string   `json:"created_at,omitempty"`
 }
 
 // Counts of outcomes, by outcome.
@@ -143,11 +162,20 @@ type Counts struct {
 	Refused     int64 `json:"refused"`
 	WouldMove   int64 `json:"would_move,omitempty"`
 	WouldDedupe int64 `json:"would_dedupe,omitempty"`
+	// a removal's items, by outcome
+	RemovedItems int64 `json:"removed,omitempty"`
+	Kept         int64 `json:"kept,omitempty"`
+	WouldRemove  int64 `json:"would_remove,omitempty"`
+	// the objects a removal took away (in a dry run, would), by layout, and
+	// their bytes
+	RemovedFlat    int64 `json:"removed_flat,omitempty"`
+	RemovedSharded int64 `json:"removed_sharded,omitempty"`
+	RemovedBytes   int64 `json:"removed_bytes,omitempty"`
 }
 
-func (self *Counts) add(outcome Outcome) {
+func (self *Counts) add(result Result) {
 	self.Items += 1
-	switch outcome {
+	switch result.Outcome {
 	case OutcomeMoved:
 		self.Moved += 1
 	case OutcomeDeduped:
@@ -162,12 +190,30 @@ func (self *Counts) add(outcome Outcome) {
 		self.WouldMove += 1
 	case OutcomeWouldDedupe:
 		self.WouldDedupe += 1
+	case OutcomeRemoved:
+		self.RemovedItems += 1
+	case OutcomeKept:
+		self.Kept += 1
+	case OutcomeWouldRemove:
+		self.WouldRemove += 1
+	}
+	if result.Outcome == OutcomeRemoved || result.Outcome == OutcomeWouldRemove {
+		for _, layout := range result.Removed {
+			switch layout {
+			case removedLayoutFlat:
+				self.RemovedFlat += 1
+			case removedLayoutSharded:
+				self.RemovedSharded += 1
+			}
+			self.RemovedBytes += result.Size
+		}
 	}
 }
 
-// Flat objects removed (in a dry run, that would be).
+// Items whose objects are removed (in a dry run, would be): flat objects in a
+// move, and every object of a hash in a removal.
 func (self Counts) Removed() int64 {
-	return self.Moved + self.Deduped + self.WouldMove + self.WouldDedupe
+	return self.Moved + self.Deduped + self.WouldMove + self.WouldDedupe + self.RemovedItems + self.WouldRemove
 }
 
 func (self *Counts) plus(other Counts) {
@@ -179,6 +225,12 @@ func (self *Counts) plus(other Counts) {
 	self.Refused += other.Refused
 	self.WouldMove += other.WouldMove
 	self.WouldDedupe += other.WouldDedupe
+	self.RemovedItems += other.RemovedItems
+	self.Kept += other.Kept
+	self.WouldRemove += other.WouldRemove
+	self.RemovedFlat += other.RemovedFlat
+	self.RemovedSharded += other.RemovedSharded
+	self.RemovedBytes += other.RemovedBytes
 }
 
 type Settings struct {
@@ -205,6 +257,17 @@ type Settings struct {
 	UntilCreated time.Time
 	// how often progress is logged
 	ProgressInterval time.Duration
+	// when set, the run removes instead of moving (remove.go): every object
+	// stored for an item, flat or sharded, once each reads back as a verified
+	// client-key registration created before this time
+	RemoveCreatedBefore time.Time
+	// the youngest registration a removal may take: RemoveCreatedBefore must
+	// be at least this long before the run starts (owner 2026-12-08: 22 days)
+	RemoveMinimumAge time.Duration
+	// the journal keeps one in this many removed items, and every other
+	// result; 1 keeps every one (a removal of hundreds of millions would
+	// otherwise write tens of GB)
+	JournalRemovedEvery int
 }
 
 // The defaults run from the operator's Mac over the management VPN (about 75
@@ -218,9 +281,16 @@ func DefaultSettings() Settings {
 		MaxAttempts:      8,
 		RequestTimeout:   30 * time.Second,
 		// client-key evidence is at most 16 KiB (MaxClientKeyEvidenceBytes)
-		MaxObjectBytes:   1024 * 1024,
-		ProgressInterval: 30 * time.Second,
+		MaxObjectBytes:      1024 * 1024,
+		ProgressInterval:    30 * time.Second,
+		RemoveMinimumAge:    22 * 24 * time.Hour,
+		JournalRemovedEvery: 1,
 	}
+}
+
+// Whether the run removes instead of moving.
+func (self Settings) Removing() bool {
+	return !self.RemoveCreatedBefore.IsZero()
 }
 
 func (self Settings) Validate() error {
@@ -237,6 +307,15 @@ func (self Settings) Validate() error {
 		return fmt.Errorf("attempts must be at least 1")
 	case self.RequestTimeout <= 0 || self.MaxObjectBytes <= 0 || self.ProgressInterval <= 0:
 		return fmt.Errorf("request timeout, object bound and progress interval must be positive")
+	case self.JournalRemovedEvery < 1:
+		return fmt.Errorf("the journal must keep at least one in every %d removed items", self.JournalRemovedEvery)
+	case self.Removing() && self.RemoveMinimumAge <= 0:
+		return fmt.Errorf("a removal needs a positive minimum age")
+	case self.Removing() && time.Since(self.RemoveCreatedBefore) < self.RemoveMinimumAge:
+		return fmt.Errorf(
+			"a removal takes only registrations at least %s old: created before %s, not %s",
+			self.RemoveMinimumAge, time.Now().Add(-self.RemoveMinimumAge).UTC().Format(time.RFC3339), self.RemoveCreatedBefore.UTC().Format(time.RFC3339),
+		)
 	}
 	return nil
 }
@@ -276,6 +355,10 @@ type Mover struct {
 
 	failureLock sync.Mutex
 	failures    map[string]int64
+
+	// removed items the journal has passed, for its sampling; record runs on
+	// Run's goroutine only
+	journalRemovedSeen int64
 }
 
 func (self *Mover) countFailure(class string) {
@@ -393,7 +476,7 @@ func (self *Mover) Run(ctx context.Context) (*Report, error) {
 		results, completed, batchErr := self.runBatch(ctx, items, report.Counts.Removed())
 		var batch Counts
 		for _, result := range results[:completed] {
-			batch.add(result.Outcome)
+			batch.add(result)
 		}
 		if 0 < completed {
 			if err := self.record(results[:completed]); err != nil {
@@ -404,6 +487,14 @@ func (self *Mover) Run(ctx context.Context) (*Report, error) {
 				if err := self.Checkpoint.Advance(cursor, batch); err != nil {
 					return finish(fmt.Errorf("checkpoint: %w", err))
 				}
+			}
+			if self.Settings.Removing() {
+				// a removal's log keeps every batch's counts
+				self.logf(
+					"batch of %d to %s: removed %d (flat %d, sharded %d, %d bytes), kept %d, absent %d, refused %d, would remove %d",
+					batch.Items, cursor, batch.RemovedItems, batch.RemovedFlat, batch.RemovedSharded, batch.RemovedBytes,
+					batch.Kept, batch.Absent, batch.Refused, batch.WouldRemove,
+				)
 			}
 			progressLock.Lock()
 			report.Cursor = cursor
@@ -527,7 +618,13 @@ func (self *Mover) process(ctx context.Context, item Item) (Result, error) {
 		if err := self.waitTurn(ctx); err != nil {
 			return Result{}, err
 		}
-		result, err := self.moveOne(ctx, item, &state)
+		var result Result
+		var err error
+		if self.Settings.Removing() {
+			result, err = self.removeOne(ctx, item, &state)
+		} else {
+			result, err = self.moveOne(ctx, item, &state)
+		}
 		if err == nil {
 			self.Gates.Succeeded()
 			result.Time = time.Now().UTC()
@@ -599,6 +696,8 @@ func classifyStoreError(err error) storeErrorClass {
 type attemptState struct {
 	// an attempt copied the flat object to the sharded key
 	copied bool
+	// a removal's attempts removed these layouts, in order
+	removed []string
 }
 
 // One attempt at one content hash. Any error leaves both objects as they
@@ -778,12 +877,19 @@ func plainMD5(etag string) bool {
 	return err == nil
 }
 
-// Appends the batch's journal and refusal records.
+// Appends the batch's journal and refusal records. The journal keeps every
+// JournalRemovedEvery-th removed item, counted across the run, and every
+// other result but done and absent.
 func (self *Mover) record(results []Result) error {
 	var journal, refusals []any
 	for _, result := range results {
 		switch result.Outcome {
 		case OutcomeDone, OutcomeAbsent:
+		case OutcomeRemoved, OutcomeWouldRemove:
+			if self.journalRemovedSeen%int64(self.Settings.JournalRemovedEvery) == 0 {
+				journal = append(journal, result)
+			}
+			self.journalRemovedSeen += 1
 		default:
 			journal = append(journal, result)
 		}
@@ -824,11 +930,19 @@ func (self *Mover) logProgress(ctx context.Context, start time.Time, counts *Cou
 			if !open {
 				gate = "closed: " + reason
 			}
-			self.logf(
-				"progress: %d items (%.1f/s): moved %d, deduped %d, done %d, absent %d, refused %d, would move %d, would dedupe %d; cursor %s; gates %s; latency %s",
-				current.Items, rate, current.Moved, current.Deduped, current.Done, current.Absent, current.Refused,
-				current.WouldMove, current.WouldDedupe, cursor(), gate, self.Latency.Line(),
-			)
+			if self.Settings.Removing() {
+				self.logf(
+					"progress: %d items (%.1f/s): removed %d (flat %d, sharded %d, %d bytes), kept %d, absent %d, refused %d, would remove %d; cursor %s; gates %s; latency %s",
+					current.Items, rate, current.RemovedItems, current.RemovedFlat, current.RemovedSharded, current.RemovedBytes,
+					current.Kept, current.Absent, current.Refused, current.WouldRemove, cursor(), gate, self.Latency.Line(),
+				)
+			} else {
+				self.logf(
+					"progress: %d items (%.1f/s): moved %d, deduped %d, done %d, absent %d, refused %d, would move %d, would dedupe %d; cursor %s; gates %s; latency %s",
+					current.Items, rate, current.Moved, current.Deduped, current.Done, current.Absent, current.Refused,
+					current.WouldMove, current.WouldDedupe, cursor(), gate, self.Latency.Line(),
+				)
+			}
 			last, lastTime = current, now
 		}
 	}

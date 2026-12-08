@@ -6,6 +6,11 @@ package main
 // the process is read only (server.RequirePgReadOnly), so PostgreSQL refuses
 // any write.
 //
+// move-flat --remove-created-before removes old client-key registrations
+// instead of moving them (evidencemove/remove.go, owner 2026-12-08), under
+// MinIO's load gates as well; a --dry-run --sample estimates a removal from
+// a uniform sample of the snapshot. remove-verify checks a removal's journal.
+//
 // From the operator's Mac, with the Main tunnel up (xops/bin/by-patch-main-data)
 // and MinIO reached over the management VPN:
 //
@@ -57,6 +62,7 @@ func evidenceMoveFlatOptions(opts docopt.Opts) (settings evidencemove.Settings, 
 	}{
 		{"--workers", &settings.Workers},
 		{"--batch-rows", &settings.BatchRows},
+		{"--journal-removed-every", &settings.JournalRemovedEvery},
 	} {
 		if value, _ := opts.String(option.name); value != "" {
 			if *option.value, err = strconv.Atoi(value); err != nil {
@@ -74,10 +80,32 @@ func evidenceMoveFlatOptions(opts docopt.Opts) (settings evidencemove.Settings, 
 			return settings, "", "", fmt.Errorf("--until-created: %w", err)
 		}
 	}
+	if value, _ := opts.String("--remove-created-before"); value != "" {
+		if settings.RemoveCreatedBefore, err = time.Parse(time.RFC3339, value); err != nil {
+			return settings, "", "", fmt.Errorf("--remove-created-before: %w", err)
+		}
+	}
 	if checkpointPath == "" && !settings.DryRun {
 		return settings, "", "", fmt.Errorf("a run that removes objects needs --checkpoint")
 	}
 	return settings, checkpointPath, journalPath, settings.Validate()
+}
+
+// The snapshot records a dry run classifies instead of reading from the
+// checkpoint (--sample), or 0 for none: only a dry run over a snapshot.
+func evidenceMoveFlatSample(opts docopt.Opts, settings evidencemove.Settings) (int, error) {
+	value, _ := opts.String("--sample")
+	if value == "" {
+		return 0, nil
+	}
+	count, err := strconv.Atoi(value)
+	if err != nil || count < 1 {
+		return 0, fmt.Errorf("--sample must be a positive count")
+	}
+	if snapshotPath, _ := opts.String("--snapshot"); !settings.DryRun || snapshotPath == "" {
+		return 0, fmt.Errorf("--sample classifies a sample of a snapshot: it needs --dry-run and --snapshot")
+	}
+	return count, nil
 }
 
 // The bucket's store, checked read only before anything moves.
@@ -119,6 +147,10 @@ func evidenceMoveFlatCommand(opts docopt.Opts) {
 	if err != nil {
 		evidenceFail(err)
 	}
+	sample, err := evidenceMoveFlatSample(opts, settings)
+	if err != nil {
+		evidenceFail(err)
+	}
 	evidenceReadOnlyDb("move-flat")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -126,12 +158,19 @@ func evidenceMoveFlatCommand(opts docopt.Opts) {
 	latency := evidencemove.NewLatencies()
 	// the validator idle, MinIO healthy, and Main healthy too: the move's
 	// load reaches Main's clients through MinIO
-	gates := evidencemove.NewGateKeeper(evidenceLogf, append(
+	runGates := append(
 		evidencemove.DefaultGates(store.HealthURL(), latency, evidencemove.DefaultPromUrl),
 		evidencemove.MainHealthGates(evidencemove.DefaultPromUrl)...,
-	)...)
+	)
+	if settings.Removing() {
+		// a removal also pauses on MinIO's errors, slow answers and host load
+		runGates = append(runGates, evidencemove.MinioLoadGates(evidencemove.DefaultPromUrl, evidencemove.DefaultMinioLoadGateSettings())...)
+	}
+	gates := evidencemove.NewGateKeeper(evidenceLogf, runGates...)
 	gates.Start(ctx)
 	var source evidencemove.Source = &evidencemove.ClientKeyHistorySource{}
+	var snapshotRows int64
+	var sampled []evidencemove.SnapshotRecord
 	if snapshotPath, _ := opts.String("--snapshot"); snapshotPath != "" {
 		snapshot, err := evidencemove.OpenSnapshotSource(snapshotPath)
 		if err != nil {
@@ -139,7 +178,26 @@ func evidenceMoveFlatCommand(opts docopt.Opts) {
 		}
 		defer snapshot.Close()
 		source = snapshot
-		evidenceLogf("source: snapshot %s, %d rows", snapshotPath, snapshot.Rows())
+		snapshotRows = snapshot.Rows()
+		evidenceLogf("source: snapshot %s, %d rows", snapshotPath, snapshotRows)
+		if 0 < sample {
+			records, err := evidencemove.SampleSnapshot(snapshotPath, sample)
+			if err != nil {
+				evidenceFail(err)
+			}
+			// drawn with replacement: each record once
+			seen := map[evidencemove.Cursor]bool{}
+			items := []evidencemove.Item{}
+			for _, record := range records {
+				if !seen[record.Cursor()] {
+					seen[record.Cursor()] = true
+					sampled = append(sampled, record)
+					items = append(items, record.Item())
+				}
+			}
+			source = evidencemove.NewSliceSource(items)
+			evidenceLogf("source: %d records drawn uniformly from the snapshot", len(items))
+		}
 	}
 	mover := &evidencemove.Mover{
 		Store:    store,
@@ -178,12 +236,85 @@ func evidenceMoveFlatCommand(opts docopt.Opts) {
 		"move-flat: %.0f objects a second, %d workers, batches of %d, max moves %d, until created %s, dry run %v",
 		settings.ObjectsPerSecond, settings.Workers, settings.BatchRows, settings.MaxMoves, settings.UntilCreated.Format(time.RFC3339), settings.DryRun,
 	)
+	if settings.Removing() {
+		evidenceLogf(
+			"removal: every object of each item, flat or sharded, once it reads back as a verified client-key registration created before %s (at least %s old); the journal keeps one in %d removed items",
+			settings.RemoveCreatedBefore.UTC().Format(time.RFC3339), settings.RemoveMinimumAge, settings.JournalRemovedEvery,
+		)
+	}
 	report, err := mover.Run(ctx)
 	if report != nil {
 		evidencePrintJson("report", report)
 	}
 	if err != nil {
 		evidenceFail(err)
+	}
+	if 0 < len(sampled) && report != nil {
+		// how many sampled rows PostgreSQL still holds: an observation can
+		// name those, and creates their objects again
+		check, err := evidencemove.CheckSnapshotSample(ctx, sampled)
+		if err != nil {
+			evidenceFail(err)
+		}
+		evidencePrintJson("sampled rows against st_client_key_history", check)
+		counts := report.Counts
+		scale := float64(snapshotRows) / float64(max(1, counts.Items))
+		evidenceLogf(
+			"estimate over the snapshot's %d rows from %d sampled: would remove %.0f items (%.0f flat and %.0f sharded objects, %.0f bytes), kept %.0f, absent %.0f, refused %.0f; would move %.0f, would dedupe %.0f, done %.0f; %.1f%% of the sampled rows are still in st_client_key_history",
+			snapshotRows, counts.Items, scale*float64(counts.WouldRemove), scale*float64(counts.RemovedFlat), scale*float64(counts.RemovedSharded), scale*float64(counts.RemovedBytes),
+			scale*float64(counts.Kept), scale*float64(counts.Absent), scale*float64(counts.Refused),
+			scale*float64(counts.WouldMove), scale*float64(counts.WouldDedupe), scale*float64(counts.Done),
+			100*float64(check.Matched)/float64(max(1, check.Sampled)),
+		)
+	}
+}
+
+// Checks a removal against its journal (evidencemove.VerifyRemoved): for a
+// random sample of the items it removed, that neither key holds an object, or
+// a reader published it again, and that each one whose row PostgreSQL still
+// holds is published again from that row by the observation routes' own call
+// and reads back through GET /sn/evidence's path. Those publications are the
+// only writes.
+func evidenceRemoveVerifyCommand(opts docopt.Opts) {
+	journalPath, _ := opts.String("--journal")
+	sample := 200
+	if value, _ := opts.String("--sample"); value != "" {
+		var err error
+		if sample, err = strconv.Atoi(value); err != nil || sample < 1 {
+			evidenceFail(fmt.Errorf("--sample must be a positive count"))
+		}
+	}
+	settings := evidencemove.DefaultSettings()
+	evidenceReadOnlyDb("remove-verify")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	store, config := evidenceMoveStore(ctx, settings.Workers)
+	publisher, err := server.NewBlobStore(config)
+	if err != nil {
+		evidenceFail(err)
+	}
+	removed, err := evidencemove.ReadJournalRemovedItems(journalPath)
+	if err != nil {
+		evidenceFail(err)
+	}
+	sampled := evidencemove.SampleItems(removed, sample)
+	latency := evidencemove.NewLatencies()
+	runGates := append(
+		evidencemove.DefaultGates(store.HealthURL(), latency, evidencemove.DefaultPromUrl),
+		evidencemove.MinioLoadGates(evidencemove.DefaultPromUrl, evidencemove.DefaultMinioLoadGateSettings())...,
+	)
+	gates := evidencemove.NewGateKeeper(evidenceLogf, runGates...)
+	gates.Start(ctx)
+	evidenceLogf("remove-verify: %d of the %d removed items %s records", len(sampled), len(removed), journalPath)
+	report, err := evidencemove.VerifyRemoved(ctx, store, publisher, config.Prefix, sampled, evidencemove.LoadClientKeyHistoryEvidence, gates, evidencemove.NewPacer(settings.ObjectsPerSecond), settings.MaxObjectBytes)
+	if report != nil {
+		evidencePrintJson("remove-verify report", report)
+	}
+	if err != nil {
+		evidenceFail(err)
+	}
+	if 0 < len(report.Failures) || report.Recreated != report.InHistory {
+		evidenceFail(fmt.Errorf("verification failed: %d failures", len(report.Failures)))
 	}
 }
 
