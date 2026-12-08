@@ -31,6 +31,10 @@
 // which is the fail-closed answer. No command reads a private key's file, none writes over a file it did not make but
 // the release's copy, which it replaces only by a higher version, and each writes through a temporary file, so a
 // reader never sees part of one. The freshness tickets' commands are cmd_compute_policy_tickets.go's.
+//
+// Production sign and publish check the document against the operator's private registry named by
+// UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE. The environment names an absolute path to the registry independently
+// of the policy being released.
 
 package main
 
@@ -49,7 +53,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -108,6 +114,8 @@ type computePolicyCommandSettings struct {
 	// a test gives test keys.
 	releaseKeys []ssh.PublicKey
 	clock       sidecar.Clock
+	// The operator's registry of staging-only identifiers, required for production sign and publish.
+	productionDenyFile string
 	// What a ticket batch's id is drawn from; nil, crypto/rand.
 	random io.Reader
 	// How a document or a ticket is signed.
@@ -121,22 +129,41 @@ type computePolicyCommandSettings struct {
 // The settings of a run. A caller changes its own copy.
 func defaultComputePolicyCommandSettings() *computePolicyCommandSettings {
 	return &computePolicyCommandSettings{
-		build:       sidecar.DefaultComputePolicyBuildSettings(),
-		clock:       sidecar.RealClock{},
-		sign:        computePolicySshKeygenSign,
-		sshKeygen:   "ssh-keygen",
-		signTimeout: 5 * time.Minute,
+		build:              sidecar.DefaultComputePolicyBuildSettings(),
+		clock:              sidecar.RealClock{},
+		productionDenyFile: os.Getenv(computePolicyProductionDenyFileEnv),
+		sign:               computePolicySshKeygenSign,
+		sshKeygen:          "ssh-keygen",
+		signTimeout:        5 * time.Minute,
+	}
+}
+
+// The local pipeline settings for the production or staging namespace.
+func computePolicyCommandBuilderArgs(settings *computePolicyCommandSettings, staging bool) *sidecar.ComputePolicyBuilderArgs {
+	return &sidecar.ComputePolicyBuilderArgs{
+		Settings:    settings.build,
+		Staging:     staging,
+		ReleaseKeys: settings.releaseKeys,
+		Clock:       settings.clock,
 	}
 }
 
 // A builder over settings for the production policy or, with staging, the staging policy.
 func newComputePolicyCommandBuilder(settings *computePolicyCommandSettings, staging bool) *sidecar.ComputePolicyBuilder {
-	return sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{
-		Settings:    settings.build,
-		Staging:     staging,
-		ReleaseKeys: settings.releaseKeys,
-		Clock:       settings.clock,
-	})
+	return sidecar.NewComputePolicyBuilder(computePolicyCommandBuilderArgs(settings, staging))
+}
+
+// The builder for sign and publish. Production needs the operator's registry before either can proceed.
+func newComputePolicyReleaseBuilder(settings *computePolicyCommandSettings, staging bool) (*sidecar.ComputePolicyBuilder, error) {
+	args := computePolicyCommandBuilderArgs(settings, staging)
+	if !staging {
+		identifiers, err := readComputePolicyProductionDenyFile(settings.productionDenyFile)
+		if err != nil {
+			return nil, err
+		}
+		args.ProductionDenyIdentifiers = identifiers
+	}
+	return sidecar.NewComputePolicyBuilder(args), nil
 }
 
 // A writer that keeps at most maxByteCount bytes and fails past them.
@@ -191,6 +218,48 @@ func readComputePolicyFile(path string, what string, maxByteCount int) ([]byte, 
 	return data, nil
 }
 
+const (
+	computePolicyProductionDenyFileEnv            = "UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE"
+	computePolicyProductionDenyFileMaxByteCount   = 16 << 10
+	computePolicyProductionDenyMaxIdentifierCount = 64
+)
+
+// Reads the operator's private registry as one UTF-8 identifier per LF or CRLF line, with an optional final newline.
+// The builder validates the identifiers. File errors omit the path and content.
+func readComputePolicyProductionDenyFile(path string) ([]string, error) {
+	if path == "" {
+		return nil, fmt.Errorf("set %s to the operator's production policy deny file", computePolicyProductionDenyFileEnv)
+	}
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("%s must name an absolute path", computePolicyProductionDenyFileEnv)
+	}
+	// Open nonblocking so a FIFO can be rejected using its descriptor even if the path changes.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, errors.New("the production policy deny file must be a readable regular file")
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("the production policy deny file must be a readable regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, computePolicyProductionDenyFileMaxByteCount+1))
+	if err != nil || computePolicyProductionDenyFileMaxByteCount < len(data) {
+		return nil, fmt.Errorf("the production policy deny file must be readable and at most %d bytes", computePolicyProductionDenyFileMaxByteCount)
+	}
+	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("\ufeff")) {
+		return nil, errors.New("the production policy deny file must use UTF-8 without a byte order mark")
+	}
+	lines := strings.ReplaceAll(string(data), "\r\n", "\n")
+	identifiers := strings.Split(strings.TrimSuffix(lines, "\n"), "\n")
+	if computePolicyProductionDenyMaxIdentifierCount < len(identifiers) {
+		return nil, fmt.Errorf("the production policy deny file must have at most %d identifiers", computePolicyProductionDenyMaxIdentifierCount)
+	}
+	if slices.Contains(identifiers, "") {
+		return nil, errors.New("the production policy deny file must contain a nonempty identifier on each line")
+	}
+	return identifiers, nil
+}
+
 // The suffix ssh-keygen gives a key's certificate, <name>-cert.pub, the one name --key takes.
 const computePolicyCertificateSuffix = "-cert.pub"
 
@@ -209,6 +278,11 @@ func readComputePolicyVerified(builder *sidecar.ComputePolicyBuilder, path strin
 	if err != nil {
 		return nil, err
 	}
+	return verifyComputePolicyFile(builder, path, document, settings)
+}
+
+// Verifies the already-read document with the signature beside path, using the device's checks.
+func verifyComputePolicyFile(builder *sidecar.ComputePolicyBuilder, path string, document []byte, settings *computePolicyCommandSettings) (*sidecar.ComputePolicy, error) {
 	signature, err := readComputePolicyFile(path+".sig", "policy's signature", settings.build.Attest.SignatureMaxByteCount)
 	if err != nil {
 		return nil, err
@@ -509,6 +583,10 @@ func runComputePolicySignWithSettings(args []string, settings *computePolicyComm
 	if *keyPath == "" {
 		return sidecarctlUsageErrorf("--key names the compute-policy key's certificate, <name>%s", computePolicyCertificateSuffix)
 	}
+	builder, err := newComputePolicyReleaseBuilder(settings, false)
+	if err != nil {
+		return err
+	}
 	signaturePath := documentPath + ".sig"
 	if _, err := os.Stat(signaturePath); !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%s exists, and nothing was signed: remove it to sign again", signaturePath)
@@ -517,7 +595,6 @@ func runComputePolicySignWithSettings(args []string, settings *computePolicyComm
 	if err != nil {
 		return err
 	}
-	builder := newComputePolicyCommandBuilder(settings, false)
 	signature, policy, err := signComputePolicy(builder, document, *keyPath, settings)
 	if err != nil {
 		return err
@@ -646,8 +723,18 @@ func runComputePolicyPublishWithSettings(args []string, settings *computePolicyC
 	if *tree == "" && *release == "" {
 		return sidecarctlUsageErrorf("name --tree, --release or both")
 	}
-	builder := newComputePolicyCommandBuilder(settings, *staging)
-	policy, err := readComputePolicyVerified(builder, documentPath, settings)
+	builder, err := newComputePolicyReleaseBuilder(settings, *staging)
+	if err != nil {
+		return err
+	}
+	document, err := readComputePolicyFile(documentPath, "policy", settings.build.Attest.PolicyMaxByteCount)
+	if err != nil {
+		return fmt.Errorf("%s does not verify as a device of this build verifies it, and nothing was published: %w", documentPath, err)
+	}
+	if err := builder.CheckProductionPolicyText(document); err != nil {
+		return fmt.Errorf("the production policy text check refused publication: %w", err)
+	}
+	policy, err := verifyComputePolicyFile(builder, documentPath, document, settings)
 	if err != nil {
 		return fmt.Errorf("%s does not verify as a device of this build verifies it, and nothing was published: %w", documentPath, err)
 	}
