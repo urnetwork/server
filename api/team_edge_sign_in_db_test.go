@@ -74,6 +74,7 @@ func TestTeamMemberSignsInAtThePublishedOrigin(t *testing.T) {
 		var member *model.NetworkMember
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team(network_id) VALUES($1)`, team.networkId))
+			var err error
 			member, err = model.AddNetworkMemberInTx(ctx, tx, membership)
 			server.Raise(err)
 		})
