@@ -253,6 +253,8 @@ func NewSignals() []Signal {
 		NewGossipMeshSignal(),
 		NewExtenderSupplySignal(),
 		NewExtenderWebRtcRelaySignal(),
+		NewEmailAuthSignal(),
+		NewEmailDkimKeysSignal(),
 	}
 }
 
