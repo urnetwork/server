@@ -3274,10 +3274,33 @@ func (self *solanaDbPaymentLookups) intentsByAmountMicro(amountMicro int64, minE
 //   - no open intent: a redelivery of an already credited signature is
 //     skipped; otherwise the payment is matched by its exact unique amount
 //     (solanaDecideMemolessPayment) and credited only when unambiguous, else
-//     recorded as no_intent
+//     recorded as no_intent. A memo that matched no intent keeps a payment
+//     from the amount match here; past the memo grace it no longer does
+//     (solanaDecidePaymentPastMemoGrace)
 func solanaDecidePayment(
 	transaction *SolanaTransaction,
 	lookups solanaPaymentLookups,
+) *solanaPaymentDecision {
+	return solanaDecidePaymentMatching(transaction, lookups, false)
+}
+
+// solanaDecidePaymentPastMemoGrace is solanaDecidePayment for a payment whose
+// on-chain time is the memo grace past (the reconcile's amount leg,
+// solana_unfulfilled_amount_match.go): its reference first, as always, then
+// its exact amount even when it carries a memo that matched no intent.
+func solanaDecidePaymentPastMemoGrace(
+	transaction *SolanaTransaction,
+	lookups solanaPaymentLookups,
+) *solanaPaymentDecision {
+	return solanaDecidePaymentMatching(transaction, lookups, true)
+}
+
+// The decision of solanaDecidePayment; pastMemoGrace lets a payment whose memo
+// matched no intent be matched by its exact amount.
+func solanaDecidePaymentMatching(
+	transaction *SolanaTransaction,
+	lookups solanaPaymentLookups,
+	pastMemoGrace bool,
 ) *solanaPaymentDecision {
 	if transaction.Type != "TRANSFER" {
 		glog.Infof("HeliusWebhook: ignoring non-transfer transaction: %s of type %s", transaction.Signature, transaction.Type)
@@ -3375,7 +3398,7 @@ func solanaDecidePayment(
 			TokenAmountUsd:      tokenAmountReceived,
 			ReferenceCandidates: accounts,
 			TransactionTime:     transactionTime,
-		})
+		}, pastMemoGrace)
 		switch decision.action {
 		case solanaPaymentActionCredit:
 			glog.Infof(

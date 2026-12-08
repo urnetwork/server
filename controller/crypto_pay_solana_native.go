@@ -855,12 +855,12 @@ var solanaChainLookupsFor = func(run *paymentReconcileRun) solanaPaymentLookups 
 	return &solanaReconcileLookups{connOwner: run.connOwner, clientSession: run.clientSession}
 }
 
-// The credit and the unfulfilled record, as the webhook makes them.
-// Replaceable only by tests.
+// The credit and the unfulfilled record, as the webhook makes them, each on
+// the run's session. Replaceable only by tests.
 var (
 	solanaChainCredit     = solanaCreditPaymentIntentInConn
 	solanaChainRecord     = model.RecordUnfulfilledSolanaPaymentInConn
-	solanaChainOnboarding = solanaRecordOnboarding
+	solanaChainOnboarding = solanaRecordOnboardingInConn
 )
 
 // The Helius RPC url, when helius.yml names a key. Replaceable only by tests.
@@ -959,12 +959,16 @@ const (
 	// the receiver leg: every transaction of our receivers' USDC token
 	// accounts (solana_receiver_sweep.go)
 	solanaReceiverLegName = "receiver"
+	// the amount leg: recorded payments whose memo matched no intent, past
+	// the memo grace (solana_unfulfilled_amount_match.go)
+	solanaAmountLegName = "amount"
 )
 
 // Carries out one decision as the webhook does: a credit only through the
 // intent's one-shot (solanaChainCredit), an unfulfilled record for an
 // operator, or nothing. ok = false when it failed and recorded an error event,
-// so the receiver leg reads the transaction again next run.
+// so the receiver leg reads the transaction again next run. Every write is on
+// the run's session.
 func solanaChainAct(run *paymentReconcileRun, store string, signature string, decision *solanaPaymentDecision, leg string) (ok bool) {
 	ctx := run.clientSession.Ctx
 	switch decision.action {
@@ -1005,9 +1009,13 @@ func solanaChainAct(run *paymentReconcileRun, store string, signature string, de
 			return false
 		}
 		if credited {
-			solanaChainOnboarding(run.clientSession, decision.intent)
+			solanaChainOnboarding(run.connOwner, run.clientSession, decision.intent)
 			run.record(store, model.PaymentReconcileActionCredited, decision.intent.NetworkId, signature, details)
-			glog.Infof("[reconcile]solana: credited reference %s from the chain (%s leg); its webhook delivery was lost\n", decision.intent.PaymentReference, leg)
+			if leg == solanaAmountLegName {
+				glog.Infof("[reconcile]solana: credited a recorded payment by its exact amount past the memo grace (%s leg)\n", leg)
+			} else {
+				glog.Infof("[reconcile]solana: credited reference %s from the chain (%s leg); its webhook delivery was lost\n", decision.intent.PaymentReference, leg)
+			}
 		}
 	}
 	return true

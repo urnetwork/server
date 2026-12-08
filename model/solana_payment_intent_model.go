@@ -351,6 +351,59 @@ func ListUnfulfilledSolanaPaymentsInConn(connOwner server.PgConn,
 	return payments
 }
 
+// ListUnfulfilledSolanaPaymentsSentBetweenInConn lists the recorded payments
+// of reason sent (on-chain time) in [minTransactionTime, maxTransactionTime]
+// that moved at least minAmountUsd, newest first, at most limit, each with
+// its signature, amount and on-chain time: the payments the reconcile's
+// amount leg matches by their exact amount. A record without an on-chain time
+// is never listed. Reuse the caller's PostgreSQL session; nil selects the
+// outer acquisition boundary.
+func ListUnfulfilledSolanaPaymentsSentBetweenInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	reason string,
+	minTransactionTime time.Time,
+	maxTransactionTime time.Time,
+	minAmountUsd float64,
+	limit int,
+) []*UnfulfilledSolanaPayment {
+	payments := []*UnfulfilledSolanaPayment{}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT tx_signature, token_amount_usd, transaction_time
+			FROM solana_unfulfilled_payment
+			WHERE reason = $1
+			  AND $2 <= transaction_time
+			  AND transaction_time <= $3
+			  AND $4 <= token_amount_usd
+			ORDER BY transaction_time DESC, tx_signature
+			LIMIT $5
+			`,
+			reason,
+			minTransactionTime,
+			maxTransactionTime,
+			minAmountUsd,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				payment := &UnfulfilledSolanaPayment{
+					Reason: reason,
+				}
+				server.Raise(result.Scan(
+					&payment.TxSignature,
+					&payment.TokenAmountUsd,
+					&payment.TransactionTime,
+				))
+				payments = append(payments, payment)
+			}
+		})
+	})
+	return payments
+}
+
 // RemoveUnfulfilledSolanaPayment clears a recorded payment once it is no
 // longer unfulfilled (the reconciler credited it, or found it already
 // credited by a redelivery).
@@ -683,7 +736,24 @@ type SolanaPaymentIntent struct {
 	ExpiresAt         *time.Time
 	// set once the intent was consumed by an on-chain payment
 	TxSignature *string
+	// why the crypto invoice the intent is linked from (USDC on the generic
+	// crypto API) cannot take a credit by amount alone, one of the
+	// SolanaInvoiceHold values; "" when it can, or when no invoice links the
+	// intent. Only ListSolanaPaymentIntentsByAmountMicro reads it.
+	InvoiceHold string
 }
+
+// Why a Solana Pay intent's crypto invoice cannot take a credit by amount
+// alone (SolanaPaymentIntent.InvoiceHold): it is credited already, an
+// operator voided it, it was refunded, or a payment to it is held for
+// sanctions screening. Each reads in a match note after "its crypto invoice
+// is".
+const (
+	SolanaInvoiceHoldCredited  = "credited"
+	SolanaInvoiceHoldVoided    = "voided"
+	SolanaInvoiceHoldRefunded  = "refunded"
+	SolanaInvoiceHoldScreening = "held for sanctions screening"
+)
 
 // GetSolanaPaymentIntent reads one intent back by reference, consumed or not.
 // nil when there is none (or it was swept after expiring).
@@ -1005,7 +1075,9 @@ func CreateLinkedSolanaCryptoPaymentIntent(
 // quoted exactly amountMicro that expires after minExpiresAt. The memo-less
 // match passes the payment time less SolanaUniqueAmountHold, so the result
 // holds every intent the amount could belong to; more than one is ambiguous
-// and is not credited.
+// and is not credited. Each intent carries why its crypto invoice, when one
+// links it, cannot take a credit by amount (InvoiceHold): credited, voided,
+// refunded, or a payment to it held for sanctions screening.
 func ListSolanaPaymentIntentsByAmountMicro(
 	ctx context.Context,
 	amountMicro int64,
@@ -1024,24 +1096,47 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 ) (intents []*SolanaPaymentIntent, returnErr error) {
 	intents = []*SolanaPaymentIntent{}
 	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		// the invoice by its unique Solana reference; its receipts by their
+		// intent index
 		result, err := conn.Query(
 			ctx,
 			`
 			SELECT
-				payment_reference,
-				network_id,
-				expected_amount_usd,
-				subscription_plan,
-				created_at,
-				expires_at,
-				tx_signature
-			FROM solana_payment_intent
-			WHERE expected_amount_micro = $1
-			  AND $2 < expires_at
+				intent.payment_reference,
+				intent.network_id,
+				intent.expected_amount_usd,
+				intent.subscription_plan,
+				intent.created_at,
+				intent.expires_at,
+				intent.tx_signature,
+				CASE
+					WHEN invoice.intent_id IS NULL THEN ''
+					WHEN invoice.credited_at IS NOT NULL THEN $3::text
+					WHEN invoice.voided_at IS NOT NULL THEN $4::text
+					WHEN invoice.refunded_at IS NOT NULL THEN $5::text
+					WHEN EXISTS (
+						SELECT 1 FROM crypto_payment_receipt receipt
+						WHERE receipt.intent_id = invoice.intent_id
+						  AND receipt.state = $6
+						  AND receipt.review_reason = ANY($7)
+					) THEN $8::text
+					ELSE ''
+				END
+			FROM solana_payment_intent intent
+			LEFT JOIN crypto_payment_intent invoice
+				ON invoice.solana_reference = intent.payment_reference
+			WHERE intent.expected_amount_micro = $1
+			  AND $2 < intent.expires_at
 			LIMIT 8
 			`,
 			amountMicro,
 			minExpiresAt,
+			SolanaInvoiceHoldCredited,
+			SolanaInvoiceHoldVoided,
+			SolanaInvoiceHoldRefunded,
+			CryptoReceiptStateReview,
+			[]string{CryptoReviewReasonSanctionsHold, CryptoReviewReasonScreeningUnavailable},
+			SolanaInvoiceHoldScreening,
 		)
 		if err != nil {
 			returnErr = err
@@ -1059,6 +1154,7 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 					&intent.CreatedAt,
 					&intent.ExpiresAt,
 					&intent.TxSignature,
+					&intent.InvoiceHold,
 				))
 				if networkId != nil {
 					intent.NetworkId = *networkId
