@@ -132,8 +132,9 @@ type validatedAppleTransaction struct {
 	// environments, the reconciler as an authenticated pull from Apple.
 	environment string
 	// unboundAccountToken is set when the claims carry no appAccountToken at
-	// all (an offer-code redemption through the App Store redeem sheet or
-	// link). networkId is then zero until the binding resolves it.
+	// all (bought in Apple's sheets or the App Store: an offer-code redemption
+	// through the redeem sheet or link, or a subscription bought there).
+	// networkId is then zero until the binding resolves it.
 	unboundAccountToken bool
 	// revoked is set when the claims carry a revocationDate: Apple refunded
 	// the transaction or revoked its family sharing
@@ -340,8 +341,8 @@ func ProcessAppleNotification(
 }
 
 // The verified transaction names no network this server can credit: no
-// appAccountToken and no offer-code binding, or a token that is not a network
-// id. The message is the one these refusals always logged.
+// appAccountToken and no binding, or a token that is not a network id. The
+// message is the one these refusals always logged.
 var errAppleAccountTokenInvalid = errors.New("invalid App Store account token")
 
 // The verified transaction's appAccountToken names a network that does not
@@ -355,15 +356,15 @@ var appleRecordUnownedTransactionFunc = model.AddPaymentReconciliationEventOnce
 
 // appleRecordUnownedTransaction records, once per transaction, a verified paid
 // App Store transaction (SUBSCRIBED / DID_RENEW) that no live network can be
-// credited for: no appAccountToken and no offer-code binding
-// (destination_unresolved), or a token naming a deleted network
-// (destination_deleted). The App Store keeps charging that subscriber, so the
-// payment must stay visible to the owner even though the notification is
-// refused; nothing here picks an owner. Apple redelivers a refused
-// notification, and each delivery finds the one row. An offer-code purchase
-// the app binds later is credited through the ledger, which resolves the row
-// for the monitor. A family-shared transaction is not the customer's own
-// purchase and is not recorded. Never fails the caller.
+// credited for: no appAccountToken and no binding (destination_unresolved), or
+// a token naming a deleted network (destination_deleted). The App Store keeps
+// charging that subscriber, so the payment must stay visible to the owner even
+// though the notification is refused; nothing here picks an owner. Apple
+// redelivers a refused notification, and each delivery finds the one row. A
+// purchase the signed-in app reports later is bound and credited through the
+// ledger, which resolves the row for the monitor. A family-shared transaction
+// is not the customer's own purchase and is not recorded. Never fails the
+// caller.
 func appleRecordUnownedTransaction(
 	ctx context.Context,
 	notification AppleNotificationDecodedPayload,
@@ -676,11 +677,11 @@ func validateAppleTransaction(
 
 // validateAppleTransactionAccount is validateAppleTransaction that, with
 // allowUnboundAccountToken, accepts claims carrying no appAccountToken at all
-// (an offer-code redemption) as long as they name an originalTransactionId.
-// The result is then marked unboundAccountToken with a zero networkId; the
-// caller must resolve the network through the offer-code binding
-// (resolveAppleTransactionNetwork) or the binding rules
-// (appleBindOfferCodeTransaction) before crediting anything. A token that is
+// (bought in Apple's sheets or the App Store) as long as they name an
+// originalTransactionId. The result is then marked unboundAccountToken with a
+// zero networkId; the caller must resolve the network through the binding
+// (validateAppleTransactionBound) or the binding rules
+// (appleBindUnboundTransaction) before crediting anything. A token that is
 // present but malformed is still invalid.
 func validateAppleTransactionAccount(
 	notification AppleNotificationDecodedPayload,

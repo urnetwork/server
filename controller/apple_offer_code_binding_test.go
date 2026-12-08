@@ -2,10 +2,14 @@ package controller
 
 // Root-cause tests for UPGRADE.md A1 (offer-code redemptions carry no
 // appAccountToken, so the verify endpoint answered `invalid` and the app
-// finished the transaction without any network being credited). They drive
-// VerifyAppleTransactionClaims -- the exact input the api/handlers pinned-root
-// verifier hands it -- against a fake transactional store (no db, fixed
-// clock), so they run without the test database.
+// finished the transaction without any network being credited) and for the
+// plain trial bought in Apple's sheet when the code could not be used, which
+// was refused the same way (owner 2026-12-08, "bind via signed-in check").
+// They drive VerifyAppleTransactionClaims -- the exact input the api/handlers
+// pinned-root verifier hands it -- against a fake transactional store (no db,
+// fixed clock), so they run without the test database.
+// apple_signed_in_binding_db_test.go runs the signed-in binding against the
+// database.
 
 import (
 	"context"
@@ -30,16 +34,19 @@ type offerCodeFakeState struct {
 	networks map[server.Id]bool
 	offers   map[server.Id]model.OnboardingOffer
 	bindings map[string]server.Id
+	// the offer identifier each binding was made with
+	bindingOffers map[string]string
 	// ledger: transaction id -> network
 	ledger map[string]server.Id
 }
 
 func (self *offerCodeFakeState) clone() *offerCodeFakeState {
 	c := &offerCodeFakeState{
-		networks: map[server.Id]bool{},
-		offers:   map[server.Id]model.OnboardingOffer{},
-		bindings: map[string]server.Id{},
-		ledger:   map[string]server.Id{},
+		networks:      map[server.Id]bool{},
+		offers:        map[server.Id]model.OnboardingOffer{},
+		bindings:      map[string]server.Id{},
+		bindingOffers: map[string]string{},
+		ledger:        map[string]server.Id{},
 	}
 	for k, v := range self.networks {
 		c.networks[k] = v
@@ -49,6 +56,9 @@ func (self *offerCodeFakeState) clone() *offerCodeFakeState {
 	}
 	for k, v := range self.bindings {
 		c.bindings[k] = v
+	}
+	for k, v := range self.bindingOffers {
+		c.bindingOffers[k] = v
 	}
 	for k, v := range self.ledger {
 		c.ledger[k] = v
@@ -79,11 +89,12 @@ func (self *offerCodeFakeStore) OfferForUpdate(networkId server.Id) *model.Onboa
 	return &offer
 }
 
-func (self *offerCodeFakeStore) Bind(transaction *validatedAppleTransaction, networkId server.Id) bool {
+func (self *offerCodeFakeStore) Bind(transaction *validatedAppleTransaction, networkId server.Id, offerIdentifier string) bool {
 	if _, ok := self.state.bindings[transaction.originalTransactionId]; ok {
 		return false
 	}
 	self.state.bindings[transaction.originalTransactionId] = networkId
+	self.state.bindingOffers[transaction.originalTransactionId] = offerIdentifier
 	return true
 }
 
@@ -108,9 +119,56 @@ func (self *offerCodeFakeStore) Credit(transaction *validatedAppleTransaction) b
 	return true
 }
 
+func (self *offerCodeFakeStore) CreditedNetworkId(transactionId string) (server.Id, bool) {
+	networkId, ok := self.state.ledger[transactionId]
+	return networkId, ok
+}
+
+// offerCodeMoveFakeStore is the move rules' view of the binding tests' state:
+// no account here is deleted and no subscription moved, so the rules refuse
+// before they would write.
+type offerCodeMoveFakeStore struct {
+	state *offerCodeFakeState
+}
+
+func (self *offerCodeMoveFakeStore) NetworkExists(networkId server.Id) bool {
+	return self.state.networks[networkId]
+}
+
+func (self *offerCodeMoveFakeStore) NetworkDeleted(networkId server.Id) bool {
+	return false
+}
+
+func (self *offerCodeMoveFakeStore) MovedTo(originalTransactionId string) (server.Id, bool) {
+	return server.Id{}, false
+}
+
+func (self *offerCodeMoveFakeStore) Move(transaction *validatedAppleTransaction, fromNetworkId server.Id, toNetworkId server.Id, replaceToNetworkId *server.Id) bool {
+	panic("the binding tests move no subscription")
+}
+
+func (self *offerCodeMoveFakeStore) CreditedNetworkId(transactionId string) (server.Id, bool) {
+	networkId, ok := self.state.ledger[transactionId]
+	return networkId, ok
+}
+
+func (self *offerCodeMoveFakeStore) Credit(transaction *validatedAppleTransaction) bool {
+	panic("the binding tests move no subscription")
+}
+
+func (self *offerCodeMoveFakeStore) Rehome(transaction *validatedAppleTransaction, toNetworkId server.Id, now time.Time) bool {
+	panic("the binding tests move no subscription")
+}
+
+func (self *offerCodeMoveFakeStore) RecordMove(transaction *validatedAppleTransaction, fromNetworkId server.Id, toNetworkId server.Id, rehomed bool) {
+	panic("the binding tests move no subscription")
+}
+
 type offerCodeFakeEnv struct {
 	state     *offerCodeFakeState
 	refreshed []server.Id
+	// the support records, once per store, action and evidence
+	recorded []*model.PaymentReconciliationEvent
 }
 
 // installOfferCodeFakes swaps the binding seams for the fake store and
@@ -124,12 +182,18 @@ func installOfferCodeFakes(t *testing.T) *offerCodeFakeEnv {
 	previousRefresh := appleOfferCodeProRefreshFunc
 	previousLookup := appleOfferCodeBindingLookupFunc
 	previousNow := appleVerifyNowFunc
+	previousMoveRun := appleSubscriptionMoveRunFunc
+	previousMoveLookup := appleSubscriptionMoveLookupFunc
+	previousRecord := appleRecordUnownedTransactionFunc
 	t.Cleanup(func() {
 		appleOfferCodeBindingRunFunc = previousRun
 		appleOfferReferenceNameFunc = previousName
 		appleOfferCodeProRefreshFunc = previousRefresh
 		appleOfferCodeBindingLookupFunc = previousLookup
 		appleVerifyNowFunc = previousNow
+		appleSubscriptionMoveRunFunc = previousMoveRun
+		appleSubscriptionMoveLookupFunc = previousMoveLookup
+		appleRecordUnownedTransactionFunc = previousRecord
 	})
 	appleOfferCodeBindingRunFunc = func(
 		ctx context.Context,
@@ -154,6 +218,25 @@ func installOfferCodeFakes(t *testing.T) *offerCodeFakeEnv {
 	}
 	appleVerifyNowFunc = func() time.Time {
 		return offerCodeTestNow
+	}
+	appleSubscriptionMoveRunFunc = func(
+		ctx context.Context,
+		callback func(store appleSubscriptionMoveTx) appleSubscriptionMoveResult,
+	) appleSubscriptionMoveResult {
+		return callback(&offerCodeMoveFakeStore{state: env.state})
+	}
+	appleSubscriptionMoveLookupFunc = func(connOwner server.PgConn, ctx context.Context, originalTransactionId string, tokenNetworkId server.Id) (server.Id, bool) {
+		return server.Id{}, false
+	}
+	// model.AddPaymentReconciliationEventOnce
+	appleRecordUnownedTransactionFunc = func(ctx context.Context, event *model.PaymentReconciliationEvent) (bool, error) {
+		for _, recorded := range env.recorded {
+			if recorded.Store == event.Store && recorded.Action == event.Action && recorded.Evidence == event.Evidence {
+				return false, nil
+			}
+		}
+		env.recorded = append(env.recorded, event)
+		return true, nil
 	}
 	return env
 }
@@ -257,7 +340,7 @@ func TestAppleOfferCodeRenewalsCreditBoundNetwork(t *testing.T) {
 	renewal := offerCodeTestClaims("orig-1", "tx-2", time.Minute)
 	delete(renewal, "offerType")
 	delete(renewal, "offerIdentifier")
-	connect.AssertEqual(t, verifyOfferCode(t, renewal, otherSession), VerifyPurchaseStatusInvalid)
+	connect.AssertEqual(t, verifyOfferCode(t, renewal, otherSession), VerifyPurchaseStatusWrongNetwork)
 	connect.AssertEqual(t, verifyOfferCode(t, renewal, clientSession), VerifyPurchaseStatusCredited)
 	connect.AssertEqual(t, env.state.ledger["tx-2"], networkId)
 
@@ -287,8 +370,10 @@ func TestAppleOfferCodeRenewalsCreditBoundNetwork(t *testing.T) {
 	connect.AssertEqual(t, err, errors.New("invalid App Store account token"))
 }
 
-// Every refusal answers `invalid` and persists nothing (no binding, no
-// redemption, no credit).
+// An offer-code purchase keeps the welcome offer's rules: every refusal
+// answers `invalid` and persists nothing (no binding, no redemption, no
+// credit). Purchases that are not offer codes, and subscriptions bound to
+// another network, have their own tests below.
 func TestVerifyAppleOfferCodeRefusals(t *testing.T) {
 	type testCase struct {
 		name    string
@@ -324,18 +409,6 @@ func TestVerifyAppleOfferCodeRefusals(t *testing.T) {
 		{"purchase before the offer was issued", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
 			clientSession, _ := env.addNetwork(true, time.Hour)
 			return clientSession, offerCodeTestClaims("orig-1", "tx-1", 3*time.Hour)
-		}},
-		{"subscription bound to another network", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
-			_, otherNetworkId := env.addNetwork(true, 24*time.Hour)
-			env.state.bindings["orig-1"] = otherNetworkId
-			clientSession, _ := env.addNetwork(true, 24*time.Hour)
-			return clientSession, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
-		}},
-		{"not an offer-code purchase", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
-			clientSession, _ := env.addNetwork(true, 24*time.Hour)
-			claims := offerCodeTestClaims("orig-1", "tx-1", time.Hour)
-			claims["offerType"] = float64(appleOfferTypeIntroductory)
-			return clientSession, claims
 		}},
 		{"a different offer code", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
 			clientSession, _ := env.addNetwork(true, 24*time.Hour)
@@ -381,4 +454,134 @@ func TestVerifyAppleMalformedAccountTokenStaysInvalid(t *testing.T) {
 	connect.AssertEqual(t, verifyOfferCode(t, claims, clientSession), VerifyPurchaseStatusInvalid)
 	connect.AssertEqual(t, len(env.state.bindings), 0)
 	connect.AssertEqual(t, len(env.state.ledger), 0)
+}
+
+// tokenlessTrialTestClaims is the plain trial of the yearly plan bought in
+// Apple's sheet: no appAccountToken, an introductory offer (offerType 1),
+// free.
+func tokenlessTrialTestClaims(originalTransactionId string, transactionId string, purchaseAgo time.Duration) map[string]any {
+	purchase := offerCodeTestNow.Add(-purchaseAgo)
+	return map[string]any{
+		"transactionId":         transactionId,
+		"originalTransactionId": originalTransactionId,
+		"productId":             offerCodeTestProductId,
+		"purchaseDate":          float64(purchase.UnixMilli()),
+		"expiresDate":           float64(purchase.Add(30 * 24 * time.Hour).UnixMilli()),
+		"price":                 float64(0),
+		"offerType":             float64(appleOfferTypeIntroductory),
+		"offerDiscountType":     "FREE_TRIAL",
+		"inAppOwnershipType":    "PURCHASED",
+	}
+}
+
+// The 2026-12-08 defect: customers whose welcome-offer code could not be used
+// bought the plain yearly trial in Apple's sheet. The purchase names no
+// network, and the verify endpoint refused it ("no account token and not an
+// offer-code purchase"), so the app finished it and nobody was credited.
+// Reported by the signed-in app it binds to that network and is credited,
+// whether or not the network holds a welcome offer, and its replays credit
+// nothing twice.
+func TestVerifyAppleTokenlessPurchaseBindsToTheSignedInNetwork(t *testing.T) {
+	for _, withOffer := range []bool{false, true} {
+		env := installOfferCodeFakes(t)
+		clientSession, networkId := env.addNetwork(withOffer, 24*time.Hour)
+
+		claims := tokenlessTrialTestClaims("orig-1", "tx-1", time.Hour)
+		connect.AssertEqual(t, verifyOfferCode(t, claims, clientSession), VerifyPurchaseStatusCredited)
+		connect.AssertEqual(t, env.state.bindings["orig-1"], networkId)
+		connect.AssertEqual(t, env.state.bindingOffers["orig-1"], model.AppleBindingSignedInReport)
+		connect.AssertEqual(t, env.state.ledger["tx-1"], networkId)
+		connect.AssertEqual(t, env.refreshed, []server.Id{networkId})
+		if withOffer {
+			// a purchase that did not use the welcome offer does not redeem it
+			connect.AssertEqual(t, env.state.offers[networkId].RedeemedAt == nil, true)
+		}
+
+		connect.AssertEqual(t, verifyOfferCode(t, claims, clientSession), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, len(env.state.bindings), 1)
+		connect.AssertEqual(t, len(env.state.ledger), 1)
+		connect.AssertEqual(t, len(env.refreshed), 1)
+		connect.AssertEqual(t, len(env.recorded), 0)
+	}
+}
+
+// A subscription bound to another network stays that network's: a report
+// from another network answers wrong_network, persists nothing, and is
+// recorded once per transaction for support (bound_to_another_network, with
+// the network it is bound to), however often it reports.
+func TestVerifyAppleTokenlessPurchaseOfAnotherNetworkIsRecordedOnce(t *testing.T) {
+	env := installOfferCodeFakes(t)
+	ownerSession, ownerNetworkId := env.addNetwork(false, 0)
+	otherSession, otherNetworkId := env.addNetwork(true, 24*time.Hour)
+
+	claims := tokenlessTrialTestClaims("orig-1", "tx-1", time.Hour)
+	connect.AssertEqual(t, verifyOfferCode(t, claims, ownerSession), VerifyPurchaseStatusCredited)
+	before := env.state.clone()
+	env.refreshed = nil
+
+	for range 2 {
+		connect.AssertEqual(t, verifyOfferCode(t, claims, otherSession), VerifyPurchaseStatusWrongNetwork)
+	}
+	// an offer-code redemption of the same subscription is no different
+	redemption := offerCodeTestClaims("orig-1", "tx-2", time.Minute)
+	connect.AssertEqual(t, verifyOfferCode(t, redemption, otherSession), VerifyPurchaseStatusWrongNetwork)
+
+	connect.AssertEqual(t, env.state.bindings, before.bindings)
+	connect.AssertEqual(t, env.state.ledger, before.ledger)
+	connect.AssertEqual(t, env.state.offers, before.offers)
+	connect.AssertEqual(t, len(env.refreshed), 0)
+	connect.AssertEqual(t, len(env.recorded), 2)
+	for i, transactionId := range []string{"tx-1", "tx-2"} {
+		event := env.recorded[i]
+		connect.AssertEqual(t, event.Store, model.SubscriptionMarketApple)
+		connect.AssertEqual(t, event.Action, model.PaymentReconcileActionCreditUnfulfillable)
+		connect.AssertEqual(t, event.Evidence, transactionId)
+		connect.AssertEqual(t, *event.NetworkId, otherNetworkId)
+		connect.AssertEqual(t, event.Details["reason"], "bound_to_another_network")
+		connect.AssertEqual(t, event.Details["bound_network"], ownerNetworkId.String())
+		connect.AssertEqual(t, event.Details["original_transaction"], "orig-1")
+	}
+}
+
+// A family member's copy (inAppOwnershipType FAMILY_SHARED) is not a
+// purchase: the organizer pays once, and its credit would record a second
+// sale. A purchase Apple refunded or revoked is not one to credit. Neither
+// binds; both stay invalid, as before.
+func TestVerifyAppleTokenlessFamilyCopyOrRevokedPurchaseIsNotBound(t *testing.T) {
+	env := installOfferCodeFakes(t)
+	clientSession, _ := env.addNetwork(false, 0)
+
+	shared := tokenlessTrialTestClaims("orig-shared", "tx-shared", time.Hour)
+	shared["inAppOwnershipType"] = "FAMILY_SHARED"
+	connect.AssertEqual(t, verifyOfferCode(t, shared, clientSession), VerifyPurchaseStatusInvalid)
+
+	revoked := tokenlessTrialTestClaims("orig-revoked", "tx-revoked", time.Hour)
+	revoked["revocationDate"] = float64(offerCodeTestNow.Add(-time.Minute).UnixMilli())
+	connect.AssertEqual(t, verifyOfferCode(t, revoked, clientSession), VerifyPurchaseStatusInvalid)
+
+	connect.AssertEqual(t, len(env.state.bindings), 0)
+	connect.AssertEqual(t, len(env.state.ledger), 0)
+	connect.AssertEqual(t, len(env.refreshed), 0)
+	connect.AssertEqual(t, len(env.recorded), 0)
+}
+
+// A transaction the ledger credited to another network stays that network's,
+// and its subscription is not bound away from it. One credited to the
+// reporting network, before any binding, binds and credits nothing twice.
+func TestVerifyAppleTokenlessPurchaseCreditedElsewhereStaysThere(t *testing.T) {
+	env := installOfferCodeFakes(t)
+	_, creditedNetworkId := env.addNetwork(false, 0)
+	clientSession, networkId := env.addNetwork(false, 0)
+	env.state.ledger["tx-1"] = creditedNetworkId
+
+	connect.AssertEqual(t, verifyOfferCode(t, tokenlessTrialTestClaims("orig-1", "tx-1", time.Hour), clientSession), VerifyPurchaseStatusWrongNetwork)
+	connect.AssertEqual(t, len(env.state.bindings), 0)
+	connect.AssertEqual(t, env.state.ledger, map[string]server.Id{"tx-1": creditedNetworkId})
+
+	env.state.ledger["tx-2"] = networkId
+	connect.AssertEqual(t, verifyOfferCode(t, tokenlessTrialTestClaims("orig-2", "tx-2", time.Hour), clientSession), VerifyPurchaseStatusAlreadyCredited)
+	connect.AssertEqual(t, env.state.bindings["orig-2"], networkId)
+	connect.AssertEqual(t, len(env.state.ledger), 2)
+	connect.AssertEqual(t, len(env.refreshed), 0)
+	connect.AssertEqual(t, len(env.recorded), 0)
 }
