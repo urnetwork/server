@@ -582,7 +582,7 @@ func (self *t3RouteWorld) addListener(index int, custom *t3RouteCustom) *t3Route
 	}
 	listener.claim, err = proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 		Body:      body,
-		Signature: ed25519.Sign(device.Key, bridge.SignedBytes(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body)),
+		Signature: tlsEdgeSeamKey(device.Key).Sign(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body),
 		Type:      uint32(bridge.SignedType_SIGNED_SOCKET_REGISTRATION),
 	})
 	if err != nil {
@@ -817,7 +817,7 @@ func (self *t3RouteWorld) customCsr(device *sidecartest.AdmissionDevice) (*ecdsa
 		return &bridge.Signed{
 			Body:      body,
 			SignerId:  device.SidecarId.Bytes(),
-			Signature: ed25519.Sign(device.Key, bridge.SignedBytes(purpose, signedType, body)),
+			Signature: tlsEdgeSeamKey(device.Key).Sign(purpose, signedType, body),
 			Type:      uint32(signedType),
 		}, nil
 	})
@@ -1835,4 +1835,13 @@ func TestT3AScopeHostIsDeniedAtFindAndHeldByTheNegativeCache(t *testing.T) {
 			t.Fatalf("the negative cache let %d more Finds through", after-dials-1)
 		}
 	})
+}
+
+// The seam key of a sidecartest device's identity key, which sidecartest still holds as raw Ed25519.
+func tlsEdgeSeamKey(identityKey ed25519.PrivateKey) *bridge.SigningSeamKey {
+	seamKey, err := bridge.SigningKeyFromSeed(identityKey.Seed())
+	if err != nil {
+		panic(err)
+	}
+	return seamKey
 }
