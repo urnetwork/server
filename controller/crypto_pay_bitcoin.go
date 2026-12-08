@@ -168,7 +168,7 @@ func newBitcoinWallet(settings *cryptoWalletSettings, assetConfig *CryptoPayAsse
 		cryptoCoinbaseAddresses: newCryptoCoinbaseAddresses(model.CryptoAssetBtc, settings, cryptoBitcoinAddressCanonical),
 		network:                 assetConfig.Network,
 		reorgWindow:             uint64(max(1, assetConfig.ReorgWindowBlocks)),
-		rpc:                     newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0"),
+		rpc:                     newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc()),
 		read:                    map[string]*bitcoinReadBlock{},
 	}
 }

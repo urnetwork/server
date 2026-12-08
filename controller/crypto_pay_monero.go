@@ -60,15 +60,16 @@ type moneroWallet struct {
 }
 
 func newMoneroWallet(settings *cryptoWalletSettings, assetConfig *CryptoPayAssetConfig) *moneroWallet {
+	rpcSettings := cryptoRpcSettingsFunc()
 	wallet := &moneroWallet{
-		wallet:         newCryptoRpcClient(settings.WalletRpcUrl, settings.WalletRpcUser, settings.WalletRpcPass, cryptoRpcAuthDigest, "2.0"),
+		wallet:         newCryptoRpcClient(settings.WalletRpcUrl, settings.WalletRpcUser, settings.WalletRpcPass, cryptoRpcAuthDigest, "2.0", rpcSettings),
 		network:        assetConfig.Network,
 		primaryAddress: settings.PrimaryAddress,
 		walletPassword: settings.WalletPassword,
 	}
 	if settings.NodeRpcUrl != "" {
 		auth := cryptoRpcAuthDigest
-		wallet.daemon = newCryptoRpcClient(settings.NodeRpcUrl, settings.NodeRpcUser, settings.NodeRpcPass, auth, "2.0")
+		wallet.daemon = newCryptoRpcClient(settings.NodeRpcUrl, settings.NodeRpcUser, settings.NodeRpcPass, auth, "2.0", rpcSettings)
 	}
 	return wallet
 }
