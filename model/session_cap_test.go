@@ -11,9 +11,11 @@ import (
 )
 
 // The checked-in config/all/pro.yml carries the session cap the owner chose
-// on 2026-11-18, 5,000 live sessions per network, enforced since 2026-12-03,
-// when the owner turned the product limits on (config 66239cd; until then it
-// shipped dark, "Turning it on should be one config change"). Runs against
+// on 2026-11-18, 5,000 live sessions per network. It was enforced from
+// 2026-12-03, when the owner turned the product limits on (config 66239cd),
+// to 2026-12-08, and is count-only again while sessions start: the owner's
+// plan counts the would-be refusals first and enforces after reviewing them
+// ("Turning it on should be one config change"). Runs against
 // URNETWORK_CONFIG_ROOT (a config worktree), or the checkout next to the
 // server's.
 func TestProSessionCapConfigFile(t *testing.T) {
@@ -21,8 +23,8 @@ func TestProSessionCapConfigFile(t *testing.T) {
 	var y proConfigYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	connect.AssertEqual(t, 5000, y.MaxSessions)
-	connect.AssertEqual(t, true, y.EnforceSessionCap)
-	// the switch sits beside the other rollout switches, turned on with them
+	connect.AssertEqual(t, false, y.EnforceSessionCap)
+	// the other rollout switches stay on
 	connect.AssertEqual(t, true, y.EnforceConcurrentClients)
 	connect.AssertEqual(t, true, y.EnforceFeatures)
 }
