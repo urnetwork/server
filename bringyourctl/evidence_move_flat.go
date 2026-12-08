@@ -91,21 +91,27 @@ func evidenceMoveFlatOptions(opts docopt.Opts) (settings evidencemove.Settings, 
 	return settings, checkpointPath, journalPath, settings.Validate()
 }
 
-// The snapshot records a dry run classifies instead of reading from the
-// checkpoint (--sample), or 0 for none: only a dry run over a snapshot.
-func evidenceMoveFlatSample(opts docopt.Opts, settings evidencemove.Settings) (int, error) {
+// The snapshot records a run takes instead of reading from the checkpoint
+// (--sample), or 0 for none: a dry run, or a removal canary, over a snapshot.
+// inHistory keeps only sampled rows st_client_key_history still holds
+// (--sample-in-history).
+func evidenceMoveFlatSample(opts docopt.Opts, settings evidencemove.Settings) (count int, inHistory bool, err error) {
+	inHistory, _ = opts.Bool("--sample-in-history")
 	value, _ := opts.String("--sample")
 	if value == "" {
-		return 0, nil
+		if inHistory {
+			return 0, false, fmt.Errorf("--sample-in-history filters a --sample")
+		}
+		return 0, false, nil
 	}
-	count, err := strconv.Atoi(value)
+	count, err = strconv.Atoi(value)
 	if err != nil || count < 1 {
-		return 0, fmt.Errorf("--sample must be a positive count")
+		return 0, false, fmt.Errorf("--sample must be a positive count")
 	}
-	if snapshotPath, _ := opts.String("--snapshot"); !settings.DryRun || snapshotPath == "" {
-		return 0, fmt.Errorf("--sample classifies a sample of a snapshot: it needs --dry-run and --snapshot")
+	if snapshotPath, _ := opts.String("--snapshot"); snapshotPath == "" || !(settings.DryRun || settings.Removing()) {
+		return 0, false, fmt.Errorf("--sample takes a sample of a snapshot: it needs --snapshot, and --dry-run or --remove-created-before")
 	}
-	return count, nil
+	return count, inHistory, nil
 }
 
 // The bucket's store, checked read only before anything moves.
@@ -147,7 +153,7 @@ func evidenceMoveFlatCommand(opts docopt.Opts) {
 	if err != nil {
 		evidenceFail(err)
 	}
-	sample, err := evidenceMoveFlatSample(opts, settings)
+	sample, sampleInHistory, err := evidenceMoveFlatSample(opts, settings)
 	if err != nil {
 		evidenceFail(err)
 	}
@@ -187,13 +193,26 @@ func evidenceMoveFlatCommand(opts docopt.Opts) {
 			}
 			// drawn with replacement: each record once
 			seen := map[evidencemove.Cursor]bool{}
-			items := []evidencemove.Item{}
+			unique := []evidencemove.SnapshotRecord{}
 			for _, record := range records {
 				if !seen[record.Cursor()] {
 					seen[record.Cursor()] = true
-					sampled = append(sampled, record)
-					items = append(items, record.Item())
+					unique = append(unique, record)
 				}
+			}
+			if sampleInHistory {
+				// rows an observation can name: remove-verify publishes their
+				// removed objects again from these rows
+				drawn := len(unique)
+				if unique, err = evidencemove.SnapshotRecordsInHistory(ctx, unique, evidencemove.LoadClientKeyHistoryEvidence); err != nil {
+					evidenceFail(err)
+				}
+				evidenceLogf("source: %d of %d sampled records are still in st_client_key_history", len(unique), drawn)
+			}
+			items := []evidencemove.Item{}
+			for _, record := range unique {
+				sampled = append(sampled, record)
+				items = append(items, record.Item())
 			}
 			source = evidencemove.NewSliceSource(items)
 			evidenceLogf("source: %d records drawn uniformly from the snapshot", len(items))

@@ -437,7 +437,11 @@ func (self *Mover) Run(ctx context.Context) (*Report, error) {
 	}
 	for {
 		if 0 < self.Settings.MaxMoves && self.Settings.MaxMoves <= report.Counts.Removed() {
-			report.Stopped = fmt.Sprintf("removed %d flat objects, the run's bound of %d", report.Counts.Removed(), self.Settings.MaxMoves)
+			unit := "flat objects"
+			if self.Settings.Removing() {
+				unit = "items"
+			}
+			report.Stopped = fmt.Sprintf("removed %d %s, the run's bound of %d", report.Counts.Removed(), unit, self.Settings.MaxMoves)
 			return finish(nil)
 		}
 		if err := ctx.Err(); err != nil {

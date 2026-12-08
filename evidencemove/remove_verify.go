@@ -12,6 +12,7 @@ package evidencemove
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -93,6 +94,28 @@ func LoadClientKeyHistoryEvidence(ctx context.Context, cursors []Cursor) (map[Cu
 		}
 	}
 	return rows, nil
+}
+
+// The records whose st_client_key_history row PostgreSQL still holds with the
+// record's hash: rows an observation can name, so a validator that observes
+// the client publishes the removed object again. A canary of these gives
+// RemoveVerify rows to publish again.
+func SnapshotRecordsInHistory(ctx context.Context, records []SnapshotRecord, load HistoryEvidenceLoader) ([]SnapshotRecord, error) {
+	cursors := make([]Cursor, len(records))
+	for index, record := range records {
+		cursors[index] = record.Cursor()
+	}
+	rows, err := load(ctx, cursors)
+	if err != nil {
+		return nil, err
+	}
+	inHistory := []SnapshotRecord{}
+	for _, record := range records {
+		if row, ok := rows[record.Cursor()]; ok && row.Hash == "sha256:"+hex.EncodeToString(record.Hash[:]) {
+			inHistory = append(inHistory, record)
+		}
+	}
+	return inHistory, nil
 }
 
 // What a check of a removal found. Failures holds the first few failures.

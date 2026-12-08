@@ -219,8 +219,8 @@ func TestEvidenceMoveFlatRemovalOptionsParse(t *testing.T) {
 	if !settings.Removing() || !settings.RemoveCreatedBefore.Equal(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)) || settings.JournalRemovedEvery != 1000 || checkpoint != "/tmp/remove.json" {
 		t.Fatalf("%+v %q", settings, checkpoint)
 	}
-	if sample, err := evidenceMoveFlatSample(opts, settings); err != nil || sample != 0 {
-		t.Fatalf("no --sample gave %d, %v", sample, err)
+	if sample, inHistory, err := evidenceMoveFlatSample(opts, settings); err != nil || sample != 0 || inHistory {
+		t.Fatalf("no --sample gave %d, %v, %v", sample, inHistory, err)
 	}
 	for _, args := range [][]string{
 		{"--checkpoint=/tmp/remove.json", "--remove-created-before=2026-11-01"},
@@ -238,20 +238,31 @@ func TestEvidenceMoveFlatRemovalOptionsParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sample, err := evidenceMoveFlatSample(opts, settings); err != nil || sample != 20000 {
-		t.Fatalf("--sample=20000 gave %d, %v", sample, err)
+	if sample, inHistory, err := evidenceMoveFlatSample(opts, settings); err != nil || sample != 20000 || inHistory {
+		t.Fatalf("--sample=20000 gave %d, %v, %v", sample, inHistory, err)
+	}
+	// a removal canary over sampled rows still in the history
+	opts = parse("--checkpoint=/tmp/canary.json", "--snapshot="+snapshot, "--remove-created-before=2026-11-01T00:00:00Z", "--sample=3000", "--sample-in-history")
+	settings, _, _, err = evidenceMoveFlatOptions(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sample, inHistory, err := evidenceMoveFlatSample(opts, settings); err != nil || sample != 3000 || !inHistory {
+		t.Fatalf("--sample=3000 --sample-in-history gave %d, %v, %v", sample, inHistory, err)
 	}
 	for _, args := range [][]string{
 		{"--dry-run", "--sample=100"},
+		// a move may not take a sample
 		{"--checkpoint=/tmp/remove.json", "--snapshot=" + snapshot, "--sample=100"},
 		{"--dry-run", "--snapshot=" + snapshot, "--sample=0"},
+		{"--dry-run", "--snapshot=" + snapshot, "--sample-in-history"},
 	} {
 		opts := parse(args...)
 		settings, _, _, err := evidenceMoveFlatOptions(opts)
 		if err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
-		if _, err := evidenceMoveFlatSample(opts, settings); err == nil {
+		if _, _, err := evidenceMoveFlatSample(opts, settings); err == nil {
 			t.Fatalf("%v was accepted", args)
 		}
 	}

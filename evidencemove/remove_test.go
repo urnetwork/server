@@ -11,6 +11,7 @@ package evidencemove
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -428,5 +429,36 @@ func TestVerifyRemovedRecreatesFromHistory(t *testing.T) {
 	}
 	if err := ReadThroughReaders(context.Background(), publisher, inHistory.hash, 1024*1024); err != nil {
 		t.Fatalf("the recreated registration does not read through the readers: %v", err)
+	}
+}
+
+// Only records whose row PostgreSQL still holds, with the record's hash, are
+// kept for a canary remove-verify can publish again.
+func TestSnapshotRecordsInHistoryKeepsRowsWithTheirHash(t *testing.T) {
+	createdAt := time.Date(2023, 10, 1, 0, 0, 0, 0, time.UTC)
+	live, changed, gone := newTestRegistration(t, 1, createdAt), newTestRegistration(t, 2, createdAt), newTestRegistration(t, 3, createdAt)
+	record := func(entry testEvidence) SnapshotRecord {
+		hash, err := hex.DecodeString(entry.hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshotRecord := SnapshotRecord{ClientId: server.NewId(), Generation: 1, Size: uint32(len(entry.bytes))}
+		copy(snapshotRecord.Hash[:], hash)
+		return snapshotRecord
+	}
+	records := []SnapshotRecord{record(live), record(changed), record(gone)}
+	load := func(ctx context.Context, cursors []Cursor) (map[Cursor]HistoryEvidence, error) {
+		return map[Cursor]HistoryEvidence{
+			records[0].Cursor(): {Hash: "sha256:" + live.hash, Evidence: live.bytes},
+			// the row now names other evidence
+			records[1].Cursor(): {Hash: "sha256:" + gone.hash, Evidence: gone.bytes},
+		}, nil
+	}
+	inHistory, err := SnapshotRecordsInHistory(context.Background(), records, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inHistory) != 1 || inHistory[0] != records[0] {
+		t.Fatalf("kept %v, want only the record whose row still holds its hash", inHistory)
 	}
 }
