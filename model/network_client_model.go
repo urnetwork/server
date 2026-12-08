@@ -1710,6 +1710,10 @@ func proxyDnsResolverSettings(configured *connect.DnsResolverSettings, countryCo
 
 type RemoveNetworkClientArgs struct {
 	ClientId server.Id `json:"client_id"`
+	// On Community, a Signed SidecarRevoke, MemberRevoke or AuthorityProposal
+	// carrying one, as its bytes were signed, in place of client_id
+	// (network_client_remove_signed.go)
+	Signed []byte `json:"signed,omitempty"`
 }
 
 type RemoveNetworkClientResult struct {
@@ -1718,6 +1722,9 @@ type RemoveNetworkClientResult struct {
 
 type RemoveNetworkClientError struct {
 	Message string `json:"message"`
+	// a signed removal's refusal code (RemoveClientSignedCode*); none for
+	// client_id's
+	Code string `json:"code,omitempty"`
 }
 
 // Read committed. Clients can send duplicate removals of one client that arrive
@@ -1731,6 +1738,10 @@ func RemoveNetworkClient(
 	removeClient *RemoveNetworkClientArgs,
 	clientSession *session.ClientSession,
 ) (*RemoveNetworkClientResult, error) {
+	if 0 < len(removeClient.Signed) {
+		// §7.10's Community paragraph: a signed revocation's removal
+		return removeNetworkClientSigned(removeClient, clientSession)
+	}
 	var removeClientResult *RemoveNetworkClientResult
 	var removeClientErr error
 
