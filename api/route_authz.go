@@ -253,6 +253,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /onboarding/click":                        routeAccessPublic,
 	"GET /onboarding/feedback/([^/]+)":              routeAccessPublic,
 	"POST /client/events":                           routeAccessClient,
+	"POST /client/crash-reports":                    routeAccessClient,
 	"GET /admin/onboarding/results":                 routeAccessPublic,
 	"GET /admin/onboarding/email-tracker":           routeAccessPublic,
 	"GET /admin/onboarding/experiments":             routeAccessPublic,

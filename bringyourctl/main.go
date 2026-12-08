@@ -195,6 +195,8 @@ Usage:
     bringyourctl grafana load-defaults [--grafana_url=<grafana_url>] [--dashboards_only]
     bringyourctl grafana reconcile-alerting [--grafana_url=<grafana_url>]
     bringyourctl grafana test-alert [--grafana_url=<grafana_url>]
+    bringyourctl crash-reports list [--since=<since>] [--limit=<n>]
+    bringyourctl crash-reports get <report_id>
 
 Options:
     -h --help     Show this screen.
@@ -444,6 +446,7 @@ Options:
     --to_network_id=<network_id>  With balance move-redeemed, the network the balance and its code move to.
     --balance=<balance>  With balance-code create, the data each code grants; with balance grant, the data the grant gives, such as 500GiB.
     --end=<end>  With balance grant, when the grant ends (RFC 3339, such as 2026-11-26T01:00:00Z); it starts at the commit. With stats rollup-transfer and stats backfill, the last day (YYYY-MM-DD); with st ctf-outage, the outage's end.
+    --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days.
     -c --count=<count>	Number to process [default: 1000].`
 
 func main() {
@@ -594,6 +597,8 @@ func main() {
 		} else if check, _ := opts.Bool("check"); check {
 			balanceCodeCheck(opts)
 		}
+	} else if crashReports, _ := opts.Bool("crash-reports"); crashReports {
+		os.Exit(crashReportsCommand(opts, os.Stdout, os.Stderr))
 	} else if balance, _ := opts.Bool("balance"); balance {
 		if moveRedeemed, _ := opts.Bool("move-redeemed"); moveRedeemed {
 			os.Exit(balanceMoveRedeemedCommand(opts, os.Stdout, os.Stderr))
