@@ -344,14 +344,16 @@ func TestAppleSignedInBindingReplayIsIdempotentDb(t *testing.T) {
 		assertOneCredit(originalTransactionId, transactionIdPrefix+"1")
 
 		// two at once: the purchase result and the transaction listener, or two
-		// devices of one account
+		// devices of one account. This second subscription of the network has
+		// its own window: subscription_renewal keys a network's window by its
+		// start and end, so the first's exact window would update its row.
 		concurrentOriginalTransactionId, concurrentTransactionIdPrefix := signedInBindingTestIds("concurrent")
 		concurrentClaims := signedInBindingTestTrialClaims(
 			concurrentOriginalTransactionId,
 			concurrentTransactionIdPrefix+"1",
 			signedInBindingTestYearlyProductId,
-			now.Add(-time.Hour),
-			now.Add(30*24*time.Hour),
+			now.Add(-2*time.Hour),
+			now.Add(29*24*time.Hour),
 		)
 		start := make(chan struct{})
 		var stateLock sync.Mutex
