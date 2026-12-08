@@ -1,16 +1,23 @@
 package controller
 
-// Root-cause tests for the Play half of UPGRADE.md A1: a purchase token with
-// no account identifiers (a Play Store promo code redemption, a purchase
-// outside the app's billing flow) was credited to whichever session network
-// reported it first. They drive the real VerifyPlayPurchase against the
-// hermetic fake Android Publisher API (newPlayWebhookTestEnv) with the db
-// steps replaced by a fake transactional store and a fixed offer clock, so
-// they run without the test database.
+// Root-cause tests for Play purchases with no account identifiers (a Play
+// Store promo code redemption, a purchase on the Play Store's own pages):
+// such a token was once credited to whichever session network reported it
+// first, with no binding (UPGRADE.md A1), and then refused unless it used the
+// welcome offer, so its buyer paid and got nothing (class X of factury
+// support/pro-uncredited-1208). Owner 2026-12-08, "Yes, bind via signed-in
+// app": it is bound to the network whose signed-in app reports it, and a token
+// that belongs to another network is never moved. They drive the real
+// VerifyPlayPurchase against the hermetic fake Android Publisher API
+// (newPlayWebhookTestEnv) with the db steps replaced by a fake transactional
+// store and a fixed offer clock, so they run without the test database.
+// play_purchase_binding_db_test.go runs the binding against the database.
 
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +87,16 @@ func (self *playBindingFakeStore) NetworkExists(networkId server.Id) bool {
 	return self.state.networks[networkId]
 }
 
+func (self *playBindingFakeStore) CreditedNetworkIds(purchaseToken string) []server.Id {
+	networkIds := []server.Id{}
+	for key, networkId := range self.state.ledger {
+		if strings.HasPrefix(key, purchaseToken+"@") && !slices.Contains(networkIds, networkId) {
+			networkIds = append(networkIds, networkId)
+		}
+	}
+	return networkIds
+}
+
 func (self *playBindingFakeStore) OfferForUpdate(networkId server.Id) *model.OnboardingOffer {
 	offer, ok := self.state.offers[networkId]
 	if !ok {
@@ -125,6 +142,8 @@ type playBindingFakeEnv struct {
 	refreshed []server.Id
 	// renewals are the linked-purchase credits through PlaySubscriptionRenewal
 	renewals []*PlaySubscriptionRenewalArgs
+	// the support records, once per store, action and evidence
+	recorded []*model.PaymentReconciliationEvent
 }
 
 // installPlayBindingFakes stands up the fake Publisher API and swaps every db
@@ -148,6 +167,7 @@ func installPlayBindingFakes(t *testing.T) *playBindingFakeEnv {
 	previousMatch := playWelcomeOfferMatchFunc
 	previousRefresh := playPurchaseBindingProRefreshFunc
 	previousLookup := playPurchaseBindingLookupFunc
+	previousRecord := playRecordUnownedPurchaseFunc
 	t.Cleanup(func() {
 		playVerifyRateLimitFunc = previousRateLimit
 		playVerifyRenewalFunc = previousRenewal
@@ -156,7 +176,18 @@ func installPlayBindingFakes(t *testing.T) *playBindingFakeEnv {
 		playWelcomeOfferMatchFunc = previousMatch
 		playPurchaseBindingProRefreshFunc = previousRefresh
 		playPurchaseBindingLookupFunc = previousLookup
+		playRecordUnownedPurchaseFunc = previousRecord
 	})
+	// model.AddPaymentReconciliationEventOnce
+	playRecordUnownedPurchaseFunc = func(ctx context.Context, event *model.PaymentReconciliationEvent) (bool, error) {
+		for _, recorded := range env.recorded {
+			if recorded.Store == event.Store && recorded.Action == event.Action && recorded.Evidence == event.Evidence {
+				return false, nil
+			}
+		}
+		env.recorded = append(env.recorded, event)
+		return true, nil
+	}
 	playVerifyRateLimitFunc = func(clientSession *session.ClientSession) error {
 		return nil
 	}
@@ -287,19 +318,143 @@ func (self *playBindingFakeEnv) creditedNetworks() []server.Id {
 	return networkIds
 }
 
-// TestVerifyPlayUnlinkedPurchaseIsNotCreditedToFirstReporter is the defect: a
-// purchase token with no account identifiers, reported by a network that was
-// never issued the welcome offer, was credited to that network (whoever
-// reported it first). It must answer invalid and credit nobody.
-func TestVerifyPlayUnlinkedPurchaseIsNotCreditedToFirstReporter(t *testing.T) {
+// Class X of factury support/pro-uncredited-1208: a purchase token with no
+// account identifiers (bought on the Play Store's own pages, or with a Play
+// promo code), reported by the customer's signed-in app, was refused unless
+// it used the welcome offer, so the customer paid and got nothing. Owner
+// 2026-12-08, "Yes, bind via signed-in app": it is bound to the reporting
+// network and credited there, the replay credits nothing twice, and another
+// network's later report answers wrong_network, moves nothing, and is
+// recorded once for support.
+func TestVerifyPlayUnlinkedPurchaseBindsToTheSignedInNetwork(t *testing.T) {
 	env := installPlayBindingFakes(t)
-	strangerSession, _ := env.addNetwork(false, 0)
-	env.unlinkedPurchase("promo-token-1", time.Hour)
+	clientSession, networkId := env.addNetwork(false, 0)
+	otherSession, otherNetworkId := env.addNetwork(false, 0)
+	env.unlinkedPurchase("store-token-1", time.Hour)
 
-	connect.AssertEqual(t, env.verify(t, strangerSession, "promo-token-1"), VerifyPurchaseStatusInvalid)
-	connect.AssertEqual(t, env.creditedNetworks(), []server.Id{})
-	connect.AssertEqual(t, len(env.state.bindings), 0)
+	connect.AssertEqual(t, env.verify(t, clientSession, "store-token-1"), VerifyPurchaseStatusCredited)
+	connect.AssertEqual(t, env.creditedNetworks(), []server.Id{networkId})
+	connect.AssertEqual(t, env.state.bindings["store-token-1"], playBindingFakeBinding{
+		networkId: networkId,
+		root:      "store-token-1",
+		offer:     model.PlayPurchaseBindingSignedInReport,
+	})
+	connect.AssertEqual(t, env.refreshed, []server.Id{networkId})
+	// the in-app credit path is not involved
 	connect.AssertEqual(t, len(env.renewals), 0)
+
+	connect.AssertEqual(t, env.verify(t, clientSession, "store-token-1"), VerifyPurchaseStatusAlreadyCredited)
+	connect.AssertEqual(t, len(env.state.ledger), 1)
+	connect.AssertEqual(t, len(env.refreshed), 1)
+
+	before := env.state.clone()
+	for range 3 {
+		connect.AssertEqual(t, env.verify(t, otherSession, "store-token-1"), VerifyPurchaseStatusWrongNetwork)
+	}
+	connect.AssertEqual(t, env.state.bindings, before.bindings)
+	connect.AssertEqual(t, env.state.ledger, before.ledger)
+	connect.AssertEqual(t, len(env.recorded), 1)
+	event := env.recorded[0]
+	connect.AssertEqual(t, event.Store, model.SubscriptionMarketGoogle)
+	connect.AssertEqual(t, event.Action, model.PaymentReconcileActionCreditUnfulfillable)
+	connect.AssertEqual(t, event.Evidence, "store-token-1")
+	connect.AssertEqual(t, *event.NetworkId, otherNetworkId)
+	connect.AssertEqual(t, event.Details["reason"], "bound_to_another_network")
+	connect.AssertEqual(t, event.Details["bound_network"], networkId.String())
+}
+
+// The purchases outside the welcome offer's rules, as the network that
+// reports them was issued or not issued it: each binds to the reporting
+// network as a signed-in report and is credited, and the welcome offer is left
+// as it was (owner 2026-12-08, "Yes, bind via signed-in app"; the rules decide
+// what is offered, never whether a purchase delivers).
+func TestVerifyPlayUnlinkedPurchaseOutsideTheWelcomeOfferIsBound(t *testing.T) {
+	type testCase struct {
+		name    string
+		prepare func(env *playBindingFakeEnv) (*session.ClientSession, server.Id)
+	}
+	cases := []testCase{
+		{"never issued an offer", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			clientSession, networkId := env.addNetwork(false, 0)
+			env.unlinkedPurchase("promo-token-1", time.Hour)
+			return clientSession, networkId
+		}},
+		{"offer issued without a Play offer tag", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+			offer := env.state.offers[networkId]
+			offer.PlayOfferTag = nil
+			env.state.offers[networkId] = offer
+			env.unlinkedPurchase("promo-token-1", time.Hour)
+			return clientSession, networkId
+		}},
+		{"offer already redeemed", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+			offer := env.state.offers[networkId]
+			redeemedAt := playBindingNow.Add(-2 * time.Hour)
+			store := model.OnboardingStoreStripe
+			offer.RedeemedAt = &redeemedAt
+			offer.Store = &store
+			env.state.offers[networkId] = offer
+			env.unlinkedPurchase("promo-token-1", time.Hour)
+			return clientSession, networkId
+		}},
+		{"offer expired before the purchase", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			// issued 6 days ago, valid 5: expired a day ago
+			clientSession, networkId := env.addNetwork(true, 6*24*time.Hour)
+			env.unlinkedPurchase("promo-token-1", time.Hour)
+			return clientSession, networkId
+		}},
+		{"purchase before the offer was issued", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			clientSession, networkId := env.addNetwork(true, time.Hour)
+			env.unlinkedPurchase("promo-token-1", time.Hour+6*time.Minute)
+			return clientSession, networkId
+		}},
+		{"not the welcome offer", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
+			sub.LineItems[0].OfferDetails = &PlayOfferDetails{
+				BasePlanId: "yearly",
+				OfferId:    "someone-elses-offer",
+				OfferTags:  []string{"spring-sale"},
+			}
+			return clientSession, networkId
+		}},
+		{"an unconfigured promotion code", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
+			sub.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
+			sub.LineItems[0].SignupPromotion = &PlaySignupPromotion{
+				VanityCode: &PlayVanityCode{PromotionCode: "WELCOME25"},
+			}
+			return clientSession, networkId
+		}},
+		{"a one-time promotion code", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
+			sub.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
+			sub.LineItems[0].SignupPromotion = &PlaySignupPromotion{OneTimeCode: &struct{}{}}
+			return clientSession, networkId
+		}},
+	}
+	for _, c := range cases {
+		env := installPlayBindingFakes(t)
+		clientSession, networkId := c.prepare(env)
+		offersBefore := env.state.clone().offers
+
+		if status := env.verify(t, clientSession, "promo-token-1"); status != VerifyPurchaseStatusCredited {
+			t.Fatalf("%s: answered %s, want %s", c.name, status, VerifyPurchaseStatusCredited)
+		}
+		connect.AssertEqual(t, env.creditedNetworks(), []server.Id{networkId})
+		connect.AssertEqual(t, env.state.bindings["promo-token-1"], playBindingFakeBinding{
+			networkId: networkId,
+			root:      "promo-token-1",
+			offer:     model.PlayPurchaseBindingSignedInReport,
+		})
+		connect.AssertEqual(t, env.state.offers, offersBefore)
+		connect.AssertEqual(t, env.refreshed, []server.Id{networkId})
+		connect.AssertEqual(t, len(env.renewals), 0)
+		connect.AssertEqual(t, len(env.recorded), 0)
+	}
 }
 
 // An unlinked purchase of the welcome offer, reported by the network that was
@@ -332,8 +487,9 @@ func TestVerifyPlayUnlinkedWelcomeOfferCreditsIssuedNetwork(t *testing.T) {
 }
 
 // A custom (vanity) Play promotion code configured as the welcome offer is
-// recognized from signupPromotion; a one-time code carries no identifier and
-// is not.
+// recognized from signupPromotion and redeems the offer; a one-time code
+// carries no identifier, so it is not the welcome offer, and binds as a
+// signed-in report.
 func TestVerifyPlayUnlinkedPromotionCode(t *testing.T) {
 	env := installPlayBindingFakes(t)
 	env.match.promotionCode = "WELCOME25"
@@ -349,12 +505,15 @@ func TestVerifyPlayUnlinkedPromotionCode(t *testing.T) {
 	connect.AssertEqual(t, env.state.bindings["promo-token-1"].offer, "promotion:WELCOME25")
 	connect.AssertEqual(t, env.creditedNetworks(), []server.Id{networkId})
 
-	otherSession, _ := env.addNetwork(true, 24*time.Hour)
+	otherSession, otherNetworkId := env.addNetwork(true, 24*time.Hour)
 	oneTime := env.unlinkedPurchase("promo-token-2", time.Hour)
 	oneTime.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
 	oneTime.LineItems[0].SignupPromotion = &PlaySignupPromotion{OneTimeCode: &struct{}{}}
-	connect.AssertEqual(t, env.verify(t, otherSession, "promo-token-2"), VerifyPurchaseStatusInvalid)
-	connect.AssertEqual(t, len(env.state.ledger), 1)
+	connect.AssertEqual(t, env.verify(t, otherSession, "promo-token-2"), VerifyPurchaseStatusCredited)
+	connect.AssertEqual(t, env.state.bindings["promo-token-2"].offer, model.PlayPurchaseBindingSignedInReport)
+	connect.AssertEqual(t, env.state.bindings["promo-token-2"].networkId, otherNetworkId)
+	connect.AssertEqual(t, env.state.offers[otherNetworkId].RedeemedAt == nil, true)
+	connect.AssertEqual(t, len(env.state.ledger), 2)
 }
 
 // Renewals of a bound purchase credit the bound network, through the verify
@@ -371,7 +530,7 @@ func TestPlayUnlinkedRenewalsCreditBoundNetwork(t *testing.T) {
 	// the next period: same token, later expiry, the offer long used up
 	sub.LineItems[0].ExpiryTime = playBindingNow.Add(2 * 365 * 24 * time.Hour).Format(time.RFC3339)
 	sub.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
-	connect.AssertEqual(t, env.verify(t, otherSession, "promo-token-1"), VerifyPurchaseStatusInvalid)
+	connect.AssertEqual(t, env.verify(t, otherSession, "promo-token-1"), VerifyPurchaseStatusWrongNetwork)
 	connect.AssertEqual(t, env.verify(t, clientSession, "promo-token-1"), VerifyPurchaseStatusCredited)
 	connect.AssertEqual(t, len(env.state.ledger), 2)
 
@@ -379,7 +538,7 @@ func TestPlayUnlinkedRenewalsCreditBoundNetwork(t *testing.T) {
 	resignup := env.unlinkedPurchase("promo-token-1b", time.Minute)
 	resignup.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
 	resignup.LinkedPurchaseToken = "promo-token-1"
-	connect.AssertEqual(t, env.verify(t, otherSession, "promo-token-1b"), VerifyPurchaseStatusInvalid)
+	connect.AssertEqual(t, env.verify(t, otherSession, "promo-token-1b"), VerifyPurchaseStatusWrongNetwork)
 	connect.AssertEqual(t, env.verify(t, clientSession, "promo-token-1b"), VerifyPurchaseStatusCredited)
 	connect.AssertEqual(t, env.state.bindings["promo-token-1b"], playBindingFakeBinding{
 		networkId: networkId,
@@ -449,106 +608,99 @@ func TestVerifyPlayUnlinkedPendingDoesNotBind(t *testing.T) {
 	connect.AssertEqual(t, len(env.state.ledger), 0)
 }
 
-// Every refusal answers invalid and persists nothing (no binding, no
-// redemption, no credit).
-func TestVerifyPlayUnlinkedRefusals(t *testing.T) {
+// A purchase that belongs to another network is never moved: a token bound to
+// another network, one whose linked token is, a re-subscription whose expired
+// subscription names another network, and a token another network holds a
+// credit of (an older verify endpoint credited unlinked tokens to the first
+// reporter, with no binding) answer wrong_network, persist nothing (no
+// binding, no redemption, no credit), and are recorded once per token for
+// support with the network they belong to.
+func TestVerifyPlayUnlinkedPurchaseOfAnotherNetworkIsNeverMoved(t *testing.T) {
 	type testCase struct {
 		name    string
-		prepare func(env *playBindingFakeEnv) *session.ClientSession
+		prepare func(env *playBindingFakeEnv) (*session.ClientSession, server.Id)
 	}
 	cases := []testCase{
-		{"never issued an offer", func(env *playBindingFakeEnv) *session.ClientSession {
-			clientSession, _ := env.addNetwork(false, 0)
-			env.unlinkedPurchase("promo-token-1", time.Hour)
-			return clientSession
-		}},
-		{"offer issued without a Play offer tag", func(env *playBindingFakeEnv) *session.ClientSession {
-			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
-			offer := env.state.offers[networkId]
-			offer.PlayOfferTag = nil
-			env.state.offers[networkId] = offer
-			env.unlinkedPurchase("promo-token-1", time.Hour)
-			return clientSession
-		}},
-		{"offer already redeemed", func(env *playBindingFakeEnv) *session.ClientSession {
-			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
-			offer := env.state.offers[networkId]
-			redeemedAt := playBindingNow.Add(-2 * time.Hour)
-			store := model.OnboardingStoreStripe
-			offer.RedeemedAt = &redeemedAt
-			offer.Store = &store
-			env.state.offers[networkId] = offer
-			env.unlinkedPurchase("promo-token-1", time.Hour)
-			return clientSession
-		}},
-		{"offer expired before the purchase", func(env *playBindingFakeEnv) *session.ClientSession {
-			// issued 6 days ago, valid 5: expired a day ago
-			clientSession, _ := env.addNetwork(true, 6*24*time.Hour)
-			env.unlinkedPurchase("promo-token-1", time.Hour)
-			return clientSession
-		}},
-		{"purchase before the offer was issued", func(env *playBindingFakeEnv) *session.ClientSession {
-			clientSession, _ := env.addNetwork(true, time.Hour)
-			env.unlinkedPurchase("promo-token-1", time.Hour+6*time.Minute)
-			return clientSession
-		}},
-		{"purchase bound to another network", func(env *playBindingFakeEnv) *session.ClientSession {
+		{"purchase bound to another network", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
 			_, otherNetworkId := env.addNetwork(true, 24*time.Hour)
 			env.state.bindings["promo-token-1"] = playBindingFakeBinding{networkId: otherNetworkId, root: "promo-token-1"}
 			clientSession, _ := env.addNetwork(true, 24*time.Hour)
 			env.unlinkedPurchase("promo-token-1", time.Hour)
-			return clientSession
+			return clientSession, otherNetworkId
 		}},
-		{"linked purchase bound to another network", func(env *playBindingFakeEnv) *session.ClientSession {
+		{"linked purchase bound to another network", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
 			_, otherNetworkId := env.addNetwork(true, 24*time.Hour)
 			env.state.bindings["promo-token-0"] = playBindingFakeBinding{networkId: otherNetworkId, root: "promo-token-0"}
 			clientSession, _ := env.addNetwork(true, 24*time.Hour)
 			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
 			sub.LinkedPurchaseToken = "promo-token-0"
-			return clientSession
+			return clientSession, otherNetworkId
 		}},
-		{"not the welcome offer", func(env *playBindingFakeEnv) *session.ClientSession {
-			clientSession, _ := env.addNetwork(true, 24*time.Hour)
+		{"re-subscription of another network's subscription", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			_, otherNetworkId := env.addNetwork(false, 0)
+			clientSession, _ := env.addNetwork(false, 0)
 			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
-			sub.LineItems[0].OfferDetails = &PlayOfferDetails{
-				BasePlanId: "yearly",
-				OfferId:    "someone-elses-offer",
-				OfferTags:  []string{"spring-sale"},
+			sub.OutOfAppPurchaseContext = &PlayOutOfAppPurchaseContext{
+				ExpiredExternalAccountIdentifiers: &PlayExternalAccountIdentifiers{
+					ObfuscatedExternalAccountId: otherNetworkId.String(),
+				},
 			}
-			return clientSession
+			return clientSession, otherNetworkId
 		}},
-		{"an unconfigured promotion code", func(env *playBindingFakeEnv) *session.ClientSession {
-			clientSession, _ := env.addNetwork(true, 24*time.Hour)
-			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
-			sub.LineItems[0].OfferDetails = &PlayOfferDetails{BasePlanId: "yearly"}
-			sub.LineItems[0].SignupPromotion = &PlaySignupPromotion{
-				VanityCode: &PlayVanityCode{PromotionCode: "WELCOME25"},
-			}
-			return clientSession
-		}},
-		{"purchase already credited elsewhere", func(env *playBindingFakeEnv) *session.ClientSession {
+		{"purchase already credited elsewhere", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
 			_, otherNetworkId := env.addNetwork(false, 0)
 			sub := env.unlinkedPurchase("promo-token-1", time.Hour)
 			maxExpiryTime, _, _ := playLineItemExpiryRange(sub)
 			env.state.ledger[playBindingLedgerKey("promo-token-1", maxExpiryTime)] = otherNetworkId
 			clientSession, _ := env.addNetwork(true, 24*time.Hour)
-			return clientSession
+			return clientSession, otherNetworkId
+		}},
+		{"an earlier period credited elsewhere", func(env *playBindingFakeEnv) (*session.ClientSession, server.Id) {
+			_, otherNetworkId := env.addNetwork(false, 0)
+			env.unlinkedPurchase("promo-token-1", time.Hour)
+			env.state.ledger[playBindingLedgerKey("promo-token-1", playBindingNow.Add(-24*time.Hour))] = otherNetworkId
+			clientSession, _ := env.addNetwork(false, 0)
+			return clientSession, otherNetworkId
 		}},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			env := installPlayBindingFakes(t)
-			clientSession := c.prepare(env)
-			before := env.state.clone()
+		env := installPlayBindingFakes(t)
+		clientSession, otherNetworkId := c.prepare(env)
+		before := env.state.clone()
 
-			connect.AssertEqual(t, env.verify(t, clientSession, "promo-token-1"), VerifyPurchaseStatusInvalid)
-			connect.AssertEqual(t, env.state.bindings, before.bindings)
-			connect.AssertEqual(t, env.state.ledger, before.ledger)
-			connect.AssertEqual(t, env.state.offers, before.offers)
-			connect.AssertEqual(t, len(env.refreshed), 0)
-			connect.AssertEqual(t, len(env.renewals), 0)
-		})
+		for range 2 {
+			if status := env.verify(t, clientSession, "promo-token-1"); status != VerifyPurchaseStatusWrongNetwork {
+				t.Fatalf("%s: answered %s, want %s", c.name, status, VerifyPurchaseStatusWrongNetwork)
+			}
+		}
+		connect.AssertEqual(t, env.state.bindings, before.bindings)
+		connect.AssertEqual(t, env.state.ledger, before.ledger)
+		connect.AssertEqual(t, env.state.offers, before.offers)
+		connect.AssertEqual(t, len(env.refreshed), 0)
+		connect.AssertEqual(t, len(env.renewals), 0)
+		if len(env.recorded) != 1 {
+			t.Fatalf("%s: %d support records, want 1", c.name, len(env.recorded))
+		}
+		connect.AssertEqual(t, env.recorded[0].Evidence, "promo-token-1")
+		connect.AssertEqual(t, env.recorded[0].Details["reason"], "bound_to_another_network")
+		connect.AssertEqual(t, env.recorded[0].Details["bound_network"], otherNetworkId.String())
 	}
+}
+
+// A purchase credited to the reporting network before any binding (an older
+// verify endpoint credited the first reporter) binds to it and answers
+// already_credited, so its renewals resolve through the binding.
+func TestVerifyPlayUnlinkedPurchaseCreditedHereBeforeBindingBinds(t *testing.T) {
+	env := installPlayBindingFakes(t)
+	clientSession, networkId := env.addNetwork(false, 0)
+	sub := env.unlinkedPurchase("promo-token-1", time.Hour)
+	maxExpiryTime, _, _ := playLineItemExpiryRange(sub)
+	env.state.ledger[playBindingLedgerKey("promo-token-1", maxExpiryTime)] = networkId
+
+	connect.AssertEqual(t, env.verify(t, clientSession, "promo-token-1"), VerifyPurchaseStatusAlreadyCredited)
+	connect.AssertEqual(t, env.state.bindings["promo-token-1"].networkId, networkId)
+	connect.AssertEqual(t, len(env.state.ledger), 1)
+	connect.AssertEqual(t, len(env.recorded), 0)
 }
 
 // The issue skew: a purchase up to 5 minutes before issued_at is inside the
