@@ -32,9 +32,14 @@
 // the release's copy, which it replaces only by a higher version, and each writes through a temporary file, so a
 // reader never sees part of one. The freshness tickets' commands are cmd_compute_policy_tickets.go's.
 //
-// Production sign and publish check the document against the operator's private registry named by
-// UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE. The environment names an absolute path to the registry independently
-// of the policy being released.
+// Production sign and publish hold the document to a production release's rules (sidecar's
+// attest_policy_production_release.go; §5.4's codenames, D-TEEP-7; K-109; K-111): no string holds an entry of the
+// operator's private registry of staging-only identifiers, named by UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE as an
+// absolute path independently of the policy being released; every display identity it names is one this build
+// approves, none until a provider's agreement to be named is recorded, so production signing refuses every policy
+// naming a provider until then; and each TEE provider's disclosure carries the external audit's pending line until
+// the audit passes. Staging signs without them (Q-TEEP-8). The release corpus scan that reads the same registry over a
+// release's strings is cmd_compute_policy_scan.go's.
 
 package main
 
@@ -114,8 +119,23 @@ type computePolicyCommandSettings struct {
 	// a test gives test keys.
 	releaseKeys []ssh.PublicKey
 	clock       sidecar.Clock
-	// The operator's registry of staging-only identifiers, required for production sign and publish.
+	// The operator's registry of staging-only identifiers, required for production sign and publish and for the
+	// release corpus scan: its absolute path, from UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE.
 	productionDenyFile string
+	// The registry's bounds: 16 KiB, and 64 identifiers.
+	productionDenyFileMaxByteCount   int
+	productionDenyMaxIdentifierCount int
+	// The display identities a production policy may name: this build's, sidecar.ComputePolicyProductionApprovedIdentities,
+	// none until a provider's agreement to be named is recorded (K-109); a test gives synthetic ones.
+	productionApproved []string
+	// Whether the external audit of the code that checks the TEE has passed: this build's,
+	// sidecar.ComputePolicyExternalAuditPassed, false until K-111 passes.
+	externalAuditPassed bool
+	// The release corpus scan's input bound: 256 MiB, the scanner's own bound on what it sends
+	// (build/all/release-disclosure-corpus.py).
+	scanMaxInputByteCount int64
+	// How much of the scan's input one read takes: 64 KiB.
+	scanReadByteCount int
 	// What a ticket batch's id is drawn from; nil, crypto/rand.
 	random io.Reader
 	// How a document or a ticket is signed.
@@ -129,12 +149,18 @@ type computePolicyCommandSettings struct {
 // The settings of a run. A caller changes its own copy.
 func defaultComputePolicyCommandSettings() *computePolicyCommandSettings {
 	return &computePolicyCommandSettings{
-		build:              sidecar.DefaultComputePolicyBuildSettings(),
-		clock:              sidecar.RealClock{},
-		productionDenyFile: os.Getenv(computePolicyProductionDenyFileEnv),
-		sign:               computePolicySshKeygenSign,
-		sshKeygen:          "ssh-keygen",
-		signTimeout:        5 * time.Minute,
+		build:                            sidecar.DefaultComputePolicyBuildSettings(),
+		clock:                            sidecar.RealClock{},
+		productionDenyFile:               os.Getenv(computePolicyProductionDenyFileEnv),
+		productionDenyFileMaxByteCount:   16 << 10,
+		productionDenyMaxIdentifierCount: 64,
+		productionApproved:               sidecar.ComputePolicyProductionApprovedIdentities(),
+		externalAuditPassed:              sidecar.ComputePolicyExternalAuditPassed,
+		scanMaxInputByteCount:            256 << 20,
+		scanReadByteCount:                64 << 10,
+		sign:                             computePolicySshKeygenSign,
+		sshKeygen:                        "ssh-keygen",
+		signTimeout:                      5 * time.Minute,
 	}
 }
 
@@ -153,15 +179,24 @@ func newComputePolicyCommandBuilder(settings *computePolicyCommandSettings, stag
 	return sidecar.NewComputePolicyBuilder(computePolicyCommandBuilderArgs(settings, staging))
 }
 
-// The builder for sign and publish. Production needs the operator's registry before either can proceed.
+// The builder for sign and publish. Production needs the operator's registry before either can proceed, and holds
+// the policy to a production release's rules: the registry, the approved display identities and the audit's line.
 func newComputePolicyReleaseBuilder(settings *computePolicyCommandSettings, staging bool) (*sidecar.ComputePolicyBuilder, error) {
 	args := computePolicyCommandBuilderArgs(settings, staging)
 	if !staging {
-		identifiers, err := readComputePolicyProductionDenyFile(settings.productionDenyFile)
+		identifiers, err := readComputePolicyProductionDenyFile(settings)
 		if err != nil {
 			return nil, err
 		}
-		args.ProductionDenyIdentifiers = identifiers
+		args.ProductionRelease = &sidecar.ComputePolicyProductionRelease{
+			DenyIdentifiers:     identifiers,
+			ApprovedIdentities:  slices.Clone(settings.productionApproved),
+			ExternalAuditPassed: settings.externalAuditPassed,
+		}
+		if args.ProductionRelease.ApprovedIdentities == nil {
+			// nil would take this build's list; the settings' own, empty, approves none
+			args.ProductionRelease.ApprovedIdentities = []string{}
+		}
 	}
 	return sidecar.NewComputePolicyBuilder(args), nil
 }
@@ -218,15 +253,14 @@ func readComputePolicyFile(path string, what string, maxByteCount int) ([]byte, 
 	return data, nil
 }
 
-const (
-	computePolicyProductionDenyFileEnv            = "UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE"
-	computePolicyProductionDenyFileMaxByteCount   = 16 << 10
-	computePolicyProductionDenyMaxIdentifierCount = 64
-)
+// The environment variable naming the operator's registry of staging-only identifiers.
+const computePolicyProductionDenyFileEnv = "UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE"
 
-// Reads the operator's private registry as one UTF-8 identifier per LF or CRLF line, with an optional final newline.
-// The builder validates the identifiers. File errors omit the path and content.
-func readComputePolicyProductionDenyFile(path string) ([]string, error) {
+// Reads the operator's private registry, settings.productionDenyFile, as one UTF-8 identifier per LF or CRLF line,
+// with an optional final newline, within the settings' bounds. The builder validates the identifiers. File errors
+// omit the path and content.
+func readComputePolicyProductionDenyFile(settings *computePolicyCommandSettings) ([]string, error) {
+	path := settings.productionDenyFile
 	if path == "" {
 		return nil, fmt.Errorf("set %s to the operator's production policy deny file", computePolicyProductionDenyFileEnv)
 	}
@@ -242,17 +276,17 @@ func readComputePolicyProductionDenyFile(path string) ([]string, error) {
 	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("the production policy deny file must be a readable regular file")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, computePolicyProductionDenyFileMaxByteCount+1))
-	if err != nil || computePolicyProductionDenyFileMaxByteCount < len(data) {
-		return nil, fmt.Errorf("the production policy deny file must be readable and at most %d bytes", computePolicyProductionDenyFileMaxByteCount)
+	data, err := io.ReadAll(io.LimitReader(file, int64(max(0, settings.productionDenyFileMaxByteCount))+1))
+	if err != nil || settings.productionDenyFileMaxByteCount < len(data) {
+		return nil, fmt.Errorf("the production policy deny file must be readable and at most %d bytes", settings.productionDenyFileMaxByteCount)
 	}
 	if !utf8.Valid(data) || bytes.HasPrefix(data, []byte("\ufeff")) {
 		return nil, errors.New("the production policy deny file must use UTF-8 without a byte order mark")
 	}
 	lines := strings.ReplaceAll(string(data), "\r\n", "\n")
 	identifiers := strings.Split(strings.TrimSuffix(lines, "\n"), "\n")
-	if computePolicyProductionDenyMaxIdentifierCount < len(identifiers) {
-		return nil, fmt.Errorf("the production policy deny file must have at most %d identifiers", computePolicyProductionDenyMaxIdentifierCount)
+	if settings.productionDenyMaxIdentifierCount < len(identifiers) {
+		return nil, fmt.Errorf("the production policy deny file must have at most %d identifiers", settings.productionDenyMaxIdentifierCount)
 	}
 	if slices.Contains(identifiers, "") {
 		return nil, errors.New("the production policy deny file must contain a nonempty identifier on each line")
@@ -731,8 +765,8 @@ func runComputePolicyPublishWithSettings(args []string, settings *computePolicyC
 	if err != nil {
 		return fmt.Errorf("%s does not verify as a device of this build verifies it, and nothing was published: %w", documentPath, err)
 	}
-	if err := builder.CheckProductionPolicyText(document); err != nil {
-		return fmt.Errorf("the production policy text check refused publication: %w", err)
+	if _, err := builder.CheckProductionRelease(document); err != nil {
+		return fmt.Errorf("the production release check refused publication, and nothing was published: %w", err)
 	}
 	policy, err := verifyComputePolicyFile(builder, documentPath, document, settings)
 	if err != nil {

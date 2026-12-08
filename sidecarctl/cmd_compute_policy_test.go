@@ -151,6 +151,8 @@ func newTestComputePolicyWorld(t *testing.T) *testComputePolicyWorld {
 	if err := os.WriteFile(settings.productionDenyFile, []byte("Fixture registry entry\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// the fixtures' synthetic display identities; this build's own list approves none (K-109)
+	settings.productionApproved = []string{"teetest", "directtest"}
 	settings.random = &testComputePolicyStream{label: "batch ids"}
 	settings.sign = func(ctx context.Context, settings *computePolicyCommandSettings, certificatePath string, namespace string, message []byte) ([]byte, error) {
 		world.signCount += 1
@@ -203,7 +205,8 @@ func (self *testComputePolicyWorld) must(t *testing.T, words string, args ...str
 }
 
 // The first policy's change set: a TEE provider with a model and a reproduced profile, a direct provider, two
-// disclosures and the support line, every value synthetic.
+// disclosures and the support line, every value synthetic, the TEE provider's disclosure saying the external audit is
+// pending as a production release's must until it passes.
 const testComputePolicyFirstChanges = `{
   "roots": {"intel_sgx": ["0101010101010101010101010101010101010101010101010101010101010101"], "amd_arks": [], "nvidia_device": [], "nvidia_nras": []},
   "providers": [{
@@ -221,7 +224,7 @@ const testComputePolicyFirstChanges = `{
   "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days"}]},
   "disclosures": [
     {"change": "fact", "disclosure": {"id": "inference:teetest", "version": 1, "revision": 0, "grace_days": 14, "since_ms": 0,
-      "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one."], "private": ["Synthetic private one."]}]}},
+      "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one.", "The external audit of the code on your device that checks the TEE is still pending."], "private": ["Synthetic private one."]}]}},
     {"change": "fact", "disclosure": {"id": "support:urnetwork", "version": 1, "revision": 0, "grace_days": 0, "since_ms": 0,
       "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Synthetic exposed one."], "private": ["Synthetic private one."]}]}}
   ]
@@ -408,6 +411,7 @@ func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	safeRegistry := writeRegistry("safe", entry+"\r\nAnother fixture\r\n")
+	defaults := defaultComputePolicyCommandSettings()
 	safeLink := filepath.Join(directory, "link-"+pathMarker)
 	if err := os.Symlink(filepath.Base(safeRegistry), safeLink); err != nil {
 		t.Fatal(err)
@@ -427,8 +431,11 @@ func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 		{name: "blank line", path: writeRegistry("blank", entry+"\n\n"), loadError: "nonempty identifier"},
 		{name: "invalid UTF-8", path: writeRegistry("invalid", entry+"\xff"), loadError: "UTF-8"},
 		{name: "byte order mark", path: writeRegistry("bom", "\ufeff"+entry), loadError: "byte order mark"},
-		{name: "oversized", path: writeRegistry("large", entry+strings.Repeat("x", computePolicyProductionDenyFileMaxByteCount)), loadError: "at most 16384 bytes"},
-		{name: "too many identifiers", path: writeRegistry("many", strings.Repeat(entry+"\n", computePolicyProductionDenyMaxIdentifierCount+1)), loadError: "at most 64 identifiers"},
+		{name: "oversized", path: writeRegistry("large", entry+strings.Repeat("x", defaults.productionDenyFileMaxByteCount)), loadError: "at most 16384 bytes"},
+		{name: "too many identifiers", path: writeRegistry("many", strings.Repeat(entry+"\n", defaults.productionDenyMaxIdentifierCount+1)), loadError: "at most 64 identifiers"},
+		{name: "punctuation alone", path: writeRegistry("punctuation", "--"), commandError: "deny configuration is invalid"},
+		{name: "duplicate once folded", path: writeRegistry("folded", "Fixture-registry entry\nfixture registry_ENTRY"), commandError: "deny configuration is invalid"},
+		{name: "matching text with other separators", path: writeRegistry("separators", "synthetic_exposed-ONE"), commandError: "contains staging-only text"},
 		{name: "duplicate identifier", path: writeRegistry("duplicate", entry+"\n"+strings.ToUpper(entry)), commandError: "deny configuration is invalid"},
 		{name: "whitespace", path: writeRegistry("space", entry+" "), commandError: "deny configuration is invalid"},
 		{name: "control character", path: writeRegistry("control", entry+"\x00"), commandError: "deny configuration is invalid"},
@@ -438,7 +445,9 @@ func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			identifiers, err := readComputePolicyProductionDenyFile(test.path)
+			readSettings := defaultComputePolicyCommandSettings()
+			readSettings.productionDenyFile = test.path
+			identifiers, err := readComputePolicyProductionDenyFile(readSettings)
 			if test.loadError != "" {
 				if err == nil || !strings.Contains(err.Error(), test.loadError) || identifiers != nil {
 					t.Fatalf("reading the registry: %v, %v", identifiers, err)
@@ -521,8 +530,10 @@ func TestComputePolicyProductionDenyRegistryRefusesFIFO(t *testing.T) {
 		err         error
 	}
 	done := make(chan outcome, 1)
+	settings := defaultComputePolicyCommandSettings()
+	settings.productionDenyFile = path
 	go func() {
-		identifiers, err := readComputePolicyProductionDenyFile(path)
+		identifiers, err := readComputePolicyProductionDenyFile(settings)
 		done <- outcome{identifiers, err}
 	}()
 	select {
@@ -755,4 +766,122 @@ func TestComputePolicySignWithSshKeygen(t *testing.T) {
 	if policy.Signer().Fingerprint != ssh.FingerprintSHA256(holder.PublicKey()) {
 		t.Errorf("signed by %+v", policy.Signer())
 	}
+}
+
+// The first policy's change set without the external audit's pending line.
+func (self *testComputePolicyWorld) firstChangesWithoutAuditLine(t *testing.T) string {
+	t.Helper()
+	changes := fmt.Sprintf(testComputePolicyFirstChanges, strings.Repeat("ab", 48))
+	withoutLine := strings.Replace(changes, `, "`+sidecar.ComputePolicyExternalAuditLine+`"`, "", 1)
+	if withoutLine == changes {
+		t.Fatal("the fixture carries no audit line to drop")
+	}
+	return self.writeChanges(t, "first-changes-without-audit.json", withoutLine)
+}
+
+// Wants a refusal from a production command naming want, with nothing signed or published.
+func (self *testComputePolicyWorld) wantProductionRefusal(t *testing.T, name string, out string, err error, want string, signCount int, unsigned string) {
+	t.Helper()
+	if err == nil || !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) || !strings.Contains(err.Error(), want) {
+		t.Errorf("%s: %v\n%s; want a refusal naming %q", name, err, out, want)
+	}
+	if self.signCount != signCount || (unsigned != "" && testComputePolicyExists(unsigned+".sig")) {
+		t.Errorf("%s: a refused policy was signed", name)
+	}
+	for _, path := range []string{self.tree, self.release} {
+		if entries, readErr := os.ReadDir(path); readErr != nil || len(entries) != 0 {
+			t.Errorf("%s: a refused policy was published into %s: %v", name, path, entries)
+		}
+	}
+}
+
+// Production sign and publish hold a policy to a production release's rules through the commands' own entry, with
+// synthetic fixtures: this build's approved display identities, none until K-109, refuse every policy naming a
+// provider; while the external audit is pending a TEE provider's disclosure without its line is refused, and once it
+// has passed one with the line is, a new version dropping it then signing; a revision of words cannot drop it; and
+// publish refuses what sign would. The staging policy carries what production refuses (Q-TEEP-8).
+func TestComputePolicyProductionReleaseRules(t *testing.T) {
+	t.Run("this build's approvals", func(t *testing.T) {
+		world := newTestComputePolicyWorld(t)
+		world.settings.productionApproved = defaultComputePolicyCommandSettings().productionApproved
+		unsigned := filepath.Join(world.directory, "work-1.json")
+		world.must(t, "build", unsigned, "--changes="+world.firstChanges(t))
+		out, err := world.run("sign", unsigned, "--key="+world.policyCertificate)
+		world.wantProductionRefusal(t, "sign", out, err, "teetest, which no recorded agreement approves", 0, unsigned)
+	})
+	t.Run("a direct provider not approved", func(t *testing.T) {
+		world := newTestComputePolicyWorld(t)
+		world.settings.productionApproved = []string{"teetest"}
+		unsigned := filepath.Join(world.directory, "work-1.json")
+		world.must(t, "build", unsigned, "--changes="+world.firstChanges(t))
+		out, err := world.run("sign", unsigned, "--key="+world.policyCertificate)
+		world.wantProductionRefusal(t, "sign", out, err, "the direct provider directtest", 0, unsigned)
+	})
+	t.Run("the audit's line missing while pending", func(t *testing.T) {
+		world := newTestComputePolicyWorld(t)
+		unsigned := filepath.Join(world.directory, "work-1.json")
+		world.must(t, "build", unsigned, "--changes="+world.firstChangesWithoutAuditLine(t))
+		out, err := world.run("sign", unsigned, "--key="+world.policyCertificate)
+		world.wantProductionRefusal(t, "sign", out, err, "does not say the external audit is pending", 0, unsigned)
+
+		// staging signs the same changes, with no approval and the registry unusable
+		world.settings.productionApproved = nil
+		world.settings.productionDenyFile = "unusable-relative-registry-fixture"
+		world.must(t, "staging", world.stagingTree, "--key="+world.stagingCertificate, "--changes="+world.firstChangesWithoutAuditLine(t))
+		if !testComputePolicyExists(filepath.Join(world.stagingTree, "1.json.sig")) {
+			t.Error("staging did not sign what production refuses")
+		}
+	})
+	t.Run("the audit passed", func(t *testing.T) {
+		world := newTestComputePolicyWorld(t)
+		first := world.publishFirst(t)
+		world.settings.externalAuditPassed = true
+		resigned := filepath.Join(world.directory, "resigned.json")
+		if err := os.WriteFile(resigned, testComputePolicyRead(t, first), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		signCount := world.signCount
+		if out, err := world.run("sign", resigned, "--key="+world.policyCertificate); err == nil ||
+			!strings.Contains(err.Error(), "still says the external audit is pending") || world.signCount != signCount {
+			t.Errorf("sign after the audit passed: %v\n%s", err, out)
+		}
+
+		world.clock.AdvanceTo(testComputePolicySitting.Add(7 * 24 * time.Hour))
+		disclosure := func(change string, version int, revision int, summary string) string {
+			return fmt.Sprintf(`{"disclosures": [{"change": %q, "disclosure": {"id": "inference:teetest", "version": %d, "revision": %d,
+			  "grace_days": 14, "since_ms": 0, "locales": [{"locale": "en", "summary": %q,
+			  "exposed": ["Synthetic exposed one."], "private": ["Synthetic private one."]}]}}]}`, change, version, revision, summary)
+		}
+		words := filepath.Join(world.directory, "work-words.json")
+		if out, err := world.run("build", words, "--previous="+filepath.Join(world.tree, "1.json"),
+			"--changes="+world.writeChanges(t, "words.json", disclosure("words", 1, 1, "Synthetic test text two."))); err == nil ||
+			!strings.Contains(err.Error(), "the external audit's line came or went") {
+			t.Errorf("a revision of words dropped the audit's line: %v\n%s", err, out)
+		}
+		second := filepath.Join(world.directory, "work-2.json")
+		out := world.must(t, "build", second, "--previous="+filepath.Join(world.tree, "1.json"),
+			"--changes="+world.writeChanges(t, "audited.json", disclosure("fact", 2, 0, "Synthetic test text one.")))
+		if !strings.Contains(out, "disclosure inference:teetest: version 2, a fact changed") {
+			t.Errorf("the audit's version printed:\n%s", out)
+		}
+		world.must(t, "sign", second, "--key="+world.policyCertificate)
+		world.must(t, "publish", second, "--tree="+world.tree, "--release="+world.release)
+		builder := newComputePolicyCommandBuilder(world.settings, false)
+		published, err := readComputePolicyVerified(builder, filepath.Join(world.release, "compute-policy.json"), world.settings)
+		if err != nil || published.Version != 2 || published.Disclosure("inference:teetest").Version != 2 {
+			t.Fatalf("the release's copy after the audit: %v, %v", published, err)
+		}
+	})
+	t.Run("publish refuses what sign would", func(t *testing.T) {
+		world := newTestComputePolicyWorld(t)
+		signed := filepath.Join(world.directory, "work-1.json")
+		world.must(t, "build", signed, "--changes="+world.firstChanges(t))
+		world.must(t, "sign", signed, "--key="+world.policyCertificate)
+		world.settings.productionApproved = []string{"directtest"}
+		out, err := world.run("publish", signed, "--tree="+world.tree, "--release="+world.release)
+		world.wantProductionRefusal(t, "publish", out, err, "the TEE provider teetest", world.signCount, "")
+		if !strings.Contains(fmt.Sprint(err), "nothing was published") {
+			t.Errorf("publish's refusal: %v", err)
+		}
+	})
 }
