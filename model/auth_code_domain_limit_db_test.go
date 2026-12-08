@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // A flood of sign-ups at one catch-all domain, each at an address of its own
@@ -42,12 +43,20 @@ func TestAuthVerifyCreateCodeRefusesDomainFlood(t *testing.T) {
 		floodAddress := func(i int) string {
 			return fmt.Sprintf("signup-%d-%s@s%d.catchall.example", i, emailClaimTestId(), i)
 		}
+		// each sign-up from an ipv6 /48 of its own, so the sign-up budgets of
+		// a source (network_create_rate_limit.go) never refuse one: the budget
+		// under test is the domain's
+		signUpSession := func(i int) *session.ClientSession {
+			clientSession := session.Testing_CreateClientSession(ctx, nil)
+			clientSession.ClientAddress = fmt.Sprintf("[2001:db8:%x::1]:4000", 0xd000+i)
+			return clientSession
+		}
 
 		firstAddress := ""
 		firstCode := ""
 		for i := 0; i < domainLimit; i += 1 {
 			userAuth := floodAddress(i)
-			emailClaimSignUp(t, ctx, sources.session(nil), userAuth, "own-password")
+			emailClaimSignUp(t, ctx, signUpSession(i), userAuth, "own-password")
 			code, err := verifyCodeTestSend(sources.session(nil), userAuth, VerifyCodeNumeric, nil)
 			if err != nil {
 				t.Fatalf("code %d to the domain was refused: %v", i+1, err)
@@ -63,7 +72,7 @@ func TestAuthVerifyCreateCodeRefusesDomainFlood(t *testing.T) {
 		}
 
 		flooded := floodAddress(domainLimit)
-		emailClaimSignUp(t, ctx, sources.session(nil), flooded, "own-password")
+		emailClaimSignUp(t, ctx, signUpSession(domainLimit), flooded, "own-password")
 		_, err := verifyCodeTestSend(sources.session(nil), flooded, VerifyCodeNumeric, nil)
 		verifyCodeTestRequireRefusal(t, err, 30*time.Minute, refusedText)
 		if count := CountAccountActionAttempts(ctx, userAuthCodeSendBudgetId(flooded), AccountActionVerifyCodeSend, server.NowUtc().Add(-time.Hour), 10); count != 0 {
@@ -74,7 +83,7 @@ func TestAuthVerifyCreateCodeRefusesDomainFlood(t *testing.T) {
 		verifyCodeTestRequireRefusal(t, err, 30*time.Minute, refusedText)
 
 		other := fmt.Sprintf("signup-%s@other.example", emailClaimTestId())
-		emailClaimSignUp(t, ctx, sources.session(nil), other, "own-password")
+		emailClaimSignUp(t, ctx, signUpSession(domainLimit+1), other, "own-password")
 		if _, err := verifyCodeTestSend(sources.session(nil), other, VerifyCodeNumeric, nil); err != nil {
 			t.Fatalf("a code to another domain was refused: %v", err)
 		}

@@ -486,6 +486,16 @@ func networkCreateWithSeedphraseSettings(
 		// validate the user does not exist
 		testAuthPolicy := testAuthPolicyForUserAuth(userAuth)
 
+		// the source's budgets, shared with seed-phrase sign-ups: 5 accounts
+		// per address bucket per day, and its /24 or /48 network's
+		// (CheckPasswordNetworkCreateRateLimit). The fixed acceptance phone is
+		// exercised repeatedly, as in UserAuthAttempt.
+		if !testAuthPolicy.BypassRateLimits {
+			if err := CheckPasswordNetworkCreateRateLimit(clientSession.Ctx, clientSession); err != nil {
+				return nil, err
+			}
+		}
+
 		resultNetworkCreate := networkCreateUserAuth(
 			clientSession.Ctx,
 			&networkCreate,
