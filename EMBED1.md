@@ -550,14 +550,16 @@ Every changed file has tests; the coverage table is in the branch's final report
 - The create cap's refusal text is unchanged (`Client limit exceeded.`), so
   existing clients and tests keep matching. Pointing customers at the Embed plan
   belongs in the docs and the SDK's error mapping.
-- The session cap is per network and does not follow the allowance. A client
+- The session cap follows the allowance (owner decision 2026-12-08). A client
   that an API key creates gets a session of its own
-  (`authClientMintKind`, `session.PrepareSessionMint`), and once
-  `session_creation_enabled` is on, pro.yml `max_sessions` (5,000, enforced)
-  refuses the next one with `session_limit_reached`. Clients a network JWT
-  creates share that JWT's session. An allowance above the session cap needs
-  the cap to follow the allowance, or the backend to provision with a
-  network JWT.
+  (`authClientMintKind`, `session.PrepareSessionMint`), so a network with an
+  allowance has the larger of pro.yml `max_sessions` (5,000, enforced once
+  `session_creation_enabled` is on) and its allowance as its live session cap
+  (`sessionCapPolicyWithAllowance`, model/session_cap.go), read like the
+  allowance itself, through the 30-second process cache. A pilot allowance
+  below `max_sessions` keeps `max_sessions`, and GET /network/sessions
+  reports the network's own limit. Clients a network JWT creates share that
+  JWT's session.
 - The create cap counts the network's active top-level clients up to its
   limit + 1 in each create's transaction (`countNetworkActiveTopLevelClients`),
   so an allowance of 100,000 reads up to that many rows per new installation

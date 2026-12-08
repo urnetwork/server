@@ -17,7 +17,8 @@ import (
 
 // The most retained revocation markers of a network: revoked sessions whose
 // horizon has not ended (held minus live). The live cap is pro.yml's
-// max_sessions (session_cap.go).
+// max_sessions, or an Embed network's client allowance when that is larger
+// (session_cap.go).
 const NetworkSessionRetainedLimit = 10000
 
 // The most rows one GET /network/sessions page returns, and its default.
@@ -109,7 +110,8 @@ type NetworkSessionCounts struct {
 	ApiKey      int `json:"api_key"`
 	Device      int `json:"device"`
 	Legacy      int `json:"legacy"`
-	// the session cap (pro.yml max_sessions), 0 for none, and whether a mint
+	// the network's session cap (pro.yml max_sessions, or the network's Embed
+	// client allowance when that is larger), 0 for none, and whether a mint
 	// over it is refused
 	Limit         int  `json:"limit"`
 	LimitEnforced bool `json:"limit_enforced"`
@@ -343,13 +345,15 @@ func sessionMemberKeys(networkId, sid server.Id) []string {
 }
 
 // Registering before signing is required even while new session creation is dark.
+// The network's session cap is read on a pooled connection.
 func RegisterNetworkSession(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, now time.Time) (*registeredSession, error) {
-	return registerNetworkSession(ctx, credential, kind, origin, fenceOrigin, now, sessionExemptKeep)
+	return registerNetworkSession(ctx, credential, kind, origin, fenceOrigin, now, sessionExemptKeep, networkSessionCapPolicy(ctx, nil, credential.NetworkId))
 }
 
-// exempt is the provider exemption the mint sets (sessionMintExemption). The
-// session cap's policy is read once per mint.
-func registerNetworkSession(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, now time.Time, exempt string) (*registeredSession, error) {
+// exempt is the provider exemption the mint sets (sessionMintExemption), and
+// policy the network's session cap, read once per mint
+// (networkSessionCapPolicy).
+func registerNetworkSession(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, now time.Time, exempt string, policy SessionCapPolicy) (*registeredSession, error) {
 	if credential.SessionId == nil || credential.ExpiresAt == nil {
 		return nil, sessionError("invalid_request")
 	}
@@ -369,7 +373,6 @@ func registerNetworkSession(ctx context.Context, credential *ByJwt, kind string,
 	if credential.ClientId == nil {
 		network = "1"
 	}
-	policy := currentSessionCapPolicy()
 	enforce := "0"
 	if policy.Enforce {
 		enforce = "1"
@@ -748,7 +751,7 @@ func GetNetworkSessionsPage(clientSession *ClientSession, args *NetworkSessionsA
 			}
 			return nil, err
 		}
-		policy := currentSessionCapPolicy()
+		policy := networkSessionCapPolicy(ctx, nil, networkId)
 		out := &NetworkSessionsResult{
 			Sessions:         []*NetworkSession{},
 			Generation:       snapshot.Generation,

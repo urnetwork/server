@@ -129,8 +129,8 @@ func sessionKindClass(kind string, credential *ByJwt) string {
 
 // The clock sample and the mint script, each within the mint budget
 // (SessionMintRedisBudgetFor). exempt is the provider exemption the mint sets
-// (sessionMintExemption).
-func registerSessionMint(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, exempt string) (*registeredSession, error) {
+// (sessionMintExemption), and policy the network's session cap.
+func registerSessionMint(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, exempt string, policy SessionCapPolicy) (*registeredSession, error) {
 	budget := SessionMintRedisBudgetFor(ctx)
 	clockCtx, cancelClock := context.WithTimeout(ctx, budget)
 	err := verifySessionMintClock(clockCtx)
@@ -140,7 +140,7 @@ func registerSessionMint(ctx context.Context, credential *ByJwt, kind string, or
 	}
 	registerCtx, cancelRegister := context.WithTimeout(ctx, budget)
 	defer cancelRegister()
-	return registerNetworkSession(registerCtx, credential, kind, origin, fenceOrigin, server.NowUtc(), exempt)
+	return registerNetworkSession(registerCtx, credential, kind, origin, fenceOrigin, server.NowUtc(), exempt, policy)
 }
 
 // The fallback for a registration that failed with err, named for its first
