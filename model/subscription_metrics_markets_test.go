@@ -35,7 +35,9 @@ func subscriptionMetricsInList(t *testing.T, query string, column string) []stri
 // The account and reconciliation queries filter on exactly the published
 // store labels, so every market the collector labels is also counted. The
 // SQL once named six markets while the labels named nine: TAO, Bitcoin and
-// ETH subscriptions were published as a constant zero.
+// ETH subscriptions were published as a constant zero. The reconciliation
+// query reads its lifecycle actions by the published store labels and its
+// alarm actions (credit_unfulfillable, error) by the alarm store labels.
 func TestSubscriptionMetricsQueriesTrackEveryPublishedStore(t *testing.T) {
 	stores := SubscriptionMetricsStores()
 	for _, market := range subscriptionMetricsNewMarkets {
@@ -43,9 +45,29 @@ func TestSubscriptionMetricsQueriesTrackEveryPublishedStore(t *testing.T) {
 			t.Errorf("store labels omit %s", market)
 		}
 	}
+	alarmStores := SubscriptionMetricsReconciliationAlarmStores()
+	trackedLists := 0
+	alarmLists := 0
+	for _, match := range regexp.MustCompile(`event\.store IN \(([^)]*)\)`).FindAllStringSubmatch(subscriptionMetricsReconciliationQuery, -1) {
+		list := []string{}
+		for _, literal := range strings.Split(match[1], ",") {
+			list = append(list, strings.Trim(strings.TrimSpace(literal), "'"))
+		}
+		switch {
+		case slices.Equal(list, stores):
+			trackedLists += 1
+		case slices.Equal(list, alarmStores):
+			alarmLists += 1
+		default:
+			t.Errorf("reconciliation query tracks %v, want the store labels %v or the alarm store labels %v", list, stores, alarmStores)
+		}
+	}
+	// the lifecycle actions; the unfulfillable payments and the errors
+	if trackedLists != 1 || alarmLists != 2 {
+		t.Errorf("reconciliation query has %d store-label lists and %d alarm-store-label lists, want 1 and 2", trackedLists, alarmLists)
+	}
 	for name, list := range map[string][]string{
 		"account":          subscriptionMetricsInList(t, subscriptionMetricsAccountQuery, "renewal.market"),
-		"reconciliation":   subscriptionMetricsInList(t, subscriptionMetricsReconciliationQuery, "event.store"),
 		"trial conversion": subscriptionMetricsInList(t, subscriptionMetricsTrialConversionQuery, "renewal.market"),
 		"revenue":          subscriptionMetricsInList(t, subscriptionMetricsRevenueQuery, "renewal.market"),
 	} {

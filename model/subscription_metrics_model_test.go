@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,10 +61,35 @@ func TestSubscriptionMetricsQueriesKeepBoundedAggregateContracts(t *testing.T) {
 			t.Errorf("trial query is missing %q", required)
 		}
 	}
+	// the alarm actions read the tracked stores plus x402 and gift
+	alarmStores := SubscriptionMetricsReconciliationAlarmStores()
+	for _, store := range append(SubscriptionMarkets, SubscriptionMarketX402, SubscriptionMarketGift) {
+		if !slices.Contains(alarmStores, store) {
+			t.Errorf("alarm stores %v omit %s", alarmStores, store)
+		}
+	}
+	if !slices.Equal(SubscriptionMetricsReconciliationAlarmActions(), []string{PaymentReconcileActionCreditUnfulfillable, PaymentReconcileActionError}) {
+		t.Errorf("alarm actions = %v", SubscriptionMetricsReconciliationAlarmActions())
+	}
 	for _, required := range []string{
 		"AND NOT event.dry_run",
 		"event.store IN (" + trackedMarkets + ")",
 		"event.action IN ('credited', 'ended', 'entitlement_repaired', 'refunded', 'disputed', 'revoked')",
+		// errors: rows, and the distinct runs that wrote them
+		"event.store IN (" + subscriptionMetricsSqlList(alarmStores) + ")\n      AND event.action = 'error'",
+		"count(*)::bigint, count(DISTINCT event.run_id)::bigint",
+		// a paid store object once, at its latest record, inside the widest
+		// window of the index
+		"unfulfillable_record AS MATERIALIZED",
+		"event.store IN (" + subscriptionMetricsSqlList(alarmStores) + ")\n      AND event.action = 'credit_unfulfillable'",
+		"AND $4 <= event.event_time",
+		"GROUP BY event.store, event.evidence",
+		"WHERE metric_window.since_time <= unfulfillable.latest_time",
+		// while the store's own ledger has no credit for it, one indexed
+		// probe each
+		"record.store = 'stripe'\n            AND EXISTS (\n                SELECT 1 FROM stripe_invoice invoice\n                WHERE invoice.invoice_id = record.evidence",
+		"record.store = 'apple'\n            AND EXISTS (\n                SELECT 1 FROM apple_subscription_transaction ledger\n                WHERE ledger.transaction_id = record.evidence",
+		"record.store = 'google'\n            AND EXISTS (\n                SELECT 1 FROM transfer_balance balance\n                WHERE balance.purchase_token = record.evidence",
 	} {
 		if !strings.Contains(subscriptionMetricsReconciliationQuery, required) {
 			t.Errorf("reconciliation query is missing %q", required)

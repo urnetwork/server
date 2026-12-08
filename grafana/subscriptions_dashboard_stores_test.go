@@ -15,10 +15,19 @@ func subscriptionsDashboardStores() string {
 	return strings.Join(model.SubscriptionMetricsStores(), "|")
 }
 
+// subscriptionsDashboardAlarmStores is the exporter's alarm store label set
+// (model.SubscriptionMetricsReconciliationAlarmStores) as a PromQL
+// alternation.
+func subscriptionsDashboardAlarmStores() string {
+	return strings.Join(model.SubscriptionMetricsReconciliationAlarmStores(), "|")
+}
+
 // Every store list on the subscriptions dashboard names exactly the stores the
 // exporter labels, except the trial panel's, which names the stores that sell
-// a trial. A market the exporter gains then fails here until the dashboard
-// shows it: TAO, Bitcoin, ETH and gamma were missing from every by-store panel.
+// a trial, and the reconciliation alarm panels', which name the alarm stores
+// (the tracked stores plus x402 and gift). A market the exporter gains then
+// fails here until the dashboard shows it: TAO, Bitcoin, ETH and gamma were
+// missing from every by-store panel.
 func TestSubscriptionsDashboardShowsEveryTrackedStore(t *testing.T) {
 	stores := model.SubscriptionMetricsStores()
 	for _, market := range []string{
@@ -32,9 +41,17 @@ func TestSubscriptionsDashboardShowsEveryTrackedStore(t *testing.T) {
 		}
 	}
 
+	alarmStores := model.SubscriptionMetricsReconciliationAlarmStores()
+	for _, market := range []string{model.SubscriptionMarketX402, model.SubscriptionMarketGift} {
+		if !slices.Contains(alarmStores, market) {
+			t.Fatalf("exporter alarm store labels %v omit %s", alarmStores, market)
+		}
+	}
+
 	dashboard := readTestDashboard(t, "subscriptions.json")
 	storeList := regexp.MustCompile(`store=~"([^"]*)"`)
 	lists := 0
+	alarmLists := 0
 	for _, panel := range dashboard.Panels {
 		for _, target := range panel.Targets {
 			for _, match := range storeList.FindAllStringSubmatch(target.Expr, -1) {
@@ -51,6 +68,15 @@ func TestSubscriptionsDashboardShowsEveryTrackedStore(t *testing.T) {
 					}
 					continue
 				}
+				// the payments no network can be credited for, the
+				// reconciliation errors and the runs with errors
+				if panel.Id == 41 || panel.Id == 42 || panel.Id == 43 {
+					alarmLists += 1
+					if !slices.Equal(named, alarmStores) {
+						t.Errorf("alarm panel %d %q selects stores %v, want the alarm stores %v", panel.Id, panel.Title, named, alarmStores)
+					}
+					continue
+				}
 				lists += 1
 				if !slices.Equal(named, stores) {
 					t.Errorf("panel %d %q selects stores %v, want the tracked stores %v", panel.Id, panel.Title, named, stores)
@@ -64,6 +90,9 @@ func TestSubscriptionsDashboardShowsEveryTrackedStore(t *testing.T) {
 	// store
 	if lists != 12 {
 		t.Errorf("subscriptions dashboard has %d tracked-store lists, want 12", lists)
+	}
+	if alarmLists != 3 {
+		t.Errorf("subscriptions dashboard has %d alarm-store lists, want 3", alarmLists)
 	}
 
 	documentBytes, err := dashboardsFs.ReadFile("dashboards/subscriptions.json")
