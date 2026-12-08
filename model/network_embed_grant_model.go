@@ -387,7 +387,9 @@ type NetworkEmbedStarterPlan struct {
 	Args NetworkEmbedStarterArgs
 
 	// the network now
-	NetworkExists       bool
+	NetworkExists bool
+	// why the id names no live network (LiveNetworkRefusal); "" when it does
+	NetworkRefusal      string
 	EmbedEnabled        bool
 	EmbedEverEnabled    bool
 	ClientLimit         int
@@ -428,6 +430,7 @@ func readNetworkEmbedStarterPlan(ctx context.Context, query server.PgCanQuery, a
 	server.WithPgResult(result, err, func() {
 		plan.NetworkExists = result.Next()
 	})
+	plan.NetworkRefusal = LiveNetworkRefusal(ctx, query, args.NetworkId)
 	plan.EmbedEnabled, plan.EmbedEverEnabled = readNetworkEmbedState(ctx, query, args.NetworkId)
 	plan.ClientLimit, plan.ClientLimitOverride = readNetworkTopLevelClientLimit(ctx, query, args.NetworkId)
 	plan.Grant = readNetworkEmbedGrant(ctx, query, args.NetworkId, forUpdate)
@@ -445,7 +448,11 @@ func decideNetworkEmbedStarterPlan(plan *NetworkEmbedStarterPlan) {
 	plan.GrantsMonth = false
 	plan.Digest = ""
 
-	if !plan.NetworkExists {
+	switch {
+	case plan.NetworkRefusal != "":
+		// for a user's id, the refusal names the network it administers
+		plan.refuse("%s", plan.NetworkRefusal)
+	case !plan.NetworkExists:
 		plan.refuse("no network has id %s", args.NetworkId)
 	}
 	switch args.Action {
