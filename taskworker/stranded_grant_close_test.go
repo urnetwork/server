@@ -2,6 +2,7 @@ package taskworker
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -40,6 +41,37 @@ func evalPayerScopedContractClosers(t testing.TB, ctx context.Context) {
 	}
 }
 
+// The ended grant holds three unused contracts from when it was current.
+// Their IDs carry the same mint time as the stored rows. After 25 hours the
+// Redis reservation tokens have expired; the durable escrows are still open.
+func (self *payerDueCloseNetworks) seedStrandedGrantContracts(t testing.TB, ctx context.Context, mintedAt, grantStart, grantEnd time.Time) []server.Id {
+	t.Helper()
+	self.addFreeGrant(ctx, 30*model.Mib, grantStart, grantEnd)
+	ids := make([]server.Id, 3)
+	for i := range ids {
+		id := model.ContractIdTimeBound(mintedAt)
+		entropy := server.NewId()
+		copy(id[6:], entropy[6:])
+		ids[i] = id
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		var balanceId server.Id
+		server.Raise(tx.QueryRow(ctx, `SELECT balance_id FROM transfer_balance
+			WHERE network_id=$1 AND start_time=$2 AND end_time=$3`, self.payerNetworkId, grantStart, grantEnd).Scan(&balanceId))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO transfer_contract
+			(contract_id, source_network_id, source_id, destination_network_id, destination_id,
+			 transfer_byte_count, payer_network_id, usage_origin_is_source, create_time, expiration_time)
+			SELECT id, $2, $3, $4, $5, $6, $2, true, $7, $8 FROM unnest($1::uuid[]) AS contracts(id)`,
+			ids, self.payerNetworkId, self.payerClientId, self.providerNetworkId, self.providerClientId, model.Mib,
+			mintedAt, mintedAt.Add(model.DefaultContractExpiration)))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO transfer_escrow (contract_id, balance_id, balance_byte_count, redis_reserved)
+			SELECT id, $2, $3, true FROM unnest($1::uuid[]) AS contracts(id)`, ids, balanceId, model.Mib))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO contract_close (contract_id, party, used_transfer_byte_count, close_time, checkpoint)
+			SELECT id, 'source', 0, $2, false FROM unnest($1::uuid[]) AS contracts(id)`, ids, mintedAt.Add(time.Minute)))
+	})
+	return ids
+}
+
 // Production shape (support inbox 7830, network kayceleow, 2026-10-29): the
 // contracts that a proxy payer's senders closed unused before the zero-final
 // rule (2026-10-28) stayed open for ten days on daily grants that had ended,
@@ -63,16 +95,9 @@ func TestStrandedGrantContractsCloseWithoutThePayersActivity(t *testing.T) {
 		ctx := model.WithProviderWorkSessionSource(t.Context(), nil)
 		now := server.NowUtc()
 		n := newPayerDueCloseNetworks(ctx, "synthetic-stranded-grant")
-		// yesterday's grant, while it ran
-		n.addFreeGrant(ctx, 30*model.Mib, now.Add(-time.Hour), now.Add(time.Hour))
-		contractIds := n.abandonContracts(t, ctx, 3, 1*model.Mib)
-		// a day later the grant has ended and the deadlines passed a day ago
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET start_time=start_time-interval '25 hours',
-				end_time=end_time-interval '25 hours' WHERE network_id=$1`, n.payerNetworkId))
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET create_time=create_time-interval '25 hours',
-				expiration_time=expiration_time-interval '25 hours' WHERE contract_id=ANY($1)`, contractIds))
-		})
+		mintedAt := now.Add(-25 * time.Hour)
+		grantStart, grantEnd := mintedAt.Add(-time.Hour), mintedAt.Add(time.Hour)
+		contractIds := n.seedStrandedGrantContracts(t, ctx, mintedAt, grantStart, grantEnd)
 		n.addFreeGrant(ctx, 30*model.Mib, now.Add(-time.Hour), now.Add(24*time.Hour))
 		if pending := model.GetOpenTransferByteCount(ctx, n.payerNetworkId); pending != 3*model.Mib {
 			t.Fatal("the stranded contracts were not Pending", pending)
@@ -81,6 +106,12 @@ func TestStrandedGrantContractsCloseWithoutThePayersActivity(t *testing.T) {
 		live := newPayerDueCloseNetworks(ctx, "synthetic-live-grant")
 		live.addFreeGrant(ctx, 30*model.Mib, now.Add(-time.Hour), now.Add(24*time.Hour))
 		liveIds := live.abandonContracts(t, ctx, 2, 1*model.Mib)
+
+		payers, err := model.ReadStrandedGrantPayers(ctx, grantEnd.Add(-time.Minute), grantEnd.Add(time.Minute),
+			server.Id{}, model.DefaultStrandedGrantCloseSettings().PageSize)
+		if err != nil || !slices.Contains(payers, n.payerNetworkId) || slices.Contains(payers, live.payerNetworkId) {
+			t.Fatal("ended-grant read did not distinguish the stranded payer from the running grant", payers, err)
+		}
 
 		InitTasks(ctx)
 		server.Tx(ctx, func(tx server.PgTx) {
