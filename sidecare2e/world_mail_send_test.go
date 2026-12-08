@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/sidecart3"
@@ -327,7 +328,7 @@ func worldConsentedMemberKey(device *sidecart3.T3Device, sidecarId sidecar.Id) e
 		return nil
 	}
 	key := other.Row.GetIdentityPublicKey()
-	if len(key) != ed25519.PublicKeySize {
+	if len(key) != bridge.SigningPublicKeyByteCount {
 		return nil
 	}
 	return ed25519.PublicKey(slices.Clone(key))

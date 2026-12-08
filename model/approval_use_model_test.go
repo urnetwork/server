@@ -15,7 +15,6 @@ package model
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -38,13 +37,12 @@ import (
 type testApprovalDevice struct {
 	sidecarId sidecar.Id
 	memberId  sidecar.Id
-	key       ed25519.PrivateKey
+	key       *bridge.SigningSeamKey
 }
 
 func newTestApprovalDevice(label string, memberId sidecar.Id) testApprovalDevice {
-	seed := sha256.Sum256([]byte("approval use test " + label))
 	idHash := sha256.Sum256([]byte("approval use test id " + label))
-	return testApprovalDevice{sidecarId: sidecar.Id(idHash[:16]), memberId: memberId, key: ed25519.NewKeyFromSeed(seed[:])}
+	return testApprovalDevice{sidecarId: sidecar.Id(idHash[:16]), memberId: memberId, key: bridge.TestSigningKey("approval use test " + label)}
 }
 
 // A spend state of fixed facts: the devices it admits, each approval-capable for
@@ -77,7 +75,7 @@ func (self *testApprovalState) Forked() bool {
 func (self *testApprovalState) IdentityKey(sidecarId sidecar.Id) []byte {
 	for _, device := range self.devices {
 		if device.sidecarId == sidecarId {
-			return device.key.Public().(ed25519.PublicKey)
+			return device.key.PublicKey()
 		}
 	}
 	return nil
@@ -213,7 +211,7 @@ func testApprovalSigned(t testing.TB, device testApprovalDevice, signedType brid
 	signed := &bridge.Signed{
 		Body:      bodyBytes,
 		SignerId:  device.sidecarId.Bytes(),
-		Signature: ed25519.Sign(device.key, bridge.SignedBytes(sidecar.ApprovalPurpose, signedType, bodyBytes)),
+		Signature: device.key.Sign(sidecar.ApprovalPurpose, signedType, bodyBytes),
 		Type:      uint32(signedType),
 	}
 	encoded, err := proto.Marshal(signed)
