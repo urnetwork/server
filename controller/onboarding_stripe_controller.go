@@ -249,14 +249,35 @@ type StripePricesResult struct {
 	YearlyUsd      float64 `json:"yearly_usd"`
 	MonthlyUsd     float64 `json:"monthly_usd"`
 	PublishableKey string  `json:"publishable_key"`
+	// the free trial the yearly plan's subscription starts with, in days
+	// (stripePlanTrialDays), what the plan card promises before the purchase
+	// starts; 0 is no trial. The monthly plan has none.
+	YearlyTrialDays int `json:"yearly_trial_days"`
 	// the welcome-offer coupon, when the caller's offer is redeemable
 	OnboardingCouponId string           `json:"onboarding_coupon_id,omitempty"`
 	OfferEligible      bool             `json:"offer_eligible"`
 	Error              *OnboardingError `json:"error,omitempty"`
 }
 
+// stripePricesResult is the prices answer for a tier and its two price ids,
+// before the welcome offer: the tier's amounts, and the yearly plan's trial
+// as the payment sheet and Checkout start it.
+func stripePricesResult(tier *model.ProPriceTier, yearlyPriceId string, monthlyPriceId string, publishableKey string) *StripePricesResult {
+	return &StripePricesResult{
+		Tier:            tier.Name,
+		Currency:        model.PriceTierCurrency,
+		YearlyPriceId:   yearlyPriceId,
+		MonthlyPriceId:  monthlyPriceId,
+		YearlyUsd:       tier.YearlyUsd,
+		MonthlyUsd:      tier.MonthlyUsd,
+		PublishableKey:  publishableKey,
+		YearlyTrialDays: stripePlanTrialDays(model.PlanYearly),
+	}
+}
+
 // StripePrices returns the caller's tier's Stripe price ids: the tier the
-// payment sheet and Checkout charge, never the storefront country's.
+// payment sheet and Checkout charge, never the storefront country's, and the
+// yearly plan's free trial.
 func StripePrices(storefrontCountry string, clientSession *session.ClientSession) (*StripePricesResult, error) {
 	tier := ResolvePurchasePriceTier(clientSession, storefrontCountry)
 	stripe.Key = stripeApiToken()
@@ -270,15 +291,7 @@ func StripePrices(storefrontCountry string, clientSession *session.ClientSession
 		glog.Errorf("[stripe]no monthly price for tier %s: %s\n", tier.Tier.Name, err)
 		return &StripePricesResult{Error: &OnboardingError{Message: "Prices are not configured."}}, nil
 	}
-	result := &StripePricesResult{
-		Tier:           tier.Tier.Name,
-		Currency:       model.PriceTierCurrency,
-		YearlyPriceId:  yearly,
-		MonthlyPriceId: monthly,
-		YearlyUsd:      tier.Tier.YearlyUsd,
-		MonthlyUsd:     tier.Tier.MonthlyUsd,
-		PublishableKey: stripePublishableKey(),
-	}
+	result := stripePricesResult(tier.Tier, yearly, monthly, stripePublishableKey())
 	if couponId, offer := stripeOnboardingDiscount(clientSession, model.PlanYearly); offer != nil {
 		result.OnboardingCouponId = couponId
 		result.OfferEligible = couponId != ""
@@ -429,16 +442,16 @@ func StripePaymentSheet(
 			stripe.String("latest_invoice.confirmation_secret"),
 		},
 	}
-	trialDays := 0
-	if plan == model.PlanYearly {
+	// the yearly plan's trial, the number the prices answer promised
+	trialDays := stripePlanTrialDays(plan)
+	if 0 < trialDays {
 		// the trial collects its card through the subscription's
 		// pending_setup_intent, usage off_session (checked below), with
 		// request_three_d_secure left at Stripe's automatic: the bank's 3D
 		// Secure challenge happens in the sheet, while the customer is there,
 		// and covers the charge at the trial's end. The card's CVC check is
 		// read before the trial is credited (subscription_stripe_card_check.go).
-		trialDays = StripeSubscriptionTrialDays
-		params.TrialPeriodDays = stripe.Int64(StripeSubscriptionTrialDays)
+		params.TrialPeriodDays = stripe.Int64(int64(trialDays))
 		params.TrialSettings = &stripe.SubscriptionTrialSettingsParams{
 			EndBehavior: &stripe.SubscriptionTrialSettingsEndBehaviorParams{
 				MissingPaymentMethod: stripe.String("cancel"),
