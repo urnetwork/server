@@ -58,11 +58,13 @@ func testPublishedRecords() map[string][]string {
 		"intercom._domainkey.ur.io":                         {"k=rsa;p=" + testRsa1024Spki},
 		// the dead SES selector, not expected
 		"gspi5d42v3dgu44z3hxw3oxbrpthkf7n._domainkey.ur.io": {"p="},
-		"ur.xyz":                          {"google-site-verification=synthetic", "v=spf1 include:_spf.google.com ~all"},
-		"_dmarc.ur.xyz":                   {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
-		"bringyour.com":                   {"v=spf1 include:_spf.google.com include:amazonses.com ~all"},
-		"_dmarc.bringyour.com":            {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
-		"google._domainkey.bringyour.com": {"v=DKIM1; k=rsa; p=" + testRsa1024Spki},
+		"ur.xyz":               {"google-site-verification=synthetic", "v=spf1 include:_spf.google.com ~all"},
+		"_dmarc.ur.xyz":        {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
+		"bringyour.com":        {"v=spf1 include:_spf.google.com include:amazonses.com ~all"},
+		"_dmarc.bringyour.com": {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
+		// the retiring 1024-bit selector, not expected
+		"google._domainkey.bringyour.com":     {"v=DKIM1; k=rsa; p=" + testRsa1024Spki},
+		"google2048._domainkey.bringyour.com": {"v=DKIM1; k=rsa; p=" + testRsa2048Spki},
 	}
 }
 
@@ -84,10 +86,10 @@ func testDomain(name string) *Domain {
 	return nil
 }
 
-// The records as published pass every check. The only findings are the
-// expected Warnings of the 1024-bit keys still in use, intercom on ur.io and
-// google on bringyour.com; the retiring google selector of ur.io and the dead
-// SES selector are not judged.
+// The records as published pass every check. The only finding is the
+// expected Warning of the 1024-bit key still in use, intercom on ur.io; the
+// retiring google selectors of ur.io and bringyour.com and the dead SES
+// selector are not judged.
 func TestDefaultDomainsPassAsPublished(t *testing.T) {
 	resolver := newTestResolver(testPublishedRecords())
 	findings := []Finding{}
@@ -100,29 +102,36 @@ func TestDefaultDomainsPassAsPublished(t *testing.T) {
 	}
 	want := []Finding{
 		{Domain: "ur.io", Selector: "intercom", Kind: KindDkim, Code: DkimWeakKey, Detail: "bits=1024", Warning: true},
-		{Domain: "bringyour.com", Selector: "google", Kind: KindDkim, Code: DkimWeakKey, Detail: "bits=1024", Warning: true},
 	}
 	if !slices.Equal(findings, want) {
 		t.Fatalf("findings = %+v, want %+v", findings, want)
 	}
 	for _, name := range resolver.asked {
-		if strings.HasPrefix(name, "google._domainkey.ur.io") || strings.HasPrefix(name, "gspi5d42v3dgu44z3hxw3oxbrpthkf7n.") {
+		if strings.HasPrefix(name, "google._domainkey.ur.io") || strings.HasPrefix(name, "google._domainkey.bringyour.com") || strings.HasPrefix(name, "gspi5d42v3dgu44z3hxw3oxbrpthkf7n.") {
 			t.Fatalf("a selector that is not expected was asked: %s", name)
 		}
 	}
 }
 
-// The retiring google selector of ur.io may disappear: nothing is expected
-// of it.
-func TestRetiredGoogleSelectorMayDisappear(t *testing.T) {
+// The retiring google selectors of ur.io and bringyour.com may disappear:
+// nothing is expected of them.
+func TestRetiredGoogleSelectorsMayDisappear(t *testing.T) {
 	records := testPublishedRecords()
 	delete(records, "google._domainkey.ur.io")
+	delete(records, "google._domainkey.bringyour.com")
 	findings, err := CheckDomain(context.Background(), newTestResolver(records), testDomain("ur.io"), DefaultSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if codes := testCodes(findings); !slices.Equal(codes, []string{DkimWeakKey}) {
-		t.Fatalf("codes = %v, want only intercom's weak key", codes)
+		t.Fatalf("ur.io codes = %v, want only intercom's weak key", codes)
+	}
+	findings, err = CheckDomain(context.Background(), newTestResolver(records), testDomain("bringyour.com"), DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("bringyour.com findings = %+v", findings)
 	}
 }
 

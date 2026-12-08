@@ -109,8 +109,8 @@ type Domain struct {
 //   - ur.xyz became a Google Workspace domain on 12-08 (MX smtp.google.com,
 //     SPF including Google): its SPF is judged as a sending domain's, not
 //     held to "v=spf1 -all", and no DKIM selector is required yet.
-//   - bringyour.com signs with Google's 1024-bit `google` selector, a Warning
-//     until it is rotated.
+//   - bringyour.com's Google selector is google2048 (12-08); its 1024-bit
+//     `google` selector is being retired, like ur.io's, and is not expected.
 func DefaultDomains() []*Domain {
 	return []*Domain{
 		{
@@ -128,7 +128,7 @@ func DefaultDomains() []*Domain {
 		},
 		{
 			Name:          "bringyour.com",
-			DkimSelectors: []string{"google"},
+			DkimSelectors: []string{"google2048"},
 		},
 	}
 }

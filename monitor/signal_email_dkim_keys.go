@@ -14,8 +14,10 @@ import (
 // sign with that are shorter than emailauth.Settings.MinRsaKeyBits (2048): a
 // weak key, not a broken one, reported in the visibility class
 // email-dkim-weak-key and never as an incident (coordinator, 2026-12-08). On
-// 12-08 two keys are short and their warnings are expected: ur.io's intercom
-// and bringyour.com's google, 1024 bits each, until they are rotated.
+// 12-08 one expected key is short and its warning is expected: ur.io's
+// intercom, 1024 bits, until it is rotated. Google's 1024-bit `google`
+// selectors of ur.io and bringyour.com are being retired for google2048 and
+// are not expected.
 //
 // It is a signal of its own because a visibility alert holds every clear of
 // its signal: in §29.1 a short key would keep a fixed DMARC or SPF regression
@@ -97,7 +99,7 @@ func (self emailDkimKeysProbe) check(ctx context.Context, env *probeEnv) ([]find
 				baseline:  fmt.Sprintf("Every expected selector publishes an RSA key of at least %d bits, or an Ed25519 key.", settings.Policy.MinRsaKeyBits),
 				observed:  fmt.Sprintf("domain=%s selector=%s resolvers_answered=%d/%d %s", domain.Name, selector, len(answered), len(answers), strings.Join(observations, " ")),
 				evidence:  "The TXT answers of each configured public resolver over the DNS wire protocol, the key's modulus length read by the emailauth package. The size only; no key reaches the alert.",
-				context:   "Expected on 2026-12-08 for ur.io's intercom and bringyour.com's google selectors (1024 bits), until they are rotated. A visibility class: it reports a weakness, never an incident, and while any selector is short no warning of this signal clears.",
+				context:   "Expected on 2026-12-08 for ur.io's intercom selector (1024 bits), until it is rotated. A visibility class: it reports a weakness, never an incident, and while any selector is short no warning of this signal clears.",
 				action:    fmt.Sprintf("Rotate the key at the sending service to %d bits or more (Google Workspace: Apps > Gmail > Authenticate email, a new selector, then start authentication; Brevo, SES and Intercom generate their own), publish the new selector, update emailauth.DefaultDomains, and remove the old selector once the service signs with the new one.", settings.Policy.MinRsaKeyBits),
 				verify:    "A run reads a key of the threshold or longer for the selector, or the selector is no longer expected.",
 				playbook:  "SIGNALS.md §29.2",
