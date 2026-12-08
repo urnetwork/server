@@ -1514,6 +1514,52 @@ func GetAppleTransactionNetworkIdInConn(connOwner server.PgConn,
 	return
 }
 
+// HasAppleRenewalCoveringInConn is whether an App Store renewal of the network
+// covers the period of a transaction bought at purchaseTime and paid through
+// expiresTime, whatever wrote it: the ledger's credit, the handler before the
+// ledger (whose rows carry other ids and ends), or a hand credit. A renewal
+// covers it when it starts by startSlack after the purchase and ends no
+// earlier than endSlack before the expiry.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func HasAppleRenewalCoveringInConn(connOwner server.PgConn,
+	ctx context.Context,
+	networkId server.Id,
+	purchaseTime time.Time,
+	expiresTime time.Time,
+	startSlack time.Duration,
+	endSlack time.Duration,
+) (covered bool) {
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			/* apple-renewal-covering */
+			SELECT EXISTS (
+				SELECT 1
+				FROM subscription_renewal renewal
+				WHERE renewal.network_id = $1
+				  AND renewal.subscription_type = $2
+				  AND renewal.market = $3
+				  AND renewal.start_time <= $4
+				  AND $5 <= renewal.end_time
+			)
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			SubscriptionMarketApple,
+			purchaseTime.Add(startSlack),
+			expiresTime.Add(-endSlack),
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&covered))
+			}
+		})
+	})
+	return
+}
+
 // HasPreLedgerAppleRenewalInTx reports whether the network already holds the
 // App Store supporter window ending at endTime from the notification handler
 // that predates the apple_subscription_transaction ledger (before 2026-08).
