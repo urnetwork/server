@@ -1,9 +1,6 @@
 package controller
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"testing"
 	"time"
@@ -64,17 +61,7 @@ func TestIssuerPublishesNormalAndRetriedRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-			Kid: oauth.SignerKeySetService.KidPrefix() + thumbprint, Alg: "ES256", Set: oauth.SignerKeySetService, PrivateKey: privateKey,
-		}))
+		t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService), oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)))
 		verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 			Issuer: "https://issuer.example", Keys: oauth.PublicJwks(oauth.SignerKeySetService).Keys,
 		})

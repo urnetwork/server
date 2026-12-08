@@ -8,7 +8,6 @@ package model
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"net/http"
@@ -67,11 +66,10 @@ func newTestAdmissionLog(t testing.TB) *testAdmissionLog {
 	return &testAdmissionLog{ctx: ctx, networkId: networkId, ownerUserId: ownerUserId, cluster: cluster, world: world, sequencer: sequencer}
 }
 
-// A new identity key.
-func testAdmissionIdentityKey(t testing.TB) ed25519.PublicKey {
+// A new identity key, through bridge's signing seam.
+func testAdmissionIdentityKey(t testing.TB) []byte {
 	t.Helper()
-	publicKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
-	return publicKey
+	return bridge.TestSigningKey(server.NewId().String()).PublicKey()
 }
 
 // The owner's admission of another device of its own member, as the owner's
