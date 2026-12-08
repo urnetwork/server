@@ -98,7 +98,7 @@ func (self *tlsTestWorld) device(networkId sidecar.Id, label string) *tlsTestDev
 	}
 	identityKey := bridge.TestSigningKey(sidecar.NewId().String())
 	identityPublicKey := identityKey.PublicKey()
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		self.t.Fatal(err)
 	}
