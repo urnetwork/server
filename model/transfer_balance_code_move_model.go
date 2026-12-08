@@ -624,7 +624,12 @@ func readRedeemedBalanceMovePlan(
 		plan.refuse("the balance's network %s exists; only a balance left on a deleted network moves", balanceNetworkId)
 	}
 	if plan.ToNetwork == nil {
-		plan.refuse("no network has id %s", toNetworkId)
+		// for a user's id, the refusal names the network it administers
+		refusal := LiveNetworkRefusal(ctx, tx, toNetworkId)
+		if refusal == "" {
+			refusal = fmt.Sprintf("no network has id %s", toNetworkId)
+		}
+		plan.refuse("%s", refusal)
 	}
 	if move.BalanceByteCount != move.StartBalanceByteCount || 0 < plan.EscrowCount || 0 < plan.DebitJournalCount {
 		plan.refuse(

@@ -154,7 +154,7 @@ Usage:
     bringyourctl reliability set-multipliers
     bringyourctl product-updates sync
     bringyourctl query location <query>
-    bringyourctl upgrade-plan --network_id=<network_id>
+    bringyourctl upgrade-plan --network_id=<network_id> [--days=<days>] [(--commit --expect=<digest>)]
     bringyourctl proxy parse-id <signed_proxy_id>
     bringyourctl proxy keygen
     bringyourctl proxy reset-client-ipv4
@@ -782,7 +782,7 @@ func main() {
 	} else if search_, _ := opts.Bool("query"); search_ {
 		searchQuery(opts)
 	} else if upgradePlan_, _ := opts.Bool("upgrade-plan"); upgradePlan_ {
-		upgradePlan(opts)
+		os.Exit(upgradePlanCommand(opts, os.Stdout, os.Stderr))
 	} else if proxy, _ := opts.Bool("proxy"); proxy {
 		if parseId, _ := opts.Bool("parse-id"); parseId {
 			proxyParseId(opts)
@@ -2630,43 +2630,6 @@ func searchQuery(opts docopt.Opts) {
 	for i, r := range rs {
 		fmt.Printf("[%d] %s\n", i, r.Value)
 	}
-}
-
-func upgradePlan(opts docopt.Opts) {
-	networkIdStr, _ := opts.String("--network_id")
-
-	networkId, err := server.ParseId(networkIdStr)
-	if err != nil {
-		panic(err)
-	}
-
-	ctx := context.Background()
-
-	startTime := server.NowUtc()
-
-	subscriptionGracePeriod := 24 * time.Hour
-
-	subscriptionYearDuration := 365 * 24 * time.Hour
-
-	paidEndTime := startTime.Add(subscriptionYearDuration)
-	endTime := paidEndTime.Add(subscriptionGracePeriod)
-
-	subscriptionRenewal := model.SubscriptionRenewal{
-		NetworkId:          networkId,
-		SubscriptionType:   model.SubscriptionTypeSupporter,
-		StartTime:          startTime,
-		EndTime:            endTime,
-		NetRevenue:         0,
-		SubscriptionMarket: model.SubscriptionMarketManual,
-		// TransactionId:      paymentSearchResult.PaymentReference,
-		// the year is the period its Pro grant cycles are cut from
-		PaidEndTime: &paidEndTime,
-	}
-
-	model.AddSubscriptionRenewal(ctx, &subscriptionRenewal)
-
-	// the first cycle's Pro grant; the sweep grants the year's later cycles
-	controller.AddRefreshTransferBalance(ctx, networkId)
 }
 
 func proxyParseId(opts docopt.Opts) {
