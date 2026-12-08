@@ -154,18 +154,40 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 
 // Every network's head, for ACL-M4-01's 5 s snapshot: a network the map lacks
 // has no config repo, and the gate skips it with one miss (R-ACL-8).
+//
+// While Community's rules hold at api (NetworkLogLocalSettings.CommunityLocal),
+// a network in a downgrade's grace is left out too (question
+// storage-plan-gates-in-grace, QD-1546; D-OPS-23, FI-34): its head row stands
+// through the grace, but api's log is frozen at its tip and only evs's and
+// gkm's gates judge that state, for the hosted copies; every other gate treats
+// the network as Community's, one with no config repo, with api's local_store
+// marker on the internal route beside it. The grace is network_quota_state's
+// grace_end_time (network_downgrade_grace_model.go), read in the same query, so
+// a network shows here as in a grace only once the grace pass has started it,
+// enforcing its stale policy until then, the closed direction. A Community
+// network outside a grace has no head row at all. With the rule off every head
+// is here, as before.
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return nil, ErrNetworkAclHeadUnavailable
+	}
+	sql := `
+		SELECT network_id, version, chain, has_document
+		FROM network_acl_head
+	`
+	if GetNetworkLogLocalSettings().CommunityLocal {
+		sql = `
+			SELECT network_acl_head.network_id, network_acl_head.version, network_acl_head.chain, network_acl_head.has_document
+			FROM network_acl_head
+			LEFT JOIN network_quota_state ON network_quota_state.network_id = network_acl_head.network_id
+			WHERE network_quota_state.grace_end_time IS NULL
+		`
 	}
 	heads = map[server.Id]*NetworkAclHead{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
-			`
-				SELECT network_id, version, chain, has_document
-				FROM network_acl_head
-			`,
+			sql,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
