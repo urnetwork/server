@@ -54,6 +54,8 @@ func TestNetworkUsageBody(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"storage": 1024 * 1024 * 1024, "sidecar_clients": 20})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer Testing_SetCommunityStorageLimited(true)()
 		now := server.NowUtc()
 		free := server.NewId()
 		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, free, 1234), nil)
