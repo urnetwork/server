@@ -176,6 +176,29 @@ func TestEmailDomainBlockVaultListIsReadPerCallAndFailsClosed(t *testing.T) {
 	})
 }
 
+// Privacy forwarding and alias services reach a real inbox, so no committed
+// list blocks them (owner, 2026-12-08): each domain of
+// privacy_forwarding_domains.conf takes sign-ups and codes, whatever the
+// disposable list says, and the farm's list names none of them.
+func TestPrivacyForwardingDomainsAreNotBlocked(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer server.Vault.PushSimpleResource("email_domain_block.yml", []byte("blocked_domains: []\n"))()
+		domains := emailDomainBlockConfEntries(privacyForwardingDomainsConf)
+		if len(domains) < 30 {
+			t.Fatalf("privacy_forwarding_domains.conf holds %d domains, want the 30 services", len(domains))
+		}
+		farm := committedEmailDomainBlockSet(farmEmailDomainsConf)
+		for _, domain := range domains {
+			if EmailDomainBlocked("someone@" + domain) {
+				t.Errorf("the privacy forwarding domain %s is blocked", domain)
+			}
+			if farm[domain] {
+				t.Errorf("the farm's list names the privacy forwarding domain %s", domain)
+			}
+		}
+	})
+}
+
 // The refusal reaches the client through a session: a session with no
 // Accept-Language is answered in English.
 func TestEmailDomainBlockedCodeMessageDefaultsToEnglish(t *testing.T) {

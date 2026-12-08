@@ -26,17 +26,22 @@ import (
 // Apple or a seed phrase instead. An account that already verified such an
 // address still signs in with its password, but is sent no code there.
 //
-// A domain is blocked when an address's domain, or its registrable domain
-// (the public suffix list), is listed, so every subdomain of a listed domain is
-// blocked with it. The lists, together:
-//   - email_domain_block/disposable_email_blocklist.conf: the disposable email
-//     domain list of https://github.com/disposable-email-domains/disposable-email-domains
+// A list names an address when it lists the address's domain or its
+// registrable domain (the public suffix list), so every subdomain of a listed
+// domain is named with it. An address is blocked when:
+//   - an explicit list names it: email_domain_block/farm_email_domains.conf,
+//     the farm's own domains, or the vault's email_domain_block.yml,
+//     `blocked_domains`, read on every call, so a domain is added without a
+//     deploy and takes effect at once; or
+//   - email_domain_block/disposable_email_blocklist.conf names it and
+//     email_domain_block/privacy_forwarding_domains.conf does not. The first
+//     is the disposable email domain list of
+//     https://github.com/disposable-email-domains/disposable-email-domains
 //     (CC0 1.0), verbatim at commit dca9932d56b7a38a6337efe296c8838bf0562a87
-//     (2026-12-07). To update it, replace the file with a newer commit's and
-//     name the commit here.
-//   - email_domain_block/farm_email_domains.conf: the farm's own domains.
-//   - the vault's email_domain_block.yml, `blocked_domains`, read on every
-//     call, so a domain is added without a deploy and takes effect at once.
+//     (2026-12-07); to update it, replace the file with a newer commit's and
+//     name the commit here. The second keeps privacy forwarding and alias
+//     services, whose addresses reach a real inbox, out of it whatever a
+//     newer list says (owner, 2026-12-08: our users are privacy-minded).
 //
 // The vault list fails closed: an entry that is not a lowercase-able DNS name
 // of two or more labels, or that is a public suffix (such as "com" or
@@ -52,6 +57,9 @@ var disposableEmailBlocklistConf string
 
 //go:embed email_domain_block/farm_email_domains.conf
 var farmEmailDomainsConf string
+
+//go:embed email_domain_block/privacy_forwarding_domains.conf
+var privacyForwardingDomainsConf string
 
 // The refusal code of an email sign-up with a password at a blocked domain,
 // which clients localize, falling back to the message. A code refused is
@@ -112,19 +120,58 @@ func emailDomainBlockConfEntries(conf string) []string {
 	return entries
 }
 
-// The committed lists, parsed once. Their entries are tested to be well
-// formed (TestCommittedEmailDomainBlockListsAreWellFormed); a malformed one
-// here is skipped alone, as the lists cannot be corrected without a deploy.
-var committedEmailDomainBlock = sync.OnceValue(func() map[string]bool {
+// The lists an address is checked against, as sets of normalized domains.
+type emailDomainBlockLists struct {
+	// the maintained disposable list
+	disposable map[string]bool
+	// the privacy forwarding domains the disposable list never blocks
+	allowed map[string]bool
+	// the farm's domains and the vault's: blocked whatever the allowed list says
+	explicit map[string]bool
+}
+
+// Whether an address whose domain and registrable domain are `names` is
+// blocked: an explicit list names it, or the disposable list does and the
+// allowed list does not.
+func (self *emailDomainBlockLists) blocked(names []string) bool {
+	for _, name := range names {
+		if self.explicit[name] {
+			return true
+		}
+	}
+	for _, name := range names {
+		if self.allowed[name] {
+			return false
+		}
+	}
+	for _, name := range names {
+		if self.disposable[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// The entries of a committed list as a set. Their entries are tested to be
+// well formed (TestCommittedEmailDomainBlockListsAreWellFormed); a malformed
+// one here is skipped alone, as the lists cannot be corrected without a deploy.
+func committedEmailDomainBlockSet(conf string) map[string]bool {
 	domains := map[string]bool{}
-	for _, conf := range []string{disposableEmailBlocklistConf, farmEmailDomainsConf} {
-		for _, entry := range emailDomainBlockConfEntries(conf) {
-			if domain, ok := normalizeEmailDomainBlockEntry(entry); ok {
-				domains[domain] = true
-			}
+	for _, entry := range emailDomainBlockConfEntries(conf) {
+		if domain, ok := normalizeEmailDomainBlockEntry(entry); ok {
+			domains[domain] = true
 		}
 	}
 	return domains
+}
+
+// The committed lists, parsed once.
+var committedEmailDomainBlock = sync.OnceValue(func() *emailDomainBlockLists {
+	return &emailDomainBlockLists{
+		disposable: committedEmailDomainBlockSet(disposableEmailBlocklistConf),
+		allowed:    committedEmailDomainBlockSet(privacyForwardingDomainsConf),
+		explicit:   committedEmailDomainBlockSet(farmEmailDomainsConf),
+	}
 })
 
 // The minimum time between two reports of an unreadable vault list.
@@ -183,18 +230,12 @@ func EmailDomainBlocked(normalUserAuth string) bool {
 		names = append(names, registrable)
 	}
 	committed := committedEmailDomainBlock()
-	for _, name := range names {
-		if committed[name] {
-			return true
-		}
+	if committed.blocked(names) {
+		return true
 	}
-	vault := vaultEmailDomainBlock()
-	for _, name := range names {
-		if vault[name] {
-			return true
-		}
-	}
-	return false
+	// the vault's domains are explicit
+	vault := &emailDomainBlockLists{explicit: vaultEmailDomainBlock()}
+	return vault.blocked(names)
 }
 
 // What a refusal is for.

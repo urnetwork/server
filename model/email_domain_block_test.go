@@ -53,6 +53,7 @@ func TestCommittedEmailDomainBlockListsAreWellFormed(t *testing.T) {
 	for name, conf := range map[string]string{
 		"disposable_email_blocklist.conf": disposableEmailBlocklistConf,
 		"farm_email_domains.conf":         farmEmailDomainsConf,
+		"privacy_forwarding_domains.conf": privacyForwardingDomainsConf,
 	} {
 		entries := emailDomainBlockConfEntries(conf)
 		if len(entries) == 0 {
@@ -67,8 +68,36 @@ func TestCommittedEmailDomainBlockListsAreWellFormed(t *testing.T) {
 		}
 	}
 	for _, domain := range DefaultUserAuthCodeDomainLimitSettings().ProviderDomains {
-		if committedEmailDomainBlock()[domain] {
+		if committedEmailDomainBlock().blocked([]string{domain}) {
 			t.Errorf("the provider domain %s is blocked", domain)
+		}
+	}
+}
+
+// An explicit entry (the farm's or the vault's) blocks whatever the allowed
+// list says; the allowed list keeps a domain out of the disposable list; the
+// disposable list blocks a domain and its subdomains; nothing else is blocked.
+func TestEmailDomainBlockListsPrecedence(t *testing.T) {
+	lists := &emailDomainBlockLists{
+		disposable: map[string]bool{"throwaway.example": true, "relay.example": true, "abused-relay.example": true},
+		allowed:    map[string]bool{"relay.example": true, "abused-relay.example": true},
+		explicit:   map[string]bool{"farm.example": true, "abused-relay.example": true},
+	}
+	cases := []struct {
+		names   []string
+		blocked bool
+	}{
+		{names: []string{"farm.example"}, blocked: true},
+		{names: []string{"abused-relay.example"}, blocked: true},
+		{names: []string{"throwaway.example"}, blocked: true},
+		{names: []string{"mx.throwaway.example", "throwaway.example"}, blocked: true},
+		{names: []string{"relay.example"}, blocked: false},
+		{names: []string{"in.relay.example", "relay.example"}, blocked: false},
+		{names: []string{"other.example"}, blocked: false},
+	}
+	for _, c := range cases {
+		if got := lists.blocked(c.names); got != c.blocked {
+			t.Errorf("blocked(%v) = %t, want %t", c.names, got, c.blocked)
 		}
 	}
 }
