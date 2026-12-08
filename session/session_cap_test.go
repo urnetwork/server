@@ -94,7 +94,7 @@ func TestSessionCapDarkCountsWouldRefusals(t *testing.T) {
 		if err != nil || over.Would != "live" || !over.Created {
 			t.Fatal("dark cap refused or did not report", over, err)
 		}
-		overClient, err := registerNetworkSession(ctx, sessionClientFixtureCredential(network, now), MintKindApiKeyClient, nil, false, now, sessionExemptNo)
+		overClient, err := registerNetworkSession(ctx, sessionClientFixtureCredential(network, now), MintKindApiKeyClient, nil, false, now, sessionExemptNo, networkSessionCapPolicy(ctx, nil, network))
 		if err != nil || overClient.Would != "live" {
 			t.Fatal("dark cap refused a client session", overClient, err)
 		}
@@ -171,7 +171,7 @@ func TestSessionCapExcludesProviderClientSessions(t *testing.T) {
 		providers := []*ByJwt{}
 		for i := 0; i < 3; i++ {
 			provider := sessionClientFixtureCredential(network, now)
-			if _, err := registerNetworkSession(ctx, provider, MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour))); err != nil {
+			if _, err := registerNetworkSession(ctx, provider, MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour)), networkSessionCapPolicy(ctx, nil, network)); err != nil {
 				t.Fatal("provider session refused", err)
 			}
 			providers = append(providers, provider)
@@ -186,7 +186,7 @@ func TestSessionCapExcludesProviderClientSessions(t *testing.T) {
 		}
 		// a provider session is admitted at the cap
 		late := sessionClientFixtureCredential(network, now)
-		if _, err := registerNetworkSession(ctx, late, MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour))); err != nil {
+		if _, err := registerNetworkSession(ctx, late, MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour)), networkSessionCapPolicy(ctx, nil, network)); err != nil {
 			t.Fatal("a provider session was refused at the cap", err)
 		}
 		// a child's mint keeps the exemption its root decided
@@ -374,7 +374,7 @@ func TestSessionListPagesByKind(t *testing.T) {
 		network := actor.ByJwt.NetworkId
 		kinds := map[string]string{}
 		register := func(claims *ByJwt, kind string, exempt string) {
-			if _, err := registerNetworkSession(ctx, claims, kind, nil, false, now, exempt); err != nil {
+			if _, err := registerNetworkSession(ctx, claims, kind, nil, false, now, exempt, networkSessionCapPolicy(ctx, nil, network)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -587,7 +587,7 @@ func TestSessionLevelSampleObservesEveryLiveNetworkOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := registerNetworkSession(ctx, sessionClientFixtureCredential(providersOnly, now), MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour))); err != nil {
+		if _, err := registerNetworkSession(ctx, sessionClientFixtureCredential(providersOnly, now), MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour)), networkSessionCapPolicy(ctx, nil, providersOnly)); err != nil {
 			t.Fatal(err)
 		}
 		revoked := sessionFixtureCredential(retainedOnly, now)

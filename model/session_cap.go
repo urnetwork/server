@@ -1,7 +1,8 @@
-// The session cap (pro.yml max_sessions, enforce_session_cap), the exemption
-// it shares with the concurrent client limit, and what a client's removal
-// frees (session1118 FIXPLAN R-cap, R-dark, R-free; owner decisions
-// 2026-11-18).
+// The session cap (pro.yml max_sessions, enforce_session_cap), an Embed
+// network's cap that follows its client allowance, the exemption it shares
+// with the concurrent client limit, and what a client's removal frees
+// (session1118 FIXPLAN R-cap, R-dark, R-free; owner decisions 2026-11-18 and
+// 2026-12-08).
 package model
 
 import (
@@ -18,9 +19,7 @@ import (
 )
 
 func init() {
-	session.SetSessionCapPolicySource(func() session.SessionCapPolicy {
-		return Pro().SessionCapPolicy()
-	})
+	session.SetSessionCapPolicySource(networkSessionCapPolicy)
 	session.SetClientCapExemptUntilInTx(clientCapSessionExemptUntilInTx)
 }
 
@@ -34,6 +33,48 @@ func (self *ProConfig) SessionCapPolicy() session.SessionCapPolicy {
 		Retained: session.NetworkSessionRetainedLimit,
 		Enforce:  self.EnforceSessionCap,
 	}
+}
+
+// networkSessionCapPolicy is the session cap of one network
+// (session.SetSessionCapPolicySource): pro.yml's, with the live cap of a
+// network on an Embed plan raised to the plan's client allowance
+// (sessionCapPolicyWithAllowance). The allowance is read as the concurrent
+// client limit reads it, through the process cache (30 s); a miss reads the
+// network's row on query, the mint's own transaction, or on a pooled
+// connection when query is nil. With no cap nothing is read.
+func networkSessionCapPolicy(ctx context.Context, query server.PgCanQuery, networkId server.Id) session.SessionCapPolicy {
+	policy := Pro().SessionCapPolicy()
+	if policy.Live <= 0 {
+		return policy
+	}
+	var clientLimit int
+	var override bool
+	if query == nil {
+		clientLimit, override = networkClientLimitOverride(ctx, networkId)
+	} else if entry, ok := networkClientLimitLocal.Get(networkId, server.NowUtc()); ok {
+		clientLimit, override = entry.limit, entry.override
+	} else {
+		// the mint writes no allowance, so its read is the committed one
+		entry := readNetworkClientLimitLocalEntry(ctx, query, networkId)
+		networkClientLimitLocal.Put(networkId, entry)
+		clientLimit, override = entry.limit, entry.override
+	}
+	return sessionCapPolicyWithAllowance(policy, clientLimit, override)
+}
+
+// sessionCapPolicyWithAllowance is the session cap of a network whose Embed
+// plan sets its client allowance to clientLimit (override: the network has
+// one; network_client_limit_model.go). Owner decision 2026-12-08, "Cap follows
+// the allowance": the live cap is the larger of pro.yml's max_sessions and
+// the allowance, so each installation an API key creates, which mints a
+// session of its own, has one up to the allowance, and an allowance below
+// max_sessions (a pilot) keeps max_sessions. Every other network keeps
+// max_sessions, and no cap stays no cap.
+func sessionCapPolicyWithAllowance(policy session.SessionCapPolicy, clientLimit int, override bool) session.SessionCapPolicy {
+	if override && 0 < policy.Live {
+		policy.Live = max(policy.Live, clientLimit)
+	}
+	return policy
 }
 
 // Testing_SetEnforceSessionCap overrides enforce_session_cap on the process's

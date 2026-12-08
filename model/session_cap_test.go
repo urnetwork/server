@@ -38,3 +38,32 @@ func TestSessionCapPolicyFollowsPro(t *testing.T) {
 	connect.AssertEqual(t, 0, (&ProConfig{}).SessionCapPolicy().Live)
 	connect.AssertEqual(t, 0, (&ProConfig{MaxSessions: -1}).SessionCapPolicy().Live)
 }
+
+// Owner decision 2026-12-08, "Cap follows the allowance": a network on an
+// Embed plan has the larger of max_sessions and its client allowance as its
+// live cap; every other network keeps max_sessions, and no cap stays no cap.
+func TestSessionCapFollowsTheEmbedAllowance(t *testing.T) {
+	capped := session.SessionCapPolicy{Live: 5_000, Retained: session.NetworkSessionRetainedLimit, Enforce: true}
+	uncapped := session.SessionCapPolicy{Retained: session.NetworkSessionRetainedLimit, Enforce: true}
+	cases := []struct {
+		policy      session.SessionCapPolicy
+		clientLimit int
+		override    bool
+		live        int
+	}{
+		// a starter pack's allowance
+		{policy: capped, clientLimit: 100_000, override: true, live: 100_000},
+		// a pilot's allowance never lowers the cap
+		{policy: capped, clientLimit: 1_000, override: true, live: 5_000},
+		// without an Embed plan the default client limit is no allowance
+		{policy: capped, clientLimit: LimitTopLevelClientIdsPerNetwork, override: false, live: 5_000},
+		{policy: uncapped, clientLimit: 100_000, override: true, live: 0},
+	}
+	for _, c := range cases {
+		want := c.policy
+		want.Live = c.live
+		if got := sessionCapPolicyWithAllowance(c.policy, c.clientLimit, c.override); got != want {
+			t.Errorf("cap of %+v with allowance %d (override %t) = %+v, want %+v", c.policy, c.clientLimit, c.override, got, want)
+		}
+	}
+}

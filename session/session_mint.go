@@ -194,7 +194,9 @@ func RegisterAndSignInTx(ctx context.Context, tx server.PgTx, credential *ByJwt,
 		exempt, err := sessionMintExemption(ctx, tx, credential)
 		var registered *registeredSession
 		if err == nil {
-			registered, err = registerSessionMint(ctx, credential, kind, origin, fenceOrigin, exempt)
+			// the network's cap, read in the mint's transaction
+			policy := networkSessionCapPolicy(ctx, tx, credential.NetworkId)
+			registered, err = registerSessionMint(ctx, credential, kind, origin, fenceOrigin, exempt, policy)
 		}
 		if err != nil {
 			if untagErr := untagUnregisteredSessionMintInTx(ctx, tx, credential, kind, err); untagErr != nil {
@@ -243,7 +245,7 @@ func RegisterRestoredSessionInTx(ctx context.Context, tx server.PgTx, credential
 	if err := verifySessionMintClock(ctx); err != nil {
 		return nil, err
 	}
-	registered, err := RegisterNetworkSession(ctx, credential, "restored", nil, false, now)
+	registered, err := registerNetworkSession(ctx, credential, "restored", nil, false, now, sessionExemptKeep, networkSessionCapPolicy(ctx, tx, credential.NetworkId))
 	if err != nil {
 		return nil, err
 	}

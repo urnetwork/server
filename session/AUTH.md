@@ -245,7 +245,7 @@ The reason: a password reset sets `credential_change_time = now()`, and in Postg
 
 The three flags read once per process need a restart to flip. `session_creation_enabled` is read at most every 5 s, and a failed read keeps the last value, so it flips on each host within 5 s of the vault delivery reaching it, with no restart. The fleet follows the delivery, with no per-block canary.
 
-Config `all/pro.yml` holds the session limit beside the concurrent-client limit: `max_sessions` (5,000) and `enforce_session_cap` (false). Both are read once per process, like `enforce_concurrent_clients`, so the switch reaches each service at its next restart after the config release.
+Config `all/pro.yml` holds the session limit beside the concurrent-client limit: `max_sessions` (5,000) and `enforce_session_cap` (false). Both are read once per process, like `enforce_concurrent_clients`, so the switch reaches each service at its next restart after the config release. A network on an Embed plan has the larger of `max_sessions` and its client allowance (owner decision 2026-12-08, model/session_cap.go), so each installation its API key creates keeps a session up to the allowance.
 
 **Before turning on `reject_expired`:**
 

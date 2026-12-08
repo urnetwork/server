@@ -90,7 +90,9 @@ func sessionKindLabel(class string) string {
 }
 
 // The session cap: pro.yml max_sessions and enforce_session_cap (owner
-// decision 6), and the retained marker cap.
+// decision 6), and the retained marker cap. A network on an Embed plan has
+// the larger of max_sessions and its client allowance (owner decision
+// 2026-12-08, "Cap follows the allowance"); model's policy source reads it.
 type SessionCapPolicy struct {
 	// The most live sessions of a network the cap counts: every live session
 	// except the client sessions whose client is exempt from the client caps
@@ -110,27 +112,35 @@ func defaultSessionCapPolicy() SessionCapPolicy {
 	return SessionCapPolicy{Retained: NetworkSessionRetainedLimit}
 }
 
-var sessionCapPolicySource atomic.Pointer[func() SessionCapPolicy]
+// The session cap of one network. query is what a read the policy needs runs
+// on: the mint's own transaction, so a mint takes no second pooled
+// connection, or nil to read on a pooled connection (the sessions list).
+type SessionCapPolicySource func(ctx context.Context, query server.PgCanQuery, networkId server.Id) SessionCapPolicy
+
+var sessionCapPolicySource atomic.Pointer[SessionCapPolicySource]
 var sessionCapPolicyOverride atomic.Pointer[SessionCapPolicy]
 
 // SetSessionCapPolicySource sets where every mint reads the cap from: model
-// registers pro.yml's at init. session cannot import model.
-func SetSessionCapPolicySource(source func() SessionCapPolicy) {
+// registers pro.yml's, with the Embed allowance, at init. session cannot
+// import model.
+func SetSessionCapPolicySource(source SessionCapPolicySource) {
 	sessionCapPolicySource.Store(&source)
 }
 
-func currentSessionCapPolicy() SessionCapPolicy {
+// The session cap of the network, read once per mint and per sessions list:
+// a test's override for every network, else the source's.
+func networkSessionCapPolicy(ctx context.Context, query server.PgCanQuery, networkId server.Id) SessionCapPolicy {
 	if policy := sessionCapPolicyOverride.Load(); policy != nil {
 		return *policy
 	}
 	if source := sessionCapPolicySource.Load(); source != nil {
-		return (*source)()
+		return (*source)(ctx, query, networkId)
 	}
 	return defaultSessionCapPolicy()
 }
 
-// Testing_SetSessionCapPolicy replaces the cap policy until the returned
-// function restores the previous one.
+// Testing_SetSessionCapPolicy replaces the cap policy of every network until
+// the returned function restores the previous one.
 func Testing_SetSessionCapPolicy(policy SessionCapPolicy) func() {
 	old := sessionCapPolicyOverride.Swap(&policy)
 	return func() { sessionCapPolicyOverride.Store(old) }
