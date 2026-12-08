@@ -4,6 +4,8 @@ package server
 
 import (
 	"fmt"
+	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -61,6 +63,21 @@ func UseNoIpDbForTest(t testing.TB) (reads func() int) {
 	return func() int {
 		return int(readCount.Load())
 	}
+}
+
+// Serves one exact address from a synthetic location for the rest of a
+// serial test. Other addresses still consult the previous overrides.
+func UseIpOverrideForTest(t testing.TB, addr netip.Addr, ipInfo IpInfo) {
+	t.Helper()
+	t.Setenv("URNETWORK_TEST_IP_OVERRIDE", "1")
+	previous := ipOverrides
+	override := &ipOverride{prefix: netip.PrefixFrom(addr, addr.BitLen()), ipInfo: ipInfo}
+	ipOverrides = sync.OnceValue(func() []*ipOverride {
+		return append([]*ipOverride{override}, previous()...)
+	})
+	t.Cleanup(func() {
+		ipOverrides = previous
+	})
 }
 
 // Makes no ip_overrides subnet answer for the rest of a test, and puts the
