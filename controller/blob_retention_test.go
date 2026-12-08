@@ -264,7 +264,12 @@ func TestApplyBlobRetentionLeavesDisabledStreamsUntouched(t *testing.T) {
 	ctx, _, done = startBlobRetentionTest(t, ApplyBlobRetention)
 	waitBlobRetentionTest(t, ctx, done)
 	writes := fake.Writes()
-	if len(writes) != 1 || len(blobRetentionRulesTest(t, writes[0].body)) != 1 || blobRetentionRulesTest(t, writes[0].body)["urnetwork-ttl-logs"].RuleFilter.Prefix != "logs/" {
+	if len(writes) != 1 {
+		t.Fatal("coalescing wrote", len(writes), "configurations")
+	}
+	// the feedback logs' rule and the crash reports', in the same bucket
+	if rules := blobRetentionRulesTest(t, writes[0].body); len(rules) != 2 || rules["urnetwork-ttl-logs"].RuleFilter.Prefix != "logs/" ||
+		rules["urnetwork-ttl-crash"].RuleFilter.Prefix != "crash/" {
 		t.Fatal("coalescing re-enabled a disabled stream or lost enabled feedback")
 	}
 }
