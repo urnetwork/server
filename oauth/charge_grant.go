@@ -27,7 +27,6 @@ package oauth
 import (
 	"context"
 	"crypto/cipher"
-	"crypto/ecdsa"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
@@ -112,7 +111,7 @@ func signEdgeChargeGrant(claims *sidecar.TlsChargeGrantClaims) (string, error) {
 	if err != nil {
 		return "", ErrEdgeAcceptChargeUnavailable
 	}
-	chargeGrant, err := sidecar.SignTlsChargeGrant(claims, signingKey.Kid, signingKey.PrivateKey, nil)
+	chargeGrant, err := sidecar.SignTlsChargeGrant(claims, signingKey.Kid, chargeGrantPair(signingKey), nil)
 	if err != nil {
 		// the format's refusal names the claim it refused, never its value
 		glog.Warningf("[oauth]edge charge grant not signed: %s\n", err)
@@ -121,11 +120,16 @@ func signEdgeChargeGrant(claims *sidecar.TlsChargeGrantClaims) (string, error) {
 	return chargeGrant, nil
 }
 
+// A pair key as sidecar's grant format signs with it.
+func chargeGrantPair(key *SignerKey) *sidecar.TokenPairPrivateKey {
+	return &sidecar.TokenPairPrivateKey{Rsa: key.RsaKey, MlDsa: key.MlDsaKey}
+}
+
 // The issuer's own chg- public keys, as every verifier of a grant holds them.
 func edgeChargeGrantKeys() (*sidecar.TlsChargeGrantKeys, error) {
-	kidKeys := map[string]*ecdsa.PublicKey{}
+	kidKeys := map[string]*sidecar.TokenPairPublicKey{}
 	for _, key := range signerKeysOf(SignerKeySetCharge) {
-		kidKeys[key.Kid] = &key.PrivateKey.PublicKey
+		kidKeys[key.Kid] = chargeGrantPair(key).Public()
 	}
 	return sidecar.NewTlsChargeGrantKeys(Issuer(), kidKeys)
 }

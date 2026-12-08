@@ -1,15 +1,16 @@
 package oauth
 
 // The signature on §7.8's rev/ objects: a compact JWS (RFC 7515) under the svc-
-// key set's ES256 key, the old form, until sig-token-verify gives sidecar's
-// reader (sidecar/config_rev.go, whose 2 KiB limit a pair's 3.7 KB signature
-// does not fit) the pair and deletes it (keys.go). It is the set evs, gkm and
-// sockets already mount to verify service tokens. The payload is sidecar.EncodeRevocationPayload's bytes, signed as they are, and
-// the header names the type sidecar.RevocationJwsType:
+// key set's pair, alg PS256+ML-DSA-65, both of whose signatures must verify
+// (keys.go; D-TEAM-43). It is the set evs, gkm and sockets already mount to
+// verify service tokens. The payload is sidecar.EncodeRevocationPayload's
+// bytes, signed as they are, and the header names the type
+// sidecar.RevocationJwsType:
 //
-//	header   {"alg":"ES256","kid":"svc-...","typ":"ur-rev+jwt"}
+//	header   {"alg":"PS256+ML-DSA-65","kid":"svc-...","typ":"ur-rev+jwt"}
 //	payload  {"subject":"<network_id>/<kind>/<subject_id>","not_before":..,"reason":..,"time":..}
 //
+// An object is about 5.4 KB, within sidecar.RevocationObjectMaxByteCount (8 KiB).
 // The typ keeps a rev/ object from ever verifying as a service token, which
 // carries a JWT's claims and no such type, and keeps a service token from
 // reading as a rev/ object. api signs (model's rev/ writer); evs, gkm and
@@ -17,14 +18,11 @@ package oauth
 // VerifyRevocation as its function, so the engines never import this package.
 
 import (
-	"crypto/ecdsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-
-	gojwt "github.com/golang-jwt/jwt/v5"
 
 	"github.com/urnetwork/sidecar"
 )
@@ -43,7 +41,7 @@ type revocationObjectHeader struct {
 // Signs payload under the svc- set's newest key, as a compact JWS: what api
 // writes to rev/. An issuer with no svc- key signs nothing.
 func SignRevocation(payload []byte) ([]byte, error) {
-	signingKey, err := signingKeyOfAlg(SignerKeySetService, signerAlgEs256)
+	signingKey, err := SigningKeyOf(SignerKeySetService)
 	if err != nil {
 		return nil, err
 	}
@@ -51,11 +49,11 @@ func SignRevocation(payload []byte) ([]byte, error) {
 }
 
 func signRevocationWith(signingKey *SignerKey, payload []byte) ([]byte, error) {
-	if signingKey.Alg != signerAlgEs256 || signingKey.PrivateKey == nil {
-		return nil, fmt.Errorf("%s is no ES256 key", signingKey.Kid)
+	if signingKey.PairPublicKey() == nil {
+		return nil, fmt.Errorf("%s is no %s pair", signingKey.Kid, SignerAlgPair)
 	}
 	header, err := json.Marshal(&revocationObjectHeader{
-		Alg: signerAlgEs256,
+		Alg: SignerAlgPair,
 		Kid: signingKey.Kid,
 		Typ: sidecar.RevocationJwsType,
 	})
@@ -63,7 +61,7 @@ func signRevocationWith(signingKey *SignerKey, payload []byte) ([]byte, error) {
 		return nil, err
 	}
 	signingInput := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
-	signature, err := gojwt.SigningMethodES256.Sign(signingInput, signingKey.PrivateKey)
+	signature, err := SigningMethodPair.Sign(signingInput, signingKey)
 	if err != nil {
 		return nil, err
 	}
@@ -71,19 +69,20 @@ func signRevocationWith(signingKey *SignerKey, payload []byte) ([]byte, error) {
 }
 
 // The payload of object, a rev/ object this verifier's issuer signed: three
-// base64url parts, a header naming ES256, an svc- kid this verifier holds and
-// the rev/ type, and a signature that verifies under that key. A failure wraps
+// base64url parts, a header naming PS256+ML-DSA-65, an svc- kid this verifier
+// holds and the rev/ type, and a signature both of whose halves verify under
+// that pair. A failure wraps
 // ErrInvalidRevocationObject.
 func (self *ServiceTokenVerifier) VerifyRevocation(object []byte) ([]byte, error) {
-	return verifyRevocationWith(object, func(kid string) *ecdsa.PublicKey {
+	return verifyRevocationWith(object, func(kid string) *SignerPublicKey {
 		if SignerKeySetOfKid(kid) != SignerKeySetService {
 			return nil
 		}
-		return self.revocationKeys[kid]
+		return self.keys[kid]
 	})
 }
 
-func verifyRevocationWith(object []byte, publicKeyOf func(kid string) *ecdsa.PublicKey) ([]byte, error) {
+func verifyRevocationWith(object []byte, publicKeyOf func(kid string) *SignerPublicKey) ([]byte, error) {
 	refuse := func(detail string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidRevocationObject, detail)
 	}
@@ -104,7 +103,7 @@ func verifyRevocationWith(object []byte, publicKeyOf func(kid string) *ecdsa.Pub
 	if err := decoder.Decode(header); err != nil {
 		return refuse("the header does not parse")
 	}
-	if header.Alg != signerAlgEs256 || header.Typ != sidecar.RevocationJwsType {
+	if header.Alg != SignerAlgPair || header.Typ != sidecar.RevocationJwsType {
 		return refuse("the header's alg or typ")
 	}
 	publicKey := publicKeyOf(header.Kid)
@@ -115,7 +114,7 @@ func verifyRevocationWith(object []byte, publicKeyOf func(kid string) *ecdsa.Pub
 	if err != nil {
 		return refuse("the signature is not base64url")
 	}
-	if err := gojwt.SigningMethodES256.Verify(parts[0]+"."+parts[1], signature, publicKey); err != nil {
+	if err := SigningMethodPair.Verify(parts[0]+"."+parts[1], signature, publicKey); err != nil {
 		return refuse("the signature")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
