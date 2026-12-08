@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,6 +235,215 @@ func TestGetAccountNetworksStopsAtItsLimit(t *testing.T) {
 		encoded, err := json.Marshal(result)
 		if err != nil || strings.Contains(string(encoded), `"more"`) {
 			t.Fatalf("a whole list carries more: %s, %v", encoded, err)
+		}
+	})
+}
+
+// A sign-in as the bounded and the unbounded reads answer it, comparable.
+type testAccountSignIn struct {
+	networkId   server.Id
+	networkName string
+	userId      server.Id
+	memberId    server.Id
+	role        NetworkMemberRole
+	ssoRequired bool
+}
+
+func testAccountSignIns(signIns []*NetworkSignIn) []testAccountSignIn {
+	out := make([]testAccountSignIn, len(signIns))
+	for i, signIn := range signIns {
+		out[i] = testAccountSignIn{
+			networkId:   signIn.NetworkId,
+			networkName: signIn.NetworkName,
+			userId:      signIn.UserId,
+			role:        signIn.Role,
+			ssoRequired: signIn.SsoRequired,
+		}
+		if signIn.MemberId != nil {
+			out[i].memberId = *signIn.MemberId
+		}
+	}
+	return out
+}
+
+// The bounded read keeps ResolveNetworkSignIn's rules: the person's personal
+// networks, then each team it holds a live membership of, each in network id
+// order, and nothing else: no pending membership, none past or at its reauth
+// deadline, no team whose owner of record the person is, no membership of a
+// network that is no team or of one that is gone, and no one else's network.
+// The unbounded read lists the same sign-ins. Each limit answers the first
+// sign-ins and says whether more follow.
+func TestGetNetworkSignInsOfUserWithQueryKeepsTheSignInRules(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		// the reauth deadline column keeps microseconds, so the boundary is exact
+		now := server.NowUtc().Truncate(time.Microsecond)
+		insertNetwork := func(networkId server.Id, ownerId server.Id) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`INSERT INTO network (network_id, network_name, admin_user_id) VALUES ($1, $2, $3)`,
+					networkId, "signins-"+networkId.String(), ownerId,
+				))
+			})
+		}
+		setReauthDeadline := func(member *NetworkMember, deadline time.Time) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET reauth_deadline = $2 WHERE member_id = $1`, member.MemberId, deadline))
+			})
+		}
+		insertBareMember := func(networkId server.Id, userId server.Id) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`INSERT INTO network_member (member_id, network_id, user_id, role) VALUES ($1, $2, $3, $4)`,
+					server.NewId(), networkId, userId, string(NetworkMemberRoleAdmin),
+				))
+			})
+		}
+
+		userId := server.NewId()
+		personalId := server.NewId()
+		Testing_CreateNetwork(ctx, personalId, "signins-"+personalId.String(), userId)
+		// a second network of the person's own, as an account from before teams may hold
+		secondPersonalId := server.NewId()
+		insertNetwork(secondPersonalId, userId)
+		personal := []testAccountSignIn{
+			{networkId: personalId, networkName: "signins-" + personalId.String(), userId: userId, role: NetworkMemberRoleOwner},
+			{networkId: secondPersonalId, networkName: "signins-" + secondPersonalId.String(), userId: userId, role: NetworkMemberRoleOwner},
+		}
+
+		ssoTeamId, _ := newTestSignInTeam(t, ctx, true)
+		ssoMember := addTestSignInMember(t, ctx, ssoTeamId, userId, NetworkMemberRoleAdmin, false)
+		deadlineTeamId, _ := newTestSignInTeam(t, ctx, false)
+		deadlineMember := addTestSignInMember(t, ctx, deadlineTeamId, userId, NetworkMemberRoleMember, false)
+		setReauthDeadline(deadlineMember, now.Add(time.Hour))
+		teams := []testAccountSignIn{
+			{networkId: ssoTeamId, networkName: "team-" + ssoTeamId.String(), userId: userId, memberId: ssoMember.MemberId, role: NetworkMemberRoleAdmin, ssoRequired: true},
+			{networkId: deadlineTeamId, networkName: "team-" + deadlineTeamId.String(), userId: userId, memberId: deadlineMember.MemberId, role: NetworkMemberRoleMember},
+		}
+
+		// none of these signs the person in
+		pendingTeamId, _ := newTestSignInTeam(t, ctx, false)
+		addTestSignInMember(t, ctx, pendingTeamId, userId, NetworkMemberRoleMember, true)
+		expiredTeamId, _ := newTestSignInTeam(t, ctx, false)
+		setReauthDeadline(addTestSignInMember(t, ctx, expiredTeamId, userId, NetworkMemberRoleOwner, false), now.Add(-time.Minute))
+		boundaryTeamId, _ := newTestSignInTeam(t, ctx, false)
+		setReauthDeadline(addTestSignInMember(t, ctx, boundaryTeamId, userId, NetworkMemberRoleOwner, false), now)
+		ownerOfRecordTeamId := server.NewId()
+		insertNetwork(ownerOfRecordTeamId, userId)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team(network_id) VALUES($1)`, ownerOfRecordTeamId))
+		})
+		otherUserId, otherNetworkId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, otherNetworkId, "signins-"+otherNetworkId.String(), otherUserId)
+		insertBareMember(otherNetworkId, userId)
+		insertBareMember(server.NewId(), userId)
+		otherTeamId, _ := newTestSignInTeam(t, ctx, false)
+		addTestSignInMember(t, ctx, otherTeamId, otherUserId, NetworkMemberRoleOwner, false)
+		addTestSignInMember(t, ctx, ssoTeamId, otherUserId, NetworkMemberRoleMember, false)
+
+		byNetworkId := func(a testAccountSignIn, b testAccountSignIn) int {
+			return a.networkId.Cmp(b.networkId)
+		}
+		slices.SortFunc(personal, byNetworkId)
+		slices.SortFunc(teams, byNetworkId)
+		want := slices.Concat(personal, teams)
+
+		read := func(limit int) (signIns []testAccountSignIn, more bool) {
+			server.Db(ctx, func(conn server.PgConn) {
+				var bounded []*NetworkSignIn
+				bounded, more = getNetworkSignInsOfUserWithQuery(ctx, conn, userId, now, limit)
+				signIns = testAccountSignIns(bounded)
+			})
+			return
+		}
+		signIns, more := read(DefaultAccountNetworksSettings().NetworkReadLimit)
+		if !slices.Equal(signIns, want) || more {
+			t.Fatalf("the bounded read listed %+v, more %t; want %+v", signIns, more, want)
+		}
+		unbounded := testAccountSignIns(GetNetworkSignInsOfUser(ctx, userId, now))
+		slices.SortFunc(unbounded, byNetworkId)
+		sorted := slices.SortedFunc(slices.Values(want), byNetworkId)
+		if !slices.Equal(unbounded, sorted) {
+			t.Fatalf("the unbounded read listed %+v, the bounded %+v", unbounded, sorted)
+		}
+		for limit := -1; limit <= len(want)+1; limit += 1 {
+			signIns, more := read(limit)
+			wantSignIns := want[:min(max(limit, 0), len(want))]
+			if !slices.Equal(signIns, wantSignIns) || more != (limit < len(want)) {
+				t.Fatalf("a limit of %d listed %+v, more %t", limit, signIns, more)
+			}
+		}
+	})
+}
+
+// The account read holds one connection, however many networks the person
+// signs in to: the sign-ins are one statement and the tiers ride the same
+// connection, so no network is resolved on a connection of its own, and a
+// limit below the count answers its first networks and more on that one
+// connection too.
+func TestGetAccountNetworksReadsOnOneConnection(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		personalId, userId, _, personal := testTeamPersonalNetwork(t, ctx, "account-one-read")
+		t.Cleanup(personal.Cancel)
+		teamIds := []server.Id{}
+		for range 5 {
+			teamId, _ := newTestSignInTeam(t, ctx, false)
+			addTestSignInMember(t, ctx, teamId, userId, NetworkMemberRoleMember, false)
+			teamIds = append(teamIds, teamId)
+		}
+		slices.SortFunc(teamIds, func(a server.Id, b server.Id) int { return a.Cmp(b) })
+		signed, _, err := MintNetworkSignIn(ctx, userId, personalId, "password", false)
+		if err != nil || signed == "" {
+			t.Fatalf("mint the sign-in: %v", err)
+		}
+		byJwt := testAccountMembershipSession(t, ctx, signed).ByJwt
+
+		// Nothing fails the test while the tripwire is armed: each read's
+		// outcome is checked after it is taken down.
+		type accountRead struct {
+			result    *GetAccountNetworksResult
+			err       error
+			recovered any
+		}
+		attempts, stop := server.DenyPostgresForTest(t)
+		read := func(settings *AccountNetworksSettings) (out accountRead) {
+			permitted, revoke := server.PermitPostgresAcquisitionForTest(t, ctx)
+			defer revoke()
+			clientSession := session.Testing_CreateClientSession(permitted, byJwt)
+			defer clientSession.Cancel()
+			out.recovered = server.HandleError(func() {
+				out.result, out.err = getAccountNetworks(clientSession, settings)
+			})
+			return
+		}
+		whole := read(DefaultAccountNetworksSettings())
+		limited := read(&AccountNetworksSettings{NetworkReadLimit: 2})
+		stop()
+
+		for _, r := range []accountRead{whole, limited} {
+			if r.recovered != nil || r.err != nil || r.result == nil {
+				t.Fatalf("the account read took more than one connection: %v, %v", r.recovered, r.err)
+			}
+		}
+		if n := attempts(); n != 2 {
+			t.Fatalf("two account reads acquired %d connections, want 2", n)
+		}
+		wantIds := append([]server.Id{personalId}, teamIds...)
+		readIds := func(result *GetAccountNetworksResult) []server.Id {
+			networkIds := []server.Id{}
+			for _, membership := range result.Networks {
+				networkIds = append(networkIds, membership.NetworkId)
+			}
+			return networkIds
+		}
+		if networkIds := readIds(whole.result); !slices.Equal(networkIds, wantIds) || whole.result.More {
+			t.Fatalf("the whole read listed %v, more %t; want %v", networkIds, whole.result.More, wantIds)
+		}
+		if networkIds := readIds(limited.result); !slices.Equal(networkIds, wantIds[:2]) || !limited.result.More {
+			t.Fatalf("a limit of 2 listed %v, more %t; want %v", networkIds, limited.result.More, wantIds[:2])
 		}
 	})
 }

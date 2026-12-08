@@ -7,11 +7,17 @@ package model
 //
 //	which    every network the person signs in to now: its personal networks
 //	         and each team it holds a live membership of, neither JIT pending
-//	         nor past its reauth deadline (GetNetworkSignInsOfUser, the same
-//	         resolution POST /auth/network-switch takes). A network converted
-//	         into a team in place (owner decision 854) is listed once, the
-//	         person its first Owner, under the sign-in from before the
-//	         conversion as under the one renewed from it
+//	         nor past its reauth deadline (ResolveNetworkSignIn's rules, the
+//	         ones POST /auth/network-switch takes, which
+//	         GetNetworkSignInsOfUser lists). A network converted into a team
+//	         in place (owner decision 854) is listed once, the person its
+//	         first Owner, under the sign-in from before the conversion as
+//	         under the one renewed from it
+//	order    the personal networks, then the teams, each in network id order
+//	bound    one statement reads the first NetworkReadLimit sign-ins and one
+//	         more, which only says more follow, and the listed networks' tiers
+//	         are read on the same connection: the work stops at the limit,
+//	         however many networks the person is in
 //	fields   each network's id and name, the person's role there (a personal
 //	         network's owner is its Owner) and the network's tier, loaded from
 //	         the source of truth without filling the tier caches, since most of
@@ -23,8 +29,10 @@ package model
 // same from each of the person's networks.
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -103,27 +111,125 @@ func getAccountNetworks(clientSession *session.ClientSession, settings *AccountN
 	byJwt := clientSession.ByJwt
 
 	ctx := clientSession.Ctx
-	signIns := GetNetworkSignInsOfUser(ctx, byJwt.UserId, server.NowUtc())
+	now := server.NowUtc()
 	result := &GetAccountNetworksResult{Networks: []AccountNetworkMembership{}}
-	if limit := max(settings.NetworkReadLimit, 1); limit < len(signIns) {
-		signIns = signIns[:limit]
-		result.More = true
-	}
-	if len(signIns) == 0 {
-		return result, nil
-	}
-	result.Networks = make([]AccountNetworkMembership, len(signIns))
 	server.Db(ctx, func(conn server.PgConn) {
+		signIns, more := getNetworkSignInsOfUserWithQuery(ctx, conn, byJwt.UserId, now, max(settings.NetworkReadLimit, 1))
+		networks := make([]AccountNetworkMembership, len(signIns))
 		for i, signIn := range signIns {
 			// Load the current entitlement on this connection without updating caches.
 			_, tier := loadNetworkTierWithConn(ctx, conn, signIn.NetworkId)
-			result.Networks[i] = AccountNetworkMembership{
+			networks[i] = AccountNetworkMembership{
 				NetworkId:   signIn.NetworkId,
 				NetworkName: signIn.NetworkName,
 				Role:        signIn.Role,
 				Tier:        tier.tier,
 			}
 		}
+		result.Networks = networks
+		result.More = more
 	})
 	return result, nil
+}
+
+// GetNetworkSignInsOfUser stopped at limit: the user's first limit sign-ins
+// at now, and whether more follow. One statement on query reads them, with
+// ResolveNetworkSignIn's rules in its SQL, and reads at most limit+1 of them,
+// so the work stops at the limit however many networks the user is in:
+//
+//	personal  each network the user owns that is no team, in network id
+//	          order: its Owner, naming no member
+//	team      then each team the user holds a membership of, neither JIT
+//	          pending nor past its reauth_deadline, in network id order: that
+//	          membership and its role. A team's admin_user_id is its owner of
+//	          record, which never signs in, and a network converted in place
+//	          moved its own to one (owner decision 854), so a team is listed
+//	          only by a membership, as ResolveNetworkSignIn finds it
+//
+// A binary that does not link MG6 lists each network the user owns as its
+// Owner, as ResolveNetworkSignIn does there. A non-positive limit lists none,
+// and more says whether the user signs in anywhere.
+func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQuery, userId server.Id, now time.Time, limit int) (signIns []*NetworkSignIn, more bool) {
+	limit = max(limit, 0)
+	// Each branch walks the user's own entries of an index in network id order
+	// (network_admin_user_id, network_member_user_id) and stops at its
+	// limit+1st sign-in; the entries it passes over are the user's own, the
+	// networks and memberships it does not sign in by.
+	notTeamSql := ""
+	if server.SidecarMg6Linked() {
+		notTeamSql = ` AND NOT EXISTS (
+			SELECT 1 FROM network_team WHERE network_team.network_id = network.network_id
+		)`
+	}
+	signInSql := `(
+		SELECT
+			0 AS kind,
+			network.network_id,
+			network.network_name,
+			NULL::uuid AS member_id,
+			$2::varchar AS role,
+			false AS sso_required
+		FROM network
+		WHERE network.admin_user_id = $1` + notTeamSql + `
+		ORDER BY network.network_id
+		LIMIT $3
+	)`
+	args := []any{userId, string(NetworkMemberRoleOwner), limit + 1}
+	if server.SidecarMg6Linked() {
+		signInSql += ` UNION ALL (
+			SELECT
+				1 AS kind,
+				network.network_id,
+				network.network_name,
+				network_member.member_id,
+				network_member.role,
+				network_team.sso_required
+			FROM network_member
+			INNER JOIN network_team ON network_team.network_id = network_member.network_id
+			INNER JOIN network ON network.network_id = network_member.network_id
+			WHERE
+				network_member.user_id = $1 AND
+				NOT network_member.pending AND
+				(network_member.reauth_deadline IS NULL OR $4 < network_member.reauth_deadline)
+			ORDER BY network_member.network_id
+			LIMIT $3
+		)`
+		args = append(args, now)
+	}
+	signIns = []*NetworkSignIn{}
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT
+				sign_in.network_id,
+				sign_in.network_name,
+				sign_in.member_id,
+				sign_in.role,
+				sign_in.sso_required
+			FROM (`+signInSql+`) sign_in
+			ORDER BY sign_in.kind, sign_in.network_id
+			LIMIT $3
+		`,
+		args...,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			signIn := &NetworkSignIn{UserId: userId}
+			var role string
+			server.Raise(result.Scan(
+				&signIn.NetworkId,
+				&signIn.NetworkName,
+				&signIn.MemberId,
+				&role,
+				&signIn.SsoRequired,
+			))
+			signIn.Role = NetworkMemberRole(role)
+			signIns = append(signIns, signIn)
+		}
+	})
+	if limit < len(signIns) {
+		signIns = signIns[:limit]
+		more = true
+	}
+	return
 }

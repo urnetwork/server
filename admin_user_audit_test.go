@@ -160,6 +160,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/network_member_leave_model.go": {
 		"networkMemberLeave.keepInTx": {count: 1, class: adminUserIdOwner, why: "the owner of the new personal network a person left with none is given (QD-1722): the person, never an owner of record"},
 	},
+	"model/network_membership_list_model.go": {
+		"getNetworkSignInsOfUserWithQuery": {count: 1, class: adminUserIdNetwork, why: "the account read's personal networks, those the user owns that are no team; a team, a network converted in place among them, is listed only by the user's live membership, never by its owner of record"},
+	},
 	"model/network_model.go": {
 		"<decl>":                           {count: 1, class: adminUserIdOwner, why: "Network's field"},
 		"GetNetwork":                       {count: 2, class: adminUserIdOwner, why: "the network's row"},
