@@ -15,6 +15,10 @@ const (
 	// see `RetryAfterSeconds`. `Message` asks the user to try again later or to
 	// use an email address. Apps that do not know the code show `Message`.
 	AuthVerifySendErrorCodeSmsCountryRateLimited = "verify_sms_country_rate_limited"
+	// codes are not sent to the email address's domain (email_domain_block.go);
+	// `Message` asks the user to use another address or sign-in method. Apps
+	// that do not know the code show `Message`.
+	AuthVerifySendErrorCodeEmailDomainBlocked = "verify_email_domain_blocked"
 )
 
 // Why a verification code was not sent.

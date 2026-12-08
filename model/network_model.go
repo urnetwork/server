@@ -471,6 +471,18 @@ func networkCreateWithSeedphraseSettings(
 		return &NetworkCreateResult{Error: shapeError}, nil
 	}
 
+	// an email sign-up at a blocked domain is refused before any limiter
+	// (email_domain_block.go); a Google, Apple or seed-phrase sign-up is not
+	if networkCreate.UserAuth != nil && userAuth != nil && EmailDomainBlocked(*userAuth) {
+		return &NetworkCreateResult{
+			Error: &NetworkCreateResultError{
+				Code:          NetworkCreateErrorCodeEmailDomainBlocked,
+				Message:       emailDomainBlockedMessage(emailDomainBlockedSignUp, emailDomainBlockedLanguages(clientSession, networkCreate.Locales)),
+				refusalStatus: http.StatusBadRequest,
+			},
+		}, nil
+	}
+
 	containsProfanity := goaway.IsProfane(validatedNetworkName)
 
 	// email/SSO/wallet paths use the existing auth rate limit. The input is

@@ -1670,6 +1670,12 @@ func AuthVerifyCreateCode(
 		return result, nil
 	}
 
+	// no code to an address at a blocked domain, refused before any budget
+	// is spent (email_domain_block.go)
+	if err := emailDomainBlockedCodeRefusal(clientSession, *userAuth); err != nil {
+		return nil, err
+	}
+
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
 	// Each send intentionally consumes attempt budget (not marked success).
@@ -1791,6 +1797,12 @@ func AuthPasswordResetCreateCode(
 			},
 		}
 		return result, nil
+	}
+
+	// no code to an address at a blocked domain, refused before any budget
+	// is spent (email_domain_block.go)
+	if err := emailDomainBlockedCodeRefusal(clientSession, *userAuth); err != nil {
+		return nil, err
 	}
 
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker

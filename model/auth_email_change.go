@@ -67,6 +67,8 @@ var (
 	ErrEmailChangeEmailUnverified = errors.New("the current email sign-in is not verified")
 	ErrEmailChangeInvalidEmail    = errors.New("the new email is not an email address")
 	ErrEmailChangeSameEmail       = errors.New("the new email is the current email")
+	// codes are not sent to the new email's domain (email_domain_block.go)
+	ErrEmailChangeEmailDomainBlocked = errors.New("the new email is at a blocked domain")
 	// another account holds the new email
 	ErrEmailChangeEmailInUse = errors.New("another account signs in with the new email")
 	// no change is waiting: it expired, was cancelled, completed or never started
@@ -178,6 +180,9 @@ func normalEmailChangeAddress(newEmail string) (string, error) {
 	normalUserAuth, userAuthType := NormalUserAuth(strings.TrimSpace(newEmail))
 	if userAuthType != UserAuthTypeEmail || normalUserAuth == "" {
 		return "", ErrEmailChangeInvalidEmail
+	}
+	if EmailDomainBlocked(normalUserAuth) {
+		return "", ErrEmailChangeEmailDomainBlocked
 	}
 	return normalUserAuth, nil
 }

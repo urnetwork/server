@@ -34,12 +34,14 @@ const (
 	AuthEmailChangeErrorCodeEmailUnverified = "email_unverified"
 	AuthEmailChangeErrorCodeInvalidEmail    = "invalid_email"
 	AuthEmailChangeErrorCodeSameEmail       = "same_email"
-	AuthEmailChangeErrorCodeEmailInUse      = "email_in_use"
-	AuthEmailChangeErrorCodeRateLimited     = "rate_limited"
-	AuthEmailChangeErrorCodeSendFailed      = "send_failed"
-	AuthEmailChangeErrorCodeNoChange        = "no_change"
-	AuthEmailChangeErrorCodeCodeInvalid     = "code_invalid"
-	AuthEmailChangeErrorCodeTooManyTries    = "too_many_tries"
+	// codes are not sent to the new email's domain
+	AuthEmailChangeErrorCodeEmailDomainBlocked = "email_domain_blocked"
+	AuthEmailChangeErrorCodeEmailInUse         = "email_in_use"
+	AuthEmailChangeErrorCodeRateLimited        = "rate_limited"
+	AuthEmailChangeErrorCodeSendFailed         = "send_failed"
+	AuthEmailChangeErrorCodeNoChange           = "no_change"
+	AuthEmailChangeErrorCodeCodeInvalid        = "code_invalid"
+	AuthEmailChangeErrorCodeTooManyTries       = "too_many_tries"
 )
 
 type AuthEmailChangeError struct {
@@ -125,6 +127,8 @@ func authEmailChangeRefusal(err error) (*AuthEmailChangeError, error) {
 		return refusal(AuthEmailChangeErrorCodeInvalidEmail, authEmailChangeInvalidEmailMessage)
 	case errors.Is(err, model.ErrEmailChangeSameEmail):
 		return refusal(AuthEmailChangeErrorCodeSameEmail, authEmailChangeSameEmailMessage)
+	case errors.Is(err, model.ErrEmailChangeEmailDomainBlocked):
+		return refusal(AuthEmailChangeErrorCodeEmailDomainBlocked, model.EmailDomainBlockedCodeMessage(nil))
 	case errors.Is(err, model.ErrEmailChangeEmailInUse):
 		return refusal(AuthEmailChangeErrorCodeEmailInUse, authEmailChangeEmailInUseMessage)
 	case errors.Is(err, model.ErrEmailChangeNoChange):
