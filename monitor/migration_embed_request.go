@@ -44,3 +44,32 @@ var embedRequestMigrationContract = migrationCurrentSuffix(
 		snMainnetMigrationColumn{name: "client_ip", kind: "character varying(64)", notNull: true, defaultExpression: "''::character varying"}),
 	snMainnetMigrationConstraints("embed_terms_acceptance", "PRIMARY KEY (acceptance_id)"),
 	migrationFp2Index("embed_terms_acceptance", "embed_terms_acceptance_network_accept_time", "network_id, accept_time", "", false))
+
+// One durable ordinary table: each request a new request replaced, as it
+// stood, with the time it was replaced, keyed by its own id and read by
+// network and request time. Follow the migration's position after merges.
+var embedRequestHistoryMigrationContract = migrationCurrentSuffix(
+	server.EmbedRequestHistorySchemaMigrationVersion(),
+	"self-serve Embed request history",
+	migrationFp2Table("embed_request_history"),
+	snMainnetMigrationColumns("embed_request_history",
+		snMainnetMigrationColumn{name: "history_id", kind: "uuid", notNull: true},
+		snMainnetMigrationColumn{name: "network_id", kind: "uuid", notNull: true},
+		snMainnetMigrationColumn{name: "user_id", kind: "uuid", notNull: true},
+		snMainnetMigrationColumn{name: "app_name", kind: "character varying(128)", notNull: true},
+		snMainnetMigrationColumn{name: "website", kind: "character varying(256)", notNull: true},
+		snMainnetMigrationColumn{name: "use_case", kind: "character varying(4000)", notNull: true},
+		snMainnetMigrationColumn{name: "expected_monthly_users", kind: "bigint", notNull: true},
+		snMainnetMigrationColumn{name: "expected_monthly_byte_count", kind: "bigint", notNull: true},
+		snMainnetMigrationColumn{name: "request_time", kind: "timestamp without time zone", notNull: true},
+		snMainnetMigrationColumn{name: "update_time", kind: "timestamp without time zone", notNull: true},
+		snMainnetMigrationColumn{name: "status", kind: "character varying(16)", notNull: true},
+		snMainnetMigrationColumn{name: "decision_time", kind: "timestamp without time zone"},
+		snMainnetMigrationColumn{name: "offer_client_limit", kind: "integer"},
+		snMainnetMigrationColumn{name: "offer_monthly_byte_count", kind: "bigint"},
+		snMainnetMigrationColumn{name: "offer_months", kind: "integer"},
+		snMainnetMigrationColumn{name: "offer_terms_version", kind: "character varying(16)"},
+		snMainnetMigrationColumn{name: "accept_time", kind: "timestamp without time zone"},
+		snMainnetMigrationColumn{name: "archive_time", kind: "timestamp without time zone", notNull: true}),
+	snMainnetMigrationConstraints("embed_request_history", "PRIMARY KEY (history_id)"),
+	migrationFp2Index("embed_request_history", "embed_request_history_network_request_time", "network_id, request_time", "", false))

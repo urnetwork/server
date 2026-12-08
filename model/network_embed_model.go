@@ -154,13 +154,20 @@ type NetworkEmbed struct {
 	Grant *NetworkEmbedGrantSummary `json:"grant"`
 	// the latest acceptance of the Embed terms, or null
 	AcceptedAt *time.Time `json:"accepted_at"`
+	// while declined, when the network may request again, or null
+	RequestAgainAt *time.Time `json:"request_again_at"`
 }
 
 type NetworkEmbedError struct {
 	Message string `json:"message"`
+	// the refusal's stable code (NetworkEmbedError*)
+	Code string `json:"code,omitempty"`
+	// for invalid_field, the request field refused
+	Field string `json:"field,omitempty"`
 }
 
-// On success the embed fields; on a refusal only `error`.
+// The embed fields, and on a refusal `error`: GET /network/embed answers only
+// `error` when it refuses; the self-serve POSTs answer the state with it.
 type NetworkEmbedResult struct {
 	*NetworkEmbed
 	Error *NetworkEmbedError `json:"error,omitempty"`
@@ -169,13 +176,17 @@ type NetworkEmbedResult struct {
 // GetNetworkEmbed reads a network's Embed state from the db (not the cache),
 // with its self-serve status, request, offer, grant and acceptance.
 func GetNetworkEmbed(ctx context.Context, networkId server.Id) *NetworkEmbed {
+	return getNetworkEmbedAt(ctx, networkId, DefaultNetworkEmbedRequestSettings(), server.NowUtc())
+}
+
+// GetNetworkEmbed with the self-serve settings, at now.
+func getNetworkEmbedAt(ctx context.Context, networkId server.Id, settings *NetworkEmbedRequestSettings, now time.Time) *NetworkEmbed {
 	embed := &NetworkEmbed{}
-	now := server.NowUtc()
 	server.Db(ctx, func(conn server.PgConn) {
 		embed.Enabled, embed.EverEnabled = readNetworkEmbedState(ctx, conn, networkId)
 		embed.ClientLimit, _ = readNetworkTopLevelClientLimit(ctx, conn, networkId)
 		embed.ActiveClientCount = countNetworkActiveTopLevelClients(ctx, conn, networkId, MaxNetworkTopLevelClientLimit+1, MaxNetworkTopLevelClientLimit+1)
-		fillNetworkEmbedSelfServe(ctx, conn, embed, networkId, now)
+		fillNetworkEmbedSelfServe(ctx, conn, embed, networkId, settings, now)
 	})
 	return embed
 }
@@ -186,7 +197,7 @@ func GetNetworkEmbed(ctx context.Context, networkId server.Id) *NetworkEmbed {
 // without Embed, or with Embed disabled, reads enabled=false.
 func GetNetworkEmbedStatus(clientSession *session.ClientSession) (*NetworkEmbedResult, error) {
 	if !clientDataCapNetworkSession(clientSession) {
-		return &NetworkEmbedResult{Error: &NetworkEmbedError{Message: networkEmbedSessionMessage}}, nil
+		return &NetworkEmbedResult{Error: networkEmbedRefusal(NetworkEmbedErrorNotNetworkToken, networkEmbedSessionMessage)}, nil
 	}
 	return &NetworkEmbedResult{
 		NetworkEmbed: GetNetworkEmbed(clientSession.Ctx, clientSession.ByJwt.NetworkId),

@@ -109,6 +109,9 @@ func networkEmbedRequestText(record *model.NetworkEmbedRequestRecord) string {
 	if record.AcceptTime != nil {
 		fmt.Fprintf(b, "  accepted %s\n", networkEmbedDecisionFormatTime(*record.AcceptTime))
 	}
+	if 0 < record.EarlierRequestCount {
+		fmt.Fprintf(b, "  earlier requests: %d (declined, kept in embed_request_history)\n", record.EarlierRequestCount)
+	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
 

@@ -143,8 +143,8 @@ func registry() []specEndpoint {
 		{method: "POST", path: "/network/client-acl-group", argType: rt(model.SetNetworkClientAclGroupArgs{}), resultType: rt(model.NetworkClientAclGroupResult{})},
 		{method: "GET", path: "/network/client-acl-group", argType: nil, resultType: rt(model.NetworkClientAclGroupResult{})},
 		{method: "GET", path: "/network/embed", argType: nil, resultType: rt(model.NetworkEmbedResult{})},
-		{method: "POST", path: "/network/embed/request", argType: rt(model.NetworkEmbedRequestArgs{}), resultType: rt(model.NetworkEmbedRequestResult{})},
-		{method: "POST", path: "/network/embed/accept", argType: rt(model.NetworkEmbedAcceptArgs{}), resultType: rt(model.NetworkEmbedAcceptResult{})},
+		{method: "POST", path: "/network/embed/request", argType: rt(model.NetworkEmbedRequestArgs{}), resultType: rt(model.NetworkEmbedResult{})},
+		{method: "POST", path: "/network/embed/accept", argType: rt(model.NetworkEmbedAcceptArgs{}), resultType: rt(model.NetworkEmbedResult{})},
 		// the public Services contact form (EMBED1.md)
 		{method: "POST", path: "/services/contact-sales", argType: rt(model.ServicesContactSalesArgs{}), resultType: rt(model.ServicesContactSalesResult{})},
 		{method: "POST", path: "/friends/apply", argType: rt(model.FriendsApplyArgs{}), resultType: rt(model.FriendsApplyResult{})},

@@ -429,6 +429,12 @@ accepts the terms, which are stored in the database
     null. `used_bytes_this_month` is what this month's grant balance spent;
     the daily free data is spent before it each day.
   - `accepted_at`: the latest acceptance of the terms, or null.
+  - `request_again_at`: while declined, when the network may request again
+    (the decline plus `NetworkEmbedRequestSettings.DeclineCooldown`, 30
+    days), or null.
+  - While active, `grant.client_limit` and `grant.active_clients` are
+    authoritative and the top-level `client_limit` and `active_client_count`
+    mirror them. `grant.end_time` is exclusive.
 - `POST /network/embed/request` takes `{app_name, website, use_case,
   expected_monthly_users, expected_monthly_bytes}` and answers
   `{status: "requested"}`. It is editable while pending; an edit keeps the
@@ -438,8 +444,12 @@ accepts the terms, which are stored in the database
   notification to support@ur.io to the account message outbox, in its
   transaction (template `embed_request`, keyed by the network and the
   request's time, so an edit adds nothing): "Embed request: <network name>
-  (<account email>)", with the fields. A request after a decision, or while
-  Embed is active, is refused.
+  (<account email>)", with the fields. A declined network may request again
+  from `request_again_at` (owner 2026-12-08, "Yes, after 30 days"): the
+  declined request moves to `embed_request_history` and a fresh pending one
+  replaces it, with its own notification. A request while approved, while
+  Embed is active, after the pack ended, or before `request_again_at` is
+  refused.
 - `POST /network/embed/accept` takes `{terms_version}` and answers
   `{status: "active", grant}`. It is allowed only while the status is
   `approved` and the version is the offer's. In one ReadCommitted
@@ -451,8 +461,17 @@ accepts the terms, which are stored in the database
   with the command `POST /network/embed/accept`). The taskworker's sweep
   grants each later month.
 - Both POST routes take only the network's sign-in token. An API key is
-  refused by the model with `error.message`; a client token is refused by
-  the router (403) and the model.
+  refused by the model; a client token is refused by the router (403) and
+  the model.
+- Both POSTs answer GET's body (`NetworkEmbedResult`), refusals included, so
+  the page need not read again; a refusal adds `error`. Only a caller that is
+  not the sign-in token gets `error` alone.
+- Every self-serve refusal carries a stable `error.code` beside
+  `error.message`: `not_sign_in_token`, `not_network_token` (GET without a
+  network token), `invalid_field` (with `error.field`: `app_name`,
+  `website`, `use_case`, `expected_monthly_users` or
+  `expected_monthly_bytes`), `decline_cooldown`, `already_approved`,
+  `already_active`, `pack_ended`, `not_approved` and `terms_outdated`.
 
 ### The owner's commands
 
@@ -491,7 +510,10 @@ accepts the terms, which are stored in the database
   offer), indexed by status and request time for the owner's list.
 - `embed_terms_acceptance`: one row per acceptance, indexed by network and
   time.
-- Both go with their network (`network_deletion_cleanup.go`).
+- `embed_request_history`: each request a new request replaced, as it stood
+  with its decision, and the time it was replaced, indexed by network and
+  request time. The owner's list shows how many a network has.
+- All three go with their network (`network_deletion_cleanup.go`).
 
 ## Migrations (appended after 796)
 
@@ -505,9 +527,10 @@ accepts the terms, which are stored in the database
 | 802 | `network_embed.disable_time` (nullable) |
 | 1028 | `network_embed_grant` (§6), created only when absent under a five-second lock bound |
 | 1031 | `embed_request` and `embed_terms_acceptance` with their indexes (§7), created only when absent under a five-second lock bound |
+| 1032 | `embed_request_history` with its index (§7), created only when absent under a five-second lock bound |
 
-797 to 801, 1028 and 1031 are new tables and 802 adds a nullable column:
-nothing is rewritten. Each must exist before a binary that reads it serves (the peer
+797 to 801, 1028, 1031 and 1032 are new tables and 802 adds a nullable
+column: nothing is rewritten. Each must exist before a binary that reads it serves (the peer
 profile and the peer valve query 800; the gated routes query 801; the gated
 routes and the client token gate read 802).
 
@@ -637,6 +660,14 @@ Every changed file has tests; the coverage table is in the branch's final report
     `TestNetworkEmbedAcceptIsRefusedBeforeApproval`,
     `TestNetworkEmbedAcceptIsRefusedWithAnotherTermsVersion`,
     `TestNetworkEmbedDecline`, `TestNetworkEmbedRequestTakesOnlyTheSignInToken`,
+    `TestNetworkEmbedRequestAgainAfterTheDeclineCooldown` (a manual clock: a
+    nanosecond before `request_again_at` refused, at it a fresh request with
+    the declined one in the history),
+    `TestNetworkEmbedDeclineCooldownFollowsTheSettings`,
+    `TestNetworkEmbedPostsAnswerTheFullBody`,
+    `TestNetworkEmbedRequestIsRefusedWhileApproved`,
+    `TestNetworkEmbedRequestIsRefusedWhileActiveAndAfterThePackEnded` (each
+    refusal's code),
     `TestEmbedRequestNotificationIsSentOnce` (controller: one send through the
     outbox, with the subject; an edit sends nothing more), and
     `TestNetworkEmbedDecisionCommands` (bringyourctl: the dry run, its commit,
