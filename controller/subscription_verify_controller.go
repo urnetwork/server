@@ -355,11 +355,18 @@ type VerifyAppleTransactionArgs struct {
 //	is not an internal tester (apple_sandbox_testers.go)    -> invalid, with
 //	                                                           error code
 //	                                                           sandbox_purchase
-//	no appAccountToken                                      -> the offer-code
-//	                                                           binding rules
+//	no appAccountToken                                      -> the binding
+//	                                                           rules: an offer
+//	                                                           code through the
+//	                                                           welcome offer,
+//	                                                           any other
+//	                                                           purchase to the
+//	                                                           session network
 //	                                                           (credited /
 //	                                                           already_credited
-//	                                                           / invalid)
+//	                                                           / wrong_network /
+//	                                                           invalid;
+//	                                                           apple_offer_code_binding_controller.go)
 //	appAccountToken != session network                      -> wrong_network,
 //	                                                           unless the move
 //	                                                           rules move the
@@ -391,16 +398,16 @@ func VerifyAppleTransactionClaims(
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 	// every credit this report can make goes to the session network (its own
-	// token, or its offer-code binding), so that network decides a sandbox
+	// token, its binding, or a move to it), so that network decides a sandbox
 	// purchase
 	if appleSandboxCreditRefused(transaction, clientSession.ByJwt.NetworkId) {
 		return appleSandboxPurchaseRefusal(), nil
 	}
 	if transaction.unboundAccountToken {
-		// no appAccountToken: an offer-code redemption, bound only through
-		// the welcome offer this server issued to the session network
+		// no appAccountToken: bought in Apple's sheets or the App Store, and
+		// bound to the session network by the binding rules
 		// (apple_offer_code_binding_controller.go)
-		return verifyAppleOfferCodeTransaction(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
+		return verifyAppleUnboundTransaction(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
 	}
 
 	if transaction.networkId != clientSession.ByJwt.NetworkId {
