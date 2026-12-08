@@ -696,7 +696,7 @@ func TestMigrationsSignalActivationHistoryExecutesExactSchemaGuard(t *testing.T)
 		{Name: "country_location_id", Kind: "uuid", Nullable: "YES"},
 	}
 	head := server.MigrationCount()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := snMainnetMigrationFixtureContext(t)
 	defer cancel()
 	server.Db(ctx, func(conn server.PgConn) {
 		faults := []string{"healthy", "missing table", "wrong schema", "wrong table", "missing key", "wrong key", "invalid key", "bounded country"}
