@@ -14,27 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urnetwork/connect"
-
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
-
-// An email sign-in with a password at userAuth for the user, verified.
-func addVerifiedUserAuth(t testing.TB, ctx context.Context, userId server.Id, userAuth string, password string) {
-	passwordSalt := createPasswordSalt()
-	err := addUserAuth(
-		&AddUserAuthArgs{
-			UserId:       userId,
-			UserAuth:     &userAuth,
-			PasswordHash: computePasswordHashV1([]byte(password), passwordSalt),
-			PasswordSalt: passwordSalt,
-			Verified:     true,
-		},
-		ctx,
-	)
-	connect.AssertEqual(t, err, nil)
-}
 
 // err is the 400 refusal of a code to a blocked domain, which names the other
 // ways to sign in.
@@ -49,12 +31,27 @@ func requireEmailDomainCodeRefusal(t testing.TB, err error, what string) {
 // the domain or a subdomain of it: the sign-up is refused with the code
 // email_domain_blocked and a message in the caller's language that names
 // Google, Apple and a seed phrase, and creates no network; a verification
-// code to an account's unverified address there and a password reset code to
-// a verified one are refused with a 400. The verified account still signs in
-// with its password. Another domain is unchanged. Before, all were admitted.
+// code to the unverified sign-up there from before the listing, and a password
+// reset code to the verified one, are refused with a 400. The verified account
+// still signs in with its password. Another domain is unchanged. Before, all
+// were admitted.
 func TestEmailDomainBlockRefusesSignUpAndCodes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		password := "SomeValidPassword123!"
+
+		// sign-ups at the domain from before it was listed: one at a
+		// subdomain that never verified, and one that did
+		unverified := "early-" + emailClaimTestId() + "@mail.farm.example"
+		emailClaimSignUp(t, ctx, regressionSession(ctx, "198.51.100.31:41001"), unverified, password)
+		verified := "member-" + emailClaimTestId() + "@farm.example"
+		verifiedSession := regressionSession(ctx, "198.51.100.40:41002")
+		_, verifiedUserId := emailClaimSignUp(t, ctx, verifiedSession, verified, password)
+		code := emailClaimProvenCode(t, verifiedSession, verified, &verifiedUserId)
+		if result := emailClaimVerify(t, verifiedSession, verified, code); result.Network == nil {
+			t.Fatalf("the sign-up at the domain did not verify: %+v", result.Error)
+		}
+
 		defer server.Vault.PushSimpleResource("email_domain_block.yml", []byte("blocked_domains:\n  - farm.example\n"))()
 
 		// a sign-up at the listed domain
@@ -63,7 +60,6 @@ func TestEmailDomainBlockRefusesSignUpAndCodes(t *testing.T) {
 		defer signUp.Cancel()
 		signUp.Header["Accept-Language"] = []string{"es-MX,es;q=0.9,en;q=0.5"}
 		userAuth := "new-" + emailClaimTestId() + "@farm.example"
-		password := "SomeValidPassword123!"
 		result, err := NetworkCreate(NetworkCreateArgs{
 			UserAuth:    &userAuth,
 			Password:    &password,
@@ -86,22 +82,14 @@ func TestEmailDomainBlockRefusesSignUpAndCodes(t *testing.T) {
 			t.Fatalf("the refused sign-up created %d networks", count-networkCount)
 		}
 
-		// an unverified address at a subdomain of the listed domain, and a
-		// verified one at the domain, of accounts that hold them
-		unverifiedUserId := server.NewId()
-		Testing_CreateNetwork(ctx, server.NewId(), "test", unverifiedUserId)
-		unverified := "early-" + emailClaimTestId() + "@mail.farm.example"
-		addUnverifiedUserAuth(t, ctx, unverifiedUserId, unverified)
-		_, err = AuthVerifyCreateCode(AuthVerifyCreateCodeArgs{UserAuth: unverified}, regressionSession(ctx, "198.51.100.31:41001"))
+		// no code to the sign-ups from before the listing
+		_, err = AuthVerifyCreateCode(AuthVerifyCreateCodeArgs{UserAuth: unverified}, regressionSession(ctx, "198.51.100.32:41003"))
 		requireEmailDomainCodeRefusal(t, err, "a verification code to the subdomain")
-
-		verifiedUserId := server.NewId()
-		Testing_CreateNetwork(ctx, server.NewId(), "test", verifiedUserId)
-		verified := "member-" + emailClaimTestId() + "@farm.example"
-		addVerifiedUserAuth(t, ctx, verifiedUserId, verified, "member-password-123")
-		_, err = AuthPasswordResetCreateCode(AuthPasswordResetCreateCodeArgs{UserAuth: verified}, regressionSession(ctx, "198.51.100.32:41002"))
+		_, err = AuthPasswordResetCreateCode(AuthPasswordResetCreateCodeArgs{UserAuth: verified}, regressionSession(ctx, "198.51.100.33:41004"))
 		requireEmailDomainCodeRefusal(t, err, "a password reset code to the domain")
-		signIn := emailClaimPasswordSignIn(t, regressionSession(ctx, "198.51.100.33:41003"), verified, "member-password-123")
+
+		// the verified account still signs in
+		signIn := emailClaimPasswordSignIn(t, regressionSession(ctx, "198.51.100.34:41005"), verified, password)
 		if signIn.Network == nil || signIn.Network.ByJwt == nil {
 			t.Fatalf("the verified account at the listed domain did not sign in: %+v", signIn)
 		}
@@ -113,11 +101,11 @@ func TestEmailDomainBlockRefusesSignUpAndCodes(t *testing.T) {
 			Password:    &password,
 			NetworkName: emailClaimTestName("unblocked"),
 			Terms:       true,
-		}, regressionSession(ctx, "203.0.113.130:41004"))
+		}, regressionSession(ctx, "203.0.113.130:41006"))
 		if err != nil || otherResult.Error != nil || otherResult.VerificationRequired == nil {
 			t.Fatalf("a sign-up at another domain: result=%+v err=%v", otherResult, err)
 		}
-		if _, err := verifyCodeTestSend(regressionSession(ctx, "203.0.113.131:41005"), other, VerifyCodeNumeric, nil); err != nil {
+		if _, err := verifyCodeTestSend(regressionSession(ctx, "203.0.113.131:41007"), other, VerifyCodeNumeric, nil); err != nil {
 			t.Fatalf("a code to another domain was refused: %v", err)
 		}
 	})
