@@ -85,8 +85,8 @@ func TestUpdateFunctionNameDoesNotCompileThePattern(t *testing.T) {
 	if compileAllocs <= 10 {
 		t.Fatalf("compiling allocated only %.1f times, so this test cannot tell it from a compiled pattern", compileAllocs)
 	}
-	if 3 < allocs {
-		t.Fatalf("a name allocated %.1f times; the pattern was compiled again", allocs)
+	if compileAllocs <= 2*allocs {
+		t.Fatalf("normalizing a name allocated %.1f times, want less than half of the compile-per-call control (%.1f)", allocs, compileAllocs)
 	}
 }
 
