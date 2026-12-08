@@ -387,6 +387,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/member-invite":                   routeAccessNetwork,  // invites a person to a team (§7.5), Owners and Admins by the role gate
 	"POST /network/member-invite-accept":            routeAccessNetwork,  // a person joins a team from an invite with its own sign-in (§7.5)
 	"POST /auth/network-switch":                     routeAccessNetwork,  // a person's credential for another network it signs in to (§7.5)
+	"GET /account/networks":                         routeAccessNetwork,  // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
+	"GET /network/team-settings":                    routeAccessNetwork,  // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
 	"POST /network/team-checkout":                   routeAccessNetwork,  // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork,  // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"GET /auth/sso/callback":                        routeAccessPublic,   // the state names its flow, taken once (§7.6)

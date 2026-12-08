@@ -342,6 +342,9 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/team-create":          {path: "/network/team-create", body: map[string]any{"network_name": "attacker" + self.networkName}},
 		"GET /network/members":               {path: "/network/members"},
 		"POST /network/team-checkout":        {path: "/network/team-checkout", body: map[string]any{}},
+		// AN-12's reads: the person's networks, a team's IdP, SCIM, domains and seats
+		"GET /account/networks":      {path: "/account/networks"},
+		"GET /network/team-settings": {path: "/network/team-settings"},
 		// an issue, which would retire the team's SCIM bearer (QD-828)
 		"POST /network/scim-token":    {path: "/network/scim-token", body: map[string]any{}},
 		"POST /network/idp":           {path: "/network/idp", body: map[string]any{"issuer": "https://attacker.example", "client_id": "attacker", "client_auth": "client_secret", "client_secret": "attacker"}},

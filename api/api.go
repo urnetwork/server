@@ -519,6 +519,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/member-invite", handlers.CreateNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
 		router.NewRoute("POST", "/auth/network-switch", handlers.NetworkSwitch),
+		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
+		// SCIM, domains and seats for its Owners and Admins
+		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
+		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
 		// §20.5's Becoming Team: the checkout that buys a team network its tier (QUOTA-M6-02)
 		router.NewRoute("POST", "/network/team-checkout", handlers.TeamCheckout),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
