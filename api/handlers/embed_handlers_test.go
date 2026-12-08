@@ -135,9 +135,12 @@ func TestEmbedWireFieldNames(t *testing.T) {
 		"grant",
 		"offer",
 		"request",
+		"request_again_at",
 		"status",
 	})
 	assertJsonFieldNames(t, model.NetworkEmbedResult{}, []string{"error"})
+	// the self-serve refusals' stable code, and the field of invalid_field
+	assertJsonFieldNames(t, model.NetworkEmbedError{}, []string{"code", "field", "message"})
 	// self-serve Embed: the ur.io Account → Embed page reads these names
 	assertJsonFieldNames(t, model.NetworkEmbedRequest{}, []string{
 		"app_name",
@@ -163,9 +166,7 @@ func TestEmbedWireFieldNames(t *testing.T) {
 		"use_case",
 		"website",
 	})
-	assertJsonFieldNames(t, model.NetworkEmbedRequestResult{}, []string{"error", "status"})
 	assertJsonFieldNames(t, model.NetworkEmbedAcceptArgs{}, []string{"terms_version"})
-	assertJsonFieldNames(t, model.NetworkEmbedAcceptResult{}, []string{"error", "grant", "status"})
 
 	assertJsonFieldNames(t, model.ServicesContactSalesArgs{}, []string{
 		"company",

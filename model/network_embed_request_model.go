@@ -36,8 +36,13 @@ import (
 // each later month. An accepted term holds at least its months in full
 // (NetworkEmbedAcceptedTermEnd).
 //
-// GET /network/embed reports where the network is (networkEmbedStatus), with
-// the request, the offer, the grant and the time the terms were accepted.
+// A declined network may request again once the decline's cooldown ends
+// (NetworkEmbedRequestSettings, 30 days; owner 2026-12-08, "Yes, after 30
+// days"): the new request replaces the declined one, which is kept in
+// embed_request_history. GET /network/embed reports where the network is
+// (networkEmbedStatus), with the request, the offer, the grant, the time the
+// terms were accepted and, while declined, when it may request again. Each
+// POST answers the same body, and each refusal carries a stable error.code.
 
 // GET /network/embed's status.
 const (
@@ -91,6 +96,58 @@ const (
 
 const networkEmbedUserSessionMessage = "Requires the network's sign-in token."
 
+// The error.code of each self-serve Embed refusal, stable for the ur.io page;
+// error.message is for people and may change.
+const (
+	// POST /network/embed/request and /accept take only the network's
+	// sign-in token
+	NetworkEmbedErrorNotSignInToken = "not_sign_in_token"
+	// GET /network/embed takes the network's sign-in token or an API key
+	NetworkEmbedErrorNotNetworkToken = "not_network_token"
+	// a request's field is out of its bounds; error.field names it
+	NetworkEmbedErrorInvalidField = "invalid_field"
+	// a declined network requests before request_again_at
+	NetworkEmbedErrorDeclineCooldown = "decline_cooldown"
+	// a request while the offer waits for its acceptance
+	NetworkEmbedErrorAlreadyApproved = "already_approved"
+	// a request or an acceptance while Embed is active
+	NetworkEmbedErrorAlreadyActive = "already_active"
+	// a request after the starter pack ended
+	NetworkEmbedErrorPackEnded = "pack_ended"
+	// an acceptance without an approved offer
+	NetworkEmbedErrorNotApproved = "not_approved"
+	// an acceptance of another terms version than the offer's
+	NetworkEmbedErrorTermsOutdated = "terms_outdated"
+)
+
+// A refusal with its code.
+func networkEmbedRefusal(code string, message string) *NetworkEmbedError {
+	return &NetworkEmbedError{
+		Message: message,
+		Code:    code,
+	}
+}
+
+// The tunables of self-serve Embed.
+type NetworkEmbedRequestSettings struct {
+	// How long a declined network waits, from the decline, before it may
+	// request again: 30 days (owner 2026-12-08, "Yes, after 30 days"). Zero or
+	// less: at once.
+	DeclineCooldown time.Duration
+}
+
+func DefaultNetworkEmbedRequestSettings() *NetworkEmbedRequestSettings {
+	return &NetworkEmbedRequestSettings{
+		DeclineCooldown: 30 * 24 * time.Hour,
+	}
+}
+
+// When a network whose request was declined at decisionTime may request
+// again.
+func (self *NetworkEmbedRequestSettings) requestAgainTime(decisionTime time.Time) time.Time {
+	return decisionTime.Add(max(0, self.DeclineCooldown))
+}
+
 var ErrNetworkEmbedDecisionRefused = errors.New("embed decision: refused; nothing was written")
 
 var ErrNetworkEmbedDecisionDigestMismatch = errors.New("embed decision: --expect is not the digest of this decision and the request's state now; nothing was written; run the dry run again")
@@ -115,8 +172,11 @@ type NetworkEmbedOffer struct {
 }
 
 // The network's starter pack (GET /network/embed's grant), set once active.
+// While active, its client_limit and active_clients are authoritative; the
+// top-level client_limit and active_client_count mirror them.
 type NetworkEmbedGrantSummary struct {
-	// the term: [StartTime, EndTime)
+	// the term: [StartTime, EndTime), EndTime exclusive, the start of a UTC
+	// month
 	StartTime    time.Time `json:"start_time"`
 	EndTime      time.Time `json:"end_time"`
 	ClientLimit  int       `json:"client_limit"`
@@ -144,6 +204,8 @@ type NetworkEmbedRequestRecord struct {
 	DecisionTime *time.Time
 	Offer        *NetworkEmbedOffer
 	AcceptTime   *time.Time
+	// the requests this one replaced (embed_request_history)
+	EarlierRequestCount int
 }
 
 // POST /network/embed/request
@@ -155,22 +217,9 @@ type NetworkEmbedRequestArgs struct {
 	ExpectedMonthlyBytes ByteCount `json:"expected_monthly_bytes"`
 }
 
-// On success the status; on a refusal only `error`.
-type NetworkEmbedRequestResult struct {
-	Status string             `json:"status,omitempty"`
-	Error  *NetworkEmbedError `json:"error,omitempty"`
-}
-
 // POST /network/embed/accept
 type NetworkEmbedAcceptArgs struct {
 	TermsVersion string `json:"terms_version"`
-}
-
-// On success the status and the grant; on a refusal only `error`.
-type NetworkEmbedAcceptResult struct {
-	Status string                    `json:"status,omitempty"`
-	Grant  *NetworkEmbedGrantSummary `json:"grant,omitempty"`
-	Error  *NetworkEmbedError        `json:"error,omitempty"`
 }
 
 // The fields of support's notification of a request (controller
@@ -223,17 +272,22 @@ func networkEmbedStatus(enabled bool, everEnabled bool, grant *NetworkEmbedGrant
 	return NetworkEmbedStatusNone
 }
 
-// The refusal of a request in a status that takes none.
-func networkEmbedRequestRefusal(status string) string {
+// The refusal of a request in a status that takes none; requestAgainAt is
+// when a declined network may request again.
+func networkEmbedRequestRefusal(status string, requestAgainAt *time.Time) *NetworkEmbedError {
 	switch status {
 	case NetworkEmbedStatusApproved:
-		return "Your Embed request is approved. Review and accept the terms to start, or write to support@ur.io to change it."
+		return networkEmbedRefusal(NetworkEmbedErrorAlreadyApproved, "Your Embed request is approved. Review and accept the terms to start, or write to support@ur.io to change it.")
 	case NetworkEmbedStatusDeclined:
-		return "Your Embed request was declined. Write to support@ur.io if your plans have changed."
+		message := "Your Embed request was declined. Write to support@ur.io if your plans have changed."
+		if requestAgainAt != nil {
+			message = fmt.Sprintf("Your Embed request was declined. You can request again from %s, or write to support@ur.io if your plans have changed.", requestAgainAt.UTC().Format("January 2, 2006"))
+		}
+		return networkEmbedRefusal(NetworkEmbedErrorDeclineCooldown, message)
 	case NetworkEmbedStatusActive:
-		return "Embed is already active for this network."
+		return networkEmbedRefusal(NetworkEmbedErrorAlreadyActive, "Embed is already active for this network.")
 	default:
-		return "Your Embed starter period has ended. Write to support@ur.io about the Embed agreement or an extension."
+		return networkEmbedRefusal(NetworkEmbedErrorPackEnded, "Your Embed starter period has ended. Write to support@ur.io about the Embed agreement or an extension.")
 	}
 }
 
@@ -251,26 +305,32 @@ func embedRequestText(value string, multiline bool) bool {
 	return utf8.ValidString(value)
 }
 
-// newNetworkEmbedRequest validates and normalizes a request. The message is
-// the refusal shown to the person filling in the form.
-func newNetworkEmbedRequest(args *NetworkEmbedRequestArgs) (*NetworkEmbedRequest, string) {
+// newNetworkEmbedRequest validates and normalizes a request. A refusal is
+// invalid_field, naming the field, with the message shown to the person
+// filling in the form.
+func newNetworkEmbedRequest(args *NetworkEmbedRequestArgs) (*NetworkEmbedRequest, *NetworkEmbedError) {
+	invalid := func(field string, message string) (*NetworkEmbedRequest, *NetworkEmbedError) {
+		refusal := networkEmbedRefusal(NetworkEmbedErrorInvalidField, message)
+		refusal.Field = field
+		return nil, refusal
+	}
 	appName := strings.TrimSpace(args.AppName)
 	website := strings.TrimSpace(args.Website)
 	useCase := strings.TrimSpace(args.UseCase)
 	if appName == "" || embedRequestMaxAppNameLength < utf8.RuneCountInString(appName) || !embedRequestText(appName, false) {
-		return nil, fmt.Sprintf("Please enter your app's name, at most %d characters.", embedRequestMaxAppNameLength)
+		return invalid("app_name", fmt.Sprintf("Please enter your app's name, at most %d characters.", embedRequestMaxAppNameLength))
 	}
 	if website == "" || embedRequestMaxWebsiteLength < utf8.RuneCountInString(website) || !embedRequestText(website, false) || strings.ContainsAny(website, " \t") || !strings.Contains(website, ".") {
-		return nil, fmt.Sprintf("Please enter your website, at most %d characters.", embedRequestMaxWebsiteLength)
+		return invalid("website", fmt.Sprintf("Please enter your website, at most %d characters.", embedRequestMaxWebsiteLength))
 	}
 	if useCase == "" || embedRequestMaxUseCaseLength < utf8.RuneCountInString(useCase) || !embedRequestText(useCase, true) {
-		return nil, fmt.Sprintf("Please describe your use case in at most %d characters.", embedRequestMaxUseCaseLength)
+		return invalid("use_case", fmt.Sprintf("Please describe your use case in at most %d characters.", embedRequestMaxUseCaseLength))
 	}
 	if args.ExpectedMonthlyUsers < 1 || embedRequestMaxExpectedMonthlyUsers < args.ExpectedMonthlyUsers {
-		return nil, fmt.Sprintf("Expected monthly users must be between 1 and %d.", embedRequestMaxExpectedMonthlyUsers)
+		return invalid("expected_monthly_users", fmt.Sprintf("Expected monthly users must be between 1 and %d.", embedRequestMaxExpectedMonthlyUsers))
 	}
 	if args.ExpectedMonthlyBytes < 0 || embedRequestMaxExpectedMonthlyByteCount < args.ExpectedMonthlyBytes {
-		return nil, fmt.Sprintf("Expected monthly data must be between 0 and %d bytes.", embedRequestMaxExpectedMonthlyByteCount)
+		return invalid("expected_monthly_bytes", fmt.Sprintf("Expected monthly data must be between 0 and %d bytes.", embedRequestMaxExpectedMonthlyByteCount))
 	}
 	return &NetworkEmbedRequest{
 		AppName:              appName,
@@ -278,7 +338,7 @@ func newNetworkEmbedRequest(args *NetworkEmbedRequestArgs) (*NetworkEmbedRequest
 		UseCase:              useCase,
 		ExpectedMonthlyUsers: args.ExpectedMonthlyUsers,
 		ExpectedMonthlyBytes: args.ExpectedMonthlyBytes,
-	}, ""
+	}, nil
 }
 
 // The offer stored on a request, with its terms' markdown; nil without one.
@@ -314,7 +374,12 @@ const networkEmbedRequestColumns = `
 	embed_request.offer_terms_version,
 	embed_request.accept_time,
 	network.network_name,
-	network_user.user_auth
+	network_user.user_auth,
+	(
+		SELECT count(*)
+		FROM embed_request_history
+		WHERE embed_request_history.network_id = embed_request.network_id
+	)
 `
 
 const networkEmbedRequestFrom = `
@@ -351,6 +416,7 @@ func scanNetworkEmbedRequest(result server.PgResult) *NetworkEmbedRequestRecord 
 		&record.AcceptTime,
 		&networkName,
 		&userAuth,
+		&record.EarlierRequestCount,
 	))
 	record.Offer = embedRequestOffer(offerClientLimit, offerMonthlyByteCount, offerMonths, offerTermsVersion)
 	if networkName != nil {
@@ -416,9 +482,10 @@ func readNetworkEmbedMonthUsedByteCount(ctx context.Context, query server.PgCanQ
 	return
 }
 
-// Fills GET /network/embed's self-serve fields from what the embed fields
-// already hold (the flag, the client allowance and the counted clients).
-func fillNetworkEmbedSelfServe(ctx context.Context, query server.PgCanQuery, embed *NetworkEmbed, networkId server.Id, now time.Time) {
+// Fills GET /network/embed's self-serve fields at now from what the embed
+// fields already hold (the flag, the client allowance and the counted
+// clients).
+func fillNetworkEmbedSelfServe(ctx context.Context, query server.PgCanQuery, embed *NetworkEmbed, networkId server.Id, settings *NetworkEmbedRequestSettings, now time.Time) {
 	record := readNetworkEmbedRequest(ctx, query, networkId, false)
 	grant := readNetworkEmbedGrant(ctx, query, networkId, false)
 	requestStatus := ""
@@ -431,6 +498,10 @@ func fillNetworkEmbedSelfServe(ctx context.Context, query server.PgCanQuery, emb
 		}
 	}
 	embed.Status = networkEmbedStatus(embed.Enabled, embed.EverEnabled, grant, requestStatus, now)
+	if embed.Status == NetworkEmbedStatusDeclined && record.DecisionTime != nil {
+		requestAgainAt := settings.requestAgainTime(*record.DecisionTime)
+		embed.RequestAgainAt = &requestAgainAt
+	}
 	if grant != nil && (embed.Status == NetworkEmbedStatusActive || embed.Status == NetworkEmbedStatusEnded) {
 		embed.Grant = &NetworkEmbedGrantSummary{
 			StartTime:          grant.StartTime,
@@ -446,43 +517,70 @@ func fillNetworkEmbedSelfServe(ctx context.Context, query server.PgCanQuery, emb
 
 // RequestNetworkEmbed stores or edits the network's request for an Embed
 // starter pack (POST /network/embed/request), and owes support@ur.io one
-// notification of it. Only the network's sign-in token may request, while
-// the network has no request or a pending one and Embed is not active. An
-// edit keeps the request's time and owes no second notification.
-func RequestNetworkEmbed(args *NetworkEmbedRequestArgs, clientSession *session.ClientSession) (*NetworkEmbedRequestResult, error) {
+// notification of each new request. Only the network's sign-in token may
+// request, while the network has no request, a pending one, or a declined one
+// whose cooldown ended, and Embed is not active. An edit keeps the request's
+// time and owes no second notification; a request after a decline replaces
+// it and keeps it in the history. It answers GET /network/embed's body, with
+// `error` when it refused.
+func RequestNetworkEmbed(args *NetworkEmbedRequestArgs, clientSession *session.ClientSession) (*NetworkEmbedResult, error) {
+	return requestNetworkEmbed(args, clientSession, DefaultNetworkEmbedRequestSettings(), server.NowUtc())
+}
+
+// RequestNetworkEmbed with its settings and time (tests use a manual clock).
+func requestNetworkEmbed(args *NetworkEmbedRequestArgs, clientSession *session.ClientSession, settings *NetworkEmbedRequestSettings, now time.Time) (*NetworkEmbedResult, error) {
 	if !networkEmbedUserSession(clientSession) {
-		return &NetworkEmbedRequestResult{Error: &NetworkEmbedError{Message: networkEmbedUserSessionMessage}}, nil
-	}
-	request, refusal := newNetworkEmbedRequest(args)
-	if refusal != "" {
-		return &NetworkEmbedRequestResult{Error: &NetworkEmbedError{Message: refusal}}, nil
+		return &NetworkEmbedResult{Error: networkEmbedRefusal(NetworkEmbedErrorNotSignInToken, networkEmbedUserSessionMessage)}, nil
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	userId := clientSession.ByJwt.UserId
-	var result *NetworkEmbedRequestResult
-	server.Tx(ctx, func(tx server.PgTx) {
-		result = nil
-		now := server.NowUtc()
-		existing := readNetworkEmbedRequest(ctx, tx, networkId, true)
-		enabled, everEnabled := readNetworkEmbedState(ctx, tx, networkId)
-		grant := readNetworkEmbedGrant(ctx, tx, networkId, false)
-		requestStatus := ""
-		if existing != nil {
-			requestStatus = existing.Status
-		}
-		status := networkEmbedStatus(enabled, everEnabled, grant, requestStatus, now)
-		if status != NetworkEmbedStatusNone && status != NetworkEmbedStatusRequested {
-			result = &NetworkEmbedRequestResult{Error: &NetworkEmbedError{Message: networkEmbedRequestRefusal(status)}}
-			return
-		}
+	request, refusal := newNetworkEmbedRequest(args)
+	if refusal == nil {
+		server.Tx(ctx, func(tx server.PgTx) {
+			refusal = requestNetworkEmbedInTx(ctx, tx, networkId, userId, request, settings, now)
+		})
+	}
+	return &NetworkEmbedResult{
+		NetworkEmbed: getNetworkEmbedAt(ctx, networkId, settings, now),
+		Error:        refusal,
+	}, nil
+}
 
-		var requestTime time.Time
-		stored := false
-		upsert, err := tx.Query(
+// Stores the request in the caller's transaction, or returns why it did not.
+func requestNetworkEmbedInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	userId server.Id,
+	request *NetworkEmbedRequest,
+	settings *NetworkEmbedRequestSettings,
+	now time.Time,
+) *NetworkEmbedError {
+	existing := readNetworkEmbedRequest(ctx, tx, networkId, true)
+	enabled, everEnabled := readNetworkEmbedState(ctx, tx, networkId)
+	grant := readNetworkEmbedGrant(ctx, tx, networkId, false)
+	requestStatus := ""
+	if existing != nil {
+		requestStatus = existing.Status
+	}
+	status := networkEmbedStatus(enabled, everEnabled, grant, requestStatus, now)
+	switch status {
+	case NetworkEmbedStatusNone, NetworkEmbedStatusRequested:
+		// a new request, or an edit of the pending one
+	case NetworkEmbedStatusDeclined:
+		if existing.DecisionTime != nil {
+			if requestAgainAt := settings.requestAgainTime(*existing.DecisionTime); now.Before(requestAgainAt) {
+				return networkEmbedRequestRefusal(status, &requestAgainAt)
+			}
+		}
+		// the cooldown ended: the declined request goes to the history, and
+		// a fresh pending request replaces it
+		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO embed_request (
+				INSERT INTO embed_request_history (
+					history_id,
 					network_id,
 					user_id,
 					app_name,
@@ -492,86 +590,138 @@ func RequestNetworkEmbed(args *NetworkEmbedRequestArgs, clientSession *session.C
 					expected_monthly_byte_count,
 					request_time,
 					update_time,
-					status
+					status,
+					decision_time,
+					offer_client_limit,
+					offer_monthly_byte_count,
+					offer_months,
+					offer_terms_version,
+					accept_time,
+					archive_time
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
-				ON CONFLICT (network_id) DO UPDATE
-				SET
-					user_id = $2,
-					app_name = $3,
-					website = $4,
-					use_case = $5,
-					expected_monthly_users = $6,
-					expected_monthly_byte_count = $7,
-					update_time = $8
-				WHERE embed_request.status = $9
-				RETURNING request_time
+				SELECT
+					$2,
+					network_id,
+					user_id,
+					app_name,
+					website,
+					use_case,
+					expected_monthly_users,
+					expected_monthly_byte_count,
+					request_time,
+					update_time,
+					status,
+					decision_time,
+					offer_client_limit,
+					offer_monthly_byte_count,
+					offer_months,
+					offer_terms_version,
+					accept_time,
+					$3
+				FROM embed_request
+				WHERE network_id = $1
 			`,
 			networkId,
-			userId,
-			request.AppName,
-			request.Website,
-			request.UseCase,
-			request.ExpectedMonthlyUsers,
-			request.ExpectedMonthlyBytes,
+			server.NewId(),
 			now,
-			EmbedRequestPending,
-		)
-		server.WithPgResult(upsert, err, func() {
-			if upsert.Next() {
-				server.Raise(upsert.Scan(&requestTime))
-				stored = true
-			}
-		})
-		if !stored {
-			// decided in between
-			result = &NetworkEmbedRequestResult{Error: &NetworkEmbedError{Message: networkEmbedRequestRefusal(NetworkEmbedStatusApproved)}}
-			return
-		}
+		))
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM embed_request WHERE network_id = $1`, networkId))
+	default:
+		return networkEmbedRequestRefusal(status, nil)
+	}
 
-		notice := &EmbedRequestNotice{
-			NetworkId:            networkId,
-			AppName:              request.AppName,
-			Website:              request.Website,
-			UseCase:              request.UseCase,
-			ExpectedMonthlyUsers: request.ExpectedMonthlyUsers,
-			ExpectedMonthlyBytes: request.ExpectedMonthlyBytes,
-			RequestTime:          requestTime,
+	var requestTime time.Time
+	stored := false
+	upsert, err := tx.Query(
+		ctx,
+		`
+			INSERT INTO embed_request (
+				network_id,
+				user_id,
+				app_name,
+				website,
+				use_case,
+				expected_monthly_users,
+				expected_monthly_byte_count,
+				request_time,
+				update_time,
+				status
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
+			ON CONFLICT (network_id) DO UPDATE
+			SET
+				user_id = $2,
+				app_name = $3,
+				website = $4,
+				use_case = $5,
+				expected_monthly_users = $6,
+				expected_monthly_byte_count = $7,
+				update_time = $8
+			WHERE embed_request.status = $9
+			RETURNING request_time
+		`,
+		networkId,
+		userId,
+		request.AppName,
+		request.Website,
+		request.UseCase,
+		request.ExpectedMonthlyUsers,
+		request.ExpectedMonthlyBytes,
+		now,
+		EmbedRequestPending,
+	)
+	server.WithPgResult(upsert, err, func() {
+		if upsert.Next() {
+			server.Raise(upsert.Scan(&requestTime))
+			stored = true
 		}
-		names, err := tx.Query(
-			ctx,
-			`
-				SELECT network.network_name, network_user.user_auth
-				FROM network
-				LEFT JOIN network_user ON network_user.user_id = $2
-				WHERE network.network_id = $1
-			`,
-			networkId,
-			userId,
-		)
-		server.WithPgResult(names, err, func() {
-			if names.Next() {
-				var userAuth *string
-				server.Raise(names.Scan(&notice.NetworkName, &userAuth))
-				if userAuth != nil {
-					notice.AccountUserAuth = *userAuth
-				}
-			}
-		})
-		templateJson, err := json.Marshal(notice)
-		server.Raise(err)
-		// one notification per request: an edit adds the same key, which adds
-		// nothing
-		AddAccountMessageInTx(ctx, tx, &AccountMessageArgs{
-			Key:          fmt.Sprintf("%s %s", networkId, requestTime.UTC().Format(time.RFC3339Nano)),
-			NetworkId:    &networkId,
-			UserAuth:     EmbedRequestNotifyAddress,
-			TemplateName: EmbedRequestTemplateName,
-			TemplateJson: string(templateJson),
-		})
-		result = &NetworkEmbedRequestResult{Status: NetworkEmbedStatusRequested}
 	})
-	return result, nil
+	if !stored {
+		// decided in between
+		return networkEmbedRequestRefusal(NetworkEmbedStatusApproved, nil)
+	}
+
+	notice := &EmbedRequestNotice{
+		NetworkId:            networkId,
+		AppName:              request.AppName,
+		Website:              request.Website,
+		UseCase:              request.UseCase,
+		ExpectedMonthlyUsers: request.ExpectedMonthlyUsers,
+		ExpectedMonthlyBytes: request.ExpectedMonthlyBytes,
+		RequestTime:          requestTime,
+	}
+	names, err := tx.Query(
+		ctx,
+		`
+			SELECT network.network_name, network_user.user_auth
+			FROM network
+			LEFT JOIN network_user ON network_user.user_id = $2
+			WHERE network.network_id = $1
+		`,
+		networkId,
+		userId,
+	)
+	server.WithPgResult(names, err, func() {
+		if names.Next() {
+			var userAuth *string
+			server.Raise(names.Scan(&notice.NetworkName, &userAuth))
+			if userAuth != nil {
+				notice.AccountUserAuth = *userAuth
+			}
+		}
+	})
+	templateJson, err := json.Marshal(notice)
+	server.Raise(err)
+	// one notification per request: an edit adds the same key, which adds
+	// nothing; a request after a decline has a new time and its own
+	AddAccountMessageInTx(ctx, tx, &AccountMessageArgs{
+		Key:          fmt.Sprintf("%s %s", networkId, requestTime.UTC().Format(time.RFC3339Nano)),
+		NetworkId:    &networkId,
+		UserAuth:     EmbedRequestNotifyAddress,
+		TemplateName: EmbedRequestTemplateName,
+		TemplateJson: string(templateJson),
+	})
+	return nil
 }
 
 // The requests in the owner's list: every request, or those whose
@@ -864,10 +1014,17 @@ func CommitNetworkEmbedDecisionAt(ctx context.Context, args NetworkEmbedDecision
 // In one ReadCommitted transaction under the network's lifecycle lock it
 // records the acceptance and starts the pack from the offer as bringyourctl
 // network embed-starter does, with an accepted term
-// (NetworkEmbedAcceptedTermEnd); a refusal writes nothing.
-func AcceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *session.ClientSession) (*NetworkEmbedAcceptResult, error) {
+// (NetworkEmbedAcceptedTermEnd); a refusal writes nothing. It answers GET
+// /network/embed's body, with `error` when it refused.
+func AcceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *session.ClientSession) (*NetworkEmbedResult, error) {
+	return acceptNetworkEmbedTerms(args, clientSession, DefaultNetworkEmbedRequestSettings(), server.NowUtc())
+}
+
+// AcceptNetworkEmbedTerms with its settings and time (tests use a manual
+// clock).
+func acceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *session.ClientSession, settings *NetworkEmbedRequestSettings, now time.Time) (*NetworkEmbedResult, error) {
 	if !networkEmbedUserSession(clientSession) {
-		return &NetworkEmbedAcceptResult{Error: &NetworkEmbedError{Message: networkEmbedUserSessionMessage}}, nil
+		return &NetworkEmbedResult{Error: networkEmbedRefusal(NetworkEmbedErrorNotSignInToken, networkEmbedUserSessionMessage)}, nil
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
@@ -876,15 +1033,11 @@ func AcceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *sessio
 	if err != nil {
 		clientIp = ""
 	}
-	refusal := func(message string) *NetworkEmbedAcceptResult {
-		return &NetworkEmbedAcceptResult{Error: &NetworkEmbedError{Message: message}}
-	}
-	var result *NetworkEmbedAcceptResult
+	var refusal *NetworkEmbedError
 	committed := false
 	server.Tx(ctx, func(tx server.PgTx) {
-		result = nil
+		refusal = nil
 		committed = false
-		now := server.NowUtc()
 		// the network cannot be deleted before this transaction ends
 		if err := LockPaymentNetworkInTx(tx, ctx, networkId); err != nil && !errors.Is(err, ErrPaymentNetworkNotFound) {
 			server.Raise(err)
@@ -896,14 +1049,18 @@ func AcceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *sessio
 		if record != nil {
 			requestStatus = record.Status
 		}
-		if networkEmbedStatus(enabled, everEnabled, grant, requestStatus, now) != NetworkEmbedStatusApproved || record.Offer == nil {
-			result = refusal("There is no approved Embed offer to accept.")
+		switch status := networkEmbedStatus(enabled, everEnabled, grant, requestStatus, now); {
+		case status == NetworkEmbedStatusActive:
+			refusal = networkEmbedRefusal(NetworkEmbedErrorAlreadyActive, "Embed is already active for this network.")
+			return
+		case status != NetworkEmbedStatusApproved || record.Offer == nil:
+			refusal = networkEmbedRefusal(NetworkEmbedErrorNotApproved, "There is no approved Embed offer to accept.")
 			return
 		}
 		offer := record.Offer
 		markdown, ok := EmbedTermsMarkdown(offer.TermsVersion)
 		if !ok || args.TermsVersion != offer.TermsVersion {
-			result = refusal("These are not the terms of your Embed offer. Review the terms again, then accept them.")
+			refusal = networkEmbedRefusal(NetworkEmbedErrorTermsOutdated, "These are not the terms of your Embed offer. Review the terms again, then accept them.")
 			return
 		}
 		plan := readNetworkEmbedStarterPlan(ctx, tx, NetworkEmbedStarterArgs{
@@ -915,7 +1072,7 @@ func AcceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *sessio
 			AcceptedTerm:     true,
 		}, now, true)
 		if 0 < len(plan.Refusals) {
-			result = refusal("Your Embed offer can't be started. Write to support@ur.io.")
+			refusal = networkEmbedRefusal(NetworkEmbedErrorNotApproved, "Your Embed offer can't be started. Write to support@ur.io.")
 			return
 		}
 		applyNetworkEmbedStarterPlanInTx(ctx, tx, plan, "POST /network/embed/accept")
@@ -954,17 +1111,6 @@ func AcceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *sessio
 			EmbedRequestAccepted,
 			now,
 		))
-		result = &NetworkEmbedAcceptResult{
-			Status: NetworkEmbedStatusActive,
-			Grant: &NetworkEmbedGrantSummary{
-				StartTime:          plan.NextGrant.StartTime,
-				EndTime:            plan.NextGrant.EndTime,
-				ClientLimit:        offer.ClientLimit,
-				MonthlyBytes:       plan.NextGrant.MonthlyByteCount,
-				UsedBytesThisMonth: 0,
-				ActiveClients:      countNetworkActiveTopLevelClients(ctx, tx, networkId, MaxNetworkTopLevelClientLimit+1, MaxNetworkTopLevelClientLimit+1),
-			},
-		}
 		committed = true
 	}, server.TxReadCommitted)
 	if committed {
@@ -972,7 +1118,10 @@ func AcceptNetworkEmbedTerms(args *NetworkEmbedAcceptArgs, clientSession *sessio
 		networkEmbedLocal.Remove(networkId)
 		networkClientLimitLocal.Remove(networkId)
 	}
-	return result, nil
+	return &NetworkEmbedResult{
+		NetworkEmbed: getNetworkEmbedAt(ctx, networkId, settings, now),
+		Error:        refusal,
+	}, nil
 }
 
 // FormatDecimalByteCount writes a byte count in decimal units, as Embed
