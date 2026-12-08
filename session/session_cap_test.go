@@ -52,23 +52,38 @@ func sessionContains(members []string, sid server.Id) bool {
 // R-dark: while pro.yml enforce_session_cap is false no mint is ever refused
 // at a cap, live or retained. The pre-2026-11-18 script refused every
 // network's 1,001st live session, and every new session of a network holding
-// 10,000 retained ids, whatever any switch said.
+// 10,000 retained ids, whatever any switch said. The test sets its own dark
+// cap, a live cap the 1,001st mint goes over: left to the process, the cap is
+// the pro.yml of its config home (model's policy source, which this
+// package's external tests link), and config/all/pro.yml enforces it since
+// 2026-12-03.
 func TestSessionCapDarkNeverRefusesAMint(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 1000, Retained: NetworkSessionRetainedLimit, Enforce: false})()
 		ctx := t.Context()
 		now := server.NowUtc()
 		network := server.NewId()
+		var last *registeredSession
 		for i := 0; i < 1001; i++ {
-			if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now); err != nil {
+			registered, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now)
+			if err != nil {
 				t.Fatalf("dark cap refused mint %d: %s", i+1, err)
 			}
+			last = registered
+		}
+		if last.Would != "live" {
+			t.Fatal("the 1,001st mint was not over the live cap", last.Would)
 		}
 		retained := server.NewId()
 		server.Raise(server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
 			return r.Eval(ctx, `for i=1,10000 do redis.call('ZADD',KEYS[1],ARGV[1],'retained-'..i) end;return 1`, []string{SessionKey(retained, "held")}, now.Add(90*24*time.Hour).UnixMilli()).Err()
 		}))
-		if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(retained, now), "password", nil, false, now); err != nil {
+		registered, err := RegisterNetworkSession(ctx, sessionFixtureCredential(retained, now), "password", nil, false, now)
+		if err != nil {
 			t.Fatal("dark retained cap refused a mint", err)
+		}
+		if registered.Would != "retained" {
+			t.Fatal("the mint was not over the retained cap", registered.Would)
 		}
 	})
 }
