@@ -22,7 +22,7 @@ import (
 // A TCP SYN from the tunnel to the destination, with both checksums computed.
 // The documentation addresses are public to the security policy and are never
 // sent to.
-func hostedNeverLocalTestSyn(t *testing.T, destination string, destinationPort uint16) []byte {
+func hostedNeverLocalTestSyn(t testing.TB, destination string, destinationPort uint16) []byte {
 	t.Helper()
 	source := netip.MustParseAddr("10.0.0.20")
 	destinationAddr := netip.MustParseAddr(destination)
