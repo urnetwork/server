@@ -208,7 +208,8 @@ The reason: a password reset sets `credential_change_time = now()`, and in Postg
 - **Session limit.** A network holds at most 5,000 live sessions, set in config `all/pro.yml`. A top-level client's own session does not count while the concurrent-client limit exempts the client: it declared provide intent, its qualification (a registered Public provide key, a passing egress probe and the 12-hour reliability floor) is pending or qualified, and its intent connection is live; a provider install also counts out for its first six minutes. Both limits use one rule (`intent_exempt_until`). An app with only a Stream key, a hosted proxy, and a network-only or friends-and-family provider count.
   - `all/pro.yml` `enforce_session_cap` has been true since 2026-12-03 (config 66239cd); it shipped false. While it is true, a new session over the limit gets 409 `session_limit_reached`, with a message that points to Account → Sessions, the apps' path.
   - While it is false, nothing is refused. Each would-be refusal is counted in `urnetwork_session_cap_would_refuse_total`.
-  - Refreshing a tagged session is never refused, and no session is evicted. A legacy token's first renewal starts its session, so at an enforced limit it is refused; that case was the owner's to decide before the switch flipped.
+  - Refreshing a tagged session is never refused, and no session is evicted.
+  - A legacy token's first renewal is never refused and never counted (Flag 4, owner decision 2026-11-20: "Renew it uncounted"). That is the renewal of a top-level token (a network token or a top-level client's) that carries no session, which starts the session its lineage derives. It is admitted at any count, live or retained, and the limit does not count that session while it is live. A child client's legacy token carries its root's lineage and is counted.
 - **API keys.** Removing a key stops it at its next request.
 - **No per-token deny list.** Apart from session markers, a JWT stays valid until expiry, a password reset, or its client's removal.
 
@@ -254,7 +255,7 @@ Config `all/pro.yml` holds the session limit beside the concurrent-client limit:
 
 After the flip, a network token that expired unrenewed needs a new sign-in.
 
-**Turning on `session_creation_enabled`** starts sessions, the Sessions list and revocation for everyone at once (owner decision 5, 2026-11-18). There are no cohorts and no separate management switch. The flip needs the owner's go; the order is in REVOKE-OPERATIONS.md. The session limit is already enforced: `all/pro.yml` `enforce_session_cap` has been true since 2026-12-03 (§6), so the flip starts sessions under the limit.
+**Turning on `session_creation_enabled`** starts sessions, the Sessions list and revocation for everyone at once (owner decision 5, 2026-11-18). There are no cohorts and no separate management switch. The flip needs the owner's go; the order is in REVOKE-OPERATIONS.md. Sessions are turned on with the session limit counting only (`all/pro.yml` `enforce_session_cap: false`). The limit is enforced only after the would-refuse counts have been reviewed and Flag 4 (§6) is deployed; enforcing is one config change.
 
 ## 9. Where it lives
 
