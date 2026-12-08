@@ -547,13 +547,19 @@ func (self *problem) lineSearch() float64 {
 		nodeCost := func(i int, corrections []Offset, positions []vec3) float64 {
 			correction := corrections[i]
 			cost := self.genesisWeights[i] * (correction.NorthKm*correction.NorthKm + correction.EastKm*correction.EastKm)
+			var sourcePosition vec3
+			haveSourcePosition := false
 			for k := self.sourceStarts[i]; k < self.sourceStarts[i+1]; k += 1 {
 				term := &self.terms[k]
 				if term.weight == 0 {
 					continue
 				}
 				impliedKm := self.impliedKm(term)
-				residual := surfaceKm(positions[i], positions[term.target]) - impliedKm
+				if !haveSourcePosition {
+					sourcePosition = positions[i]
+					haveSourcePosition = true
+				}
+				residual := surfaceKm(sourcePosition, positions[term.target]) - impliedKm
 				cost += self.pingCost(impliedKm, float64(term.weight), residual)
 			}
 			return cost
