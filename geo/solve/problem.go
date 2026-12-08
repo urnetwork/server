@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+
+	"github.com/urnetwork/server/geo"
 )
 
 // One solve's state. Everything that grows with the fleet is a flat
@@ -40,10 +42,11 @@ type problem struct {
 	// ordered by source and then target; node i's own terms are
 	// terms[sourceStarts[i]:sourceStarts[i+1]], and the terms toward it are
 	// incoming[incomingStarts[i]:incomingStarts[i+1]], in term order
-	terms          []problemTerm
-	sourceStarts   []uint32
-	incomingStarts []uint32
-	incoming       []uint32
+	terms              []problemTerm
+	fixedTermDistances bool
+	sourceStarts       []uint32
+	incomingStarts     []uint32
+	incoming           []uint32
 
 	corrections   []Offset
 	positions     []vec3
@@ -86,16 +89,13 @@ type problem struct {
 	droppedTermCount int
 }
 
-// A term as the solve keeps it. The implied distance and the
-// scale of its relative error are recomputed from the round trip where they
-// are needed, a few flops against the bytes of storing them. The round trip
-// stays a float64: rounded to a float32 it would be off by up to a fifth of a
-// metre at continental range, enough to move a genesis that is exactly the
-// truth.
+// A term as the solve keeps it. The float64 holds the round trip during
+// duplicate selection, then the implied distance when calibration is fixed.
+// Keeping full precision matters when a genesis is exactly the truth.
 type problemTerm struct {
-	source uint32
-	target uint32
-	rttMs  float64
+	source           uint32
+	target           uint32
+	rttMsOrImpliedKm float64
 	// this round's weight v = q_s·n/max(d̂, floor)², 0 when the source is
 	// excluded
 	weight  float32
@@ -112,7 +112,14 @@ func (self *problemTerm) other(i int) int {
 
 // The implied distance d̂ = k·max(0, rtt − o).
 func (self *problem) impliedKm(term *problemTerm) float64 {
-	return self.settings.KmPerMs * max(0, term.rttMs-self.settings.OverheadMs)
+	if self.fixedTermDistances {
+		return term.rttMsOrImpliedKm
+	}
+	return self.impliedKmFromRtt(term.rttMsOrImpliedKm)
+}
+
+func (self *problem) impliedKmFromRtt(rttMs float64) float64 {
+	return self.settings.KmPerMs * max(0, rttMs-self.settings.OverheadMs)
 }
 
 // The scale of a term's relative error, max(d̂, DistanceFloorKm).
@@ -236,6 +243,12 @@ func newProblem(nodes []Node, terms []Term, nodeIdRefusals map[string]Refusals, 
 		containment: containment,
 		workers:     workers,
 		chunk:       max(1, settings.ParallelChunk),
+	}
+	// Custom containment callbacks can synchronously update the caller's
+	// calibration. The built-in lookup uses only its fixed place data.
+	switch containment.(type) {
+	case nil, *geo.PlaceContainment:
+		self.fixedTermDistances = true
 	}
 
 	// The valid nodes in the order given, the first of each id. The solve
@@ -434,10 +447,10 @@ func (self *problem) indexTerms(terms []Term) {
 			continue
 		}
 		sorted[next[source]] = problemTerm{
-			source:  source,
-			target:  targets[k],
-			rttMs:   terms[k].RttMs,
-			samples: uint16(min(terms[k].Samples, math.MaxUint16)),
+			source:           source,
+			target:           targets[k],
+			rttMsOrImpliedKm: terms[k].RttMs,
+			samples:          uint16(min(terms[k].Samples, math.MaxUint16)),
 		}
 		next[source] += 1
 	}
@@ -460,7 +473,7 @@ func (self *problem) indexTerms(terms []Term) {
 				if c := cmp.Compare(b.samples, a.samples); c != 0 {
 					return c
 				}
-				return cmp.Compare(a.rttMs, b.rttMs)
+				return cmp.Compare(a.rttMsOrImpliedKm, b.rttMsOrImpliedKm)
 			})
 			for j := 1; j < len(own); j += 1 {
 				if own[j].target == own[j-1].target {
@@ -504,7 +517,11 @@ func (self *problem) indexTerms(terms []Term) {
 	self.incoming = make([]uint32, len(self.terms))
 	fill := slices.Clone(self.incomingStarts[:n])
 	for k := range self.terms {
-		target := self.terms[k].target
+		term := &self.terms[k]
+		if self.fixedTermDistances {
+			term.rttMsOrImpliedKm = self.impliedKmFromRtt(term.rttMsOrImpliedKm)
+		}
+		target := term.target
 		self.incoming[fill[target]] = uint32(k)
 		fill[target] += 1
 	}
