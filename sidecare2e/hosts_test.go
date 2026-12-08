@@ -259,9 +259,9 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 			Hdr:       dns.RR_Header{Name: settings.DnsRoot, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: settings.DnsRecordTtl},
 			Flags:     flags,
 			Protocol:  3,
-			Algorithm: dns.ECDSAP256SHA256,
+			Algorithm: dns.ECDSAP384SHA384,
 		}
-		private, err := record.Generate(256)
+		private, err := record.Generate(384)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -273,7 +273,7 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 	notAfter := now.Add(settings.DnsWindowAfter)
 	rrsig := &dns.RRSIG{
 		Hdr:        dns.RR_Header{Name: settings.DnsRoot, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: settings.DnsRecordTtl},
-		Algorithm:  dns.ECDSAP256SHA256,
+		Algorithm:  dns.ECDSAP384SHA384,
 		KeyTag:     kskRecord.KeyTag(),
 		SignerName: settings.DnsRoot,
 		Inception:  uint32(notBefore.Unix()),
