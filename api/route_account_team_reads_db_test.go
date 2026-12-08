@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,10 +102,10 @@ func requireAccountTeamReadsBodyOmits(t testing.TB, w *httptest.ResponseRecorder
 }
 
 // The person's networks, from its personal network's sign-in and from its
-// sign-in to a team alike: the personal network as its owner and the team as
-// a Member, never another person's personal network or a team the person is
-// not in. Its API key is refused by the handler, a client token of its network
-// by the route's class, and no credential at all.
+// sign-in to a team alike: the personal network first, as its owner, then the
+// team as a Member, never another person's personal network or a team the
+// person is not in. Its API key is refused by the handler, a client token of
+// its network by the route's class, and no credential at all.
 func TestAccountNetworksThroughTheApiRoutes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -144,6 +145,9 @@ func TestAccountNetworksThroughTheApiRoutes(t *testing.T) {
 					t.Fatalf("%s: unexpected network %+v", credential.what, network)
 				}
 			}
+			if result.Networks[0].NetworkId != person.networkId {
+				t.Fatalf("%s: the personal network is not listed first", credential.what)
+			}
 			requireAccountTeamReadsBodyOmits(t, w, credential.what, never...)
 		}
 
@@ -161,6 +165,77 @@ func TestAccountNetworksThroughTheApiRoutes(t *testing.T) {
 		if w.Code != http.StatusUnauthorized {
 			t.Fatalf("no credential: %d %s", w.Code, w.Body.String())
 		}
+	})
+}
+
+// A person in more teams than one answer lists: the route answers the default
+// limit's networks, the personal network first and then the teams in network
+// id order, and says more follow.
+func TestAccountNetworksThroughTheApiRoutesStopAtTheDefaultLimit(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		person := newRouteAccessDbFixture(t, ctx)
+		limit := model.DefaultAccountNetworksSettings().NetworkReadLimit
+		// limit teams, each with its own owner of record and the person a
+		// Member, so the person signs in to limit+1 networks
+		teamIds := []server.Id{}
+		server.Tx(ctx, func(tx server.PgTx) {
+			result, err := tx.Query(
+				ctx,
+				`
+					WITH team AS (
+						INSERT INTO network (network_id, network_name, admin_user_id)
+						SELECT team_id, 'limit-' || team_id::text, gen_random_uuid()
+						FROM (SELECT gen_random_uuid() AS team_id FROM generate_series(1, $3)) team_ids
+						RETURNING network_id
+					), team_row AS (
+						INSERT INTO network_team (network_id)
+						SELECT network_id FROM team
+						RETURNING network_id
+					)
+					INSERT INTO network_member (member_id, network_id, user_id, role)
+					SELECT gen_random_uuid(), network_id, $1, $2
+					FROM team_row
+					RETURNING network_id
+				`,
+				person.userId,
+				string(model.NetworkMemberRoleMember),
+				limit,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var teamId server.Id
+					server.Raise(result.Scan(&teamId))
+					teamIds = append(teamIds, teamId)
+				}
+			})
+		})
+		if len(teamIds) != limit {
+			t.Fatalf("made %d teams, want %d", len(teamIds), limit)
+		}
+		slices.SortFunc(teamIds, func(a server.Id, b server.Id) int { return a.Cmp(b) })
+		wantIds := append([]server.Id{person.networkId}, teamIds[:limit-1]...)
+
+		w := person.serve(http.MethodGet, "/account/networks", person.root(), nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		var result model.GetAccountNetworksResult
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Networks) != limit || !result.More {
+			t.Fatalf("%d networks, more %t; want %d and more", len(result.Networks), result.More, limit)
+		}
+		for i, network := range result.Networks {
+			if network.NetworkId != wantIds[i] {
+				t.Fatalf("network %d is %s, want %s", i, network.NetworkId, wantIds[i])
+			}
+		}
+		if result.Networks[0].Role != model.NetworkMemberRoleOwner || result.Networks[1].Role != model.NetworkMemberRoleMember {
+			t.Fatalf("the roles are %s and %s", result.Networks[0].Role, result.Networks[1].Role)
+		}
+		requireAccountTeamReadsBodyOmits(t, w, "the default limit", teamIds[limit-1].String(), person.userId.String())
 	})
 }
 
