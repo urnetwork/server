@@ -151,17 +151,19 @@ func TestGetAccountNetworksKeepsConvertedNetworkWithItsFirstOwner(t *testing.T) 
 	})
 }
 
-// Credential classes cannot invoke the account read on behalf of a person.
-func TestGetAccountNetworksRequiresAPersonsSignIn(t *testing.T) {
-	if result, err := GetAccountNetworks(nil); result != nil || err == nil || !strings.HasPrefix(err.Error(), "401 ") {
-		t.Fatalf("the absent session returned %v, %v", result, err)
-	}
+// A credential that is not a person's own network sign-in, and the status
+// requirePersonNetworkSignIn refuses it with.
+type testPersonSignInRefusal struct {
+	name   string
+	status int
+	set    func(*session.ClientSession)
+}
+
+// Every credential class requirePersonNetworkSignIn refuses, each set on a
+// session that names a person and a network.
+func testPersonSignInRefusals() []testPersonSignInRefusal {
 	id := server.NewId()
-	for _, test := range []struct {
-		name   string
-		status int
-		set    func(*session.ClientSession)
-	}{
+	return []testPersonSignInRefusal{
 		{name: "missing jwt", status: http.StatusUnauthorized, set: func(s *session.ClientSession) { s.ByJwt = nil }},
 		{name: "missing context", status: http.StatusUnauthorized, set: func(s *session.ClientSession) { s.Ctx = nil }},
 		{name: "missing account", status: http.StatusUnauthorized, set: func(s *session.ClientSession) { s.ByJwt.UserId = server.Id{} }},
@@ -176,12 +178,62 @@ func TestGetAccountNetworksRequiresAPersonsSignIn(t *testing.T) {
 		{name: "unsigned", status: http.StatusForbidden, set: func(s *session.ClientSession) { s.UnsignedIdentity = true }},
 		{name: "admin command", status: http.StatusForbidden, set: func(s *session.ClientSession) { s.AdminCommand = &session.AdminCommandUse{} }},
 		{name: "OAuth client", status: http.StatusForbidden, set: func(s *session.ClientSession) { s.OauthClient = &session.OauthClientUse{} }},
-	} {
-		clientSession := &session.ClientSession{Ctx: t.Context(), ByJwt: &session.ByJwt{NetworkId: server.NewId(), UserId: server.NewId()}}
-		test.set(clientSession)
-		result, err := GetAccountNetworks(clientSession)
-		if result != nil || err == nil || !strings.HasPrefix(err.Error(), fmt.Sprintf("%d ", test.status)) {
-			t.Errorf("%s returned %v, %v, want status %d", test.name, result, err, test.status)
+	}
+}
+
+// A session for one refusal: a person and a network, with the refusal's
+// credential class set on it.
+func testPersonSignInRefusalSession(t testing.TB, refusal testPersonSignInRefusal) *session.ClientSession {
+	t.Helper()
+	clientSession := &session.ClientSession{Ctx: t.Context(), ByJwt: &session.ByJwt{NetworkId: server.NewId(), UserId: server.NewId()}}
+	refusal.set(clientSession)
+	return clientSession
+}
+
+// Credential classes cannot invoke the account read on behalf of a person.
+func TestGetAccountNetworksRequiresAPersonsSignIn(t *testing.T) {
+	if result, err := GetAccountNetworks(nil); result != nil || err == nil || !strings.HasPrefix(err.Error(), "401 ") {
+		t.Fatalf("the absent session returned %v, %v", result, err)
+	}
+	for _, refusal := range testPersonSignInRefusals() {
+		result, err := GetAccountNetworks(testPersonSignInRefusalSession(t, refusal))
+		if result != nil || err == nil || !strings.HasPrefix(err.Error(), fmt.Sprintf("%d ", refusal.status)) {
+			t.Errorf("%s returned %v, %v, want status %d", refusal.name, result, err, refusal.status)
 		}
 	}
+}
+
+// The list stops at its setting and says more follow; a non-positive limit
+// lists one, and the default lists every network a person signs in to.
+func TestGetAccountNetworksStopsAtItsLimit(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		personalId, userId, _, personal := testTeamPersonalNetwork(t, ctx, "account-limit")
+		t.Cleanup(personal.Cancel)
+		teamId, _ := newTestSignInTeam(t, ctx, false)
+		addTestSignInMember(t, ctx, teamId, userId, NetworkMemberRoleMember, false)
+		signed, _, err := MintNetworkSignIn(ctx, userId, personalId, "password", false)
+		if err != nil || signed == "" {
+			t.Fatalf("mint the sign-in: %v", err)
+		}
+		clientSession := testAccountMembershipSession(t, ctx, signed)
+
+		for _, limit := range []int{1, 0, -1} {
+			result, err := getAccountNetworks(clientSession, &AccountNetworksSettings{NetworkReadLimit: limit})
+			if err != nil || result == nil || len(result.Networks) != 1 || !result.More {
+				t.Fatalf("a limit of %d answered %+v, %v", limit, result, err)
+			}
+			if networkId := result.Networks[0].NetworkId; networkId != personalId && networkId != teamId {
+				t.Fatalf("a limit of %d answered another person's network", limit)
+			}
+		}
+		result, err := GetAccountNetworks(clientSession)
+		if err != nil || result == nil || len(result.Networks) != 2 || result.More {
+			t.Fatalf("the default limit answered %+v, %v", result, err)
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil || strings.Contains(string(encoded), `"more"`) {
+			t.Fatalf("a whole list carries more: %s, %v", encoded, err)
+		}
+	})
 }
