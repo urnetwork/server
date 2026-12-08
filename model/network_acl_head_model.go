@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 )
@@ -203,6 +206,40 @@ func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHea
 		})
 	})
 	return
+}
+
+// The gates' tier fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
+// storage-community-gates, D-ACL-26, §8.9), as a gate host that holds Postgres reads
+// it, connect's and dns's: whether NetworkTierOf (§20.5), its caches first, reads
+// the network's tier as Community. So a Community network's load ends as a local
+// store, and a marker for a network on another tier fails the load as before. A
+// read that fails answers an error, which fails the load too, the closed direction.
+func AclGateCommunityTier(ctx context.Context, networkId server.Id) (community bool, returnErr error) {
+	if r := server.HandleError(func() {
+		community = NetworkTierOf(ctx, networkId) == NetworkTierFree
+	}); r != nil {
+		return false, fmt.Errorf("the network's tier did not read: %v", r)
+	}
+	return community, nil
+}
+
+// AclGateCommunityTier as a gate host with no Postgres reads the tier, sockets',
+// and smtpedge's beside its gate facts: quota's limits for the network, whose Tier
+// names it as api's internal limits route answers it (§20.5's QuotaLimits.Tier,
+// "free" for Community). No quota, a read that fails or limits that name no tier
+// answer an error, which fails the load.
+func AclGateCommunityTierOfQuota(ctx context.Context, quota sidecar.Quota, networkId server.Id) (community bool, returnErr error) {
+	if quota == nil {
+		return false, errors.New("no quota reads the network's tier")
+	}
+	limits, err := quota.Limits(ctx, connect.Id(networkId))
+	if err != nil {
+		return false, err
+	}
+	if limits == nil || limits.Tier == "" {
+		return false, errors.New("the network's limits name no tier")
+	}
+	return limits.Tier == string(NetworkTierFree), nil
 }
 
 // A page of the networks with a head, every network with a config repo, in id

@@ -101,7 +101,7 @@ func blockDeps(ctx context.Context, settings *smtpedgehost.HostSettings, apiUrl 
 	deps.Facts = smtpedgehost.NewModelGateSource(settings.Config.Settings.Root, deps.Quota)
 	if credential, err := server.LoadInternalGateCredential(server.InternalGateCallerSmtpedge); err != nil {
 		glog.Errorf("[%s]no send authorization source: %v\n", hostService, err)
-	} else if source, err := sidecar.NewAclGateApiSource(apiUrl, nil, func() (string, error) { return credential, nil }, nil); err != nil {
+	} else if source, err := newSendAuthorizationSource(apiUrl, credential, deps.Quota); err != nil {
 		glog.Errorf("[%s]no send authorization source: %v\n", hostService, err)
 	} else {
 		deps.Projection = source
@@ -159,6 +159,21 @@ func blockDeps(ctx context.Context, settings *smtpedgehost.HostSettings, apiUrl 
 // Sets the process's Env, operator's global one (QD-1027), before the block serves: over the engine's own
 // ServiceHost, or an empty one for a block that could not start, which holds no service, so every gate reads
 // closed and the rest refuses but the db. smtpedge holds a Postgres pool, so its Env grants the db either way.
+// The send authorization source over api's internal gate surface on the block's bearer, with the tier fact beside
+// api's local_store marker (storage-community-gates, D-ACL-26) from the block's quota, whose limits name the tier as its
+// gate facts read it (model.AclGateCommunityTierOfQuota): a Community network's load ends as a local store, and a
+// marker for one on another tier, or with no quota, fails the load, as every marker did before.
+func newSendAuthorizationSource(apiUrl string, credential string, quota sidecar.Quota) (*sidecar.AclGateApiSource, error) {
+	source, err := sidecar.NewAclGateApiSource(apiUrl, nil, func() (string, error) { return credential, nil }, nil)
+	if err != nil {
+		return nil, err
+	}
+	source.CommunityTier = func(ctx context.Context, networkId sidecar.Id) (bool, error) {
+		return model.AclGateCommunityTierOfQuota(ctx, quota, networkId)
+	}
+	return source, nil
+}
+
 func setProcessEnv(host *sidecar.ServiceHost) {
 	if _, err := core.SetProcessEnv(hostService, host); err != nil {
 		panic(err)
