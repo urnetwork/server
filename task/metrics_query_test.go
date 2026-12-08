@@ -197,8 +197,8 @@ func TestTaskQueueMetricsExpiredAdmissionCannotStartSecondCount(t *testing.T) {
 	})
 }
 
-// With no client deadline at all, the server ends a stalled count at its own
-// statement timeout, and the database key ends with that transaction.
+// Server timeouts end a held count while its client budget remains live.
+// Ending each transaction releases its database key.
 func TestTaskQueueMetricsServerEndsStalledCount(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -211,11 +211,26 @@ func TestTaskQueueMetricsServerEndsStalledCount(t *testing.T) {
 		release := holdTaskQueueTable(ctx, t)
 		defer release()
 		now := server.NowUtc()
-		if _, err := loadTaskQueueMetricsSnapshot(ctx, now); !isTaskQueueStatementTimeout(err) {
+		// Keep this statement bound shorter than the transaction's lock bound.
+		query := taskQueueMetricsQuery{
+			statementTimeout: 500 * time.Millisecond,
+			boundRows:        taskMetricsBoundRows,
+		}
+		if _, err := query.load(ctx, now); !isTaskQueueStatementTimeout(err) || ctx.Err() != nil {
 			t.Fatal("a stalled count was not ended by the server's own bound", err)
 		}
 		if stalled := countStalledTaskQueueCounts(ctx); stalled != 0 {
 			t.Fatal("the stalled count kept running on the server after its refresh returned", stalled)
+		}
+
+		var pgErr *pgconn.PgError
+		if snapshot, err := loadTaskQueueMetricsSnapshot(ctx, now); !errors.As(err, &pgErr) ||
+			pgErr == nil || pgErr.Code != pgerrcode.LockNotAvailable || !strings.Contains(pgErr.Message, "lock timeout") ||
+			ctx.Err() != nil || snapshot != (taskQueueMetricsSnapshot{}) {
+			t.Fatal("the default refresh did not end at its transaction lock bound", err)
+		}
+		if stalled := countStalledTaskQueueCounts(ctx); stalled != 0 {
+			t.Fatal("the default refresh kept running after its lock timeout", stalled)
 		}
 		release()
 		snapshot, err := loadTaskQueueMetricsSnapshot(ctx, now)
