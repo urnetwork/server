@@ -65,6 +65,15 @@ func testPublishedRecords() map[string][]string {
 		// the retiring 1024-bit selector, not expected
 		"google._domainkey.bringyour.com":     {"v=DKIM1; k=rsa; p=" + testRsa1024Spki},
 		"google2048._domainkey.bringyour.com": {"v=DKIM1; k=rsa; p=" + testRsa2048Spki},
+		// Brevo's newsletter subdomain
+		"updates.ur.io": {
+			"v=spf1 include:spf.brevo.com mx -all",
+			"brevo-code:synthetic",
+		},
+		"spf.brevo.com":                   {"v=spf1 ip4:192.0.2.128/25 -all"},
+		"_dmarc.updates.ur.io":            {"v=DMARC1; p=reject; rua=mailto:aggregate@reports.example"},
+		"brevo1._domainkey.updates.ur.io": {"k=rsa;p=" + testRsa2048Spki},
+		"brevo2._domainkey.updates.ur.io": {"k=rsa;p=" + testRsa2048Spki},
 	}
 }
 
@@ -179,4 +188,62 @@ func TestNotFoundIsAnAnswer(t *testing.T) {
 			t.Fatalf("%v was read as an answer", err)
 		}
 	}
+}
+
+// updates.ur.io, Brevo's newsletter subdomain, is judged like ur.io (owner,
+// 2026-12-08): a missing Brevo key or a DMARC that stops rejecting there is a
+// regression, because Brevo's newsletters would then fail DMARC.
+func TestUpdatesUrIoBrevoRecordsAreJudged(t *testing.T) {
+	var updates *Domain
+	for _, domain := range DefaultDomains() {
+		if domain.Name == "updates.ur.io" {
+			updates = domain
+		}
+	}
+	if updates == nil {
+		t.Fatalf("updates.ur.io is not a default domain")
+	}
+	if !slices.Equal(updates.DkimSelectors, []string{"brevo1", "brevo2"}) {
+		t.Fatalf("updates.ur.io selectors=%v want [brevo1 brevo2]", updates.DkimSelectors)
+	}
+
+	records := testPublishedRecords()
+	findings, err := CheckDomain(context.Background(), newTestResolver(records), updates, DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("as published: findings=%v want none", testCodes(findings))
+	}
+
+	records = testPublishedRecords()
+	delete(records, "brevo2._domainkey.updates.ur.io")
+	findings, err = CheckDomain(context.Background(), newTestResolver(records), updates, DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !testHasRegression(findings, "brevo2") {
+		t.Fatalf("missing brevo2 key: findings=%v want a DKIM regression", testCodes(findings))
+	}
+
+	records = testPublishedRecords()
+	records["_dmarc.updates.ur.io"] = []string{"v=DMARC1; p=none; rua=mailto:aggregate@reports.example"}
+	findings, err = CheckDomain(context.Background(), newTestResolver(records), updates, DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !testHasRegression(findings, "") {
+		t.Fatalf("p=none: findings=%v want a DMARC regression", testCodes(findings))
+	}
+}
+
+// Whether findings hold a regression (not a Warning) for selector ("" for
+// DMARC and SPF).
+func testHasRegression(findings []Finding, selector string) bool {
+	for _, finding := range findings {
+		if !finding.Warning && finding.Selector == selector {
+			return true
+		}
+	}
+	return false
 }

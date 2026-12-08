@@ -113,6 +113,10 @@ type Domain struct {
 //     "v=spf1 -all", and its Google selector `google` (2048-bit) is expected.
 //   - bringyour.com's Google selector is google2048 (12-08); its 1024-bit
 //     `google` selector is being retired, like ur.io's, and is not expected.
+//   - updates.ur.io is Brevo's newsletter subdomain: its own SPF (Brevo and
+//     its MX), its own DMARC (reject) and Brevo's two selectors. Without
+//     them Brevo's newsletters fail DMARC under ur.io's reject (owner,
+//     2026-12-08: "please go ahead").
 func DefaultDomains() []*Domain {
 	return []*Domain{
 		{
@@ -131,6 +135,10 @@ func DefaultDomains() []*Domain {
 		{
 			Name:          "bringyour.com",
 			DkimSelectors: []string{"google2048"},
+		},
+		{
+			Name:          "updates.ur.io",
+			DkimSelectors: []string{"brevo1", "brevo2"},
 		},
 	}
 }
