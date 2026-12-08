@@ -173,7 +173,8 @@ const onboardingEmailTrackerRebuildSql = `
 	),
 	renewal_sends AS MATERIALIZED (
 		-- a Pro start the network bought: a redeemed gift year (market gift)
-		-- is its giver's purchase
+		-- is its giver's purchase, and a Family Sharing grant (market
+		-- apple_family) the organizer's
 		SELECT sends.message_id
 		FROM sends
 		WHERE EXISTS (
@@ -182,6 +183,7 @@ const onboardingEmailTrackerRebuildSql = `
 				AND renewal.start_time >= sends.sent_at
 				AND renewal.start_time < sends.engagement_ends_at
 				AND renewal.market <> '` + SubscriptionMarketGift + `'
+				AND renewal.market <> '` + SubscriptionMarketAppleFamily + `'
 		)
 	),
 	classified AS (

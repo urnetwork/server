@@ -355,6 +355,14 @@ type VerifyAppleTransactionArgs struct {
 //	is not an internal tester (apple_sandbox_testers.go)    -> invalid, with
 //	                                                           error code
 //	                                                           sandbox_purchase
+//	a family member's copy (FAMILY_SHARED)                  -> a family grant
+//	                                                           to the session
+//	                                                           network, never a
+//	                                                           sale (credited /
+//	                                                           already_credited
+//	                                                           / wrong_network /
+//	                                                           invalid;
+//	                                                           apple_family_grant_controller.go)
 //	no appAccountToken                                      -> the binding
 //	                                                           rules: an offer
 //	                                                           code through the
@@ -405,6 +413,13 @@ func VerifyAppleTransactionClaims(
 	// purchase
 	if appleSandboxCreditRefused(transaction, clientSession.ByJwt.NetworkId) {
 		return appleSandboxPurchaseRefusal(), nil
+	}
+	if transaction.familyShared {
+		// a family member's copy of the organizer's subscription: bound to the
+		// session network and granted Pro as a family grant, never a sale
+		// (owner 2026-12-08, "Give family members Pro";
+		// apple_family_grant_controller.go)
+		return verifyAppleFamilySharedTransaction(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
 	}
 	if transaction.unboundAccountToken {
 		// no appAccountToken: bought in Apple's sheets or the App Store, and

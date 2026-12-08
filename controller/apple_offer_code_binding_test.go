@@ -470,12 +470,15 @@ func TestVerifyAppleFreeOfferCodeOutsideTheWelcomeOfferStaysRefused(t *testing.T
 	}
 }
 
-// A charged code that Apple refunded or revoked, or a family member's copy of
-// one, binds nothing and credits nothing.
+// A charged code that Apple refunded or revoked binds nothing and credits
+// nothing. A family member's copy of one is no purchase either: it is a family
+// grant (apple_family_grant_controller.go), never a charged code's binding or
+// credit.
 func TestVerifyAppleChargedOfferCodeRevokedOrSharedIsNotBound(t *testing.T) {
 	env := installOfferCodeFakes(t)
+	familyEnv := installFamilyGrantFakes(t)
 	// issued 6 days ago, valid 5: outside the rules
-	clientSession, _ := env.addNetwork(true, 6*24*time.Hour)
+	clientSession, networkId := env.addNetwork(true, 6*24*time.Hour)
 
 	revoked := offerCodeTestClaims("orig-revoked", "tx-revoked", time.Hour)
 	revoked["revocationDate"] = float64(offerCodeTestNow.Add(-time.Minute).UnixMilli())
@@ -483,7 +486,9 @@ func TestVerifyAppleChargedOfferCodeRevokedOrSharedIsNotBound(t *testing.T) {
 
 	shared := offerCodeTestClaims("orig-shared", "tx-shared", time.Hour)
 	shared["inAppOwnershipType"] = "FAMILY_SHARED"
-	connect.AssertEqual(t, verifyOfferCode(t, shared, clientSession), VerifyPurchaseStatusInvalid)
+	connect.AssertEqual(t, verifyOfferCode(t, shared, clientSession), VerifyPurchaseStatusCredited)
+	connect.AssertEqual(t, familyEnv.state.grants["tx-shared"], networkId)
+	connect.AssertEqual(t, familyEnv.state.bindingOffers["orig-shared"], model.AppleBindingFamilyShared)
 
 	connect.AssertEqual(t, len(env.state.bindings), 0)
 	connect.AssertEqual(t, len(env.state.ledger), 0)
@@ -655,15 +660,18 @@ func TestVerifyAppleTokenlessPurchaseOfAnotherNetworkIsRecordedOnce(t *testing.T
 
 // A family member's copy (inAppOwnershipType FAMILY_SHARED) is not a
 // purchase: the organizer pays once, and its credit would record a second
-// sale. A purchase Apple refunded or revoked is not one to credit. Neither
-// binds; both stay invalid, as before.
+// sale. It is a family grant instead (apple_family_grant_controller.go),
+// never this binding or a credit. A purchase Apple refunded or revoked is not
+// one to credit: it binds nothing and stays invalid, as before.
 func TestVerifyAppleTokenlessFamilyCopyOrRevokedPurchaseIsNotBound(t *testing.T) {
 	env := installOfferCodeFakes(t)
-	clientSession, _ := env.addNetwork(false, 0)
+	familyEnv := installFamilyGrantFakes(t)
+	clientSession, networkId := env.addNetwork(false, 0)
 
 	shared := tokenlessTrialTestClaims("orig-shared", "tx-shared", time.Hour)
 	shared["inAppOwnershipType"] = "FAMILY_SHARED"
-	connect.AssertEqual(t, verifyOfferCode(t, shared, clientSession), VerifyPurchaseStatusInvalid)
+	connect.AssertEqual(t, verifyOfferCode(t, shared, clientSession), VerifyPurchaseStatusCredited)
+	connect.AssertEqual(t, familyEnv.state.grants["tx-shared"], networkId)
 
 	revoked := tokenlessTrialTestClaims("orig-revoked", "tx-revoked", time.Hour)
 	revoked["revocationDate"] = float64(offerCodeTestNow.Add(-time.Minute).UnixMilli())

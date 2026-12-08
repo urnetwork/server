@@ -49,7 +49,7 @@ const SubscriptionCadenceYearly = "yearly"
 const SubscriptionCadenceMonthly = "monthly"
 
 type SubscriptionDetail struct {
-	// the market: stripe | apple | google | solana | monero | zcash | bittensor | bitcoin | ethereum | manual | x402 | "" (unknown)
+	// the market: stripe | apple | apple_family | google | solana | monero | zcash | bittensor | bitcoin | ethereum | manual | x402 | "" (unknown)
 	Store string `json:"store"`
 	// the wire plan value ("supporter"); the ui names it Pro
 	Plan string `json:"plan"`
@@ -351,6 +351,12 @@ func buildSubscriptionDetails(
 			detail.CanCancel = true
 			detail.TransactionId = renewal.TransactionId
 		case model.SubscriptionMarketApple:
+			detail.ManageUrl = appleManageSubscriptionsUrl
+			detail.TransactionId = renewal.TransactionId
+		case model.SubscriptionMarketAppleFamily:
+			// a family member's Pro from the organizer's App Store
+			// subscription: the member is billed nothing (its lookup answers
+			// no renewal), and sees the shared subscription in the App Store
 			detail.ManageUrl = appleManageSubscriptionsUrl
 			detail.TransactionId = renewal.TransactionId
 		case model.SubscriptionMarketGoogle:
