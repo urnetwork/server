@@ -502,6 +502,11 @@ func appleCreditSubscriptionTransactionInTx(
 		// a free purchase for a network that is not an internal tester
 		return false
 	}
+	if transaction.revoked {
+		// Apple refunded or revoked it: a credit now would give Pro for money
+		// returned, and the refund's end has already run
+		return false
+	}
 	if appleTransactionCreditedBeforeLedgerInTx(tx, ctx, transaction) {
 		// the pre-ledger handler already credited this paid window; a second
 		// credit would add another Pro balance for it
