@@ -1309,7 +1309,8 @@ func AuthVerify(
 		renewal.NetworkName = networkName
 		renewal.GuestMode = false
 		renewal.Pro = isPro
-		session.PrepareSessionMint(renewal, false)
+		// a legacy caller's first renewal is uncounted (Flag 4)
+		session.PrepareRenewalSessionMint(renewal)
 	}
 	fresh := session.NewByJwt(
 		networkId,

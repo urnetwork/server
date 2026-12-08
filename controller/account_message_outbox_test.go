@@ -502,6 +502,7 @@ func TestModelAccountMessageTemplatesAreRegistered(t *testing.T) {
 	for _, templateName := range []string{
 		model.AuthPasswordSetTemplateName,
 		model.NetworkWelcomeTemplateName,
+		model.EmbedRequestTemplateName,
 		model.SecurityPayoutWalletTemplateName,
 		model.SecuritySignInTemplateName,
 		model.SecurityApiKeyTemplateName,

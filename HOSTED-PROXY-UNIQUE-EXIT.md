@@ -466,3 +466,33 @@ The api refuses nothing new until it is deployed. A proxy built without the feat
 - the acceptable-use update to the terms.
 
 A provider without a throughput estimate is not throttled.
+
+## 14. Unique exits for VPN devices (2026-12-07)
+
+The connect drawer's Advanced panel gives a UR Pro device a unique exit of its own (owner, 2026-12-07: "Go ahead and fully implement on all apps"). `model/client_unique_exit_model.go` builds it on everything above.
+
+**The same machinery, keyed by the device's client id.** A device's exit is a `proxy_unique_exit` row and its `proxy_exit_assignment` rows, under the device's own client id where a proxy's are under the proxy's. So the partial unique index on (network, egress key) keeps a device's exit apart from every other device's and every unique-exit proxy's of its network. The allocator, the pins-per-provider cap, the residential lock and both sweeper lanes are unchanged. No migration was needed.
+
+**The routes,** all with the device's own client token. A credential without a client is a 400.
+
+| Route | What it does |
+|---|---|
+| `POST /network/client-exit` `{location_id \| location_group_id \| neither, exit_class, replace}` | Sets the exit. The same location and class return the exit the device holds, with a new `replace` stored in place. Another location or class moves it. |
+| `GET /network/client-exit` | Reads the exit. The device polls it every `poll_seconds` (15, `AssignmentPollInterval`) and pins its window to `provider_client_id`. |
+| `POST /network/client-exit/rotate` | Moves the exit, within the proxy's rotate limits (once a minute, 60 a day). |
+| `POST /network/client-exit/release` | Ends the exit. Allowed without Pro. |
+
+The answer is `{exit, error}`:
+- `exit` carries `exit_id`, `provider_client_id`, the place, `exit_since`, `state` and `state_reason` (`proxyExitApiState`), `replace_mode`, `exit_class`, the `location_id` or `location_group_id` it draws from, and `poll_seconds`. It never carries an address.
+- `error` carries `upgrade_required`, `no_unique_supply` or `rate_limited`, with a message. Where the device keeps its exit, the answer carries both.
+
+**How a device differs from a hosted proxy.**
+- Nothing confirms the exit through the device's tunnel, so its assignment stays `pending`. Every lane treats that as live, and the sweeper keeps the exit honest by the provider's liveness, its verdicts and the egress probe's key.
+- A device holds `auto` or `manual` only: `strict` needs the hosted device's gate.
+- Best available is fixed when the exit is set: the caller's country where best-available discovery draws from it first, and the US otherwise.
+- Each new exit (a first one, or a move to another location or class) counts toward the device's set limit: one per 10 s and 200 a day (`ClientExitSetMinInterval`, `ClientExitSetsPerDay`). Releasing and setting again therefore cannot cycle exits past the rotate limit.
+- The device's own changes release with `device_change` and `device_release`. Neither counts toward the replacement caps.
+
+**Pro.** A set checks Pro fresh. A read or rotate checks the cached entitlement, and a network that lost Pro reads `error.upgrade_required` with no exit; the device then drops its pin and releases. A device left idle for `TopLevelClientIdleExpiration` is deactivated, and the sweeper releases its exit as it releases a removed proxy's.
+
+**Deferred:** a device confirm through its own tunnel (the hosted device's `ConfirmProxyExit`), with the unreachable report it allows; the throughput share, which a hosted device enforces in the proxy; and a carrier constraint on the draw.

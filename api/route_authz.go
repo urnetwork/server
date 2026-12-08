@@ -171,9 +171,14 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/proxies":                          routeAccessNetwork,  // lists the network's proxy clients
 	"POST /network/proxy/rotate-exit":               routeAccessNetwork,  // moves a network's unique-exit proxy to a new exit
 	"POST /network/proxy/wg-config":                 routeAccessNetwork,  // makes a proxy a new WireGuard config and shows it once
+	"GET /network/client-exit":                      routeAccessClient,   // the caller's own device's unique exit; the model refuses a credential without a client
+	"POST /network/client-exit":                     routeAccessClient,   // sets the caller's own device's unique exit (UR Pro)
+	"POST /network/client-exit/rotate":              routeAccessClient,   // rotates the caller's own device's unique exit (UR Pro)
+	"POST /network/client-exit/release":             routeAccessClient,   // ends the caller's own device's unique exit
 	"GET /network/peers":                            routeAccessClient,
 	"GET /network/provider-locations":               routeAccessPublic,
 	"POST /network/find-provider-locations":         routeAccessPublic,
+	"POST /network/find-provider-carriers":          routeAccessPublic, // aggregate only: carriers with at least 5 providers in a location
 	"POST /network/find-providers2":                 routeAccessPublic,
 	"GET /network/user":                             routeAccessAppAdmin, // account email/phone and sign-in methods
 	"GET /network/provider-status":                  routeAccessClient,
@@ -192,6 +197,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/client-acl-group":                routeAccessNetwork,   // set a client's ACL group
 	"GET /network/client-acl-group":                 routeAccessOwnClient, // read an ACL group
 	"GET /network/embed":                            routeAccessNetwork,   // the network's Embed state; the model refuses a client token too
+	"POST /network/embed/request":                   routeAccessNetwork,   // ask for an Embed starter pack; the model takes the sign-in token only
+	"POST /network/embed/accept":                    routeAccessNetwork,   // accept the offered Embed terms; the model takes the sign-in token only
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
@@ -246,6 +253,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /onboarding/click":                        routeAccessPublic,
 	"GET /onboarding/feedback/([^/]+)":              routeAccessPublic,
 	"POST /client/events":                           routeAccessClient,
+	"POST /client/crash-reports":                    routeAccessClient,
 	"GET /admin/onboarding/results":                 routeAccessPublic,
 	"GET /admin/onboarding/email-tracker":           routeAccessPublic,
 	"GET /admin/onboarding/experiments":             routeAccessPublic,

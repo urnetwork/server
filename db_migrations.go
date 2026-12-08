@@ -12062,6 +12062,37 @@ var migrations = []any{
 	// never reads it. Apply before deploying the api and taskworker that
 	// write it.
 	newSqlMigration(productUpdatesEmailSchemaSql),
+
+	// The Embed monthly data grant (network_embed_grant_schema.go,
+	// model/network_embed_grant_model.go, EMBED1.md §6): one new empty table,
+	// created only when absent, under a five-second lock bound. Nothing
+	// existing is locked or rewritten, and the running release never reads
+	// it. Apply before deploying the taskworker and bringyourctl that use it.
+	networkEmbedGrantMigration,
+
+	// The mobile carrier filter (db_provider_carrier_schema.go,
+	// model/provider_carrier_model.go): three constant-default columns on
+	// provider_egress_location under a two-second lock bound, a catalog change
+	// that rewrites no row, then a partial index of the mobile rows built
+	// online. The running release never reads either. Apply before deploying
+	// the api that writes and reads them; the nightly's migrate does.
+	newSqlMigration(providerCarrierEgressColumnsSql),
+	providerCarrierEgressMobileIndexMigration,
+
+	// Self-serve Embed (embed_request_schema.go,
+	// model/network_embed_request_model.go, EMBED1.md §7): two new empty
+	// tables with their indexes, created only when absent, under a five-second
+	// lock bound. Nothing existing is locked or rewritten, and the running
+	// release never reads them. Apply before deploying the api and
+	// bringyourctl that use them; the nightly's migrate does.
+	newSqlMigration(embedRequestSchemaSql),
+
+	// The history of self-serve Embed requests (embed_request_history_schema.go):
+	// a declined network may request again after the cooldown, and the
+	// request it replaces is kept. One new empty table with its index,
+	// created only when absent, under a five-second lock bound; the running
+	// release never reads it. Apply before deploying the api that writes it.
+	newSqlMigration(embedRequestHistorySchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

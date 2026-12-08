@@ -229,9 +229,14 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/proxies", handlers.NetworkProxies),
 		router.NewRoute("POST", "/network/proxy/rotate-exit", handlers.NetworkProxyRotateExit),
 		router.NewRoute("POST", "/network/proxy/wg-config", handlers.NetworkProxyWgConfig),
+		router.NewRoute("GET", "/network/client-exit", handlers.NetworkGetClientExit),
+		router.NewRoute("POST", "/network/client-exit", handlers.NetworkSetClientExit),
+		router.NewRoute("POST", "/network/client-exit/rotate", handlers.NetworkRotateClientExit),
+		router.NewRoute("POST", "/network/client-exit/release", handlers.NetworkReleaseClientExit),
 		router.NewRoute("GET", "/network/peers", handlers.NetworkPeers),
 		router.NewRoute("GET", "/network/provider-locations", handlers.NetworkGetProviderLocations),
 		router.NewRoute("POST", "/network/find-provider-locations", handlers.NetworkFindProviderLocations),
+		router.NewRoute("POST", "/network/find-provider-carriers", handlers.NetworkFindProviderCarriers),
 		router.NewRoute("POST", "/network/find-providers2", findProviders2),
 		router.NewRoute("GET", "/network/user", handlers.GetNetworkUser),
 		// the caller's own providers: why each is or is not offered to clients,
@@ -268,6 +273,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// counted clients (EMBED1.md); the data-cap and ACL-group routes above
 		// refuse a network that is not. Read with the root token or an API key
 		router.NewRoute("GET", "/network/embed", handlers.NetworkEmbedGet),
+		// self-serve Embed (EMBED1.md §7): ask for a starter pack (editable
+		// while pending), then accept the offered terms once approved, which
+		// starts the pack. The network's sign-in token only
+		router.NewRoute("POST", "/network/embed/request", handlers.NetworkEmbedRequest),
+		router.NewRoute("POST", "/network/embed/accept", handlers.NetworkEmbedAccept),
 
 		// the public Services contact form (EMBED1.md)
 		router.NewRoute("POST", "/services/contact-sales", handlers.ServicesContactSales),
@@ -345,6 +355,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/onboarding/click", handlers.OnboardingClick),
 		router.NewRoute("GET", "/onboarding/feedback/([^/]+)", handlers.OnboardingFeedbackToken),
 		router.NewRoute("POST", "/client/events", handlers.ClientEventsSend),
+		router.NewRoute("POST", "/client/crash-reports", handlers.ClientCrashReportsSend),
 		// the onboarding results side (PLAN.md "OPTIMIZATION LOOP"): the
 		// nightly aggregate and the registry, behind the vault admin bearers
 		router.NewRoute("GET", "/admin/onboarding/results", handlers.AdminOnboardingResults),

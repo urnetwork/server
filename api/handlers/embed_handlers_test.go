@@ -57,6 +57,8 @@ func TestEmbedRoutesRequireAToken(t *testing.T) {
 		{http.MethodPost, "/network/client-acl-group", `{"client_id":"00000000-0000-0000-0000-000000000000","acl_group":"isolated"}`, NetworkClientAclGroupSet},
 		{http.MethodGet, "/network/client-acl-group?client_id=00000000-0000-0000-0000-000000000000", "", NetworkClientAclGroupGet},
 		{http.MethodGet, "/network/embed", "", NetworkEmbedGet},
+		{http.MethodPost, "/network/embed/request", `{"app_name":"synthetic"}`, NetworkEmbedRequest},
+		{http.MethodPost, "/network/embed/accept", `{"terms_version":"v1"}`, NetworkEmbedAccept},
 	} {
 		req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
 		w := httptest.NewRecorder()
@@ -125,8 +127,46 @@ func TestEmbedWireFieldNames(t *testing.T) {
 	assertJsonFieldNames(t, model.NetworkClientAclGroup{}, []string{"acl_group", "client_id"})
 	assertJsonFieldNames(t, model.NetworkClientAclGroupResult{}, []string{"error"})
 
-	assertJsonFieldNames(t, model.NetworkEmbed{}, []string{"active_client_count", "client_limit", "enabled"})
+	assertJsonFieldNames(t, model.NetworkEmbed{}, []string{
+		"accepted_at",
+		"active_client_count",
+		"client_limit",
+		"enabled",
+		"grant",
+		"offer",
+		"request",
+		"request_again_at",
+		"status",
+	})
 	assertJsonFieldNames(t, model.NetworkEmbedResult{}, []string{"error"})
+	// the self-serve refusals' stable code, and the field of invalid_field
+	assertJsonFieldNames(t, model.NetworkEmbedError{}, []string{"code", "field", "message"})
+	// self-serve Embed: the ur.io Account → Embed page reads these names
+	assertJsonFieldNames(t, model.NetworkEmbedRequest{}, []string{
+		"app_name",
+		"expected_monthly_bytes",
+		"expected_monthly_users",
+		"requested_at",
+		"use_case",
+		"website",
+	})
+	assertJsonFieldNames(t, model.NetworkEmbedOffer{}, []string{"client_limit", "monthly_bytes", "months", "terms_markdown", "terms_version"})
+	assertJsonFieldNames(t, model.NetworkEmbedGrantSummary{}, []string{
+		"active_clients",
+		"client_limit",
+		"end_time",
+		"monthly_bytes",
+		"start_time",
+		"used_bytes_this_month",
+	})
+	assertJsonFieldNames(t, model.NetworkEmbedRequestArgs{}, []string{
+		"app_name",
+		"expected_monthly_bytes",
+		"expected_monthly_users",
+		"use_case",
+		"website",
+	})
+	assertJsonFieldNames(t, model.NetworkEmbedAcceptArgs{}, []string{"terms_version"})
 
 	assertJsonFieldNames(t, model.ServicesContactSalesArgs{}, []string{
 		"company",

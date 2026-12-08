@@ -90,11 +90,14 @@ func sessionKindLabel(class string) string {
 }
 
 // The session cap: pro.yml max_sessions and enforce_session_cap (owner
-// decision 6), and the retained marker cap.
+// decision 6), and the retained marker cap. A network on an Embed plan has
+// the larger of max_sessions and its client allowance (owner decision
+// 2026-12-08, "Cap follows the allowance"); model's policy source reads it.
 type SessionCapPolicy struct {
 	// The most live sessions of a network the cap counts: every live session
 	// except the client sessions whose client is exempt from the client caps
-	// (ClientCapExemptUntilInTx). Zero or less is no cap.
+	// (ClientCapExemptUntilInTx) and the sessions legacy tokens' first renewals
+	// started (Flag 4, ByJwt.legacyRenewal). Zero or less is no cap.
 	Live int
 	// The most retained revocation markers of a network: revoked sessions
 	// whose horizon has not ended. Zero or less is no cap.
@@ -110,27 +113,35 @@ func defaultSessionCapPolicy() SessionCapPolicy {
 	return SessionCapPolicy{Retained: NetworkSessionRetainedLimit}
 }
 
-var sessionCapPolicySource atomic.Pointer[func() SessionCapPolicy]
+// The session cap of one network. query is what a read the policy needs runs
+// on: the mint's own transaction, so a mint takes no second pooled
+// connection, or nil to read on a pooled connection (the sessions list).
+type SessionCapPolicySource func(ctx context.Context, query server.PgCanQuery, networkId server.Id) SessionCapPolicy
+
+var sessionCapPolicySource atomic.Pointer[SessionCapPolicySource]
 var sessionCapPolicyOverride atomic.Pointer[SessionCapPolicy]
 
 // SetSessionCapPolicySource sets where every mint reads the cap from: model
-// registers pro.yml's at init. session cannot import model.
-func SetSessionCapPolicySource(source func() SessionCapPolicy) {
+// registers pro.yml's, with the Embed allowance, at init. session cannot
+// import model.
+func SetSessionCapPolicySource(source SessionCapPolicySource) {
 	sessionCapPolicySource.Store(&source)
 }
 
-func currentSessionCapPolicy() SessionCapPolicy {
+// The session cap of the network, read once per mint and per sessions list:
+// a test's override for every network, else the source's.
+func networkSessionCapPolicy(ctx context.Context, query server.PgCanQuery, networkId server.Id) SessionCapPolicy {
 	if policy := sessionCapPolicyOverride.Load(); policy != nil {
 		return *policy
 	}
 	if source := sessionCapPolicySource.Load(); source != nil {
-		return (*source)()
+		return (*source)(ctx, query, networkId)
 	}
 	return defaultSessionCapPolicy()
 }
 
-// Testing_SetSessionCapPolicy replaces the cap policy until the returned
-// function restores the previous one.
+// Testing_SetSessionCapPolicy replaces the cap policy of every network until
+// the returned function restores the previous one.
 func Testing_SetSessionCapPolicy(policy SessionCapPolicy) func() {
 	old := sessionCapPolicyOverride.Swap(&policy)
 	return func() { sessionCapPolicyOverride.Store(old) }
@@ -271,13 +282,16 @@ func FreeClientSessions(ctx context.Context, networkId server.Id, sessionIds []s
 
 // Sets until when a live client session is exempt from the cap (its
 // client's exemption from the client caps). Only a live, unrevoked client
-// session changes. KEYS: the shared keys, then s: and r: of the session;
+// session changes, and never one a legacy token's first renewal started:
+// the cap never counts that one (Flag 4), and it stays out of the exempt
+// index. KEYS: the shared keys, then s: and r: of the session;
 // ARGV[3] the session, ARGV[4] the exemption's end in unix milli, or '0'.
 const sessionExemptLua = sessionLuaCommon + `
 local sid=ARGV[3];local S,R=KEYS[SHARED+1],KEYS[SHARED+2]
 local accept=redis.call('ZSCORE',KEYS[1],sid)
 if not accept or tonumber(accept)<=now or redis.call('EXISTS',R)==1 then return '{"changed":0}' end
 if not clientclass[redis.call('HGET',S,'class')] or redis.call('HGET',S,'network')=='1' then return '{"changed":0}' end
+if redis.call('HGET',S,'uncounted')=='1' then return '{"changed":0}' end
 local exemptuntil=tonumber(ARGV[4]) or 0
 local updated=0
 if exemptuntil>now then updated=redis.call('ZADD',KEYS[5],math.min(exemptuntil,tonumber(accept)),sid) else updated=redis.call('ZREM',KEYS[5],sid) end
@@ -303,7 +317,8 @@ const sessionLevelPipeline = 512
 // in the 32 maintenance index shards (session_maintenance.go), which hold
 // every network with session state, that has a live set is observed once in
 // urnetwork_session_live_per_network with the live sessions the cap counts
-// (live minus provider-exempt). Each shard's index is read whole in one
+// (live minus provider-exempt, minus the sessions legacy tokens' first
+// renewals started, Flag 4). Each shard's index is read whole in one
 // command, a snapshot no concurrent review can shift, and a network is in one
 // shard only, so a pass observes each network at most once. It only reads:
 // no script, no prune, no ttl. A pass the context ends is partial: the
@@ -336,13 +351,14 @@ func SampleSessionLevels(ctx context.Context, now time.Time) (observed int, comp
 					networkIds = append(networkIds, networkId)
 				}
 			}
-			var live, provider []*redis.IntCmd
+			var live, provider, uncounted []*redis.IntCmd
 			if err := server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
 				pipeline := r.Pipeline()
-				live, provider = make([]*redis.IntCmd, len(networkIds)), make([]*redis.IntCmd, len(networkIds))
+				live, provider, uncounted = make([]*redis.IntCmd, len(networkIds)), make([]*redis.IntCmd, len(networkIds)), make([]*redis.IntCmd, len(networkIds))
 				for i, networkId := range networkIds {
 					live[i] = pipeline.ZCount(ctx, SessionKey(networkId, "z"), liveFrom, "+inf")
 					provider[i] = pipeline.ZCount(ctx, SessionKey(networkId, "xz"), liveFrom, "+inf")
+					uncounted[i] = pipeline.ZCount(ctx, SessionKey(networkId, "xu"), liveFrom, "+inf")
 				}
 				_, err := pipeline.Exec(ctx)
 				if errors.Is(err, server.RedisNil) {
@@ -357,7 +373,7 @@ func SampleSessionLevels(ctx context.Context, now time.Time) (observed int, comp
 				if count <= 0 {
 					continue
 				}
-				sessionLivePerNetwork.Observe(float64(max(0, count-provider[i].Val())))
+				sessionLivePerNetwork.Observe(float64(max(0, count-provider[i].Val()-uncounted[i].Val())))
 				observed++
 			}
 		}

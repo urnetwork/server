@@ -7,6 +7,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/stats"
 )
 
@@ -18,12 +19,13 @@ import (
 func ApplyBlobRetention(ctx context.Context) {
 	streamStore, _ := server.LoadBlobStore()
 	feedbackStore, _ := LoadFeedbackLogStore()
-	applyBlobRetention(ctx, streamStore, feedbackStore)
+	crashReportStore, _ := model.LoadCrashReportStore()
+	applyBlobRetention(ctx, streamStore, feedbackStore, crashReportStore)
 }
 
 // Distinct targets proceed independently and every operation joins before
 // return. This coordinates these code-owned rules, not external bucket writers.
-func applyBlobRetention(ctx context.Context, streamStore, feedbackStore server.BlobStore) {
+func applyBlobRetention(ctx context.Context, streamStore, feedbackStore, crashReportStore server.BlobStore) {
 	var streamRules, feedbackRules []server.BlobLifecycleRule
 	if streamStore != nil {
 		env, _ := server.Env()
@@ -38,6 +40,15 @@ func applyBlobRetention(ctx context.Context, streamStore, feedbackStore server.B
 	}
 	if feedbackStore != nil {
 		feedbackRules = feedbackLogLifecycleRules(feedbackStore)
+	}
+	// the crash reports are in the feedback log bucket (model
+	// LoadCrashReportStore), under a prefix of their own
+	if crashReportStore != nil {
+		crashReportRules := model.CrashReportLifecycleRules(crashReportStore, model.DefaultCrashReportSettings())
+		if feedbackStore == nil {
+			feedbackStore = crashReportStore
+		}
+		feedbackRules = append(feedbackRules, crashReportRules...)
 	}
 	if server.BlobStoresShareLifecycle(streamStore, feedbackStore) {
 		streamRules = append(streamRules, feedbackRules...)

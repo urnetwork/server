@@ -5286,6 +5286,17 @@ type FindProviders2Args struct {
 	// it is a UR Pro feature, answered for the caller of the request's
 	// credential (FindProviders2ExitClassRefusal).
 	ExitClass string `json:"exit_class,omitempty"`
+	// Carrier keeps only the discovered providers on a mobile carrier's
+	// network, in every draw of the request, Speed and Online borrowing
+	// included: those whose latest carrier facts, no older than
+	// ProviderCarrierSettings.MaxAge, are the mobile network of the carrier's
+	// autonomous system (provider_carrier_model.go). A carrier the listing
+	// does not list for one of the request's targets matches no discovered
+	// provider, and a provider named by client id is answered without the
+	// filter, so no answer says whether one provider is on a carrier. Empty
+	// keeps the carrier-blind answer; an id that is not "as" and an ASN is
+	// refused with a 400. Not a UR Pro feature: it reads no credential.
+	Carrier string `json:"carrier,omitempty"`
 }
 
 // The selectors of a selector-mode request (FP2-PROTOCOL.md §5.1), and the
@@ -5327,6 +5338,9 @@ type FindProviders2Result struct {
 	// `exit_class` from a caller that is not on UR Pro
 	// (FindProviders2ExitClassRefusal). Absent otherwise.
 	Error *FindProviders2Error `json:"error,omitempty"`
+	// The request's carrier, echoed: a client that finds no echo is talking
+	// to a server without the filter, which ignored it. Absent without one.
+	Carrier string `json:"carrier,omitempty"`
 }
 
 // A refused find-providers2 request, in auth-client's refusal shape
@@ -6688,7 +6702,26 @@ func resolveProviderLocation(
 		CountryCode:       countryEntry.CountryCode,
 		CountryLocationId: clientScore.CountryLocationId,
 	}
-	if clientScore.RegionLocationId != nil {
+	// A provider located only to its country, or only to its region, is
+	// stored with its country's id again in place of the missing region and
+	// city (SetConnectionLocation's country fallback: the columns are not
+	// null). That id names no region and no city, so the location leaves them
+	// out and the apps show just the country: a provider read "United States,
+	// United States, United States" (device finding, 2026-12-08). The location
+	// counts skip the same repeat (distinctIds). A provider with no region
+	// still plots at its country's centroid, as before.
+	countryLocationId := *clientScore.CountryLocationId
+	regionRepeated := clientScore.RegionLocationId != nil && *clientScore.RegionLocationId == countryLocationId
+	cityRepeated := clientScore.CityLocationId != nil && (*clientScore.CityLocationId == countryLocationId ||
+		(clientScore.RegionLocationId != nil && *clientScore.CityLocationId == *clientScore.RegionLocationId))
+	if regionRepeated {
+		if lat, lon, ok := centroidFor(countryEntry.CountryCode, ""); ok {
+			location.RegionCoordinates = &LocationCoordinates{
+				Lat: lat,
+				Lon: lon,
+			}
+		}
+	} else if clientScore.RegionLocationId != nil {
 		if regionEntry := directory[*clientScore.RegionLocationId]; regionEntry != nil {
 			location.Region = regionEntry.Name
 			location.RegionLocationId = clientScore.RegionLocationId
@@ -6700,7 +6733,7 @@ func resolveProviderLocation(
 			}
 		}
 	}
-	if clientScore.CityLocationId != nil {
+	if clientScore.CityLocationId != nil && !cityRepeated {
 		if cityEntry := directory[*clientScore.CityLocationId]; cityEntry != nil {
 			location.City = cityEntry.Name
 			location.CityLocationId = clientScore.CityLocationId
@@ -6764,6 +6797,11 @@ func FindProviders2(
 	// that names the accepted value.
 	if err := ValidateExitClass(findProviders2.ExitClass); err != nil {
 		return nil, fmt.Errorf("400 %w", err)
+	}
+	// so is a carrier id it cannot read (provider_carrier_model.go)
+	carrierAsn, err := parseFindProviders2Carrier(findProviders2.Carrier)
+	if err != nil {
+		return nil, err
 	}
 	// a request that names capabilities is selector mode (FP2-PROTOCOL.md
 	// §6.2); every other request is answered below exactly as before
@@ -6904,7 +6942,16 @@ func FindProviders2(
 		// the US, which fills what it leaves
 		// (network_client_location_best_available.go)
 		bestAvailable := newFindProviders2BestAvailable(findProviders2.Specs, ipInfo.CountryCode, countryLocations, bestAvailableUsCountries)
+		// the carrier filter's targets: the specs' locations and groups, and
+		// both countries a best-available spec draws from, the caller's and
+		// the US the spec named (provider_carrier_model.go)
+		carrierTargetLocationIds := maps.Clone(locationIds)
 		locationIds = bestAvailable.firstLocationIds(locationIds)
+		maps.Copy(carrierTargetLocationIds, locationIds)
+		carrierFilter, err := newFindProviders2CarrierFilter(session.Ctx, carrierAsn, carrierTargetLocationIds, locationGroupIds, specClientIds, requestTime)
+		if err != nil {
+			return nil, err
+		}
 		// the borrowed providers of the caller's country, for the answer's
 		// metrics after a US fill
 		homeBorrowedCount := 0
@@ -7135,6 +7182,10 @@ func FindProviders2(
 				if err != nil {
 					return err
 				}
+				// So do a carrier-filtered request's discovered candidates on
+				// another network; a named provider is never filtered
+				// (provider_carrier_model.go).
+				candidateClientIds = carrierFilter.drop(candidateClientIds, incapableClientIds, exclusionReadClientIds)
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
 					return err
@@ -8000,6 +8051,8 @@ func FindProviders2(
 
 	result := &FindProviders2Result{
 		Providers: providers,
+		// applied to every discovered provider (provider_carrier_model.go)
+		Carrier: findProviders2.Carrier,
 	}
 	recordFindProviders2Outcome(findProviders2, callerCountryCode, len(result.Providers))
 	observation.complete(len(result.Providers))

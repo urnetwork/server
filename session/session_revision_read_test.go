@@ -12,6 +12,8 @@ import (
 // incarnation through the inventory read, as before.
 func TestSessionRevisionReadWritesNothing(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
+		// no schema: pin the cap, so the mint reads no network's allowance
+		defer Testing_SetSessionCapPolicy(defaultSessionCapPolicy())()
 		ctx := t.Context()
 		networkId := server.NewId()
 		generation, eventId, err := ReadNetworkSessionRevision(ctx, networkId)

@@ -109,6 +109,11 @@ var accountMessageTemplates = map[string]func() Template{
 	(&NetworkWelcomeTemplate{}).Name(): func() Template {
 		return &NetworkWelcomeTemplate{}
 	},
+	// support's notification of a network's Embed request, written by the
+	// model (model.EmbedRequestTemplateName); email only
+	(&EmbedRequestTemplate{}).Name(): func() Template {
+		return &EmbedRequestTemplate{}
+	},
 	// the security notices, written by the model with the change they report
 	// (model/security_notice_model.go); email only
 	(&SecurityPayoutWalletChangedTemplate{}).Name(): func() Template {

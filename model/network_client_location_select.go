@@ -707,6 +707,11 @@ func findProviders2WithSelect(
 	if err != nil {
 		return nil, err
 	}
+	// FindProviders2 refused a carrier id it cannot read before this
+	carrierAsn, err := parseFindProviders2Carrier(findProviders2.Carrier)
+	if err != nil {
+		return nil, err
+	}
 
 	locationIds := map[server.Id]bool{}
 	locationGroupIds := map[server.Id]bool{}
@@ -814,7 +819,14 @@ func findProviders2WithSelect(
 		// the US, which fills what it leaves
 		// (network_client_location_best_available.go)
 		bestAvailable := newFindProviders2BestAvailable(findProviders2.Specs, ipInfo.CountryCode, countryLocations, bestAvailableUsCountries)
+		// the carrier filter's targets, as in legacy mode
+		carrierTargetLocationIds := maps.Clone(locationIds)
 		locationIds = bestAvailable.firstLocationIds(locationIds)
+		maps.Copy(carrierTargetLocationIds, locationIds)
+		carrierFilter, err := newFindProviders2CarrierFilter(session.Ctx, carrierAsn, carrierTargetLocationIds, locationGroupIds, specClientIds, requestTime)
+		if err != nil {
+			return nil, err
+		}
 
 		var callerNetworkId server.Id
 		if session.ByJwt != nil {
@@ -933,6 +945,8 @@ func findProviders2WithSelect(
 				if err != nil {
 					return err
 				}
+				// the carrier filter, as in legacy mode (provider_carrier_model.go)
+				candidateClientIds = carrierFilter.drop(candidateClientIds, incapableClientIds, exclusionReadClientIds)
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
 					return err
@@ -1827,6 +1841,8 @@ func findProviders2WithSelect(
 	result := &FindProviders2Result{
 		Providers: providers,
 		Select:    selection.echo(),
+		// applied to every discovered provider, as in legacy mode
+		Carrier: findProviders2.Carrier,
 	}
 	recordFindProviders2Outcome(findProviders2, callerCountryCode, len(result.Providers))
 	observation.complete(len(result.Providers))

@@ -123,6 +123,8 @@ func TestSessionRevisionReadWithAmpleTtlWritesNoTtl(t *testing.T) {
 // session. A network read steadily is refreshed about once per headroom.
 func TestSessionInventoryReadKeepsSharedKeysPastHorizon(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
+		// no schema: pin the cap, so the mint reads no network's allowance
+		defer Testing_SetSessionCapPolicy(defaultSessionCapPolicy())()
 		ctx := t.Context()
 		settings := defaultSessionInventorySettings()
 		start := server.NowUtc()

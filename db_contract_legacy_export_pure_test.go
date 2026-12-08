@@ -27,7 +27,9 @@ func TestContractLegacyExportDefaults(t *testing.T) {
 	connect.AssertEqual(t, settings.Validate(), nil)
 	connect.AssertEqual(t, settings.FloorBytes, 1000*gibibyte)
 	connect.AssertEqual(t, settings.StatementTimeout, 60*time.Second)
-	connect.AssertEqual(t, settings.XidAgeMax, int64(400_000_000))
+	connect.AssertEqual(t, settings.XidAgeMax, int64(600_000_000))
+	connect.AssertEqual(t, settings.MxidAgeMax, int64(200_000_000))
+	connect.AssertEqual(t, settings.DbXidAgeMax, int64(1_000_000_000))
 	connect.AssertEqual(t, settings.Horizon, 18*24*time.Hour)
 	connect.AssertEqual(t, settings.DropWithinHorizon, false)
 	connect.AssertEqual(t, settings.SnAmendedFromEpoch, int64(0))
@@ -37,6 +39,29 @@ func TestContractLegacyExportDefaults(t *testing.T) {
 	}
 	if time.Second < settings.LockTimeout {
 		t.Errorf("an exclusive request outside the swap waits %s", settings.LockTimeout)
+	}
+}
+
+// The swap leaves a leaf to its vacuum from 600M transaction ids (owner
+// 2026-12-08, from 400M): a leaf just under it is swapped, one at it waits,
+// and the multixact bound stays at 200M.
+func TestContractLegacyExportLeavesOldLeavesToTheirVacuum(t *testing.T) {
+	settings := testLegacyExportSettings()
+	for _, test := range []struct {
+		xidAge  int64
+		mxidAge int64
+		waits   bool
+	}{
+		{400_000_000, 0, false},
+		{599_999_999, 0, false},
+		{600_000_000, 0, true},
+		{600_000_001, 0, true},
+		{0, 199_999_999, false},
+		{0, 200_000_000, true},
+	} {
+		if waits := settings.leftToVacuum(test.xidAge, test.mxidAge); waits != test.waits {
+			t.Errorf("a leaf %d transaction ids and %d multixacts old: left to its vacuum %t, want %t", test.xidAge, test.mxidAge, waits, test.waits)
+		}
 	}
 }
 

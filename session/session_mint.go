@@ -89,6 +89,19 @@ func PrepareSessionMint(credential *ByJwt, independent bool) {
 	credential.mintStart = &sessionMintStart{sessionId: sid, fresh: fresh}
 }
 
+// PrepareRenewalSessionMint is PrepareSessionMint for the renewal of a
+// presented token (credential is its Renew()): a token that carried no
+// session, a legacy token, derives its lineage's session, and the mint that
+// starts that session is a legacy token's first renewal (Flag 4,
+// ByJwt.legacyRenewal), admitted at any count and never counted. A token that
+// carries a session keeps it, as with PrepareSessionMint.
+func PrepareRenewalSessionMint(credential *ByJwt) {
+	PrepareSessionMint(credential, false)
+	if credential.mintStart != nil {
+		credential.mintStart.renewal = true
+	}
+}
+
 // PrepareOwnSessionMint gives the client a mint creates a session of its own,
 // whatever the creating credential carries (owner decision 1: every hosted
 // proxy keeps its own listed, revocable session). Its lineage starts at the
@@ -170,14 +183,31 @@ func AssociateSessionClientInTx(ctx context.Context, tx server.PgTx, credential 
 		return err
 	}
 	credential.RootClientId = &root
+	credential.mintRootResolved = true
 	if credential.SessionId == nil {
 		return nil
 	}
 	if associated != nil && *associated != *credential.SessionId && !rebind {
 		return sessionError("client_session_changed")
 	}
+	if sessionAssociationCurrent(associated, created, credential) {
+		// Already bound: the update would only rewrite the row. On
+		// 2026-12-08 every tagged refresh and every mint under a client's
+		// own session rewrote it (postmortem 2026-12-08-sessions-switch-on).
+		return nil
+	}
 	_, err = tx.Exec(ctx, `UPDATE network_client SET session_id=$3,session_create_time=$4 WHERE client_id=$1 AND network_id=$2`, *credential.ClientId, credential.NetworkId, credential.SessionId, credential.CreateTime)
 	return err
+}
+
+// Whether a client row's session columns already hold the session and lineage
+// time AssociateSessionClientInTx would write, compared at PostgreSQL's
+// microsecond resolution.
+func sessionAssociationCurrent(associated *server.Id, created *time.Time, credential *ByJwt) bool {
+	if associated == nil || created == nil || credential.SessionId == nil || *associated != *credential.SessionId {
+		return false
+	}
+	return created.Truncate(time.Microsecond).Equal(credential.CreateTime.Truncate(time.Microsecond))
 }
 
 func RegisterAndSignInTx(ctx context.Context, tx server.PgTx, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool) (string, error) {
@@ -194,7 +224,9 @@ func RegisterAndSignInTx(ctx context.Context, tx server.PgTx, credential *ByJwt,
 		exempt, err := sessionMintExemption(ctx, tx, credential)
 		var registered *registeredSession
 		if err == nil {
-			registered, err = registerSessionMint(ctx, credential, kind, origin, fenceOrigin, exempt)
+			// the network's cap, read in the mint's transaction
+			policy := networkSessionCapPolicy(ctx, tx, credential.NetworkId)
+			registered, err = registerSessionMint(ctx, credential, kind, origin, fenceOrigin, exempt, policy)
 		}
 		if err != nil {
 			if untagErr := untagUnregisteredSessionMintInTx(ctx, tx, credential, kind, err); untagErr != nil {
@@ -212,6 +244,7 @@ func RegisterAndSignInTx(ctx context.Context, tx server.PgTx, credential *ByJwt,
 			return "", err
 		}
 	}
+	projectMintedRevocationRecordInTx(ctx, tx, credential)
 	return sign(credential), nil
 }
 
@@ -243,7 +276,7 @@ func RegisterRestoredSessionInTx(ctx context.Context, tx server.PgTx, credential
 	if err := verifySessionMintClock(ctx); err != nil {
 		return nil, err
 	}
-	registered, err := RegisterNetworkSession(ctx, credential, "restored", nil, false, now)
+	registered, err := registerNetworkSession(ctx, credential, "restored", nil, false, now, sessionExemptKeep, networkSessionCapPolicy(ctx, tx, credential.NetworkId))
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +329,7 @@ func RenewSessionCredential(clientSession *ClientSession, networkName string, pr
 	if clientLimitUpgrade != nil {
 		credential.ClientLimitUpgrade = cloneClientLimitUpgrade(clientLimitUpgrade)
 	}
-	PrepareSessionMint(credential, false)
+	PrepareRenewalSessionMint(credential)
 	err = sessionTx(clientSession.Ctx, func(tx server.PgTx) error {
 		if err := LockSessionLifecycle(clientSession.Ctx, tx, credential.NetworkId, false); err != nil {
 			return err

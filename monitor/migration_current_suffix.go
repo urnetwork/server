@@ -1157,6 +1157,17 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	// the product-updates email of a network with no email login, with its
 	// consent evidence and double opt-in, versioned by its position
 	[]snMainnetMigrationContract{productUpdatesEmailMigrationContract},
+	// the Embed monthly data grant, one row per network, versioned by its
+	// position
+	[]snMainnetMigrationContract{networkEmbedGrantMigrationContract},
+	// the mobile carrier filter's columns and index, each versioned by its
+	// position
+	providerCarrierMigrationContracts,
+	// self-serve Embed: the requests with their decisions and offers, and
+	// the terms acceptances, versioned by its position
+	[]snMainnetMigrationContract{embedRequestMigrationContract},
+	// the history of self-serve Embed requests, versioned by its position
+	[]snMainnetMigrationContract{embedRequestHistoryMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

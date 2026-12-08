@@ -122,7 +122,8 @@ func TestNetworkProxiesNeverUsedOverSocksOrWireguardShowNoNotice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		testProFeaturesWgAddresses(t, ctx)
-		// enforcement dark, as pro.yml ships today
+		// enforcement dark, which the helper sets: pro.yml enforces the
+		// features since 2026-12-03
 		testProFeaturesProOnlyPlans(t)
 		connect.AssertEqual(t, Pro().EnforceFeatures, false)
 		connect.AssertEqual(t, Pro().ProOnlyFeature(FeatureSocksProxy), true)

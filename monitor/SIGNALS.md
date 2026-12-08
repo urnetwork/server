@@ -51554,3 +51554,120 @@ ACTION:
 sum by (host, block) (increase(urnetwork_extender_webrtc_relay_offers_total{env="main",outcome="busy"}[1h]))
   / sum by (host, block) (increase(urnetwork_extender_webrtc_relay_offers_total{env="main"}[1h]))
 ```
+
+## 29. Email authentication
+
+Owner, 2026-12-08: "Please add the email security checks to our
+server/monitor probes", after a report that our mail could be spoofed. That
+night DMARC went to p=reject on ur.io and ur.xyz (bringyour.com already had
+it), and ur.io got a 2048-bit Google DKIM key (selector google2048). ur.xyz's
+SPF went to "v=spf1 -all" and, hours later, to Google Workspace's
+"v=spf1 include:_spf.google.com ~all" with an MX at smtp.google.com and a
+Google key at selector `google`, so ur.xyz is judged as a sending domain;
+the owner kept its Google mail the same day, so that selector is expected.
+These signals hold that state. The judgment lives in
+the `emailauth` package (server/emailauth), with deterministic tests over a
+table of answers; these files only ask the resolvers and raise the
+incidents. The domains and their expected selectors are in code
+(`emailauth.DefaultDomains`), default on:
+
+| Domain | SPF | DKIM selectors expected |
+|---|---|---|
+| ur.io | one record, ends in -all or ~all, at most 10 lookups | google2048, brevo1, brevo2, w4g7i33vibzg67arjy7ydpmh3pvovx5q (Amazon SES) |
+| ur.xyz | one record, ends in -all or ~all, at most 10 lookups | google |
+| bringyour.com | one record, ends in -all or ~all, at most 10 lookups | google2048 |
+
+Every domain needs exactly one DMARC record with p=reject, and sp absent
+or reject. The 1024-bit `google` selectors of ur.io and bringyour.com are
+being retired for google2048 (ur.io's about a week from 12-08) and are not
+expected, so their removal raises nothing. The SES
+selector gspi5d42v3dgu44z3hxw3oxbrpthkf7n is dead (an empty key) and is not
+expected either. Intercom is not used: ur.io's intercom selector was deleted
+on 12-08 and is not expected; bringyour.com's intercom record is not
+expected either. A selector added to `DefaultDomains` is validated from its
+first run.
+
+### 29.1 Email authentication records
+
+Probe: `email-auth`
+
+Status: added 2026-12-08. On 12-08 every domain passed at 1.1.1.1 and
+8.8.8.8.
+
+Source: the TXT records of each domain's DMARC name (`_dmarc.<domain>`), the
+domain itself (SPF), every name its SPF record includes or redirects to, and
+`<selector>._domainkey.<domain>` for each expected selector, CNAMEs followed.
+Every 30 minutes the probe asks two public resolvers, 1.1.1.1 and 8.8.8.8,
+over the DNS wire protocol with recursion desired (Go's resolver, UDP then
+TCP when truncated). It judges each resolver's answers on its own, so a
+change one resolver's cache still hides is found from the other. Codes,
+policy values, lookup counts and key sizes reach the alert; no record text
+or key does.
+
+Classes, each WARN after 2 consecutive runs:
+
+- `email-dmarc-regressed`, per domain: no DMARC record (`dmarc_missing`),
+  more than one (`dmarc_multiple`), p not reject (`dmarc_policy_not_reject`),
+  sp present and not reject (`dmarc_subdomain_policy_not_reject`), or a
+  record that does not parse (`dmarc_unparseable`: no p, an unknown policy,
+  a tag without a value or given twice). A value that does not start with
+  exactly `v=DMARC1` is not a DMARC record, as RFC 7489 §6.3 says.
+- `email-spf-regressed`, per domain:
+  - no SPF record (`spf_missing`), or more than one (`spf_multiple`);
+  - a record that ends permissively (`spf_permissive_all`): +all, ?all, a
+    bare all, or no all and no redirect, which is neutral; also an include
+    whose record passes every sender;
+  - more than 10 DNS-querying terms across includes and redirects
+    (`spf_too_many_lookups`, RFC 7208 §4.6.4);
+  - an include or redirect target without exactly one valid SPF record
+    (`spf_target_invalid`);
+  - a record that does not parse (`spf_unparseable`);
+  - for a domain `emailauth.DefaultDomains` holds to an exact record (one
+    that sends no mail, `v=spf1 -all`), anything but that record
+    (`spf_not_exact`). No domain is held to one since ur.xyz began sending
+    through Google on 12-08.
+- `email-dkim-regressed`, per domain and selector: no key record
+  (`dkim_missing`), more than one (`dkim_multiple`), an empty key, which is
+  revoked (`dkim_empty_key`), or a key that does not parse
+  (`dkim_invalid_key`). A short key is §29.2's.
+- `email-auth-unobservable` (visibility), per domain: no resolver answered
+  every question of the domain, or the policy is invalid. The domain's
+  incidents hold while it lasts.
+
+A domain one resolver answered for is judged from that resolver alone.
+
+ACTION: read the record at the authoritative nameservers and at each
+resolver (`dig +short TXT _dmarc.ur.io @1.1.1.1`; ur.io and ur.xyz are on
+Cloudflare, bringyour.com on Route 53), restore it, and rerun the signal. A
+selector retired on purpose comes out of `emailauth.DefaultDomains` in the
+same change that retires it.
+
+### 29.2 Email DKIM key strength
+
+Probe: `email-dkim-keys`
+
+Status: added 2026-12-08.
+
+Source: the DKIM keys of §29.1's selectors, read the same way. An RSA key
+shorter than 2048 bits (`emailauth.Settings.MinRsaKeyBits`) raises
+`email-dkim-weak-key`, per domain and selector, after 2 runs. It is a
+visibility class: a weakness, never an incident.
+
+Since 12-08 no warning is expected: every expected selector publishes a
+2048-bit key. ur.io's 1024-bit intercom selector was deleted (Intercom is not
+used), and bringyour.com moved to google2048 the same day.
+
+It is a signal of its own because a visibility alert holds every clear of
+its signal. Inside §29.1 a short key would keep a fixed DMARC or SPF
+regression open for as long as the key is published. Here it holds only
+these warnings: a rotated key's warning clears once no expected selector is
+short. A selector no resolver answered for holds its warning; §29.1 reports
+the failed lookups.
+
+ACTION: rotate the key at the sending service to 2048 bits or more.
+- Google Workspace: generate a new selector, publish it, then start
+  authentication.
+- Brevo, SES and Intercom generate their own keys.
+
+Then update `emailauth.DefaultDomains` with the new selector, and remove the
+old one once the service signs with the new one.
