@@ -695,7 +695,7 @@ func runFs42DnsStep(t testing.TB, loss dnsT3Loss) {
 // A P-256 key and a leaf on it naming name and its wildcard, as a device's certificate does.
 func dnsT3ReclaimLeaf(t testing.TB, name string) (*ecdsa.PrivateKey, []byte) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
