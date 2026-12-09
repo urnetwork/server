@@ -1257,6 +1257,10 @@ func EndReconciledEntitlementForNetworkPurchaseTokenInConn(connOwner server.PgCo
 // revenue or a paid period, else its latest hold. The window's other holds,
 // rows with neither, are removed, and their markers end with the rest; its
 // other paid rows keep their revenue and end a microsecond apart before it.
+//
+// A transaction a goodwill marker keeps past now (payment_goodwill_model.go)
+// is taken out of the scope first, so its window runs to its own end; a scope
+// of nothing but kept transactions ends nothing.
 func endReconciledEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1266,6 +1270,22 @@ func endReconciledEntitlementInTx(
 	purchaseToken string,
 	now time.Time,
 ) []server.Id {
+	if transactionIds != nil {
+		kept := paymentGoodwillKeptTransactionIdsInTx(tx, ctx, market, networkId, transactionIds, now)
+		if 0 < len(kept) {
+			scope := []string{}
+			for _, transactionId := range transactionIds {
+				if !kept[transactionId] {
+					scope = append(scope, transactionId)
+				}
+			}
+			if len(scope) == 0 {
+				return nil
+			}
+			transactionIds = scope
+		}
+	}
+
 	// The period balances the ended renewals granted, matched by window end, and
 	// the running Pro cycle grant (pro_grant_cycle_model.go) of each network the
 	// ending leaves with no supporter renewal open. A cycle's grant has its own
