@@ -294,6 +294,9 @@ func initTaskSchedule(ctx context.Context) {
 		// the warp alert rules that warn before AWS's review lines; env main
 		// only
 		work.ScheduleSesWatch(clientSession, tx)
+		// the HTTPS checks of our public sites' key URLs (CLOUDFLARE.md G14's
+		// outside probe, in the xops repo); env main only
+		work.ScheduleSiteWatch(clientSession, tx)
 	}, server.TxReadCommitted)
 	work.ScheduleSettlementAccountingTasks(ctx)
 	// After the commit, in its own bounded transactions.
@@ -1030,6 +1033,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.SesWatch,
 			work.SesWatchPost,
+		),
+		// the site watch (taskworker/work/site_watch.go)
+		task.NewTaskTargetWithPost(
+			work.SiteWatch,
+			work.SiteWatchPost,
 		),
 	)
 
