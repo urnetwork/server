@@ -36,6 +36,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -1016,6 +1017,20 @@ func solanaChainAct(run *paymentReconcileRun, store string, signature string, de
 			return true
 		}
 		credited, err := solanaChainCredit(run.connOwner, run.clientSession, decision.intent, signature, decision.tokenAmountUsd)
+		if errors.Is(err, model.ErrPaymentNetworkNotFound) {
+			// The intent's network was deleted: no retry can credit it. As an
+			// error the leg read it again on every run, and the receiver leg
+			// never moved its cursor past it, so every later transfer into
+			// that receiver went unexamined for good. It is recorded once for
+			// the owner, who places the payment; nothing picks another network.
+			run.recordCreditUnfulfillableOnce(store, decision.intent.NetworkId, signature, map[string]any{
+				"reason":     "destination_deleted",
+				"reference":  decision.intent.PaymentReference,
+				"amount_usd": decision.tokenAmountUsd,
+				"chain_leg":  leg,
+			})
+			return true
+		}
 		if err != nil {
 			run.record(store, model.PaymentReconcileActionError, decision.intent.NetworkId, signature, map[string]any{
 				"error": err.Error(),

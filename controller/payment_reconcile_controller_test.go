@@ -341,6 +341,13 @@ type stripeReconcileTestEnv struct {
 	checkoutSessionReads    map[string]int
 	// called with the session id before a session read is answered
 	onCheckoutSessionRead func(sessionId string)
+	// the refund leg's listings (payment_reconcile_stripe_refunds.go), newest
+	// first, as GET /v1/refunds and GET /v1/disputes serve them; empty unless
+	// a test sets them
+	refunds             []map[string]any
+	disputes            []map[string]any
+	refundListRequests  atomic.Int64
+	disputeListRequests atomic.Int64
 
 	testServer *httptest.Server
 }
@@ -498,6 +505,35 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(session)
+	})
+	// as Stripe: the page after starting_after, in the listing's order
+	listAfter := func(w http.ResponseWriter, r *http.Request, objects []map[string]any) {
+		if startingAfter := r.URL.Query().Get("starting_after"); startingAfter != "" {
+			index := slices.IndexFunc(objects, func(object map[string]any) bool {
+				return object["id"] == startingAfter
+			})
+			if index < 0 {
+				http.Error(w, "no such object", http.StatusBadRequest)
+				return
+			}
+			objects = objects[index+1:]
+		}
+		if objects == nil {
+			objects = []map[string]any{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"data":     objects,
+			"has_more": false,
+		})
+	}
+	mux.HandleFunc("GET /v1/refunds", func(w http.ResponseWriter, r *http.Request) {
+		env.refundListRequests.Add(1)
+		listAfter(w, r, env.refunds)
+	})
+	mux.HandleFunc("GET /v1/disputes", func(w http.ResponseWriter, r *http.Request) {
+		env.disputeListRequests.Add(1)
+		listAfter(w, r, env.disputes)
 	})
 	env.testServer = httptest.NewServer(mux)
 
