@@ -20,9 +20,12 @@
 //
 // Each phase fills like a legacy request, within its pool: the requested
 // mode's natives, then the other mode's natives at the backfill offset,
-// then the Online union at twice the offset; an Online request draws the
-// pool's Online members uniformly, and force_minimum the pool's forced
-// records. A force_minimum phase whose forced records answered nothing
+// then the Online union at twice the offset (a request that excludes the
+// Quality pool, network_client_location_quality_pool.go, borrows no Quality
+// native, so its speed request goes from Speed to the Online union); an
+// Online request draws the pool's Online members uniformly, and
+// force_minimum the pool's forced records. A force_minimum phase whose
+// forced records answered nothing
 // takes the online fallback: the pool's Online members drawn uniformly, as
 // an Online request draws them, at twice the offset (owner decision
 // 2026-12-06). A phase never redraws a provider an earlier phase or a name
@@ -1492,60 +1495,67 @@ func findProviders2WithSelect(
 					return answered, nil
 				}
 
-				observation.enter("load_backfill")
-				observation.load.privateSource = "alternate_legacy"
-				otherClientScores, otherCursor, err := loadFindProviders2PoolPreferred(requestSettings.NativeReaderEnabled, false, otherRankMode, read, readFacets)
-				if err != nil {
-					if session.Ctx.Err() != nil {
+				// the other bucket's natives, unless they are the Quality pool the
+				// request excludes (findProviders2BorrowsNatives): a speed request
+				// without it goes from its own natives to the Online union
+				otherClientScores := map[server.Id]*ClientScore{}
+				var otherCursor *clientScoreCursor
+				pastCutoffClientScores := map[server.Id]*ClientScore{}
+				if findProviders2BorrowsNatives(findProviders2, otherRankMode) {
+					observation.enter("load_backfill")
+					observation.load.privateSource = "alternate_legacy"
+					var err error
+					otherClientScores, otherCursor, err = loadFindProviders2PoolPreferred(requestSettings.NativeReaderEnabled, false, otherRankMode, read, readFacets)
+					if err != nil {
+						if session.Ctx.Err() != nil {
+							return answered, err
+						}
+						observation.backfillUnavailable = true
+						if otherCursor != nil {
+							otherCursor.sourceIncomplete = true
+						}
+					}
+					if otherClientScores == nil {
+						otherClientScores = map[server.Id]*ClientScore{}
+					}
+					observation.loaded += len(otherClientScores)
+					if err := readExclusions(requestFilter, otherClientScores, otherRankMode, true, nil); err != nil {
 						return answered, err
 					}
-					observation.backfillUnavailable = true
-					if otherCursor != nil {
-						otherCursor.sourceIncomplete = true
+					filterPool(requestFilter, otherClientScores, otherRankMode, hardExcludedClientIds)
+					if otherCursor != nil && otherCursor.nativeOnly {
+						retainNativeClientScores(otherClientScores, otherRankMode)
 					}
-				}
-				if otherClientScores == nil {
-					otherClientScores = map[server.Id]*ClientScore{}
-				}
-				observation.loaded += len(otherClientScores)
-				if err := readExclusions(requestFilter, otherClientScores, otherRankMode, true, nil); err != nil {
-					return answered, err
-				}
-				filterPool(requestFilter, otherClientScores, otherRankMode, hardExcludedClientIds)
-				if otherCursor != nil && otherCursor.nativeOnly {
-					retainNativeClientScores(otherClientScores, otherRankMode)
-				}
-				if err := refillPool(requestFilter, n, otherClientScores, nativeClientScores, otherRankMode, otherCursor, hardExcludedClientIds, true, true); err != nil {
-					return answered, err
-				}
-				observation.backfillClientScores = otherClientScores
-				observation.enter("select")
+					if err := refillPool(requestFilter, n, otherClientScores, nativeClientScores, otherRankMode, otherCursor, hardExcludedClientIds, true, true); err != nil {
+						return answered, err
+					}
+					observation.backfillClientScores = otherClientScores
+					observation.enter("select")
 
-				// the other bucket's natives, Quality borrowing only Speed
-				// natives within its cutoffs
-				borrowableClientScores := map[server.Id]*ClientScore{}
-				pastCutoffClientScores := map[server.Id]*ClientScore{}
-				for clientId, clientScore := range otherClientScores {
-					if !clientScore.PassesMinimums[otherRankMode] ||
-						(otherRankMode == RankModeQuality && !qualityReadClientIds[clientId]) {
-						continue
+					// Quality borrows only the Speed natives within its cutoffs
+					borrowableClientScores := map[server.Id]*ClientScore{}
+					for clientId, clientScore := range otherClientScores {
+						if !clientScore.PassesMinimums[otherRankMode] ||
+							(otherRankMode == RankModeQuality && !qualityReadClientIds[clientId]) {
+							continue
+						}
+						if _, native := nativeClientScores[clientId]; native {
+							continue
+						}
+						if clientIdAnswers[clientId] != nil {
+							continue
+						}
+						if rankMode == RankModeQuality && ClientScoreCutoffTier <= clientScore.Tiers[RankModeQuality] {
+							pastCutoffClientScores[clientId] = clientScore
+							continue
+						}
+						borrowableClientScores[clientId] = clientScore
 					}
-					if _, native := nativeClientScores[clientId]; native {
-						continue
+					drawPools.record(borrowableClientScores, remainingCount(), otherRankMode)
+					for _, clientId := range selectProviders(borrowableClientScores, otherRankMode, remainingCount()) {
+						clientScore := otherClientScores[clientId]
+						answer(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, "borrowed")
 					}
-					if clientIdAnswers[clientId] != nil {
-						continue
-					}
-					if rankMode == RankModeQuality && ClientScoreCutoffTier <= clientScore.Tiers[RankModeQuality] {
-						pastCutoffClientScores[clientId] = clientScore
-						continue
-					}
-					borrowableClientScores[clientId] = clientScore
-				}
-				drawPools.record(borrowableClientScores, remainingCount(), otherRankMode)
-				for _, clientId := range selectProviders(borrowableClientScores, otherRankMode, remainingCount()) {
-					clientScore := otherClientScores[clientId]
-					answer(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, "borrowed")
 				}
 				// a best-available request's caller's country lends no Online
 				// provider: the US fill draws the rest first
