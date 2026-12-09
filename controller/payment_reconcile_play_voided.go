@@ -40,9 +40,10 @@ package controller
 // (playCreditWindowInTx) refuses a window whose paying order was voided.
 // Otherwise the next poll or run credited it afresh.
 //
-// The leg keeps its own window in its checkpoint, like the Stripe refund leg.
-// Play keeps 30 days of voided purchases, so the first pass reads no further
-// back than that.
+// Every pass lists the orders voided within RefundLookback (Play keeps 30
+// days), like the Stripe refund leg, so the leg never holds the store's
+// watermark; a pass the budget cuts short leaves a checkpoint the next run
+// continues from.
 
 import (
 	"errors"
@@ -242,18 +243,15 @@ func playHandleVoidedOrderInConn(connOwner server.PgConn,
 	return outcome, nil
 }
 
-// The Play refund leg's checkpoint. PassStart is set while a pass is in
-// progress.
+// The Play refund leg's checkpoint, written while a pass is in progress: a run
+// left it before it listed everything voided since PassSince.
 type playVoidedCheckpoint struct {
-	// the voided purchases of the pass voided at or after it; the next pass's
-	// start once a pass completed
+	// the voided purchases of the pass were voided at or after it
 	PassSince *time.Time `json:"pass_since,omitempty"`
-	// when the pass in progress began; nil when none is in progress
+	// when the pass in progress began
 	PassStart *time.Time `json:"pass_start,omitempty"`
 	// the page the pass continues at; "" for its first
 	PageToken string `json:"page_token,omitempty"`
-	// the pass's errors so far: a pass with any reads its window again
-	PassErrors int `json:"pass_errors,omitempty"`
 	// the run's voided purchases examined, for the operator
 	Examined int `json:"examined"`
 	// the run completed a pass
@@ -267,25 +265,23 @@ func (self *paymentReconcileRun) reconcilePlayVoided(packageName string) {
 	settings := self.runSettings()
 	earliest := self.now.Add(-playVoidedPurchasesMaxLookback)
 
-	passSince := self.now.Add(-max(settings.RefundFirstLookback, 0))
+	passSince := self.now.Add(-max(settings.RefundLookback, 0))
 	passStart := self.now
-	passErrors := 0
 	pageToken := ""
 	checkpoint := &playVoidedCheckpoint{}
-	if self.readCheckpoint(store, paymentReconcileLegRefunds, checkpoint) && checkpoint.PassSince != nil {
+	resumed := self.readCheckpoint(store, paymentReconcileLegRefunds, checkpoint) &&
+		checkpoint.PassSince != nil && checkpoint.PassStart != nil
+	if resumed {
+		// a pass a run left: the same window, at the page it reached
 		passSince = *checkpoint.PassSince
-		if checkpoint.PassStart != nil {
-			passStart = *checkpoint.PassStart
-			passErrors = checkpoint.PassErrors
-			pageToken = checkpoint.PageToken
-		}
+		passStart = *checkpoint.PassStart
+		pageToken = checkpoint.PageToken
 	}
 	if passSince.Before(earliest) {
 		// Play lists no further back
 		passSince = earliest
 	}
 	examinedBefore := self.storeResult(store).Examined
-	errorsBefore := self.storeResult(store).Errors
 	complete := false
 	restart := false
 
@@ -355,26 +351,22 @@ func (self *paymentReconcileRun) reconcilePlayVoided(packageName string) {
 		}
 	}()
 
-	passErrors += self.storeResult(store).Errors - errorsBefore
 	next := &playVoidedCheckpoint{
 		Examined: self.storeResult(store).Examined - examinedBefore,
 		Complete: complete,
 	}
-	switch {
-	case complete && passErrors == 0:
-		nextSince := passStart.Add(-max(settings.RefundOverlap, 0))
-		next.PassSince = &nextSince
-	case complete || restart:
-		next.PassSince = &passSince
-	default:
+	if !complete && !restart {
 		// a page cut short is read again from its start: the orders it
 		// handled are recorded and cost no store call
 		next.PassSince = &passSince
 		next.PassStart = &passStart
 		next.PageToken = pageToken
-		next.PassErrors = passErrors
 	}
-	self.writeCheckpoint(store, paymentReconcileLegRefunds, next)
+	// a run that begins and completes its pass leaves nothing to continue,
+	// and a checkpoint that says so is already the latest
+	if resumed || next.PassStart != nil {
+		self.writeCheckpoint(store, paymentReconcileLegRefunds, next)
+	}
 	self.publishPagedLeg(store, paymentReconcileLegRefunds, passStart, -1)
 }
 

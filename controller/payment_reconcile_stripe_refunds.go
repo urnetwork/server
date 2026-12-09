@@ -40,13 +40,12 @@ package controller
 // (market manual) and its other purchases keep their windows, and its Pro
 // cycle grant ends only when no other supporter window is open.
 //
-// The leg keeps its own window in its checkpoint, so it never holds the
-// store's watermark, which belongs to the invoice listing. A pass lists the
-// refunds created since its window's start, newest first, then the disputes
-// created within StripeDisputeLookback. A pass the budget cuts short is
-// continued by the next run; a pass with an error in it is read again from
-// the same start; a complete pass moves the window to its own start, less
-// RefundOverlap. The first pass reads RefundFirstLookback back.
+// Every pass lists the refunds created within RefundLookback, newest first,
+// then the disputes created within StripeDisputeLookback, so the leg never
+// holds the store's watermark, which belongs to the invoice listing, and a
+// refund that failed to process is read again by every pass while it is in
+// the window. A pass the budget cuts short leaves a checkpoint the next run
+// continues from.
 
 import (
 	"errors"
@@ -87,12 +86,12 @@ func stripeRefundReturnedNothing(status string) bool {
 	return status == "failed" || status == "canceled"
 }
 
-// The refund leg's checkpoint. PassStart is set while a pass is in progress.
+// The refund leg's checkpoint, written while a pass is in progress: a run left
+// it before it listed everything since PassSince.
 type stripeRefundsCheckpoint struct {
-	// the refunds of the pass created at or after it; the next pass's start
-	// once a pass completed
+	// the refunds of the pass were created at or after it
 	PassSince *time.Time `json:"pass_since,omitempty"`
-	// when the pass in progress began; nil when none is in progress
+	// when the pass in progress began
 	PassStart *time.Time `json:"pass_start,omitempty"`
 	// the last refund the pass handled; "" when it handled none yet
 	RefundsAfter string `json:"refunds_after,omitempty"`
@@ -100,8 +99,6 @@ type stripeRefundsCheckpoint struct {
 	RefundsDone bool `json:"refunds_done,omitempty"`
 	// the last dispute the pass handled; "" when it handled none yet
 	DisputesAfter string `json:"disputes_after,omitempty"`
-	// the pass's errors so far: a pass with any reads its window again
-	PassErrors int `json:"pass_errors,omitempty"`
 	// the run's refunds and disputes examined, for the operator
 	Examined int `json:"examined"`
 	// the run completed a pass
@@ -113,26 +110,23 @@ func (self *paymentReconcileRun) reconcileStripeRefunds() {
 	store := model.SubscriptionMarketStripe
 	settings := self.runSettings()
 
-	passSince := self.now.Add(-max(settings.RefundFirstLookback, 0))
+	passSince := self.now.Add(-max(settings.RefundLookback, 0))
 	passStart := self.now
-	passErrors := 0
 	refundsAfter := ""
 	refundsDone := false
 	disputesAfter := ""
 	checkpoint := &stripeRefundsCheckpoint{}
-	if self.readCheckpoint(store, paymentReconcileLegRefunds, checkpoint) && checkpoint.PassSince != nil {
+	resumed := self.readCheckpoint(store, paymentReconcileLegRefunds, checkpoint) &&
+		checkpoint.PassSince != nil && checkpoint.PassStart != nil
+	if resumed {
+		// a pass a run left: the same window, after what it handled
 		passSince = *checkpoint.PassSince
-		if checkpoint.PassStart != nil {
-			// a pass a run left: the same window, after what it handled
-			passStart = *checkpoint.PassStart
-			passErrors = checkpoint.PassErrors
-			refundsAfter = checkpoint.RefundsAfter
-			refundsDone = checkpoint.RefundsDone
-			disputesAfter = checkpoint.DisputesAfter
-		}
+		passStart = *checkpoint.PassStart
+		refundsAfter = checkpoint.RefundsAfter
+		refundsDone = checkpoint.RefundsDone
+		disputesAfter = checkpoint.DisputesAfter
 	}
 	examinedBefore := self.storeResult(store).Examined
-	errorsBefore := self.storeResult(store).Errors
 	complete := false
 	restart := false
 
@@ -250,28 +244,22 @@ func (self *paymentReconcileRun) reconcileStripeRefunds() {
 		}
 	}()
 
-	passErrors += self.storeResult(store).Errors - errorsBefore
 	next := &stripeRefundsCheckpoint{
 		Examined: self.storeResult(store).Examined - examinedBefore,
 		Complete: complete,
 	}
-	switch {
-	case complete && passErrors == 0:
-		// the next pass starts where this one began, less the overlap
-		nextSince := passStart.Add(-max(settings.RefundOverlap, 0))
-		next.PassSince = &nextSince
-	case complete || restart:
-		// read the same window again from its start
-		next.PassSince = &passSince
-	default:
+	if !complete && !restart {
 		next.PassSince = &passSince
 		next.PassStart = &passStart
 		next.RefundsAfter = refundsAfter
 		next.RefundsDone = refundsDone
 		next.DisputesAfter = disputesAfter
-		next.PassErrors = passErrors
 	}
-	self.writeCheckpoint(store, paymentReconcileLegRefunds, next)
+	// a run that begins and completes its pass leaves nothing to continue,
+	// and a checkpoint that says so is already the latest
+	if resumed || next.PassStart != nil {
+		self.writeCheckpoint(store, paymentReconcileLegRefunds, next)
+	}
 	self.publishPagedLeg(store, paymentReconcileLegRefunds, passStart, -1)
 }
 

@@ -125,20 +125,18 @@ type PaymentReconcileSettings struct {
 	// at once. 60 s, a small part of the run's time budget. Non-positive
 	// retries nothing.
 	StoreRetryMaxDelay time.Duration
-	// How far back a store's refund leg reads on its first pass, when it has
-	// no checkpoint yet (payment_reconcile_stripe_refunds.go,
-	// payment_reconcile_play_voided.go): 180 days. Every refund the webhooks
-	// processed is in its ledger and costs no store call. The Stripe refunds
-	// older than that which no webhook processed predate the ledger, and none
-	// bought a window still open (read 2026-12-09): a first pass reaching them
-	// would only record each as unmatched at once, which the payment monitor
-	// reads as new unmatched refunds. Play keeps 30 days of voided purchases
-	// and its leg reads no further. Later passes read from where the last
-	// complete one began, less RefundOverlap.
-	RefundFirstLookback time.Duration
-	// How far before the start of the last complete pass the next pass of a
-	// refund leg begins, so a refund the store lists late is read again: a day.
-	RefundOverlap time.Duration
+	// How far back a store's refund leg reads on every pass
+	// (payment_reconcile_stripe_refunds.go, payment_reconcile_play_voided.go):
+	// the refunds created, or the orders voided, in the last 30 days. Every
+	// refund a webhook processed is in its ledger and costs no store call, so
+	// a pass reads little more than a page. A pass the budget cuts short is
+	// continued by the next run from its checkpoint; a complete pass leaves
+	// none. Play keeps 30 days of voided purchases. The Stripe refunds no
+	// webhook ever processed are older and predate the ledger, and none bought
+	// a window still open (read 2026-12-09): a pass reaching them would only
+	// record each as unmatched at once, which the payment monitor reads as new
+	// unmatched refunds.
+	RefundLookback time.Duration
 	// How far back the Stripe refund leg reads disputes on every pass: an
 	// inquiry that becomes a dispute keeps its creation time, so a window from
 	// the last pass would never see the change. Disputes are few, and the
@@ -163,8 +161,7 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		StoreRetryDelay:             1 * time.Second,
 		StoreRetryJitter:            1 * time.Second,
 		StoreRetryMaxDelay:          60 * time.Second,
-		RefundFirstLookback:         180 * 24 * time.Hour,
-		RefundOverlap:               24 * time.Hour,
+		RefundLookback:              30 * 24 * time.Hour,
 		StripeDisputeLookback:       120 * 24 * time.Hour,
 	}
 }
