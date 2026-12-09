@@ -25,7 +25,7 @@ func TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts(t *testin
 	if got := migrationCatalogAuthorityHead(nil); got != first-1 {
 		t.Fatalf("absent contracts certified head %d", got)
 	}
-	if got := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts); got != server.MigrationCount() {
+	if got := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); got != server.MigrationCount() {
 		t.Fatalf("current source catalog head %d differs from published source", got)
 	}
 }
@@ -35,8 +35,8 @@ func TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts(t *testin
 // no global catalog, server migration list or live source is changed.
 func TestMigrationsCompiledHeadBeyondCatalogStaysUnknown(t *testing.T) {
 	head := server.MigrationCount()
-	contracts := make([]snMainnetMigrationContract, 0, len(migrationCurrentSuffixContracts))
-	for _, contract := range migrationCurrentSuffixContracts {
+	contracts := make([]snMainnetMigrationContract, 0, len(migrationCurrentSuffixContracts()))
+	for _, contract := range migrationCurrentSuffixContracts() {
 		if contract.artifact.requiredVersion < head {
 			contracts = append(contracts, contract)
 		}

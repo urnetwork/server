@@ -35,11 +35,11 @@ UNION ALL
 // through the selected qualification clock. The exception table, its key,
 // checks and round key, its insert guard, its append-only, truncate and
 // insert triggers, and the admitted evidence view are new.
-var competitionExecutorAdmissionExceptionMigrationContract = func() snMainnetMigrationContract {
+var competitionExecutorAdmissionExceptionMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	bodies := server.CompetitionExecutorAdmissionExceptionBodiesSql()
 	control := server.CompetitionExecutorControlAmendmentBodiesSql()
 	old := snMainnetMigrationLiteral(control.HostsReady)
-	inherited := competitionExecutorQualificationRecoveryMigrationContract.query
+	inherited := competitionExecutorQualificationRecoveryMigrationContract().query
 	if strings.Count(inherited, old) != 1 {
 		panic("admission exception predecessor custody body is absent or ambiguous")
 	}
@@ -96,4 +96,4 @@ var competitionExecutorAdmissionExceptionMigrationContract = func() snMainnetMig
 		queries = append(queries, snMainnetMigrationTrigger(trigger.table, trigger.name, trigger.function, trigger.kind))
 	}
 	return migrationCurrentSuffix(server.CompetitionExecutorAdmissionExceptionMigrationVersion(), "retained host admission exception with retained qualification recovery custody", queries...)
-}()
+})

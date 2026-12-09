@@ -89,7 +89,7 @@ func TestMigrationsContractPartitionedCatalog(t *testing.T) {
 			t.Fatalf("partitioned contract tables report drift at the head: %s", drift)
 		}
 		head := server.MigrationCount()
-		for _, artifact := range migrationArtifacts {
+		for _, artifact := range migrationArtifacts() {
 			if artifact.removedVersion != 0 && artifact.removedVersion <= head {
 				continue
 			}

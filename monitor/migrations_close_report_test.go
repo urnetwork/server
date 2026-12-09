@@ -14,7 +14,7 @@ func TestMigrationsCloseReportCatalog(t *testing.T) {
 			t.Helper()
 			server.Db(ctx, func(conn server.PgConn) {
 				var actual bool
-				server.Raise(conn.QueryRow(ctx, "SELECT "+contractCloseReportArtifactQuery).Scan(&actual))
+				server.Raise(conn.QueryRow(ctx, "SELECT "+contractCloseReportArtifactQuery()).Scan(&actual))
 				if actual != want {
 					t.Fatal("close-report catalog ownership predicate disagrees with native schema")
 				}
