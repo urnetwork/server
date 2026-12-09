@@ -6412,6 +6412,162 @@
         }
       ],
       "description": "find-providers2 quality lookups per second (rank mode quality, or none) by caller, the plan of the lookup's network and what served them, summed over the api, alt, proxy and taskworker processes. The Quality pool is for UR Pro and Embed plans (owner, 2026-12-09): their lookups are served from Quality, then Speed, then Online (quality); a free network's, and one with no network (no credential, one that did not verify, or a plan read that failed: unknown), are answered as speed lookups, Speed then Online (substituted). app is a lookup over http; hosted is a hosted proxy's discovery and the exit draws made for hosted proxies, which follow the plan of the network that owns the proxy."
+    },
+    {
+      "id": 946,
+      "type": "row",
+      "title": "post-quantum identity (connect PQ-IDENTITY.md)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 289
+      },
+      "panels": []
+    },
+    {
+      "id": 947,
+      "type": "timeseries",
+      "title": "seal-proven providers by post-quantum identity key",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 290
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (state) (urnetwork_stats_post_quantum_identity_providers{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{state}}"
+        }
+      ],
+      "description": "The seal-proven providers, the online bucket's positive post-quantum signal, by whether the platform lists a post-quantum identity key for them (connect PQ-IDENTITY.md §3.6): listed when a ckeypq_ record holds the hash of the ML-DSA-87 key they published beside their Ed25519 key, unlisted otherwise. Counted by the provider dashboard refresh, once for the fleet every 5 minutes; absent while the records could not be read."
+    },
+    {
+      "id": 948,
+      "type": "timeseries",
+      "title": "post-quantum identity share, and strict",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 290
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.8
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_stats_post_quantum_identity_share{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "listed share"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_stats_post_quantum_identity_strict{env=\"$env\"})",
+          "refId": "B",
+          "legendFormat": "strict started"
+        }
+      ],
+      "description": "The listed share of the seal-proven providers, and whether strict post-quantum identity has started (connect PQ-IDENTITY.md §3.6; owner decision D8). At 80% the first refresh sets the latch post_quantum_identity_strict_since, and from then on post-quantum clients use only providers whose post-quantum identity checks out: discovery answers their requests with listed providers only, and their new window clients refuse any other. Strict reads 100% once started and stays there until the latch is deleted, the undo."
     }
   ]
 }

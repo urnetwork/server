@@ -10,25 +10,34 @@
 //
 //   - the subnet compares its members by one signal: the median of each
 //     member's newest successful URL probe tcp times when at least two members
-//     have one, else each member's connect latency when at least two have one,
-//     else none, and the split is 1/k as today;
-//   - a measured member at or over CutoffRatio (1.5) times the subnet's lowest
-//     latency gets nothing: "mismatched latencies means there is a fundamental
-//     difference in the network, which should not be the case on a common
-//     subnet" (owner);
-//   - the members left share the subnet's 1 by exp(-(latency - lowest) /
-//     temperature);
-//   - a member without the subnet's signal is not cut off, since nothing shows
-//     it differs, and is weighed as if at the slowest latency left, the lowest
-//     factor in the subnet, until it is measured;
+//     have one, else each member's connect latency;
+//   - a member without the subnet's signal is compared by the other one, with
+//     the subnet's lowest of that signal: most members have a connect latency,
+//     and a provider is probed about every 22 minutes, so a provider without
+//     a URL probe time is mostly one not probed in the window or failing its
+//     probes;
+//   - a member with neither gets nothing: "providers without latency checks
+//     should be cut. if they are operating correctly they will get a latency
+//     check" (owner, 2026-12-09). A subnet where no member has either splits
+//     1/k as today: nothing tells its members apart, and cutting them all
+//     would drop the subnet's reliability;
+//   - a member at or over CutoffRatio (1.5) times the lowest of the signal it
+//     is compared by gets nothing: "mismatched latencies means there is a
+//     fundamental difference in the network, which should not be the case on
+//     a common subnet" (owner);
+//   - the members left compared by the subnet's signal share the subnet's 1
+//     by exp(-(latency - lowest) / temperature); a member left compared by the
+//     other signal is weighed as the slowest of them, the lowest factor, since
+//     the two signals do not compare;
 //   - a member's projected load, the subnet's load in the block times its
 //     share, may not pass CapacityFraction of its measured throughput; the
-//     excess goes to the members left in latency order, unmeasured last, and
+//     excess goes to the members left nearest their signal's lowest first, and
 //     what none has room for stays with the members left in proportion to
 //     their throughput, so every subnet keeps exactly its 1.
 //
-// A measured member at or over RecursiveRatio (2) times the lowest is flagged:
-// it may provide through another provider (owner). Flagging takes no action.
+// A member at or over RecursiveRatio (2) times the lowest of its signal is
+// flagged: it may provide through another provider (owner). Flagging takes no
+// action.
 //
 // Ratios read the lowest latency floored at LatencyFloorMillis, so that the
 // millisecond granularity of co-located devices (a 1 ms and a 2 ms connect
@@ -59,7 +68,8 @@ type SubnetLatencySplitSettings struct {
 	RecursiveRatio float64
 	// The least lowest latency the ratios read, in milliseconds.
 	LatencyFloorMillis float64
-	// The fewest members a signal must measure for the subnet to compare by it.
+	// The fewest members with a URL probe latency for the subnet to compare by
+	// it rather than by the connect latency.
 	MinMeasuredMembers int
 	// The fraction of its measured throughput a member's projected load may
 	// reach before the excess goes to the next member. Non-positive disables
@@ -90,7 +100,7 @@ func DefaultSubnetLatencySplitSettings() *SubnetLatencySplitSettings {
 const (
 	SubnetLatencySignalUrlTcp     = "url_tcp"
 	SubnetLatencySignalConnectRtt = "connect_rtt"
-	// too few members measured: 1/k as today
+	// no member measured: 1/k as today
 	SubnetLatencySignalNone = "none"
 )
 
@@ -106,8 +116,8 @@ type subnetLatencySplitMember struct {
 	// the median of the newest successful URL probe tcp times, ms; nil without
 	// one
 	urlTcpMillis *float64
-	// the connect latency of the provider's connection on the subnet, ms; nil
-	// without a test
+	// the provider's newest connect latency on the subnet, ms; nil without a
+	// test
 	connectMillis *float64
 	// measured throughput, bytes per second; zero unknown
 	capacityBytesPerSecond float64
@@ -120,18 +130,26 @@ type subnetLatencySplitMember struct {
 type subnetLatencySplit struct {
 	// each member's share of the subnet's block; the shares sum to 1
 	shares []float64
-	// each member's latency by the subnet's signal, NaN when unmeasured or
-	// when the subnet has no signal
+	// each member's latency by the signal it is compared by, NaN when
+	// unmeasured
 	latencyMillis []float64
-	signal        string
-	// the lowest measured latency, NaN without a signal
+	// the signal each member is compared by: the subnet's when it has it,
+	// else the other one; empty when unmeasured
+	memberSignals []string
+	// the subnet's lowest latency of each member's signal, NaN when unmeasured
+	memberLowestMillis []float64
+	signal             string
+	// the lowest latency of the subnet's signal, NaN without a signal
 	lowestMillis float64
 	// at or over the cutoff: no share
 	cutoff []bool
 	// at or over the recursive ratio
 	recursive []bool
-	// members without the subnet's signal, kept at the lowest factor
+	// members with neither signal: no share, unless no member is measured
+	unmeasured      []bool
 	unmeasuredCount int
+	// members compared by the other signal than the subnet's
+	otherSignalCount int
 	// members whose latency share was over their cap
 	cappedCount int
 	// the members left had no room for some of the subnet's load
@@ -153,100 +171,115 @@ func subnetLatencyMedian(values []float64) (float64, bool) {
 }
 
 // Allocates a subnet's block among its valid members by latency. A subnet of
-// one member, or without a signal, splits as today: 1/k each.
+// one member, or with no member measured, splits as today: 1/k each.
 func newSubnetLatencySplit(members []subnetLatencySplitMember, settings *SubnetLatencySplitSettings) *subnetLatencySplit {
 	count := len(members)
 	split := &subnetLatencySplit{
-		shares:        make([]float64, count),
-		latencyMillis: make([]float64, count),
-		signal:        SubnetLatencySignalNone,
-		lowestMillis:  math.NaN(),
-		cutoff:        make([]bool, count),
-		recursive:     make([]bool, count),
+		shares:             make([]float64, count),
+		latencyMillis:      make([]float64, count),
+		memberSignals:      make([]string, count),
+		memberLowestMillis: make([]float64, count),
+		signal:             SubnetLatencySignalNone,
+		lowestMillis:       math.NaN(),
+		cutoff:             make([]bool, count),
+		recursive:          make([]bool, count),
+		unmeasured:         make([]bool, count),
 	}
 	for i := range members {
 		split.shares[i] = 1 / float64(count)
 		split.latencyMillis[i] = math.NaN()
+		split.memberLowestMillis[i] = math.NaN()
 	}
 	if count < 2 {
 		return split
 	}
 
-	urlCount := 0
-	connectCount := 0
-	for _, member := range members {
-		if member.urlTcpMillis != nil {
-			urlCount += 1
+	signalMillis := func(member subnetLatencySplitMember, signal string) *float64 {
+		if signal == SubnetLatencySignalUrlTcp {
+			return member.urlTcpMillis
 		}
-		if member.connectMillis != nil {
-			connectCount += 1
+		return member.connectMillis
+	}
+	signalCounts := map[string]int{}
+	lowestMillis := map[string]float64{}
+	for _, member := range members {
+		for _, signal := range []string{SubnetLatencySignalUrlTcp, SubnetLatencySignalConnectRtt} {
+			if millis := signalMillis(member, signal); millis != nil {
+				if signalCounts[signal] == 0 || *millis < lowestMillis[signal] {
+					lowestMillis[signal] = *millis
+				}
+				signalCounts[signal] += 1
+			}
 		}
 	}
-	minMeasured := max(settings.MinMeasuredMembers, 1)
+	var otherSignal string
 	switch {
-	case minMeasured <= urlCount:
-		split.signal = SubnetLatencySignalUrlTcp
-		for i, member := range members {
-			if member.urlTcpMillis != nil {
-				split.latencyMillis[i] = *member.urlTcpMillis
-			}
-		}
-	case minMeasured <= connectCount:
-		split.signal = SubnetLatencySignalConnectRtt
-		for i, member := range members {
-			if member.connectMillis != nil {
-				split.latencyMillis[i] = *member.connectMillis
-			}
-		}
+	case max(settings.MinMeasuredMembers, 1) <= signalCounts[SubnetLatencySignalUrlTcp]:
+		split.signal, otherSignal = SubnetLatencySignalUrlTcp, SubnetLatencySignalConnectRtt
+	case 0 < signalCounts[SubnetLatencySignalConnectRtt]:
+		split.signal, otherSignal = SubnetLatencySignalConnectRtt, SubnetLatencySignalUrlTcp
+	case 0 < signalCounts[SubnetLatencySignalUrlTcp]:
+		split.signal, otherSignal = SubnetLatencySignalUrlTcp, SubnetLatencySignalConnectRtt
 	default:
+		// no member measured
+		split.unmeasuredCount = count
+		for i := range members {
+			split.unmeasured[i] = true
+		}
 		return split
 	}
+	split.lowestMillis = lowestMillis[split.signal]
 
-	lowestMillis := math.Inf(1)
-	for i := range members {
-		if !math.IsNaN(split.latencyMillis[i]) {
-			lowestMillis = min(lowestMillis, split.latencyMillis[i])
-		}
-	}
-	split.lowestMillis = lowestMillis
-	ratioBaseMillis := max(lowestMillis, settings.LatencyFloorMillis)
-
-	// the cutoff and the flag, for measured members only
+	// each member by the subnet's signal, else the other one; the cutoff and
+	// the flag against the lowest of that signal
 	kept := []int{}
-	keptMeasured := []int{}
-	for i := range members {
-		latencyMillis := split.latencyMillis[i]
-		if math.IsNaN(latencyMillis) {
-			split.unmeasuredCount += 1
-			kept = append(kept, i)
-			continue
+	for i, member := range members {
+		for _, signal := range []string{split.signal, otherSignal} {
+			if millis := signalMillis(member, signal); millis != nil {
+				split.latencyMillis[i] = *millis
+				split.memberSignals[i] = signal
+				split.memberLowestMillis[i] = lowestMillis[signal]
+				break
+			}
 		}
-		if 0 < settings.RecursiveRatio && settings.RecursiveRatio*ratioBaseMillis <= latencyMillis {
+		switch split.memberSignals[i] {
+		case "":
+			split.unmeasured[i] = true
+			split.unmeasuredCount += 1
+			continue
+		case otherSignal:
+			split.otherSignalCount += 1
+		}
+		ratioBaseMillis := max(split.memberLowestMillis[i], settings.LatencyFloorMillis)
+		if 0 < settings.RecursiveRatio && settings.RecursiveRatio*ratioBaseMillis <= split.latencyMillis[i] {
 			split.recursive[i] = true
 		}
-		if 0 < settings.CutoffRatio && settings.CutoffRatio*ratioBaseMillis <= latencyMillis {
+		if 0 < settings.CutoffRatio && settings.CutoffRatio*ratioBaseMillis <= split.latencyMillis[i] {
 			split.cutoff[i] = true
 			continue
 		}
 		kept = append(kept, i)
-		keptMeasured = append(keptMeasured, i)
 	}
 
-	// latency factors of the members left: an unmeasured member takes the
-	// lowest factor of the measured ones left
+	// latency factors of the members left: one compared by the other signal
+	// takes the lowest factor of those compared by the subnet's. The lowest
+	// member of the subnet's signal is always left.
 	factors := make([]float64, count)
 	lowestFactor := math.Inf(1)
-	for _, i := range keptMeasured {
+	for _, i := range kept {
+		if split.memberSignals[i] != split.signal {
+			continue
+		}
 		factor := float64(1)
 		if 0 < settings.TemperatureMillis {
-			factor = math.Exp(-(split.latencyMillis[i] - lowestMillis) / settings.TemperatureMillis)
+			factor = math.Exp(-(split.latencyMillis[i] - split.lowestMillis) / settings.TemperatureMillis)
 		}
 		factors[i] = factor
 		lowestFactor = min(lowestFactor, factor)
 	}
 	factorSum := float64(0)
 	for _, i := range kept {
-		if math.IsNaN(split.latencyMillis[i]) {
+		if split.memberSignals[i] != split.signal {
 			factors[i] = lowestFactor
 		}
 		factorSum += factors[i]
@@ -279,19 +312,15 @@ func newSubnetLatencySplit(members []subnetLatencySplitMember, settings *SubnetL
 			}
 		}
 		if 0 < excess {
-			// the lowest latency first, unmeasured last, then by id
+			// nearest the lowest of its signal first, then by id
 			order := slices.Clone(kept)
 			slices.SortStableFunc(order, func(a int, b int) int {
-				aMillis, bMillis := split.latencyMillis[a], split.latencyMillis[b]
+				aMillis := split.latencyMillis[a] - split.memberLowestMillis[a]
+				bMillis := split.latencyMillis[b] - split.memberLowestMillis[b]
 				switch {
-				case math.IsNaN(aMillis) != math.IsNaN(bMillis):
-					if math.IsNaN(aMillis) {
-						return 1
-					}
+				case aMillis < bMillis:
 					return -1
-				case !math.IsNaN(aMillis) && aMillis < bMillis:
-					return -1
-				case !math.IsNaN(aMillis) && bMillis < aMillis:
+				case bMillis < aMillis:
 					return 1
 				}
 				return members[a].clientId.Cmp(members[b].clientId)
@@ -355,9 +384,10 @@ type subnetLatencyBlockRow struct {
 	clientAddressHash []byte
 	// the larger direction of the block's bytes
 	byteCount int64
-	// the connect latency of the newest connected connection on the hash, ms
+	// the newest connect latency of the provider's connections on the hash,
+	// ms (readSubnetLatencyBlockRows)
 	connectMillis *float64
-	// its measured throughput, bytes per second; zero unknown
+	// the newest measured throughput there, bytes per second; zero unknown
 	capacityBytesPerSecond float64
 }
 

@@ -14,9 +14,17 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -167,6 +175,165 @@ func TestUserAuthCodeDomainBudgetCounts(t *testing.T) {
 		for range 3 {
 			if err := spend("e@catchall.example", now); err != nil {
 				t.Fatalf("a disabled budget refused: %v", err)
+			}
+		}
+	})
+}
+
+// The count in a domain's counter at `now`, zero when it has none.
+func userAuthCodeDomainTestCount(t testing.TB, ctx context.Context, domain string, now time.Time, settings *UserAuthCodeDomainLimitSettings) int {
+	t.Helper()
+	key, _ := userAuthCodeDomainKey(domain, now, settings)
+	count := 0
+	server.Redis(ctx, func(r server.RedisClient) {
+		value, err := r.Get(ctx, key).Result()
+		if err == redis.Nil {
+			return
+		}
+		server.Raise(err)
+		count, err = strconv.Atoi(value)
+		server.Raise(err)
+	})
+	return count
+}
+
+// The codes of one request spend their domains' budgets all or none: when an
+// address's domain is spent, the codes counted for the addresses before it are
+// given back and the domain's refusal is returned. Two addresses at one
+// domain spend two of its codes, and a phone spends none.
+func TestUserAuthCodeDomainBudgetsSpendAllOrNone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		settings := &UserAuthCodeDomainLimitSettings{Window: time.Hour, DomainLimit: 2}
+		now := server.NowUtc().Truncate(time.Hour).Add(45 * time.Minute)
+		count := func(domain string) int {
+			return userAuthCodeDomainTestCount(t, ctx, domain, now, settings)
+		}
+
+		for i := range 2 {
+			if err := spendUserAuthCodeDomainBudget(ctx, fmt.Sprintf("s%d@spent.example", i), now, settings); err != nil {
+				t.Fatalf("code %d to spent.example was refused: %v", i+1, err)
+			}
+		}
+		err := spendUserAuthCodeDomainBudgets(ctx, []string{"a@current.example", "b@spent.example"}, now, settings)
+		verifyCodeTestRequireRefusal(t, err, 15*time.Minute, "at this domain")
+		if n := count("current.example"); n != 0 {
+			t.Fatalf("the refused request left %d codes counted at the first address's domain, want 0", n)
+		}
+		if n := count("spent.example"); n != 2 {
+			t.Fatalf("the spent domain counts %d codes, want 2", n)
+		}
+
+		// two addresses at one domain spend two codes; a phone spends none
+		if err := spendUserAuthCodeDomainBudgets(ctx, []string{"a@both.example", "+16095550100", "b@x.both.example"}, now, settings); err != nil {
+			t.Fatalf("two codes to a domain with two left were refused: %v", err)
+		}
+		if n := count("both.example"); n != 2 {
+			t.Fatalf("two addresses at one domain counted %d codes, want 2", n)
+		}
+		// a request whose last address is at the now spent domain counts nothing
+		err = spendUserAuthCodeDomainBudgets(ctx, []string{"c@current.example", "d@other.example", "e@both.example"}, now, settings)
+		verifyCodeTestRequireRefusal(t, err, 15*time.Minute, "at this domain")
+		for _, domain := range []string{"current.example", "other.example"} {
+			if n := count(domain); n != 0 {
+				t.Fatalf("the refused request left %d codes counted at %s, want 0", n, domain)
+			}
+		}
+		// the given-back codes are there for the next request
+		if err := spendUserAuthCodeDomainBudgets(ctx, []string{"c@current.example", "d@other.example"}, now, settings); err != nil {
+			t.Fatalf("a request after the refusal was refused: %v", err)
+		}
+	})
+}
+
+// Concurrent requests at one domain never count past its limit: the check and
+// the count are one script, so of more codes asked at once than the limit,
+// exactly the limit are admitted, every other request is refused with the
+// domain's 429, and the counter holds the limit. The workers start together
+// at a barrier, and each spends at subdomains that share the domain's budget.
+func TestUserAuthCodeDomainBudgetNeverOvershootsConcurrently(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		settings := &UserAuthCodeDomainLimitSettings{Window: time.Hour, DomainLimit: 25}
+		now := server.NowUtc().Truncate(time.Hour).Add(30 * time.Minute)
+		const workerCount = 16
+		const spendsPerWorker = 10
+
+		start := make(chan struct{})
+		var admittedCount atomic.Int64
+		var refusedCount atomic.Int64
+		unexpectedErrs := make(chan error, workerCount*spendsPerWorker)
+		var wg sync.WaitGroup
+		for worker := range workerCount {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for i := range spendsPerWorker {
+					userAuth := fmt.Sprintf("w%d-%d@s%d.catchall.example", worker, i, i)
+					err := spendUserAuthCodeDomainBudget(ctx, userAuth, now, settings)
+					var rateLimit interface{ RetryAfterSeconds() int }
+					switch {
+					case err == nil:
+						admittedCount.Add(1)
+					case errors.As(err, &rateLimit) && strings.Contains(err.Error(), "at this domain") && rateLimit.RetryAfterSeconds() == int((30*time.Minute)/time.Second):
+						refusedCount.Add(1)
+					default:
+						unexpectedErrs <- err
+					}
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(unexpectedErrs)
+		for err := range unexpectedErrs {
+			t.Fatalf("a concurrent spend failed: %v", err)
+		}
+		admitted, refused := admittedCount.Load(), refusedCount.Load()
+		if admitted != int64(settings.DomainLimit) || refused != workerCount*spendsPerWorker-int64(settings.DomainLimit) {
+			t.Fatalf("%d admitted and %d refused of %d concurrent codes, want %d admitted", admitted, refused, workerCount*spendsPerWorker, settings.DomainLimit)
+		}
+		if n := userAuthCodeDomainTestCount(t, ctx, "catchall.example", now, settings); n != settings.DomainLimit {
+			t.Fatalf("the counter holds %d after concurrent spends, want %d", n, settings.DomainLimit)
+		}
+	})
+}
+
+// The production budget admits every provider domain at the busiest hour any
+// provider domain had in the 14 days to 2026-12-09 (311 sign-ups, about 622
+// codes at two a sign-up), all in one window, while a domain outside the list
+// is held to its limit at the same volume.
+func TestUserAuthCodeDomainBudgetAdmitsProvidersAtObservedVolume(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		settings := DefaultUserAuthCodeDomainLimitSettings()
+		now := server.NowUtc().Truncate(time.Hour).Add(30 * time.Minute)
+		const observedCodes = 622
+		const otherDomain = "catchall.example"
+
+		domains := append(slices.Clone(settings.ProviderDomains), otherDomain)
+		admittedCounts := make([]int, len(domains))
+		var wg sync.WaitGroup
+		for d, domain := range domains {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range observedCodes {
+					if spendUserAuthCodeDomainBudget(ctx, fmt.Sprintf("p%d@%s", i, domain), now, settings) == nil {
+						admittedCounts[d] += 1
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		for d, domain := range domains {
+			want := observedCodes
+			if domain == otherDomain {
+				want = settings.DomainLimit
+			}
+			if admittedCounts[d] != want {
+				t.Errorf("%s: %d of %d codes in an hour admitted, want %d", domain, admittedCounts[d], observedCodes, want)
 			}
 		}
 	})

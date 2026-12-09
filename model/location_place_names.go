@@ -20,8 +20,9 @@ import (
 // use under the state lock and immutable after, so it is resolved against
 // without the lock.
 type locationPlaceNames struct {
-	places *geo.Places
-	names  *geo.PlaceNames
+	places   *geo.Places
+	names    *geo.PlaceNames
+	settings *locationMatchSettings
 
 	stateLock           sync.Mutex
 	countryRegionScopes map[*geo.CountryNames]*geoNameScope
@@ -37,6 +38,7 @@ func newLocationPlaceNames(places *geo.Places) *locationPlaceNames {
 	return &locationPlaceNames{
 		places:              places,
 		names:               geo.NewPlaceNames(places, normalizePlaceName),
+		settings:            defaultLocationMatchSettings(),
 		countryRegionScopes: map[*geo.CountryNames]*geoNameScope{},
 		regionCityScopes:    map[*geo.RegionNames]*geoNameScope{},
 		countryCityScopes:   map[*geo.CountryNames]*geoNameScope{},
@@ -44,7 +46,8 @@ func newLocationPlaceNames(places *geo.Places) *locationPlaceNames {
 	}
 }
 
-// Resolves a region row's name among the regions of its country.
+// Resolves a region row's name among the regions of its country. The list
+// gives a region no coordinate, so a region row only anchors.
 func (self *locationPlaceNames) resolveRegion(countryCode string, name string) placeResolution {
 	country := self.names.Country(countryCode)
 	if country == nil {
@@ -67,12 +70,13 @@ func (self *locationPlaceNames) resolveRegion(countryCode string, name string) p
 			self.countryRegionScopes[country] = scope
 		}
 	}()
-	return scope.resolve(name)
+	return scope.resolve(name, nil, self.settings)
 }
 
-// Resolves a city row's name among the cities of a region of the list, or of
-// its whole country when its region row resolves to none (region nil).
-func (self *locationPlaceNames) resolveCity(countryCode string, region *geo.RegionNames, name string) placeResolution {
+// Resolves a city row's name, and its coordinate (nil when it has none), among
+// the cities of a region of the list, or of its whole country when its region
+// row resolves to none (region nil).
+func (self *locationPlaceNames) resolveCity(countryCode string, region *geo.RegionNames, name string, coordinate *geo.LatLon) placeResolution {
 	country := self.names.Country(countryCode)
 	if country == nil {
 		return placeResolution{kind: placeUnresolved}
@@ -96,7 +100,7 @@ func (self *locationPlaceNames) resolveCity(countryCode string, region *geo.Regi
 			}
 		}
 	}()
-	return scope.resolve(name)
+	return scope.resolve(name, coordinate, self.settings)
 }
 
 // Indexes cities for resolution, sharing each city's candidate between the
@@ -108,6 +112,7 @@ func (self *locationPlaceNames) newCityScopeWithLock(cities []*geo.NamedPlace) *
 		if !ok {
 			candidate = newGeoNameCandidate(city.Place.City, city.Normalized, city.Place.GeonameId)
 			candidate.city = city
+			candidate.coordinate = &geo.LatLon{Latitude: city.Place.Latitude, Longitude: city.Place.Longitude}
 			self.cityCandidates[city] = candidate
 		}
 		candidates = append(candidates, candidate)

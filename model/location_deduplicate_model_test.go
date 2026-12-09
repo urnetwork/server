@@ -551,7 +551,8 @@ func TestDeduplicateLocationsMergesDuplicatesAndRepointsReferences(t *testing.T)
 }
 
 // Rows merge only when they resolve to one place: a misspelling within reach
-// of that place alone, or the same name spelled two ways. A row named for
+// of that place alone and stored at its coordinate, or the same name spelled
+// two ways. A row named for
 // another place stays apart however alike ("São Pedro" is not "São Paulo"), as
 // does a row of another geoname id; a row alone in its place takes the place's
 // id; and the row kept for a place without one takes its coordinate from the
@@ -575,8 +576,10 @@ func TestDeduplicateLocationsMergesRowsThatResolveToOnePlace(t *testing.T) {
 		regionId := campinas.RegionLocationId
 		countryId := campinas.CountryLocationId
 
-		// one edit from Campinas, and within reach of no other place: merged
+		// one edit from Campinas, within reach of no other place, and stored
+		// at Campinas by a lookup: merged
 		campinazId := insertTestLocation(ctx, LocationTypeCity, "Campinaz", "br", countryId, &regionId, 0)
+		setTestLocationCoordinate(ctx, campinazId, -22.9056, -47.0608)
 		// named for places of their own: kept, and keyed
 		santanaId := insertTestLocation(ctx, LocationTypeCity, "Santana", "br", countryId, &regionId, 0)
 		saoPedroId := insertTestLocation(ctx, LocationTypeCity, "Sao Pedro", "br", countryId, &regionId, 0)

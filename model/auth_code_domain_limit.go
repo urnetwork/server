@@ -16,8 +16,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The budget of the verification and password reset codes sent to the
-// addresses of one email domain (SES probation, 2026-12-08).
+// The budget of the verification, password reset and email change codes sent
+// to the addresses of one email domain (SES probation, 2026-12-08; the codes
+// of an email change since 2026-12-09).
 //
 // A sign-up farm made password sign-ups at a few throwaway domains, about
 // 6,500 codes an hour, nine in ten to one catch-all domain whose mail server
@@ -30,32 +31,52 @@ import (
 //   - a large mailbox provider's domain (ProviderDomains), whose addresses
 //     belong to many unrelated people, may be sent ProviderDomainLimit.
 //
+// The limits against the 14 days of email sign-ups to 2026-12-09 (EMAIL1.md,
+// section 4, has the method): each sign-up was sent one code, and a resend
+// made it two for the farm, against 1.1 to 1.4 for everyone else. The busiest
+// hour at any domain in ProviderDomains had 311 sign-ups (about 622 codes).
+// Every other domain with more than 15 sign-ups in an hour (about 30 codes)
+// was a farm's or a throwaway domain like it: no sign-ups before the farm,
+// bursts of a few hours, or the subdomains of one catch-all. The busiest
+// privacy relay had 7 verified sign-ups in an hour. The farm's catch-all
+// domain had 20,237 sign-ups in its busiest hour and about 2,900 in a typical
+// one. So neither limit was reached by anyone but the farm and domains like
+// it, and the farm's domain would have been sent 60 codes an hour instead of
+// about 6,000: of about 1.8 million codes in the 14 days, the budget would
+// have sent about 180,000.
+//
 // A domain is the registrable domain of the address (the public suffix list),
 // so every subdomain of a catch-all shares its budget. A code is counted only
 // when the address's own budget admits it, and a refusal by either budget
 // spends neither, so asking again and again for one address whose budget is
-// spent never spends its domain's budget. Phone numbers have the SMS send caps
+// spent never spends its domain's budget. The two codes of an email change
+// spend their domains' budgets together, both or neither
+// (spendUserAuthCodeDomainBudgets). Phone numbers have the SMS send caps
 // instead (aws_sms_send_cap.go).
 //
 // Counting: the windows are fixed, aligned to the unix epoch, in Redis, one
-// counter per domain and window, named by a hash of the domain. Only an
-// admitted code is counted. A Redis failure admits the code: the budget fails
-// open, as the seed-phrase source network budget does, and the address budget
-// still applies.
+// counter per domain and window, named by a hash of the domain. The check and
+// the count are one script, so concurrent requests never count past the
+// limit. Only an admitted code is counted. A Redis failure admits the code:
+// the budget fails open, as the seed-phrase source network budget does, and
+// the address budget still applies.
 type UserAuthCodeDomainLimitSettings struct {
 	// The fixed window the codes sent to one domain are counted in.
 	Window time.Duration
 	// Codes the addresses of one domain not in ProviderDomains may be sent per
-	// window. Non-positive disables the budget for those domains. 60: before
-	// the farm, the api sent at most about 100 account emails an hour to all
-	// domains together.
+	// window. Non-positive disables the budget for those domains. 60: twice
+	// the busiest hour of any domain outside ProviderDomains that was not
+	// plainly a farm's in the 14 days to 2026-12-09 (15 sign-ups, about 30
+	// codes), and about a hundredth of the farm's catch-all domain's typical
+	// hour (about 5,800 codes).
 	DomainLimit int
 	// Codes the addresses of one domain in ProviderDomains may be sent per
-	// window. Non-positive disables the budget for those domains. 1,000, ten
-	// times the api's whole hourly account email volume before the farm (on
-	// 2026-12-08 the busiest provider's domain was sent at most 89 codes in
-	// an hour): it stops a flood of made-up addresses at a provider without
-	// refusing the provider's real users.
+	// window. Non-positive disables the budget for those domains. 1,000: above
+	// the busiest hour at any provider's domain in the 14 days to 2026-12-09
+	// (311 sign-ups, about 622 codes, at a time farms used provider addresses
+	// too; the busiest provider's domain was sent at most 58 codes an hour
+	// once the farm's domains were blocked): it stops a flood of made-up
+	// addresses at a provider without refusing the provider's real users.
 	ProviderDomainLimit int
 	// The registrable domains of the large mailbox providers, lowercase.
 	ProviderDomains []string
@@ -155,6 +176,16 @@ redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return {0, count}
 `)
 
+// Gives back one code counted in KEYS[1], never below zero. Returns the count
+// after.
+var userAuthCodeDomainRefundScript = redis.NewScript(`
+local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+if count <= 0 then
+	return 0
+end
+return redis.call('DECR', KEYS[1])
+`)
+
 // Spends one code from the budget of the domain of userAuth, a normalized email
 // or phone, at `now`. A phone number has no domain budget, and a domain with
 // no limit is always admitted. Returns the refusal when the domain's budget is
@@ -165,39 +196,72 @@ func spendUserAuthCodeDomainBudget(
 	now time.Time,
 	settings *UserAuthCodeDomainLimitSettings,
 ) error {
-	domain, ok := userAuthCodeDomain(userAuth)
-	if !ok {
-		return nil
-	}
-	limit := settings.limit(domain)
-	if limit <= 0 || settings.Window < time.Millisecond {
-		return nil
-	}
-	key, end := userAuthCodeDomainKey(domain, now, settings)
+	return spendUserAuthCodeDomainBudgets(ctx, []string{userAuth}, now, settings)
+}
 
-	var values []int64
-	var err error
-	server.Redis(ctx, func(r server.RedisClient) {
-		values, err = userAuthCodeDomainLimitScript.Run(
-			ctx,
-			r,
-			[]string{key},
-			limit,
-			settings.Window.Milliseconds(),
-		).Int64Slice()
-	})
-	if err == nil && len(values) != 2 {
-		err = fmt.Errorf("the budget returned %d values", len(values))
-	}
-	if err != nil {
-		// fail open; the address budget still applies
-		glog.Warningf("[auth]code domain budget not counted; the code goes ahead: %s\n", err)
+// Spends one code from the domain budget of each of userAuths, normalized
+// emails or phones, at `now`, for one request that sends a code to each:
+// all of them or none. When a domain's budget is spent, the codes this call
+// already counted are given back and the refusal is returned, so a refused
+// request leaves every domain's budget as it was. Two addresses at one domain
+// spend two of its codes. A Redis failure admits the code (fail open), and a
+// give-back that fails leaves its code counted until the window ends.
+func spendUserAuthCodeDomainBudgets(
+	ctx context.Context,
+	userAuths []string,
+	now time.Time,
+	settings *UserAuthCodeDomainLimitSettings,
+) error {
+	if settings.Window < time.Millisecond {
 		return nil
 	}
-	if values[0] == 0 {
-		return nil
+	countedKeys := []string{}
+	for _, userAuth := range userAuths {
+		domain, ok := userAuthCodeDomain(userAuth)
+		if !ok {
+			continue
+		}
+		limit := settings.limit(domain)
+		if limit <= 0 {
+			continue
+		}
+		key, end := userAuthCodeDomainKey(domain, now, settings)
+
+		var values []int64
+		var err error
+		server.Redis(ctx, func(r server.RedisClient) {
+			values, err = userAuthCodeDomainLimitScript.Run(
+				ctx,
+				r,
+				[]string{key},
+				limit,
+				settings.Window.Milliseconds(),
+			).Int64Slice()
+		})
+		if err == nil && len(values) != 2 {
+			err = fmt.Errorf("the budget returned %d values", len(values))
+		}
+		if err != nil {
+			// fail open; the address budget still applies
+			glog.Warningf("[auth]code domain budget not counted; the code goes ahead: %s\n", err)
+			continue
+		}
+		if values[0] == 0 {
+			countedKeys = append(countedKeys, key)
+			continue
+		}
+		for _, countedKey := range countedKeys {
+			var refundErr error
+			server.Redis(ctx, func(r server.RedisClient) {
+				refundErr = userAuthCodeDomainRefundScript.Run(ctx, r, []string{countedKey}).Err()
+			})
+			if refundErr != nil {
+				glog.Warningf("[auth]code domain budget not given back; it stays counted for the window: %s\n", refundErr)
+			}
+		}
+		return maxUserAuthCodeDomainSendsError(networkCreateSourceRetryAfterSeconds(now, end))
 	}
-	return maxUserAuthCodeDomainSendsError(networkCreateSourceRetryAfterSeconds(now, end))
+	return nil
 }
 
 // The refusal of a code whose address's domain has been sent its window's
