@@ -250,6 +250,9 @@ type ContractLegacyExportHooks struct {
 	UnderLock func(ctx context.Context, tx PgTx, step string)
 	// before each attempt at the swap's or the undo's locks
 	BeforeLock func(ctx context.Context, step string, attempt int)
+	// after a drop's transaction committed: an error stands for the commit's
+	// answer lost past its bound (PgCommitTimeout) after the server committed
+	AfterCommit func(ctx context.Context, step string) error
 	// the clock the gates and the closed windows read
 	Now func() time.Time
 }
