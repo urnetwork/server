@@ -370,78 +370,188 @@ func TestAppleOfferCodeRenewalsCreditBoundNetwork(t *testing.T) {
 	connect.AssertEqual(t, err, errors.New("invalid App Store account token"))
 }
 
-// An offer-code purchase keeps the welcome offer's rules: every refusal
-// answers `invalid` and persists nothing (no binding, no redemption, no
-// credit). Purchases that are not offer codes, and subscriptions bound to
-// another network, have their own tests below.
+// The offer-code redemptions outside the welcome offer's rules, each with the
+// session it is reported by and that session's network. Apple charged each
+// (offerCodeTestClaims carries a price) unless the caller zeroes the price.
+type offerCodeOutsideRulesCase struct {
+	name    string
+	prepare func(env *offerCodeFakeEnv) (*session.ClientSession, server.Id, map[string]any)
+}
+
+var offerCodeOutsideRulesCases = []offerCodeOutsideRulesCase{
+	{"never issued an offer", func(env *offerCodeFakeEnv) (*session.ClientSession, server.Id, map[string]any) {
+		clientSession, networkId := env.addNetwork(false, 0)
+		return clientSession, networkId, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
+	}},
+	{"offer issued without an App Store code", func(env *offerCodeFakeEnv) (*session.ClientSession, server.Id, map[string]any) {
+		clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+		offer := env.state.offers[networkId]
+		offer.AppleOfferCode = nil
+		env.state.offers[networkId] = offer
+		return clientSession, networkId, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
+	}},
+	{"offer already redeemed", func(env *offerCodeFakeEnv) (*session.ClientSession, server.Id, map[string]any) {
+		clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+		offer := env.state.offers[networkId]
+		redeemedAt := offerCodeTestNow.Add(-2 * time.Hour)
+		store := model.OnboardingStoreStripe
+		offer.RedeemedAt = &redeemedAt
+		offer.Store = &store
+		env.state.offers[networkId] = offer
+		return clientSession, networkId, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
+	}},
+	{"offer expired before the purchase", func(env *offerCodeFakeEnv) (*session.ClientSession, server.Id, map[string]any) {
+		// issued 6 days ago, valid 5: expired a day ago
+		clientSession, networkId := env.addNetwork(true, 6*24*time.Hour)
+		return clientSession, networkId, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
+	}},
+	{"purchase before the offer was issued", func(env *offerCodeFakeEnv) (*session.ClientSession, server.Id, map[string]any) {
+		clientSession, networkId := env.addNetwork(true, time.Hour)
+		return clientSession, networkId, offerCodeTestClaims("orig-1", "tx-1", 3*time.Hour)
+	}},
+	{"a different offer code", func(env *offerCodeFakeEnv) (*session.ClientSession, server.Id, map[string]any) {
+		clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+		claims := offerCodeTestClaims("orig-1", "tx-1", time.Hour)
+		claims["offerIdentifier"] = "someone-elses-offer"
+		return clientSession, networkId, claims
+	}},
+}
+
+// Class U of factury support/pro-uncredited-1208: Apple charged an
+// offer-code redemption that fell outside the welcome offer's rules (the
+// commonest, a code redeemed after the offer expired), and the verify endpoint
+// answered invalid, so the app finished the transaction and nobody got Pro.
+// Owner 2026-12-08, "Yes, credit every paid one": each is bound to the network
+// whose signed-in app reports it and credited, and the welcome offer is left
+// as it was, unredeemed or redeemed elsewhere. Its replay credits nothing
+// twice.
+func TestVerifyAppleChargedOfferCodeOutsideTheWelcomeOfferIsCredited(t *testing.T) {
+	for _, c := range offerCodeOutsideRulesCases {
+		env := installOfferCodeFakes(t)
+		clientSession, networkId, claims := c.prepare(env)
+		offersBefore := env.state.clone().offers
+
+		if status := verifyOfferCode(t, claims, clientSession); status != VerifyPurchaseStatusCredited {
+			t.Fatalf("%s: answered %s, want %s", c.name, status, VerifyPurchaseStatusCredited)
+		}
+		connect.AssertEqual(t, env.state.bindings["orig-1"], networkId)
+		connect.AssertEqual(t, env.state.bindingOffers["orig-1"], model.AppleBindingChargedOfferCode)
+		connect.AssertEqual(t, env.state.ledger["tx-1"], networkId)
+		// the rules decide what is offered: the charge redeems nothing
+		connect.AssertEqual(t, env.state.offers, offersBefore)
+		connect.AssertEqual(t, env.refreshed, []server.Id{networkId})
+
+		connect.AssertEqual(t, verifyOfferCode(t, claims, clientSession), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, len(env.state.bindings), 1)
+		connect.AssertEqual(t, len(env.state.ledger), 1)
+		connect.AssertEqual(t, len(env.refreshed), 1)
+		connect.AssertEqual(t, len(env.recorded), 0)
+	}
+}
+
+// A free code outside the welcome offer's rules charged nothing: it stays
+// invalid and persists nothing (no binding, no redemption, no credit). The
+// paid renewal it turns into is not an offer code and binds through the
+// signed-in report (TestVerifyAppleTokenlessPurchaseBindsToTheSignedInNetwork).
+func TestVerifyAppleFreeOfferCodeOutsideTheWelcomeOfferStaysRefused(t *testing.T) {
+	for _, c := range offerCodeOutsideRulesCases {
+		env := installOfferCodeFakes(t)
+		clientSession, _, claims := c.prepare(env)
+		claims["price"] = float64(0)
+		before := env.state.clone()
+
+		if status := verifyOfferCode(t, claims, clientSession); status != VerifyPurchaseStatusInvalid {
+			t.Fatalf("%s: answered %s, want %s", c.name, status, VerifyPurchaseStatusInvalid)
+		}
+		connect.AssertEqual(t, env.state.bindings, before.bindings)
+		connect.AssertEqual(t, env.state.ledger, before.ledger)
+		connect.AssertEqual(t, env.state.offers, before.offers)
+		connect.AssertEqual(t, len(env.refreshed), 0)
+	}
+}
+
+// A charged code that Apple refunded or revoked, or a family member's copy of
+// one, binds nothing and credits nothing.
+func TestVerifyAppleChargedOfferCodeRevokedOrSharedIsNotBound(t *testing.T) {
+	env := installOfferCodeFakes(t)
+	// issued 6 days ago, valid 5: outside the rules
+	clientSession, _ := env.addNetwork(true, 6*24*time.Hour)
+
+	revoked := offerCodeTestClaims("orig-revoked", "tx-revoked", time.Hour)
+	revoked["revocationDate"] = float64(offerCodeTestNow.Add(-time.Minute).UnixMilli())
+	connect.AssertEqual(t, verifyOfferCode(t, revoked, clientSession), VerifyPurchaseStatusInvalid)
+
+	shared := offerCodeTestClaims("orig-shared", "tx-shared", time.Hour)
+	shared["inAppOwnershipType"] = "FAMILY_SHARED"
+	connect.AssertEqual(t, verifyOfferCode(t, shared, clientSession), VerifyPurchaseStatusInvalid)
+
+	connect.AssertEqual(t, len(env.state.bindings), 0)
+	connect.AssertEqual(t, len(env.state.ledger), 0)
+	connect.AssertEqual(t, len(env.refreshed), 0)
+}
+
+// Refusals of an offer-code report persist nothing (no binding, no
+// redemption, no credit): one that names no subscription is invalid, and a
+// transaction the ledger credited to another network stays that network's
+// (wrong_network), within the welcome offer's rules or outside them.
+// Purchases that are not offer codes, and subscriptions bound to another
+// network, have their own tests below.
 func TestVerifyAppleOfferCodeRefusals(t *testing.T) {
 	type testCase struct {
 		name    string
+		status  string
 		prepare func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any)
 	}
 	cases := []testCase{
-		{"never issued an offer", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
-			clientSession, _ := env.addNetwork(false, 0)
-			return clientSession, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
-		}},
-		{"offer issued without an App Store code", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
-			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
-			offer := env.state.offers[networkId]
-			offer.AppleOfferCode = nil
-			env.state.offers[networkId] = offer
-			return clientSession, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
-		}},
-		{"offer already redeemed", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
-			clientSession, networkId := env.addNetwork(true, 24*time.Hour)
-			offer := env.state.offers[networkId]
-			redeemedAt := offerCodeTestNow.Add(-2 * time.Hour)
-			store := model.OnboardingStoreStripe
-			offer.RedeemedAt = &redeemedAt
-			offer.Store = &store
-			env.state.offers[networkId] = offer
-			return clientSession, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
-		}},
-		{"offer expired before the purchase", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
-			// issued 6 days ago, valid 5: expired a day ago
-			clientSession, _ := env.addNetwork(true, 6*24*time.Hour)
-			return clientSession, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
-		}},
-		{"purchase before the offer was issued", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
-			clientSession, _ := env.addNetwork(true, time.Hour)
-			return clientSession, offerCodeTestClaims("orig-1", "tx-1", 3*time.Hour)
-		}},
-		{"a different offer code", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
-			clientSession, _ := env.addNetwork(true, 24*time.Hour)
-			claims := offerCodeTestClaims("orig-1", "tx-1", time.Hour)
-			claims["offerIdentifier"] = "someone-elses-offer"
-			return clientSession, claims
-		}},
-		{"no original transaction id", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
+		{"no original transaction id", VerifyPurchaseStatusInvalid, func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
 			clientSession, _ := env.addNetwork(true, 24*time.Hour)
 			claims := offerCodeTestClaims("", "tx-1", time.Hour)
 			delete(claims, "originalTransactionId")
 			return clientSession, claims
 		}},
-		{"transaction already credited elsewhere", func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
+		{"transaction already credited elsewhere", VerifyPurchaseStatusWrongNetwork, func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
 			_, otherNetworkId := env.addNetwork(false, 0)
 			env.state.ledger["tx-1"] = otherNetworkId
 			clientSession, _ := env.addNetwork(true, 24*time.Hour)
 			return clientSession, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
 		}},
+		{"charged outside the rules, already credited elsewhere", VerifyPurchaseStatusWrongNetwork, func(env *offerCodeFakeEnv) (*session.ClientSession, map[string]any) {
+			_, otherNetworkId := env.addNetwork(false, 0)
+			env.state.ledger["tx-1"] = otherNetworkId
+			// issued 6 days ago, valid 5: outside the rules
+			clientSession, _ := env.addNetwork(true, 6*24*time.Hour)
+			return clientSession, offerCodeTestClaims("orig-1", "tx-1", time.Hour)
+		}},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			env := installOfferCodeFakes(t)
-			clientSession, claims := c.prepare(env)
-			before := env.state.clone()
+		env := installOfferCodeFakes(t)
+		clientSession, claims := c.prepare(env)
+		before := env.state.clone()
 
-			connect.AssertEqual(t, verifyOfferCode(t, claims, clientSession), VerifyPurchaseStatusInvalid)
-			connect.AssertEqual(t, env.state.bindings, before.bindings)
-			connect.AssertEqual(t, env.state.ledger, before.ledger)
-			connect.AssertEqual(t, env.state.offers, before.offers)
-			connect.AssertEqual(t, len(env.refreshed), 0)
-		})
+		if status := verifyOfferCode(t, claims, clientSession); status != c.status {
+			t.Fatalf("%s: answered %s, want %s", c.name, status, c.status)
+		}
+		connect.AssertEqual(t, env.state.bindings, before.bindings)
+		connect.AssertEqual(t, env.state.ledger, before.ledger)
+		connect.AssertEqual(t, env.state.offers, before.offers)
+		connect.AssertEqual(t, len(env.refreshed), 0)
 	}
+}
+
+// A welcome-offer redemption the ledger already credited to the reporting
+// network (a credit by hand from the store's record) binds, redeems the offer
+// and answers already_credited, so its renewals resolve. It used to roll back
+// as invalid and leave the subscription unbound.
+func TestVerifyAppleWelcomeOfferRedemptionCreditedBeforeBindingBinds(t *testing.T) {
+	env := installOfferCodeFakes(t)
+	clientSession, networkId := env.addNetwork(true, 24*time.Hour)
+	env.state.ledger["tx-1"] = networkId
+
+	connect.AssertEqual(t, verifyOfferCode(t, offerCodeTestClaims("orig-1", "tx-1", time.Hour), clientSession), VerifyPurchaseStatusAlreadyCredited)
+	connect.AssertEqual(t, env.state.bindings["orig-1"], networkId)
+	connect.AssertEqual(t, env.state.offers[networkId].RedeemedAt != nil, true)
+	connect.AssertEqual(t, len(env.state.ledger), 1)
+	connect.AssertEqual(t, len(env.refreshed), 0)
 }
 
 // A present but malformed appAccountToken is never treated as an unbound

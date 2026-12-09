@@ -359,9 +359,11 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           rules: an offer
 //	                                                           code through the
 //	                                                           welcome offer,
-//	                                                           any other
-//	                                                           purchase to the
-//	                                                           session network
+//	                                                           or when Apple
+//	                                                           charged it, any
+//	                                                           other purchase
+//	                                                           to the session
+//	                                                           network
 //	                                                           (credited /
 //	                                                           already_credited
 //	                                                           / wrong_network /
@@ -375,6 +377,7 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           here (credited /
 //	                                                           already_credited;
 //	                                                           apple_subscription_move_controller.go)
+//	refunded or revoked (a revocationDate)                  -> invalid
 //	ledger insert landed                                    -> credited
 //	transaction already in the ledger                       -> already_credited
 //
@@ -414,6 +417,13 @@ func VerifyAppleTransactionClaims(
 		// another account's purchase stays its own (wrong_network), unless
 		// that account is deleted and the subscription moves here
 		return verifyAppleTransactionForAnotherNetwork(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
+	}
+	if transaction.revoked {
+		// Apple refunded or revoked it: nothing to credit, and the refund's
+		// end has run (the credit gate refuses it as well). The binding and
+		// move rules above refuse it on their own paths
+		glog.Infof("[sub]verify apple transaction %s: refunded or revoked\n", transaction.transactionId)
+		return NewVerifyStorePurchaseInvalid(), nil
 	}
 
 	credited := false
