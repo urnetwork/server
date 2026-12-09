@@ -107,7 +107,7 @@ Usage:
     bringyourctl send auth-password-reset --user_auth=<user_auth>
     bringyourctl send auth-password-set --user_auth=<user_auth>
     bringyourctl send subscription-transfer-balance-code --user_auth=<user_auth>
-    bringyourctl send payout-email --user_auth=<user_auth>
+    bringyourctl send payout-email --user_auth=<user_auth> --network_id=<network_id>
     bringyourctl onboarding status --network_id=<network_id>
     bringyourctl onboarding preview --network_id=<network_id> --step=<step>
     bringyourctl onboarding send-test --email=<email> --template=<template> [--variant=<variant>] [--locale=<locale>]
@@ -2091,12 +2091,19 @@ func sendSubscriptionTransferBalanceCode(opts docopt.Opts) {
 	fmt.Printf("Sent\n")
 }
 
+// The epoch earnings email can be unsubscribed from, so it goes only with the
+// one-click link of the network whose admin login it is sent to.
 func sendPayoutEmail(opts docopt.Opts) {
 	userAuth, _ := opts.String("--user_auth")
+	networkIdStr, _ := opts.String("--network_id")
+	networkId, err := server.ParseId(networkIdStr)
+	if err != nil {
+		panic(err)
+	}
 
 	awsMessageSender := controller.GetAWSMessageSender()
 
-	err := awsMessageSender.SendAccountMessageTemplate(
+	err = awsMessageSender.SendAccountMessageTemplate(
 		userAuth,
 		&controller.EpochEarningsTemplate{
 			Epoch:          42,
@@ -2110,6 +2117,7 @@ func sendPayoutEmail(opts docopt.Opts) {
 			UnclaimedRao:   big.NewInt(3_241_000_000),
 			EpochEnd:       time.Now().UTC(),
 		},
+		controller.AccountEmailNetwork(networkId),
 	)
 	if err != nil {
 		panic(err)

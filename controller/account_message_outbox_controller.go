@@ -387,7 +387,13 @@ func (self *accountMessageDelivery) deliver(message *model.AccountMessage) {
 				return err
 			}
 		}
-		if err := self.sender.SendAccountMessageTemplate(message.UserAuth, template); err != nil {
+		sendOpts := []any{}
+		if message.NetworkId != nil {
+			// for the one-click unsubscribe link of an email a recipient can
+			// stop (account_email_stream.go)
+			sendOpts = append(sendOpts, AccountEmailNetwork(*message.NetworkId))
+		}
+		if err := self.sender.SendAccountMessageTemplate(message.UserAuth, template, sendOpts...); err != nil {
 			// failed sends in a row end the run
 			self.consecutiveFailureCount += 1
 			return err

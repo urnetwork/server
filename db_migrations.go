@@ -12100,6 +12100,14 @@ var migrations = []any{
 	// never reads it. Apply before deploying the api, proxy and taskworker
 	// that read and write it; the nightly's migrate does.
 	newSqlMigration(networkBanSchemaSql),
+
+	// One-click unsubscribe (email_unsubscribe_schema.go,
+	// model/email_unsubscribe_model.go, controller/email_unsubscribe.go): one
+	// new empty table, created only when absent, under a five-second lock
+	// bound. Nothing existing is locked or rewritten, and the running release
+	// never reads it. Apply before deploying the api and taskworker that read
+	// and write it; the nightly's migrate does.
+	newSqlMigration(emailUnsubscribeSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

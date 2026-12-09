@@ -515,6 +515,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/lag/drift-test/finish", handlers.LagDriftTestFinish),
 		router.NewRoute("POST", "/lag/drift-test/result", handlers.LagDriftTestResult),
 		router.NewRoute("POST", "/updates/brevo", handlers.BrevoWebhook),
+		// the one-click unsubscribe link of an email a recipient can stop
+		// (controller/email_unsubscribe.go): POST unsubscribes, GET asks
+		router.NewRoute("GET", "/email/unsubscribe/([^/]+)", handlers.EmailUnsubscribe),
+		router.NewRoute("POST", "/email/unsubscribe/([^/]+)", handlers.EmailUnsubscribe),
 		router.NewRoute("POST", "/log/([^/]+)/upload", handlers.LogUpload),
 	}
 
