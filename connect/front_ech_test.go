@@ -14,7 +14,11 @@ package connect
 //     name with the advertised configs as retry configs, and its retry with
 //     them is accepted;
 //   - a vault with no ech/ folder, or an empty one, starts the front as
-//     before, with ECH off, as every edge is until the owner delivers keys.
+//     before, with ECH off, as every edge is until the owner delivers keys;
+//   - the keys are of the hybrid kem MLKEM768-X25519, as echctl generates
+//     the edge's keys, and the switch from an X25519 key is a rotation: both
+//     accepted, then the hybrid alone, advertised, with the X25519 config
+//     retried onto it.
 //
 // The key file is written here in its documented format, so these tests
 // pin the vault layout and format a front starts from, not only the parser.
@@ -63,7 +67,8 @@ type testFrontEchKey struct {
 	privateKey []byte
 }
 
-// A new key for the public name with config id configId.
+// A new key for the public name with config id configId, as echctl
+// generates the edge's keys.
 func newTestFrontEchKey(t testing.TB, configId uint8) *testFrontEchKey {
 	t.Helper()
 	config, privateKey, err := connect.GenerateEchKey(configId, testFrontEchPublicName, 32)
@@ -73,6 +78,32 @@ func newTestFrontEchKey(t testing.TB, configId uint8) *testFrontEchKey {
 	return &testFrontEchKey{
 		config:     config,
 		privateKey: privateKey,
+	}
+}
+
+// A new key for the public name of kemId, with config id configId.
+func newTestFrontEchKeyWithKem(t testing.TB, kemId uint16, configId uint8) *testFrontEchKey {
+	t.Helper()
+	config, privateKey, err := connect.GenerateEchKeyWithKem(kemId, configId, testFrontEchPublicName, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testFrontEchKey{
+		config:     config,
+		privateKey: privateKey,
+	}
+}
+
+// Fails unless key is of the hybrid kem MLKEM768-X25519 (0x647a), as the
+// edge's keys are.
+func assertTestFrontEchHybridKey(t testing.TB, key *testFrontEchKey) {
+	t.Helper()
+	config, err := connect.ParseEchConfig(key.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.KemId != 0x647a || len(config.PublicKey) != 1216 {
+		t.Fatalf("the key's kem is %#04x with a %d byte public key, want MLKEM768-X25519 (0x647a) with 1216 bytes", config.KemId, len(config.PublicKey))
 	}
 }
 
@@ -326,14 +357,15 @@ func (self *testFrontEchEnv) nextApiRequest() testFrontEchUpstreamRequest {
 }
 
 // With the config of the vault's advertised key, ECH is accepted over tcp
-// and quic: the handshake completes for the inner name, with its
-// certificate, and the front serves that name, connect's route for a
-// connect name and the api's upstream for an api name, whose response
-// carries the advertised list. Before the front served ECH it answered the
-// public name with the default server's certificate, which the client's
-// check of the public name refused.
+// and quic, with the key of the hybrid kem as the edge's keys are: the
+// handshake completes for the inner name, with its certificate, and the
+// front serves that name, connect's route for a connect name and the api's
+// upstream for an api name, whose response carries the advertised list.
+// Before the front served ECH it answered the public name with the default
+// server's certificate, which the client's check of the public name refused.
 func TestFrontEchWithTheVaultKeyReachesTheInnerName(t *testing.T) {
 	key := newTestFrontEchKey(t, 7)
+	assertTestFrontEchHybridKey(t, key)
 	env := newTestFrontEchEnv(t, []*testFrontEchKey{key}, []bool{true})
 	configList := testFrontEchConfigList(t, key)
 
@@ -498,6 +530,60 @@ func TestFrontEchStaleOrUnknownConfigGetsTheRetryConfigs(t *testing.T) {
 	outgoingConn, err := env.dialTls(env.clientTlsConfig(testFrontApiName, testFrontEchConfigList(t, outgoing), "http/1.1"))
 	if err != nil || !outgoingConn.ConnectionState().ECHAccepted {
 		t.Fatalf("the outgoing key, accepted but not advertised: %v", err)
+	}
+}
+
+// The edge's keys move from an X25519 key, as the first keys of 2026-12-07
+// were, to the hybrid kem through the real front, as the vault's file moves:
+// with both keys accepted and neither advertised, a client with either
+// config is accepted and served, and no api response carries a list; with
+// the hybrid key alone, advertised, a client still holding the X25519 config
+// is rejected under the public name with the hybrid's config as retry
+// configs, its retry is accepted, and the api response carries the hybrid's
+// list.
+func TestFrontEchSwitchFromX25519ToTheHybridKem(t *testing.T) {
+	x25519Key := newTestFrontEchKeyWithKem(t, connect.EchKemX25519HkdfSha256, 5)
+	hybridKey := newTestFrontEchKey(t, 6)
+	assertTestFrontEchHybridKey(t, hybridKey)
+	hybridList := testFrontEchConfigList(t, hybridKey)
+
+	both := newTestFrontEchEnv(t, []*testFrontEchKey{x25519Key, hybridKey}, []bool{false, false})
+	for _, key := range []*testFrontEchKey{x25519Key, hybridKey} {
+		conn, err := both.dialTls(both.clientTlsConfig(testFrontApiName, testFrontEchConfigList(t, key), "http/1.1"))
+		if err != nil {
+			t.Fatalf("with both keys accepted: %v", err)
+		}
+		if state := conn.ConnectionState(); !state.ECHAccepted || state.ServerName != testFrontApiName {
+			t.Fatalf("with both keys accepted: ech %t for %q", state.ECHAccepted, state.ServerName)
+		}
+		response, body := both.get(conn, testFrontApiName, "/hello")
+		if values := response.Header.Values(connect.EchConfigListHeader); response.StatusCode != http.StatusOK || body != "api" || len(values) != 0 {
+			t.Fatalf("with both keys accepted: %d %q with %q, want the api's answer and no list", response.StatusCode, body, values)
+		}
+		if request := both.nextApiRequest(); request.host != testFrontApiName {
+			t.Fatalf("with both keys accepted: the api upstream served %+v", request)
+		}
+	}
+
+	hybridOnly := newTestFrontEchEnv(t, []*testFrontEchKey{hybridKey}, []bool{true})
+	_, err := hybridOnly.dialTls(hybridOnly.clientTlsConfig(testFrontApiName, testFrontEchConfigList(t, x25519Key), "http/1.1"))
+	var rejection *tls.ECHRejectionError
+	if !errors.As(err, &rejection) || !slices.Equal(rejection.RetryConfigList, hybridList) {
+		t.Fatalf("the X25519 config after its retirement: %v, want a rejection with the hybrid's list", err)
+	}
+	retryConn, err := hybridOnly.dialTls(hybridOnly.clientTlsConfig(testFrontApiName, rejection.RetryConfigList, "http/1.1"))
+	if err != nil {
+		t.Fatalf("the retry with the hybrid's list: %v", err)
+	}
+	if state := retryConn.ConnectionState(); !state.ECHAccepted || state.ServerName != testFrontApiName {
+		t.Fatalf("the retry: ech %t for %q", state.ECHAccepted, state.ServerName)
+	}
+	response, body := hybridOnly.get(retryConn, testFrontApiName, "/hello")
+	if values := response.Header.Values(connect.EchConfigListHeader); response.StatusCode != http.StatusOK || body != "api" || !slices.Equal(values, []string{connect.EncodeEchConfigList(hybridList)}) {
+		t.Fatalf("after the retry: %d %q with %q, want the api's answer with the hybrid's list", response.StatusCode, body, values)
+	}
+	if request := hybridOnly.nextApiRequest(); request.host != testFrontApiName {
+		t.Fatalf("after the retry: the api upstream served %+v", request)
 	}
 }
 
