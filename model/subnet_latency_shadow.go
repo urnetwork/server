@@ -169,8 +169,10 @@ func (self *subnetLatencyShadowDraw) effectiveMembers(split string) float64 {
 
 // One flagged member, for the log and the listing.
 type SubnetLatencyRecursiveMember struct {
-	ClientId      server.Id
-	NetworkId     server.Id
+	ClientId  server.Id
+	NetworkId server.Id
+	// the signal the member is compared by, its latency and the subnet's
+	// lowest of that signal
 	Signal        string
 	LatencyMillis float64
 	LowestMillis  float64
@@ -202,19 +204,24 @@ type subnetLatencyShadowSummary struct {
 	cutoffSubnets   int
 	recursiveMember int
 	recursiveSubnet int
-	// the same four by the signal of the subnet
+	// the members by the signal each is compared by, the subnets by theirs
 	signalCutoffMembers   map[string]int
 	signalCutoffSubnets   map[string]int
 	signalRecursiveMember map[string]int
 	signalRecursiveSubnet map[string]int
 	recursiveList         []SubnetLatencyRecursiveMember
-	unmeasured            int
-	cappedMembers         int
-	saturated             int
-	shares                map[string]*subnetLatencyHistogram
-	latencyRatios         *subnetLatencyHistogram
-	loadRatios            map[string]*subnetLatencyHistogram
-	draws                 map[string]*subnetLatencyShadowDraw
+	// members with no latency: cut where another member is measured, kept
+	// at 1/k where none is
+	unmeasuredCut  int
+	unmeasuredKept int
+	// members compared by the other signal than their subnet's, by that signal
+	otherSignalMembers map[string]int
+	cappedMembers      int
+	saturated          int
+	shares             map[string]*subnetLatencyHistogram
+	latencyRatios      *subnetLatencyHistogram
+	loadRatios         map[string]*subnetLatencyHistogram
+	draws              map[string]*subnetLatencyShadowDraw
 }
 
 // The latency split of a block's valid rows beside 1/k, and the draw weights
@@ -236,6 +243,7 @@ func newSubnetLatencyShadowSummary(
 		signalCutoffSubnets:   map[string]int{},
 		signalRecursiveMember: map[string]int{},
 		signalRecursiveSubnet: map[string]int{},
+		otherSignalMembers:    map[string]int{},
 		effectiveDevices:      map[string]float64{},
 		latencyWeightedSums:   map[subnetLatencySplitSignal]float64{},
 		latencyWeights:        map[subnetLatencySplitSignal]float64{},
@@ -251,6 +259,7 @@ func newSubnetLatencyShadowSummary(
 		summary.signalCutoffSubnets[signal] = 0
 		summary.signalRecursiveMember[signal] = 0
 		summary.signalRecursiveSubnet[signal] = 0
+		summary.otherSignalMembers[signal] = 0
 	}
 	for _, split := range subnetLatencySplits {
 		summary.effectiveDevices[split] = 0
@@ -279,7 +288,11 @@ func newSubnetLatencyShadowSummary(
 		summary.sharedSubnets += 1
 		summary.sharedMembers += len(members)
 		summary.signalSubnets[split.signal] += 1
-		summary.unmeasured += split.unmeasuredCount
+		if split.signal == SubnetLatencySignalNone {
+			summary.unmeasuredKept += split.unmeasuredCount
+		} else {
+			summary.unmeasuredCut += split.unmeasuredCount
+		}
 		summary.cappedMembers += split.cappedCount
 		if split.saturated {
 			summary.saturated += 1
@@ -289,7 +302,6 @@ func newSubnetLatencyShadowSummary(
 		for _, member := range members {
 			demandBytesPerSecond += member.loadBytesPerSecond
 		}
-		ratioBaseMillis := max(split.lowestMillis, settings.Split.LatencyFloorMillis)
 		shadowSquares := float64(0)
 		cutoff := false
 		recursive := false
@@ -304,22 +316,27 @@ func newSubnetLatencyShadowSummary(
 				summary.loadRatios[subnetLatencySplitCurrent].observe(member.loadBytesPerSecond / member.capacityBytesPerSecond)
 				summary.loadRatios[subnetLatencySplitShadow].observe(demandBytesPerSecond * shadowShare / member.capacityBytesPerSecond)
 			}
+			memberSignal := split.memberSignals[i]
+			ratioBaseMillis := max(split.memberLowestMillis[i], settings.Split.LatencyFloorMillis)
+			if memberSignal != "" && memberSignal != split.signal {
+				summary.otherSignalMembers[memberSignal] += 1
+			}
 			if split.cutoff[i] {
 				summary.cutoffMembers += 1
-				summary.signalCutoffMembers[split.signal] += 1
+				summary.signalCutoffMembers[memberSignal] += 1
 				cutoff = true
 			}
 			if split.recursive[i] {
 				summary.recursiveMember += 1
-				summary.signalRecursiveMember[split.signal] += 1
+				summary.signalRecursiveMember[memberSignal] += 1
 				recursive = true
 				if len(summary.recursiveList) < max(settings.RecursiveLogMaxCount, 0) {
 					summary.recursiveList = append(summary.recursiveList, SubnetLatencyRecursiveMember{
 						ClientId:      member.clientId,
 						NetworkId:     keyRows[i].networkId,
-						Signal:        split.signal,
+						Signal:        memberSignal,
 						LatencyMillis: split.latencyMillis[i],
-						LowestMillis:  split.lowestMillis,
+						LowestMillis:  split.memberLowestMillis[i],
 						Ratio:         split.latencyMillis[i] / ratioBaseMillis,
 						SubnetMembers: len(members),
 					})
@@ -332,7 +349,7 @@ func newSubnetLatencyShadowSummary(
 					if s == subnetLatencySplitShadow {
 						share = shadowShare
 					}
-					key := subnetLatencySplitSignal{split: s, signal: split.signal}
+					key := subnetLatencySplitSignal{split: s, signal: memberSignal}
 					summary.latencyWeightedSums[key] += share * latencyMillis
 					summary.latencyWeights[key] += share
 				}
@@ -400,7 +417,7 @@ func newSubnetLatencyShadowSummary(
 }
 
 // The allocation-weighted latency of the measured members of the shared
-// subnets compared by signal, NaN without any.
+// subnets compared by a signal, NaN without any.
 func (self *subnetLatencyShadowSummary) expectedLatencyMillis(split string, signal string) float64 {
 	key := subnetLatencySplitSignal{split: split, signal: signal}
 	if self.latencyWeights[key] <= 0 {
@@ -425,7 +442,7 @@ var (
 	)
 	subnetLatencyShadowSignalSubnetsDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_signal_subnets",
-		"Shared subnets by the latency their members are compared by: url_tcp (median of the newest successful URL probe tcp times), connect_rtt (connect latency) or none (too few measured; 1/k as today)",
+		"Shared subnets by the latency their members are compared by: url_tcp (median of the newest successful URL probe tcp times), connect_rtt (connect latency) or none (no provider measured; 1/k as today)",
 		[]string{"signal"}, nil,
 	)
 	subnetLatencyShadowEffectiveDevicesDesc = prometheus.NewDesc(
@@ -435,7 +452,7 @@ var (
 	)
 	subnetLatencyShadowExpectedLatencyDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_expected_latency_ms",
-		"Reliability-weighted latency of the measured providers of the shared subnets, in ms, by split and by the signal their subnet compares by",
+		"Reliability-weighted latency of the measured providers of the shared subnets, in ms, by split and by the signal each is compared by",
 		[]string{"split", "signal"}, nil,
 	)
 	subnetLatencyShadowMovedFractionDesc = prometheus.NewDesc(
@@ -445,28 +462,33 @@ var (
 	)
 	subnetLatencyShadowCutoffMembersDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_cutoff_members",
-		"Providers the latency split would give no reliability: measured at or over 1.5 times their subnet's lowest latency, by the signal their subnet compares by",
+		"Providers the latency split would give no reliability for latency: at or over 1.5 times their subnet's lowest of the signal they are compared by, by that signal; providers with no latency are counted apart (unmeasured_members)",
 		[]string{"signal"}, nil,
 	)
 	subnetLatencyShadowCutoffSubnetsDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_cutoff_subnets",
-		"Shared subnets with a provider at or over the 1.5 times cutoff, by signal",
+		"Shared subnets with a provider at or over the 1.5 times cutoff, by the subnet's signal",
 		[]string{"signal"}, nil,
 	)
 	subnetLatencyShadowRecursiveMembersDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_recursive_members",
-		"Providers measured at or over 2 times their subnet's lowest latency, which may provide through another provider, by signal; flagged only, nothing acts on it (bringyourctl provider subnet-latency-split lists them)",
+		"Providers at or over 2 times their subnet's lowest latency of the signal they are compared by, which may provide through another provider, by that signal; flagged only, nothing acts on it (bringyourctl provider subnet-latency-split lists them)",
 		[]string{"signal"}, nil,
 	)
 	subnetLatencyShadowRecursiveSubnetsDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_recursive_subnets",
-		"Shared subnets with a provider at or over 2 times their lowest latency, by signal",
+		"Shared subnets with a provider at or over 2 times their lowest latency, by the subnet's signal",
 		[]string{"signal"}, nil,
 	)
 	subnetLatencyShadowUnmeasuredMembersDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_unmeasured_members",
-		"Providers of compared subnets without their subnet's latency signal: not cut off, and weighed at the subnet's lowest latency factor until measured",
-		nil, nil,
+		"Providers of shared subnets with no latency measurement, neither a connect latency on the subnet nor a URL probe time, by outcome: cut (another provider of the subnet is measured, so they get no reliability) or kept (no provider of the subnet is measured: 1/k as today)",
+		[]string{"outcome"}, nil,
+	)
+	subnetLatencyShadowOtherSignalMembersDesc = prometheus.NewDesc(
+		"urnetwork_subnet_latency_shadow_other_signal_members",
+		"Providers of shared subnets without their subnet's signal, compared by the other one with the subnet's lowest of it, by that signal; kept ones weigh as the slowest kept provider compared by the subnet's signal",
+		[]string{"signal"}, nil,
 	)
 	subnetLatencyShadowCappedMembersDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_capped_members",
@@ -495,7 +517,7 @@ var (
 	)
 	subnetLatencyShadowLatencyRatioDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_shadow_latency_ratio",
-		"Measured providers' latency over their shared subnet's lowest (floored at 10 ms): the cutoff is 1.5, the recursive flag 2",
+		"Measured providers' latency over their shared subnet's lowest of the signal they are compared by (floored at 10 ms): the cutoff is 1.5, the recursive flag 2",
 		nil, nil,
 	)
 	subnetLatencyShadowLoadRatioDesc = prometheus.NewDesc(
@@ -676,6 +698,7 @@ func (self *subnetLatencyShadowCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- subnetLatencyShadowRecursiveMembersDesc
 	ch <- subnetLatencyShadowRecursiveSubnetsDesc
 	ch <- subnetLatencyShadowUnmeasuredMembersDesc
+	ch <- subnetLatencyShadowOtherSignalMembersDesc
 	ch <- subnetLatencyShadowCappedMembersDesc
 	ch <- subnetLatencyShadowSaturatedSubnetsDesc
 	ch <- subnetLatencyShadowUrlLatencyProvidersDesc
@@ -724,8 +747,10 @@ func (self *subnetLatencyShadowCollector) Collect(ch chan<- prometheus.Metric) {
 		gauge(subnetLatencyShadowCutoffSubnetsDesc, float64(summary.signalCutoffSubnets[signal]), signal)
 		gauge(subnetLatencyShadowRecursiveMembersDesc, float64(summary.signalRecursiveMember[signal]), signal)
 		gauge(subnetLatencyShadowRecursiveSubnetsDesc, float64(summary.signalRecursiveSubnet[signal]), signal)
+		gauge(subnetLatencyShadowOtherSignalMembersDesc, float64(summary.otherSignalMembers[signal]), signal)
 	}
-	gauge(subnetLatencyShadowUnmeasuredMembersDesc, float64(summary.unmeasured))
+	gauge(subnetLatencyShadowUnmeasuredMembersDesc, float64(summary.unmeasuredCut), "cut")
+	gauge(subnetLatencyShadowUnmeasuredMembersDesc, float64(summary.unmeasuredKept), "kept")
 	gauge(subnetLatencyShadowCappedMembersDesc, float64(summary.cappedMembers))
 	gauge(subnetLatencyShadowSaturatedSubnetsDesc, float64(summary.saturated))
 	histogram(subnetLatencyShadowLatencyRatioDesc, summary.latencyRatios)
@@ -789,7 +814,7 @@ func runSubnetLatencyShadow(ctx context.Context, locationClientScores map[server
 		subnetLatencyShadowMetrics.publish(ctx, summary)
 		subnetLatencyShadowRuns.WithLabelValues("computed").Inc()
 		glog.Infof(
-			"[nclm]latency split shadow block %d: %d shared subnets %v, effective providers %.0f -> %.0f, moved %.3f, cut off %d in %d subnets, recursive %d in %d subnets, unmeasured %d, capped %d\n",
+			"[nclm]latency split shadow block %d: %d shared subnets %v, effective providers %.0f -> %.0f, moved %.3f, cut off %d in %d subnets, recursive %d in %d subnets, unmeasured cut %d kept %d, by the other signal %v, capped %d\n",
 			blockNumber,
 			summary.sharedSubnets,
 			summary.signalSubnets,
@@ -800,7 +825,9 @@ func runSubnetLatencyShadow(ctx context.Context, locationClientScores map[server
 			summary.cutoffSubnets,
 			summary.recursiveMember,
 			summary.recursiveSubnet,
-			summary.unmeasured,
+			summary.unmeasuredCut,
+			summary.unmeasuredKept,
+			summary.otherSignalMembers,
 			summary.cappedMembers,
 		)
 		for _, member := range summary.recursiveList {
@@ -869,10 +896,10 @@ func ListSubnetLatencyRecursiveMembers(ctx context.Context, ratio float64) (bloc
 				members = append(members, SubnetLatencyRecursiveMember{
 					ClientId:      row.clientId,
 					NetworkId:     row.networkId,
-					Signal:        split.signal,
+					Signal:        split.memberSignals[i],
 					LatencyMillis: split.latencyMillis[i],
-					LowestMillis:  split.lowestMillis,
-					Ratio:         split.latencyMillis[i] / max(split.lowestMillis, settings.LatencyFloorMillis),
+					LowestMillis:  split.memberLowestMillis[i],
+					Ratio:         split.latencyMillis[i] / max(split.memberLowestMillis[i], settings.LatencyFloorMillis),
 					SubnetMembers: len(keyRows),
 				})
 			}
