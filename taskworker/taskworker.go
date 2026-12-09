@@ -97,6 +97,10 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleBackfillClock(clientSession, tx, server.NowUtc())
 		work.ScheduleWebSearchAnalytics(clientSession, tx)
 		work.ScheduleRemoveExpiredAuthCodes(clientSession, tx)
+		// the feedback log uploads' rows and files and the crash reports past
+		// their retention, whether or not MinIO's lifecycle scanner runs
+		// (controller/blob_reaper.go)
+		work.ScheduleRemoveExpiredUploads(clientSession, tx)
 		work.ScheduleMaintainNetworkSessions(clientSession, tx)
 		work.ScheduleSampleSessionLevels(clientSession, tx)
 		controller.ScheduleAppleOfferCodeTopUp(clientSession, tx, server.NowUtc().Add(1*time.Hour))
@@ -404,6 +408,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RemoveExpiredAuthCodes,
 			work.RemoveExpiredAuthCodesPost,
 			"bringyour.com/service/taskworker/work.RemoveExpiredAuthCodes",
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredUploads,
+			work.RemoveExpiredUploadsPost,
 		),
 		// USDC provider payouts ended (owner decisions 2026-11-12 and
 		// 2026-11-13); a queued row of these runs once as a no-op
