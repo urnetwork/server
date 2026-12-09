@@ -82,6 +82,9 @@ const (
 	routeHttpLocationProxy
 	// TCP 80's `return 301 https://$host$request_uri`, in the rewrite phase
 	routeHttpLocationHttpsRedirect
+	// the front's own answer with the connection's post-quantum proof, on
+	// the api's and connect's names (platform_auth.go)
+	routeHttpLocationPlatformAuth
 )
 
 // The in-process block label, for connect's own names.
@@ -390,6 +393,16 @@ func newRouteHttpServiceServer(routeService *routeHttpService, inProcess bool) *
 			server.addExact(&routeHttpLocation{
 				kind:  routeHttpLocationDeny,
 				match: routePrefix + "/status",
+			})
+		}
+		// the post-quantum proof of an api or connect connection, which the
+		// front answers itself (platform_auth.go)
+		if routeService.class == NameClassApi || routeService.class == NameClassConnect {
+			server.addExact(&routeHttpLocation{
+				kind:           routeHttpLocationPlatformAuth,
+				match:          routePrefix + PlatformAuthPath,
+				service:        routeService,
+				serviceHeaders: true,
 			})
 		}
 		for _, route := range exactRoutes {
@@ -714,7 +727,14 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 		}
 	case routeHttpLocationLbStatus:
 		exchange.respondLbStatus()
+	case routeHttpLocationPlatformAuth:
+		exchange.respondPlatformAuth(r, location.service.class)
 	case routeHttpLocationProxy:
+		if location.service != nil && location.service.class == NameClassApi {
+			// a client with post quantum on asks; the first answer of its
+			// connection carries the proof (platform_auth.go)
+			exchange.response.headers.platformAuthProof = self.front.platformAuthApiProof(r)
+		}
 		self.serveProxy(exchange, r, request, host, location)
 	default:
 		exchange.respondError(http.StatusNotFound)

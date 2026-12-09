@@ -130,6 +130,9 @@ type responseHeaders struct {
 	// the advertised ECH config list, always, on an api name's responses
 	// while the front advertises one (ech.go); "" sends none
 	echConfigList string
+	// the connection's post-quantum proof, on the first answer of an api
+	// connection whose request asked (platform_auth.go); "" sends none
+	platformAuthProof string
 	// the preflight's Access-Control-Max-Age, Content-Type and
 	// Content-Length, not always
 	preflight bool
@@ -175,6 +178,9 @@ func (self *responseHeaders) apply(header http.Header, statusCode int) {
 	}
 	if self.echConfigList != "" {
 		header.Set(EchConfigListHeader, self.echConfigList)
+	}
+	if self.platformAuthProof != "" {
+		header.Set(PlatformAuthProofHeader, self.platformAuthProof)
 	}
 	if addsNotAlways && self.preflight {
 		header.Set("Access-Control-Max-Age", responseCorsMaxAge)
