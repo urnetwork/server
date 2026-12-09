@@ -304,6 +304,54 @@ func TestDnsWatchObservationExpires(t *testing.T) {
 	}
 }
 
+// A missing SES DKIM CNAME, a standby's too, counts under record type DKIM,
+// apart from the key names' CNAMEs: that series is what warp's DnsDkimChanged
+// pages on.
+func TestDnsWatchExportsAMissingDkimCnameApart(t *testing.T) {
+	now := time.Date(2026, 12, 9, 7, 0, 0, 0, time.UTC)
+	pinTestDnsWatchClock(t, &now)
+	world := newTestDnsWatchWorld()
+	token := "abcdefghijklmnopqrstuvwxyz234567"
+	name := token + "._domainkey.example.com"
+	for _, source := range []*testDnsWatchSource{world.authority, world.quad9, world.google} {
+		source.set(name, dnswatch.TypeCname, token+".dkim.amazonses.com")
+	}
+	dependencies := world.dependencies()
+	dependencies.domains = func() []*dnswatch.Domain {
+		domain := testDnsWatchDomain()
+		domain.SesDkimTokens = []string{token}
+		return []*dnswatch.Domain{domain}
+	}
+	settings := DefaultDnsWatchSettings()
+
+	published, err := runDnsWatch(context.Background(), &DnsWatchArgs{}, settings, dependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published.Mismatches != 0 || published.Unobserved != 0 {
+		t.Fatalf("as published = %+v", *published)
+	}
+	requireTestWatchGauge(t, "urnetwork_taskworker_dns_watch_mismatches", testDnsWatchSeries(dnswatch.TypeDkim, "authoritative"), 0)
+
+	// the standby's CNAME deleted at the provider
+	world.authority.set(name, dnswatch.TypeCname)
+	args := &DnsWatchArgs{MismatchStreaks: published.MismatchStreaks}
+	for range settings.Sustain {
+		now = now.Add(settings.Cadence)
+		result, err := runDnsWatch(context.Background(), args, settings, dependencies)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = &DnsWatchArgs{MismatchStreaks: result.MismatchStreaks}
+	}
+	if args.MismatchStreaks["authoritative "+name+" DKIM"] != settings.Sustain || len(args.MismatchStreaks) != 1 {
+		t.Fatalf("streaks = %v", args.MismatchStreaks)
+	}
+	requireTestWatchGauge(t, "urnetwork_taskworker_dns_watch_mismatches", testDnsWatchSeries(dnswatch.TypeDkim, "authoritative"), 1)
+	requireTestWatchGauge(t, "urnetwork_taskworker_dns_watch_mismatches", testDnsWatchSeries(dnswatch.TypeCname, "authoritative"), 0)
+	requireTestWatchGauge(t, "urnetwork_taskworker_dns_watch_mismatches", testDnsWatchSeries(dnswatch.TypeDkim, "9.9.9.9"), 0)
+}
+
 // The defaults ask two resolvers outside Cloudflare, sustain a mismatch over
 // two runs, export a run for longer than two cadences, and run in main only.
 func TestDefaultDnsWatchSettings(t *testing.T) {
