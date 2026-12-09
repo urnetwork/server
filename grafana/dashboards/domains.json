@@ -5,7 +5,7 @@
     "urnetwork",
     "domains"
   ],
-  "description": "Our domains seen from outside (CLOUDFLARE.md G14 in the xops repo): the DNS watch compares every domain's NS, MX, CAA and DS, the A, AAAA, CNAME and HTTPS records of its key names, and its SES DKIM CNAMEs (record type DKIM) with the expected records in code, from each domain's authoritative servers, Quad9 and Google (taskworker/work/dns_watch.go); the CT watch reads Cert Spotter for certificates of our names from unexpected CAs or for unexpected names (taskworker/work/ct_watch.go); the SES watch reads the SES account's bounce and complaint rates from CloudWatch, which AWS reviews an account by (taskworker/work/ses_watch.go). Alerts are warp's grafana/alerting/dns-watch.yml, ct-watch.yml and ses-watch.yml.",
+  "description": "Our domains seen from outside (CLOUDFLARE.md G14 in the xops repo): the DNS watch compares every domain's NS, MX, CAA and DS, the A, AAAA, CNAME and HTTPS records of its key names, and its SES DKIM CNAMEs (record type DKIM) with the expected records in code, from each domain's authoritative servers, Quad9 and Google (taskworker/work/dns_watch.go); the CT watch reads Cert Spotter for certificates of our names from unexpected CAs or for unexpected names (taskworker/work/ct_watch.go); the SES watch reads the SES account's bounce and complaint rates from CloudWatch, which AWS reviews an account by (taskworker/work/ses_watch.go); the site watch checks the key URL of each public site over HTTPS from our hosts, its status, latency and certificate (taskworker/work/site_watch.go). Alerts are warp's grafana/alerting/dns-watch.yml, ct-watch.yml, ses-watch.yml and site-watch.yml.",
   "editable": false,
   "graphTooltip": 1,
   "schemaVersion": 39,
@@ -1091,6 +1091,568 @@
         }
       ],
       "description": "CloudWatch reads by outcome: read (a datapoint of each rate), no_data (no datapoint of one rate or both in the last 3 hours) and failed (CloudWatch refused or failed the read; the taskworker log's [seswatch] lines say why). About 6 an hour."
+    },
+    {
+      "id": 22,
+      "type": "row",
+      "title": "Site watch",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 51
+      },
+      "panels": []
+    },
+    {
+      "id": 23,
+      "type": "stat",
+      "title": "Site watch: last run",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "time() - max(urnetwork_taskworker_site_watch_run_timestamp_seconds{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true
+        }
+      ],
+      "description": "How long ago the last site watch run finished. Runs come every 5 minutes and check the key URL of each public site over HTTPS. No value: no taskworker ran the watch in the last 30 minutes (SiteWatchStopped), or the build predates it."
+    },
+    {
+      "id": 24,
+      "type": "stat",
+      "title": "Site watch: time without a success",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 6,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 600
+              },
+              {
+                "color": "red",
+                "value": 1800
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (target) (urnetwork_taskworker_site_watch_check_timestamp_seconds{env=\"$env\"}) - max by (target) (urnetwork_taskworker_site_watch_success_timestamp_seconds{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{target}}",
+          "instant": true
+        }
+      ],
+      "description": "By target, how long the target has gone without a passing check, as of its last check: the newest check's time less the newest success's, as the alert rules read it. 0 while it passes; 10 minutes warns (SiteDown), 30 minutes pages (SiteDownCritical)."
+    },
+    {
+      "id": 25,
+      "type": "stat",
+      "title": "Site watch: certificate days to expiry",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 14
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (target) (urnetwork_taskworker_site_watch_certificate_expiry_days{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{target}}",
+          "instant": true
+        }
+      ],
+      "description": "By target, days until the leaf certificate it last presented expires; under 14 warns (SiteCertExpiring). api.bringyour.com's certificate is ours (warpctl certs); Cloudflare, R2 and UptimeRobot renew the others."
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Site watch: time without a success by target",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 600
+              },
+              {
+                "color": "red",
+                "value": 1800
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (target) (urnetwork_taskworker_site_watch_check_timestamp_seconds{env=\"$env\"}) - max by (target) (urnetwork_taskworker_site_watch_success_timestamp_seconds{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{target}}"
+        }
+      ],
+      "description": "How long each target has gone without a passing check, as of its last check, with lines at SiteDown's 10 minutes and SiteDownCritical's 30. A watch that stops leaves the value as it was, until its gauges go 30 minutes after its last run."
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Site watch: up by target",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "min by (target) (urnetwork_taskworker_site_watch_up{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{target}}"
+        }
+      ],
+      "description": "1 while a target's last check passed: its URL answered 200 within 15 seconds without a redirect, and the apt InRelease is a signed release file. 0 if any taskworker that ran the watch in the last 30 minutes saw it fail, so a 0 can outlast a recovery here; the alerts read the check and success times instead."
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Site watch: latency by target",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (target) (urnetwork_taskworker_site_watch_latency_seconds{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{target}}"
+        }
+      ],
+      "description": "How long each target's last check took, from the request to the end of the body, or to the failure; a check that times out takes the 15-second request timeout."
+    },
+    {
+      "id": 29,
+      "type": "timeseries",
+      "title": "Site watch: HTTP status by target",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (target) (urnetwork_taskworker_site_watch_status_code{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{target}}"
+        }
+      ],
+      "description": "The status each target's URL answered at its last check: 200 passes; 0 means nothing answered (a timeout, a TLS failure or a network failure); a 3xx is a redirect, which the watch does not follow."
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "Site watch: certificate days to expiry by target",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 72
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 14
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (target) (urnetwork_taskworker_site_watch_certificate_expiry_days{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{target}}"
+        }
+      ],
+      "description": "Days until each target's certificate expires, with a line at SiteCertExpiring's 14. A renewal shows as a jump up."
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "Site watch: checks by target and outcome (per hour)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 72
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (target, outcome) (increase(urnetwork_taskworker_site_watch_checks_total{env=\"$env\"}[1h]))",
+          "refId": "A",
+          "legendFormat": "{{target}} {{outcome}}"
+        }
+      ],
+      "description": "Checks by target and outcome: ok, status (another status answered), body (the apt InRelease is not a signed release file), timeout, tls (the handshake failed or the certificate did not verify) and network (no name, no connection, or a broken exchange). About 12 an hour per target; the taskworker log's [sitewatch] lines say why each failed."
     }
   ]
 }
