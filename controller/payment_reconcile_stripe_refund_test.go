@@ -251,3 +251,46 @@ func TestPaymentReconcileStripeRefundLegDryRun(t *testing.T) {
 		connect.AssertEqual(t, checkpointed, false)
 	})
 }
+
+// A goodwill marker (payment_goodwill_model.go) pins the refunded invoice's
+// window: the refund leg handles the refund through the webhook's gate, and
+// the end leaves the pinned window whole, so the network stays Pro until the
+// marker's until.
+func TestPaymentReconcileStripeRefundLegKeepsAGoodwillWindow(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer disableAllReconcileStores(t)()
+		stripeEnv := newStripeReconcileTestEnv(t)
+
+		invoiceId := "in_synthetic_refund_leg_goodwill"
+		chargeId := "ch_synthetic_refund_leg_goodwill"
+		refundId := "re_synthetic_refund_leg_goodwill"
+		networkId, windowEnd := stripeRefundLegTestNetwork(t, ctx, stripeEnv, "refundleggoodwill", invoiceId, chargeId, 500, 500, false)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(model.AddPaymentGoodwillInTx(tx, ctx, server.NewId(), &model.PaymentGoodwill{
+				Store:         model.SubscriptionMarketStripe,
+				NetworkId:     networkId,
+				TransactionId: invoiceId,
+				Until:         windowEnd,
+				Reason:        "synthetic goodwill",
+			}))
+		})
+		stripeEnv.refunds = []map[string]any{
+			{"id": refundId, "object": "refund", "charge": chargeId, "amount": 500, "status": "succeeded"},
+		}
+
+		result, err := RunPaymentReconciliationWithOptions(
+			reconcileTestSession(t, ctx),
+			&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketStripe}},
+		)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Errors, 0)
+		connect.AssertEqual(t, result.Ended, 0)
+		end, open := stripeTestActiveRenewalEnd(ctx, networkId, invoiceId)
+		connect.AssertEqual(t, open, true)
+		connect.AssertEqual(t, end.Equal(windowEnd), true)
+		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, networkId), true)
+		_, processed := model.GetStripeRefundLedgerActionInConn(nil, ctx, refundId)
+		connect.AssertEqual(t, processed, true)
+	})
+}
