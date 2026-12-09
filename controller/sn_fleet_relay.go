@@ -10,6 +10,12 @@ package controller
 // rows wait. Each transaction's signed bytes are saved before it's sent, so a restart
 // settles it from its receipt or sends the same bytes again, and nothing new goes out
 // from a key until its earlier transaction is settled.
+//
+// The keys are hot, so what one transaction can take from a key is capped where it is
+// signed, whatever queued it: only the top-up key sends value, at most the largest
+// top-up the queue can make, and only to the chain's transfer precompile. A row over
+// that fails before anything is signed, and saved bytes over it are never sent again
+// (factury security/PQ-H7-CHAIN-2026-12.md, item 17).
 
 import (
 	"context"
@@ -30,6 +36,7 @@ import (
 
 	"github.com/urfoundation/sn/miner/onchain"
 	"github.com/urnetwork/glog"
+	sdkprotocol "github.com/urnetwork/sdk/sn/protocol"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -50,6 +57,9 @@ type snFleetRelaySettings struct {
 	MinBalanceWei *big.Int
 	// how long a funded key's reads hold, so a burst of requests reads once
 	AvailableTtl time.Duration
+	// the most value one transaction may carry from each key, in wei. A key not named
+	// here sends no value at all
+	KeyMaxValueWeis map[string]*big.Int
 }
 
 func defaultSnFleetRelaySettings() *snFleetRelaySettings {
@@ -57,7 +67,36 @@ func defaultSnFleetRelaySettings() *snFleetRelaySettings {
 		MaxGasPriceWei: big.NewInt(20_000_000_000),
 		MinBalanceWei:  big.NewInt(16_000_000_000_000_000),
 		AvailableTtl:   time.Minute,
+		KeyMaxValueWeis: map[string]*big.Int{
+			// the largest top-up the queue makes (snFleetTopUpAmount): the burn ceiling,
+			// the fee quote's ceiling and the deposit the account keeps, 0.0150005 TAO.
+			// Bindings and leaves carry no value
+			model.SnFleetAutoRelayKeyTopUp: new(big.Int).Mul(
+				new(big.Int).SetUint64(uint64(sdkprotocol.FleetClaimMaxBurnRao)+snFleetRegisterMaxFeeRao+snFleetTopUpDepositRao),
+				big.NewInt(snFleetTopUpWeiPerRao),
+			),
+		},
 	}
+}
+
+// Why a transaction from fromKey that pays value to to can't be signed or sent, or ""
+// when it can: value over the key's limit, or value to anything but the transfer
+// precompile, which pays only the coldkey a top-up names.
+func (self *snFleetRelaySettings) valueRefusal(fromKey string, to *common.Address, value *big.Int) string {
+	if value == nil || value.Sign() < 0 {
+		return "the value can't be read"
+	}
+	if value.Sign() == 0 {
+		return ""
+	}
+	most := self.KeyMaxValueWeis[fromKey]
+	if most == nil || 0 < value.Cmp(most) {
+		return fmt.Sprintf("a value of %s wei is over the %s key's limit", value, fromKey)
+	}
+	if to == nil || *to != snFleetTopUpPrecompile {
+		return "value is paid only through the transfer precompile"
+	}
+	return ""
 }
 
 type snFleetRelayKeysFile struct {
@@ -220,17 +259,23 @@ func (self *snFleetCoreRelayer) Send(ctx context.Context, relay *model.SnFleetAu
 	if key == nil || cfg == nil || !ok {
 		return model.SnFleetAutoRelayQueued, "", errors.New("the relay has no key")
 	}
-	if !self.Available(ctx, relay.FromKey) {
-		return model.SnFleetAutoRelayQueued, "", errors.New("the relay's key isn't funded, or gas is over the limit")
-	}
 	value, parsed := new(big.Int).SetString(relay.ValueWei, 10)
 	if !parsed {
 		return model.SnFleetAutoRelayFailed, "the value can't be read", nil
 	}
+	to := common.HexToAddress(relay.ToAddress)
+	if refusal := self.settings.valueRefusal(relay.FromKey, &to, value); refusal != "" {
+		// a row the queue never makes: it fails here, before anything is signed
+		glog.Errorf("[sn]fleet relay %s %s refused: %s\n", relay.Kind, relay.RelayId, refusal)
+		return model.SnFleetAutoRelayFailed, refusal, nil
+	}
+	if !self.Available(ctx, relay.FromKey) {
+		return model.SnFleetAutoRelayQueued, "", errors.New("the relay's key isn't funded, or gas is over the limit")
+	}
 	from := strings.ToLower(crypto.PubkeyToAddress(key.PublicKey).Hex())
 	saved := false
 	receipt, err := self.submit(ctx, onchain.SubmitParams{
-		Contract:   common.HexToAddress(relay.ToAddress),
+		Contract:   to,
 		Rpcs:       cfg.RpcUrls,
 		Key:        key,
 		Calldata:   relay.Calldata,
@@ -292,6 +337,11 @@ func (self *snFleetCoreRelayer) Settle(ctx context.Context, relay *model.SnFleet
 	var signed types.Transaction
 	if err := signed.UnmarshalBinary(relay.RawTransaction); err != nil {
 		return model.SnFleetAutoRelayFailed, "its saved bytes can't be read", nil
+	}
+	if refusal := self.settings.valueRefusal(relay.FromKey, signed.To(), signed.Value()); refusal != "" {
+		// saved bytes the key's limit refuses are never sent again
+		glog.Errorf("[sn]fleet relay %s %s not sent again: %s\n", relay.Kind, relay.RelayId, refusal)
+		return model.SnFleetAutoRelayFailed, refusal, nil
 	}
 	if err := client.SendTransaction(callCtx, &signed); err != nil && !strings.Contains(err.Error(), "already known") {
 		return model.SnFleetAutoRelaySent, "", err
