@@ -47,6 +47,9 @@ const DefaultAccountMessageSendTimeout = 15 * time.Second
 const maxAccountMessageSendTimeout = 2 * time.Minute
 
 type EmailConfig struct {
+	// CompanySenderEmail is the From of every account email. The vault's
+	// email_sender.yml, read on every send, can stand in for it and for
+	// ReplyToEmail without a restart (aws_email_sender.go).
 	CompanySenderEmail string `yaml:"company_sender_email"`
 	// ReplyToEmail, when set, is the Reply-To of every account email. Empty
 	// means replies go to the sender address, which is a monitored mailbox.
@@ -738,8 +741,11 @@ func (self *AWSMessageSender) sendEmail(emailAddress string, templateName string
 	awsRegion := "us-west-1"
 	charSet := "UTF-8"
 
-	// note any sender email domain will need to be registed as an identity in SES
-	senderEmail := EnvEmailConfig().CompanySenderEmail
+	emailConfig := EnvEmailConfig()
+	// note any sender email domain will need to be registed as an identity in SES.
+	// The vault's email_sender.yml, read now, can stand in for email.yml's
+	// sender and reply-to (aws_email_sender.go).
+	senderEmail, replyTo := accountEmailSender(emailConfig)
 	templateReplyTo := ""
 	var attachments []*EmailAttachment
 	for _, sendOpt := range sendOpts {
@@ -754,8 +760,6 @@ func (self *AWSMessageSender) sendEmail(emailAddress string, templateName string
 			attachments = v.attachments
 		}
 	}
-	emailConfig := EnvEmailConfig()
-	replyTo := strings.TrimSpace(emailConfig.ReplyToEmail)
 	if address, ok := emailHeaderAddress(templateReplyTo); ok {
 		replyTo = address
 	}

@@ -60,11 +60,24 @@ func testPublishedRecords() map[string][]string {
 		"ur.xyz":                   {"google-site-verification=synthetic", "v=spf1 include:_spf.google.com ~all"},
 		"_dmarc.ur.xyz":            {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
 		"google._domainkey.ur.xyz": {"v=DKIM1; k=rsa; p=" + testRsa2048Spki},
-		"bringyour.com":            {"v=spf1 include:_spf.google.com include:amazonses.com ~all"},
-		"_dmarc.bringyour.com":     {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
+		"bringyour.com": {
+			"v=spf1 include:_spf.google.com include:amazonses.com -all",
+			"yandex-verification: synthetic",
+			// Brevo's domain verification (12-09)
+			"brevo-code:synthetic",
+		},
+		"_dmarc.bringyour.com": {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
 		// the retiring 1024-bit selector, not expected
 		"google._domainkey.bringyour.com":     {"v=DKIM1; k=rsa; p=" + testRsa1024Spki},
 		"google2048._domainkey.bringyour.com": {"v=DKIM1; k=rsa; p=" + testRsa2048Spki},
+		// the mail switch's senders (12-09): Brevo, and the SES identity's
+		// active selector; its two standby selectors have empty keys and are
+		// not expected
+		"brevo1._domainkey.bringyour.com":                           {"k=rsa;p=" + testRsa2048Spki},
+		"brevo2._domainkey.bringyour.com":                           {"k=rsa;p=" + testRsa2048Spki},
+		"yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5._domainkey.bringyour.com": {"p=" + testRsa2048Spki},
+		"6echbnd7jeo36uwd3ojerq6i5ehq6fvi._domainkey.bringyour.com": {"p="},
+		"pmdt3cpurlu62vzo442vcyo3coelzmzs._domainkey.bringyour.com": {"p="},
 		// Brevo's newsletter subdomain
 		"updates.ur.io": {
 			"v=spf1 include:spf.brevo.com mx -all",
@@ -97,7 +110,7 @@ func testDomain(name string) *Domain {
 
 // The records as published pass every check with no finding, not even a
 // Warning: every expected key is 2048 bits. The retiring google selectors of
-// ur.io and bringyour.com, the dead SES selector and the deleted intercom
+// ur.io and bringyour.com, the SES standby selectors and the deleted intercom
 // selector are never asked.
 func TestDefaultDomainsPassAsPublished(t *testing.T) {
 	resolver := newTestResolver(testPublishedRecords())
@@ -113,7 +126,7 @@ func TestDefaultDomainsPassAsPublished(t *testing.T) {
 		t.Fatalf("findings = %+v, want none", findings)
 	}
 	for _, name := range resolver.asked {
-		if strings.HasPrefix(name, "google._domainkey.ur.io") || strings.HasPrefix(name, "google._domainkey.bringyour.com") || strings.HasPrefix(name, "gspi5d42v3dgu44z3hxw3oxbrpthkf7n.") || strings.HasPrefix(name, "intercom._domainkey.") {
+		if strings.HasPrefix(name, "google._domainkey.ur.io") || strings.HasPrefix(name, "google._domainkey.bringyour.com") || strings.HasPrefix(name, "gspi5d42v3dgu44z3hxw3oxbrpthkf7n.") || strings.HasPrefix(name, "ywtbmhsmtal5cw5xesw5h2sch5ca3dha.") || strings.HasPrefix(name, "6echbnd7jeo36uwd3ojerq6i5ehq6fvi.") || strings.HasPrefix(name, "pmdt3cpurlu62vzo442vcyo3coelzmzs.") || strings.HasPrefix(name, "intercom._domainkey.") {
 			t.Fatalf("a selector that is not expected was asked: %s", name)
 		}
 	}
@@ -234,6 +247,58 @@ func TestUpdatesUrIoBrevoRecordsAreJudged(t *testing.T) {
 	}
 	if !testHasRegression(findings, "") {
 		t.Fatalf("p=none: findings=%v want a DMARC regression", testCodes(findings))
+	}
+}
+
+// bringyour.com is the mail switch's ready sender (12-09): the SES identity's
+// active selector and Brevo's two selectors must each publish a valid key, so a
+// missing or emptied one is a regression before the switch needs it. The SES
+// standby selectors may be empty or gone.
+func TestBringyourComMailSwitchSelectorsAreJudged(t *testing.T) {
+	bringyour := testDomain("bringyour.com")
+	if bringyour == nil {
+		t.Fatal("bringyour.com is not a default domain")
+	}
+	want := []string{"google2048", "brevo1", "brevo2", "yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5"}
+	if !slices.Equal(bringyour.DkimSelectors, want) {
+		t.Fatalf("bringyour.com selectors=%v want %v", bringyour.DkimSelectors, want)
+	}
+
+	records := testPublishedRecords()
+	delete(records, "6echbnd7jeo36uwd3ojerq6i5ehq6fvi._domainkey.bringyour.com")
+	findings, err := CheckDomain(context.Background(), newTestResolver(records), bringyour, DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("as published, a standby gone: findings=%v want none", testCodes(findings))
+	}
+
+	for _, selector := range []string{"brevo1", "brevo2", "yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5"} {
+		records := testPublishedRecords()
+		delete(records, selector+"._domainkey.bringyour.com")
+		findings, err := CheckDomain(context.Background(), newTestResolver(records), bringyour, DefaultSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !testHasRegression(findings, selector) {
+			t.Fatalf("missing %s key: findings=%v want a DKIM regression", selector, testCodes(findings))
+		}
+	}
+
+	records = testPublishedRecords()
+	records["yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5._domainkey.bringyour.com"] = []string{"p="}
+	findings, err = CheckDomain(context.Background(), newTestResolver(records), bringyour, DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFindings := []Finding{
+		{Domain: "bringyour.com", Selector: "yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5", Kind: KindDkim, Code: DkimEmptyKey},
+	}
+	if !slices.EqualFunc(findings, wantFindings, func(a Finding, b Finding) bool {
+		return a.Domain == b.Domain && a.Selector == b.Selector && a.Kind == b.Kind && a.Code == b.Code && a.Warning == b.Warning
+	}) {
+		t.Fatalf("emptied SES key: findings=%+v want %+v", findings, wantFindings)
 	}
 }
 
