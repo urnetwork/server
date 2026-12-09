@@ -893,6 +893,12 @@ func (self *solanaReconcileLookups) intentsByAmountMicro(amountMicro int64, minE
 	return model.ListSolanaPaymentIntentsByAmountMicroInConn(self.connOwner, self.clientSession.Ctx, amountMicro, minExpiresAt)
 }
 
+// Every intent of the price open when the payment was sent, on the run's
+// session.
+func (self *solanaReconcileLookups) intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error) {
+	return model.ListSolanaPaymentIntentsQuotingPriceMicroInConn(self.connOwner, self.clientSession.Ctx, priceMicro, sentAt, solanaMemolessClockSkew)
+}
+
 // reconcileSolanaChainReferences is leg 3 of the Solana reconcile: for every
 // open or recently expired USDC Solana Pay intent, the finalized transactions
 // that name its reference, each one the webhook never credited or recorded

@@ -7,6 +7,7 @@ package controller
 // clock, fixed amounts, synthetic accounts.
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -200,5 +201,133 @@ func TestSolanaMemoPaymentPastTheGraceMatchesItsReferenceFirst(t *testing.T) {
 		connect.AssertEqual(t, decision.action, solanaPaymentActionCredit)
 		connect.AssertEqual(t, decision.intent.PaymentReference, "amount-match-named")
 		connect.AssertEqual(t, *decision.intent.NetworkId, networkId)
+	}
+}
+
+// The reported shape: one open intent of the price 3 USDC was quoted 3.004321
+// (the price plus its sub-cent suffix), and exactly 3 USDC arrived with no
+// memo minutes later. As it arrives the webhook records it (no intent was
+// quoted the amount); past the memo grace it is the intent's, matched by its
+// price.
+func TestSolanaPaymentOfThePriceWithoutItsSuffixIsMatchedPastTheGrace(t *testing.T) {
+	networkId := server.NewId()
+	lookups := &solanaFakePaymentLookups{
+		intents: []*model.SolanaPaymentIntent{
+			solanaMemolessIntent("price-match-ref-1", networkId, 3.004321),
+			// another open quote, of another price
+			solanaMemolessIntent("price-match-ref-2", server.NewId(), 4.001129),
+		},
+	}
+	payment := solanaMemolessPayment("sig-price-match-1", solanaReceiverAddresses[0], 3, solanaMemolessQuoteTime.Add(6*time.Minute))
+
+	arriving := solanaDecidePayment(payment, lookups)
+	connect.AssertEqual(t, arriving.action, solanaPaymentActionRecord)
+	connect.AssertEqual(t, *arriving.unfulfilled.MatchNote, "memo-less: no intent was quoted 3.000000 USDC")
+
+	decision := solanaDecidePaymentPastMemoGrace(payment, lookups)
+	if decision.action != solanaPaymentActionCredit {
+		t.Fatalf("a payment of the price without its suffix past the grace was not credited: action=%d", decision.action)
+	}
+	connect.AssertEqual(t, decision.intent.PaymentReference, "price-match-ref-1")
+	connect.AssertEqual(t, *decision.intent.NetworkId, networkId)
+	connect.AssertEqual(t, decision.intent.SubscriptionPlan, model.SolanaPlanYearly)
+	connect.AssertEqual(t, decision.tokenAmountUsd, float64(3))
+}
+
+// Past the grace, a payment is matched by its price only when exactly one
+// intent of the price, open and able to take the credit, was open when it was
+// sent, and only for an amount of whole cents. Everything else is recorded,
+// with a note for support, and nothing is credited.
+func TestSolanaPaymentOfThePricePastTheGraceNeedsOneOpenIntentOfThePrice(t *testing.T) {
+	sentAt := solanaMemolessQuoteTime.Add(4 * time.Minute)
+	paidSignature := "sig-price-match-earlier"
+	paid := solanaMemolessIntent("price-match-paid", server.NewId(), 3.004321)
+	paid.TxSignature = &paidSignature
+	voided := solanaMemolessIntent("price-match-voided", server.NewId(), 3.004321)
+	voided.InvoiceHold = model.SolanaInvoiceHoldVoided
+
+	cases := []struct {
+		name        string
+		intents     []*model.SolanaPaymentIntent
+		transaction *SolanaTransaction
+		note        string
+	}{
+		{
+			name: "two intents of the price were open",
+			intents: []*model.SolanaPaymentIntent{
+				solanaMemolessIntent("price-match-a", server.NewId(), 3.004321),
+				solanaMemolessIntent("price-match-b", server.NewId(), 3.002001),
+			},
+			transaction: solanaMemolessPayment("sig-price-match-two", solanaReceiverAddresses[0], 3, sentAt),
+			note:        "memo-less: ambiguous by price: 2 intents quoted 3.000000 USDC plus a sub-cent suffix were open when it was sent: price-match-a, price-match-b",
+		},
+		{
+			name:        "the intent of the price was already paid",
+			intents:     []*model.SolanaPaymentIntent{paid},
+			transaction: solanaMemolessPayment("sig-price-match-second", solanaReceiverAddresses[0], 3, sentAt),
+		},
+		{
+			name:        "sent after the quote of the price expired",
+			intents:     []*model.SolanaPaymentIntent{solanaMemolessIntent("price-match-c", server.NewId(), 3.004321)},
+			transaction: solanaMemolessPayment("sig-price-match-late", solanaReceiverAddresses[0], 3, solanaMemolessQuoteTime.Add(time.Hour+time.Second)),
+			note:        "memo-less: no intent was quoted 3.000000 USDC",
+		},
+		{
+			name:        "sent before the quote of the price was made",
+			intents:     []*model.SolanaPaymentIntent{solanaMemolessIntent("price-match-d", server.NewId(), 3.004321)},
+			transaction: solanaMemolessPayment("sig-price-match-early", solanaReceiverAddresses[0], 3, solanaMemolessQuoteTime.Add(-time.Hour)),
+			note:        "memo-less: no intent was quoted 3.000000 USDC",
+		},
+		{
+			name:        "short of the quote by an exchange's fee",
+			intents:     []*model.SolanaPaymentIntent{solanaMemolessIntent("price-match-e", server.NewId(), 3.006175)},
+			transaction: solanaMemolessPayment("sig-price-match-fee", solanaReceiverAddresses[0], 2.706175, sentAt),
+			note:        "memo-less: no intent was quoted 2.706175 USDC",
+		},
+		{
+			name:        "the suffix mistyped",
+			intents:     []*model.SolanaPaymentIntent{solanaMemolessIntent("price-match-f", server.NewId(), 3.000067)},
+			transaction: solanaMemolessPayment("sig-price-match-typo", solanaReceiverAddresses[0], 3.00067, sentAt),
+			note:        "memo-less: no intent was quoted 3.000670 USDC",
+		},
+		{
+			name:        "the price of another plan",
+			intents:     []*model.SolanaPaymentIntent{solanaMemolessIntent("price-match-g", server.NewId(), 4.001129)},
+			transaction: solanaMemolessPayment("sig-price-match-other", solanaReceiverAddresses[0], 3, sentAt),
+			note:        "memo-less: no intent was quoted 3.000000 USDC",
+		},
+		{
+			name:        "its invoice was voided",
+			intents:     []*model.SolanaPaymentIntent{voided},
+			transaction: solanaMemolessPayment("sig-price-match-voided", solanaReceiverAddresses[0], 3, sentAt),
+		},
+	}
+	for _, c := range cases {
+		decision := solanaDecidePaymentPastMemoGrace(c.transaction, &solanaFakePaymentLookups{intents: c.intents})
+		if decision.action != solanaPaymentActionRecord {
+			t.Fatalf("%s: action=%d, want the payment recorded and not credited", c.name, decision.action)
+		}
+		connect.AssertEqual(t, decision.unfulfilled.Reason, model.SolanaUnfulfilledReasonNoIntent)
+		if c.note != "" && *decision.unfulfilled.MatchNote != c.note {
+			t.Fatalf("%s: note %q, want %q", c.name, *decision.unfulfilled.MatchNote, c.note)
+		}
+	}
+
+	// the paid one and the voided one say why, for support
+	for _, c := range []struct {
+		intent *model.SolanaPaymentIntent
+		suffix string
+	}{
+		{intent: paid, suffix: " was already paid by " + paidSignature},
+		{intent: voided, suffix: ": its crypto invoice is voided"},
+	} {
+		decision := solanaDecidePaymentPastMemoGrace(
+			solanaMemolessPayment("sig-price-match-note", solanaReceiverAddresses[0], 3, sentAt),
+			&solanaFakePaymentLookups{intents: []*model.SolanaPaymentIntent{c.intent}},
+		)
+		note := *decision.unfulfilled.MatchNote
+		if !strings.HasSuffix(note, c.suffix) || len(model.SolanaMatchNoteNetworkIds(note)) != 1 {
+			t.Fatalf("note %q, want the intent's network and %q", note, c.suffix)
+		}
 	}
 }
