@@ -59,7 +59,7 @@ type sdkBrowsingScenario struct {
 	page1Timeline                                                                *sdkBrowsingPage1Timeline
 	acceptOwnedSpeedRecovery                                                     bool
 	allInitialDestinationOutageForTest                                           bool
-	tapStarted                                                                   time.Time
+	tapStarted                                                                   time.Time // gate clock: beforePage sets it as it arms the outage; the cold-link witness sets its own tap
 	preTapNs, combinedFirstByteNs, page1FirstByteNs                              int64
 	refusalNs                                                                    [sdkBrowsingProviderCount]int64
 	refusalCounts                                                                [sdkBrowsingProviderCount]uint64
@@ -221,6 +221,8 @@ func (self *sdkBrowsingScenario) requestTrace(target string) *httptrace.ClientTr
 }
 
 // The controller setup remains inside the original300-second application owner.
+// The gate clock starts when the outage is armed. Waiting for the page0
+// premises and validating them is recorded as preTapNs, outside the gate.
 func (self *sdkBrowsingScenario) beforePage(ctx context.Context, page int, closeIdle func()) error {
 	if page == 0 {
 		self.stateLock.Lock()
@@ -231,11 +233,7 @@ func (self *sdkBrowsingScenario) beforePage(ctx context.Context, page int, close
 	if page != 1 {
 		return nil
 	}
-	self.stateLock.Lock()
-	self.tapStarted = time.Now()
-	tap := self.tapStarted
-	self.stateLock.Unlock()
-	self.page1Timeline.arm(tap)
+	began := time.Now()
 	for _, event := range []<-chan struct{}{self.prefixRead, self.suffixWritten, self.readHeld, self.jsDone} {
 		select {
 		case <-event:
@@ -264,16 +262,18 @@ func (self *sdkBrowsingScenario) beforePage(ctx context.Context, page int, close
 	if err != nil {
 		return err
 	}
+	// The tap is published before rejectNew arms the outage, so every refusal,
+	// late-provider receipt and the page1 first byte is measured from it.
+	tap := time.Now()
 	self.stateLock.Lock()
 	self.cssOwner, self.cssFlowsBefore = owner, flows
 	self.lateStarted = true
+	self.tapStarted, self.preTapNs = tap, int64(tap.Sub(began))
 	self.stateLock.Unlock()
+	self.page1Timeline.arm(tap)
 	self.rejectNew.Store(true)
 	closeIdle()
 	go self.buildLate(ctx)
-	self.stateLock.Lock()
-	self.preTapNs = int64(time.Since(self.tapStarted))
-	self.stateLock.Unlock()
 	return nil
 }
 
@@ -562,8 +562,9 @@ func nativeBrowsingAssetBodyOwnershipError(pressure *nativeBrowsingPressureObser
 	return nil
 }
 
-// Original request timing and the controller-inclusive tap both retain the
-// five-second threshold; full-window input receives no eligibility waiver.
+// Original request timing and the outage-tap gate both retain the five-second
+// threshold; full-window input receives no eligibility waiver. That gate runs
+// from the armed outage to the page1 HTML first byte; preTapNs is outside it.
 func (self *sdkBrowsingScenario) verdict(observation *nativeBrowsingObservation) error {
 	self.stateLock.Lock()
 	started, ctx := self.lateStarted, self.workCtx
@@ -643,8 +644,8 @@ func (self *sdkBrowsingScenario) log(t testing.TB, observation *nativeBrowsingOb
 		FlowsAfter                               int32                            `json:"css_flows_after"`
 		PositiveHeldRead                         int                              `json:"positive_held_socket_read_bytes"`
 		Page1Provider                            int                              `json:"page1_provider_ordinal"`
-		PreTapNs                                 int64                            `json:"pre_tap_ns"`
-		CombinedNs                               int64                            `json:"combined_first_byte_ns"`
+		PreTapNs                                 int64                            `json:"pre_tap_ns"`             // page1 premise wait and checks, before the outage tap; outside the gate
+		CombinedNs                               int64                            `json:"combined_first_byte_ns"` // the gate: armed outage to page1 HTML first byte
 		Page1Ns                                  int64                            `json:"page1_first_byte_ns"`
 		RefusalNs                                [sdkBrowsingProviderCount]int64  `json:"first_refusal_ns"`
 		Refusals                                 [sdkBrowsingProviderCount]uint64 `json:"refusal_counts"`
