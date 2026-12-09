@@ -24,14 +24,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the network ban table, 1033
-// (network_ban_schema.go). Every mint reads it (session.RegisterAndSignInTx
-// refuses a banned network's), so binaries require the full head 1033. Pinned
-// to this list: whoever appends migration 1034 updates this test, and decides
-// there whether binaries with it run against a head without it.
+// The real list: its last migration is the one-click unsubscribe table, 1034
+// (email_unsubscribe_schema.go), after the network ban table, 1033
+// (network_ban_schema.go). Every mint reads the bans
+// (session.RegisterAndSignInTx refuses a banned network's), and every send of
+// a stream a recipient can stop reads the unsubscribes, so binaries require
+// the full head 1034. Pinned to this list: whoever appends migration 1035
+// updates this test, and decides there whether binaries with it run against a
+// head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1033 || required != 1033 {
-		t.Fatalf("%d migrations require head %d, want 1033 requiring 1033", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1034 || required != 1034 {
+		t.Fatalf("%d migrations require head %d, want 1034 requiring 1034", count, required)
 	}
 }
 

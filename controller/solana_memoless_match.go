@@ -40,6 +40,18 @@ import (
 // reconcile's amount leg (solana_unfulfilled_amount_match.go) decides it again
 // with the memo no longer in the way (solanaDecidePaymentPastMemoGrace).
 //
+// Past the memo grace, a payment of exactly a plan's price (whole cents, no
+// sub-cent part) that no intent was quoted is matched by its price: the buyer
+// paid the price and left off the suffix the quote added. On Main a buyer sent
+// exactly a plan's price minutes after one intent of that price was quoted
+// the price plus its suffix, and bought nothing; the reference path takes a
+// payment up to a cent short of its quote, the amount path took none. It is credited only when it is unambiguous: exactly one intent, open
+// or consumed, was quoted the price plus a sub-cent suffix with a window
+// [created_at - skew, expires_at] covering the payment time, and that intent
+// is open, has a network, and its crypto invoice, if any, can take the credit.
+// A payment off its quote by more (an exchange's fee) or with a sub-cent part
+// that matches no quote (a mistyped suffix) is never matched.
+//
 // Anything else is recorded as unfulfilled (no_intent) with the sender and a
 // note naming the candidates, so support can credit it by hand. Crediting goes
 // through the same intent one-shot as a reference match, so a redelivery or a
@@ -125,7 +137,7 @@ func solanaMatchMemolessIntent(
 	amount := solanaFormatMicro(transfer.amountMicro)
 	switch len(candidates) {
 	case 0:
-		return nil, fmt.Sprintf("memo-less: no intent was quoted %s USDC", amount)
+		return nil, solanaNoIntentQuotedNote(transfer.amountMicro)
 	case 1:
 	default:
 		references := []string{}
@@ -173,19 +185,90 @@ func solanaMatchMemolessIntent(
 	return intent, ""
 }
 
+// The note of a memo-less payment no intent was quoted the exact amount of.
+func solanaNoIntentQuotedNote(amountMicro int64) string {
+	return fmt.Sprintf("memo-less: no intent was quoted %s USDC", solanaFormatMicro(amountMicro))
+}
+
+// A cent in micro-USDC: every quote is a whole-cent price plus a suffix under
+// it (model.SolanaUniqueAmountMaxSuffixMicro).
+const solanaCentMicro = model.SolanaUsdcMicroPerUsd / 100
+
+// solanaMatchPriceIntent picks the intent a payment of exactly a plan's price
+// pays, from every intent quoted that price plus a sub-cent suffix whose
+// window covers the payment time (see the file header). nil and a note for
+// support unless the match is unambiguous; noMatchNote is the exact amount's
+// note, kept when no intent of the price was open.
+func solanaMatchPriceIntent(
+	transfer *solanaMemolessTransfer,
+	candidates []*model.SolanaPaymentIntent,
+	noMatchNote string,
+) (*model.SolanaPaymentIntent, string) {
+	amount := solanaFormatMicro(transfer.amountMicro)
+	switch len(candidates) {
+	case 0:
+		return nil, noMatchNote
+	case 1:
+	default:
+		references := []string{}
+		for _, candidate := range candidates {
+			references = append(references, candidate.PaymentReference)
+		}
+		return nil, fmt.Sprintf(
+			"memo-less: ambiguous by price: %d intents quoted %s USDC plus a sub-cent suffix were open when it was sent: %s",
+			len(candidates), amount, strings.Join(references, ", "),
+		)
+	}
+
+	intent := candidates[0]
+	quoteMicro := model.SolanaUsdToMicro(intent.ExpectedAmountUsd)
+	describe := fmt.Sprintf(
+		"by price: intent %s (network %s, plan %s, quoted %s USDC, paid %s USDC)",
+		intent.PaymentReference, intent.NetworkId, intent.SubscriptionPlan, solanaFormatMicro(quoteMicro), amount,
+	)
+	if intent.TxSignature != nil {
+		return nil, fmt.Sprintf("memo-less: %s was already paid by %s", describe, *intent.TxSignature)
+	}
+	if quoteMicro <= transfer.amountMicro || transfer.amountMicro+model.SolanaUniqueAmountMaxSuffixMicro < quoteMicro {
+		return nil, fmt.Sprintf("memo-less: %s: the stored quote is not the price plus a sub-cent suffix", describe)
+	}
+	if intent.NetworkId == (server.Id{}) {
+		return nil, fmt.Sprintf("memo-less: %s has no network", describe)
+	}
+	if intent.ExpiresAt == nil {
+		return nil, fmt.Sprintf("memo-less: %s has no expiry", describe)
+	}
+	if transfer.transactionTime.Before(intent.CreatedAt.Add(-solanaMemolessClockSkew)) ||
+		intent.ExpiresAt.Before(transfer.transactionTime) {
+		return nil, fmt.Sprintf(
+			"memo-less: %s: sent at %s, outside the quote's window %s to %s",
+			describe,
+			transfer.transactionTime.Format(time.RFC3339),
+			intent.CreatedAt.Format(time.RFC3339),
+			intent.ExpiresAt.Format(time.RFC3339),
+		)
+	}
+	return intent, ""
+}
+
 // solanaFormatMicro prints a micro-USDC amount with all 6 decimals.
 func solanaFormatMicro(amountMicro int64) string {
 	return fmt.Sprintf("%d.%06d", amountMicro/model.SolanaUsdcMicroPerUsd, amountMicro%model.SolanaUsdcMicroPerUsd)
 }
 
 // solanaMemolessIntentOf is the intent an amount-matchable transfer pays: the
-// intents quoted its exact amount within the reservation hold of its time,
-// the unambiguous match among them (solanaMatchMemolessIntent), and that
-// intent's crypto invoice, if any, able to take the credit. nil and a note
-// for support otherwise; err when the lookup failed.
+// intents quoted its exact amount within the reservation hold of its time and
+// the unambiguous match among them (solanaMatchMemolessIntent). With byPrice
+// (past the memo grace), a whole-cent amount no intent was quoted is matched
+// by its price: the intents quoted that price plus a sub-cent suffix that were
+// open when it was sent, and the unambiguous match among them
+// (solanaMatchPriceIntent). Then that intent's crypto invoice, if any, must be
+// able to take the credit. nil and a note for support otherwise; err when a
+// lookup failed.
 func solanaMemolessIntentOf(
 	transfer *solanaMemolessTransfer,
 	lookups solanaPaymentLookups,
+	byPrice bool,
 ) (*model.SolanaPaymentIntent, string, error) {
 	candidates, err := lookups.intentsByAmountMicro(
 		transfer.amountMicro,
@@ -195,6 +278,14 @@ func solanaMemolessIntentOf(
 		return nil, "", err
 	}
 	intent, note := solanaMatchMemolessIntent(transfer, candidates)
+	if intent == nil && len(candidates) == 0 && byPrice &&
+		0 < transfer.amountMicro && transfer.amountMicro%solanaCentMicro == 0 {
+		priceCandidates, err := lookups.intentsQuotingPriceMicro(transfer.amountMicro, transfer.transactionTime)
+		if err != nil {
+			return nil, "", err
+		}
+		intent, note = solanaMatchPriceIntent(transfer, priceCandidates, note)
+	}
 	if intent == nil {
 		return nil, note, nil
 	}
@@ -204,7 +295,7 @@ func solanaMemolessIntentOf(
 			intent.PaymentReference,
 			intent.NetworkId,
 			intent.SubscriptionPlan,
-			solanaFormatMicro(transfer.amountMicro),
+			solanaFormatMicro(model.SolanaUsdToMicro(intent.ExpectedAmountUsd)),
 			intent.InvoiceHold,
 		), nil
 	}
@@ -216,7 +307,8 @@ func solanaMemolessIntentOf(
 // credit the unambiguous amount match, or record the payment with what support
 // needs. unfulfilled is the record solanaDecidePayment would otherwise write.
 // pastMemoGrace: a memo that matched no intent no longer keeps the payment
-// from the amount match (see the file header).
+// from the amount match, and a payment of exactly a plan's price is matched by
+// its price (see the file header).
 func solanaDecideMemolessPayment(
 	transaction *SolanaTransaction,
 	lookups solanaPaymentLookups,
@@ -241,7 +333,7 @@ func solanaDecideMemolessPayment(
 		return record(note)
 	}
 
-	intent, note, err := solanaMemolessIntentOf(transfer, lookups)
+	intent, note, err := solanaMemolessIntentOf(transfer, lookups, pastMemoGrace)
 	if err != nil {
 		return &solanaPaymentDecision{
 			action: solanaPaymentActionError,

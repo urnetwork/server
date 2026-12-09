@@ -1,10 +1,11 @@
 package controller
 
-// The raw MIME of an email that carries files (AttachmentTemplate), for SES
-// SendRawEmail: a multipart/mixed message whose first part is the
-// multipart/alternative body (text, then html, both quoted-printable) and whose
-// other parts are the files, base64. Every other email goes through SendEmail,
-// which writes its own MIME.
+// The raw MIME of an email that carries files (AttachmentTemplate) or headers
+// of its own (the one-click unsubscribe of account_email_stream.go), for SES
+// SendRawEmail. The body is multipart/alternative (text, then html, both
+// quoted-printable). With files, the message is multipart/mixed: the body,
+// then the files, base64. Every other email goes through SendEmail, which
+// writes its own MIME.
 
 import (
 	"bytes"
@@ -36,7 +37,35 @@ type rawEmail struct {
 	bodyText    string
 	bodyHtml    string
 	attachments []*EmailAttachment
-	date        time.Time
+	// headers of the email's own, in order, after the standard ones
+	headers []rawEmailHeader
+	date    time.Time
+}
+
+// One header an email adds. Only the headers rawEmailHeaderNames allows are
+// written, and only with a one-line printable ASCII value.
+type rawEmailHeader struct {
+	name  string
+	value string
+}
+
+// The headers an email may add.
+var rawEmailHeaderNames = map[string]bool{
+	"List-Unsubscribe":      true,
+	"List-Unsubscribe-Post": true,
+}
+
+// Whether the value is one line of printable ASCII.
+func rawEmailHeaderValueValid(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i += 1 {
+		if c := value[i]; c < 0x20 || 0x7e < c {
+			return false
+		}
+	}
+	return true
 }
 
 // The value as one header address: a single mailbox with no line break,
@@ -76,6 +105,14 @@ func buildRawEmail(email *rawEmail) ([]byte, error) {
 	if email.subject == "" || strings.ContainsAny(email.subject, "\r\n") {
 		return nil, errors.New("raw email: the subject must be one line")
 	}
+	for _, header := range email.headers {
+		if !rawEmailHeaderNames[header.name] {
+			return nil, fmt.Errorf("raw email: header %q may not be added", header.name)
+		}
+		if !rawEmailHeaderValueValid(header.value) {
+			return nil, fmt.Errorf("raw email: header %s must be one line of printable ASCII", header.name)
+		}
+	}
 
 	out := &bytes.Buffer{}
 	mixed := multipart.NewWriter(out)
@@ -89,9 +126,10 @@ func buildRawEmail(email *rawEmail) ([]byte, error) {
 	}
 	writeHeader("Subject", mime.QEncoding.Encode("utf-8", email.subject))
 	writeHeader("Date", email.date.Format(time.RFC1123Z))
+	for _, header := range email.headers {
+		writeHeader(header.name, header.value)
+	}
 	writeHeader("MIME-Version", "1.0")
-	writeHeader("Content-Type", mime.FormatMediaType("multipart/mixed", map[string]string{"boundary": mixed.Boundary()}))
-	out.WriteString("\r\n")
 
 	// the body: text, then html, the preferred last (RFC 2046 §5.1.4)
 	body := &bytes.Buffer{}
@@ -121,6 +159,18 @@ func buildRawEmail(email *rawEmail) ([]byte, error) {
 	if err := alternative.Close(); err != nil {
 		return nil, err
 	}
+	if len(email.attachments) == 0 {
+		// no files: the body is the message
+		writeHeader("Content-Type", mime.FormatMediaType("multipart/alternative", map[string]string{"boundary": alternative.Boundary()}))
+		out.WriteString("\r\n")
+		out.Write(body.Bytes())
+		if rawEmailMaxByteCount < out.Len() {
+			return nil, fmt.Errorf("raw email: %d bytes, over the %d SES accepts", out.Len(), rawEmailMaxByteCount)
+		}
+		return out.Bytes(), nil
+	}
+	writeHeader("Content-Type", mime.FormatMediaType("multipart/mixed", map[string]string{"boundary": mixed.Boundary()}))
+	out.WriteString("\r\n")
 	bodyWriter, err := mixed.CreatePart(textproto.MIMEHeader{
 		"Content-Type": {mime.FormatMediaType("multipart/alternative", map[string]string{"boundary": alternative.Boundary()})},
 	})

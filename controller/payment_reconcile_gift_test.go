@@ -531,12 +531,14 @@ func TestPaymentReconcileGiftCheckoutStripeErrors(t *testing.T) {
 		connect.AssertEqual(t, watermarked, true)
 
 		// both failures are read again next run; once Stripe answers, the
-		// errors stop
+		// errors stop. The 500 was read twice in the first run: a transient
+		// answer is asked once more before it counts (payment_reconcile_retry.go);
+		// the 404 once
 		env.setCheckoutSession(failing.StripeSessionId, giftReconcileTestSession(failing, "open", "unpaid"))
 		env.setCheckoutSession(unknown.StripeSessionId, giftReconcileTestSession(unknown, "expired", "unpaid"))
 		result = giftReconcileTestRun(t, ctx, false)
 		connect.AssertEqual(t, result.Errors, 0)
-		connect.AssertEqual(t, env.checkoutSessionReadCount(failing.StripeSessionId), 2)
+		connect.AssertEqual(t, env.checkoutSessionReadCount(failing.StripeSessionId), 3)
 		connect.AssertEqual(t, env.checkoutSessionReadCount(unknown.StripeSessionId), 2)
 		secondWatermark, _ := model.GetPaymentReconcileWatermark(ctx, model.SubscriptionMarketStripe)
 		connect.AssertEqual(t, secondWatermark.After(firstWatermark), true)
@@ -556,10 +558,11 @@ func TestPaymentReconcileGiftCheckoutStripeErrors(t *testing.T) {
 		result = giftReconcileTestRun(t, ctx, false)
 		connect.AssertEqual(t, result.Errors, 2)
 		connect.AssertEqual(t, result.StoreResults[model.SubscriptionMarketStripe].Errors, 0)
-		connect.AssertEqual(t, env.checkoutSessionReadCount(outage[2].StripeSessionId), 1)
-		connect.AssertEqual(t, env.checkoutSessionReadCount(outage[1].StripeSessionId), 1)
+		// each failed read was asked once more before it counted
+		connect.AssertEqual(t, env.checkoutSessionReadCount(outage[2].StripeSessionId), 2)
+		connect.AssertEqual(t, env.checkoutSessionReadCount(outage[1].StripeSessionId), 2)
 		connect.AssertEqual(t, env.checkoutSessionReadCount(outage[0].StripeSessionId), 0)
-		connect.AssertEqual(t, env.checkoutSessionReadCount(failing.StripeSessionId), 2)
+		connect.AssertEqual(t, env.checkoutSessionReadCount(failing.StripeSessionId), 3)
 		connect.AssertEqual(t, giftReconcileTestStripeDetails(t, ctx, result.RunId)["gift_checkout_stopped_on_errors"], true)
 		thirdWatermark, _ := model.GetPaymentReconcileWatermark(ctx, model.SubscriptionMarketStripe)
 		connect.AssertEqual(t, thirdWatermark.After(secondWatermark), true)

@@ -1170,6 +1170,8 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	[]snMainnetMigrationContract{embedRequestHistoryMigrationContract},
 	// network bans, versioned by its position
 	[]snMainnetMigrationContract{networkBanMigrationContract},
+	// one-click unsubscribe, versioned by its position
+	[]snMainnetMigrationContract{emailUnsubscribeMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

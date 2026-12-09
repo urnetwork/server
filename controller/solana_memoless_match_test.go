@@ -63,6 +63,22 @@ func (self *solanaFakePaymentLookups) intentsByAmountMicro(amountMicro int64, mi
 	return intents, nil
 }
 
+// as model.ListSolanaPaymentIntentsQuotingPriceMicroInConn: a quote of the
+// price plus a sub-cent suffix, made by sentAt + skew, expiring at or after
+// sentAt
+func (self *solanaFakePaymentLookups) intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error) {
+	intents := []*model.SolanaPaymentIntent{}
+	for _, intent := range self.intents {
+		quoteMicro := int64(math.Round(intent.ExpectedAmountUsd * 1e6))
+		if priceMicro < quoteMicro && quoteMicro <= priceMicro+model.SolanaUniqueAmountMaxSuffixMicro &&
+			intent.ExpiresAt != nil && !intent.ExpiresAt.Before(sentAt) &&
+			!intent.CreatedAt.After(sentAt.Add(solanaMemolessClockSkew)) {
+			intents = append(intents, intent)
+		}
+	}
+	return intents, nil
+}
+
 var solanaMemolessQuoteTime = time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC)
 
 const solanaMemolessSender = "Sender1111111111111111111111111111111111111"

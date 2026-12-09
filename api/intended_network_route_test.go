@@ -83,6 +83,7 @@ var intendedNetworkReportedRoutes = []string{
 	"POST /account/change-name",
 	"POST /account/claim-name",
 	"POST /preferences/set-preferences",
+	"POST /preferences/set-epoch-earnings-email",
 	"POST /device/add",
 	"POST /device/remove-association",
 	"POST /device/set-name",
