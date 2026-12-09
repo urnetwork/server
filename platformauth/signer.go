@@ -179,10 +179,12 @@ func NewSigner(ctx context.Context, host string, settings *SignerSettings) *Sign
 		})
 		return
 	}
-	return newSigner(ctx, host, settings, load, LoadWrapSecret, time.Now)
+	return NewSignerWithSources(ctx, host, settings, load, LoadWrapSecret, time.Now)
 }
 
-func newSigner(
+// A signer for host over the given sources: load reads the host's newest key
+// in date, wrapSecret the wrapping secret, now the clock.
+func NewSignerWithSources(
 	ctx context.Context,
 	host string,
 	settings *SignerSettings,

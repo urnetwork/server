@@ -264,7 +264,7 @@ func TestSignerProvesWithItsHostsKey(t *testing.T) {
 	newTestSigner := func(host string, load func(ctx context.Context, host string, at time.Time) (*model.PlatformAuthServerKey, error)) *Signer {
 		signerSettings := DefaultSignerSettings()
 		signerSettings.ReloadInterval = time.Hour
-		signer := newSigner(t.Context(), host, signerSettings, load, func() ([]byte, error) { return testWrapSecret, nil }, func() time.Time { return now })
+		signer := NewSignerWithSources(t.Context(), host, signerSettings, load, func() ([]byte, error) { return testWrapSecret, nil }, func() time.Time { return now })
 		<-signer.Loaded()
 		return signer
 	}
@@ -349,7 +349,7 @@ func TestSignerSkipsWhenEverySlotIsTaken(t *testing.T) {
 	signerSettings := DefaultSignerSettings()
 	signerSettings.MaxConcurrentSigns = 1
 	signerSettings.SignSlotWait = 0
-	signer := newSigner(t.Context(), "test-edge-1", signerSettings, func(ctx context.Context, host string, at time.Time) (*model.PlatformAuthServerKey, error) {
+	signer := NewSignerWithSources(t.Context(), "test-edge-1", signerSettings, func(ctx context.Context, host string, at time.Time) (*model.PlatformAuthServerKey, error) {
 		return recorded[host], nil
 	}, func() ([]byte, error) { return testWrapSecret, nil }, func() time.Time { return testIssueNow })
 	<-signer.Loaded()
