@@ -290,6 +290,10 @@ func initTaskSchedule(ctx context.Context) {
 		// logs for them (CLOUDFLARE.md G14 in the xops repo); env main only
 		work.ScheduleDnsWatch(clientSession, tx)
 		work.ScheduleCtWatch(clientSession, tx)
+		// the SES account's bounce and complaint rates from CloudWatch, for
+		// the warp alert rules that warn before AWS's review lines; env main
+		// only
+		work.ScheduleSesWatch(clientSession, tx)
 	}, server.TxReadCommitted)
 	work.ScheduleSettlementAccountingTasks(ctx)
 	// After the commit, in its own bounded transactions.
@@ -1021,6 +1025,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.CtWatch,
 			work.CtWatchPost,
+		),
+		// the SES reputation watch (taskworker/work/ses_watch.go)
+		task.NewTaskTargetWithPost(
+			work.SesWatch,
+			work.SesWatchPost,
 		),
 	)
 
