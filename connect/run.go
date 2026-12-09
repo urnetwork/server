@@ -219,6 +219,10 @@ func runWithDependencies(
 		if err != nil {
 			return fmt.Errorf("initialize Connect ingress: %w", err)
 		}
+		// the platform's post-quantum signer: this host's server key, read in
+		// the background, which the front and the QUIC listeners sign each
+		// asking connection's exporter with (platform_auth.go)
+		connectRouter.connectHandler.setPlatformAuthSigner(newPlatformAuthSignerFromEnv(runCtx))
 		statusHandler = func(w http.ResponseWriter, r *http.Request) {
 			connectRouter.statusWithWarpStatus(w, r, options.WarpStatus, publicFront)
 		}
