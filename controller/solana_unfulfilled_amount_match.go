@@ -24,8 +24,12 @@ package controller
 //     intent was quoted the amount, more than one was, the one quoted it was
 //     paid, made after the payment or expired before it, or its crypto
 //     invoice is credited, voided, refunded or holds a payment for sanctions
-//     screening (solanaMemolessIntentOf). A payment off the quote by an
-//     exchange's fee or a typo never matches an amount;
+//     screening (solanaMemolessIntentOf). A payment of exactly a plan's price
+//     that no intent was quoted is matched by its price: the one intent of
+//     that price open when it was sent, its suffix left off (on Main, a
+//     payment of the price sent minutes after such a quote bought nothing).
+//     A payment off the quote by an exchange's fee or a mistyped suffix never
+//     matches;
 //   - a payment whose network was credited again after it was sent is left
 //     too: a supporter renewal that started at or after its on-chain time
 //     means the customer paid again by another route (or support already
@@ -46,8 +50,10 @@ package controller
 //     one. Anything else leaves the record for support, its match note
 //     rewritten to say why the leg left it (solanaNoteUnfulfilledPayment,
 //     starting "past the memo grace: "), not why the webhook did. Only the
-//     webhook's memo note and the leg's own are rewritten: another leg's note
-//     (the reference leg's, a Shopify order's) says more about the payment.
+//     webhook's memo note, its note that no intent was quoted the amount (when
+//     the leg found more, such as an intent of the price), and the leg's own
+//     are rewritten: another leg's note (the reference leg's, a Shopify
+//     order's) says more about the payment.
 //
 // Each record is its own step (paymentReconcileRun.isolatePurchase): a panic
 // in one is that record's error event, and the leg goes on. A dry run reads as
@@ -164,15 +170,19 @@ func solanaReconcileUnfulfilledAmount(
 		})
 	}
 	// leaves the payment recorded, its note saying why. Only a note this leg
-	// stands behind is replaced: the webhook's memo note, or the leg's own
-	// from an earlier run. Another leg's note (the reference leg's, a Shopify
-	// order's) says more about the payment than its amount does, and stays.
+	// stands behind is replaced: the webhook's memo note, its note that no
+	// intent was quoted the amount once the leg found more (an intent of the
+	// price), or the leg's own from an earlier run. Another leg's note (the
+	// reference leg's, a Shopify order's) says more about the payment than its
+	// amount does, and stays.
+	noIntentQuotedNote := solanaNoIntentQuotedNote(model.SolanaUsdToMicro(payment.TokenAmountUsd))
 	leave := func(note string) {
 		if note == "" {
 			return
 		}
 		if payment.MatchNote != nil &&
 			*payment.MatchNote != solanaMemoBlockedNote &&
+			!(*payment.MatchNote == noIntentQuotedNote && note != noIntentQuotedNote) &&
 			!strings.HasPrefix(*payment.MatchNote, solanaAmountLegNotePrefix) {
 			return
 		}
@@ -192,7 +202,9 @@ func solanaReconcileUnfulfilledAmount(
 		tokenAmountUsd:  payment.TokenAmountUsd,
 		transactionTime: *payment.TransactionTime,
 	}
-	intent, note, err := solanaMemolessIntentOf(transfer, lookups)
+	// past the memo grace: a payment of exactly a plan's price is matched by
+	// its price too
+	intent, note, err := solanaMemolessIntentOf(transfer, lookups, true)
 	if err != nil {
 		fail(err)
 		return true
@@ -273,14 +285,20 @@ const solanaAmountLegNotePrefix = "past the memo grace: "
 const solanaAmountLegCreditedSinceReason = "the network got another supporter term after this payment was sent; a second term for one purchase (a return, or a longer term) is support's decision"
 
 // The match note of a payment the amount leg leaves because its network was
-// credited again since it was sent.
+// credited again since it was sent. A payment matched by its price says what
+// it paid beside the quote.
 func solanaAmountLegCreditedSinceNote(intent *model.SolanaPaymentIntent, transfer *solanaMemolessTransfer) string {
+	quoteMicro := model.SolanaUsdToMicro(intent.ExpectedAmountUsd)
+	quoted := solanaFormatMicro(quoteMicro)
+	if quoteMicro != transfer.amountMicro {
+		quoted = fmt.Sprintf("%s, paid %s", quoted, solanaFormatMicro(transfer.amountMicro))
+	}
 	return fmt.Sprintf(
 		"memo-less: intent %s (network %s, plan %s, quoted %s USDC): %s",
 		intent.PaymentReference,
 		intent.NetworkId,
 		intent.SubscriptionPlan,
-		solanaFormatMicro(transfer.amountMicro),
+		quoted,
 		solanaAmountLegCreditedSinceReason,
 	)
 }

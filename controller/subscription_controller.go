@@ -3246,10 +3246,18 @@ type solanaPaymentLookups interface {
 	// every intent, open or consumed, quoted exactly amountMicro that expires
 	// after minExpiresAt (model.ListSolanaPaymentIntentsByAmountMicro)
 	intentsByAmountMicro(amountMicro int64, minExpiresAt time.Time) ([]*model.SolanaPaymentIntent, error)
+	// every intent, open or consumed, quoted priceMicro plus a sub-cent
+	// suffix whose window covers sentAt, allowing the memo-less clock skew
+	// (model.ListSolanaPaymentIntentsQuotingPriceMicroInConn)
+	intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error)
 }
 
 type solanaDbPaymentLookups struct {
 	clientSession *session.ClientSession
+}
+
+func (self *solanaDbPaymentLookups) intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error) {
+	return model.ListSolanaPaymentIntentsQuotingPriceMicroInConn(nil, self.clientSession.Ctx, priceMicro, sentAt, solanaMemolessClockSkew)
 }
 
 func (self *solanaDbPaymentLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {

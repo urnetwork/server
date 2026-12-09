@@ -1280,6 +1280,101 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 	return
 }
 
+// ListSolanaPaymentIntentsQuotingPriceMicroInConn returns every intent, open or
+// consumed, quoted priceMicro plus a reserved sub-cent suffix (a quote of
+// priceMicro + 1 to priceMicro + SolanaUniqueAmountMaxSuffixMicro) whose window
+// covers sentAt: made by sentAt + clockSkew and expiring at sentAt or later.
+// A payment of exactly a plan's price, without the suffix the quote added,
+// names the intents of that price open when it was sent; more than one is
+// ambiguous and is not credited. Each intent carries its InvoiceHold, as
+// ListSolanaPaymentIntentsByAmountMicroInConn's do.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition
+// boundary. The payment reconcile's legs read on the run's session.
+func ListSolanaPaymentIntentsQuotingPriceMicroInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	priceMicro int64,
+	sentAt time.Time,
+	clockSkew time.Duration,
+) (intents []*SolanaPaymentIntent, returnErr error) {
+	intents = []*SolanaPaymentIntent{}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		// a range of the (expected_amount_micro, expires_at) index; the invoice
+		// by its unique Solana reference, its receipts by their intent index
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT
+				intent.payment_reference,
+				intent.network_id,
+				intent.expected_amount_usd,
+				intent.subscription_plan,
+				intent.created_at,
+				intent.expires_at,
+				intent.tx_signature,
+				CASE
+					WHEN invoice.intent_id IS NULL THEN ''
+					WHEN invoice.credited_at IS NOT NULL THEN $5::text
+					WHEN invoice.voided_at IS NOT NULL THEN $6::text
+					WHEN invoice.refunded_at IS NOT NULL THEN $7::text
+					WHEN EXISTS (
+						SELECT 1 FROM crypto_payment_receipt receipt
+						WHERE receipt.intent_id = invoice.intent_id
+						  AND receipt.state = $8
+						  AND receipt.review_reason = ANY($9)
+					) THEN $10::text
+					ELSE ''
+				END
+			FROM solana_payment_intent intent
+			LEFT JOIN crypto_payment_intent invoice
+				ON invoice.solana_reference = intent.payment_reference
+			WHERE $1 < intent.expected_amount_micro
+			  AND intent.expected_amount_micro <= $2
+			  AND $3 <= intent.expires_at
+			  AND intent.created_at <= $4
+			ORDER BY intent.payment_reference
+			LIMIT 8
+			`,
+			priceMicro,
+			priceMicro+SolanaUniqueAmountMaxSuffixMicro,
+			sentAt,
+			sentAt.Add(clockSkew),
+			SolanaInvoiceHoldCredited,
+			SolanaInvoiceHoldVoided,
+			SolanaInvoiceHoldRefunded,
+			CryptoReceiptStateReview,
+			[]string{CryptoReviewReasonSanctionsHold, CryptoReviewReasonScreeningUnavailable},
+			SolanaInvoiceHoldScreening,
+		)
+		if err != nil {
+			returnErr = err
+			return
+		}
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				intent := &SolanaPaymentIntent{}
+				var networkId *server.Id
+				server.Raise(result.Scan(
+					&intent.PaymentReference,
+					&networkId,
+					&intent.ExpectedAmountUsd,
+					&intent.SubscriptionPlan,
+					&intent.CreatedAt,
+					&intent.ExpiresAt,
+					&intent.TxSignature,
+					&intent.InvoiceHold,
+				))
+				if networkId != nil {
+					intent.NetworkId = *networkId
+				}
+				intents = append(intents, intent)
+			}
+		})
+	})
+	return
+}
+
 // ----- the retention unlink of the old Solana Pay endpoints -----
 //
 // The payments of POST /solana/payment-intent (a plan for the signed-in
