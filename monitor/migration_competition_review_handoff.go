@@ -14,7 +14,7 @@ import (
 // Every inherited intake-first predicate survives; only the exact winner
 // source, review and checkpoint bodies move to the handoff-aware ones. The
 // ledger's tables, keys, checks, sequence, functions and triggers are new.
-var competitionReviewHandoffMigrationContract = func() snMainnetMigrationContract {
+var competitionReviewHandoffMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	bodies := server.CompetitionReviewHandoffBodiesSql()
 	_, _, winnerSourceAuthorized, winnerReviewGuard, _, _, _, _ := server.CompetitionSnowTwoMemberWinnerReviewBodiesSql()
 	_, _, _, _, winnerCheckpointGuard := server.CompetitionWinnerReviewBodiesSql()
@@ -95,4 +95,4 @@ var competitionReviewHandoffMigrationContract = func() snMainnetMigrationContrac
 		queries = append(queries, snMainnetMigrationTrigger(trigger.table, trigger.name, trigger.function, trigger.kind))
 	}
 	return migrationCurrentSuffix(server.CompetitionReviewHandoffMigrationVersion(), "pending review handoff ledger with retained intake and winner-review custody", queries...)
-}()
+})

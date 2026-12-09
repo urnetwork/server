@@ -37,291 +37,307 @@ func migrationCompetitionSequence(table, column string) string {
 		snMainnetMigrationLiteral("public."+table), snMainnetMigrationLiteral(column))
 }
 
-var competitionMigration842ArtifactQuery = "(" +
-	snMainnetMigrationColumns("competition_round",
-		snMainnetMigrationColumn{name: "automation_sealed_at", kind: "timestamp without time zone"},
-		snMainnetMigrationColumn{name: "automation_publication_at", kind: "timestamp without time zone"}) + " AND " +
-	migrationFp2Table("competition_evaluation_seal") + " AND " +
-	snMainnetMigrationColumns("competition_evaluation_seal",
-		snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "sealed_at", kind: "timestamp without time zone", notNull: true},
-		snMainnetMigrationColumn{name: "publication_at", kind: "timestamp without time zone", notNull: true},
-		snMainnetMigrationColumn{name: "seal_sha256", kind: "character(64)", notNull: true},
-		snMainnetMigrationColumn{name: "seal_json", kind: "jsonb", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_evaluation_seal", "PRIMARY KEY (round_id)", "CHECK ((seal_sha256 ~ '^[0-9a-f]{64}$'::text))", "CHECK ((jsonb_typeof(seal_json) = 'object'::text))", "CHECK ((sealed_at <= publication_at))") + " AND " +
-	snMainnetMigrationForeignKey("competition_evaluation_seal", "competition_round", "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_evaluation_seal", "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)") + " AND " +
-	migrationFp2Table("competition_reward_decision") + " AND " +
-	snMainnetMigrationColumns("competition_reward_decision",
-		snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "revision", kind: "integer", notNull: true},
-		snMainnetMigrationColumn{name: "decision_sha256", kind: "character(64)", notNull: true},
-		snMainnetMigrationColumn{name: "previous_decision_sha256", kind: "character varying(64)", notNull: true},
-		snMainnetMigrationColumn{name: "decision_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_reward_decision", "UNIQUE (decision_sha256)", "PRIMARY KEY (round_id, revision)", "CHECK ((revision > 0))", "CHECK ((decision_sha256 ~ '^[0-9a-f]{64}$'::text))") + " AND " +
-	snMainnetMigrationForeignKey("competition_reward_decision", "competition_evaluation_seal", "FOREIGN KEY (round_id) REFERENCES competition_evaluation_seal(round_id)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_reward_decision", "FOREIGN KEY (round_id) REFERENCES competition_evaluation_seal(round_id)") + " AND " +
-	migrationFp2Table("competition_integrity_review") + " AND " +
-	migrationCompetitionBefore(845, snMainnetMigrationColumns("competition_integrity_review",
-		snMainnetMigrationColumn{name: "review_cursor", kind: "bigint", notNull: true, defaultExpression: "nextval('competition_integrity_review_review_cursor_seq'::regclass)"})) + " AND " +
-	migrationCompetitionSequence("competition_integrity_review", "review_cursor") + " AND " +
-	snMainnetMigrationColumns("competition_integrity_review",
-		snMainnetMigrationColumn{name: "review_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "job_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "actor_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "idempotency_key", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "request_sha256", kind: "character(64)", notNull: true},
-		snMainnetMigrationColumn{name: "review_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_integrity_review", "UNIQUE (review_cursor)", "PRIMARY KEY (review_id)", "UNIQUE (round_id, actor_id, idempotency_key)") + " AND " +
-	snMainnetMigrationForeignKey("competition_integrity_review", "competition_evaluation_seal", "FOREIGN KEY (round_id) REFERENCES competition_evaluation_seal(round_id)") + " AND " +
-	snMainnetMigrationForeignKey("competition_integrity_review", "competition_job", "FOREIGN KEY (job_id) REFERENCES competition_job(job_id)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_integrity_review", "FOREIGN KEY (round_id) REFERENCES competition_evaluation_seal(round_id)", "FOREIGN KEY (job_id) REFERENCES competition_job(job_id)") + " AND " +
-	migrationFp2Table("competition_reward_outbox") + " AND " +
-	migrationCompetitionBefore(844, snMainnetMigrationColumns("competition_reward_outbox",
-		snMainnetMigrationColumn{name: "event_cursor", kind: "bigint", notNull: true, defaultExpression: "nextval('competition_reward_outbox_event_cursor_seq'::regclass)"})) + " AND " +
-	migrationCompetitionSequence("competition_reward_outbox", "event_cursor") + " AND " +
-	snMainnetMigrationColumns("competition_reward_outbox",
-		snMainnetMigrationColumn{name: "event_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "revision", kind: "integer", notNull: true},
-		snMainnetMigrationColumn{name: "payload_sha256", kind: "character(64)", notNull: true},
-		snMainnetMigrationColumn{name: "payload_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "publication_at", kind: "timestamp without time zone", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_reward_outbox", "UNIQUE (event_cursor)", "PRIMARY KEY (event_id)", "UNIQUE (round_id, revision)") + " AND " +
-	snMainnetMigrationForeignKey("competition_reward_outbox", "competition_reward_decision", "FOREIGN KEY (round_id, revision) REFERENCES competition_reward_decision(round_id, revision)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_reward_outbox", "FOREIGN KEY (round_id, revision) REFERENCES competition_reward_decision(round_id, revision)") + " AND " +
-	migrationFp2Table("competition_settlement_receipt") + " AND " +
-	snMainnetMigrationColumns("competition_settlement_receipt",
-		snMainnetMigrationColumn{name: "event_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "actor_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "status", kind: "character varying(32)", notNull: true},
-		snMainnetMigrationColumn{name: "payload_sha256", kind: "character(64)", notNull: true},
-		snMainnetMigrationColumn{name: "receipt_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_settlement_receipt", "PRIMARY KEY (event_id, actor_id, status)", "CHECK (((status)::text = ANY ((ARRAY['received'::character varying, 'applied'::character varying, 'confirmed'::character varying, 'rejected'::character varying])::text[])))") + " AND " +
-	snMainnetMigrationForeignKey("competition_settlement_receipt", "competition_reward_outbox", "FOREIGN KEY (event_id) REFERENCES competition_reward_outbox(event_id)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_settlement_receipt", "FOREIGN KEY (event_id) REFERENCES competition_reward_outbox(event_id)") + " AND " +
-	migrationFp2Table("competition_source_activation") + " AND " +
-	migrationCompetitionBefore(845, snMainnetMigrationConstraints("competition_source_activation", "UNIQUE (environment, competition_id, season_id, target_epoch)")) + " AND " +
-	snMainnetMigrationColumns("competition_source_activation",
-		snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true},
-		snMainnetMigrationColumn{name: "target_epoch", kind: "integer", notNull: true},
-		snMainnetMigrationColumn{name: "intent_sha256", kind: "character(64)", notNull: true},
-		snMainnetMigrationColumn{name: "intent_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true},
-		snMainnetMigrationColumn{name: "activated_at", kind: "timestamp without time zone"}) + " AND " +
-	snMainnetMigrationConstraints("competition_source_activation", "PRIMARY KEY (environment, competition_id, season_id, generation)", "CHECK ((generation > 0))", "CHECK (((target_epoch >= 1) AND (target_epoch <= 6)))") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_source_activation") + " AND " +
-	migrationFp2Table("competition_source_readiness") + " AND " +
-	snMainnetMigrationColumns("competition_source_readiness",
-		snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true},
-		snMainnetMigrationColumn{name: "role", kind: "character varying(16)", notNull: true},
-		snMainnetMigrationColumn{name: "receipt_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_source_readiness", "PRIMARY KEY (environment, competition_id, season_id, generation, role)", "CHECK (((role)::text = ANY ((ARRAY['api'::character varying, 'worker'::character varying])::text[])))") + " AND " +
-	snMainnetMigrationForeignKey("competition_source_readiness", "competition_source_activation", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_source_readiness", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
-	migrationFp2Table("competition_source_pointer") + " AND " +
-	snMainnetMigrationColumns("competition_source_pointer",
-		snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_source_pointer", "PRIMARY KEY (environment, competition_id, season_id)") + " AND " +
-	snMainnetMigrationForeignKey("competition_source_pointer", "competition_source_activation", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_source_pointer", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
-	migrationFp2Table("competition_supervisor_lease") + " AND " +
-	snMainnetMigrationColumns("competition_supervisor_lease",
-		snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "owner_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "fencing_token", kind: "bigint", notNull: true},
-		snMainnetMigrationColumn{name: "lease_expires_at", kind: "timestamp without time zone", notNull: true},
-		snMainnetMigrationColumn{name: "heartbeat_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_supervisor_lease", "PRIMARY KEY (environment, competition_id, season_id)", "CHECK ((fencing_token > 0))") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_supervisor_lease") + " AND " +
-	migrationFp2Table("competition_supervisor_transition") + " AND " +
-	snMainnetMigrationColumns("competition_supervisor_transition",
-		snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "target_epoch", kind: "integer", notNull: true},
-		snMainnetMigrationColumn{name: "revision", kind: "integer", notNull: true},
-		snMainnetMigrationColumn{name: "state", kind: "character varying(64)", notNull: true},
-		snMainnetMigrationColumn{name: "transition_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "updated_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_supervisor_transition", "PRIMARY KEY (environment, competition_id, season_id, target_epoch, revision)", "CHECK (((target_epoch >= 1) AND (target_epoch <= 7)))", "CHECK ((revision > 0))") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_supervisor_transition") + " AND " +
-	migrationFp2Index("competition_integrity_review", "competition_integrity_review_latest", "round_id, job_id, review_cursor DESC", "", false) + " AND " +
-	snMainnetMigrationFunction("competition_v2_score_eligible(jsonb,double precision,double precision)", "boolean", "sql", "i", false, competitionMigration842CompetitionV2ScoreEligibleBody, "score", "baseline_raw", "margin") + " AND " +
-	snMainnetMigrationFunction("competition_v2_evidence_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2EvidenceGuardBody) + " AND " +
-	migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_round_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2RoundGuardBody)) + " AND " +
-	migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_seal_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2SealGuardBody)) + " AND " +
-	migrationCompetitionBefore(843, snMainnetMigrationFunction("competition_v2_decision_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2DecisionGuardBody)) + " AND " +
-	snMainnetMigrationFunction("competition_v2_activation_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2ActivationGuardBody) + " AND " +
-	snMainnetMigrationTrigger("competition_job", "competition_v2_job_fence", "competition_v2_evidence_guard", 31) + " AND " +
-	snMainnetMigrationTrigger("competition_round_baseline", "competition_v2_baseline_fence", "competition_v2_evidence_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_round", "competition_v2_round_fence", "competition_v2_round_guard", 19) + " AND " +
-	snMainnetMigrationTrigger("competition_evaluation_seal", "competition_v2_seal_insert", "competition_v2_seal_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_reward_decision", "competition_v2_decision_insert", "competition_v2_decision_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_source_activation", "competition_v2_activation_immutable", "competition_v2_activation_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_evaluation_seal", "competition_v2_seal_immutable", "competition_append_only_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_reward_decision", "competition_v2_decision_immutable", "competition_append_only_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_review_immutable", "competition_append_only_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_reward_outbox", "competition_v2_outbox_immutable", "competition_append_only_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_settlement_receipt", "competition_v2_receipt_immutable", "competition_append_only_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_immutable", "competition_append_only_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_supervisor_transition", "competition_v2_transition_immutable", "competition_append_only_guard", 27) + ")"
+var competitionMigration842ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		snMainnetMigrationColumns("competition_round",
+			snMainnetMigrationColumn{name: "automation_sealed_at", kind: "timestamp without time zone"},
+			snMainnetMigrationColumn{name: "automation_publication_at", kind: "timestamp without time zone"}) + " AND " +
+		migrationFp2Table("competition_evaluation_seal") + " AND " +
+		snMainnetMigrationColumns("competition_evaluation_seal",
+			snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "sealed_at", kind: "timestamp without time zone", notNull: true},
+			snMainnetMigrationColumn{name: "publication_at", kind: "timestamp without time zone", notNull: true},
+			snMainnetMigrationColumn{name: "seal_sha256", kind: "character(64)", notNull: true},
+			snMainnetMigrationColumn{name: "seal_json", kind: "jsonb", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_evaluation_seal", "PRIMARY KEY (round_id)", "CHECK ((seal_sha256 ~ '^[0-9a-f]{64}$'::text))", "CHECK ((jsonb_typeof(seal_json) = 'object'::text))", "CHECK ((sealed_at <= publication_at))") + " AND " +
+		snMainnetMigrationForeignKey("competition_evaluation_seal", "competition_round", "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_evaluation_seal", "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)") + " AND " +
+		migrationFp2Table("competition_reward_decision") + " AND " +
+		snMainnetMigrationColumns("competition_reward_decision",
+			snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "revision", kind: "integer", notNull: true},
+			snMainnetMigrationColumn{name: "decision_sha256", kind: "character(64)", notNull: true},
+			snMainnetMigrationColumn{name: "previous_decision_sha256", kind: "character varying(64)", notNull: true},
+			snMainnetMigrationColumn{name: "decision_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_reward_decision", "UNIQUE (decision_sha256)", "PRIMARY KEY (round_id, revision)", "CHECK ((revision > 0))", "CHECK ((decision_sha256 ~ '^[0-9a-f]{64}$'::text))") + " AND " +
+		snMainnetMigrationForeignKey("competition_reward_decision", "competition_evaluation_seal", "FOREIGN KEY (round_id) REFERENCES competition_evaluation_seal(round_id)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_reward_decision", "FOREIGN KEY (round_id) REFERENCES competition_evaluation_seal(round_id)") + " AND " +
+		migrationFp2Table("competition_integrity_review") + " AND " +
+		migrationCompetitionBefore(845, snMainnetMigrationColumns("competition_integrity_review",
+			snMainnetMigrationColumn{name: "review_cursor", kind: "bigint", notNull: true, defaultExpression: "nextval('competition_integrity_review_review_cursor_seq'::regclass)"})) + " AND " +
+		migrationCompetitionSequence("competition_integrity_review", "review_cursor") + " AND " +
+		snMainnetMigrationColumns("competition_integrity_review",
+			snMainnetMigrationColumn{name: "review_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "job_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "actor_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "idempotency_key", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "request_sha256", kind: "character(64)", notNull: true},
+			snMainnetMigrationColumn{name: "review_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_integrity_review", "UNIQUE (review_cursor)", "PRIMARY KEY (review_id)", "UNIQUE (round_id, actor_id, idempotency_key)") + " AND " +
+		snMainnetMigrationForeignKey("competition_integrity_review", "competition_evaluation_seal", "FOREIGN KEY (round_id) REFERENCES competition_evaluation_seal(round_id)") + " AND " +
+		snMainnetMigrationForeignKey("competition_integrity_review", "competition_job", "FOREIGN KEY (job_id) REFERENCES competition_job(job_id)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_integrity_review", "FOREIGN KEY (round_id) REFERENCES competition_evaluation_seal(round_id)", "FOREIGN KEY (job_id) REFERENCES competition_job(job_id)") + " AND " +
+		migrationFp2Table("competition_reward_outbox") + " AND " +
+		migrationCompetitionBefore(844, snMainnetMigrationColumns("competition_reward_outbox",
+			snMainnetMigrationColumn{name: "event_cursor", kind: "bigint", notNull: true, defaultExpression: "nextval('competition_reward_outbox_event_cursor_seq'::regclass)"})) + " AND " +
+		migrationCompetitionSequence("competition_reward_outbox", "event_cursor") + " AND " +
+		snMainnetMigrationColumns("competition_reward_outbox",
+			snMainnetMigrationColumn{name: "event_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "revision", kind: "integer", notNull: true},
+			snMainnetMigrationColumn{name: "payload_sha256", kind: "character(64)", notNull: true},
+			snMainnetMigrationColumn{name: "payload_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "publication_at", kind: "timestamp without time zone", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_reward_outbox", "UNIQUE (event_cursor)", "PRIMARY KEY (event_id)", "UNIQUE (round_id, revision)") + " AND " +
+		snMainnetMigrationForeignKey("competition_reward_outbox", "competition_reward_decision", "FOREIGN KEY (round_id, revision) REFERENCES competition_reward_decision(round_id, revision)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_reward_outbox", "FOREIGN KEY (round_id, revision) REFERENCES competition_reward_decision(round_id, revision)") + " AND " +
+		migrationFp2Table("competition_settlement_receipt") + " AND " +
+		snMainnetMigrationColumns("competition_settlement_receipt",
+			snMainnetMigrationColumn{name: "event_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "actor_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "status", kind: "character varying(32)", notNull: true},
+			snMainnetMigrationColumn{name: "payload_sha256", kind: "character(64)", notNull: true},
+			snMainnetMigrationColumn{name: "receipt_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_settlement_receipt", "PRIMARY KEY (event_id, actor_id, status)", "CHECK (((status)::text = ANY ((ARRAY['received'::character varying, 'applied'::character varying, 'confirmed'::character varying, 'rejected'::character varying])::text[])))") + " AND " +
+		snMainnetMigrationForeignKey("competition_settlement_receipt", "competition_reward_outbox", "FOREIGN KEY (event_id) REFERENCES competition_reward_outbox(event_id)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_settlement_receipt", "FOREIGN KEY (event_id) REFERENCES competition_reward_outbox(event_id)") + " AND " +
+		migrationFp2Table("competition_source_activation") + " AND " +
+		migrationCompetitionBefore(845, snMainnetMigrationConstraints("competition_source_activation", "UNIQUE (environment, competition_id, season_id, target_epoch)")) + " AND " +
+		snMainnetMigrationColumns("competition_source_activation",
+			snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true},
+			snMainnetMigrationColumn{name: "target_epoch", kind: "integer", notNull: true},
+			snMainnetMigrationColumn{name: "intent_sha256", kind: "character(64)", notNull: true},
+			snMainnetMigrationColumn{name: "intent_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true},
+			snMainnetMigrationColumn{name: "activated_at", kind: "timestamp without time zone"}) + " AND " +
+		snMainnetMigrationConstraints("competition_source_activation", "PRIMARY KEY (environment, competition_id, season_id, generation)", "CHECK ((generation > 0))", "CHECK (((target_epoch >= 1) AND (target_epoch <= 6)))") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_source_activation") + " AND " +
+		migrationFp2Table("competition_source_readiness") + " AND " +
+		snMainnetMigrationColumns("competition_source_readiness",
+			snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true},
+			snMainnetMigrationColumn{name: "role", kind: "character varying(16)", notNull: true},
+			snMainnetMigrationColumn{name: "receipt_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_source_readiness", "PRIMARY KEY (environment, competition_id, season_id, generation, role)", "CHECK (((role)::text = ANY ((ARRAY['api'::character varying, 'worker'::character varying])::text[])))") + " AND " +
+		snMainnetMigrationForeignKey("competition_source_readiness", "competition_source_activation", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_source_readiness", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
+		migrationFp2Table("competition_source_pointer") + " AND " +
+		snMainnetMigrationColumns("competition_source_pointer",
+			snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_source_pointer", "PRIMARY KEY (environment, competition_id, season_id)") + " AND " +
+		snMainnetMigrationForeignKey("competition_source_pointer", "competition_source_activation", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_source_pointer", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
+		migrationFp2Table("competition_supervisor_lease") + " AND " +
+		snMainnetMigrationColumns("competition_supervisor_lease",
+			snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "owner_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "fencing_token", kind: "bigint", notNull: true},
+			snMainnetMigrationColumn{name: "lease_expires_at", kind: "timestamp without time zone", notNull: true},
+			snMainnetMigrationColumn{name: "heartbeat_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_supervisor_lease", "PRIMARY KEY (environment, competition_id, season_id)", "CHECK ((fencing_token > 0))") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_supervisor_lease") + " AND " +
+		migrationFp2Table("competition_supervisor_transition") + " AND " +
+		snMainnetMigrationColumns("competition_supervisor_transition",
+			snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "target_epoch", kind: "integer", notNull: true},
+			snMainnetMigrationColumn{name: "revision", kind: "integer", notNull: true},
+			snMainnetMigrationColumn{name: "state", kind: "character varying(64)", notNull: true},
+			snMainnetMigrationColumn{name: "transition_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "updated_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_supervisor_transition", "PRIMARY KEY (environment, competition_id, season_id, target_epoch, revision)", "CHECK (((target_epoch >= 1) AND (target_epoch <= 7)))", "CHECK ((revision > 0))") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_supervisor_transition") + " AND " +
+		migrationFp2Index("competition_integrity_review", "competition_integrity_review_latest", "round_id, job_id, review_cursor DESC", "", false) + " AND " +
+		snMainnetMigrationFunction("competition_v2_score_eligible(jsonb,double precision,double precision)", "boolean", "sql", "i", false, competitionMigration842CompetitionV2ScoreEligibleBody, "score", "baseline_raw", "margin") + " AND " +
+		snMainnetMigrationFunction("competition_v2_evidence_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2EvidenceGuardBody) + " AND " +
+		migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_round_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2RoundGuardBody)) + " AND " +
+		migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_seal_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2SealGuardBody)) + " AND " +
+		migrationCompetitionBefore(843, snMainnetMigrationFunction("competition_v2_decision_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2DecisionGuardBody)) + " AND " +
+		snMainnetMigrationFunction("competition_v2_activation_guard()", "trigger", "plpgsql", "v", false, competitionMigration842CompetitionV2ActivationGuardBody) + " AND " +
+		snMainnetMigrationTrigger("competition_job", "competition_v2_job_fence", "competition_v2_evidence_guard", 31) + " AND " +
+		snMainnetMigrationTrigger("competition_round_baseline", "competition_v2_baseline_fence", "competition_v2_evidence_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_round", "competition_v2_round_fence", "competition_v2_round_guard", 19) + " AND " +
+		snMainnetMigrationTrigger("competition_evaluation_seal", "competition_v2_seal_insert", "competition_v2_seal_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_reward_decision", "competition_v2_decision_insert", "competition_v2_decision_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_source_activation", "competition_v2_activation_immutable", "competition_v2_activation_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_evaluation_seal", "competition_v2_seal_immutable", "competition_append_only_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_reward_decision", "competition_v2_decision_immutable", "competition_append_only_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_review_immutable", "competition_append_only_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_reward_outbox", "competition_v2_outbox_immutable", "competition_append_only_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_settlement_receipt", "competition_v2_receipt_immutable", "competition_append_only_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_immutable", "competition_append_only_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_supervisor_transition", "competition_v2_transition_immutable", "competition_append_only_guard", 27) + ")"
+})
 
-var competitionMigration843ArtifactQuery = "(" +
-	migrationFp2Table("competition_automation_hold") + " AND " +
-	snMainnetMigrationColumns("competition_automation_hold",
-		snMainnetMigrationColumn{name: "hold_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "kind", kind: "character varying(32)", notNull: true},
-		snMainnetMigrationColumn{name: "revision", kind: "integer", notNull: true},
-		snMainnetMigrationColumn{name: "active", kind: "boolean", notNull: true},
-		snMainnetMigrationColumn{name: "actor_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "idempotency_key", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "request_sha256", kind: "character(64)", notNull: true},
-		snMainnetMigrationColumn{name: "hold_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_automation_hold", "PRIMARY KEY (hold_id)", "UNIQUE (environment, competition_id, season_id, kind, revision)", "UNIQUE (environment, competition_id, season_id, actor_id, idempotency_key)", "CHECK (((kind)::text = ANY ((ARRAY['admission'::character varying, 'evaluation'::character varying, 'source_activation'::character varying, 'reward_delivery'::character varying])::text[])))", "CHECK ((revision > 0))") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_automation_hold") + " AND " +
-	migrationFp2Table("competition_automation_incident") + " AND " +
-	snMainnetMigrationColumns("competition_automation_incident",
-		snMainnetMigrationColumn{name: "incident_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "invalidates_evaluation", kind: "boolean", notNull: true},
-		snMainnetMigrationColumn{name: "actor_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "idempotency_key", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "request_sha256", kind: "character(64)", notNull: true},
-		snMainnetMigrationColumn{name: "incident_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_automation_incident", "PRIMARY KEY (incident_id)", "UNIQUE (round_id, actor_id, idempotency_key)") + " AND " +
-	snMainnetMigrationForeignKey("competition_automation_incident", "competition_round", "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_automation_incident", "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)") + " AND " +
-	migrationFp2Index("competition_automation_incident", "competition_automation_incident_round", "round_id", "", false) + " AND " +
-	snMainnetMigrationFunction("competition_v2_decision_guard()", "trigger", "plpgsql", "v", false, competitionMigration843CompetitionV2DecisionGuardBody) + " AND " +
-	snMainnetMigrationTrigger("competition_automation_hold", "competition_automation_hold_immutable", "competition_append_only_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_automation_incident", "competition_automation_incident_immutable", "competition_append_only_guard", 27) + ")"
+var competitionMigration843ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		migrationFp2Table("competition_automation_hold") + " AND " +
+		snMainnetMigrationColumns("competition_automation_hold",
+			snMainnetMigrationColumn{name: "hold_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "kind", kind: "character varying(32)", notNull: true},
+			snMainnetMigrationColumn{name: "revision", kind: "integer", notNull: true},
+			snMainnetMigrationColumn{name: "active", kind: "boolean", notNull: true},
+			snMainnetMigrationColumn{name: "actor_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "idempotency_key", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "request_sha256", kind: "character(64)", notNull: true},
+			snMainnetMigrationColumn{name: "hold_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_automation_hold", "PRIMARY KEY (hold_id)", "UNIQUE (environment, competition_id, season_id, kind, revision)", "UNIQUE (environment, competition_id, season_id, actor_id, idempotency_key)", "CHECK (((kind)::text = ANY ((ARRAY['admission'::character varying, 'evaluation'::character varying, 'source_activation'::character varying, 'reward_delivery'::character varying])::text[])))", "CHECK ((revision > 0))") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_automation_hold") + " AND " +
+		migrationFp2Table("competition_automation_incident") + " AND " +
+		snMainnetMigrationColumns("competition_automation_incident",
+			snMainnetMigrationColumn{name: "incident_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "invalidates_evaluation", kind: "boolean", notNull: true},
+			snMainnetMigrationColumn{name: "actor_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "idempotency_key", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "request_sha256", kind: "character(64)", notNull: true},
+			snMainnetMigrationColumn{name: "incident_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_automation_incident", "PRIMARY KEY (incident_id)", "UNIQUE (round_id, actor_id, idempotency_key)") + " AND " +
+		snMainnetMigrationForeignKey("competition_automation_incident", "competition_round", "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_automation_incident", "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)") + " AND " +
+		migrationFp2Index("competition_automation_incident", "competition_automation_incident_round", "round_id", "", false) + " AND " +
+		snMainnetMigrationFunction("competition_v2_decision_guard()", "trigger", "plpgsql", "v", false, competitionMigration843CompetitionV2DecisionGuardBody) + " AND " +
+		snMainnetMigrationTrigger("competition_automation_hold", "competition_automation_hold_immutable", "competition_append_only_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_automation_incident", "competition_automation_incident_immutable", "competition_append_only_guard", 27) + ")"
+})
 
-var competitionMigration844ArtifactQuery = "(" +
-	snMainnetMigrationColumns("competition_reward_outbox",
-		snMainnetMigrationColumn{name: "event_cursor", kind: "bigint", notNull: true}) + " AND " +
-	snMainnetMigrationFunction("competition_v2_scope_lock(text,text,text)", "void", "sql", "v", false, competitionMigration844CompetitionV2ScopeLockBody, "env", "competition", "season") + " AND " +
-	snMainnetMigrationFunction("competition_v2_require_source_lease(text,text,text)", "void", "plpgsql", "v", false, competitionMigration844CompetitionV2RequireSourceLeaseBody, "env", "competition", "season") + " AND " +
-	migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_source_authorized(jsonb,text,text,text)", "void", "plpgsql", "v", false, competitionMigration844CompetitionV2SourceAuthorizedBody, "intent", "env", "competition", "season")) + " AND " +
-	migrationCompetitionBefore(845, snMainnetMigrationFunction("competition_v2_source_insert_or_activate_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SourceInsertOrActivateGuardBody)) + " AND " +
-	migrationCompetitionBefore(competitionEpochThreeRuntimeCorrectionVersion, snMainnetMigrationFunction("competition_v2_source_readiness_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SourceReadinessGuardBody)) + " AND " +
-	snMainnetMigrationFunction("competition_v2_source_pointer_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SourcePointerGuardBody) + " AND " +
-	migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_round_insert_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2RoundInsertGuardBody)) + " AND " +
-	migrationCompetitionBefore(893, snMainnetMigrationFunction("competition_v2_review_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2ReviewIdentityGuardBody)) + " AND " +
-	snMainnetMigrationFunction("competition_v2_outbox_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2OutboxIdentityGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_decision_outbox_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2DecisionOutboxGuardBody) + " AND " +
-	migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_receipt_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2ReceiptIdentityGuardBody)) + " AND " +
-	snMainnetMigrationFunction("competition_v2_seal_control_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SealControlGuardBody) + " AND " +
-	snMainnetMigrationTrigger("competition_source_activation", "competition_v2_source_authority", "competition_v2_source_insert_or_activate_guard", 23) + " AND " +
-	snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_identity", "competition_v2_source_readiness_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_source_pointer", "competition_v2_pointer_authority", "competition_v2_source_pointer_guard", 31) + " AND " +
-	snMainnetMigrationTrigger("competition_round", "competition_v2_round_source", "competition_v2_round_insert_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_review_identity", "competition_v2_review_identity_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_reward_outbox", "competition_v2_outbox_identity", "competition_v2_outbox_identity_guard", 7) + " AND " +
-	migrationCompetitionDeferredTrigger("competition_reward_decision", "competition_v2_decision_outbox", "competition_v2_decision_outbox_guard", 5) + " AND " +
-	snMainnetMigrationTrigger("competition_settlement_receipt", "competition_v2_receipt_identity", "competition_v2_receipt_identity_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_evaluation_seal", "competition_v2_seal_control", "competition_v2_seal_control_guard", 7) + ")"
+var competitionMigration844ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		snMainnetMigrationColumns("competition_reward_outbox",
+			snMainnetMigrationColumn{name: "event_cursor", kind: "bigint", notNull: true}) + " AND " +
+		snMainnetMigrationFunction("competition_v2_scope_lock(text,text,text)", "void", "sql", "v", false, competitionMigration844CompetitionV2ScopeLockBody, "env", "competition", "season") + " AND " +
+		snMainnetMigrationFunction("competition_v2_require_source_lease(text,text,text)", "void", "plpgsql", "v", false, competitionMigration844CompetitionV2RequireSourceLeaseBody, "env", "competition", "season") + " AND " +
+		migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_source_authorized(jsonb,text,text,text)", "void", "plpgsql", "v", false, competitionMigration844CompetitionV2SourceAuthorizedBody, "intent", "env", "competition", "season")) + " AND " +
+		migrationCompetitionBefore(845, snMainnetMigrationFunction("competition_v2_source_insert_or_activate_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SourceInsertOrActivateGuardBody)) + " AND " +
+		migrationCompetitionBefore(competitionEpochThreeRuntimeCorrectionVersion(), snMainnetMigrationFunction("competition_v2_source_readiness_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SourceReadinessGuardBody)) + " AND " +
+		snMainnetMigrationFunction("competition_v2_source_pointer_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SourcePointerGuardBody) + " AND " +
+		migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_round_insert_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2RoundInsertGuardBody)) + " AND " +
+		migrationCompetitionBefore(893, snMainnetMigrationFunction("competition_v2_review_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2ReviewIdentityGuardBody)) + " AND " +
+		snMainnetMigrationFunction("competition_v2_outbox_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2OutboxIdentityGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_decision_outbox_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2DecisionOutboxGuardBody) + " AND " +
+		migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_receipt_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2ReceiptIdentityGuardBody)) + " AND " +
+		snMainnetMigrationFunction("competition_v2_seal_control_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SealControlGuardBody) + " AND " +
+		snMainnetMigrationTrigger("competition_source_activation", "competition_v2_source_authority", "competition_v2_source_insert_or_activate_guard", 23) + " AND " +
+		snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_identity", "competition_v2_source_readiness_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_source_pointer", "competition_v2_pointer_authority", "competition_v2_source_pointer_guard", 31) + " AND " +
+		snMainnetMigrationTrigger("competition_round", "competition_v2_round_source", "competition_v2_round_insert_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_review_identity", "competition_v2_review_identity_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_reward_outbox", "competition_v2_outbox_identity", "competition_v2_outbox_identity_guard", 7) + " AND " +
+		migrationCompetitionDeferredTrigger("competition_reward_decision", "competition_v2_decision_outbox", "competition_v2_decision_outbox_guard", 5) + " AND " +
+		snMainnetMigrationTrigger("competition_settlement_receipt", "competition_v2_receipt_identity", "competition_v2_receipt_identity_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_evaluation_seal", "competition_v2_seal_control", "competition_v2_seal_control_guard", 7) + ")"
+})
 
-var competitionMigration845ArtifactQuery = "(" +
-	snMainnetMigrationColumns("competition_integrity_review",
-		snMainnetMigrationColumn{name: "review_cursor", kind: "bigint", notNull: true}) + " AND " +
-	migrationFp2Table("competition_source_abandonment") + " AND " +
-	snMainnetMigrationColumns("competition_source_abandonment",
-		snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
-		snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true},
-		snMainnetMigrationColumn{name: "abandonment_json", kind: "jsonb", notNull: true},
-		snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
-	snMainnetMigrationConstraints("competition_source_abandonment", "PRIMARY KEY (environment, competition_id, season_id, generation)") + " AND " +
-	snMainnetMigrationForeignKey("competition_source_abandonment", "competition_source_activation", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
-	snMainnetMigrationForeignKeyCensus("competition_source_abandonment", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
-	snMainnetMigrationColumns("competition_source_activation",
-		snMainnetMigrationColumn{name: "abandoned_at", kind: "timestamp without time zone"}) + " AND " +
-	`NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.competition_source_activation') AND contype='u')` + " AND " +
-	migrationFp2Index("competition_source_activation", "competition_source_target_active", "environment, competition_id, season_id, target_epoch", "(abandoned_at IS NULL)", true) + " AND " +
-	migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_source_abandonment_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2SourceAbandonmentGuardBody)) + " AND " +
-	migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_source_insert_or_activate_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2SourceInsertOrActivateGuardBody)) + " AND " +
-	snMainnetMigrationFunction("competition_v2_source_abandonment_committed_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2SourceAbandonmentCommittedGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_source_not_abandoned_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2SourceNotAbandonedGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_review_decision_committed_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2ReviewDecisionCommittedGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_ledger_scope_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2LedgerScopeGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_worker_write_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2WorkerWriteGuardBody) + " AND " +
-	snMainnetMigrationTrigger("competition_source_abandonment", "competition_v2_abandonment_immutable", "competition_append_only_guard", 27) + " AND " +
-	snMainnetMigrationTrigger("competition_source_abandonment", "competition_v2_abandonment_identity", "competition_v2_source_abandonment_guard", 7) + " AND " +
-	migrationCompetitionDeferredTrigger("competition_source_abandonment", "competition_v2_abandonment_committed", "competition_v2_source_abandonment_committed_guard", 5) + " AND " +
-	snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_not_abandoned", "competition_v2_source_not_abandoned_guard", 7) + " AND " +
-	migrationCompetitionDeferredTrigger("competition_integrity_review", "competition_v2_review_decision_committed", "competition_v2_review_decision_committed_guard", 5) + " AND " +
-	snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_review_aa_scope", "competition_v2_ledger_scope_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_reward_decision", "competition_v2_decision_aa_scope", "competition_v2_ledger_scope_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_job", "competition_v2_worker_execution", "competition_v2_worker_write_guard", 23) + ")"
+var competitionMigration845ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		snMainnetMigrationColumns("competition_integrity_review",
+			snMainnetMigrationColumn{name: "review_cursor", kind: "bigint", notNull: true}) + " AND " +
+		migrationFp2Table("competition_source_abandonment") + " AND " +
+		snMainnetMigrationColumns("competition_source_abandonment",
+			snMainnetMigrationColumn{name: "environment", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "competition_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "season_id", kind: "character varying(128)", notNull: true},
+			snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true},
+			snMainnetMigrationColumn{name: "abandonment_json", kind: "jsonb", notNull: true},
+			snMainnetMigrationColumn{name: "created_at", kind: "timestamp without time zone", notNull: true}) + " AND " +
+		snMainnetMigrationConstraints("competition_source_abandonment", "PRIMARY KEY (environment, competition_id, season_id, generation)") + " AND " +
+		snMainnetMigrationForeignKey("competition_source_abandonment", "competition_source_activation", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
+		snMainnetMigrationForeignKeyCensus("competition_source_abandonment", "FOREIGN KEY (environment, competition_id, season_id, generation) REFERENCES competition_source_activation(environment, competition_id, season_id, generation)") + " AND " +
+		snMainnetMigrationColumns("competition_source_activation",
+			snMainnetMigrationColumn{name: "abandoned_at", kind: "timestamp without time zone"}) + " AND " +
+		`NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.competition_source_activation') AND contype='u')` + " AND " +
+		migrationFp2Index("competition_source_activation", "competition_source_target_active", "environment, competition_id, season_id, target_epoch", "(abandoned_at IS NULL)", true) + " AND " +
+		migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_source_abandonment_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2SourceAbandonmentGuardBody)) + " AND " +
+		migrationCompetitionBefore(847, snMainnetMigrationFunction("competition_v2_source_insert_or_activate_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2SourceInsertOrActivateGuardBody)) + " AND " +
+		snMainnetMigrationFunction("competition_v2_source_abandonment_committed_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2SourceAbandonmentCommittedGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_source_not_abandoned_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2SourceNotAbandonedGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_review_decision_committed_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2ReviewDecisionCommittedGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_ledger_scope_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2LedgerScopeGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_worker_write_guard()", "trigger", "plpgsql", "v", false, competitionMigration845CompetitionV2WorkerWriteGuardBody) + " AND " +
+		snMainnetMigrationTrigger("competition_source_abandonment", "competition_v2_abandonment_immutable", "competition_append_only_guard", 27) + " AND " +
+		snMainnetMigrationTrigger("competition_source_abandonment", "competition_v2_abandonment_identity", "competition_v2_source_abandonment_guard", 7) + " AND " +
+		migrationCompetitionDeferredTrigger("competition_source_abandonment", "competition_v2_abandonment_committed", "competition_v2_source_abandonment_committed_guard", 5) + " AND " +
+		snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_not_abandoned", "competition_v2_source_not_abandoned_guard", 7) + " AND " +
+		migrationCompetitionDeferredTrigger("competition_integrity_review", "competition_v2_review_decision_committed", "competition_v2_review_decision_committed_guard", 5) + " AND " +
+		snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_review_aa_scope", "competition_v2_ledger_scope_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_reward_decision", "competition_v2_decision_aa_scope", "competition_v2_ledger_scope_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_job", "competition_v2_worker_execution", "competition_v2_worker_write_guard", 23) + ")"
+})
 
-var competitionMigration846ArtifactQuery = "(" +
-	migrationFp2Index("competition_source_activation", "competition_source_reserved_round", "((intent_json ->> 'target_round_id'::text))", "((intent_json ? 'target_round_id'::text) AND ((intent_json ->> 'target_round_id'::text) <> '00000000-0000-0000-0000-000000000000'::text))", true) + " AND " +
-	snMainnetMigrationFunction("competition_v2_source_target_guard()", "trigger", "plpgsql", "v", false, competitionMigration846CompetitionV2SourceTargetGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_readiness_target_guard()", "trigger", "plpgsql", "v", false, competitionMigration846CompetitionV2ReadinessTargetGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_round_reserved_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration846CompetitionV2RoundReservedIdentityGuardBody) + " AND " +
-	snMainnetMigrationTrigger("competition_source_activation", "competition_v2_source_target", "competition_v2_source_target_guard", 23) + " AND " +
-	snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_target", "competition_v2_readiness_target_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_round", "competition_v2_round_reserved_identity", "competition_v2_round_reserved_identity_guard", 7) + ")"
+var competitionMigration846ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		migrationFp2Index("competition_source_activation", "competition_source_reserved_round", "((intent_json ->> 'target_round_id'::text))", "((intent_json ? 'target_round_id'::text) AND ((intent_json ->> 'target_round_id'::text) <> '00000000-0000-0000-0000-000000000000'::text))", true) + " AND " +
+		snMainnetMigrationFunction("competition_v2_source_target_guard()", "trigger", "plpgsql", "v", false, competitionMigration846CompetitionV2SourceTargetGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_readiness_target_guard()", "trigger", "plpgsql", "v", false, competitionMigration846CompetitionV2ReadinessTargetGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_round_reserved_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration846CompetitionV2RoundReservedIdentityGuardBody) + " AND " +
+		snMainnetMigrationTrigger("competition_source_activation", "competition_v2_source_target", "competition_v2_source_target_guard", 23) + " AND " +
+		snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_target", "competition_v2_readiness_target_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_round", "competition_v2_round_reserved_identity", "competition_v2_round_reserved_identity_guard", 7) + ")"
+})
 
-var competitionMigration847ArtifactQuery = "(" +
-	competitionStagingLifecycleSharedArtifactQuery + " AND " +
-	migrationFp2Index("competition_round", "competition_round_epoch_identity", "competition_id, staging, epoch_number", "((NOT staging) OR (NOT COALESCE((((policy_json -> 'automation_policy'::text) ->> 'enabled'::text))::boolean, false)))", true) + " AND " +
-	migrationFp2Index("competition_round", "competition_round_v2_staging_epoch", "competition_id, (((policy_json -> 'automation_policy'::text) ->> 'environment'::text)), (((policy_json -> 'automation_policy'::text) ->> 'season_id'::text)), epoch_number", "(staging AND COALESCE((((policy_json -> 'automation_policy'::text) ->> 'enabled'::text))::boolean, false))", true) + " AND " +
-	migrationFp2Index("competition_round", "competition_round_one_active_staging", "competition_id", "(staging AND (NOT canceled) AND CASE WHEN COALESCE((((policy_json -> 'automation_policy'::text) ->> 'enabled'::text))::boolean, false) THEN (automation_sealed_at IS NULL) ELSE (finalized_at IS NULL) END)", true) + " AND " +
-	migrationCompetitionBefore(850, snMainnetMigrationFunction("competition_v2_source_mode(jsonb)", "void", "plpgsql", "v", false, competitionMigration847CompetitionV2SourceModeBody, "intent")) + " AND " +
-	snMainnetMigrationFunction("competition_v2_score_eligible_mode(jsonb,double precision,double precision,boolean)", "boolean", "sql", "i", false, competitionMigration847CompetitionV2ScoreEligibleModeBody, "score", "baseline_raw", "margin", "staging_mode") + " AND " +
-	migrationCompetitionBefore(850, snMainnetMigrationFunction("competition_v2_source_authorized(jsonb,text,text,text)", "void", "plpgsql", "v", false, competitionMigration847CompetitionV2SourceAuthorizedBody, "intent", "env", "competition", "season")) + " AND " +
-	snMainnetMigrationFunction("competition_v2_source_insert_or_activate_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2SourceInsertOrActivateGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_seal_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2SealGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_source_abandonment_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2SourceAbandonmentGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_receipt_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2ReceiptIdentityGuardBody) + " AND " +
-	migrationCompetitionBefore(851, snMainnetMigrationFunction("competition_v2_round_insert_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2RoundInsertGuardBody)) + " AND " +
-	snMainnetMigrationFunction("competition_v2_readiness_mode_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2ReadinessModeGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_pointer_mode_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2PointerModeGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_decision_mode_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2DecisionModeGuardBody) + " AND " +
-	snMainnetMigrationFunction("competition_v2_round_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2RoundGuardBody) + " AND " +
-	snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_mode", "competition_v2_readiness_mode_guard", 7) + " AND " +
-	snMainnetMigrationTrigger("competition_source_pointer", "competition_v2_pointer_mode", "competition_v2_pointer_mode_guard", 23) + " AND " +
-	snMainnetMigrationTrigger("competition_reward_decision", "competition_v2_decision_mode", "competition_v2_decision_mode_guard", 7) + ")"
+var competitionMigration847ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		competitionStagingLifecycleSharedArtifactQuery + " AND " +
+		migrationFp2Index("competition_round", "competition_round_epoch_identity", "competition_id, staging, epoch_number", "((NOT staging) OR (NOT COALESCE((((policy_json -> 'automation_policy'::text) ->> 'enabled'::text))::boolean, false)))", true) + " AND " +
+		migrationFp2Index("competition_round", "competition_round_v2_staging_epoch", "competition_id, (((policy_json -> 'automation_policy'::text) ->> 'environment'::text)), (((policy_json -> 'automation_policy'::text) ->> 'season_id'::text)), epoch_number", "(staging AND COALESCE((((policy_json -> 'automation_policy'::text) ->> 'enabled'::text))::boolean, false))", true) + " AND " +
+		migrationFp2Index("competition_round", "competition_round_one_active_staging", "competition_id", "(staging AND (NOT canceled) AND CASE WHEN COALESCE((((policy_json -> 'automation_policy'::text) ->> 'enabled'::text))::boolean, false) THEN (automation_sealed_at IS NULL) ELSE (finalized_at IS NULL) END)", true) + " AND " +
+		migrationCompetitionBefore(850, snMainnetMigrationFunction("competition_v2_source_mode(jsonb)", "void", "plpgsql", "v", false, competitionMigration847CompetitionV2SourceModeBody, "intent")) + " AND " +
+		snMainnetMigrationFunction("competition_v2_score_eligible_mode(jsonb,double precision,double precision,boolean)", "boolean", "sql", "i", false, competitionMigration847CompetitionV2ScoreEligibleModeBody, "score", "baseline_raw", "margin", "staging_mode") + " AND " +
+		migrationCompetitionBefore(850, snMainnetMigrationFunction("competition_v2_source_authorized(jsonb,text,text,text)", "void", "plpgsql", "v", false, competitionMigration847CompetitionV2SourceAuthorizedBody, "intent", "env", "competition", "season")) + " AND " +
+		snMainnetMigrationFunction("competition_v2_source_insert_or_activate_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2SourceInsertOrActivateGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_seal_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2SealGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_source_abandonment_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2SourceAbandonmentGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_receipt_identity_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2ReceiptIdentityGuardBody) + " AND " +
+		migrationCompetitionBefore(851, snMainnetMigrationFunction("competition_v2_round_insert_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2RoundInsertGuardBody)) + " AND " +
+		snMainnetMigrationFunction("competition_v2_readiness_mode_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2ReadinessModeGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_pointer_mode_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2PointerModeGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_decision_mode_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2DecisionModeGuardBody) + " AND " +
+		snMainnetMigrationFunction("competition_v2_round_guard()", "trigger", "plpgsql", "v", false, competitionMigration847CompetitionV2RoundGuardBody) + " AND " +
+		snMainnetMigrationTrigger("competition_source_readiness", "competition_v2_readiness_mode", "competition_v2_readiness_mode_guard", 7) + " AND " +
+		snMainnetMigrationTrigger("competition_source_pointer", "competition_v2_pointer_mode", "competition_v2_pointer_mode_guard", 23) + " AND " +
+		snMainnetMigrationTrigger("competition_reward_decision", "competition_v2_decision_mode", "competition_v2_decision_mode_guard", 7) + ")"
+})
 
-var competitionMigration848ArtifactQuery = "(" +
-	migrationFp2Index("account_feedback", "account_feedback_network_id_feedback_time", "network_id, feedback_time", "", false) + ")"
+var competitionMigration848ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		migrationFp2Index("account_feedback", "account_feedback_network_id_feedback_time", "network_id, feedback_time", "", false) + ")"
+})
 
 // Version 850 keys the source repository graph to the explicit staging flag:
 // ten repositories for staging, the historical eleven with operator-proxy for
 // production. It adds the graph check and replaces the two v847 bodies that
 // call it.
-var competitionMigration850ArtifactQuery = "(" +
-	snMainnetMigrationFunction("competition_v2_source_graph_valid(jsonb,boolean)", "boolean", "plpgsql", "i", false, competitionMigration850CompetitionV2SourceGraphValidBody, "commits", "staging_mode") + " AND " +
-	snMainnetMigrationFunction("competition_v2_source_mode(jsonb)", "void", "plpgsql", "v", false, competitionMigration850CompetitionV2SourceModeBody, "intent") + " AND " +
-	snMainnetMigrationFunction("competition_v2_source_authorized(jsonb,text,text,text)", "void", "plpgsql", "v", false, competitionMigration850CompetitionV2SourceAuthorizedBody, "intent", "env", "competition", "season") + ")"
+var competitionMigration850ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		snMainnetMigrationFunction("competition_v2_source_graph_valid(jsonb,boolean)", "boolean", "plpgsql", "i", false, competitionMigration850CompetitionV2SourceGraphValidBody, "commits", "staging_mode") + " AND " +
+		snMainnetMigrationFunction("competition_v2_source_mode(jsonb)", "void", "plpgsql", "v", false, competitionMigration850CompetitionV2SourceModeBody, "intent") + " AND " +
+		snMainnetMigrationFunction("competition_v2_source_authorized(jsonb,text,text,text)", "void", "plpgsql", "v", false, competitionMigration850CompetitionV2SourceAuthorizedBody, "intent", "env", "competition", "season") + ")"
+})
 
 // Exact bodies are copied from their immutable published migration, not
 // reconstructed from the live database being checked.

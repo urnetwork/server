@@ -7,7 +7,7 @@ import "github.com/urnetwork/server"
 // Every host/slot/fence column and immutable no-op receipt is catalog-checked.
 // The replacement baseline guard preserves legacy semantics and gains its own
 // exact-body owner without retiring any old source or singleton guard.
-var competitionDistributedEvaluationMigrationContract = func() snMainnetMigrationContract {
+var competitionDistributedEvaluationMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	authority, jobGuard, slotGuard, equivalenceGuard, baselineGuard := server.CompetitionDistributedEvaluationBodiesSql()
 	return migrationCurrentSuffix(server.CompetitionDistributedEvaluationMigrationVersion(), "prospective distributed competition executor custody",
 		snMainnetMigrationColumns("competition_job",
@@ -78,4 +78,4 @@ var competitionDistributedEvaluationMigrationContract = func() snMainnetMigratio
 		snMainnetMigrationTrigger("competition_executor_qualification_run", "competition_executor_qualification_run_append_only", "competition_append_only_guard", 27),
 		snMainnetMigrationTrigger("competition_round", "competition_executor_round_identity", "competition_executor_round_guard", 7),
 		snMainnetMigrationTrigger("competition_worker_slot", "competition_executor_legacy_slot_exclusion", "competition_executor_legacy_slot_guard", 19))
-}()
+})

@@ -2,7 +2,7 @@ package monitor
 
 import "github.com/urnetwork/server"
 
-var competitionEpochThreeFinaleMigrationContracts = func() []snMainnetMigrationContract {
+var competitionEpochThreeFinaleMigrationContracts = migrationCatalogValue(func() []snMainnetMigrationContract {
 	roundVersion, reviewVersion := server.CompetitionEpochThreeFinaleMigrationVersions()
 	roundGuard, reviewMatch, authorized, grant := server.CompetitionEpochThreeFinaleBodiesSql()
 	return []snMainnetMigrationContract{
@@ -20,4 +20,4 @@ var competitionEpochThreeFinaleMigrationContracts = func() []snMainnetMigrationC
 			 AND i.indnatts=1 AND pg_get_indexdef(i.indexrelid,1,true)='round_id'
 			 AND pg_get_expr(i.indpred,i.indrelid)='(round_id = ''01a1f4d0-47c9-ac2d-ce45-55ef159a9b41''::uuid)')`),
 	}
-}()
+})

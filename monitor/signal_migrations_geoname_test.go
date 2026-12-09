@@ -34,7 +34,7 @@ func TestMigrationGeonameContractsAreComplete(t *testing.T) {
 		{name: "location_geoname_id", requiredVersion: 693, rowColumn: 104},
 	} {
 		count := 0
-		for _, actual := range migrationArtifacts {
+		for _, actual := range migrationArtifacts() {
 			if actual.requiredVersion == want.requiredVersion {
 				count++
 				if actual != want {

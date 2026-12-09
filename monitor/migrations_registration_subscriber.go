@@ -80,7 +80,8 @@ const subscriberQualityGuardFunctionBody = `
 	END
 	`
 
-var subscriberQualityWriteGuardArtifactQuery = `(
+var subscriberQualityWriteGuardArtifactQuery = migrationCatalogValue(func() string {
+	return `(
 	EXISTS (SELECT 1 FROM information_schema.columns
 		WHERE table_schema='public' AND table_name='network_client_location'
 			AND column_name='arin_quality_write_token' AND data_type='uuid'
@@ -100,3 +101,4 @@ var subscriberQualityWriteGuardArtifactQuery = `(
 			AND actual.tgnargs=0 AND actual.tgqual IS NULL AND actual.tgattr=''::int2vector
 			AND actual.tgoldtable IS NULL AND actual.tgnewtable IS NULL AND NOT actual.tgisinternal)
 )`
+})

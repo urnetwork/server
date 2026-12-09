@@ -7,6 +7,8 @@ import "github.com/urnetwork/server"
 
 // One jsonb column on crypto_scan_cursor, nullable, with no default. The
 // migration publishes no index or check.
-var cryptoScanChainMigrationContract = migrationCurrentSuffix(server.CryptoScanChainVersion(), "bitcoin scanner kept chain column",
-	snMainnetMigrationColumns("crypto_scan_cursor",
-		snMainnetMigrationColumn{name: "recent_blocks", kind: "jsonb"}))
+var cryptoScanChainMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(server.CryptoScanChainVersion(), "bitcoin scanner kept chain column",
+		snMainnetMigrationColumns("crypto_scan_cursor",
+			snMainnetMigrationColumn{name: "recent_blocks", kind: "jsonb"}))
+})

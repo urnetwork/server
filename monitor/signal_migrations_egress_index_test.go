@@ -28,7 +28,7 @@ func TestMigrationEgressIndexContractsAreComplete(t *testing.T) {
 	}
 	for _, want := range migrationEgressIndexArtifacts {
 		count := 0
-		for _, actual := range migrationArtifacts {
+		for _, actual := range migrationArtifacts() {
 			if actual.requiredVersion == want.requiredVersion {
 				count++
 				if actual != want {
