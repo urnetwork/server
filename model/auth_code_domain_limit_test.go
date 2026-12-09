@@ -1,6 +1,7 @@
 package model
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -84,5 +85,51 @@ func TestUserAuthCodeDomainKey(t *testing.T) {
 	}
 	if otherKey, _ := userAuthCodeDomainKey("other.example", now, settings); otherKey == key {
 		t.Fatalf("another domain has the same key %q", key)
+	}
+}
+
+// The production budget against the email sign-ups of the 14 days to
+// 2026-12-09 (EMAIL1.md, section 4), at two codes a sign-up as the farm was
+// sent (everyone else was sent 1.1 to 1.4): every provider domain admits the
+// busiest hour any provider domain had, any other domain admits twice the
+// busiest hour of a domain that was not plainly a farm's, and the farm's
+// catch-all domain is sent at most one code in fifty of a typical hour's.
+func TestDefaultUserAuthCodeDomainLimitFitsObservedVolume(t *testing.T) {
+	const codesPerSignUp = 2
+	// the busiest hour at any provider domain
+	const providerPeakSignUps = 311
+	// the busiest hour at any other domain that was not plainly a farm's
+	const otherDomainPeakSignUps = 15
+	// the farm's catch-all domain in a typical hour
+	const farmHourSignUps = 2900
+
+	defaults := DefaultUserAuthCodeDomainLimitSettings()
+	if len(defaults.ProviderDomains) == 0 {
+		t.Fatal("the production budget has no provider domains")
+	}
+	for _, domain := range defaults.ProviderDomains {
+		if limit := defaults.limit(domain); limit < codesPerSignUp*providerPeakSignUps {
+			t.Errorf("provider domain %s: limit %d is under the busiest provider hour, %d codes", domain, limit, codesPerSignUp*providerPeakSignUps)
+		}
+	}
+	limit := defaults.limit("catchall.example")
+	if limit < 2*codesPerSignUp*otherDomainPeakSignUps {
+		t.Errorf("domain limit %d is under twice the busiest hour of a domain that was not a farm's, %d codes", limit, 2*codesPerSignUp*otherDomainPeakSignUps)
+	}
+	if codesPerSignUp*farmHourSignUps < 50*limit {
+		t.Errorf("domain limit %d admits more than one in fifty of the farm domain's %d codes an hour", limit, codesPerSignUp*farmHourSignUps)
+	}
+}
+
+// An email change spends the production domain budget, on by default, with a
+// provider list of its own on every call.
+func TestDefaultEmailChangeSettingsSpendTheDomainBudget(t *testing.T) {
+	settings := DefaultEmailChangeSettings()
+	if defaults := DefaultUserAuthCodeDomainLimitSettings(); !reflect.DeepEqual(settings.CodeDomainLimit, *defaults) {
+		t.Fatalf("the email change domain budget %+v is not the production budget %+v", settings.CodeDomainLimit, *defaults)
+	}
+	settings.CodeDomainLimit.ProviderDomains[0] = "changed.example"
+	if DefaultEmailChangeSettings().CodeDomainLimit.ProviderDomains[0] == "changed.example" {
+		t.Fatal("the default email change settings share their provider list")
 	}
 }
