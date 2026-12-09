@@ -6414,6 +6414,44 @@ func HasSubscriptionRenewalInTx(
 	return hasSubscriptionRenewal(ctx, tx, networkId, subscriptionType)
 }
 
+// HasSupporterRenewalStartedSinceInConn reports whether the network has a
+// supporter renewal, of any market, paid or not, that started at or after
+// since: a term the network got after a payment sent at since (it paid again,
+// or was granted the term), which the reconcile does not credit a second time
+// on its own (controller/solana_unfulfilled_amount_match.go). Reuse the
+// caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func HasSupporterRenewalStartedSinceInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	networkId server.Id,
+	since time.Time,
+) (started bool) {
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM subscription_renewal
+					WHERE
+						network_id = $1 AND
+						subscription_type = $2 AND
+						$3 <= start_time
+				)
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			since,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&started))
+			}
+		})
+	})
+	return
+}
+
 // The renewal read on query, a pooled connection or the caller's tx: whether a
 // renewal of subscriptionType is active now, and the market of one of them.
 func hasSubscriptionRenewal(
