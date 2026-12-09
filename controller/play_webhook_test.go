@@ -49,6 +49,10 @@ type playWebhookTestEnv struct {
 	// purchase token -> extra top-level fields the subscription GET serves
 	// beside the encoded PlaySubscription (fields the struct may not decode)
 	extraFields map[string]map[string]any
+	// the voided purchases the refund leg lists
+	// (payment_reconcile_play_voided.go); empty unless a test sets them
+	voidedPurchases []map[string]any
+	voidedListReads atomic.Int64
 
 	testServer *httptest.Server
 }
@@ -119,6 +123,19 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 			counter.Add(1)
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte("{}"))
+		},
+	)
+	// GET /androidpublisher/v3/applications/{pkg}/purchases/voidedpurchases
+	mux.HandleFunc(
+		fmt.Sprintf("GET /androidpublisher/v3/applications/%s/purchases/voidedpurchases", env.packageName),
+		func(w http.ResponseWriter, r *http.Request) {
+			env.voidedListReads.Add(1)
+			voided := env.voidedPurchases
+			if voided == nil {
+				voided = []map[string]any{}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"voidedPurchases": voided})
 		},
 	)
 	env.testServer = httptest.NewServer(mux)
