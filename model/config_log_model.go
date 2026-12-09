@@ -423,7 +423,8 @@ func (self *ConfigLogSequencer) Core() *sidecar.ConfigSequencer {
 }
 
 // The core's settings from this sequencer's: the counts settings set, its
-// clock, its verifiers' settings and a holder's control files.
+// clock, its verifiers' settings, the look-up of the keys their rows name by
+// hash and a holder's control files.
 func (self *ConfigLogSequencer) coreSettings() *sidecar.ConfigSequencerSettings {
 	coreSettings := sidecar.DefaultConfigSequencerSettings()
 	if 0 < self.settings.AppendAttemptCount {
@@ -439,6 +440,11 @@ func (self *ConfigLogSequencer) coreSettings() *sidecar.ConfigSequencerSettings 
 		coreSettings.Clock = self.settings.Clock
 	}
 	coreSettings.Verifier = self.verifierSettings()
+	// the keys a verifier's rows name by hash and no entry it applied carried, from the network's identity rows
+	// (D-TEAM-44)
+	coreSettings.SigningKeyFetcher = func(networkId sidecar.Id) sidecar.SigningKeyFetcher {
+		return sidecarSigningKeyIdentityFetcher{networkId: server.Id(networkId)}
+	}
 	coreSettings.Control = self.control
 	return coreSettings
 }
