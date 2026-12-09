@@ -3521,6 +3521,12 @@ func TestUDPWorkloadWaitsForHeldCarrierDelivery(t *testing.T) {
 
 // Modeled loss is a terminal event, while delivered packets still reach the
 // receiver before the workload returns even when the link reorders releases.
+// A reorder candidate inverts only if its successor is scheduled before the
+// candidate's 2 ms clean-link hold expires, and the sender's 1.6 ms paced
+// sleeps often last longer because Go's netpoller waits in whole milliseconds.
+// Holding the forward scheduler on its first packet until the last datagram
+// leaves the sender's TUN queues every successor ahead of time, so the
+// inversions no longer race the sender's pacing.
 func TestUDPWorkloadAccountsTerminalLossAndReordering(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -3528,16 +3534,47 @@ func TestUDPWorkloadAccountsTerminalLossAndReordering(t *testing.T) {
 	profile.Forward.LossModel = lossModelEveryN
 	profile.Forward.DropEveryPacketCount = 3
 	profile.Forward.ReorderProbability = 1
-	result, err := measureUDPWorkload(
+	const duration = 20 * time.Millisecond
+	const offeredBitsPerSecond = 5_000_000
+	const payloadByteCount = 1000
+	// measureUDPWorkload offers one datagram per packet interval.
+	packetInterval := time.Duration(float64(time.Second) * float64(payloadByteCount*8) / float64(offeredBitsPerSecond))
+	offeredPacketCount := int64(duration / packetInterval)
+	allOffered := make(chan struct{})
+	result, err := measureUDPWorkloadWithStartHook(
 		ctx,
 		profile,
 		defaultTunResourceProfile(),
-		20*time.Millisecond,
-		5_000_000,
-		1000,
+		duration,
+		offeredBitsPerSecond,
+		payloadByteCount,
+		func(path *tunPath) error {
+			var observedPacketCount atomic.Int64
+			path.network.setPacketObserver(func(source string, packet []byte) {
+				// readTun calls this just before the packet's submit, so every
+				// earlier datagram is already in the forward scheduler's ingress.
+				if source != "left" || len(packet) < 20 || packet[0]>>4 != 4 || packet[9] != 17 ||
+					len(packet) != int(packet[0]&15)*4+8+payloadByteCount {
+					return
+				}
+				if observedPacketCount.Add(1) == offeredPacketCount {
+					close(allOffered)
+				}
+			})
+			path.forwardLink.setAfterPacketScheduledForTest(func(linkScheduleObservation) {
+				select {
+				case <-allOffered:
+				case <-ctx.Done():
+				}
+			})
+			return nil
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if result.OfferedPacketCount != offeredPacketCount {
+		t.Fatalf("UDP offered=%d want=%d", result.OfferedPacketCount, offeredPacketCount)
 	}
 	terminalPacketCount := result.ForwardLink.DeliveredPacketCount +
 		result.ForwardLink.LossDropPacketCount +
