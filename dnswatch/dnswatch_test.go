@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // A resolver that answers from a table of questions, or fails the ones it is
@@ -80,31 +81,30 @@ func (self testAnswers) cname(name string, target string, targetV4 string, targe
 	self[question{name: name, recordType: TypeHttps}] = https
 }
 
-// The CAA records the apex of a Cloudflare zone of ours serves: the zone's
-// own eight, then the ten Cloudflare adds for its Universal SSL CAs, two of
-// which repeat ours.
+// The CAA records the apex of a Cloudflare zone of ours serves, as
+// beingyour.com's authoritative servers answered on 2026-12-09 with our eight
+// records in the zone: Cloudflare's ten, which stand in for our letsencrypt.org,
+// pki.goog and ssl.com records, and our two sectigo.com records.
 func testCloudflareServedCaa() []string {
 	return []string{
-		"0 issue letsencrypt.org",
-		"0 issue pki.goog",
-		"0 issue sectigo.com",
-		"0 issue ssl.com",
-		"0 issuewild letsencrypt.org",
-		"0 issuewild pki.goog",
-		"0 issuewild sectigo.com",
-		"0 issuewild ssl.com",
 		"0 issue comodoca.com",
 		"0 issue digicert.com; cansignhttpexchanges=yes",
 		"0 issue letsencrypt.org",
 		"0 issue pki.goog; cansignhttpexchanges=yes",
+		"0 issue sectigo.com",
 		"0 issue ssl.com",
 		"0 issuewild comodoca.com",
 		"0 issuewild digicert.com; cansignhttpexchanges=yes",
 		"0 issuewild letsencrypt.org",
 		"0 issuewild pki.goog; cansignhttpexchanges=yes",
+		"0 issuewild sectigo.com",
 		"0 issuewild ssl.com",
 	}
 }
+
+// After the CAA records' pending window (DefaultDomains' CaaPendingUntil): a
+// missing record is a change.
+var testAfterCaaPending = time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 
 // The CAA records the apex of bringyour.com and ur.network serves.
 func testRoute53ServedCaa() []string {
@@ -215,7 +215,7 @@ func testNotMatching(results []Result) []string {
 func TestCheckDomainPublishedRecordsMatch(t *testing.T) {
 	for _, authoritative := range []bool{false, true} {
 		resolver := &tableResolver{answers: testPublishedAnswers(), asked: make(chan question, 4096)}
-		results := testCheckAll(resolver, &Inputs{LbAddresses: testLbAddresses()}, authoritative)
+		results := testCheckAll(resolver, &Inputs{LbAddresses: testLbAddresses(), Now: testAfterCaaPending}, authoritative)
 		close(resolver.asked)
 		if lines := testNotMatching(results); 0 < len(lines) {
 			t.Fatalf("authoritative=%t: %s", authoritative, strings.Join(lines, "\n"))
@@ -303,14 +303,15 @@ func TestCheckDomainReportsEachChange(t *testing.T) {
 			change: func(answers testAnswers) {
 				answers.set("ur.xyz", TypeCaa)
 			},
-			want: []string{"ur.xyz CAA mismatch: served [] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com +6]"},
+			want: []string{"ur.xyz CAA mismatch: served [] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com 0 issuewild digicert.com; cansignhttpexchanges=yes +4]"},
 		},
 		{
-			name: "Cloudflare's own CAA records gone, ours kept",
+			name: "Cloudflare's own CAA records gone, ours served",
 			change: func(answers testAnswers) {
-				answers.set("ww.dev", TypeCaa, testCloudflareServedCaa()[:8]...)
+				answers.set("ww.dev", TypeCaa, "0 issue letsencrypt.org", "0 issue pki.goog", "0 issue sectigo.com", "0 issue ssl.com",
+					"0 issuewild letsencrypt.org", "0 issuewild pki.goog", "0 issuewild sectigo.com", "0 issuewild ssl.com")
 			},
-			want: []string{"ww.dev CAA mismatch: served [0 issue letsencrypt.org 0 issue pki.goog 0 issue sectigo.com 0 issue ssl.com 0 issuewild letsencrypt.org 0 issuewild pki.goog 0 issuewild sectigo.com 0 issuewild ssl.com] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com +6]"},
+			want: []string{"ww.dev CAA mismatch: served [0 issue letsencrypt.org 0 issue pki.goog 0 issue sectigo.com 0 issue ssl.com 0 issuewild letsencrypt.org 0 issuewild pki.goog 0 issuewild sectigo.com 0 issuewild ssl.com] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com 0 issuewild digicert.com; cansignhttpexchanges=yes +4]"},
 		},
 		{
 			name: "DS changed",
@@ -418,7 +419,7 @@ func TestCheckDomainReportsEachChange(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			answers := testPublishedAnswers()
 			c.change(answers)
-			lines := testNotMatching(testCheckAll(&tableResolver{answers: answers}, &Inputs{LbAddresses: testLbAddresses()}, false))
+			lines := testNotMatching(testCheckAll(&tableResolver{answers: answers}, &Inputs{LbAddresses: testLbAddresses(), Now: testAfterCaaPending}, false))
 			if !slices.Equal(lines, c.want) {
 				t.Fatalf("not matching:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(c.want, "\n"))
 			}
@@ -568,11 +569,15 @@ func TestDefaultDomainsAreWellFormed(t *testing.T) {
 }
 
 // The apex of a zone off Cloudflare serves exactly its own CAA records. A
-// Cloudflare zone's apex serves Cloudflare's Universal SSL records beside its
-// own, but only once it has records of its own: without any, it serves none.
-// The served records are a new slice each time.
+// Cloudflare zone's apex serves Cloudflare's Universal SSL records, and of its
+// own only those for a CA domain Cloudflare's don't name: Cloudflare's
+// `pki.goog; cansignhttpexchanges=yes` stands in for the zone's `pki.goog`,
+// while the zone's `sectigo.com` shows beside Cloudflare's comodoca.com. A
+// Cloudflare zone without records of its own serves none. The served records
+// are a new slice each time.
 func TestServedCaa(t *testing.T) {
 	own := []string{"0 issue letsencrypt.org", "0 issuewild letsencrypt.org"}
+	cloudflareOwn := []string{"0 issue pki.goog", "0 issue sectigo.com", "0 issuewild letsencrypt.org"}
 	for _, c := range []struct {
 		name   string
 		domain *Domain
@@ -580,12 +585,13 @@ func TestServedCaa(t *testing.T) {
 	}{
 		{name: "off cloudflare", domain: &Domain{Name: "a.example", Caa: own}, want: own},
 		{name: "off cloudflare, none", domain: &Domain{Name: "b.example"}, want: []string{}},
-		{name: "cloudflare", domain: &Domain{Name: "c.example", Caa: own, CloudflareAddsCaa: true}, want: append(slices.Clone(own), cloudflareUniversalSslCaa()...)},
+		{name: "cloudflare", domain: &Domain{Name: "c.example", Caa: cloudflareOwn, CloudflareAddsCaa: true}, want: append(cloudflareUniversalSslCaa(), "0 issue sectigo.com")},
 		{name: "cloudflare, none", domain: &Domain{Name: "d.example", CloudflareAddsCaa: true}, want: []string{}},
+		{name: "our cloudflare zones", domain: DefaultDomains()[0], want: testCloudflareServedCaa()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			served := c.domain.ServedCaa()
-			if !slices.Equal(served, c.want) {
+			if !slices.Equal(sortedUnique(served), sortedUnique(c.want)) || len(served) != len(c.want) {
 				t.Fatalf("served %v, want %v", served, c.want)
 			}
 			if 0 < len(served) {
@@ -606,6 +612,89 @@ func TestServedCaa(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Until a domain's CaaPendingUntil an apex without any CAA matches as well as
+// one with the full expected set, and anything else is a change; from then on
+// only the full set matches. Every default domain's window closes at
+// 2026-12-12T00:00Z. Without Inputs.Now the check judges at the current time.
+func TestCaaPendingUntil(t *testing.T) {
+	expiry := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	for _, domain := range DefaultDomains() {
+		if !domain.CaaPendingUntil.Equal(expiry) {
+			t.Errorf("%s: CAA pending until %v, want %v", domain.Name, domain.CaaPendingUntil, expiry)
+		}
+	}
+	caaResults := func(domain *Domain, inputs *Inputs, served ...string) []string {
+		resolver := &tableResolver{answers: map[question][]Record{}}
+		apex := domain.Fqdn("")
+		records := []Record{}
+		for _, value := range served {
+			records = append(records, Record{Name: apex, Type: TypeCaa, Data: value})
+		}
+		resolver.answers[question{name: apex, recordType: TypeCaa}] = records
+		lines := []string{}
+		for _, result := range CheckDomain(context.Background(), resolver, domain, inputs, &CheckSettings{Authoritative: true}) {
+			if result.Type == TypeCaa {
+				lines = append(lines, string(result.Outcome)+": "+result.Detail)
+			}
+		}
+		return lines
+	}
+	full := testCloudflareServedCaa()
+	partial := full[:6]
+	urXyz := func() *Domain {
+		for _, domain := range DefaultDomains() {
+			if domain.Name == "ur.xyz" {
+				return domain
+			}
+		}
+		t.Fatal("no ur.xyz")
+		return nil
+	}
+	before := &Inputs{Now: expiry.Add(-time.Second)}
+	after := &Inputs{Now: expiry}
+	for _, c := range []struct {
+		name   string
+		inputs *Inputs
+		served []string
+		want   string
+	}{
+		{name: "pending, none yet", inputs: before, served: nil, want: "match: "},
+		{name: "pending, all added", inputs: before, served: full, want: "match: "},
+		{name: "pending, half added", inputs: before, served: partial, want: "mismatch: served [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com 0 issuewild digicert.com; cansignhttpexchanges=yes +4] or none until 2026-12-12T00:00:00Z"},
+		{name: "pending, a foreign CA", inputs: before, served: []string{"0 issue ca.example"}, want: "mismatch: served [0 issue ca.example] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com 0 issuewild digicert.com; cansignhttpexchanges=yes +4] or none until 2026-12-12T00:00:00Z"},
+		{name: "expired, none", inputs: after, served: nil, want: "mismatch: served [] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com 0 issuewild digicert.com; cansignhttpexchanges=yes +4]"},
+		{name: "expired, all added", inputs: after, served: full, want: "match: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if lines := caaResults(urXyz(), c.inputs, c.served...); !slices.Equal(lines, []string{c.want}) {
+				t.Fatalf("CAA %v, want %q", lines, c.want)
+			}
+		})
+	}
+
+	// a Route 53 zone the same way
+	bringyour := DefaultDomains()[len(DefaultDomains())-2]
+	if bringyour.Name != "bringyour.com" {
+		t.Fatalf("domain %s", bringyour.Name)
+	}
+	if lines := caaResults(bringyour, before); !slices.Equal(lines, []string{"match: "}) {
+		t.Fatalf("bringyour.com pending, none yet: %v", lines)
+	}
+	if lines := caaResults(bringyour, after); !slices.Equal(lines, []string{"mismatch: served [] want [0 issue amazon.com 0 issue letsencrypt.org 0 issuewild letsencrypt.org]"}) {
+		t.Fatalf("bringyour.com expired, none: %v", lines)
+	}
+
+	// without Inputs.Now, the time of the check decides
+	open := &Domain{Name: "open.example", Caa: []string{"0 issue letsencrypt.org"}, CaaPendingUntil: time.Now().Add(time.Hour)}
+	closed := &Domain{Name: "closed.example", Caa: []string{"0 issue letsencrypt.org"}, CaaPendingUntil: time.Now().Add(-time.Hour)}
+	if lines := caaResults(open, nil); !slices.Equal(lines, []string{"match: "}) {
+		t.Fatalf("an open window without Now: %v", lines)
+	}
+	if lines := caaResults(closed, nil); !slices.Equal(lines, []string{"mismatch: served [] want [0 issue letsencrypt.org]"}) {
+		t.Fatalf("a closed window without Now: %v", lines)
 	}
 }
 
