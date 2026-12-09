@@ -26,9 +26,10 @@ const appleStoreStatusRevoked = 5
 // Whether a refund of the App Store transaction ended its paid window here:
 // the REFUND notification's revoked event says it ended something, or the
 // reconcile ended the transaction's window when the store reported it revoked
-// (status 5), before the notification came. A window that ended for another
-// reason (a family-sharing REVOKE, an expiry, a move) is not the refund's to
-// give back. Dry runs ended nothing.
+// (status 5, or a revoked transaction the notification history's REFUND led
+// it to), before or instead of the notification. A window that ended for
+// another reason (a family-sharing REVOKE, an expiry, a move) is not the
+// refund's to give back. Dry runs ended nothing.
 func AppleRefundEndedEntitlementInTx(tx server.PgTx, ctx context.Context, transactionId string) (ended bool) {
 	result, err := tx.Query(
 		ctx,
@@ -63,6 +64,9 @@ func appleRefundEndedEvent(action string, details string) bool {
 		NotificationType string `json:"notification_type"`
 		Ended            bool   `json:"ended"`
 		Status           *int   `json:"status"`
+		// the reconcile ended a transaction the store reports revoked
+		// (controller payment_reconcile_apple_history.go)
+		Revoked bool `json:"revoked"`
 	}
 	if json.Unmarshal([]byte(details), &parsed) != nil {
 		return false
@@ -71,7 +75,7 @@ func appleRefundEndedEvent(action string, details string) bool {
 	case PaymentReconcileActionRevoked:
 		return parsed.NotificationType == "REFUND" && parsed.Ended
 	case PaymentReconcileActionEnded:
-		return parsed.Status != nil && *parsed.Status == appleStoreStatusRevoked
+		return (parsed.Status != nil && *parsed.Status == appleStoreStatusRevoked) || parsed.Revoked
 	default:
 		return false
 	}
