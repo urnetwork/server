@@ -1183,6 +1183,16 @@ func X402Purchase(
 		}
 	}
 
+	// From the settle on, the money can move whatever the agent does, so the
+	// settlement, the grant and the record of a grant that failed run on a
+	// context the request's end does not cancel. Each keeps its own bound: the
+	// facilitator call its timeout (x402FacilitatorDo), the grant the
+	// database's. Before, an agent that hung up during or after the settle
+	// canceled the settle's read of the answer or the grant's transaction, and
+	// the settled_not_granted record failed on the same context: the payment
+	// was taken and nothing granted it or recorded it for the reconciler.
+	ctx = context.WithoutCancel(ctx)
+
 	settleResponse, err := x402Settle(ctx, prepared)
 	if err != nil {
 		glog.Errorf("[x402]settle failed network=%s sku=%s v%d: %s\n", networkId, sku.SkuId, prepared.version, err)
@@ -1328,11 +1338,18 @@ func x402GrantSettled(
 	netRevenue := model.UsdToNanoCents(sku.PriceUsd)
 
 	var err error
-	if sku.Pro {
-		err = x402GrantProMonthFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
-	} else {
-		err = x402GrantDataFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
-	}
+	// a grant that raises (a database failure) is a failed grant like any
+	// other: the payment is recorded for the reconciler, not lost with the
+	// request
+	server.HandleError(func() {
+		if sku.Pro {
+			err = x402GrantProMonthFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
+		} else {
+			err = x402GrantDataFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
+		}
+	}, func(grantErr error) {
+		err = grantErr
+	})
 	if err != nil {
 		glog.Errorf(
 			"[x402]SETTLED BUT NOT GRANTED network=%s sku=%s tx=%s err=%s\n",
