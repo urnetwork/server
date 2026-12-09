@@ -1356,15 +1356,20 @@ func runPaymentReconciliation(
 //	past_due (or another state short of active) on a window no payment paid
 //	    for, a day past its period                                             -> end
 //	    (the free period's grace, subscription_stripe_grace.go)
+//	a refund or a dispute of an invoice's charge no webhook processed          -> end
+//	    that invoice's window (a full refund, a dispute with the funds
+//	    withdrawn), through the webhook's gate; a partial refund ends nothing
+//	    (the refund leg, payment_reconcile_stripe_refunds.go)
 //	status active + cancel_at_period_end (time remaining)                      -> nothing
 //	a card gift order still pending whose Checkout session is paid             -> fulfil
 //	    (through stripeFulfillGiftCheckoutInConn, the webhook's path; the gift
 //	    leg, payment_reconcile_gift.go, has the gift rows of this table)
 //	anything else                                                              -> nothing
 //
-// Three legs, each with its own budget (payment_reconcile_budget.go): the gift
-// orders, the invoice listing and the open renewals, so none of them runs the
-// others out of calls. The store's watermark is the listing's: it advances to
+// Four legs, each with its own budget (payment_reconcile_budget.go): the gift
+// orders, the invoice listing, the refunds and disputes no webhook processed
+// (payment_reconcile_stripe_refunds.go) and the open renewals, so none of them
+// runs the others out of calls. The store's watermark is the listing's: it advances to
 // a listing pass's start once the pass completes with no error in it, whatever
 // the other legs did, so a gift order or an open renewal that keeps failing
 // never holds it (their failures are still the store's errors). The listing
@@ -1384,6 +1389,13 @@ func reconcileStripe(run *paymentReconcileRun, since time.Time) (bool, error) {
 	// whose credit never landed (the lost invoice.paid repair)
 	run.beginLeg(store, paymentReconcileLegInvoices, true)
 	listingComplete := run.reconcileStripeInvoices(since)
+
+	// the refund leg: refunds and disputes no webhook processed, each through
+	// the webhook's gate (payment_reconcile_stripe_refunds.go). Before the
+	// renewals, so a long renewal cycle never runs it out of the run's time.
+	// It keeps its own window, so its failures never hold the watermark.
+	run.beginLeg(store, paymentReconcileLegRefunds, false)
+	run.reconcileStripeRefunds()
 
 	// leg 2: server-side -- for every open renewal, does Stripe agree the
 	// subscription that paid for it is still alive?
@@ -2521,22 +2533,31 @@ func appleReconcileCreditTransactionInConn(connOwner server.PgConn,
 //	GRACE, no hold yet -> run the same path, which holds Pro through the grace
 //	    period (playHoldGraceEntitlementInTx): no revenue, no bytes
 //	PAUSED / ON_HOLD / PENDING                                     -> nothing
+//	an order Play voided (a refund, a chargeback) that paid for the open
+//	    window -> end, and never credit that window again (the refund leg,
+//	    payment_reconcile_play_voided.go)
 //
 // Purchases whose last credited window ended up to
 // PaymentReconcileSettings.LapsedWindow ago are checked too; a lapsed row is
 // only ever credited, never ended.
 //
-// Two legs, each with its own budget (payment_reconcile_budget.go): the data
-// plans (reconcilePlayDataPlans), and the purchases with a renewal row, whose
-// cycle continues from its checkpoint when a run's budget runs out. The
-// watermark advances when the data plans and a cycle are complete with no
-// error in them.
+// Three legs, each with its own budget (payment_reconcile_budget.go): the data
+// plans (reconcilePlayDataPlans), the orders Play voided (reconcilePlayVoided,
+// with its own window), and the purchases with a renewal row, whose cycle
+// continues from its checkpoint when a run's budget runs out. The watermark
+// advances when the data plans and a cycle are complete with no error in them.
 func reconcilePlay(run *paymentReconcileRun, since time.Time) (bool, error) {
 	store := model.SubscriptionMarketGoogle
 	packageName := playPackageNameFunc()
 
 	run.beginLeg(store, paymentReconcileLegDataPlans, true)
 	dataPlansComplete := reconcilePlayDataPlans(run, packageName)
+
+	// the refund leg: orders Play voided, which end the window they paid for
+	// (payment_reconcile_play_voided.go). It keeps its own window, so its
+	// failures never hold the watermark.
+	run.beginLeg(store, paymentReconcileLegRefunds, false)
+	run.reconcilePlayVoided(packageName)
 
 	run.beginLeg(store, paymentReconcileLegRenewals, true)
 	renewalsComplete := run.reconcilePlayRenewals(packageName)
@@ -2716,15 +2737,20 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 		if !self.spend(store) {
 			return false
 		}
-		result, err := PlaySubscriptionRenewalInConn(self.connOwner,
-			&PlaySubscriptionRenewalArgs{
-				NetworkId:      renewal.NetworkId,
-				PackageName:    packageName,
-				SubscriptionId: sub.LineItems[0].ProductId,
-				PurchaseToken:  purchaseToken,
-			},
-			self.clientSession,
-		)
+		// the path reads the purchase again before it writes anything, so a
+		// transient failure of that read is sent once more
+		// (payment_reconcile_retry.go)
+		result, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscriptionRenewalResult, error) {
+			return PlaySubscriptionRenewalInConn(self.connOwner,
+				&PlaySubscriptionRenewalArgs{
+					NetworkId:      renewal.NetworkId,
+					PackageName:    packageName,
+					SubscriptionId: sub.LineItems[0].ProductId,
+					PurchaseToken:  purchaseToken,
+				},
+				self.clientSession,
+			)
+		})
 		if err != nil {
 			self.record(
 				store,
@@ -2811,15 +2837,22 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 		if !self.spend(store) {
 			return false
 		}
-		result, err := PlaySubscriptionRenewalInConn(self.connOwner,
-			&PlaySubscriptionRenewalArgs{
-				NetworkId:      renewal.NetworkId,
-				PackageName:    packageName,
-				SubscriptionId: sub.LineItems[0].ProductId,
-				PurchaseToken:  purchaseToken,
-			},
-			self.clientSession,
-		)
+		// the path reads the purchase again before it writes anything, and
+		// credits under the purchase's lock after its overlap re-check, so a
+		// transient failure of that read is sent once more
+		// (payment_reconcile_retry.go). Before, a 503 there was the run's
+		// store error, though the leg's own read had been retried.
+		result, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscriptionRenewalResult, error) {
+			return PlaySubscriptionRenewalInConn(self.connOwner,
+				&PlaySubscriptionRenewalArgs{
+					NetworkId:      renewal.NetworkId,
+					PackageName:    packageName,
+					SubscriptionId: sub.LineItems[0].ProductId,
+					PurchaseToken:  purchaseToken,
+				},
+				self.clientSession,
+			)
+		})
 		if err != nil {
 			self.record(
 				store,
