@@ -193,6 +193,216 @@ exit "$status"`,
 	}
 }
 
+func localHostsManagedBlock(lines ...string) string {
+	return localHostsMarkerBegin + "\n" + strings.Join(lines, "\n") + "\n" + localHostsMarkerEnd + "\n"
+}
+
+// A launcher that died without cleanup (at a reboot, say) leaves its exact
+// block behind. run-local.sh -f removes it from the snapshot, installs the
+// mappings once, and the restore on exit yields the file without the stale
+// block, so the next plain start needs no -f.
+func TestRunLocalHostsReclaimsExactStaleManagedBlock(t *testing.T) {
+	unowned := "127.0.0.1 localhost\n192.0.2.20 cache-peer\n"
+	original := "127.0.0.1 localhost\n" + localHostsManagedBlock(
+		localDedicatedAddress+"\t"+localPostgresHost,
+		localDedicatedAddress+"\t"+localRedisHost,
+	) + "192.0.2.20 cache-peer\n"
+	tempDir := t.TempDir()
+	hostsPath := filepath.Join(tempDir, "hosts")
+	backupPath := filepath.Join(tempDir, "hosts.backup")
+	appliedPath := filepath.Join(tempDir, "hosts.applied")
+	if err := os.WriteFile(hostsPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := runLocalStateHelper(
+		t,
+		`source "$1"
+local_hosts_install "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}"
+printf '%s\n' "$LOCAL_HOSTS_RECLAIMED"`,
+		hostsPath,
+		backupPath,
+		appliedPath,
+		localDedicatedAddress,
+		localPostgresHost,
+		localRedisHost,
+		localHostsMarkerBegin,
+		localHostsMarkerEnd,
+		"1",
+	)
+	if err != nil {
+		t.Fatalf("reclaiming install: %v\n%s", err, output)
+	}
+	if string(output) != "1\n" {
+		t.Fatalf("reclaimed flag = %q; want 1", output)
+	}
+	installed, err := os.ReadFile(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(string(installed), localHostsMarkerBegin); count != 1 {
+		t.Fatalf("installed hosts has %d managed blocks; want 1:\n%s", count, installed)
+	}
+	addresses := activeLocalHostAddresses(string(installed))
+	for _, hostname := range []string{localPostgresHost, localRedisHost} {
+		if got := addresses[hostname]; len(got) != 1 || got[0] != localDedicatedAddress {
+			t.Errorf("installed %s addresses = %v; want [%s]", hostname, got, localDedicatedAddress)
+		}
+	}
+	backup, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(backup) != unowned {
+		t.Fatalf("backup = %q; want the file without the stale block %q", backup, unowned)
+	}
+
+	output, err = runLocalStateHelper(
+		t,
+		`source "$1"
+local_hosts_restore "$2" "$3" "$4" "$5" "$6"
+printf '%s\n' "$LOCAL_HOSTS_RESTORE_EXACT"`,
+		hostsPath,
+		backupPath,
+		appliedPath,
+		localHostsMarkerBegin,
+		localHostsMarkerEnd,
+	)
+	if err != nil || string(output) != "1\n" {
+		t.Fatalf("restore after reclaim = %v, %q; want exact restore", err, output)
+	}
+	restored, err := os.ReadFile(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restored) != unowned {
+		t.Fatalf("restored hosts = %q; want %q", restored, unowned)
+	}
+}
+
+// -f on a file with nothing marked reclaims nothing and installs as usual.
+func TestRunLocalHostsReclaimWithoutStaleBlockInstallsAsUsual(t *testing.T) {
+	original := "127.0.0.1 localhost\n"
+	tempDir := t.TempDir()
+	hostsPath := filepath.Join(tempDir, "hosts")
+	if err := os.WriteFile(hostsPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := runLocalStateHelper(
+		t,
+		`source "$1"
+local_hosts_install "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}"
+printf '%s\n' "$LOCAL_HOSTS_RECLAIMED"`,
+		hostsPath,
+		filepath.Join(tempDir, "hosts.backup"),
+		filepath.Join(tempDir, "hosts.applied"),
+		localDedicatedAddress,
+		localPostgresHost,
+		localRedisHost,
+		localHostsMarkerBegin,
+		localHostsMarkerEnd,
+		"1",
+	)
+	if err != nil || string(output) != "0\n" {
+		t.Fatalf("install with -f and nothing stale = %v, %q; want success, nothing reclaimed", err, output)
+	}
+	backup, err := os.ReadFile(filepath.Join(tempDir, "hosts.backup"))
+	if err != nil || string(backup) != original {
+		t.Fatalf("backup = %q, %v; want the unchanged original", backup, err)
+	}
+}
+
+// The reclaim is for a dead launcher's own exact block only. Anything an
+// operator or another tool could have written still refuses, untouched.
+func TestRunLocalHostsReclaimRefusesAnythingButAnExactStaleBlock(t *testing.T) {
+	exact := localHostsManagedBlock(
+		localDedicatedAddress+"\t"+localPostgresHost,
+		localDedicatedAddress+"\t"+localRedisHost,
+	)
+	const notExact = "exactly one managed block in this launcher's exact form"
+	const owned = "already contains a managed block or local service alias"
+	tests := []struct {
+		name     string
+		contents string
+		want     string
+	}{
+		{"block maps to loopback", "127.0.0.1 localhost\n" + localHostsManagedBlock(
+			"127.0.0.1\t"+localPostgresHost, "127.0.0.1\t"+localRedisHost), notExact},
+		{"block has an extra line", localHostsManagedBlock(
+			localDedicatedAddress+"\t"+localPostgresHost, localDedicatedAddress+"\t"+localRedisHost,
+			"127.0.0.1\tunrelated"), notExact},
+		{"block lacks redis", localHostsManagedBlock(localDedicatedAddress + "\t" + localPostgresHost), notExact},
+		{"spaces instead of tabs", localHostsManagedBlock(
+			localDedicatedAddress+" "+localPostgresHost, localDedicatedAddress+" "+localRedisHost), notExact},
+		{"two blocks", exact + exact, notExact},
+		{"unterminated block", localHostsMarkerBegin + "\n" +
+			localDedicatedAddress + "\t" + localPostgresHost + "\n" +
+			localDedicatedAddress + "\t" + localRedisHost + "\n", notExact},
+		{"end marker only", "127.0.0.1 localhost\n" + localHostsMarkerEnd + "\n", notExact},
+		{"unmanaged alias beside an exact block", exact + "127.0.0.1 " + localPostgresHost + "\n", owned},
+	}
+	for _, test := range tests {
+		tempDir := t.TempDir()
+		hostsPath := filepath.Join(tempDir, "hosts")
+		if err := os.WriteFile(hostsPath, []byte(test.contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		output, err := runLocalStateHelper(
+			t,
+			`source "$1"
+local_hosts_install "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}"`,
+			hostsPath,
+			filepath.Join(tempDir, "hosts.backup"),
+			filepath.Join(tempDir, "hosts.applied"),
+			localDedicatedAddress,
+			localPostgresHost,
+			localRedisHost,
+			localHostsMarkerBegin,
+			localHostsMarkerEnd,
+			"1",
+		)
+		if err == nil || !strings.Contains(string(output), test.want) {
+			t.Errorf("%s: reclaiming install = %v, %q; want refusal containing %q", test.name, err, output, test.want)
+		}
+		current, readErr := os.ReadFile(hostsPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(current) != test.contents {
+			t.Errorf("%s: refused reclaim mutated hosts to %q", test.name, current)
+		}
+	}
+}
+
+// -f is honoured only while no interface holds the dedicated address: a live
+// launcher, including one from before the lock, always holds it.
+func TestRunLocalReclaimRequiresDedicatedAddressAbsent(t *testing.T) {
+	contentBytes, err := os.ReadFile(filepath.Join("local", "run-local.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(contentBytes)
+	if !strings.Contains(content, "-f|--reclaim-stale-hosts) RECLAIM_STALE_HOSTS=1 ;;") {
+		t.Fatal("launcher does not parse -f")
+	}
+	installAt := strings.Index(content, "install_hosts() {")
+	guardAt := strings.Index(content, `if [[ "$reclaim_stale" == 1 ]] && dedicated_address_assigned; then`)
+	callAt := strings.Index(content, `"$PG_HOST" "$REDIS_HOST" "$MARKER_BEGIN" "$MARKER_END" "$reclaim_stale"; then`)
+	if installAt < 0 || guardAt < installAt || callAt < guardAt {
+		t.Error("install_hosts does not downgrade -f before the hosts transaction when the dedicated address is assigned")
+	}
+	if strings.Contains(content, `"$MARKER_END" "$RECLAIM_STALE_HOSTS"`) {
+		t.Error("the hosts transaction reads -f directly instead of the address-checked value")
+	}
+	for _, failClosed := range []string{
+		`addresses="$(ip -o addr show)" || return 0`,
+		`addresses="$(ifconfig)" || return 0`,
+	} {
+		if !strings.Contains(content, failClosed) {
+			t.Errorf("an unreadable interface inventory must count as the address being assigned: missing %q", failClosed)
+		}
+	}
+}
+
 // An unowned file gains exactly one dedicated mapping for each service and is
 // restored byte-for-byte while the applied snapshot remains unchanged.
 func TestRunLocalHostsManagedInstallAndExactRestore(t *testing.T) {

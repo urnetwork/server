@@ -196,9 +196,11 @@ func (self *nativeDuplicateAckRecoveryState) start() error {
 func (self *nativeDuplicateAckRecoveryState) installNativeBridge(path *fullTunPath, mixedBroker *nativeMixedAckBroker) {
 	path.nativeIngressForTest = true
 	path.bridgeSends.observeAdmission = true
-	// Keep healthy downloads and the mixed loss repair open through their
-	// device completion prefix, before either application socket sends FIN.
-	path.joinDownloadCompletionBeforeClose = !self.loss || mixedBroker != nil
+	// Keep every mode open through its device completion prefix, before either
+	// application socket sends FIN. In plain loss mode a retained native ACK
+	// replay can otherwise reach serialization after the local FIN and before
+	// the marker's peer ACK, and is disposed with the generic supersession.
+	path.joinDownloadCompletionBeforeClose = true
 	if mixedBroker != nil {
 		mixedBroker.bind(path)
 	}
@@ -565,7 +567,7 @@ func TestNativeDuplicateAckRecoveryAccountsReadyFeedback(t *testing.T) {
 		loss, mixed, wantJoin bool
 	}{
 		{name: "healthy", wantJoin: true},
-		{name: "loss", loss: true},
+		{name: "loss", loss: true, wantJoin: true},
 		{name: "mixed healthy", mixed: true, wantJoin: true},
 		{name: "mixed loss", loss: true, mixed: true, wantJoin: true},
 	} {
