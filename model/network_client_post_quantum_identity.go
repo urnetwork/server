@@ -14,9 +14,10 @@ package model
 // seal-proven ones: the connected public providers whose newest post-quantum
 // probe outcome is positive, the "positive" signal of the online bucket in
 // `urnetwork_stats_provider_post_quantum`. The provider dashboard counts both
-// every refresh (CountProviderEgress) and publishes the share
-// (`urnetwork_stats_provider_post_quantum_identity_share`), so it can be
-// watched as it climbs. The first refresh at or above the share sets a
+// every refresh (CountProviderEgress) and publishes the counts
+// (`urnetwork_stats_post_quantum_identity_providers`) and the share
+// (`urnetwork_stats_post_quantum_identity_share`), so it can be watched as it
+// climbs. The first refresh at or above the share sets a
 // latch with no expiry, and from then on strict holds: a provider release
 // that stops publishing its key does not end it. The latch is the only state;
 // deleting `post_quantum_identity_strict_since` is the undo.

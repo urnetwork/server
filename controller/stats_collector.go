@@ -489,18 +489,18 @@ var statsProviderPostQuantumGauge = newStatsGaugeVec(
 // decision D8; model/network_client_post_quantum_identity.go). Not published
 // while the listings cannot be read.
 var statsProviderPostQuantumIdentityGauge = newStatsGaugeVec(
-	"provider_post_quantum_identity",
+	"post_quantum_identity_providers",
 	"Seal-proven providers (the online bucket's positive post-quantum signal) by whether the platform lists a post-quantum identity key for them (state: listed, unlisted)",
 	"state",
 )
 
 var statsProviderPostQuantumIdentityShareGauge = newStatsGauge(
-	"provider_post_quantum_identity_share",
+	"post_quantum_identity_share",
 	"The listed share of the seal-proven providers, 0 to 1; strict post-quantum identity starts for post-quantum clients at 0.8",
 )
 
 var statsProviderPostQuantumIdentityStrictGauge = newStatsGauge(
-	"provider_post_quantum_identity_strict",
+	"post_quantum_identity_strict",
 	"One once strict post-quantum identity has started: post-quantum clients use only providers whose post-quantum identity checks out",
 )
 
