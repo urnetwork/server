@@ -483,6 +483,27 @@ var statsProviderPostQuantumGauge = newStatsGaugeVec(
 // does since modern-first priority replaced the gate. The monitor's
 // readiness signal (monitor SIGNALS.md §2.29) reads it per taskworker, to
 // see that the fleet decides the gate alike.
+// The seal-proven providers, the online bucket's positive post-quantum signal,
+// by whether the platform lists a post-quantum identity key for them, and the
+// listed share, which starts strict post-quantum identity at 80% (owner
+// decision D8; model/network_client_post_quantum_identity.go). Not published
+// while the listings cannot be read.
+var statsProviderPostQuantumIdentityGauge = newStatsGaugeVec(
+	"provider_post_quantum_identity",
+	"Seal-proven providers (the online bucket's positive post-quantum signal) by whether the platform lists a post-quantum identity key for them (state: listed, unlisted)",
+	"state",
+)
+
+var statsProviderPostQuantumIdentityShareGauge = newStatsGauge(
+	"provider_post_quantum_identity_share",
+	"The listed share of the seal-proven providers, 0 to 1; strict post-quantum identity starts for post-quantum clients at 0.8",
+)
+
+var statsProviderPostQuantumIdentityStrictGauge = newStatsGauge(
+	"provider_post_quantum_identity_strict",
+	"One once strict post-quantum identity has started: post-quantum clients use only providers whose post-quantum identity checks out",
+)
+
 var statsProviderModernGateOnGauge = newStatsGauge(
 	"provider_modern_gate_on",
 	"One while the modern provider gate holds quality and speed to modern providers under this process's provider.yml",
@@ -1122,6 +1143,8 @@ func statsRefreshProviderEgress(ctx context.Context) {
 	snapshot, err := getStatsProviderEgressSnapshot(ctx, statsProviderEgressPolicyKey(ctx))
 	server.Raise(err)
 	statsPublishProviderEgressCounts(snapshot.Counts)
+	statsStartPostQuantumIdentityStrict(ctx, snapshot.Counts, model.DefaultPostQuantumIdentitySettings(), model.StartPostQuantumIdentityStrict)
+	statsPublishPostQuantumIdentityStrict(model.PostQuantumIdentityStrictStarted(ctx, server.NowUtc()))
 	statsProviderEgressStartedGauge.set(statsSourceTimestampSeconds(snapshot.StartedAt))
 	statsProviderEgressCompletedGauge.set(statsSourceTimestampSeconds(snapshot.CompletedAt))
 	statsProviderEgressAvailableGauge.set(1)
@@ -1199,6 +1222,59 @@ func statsPublishProviderEgressCounts(counts *model.ProviderEgressCounts) {
 	}
 	statsProviderEgressCapabilityGauge.replace(capabilityValues)
 	statsProviderPostQuantumGauge.replace(postQuantumValues)
+
+	if identityCounts := counts.PostQuantumIdentityCounts; identityCounts != nil {
+		identityValues := []statsLabeledValue{}
+		for _, state := range model.ProviderPostQuantumIdentityStates {
+			identityValues = append(identityValues, statsLabeledValue{
+				labelValues: []string{state},
+				value:       float64(identityCounts[state]),
+			})
+		}
+		statsProviderPostQuantumIdentityGauge.replace(identityValues)
+		listed, sealProven := statsPostQuantumIdentityCounts(identityCounts)
+		statsProviderPostQuantumIdentityShareGauge.set(model.PostQuantumIdentityShare(listed, sealProven))
+	}
+}
+
+// The listed and the seal-proven providers of the counts.
+func statsPostQuantumIdentityCounts(identityCounts map[string]int64) (listed int64, sealProven int64) {
+	listed = identityCounts[model.ProviderPostQuantumIdentityListed]
+	return listed, listed + identityCounts[model.ProviderPostQuantumIdentityUnlisted]
+}
+
+// Starts strict post-quantum identity once the counts meet the share. Every
+// collector reads the same snapshot, and the latch is set once, so they agree.
+// Counts that could not read the listings start nothing.
+func statsStartPostQuantumIdentityStrict(
+	ctx context.Context,
+	counts *model.ProviderEgressCounts,
+	settings *model.PostQuantumIdentitySettings,
+	start func(context.Context, time.Time) (bool, error),
+) {
+	if counts == nil || counts.PostQuantumIdentityCounts == nil {
+		return
+	}
+	listed, sealProven := statsPostQuantumIdentityCounts(counts.PostQuantumIdentityCounts)
+	if !model.PostQuantumIdentityStrictStarts(listed, sealProven, settings) {
+		return
+	}
+	started, err := start(ctx, server.NowUtc())
+	if err != nil {
+		glog.Infof("[pqid]could not start strict post-quantum identity: %s\n", err)
+		return
+	}
+	if started {
+		glog.Infof("[pqid]strict post-quantum identity started: %d of %d seal-proven providers list a post-quantum identity key\n", listed, sealProven)
+	}
+}
+
+func statsPublishPostQuantumIdentityStrict(started bool) {
+	value := 0.0
+	if started {
+		value = 1
+	}
+	statsProviderPostQuantumIdentityStrictGauge.set(value)
 }
 
 // Publishes the countries the URL-success rule exempts under the guard the
