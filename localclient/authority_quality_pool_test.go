@@ -3,6 +3,7 @@ package localclient
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // A hosted proxy's discovery follows the plan of the network that owns the
@@ -29,6 +31,21 @@ func TestHostedDiscoveryQualityPoolFollowsTheProxysNetworkPlan(t *testing.T) {
 		ctx := context.Background()
 		fixture, restore := model.Testing_PublishQualityPoolFixture(ctx)
 		defer restore()
+		// an authority for a hosted proxy of a new network; network names are
+		// unique, so each takes its own
+		newOwner := func() (*Authority, server.Id) {
+			network, user, device, client := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+			networkName := fmt.Sprintf("quality-pool-hosted-%s", network)
+			model.Testing_CreateNetwork(ctx, network, networkName, user)
+			model.Testing_CreateDevice(ctx, network, device, client, "test", "test")
+			claims := session.NewByJwt(network, user, networkName, false, false).Client(device, client)
+			owner, err := New(ctx, claims.Testing_Sign(), "https://control.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(owner.Close)
+			return owner, network
+		}
 
 		// a hosted window asks for no exact count, so each answer holds all
 		// three providers, in the order of the fill
@@ -40,13 +57,13 @@ func TestHostedDiscoveryQualityPoolFollowsTheProxysNetworkPlan(t *testing.T) {
 			{name: "free", pro: false, want: []server.Id{fixture.SpeedClientId, fixture.OnlineClientId, fixture.QualityClientId}},
 			{name: "pro", pro: true, want: []server.Id{fixture.QualityClientId, fixture.SpeedClientId, fixture.OnlineClientId}},
 		} {
-			owner, claims := authorityTestOwner(t, ctx)
+			owner, networkId := newOwner()
 			if c.pro {
 				now := server.NowUtc()
 				server.Tx(ctx, func(tx server.PgTx) {
-					server.Raise(model.AddProTransferBalanceInTx(tx, ctx, claims.NetworkId, 0, now.Add(-time.Hour), now.Add(24*time.Hour)))
+					server.Raise(model.AddProTransferBalanceInTx(tx, ctx, networkId, 0, now.Add(-time.Hour), now.Add(24*time.Hour)))
 				})
-				if !model.UpdateProNetwork(ctx, claims.NetworkId) {
+				if !model.UpdateProNetwork(ctx, networkId) {
 					t.Fatal("the Pro fixture network does not read as Pro")
 				}
 			}

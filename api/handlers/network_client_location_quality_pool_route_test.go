@@ -29,7 +29,9 @@ import (
 func qualityPoolRouteCredential(t testing.TB, ctx context.Context, pro bool, embed bool) string {
 	t.Helper()
 	network, user, device, client := server.NewId(), server.NewId(), server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(ctx, network, "quality-pool-route", user)
+	// network names are unique
+	networkName := fmt.Sprintf("quality-pool-route-%s", network)
+	model.Testing_CreateNetwork(ctx, network, networkName, user)
 	model.Testing_CreateDevice(ctx, network, device, client, "test", "test")
 	if pro {
 		now := server.NowUtc()
@@ -43,7 +45,7 @@ func qualityPoolRouteCredential(t testing.TB, ctx context.Context, pro bool, emb
 	if embed {
 		model.Testing_EnableNetworkEmbed(ctx, network)
 	}
-	return "Bearer " + session.NewByJwt(network, user, "quality-pool-route", false, false).Client(device, client).Testing_Sign()
+	return "Bearer " + session.NewByJwt(network, user, networkName, false, false).Client(device, client).Testing_Sign()
 }
 
 // The client ids of a quality request for the fixture's location.
