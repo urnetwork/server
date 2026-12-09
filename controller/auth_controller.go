@@ -28,6 +28,8 @@ var SsoRedirectUrl = sync.OnceValue(func() string {
 type AuthWalletChallengeArgs struct {
 	WalletAddress *string `json:"wallet_address,omitempty"`
 	Blockchain    *string `json:"blockchain,omitempty"`
+	// the operator the client means to sign in to (model.WalletAuthChallengeArgs)
+	Operator *string `json:"operator,omitempty"`
 }
 
 type AuthWalletChallengeResult = model.WalletAuthChallengeResult
@@ -44,6 +46,7 @@ func AuthWalletChallenge(
 	result := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
 		WalletAddress: args.WalletAddress,
 		Blockchain:    args.Blockchain,
+		Operator:      args.Operator,
 	}, clientSession.Ctx)
 
 	success := result.Error == nil
