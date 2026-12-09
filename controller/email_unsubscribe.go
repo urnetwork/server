@@ -34,7 +34,9 @@ package controller
 //     on file for product updates), and the Brevo lists follow at the next
 //     product-updates sync. Every campaign and the gift-ending offer read it.
 //   - epoch_earnings: a record of the address (model/email_unsubscribe_model.go)
-//     that the earnings email's send checks.
+//     that the earnings email's send checks. The account turns the email back
+//     on, or off, from Settings (epoch_earnings_email_setting.go), which
+//     removes or records the same row.
 //
 // The send of an unsubscribable email checks the stream at send time too
 // (emailUnsubscribeGate), so a message queued before an opt-out is not sent.

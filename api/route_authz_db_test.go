@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -31,9 +32,11 @@ type routeAccessDbFixture struct {
 	networkId   server.Id
 	userId      server.Id
 	networkName string
-	rootToken   string
-	apiKey      string
-	apiKeyId    server.Id
+	// the admin's email login
+	userAuth  string
+	rootToken string
+	apiKey    string
+	apiKeyId  server.Id
 }
 
 func newRouteAccessDbFixture(t testing.TB, ctx context.Context) *routeAccessDbFixture {
@@ -41,13 +44,14 @@ func newRouteAccessDbFixture(t testing.TB, ctx context.Context) *routeAccessDbFi
 	networkId := server.NewId()
 	userId := server.NewId()
 	networkName := fmt.Sprintf("authz%s", strings.ReplaceAll(networkId.String(), "-", "")[:12])
-	model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
+	userAuth := model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
 	self := &routeAccessDbFixture{
 		ctx:         ctx,
 		router:      router.NewRouter(ctx, Routes()),
 		networkId:   networkId,
 		userId:      userId,
 		networkName: networkName,
+		userAuth:    userAuth,
 		rootToken:   session.NewByJwt(networkId, userId, networkName, false, false).Testing_Sign(),
 	}
 
@@ -229,6 +233,15 @@ func (self *routeAccessDbFixture) snapshot(t testing.TB) map[string]string {
 		for _, table := range routeAccessClientTables {
 			fingerprint(table, "t.client_id IN (SELECT client_id FROM network_client WHERE network_id = $1)", self.networkId)
 		}
+		// the opt-outs of the admin's email login, kept by the address's digest
+		// (the earnings email setting writes them)
+		var unsubscribes string
+		server.Raise(conn.QueryRow(
+			self.ctx,
+			`SELECT coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') FROM email_unsubscribe t WHERE t.user_auth_hash = $1`,
+			model.EmailUnsubscribeUserAuthHash(self.userAuth),
+		).Scan(&unsubscribes))
+		fingerprints["email_unsubscribe"] = unsubscribes
 	})
 	return fingerprints
 }
@@ -358,6 +371,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /account/change-name":               {path: "/account/change-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"POST /account/claim-name":                {path: "/account/claim-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"GET /account/balance-codes":              {path: "/account/balance-codes"},
+		// the earnings email setting: this one would record the admin's opt-out
+		"POST /preferences/set-epoch-earnings-email": {path: "/preferences/set-epoch-earnings-email", body: map[string]any{"epoch_earnings_email": false}},
 		// own client payout
 		"POST /sn/wallet":         {path: "/sn/wallet", body: map[string]any{"client_id": victimClientId, "coldkey_ss58": "attacker"}},
 		"POST /sn/wallet/consent": {path: "/sn/wallet/consent", body: map[string]any{"client_id": victimClientId, "coldkey_ss58": "attacker"}},
@@ -680,6 +695,11 @@ func TestNetworkCredentialAdministersTheNetwork(t *testing.T) {
 				t.Fatalf("auth code = %+v", code)
 			}
 			self.call(t, http.MethodPost, "/preferences/set-preferences", credential, map[string]any{"product_updates": true}, http.StatusOK, nil)
+			var earnings controller.EpochEarningsEmailSetResult
+			self.call(t, http.MethodPost, "/preferences/set-epoch-earnings-email", credential, map[string]any{"epoch_earnings_email": true}, http.StatusOK, &earnings)
+			if earnings.Error != nil || !earnings.EmailLogin || !earnings.EpochEarningsEmail {
+				t.Fatalf("earnings email setting = %+v", earnings)
+			}
 
 			// the clients list and the API keys
 			self.call(t, http.MethodGet, "/network/clients", credential, nil, http.StatusOK, nil)

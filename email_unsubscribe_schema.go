@@ -5,7 +5,9 @@ package server
 // is kept only as the SHA-256 of its normalized form, so the table names no one
 // and a send checks its recipient by the same digest. One row per address and
 // stream. The row is an opt-out, so it stays when an account is deleted: the
-// address asked never to get the stream again.
+// address asked never to get the stream again. The account that signs in with
+// the address removes it from Settings to get the stream back
+// (controller/epoch_earnings_email_setting.go).
 //
 // A new table only, under a five-second lock bound. The running release never
 // reads it.

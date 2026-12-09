@@ -151,6 +151,8 @@ func registry() []specEndpoint {
 
 		{"POST", "/preferences/set-preferences", rt(model.AccountPreferencesSetArgs{}), rt(model.AccountPreferencesSetResult{})},
 		{"GET", "/preferences", nil, rt(model.AccountPreferencesGetResult{})},
+		{"GET", "/preferences/epoch-earnings-email", nil, rt(controller.EpochEarningsEmailResult{})},
+		{"POST", "/preferences/set-epoch-earnings-email", rt(controller.EpochEarningsEmailSetArgs{}), rt(controller.EpochEarningsEmailSetResult{})},
 		{"POST", "/feedback/send-feedback", rt(model.FeedbackSendArgs{}), rt(model.FeedbackSendResult{})},
 		{"POST", "/log/{clientId}/upload", nil, rt(controller.UploadLogFileResult{})},
 

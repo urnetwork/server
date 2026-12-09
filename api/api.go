@@ -289,6 +289,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/preferences/set-preferences", handlers.AccountPreferencesSet),
 		router.NewRoute("GET", "/preferences", handlers.AccountPreferencesGet),
 		router.NewRoute("POST", "/preferences/confirm-email", handlers.ProductUpdatesEmailConfirm),
+		// the account Settings switch for the epoch earnings email, which its
+		// one-click unsubscribe link turns off
+		// (controller/epoch_earnings_email_setting.go)
+		router.NewRoute("GET", "/preferences/epoch-earnings-email", handlers.EpochEarningsEmailGet),
+		router.NewRoute("POST", "/preferences/set-epoch-earnings-email", handlers.EpochEarningsEmailSet),
 		router.NewRoute("POST", "/feedback/send-feedback", handlers.FeedbackSend),
 		router.NewRoute("POST", "/pay/stripe", handlers.StripeWebhook),
 		router.NewRoute("POST", "/pay/coinbase", handlers.CoinbaseWebhook),
