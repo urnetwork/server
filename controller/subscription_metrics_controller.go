@@ -200,6 +200,20 @@ var subscriptionMetricsRevenueRefreshFailuresDesc = prometheus.NewDesc(
 	nil,
 )
 
+var subscriptionMetricsFamilyGrantAccountsDesc = prometheus.NewDesc(
+	"urnetwork_subscription_family_grant_accounts",
+	"Networks holding Pro now through an App Store Family Sharing grant: a family member's copy of the organizer's subscription, bound to the network whose signed-in app reported it. A grant is not a sale: it records no revenue, and no subscription, trial, churn or revenue series counts it.",
+	nil,
+	nil,
+)
+
+var subscriptionMetricsFamilyGrantsDesc = prometheus.NewDesc(
+	"urnetwork_subscription_family_grants",
+	"App Store Family Sharing grants that started inside the rolling window, one per family member's transaction (the copy's first period and each renewal of the organizer's subscription). Not sales.",
+	[]string{"window"},
+	nil,
+)
+
 var subscriptionMetricsDescs = []*prometheus.Desc{
 	subscriptionMetricsActiveAccountsDesc,
 	subscriptionMetricsInGraceAccountsDesc,
@@ -224,6 +238,8 @@ var subscriptionMetricsDescs = []*prometheus.Desc{
 	subscriptionMetricsTrialConversionRateDesc,
 	subscriptionMetricsTrialConversionTrialsDesc,
 	subscriptionMetricsRevenueRefreshFailuresDesc,
+	subscriptionMetricsFamilyGrantAccountsDesc,
+	subscriptionMetricsFamilyGrantsDesc,
 }
 
 // One immutable sample slice makes every Prometheus collection a coherent
@@ -447,6 +463,22 @@ func (self *subscriptionMetricsCollector) set(snapshot *model.SubscriptionMetric
 				window,
 			))
 		}
+	}
+
+	// the Family Sharing grants, apart from the sales above, every window,
+	// zero included
+	metrics = append(metrics, prometheus.MustNewConstMetric(
+		subscriptionMetricsFamilyGrantAccountsDesc,
+		prometheus.GaugeValue,
+		float64(snapshot.FamilyGrantAccounts),
+	))
+	for _, window := range model.SubscriptionMetricsWindows() {
+		metrics = append(metrics, prometheus.MustNewConstMetric(
+			subscriptionMetricsFamilyGrantsDesc,
+			prometheus.GaugeValue,
+			float64(snapshot.FamilyGrantsStarted[window]),
+			window,
+		))
 	}
 
 	dataPackSources := []string{

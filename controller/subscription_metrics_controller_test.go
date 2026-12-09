@@ -208,6 +208,51 @@ func TestSubscriptionMetricsCollectorPublishesCompleteBoundedSnapshot(t *testing
 	}
 }
 
+// App Store Family Sharing grants publish apart from the sales (owner
+// 2026-12-08, "Give family members Pro": a family grant, not a sale): their
+// own two series, every window with a known zero, and nothing in any
+// subscription series.
+func TestSubscriptionMetricsCollectorPublishesFamilyGrantsApartFromSales(t *testing.T) {
+	refreshedAt := time.Date(2026, 12, 8, 23, 0, 0, 0, time.UTC)
+	snapshot := &model.SubscriptionMetricsSnapshot{
+		FamilyGrantAccounts: 7,
+		FamilyGrantsStarted: map[string]int64{
+			model.SubscriptionMetricsWindow7Days:  3,
+			model.SubscriptionMetricsWindow30Days: 9,
+		},
+	}
+	collector := newSubscriptionMetricsCollector()
+	collector.set(snapshot, refreshedAt)
+	metricFamilies := gatherSubscriptionMetricFamilies(t, collector)
+
+	if got := subscriptionMetricValue(t, metricFamilies, "urnetwork_subscription_family_grant_accounts", nil); got != 7 {
+		t.Fatalf("family grant accounts = %v, want 7", got)
+	}
+	for window, want := range map[string]float64{
+		model.SubscriptionMetricsWindow24Hours: 0,
+		model.SubscriptionMetricsWindow7Days:   3,
+		model.SubscriptionMetricsWindow30Days:  9,
+	} {
+		if got := subscriptionMetricValue(t, metricFamilies, "urnetwork_subscription_family_grants", map[string]string{"window": window}); got != want {
+			t.Errorf("family grants %s = %v, want %v", window, got, want)
+		}
+	}
+	if got := len(metricFamilies["urnetwork_subscription_family_grants"].Metric); got != 3 {
+		t.Errorf("family grant series = %d, want 3 windows", got)
+	}
+	// the sales series know nothing of the grants
+	if got := subscriptionMetricValue(t, metricFamilies, "urnetwork_subscription_active_accounts", map[string]string{"store": model.SubscriptionMetricsStoreDeduplicated}); got != 0 {
+		t.Errorf("active deduplicated = %v, want 0", got)
+	}
+	for _, metric := range metricFamilies["urnetwork_subscription_active_accounts"].Metric {
+		for _, pair := range metric.Label {
+			if pair.GetName() == "store" && pair.GetValue() == model.SubscriptionMarketAppleFamily {
+				t.Errorf("the family market is published as a subscription store")
+			}
+		}
+	}
+}
+
 // A scrape that has started emitting one generation must finish that exact
 // generation even when Taskworker publishes a replacement in the middle.
 func TestSubscriptionMetricsCollectorSwapCannotMixScrapeGenerations(t *testing.T) {
@@ -362,6 +407,12 @@ func uniformSubscriptionMetricsSnapshot(value int64, sourceTime time.Time) *mode
 		}
 	}
 	snapshot.RevenueLoaded = true
+	// the Family Sharing grants: the accounts, and the grants started by window
+	snapshot.FamilyGrantAccounts = value
+	snapshot.FamilyGrantsStarted = map[string]int64{}
+	for _, window := range model.SubscriptionMetricsWindows() {
+		snapshot.FamilyGrantsStarted[window] = value
+	}
 	return snapshot
 }
 
@@ -388,9 +439,10 @@ func requireSubscriptionMetricsGeneration(
 	// trials by eleven stores and two outcomes (22); the revenue refresh
 	// failures in a row (1); and the alarm actions (credit_unfulfillable,
 	// error) and the error runs by the ten tracked stores, x402 and gift by
-	// three windows (108)
-	if len(metrics) != 629 {
-		t.Fatalf("collected metrics = %d, want 629 bounded samples", len(metrics))
+	// three windows (108); and the App Store Family Sharing grants, the
+	// accounts and the grants started by three windows (4)
+	if len(metrics) != 633 {
+		t.Fatalf("collected metrics = %d, want 633 bounded samples", len(metrics))
 	}
 	for _, metric := range metrics {
 		var dtoMetric dto.Metric

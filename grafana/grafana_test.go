@@ -916,6 +916,8 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"payments no network can be credited for",
 		"reconciliation errors",
 		"reconciliation runs with errors",
+		"App Store Family Sharing grants (not sales)",
+		"A family grant is not a sale",
 	} {
 		if !strings.Contains(document, required) {
 			t.Errorf("subscriptions dashboard lacks %q", required)
@@ -943,6 +945,8 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"urnetwork_subscription_trial_conversion_rate",
 		"urnetwork_subscription_trial_conversion_trials",
 		"urnetwork_subscription_revenue_refresh_failures",
+		"urnetwork_subscription_family_grant_accounts",
+		"urnetwork_subscription_family_grants",
 	} {
 		if !strings.Contains(document, metric) {
 			t.Errorf("subscriptions dashboard does not cover %s", metric)

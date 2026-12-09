@@ -414,12 +414,15 @@ func LoadOnboardingCohortFacts(ctx context.Context, rows []*NetworkOnboarding) m
 		})
 
 		// the network's first Pro of its own: a redeemed gift year (market
-		// gift) is its giver's purchase, not the network's conversion
+		// gift) is its giver's purchase, and an App Store Family Sharing
+		// grant (market apple_family) the organizer's, not the network's
+		// conversion
 		result, err = conn.Query(
 			ctx,
-			`SELECT network_id, MIN(start_time) FROM subscription_renewal WHERE network_id = ANY($1) AND market <> $2 GROUP BY network_id`,
+			`SELECT network_id, MIN(start_time) FROM subscription_renewal WHERE network_id = ANY($1) AND market <> $2 AND market <> $3 GROUP BY network_id`,
 			networkIds,
 			SubscriptionMarketGift,
+			SubscriptionMarketAppleFamily,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

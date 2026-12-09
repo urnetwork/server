@@ -30,9 +30,9 @@ package controller
 //     "bind via signed-in check"): customers whose code could not be used
 //     bought the plain yearly trial in Apple's sheet, and its trial and the
 //     paid year it converts to were refused;
-//   - never a family member's copy (inAppOwnershipType FAMILY_SHARED), and
-//     never a transaction Apple refunded or revoked
-//     (appleBindSignedInPurchase);
+//   - never a family member's copy (inAppOwnershipType FAMILY_SHARED), which
+//     is a family grant of its own (apple_family_grant_controller.go), and
+//     never a transaction Apple refunded or revoked;
 //   - only when the subscription is not bound yet.
 //
 // The binding, the offer redemption and the credit (through the
@@ -157,7 +157,9 @@ func appleBindUnboundTransaction(
 	// its credit would record a second sale with its revenue and a paying
 	// subscriber in every read of the ledger's price (revenue, founder, trial
 	// and win-back), and the App Store cannot set an account token on it
-	// either. A transaction Apple refunded or revoked binds nothing.
+	// either. The verify endpoint grants it as a family grant before these
+	// rules (apple_family_grant_controller.go); here it is refused. A
+	// transaction Apple refunded or revoked binds nothing.
 	if transaction.familyShared {
 		return appleOfferCodeRefused("a family member's shared access is not a purchase")
 	}

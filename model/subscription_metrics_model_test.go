@@ -142,6 +142,7 @@ func TestSubscriptionMetricsQueriesKeepBoundedAggregateContracts(t *testing.T) {
 		subscriptionMetricsPaymentFailureQuery,
 		subscriptionMetricsTrialConversionQuery,
 		subscriptionMetricsRevenueQuery,
+		subscriptionMetricsFamilyGrantQuery,
 	} {
 		selectTail := query[strings.LastIndex(query, "SELECT "):]
 		for _, identifier := range []string{

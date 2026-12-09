@@ -221,6 +221,13 @@ type SubscriptionMetricsSnapshot struct {
 	// step (loadSubscriptionMetricsRevenue): when it fails, the fields stay
 	// empty and the rest of the snapshot is whole
 	RevenueLoaded bool
+	// App Store Family Sharing grants (apple_family_grant_model.go), apart
+	// from every sale, subscriber and revenue series above: the networks
+	// holding one now, and the grants that started inside each rolling window
+	// (one per family member's transaction: its first period and each renewal
+	// of the organizer's subscription)
+	FamilyGrantAccounts int64
+	FamilyGrantsStarted map[string]int64
 }
 
 // The subscriptions snapshot's tunables.
@@ -765,6 +772,35 @@ var subscriptionMetricsWatermarkQuery = `SELECT store, update_time FROM payment_
 // set includes Solana and any other architecture-consistent direct paid data
 // path. Existing schema does not retain a reliable processor/item dimension,
 // so only these bounded ledger-source labels are exported.
+// The App Store Family Sharing grants (the apple_family market, never a
+// tracked store): the networks whose grant window covers now ($1), and the
+// grants that started inside each rolling window ($2, $3, $4). Both read the
+// supporter window index (end_time, start_time): a window that covers now
+// ends after now, and one that started inside a window ends after its start.
+// Only counts leave PostgreSQL.
+var subscriptionMetricsFamilyGrantQuery = `
+/* subscription-metrics-family-grants */
+WITH metric_window(window_name, since_time) AS (
+    VALUES ('` + SubscriptionMetricsWindow24Hours + `', $2::timestamp), ('` + SubscriptionMetricsWindow7Days + `', $3::timestamp), ('` + SubscriptionMetricsWindow30Days + `', $4::timestamp)
+)
+SELECT 'active'::text AS kind, ''::text AS window_name, count(DISTINCT renewal.network_id)::bigint AS value
+FROM subscription_renewal renewal
+WHERE renewal.subscription_type = 'supporter'
+  AND renewal.market = '` + SubscriptionMarketAppleFamily + `'
+  AND $1 < renewal.end_time
+  AND renewal.start_time <= $1
+UNION ALL
+SELECT 'started'::text, metric_window.window_name, count(renewal.start_time)::bigint
+FROM metric_window
+LEFT JOIN subscription_renewal renewal
+  ON renewal.subscription_type = 'supporter'
+ AND renewal.market = '` + SubscriptionMarketAppleFamily + `'
+ AND metric_window.since_time < renewal.end_time
+ AND metric_window.since_time <= renewal.start_time
+ AND renewal.start_time <= $1
+GROUP BY metric_window.window_name
+`
+
 const subscriptionMetricsDataPackQuery = `
 /* subscription-metrics-data-packs */
 WITH fulfillment AS MATERIALIZED (
@@ -835,6 +871,7 @@ func newSubscriptionMetricsSnapshot() *SubscriptionMetricsSnapshot {
 		TrialsConvertible:          map[string]int64{},
 		TrialConversionRates:       map[string]float64{},
 		TrialConversionTrials:      map[SubscriptionMetricsStoreOutcome]int64{},
+		FamilyGrantsStarted:        map[string]int64{},
 	}
 }
 
@@ -971,6 +1008,29 @@ func LoadSubscriptionMetricsSnapshotWithSettings(ctx context.Context, now time.T
 				var updateTime time.Time
 				server.Raise(result.Scan(&store, &updateTime))
 				snapshot.ReconciliationWatermarks[store] = updateTime.UTC()
+			}
+		})
+
+		result, err = conn.Query(
+			ctx,
+			subscriptionMetricsFamilyGrantQuery,
+			now,
+			cutoff24Hours,
+			cutoff7Days,
+			cutoff30Days,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var kind string
+				var window string
+				var value int64
+				server.Raise(result.Scan(&kind, &window, &value))
+				switch kind {
+				case "active":
+					snapshot.FamilyGrantAccounts = value
+				case "started":
+					snapshot.FamilyGrantsStarted[window] = value
+				}
 			}
 		})
 

@@ -347,16 +347,18 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 
 // currentSubscriptionStore is the store current_subscription names, from the
 // network's active markets in market order (GetActiveSubscriptionRenewalMarkets):
-// the first that is not a redeemed gift year, else the gift. Clients show the
-// manage or cancel link of this store only, and released apps do not know
-// "gift", so a subscriber who also redeemed a gift (its year queued after the
-// paid period, or overlapping once the subscription renews) keeps the link to
-// stop paying during the gift year: nothing on our side changes their billing
+// the first that is neither a redeemed gift year nor an App Store Family
+// Sharing grant, else the first of those. Clients show the manage or cancel
+// link of this store only, and released apps know neither "gift" nor
+// "apple_family" (which they file under the App Store), so a subscriber who
+// also redeemed a gift (its year queued after the paid period, or overlapping
+// once the subscription renews), or who also has a family member's Pro, keeps
+// the link to stop paying: nothing on our side changes their billing
 // (mmm/GIFTOFPRIVACY.md §9, answer 4). Among the other markets this is the
 // first, as MIN(market) named it before. ok is false with no active market.
 func currentSubscriptionStore(markets []model.SubscriptionMarket) (store model.SubscriptionMarket, ok bool) {
 	for _, market := range markets {
-		if market != model.SubscriptionMarketGift {
+		if market != model.SubscriptionMarketGift && market != model.SubscriptionMarketAppleFamily {
 			return market, true
 		}
 	}
