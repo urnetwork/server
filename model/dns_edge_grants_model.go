@@ -325,16 +325,7 @@ func syncDnsEdgeZones(ctx context.Context, networkId server.Id, root string, zon
 // The network's verified state as this instance's verifier holds it, nil before base 1: at or past every entry this
 // instance landed, and read with no store request once the network is loaded, as Admitted reads it.
 func (self *ConfigLogSequencer) heldState(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, error) {
-	network := self.network(networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	if err := network.loadWithLock(ctx, self, nil); err != nil {
-		return nil, err
-	}
-	if network.log == nil {
-		return nil, nil
-	}
-	return network.log.State(), nil
+	return self.CaughtUpState(ctx, networkId)
 }
 
 // What a verified state publishes at now; nil, before base 1, publishes nothing.

@@ -657,7 +657,7 @@ type dnsCertsWorkerRun struct {
 
 // The block with a fresh P-256 LE account key in its account file and the certs bearer in its credential file.
 func newDnsCertsWorkerBlock(stack *dnsCertsStack) (*dnsCertsWorkerBlock, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}

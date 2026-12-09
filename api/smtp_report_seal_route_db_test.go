@@ -58,7 +58,7 @@ func (self *testReportSealStates) ReportKeyState(networkId sidecar.Id) (*sidecar
 // The test's issuer and svc- key, which api's own drop-key tokens are signed under, and their verifier.
 func installReportSealTestSigner(tb testing.TB) *oauth.ServiceTokenVerifier {
 	tb.Cleanup(oauth.Testing_SetIssuer("https://auth.report.example"))
-	tb.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService), oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)))
+	tb.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.report.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,
