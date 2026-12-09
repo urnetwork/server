@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -194,6 +195,120 @@ func TestSubnetLatencyShadowRunsOncePerIntervalAndLeavesTheScores(t *testing.T) 
 		}()
 		if again != summary {
 			t.Fatalf("a second export within the interval computed the shadow again")
+		}
+	})
+}
+
+// A provider's connect latency on a hash is a test of any of its connections
+// there, open or closed since the block began: the connect service tests some
+// connections only (an H3 connection, or an H1 connection below transport
+// version 2, never), and a provider holding two on one hash showed no latency
+// when the newer was untested.
+func TestSubnetLatencySplitReadsTheNewestMeasuredConnectionOnTheHash(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.RerunCount = 0
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc().Truncate(time.Millisecond)
+		blockNumber := reliabilityBlockNumber(now) - 2
+		blockTime := reliabilityBlockTime(blockNumber)
+		networkId := server.NewId()
+		handlerId := CreateNetworkClientHandler(ctx)
+		hash := []byte{0xb1, 0x01}
+		otherHash := []byte{0xb2, 0x02}
+		clientIds := []server.Id{}
+		for range 5 {
+			clientIds = append(clientIds, server.NewId())
+		}
+		closedInBlock := blockTime.Add(30 * time.Second)
+		closedBeforeBlock := blockTime.Add(-time.Minute)
+		type connection struct {
+			clientId       server.Id
+			hash           []byte
+			connectTime    time.Time
+			disconnectTime *time.Time
+			latencyMillis  int
+			bytesPerSecond int64
+		}
+		connections := []connection{
+			// two transports on the hash: the newer is never tested
+			{clientIds[0], hash, now.Add(-2 * time.Hour), nil, 25, 5e7},
+			{clientIds[0], hash, now.Add(-time.Hour), nil, 0, 0},
+			// closed since the block began: it served the block
+			{clientIds[1], hash, now.Add(-3 * time.Hour), &closedInBlock, 40, 6e7},
+			// closed before the block began
+			{clientIds[2], hash, now.Add(-3 * time.Hour), &closedBeforeBlock, 50, 7e7},
+			// tested on another hash only
+			{clientIds[3], otherHash, now.Add(-time.Hour), nil, 60, 8e7},
+			{clientIds[3], hash, now.Add(-30 * time.Minute), nil, 0, 0},
+			// two tested: the newer test
+			{clientIds[4], hash, now.Add(-2 * time.Hour), nil, 30, 1e7},
+			{clientIds[4], hash, now.Add(-time.Hour), nil, 35, 2e7},
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO client_reliability_rollup (singleton_id, max_drained_block, update_time)
+				VALUES (1, $1, $2)
+				ON CONFLICT (singleton_id) DO UPDATE
+				SET max_drained_block = EXCLUDED.max_drained_block, update_time = EXCLUDED.update_time`,
+				blockNumber, now))
+			for _, clientId := range clientIds {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO client_reliability (
+						block_number, client_address_hash, network_id, client_id,
+						connection_established_count, provide_enabled_count, receive_message_count,
+						send_byte_count, receive_byte_count, valid
+					) VALUES ($1, $2, $3, $4, 1, 1, 1, 60000, 30000, true)`,
+					blockNumber, hash, networkId, clientId))
+			}
+			for _, c := range connections {
+				connectionId := server.NewId()
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_client_connection
+						(client_id, connection_id, connected, connect_time, disconnect_time, connection_host, connection_service, connection_block,
+						 client_address_hash, handler_id, ip_version, ip_family_intent)
+					VALUES ($1, $2, $3, $4, $5, 'fixture', 'connect', 'fixture', $6, $7, 4, 4)`,
+					c.clientId, connectionId, c.disconnectTime == nil, c.connectTime, c.disconnectTime, c.hash, handlerId))
+				if 0 < c.latencyMillis {
+					server.RaisePgResult(tx.Exec(ctx, `
+						INSERT INTO network_client_latency (connection_id, latency_ms, sample_count) VALUES ($1, $2, 1)`,
+						connectionId, c.latencyMillis))
+				}
+				if 0 < c.bytesPerSecond {
+					server.RaisePgResult(tx.Exec(ctx, `
+						INSERT INTO network_client_speed (connection_id, bytes_per_second, sample_count) VALUES ($1, $2, 1)`,
+						connectionId, c.bytesPerSecond))
+				}
+			}
+		}, server.TxReadCommitted)
+
+		rows, err := readSubnetLatencyBlockRows(ctx, blockNumber)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type read struct {
+			connectMillis          float64
+			capacityBytesPerSecond float64
+		}
+		want := map[server.Id]read{
+			clientIds[0]: {25, 5e7},
+			clientIds[1]: {40, 6e7},
+			clientIds[2]: {-1, 0},
+			clientIds[3]: {-1, 0},
+			clientIds[4]: {35, 2e7},
+		}
+		if len(rows) != len(want) {
+			t.Fatalf("rows = %d, want %d", len(rows), len(want))
+		}
+		for _, row := range rows {
+			got := read{connectMillis: -1, capacityBytesPerSecond: row.capacityBytesPerSecond}
+			if row.connectMillis != nil {
+				got.connectMillis = *row.connectMillis
+			}
+			if got != want[row.clientId] {
+				index := slices.Index(clientIds, row.clientId)
+				t.Errorf("provider %d reads connect %f capacity %f, want %+v", index, got.connectMillis, got.capacityBytesPerSecond, want[row.clientId])
+			}
 		}
 	})
 }
