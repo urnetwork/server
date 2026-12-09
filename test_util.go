@@ -6,12 +6,15 @@ import (
 	// "time"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -41,7 +44,178 @@ const (
 	testRedisLeaseRetryMinWait      = 100 * time.Millisecond
 	testRedisLeaseRetryMaxWait      = 5 * time.Second
 	testEnvironmentProbeTimeout     = 3 * time.Second
+	// Setup's wait for a free logical database. Past it, setup fails and names
+	// every holder instead of waiting without a word.
+	testRedisLeaseAcquireBound = 2 * time.Minute
+	// How often a waiting setup looks for holders whose process has ended.
+	testRedisLeaseInspectInterval = time.Second
 )
+
+// Takes a lease from a holder whose process has ended, only while the key
+// still holds exactly the observed holder.
+const testRedisLeaseReclaimScript = `
+	if redis.call("get", KEYS[1]) == ARGV[1] then
+		redis.call("set", KEYS[1], ARGV[2], "px", ARGV[3])
+		return 1
+	end
+	return 0
+`
+
+// Env-overridable so a scratch exhaustion check need not wait two minutes.
+func testRedisLeaseAcquireTimeout() time.Duration {
+	if v := os.Getenv("WARP_TEST_REDIS_LEASE_WAIT_SECONDS"); v != "" {
+		if seconds, err := strconv.Atoi(v); err == nil && 0 < seconds {
+			return time.Duration(seconds) * time.Second
+		}
+	}
+	return testRedisLeaseAcquireBound
+}
+
+func testRedisLeaseKey(db int) string {
+	return fmt.Sprintf("urnetwork:server-test:redis-db-lease:%d", db)
+}
+
+const testRedisLeaseOwnerVersion = 2
+
+// The lease value setup writes. Every lease script compares it as an opaque
+// owner token; a waiting setup reads it to name the holder. A process on the
+// same boot, in the same PID namespace and of the same user can also tell from
+// /proc whether the holder still runs. Any other holder, including one written
+// as a bare token, keeps its lease until it is released or expires.
+type testRedisLeaseOwner struct {
+	Version      int    `json:"v"`
+	Token        string `json:"token"`
+	Test         string `json:"test,omitempty"`
+	Executable   string `json:"exe,omitempty"`
+	Pid          int    `json:"pid"`
+	Uid          int    `json:"uid"`
+	StartTicks   uint64 `json:"start,omitempty"`
+	BootId       string `json:"boot,omitempty"`
+	PidNamespace string `json:"pidns,omitempty"`
+	Host         string `json:"host,omitempty"`
+	AcquiredAt   int64  `json:"at"`
+}
+
+// This process as a lease holder. Without Linux /proc the identity is
+// incomplete, and no lease it holds is ever taken before it expires.
+var testRedisLeaseLocalIdentity = sync.OnceValue(func() testRedisLeaseOwner {
+	identity := testRedisLeaseOwner{
+		Version:    testRedisLeaseOwnerVersion,
+		Executable: filepath.Base(os.Args[0]),
+		Pid:        os.Getpid(),
+		Uid:        os.Getuid(),
+	}
+	identity.Host, _ = os.Hostname()
+	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		identity.BootId = strings.TrimSpace(string(boot))
+	}
+	if namespace, err := os.Readlink("/proc/self/ns/pid"); err == nil {
+		identity.PidNamespace = namespace
+	}
+	if _, start, err := readTestProcessStat(identity.Pid); err == nil {
+		identity.StartTicks = start
+	}
+	return identity
+})
+
+func newTestRedisLeaseOwner(token string, test string) string {
+	owner := testRedisLeaseLocalIdentity()
+	owner.Token = token
+	owner.Test = test
+	owner.AcquiredAt = NowUtc().UnixMilli()
+	wire, err := json.Marshal(owner)
+	Raise(err)
+	return string(wire)
+}
+
+func parseTestRedisLeaseOwner(value string) (testRedisLeaseOwner, bool) {
+	var owner testRedisLeaseOwner
+	if !strings.HasPrefix(value, "{") || json.Unmarshal([]byte(value), &owner) != nil ||
+		owner.Version != testRedisLeaseOwnerVersion || owner.Pid <= 0 {
+		return testRedisLeaseOwner{}, false
+	}
+	return owner, true
+}
+
+// Reports whether the holder's process has ended. Only a holder recorded on
+// this boot, in this PID namespace and by this user is checked: its /proc
+// entry is then visible here, and a reused PID has a later start time.
+func (self testRedisLeaseOwner) ended(local testRedisLeaseOwner) bool {
+	if self.BootId == "" || self.PidNamespace == "" || self.StartTicks == 0 ||
+		self.BootId != local.BootId || self.PidNamespace != local.PidNamespace || self.Uid != local.Uid {
+		return false
+	}
+	state, start, err := readTestProcessStat(self.Pid)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	return start != self.StartTicks || state == 'Z' || state == 'X'
+}
+
+// The state and start time (clock ticks after boot) of a process, from
+// /proc/<pid>/stat. The command name may hold spaces and parentheses, so the
+// fields are read after its last closing parenthesis.
+func readTestProcessStat(pid int) (byte, uint64, error) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, 0, err
+	}
+	end := strings.LastIndexByte(string(stat), ')')
+	if end < 0 {
+		return 0, 0, errors.New("malformed process stat")
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 || len(fields[0]) != 1 {
+		return 0, 0, errors.New("malformed process stat")
+	}
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	return fields[0][0], start, nil
+}
+
+// Names every candidate's holder for a setup that could not lease one.
+func describeTestRedisLeaseHolders(client *redis.Client, candidates []int) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	now := NowUtc()
+	holders := make([]string, 0, len(candidates))
+	for _, db := range candidates {
+		key := testRedisLeaseKey(db)
+		value, err := client.Get(ctx, key).Result()
+		if errors.Is(err, redis.Nil) {
+			holders = append(holders, fmt.Sprintf("db %d free", db))
+			continue
+		}
+		if err != nil {
+			holders = append(holders, fmt.Sprintf("db %d unreadable (%v)", db, err))
+			continue
+		}
+		expires := "unknown"
+		if ttl, err := client.PTTL(ctx, key).Result(); err == nil && 0 < ttl {
+			expires = ttl.Round(time.Second).String()
+		}
+		owner, ok := parseTestRedisLeaseOwner(value)
+		if !ok {
+			pid, _, _ := strings.Cut(value, "-")
+			holders = append(holders, fmt.Sprintf("db %d by pid %s (no owner record, expires in %s)", db, pid, expires))
+			continue
+		}
+		test := owner.Test
+		if test == "" {
+			test = "a fixture of " + owner.Executable
+		}
+		holders = append(holders, fmt.Sprintf(
+			"db %d by %s (pid %d on %s, held %s, expires in %s)",
+			db, test, owner.Pid, owner.Host, now.Sub(time.UnixMilli(owner.AcquiredAt)).Round(time.Second), expires,
+		))
+	}
+	return strings.Join(holders, "; ")
+}
 
 // The coordinator client auto-retries a command whose response was lost on a
 // broken connection (go-redis MaxRetries), so the release script must be
@@ -75,6 +249,7 @@ type testRedisDbLease struct {
 	renewDone   chan struct{}
 	renewLock   sync.Mutex
 	renewErr    error
+	releaseOnce sync.Once
 }
 
 func testRedisDbCandidates(databaseCount int, reservedDb int, offset int) []int {
@@ -193,9 +368,51 @@ func acquireTestRedisDbLease(
 		))
 	}
 
+	// Past the caller's deadline, name every holder rather than only the
+	// deadline: a full pool otherwise looks like a hang.
+	failWait := func(cause error) {
+		holders := describeTestRedisLeaseHolders(client, candidates)
+		client.Close()
+		panic(fmt.Errorf("wait for redis test database lease: %w; holders of the %d candidate databases: %s", cause, len(candidates), holders))
+	}
+	newLease := func(db int, key string) *testRedisDbLease {
+		lease := &testRedisDbLease{
+			client:      client,
+			db:          db,
+			key:         key,
+			releasedKey: fmt.Sprintf("urnetwork:server-test:redis-db-lease-released:%s", token),
+			token:       token,
+		}
+		lease.startRenewal(ttl)
+		return lease
+	}
+	// A holder whose process has ended cannot release its lease. Take it back
+	// only while the key still names that exact holder.
+	reclaim := func() *testRedisDbLease {
+		local := testRedisLeaseLocalIdentity()
+		for _, db := range candidates {
+			key := testRedisLeaseKey(db)
+			value, err := client.Get(ctx, key).Result()
+			if err != nil {
+				continue
+			}
+			owner, ok := parseTestRedisLeaseOwner(value)
+			if !ok || !owner.ended(local) {
+				continue
+			}
+			reclaimed, err := client.Eval(ctx, testRedisLeaseReclaimScript, []string{key}, value, token, max(int64(1), ttl.Milliseconds())).Int64()
+			if err == nil && reclaimed == 1 {
+				glog.Infof("[test]reclaimed redis test db %d from %s (pid %d), whose process has ended\n", db, owner.Test, owner.Pid)
+				return newLease(db, key)
+			}
+		}
+		return nil
+	}
+	var inspected time.Time
+
 	for {
 		for _, db := range candidates {
-			key := fmt.Sprintf("urnetwork:server-test:redis-db-lease:%d", db)
+			key := testRedisLeaseKey(db)
 			var acquired bool
 			err := retryTestRedisLeaseConnectionOperation(ctx, func(operationCtx context.Context) error {
 				var operationErr error
@@ -203,6 +420,9 @@ func acquireTestRedisDbLease(
 				return operationErr
 			})
 			if err != nil {
+				if ctx.Err() != nil {
+					failWait(ctx.Err())
+				}
 				client.Close()
 				panic(fmt.Errorf("lease redis test db %d: %w", db, err))
 			}
@@ -217,28 +437,29 @@ func acquireTestRedisDbLease(
 					return operationErr
 				})
 				if getErr != nil && !errors.Is(getErr, redis.Nil) {
+					if ctx.Err() != nil {
+						failWait(ctx.Err())
+					}
 					client.Close()
 					panic(fmt.Errorf("verify redis test db %d lease owner: %w", db, getErr))
 				}
 				acquired = getErr == nil && current == token
 			}
 			if acquired {
-				lease := &testRedisDbLease{
-					client:      client,
-					db:          db,
-					key:         key,
-					releasedKey: fmt.Sprintf("urnetwork:server-test:redis-db-lease-released:%s", token),
-					token:       token,
-				}
-				lease.startRenewal(ttl)
+				return newLease(db, key)
+			}
+		}
+
+		if testRedisLeaseInspectInterval <= time.Since(inspected) {
+			inspected = time.Now()
+			if lease := reclaim(); lease != nil {
 				return lease
 			}
 		}
 
 		select {
 		case <-ctx.Done():
-			client.Close()
-			panic(fmt.Errorf("wait for redis test database lease: %w", ctx.Err()))
+			failWait(ctx.Err())
 		case <-time.After(testRedisLeaseWait):
 		}
 	}
@@ -305,7 +526,15 @@ func (self *testRedisDbLease) renewalError() error {
 	return self.renewErr
 }
 
+// Releases at most once: an abandoned fixture's lease may already have been
+// handed back, and its database leased since by another test.
 func (self *testRedisDbLease) release(ctx context.Context) {
+	self.releaseOnce.Do(func() {
+		self.releaseOnceNow(ctx)
+	})
+}
+
+func (self *testRedisDbLease) releaseOnceNow(ctx context.Context) {
 	self.renewCancel()
 	<-self.renewDone
 
@@ -778,7 +1007,57 @@ type testEnvFixture struct {
 	abandoned atomic.Bool
 	lock      sync.Mutex
 	restores  []func()
+	// The fixture's Redis database lease, and the phase of the teardown's one
+	// flush of that database (testEnvRedisFlush*).
+	redisLease *testRedisDbLease
+	redisFlush atomic.Int32
 }
+
+const (
+	testEnvRedisFlushPending = iota
+	testEnvRedisFlushRunning
+	testEnvRedisFlushDone
+	testEnvRedisFlushWithdrawn
+)
+
+// The teardown flushes the leased database only if abandonment has not
+// already withdrawn the flush.
+func (self *testEnvFixture) beginRedisFlush() bool {
+	return self.redisFlush.CompareAndSwap(testEnvRedisFlushPending, testEnvRedisFlushRunning)
+}
+
+func (self *testEnvFixture) finishRedisFlush() {
+	self.redisFlush.Store(testEnvRedisFlushDone)
+}
+
+// Hands an abandoned fixture's lease back once no teardown flush can still
+// reach its database: the flush finished, or had not begun and is withdrawn.
+// The process Redis clients were reset first, so the attempt's goroutines no
+// longer reach it either. A flush still running keeps the lease until the
+// teardown resumes or the process ends.
+func (self *testEnvFixture) releaseAbandonedRedisLease(testName string) {
+	lease := self.redisLease
+	if lease == nil {
+		return
+	}
+	if !self.redisFlush.CompareAndSwap(testEnvRedisFlushPending, testEnvRedisFlushWithdrawn) &&
+		self.redisFlush.Load() != testEnvRedisFlushDone {
+		glog.Infof("[test_env]kept the redis test db %d lease of %s: its abandoned teardown is flushing it\n", lease.db, testName)
+		return
+	}
+	defer func() {
+		if failure := recover(); failure != nil {
+			glog.Errorf("[test_env]release the redis test db %d lease of %s: %v\n", lease.db, testName, failure)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	lease.release(ctx)
+	glog.Infof("[test_env]released the redis test db %d lease of the abandoned teardown of %s\n", lease.db, testName)
+}
+
+// The test whose setup is running, for the lease record other setups read.
+var testEnvSetupTestName atomic.Pointer[string]
 
 var testEnvFixtures struct {
 	lock   sync.Mutex
@@ -904,6 +1183,7 @@ func abandonTestEnvFixture(testName string, fixture *testEnvFixture, teardownBou
 			return
 		}
 		glog.Infof("[test_env]restored the process test environment after abandoning the teardown of %s\n", testName)
+		fixture.releaseAbandonedRedisLease(testName)
 	case <-time.After(recoveryBound):
 		poisonTestEnvironment(testName, fmt.Errorf("restoring its fixture did not finish within %s", recoveryBound))
 	}
@@ -1144,7 +1424,12 @@ func (self *TestEnv) runWithSetup(
 				}
 			}()
 			fixtureDepth := testEnvFixtureDepth()
-			teardown := setup()
+			testName := t.Name()
+			teardown := func() func() {
+				defer testEnvSetupTestName.Store(nil)
+				testEnvSetupTestName.Store(&testName)
+				return setup()
+			}()
 			fixture := testEnvFixtureRegisteredAt(fixtureDepth)
 			defer func() {
 				// Teardown can block forever when the attempt failed an
@@ -1373,20 +1658,29 @@ func (self *TestEnv) setup() func() {
 		hex.EncodeToString(bytes),
 	)
 
-	testRedisLease := acquireTestRedisDbLease(
-		ctx,
-		redisAuthority,
-		redisPassword,
-		redisDb,
-		token,
-		int(bytes[0]),
-		testRedisLeaseTtl,
-	)
+	testName := ""
+	if name := testEnvSetupTestName.Load(); name != nil {
+		testName = *name
+	}
+	leaseCtx, leaseCancel := context.WithTimeout(ctx, testRedisLeaseAcquireTimeout())
+	testRedisLease := func() *testRedisDbLease {
+		defer leaseCancel()
+		return acquireTestRedisDbLease(
+			leaseCtx,
+			redisAuthority,
+			redisPassword,
+			redisDb,
+			newTestRedisLeaseOwner(token, testName),
+			int(bytes[0]),
+			testRedisLeaseTtl,
+		)
+	}()
 	defer func() {
 		if !setupSucceeded {
 			testRedisLease.release(ctx)
 		}
 	}()
+	fixture.redisLease = testRedisLease
 	testRedisDb := testRedisLease.db
 
 	reapOrphanedTestPgDbs(ctx)
@@ -1507,7 +1801,10 @@ cluster: %t`,
 
 		Reset()
 
-		flushTestRedisDb(ctx, redisAuthority, redisPassword, testRedisDb)
+		if fixture.beginRedisFlush() {
+			flushTestRedisDb(ctx, redisAuthority, redisPassword, testRedisDb)
+			fixture.finishRedisFlush()
+		}
 
 		popRedisResources()
 
