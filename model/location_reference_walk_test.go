@@ -261,9 +261,9 @@ func TestLocationMergeWalkResumesFromItsProgress(t *testing.T) {
 		})
 		server.Db(ctx, func(conn server.PgConn) {
 			server.RaisePgResult(conn.Exec(ctx, `
-				INSERT INTO network_client_location (connection_id, client_id, city_location_id)
-				VALUES ($1, $2, $3)
-			`, connectionId, clientIds[0], memberId))
+				INSERT INTO network_client_location (connection_id, client_id, city_location_id, region_location_id, country_location_id)
+				VALUES ($1, $2, $3, $4, $5)
+			`, connectionId, clientIds[0], memberId, server.NewId(), server.NewId()))
 			for _, clientId := range clientIds {
 				server.RaisePgResult(conn.Exec(ctx, `
 					INSERT INTO network_client_location_reliability (client_id, update_block_number, city_location_id)
@@ -352,9 +352,9 @@ func TestDeduplicateLocationsFinishesAStoppedSweep(t *testing.T) {
 		connectionId := server.NewId()
 		server.Db(ctx, func(conn server.PgConn) {
 			server.RaisePgResult(conn.Exec(ctx, `
-				INSERT INTO network_client_location (connection_id, client_id, city_location_id)
-				VALUES ($1, $2, $3)
-			`, connectionId, clientId, memberId))
+				INSERT INTO network_client_location (connection_id, client_id, city_location_id, region_location_id, country_location_id)
+				VALUES ($1, $2, $3, $4, $5)
+			`, connectionId, clientId, memberId, canonical.RegionLocationId, canonical.CountryLocationId))
 			server.RaisePgResult(conn.Exec(ctx, `
 				INSERT INTO network_client_location_reliability (client_id, update_block_number, city_location_id)
 				VALUES ($1, 1, $2)
