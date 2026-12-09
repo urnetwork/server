@@ -19,7 +19,11 @@ package controller
 //     (appleReconcileCreditTransactionInConn), exactly as the webhook would;
 //   - one whose token names a deleted network, or no network: recorded once as
 //     credit_unfulfillable (destination_deleted, destination_unresolved), as
-//     the other paths do, for support;
+//     the other paths do, for support. A deleted network's period that an App
+//     Store renewal of that network covered was delivered before the network
+//     was deleted, and is left alone: on Main the first pass handed support
+//     such months, credited to their networks before the networks were
+//     deleted, as payments no network was credited for;
 //   - one whose period has already ended and that no App Store renewal of its
 //     network covers: recorded once as credit_unfulfillable, reason
 //     period_ended. Crediting an ended window gives the customer nothing; a
@@ -254,7 +258,21 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 		// the gate's own read first: who the token names, and whether the
 		// ledger or the handler before it already credited the window
 		wouldCredit, networkId, err := appleReconcileCreditTransactionInConn(self.connOwner, ctx, claims, creds.ProductIds, true)
+		covered := func() bool {
+			return model.HasAppleRenewalCoveringInConn(
+				self.connOwner,
+				ctx,
+				networkId,
+				purchaseTime,
+				expiresTime,
+				self.runSettings().AppleHistoryCoverStartSlack,
+				self.runSettings().AppleHistoryCoverEndSlack,
+			)
+		}
 		switch {
+		case errors.Is(err, errAppleAccountNetworkMissing) && networkId != (server.Id{}) && covered():
+			// a renewal of the deleted network covered the period: delivered
+			// before the network was deleted
 		case errors.Is(err, errAppleAccountNetworkMissing):
 			details["reason"] = "destination_deleted"
 			self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)
@@ -270,15 +288,7 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 			self.recordOnce(store, model.PaymentReconcileActionError, nil, transactionId, details)
 		case !wouldCredit:
 			// the ledger gate, or the handler before it, credited its window
-		case model.HasAppleRenewalCoveringInConn(
-			self.connOwner,
-			ctx,
-			networkId,
-			purchaseTime,
-			expiresTime,
-			self.runSettings().AppleHistoryCoverStartSlack,
-			self.runSettings().AppleHistoryCoverEndSlack,
-		):
+		case covered():
 			// a renewal of the network already covers the period, whatever
 			// wrote it: never a second credit
 		case !expiresTime.After(self.now):

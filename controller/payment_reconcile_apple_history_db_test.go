@@ -329,6 +329,57 @@ func TestPaymentReconcileAppleHistoryRecordsADeletedDestination(t *testing.T) {
 	})
 }
 
+// A deleted network's month that an App Store renewal of that network covered
+// was delivered before the network was deleted: the leg records nothing for
+// it. On Main the first pass handed support such months (renewals the handler
+// before the ledger credited under other ids, on networks deleted later) as
+// payments no network was credited for. A later month of the same deleted
+// network that no renewal covers is still recorded, destination_deleted.
+func TestPaymentReconcileAppleHistoryLeavesADeletedNetworksDeliveredPeriod(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
+		defer disableAllReconcileStores(t)()
+		env := newAppleHistoryTestEnv(t)
+		now := server.NowUtc().Truncate(time.Millisecond)
+		day := 24 * time.Hour
+
+		// its renewal was credited under an older id, then its account was
+		// deleted: the renewal stays, no network row does
+		deletedNetworkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, deletedNetworkId, "synthetic-history-deleted-later", server.NewId())
+		connect.AssertEqual(t, model.AddSubscriptionRenewal(ctx, &model.SubscriptionRenewal{
+			NetworkId:          deletedNetworkId,
+			SubscriptionType:   model.SubscriptionTypeSupporter,
+			StartTime:          now.Add(-90*day + 2*time.Second),
+			EndTime:            now.Add(-59*day + 2*time.Second),
+			NetRevenue:         model.UsdToNanoCents(4.0),
+			SubscriptionMarket: model.SubscriptionMarketApple,
+			TransactionId:      "synthetic-history-deleted-older-id",
+		}), nil)
+		cryptoDbExec(ctx, `DELETE FROM network WHERE network_id = $1`, deletedNetworkId)
+		deliveredId := "synthetic-history-deleted-delivered"
+		env.add(t, "SUBSCRIBED", now.Add(-90*day), appleHistoryTestTransaction(t, &deletedNetworkId, deliveredId, appleHistoryTestMonthly, now.Add(-90*day), now.Add(-60*day)))
+		refusedId := "synthetic-history-deleted-refused"
+		env.add(t, "DID_RENEW", now.Add(-60*day), appleHistoryTestTransaction(t, &deletedNetworkId, refusedId, appleHistoryTestMonthly, now.Add(-60*day), now.Add(-30*day)))
+
+		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Credited, 0)
+		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
+		for _, action := range []string{model.PaymentReconcileActionCredited, model.PaymentReconcileActionCreditUnfulfillable, model.PaymentReconcileActionError} {
+			if matched := appleHistoryTestEvents(events, action, deliveredId); len(matched) != 0 {
+				t.Fatalf("the deleted network's delivered month recorded %s, want nothing: %+v", action, matched)
+			}
+		}
+		refused := appleHistoryTestEvents(events, model.PaymentReconcileActionCreditUnfulfillable, refusedId)
+		if len(refused) != 1 || refused[0].Details["reason"] != "destination_deleted" ||
+			refused[0].NetworkId == nil || *refused[0].NetworkId != deletedNetworkId {
+			t.Fatalf("the deleted network's month no renewal covers was not recorded once: %+v", refused)
+		}
+	})
+}
+
 // The first pass reads back AppleHistoryFirstLookback, page by page; the next
 // starts where the last complete pass ended, less the overlap, and reads a
 // notification signed inside the overlap again without crediting it twice.
