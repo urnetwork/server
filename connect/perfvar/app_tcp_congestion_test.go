@@ -229,8 +229,8 @@ func TestPerfvarDiagnosticCounterRecordUsesFrozenBoundaries(t *testing.T) {
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.SchemaVersion != 14 {
-		t.Fatalf("diagnostic schema=%d, want=14", decoded.SchemaVersion)
+	if decoded.SchemaVersion != 16 {
+		t.Fatalf("diagnostic schema=%d, want=16", decoded.SchemaVersion)
 	}
 	for _, item := range []struct {
 		got   map[string]any

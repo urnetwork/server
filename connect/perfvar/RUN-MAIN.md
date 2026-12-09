@@ -374,9 +374,9 @@ runs in completion/failure statistics.
 The user-authorized `shaped-link-v1` experiment is selected in the runner by
 `simulator_gate: "shaped-link-v1"` (or by
 `CONNECT_PERFVAR_GATE_PROTOCOL=shaped-link-v1` for a direct instrument run).
-It emits schema 15 plus independent, same-process pre/post capacity receipts.
+It emits schema 17 plus independent, same-process pre/post capacity receipts.
 Follow the exact demand, fidelity, provenance, and per-metric rules in
-[`PERFVAR.md`](PERFVAR.md#optional-separated-shaped-link-gates-schema-15).
+[`PERFVAR.md`](PERFVAR.md#optional-separated-shaped-link-gates-schema-17).
 The static 360/72, dynamic 240/48 and clean-LAN 80/16 run/aggregate counts,
 six fresh processes per arm, and five nested repetitions are unchanged.
 Keep the legacy 10% flag and its filtered aggregate. Only independently

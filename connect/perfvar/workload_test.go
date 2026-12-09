@@ -353,10 +353,14 @@ func sameCalibrationLinkMonotonicState(
 	before.measurementMaximumEpoch = nil
 	before.measurementMaximumPackets = 0
 	before.measurementMaximumBytes = 0
+	before.measurementMaximumBufferedPackets = 0
+	before.measurementMaximumBufferedBytes = 0
 	before.measurementMaximumPacketBytes = 0
 	after.measurementMaximumEpoch = nil
 	after.measurementMaximumPackets = 0
 	after.measurementMaximumBytes = 0
+	after.measurementMaximumBufferedPackets = 0
+	after.measurementMaximumBufferedBytes = 0
 	after.measurementMaximumPacketBytes = 0
 	return before == after
 }
@@ -492,7 +496,8 @@ func TestTunPathMeasurementBoundaryExcludesPriorLifetimeCounters(t *testing.T) {
 		t.Fatalf("second setup admission: %v", err)
 	}
 	setupWhileHeld := path.forwardLink.snapshot()
-	if setupWhileHeld.MaximumQueuedPackets < 2 || setupWhileHeld.MaximumQueuedBytes < 1300 {
+	if setupWhileHeld.MaximumQueuedPackets < 2 || setupWhileHeld.MaximumQueuedBytes < 1300 ||
+		setupWhileHeld.MaximumBufferedPackets < 2 || setupWhileHeld.MaximumBufferedBytes < 1300 {
 		t.Fatalf("setup did not establish the larger lifetime high-water mark: %+v", setupWhileHeld)
 	}
 	close(releaseFirstIngress)
@@ -520,7 +525,8 @@ func TestTunPathMeasurementBoundaryExcludesPriorLifetimeCounters(t *testing.T) {
 		forward.DeliveredPacketCount != 1 || forward.DeliveredByteCount != measuredByteCount {
 		t.Fatalf("measured interval retained setup counters: %+v", forward)
 	}
-	if forward.MaximumQueuedPackets != 1 || forward.MaximumQueuedBytes != measuredByteCount {
+	if forward.MaximumQueuedPackets != 1 || forward.MaximumQueuedBytes != measuredByteCount ||
+		forward.MaximumBufferedPackets != 1 || forward.MaximumBufferedBytes != measuredByteCount {
 		t.Fatalf("measured interval queue maxima are not exact: %+v", forward)
 	}
 	if forward.MaximumSubmittedPacketBytes != measuredByteCount {
@@ -533,6 +539,7 @@ func TestTunPathMeasurementBoundaryExcludesPriorLifetimeCounters(t *testing.T) {
 	lifetime := path.forwardLink.snapshot()
 	if lifetime.AdmittedPacketCount != 3 || lifetime.AdmittedByteCount != 1319 ||
 		lifetime.MaximumQueuedPackets < 2 || lifetime.MaximumQueuedBytes < 1300 ||
+		lifetime.MaximumBufferedPackets < 2 || lifetime.MaximumBufferedBytes < 1300 ||
 		lifetime.MaximumSubmittedPacketBytes != 700 {
 		t.Fatalf("lifetime diagnostic lost setup traffic: %+v", lifetime)
 	}

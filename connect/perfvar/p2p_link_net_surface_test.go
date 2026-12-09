@@ -936,8 +936,9 @@ func TestP2pLinkUDPConnSurfacesPreserveClosedAndMtuDispositions(t *testing.T) {
 	}
 }
 
-// A held first write occupies the hard queue for every wrapper method, so a
-// second write receives one exact silent ingress-drop disposition.
+// A held first write still under serialization occupies the hard queue for
+// every wrapper method, so a second write receives one exact silent
+// ingress-drop disposition.
 func TestP2pLinkUDPConnSurfacesShareHardQueueAdmission(t *testing.T) {
 	methods := []string{
 		"Write",
@@ -955,6 +956,10 @@ func TestP2pLinkUDPConnSurfacesShareHardQueueAdmission(t *testing.T) {
 		profile := testP2pLinkProfile(1500, oversizeModeDrop)
 		profile.QueuePacketCount = 1
 		profile.QueueByteCount = 1500
+		// One byte per second keeps the first write in the serialization
+		// buffer, not the delay line, for the whole assertion.
+		profile.RateBitsPerSecond = 8
+		profile.BurstByteCount = 1
 		link := newDirectionalLink(ctx, profile, 7900+int64(methodIndex), nil)
 		barrier := newP2pSurfaceScheduleBarrier(link)
 		delegate := &p2pSurfaceUDPConn{writes: make(chan p2pSurfaceWrite, 1)}
@@ -979,7 +984,7 @@ func TestP2pLinkUDPConnSurfacesShareHardQueueAdmission(t *testing.T) {
 		link.close()
 		cancel()
 		if snapshot.AdmittedPacketCount != 1 || snapshot.QueueDropPacketCount != 1 ||
-			snapshot.QueuedPacketCount != 1 ||
+			snapshot.QueuedPacketCount != 1 || snapshot.BufferedPacketCount != 1 ||
 			snapshot.WireByteCount != uint64(len(payload)+p2pIPv4UDPHeaderByteCount) {
 			t.Fatalf("%s hard queue disposition=%+v", method, snapshot)
 		}

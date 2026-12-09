@@ -253,8 +253,8 @@ func TestProviderReturnAdmissionReceiptUnderTargetKeepsLatestValidatedSnapshot(t
 				if err := json.Unmarshal(data, &decoded); err != nil {
 					t.Fatal(err)
 				}
-				if decoded.SchemaVersion != 14 || decoded.Correct || decoded.FailureStage != "workload" || decoded.FailureReason != failure.Error() {
-					t.Fatal("partial prefix changed schema14 workload-failure classification")
+				if decoded.SchemaVersion != 16 || decoded.Correct || decoded.FailureStage != "workload" || decoded.FailureReason != failure.Error() {
+					t.Fatal("partial prefix changed schema16 workload-failure classification")
 				}
 				var fields map[string]json.RawMessage
 				if err := json.Unmarshal(data, &fields); err != nil {
