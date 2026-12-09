@@ -1951,6 +1951,11 @@ func stripeRenewalPaidPeriodEndInConn(connOwner server.PgConn,
 //	2 expired / 3 billing retry / 5 revoked, renewal active  -> end
 //	    that renewal's paid window only (with its pre-ledger twin row); the
 //	    network's other App Store subscriptions keep theirs
+//	5 revoked, any group, whatever the others say             -> end that
+//	    transaction's own open window on the network (refunded, or revoked
+//	    from Family Sharing), unless it was upgraded; a network holds one
+//	    window per subscription group, and an entitled group must not keep a
+//	    refunded one open
 //	1 active with auto-renew off (cancel at period end)      -> nothing (status
 //	    stays 1 until expiry; the rule falls out of the status itself)
 //	production 4040010, the sandbox knows the transaction    -> nothing (a
@@ -2114,6 +2119,10 @@ func (run *paymentReconcileRun) reconcileAppleRenewal(
 		return true
 	}
 
+	// a refunded or revoked transaction ends its own window first, whichever
+	// direction the subscription takes below
+	revokedWindowIds := run.appleEndRevokedWindows(store, renewals, renewal, statuses)
+
 	if entitledTransaction != nil {
 		// credit direction: the store's latest entitled transaction may be a
 		// renewal whose notification never arrived
@@ -2222,8 +2231,9 @@ func (run *paymentReconcileRun) reconcileAppleRenewal(
 
 	// end direction: the store says the entitlement is already over --
 	// for the paid window this renewal's transaction belongs to, never the
-	// network's other App Store subscriptions
-	if renewal.EndTime.After(run.now) {
+	// network's other App Store subscriptions. A window ended above as
+	// revoked is not ended twice
+	if renewal.EndTime.After(run.now) && !revokedWindowIds[renewal.TransactionId] {
 		run.end(
 			store,
 			renewal.NetworkId,
@@ -2233,6 +2243,81 @@ func (run *paymentReconcileRun) reconcileAppleRenewal(
 		)
 	}
 	return true
+}
+
+// appleEndRevokedWindows ends, on the renewal's network, the open window of
+// each transaction the store reports revoked (status 5), with its pre-ledger
+// twin row, unless the transaction was upgraded: an upgraded subscription goes
+// on as another transaction. The end records the status, which a later
+// REFUND_REVERSED reads (model.AppleRefundEndedEntitlementInTx). It returns the
+// transaction ids of the windows it ended, or would end in a dry run.
+func (run *paymentReconcileRun) appleEndRevokedWindows(
+	store string,
+	renewals []*model.ReconcileSubscriptionRenewal,
+	renewal *model.ReconcileSubscriptionRenewal,
+	statuses *appleSubscriptionStatusesResponse,
+) map[string]bool {
+	ended := map[string]bool{}
+	for _, group := range statuses.Data {
+		for _, lastTransaction := range group.LastTransactions {
+			if lastTransaction.Status != appleStatusRevoked {
+				continue
+			}
+			claims, err := appleDecodeJwsPayload(lastTransaction.SignedTransactionInfo)
+			if err != nil {
+				run.record(
+					store,
+					model.PaymentReconcileActionError,
+					&renewal.NetworkId,
+					renewal.TransactionId,
+					map[string]any{"error": err.Error(), "leg": "decode"},
+				)
+				continue
+			}
+			transactionId, _ := appleControllerStringClaim(claims, "transactionId")
+			if transactionId == "" || ended[transactionId] {
+				continue
+			}
+			if upgraded, _ := claims["isUpgraded"].(bool); upgraded {
+				continue
+			}
+			window := appleOpenWindow(renewals, renewal.NetworkId, transactionId, run.now)
+			if window == nil {
+				continue
+			}
+			windowIds := appleWindowTransactionIds(renewals, window)
+			run.end(
+				store,
+				renewal.NetworkId,
+				paymentReconcileEndScope{transactionIds: windowIds},
+				transactionId,
+				map[string]any{"status": lastTransaction.Status},
+			)
+			for _, windowId := range windowIds {
+				ended[windowId] = true
+			}
+		}
+	}
+	return ended
+}
+
+// The network's latest renewal of the transaction still open at now, or nil.
+func appleOpenWindow(
+	renewals []*model.ReconcileSubscriptionRenewal,
+	networkId server.Id,
+	transactionId string,
+	now time.Time,
+) *model.ReconcileSubscriptionRenewal {
+	var window *model.ReconcileSubscriptionRenewal
+	for _, renewal := range renewals {
+		if renewal.NetworkId != networkId || renewal.TransactionId != transactionId || !renewal.EndTime.After(now) {
+			continue
+		}
+		if window == nil || renewal.EndTime.After(window.EndTime) {
+			window = renewal
+		}
+	}
+	return window
 }
 
 // Holds Pro through the billing grace period the store reports for the
