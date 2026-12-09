@@ -19,7 +19,9 @@
 //   - NS, MX, CAA and DS at the apex: the exact set of records. DS lives at
 //     the parent, so only a recursive resolver is asked for it. A Cloudflare
 //     zone's apex serves the CAA records Cloudflare adds for its Universal
-//     SSL CAs beside the zone's own, once the zone has any of its own.
+//     SSL CAs beside the zone's own, once the zone has any of its own
+//     (Domain.ServedCaa). Until a domain's CaaPendingUntil, no CAA at all
+//     matches too, so the records can be added after the watch expects them.
 //   - CNAME at a key name: the one target, or none. A proxied name and a
 //     flattened apex answer no CNAME.
 //   - A and AAAA at a key name, by its AddressRule: inside Cloudflare's ranges
@@ -46,6 +48,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // How the addresses of a key name are judged.
@@ -95,6 +98,11 @@ type Domain struct {
 	// (cloudflareUniversalSslCaa) at the apex beside Caa. It does so in a
 	// Cloudflare zone with Universal SSL once the zone holds any CAA record.
 	CloudflareAddsCaa bool
+	// Until then, an apex that serves no CAA at all matches as well as one
+	// that serves ServedCaa: the records are added while the watch already
+	// expects them, and public resolvers keep an empty answer for up to the
+	// zone's negative TTL. Zero: only ServedCaa matches.
+	CaaPendingUntil time.Time
 	// "keytag algorithm digesttype DIGEST" each, the digest upper case hex
 	Ds []string
 	// the key names
@@ -113,13 +121,42 @@ func (self *Domain) Fqdn(label string) string {
 	return normalizeName(label + "." + self.Name)
 }
 
-// The CAA records the apex serves: the zone's own, and Cloudflare's for its
-// Universal SSL CAs when Cloudflare adds them and the zone has any of its own.
+// The CAA records the apex serves: the zone's own, and, when Cloudflare adds
+// them and the zone has any of its own, Cloudflare's for its Universal SSL
+// CAs. For a property and CA domain that Cloudflare covers, it serves its own
+// record in place of the zone's: our `0 issue pki.goog` is answered as
+// Cloudflare's `0 issue pki.goog; cansignhttpexchanges=yes` (seen on our zones
+// 2026-12-09), so only the zone's records for other CA domains show.
 func (self *Domain) ServedCaa() []string {
-	if self.CloudflareAddsCaa && 0 < len(self.Caa) {
-		return append(slices.Clone(self.Caa), cloudflareUniversalSslCaa()...)
+	if !self.CloudflareAddsCaa || len(self.Caa) == 0 {
+		return slices.Clone(self.Caa)
 	}
-	return slices.Clone(self.Caa)
+	served := cloudflareUniversalSslCaa()
+	covered := map[string]bool{}
+	for _, record := range served {
+		covered[caaIssuerKey(record)] = true
+	}
+	for _, record := range self.Caa {
+		if !covered[caaIssuerKey(record)] {
+			served = append(served, record)
+		}
+	}
+	return served
+}
+
+// A CAA record's "flags tag issuer": its value up to the parameters.
+func caaIssuerKey(record string) string {
+	fields := strings.Fields(record)
+	if len(fields) < 3 {
+		return record
+	}
+	issuer, _, _ := strings.Cut(strings.Join(fields[2:], " "), ";")
+	return fields[0] + " " + strings.ToLower(fields[1]) + " " + strings.ToLower(strings.TrimSpace(issuer))
+}
+
+// Whether the apex may serve no CAA at all at now (Domain.CaaPendingUntil).
+func (self *Domain) caaPending(now time.Time) bool {
+	return now.Before(self.CaaPendingUntil)
 }
 
 // The CAA records Cloudflare serves at the apex of a zone with Universal SSL
@@ -127,10 +164,10 @@ func (self *Domain) ServedCaa() []string {
 // uses for the zone's edge certificates can keep issuing them. They are not
 // records of the zone: the API, the dashboard and the export don't show
 // them, and they can't be removed while Universal SSL is on. These are the
-// values public DNS served for Cloudflare zones with CAA records on
-// 2026-12-09. Cloudflare's documentation lists sectigo.com and no DigiCert,
-// and says the list changes for operational reasons: a change here follows
-// one of Cloudflare's.
+// values Cloudflare served on 2026-12-09, on our zones as on others.
+// Cloudflare's documentation lists sectigo.com and no DigiCert, and says the
+// list changes for operational reasons: a change here follows one of
+// Cloudflare's.
 func cloudflareUniversalSslCaa() []string {
 	return []string{
 		"0 issue comodoca.com",
@@ -166,11 +203,14 @@ func cloudflareUniversalSslCaa() []string {
 //   - bringyour.com and ur.network are Route 53 zones. api and connect on
 //     bringyour.com and ur.network's apex answer lb addresses (Route 53's
 //     weighted sets, one address a question).
-//   - Every domain publishes CAA (CLOUDFLARE.md G12, added 2026-12-09). The
-//     Cloudflare zones allow Let's Encrypt, Google Trust Services, SSL.com
-//     and Sectigo, and Cloudflare serves its Universal SSL CAs' records
-//     beside them (ServedCaa). bringyour.com and ur.network allow Let's
-//     Encrypt, and Amazon for the ACM certificates of their apex and www.
+//   - Every domain publishes CAA (CLOUDFLARE.md G12, owner go 2026-12-09).
+//     The Cloudflare zones allow Let's Encrypt, Google Trust Services,
+//     SSL.com and Sectigo, and Cloudflare serves its Universal SSL CAs'
+//     records with them (ServedCaa). bringyour.com and ur.network allow
+//     Let's Encrypt, and Amazon for the ACM certificates of their apex and
+//     www. The records are added after this code ships, so until
+//     2026-12-12T00:00Z an apex without any CAA matches too; after it, a
+//     missing record is a change again.
 //   - ur.io and bringyour.com are Amazon SES identities with Easy DKIM. Each
 //     publishes its three tokens' CNAMEs, the two standbys with empty keys
 //     too, which SES requires to stay published.
@@ -227,7 +267,7 @@ func DefaultDomains() []*Domain {
 			Names:             []*Name{empty(""), empty("www")},
 		}
 	}
-	return []*Domain{
+	domains := []*Domain{
 		{
 			Name:              "ur.io",
 			Ns:                cloudflareMarioSierra,
@@ -338,6 +378,11 @@ func DefaultDomains() []*Domain {
 			Names: []*Name{lb("")},
 		},
 	}
+	// the CAA records are added once this code is live (CLOUDFLARE.md G12)
+	for _, domain := range domains {
+		domain.CaaPendingUntil = time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	}
+	return domains
 }
 
 // What the expectations need from where the watch runs.
@@ -346,6 +391,9 @@ type Inputs struct {
 	// answer from. Empty: those addresses cannot be judged, and their checks
 	// are unobserved.
 	LbAddresses []netip.Addr
+	// The time the checks are judged at, for Domain.CaaPendingUntil. Zero:
+	// the time of the check.
+	Now time.Time
 }
 
 // The outcome of one check.
@@ -455,10 +503,29 @@ func domainChecks(domain *Domain, inputs *Inputs, settings *CheckSettings) []*ch
 			},
 		}
 	}
+	servedCaa := domain.ServedCaa()
+	caaCheck := exactSet(TypeCaa, servedCaa)
+	now := inputs.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if domain.caaPending(now) {
+		caaCheck.judge = func(records []Record) (string, bool) {
+			data := ownedData(records, apex, TypeCaa)
+			if len(data) == 0 {
+				return "", true
+			}
+			detail, ok := judgeExactSet(data, normalizeValues(TypeCaa, servedCaa))
+			if !ok {
+				detail += " or none until " + domain.CaaPendingUntil.UTC().Format(time.RFC3339)
+			}
+			return detail, ok
+		}
+	}
 	checks = append(checks,
 		exactSet(TypeNs, domain.Ns),
 		exactSet(TypeMx, domain.Mx),
-		exactSet(TypeCaa, domain.ServedCaa()),
+		caaCheck,
 	)
 	if !settings.Authoritative {
 		checks = append(checks, exactSet(TypeDs, domain.Ds))
