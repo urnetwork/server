@@ -38,6 +38,12 @@ package controller
 // held to the services. api's verifier judges the base again at the tip as every
 // reader does, a bit its own release lacks or rows clearing one included.
 //
+// Community (owner decision 816; D-TEAM-36; D-EVS-80): on a network whose log a local store holds
+// (model.NetworkLogLocal) the POSTs answer 409 local_store, the read too outside a downgrade's grace, and base 1 is
+// refused for a network whose sidecars enrolled while it was Community. POST /network/config/adopt takes the log
+// from the local store: an upgrade's first migration, or a renewal's hand-back inside a grace
+// (model/config_log_adopt.go).
+//
 // Refusals answer {"error", "code", "tip"}: 403 config_refused, 409
 // config_tip_moved, config_unadmitted's 403 and feature_unsupported's 403; an
 // unavailable store or a process with no first metadata cluster answers 503.
@@ -199,6 +205,10 @@ func NetworkConfigDelta(args *NetworkConfigDeltaArgs, clientSession *session.Cli
 	if err != nil {
 		return nil, err
 	}
+	// a local store holds a Community network's log, and api appends none from NetworkDowngradeTime on (D-TEAM-36)
+	if err := model.ConfigLogAppendLocalCheck(clientSession.Ctx, clientSession.ByJwt.NetworkId); err != nil {
+		return nil, err
+	}
 	admitted, err := configClientAdmitted(sequencer, clientSession)
 	if err != nil {
 		return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
@@ -232,7 +242,15 @@ func NetworkConfigProjectionPublish(args *NetworkConfigProjectionPublishArgs, cl
 	if err != nil {
 		return nil, err
 	}
+	if err := model.ConfigLogAppendLocalCheck(clientSession.Ctx, clientSession.ByJwt.NetworkId); err != nil {
+		return nil, err
+	}
 	if args.Genesis != nil {
+		// a network whose sidecars enrolled while it was Community takes its Genesis with its first migration
+		// (D-EVS-80), by POST /network/config/adopt
+		if err := model.ConfigLogBaseOneLocalCheck(clientSession.Ctx, clientSession.ByJwt.NetworkId); err != nil {
+			return nil, err
+		}
 		// base 1: the genesis must name this network and the bearer's own
 		// client's sidecar as its first device (§7.9's who); its owner being
 		// the network's owner is checked where the genesis's member rows are,
@@ -304,6 +322,10 @@ func NetworkConfigProjection(args *NetworkConfigProjectionArgs, clientSession *s
 	if err != nil {
 		return nil, err
 	}
+	// a local network's log is api's to serve only through a downgrade's grace
+	if err := model.ConfigLogReadLocalCheck(clientSession.Ctx, clientSession.ByJwt.NetworkId); err != nil {
+		return nil, err
+	}
 	read, err := sequencer.Read(clientSession.Ctx, clientSession.ByJwt.NetworkId, args.After)
 	if errors.Is(err, model.ErrConfigLogGenesisMissing) {
 		return nil, fmt.Errorf("%d The log's genesis is not written yet.", http.StatusServiceUnavailable)
@@ -318,4 +340,74 @@ func NetworkConfigProjection(args *NetworkConfigProjectionArgs, clientSession *s
 		Tip:     configPinResult(read.Tip),
 		More:    read.More,
 	}, nil
+}
+
+// POST /network/config/adopt's body: a local store's log, each message verbatim (§7.9's upgrade and downgrade rows).
+type NetworkConfigAdoptArgs struct {
+	// The Signed Genesis; required for an upgrade's first migration.
+	Genesis []byte `json:"genesis,omitempty"`
+	// The entries from the retention point, or for a renewal's hand-back those past api's tip, each AuthEntry.
+	Entries [][]byte `json:"entries"`
+	// The rows of each base among the entries.
+	Rows [][]byte `json:"rows"`
+	// The Signed EvsPush of each config version, oldest first, from version 1.
+	ConfigPushes [][]byte `json:"config_pushes,omitempty"`
+}
+
+// POST /network/config/adopt: api takes the log from a local store, an upgrade's first migration or a renewal's
+// hand-back inside a grace, answering the adopted tip {n, A_n}. The caller is an untagged, lasting top-level client
+// whose sidecar the run admits standing at its tip; an upgrade's Genesis names that sidecar, the network owner's,
+// as base 1's does (§7.9's who).
+func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
+	if args == nil || (len(args.Entries) == 0 && len(args.Genesis) != 0) {
+		return nil, fmt.Errorf("%d An adoption carries its entries.", http.StatusBadRequest)
+	}
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		return nil, err
+	}
+	ctx := clientSession.Ctx
+	networkId := clientSession.ByJwt.NetworkId
+	// a Community network's log stays with its local store; api adopts it at a paid tier only
+	if model.NetworkTierOfFresh(ctx, networkId) == model.NetworkTierFree {
+		return nil, model.NewConfigLogLocalStoreError("a Community network's log stays with its local store")
+	}
+	sidecarId := configClientSidecar(clientSession)
+	if sidecarId == (server.Id{}) {
+		return nil, configUnadmitted("an adoption comes from a bound device")
+	}
+	networkClient := model.GetNetworkClient(ctx, *clientSession.ByJwt.ClientId)
+	if networkClient == nil || networkClient.SourceClientId != nil {
+		return nil, configUnadmitted("an adoption comes from a top-level client")
+	}
+	taggedOrEphemeral, err := model.ClientTaggedOrEphemeral(ctx, *clientSession.ByJwt.ClientId)
+	if err != nil {
+		return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	}
+	if taggedOrEphemeral {
+		return nil, configUnadmitted("an adoption comes from an untagged device that is not ephemeral")
+	}
+	pin, err := sequencer.Adopt(ctx, networkId, &model.ConfigLogAdoption{
+		Genesis:      args.Genesis,
+		Entries:      args.Entries,
+		Rows:         args.Rows,
+		ConfigPushes: args.ConfigPushes,
+	}, &model.ConfigLogAdoptCaller{
+		SidecarId: sidecar.Id(sidecarId),
+		CheckGenesis: func(genesis *bridge.Genesis) error {
+			// the caller's own sidecar, an untagged one of the network's owner (checked above), as base 1's
+			if !bytes.Equal(genesis.GetOwnerSidecarId(), sidecar.Id(sidecarId).Bytes()) {
+				return configUnadmitted("an upgrade's genesis names the uploading device")
+			}
+			if !configGenesisOwner(clientSession, genesis) {
+				return configUnadmitted("an upgrade's genesis names the network's owner")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	model.SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
+	return configPinResult(pin), nil
 }
