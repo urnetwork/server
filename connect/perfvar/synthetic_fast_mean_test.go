@@ -18,7 +18,7 @@ import (
 	"github.com/urnetwork/sdk"
 )
 
-const syntheticFastMinimumMeanMbps = 200.0
+const syntheticFastMinimumMeanMbps = 350.0
 const syntheticFastNavigationLimit = 5 * time.Second
 
 // Only this owned error denotes complete evidence below the numeric bar.
@@ -204,9 +204,9 @@ func syntheticFastMeanControl(rates [5]float64) syntheticFastSequenceReport {
 // Unequal run durations distinguish the required equal mean from aggregate
 // bytes/time; a slow cold window must remain included rather than discarded.
 func TestSyntheticFastMeanIncludesAllFiveWholeRuns(t *testing.T) {
-	sequence := syntheticFastMeanControl([5]float64{100, 150, 200, 250, 300})
+	sequence := syntheticFastMeanControl([5]float64{250, 300, 350, 400, 450})
 	report, err := syntheticFastFiveWindowMean(sequence)
-	if err != nil || !report.Valid || report.ArithmeticMeanMbps != 200 || report.WindowMbps != [5]float64{100, 150, 200, 250, 300} {
+	if err != nil || !report.Valid || report.ArithmeticMeanMbps != 350 || report.WindowMbps != [5]float64{250, 300, 350, 400, 450} {
 		t.Fatalf("five-window equal mean changed: report=%+v err=%v", report, err)
 	}
 }
@@ -217,7 +217,7 @@ func TestSyntheticFastMeanThresholdBoundary(t *testing.T) {
 	for _, row := range []struct {
 		rate     float64
 		accepted bool
-	}{{rate: 199.999, accepted: false}, {rate: 200, accepted: true}, {rate: 200.001, accepted: true}} {
+	}{{rate: 349.999, accepted: false}, {rate: 350, accepted: true}, {rate: 350.001, accepted: true}} {
 		report, err := syntheticFastFiveWindowMean(syntheticFastMeanControl([5]float64{row.rate, row.rate, row.rate, row.rate, row.rate}))
 		if (err == nil) != row.accepted || report.Valid != row.accepted {
 			t.Fatalf("threshold %.6f: report=%+v err=%v", row.rate, report, err)
@@ -259,7 +259,7 @@ func TestSyntheticFastMeanRejectsInvalidWindows(t *testing.T) {
 			s.Runs[0].Workload.LoadedCanceledProbeNs = []int64{int64(5 * time.Second)}
 		}},
 	} {
-		sequence := syntheticFastMeanControl([5]float64{300, 300, 300, 300, 300})
+		sequence := syntheticFastMeanControl([5]float64{450, 450, 450, 450, 450})
 		row.mutate(&sequence)
 		if report, err := syntheticFastFiveWindowMean(sequence); err == nil || report.Valid {
 			t.Fatalf("%s supplied an accepted mean: %+v", row.name, report)
