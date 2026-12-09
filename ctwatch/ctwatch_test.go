@@ -2,6 +2,7 @@ package ctwatch
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -145,8 +146,61 @@ func TestJudgeAcceptedForeignAndFriendlyName(t *testing.T) {
 	}
 }
 
+// A retired name stays out of the rules and only its last certificate is
+// accepted, by its tbs_sha256: that certificate is no finding, and a finding
+// of it kept from before the acceptance is gone when judged again. Any other
+// certificate for the name is a finding: a renewal with the same names from
+// the same CA, and a certificate from any CA.
+func TestJudgeRetiredNameAcceptsOnlyItsLastCertificate(t *testing.T) {
+	retiredName := "beta.app.ur.network"
+	domain := testDomain(t, "ur.network")
+	// as Cert Spotter lists it; its other name is not ours
+	last := &Issuance{
+		Id:        "1",
+		TbsSha256: "2d8d371d0a482f0956217a1b9c78ca44ce879a3d310dfa864e956dd7b2703e66",
+		DnsNames:  []string{retiredName, "www.example.org"},
+		Issuer:    testLetsEncrypt,
+		NotBefore: time.Date(2026, 10, 24, 6, 43, 48, 0, time.UTC),
+		NotAfter:  time.Date(2027, 1, 22, 6, 43, 47, 0, time.UTC),
+	}
+	if finding := Judge(domain, last); finding != nil {
+		t.Fatalf("the accepted certificate is a finding: %+v", *finding)
+	}
+	unaccepted := *domain
+	unaccepted.Accepted = nil
+	kept := Judge(&unaccepted, last)
+	if kept == nil || kept.Reason != ReasonName || !slices.Equal(kept.UnexpectedNames, []string{retiredName}) {
+		t.Fatalf("the certificate before its acceptance: %+v", kept)
+	}
+	if again := Rejudge(domain, kept); again != nil {
+		t.Fatalf("a kept finding of the accepted certificate judged again: %+v", *again)
+	}
+
+	renewal := testIssuance("2", testLetsEncrypt, retiredName, "www.example.org")
+	finding := Judge(domain, renewal)
+	if finding == nil || finding.Reason != ReasonName || !slices.Equal(finding.UnexpectedNames, []string{retiredName}) {
+		t.Fatalf("a renewal: %+v", finding)
+	}
+	for _, c := range []struct {
+		id     string
+		issuer *IssuanceIssuer
+	}{
+		{id: "3", issuer: testLetsEncrypt},
+		{id: "4", issuer: testGoogle},
+		{id: "5", issuer: testSectigo},
+		{id: "6", issuer: testSslCom},
+		{id: "7", issuer: testAmazon},
+		{id: "8", issuer: testOtherCa},
+	} {
+		if finding := Judge(domain, testIssuance(c.id, c.issuer, retiredName)); finding == nil {
+			t.Errorf("a certificate for the retired name by %s is no finding", c.issuer.FriendlyName)
+		}
+	}
+}
+
 // The defaults are well formed: every rule names known issuers and only
-// names of its domain.
+// names of its domain, and every accepted tbs_sha256 is written as Judge
+// compares it.
 func TestDefaultDomainsAreWellFormed(t *testing.T) {
 	seen := map[string]bool{}
 	for _, domain := range DefaultDomains() {
@@ -167,6 +221,11 @@ func TestDefaultDomainsAreWellFormed(t *testing.T) {
 				if name != normalizeName(name) || name != domain.Name && !strings.HasSuffix(name, "."+domain.Name) {
 					t.Errorf("%s: name %q is outside the domain or not normalized", domain.Name, name)
 				}
+			}
+		}
+		for _, tbsSha256 := range domain.Accepted {
+			if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(tbsSha256) {
+				t.Errorf("%s: accepted %q is not a lower case hex sha256", domain.Name, tbsSha256)
 			}
 		}
 	}

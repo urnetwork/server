@@ -98,7 +98,7 @@ type Domain struct {
 	Name  string
 	Rules []*Rule
 	// The tbs_sha256 of certificates reviewed and accepted although
-	// unexpected: they are no longer findings.
+	// unexpected, in lower case hex: they are no longer findings.
 	Accepted []string
 }
 
@@ -202,6 +202,13 @@ func DefaultDomains() []*Domain {
 			Rules: []*Rule{
 				{Issuers: []Issuer{IssuerLetsEncrypt}, Names: platformNames("ur.network")},
 				{Issuers: []Issuer{IssuerAmazon}, Names: []string{"ur.network", "www.ur.network"}},
+			},
+			Accepted: []string{
+				// a retired name's last certificate (Let's Encrypt, 2026-10-24),
+				// accepted until it expires 2027-01-22. The name stays out of
+				// the rules, so any other certificate for it is a finding
+				// (owner, 2026-12-09).
+				"2d8d371d0a482f0956217a1b9c78ca44ce879a3d310dfa864e956dd7b2703e66",
 			},
 		},
 	}
