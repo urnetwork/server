@@ -12,6 +12,7 @@ package monitor
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -562,9 +563,10 @@ func TestDowngradeGraceSignalStatementOnFakeClock(t *testing.T) {
 
 // The pass and the watcher together: the pass (model.RunDowngradeGracePass, in mode on) writes each grace at its fake
 // clock and the watcher reads it at its own, so each class fires on what the pass leaves and clears on what the pass
-// then writes, for a lapse whose market never says why and for a chosen downgrade. The pass reads the tier and the fall
-// at the real clock, so each fall is an hour before real now and both fake clocks move ahead of it. The deletion is
-// refused, as taskworker's deps refuse it until storage-grace-delete's job exists, so a grace stands past its end.
+// then writes, for a lapse whose market never says why and for a chosen downgrade, each a network that keeps a hosted
+// log, a network_acl_head row, since the pass takes no other (§19.4). The pass reads the tier and the fall at the real
+// clock, so each fall is an hour before real now and both fake clocks move ahead of it. The deletion is refused, as
+// taskworker's deps refuse it until storage-grace-delete's job exists, so a grace stands past its end.
 func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 	if !server.SidecarMg2Linked() {
 		t.Skip("network_quota_state is MG2's, which this binary does not link: run with -tags sidecar_pending")
@@ -585,13 +587,18 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 				Pro:                   true,
 			})
 		}
-		// a network with a sign-in address that fell from Pro an hour ago and keeps hosted bytes
+		// a network with a sign-in address that fell from Pro an hour ago and keeps a hosted log, a network_acl_head
+		// row, which is what the pass takes (§19.4), and hosted bytes
 		fallenNetwork := func() (server.Id, time.Time) {
 			t.Helper()
 			networkId := server.NewId()
 			model.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("grace%s", networkId), server.NewId())
 			realNow := server.NowUtc()
 			addProBalance(networkId, realNow.Add(-time.Hour).AddDate(0, -1, 0), realNow.Add(-time.Hour))
+			chain := sha256.Sum256(append([]byte("hosted log "), networkId.Bytes()...))
+			if advanced, err := model.AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false); err != nil || !advanced {
+				t.Fatalf("the network's hosted log: advanced %t, %v", advanced, err)
+			}
 			if err := model.SetNetworkStoredByteCount(ctx, networkId, 4096); err != nil {
 				t.Fatal(err)
 			}
