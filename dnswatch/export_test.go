@@ -108,11 +108,13 @@ func TestReadExport(t *testing.T) {
 // watched, and for each watched zone its apex NS, MX and CAA are the export's
 // (the zone's own CAA: the records Cloudflare adds for Universal SSL are not
 // in the export), and each key name's rule is what its records mean once
-// Cloudflare serves them. A proxied record answers Cloudflare's addresses and an HTTPS record; a
-// DNS-only CNAME answers itself, except at the apex, where Cloudflare
-// flattens it into its target's addresses (main-lb.bringyour.com's are the
-// lb's); DNS-only addresses answer exactly; no record answers nothing. Name
-// the export directory (xops dns/cloudflare-export/<date>) in
+// Cloudflare serves them. A proxied record answers Cloudflare's addresses and
+// an HTTPS record; a DNS-only CNAME answers itself, except at the apex, where
+// Cloudflare flattens it into its target's addresses (main-lb.bringyour.com's
+// are the lb's); DNS-only addresses answer exactly; no record answers nothing.
+// The SES DKIM CNAMEs of a watched zone are exactly the export's CNAMEs to
+// dkim.amazonses.com, so a token added at SES and published goes watched too.
+// Name the export directory (xops dns/cloudflare-export/<date>) in
 // URNETWORK_CLOUDFLARE_EXPORT; without it the test skips, since the export is
 // kept in a private repository.
 func TestDefaultDomainsMatchCloudflareExport(t *testing.T) {
@@ -152,6 +154,19 @@ func TestDefaultDomainsMatchCloudflareExport(t *testing.T) {
 			if detail, ok := judgeExactSet(apexData(recordType), normalizeValues(recordType, expected)); !ok {
 				t.Errorf("%s %s: the export %s", apex, recordType, detail)
 			}
+		}
+		exportedDkim := []string{}
+		for _, record := range records {
+			if record.recordType == "CNAME" && strings.HasSuffix(normalizeName(record.data), ".dkim.amazonses.com") {
+				exportedDkim = append(exportedDkim, record.name+" "+normalizeName(record.data))
+			}
+		}
+		watchedDkim := []string{}
+		for _, token := range domain.SesDkimTokens {
+			watchedDkim = append(watchedDkim, domain.Fqdn(token+"._domainkey")+" "+normalizeName(token+".dkim.amazonses.com"))
+		}
+		if detail, ok := judgeExactSet(exportedDkim, watchedDkim); !ok {
+			t.Errorf("%s SES DKIM CNAMEs: the export %s", apex, detail)
 		}
 		for _, name := range domain.Names {
 			fqdn := domain.Fqdn(name.Label)

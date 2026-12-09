@@ -17,9 +17,9 @@ package work
 //
 // What a run found is exported as gauges by the process that ran it, for
 // ObservationTtl only (dns_watch_metrics.go), and read by the warp alert rules
-// (grafana/alerting/dns-watch.yml in the warp repo): an NS or MX mismatch
-// pages, any other warns, a check that stays unobserved warns, and so does a
-// watch that stops running.
+// (grafana/alerting/dns-watch.yml in the warp repo): an NS, MX or SES DKIM
+// mismatch pages, any other warns, a check that stays unobserved warns, and so
+// does a watch that stops running.
 //
 // The lb's addresses, which api and connect on bringyour.com, ur.network and
 // lag.dev's flattened apex answer, are read each run from the active

@@ -29,11 +29,15 @@ const (
 	TypeAaaa  RecordType = "AAAA"
 	TypeCname RecordType = "CNAME"
 	TypeHttps RecordType = "HTTPS"
+	// Not a wire type: the CNAME of an Amazon SES DKIM token, asked as a
+	// CNAME and reported apart from the key names' CNAMEs, so that its
+	// change pages (warp's DnsDkimChanged).
+	TypeDkim RecordType = "DKIM"
 )
 
 // Every record type the watch judges, in a fixed order.
 func RecordTypes() []RecordType {
-	return []RecordType{TypeNs, TypeMx, TypeCaa, TypeDs, TypeA, TypeAaaa, TypeCname, TypeHttps}
+	return []RecordType{TypeNs, TypeMx, TypeCaa, TypeDs, TypeA, TypeAaaa, TypeCname, TypeHttps, TypeDkim}
 }
 
 // The wire types of CAA (RFC 8659) and DS (RFC 4034), which dnsmessage does
