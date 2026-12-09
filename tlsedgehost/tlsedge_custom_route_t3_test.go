@@ -228,7 +228,7 @@ func newT3RouteWorld(t testing.TB) *t3RouteWorld {
 		t.Fatal(err)
 	}
 	world.custom = custom
-	world.accountKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	world.accountKey, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +757,7 @@ func (self *t3RouteWorld) storedLeases() map[connect.Id]*socketsservice.SocketCa
 // A self-signed CA the rows' certificates chain to, the custom chains TLS-M6-05's Register checks.
 func newT3RouteCaCertificate(t testing.TB, now time.Time) (*x509.Certificate, *ecdsa.PrivateKey) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -786,7 +786,7 @@ func newT3RouteCaCertificate(t testing.TB, now time.Time) (*x509.Certificate, *e
 func (self *t3RouteWorld) customCsr(device *sidecartest.AdmissionDevice) (*ecdsa.PrivateKey, *sidecar.TlsCertOrderArgs) {
 	t := self.t
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

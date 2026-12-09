@@ -368,7 +368,7 @@ func writeTlsChallengeE2eFile(directory string, name string, content string) err
 func (self *tlsChallengeE2eWorld) device(admin bool) *tlsChallengeE2eDevice {
 	self.t.Helper()
 	identityKey := bridge.TestSigningKey(server.NewId().String())
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		self.t.Fatal(err)
 	}

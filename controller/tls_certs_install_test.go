@@ -141,7 +141,7 @@ func (self *tlsInstallTestNetwork) device(targets []string, actions ...protocol.
 	t.Helper()
 	identityKey := bridge.TestSigningKey(sidecar.NewId().String())
 	identityPublicKey := identityKey.PublicKey()
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
