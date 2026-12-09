@@ -97,11 +97,55 @@ func TestLoadSubscriptionMetricsSnapshotCountsReceivedPaymentsNeverCredited(t *t
 	})
 }
 
+// A recorded Solana payment under the dust floor is not a purchase and is not
+// counted, however old: on Main a dust transfer recorded underpaid against a
+// plan's quote months earlier kept the usdc_solana count above zero
+// and so kept the uncredited payments alert firing for a payment no one can
+// credit. A payment at the floor still counts, and the oldest age is the
+// oldest counted payment's, not the dust's.
+func TestLoadSubscriptionMetricsSnapshotLeavesSolanaDustUncounted(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+		settings := DefaultSubscriptionMetricsSettings()
+
+		record := func(signature string, reason string, amountUsd float64, age time.Duration) {
+			transactionTime := now.Add(-age)
+			err := RecordUnfulfilledSolanaPayment(ctx, &UnfulfilledSolanaPayment{
+				TxSignature:     signature,
+				Reason:          reason,
+				TokenAmountUsd:  amountUsd,
+				TransactionTime: &transactionTime,
+			})
+			connect.AssertEqual(t, err, nil)
+		}
+		// dust: a cent against a quote, and a transfer just under the floor
+		record("uncredited-dust-cent", SolanaUnfulfilledReasonUnderpaid, 0.02, 60*24*time.Hour)
+		record("uncredited-dust-under", SolanaUnfulfilledReasonNoIntent, settings.UncreditedSolanaDustUsd-0.000001, 3*time.Hour)
+		// a purchase: exactly the floor, and a plan's price
+		record("uncredited-floor", SolanaUnfulfilledReasonNoIntent, settings.UncreditedSolanaDustUsd, 90*time.Minute)
+		record("uncredited-price", SolanaUnfulfilledReasonNoIntent, 3, 2*time.Hour)
+
+		snapshot := LoadSubscriptionMetricsSnapshotWithSettings(ctx, now, settings)
+		connect.AssertEqual(t, snapshot.UncreditedPayments[CryptoAssetUsdcSolana], int64(2))
+		age := time.Duration(snapshot.UncreditedOldestAgeSeconds[CryptoAssetUsdcSolana]) * time.Second
+		if age < 2*time.Hour-time.Minute || 2*time.Hour+time.Minute < age {
+			t.Fatalf("usdc_solana oldest age = %s, want the 2 h payment's, not the dust's", age)
+		}
+
+		// a zero floor counts every recorded payment
+		settings.UncreditedSolanaDustUsd = 0
+		snapshot = LoadSubscriptionMetricsSnapshotWithSettings(ctx, now, settings)
+		connect.AssertEqual(t, snapshot.UncreditedPayments[CryptoAssetUsdcSolana], int64(4))
+	})
+}
+
 // The uncredited query reads the three ledgers, names a closed rail set, and
 // exports only rails, counts and ages.
 func TestSubscriptionMetricsUncreditedQueryContract(t *testing.T) {
 	for _, required := range []string{
 		"FROM solana_unfulfilled_payment unfulfilled",
+		"WHERE $3 <= unfulfilled.token_amount_usd",
 		"COALESCE(unfulfilled.transaction_time, unfulfilled.record_time)",
 		"FROM crypto_payment_receipt receipt",
 		"receipt.state IN ('seen', 'confirmed', 'review')",
