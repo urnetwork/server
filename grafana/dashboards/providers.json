@@ -6353,6 +6353,65 @@
         }
       ],
       "description": "Selector-mode requests per second with an IPv6 need (dualstack_target_count above held_dualstack_count, D11.1), by whether the answer held enough dualstack providers to meet it, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §8.1). A quality window needs one dualstack client; short means its location had no eligible dualstack provider of either protocol."
+    },
+    {
+      "id": 945,
+      "type": "timeseries",
+      "title": "quality lookups by plan: served from Quality or substituted",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 281
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "decimals": 2,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 30,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (lookup, plan, served) (rate(urnetwork_findproviders2_quality_lookups_total{env=\"$env\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{lookup}} {{plan}} {{served}}"
+        }
+      ],
+      "description": "find-providers2 quality lookups per second (rank mode quality, or none) by caller, the plan of the lookup's network and what served them, summed over the api, alt, proxy and taskworker processes. The Quality pool is for UR Pro and Embed plans (owner, 2026-12-09): their lookups are served from Quality, then Speed, then Online (quality); a free network's, and one with no network (no credential, one that did not verify, or a plan read that failed: unknown), are answered as speed lookups, Speed then Online (substituted). app is a lookup over http; hosted is a hosted proxy's discovery and the exit draws made for hosted proxies, which follow the plan of the network that owns the proxy."
     }
   ]
 }

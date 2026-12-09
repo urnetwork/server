@@ -5240,7 +5240,9 @@ type FindProviders2Args struct {
 	// is accepted with "online" and changes nothing: the online bucket has
 	// no minimums to force. Unlike a forced quality or speed answer, which
 	// keeps only the common gates, a forced online answer therefore leaves out
-	// the providers the URL-success rule excludes.
+	// the providers the URL-success rule excludes. A request that excludes the
+	// Quality pool (ExcludeQualityPool) is answered for "quality" as for
+	// "speed".
 	RankMode     RankMode `json:"rank_mode"`
 	ForceMinimum bool     `json:"force_minimum"`
 	// IpFamily filters providers by proven address family, in the connect
@@ -5297,6 +5299,14 @@ type FindProviders2Args struct {
 	// keeps the carrier-blind answer; an id that is not "as" and an ASN is
 	// refused with a 400. Not a UR Pro feature: it reads no credential.
 	Carrier string `json:"carrier,omitempty"`
+	// Keeps the Quality pool out of the request
+	// (network_client_location_quality_pool.go): a quality request, the
+	// default, is answered as a speed request, from the Speed pool and then
+	// the Online union, and a speed request borrows no Quality native. The
+	// platform sets it, never a client, for a lookup whose network is on
+	// neither UR Pro nor an Embed plan, over http and for hosted proxies alike
+	// (FindProviders2WithQualityPool). Unset keeps the answer as it was.
+	ExcludeQualityPool bool `json:"-"`
 }
 
 // The selectors of a selector-mode request (FP2-PROTOCOL.md §5.1), and the
@@ -6791,6 +6801,9 @@ func FindProviders2(
 	session *session.ClientSession,
 ) (*FindProviders2Result, error) {
 	requestTime := server.NowUtc()
+	// a request without the Quality pool asks for speed in place of quality,
+	// in either mode and in every metric of the answer
+	findProviders2 = findProviders2WithQualityPoolRule(findProviders2)
 	recordFindProviders2PostQuantumRequest(findProviders2)
 	// an exit class this server cannot enforce is refused before any read, in
 	// either mode: it must never widen to every exit. Over http it is a 400
@@ -7660,7 +7673,9 @@ func FindProviders2(
 			// online union. Every borrowed page passes the same request filters;
 			// tier offsets preserve its lower client-visible priority. A
 			// force_minimum request borrows nothing; when its forced pool answered
-			// nothing, the online fallback answers instead.
+			// nothing, the online fallback answers instead. A request that
+			// excludes the Quality pool skips the Quality natives: Speed, then
+			// the online union.
 			if otherRankMode, ok := backfillRankMode(rankMode); ok {
 				remainingCount := func() int {
 					return count - len(clientIds) - len(borrowedClientIds)
@@ -7757,72 +7772,81 @@ func FindProviders2(
 						}
 					}
 				} else if 0 < remainingCount() {
-					observation.enter("load_backfill")
-					observation.load.privateSource = "alternate_legacy"
-					otherClientScores, otherCursor, err := loadPreferredClientScoresWithPartition(
-						requestSettings.NativeReaderEnabled,
-						false,
-						otherRankMode,
-						session.Ctx,
-						locationIds,
-						locationGroupIds,
-						clientLocationId,
-						loadCount,
-						facets,
-						partition,
-						&observation.load,
-					)
-					if err != nil {
-						if session.Ctx.Err() != nil {
+					// 1. the other bucket's natives, unless they are the Quality pool
+					// the request excludes (findProviders2BorrowsNatives): a speed
+					// request without it goes from its own natives to the Online
+					// union.
+					otherClientScores := map[server.Id]*ClientScore{}
+					var otherCursor *clientScoreCursor
+					pastCutoffClientScores := map[server.Id]*ClientScore{}
+					if findProviders2BorrowsNatives(findProviders2, otherRankMode) {
+						observation.enter("load_backfill")
+						observation.load.privateSource = "alternate_legacy"
+						var err error
+						otherClientScores, otherCursor, err = loadPreferredClientScoresWithPartition(
+							requestSettings.NativeReaderEnabled,
+							false,
+							otherRankMode,
+							session.Ctx,
+							locationIds,
+							locationGroupIds,
+							clientLocationId,
+							loadCount,
+							facets,
+							partition,
+							&observation.load,
+						)
+						if err != nil {
+							if session.Ctx.Err() != nil {
+								return nil, err
+							}
+							observation.backfillUnavailable = true
+							if otherCursor != nil {
+								otherCursor.sourceIncomplete = true
+							}
+						}
+						if otherClientScores == nil {
+							otherClientScores = map[server.Id]*ClientScore{}
+						}
+						observation.loaded += len(otherClientScores)
+						if err := readExclusions(otherClientScores, otherRankMode, true, nil); err != nil {
 							return nil, err
 						}
-						observation.backfillUnavailable = true
-						if otherCursor != nil {
-							otherCursor.sourceIncomplete = true
+						filterPool(otherClientScores, otherRankMode, hardExcludedClientIds)
+						if otherCursor != nil && otherCursor.nativeOnly {
+							retainNativeClientScores(otherClientScores, otherRankMode)
 						}
-					}
-					if otherClientScores == nil {
-						otherClientScores = map[server.Id]*ClientScore{}
-					}
-					observation.loaded += len(otherClientScores)
-					if err := readExclusions(otherClientScores, otherRankMode, true, nil); err != nil {
-						return nil, err
-					}
-					filterPool(otherClientScores, otherRankMode, hardExcludedClientIds)
-					if otherCursor != nil && otherCursor.nativeOnly {
-						retainNativeClientScores(otherClientScores, otherRankMode)
-					}
-					if err := refillPool(otherClientScores, nativeClientScores, otherRankMode, otherCursor, hardExcludedClientIds, true, true); err != nil {
-						return nil, err
-					}
-					observation.backfillClientScores = otherClientScores
-					observation.enter("select")
+						if err := refillPool(otherClientScores, nativeClientScores, otherRankMode, otherCursor, hardExcludedClientIds, true, true); err != nil {
+							return nil, err
+						}
+						observation.backfillClientScores = otherClientScores
+						observation.enter("select")
 
-					// 1. the other bucket's natives. Quality borrows only the Speed
-					// natives within its own latency and throughput cutoffs, their
-					// Quality tier below ClientScoreCutoffTier. Those past the
-					// cutoffs are online members, as every native is, and wait for
-					// the Online fallback.
-					borrowableClientScores := map[server.Id]*ClientScore{}
-					pastCutoffClientScores := map[server.Id]*ClientScore{}
-					for clientId, clientScore := range otherClientScores {
-						if !clientScore.PassesMinimums[otherRankMode] ||
-							(otherRankMode == RankModeQuality && !qualityReadClientIds[clientId]) {
-							continue
+						// Quality borrows only the Speed natives within its own
+						// latency and throughput cutoffs, their Quality tier below
+						// ClientScoreCutoffTier. Those past the cutoffs are online
+						// members, as every native is, and wait for the Online
+						// fallback.
+						borrowableClientScores := map[server.Id]*ClientScore{}
+						for clientId, clientScore := range otherClientScores {
+							if !clientScore.PassesMinimums[otherRankMode] ||
+								(otherRankMode == RankModeQuality && !qualityReadClientIds[clientId]) {
+								continue
+							}
+							if _, native := nativeClientScores[clientId]; native {
+								continue
+							}
+							if rankMode == RankModeQuality && ClientScoreCutoffTier <= clientScore.Tiers[RankModeQuality] {
+								pastCutoffClientScores[clientId] = clientScore
+								continue
+							}
+							borrowableClientScores[clientId] = clientScore
 						}
-						if _, native := nativeClientScores[clientId]; native {
-							continue
+						drawPools.record(borrowableClientScores, remainingCount(), otherRankMode)
+						for _, clientId := range selectProviders(borrowableClientScores, otherRankMode, remainingCount()) {
+							clientScore := otherClientScores[clientId]
+							borrow(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, false)
 						}
-						if rankMode == RankModeQuality && ClientScoreCutoffTier <= clientScore.Tiers[RankModeQuality] {
-							pastCutoffClientScores[clientId] = clientScore
-							continue
-						}
-						borrowableClientScores[clientId] = clientScore
-					}
-					drawPools.record(borrowableClientScores, remainingCount(), otherRankMode)
-					for _, clientId := range selectProviders(borrowableClientScores, otherRankMode, remainingCount()) {
-						clientScore := otherClientScores[clientId]
-						borrow(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, false)
 					}
 
 					// Healthy native sources are exhausted before online fallback.
