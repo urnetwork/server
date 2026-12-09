@@ -8,7 +8,9 @@ package model
 // The address is stored only as the SHA-256 of its normalized form
 // (NormalUserAuth), and a send checks its recipient by the same digest, so the
 // table names no one. An opt-out is kept when the account is deleted: the
-// address asked never to get the stream again.
+// address asked never to get the stream again. The account that signs in with
+// the address can take it back from Settings (controller
+// epoch_earnings_email_setting.go), which removes the row.
 
 import (
 	"context"
@@ -45,6 +47,24 @@ func AddEmailUnsubscribe(ctx context.Context, userAuth string, stream string, un
 			unsubscribeTime.UTC(),
 		))
 		added = tag.RowsAffected() == 1
+	})
+	return
+}
+
+// Takes back the address's opt-out of the stream, so the stream goes to the
+// address again. Returns whether there was one to remove.
+func RemoveEmailUnsubscribe(ctx context.Context, userAuth string, stream string) (removed bool) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				DELETE FROM email_unsubscribe
+				WHERE user_auth_hash = $1 AND stream = $2
+			`,
+			EmailUnsubscribeUserAuthHash(userAuth),
+			stream,
+		))
+		removed = tag.RowsAffected() == 1
 	})
 	return
 }

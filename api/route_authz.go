@@ -204,6 +204,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
 	"POST /preferences/confirm-email":               routeAccessPublic,   // the product-updates email's confirmation link; the token is the proof
 	"GET /preferences":                              routeAccessClient,
+	"GET /preferences/epoch-earnings-email":         routeAccessClient,   // the earnings email setting, read as GET /preferences is
+	"POST /preferences/set-epoch-earnings-email":    routeAccessAppAdmin, // account email preferences, as set-preferences
 	"POST /feedback/send-feedback":                  routeAccessClient,
 	"POST /pay/stripe":                              routeAccessPublic,
 	"POST /pay/coinbase":                            routeAccessPublic,
