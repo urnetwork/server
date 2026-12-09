@@ -68,15 +68,16 @@ Nothing new is needed on the clients. Every refresh signs with the keyring's cur
 
 | Holder | Refreshes | So the swap |
 |---|---|---|
-| App builds before v2025.12.27 (stable up to v2025.12.13) | Never | Never happens |
-| App builds v2025.12.27 to v2026.8.14 (stable v2025.12.30, v2026.3.23) | A client token 5 minutes before its `exp`, or at the next start once past it. Never a token without `exp`, never the network token | Within 30 days for a client token with `exp` |
-| App builds from v2026.8.15 (stable from v2026.11.19) | A client token between 40% and 50% of its lifetime (at the half-life before v2026.11.13); a token without `exp` 7 days after loading it (from v2026.11.13); the network token at `POST /auth/network-refresh` when a LocalState backs it (from v2026.10.9) | Within 15 days |
+| App builds before v2025.12.27 (every stable release up to v2025.12.13) | Never | Never happens |
+| App builds v2025.12.27 to v2026.1.4 (stable v2025.12.30) | A client token 14 days before its `exp`, or at the next start once past that point. Never a token without `exp`, never the network token | Within 16 days for a client token with `exp`; never for one without |
+| App builds v2026.1.5 to v2026.8.14 (stable v2026.3.23) | A client token 14 days before its `exp`; a token without `exp` about every 8 days (189 hours) | Within 16 days |
+| App builds from v2026.8.15 (stable from v2026.11.19) | A client token at its half-life, between 40% and 50% of its lifetime from v2026.11.13; a token without `exp` every 7 days; the network token at `POST /auth/network-refresh` when a LocalState backs it (from v2026.10.9) | Within 15 days |
 | ur.io | Renews its own token | Follows the signer |
 | SN25 miners (urfoundation/sn) | Client tokens through the SDK; the network token between 40% and 50% of its lifetime | Within 15 days |
 | Hosted proxies | Minted by our servers | Follow the signer |
-| A network token held without a LocalState (headless and API users) | Never, unless the holder calls `POST /auth/network-refresh` | Never happens |
+| A network token held without a LocalState (headless and API users), or by an app build before v2026.10.9 | Never, unless the holder calls `POST /auth/network-refresh` | Never happens |
 
-The versions come from the SDK history mapped to the build repo's pins: the first refresh (sdk 28c27953, first in build v2025.12.27-820597650), the half-life refresh (sdk 851dcaca, v2026.8.15-1020621320), the network renewal (sdk f5f7b43f, v2026.10.9-1067932340) and the 40–50% window with the refresh of tokens without `exp` (sdk 4a41ee4a, v2026.11.13-1097815580). A token without `exp` predates the claims hardening. The RS512 tokens without a `kid` are probably from before the web certificate moved to P-256; the `kid` label (§6) shows which key version verifies them.
+An app that is not running at its refresh point refreshes at its next start. The versions come from the SDK's token manager at each build's SDK pin in the build repo: the first refresh (sdk 28c27953, from build v2025.12.27-820597650, 14 days before `exp` since sdk 1198f0f4), the refresh of tokens without `exp` (sdk fe85aaf2, v2026.1.5-828023250), the half-life (sdk 851dcaca, v2026.8.15-1020621320), the network renewal (sdk f5f7b43f, v2026.10.9-1067932340) and the 40–50% window (sdk 4a41ee4a, v2026.11.13-1097815580). A token without `exp` predates the claims hardening. The RS512 tokens without a `kid` are probably from before the web certificate moved to P-256; the `kid` label (§6) shows which key version verifies them.
 
 A response that tells a client to refresh at once is not built: the apps that would read it already refresh within 15 days, and the ones that never refresh would not read it.
 
