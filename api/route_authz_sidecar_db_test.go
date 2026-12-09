@@ -12,9 +12,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -35,6 +33,7 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 // The classes whose routes stage 1 adds a refusal to.
@@ -199,7 +198,7 @@ func mintStrictExpBearer(t *testing.T, self *routeAccessDbFixture) *strictExpBea
 
 	byJwt, err := session.ParseByJwt(context.Background(), bearer.token)
 	server.Raise(err)
-	identitySeed := make([]byte, ed25519.SeedSize)
+	identitySeed := make([]byte, bridge.SigningSeedByteCount)
 	_, err = rand.Read(identitySeed)
 	server.Raise(err)
 	signedBinding, err := sidecar.NewSidecarIdentityBinding(&sidecar.SidecarIdentityBinding{
@@ -407,11 +406,7 @@ func TestStrictExpClientExchangesItsTokenThroughTheRoute(t *testing.T) {
 		defer oauth.Testing_SetIssuer("https://auth.exchange.example")()
 		signerKeys := []*oauth.SignerKey{}
 		for _, set := range []oauth.SignerKeySet{oauth.SignerKeySetService, oauth.SignerKeySetMcp} {
-			privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			server.Raise(err)
-			thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-			server.Raise(err)
-			signerKeys = append(signerKeys, &oauth.SignerKey{Kid: set.KidPrefix() + thumbprint, Alg: "ES256", Set: set, PrivateKey: privateKey})
+			signerKeys = append(signerKeys, oauth.Testing_NewSignerKeyPair(set))
 		}
 		defer oauth.Testing_SetSignerKeys(signerKeys...)()
 		defer oauth.SetExchangeScopeSource(routeExchangeTestAdmission{})()

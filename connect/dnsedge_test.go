@@ -49,9 +49,9 @@ func newConnectTestDnsKeys(t testing.TB, start time.Time) *connectTestDnsKeys {
 			Hdr:       dns.RR_Header{Name: connectTestDnsRoot, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 3600},
 			Flags:     flags,
 			Protocol:  3,
-			Algorithm: dns.ECDSAP256SHA256,
+			Algorithm: dns.ECDSAP384SHA384,
 		}
-		private, err := record.Generate(256)
+		private, err := record.Generate(384)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,7 +64,7 @@ func newConnectTestDnsKeys(t testing.TB, start time.Time) *connectTestDnsKeys {
 	notAfter := start.Add(13 * 24 * time.Hour)
 	rrsig := &dns.RRSIG{
 		Hdr:        dns.RR_Header{Name: connectTestDnsRoot, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 3600},
-		Algorithm:  dns.ECDSAP256SHA256,
+		Algorithm:  dns.ECDSAP384SHA384,
 		KeyTag:     self.kskRecord.KeyTag(),
 		SignerName: connectTestDnsRoot,
 		Inception:  uint32(notBefore.Unix()),

@@ -10,6 +10,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/asn1"
 	"fmt"
 	"io"
@@ -40,17 +41,17 @@ type dnsCeremonyTest struct {
 	ksk string
 }
 
-// A fresh P-256 key and its DNSKEY RDATA with flags.
+// A fresh P-384 key and its DNSKEY RDATA with flags.
 func newDnsCeremonyTestKey(t testing.TB, flags uint16) (*ecdsa.PrivateKey, string) {
 	t.Helper()
 	record := &dns.DNSKEY{
 		Hdr:       dns.RR_Header{Name: dnsCeremonyTestRoot, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 3600},
 		Flags:     flags,
 		Protocol:  3,
-		Algorithm: dns.ECDSAP256SHA256,
+		Algorithm: dns.ECDSAP384SHA384,
 	}
 	for {
-		private, err := record.Generate(256)
+		private, err := record.Generate(384)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +162,7 @@ func (self *dnsCeremonyTest) sign(t testing.TB, plan *dnsservice.DnsCeremonyPlan
 	t.Helper()
 	paths := []string{}
 	for index, window := range plan.Windows {
-		digest := sha256.Sum256(window.SigningInput)
+		digest := sha512.Sum384(window.SigningInput)
 		signature, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
 		if err != nil {
 			t.Fatal(err)
@@ -174,9 +175,9 @@ func (self *dnsCeremonyTest) sign(t testing.TB, plan *dnsservice.DnsCeremonyPlan
 			if _, err := asn1.Unmarshal(signature, &value); err != nil {
 				t.Fatal(err)
 			}
-			signature = make([]byte, 64)
-			value.R.FillBytes(signature[:32])
-			value.S.FillBytes(signature[32:])
+			signature = make([]byte, 96)
+			value.R.FillBytes(signature[:48])
+			value.S.FillBytes(signature[48:])
 		}
 		name := fmt.Sprintf("window-%02d.sig", index)
 		self.write(t, name, signature)

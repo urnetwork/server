@@ -493,3 +493,69 @@ func TestBlockQuotaNeedsItsUrlAndCredential(t *testing.T) {
 		t.Fatalf("a block with no credential answered %v", err)
 	}
 }
+
+// The over-limit list's grace entries (§20.7; owner decision 816) cross the wire and back as they went, a lapse's
+// absent mail refusal included; an older answer with no grace reads none; an entry with no network, end or refusal, a
+// kind of no grace's, or a network listed twice makes the answer unusable; and HostQuota's clone shares no refusal.
+func TestQuotaApiOverLimitGraceRoundTrip(t *testing.T) {
+	lapse := connect.NewId()
+	chosen := connect.NewId()
+	end := time.Date(2027, 3, 6, 12, 0, 0, 0, time.UTC)
+	refusal := func(limit int64, used int64) *sidecar.QuotaRefusal {
+		return &sidecar.QuotaRefusal{LimitKey: "storage", Limit: limit, Used: used, Upgrade: true}
+	}
+	overLimit := &sidecar.QuotaOverLimit{
+		StorageNetworkIdRefusals: map[connect.Id]*sidecar.QuotaRefusal{},
+		SpentNetworkIdRefusals:   map[connect.Id]*sidecar.QuotaRefusal{},
+		GraceNetworks: map[connect.Id]*sidecar.QuotaGrace{
+			lapse:  {Kind: "", EndTime: end, Refusal: refusal(0, 10)},
+			chosen: {Kind: sidecar.QuotaGraceKindChosen, EndTime: end, Refusal: refusal(0, 20), MailRefusal: refusal(0, 20)},
+		},
+	}
+	wire, err := json.Marshal(NewQuotaApiOverLimit(overLimit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := &QuotaApiOverLimit{}
+	if err := json.Unmarshal(wire, decoded); err != nil {
+		t.Fatal(err)
+	}
+	back, err := decoded.OverLimit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, len(back.GraceNetworks), 2)
+	connect.AssertEqual(t, back.GraceNetworks[lapse].Kind, "")
+	connect.AssertEqual(t, back.GraceNetworks[lapse].EndTime.Equal(end), true)
+	connect.AssertEqual(t, *back.GraceNetworks[lapse].Refusal, *refusal(0, 10))
+	connect.AssertEqual(t, back.GraceNetworks[lapse].MailRefusal == nil, true)
+	connect.AssertEqual(t, back.GraceNetworks[chosen].Kind, sidecar.QuotaGraceKindChosen)
+	connect.AssertEqual(t, *back.GraceNetworks[chosen].MailRefusal, *refusal(0, 20))
+
+	// an older api's answer
+	older := &QuotaApiOverLimit{}
+	connect.AssertEqual(t, json.Unmarshal([]byte(`{"storage":[],"spent":[]}`), older), nil)
+	olderBack, err := older.OverLimit()
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, len(olderBack.GraceNetworks), 0)
+
+	for _, bad := range []string{
+		`{"storage":[],"spent":[],"grace":[{"end_time":"2027-03-06T12:00:00Z","refusal":{"limit_key":"storage","limit":0,"used":0,"retry_after_ms":0,"upgrade":true}}]}`,
+		`{"storage":[],"spent":[],"grace":[{"network_id":"` + lapse.String() + `","refusal":{"limit_key":"storage","limit":0,"used":0,"retry_after_ms":0,"upgrade":true}}]}`,
+		`{"storage":[],"spent":[],"grace":[{"network_id":"` + lapse.String() + `","end_time":"2027-03-06T12:00:00Z"}]}`,
+		`{"storage":[],"spent":[],"grace":[{"network_id":"` + lapse.String() + `","kind":"paid","end_time":"2027-03-06T12:00:00Z","refusal":{"limit_key":"storage","limit":0,"used":0,"retry_after_ms":0,"upgrade":true}}]}`,
+		`{"storage":[],"spent":[],"grace":[{"network_id":"` + lapse.String() + `","end_time":"2027-03-06T12:00:00Z","refusal":{"limit_key":"storage","limit":0,"used":0,"retry_after_ms":0,"upgrade":true}},{"network_id":"` + lapse.String() + `","end_time":"2027-03-06T12:00:00Z","refusal":{"limit_key":"storage","limit":0,"used":0,"retry_after_ms":0,"upgrade":true}}]}`,
+	} {
+		wire := &QuotaApiOverLimit{}
+		if err := json.Unmarshal([]byte(bad), wire); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wire.OverLimit(); err == nil {
+			t.Errorf("%s: read as usable", bad)
+		}
+	}
+
+	cloned := cloneQuotaOverLimit(back)
+	cloned.GraceNetworks[chosen].Refusal.Used = 99
+	connect.AssertEqual(t, back.GraceNetworks[chosen].Refusal.Used, int64(20))
+}

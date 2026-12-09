@@ -1,10 +1,10 @@
 package oauth
 
-// One-command admin tokens (§7.8, D-TEAM-7): what ur-cli's code grant mints, an
-// ES256 JWT under the adm- key set, never the mcp, svc- or id- sets or the
+// One-command admin tokens (§7.8, D-TEAM-7): what ur-cli's code grant mints, a
+// PS256+ML-DSA-65 JWT under the adm- key set, never the mcp, svc- or id- sets or the
 // ByJwt keys, so it is no credential anywhere else:
 //
-//	header  {alg ES256, kid adm-..., typ at+jwt}
+//	header  {alg PS256+ML-DSA-65, kid adm-..., typ at+jwt}
 //	claims  {iss, sub, aud "api", network_id, member_id, scope, cnf {jkt}, jti,
 //	         iat, exp <= 1 h, cmd}
 //
@@ -137,17 +137,17 @@ func MintAdminToken(args *MintAdminTokenArgs) (string, time.Time, error) {
 	if err := validateAdminTokenClaims(claims); err != nil {
 		return "", time.Time{}, fmt.Errorf("admin token: %w", err)
 	}
-	token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+	token := gojwt.NewWithClaims(SigningMethodPair, claims)
 	token.Header["kid"] = signingKey.Kid
 	token.Header["typ"] = adminTokenType
-	signed, err := token.SignedString(signingKey.PrivateKey)
+	signed, err := token.SignedString(signingKey)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	return signed, expiry, nil
 }
 
-// The claims of token, an admin token of this issuer: alg ES256, typ at+jwt, an
+// The claims of token, an admin token of this issuer: alg PS256+ML-DSA-65, typ at+jwt, an
 // adm- kid the issuer lists, iss, the api audience, exp and iat present and exp
 // not passed, and the claims every admin token carries. A failure wraps
 // ErrInvalidAdminToken.
@@ -169,13 +169,13 @@ func verifyAdminTokenAt(token string, now func() time.Time) (*AdminTokenClaims, 
 		if key == nil {
 			return nil, fmt.Errorf("kid %s is no admin key", kid)
 		}
-		return &key.PrivateKey.PublicKey, nil
+		return key.PairPublicKey(), nil
 	}
 	_, err := gojwt.ParseWithClaims(
 		token,
 		claims,
 		keyFunc,
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		gojwt.WithValidMethods([]string{SignerAlgPair}),
 		gojwt.WithIssuer(Issuer()),
 		gojwt.WithAudience(AdminTokenAudience),
 		gojwt.WithExpirationRequired(),

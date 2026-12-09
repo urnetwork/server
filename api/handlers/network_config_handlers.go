@@ -49,3 +49,9 @@ func NetworkConfigProjection(w http.ResponseWriter, r *http.Request) {
 func NetworkConfigReseed(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireClient(model.PostConfigReseed, w, r)
 }
+
+// POST /network/config/adopt: a local store's log handed to api, an upgrade's first migration or a renewal's
+// hand-back inside a grace (§7.9; owner decision 816's answer 20).
+func NetworkConfigAdopt(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireClient(controller.NetworkConfigAdopt, w, r)
+}

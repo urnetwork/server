@@ -506,6 +506,23 @@ func sidecarMg2QuotaMigrations() []any {
 		`),
 		// a balance with journal rows is never deleted
 		newSqlMigration(serviceDebitJournalGuardSql),
+		// §20.7's downgrade grace (owner decision 816; storage-tiers-server): the
+		// kind of a fall to Community, lapse or chosen, NULL until the market
+		// gives it, and when its hosted copies are deleted, both NULL outside a
+		// grace. Additive and nullable, with the lock wait bounded
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_kind varchar(8) NULL
+		`),
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_end_time timestamp NULL
+		`),
+		// the over-limit read and the grace pass take only the networks in a
+		// grace, by their end
+		newSqlMigration(`
+			CREATE INDEX network_quota_state_grace_end ON network_quota_state (grace_end_time, network_id) WHERE grace_end_time IS NOT NULL
+		`),
 	}
 }
 

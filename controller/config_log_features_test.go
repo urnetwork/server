@@ -10,7 +10,6 @@ package controller
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"net/http"
@@ -198,7 +197,7 @@ func testFeatureMemberDevice(t testing.TB, ctx context.Context, ownerSession *se
 		Header:            world.Header(),
 		NetworkId:         sidecar.Id(networkId).Bytes(),
 		SidecarId:         sidecar.Id(keys.sidecarId).Bytes(),
-		IdentityPublicKey: ed25519.NewKeyFromSeed(keys.identitySeed).Public().(ed25519.PublicKey),
+		IdentityPublicKey: keys.identityPublicKey(t),
 		IdentityAlg:       "ed25519",
 		MemberId:          memberId.Bytes(),
 		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),

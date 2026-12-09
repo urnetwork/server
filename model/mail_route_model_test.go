@@ -11,7 +11,6 @@ package model
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"net/http"
@@ -447,7 +446,7 @@ func (self *testDnsReceiver) attestScope(t testing.TB, networkId server.Id, root
 		return &bridge.Signed{
 			Body:      body,
 			SignerId:  self.sidecarId.Bytes(),
-			Signature: ed25519.Sign(self.identityKey, bridge.SignedBytes(purpose, signedType, body)),
+			Signature: self.identityKey.Sign(purpose, signedType, body),
 			Type:      uint32(signedType),
 		}, nil
 	})

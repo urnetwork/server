@@ -32,8 +32,6 @@ package model
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -97,9 +95,10 @@ func PublishDnsKeyRecord(ctx context.Context, record *DnsKeyRecord) (*sidecar.Dn
 	if !ok {
 		return nil, dnsRecordsInvalid("%q is not mx or mx.<scope>", request.Host)
 	}
+	// the mail host's key is the receiver's device key, ECDSA P-384 (§13.8, §15.5, D-TLS-17)
 	publicKey, err := x509.ParsePKIXPublicKey(request.Spki)
-	if ecdsaKey, isEcdsa := publicKey.(*ecdsa.PublicKey); err != nil || !isEcdsa || ecdsaKey.Curve != elliptic.P256() {
-		return nil, dnsRecordsInvalid("the key is not a P-256 SubjectPublicKeyInfo")
+	if err != nil || !sidecar.TlsKeyIsP384(publicKey) {
+		return nil, dnsRecordsInvalid("the key is not a P-384 SubjectPublicKeyInfo")
 	}
 	spkiSha256 := sha256.Sum256(request.Spki)
 	// the keys to retire: each a SHA-256, and never the key this write publishes, which the caller would then hold

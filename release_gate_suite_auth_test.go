@@ -189,11 +189,11 @@ func TestReleaseGateServicesSuiteAuthenticationAdapters(t *testing.T) {
 		t.Fatalf("genuine platform authentication failed: %v", err)
 	}
 	oauthKey := oauth.SigningKey()
-	kid, err := oauth.SignerKid(&oauthKey.PrivateKey.PublicKey)
+	kid, err := oauth.SignerPairKid(&oauthKey.RsaKey.PublicKey, oauthKey.MlDsaKey.PublicKey())
 	if err != nil || kid != oauthKey.Kid || oauth.Issuer() != "https://auth.fixture.example" || len(oauth.VerificationKeys()) != 1 {
 		t.Fatalf("dedicated OAuth authority differs: %v", err)
 	}
-	foreign, err := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims).SignedString(oauthKey.PrivateKey)
+	foreign, err := gojwt.NewWithClaims(oauth.SigningMethodPair, claims).SignedString(oauthKey)
 	if err != nil {
 		t.Fatal(err)
 	}
