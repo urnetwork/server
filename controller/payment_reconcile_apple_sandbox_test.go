@@ -364,7 +364,13 @@ func TestPaymentReconcileAppleSandboxMissRemainsStatusError(t *testing.T) {
 			if len(messages) != 1 || !strings.HasPrefix(messages[0], "App Store sandbox: ") || !strings.Contains(messages[0], test.want) {
 				t.Fatalf("%s: status errors %q do not name the sandbox answer %q", test.name, messages, test.want)
 			}
-			connect.AssertEqual(t, env.sandbox.requestCount(transactionId), sandboxRequests+1)
+			// a transient answer (a 5xx) is asked once more before it counts
+			// (payment_reconcile_retry.go); every other answer once
+			wantRequests := 1
+			if http.StatusInternalServerError <= test.statusCode {
+				wantRequests = 2
+			}
+			connect.AssertEqual(t, env.sandbox.requestCount(transactionId), sandboxRequests+wantRequests)
 
 			watermark, ok := model.GetPaymentReconcileWatermark(ctx, model.SubscriptionMarketApple)
 			if !ok || !watermark.Equal(priorWatermark) {

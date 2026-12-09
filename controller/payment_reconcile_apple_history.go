@@ -147,7 +147,10 @@ func (self *paymentReconcileRun) reconcileAppleHistory(creds *appleServerApiCred
 		if !self.spend(store) {
 			break
 		}
-		page, err := appleGetNotificationHistory(ctx, appleAppStoreServerApiBaseUrl, start, end, paginationToken)
+		// a transient failure is sent once more (payment_reconcile_retry.go)
+		page, err := paymentReconcileStoreCall(self, store, func() (*appleNotificationHistoryResponse, error) {
+			return appleGetNotificationHistory(ctx, appleAppStoreServerApiBaseUrl, start, end, paginationToken)
+		})
 		if err == nil && page == nil {
 			// a JSON null: no page to read, and nothing to conclude from it
 			err = errors.New("the App Store answered the notification history with no page")
