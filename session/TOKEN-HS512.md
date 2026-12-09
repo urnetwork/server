@@ -58,7 +58,7 @@ A process reads `jwt.yml` at its first use and again on a reread. So after the d
 - a signer holds the secret once it restarts (the nightly roll), or once an HS512 token from another process makes it reread, and from `sign_from` it signs HS512;
 - a verifier that read its keys before the delivery rereads on the first HS512 token it sees, as it does for a rotated certificate key (`TestByJwtVerifierStartedBeforeTheSecretAcceptsIt`).
 
-So `jwt.yml` must be on every host before `sign_from`, and no restart order is needed. Before the keyring rereads (since 2026-10-12), a verifier started before a key change refused the new tokens until it restarted.
+So `jwt.yml` must be on every host before `sign_from`, and every process that checks tokens must run this code (§9); no restart order is needed. Before 2026-10-12, when the keyring did not reread, a verifier started before a key change refused the new tokens until it restarted.
 
 The derived keys (`DerivedKeys`: onboarding, email unsubscribe and SN25 validator class tokens) stay on the classical signing key and do not change when a secret is listed. They are HMAC keys derived from a private key file, so a quantum computer that derives that private key can derive them too. They move to the secret in a later step, before the classical stop removes the key files.
 
