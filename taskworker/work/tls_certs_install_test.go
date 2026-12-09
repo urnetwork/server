@@ -56,7 +56,7 @@ type tlsChainsInstallTestWorld struct {
 // secret values in it.
 func tlsInstallTestAccount(t *testing.T, ca string, eab bool) (text string, secrets []string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

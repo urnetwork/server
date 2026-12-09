@@ -42,6 +42,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -158,8 +159,7 @@ func (self *allInstallsRoutes) newSidecar(network *allInstallsNetwork) *allInsta
 	}
 	_, clientKey, err := ed25519.GenerateKey(rand.Reader)
 	server.Raise(err)
-	_, identityKey, err := ed25519.GenerateKey(rand.Reader)
-	server.Raise(err)
+	identityKey := bridge.TestSigningKey(server.NewId().String())
 	binding, err := sidecar.NewSidecarIdentityBinding(&sidecar.SidecarIdentityBinding{
 		NetworkId:  sidecar.Id(network.networkId),
 		SidecarId:  sidecar.Id(server.NewId()),
