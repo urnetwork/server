@@ -211,16 +211,30 @@ func (self *Signer) Loaded() <-chan struct{} {
 	return self.loaded
 }
 
+// No key in date was recorded for the host: not a failure, so the next read
+// waits the whole ReloadInterval.
+var errNoKey = errors.New("no key in date")
+
 // Reads the host's key at start and every ReloadInterval, sooner after a
-// failure, until the signer's context ends.
+// failure, until the signer's context ends. No key is logged once, until one
+// comes.
 func (self *Signer) run() {
+	noKeyLogged := false
 	for {
 		err := self.reload()
 		self.loadedOnce.Do(func() { close(self.loaded) })
 		wait := self.settings.ReloadInterval
-		if err != nil {
+		switch {
+		case errors.Is(err, errNoKey):
+			if !noKeyLogged {
+				glog.Infof("[platformauth]server key of %s: %s\n", self.host, err)
+				noKeyLogged = true
+			}
+		case err != nil:
 			glog.Infof("[platformauth]server key of %s: %s\n", self.host, err)
 			wait = self.settings.RetryInterval
+		default:
+			noKeyLogged = false
 		}
 		select {
 		case <-self.ctx.Done():
@@ -248,7 +262,7 @@ func (self *Signer) reload() error {
 	}
 	if key == nil {
 		if current == nil {
-			return errors.New("no key in date")
+			return errNoKey
 		}
 		return nil
 	}
