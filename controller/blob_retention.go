@@ -15,7 +15,9 @@ import (
 // before any lifecycle write. Concurrent workers with the same configuration
 // therefore write the same full desired set, even if their bucket reads overlap.
 // Retention remains best-effort and local reapers retain the caller's lifetime
-// context.
+// context. MinIO applies these rules only from its data scanner; the feedback
+// logs' and crash reports' expiry is also enforced by the upload reaper
+// (blob_reaper.go), which does not depend on it.
 func ApplyBlobRetention(ctx context.Context) {
 	streamStore, _ := server.LoadBlobStore()
 	feedbackStore, _ := LoadFeedbackLogStore()

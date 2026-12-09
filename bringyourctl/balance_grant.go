@@ -471,8 +471,10 @@ func readBalanceGrantPlan(
 		}
 	})
 
-	if !plan.NetworkExists {
-		plan.refuse("no network has id %s", networkId)
+	// a live network, and for a user's id the network it administers
+	// (model.LiveNetworkRefusal)
+	if refusal := model.LiveNetworkRefusal(ctx, tx, networkId); refusal != "" {
+		plan.refuse("%s", refusal)
 	}
 	if balanceByteCount <= 0 {
 		plan.refuse("the grant must be more than 0 bytes, not %d", balanceByteCount)

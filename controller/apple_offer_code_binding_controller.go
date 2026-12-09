@@ -1,25 +1,49 @@
 package controller
 
-// App Store offer-code redemptions (UPGRADE.md A1). A code redeemed through
-// AppStore.presentOfferCodeRedeemSheet or an apps.apple.com/redeem link is
-// bought outside the app's purchase call, so the transaction carries no
-// appAccountToken and nothing in it names a network. The welcome offer codes
-// are issued by this server, one per network (model.IssueOnboardingOffer), so
-// a redemption of that offer is bound through the issuance:
+// App Store transactions without an appAccountToken (UPGRADE.md A1). A
+// purchase made through the app's own purchase call names its network in the
+// token. One made in Apple's sheets or in the App Store carries none: an offer
+// code redeemed through AppStore.presentOfferCodeRedeemSheet or an
+// apps.apple.com/redeem link, and the subscription that sheet sells when the
+// code cannot be used. Nothing in such a transaction names a network, so its
+// subscription (original transaction id) is bound to one, once:
 //
-//   - only through the authenticated verify endpoint, for the session network;
-//   - only an offer-code purchase (offerType 3) whose offerIdentifier names the
-//     welcome offer (the configured reference name, or the code the network
-//     was issued);
-//   - only when the network was issued a welcome offer with an App Store code,
-//     has not redeemed it, and the purchase happened while it was unexpired;
-//   - only when the subscription (original transaction id) is not bound yet.
+//   - only through the authenticated verify endpoint, for the network whose
+//     signed-in app reports Apple's signed transaction (verified against the
+//     pinned Apple roots, this app's bundle and an accepted environment in
+//     api/handlers before any claim reaches here);
+//   - an offer-code purchase (offerType 3) made under the welcome offer binds
+//     through it and redeems it: its offerIdentifier names the welcome offer
+//     (the configured reference name, or the code the network was issued),
+//     the network was issued a welcome offer with an App Store code and has
+//     not redeemed it, and the purchase happened while the offer was
+//     unexpired. The welcome offer codes are issued by this server, one per
+//     network (model.IssueOnboardingOffer);
+//   - an offer-code purchase outside those rules that Apple charged (a price,
+//     not refunded) is bound to the reporting network and credited, and
+//     redeems nothing (owner 2026-12-08, "Yes, credit every paid one"): the
+//     rules decide what we offer, never whether a charge delivers. A code
+//     redeemed after the offer expired was charged and refused. A free code
+//     outside the rules stays refused; the paid renewal it turns into is not
+//     an offer code and binds as the next rule says;
+//   - any other purchase is bound to the reporting network (owner 2026-12-08,
+//     "bind via signed-in check"): customers whose code could not be used
+//     bought the plain yearly trial in Apple's sheet, and its trial and the
+//     paid year it converts to were refused;
+//   - never a family member's copy (inAppOwnershipType FAMILY_SHARED), which
+//     is a family grant of its own (apple_family_grant_controller.go), and
+//     never a transaction Apple refunded or revoked;
+//   - only when the subscription is not bound yet.
 //
 // The binding, the offer redemption and the credit (through the
 // apple_subscription_transaction ledger gate) commit together or not at all.
 // Renewals of a bound subscription resolve to the same network, in the verify
-// endpoint, the notification webhook and the reconciler. Anything else stays
-// `invalid`; there is no binding by email or any other guess.
+// endpoint, the notification webhook and the reconciler. A subscription bound
+// to another network stays that network's: the report answers wrong_network
+// and is recorded once for support (bound_to_another_network), unless the
+// bound account is deleted and the move rules move the subscription to the
+// reporting account (apple_subscription_move_controller.go). There is no
+// binding by email or any other guess.
 
 import (
 	"context"
@@ -46,19 +70,25 @@ type appleOfferCodeBindingTx interface {
 	NetworkExists(networkId server.Id) bool
 	// OfferForUpdate reads the network's welcome offer and locks it
 	OfferForUpdate(networkId server.Id) *model.OnboardingOffer
-	// Bind records originalTransactionId -> networkId; false if already bound
-	Bind(transaction *validatedAppleTransaction, networkId server.Id) bool
+	// Bind records originalTransactionId -> networkId with the offer
+	// identifier that bound it; false if already bound
+	Bind(transaction *validatedAppleTransaction, networkId server.Id, offerIdentifier string) bool
 	// RedeemOffer stamps the offer redeemed on apple at `at`; false if it was
 	// not eligible at `at`
 	RedeemOffer(networkId server.Id, at time.Time) bool
 	// Credit is appleCreditSubscriptionTransactionInTx
 	Credit(transaction *validatedAppleTransaction) bool
+	// CreditedNetworkId is the network the ledger credited the transaction to
+	CreditedNetworkId(transactionId string) (server.Id, bool)
 }
 
 type appleOfferCodeBindingResult struct {
 	status string
 	// reason is why a report was refused (logged)
 	reason string
+	// boundNetworkId is the other network the subscription is bound to, with
+	// status wrong_network; the caller applies the move rules
+	boundNetworkId *server.Id
 	// commit is false when the tx must roll back (nothing may persist)
 	commit bool
 	err    error
@@ -87,10 +117,12 @@ func appleOfferIdentifierMatches(offerIdentifier string, referenceName string, o
 	return false
 }
 
-// appleBindOfferCodeTransaction applies the binding rules to a verified
+// appleBindUnboundTransaction applies the binding rules to a verified
 // transaction that carries no appAccountToken, reported by sessionNetworkId.
-// On success the transaction's networkId is the session network.
-func appleBindOfferCodeTransaction(
+// On a credit the transaction's networkId is the session network. A
+// subscription bound to another network answers wrong_network with
+// boundNetworkId; the caller applies the move rules after this tx.
+func appleBindUnboundTransaction(
 	store appleOfferCodeBindingTx,
 	transaction *validatedAppleTransaction,
 	sessionNetworkId server.Id,
@@ -105,7 +137,11 @@ func appleBindOfferCodeTransaction(
 
 	if boundNetworkId, ok := store.BoundNetworkId(transaction.originalTransactionId); ok {
 		if boundNetworkId != sessionNetworkId {
-			return appleOfferCodeRefused("subscription is bound to another network")
+			return appleOfferCodeBindingResult{
+				status:         VerifyPurchaseStatusWrongNetwork,
+				reason:         "subscription is bound to another network",
+				boundNetworkId: &boundNetworkId,
+			}
 		}
 		// a renewal (or a repeated report) of a subscription bound to this
 		// network: the ledger gate decides credited vs already_credited
@@ -116,33 +152,87 @@ func appleBindOfferCodeTransaction(
 		return appleOfferCodeBindingResult{status: VerifyPurchaseStatusAlreadyCredited, commit: true}
 	}
 
-	if transaction.offerType != appleOfferTypeOfferCode {
-		return appleOfferCodeRefused("no account token and not an offer-code purchase")
+	// A family member's copy (inAppOwnershipType FAMILY_SHARED) is not a
+	// purchase: the organizer pays once. It carries the organizer's price, so
+	// its credit would record a second sale with its revenue and a paying
+	// subscriber in every read of the ledger's price (revenue, founder, trial
+	// and win-back), and the App Store cannot set an account token on it
+	// either. The verify endpoint grants it as a family grant before these
+	// rules (apple_family_grant_controller.go); here it is refused. A
+	// transaction Apple refunded or revoked binds nothing.
+	if transaction.familyShared {
+		return appleOfferCodeRefused("a family member's shared access is not a purchase")
 	}
+	if transaction.revoked {
+		return appleOfferCodeRefused("Apple refunded or revoked the purchase")
+	}
+	if transaction.offerType == appleOfferTypeOfferCode {
+		return appleBindOfferCodeRedemption(store, transaction, sessionNetworkId, referenceName)
+	}
+	return appleBindSignedInPurchase(store, transaction, sessionNetworkId, model.AppleBindingSignedInReport)
+}
+
+// appleWelcomeOfferRefusal is why an offer-code redemption is not one of the
+// welcome offer the session network was issued, "" when it is: the offer
+// names an App Store code, the transaction's offerIdentifier names the offer,
+// the offer is unredeemed, and Apple's purchaseDate falls inside the offer's
+// window (the signed date, not the time of the report: a report can be
+// retried days after the purchase).
+func appleWelcomeOfferRefusal(
+	offer *model.OnboardingOffer,
+	transaction *validatedAppleTransaction,
+	referenceName string,
+) string {
+	switch {
+	case offer == nil:
+		return "network was never issued a welcome offer"
+	case offer.AppleOfferCode == nil || strings.TrimSpace(*offer.AppleOfferCode) == "":
+		return "network was never issued an App Store offer code"
+	case !appleOfferIdentifierMatches(transaction.offerIdentifier, referenceName, offer):
+		return "offer code is not the welcome offer"
+	case offer.RedeemedAt != nil:
+		return "welcome offer already redeemed"
+	case !transaction.purchaseTime.Before(offer.ExpiresAt):
+		return "welcome offer expired before the purchase"
+	case transaction.purchaseTime.Before(offer.IssuedAt.Add(-appleOfferCodeIssueSkew)):
+		return "purchase predates the welcome offer"
+	}
+	return ""
+}
+
+// appleBindOfferCodeRedemption binds an offer-code redemption. One under the
+// welcome offer the session network was issued binds through it, redeems the
+// offer and credits the transaction. Any other that Apple charged binds to the
+// session network and is credited like a purchase reported by the signed-in
+// app, redeeming nothing (owner 2026-12-08, "Yes, credit every paid one"). A
+// free one outside the welcome offer's rules stays refused: nothing was
+// charged.
+//
+// Either way a transaction the ledger credited to another network stays that
+// network's (wrong_network), and one credited to the session network before
+// any binding (a credit by hand from the store's record) binds and answers
+// already_credited, so its renewals resolve.
+func appleBindOfferCodeRedemption(
+	store appleOfferCodeBindingTx,
+	transaction *validatedAppleTransaction,
+	sessionNetworkId server.Id,
+	referenceName string,
+) appleOfferCodeBindingResult {
 	offer := store.OfferForUpdate(sessionNetworkId)
-	if offer == nil {
-		return appleOfferCodeRefused("network was never issued a welcome offer")
-	}
-	if offer.AppleOfferCode == nil || strings.TrimSpace(*offer.AppleOfferCode) == "" {
-		return appleOfferCodeRefused("network was never issued an App Store offer code")
-	}
-	if !appleOfferIdentifierMatches(transaction.offerIdentifier, referenceName, offer) {
-		return appleOfferCodeRefused("offer code is not the welcome offer")
-	}
-	if offer.RedeemedAt != nil {
-		return appleOfferCodeRefused("welcome offer already redeemed")
-	}
-	// the purchase must fall inside the offer's window: Apple's signed
-	// purchaseDate, not the time of the report (a report can be retried days
-	// after the purchase)
-	if !transaction.purchaseTime.Before(offer.ExpiresAt) {
-		return appleOfferCodeRefused("welcome offer expired before the purchase")
-	}
-	if transaction.purchaseTime.Before(offer.IssuedAt.Add(-appleOfferCodeIssueSkew)) {
-		return appleOfferCodeRefused("purchase predates the welcome offer")
+	if refusal := appleWelcomeOfferRefusal(offer, transaction, referenceName); refusal != "" {
+		if transaction.priceMilliunits <= 0 {
+			return appleOfferCodeRefused(refusal)
+		}
+		return appleBindSignedInPurchase(store, transaction, sessionNetworkId, model.AppleBindingChargedOfferCode)
 	}
 
-	if !store.Bind(transaction, sessionNetworkId) {
+	if creditedNetworkId, credited := store.CreditedNetworkId(transaction.transactionId); credited && creditedNetworkId != sessionNetworkId {
+		return appleOfferCodeBindingResult{
+			status: VerifyPurchaseStatusWrongNetwork,
+			reason: "transaction is credited to another network",
+		}
+	}
+	if !store.Bind(transaction, sessionNetworkId, transaction.offerIdentifier) {
 		return appleOfferCodeRefused("subscription is already bound")
 	}
 	if !store.RedeemOffer(sessionNetworkId, transaction.purchaseTime) {
@@ -150,12 +240,46 @@ func appleBindOfferCodeTransaction(
 		return appleOfferCodeRefused("welcome offer could not be redeemed")
 	}
 	transaction.networkId = sessionNetworkId
-	if !store.Credit(transaction) {
-		// the transaction is already in the ledger under some network: it was
-		// never an unbound redemption of this offer; roll everything back
-		return appleOfferCodeRefused("transaction already credited")
+	if store.Credit(transaction) {
+		return appleOfferCodeBindingResult{status: VerifyPurchaseStatusCredited, commit: true}
 	}
-	return appleOfferCodeBindingResult{status: VerifyPurchaseStatusCredited, commit: true}
+	return appleOfferCodeBindingResult{status: VerifyPurchaseStatusAlreadyCredited, commit: true}
+}
+
+// appleBindSignedInPurchase binds a purchase to sessionNetworkId, the network
+// whose signed-in app reported it, and credits it (owner 2026-12-08: "Server
+// accepts a purchase without the account token when the signed-in app
+// reports it with a valid Apple receipt"): one that is not an offer-code
+// redemption, and an offer-code redemption Apple charged outside the welcome
+// offer's rules (owner 2026-12-08, "Yes, credit every paid one").
+// bindingIdentifier names which (model.AppleBindingSignedInReport,
+// model.AppleBindingChargedOfferCode). The caller has refused a family
+// member's copy and a refunded or revoked transaction.
+//
+// A transaction the ledger already credited to another network stays that
+// network's (wrong_network); one credited to the session network, or a paid
+// window the handler before the ledger credited, binds and answers
+// already_credited.
+func appleBindSignedInPurchase(
+	store appleOfferCodeBindingTx,
+	transaction *validatedAppleTransaction,
+	sessionNetworkId server.Id,
+	bindingIdentifier string,
+) appleOfferCodeBindingResult {
+	if creditedNetworkId, credited := store.CreditedNetworkId(transaction.transactionId); credited && creditedNetworkId != sessionNetworkId {
+		return appleOfferCodeBindingResult{
+			status: VerifyPurchaseStatusWrongNetwork,
+			reason: "transaction is credited to another network",
+		}
+	}
+	if !store.Bind(transaction, sessionNetworkId, bindingIdentifier) {
+		return appleOfferCodeRefused("subscription is already bound")
+	}
+	transaction.networkId = sessionNetworkId
+	if store.Credit(transaction) {
+		return appleOfferCodeBindingResult{status: VerifyPurchaseStatusCredited, commit: true}
+	}
+	return appleOfferCodeBindingResult{status: VerifyPurchaseStatusAlreadyCredited, commit: true}
 }
 
 // ----- db implementation -----
@@ -177,14 +301,14 @@ func (self *appleOfferCodeBindingDbTx) OfferForUpdate(networkId server.Id) *mode
 	return model.GetOnboardingOfferForUpdateInTx(self.tx, self.ctx, networkId)
 }
 
-func (self *appleOfferCodeBindingDbTx) Bind(transaction *validatedAppleTransaction, networkId server.Id) bool {
+func (self *appleOfferCodeBindingDbTx) Bind(transaction *validatedAppleTransaction, networkId server.Id, offerIdentifier string) bool {
 	return model.BindAppleOfferCodeTransactionInTx(
 		self.tx,
 		self.ctx,
 		transaction.originalTransactionId,
 		transaction.transactionId,
 		networkId,
-		transaction.offerIdentifier,
+		offerIdentifier,
 	)
 }
 
@@ -196,6 +320,10 @@ func (self *appleOfferCodeBindingDbTx) Credit(transaction *validatedAppleTransac
 	// the ledger row's notification_uuid is only a provenance pointer; a
 	// client report has no notification
 	return appleCreditSubscriptionTransactionInTx(self.tx, self.ctx, server.NewId(), transaction)
+}
+
+func (self *appleOfferCodeBindingDbTx) CreditedNetworkId(transactionId string) (server.Id, bool) {
+	return model.GetAppleTransactionNetworkIdInTx(self.tx, self.ctx, transactionId)
 }
 
 type appleOfferCodeBindingRollback struct{}
@@ -228,9 +356,9 @@ var appleOfferReferenceNameFunc = func() string {
 	return model.Onboarding().Offer.Apple.ReferenceName()
 }
 
-// appleOfferCodeProRefreshFunc runs once a redemption's credit has committed.
+// appleOfferCodeProRefreshFunc runs once a binding's credit has committed.
 // The binding's tx is RepeatableRead, where a concurrent report of the same
-// redemption is run again and answers already_credited; the period's Pro cycle
+// purchase is run again and answers already_credited; the period's Pro cycle
 // is not granted at that isolation (model.GrantProCycleInTx). So it is granted
 // here, in a tx of its own: a subscriber has the plan's data when the report is
 // answered, not at the next hourly sweep, which still grants a cycle this could
@@ -245,41 +373,49 @@ var appleOfferCodeProRefreshFunc = func(ctx context.Context, networkId server.Id
 			model.GrantProCycleInTx(tx, ctx, networkId)
 		}, server.TxReadCommitted)
 	}, func(err error) {
-		glog.Errorf("[sub]offer-code credit of network %s: could not grant the Pro cycle, leaving it to the sweep: %v\n", networkId, err)
+		glog.Errorf("[sub]bound App Store credit of network %s: could not grant the Pro cycle, leaving it to the sweep: %v\n", networkId, err)
 	})
 	model.UpdateProNetwork(ctx, networkId)
 }
 
-// verifyAppleOfferCodeTransaction is the verify endpoint's path for a
+// verifyAppleUnboundTransaction is the verify endpoint's path for a
 // transaction without an appAccountToken.
-func verifyAppleOfferCodeTransaction(
+func verifyAppleUnboundTransaction(
 	ctx context.Context,
 	transaction *validatedAppleTransaction,
 	sessionNetworkId server.Id,
 ) (*VerifyStorePurchaseResult, error) {
 	referenceName := appleOfferReferenceNameFunc()
 	result := appleOfferCodeBindingRunFunc(ctx, func(store appleOfferCodeBindingTx) appleOfferCodeBindingResult {
-		return appleBindOfferCodeTransaction(store, transaction, sessionNetworkId, referenceName)
+		return appleBindUnboundTransaction(store, transaction, sessionNetworkId, referenceName)
 	})
 	if result.err != nil {
 		return nil, result.err
 	}
-	if result.status == VerifyPurchaseStatusInvalid || result.status == "" {
+	if result.boundNetworkId != nil {
+		return verifyAppleBoundTransactionForAnotherNetwork(ctx, transaction, sessionNetworkId, *result.boundNetworkId)
+	}
+	if !result.commit || (result.status != VerifyPurchaseStatusCredited && result.status != VerifyPurchaseStatusAlreadyCredited) {
 		glog.Infof(
-			"[sub]verify apple offer-code transaction %s (original %s, offer %q) for network %s refused: %s\n",
+			"[sub]verify apple transaction %s without an account token (original %s, offer type %d %q) for network %s refused: %s\n",
 			transaction.transactionId,
 			transaction.originalTransactionId,
+			transaction.offerType,
 			transaction.offerIdentifier,
 			sessionNetworkId,
 			result.reason,
 		)
+		if result.status == VerifyPurchaseStatusWrongNetwork {
+			return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
+		}
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 	if result.status == VerifyPurchaseStatusCredited {
 		glog.Infof(
-			"[sub]verify apple offer-code transaction %s (original %s, offer %q) credited to network %s\n",
+			"[sub]verify apple transaction %s without an account token (original %s, offer type %d %q) credited to network %s\n",
 			transaction.transactionId,
 			transaction.originalTransactionId,
+			transaction.offerType,
 			transaction.offerIdentifier,
 			sessionNetworkId,
 		)
@@ -287,6 +423,74 @@ func verifyAppleOfferCodeTransaction(
 	}
 	expiryTime := transaction.expiresTime
 	return &VerifyStorePurchaseResult{Status: result.status, ExpiryTime: &expiryTime}, nil
+}
+
+// verifyAppleBoundTransactionForAnotherNetwork answers a report from
+// sessionNetworkId of a subscription bound to boundNetworkId: the move rules
+// of a deleted account's purchase, with the binding naming the network the
+// way a token does (verifyAppleTransactionForAnotherNetwork), and
+// wrong_network, recorded once for support, when they refuse.
+func verifyAppleBoundTransactionForAnotherNetwork(
+	ctx context.Context,
+	transaction *validatedAppleTransaction,
+	sessionNetworkId server.Id,
+	boundNetworkId server.Id,
+) (*VerifyStorePurchaseResult, error) {
+	transaction.networkId = boundNetworkId
+	result, err := verifyAppleTransactionForAnotherNetwork(ctx, transaction, sessionNetworkId)
+	if err != nil {
+		return nil, err
+	}
+	if result.Status == VerifyPurchaseStatusWrongNetwork {
+		appleRecordBoundToAnotherNetwork(ctx, transaction, sessionNetworkId, boundNetworkId)
+	}
+	return result, nil
+}
+
+// appleRecordBoundToAnotherNetwork records, once per transaction, a verified
+// App Store transaction that sessionNetworkId reported while its
+// subscription is bound to boundNetworkId (bound_to_another_network): the
+// customer is signed in to another account than the one the subscription
+// belongs to. Nothing is credited and nothing picks an owner; the record is
+// for support, beside the customer's question. A transaction the ledger
+// credits (to the bound network) drops out of the monitor's count. Never
+// fails the caller.
+func appleRecordBoundToAnotherNetwork(
+	ctx context.Context,
+	transaction *validatedAppleTransaction,
+	sessionNetworkId server.Id,
+	boundNetworkId server.Id,
+) {
+	details := map[string]any{
+		"reason":               "bound_to_another_network",
+		"leg":                  "verify",
+		"bound_network":        boundNetworkId.String(),
+		"original_transaction": transaction.originalTransactionId,
+		"product":              transaction.productId,
+		"purchase_date":        transaction.purchaseTime.UTC().Format(time.RFC3339),
+		"expires_date":         transaction.expiresTime.UTC().Format(time.RFC3339),
+	}
+	added, err := appleRecordUnownedTransactionFunc(ctx, &model.PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketApple,
+		NetworkId: &sessionNetworkId,
+		Action:    model.PaymentReconcileActionCreditUnfulfillable,
+		Evidence:  transaction.transactionId,
+		Details:   details,
+	})
+	if err != nil {
+		glog.Errorf("[apple]transaction %s: could not record the report of another network's subscription: %s\n", transaction.transactionId, err)
+		return
+	}
+	if added {
+		glog.Infof(
+			"[apple]transaction %s (original %s) of the subscription bound to network %s was reported by network %s; recorded for support as credit_unfulfillable\n",
+			transaction.transactionId,
+			transaction.originalTransactionId,
+			boundNetworkId,
+			sessionNetworkId,
+		)
+	}
 }
 
 // appleOfferCodeBindingLookupFunc resolves a bound original transaction id.
@@ -299,8 +503,8 @@ var appleOfferCodeBindingLookupFunc = func(connOwner server.PgConn, ctx context.
 // cannot bind (the notification webhook, the reconciler): a transaction
 // without an appAccountToken resolves to the network its subscription was
 // bound to, and is invalid when it was never bound. A transaction whose
-// appAccountToken names a deleted network resolves to the network its
-// subscription moved to, if it moved (apple_subscription_move_controller.go).
+// appAccountToken or binding names a deleted network resolves to the network
+// its subscription moved to, if it moved (apple_subscription_move_controller.go).
 func validateAppleTransactionBound(
 	ctx context.Context,
 	notification AppleNotificationDecodedPayload,
@@ -327,7 +531,6 @@ func validateAppleTransactionBoundInConn(connOwner server.PgConn,
 			return nil, errAppleAccountTokenInvalid
 		}
 		transaction.networkId = networkId
-		return transaction, nil
 	}
 	resolveAppleSubscriptionMove(connOwner, ctx, transaction)
 	return transaction, nil

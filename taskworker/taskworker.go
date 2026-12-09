@@ -97,6 +97,10 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleBackfillClock(clientSession, tx, server.NowUtc())
 		work.ScheduleWebSearchAnalytics(clientSession, tx)
 		work.ScheduleRemoveExpiredAuthCodes(clientSession, tx)
+		// the feedback log uploads' rows and files and the crash reports past
+		// their retention, whether or not MinIO's lifecycle scanner runs
+		// (controller/blob_reaper.go)
+		work.ScheduleRemoveExpiredUploads(clientSession, tx)
 		work.ScheduleMaintainNetworkSessions(clientSession, tx)
 		work.ScheduleSampleSessionLevels(clientSession, tx)
 		controller.ScheduleAppleOfferCodeTopUp(clientSession, tx, server.NowUtc().Add(1*time.Hour))
@@ -282,6 +286,14 @@ func initTaskSchedule(ctx context.Context) {
 		// the drift model's weekly calibration: κ, σ₀ and the relay
 		// thresholds from lag.dev's tracks (lag.dev/DRIFTTEST.md V4)
 		work.ScheduleLagDriftCalibration(clientSession, tx)
+		// the watches of our domains' DNS records and of the certificates CT
+		// logs for them (CLOUDFLARE.md G14 in the xops repo); env main only
+		work.ScheduleDnsWatch(clientSession, tx)
+		work.ScheduleCtWatch(clientSession, tx)
+		// the SES account's bounce and complaint rates from CloudWatch, for
+		// the warp alert rules that warn before AWS's review lines; env main
+		// only
+		work.ScheduleSesWatch(clientSession, tx)
 	}, server.TxReadCommitted)
 	work.ScheduleSettlementAccountingTasks(ctx)
 	// After the commit, in its own bounded transactions.
@@ -400,6 +412,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RemoveExpiredAuthCodes,
 			work.RemoveExpiredAuthCodesPost,
 			"bringyour.com/service/taskworker/work.RemoveExpiredAuthCodes",
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredUploads,
+			work.RemoveExpiredUploadsPost,
 		),
 		// USDC provider payouts ended (owner decisions 2026-11-12 and
 		// 2026-11-13); a queued row of these runs once as a no-op
@@ -1000,6 +1016,20 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.LagDriftCalibration,
 			work.LagDriftCalibrationPost,
+		),
+		// CLOUDFLARE.md G14 in the xops repo
+		task.NewTaskTargetWithPost(
+			work.DnsWatch,
+			work.DnsWatchPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.CtWatch,
+			work.CtWatchPost,
+		),
+		// the SES reputation watch (taskworker/work/ses_watch.go)
+		task.NewTaskTargetWithPost(
+			work.SesWatch,
+			work.SesWatchPost,
 		),
 	)
 

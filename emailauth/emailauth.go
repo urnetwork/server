@@ -103,16 +103,23 @@ type Domain struct {
 // coordinator, 2026-12-08). Default on: a change here is a code change.
 //   - ur.io sends through Google Workspace, Amazon SES (the active Easy DKIM
 //     selector) and Brevo. Its Google selector is google2048; the 1024-bit
-//     `google` selector is being retired and is not expected. The SES CNAME
-//     gspi5d42v3dgu44z3hxw3oxbrpthkf7n is dead (an empty key) and is not
-//     expected either. Intercom is not used: its 1024-bit selector was
-//     deleted on 12-08 and is not expected.
+//     `google` selector is being retired and is not expected. An SES Easy
+//     DKIM identity has three selectors and signs with one: the other two
+//     (gspi5d42v3dgu44z3hxw3oxbrpthkf7n and ywtbmhsmtal5cw5xesw5h2sch5ca3dha)
+//     are standbys whose keys are empty by design, so they are not expected
+//     here, though SES itself requires all three CNAMEs to stay published.
+//     Intercom is not used: its 1024-bit selector was deleted on 12-08 and is
+//     not expected.
 //   - ur.xyz became a Google Workspace domain on 12-08 (MX smtp.google.com,
 //     SPF including Google), and the owner kept its Google mail the same
 //     day: its SPF is judged as a sending domain's, not held to
 //     "v=spf1 -all", and its Google selector `google` (2048-bit) is expected.
 //   - bringyour.com's Google selector is google2048 (12-08); its 1024-bit
 //     `google` selector is being retired, like ur.io's, and is not expected.
+//     bringyour.com is also the ready sender of account mail and Brevo mail if
+//     ur.io's DNS fails (the mail switch, 12-09), so its SES identity's active
+//     Easy DKIM selector and Brevo's two selectors are expected too; its two
+//     SES standby selectors are not, as on ur.io.
 //   - updates.ur.io is Brevo's newsletter subdomain: its own SPF (Brevo and
 //     its MX), its own DMARC (reject) and Brevo's two selectors. Without
 //     them Brevo's newsletters fail DMARC under ur.io's reject (owner,
@@ -133,8 +140,13 @@ func DefaultDomains() []*Domain {
 			DkimSelectors: []string{"google"},
 		},
 		{
-			Name:          "bringyour.com",
-			DkimSelectors: []string{"google2048"},
+			Name: "bringyour.com",
+			DkimSelectors: []string{
+				"google2048",
+				"brevo1",
+				"brevo2",
+				"yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5",
+			},
 		},
 		{
 			Name:          "updates.ur.io",

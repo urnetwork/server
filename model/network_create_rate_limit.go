@@ -52,21 +52,64 @@ func maxNetworkCreateAttemptsError(retryAfterSeconds int) error {
 // address budget recorded. So a person retrying a refusal does not extend it,
 // and repeated attempts from one address bucket the address budget refuses never
 // spend its source network's budget.
+//
+// An email or phone sign-up with a password spends the same budgets
+// (CheckPasswordNetworkCreateRateLimit).
 func CheckNetworkCreateRateLimit(
 	ctx context.Context,
 	session *session.ClientSession,
 ) error {
-	return checkNetworkCreateRateLimit(ctx, session, server.NowUtc(), DefaultNetworkCreateSourceLimitSettings())
+	return checkNetworkCreateRateLimit(ctx, session, server.NowUtc(), DefaultNetworkCreateSourceLimitSettings(), networkCreateSignupSeedphrase)
 }
 
+// CheckPasswordNetworkCreateRateLimit checks an email or phone sign-up with a
+// password against the budgets of its source, as CheckNetworkCreateRateLimit
+// checks a seed-phrase sign-up, and records it in each (owner, 2026-12-08:
+// "per-source limits for email"). Must be called BEFORE the network is
+// actually created.
+//
+// A sign-up farm made about 9,000 accounts an hour at throwaway email domains
+// from a residential proxy pool, past every budget but the per-address auth
+// attempt limit, which a new email address escapes. The budgets are the
+// seed-phrase sign-up's, shared with it: a source's email, phone and
+// seed-phrase sign-ups count together in its address budget and its source
+// network budget. An excluded infrastructure address and a tests.yml acceptance
+// source are admitted, as for a seed-phrase sign-up. A password sign-up is not
+// counted in the seed-phrase sign-up metrics.
+func CheckPasswordNetworkCreateRateLimit(
+	ctx context.Context,
+	session *session.ClientSession,
+) error {
+	return checkNetworkCreateRateLimit(ctx, session, server.NowUtc(), DefaultNetworkCreateSourceLimitSettings(), networkCreateSignupPassword)
+}
+
+// The kinds of sign-up the source budgets count, as their log lines name them.
+const (
+	networkCreateSignupSeedphrase = "seed-phrase"
+	networkCreateSignupPassword   = "password"
+)
+
 // CheckNetworkCreateRateLimit with the source network budget's clock and
-// settings.
+// settings, for a sign-up of kind signupKind (networkCreateSignup*). Only a
+// seed-phrase sign-up is counted in the seed-phrase sign-up metrics.
 func checkNetworkCreateRateLimit(
 	ctx context.Context,
 	session *session.ClientSession,
 	now time.Time,
 	sourceSettings *NetworkCreateSourceLimitSettings,
+	signupKind string,
 ) error {
+	seedphrase := signupKind == networkCreateSignupSeedphrase
+	noteAdmission := func(outcome seedphraseSignupOutcome, family string) {
+		if seedphrase {
+			noteSeedphraseSignupAdmission(outcome, family)
+		}
+	}
+	observeSource := func(scope string, family string, count int64) {
+		if seedphrase {
+			observeSeedphraseSignupSource(scope, family, count)
+		}
+	}
 	rateLimitClient, err := server.NewRateLimitClient(session.ClientAddress)
 	if err != nil {
 		// Deferred sessions can carry only the persisted privacy-preserving
@@ -75,18 +118,18 @@ func checkNetworkCreateRateLimit(
 		clientAddressHash, _, err := session.ClientAddressHashPort()
 		if err != nil {
 			// Can't determine client address — allow.
-			noteSeedphraseSignupAdmission(seedphraseSignupUnscoped, seedphraseSignupFamily(netip.Addr{}))
+			noteAdmission(seedphraseSignupUnscoped, seedphraseSignupFamily(netip.Addr{}))
 			return nil
 		}
 		rateLimitClient = server.NewStoredRateLimitClient(clientAddressHash)
 	} else if testSeedphraseRateLimitBypassForAddr(rateLimitClient.Addr()) {
-		noteSeedphraseSignupAdmission(seedphraseSignupUnscoped, seedphraseSignupFamily(rateLimitClient.Addr()))
+		noteAdmission(seedphraseSignupUnscoped, seedphraseSignupFamily(rateLimitClient.Addr()))
 		return nil
 	}
 	addr := rateLimitClient.Addr()
 	family := seedphraseSignupFamily(addr)
 	if rateLimitClient.Excluded() {
-		noteSeedphraseSignupAdmission(seedphraseSignupUnscoped, family)
+		noteAdmission(seedphraseSignupUnscoped, family)
 		return nil
 	}
 	result := server.CheckNetworkCreateIpRateLimit(
@@ -105,22 +148,22 @@ func checkNetworkCreateRateLimit(
 		if maxSeconds := int(NetworkCreateDailyWindow / time.Second); maxSeconds < result.RetryAfterSeconds {
 			result.RetryAfterSeconds = maxSeconds
 		}
-		noteSeedphraseSignupAdmission(seedphraseSignupLimitedAddress, family)
+		noteAdmission(seedphraseSignupLimitedAddress, family)
 		return maxNetworkCreateAttemptsError(result.RetryAfterSeconds)
 	}
 
 	if !addr.IsValid() {
 		// a stored address hash names no network to count in
-		observeSeedphraseSignupSource(seedphraseSignupScopeAddress, family, int64(result.Count)+1)
-		noteSeedphraseSignupAdmission(seedphraseSignupAddressOnly, family)
+		observeSource(seedphraseSignupScopeAddress, family, int64(result.Count)+1)
+		noteAdmission(seedphraseSignupAddressOnly, family)
 		return nil
 	}
 
 	decision, err := checkNetworkCreateSourceLimit(ctx, addr, now, sourceSettings)
 	if err != nil {
-		glog.Warningf("[signup]seed-phrase source network budget not counted; the sign-up goes ahead: %s\n", err)
-		observeSeedphraseSignupSource(seedphraseSignupScopeAddress, family, int64(result.Count)+1)
-		noteSeedphraseSignupAdmission(seedphraseSignupUnavailable, family)
+		glog.Warningf("[signup]%s source network budget not counted; the sign-up goes ahead: %s\n", signupKind, err)
+		observeSource(seedphraseSignupScopeAddress, family, int64(result.Count)+1)
+		noteAdmission(seedphraseSignupUnavailable, family)
 		return nil
 	}
 	if decision.limited != "" {
@@ -130,30 +173,31 @@ func checkNetworkCreateRateLimit(
 		server.HandleError(func() {
 			server.RemoveNetworkCreateIpRateLimitAttempt(ctx, result.AttemptId)
 		}, func(err error) {
-			glog.Warningf("[signup]a seed-phrase sign-up refused by its source network stays counted in its address budget: %s\n", err)
+			glog.Warningf("[signup]a %s sign-up refused by its source network stays counted in its address budget: %s\n", signupKind, err)
 		})
 		if decision.limited == networkCreateSourceBudgetShort {
-			noteSeedphraseSignupAdmission(seedphraseSignupLimitedNetworkShort, family)
+			noteAdmission(seedphraseSignupLimitedNetworkShort, family)
 		} else {
-			noteSeedphraseSignupAdmission(seedphraseSignupLimitedNetworkLong, family)
+			noteAdmission(seedphraseSignupLimitedNetworkLong, family)
 		}
 		return maxNetworkCreateSourceAttemptsError(decision.retryAfterSeconds)
 	}
 
-	observeSeedphraseSignupSource(seedphraseSignupScopeAddress, family, int64(result.Count)+1)
-	observeSeedphraseSignupSource(seedphraseSignupScopeNetworkShort, family, decision.shortCount)
-	observeSeedphraseSignupSource(seedphraseSignupScopeNetworkLong, family, decision.longCount)
-	if time.Millisecond <= sourceSettings.AsnWindow {
+	observeSource(seedphraseSignupScopeAddress, family, int64(result.Count)+1)
+	observeSource(seedphraseSignupScopeNetworkShort, family, decision.shortCount)
+	observeSource(seedphraseSignupScopeNetworkLong, family, decision.longCount)
+	// the autonomous system is counted for the seed-phrase histogram only
+	if seedphrase && time.Millisecond <= sourceSettings.AsnWindow {
 		if asn := server.GetIpAsn(addr); asn != nil {
 			asnCount, err := countNetworkCreateSourceAsn(ctx, asn.Number, now, sourceSettings)
 			if err == nil {
-				observeSeedphraseSignupSource(seedphraseSignupScopeAsn, family, asnCount)
+				observeSource(seedphraseSignupScopeAsn, family, asnCount)
 			} else if glog.V(1) {
 				glog.Infof("[signup]seed-phrase sign-up not counted for its autonomous system: %s\n", err)
 			}
 		}
 	}
-	noteSeedphraseSignupAdmission(seedphraseSignupAllowed, family)
+	noteAdmission(seedphraseSignupAllowed, family)
 	return nil
 }
 

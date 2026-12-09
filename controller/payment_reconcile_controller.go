@@ -594,6 +594,12 @@ type PaymentReconcileRunOptions struct {
 	// The Solana store's receiver leg (solana_receiver_sweep.go); nil runs
 	// it with DefaultSolanaReceiverSweepSettings.
 	SolanaReceiverSweepSettings *SolanaReceiverSweepSettings
+	// The Solana store's amount leg (solana_unfulfilled_amount_match.go); nil
+	// runs it with DefaultSolanaUnfulfilledAmountMatchSettings.
+	SolanaUnfulfilledAmountMatchSettings *SolanaUnfulfilledAmountMatchSettings
+	// The Solana store's reference leg (solana_unfulfilled_reference_match.go);
+	// nil runs it with DefaultSolanaUnfulfilledReferenceSettings.
+	SolanaUnfulfilledReferenceSettings *SolanaUnfulfilledReferenceSettings
 	// The legs' budgets and the run's time budget
 	// (payment_reconcile_budget.go); nil runs with
 	// DefaultPaymentReconcileSettings.
@@ -652,6 +658,10 @@ type paymentReconcileRun struct {
 	dryRun        bool
 	// the Solana receiver leg's tunables; nil reads the defaults
 	solanaReceiverSweepSettings *SolanaReceiverSweepSettings
+	// the Solana amount leg's tunables; nil reads the defaults
+	solanaUnfulfilledAmountMatchSettings *SolanaUnfulfilledAmountMatchSettings
+	// the Solana reference leg's tunables; nil reads the defaults
+	solanaUnfulfilledReferenceSettings *SolanaUnfulfilledReferenceSettings
 	// the legs' budgets and the time budget; nil reads the defaults
 	// (runSettings)
 	settings *PaymentReconcileSettings
@@ -687,6 +697,46 @@ func paymentReconcileStoreCanAdvanceWatermark(complete bool, dryRun bool, errors
 }
 
 var addPaymentReconciliationEvent = model.AddPaymentReconciliationEventInConn
+
+// paymentReconcilePurchaseFault, when set, runs at the start of each
+// purchase's reconcile step (a Play purchase, an open Stripe renewal, an App
+// Store subscription) with the store and the purchase's evidence. Set only by
+// tests, to fault one purchase; production never sets it.
+var paymentReconcilePurchaseFault func(store string, evidence string)
+
+// isolatePurchase runs one purchase's reconcile step so that a panic in it is
+// that purchase's error, not its leg's. The panic is recorded as the
+// purchase's error event, which holds the store's watermark like any error,
+// and the leg goes on to its next purchase. Without it a panic unwound the
+// whole store at its top-level recover: the purchases after it went
+// unexamined, and a paged leg wrote no checkpoint past it, so every later run
+// stopped at the same purchase. A panic inside a transaction has already
+// rolled it back (server.TxInConn), so the run's connection is idle again.
+// The step's own result passes through (false: the budget ran out); a
+// recovered panic returns true.
+func (self *paymentReconcileRun) isolatePurchase(
+	store string,
+	networkId *server.Id,
+	evidence string,
+	step func() bool,
+) (ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			// the evidence names a customer's purchase: it goes in the audit
+			// row only, never the log
+			glog.Errorf("[reconcile]%s: a purchase's step panicked: %v\n", store, r)
+			self.record(
+				store,
+				model.PaymentReconcileActionError,
+				networkId,
+				evidence,
+				map[string]any{"panic": fmt.Sprintf("%v", r), "scope": "purchase"},
+			)
+			ok = true
+		}
+	}()
+	return step()
+}
 
 func (self *paymentReconcileRun) record(
 	store string,
@@ -1134,19 +1184,27 @@ func runPaymentReconciliation(
 	options *PaymentReconcileRunOptions,
 ) *PaymentReconcileRunResult {
 	run := &paymentReconcileRun{
-		clientSession:               clientSession,
-		connOwner:                   connOwner,
-		runId:                       server.NewId(),
-		now:                         server.NowUtc(),
-		dryRun:                      options.DryRun,
-		solanaReceiverSweepSettings: options.SolanaReceiverSweepSettings,
-		settings:                    options.Settings,
-		clock:                       options.clock,
-		storeDetails:                map[string]map[string]any{},
-		storeResults:                map[string]*PaymentReconcileStoreResult{},
+		clientSession:                        clientSession,
+		connOwner:                            connOwner,
+		runId:                                server.NewId(),
+		now:                                  server.NowUtc(),
+		dryRun:                               options.DryRun,
+		solanaReceiverSweepSettings:          options.SolanaReceiverSweepSettings,
+		solanaUnfulfilledAmountMatchSettings: options.SolanaUnfulfilledAmountMatchSettings,
+		solanaUnfulfilledReferenceSettings:   options.SolanaUnfulfilledReferenceSettings,
+		settings:                             options.Settings,
+		clock:                                options.clock,
+		storeDetails:                         map[string]map[string]any{},
+		storeResults:                         map[string]*PaymentReconcileStoreResult{},
 	}
 	if run.solanaReceiverSweepSettings == nil {
 		run.solanaReceiverSweepSettings = DefaultSolanaReceiverSweepSettings()
+	}
+	if run.solanaUnfulfilledAmountMatchSettings == nil {
+		run.solanaUnfulfilledAmountMatchSettings = DefaultSolanaUnfulfilledAmountMatchSettings()
+	}
+	if run.solanaUnfulfilledReferenceSettings == nil {
+		run.solanaUnfulfilledReferenceSettings = DefaultSolanaUnfulfilledReferenceSettings()
 	}
 	if runTimeBudget := run.runSettings().RunTimeBudget; 0 < runTimeBudget {
 		run.deadline = run.now.Add(runTimeBudget)
@@ -1440,7 +1498,9 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 				if invoice.Id == "" {
 					continue
 				}
-				if !self.reconcileStripeInvoice(invoice) {
+				if !self.isolatePurchase(store, nil, invoice.Id, func() bool {
+					return self.reconcileStripeInvoice(invoice)
+				}) {
 					// out of budget before the invoice was done: the next run
 					// starts at it
 					return
@@ -1635,7 +1695,9 @@ func (self *paymentReconcileRun) reconcileStripeRenewals() {
 					return
 				}
 				self.examine(store)
-				if !self.reconcileStripeRenewal(renewal) {
+				if !self.isolatePurchase(store, &renewal.NetworkId, renewal.TransactionId, func() bool {
+					return self.reconcileStripeRenewal(renewal)
+				}) {
 					return
 				}
 				cursor = model.ReconcileStripeRenewalCursor{
@@ -1677,6 +1739,9 @@ func (self *paymentReconcileRun) reconcileStripeRenewals() {
 func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.ReconcileSubscriptionRenewal) bool {
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketStripe
+	if paymentReconcilePurchaseFault != nil {
+		paymentReconcilePurchaseFault(store, renewal.TransactionId)
+	}
 
 	invoiceUrl := fmt.Sprintf(
 		"%s/v1/invoices/%s?expand[]=subscription",
@@ -1898,191 +1963,178 @@ func reconcileApple(run *paymentReconcileRun, since time.Time) (bool, error) {
 		return false, errors.New("apple credentials disappeared mid-run")
 	}
 
-	// lapsed subscriptions too: a renewal the store charged but nothing
-	// credited stays visible after the last credited window ends
-	renewals := model.GetReconcileSubscriptionRenewalsInConn(run.connOwner,
-		ctx,
-		store,
-		run.now.Add(-run.runSettings().LapsedWindow),
-		run.runSettings().RowLimit,
-	)
-	seenNetworkIds := map[server.Id]bool{}
-	for _, renewal := range renewals {
-		if seenNetworkIds[renewal.NetworkId] {
-			continue
-		}
-		seenNetworkIds[renewal.NetworkId] = true
-		if renewal.TransactionId == "" {
-			continue
-		}
-		run.examine(store)
-		if !run.spend(store) {
-			return false, nil
-		}
-
-		statuses, err := appleGetSubscriptionStatuses(ctx, appleAppStoreServerApiBaseUrl, renewal.TransactionId)
-		// every environment the deployment accepts answered
-		// TransactionIdNotFoundError
-		unknownToStore := false
-		if appleTransactionIdNotFound(err) && creds.allowsEnvironment(appleEnvironmentSandbox) {
-			// the sandbox lookup is a second store API call
-			if !run.spend(store) {
-				return false, nil
-			}
-			sandboxStatuses, sandboxErr := appleGetSubscriptionStatuses(ctx, appleAppStoreServerApiSandboxBaseUrl, renewal.TransactionId)
-			if sandboxErr == nil {
-				sandboxErr = validateAppleSubscriptionStatuses(sandboxStatuses)
-			}
-			if sandboxErr == nil {
-				run.countSandbox(store)
+	// the leg of each network's latest renewal, which holds the watermark
+	run.beginLeg(store, paymentReconcileLegAll, true)
+	renewalsComplete := func() bool {
+		// lapsed subscriptions too: a renewal the store charged but nothing
+		// credited stays visible after the last credited window ends
+		renewals := model.GetReconcileSubscriptionRenewalsInConn(run.connOwner,
+			ctx,
+			store,
+			run.now.Add(-run.runSettings().LapsedWindow),
+			run.runSettings().RowLimit,
+		)
+		seenNetworkIds := map[server.Id]bool{}
+		for _, renewal := range renewals {
+			if seenNetworkIds[renewal.NetworkId] {
 				continue
 			}
-			unknownToStore = appleTransactionIdNotFound(sandboxErr)
-			err = fmt.Errorf("App Store sandbox: %w", sandboxErr)
-		} else if appleTransactionIdNotFound(err) {
-			// without Sandbox notifications no sandbox transaction was
-			// credited, so production is the only environment to ask
-			unknownToStore = true
-		} else if err == nil {
-			err = validateAppleSubscriptionStatuses(statuses)
+			seenNetworkIds[renewal.NetworkId] = true
+			if renewal.TransactionId == "" {
+				continue
+			}
+			if !run.isolatePurchase(store, &renewal.NetworkId, renewal.TransactionId, func() bool {
+				return run.reconcileAppleRenewal(creds, renewals, renewal)
+			}) {
+				return false
+			}
 		}
+		return true
+	}()
+
+	// every sale the App Store notified, which a network with no App Store
+	// renewal of ours, or a period refused and since ended, can't show above
+	run.beginLeg(store, paymentReconcileLegHistory, false)
+	run.reconcileAppleHistory(creds)
+
+	return renewalsComplete, nil
+}
+
+// reconcileAppleRenewal checks one network's latest App Store renewal against
+// the store (the decision table above). false when the budget ran out before
+// the renewal was done.
+func (run *paymentReconcileRun) reconcileAppleRenewal(
+	creds *appleServerApiCredentials,
+	renewals []*model.ReconcileSubscriptionRenewal,
+	renewal *model.ReconcileSubscriptionRenewal,
+) bool {
+	ctx := run.clientSession.Ctx
+	store := model.SubscriptionMarketApple
+	if paymentReconcilePurchaseFault != nil {
+		paymentReconcilePurchaseFault(store, renewal.TransactionId)
+	}
+	run.examine(store)
+	if !run.spend(store) {
+		return false
+	}
+
+	statuses, err := appleGetSubscriptionStatuses(ctx, appleAppStoreServerApiBaseUrl, renewal.TransactionId)
+	// every environment the deployment accepts answered
+	// TransactionIdNotFoundError
+	unknownToStore := false
+	if appleTransactionIdNotFound(err) && creds.allowsEnvironment(appleEnvironmentSandbox) {
+		// the sandbox lookup is a second store API call
+		if !run.spend(store) {
+			return false
+		}
+		sandboxStatuses, sandboxErr := appleGetSubscriptionStatuses(ctx, appleAppStoreServerApiSandboxBaseUrl, renewal.TransactionId)
+		if sandboxErr == nil {
+			sandboxErr = validateAppleSubscriptionStatuses(sandboxStatuses)
+		}
+		if sandboxErr == nil {
+			run.countSandbox(store)
+			return true
+		}
+		unknownToStore = appleTransactionIdNotFound(sandboxErr)
+		err = fmt.Errorf("App Store sandbox: %w", sandboxErr)
+	} else if appleTransactionIdNotFound(err) {
+		// without Sandbox notifications no sandbox transaction was
+		// credited, so production is the only environment to ask
+		unknownToStore = true
+	} else if err == nil {
+		err = validateAppleSubscriptionStatuses(statuses)
+	}
+	if err != nil {
+		details := map[string]any{"error": err.Error(), "leg": "status"}
+		if unknownToStore {
+			if run.appleUnknownToStore(creds, renewal) {
+				return true
+			}
+			details["reason"] = appleUnknownToStoreReason
+		}
+		run.record(
+			store,
+			model.PaymentReconcileActionError,
+			&renewal.NetworkId,
+			renewal.TransactionId,
+			details,
+		)
+		return true
+	}
+
+	// across all groups, the subscription is entitled if ANY last
+	// transaction is active or in grace
+	var entitledTransaction *appleLastTransaction
+	anyTransaction := false
+	lastStatus := 0
+	for _, group := range statuses.Data {
+		for _, lastTransaction := range group.LastTransactions {
+			anyTransaction = true
+			lastStatus = lastTransaction.Status
+			if lastTransaction.entitled() {
+				entitledTransaction = lastTransaction
+				break
+			}
+		}
+		if entitledTransaction != nil {
+			break
+		}
+	}
+	if !anyTransaction {
+		// nothing to conclude either way
+		return true
+	}
+
+	if entitledTransaction != nil {
+		// credit direction: the store's latest entitled transaction may be a
+		// renewal whose notification never arrived
+		claims, err := appleDecodeJwsPayload(entitledTransaction.SignedTransactionInfo)
 		if err != nil {
-			details := map[string]any{"error": err.Error(), "leg": "status"}
-			if unknownToStore {
-				if run.appleUnknownToStore(creds, renewal) {
-					continue
-				}
-				details["reason"] = appleUnknownToStoreReason
+			run.record(
+				store,
+				model.PaymentReconcileActionError,
+				&renewal.NetworkId,
+				renewal.TransactionId,
+				map[string]any{"error": err.Error(), "leg": "decode"},
+			)
+			return true
+		}
+		transaction, err := validateAppleTransactionBoundInConn(run.connOwner,
+			ctx,
+			AppleNotificationDecodedPayload{
+				SignedDate:      run.now.UnixMilli(),
+				TransactionInfo: claims,
+			},
+			creds.ProductIds,
+			true,
+		)
+		if err != nil {
+			entitledTransactionId, _ := appleControllerStringClaim(claims, "transactionId")
+			if errors.Is(err, errAppleAccountTokenInvalid) && entitledTransactionId != "" {
+				// entitled and paid, but nothing names its network (no
+				// account token and no offer-code binding): never credit
+				// the renewal row's network on a guess
+				run.recordCreditUnfulfillableOnce(
+					store,
+					&renewal.NetworkId,
+					entitledTransactionId,
+					map[string]any{"reason": "destination_unresolved", "status": entitledTransaction.Status},
+				)
+				return true
 			}
 			run.record(
 				store,
 				model.PaymentReconcileActionError,
 				&renewal.NetworkId,
 				renewal.TransactionId,
-				details,
+				map[string]any{"error": err.Error(), "leg": "validate"},
 			)
-			continue
+			return true
 		}
-
-		// across all groups, the subscription is entitled if ANY last
-		// transaction is active or in grace
-		var entitledTransaction *appleLastTransaction
-		anyTransaction := false
-		lastStatus := 0
-		for _, group := range statuses.Data {
-			for _, lastTransaction := range group.LastTransactions {
-				anyTransaction = true
-				lastStatus = lastTransaction.Status
-				if lastTransaction.entitled() {
-					entitledTransaction = lastTransaction
-					break
-				}
-			}
-			if entitledTransaction != nil {
-				break
-			}
-		}
-		if !anyTransaction {
-			// nothing to conclude either way
-			continue
-		}
-
-		if entitledTransaction != nil {
-			// credit direction: the store's latest entitled transaction may be a
-			// renewal whose notification never arrived
-			claims, err := appleDecodeJwsPayload(entitledTransaction.SignedTransactionInfo)
-			if err != nil {
-				run.record(
-					store,
-					model.PaymentReconcileActionError,
-					&renewal.NetworkId,
-					renewal.TransactionId,
-					map[string]any{"error": err.Error(), "leg": "decode"},
-				)
-				continue
-			}
-			transaction, err := validateAppleTransactionBoundInConn(run.connOwner,
-				ctx,
-				AppleNotificationDecodedPayload{
-					SignedDate:      run.now.UnixMilli(),
-					TransactionInfo: claims,
-				},
-				creds.ProductIds,
-				true,
-			)
-			if err != nil {
-				entitledTransactionId, _ := appleControllerStringClaim(claims, "transactionId")
-				if errors.Is(err, errAppleAccountTokenInvalid) && entitledTransactionId != "" {
-					// entitled and paid, but nothing names its network (no
-					// account token and no offer-code binding): never credit
-					// the renewal row's network on a guess
-					run.recordCreditUnfulfillableOnce(
-						store,
-						&renewal.NetworkId,
-						entitledTransactionId,
-						map[string]any{"reason": "destination_unresolved", "status": entitledTransaction.Status},
-					)
-					continue
-				}
-				run.record(
-					store,
-					model.PaymentReconcileActionError,
-					&renewal.NetworkId,
-					renewal.TransactionId,
-					map[string]any{"error": err.Error(), "leg": "validate"},
-				)
-				continue
-			}
-			transactionId := transaction.transactionId
-			ledgerNetworkId, transactionCredited := model.GetAppleTransactionNetworkIdInConn(run.connOwner, ctx, transactionId)
-			if transactionCredited {
-				if ledgerNetworkId == renewal.NetworkId && appleRenewalMatchesTransaction(renewal, transaction) {
-					run.repairEntitlement(
-						store,
-						renewal,
-						transactionId,
-						map[string]any{"status": entitledTransaction.Status},
-					)
-				}
-				if ledgerNetworkId == renewal.NetworkId && transaction.networkId == renewal.NetworkId {
-					run.appleHoldGrace(store, transaction, entitledTransaction)
-				}
-				continue
-			}
-			credited, networkId, err := appleReconcileCreditTransactionInConn(run.connOwner, ctx, claims, creds.ProductIds, run.dryRun)
-			if errors.Is(err, errAppleAccountNetworkMissing) {
-				// the paid transaction belongs to a deleted network: never move
-				// it to the renewal row's network on a guess
-				run.recordCreditUnfulfillableOnce(
-					store,
-					&networkId,
-					transactionId,
-					map[string]any{"reason": "destination_deleted", "status": entitledTransaction.Status},
-				)
-				continue
-			}
-			if err != nil {
-				run.record(
-					store,
-					model.PaymentReconcileActionError,
-					&renewal.NetworkId,
-					transactionId,
-					map[string]any{"error": err.Error(), "leg": "credit"},
-				)
-				continue
-			}
-			if credited {
-				run.record(
-					store,
-					run.creditAction(),
-					&networkId,
-					transactionId,
-					map[string]any{"status": entitledTransaction.Status},
-				)
-			} else if appleRenewalMatchesTransaction(renewal, transaction) {
-				// A concurrent notification may have inserted the transaction
-				// ledger after the fast check. Its normal credit creates Pro; if it
-				// did not, the same exact-window repair remains idempotent.
+		transactionId := transaction.transactionId
+		ledgerNetworkId, transactionCredited := model.GetAppleTransactionNetworkIdInConn(run.connOwner, ctx, transactionId)
+		if transactionCredited {
+			if ledgerNetworkId == renewal.NetworkId && appleRenewalMatchesTransaction(renewal, transaction) {
 				run.repairEntitlement(
 					store,
 					renewal,
@@ -2090,24 +2142,68 @@ func reconcileApple(run *paymentReconcileRun, since time.Time) (bool, error) {
 					map[string]any{"status": entitledTransaction.Status},
 				)
 			}
-			continue
+			if ledgerNetworkId == renewal.NetworkId && transaction.networkId == renewal.NetworkId {
+				run.appleHoldGrace(store, transaction, entitledTransaction)
+			}
+			return true
 		}
-
-		// end direction: the store says the entitlement is already over --
-		// for the paid window this renewal's transaction belongs to, never the
-		// network's other App Store subscriptions
-		if renewal.EndTime.After(run.now) {
-			run.end(
+		credited, networkId, err := appleReconcileCreditTransactionInConn(run.connOwner, ctx, claims, creds.ProductIds, run.dryRun)
+		if errors.Is(err, errAppleAccountNetworkMissing) {
+			// the paid transaction belongs to a deleted network: never move
+			// it to the renewal row's network on a guess
+			run.recordCreditUnfulfillableOnce(
 				store,
-				renewal.NetworkId,
-				paymentReconcileEndScope{transactionIds: appleWindowTransactionIds(renewals, renewal)},
-				renewal.TransactionId,
-				map[string]any{"status": lastStatus},
+				&networkId,
+				transactionId,
+				map[string]any{"reason": "destination_deleted", "status": entitledTransaction.Status},
+			)
+			return true
+		}
+		if err != nil {
+			run.record(
+				store,
+				model.PaymentReconcileActionError,
+				&renewal.NetworkId,
+				transactionId,
+				map[string]any{"error": err.Error(), "leg": "credit"},
+			)
+			return true
+		}
+		if credited {
+			run.record(
+				store,
+				run.creditAction(),
+				&networkId,
+				transactionId,
+				map[string]any{"status": entitledTransaction.Status},
+			)
+		} else if appleRenewalMatchesTransaction(renewal, transaction) {
+			// A concurrent notification may have inserted the transaction
+			// ledger after the fast check. Its normal credit creates Pro; if it
+			// did not, the same exact-window repair remains idempotent.
+			run.repairEntitlement(
+				store,
+				renewal,
+				transactionId,
+				map[string]any{"status": entitledTransaction.Status},
 			)
 		}
+		return true
 	}
 
-	return true, nil
+	// end direction: the store says the entitlement is already over --
+	// for the paid window this renewal's transaction belongs to, never the
+	// network's other App Store subscriptions
+	if renewal.EndTime.After(run.now) {
+		run.end(
+			store,
+			renewal.NetworkId,
+			paymentReconcileEndScope{transactionIds: appleWindowTransactionIds(renewals, renewal)},
+			renewal.TransactionId,
+			map[string]any{"status": lastStatus},
+		)
+	}
+	return true
 }
 
 // Holds Pro through the billing grace period the store reports for the
@@ -2404,7 +2500,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewals(packageName string) bool 
 					return
 				}
 				self.examine(store)
-				if !self.reconcilePlayRenewal(packageName, renewal) {
+				if !self.isolatePurchase(store, &renewal.NetworkId, renewal.PurchaseToken, func() bool {
+					return self.reconcilePlayRenewal(packageName, renewal)
+				}) {
 					return
 				}
 				afterPurchaseToken = renewal.PurchaseToken
@@ -2443,6 +2541,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketGoogle
 	purchaseToken := renewal.PurchaseToken
+	if paymentReconcilePurchaseFault != nil {
+		paymentReconcilePurchaseFault(store, purchaseToken)
+	}
 
 	subUrl := fmt.Sprintf(
 		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
@@ -2679,88 +2780,93 @@ func reconcilePlayDataPlans(run *paymentReconcileRun, packageName string) bool {
 		if pending[keys[i]] {
 			continue
 		}
-		run.examine(store)
-		if !run.spend(store) {
+		if !run.isolatePurchase(store, &plan.NetworkId, plan.PurchaseToken, func() bool {
+			run.examine(store)
+			if !run.spend(store) {
+				return false
+			}
+
+			subUrl := fmt.Sprintf(
+				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
+				playPublisherApiBaseUrl,
+				packageName,
+				plan.PurchaseToken,
+			)
+			sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
+				ctx,
+				subUrl,
+				func(header http.Header) {
+					playAuthHeaderFunc(ctx, header)
+				},
+				server.ResponseJsonObject[*PlaySubscription],
+			)
+			if err != nil {
+				if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
+					// gone from the store: nothing left to poll
+					return true
+				}
+				run.record(
+					store,
+					model.PaymentReconcileActionError,
+					&plan.NetworkId,
+					plan.PurchaseToken,
+					map[string]any{"error": err.Error(), "leg": "data_plan_status"},
+				)
+				return true
+			}
+			if len(sub.LineItems) == 0 {
+				return true
+			}
+
+			minExpiryTime := sub.LineItems[0].RequireExpiryTime()
+			maxExpiryTime := minExpiryTime
+			for _, item := range sub.LineItems[1:] {
+				expiryTime := item.RequireExpiryTime()
+				if expiryTime.Before(minExpiryTime) {
+					minExpiryTime = expiryTime
+				}
+				if maxExpiryTime.Before(expiryTime) {
+					maxExpiryTime = expiryTime
+				}
+			}
+			switch sub.SubscriptionState {
+			case "SUBSCRIPTION_STATE_EXPIRED", "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED":
+				return true
+			case "SUBSCRIPTION_STATE_CANCELED":
+				if !maxExpiryTime.After(run.now) {
+					return true
+				}
+			}
+			// the product names the plan's data, and only a data plan this server
+			// credits is polled: UR Pro has its own loop
+			productId := sub.LineItems[0].ProductId
+			if sku, ok := playSkusFunc()[productId]; !ok || sku.Supporter {
+				return true
+			}
+
+			details := map[string]any{
+				"subscription_id":    productId,
+				"subscription_state": sub.SubscriptionState,
+				"expiry_time":        minExpiryTime.UTC().Format(time.RFC3339),
+			}
+			if run.dryRun {
+				run.record(store, model.PaymentReconcileActionWouldRearmPoll, &plan.NetworkId, plan.PurchaseToken, details)
+				return true
+			}
+			server.TxInConn(ctx, run.connOwner, func(tx server.PgTx) {
+				SchedulePlaySubscriptionRenewal(run.clientSession, tx, &PlaySubscriptionRenewalArgs{
+					NetworkId:      plan.NetworkId,
+					PackageName:    packageName,
+					SubscriptionId: productId,
+					PurchaseToken:  plan.PurchaseToken,
+					CheckTime:      minExpiryTime,
+				})
+			})
+			run.record(store, model.PaymentReconcileActionPollRearmed, &plan.NetworkId, plan.PurchaseToken, details)
+			return true
+		}) {
 			return false
 		}
-
-		subUrl := fmt.Sprintf(
-			"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-			playPublisherApiBaseUrl,
-			packageName,
-			plan.PurchaseToken,
-		)
-		sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-			ctx,
-			subUrl,
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
-			},
-			server.ResponseJsonObject[*PlaySubscription],
-		)
-		if err != nil {
-			if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
-				// gone from the store: nothing left to poll
-				continue
-			}
-			run.record(
-				store,
-				model.PaymentReconcileActionError,
-				&plan.NetworkId,
-				plan.PurchaseToken,
-				map[string]any{"error": err.Error(), "leg": "data_plan_status"},
-			)
-			continue
-		}
-		if len(sub.LineItems) == 0 {
-			continue
-		}
-
-		minExpiryTime := sub.LineItems[0].RequireExpiryTime()
-		maxExpiryTime := minExpiryTime
-		for _, item := range sub.LineItems[1:] {
-			expiryTime := item.RequireExpiryTime()
-			if expiryTime.Before(minExpiryTime) {
-				minExpiryTime = expiryTime
-			}
-			if maxExpiryTime.Before(expiryTime) {
-				maxExpiryTime = expiryTime
-			}
-		}
-		switch sub.SubscriptionState {
-		case "SUBSCRIPTION_STATE_EXPIRED", "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED":
-			continue
-		case "SUBSCRIPTION_STATE_CANCELED":
-			if !maxExpiryTime.After(run.now) {
-				continue
-			}
-		}
-		// the product names the plan's data, and only a data plan this server
-		// credits is polled: UR Pro has its own loop
-		productId := sub.LineItems[0].ProductId
-		if sku, ok := playSkusFunc()[productId]; !ok || sku.Supporter {
-			continue
-		}
-
-		details := map[string]any{
-			"subscription_id":    productId,
-			"subscription_state": sub.SubscriptionState,
-			"expiry_time":        minExpiryTime.UTC().Format(time.RFC3339),
-		}
-		if run.dryRun {
-			run.record(store, model.PaymentReconcileActionWouldRearmPoll, &plan.NetworkId, plan.PurchaseToken, details)
-			continue
-		}
-		server.TxInConn(ctx, run.connOwner, func(tx server.PgTx) {
-			SchedulePlaySubscriptionRenewal(run.clientSession, tx, &PlaySubscriptionRenewalArgs{
-				NetworkId:      plan.NetworkId,
-				PackageName:    packageName,
-				SubscriptionId: productId,
-				PurchaseToken:  plan.PurchaseToken,
-				CheckTime:      minExpiryTime,
-			})
-		})
-		run.record(store, model.PaymentReconcileActionPollRearmed, &plan.NetworkId, plan.PurchaseToken, details)
 	}
 	return true
 }
@@ -2834,8 +2940,18 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 // decision table:
 //
 //	recorded no_intent payment whose reference NOW resolves to an open intent,
-//	    amount >= quote - tolerance -> credit (through the intent one-shot)
+//	    amount >= quote - tolerance -> credit (through the intent one-shot),
+//	    newest records first; under the quote -> left, with a match note
 //	recorded no_intent payment already credited elsewhere -> clear the record
+//	recorded no_intent payment past the memo grace whose exact amount names
+//	    one intent, as a payment without a memo is matched, its network not
+//	    credited again since -> credit (through the intent one-shot), clear
+//	    the record; anything else stays recorded, its note saying why
+//
+//	each record, credited payment, receiver transaction and reference
+//	signature is its own step: a panic in one is its error event, and the
+//	leg goes on (a receiver transaction's stops the receiver leg, which reads
+//	it again next run)
 //	active renewal whose credited tx signature is NOT on-chain (per Helius,
 //	    full-history lookup, credited > 1h and < unlink_after ago) -> end
 //	underpaid records -> left for the operator (still underpaid)
@@ -2846,76 +2962,17 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketSolana
 
-	// leg 1: unfulfilled payments -- money that arrived and bought nothing.
-	// The DB sweep costs no store API budget.
-	unfulfilledPayments := model.ListUnfulfilledSolanaPaymentsInConn(run.connOwner,
-		ctx,
-		model.SolanaUnfulfilledReasonNoIntent,
-		run.runSettings().RowLimit,
-	)
-	for _, payment := range unfulfilledPayments {
-		run.examine(store)
-		if model.IsSolanaPaymentCompletedInConn(run.connOwner, ctx, payment.TxSignature) {
-			// a redelivery already credited this exact payment -- the record
-			// is stale. A dry run leaves the record for the real run to clear.
-			if !run.dryRun {
-				model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
-			}
-			continue
-		}
-		if len(payment.ReferenceCandidates) == 0 {
-			continue
-		}
-		searchResult, err := model.SearchPaymentIntentsInConn(run.connOwner, payment.ReferenceCandidates, run.clientSession)
-		if err != nil || searchResult == nil {
-			continue
-		}
-		// same amount rule as the webhook: underpaying the resolved quote still
-		// buys nothing
-		if solanaAmountTolerance < searchResult.ExpectedAmountUsd-payment.TokenAmountUsd {
-			continue
-		}
-		if run.dryRun {
-			run.record(
-				store,
-				model.PaymentReconcileActionWouldCredit,
-				searchResult.NetworkId,
-				payment.TxSignature,
-				map[string]any{"reference": searchResult.PaymentReference},
-			)
-			continue
-		}
-		credited, err := solanaCreditPaymentIntentInConn(run.connOwner,
-			run.clientSession,
-			searchResult,
-			payment.TxSignature,
-			payment.TokenAmountUsd,
-		)
-		if err != nil {
-			run.record(
-				store,
-				model.PaymentReconcileActionError,
-				searchResult.NetworkId,
-				payment.TxSignature,
-				map[string]any{"error": err.Error(), "leg": "credit"},
-			)
-			continue
-		}
-		if credited {
-			run.record(
-				store,
-				model.PaymentReconcileActionCredited,
-				searchResult.NetworkId,
-				payment.TxSignature,
-				map[string]any{"reference": searchResult.PaymentReference},
-			)
-			model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
-		} else if model.IsSolanaPaymentCompletedInConn(run.connOwner, ctx, payment.TxSignature) {
-			// lost the race to a concurrent webhook redelivery of this same
-			// payment -- credited either way, the record is resolved
-			model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
-		}
-	}
+	// leg 1, the reference leg: a recorded payment whose reference now
+	// resolves to an open intent is credited, newest records first
+	// (solana_unfulfilled_reference_match.go). The DB sweep costs no store API
+	// budget.
+	reconcileSolanaUnfulfilledByReference(run)
+
+	// the amount leg: a recorded payment whose memo matched no intent, past
+	// the memo grace, matched by its exact amount as a payment without a memo
+	// is (solana_unfulfilled_amount_match.go). It reads the chain only for a
+	// record whose amount names one intent that can take the credit.
+	reconcileSolanaUnfulfilledByAmount(run)
 
 	// leg 2: verify credited payments still exist on-chain. A signature that
 	// Helius' full-history lookup cannot find means the credited transaction
@@ -2997,31 +3054,39 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 
 		for i, status := range statuses.Result.Value {
 			target := targets[start+i]
-			if status != nil {
-				// The exact credited payment is present in authoritative chain
-				// history. Only a successful confirmed/finalized execution is a
-				// positive payment verdict from which to reconstruct metadata.
-				if solanaStatusConfirmsPayment(status.Err, status.ConfirmationStatus) {
-					run.repairEntitlement(
-						store,
-						target.renewal,
-						target.signature,
-						map[string]any{"confirmation_status": status.ConfirmationStatus},
-					)
+			// each credited payment is its own step: a panic in one is its
+			// error event, and the leg goes on
+			run.isolatePurchase(store, &target.renewal.NetworkId, target.signature, func() bool {
+				if paymentReconcilePurchaseFault != nil {
+					paymentReconcilePurchaseFault(store, target.signature)
 				}
-				continue
-			}
-			// only the purchase this vanished transaction paid for
-			run.end(
-				store,
-				target.renewal.NetworkId,
-				paymentReconcileEndScope{transactionIds: []string{target.renewal.TransactionId}},
-				target.signature,
-				map[string]any{
-					"reason":    "tx_signature_not_found_on_chain",
-					"reference": target.renewal.TransactionId,
-				},
-			)
+				if status != nil {
+					// The exact credited payment is present in authoritative chain
+					// history. Only a successful confirmed/finalized execution is a
+					// positive payment verdict from which to reconstruct metadata.
+					if solanaStatusConfirmsPayment(status.Err, status.ConfirmationStatus) {
+						run.repairEntitlement(
+							store,
+							target.renewal,
+							target.signature,
+							map[string]any{"confirmation_status": status.ConfirmationStatus},
+						)
+					}
+					return true
+				}
+				// only the purchase this vanished transaction paid for
+				run.end(
+					store,
+					target.renewal.NetworkId,
+					paymentReconcileEndScope{transactionIds: []string{target.renewal.TransactionId}},
+					target.signature,
+					map[string]any{
+						"reason":    "tx_signature_not_found_on_chain",
+						"reference": target.renewal.TransactionId,
+					},
+				)
+				return true
+			})
 		}
 	}
 

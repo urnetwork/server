@@ -58,6 +58,11 @@ func (h flowTraceHandler) ServeHTTP(w http.ResponseWriter, request *http.Request
 			return
 		}
 		device, err := h.open(id)
+		if err != nil && proxyDeviceGone(err) {
+			// refused, not unavailable (proxy_gone.go)
+			writeProxyGone(w)
+			return
+		}
 		if err != nil || device == nil {
 			http.Error(w, "device unavailable", http.StatusServiceUnavailable)
 			return

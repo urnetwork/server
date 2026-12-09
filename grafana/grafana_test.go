@@ -913,6 +913,11 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"past due by store",
 		"open payment failures",
 		"payment failures resolved",
+		"payments no network can be credited for",
+		"reconciliation errors",
+		"reconciliation runs with errors",
+		"App Store Family Sharing grants (not sales)",
+		"A family grant is not a sale",
 	} {
 		if !strings.Contains(document, required) {
 			t.Errorf("subscriptions dashboard lacks %q", required)
@@ -928,6 +933,7 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"urnetwork_subscription_engaged_accounts",
 		"urnetwork_subscription_churned_accounts",
 		"urnetwork_subscription_reconciliation_events",
+		"urnetwork_subscription_reconciliation_error_runs",
 		"urnetwork_subscription_reconciliation_source_timestamp_seconds",
 		"urnetwork_subscription_data_pack_fulfillments",
 		"urnetwork_subscription_data_pack_bytes",
@@ -939,6 +945,8 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"urnetwork_subscription_trial_conversion_rate",
 		"urnetwork_subscription_trial_conversion_trials",
 		"urnetwork_subscription_revenue_refresh_failures",
+		"urnetwork_subscription_family_grant_accounts",
+		"urnetwork_subscription_family_grants",
 	} {
 		if !strings.Contains(document, metric) {
 			t.Errorf("subscriptions dashboard does not cover %s", metric)
@@ -1051,6 +1059,32 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 	}
 	if !strings.Contains(repairs.Targets[0].Expr, `action=~"credited|ended|entitlement_repaired"`) {
 		t.Errorf("repair panel has an unbounded or incomplete action set: %s", repairs.Targets[0].Expr)
+	}
+
+	// the reconciliation alarms: the payments no network can be credited for
+	// and the errors by action, the runs with errors by their own series, by
+	// the alarm stores (the tracked stores, x402 and gift) and the selected
+	// window. An error holds the store's watermark back, so none gates on it.
+	alarmStores := `store=~"` + subscriptionsDashboardAlarmStores() + `"`
+	for _, c := range []struct {
+		panelID  int
+		selector string
+	}{
+		{41, `max by (store) (urnetwork_subscription_reconciliation_events{env="$env",service="taskworker",` + alarmStores + `,action="credit_unfulfillable",window="$window"}`},
+		{42, `max by (store) (urnetwork_subscription_reconciliation_events{env="$env",service="taskworker",` + alarmStores + `,action="error",window="$window"}`},
+		{43, `max by (store) (urnetwork_subscription_reconciliation_error_runs{env="$env",service="taskworker",` + alarmStores + `,window="$window"}`},
+	} {
+		panel := dashboardPanelById(dashboard, c.panelID)
+		if panel == nil || len(panel.Targets) != 1 {
+			t.Fatalf("subscriptions dashboard lacks reconciliation alarm panel %d", c.panelID)
+		}
+		expression := panel.Targets[0].Expr
+		if !strings.HasPrefix(expression, c.selector) {
+			t.Errorf("reconciliation alarm panel %q reads %s, want it to start %s", panel.Title, expression, c.selector)
+		}
+		if strings.Contains(expression, "urnetwork_subscription_reconciliation_source_timestamp_seconds") {
+			t.Errorf("reconciliation alarm panel %q gates on a reconciliation source: %s", panel.Title, expression)
+		}
 	}
 
 	for _, panelID := range []int{17, 18} {

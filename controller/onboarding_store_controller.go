@@ -83,6 +83,14 @@ func playRecordOnboardingInTx(tx server.PgTx, clientSession *session.ClientSessi
 // carries a price, not a tier), and the offer when the plan was the welcome
 // offer.
 func solanaRecordOnboarding(clientSession *session.ClientSession, paymentSearchResult *model.PaymentIntentSearchResult) {
+	solanaRecordOnboardingInConn(nil, clientSession, paymentSearchResult)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition
+// boundary. The payment reconcile's legs record on the run's session, which
+// they hold for the whole pass. The tier and the offer are written in one
+// transaction.
+func solanaRecordOnboardingInConn(connOwner server.PgConn, clientSession *session.ClientSession, paymentSearchResult *model.PaymentIntentSearchResult) {
 	defer func() {
 		if r := recover(); r != nil {
 			glog.Errorf("[onboarding]solana record failed for reference %s: %v\n", paymentSearchResult.PaymentReference, r)
@@ -91,9 +99,10 @@ func solanaRecordOnboarding(clientSession *session.ClientSession, paymentSearchR
 	if paymentSearchResult == nil || paymentSearchResult.NetworkId == nil {
 		return
 	}
+	ctx := clientSession.Ctx
 	// an intent of the generic crypto API recorded its tier and offer inside
 	// its credit (crypto_pay_credit.go)
-	if cryptoLinkedSolanaIntentLookup(nil, clientSession, paymentSearchResult.PaymentReference) != nil {
+	if cryptoLinkedSolanaIntentLookup(connOwner, clientSession, paymentSearchResult.PaymentReference) != nil {
 		return
 	}
 	networkId := *paymentSearchResult.NetworkId
@@ -106,14 +115,20 @@ func solanaRecordOnboarding(clientSession *session.ClientSession, paymentSearchR
 	if basePlan == "" {
 		basePlan = model.PlanYearly
 	}
-	if tier := model.Pro().PriceTierForPrice(basePlan, paymentSearchResult.ExpectedAmountUsd, model.Onboarding().Offer.PercentOff); tier != "" {
-		model.SetSubscriptionRenewalPriceTierByTransaction(
-			clientSession.Ctx, networkId, model.SubscriptionMarketSolana, paymentSearchResult.PaymentReference, tier,
-		)
+	tier := model.Pro().PriceTierForPrice(basePlan, paymentSearchResult.ExpectedAmountUsd, model.Onboarding().Offer.PercentOff)
+	if tier == "" && !offerApplied {
+		return
 	}
-	if offerApplied {
-		if model.RedeemOnboardingOffer(clientSession.Ctx, networkId, model.OnboardingStoreSolana, server.NowUtc()) {
-			glog.Infof("[onboarding]offer redeemed on solana by network %s (reference %s)\n", networkId, paymentSearchResult.PaymentReference)
+	redeemed := false
+	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
+		if tier != "" {
+			model.SetSubscriptionRenewalPriceTierByTransactionInTx(
+				tx, ctx, networkId, model.SubscriptionMarketSolana, paymentSearchResult.PaymentReference, tier,
+			)
 		}
+		redeemed = offerApplied && model.RedeemOnboardingOfferInTx(tx, ctx, networkId, model.OnboardingStoreSolana, server.NowUtc())
+	}, server.TxReadCommitted)
+	if redeemed {
+		glog.Infof("[onboarding]offer redeemed on solana by network %s (reference %s)\n", networkId, paymentSearchResult.PaymentReference)
 	}
 }

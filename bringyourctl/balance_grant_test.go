@@ -590,3 +590,37 @@ func TestBalanceGrantFundsACompanionRefusedForBalance(t *testing.T) {
 		}
 	})
 }
+
+// A user's id is refused, by the dry run and by a commit, with the network the
+// user administers named, and nothing is written for the user or the network
+// (model.LiveNetworkRefusal, the guard every grant command shares).
+func TestBalanceGrantRefusesAUserIdNamingItsNetwork(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		userId := server.NewId()
+		networkId := server.NewId()
+		networkName := "synthetic-grant-user-" + networkId.String()[24:]
+		model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
+		endTime := server.NowUtc().Add(2 * time.Hour).Truncate(time.Second)
+		for _, args := range [][]string{
+			balanceGrantTestArgs(userId, "500GiB", endTime),
+			append(balanceGrantTestArgs(userId, "500GiB", endTime), "--commit", "--expect="+strings.Repeat("0", 64)),
+		} {
+			exit, stdout, stderr := balanceGrantTestRun(t, args)
+			refusal := "refused: no network has id " + userId.String() + ": it is the id of a user, the admin of network " +
+				networkId.String() + " (" + networkName + ")"
+			if exit != 1 || !strings.Contains(stdout, refusal) || strings.Contains(stdout, "digest ") ||
+				!strings.Contains(stderr, errBalanceGrantRefused.Error()) {
+				t.Fatal("a user's id", args, exit, stdout, stderr)
+			}
+		}
+		for _, id := range []server.Id{userId, networkId} {
+			if rows := balanceGrantTestRows(ctx, id); len(rows) != 0 {
+				t.Fatal("a refused grant wrote balances", id, rows)
+			}
+			if events := balanceGrantTestAuditEvents(ctx, id); len(events) != 0 {
+				t.Fatal("a refused grant wrote an audit event", id, events)
+			}
+		}
+	})
+}

@@ -735,3 +735,146 @@ func TestSubscriptionDetailsNameTheCryptoCoin(t *testing.T) {
 		}
 	}
 }
+
+// Google Play's link for one subscription names its product and the app's
+// package (Play's deep link to a specific subscription management page);
+// without either it is "", which keeps Play's subscriptions center.
+func TestPlaySubscriptionManageUrl(t *testing.T) {
+	for _, c := range []struct {
+		packageName string
+		productId   string
+		want        string
+	}{
+		{"com.example.app", "supporter_monthly", googleManageSubscriptionsUrl + "?sku=supporter_monthly&package=com.example.app"},
+		// each is a query value
+		{"com.example.app", "pro yearly&x=1", googleManageSubscriptionsUrl + "?sku=pro+yearly%26x%3D1&package=com.example.app"},
+		{"", "supporter_monthly", ""},
+		{"com.example.app", "", ""},
+	} {
+		if got := playSubscriptionManageUrl(c.packageName, c.productId); got != c.want {
+			t.Errorf("playSubscriptionManageUrl(%q, %q) = %q, want %q", c.packageName, c.productId, got, c.want)
+		}
+	}
+}
+
+// The product is named while the subscription has not expired, the only time
+// Play's page for it applies: the renewing line item's, else the first one's.
+func TestPlaySubscriptionStateNamesTheProduct(t *testing.T) {
+	future := server.NowUtc().Add(20 * 24 * time.Hour).Format(time.RFC3339)
+	past := server.NowUtc().Add(-1 * time.Hour).Format(time.RFC3339)
+	item := func(productId string, expiry string, autoRenew *bool) *PlaySubscriptionPurchaseLineItem {
+		li := &PlaySubscriptionPurchaseLineItem{ProductId: productId, ExpiryTime: expiry}
+		if autoRenew != nil {
+			li.AutoRenewingPlan = &PlayAutoRenewingPlan{AutoRenewEnabled: *autoRenew}
+		}
+		return li
+	}
+	for _, c := range []struct {
+		name      string
+		state     string
+		lineItems []*PlaySubscriptionPurchaseLineItem
+		want      string
+	}{
+		{"active", "SUBSCRIPTION_STATE_ACTIVE", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", future, boolPtr(true))}, "supporter_monthly"},
+		{"the renewing line", "SUBSCRIPTION_STATE_ACTIVE", []*PlaySubscriptionPurchaseLineItem{item("data_addon", future, boolPtr(false)), item("supporter_yearly", future, boolPtr(true))}, "supporter_yearly"},
+		{"renewal off", "SUBSCRIPTION_STATE_ACTIVE", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", future, boolPtr(false))}, "supporter_monthly"},
+		{"prepaid", "SUBSCRIPTION_STATE_ACTIVE", []*PlaySubscriptionPurchaseLineItem{item("supporter_prepaid", future, nil)}, "supporter_prepaid"},
+		{"grace", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", future, boolPtr(true))}, "supporter_monthly"},
+		{"on hold", "SUBSCRIPTION_STATE_ON_HOLD", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", past, boolPtr(true))}, "supporter_monthly"},
+		{"paused", "SUBSCRIPTION_STATE_PAUSED", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", past, boolPtr(true))}, "supporter_monthly"},
+		{"canceled with time left", "SUBSCRIPTION_STATE_CANCELED", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", future, boolPtr(false))}, "supporter_monthly"},
+		{"canceled and run out", "SUBSCRIPTION_STATE_CANCELED", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", past, boolPtr(false))}, ""},
+		{"expired", "SUBSCRIPTION_STATE_EXPIRED", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", past, boolPtr(true))}, ""},
+		{"pending purchase canceled", "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED", []*PlaySubscriptionPurchaseLineItem{item("supporter_monthly", past, boolPtr(true))}, ""},
+	} {
+		state := playSubscriptionState(&PlaySubscription{SubscriptionState: c.state, LineItems: c.lineItems})
+		if state.ProductId != c.want {
+			t.Errorf("%s: product %q, want %q", c.name, state.ProductId, c.want)
+		}
+		if state.ManageUrl != "" {
+			t.Errorf("%s: the mapping names no page (the lookup does, with the package): %q", c.name, state.ManageUrl)
+		}
+	}
+}
+
+// The details link Google Play's page for the subscription when the lookup
+// named one, and Play's subscriptions center when it did not or failed.
+func TestSubscriptionDetailsLinkThePlaySubscription(t *testing.T) {
+	now := server.NowUtc()
+	renewals := []*model.ActiveSubscriptionRenewal{
+		subscriptionTestRenewal(model.SubscriptionMarketGoogle, now.Add(-24*time.Hour), now.Add(29*24*time.Hour), "", "tok_1"),
+	}
+	link := googleManageSubscriptionsUrl + "?sku=supporter_monthly&package=com.example.app"
+	for _, c := range []struct {
+		name   string
+		lookup func(ctx context.Context, purchaseToken string) (*subscriptionStoreState, error)
+		want   string
+	}{
+		{"named", func(ctx context.Context, purchaseToken string) (*subscriptionStoreState, error) {
+			return &subscriptionStoreState{AutoRenew: boolPtr(true), Active: true, ProductId: "supporter_monthly", ManageUrl: link}, nil
+		}, link},
+		{"unnamed", func(ctx context.Context, purchaseToken string) (*subscriptionStoreState, error) {
+			return &subscriptionStoreState{AutoRenew: boolPtr(true), Active: true}, nil
+		}, googleManageSubscriptionsUrl},
+		{"failed", func(ctx context.Context, purchaseToken string) (*subscriptionStoreState, error) {
+			return nil, errors.New("play is down")
+		}, googleManageSubscriptionsUrl},
+	} {
+		result := buildSubscriptionDetails(context.Background(), renewals, nil, "", &subscriptionStoreLookupSet{google: c.lookup})
+		if len(result.Subscriptions) != 1 || result.Subscriptions[0].Store != model.SubscriptionMarketGoogle {
+			t.Fatalf("%s: expected the google entry, got %d entries", c.name, len(result.Subscriptions))
+		}
+		if got := result.Subscriptions[0].ManageUrl; got != c.want {
+			t.Errorf("%s: manage_url %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// The Play lookup asks Play for the purchase under the server's package and
+// links the page that names its product, so a customer who taps Cancel lands
+// on this subscription, not on the list of every subscription they have.
+func TestPlayLookupSubscriptionStateLinksTheSubscription(t *testing.T) {
+	future := server.NowUtc().Add(20 * 24 * time.Hour).Format(time.RFC3339)
+	paths := make(chan string, 4)
+	testServer := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		paths <- request.URL.Path
+		response.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(response).Encode(&PlaySubscription{
+			SubscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+			LineItems: []*PlaySubscriptionPurchaseLineItem{{
+				ProductId:        "supporter_monthly",
+				ExpiryTime:       future,
+				AutoRenewingPlan: &PlayAutoRenewingPlan{AutoRenewEnabled: true},
+			}},
+		})
+	}))
+	previousBaseUrl := playPublisherApiBaseUrl
+	previousPackageName := playPackageNameFunc
+	previousAuthHeader := playAuthHeaderFunc
+	previousHasCredentials := playReconcileHasCredentials
+	playPublisherApiBaseUrl = testServer.URL
+	playPackageNameFunc = func() string { return "com.example.app" }
+	playAuthHeaderFunc = func(ctx context.Context, header http.Header) {}
+	playReconcileHasCredentials = func() bool { return true }
+	t.Cleanup(func() {
+		playPublisherApiBaseUrl = previousBaseUrl
+		playPackageNameFunc = previousPackageName
+		playAuthHeaderFunc = previousAuthHeader
+		playReconcileHasCredentials = previousHasCredentials
+		testServer.Close()
+	})
+
+	state, err := playLookupSubscriptionState(context.Background(), "tok_1")
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	if path := <-paths; path != "/androidpublisher/v3/applications/com.example.app/purchases/subscriptionsv2/tokens/tok_1" {
+		t.Fatalf("asked Play at %s", path)
+	}
+	if state.AutoRenew == nil || !*state.AutoRenew || !state.Active {
+		t.Fatal("active + auto renew on")
+	}
+	if want := googleManageSubscriptionsUrl + "?sku=supporter_monthly&package=com.example.app"; state.ManageUrl != want {
+		t.Fatalf("manage url %q, want %q", state.ManageUrl, want)
+	}
+}

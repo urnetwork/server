@@ -2006,6 +2006,57 @@ func TestContractLegacyExportDropNeedsItsConfirmation(t *testing.T) {
 	})
 }
 
+// The server unlinks a dropped table's files inside its commit, after the
+// commit record, so a TB-size table's commit can answer past PgCommitTimeout
+// for a drop that is made (12-08). A drop whose commit answer is lost is made
+// when the record says so; one that did not commit stays an error.
+func TestContractLegacyExportDropCommitAnswerLost(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLegacyExport(t, t.Context())
+		world := self.populate()
+		self.must("prepare", "capture", "keep", "check", "swap", "verify")
+		run := func(table string) error {
+			rows := testLegacyExportQuery[int64](self, `SELECT row_count FROM contract_legacy_export.verified WHERE relation = $1`, table)
+			return DropContractLegacyExport(self.ctx, self.settings, self.gates(), ContractLegacyExportDrop{Table: table, ConfirmTable: table, ConfirmRows: rows})
+		}
+		dropped := func(table string) bool {
+			return testLegacyExportQuery[bool](self, `SELECT to_regclass($1) IS NULL AND (SELECT dropped_time IS NOT NULL FROM contract_legacy_export.verified WHERE relation = $1)`, table)
+		}
+		lost := 0
+		self.settings.Hooks.AfterCommit = func(ctx context.Context, step string) error {
+			lost += 1
+			return fmt.Errorf("timeout: %w", context.DeadlineExceeded)
+		}
+
+		// committed, its answer lost: a made drop
+		made := "contract_legacy_export_old.contract_extender_legacy"
+		if err := run(made); err != nil {
+			t.Fatalf("a committed drop whose commit answer was lost: %v\n%s", err, strings.Join(self.logs, "\n"))
+		}
+		connect.AssertEqual(t, lost, 1)
+		connect.AssertEqual(t, dropped(made), true)
+
+		// not committed: an error, and the table stays
+		kept := "contract_legacy_export_old.contract_close_report_legacy"
+		self.settings.Hooks.BeforeCommit = func(ctx context.Context, tx PgTx, step string) {
+			if step == "drop" {
+				panic(errors.New("the drop's transaction ends before its commit"))
+			}
+		}
+		if err := run(kept); err == nil {
+			t.Fatal("a drop that did not commit was taken as made")
+		}
+		connect.AssertEqual(t, lost, 1)
+		connect.AssertEqual(t, testLegacyExportQuery[bool](self, `SELECT to_regclass($1) IS NOT NULL`, kept), true)
+		connect.AssertEqual(t, testLegacyExportQuery[bool](self, `SELECT dropped_time IS NULL FROM contract_legacy_export.verified WHERE relation = $1`, kept), true)
+
+		self.settings.Hooks.AfterCommit = nil
+		self.settings.Hooks.BeforeCommit = nil
+		self.must("drop", "finish")
+		self.check(world, true)
+	})
+}
+
 // The connection is cut inside a batch and inside the swap's locks: the server
 // rolls both back, and the next run goes on.
 func TestContractLegacyExportResumesAfterItsSessionIsKilled(t *testing.T) {

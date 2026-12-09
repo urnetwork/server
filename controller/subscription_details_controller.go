@@ -49,7 +49,7 @@ const SubscriptionCadenceYearly = "yearly"
 const SubscriptionCadenceMonthly = "monthly"
 
 type SubscriptionDetail struct {
-	// the market: stripe | apple | google | solana | monero | zcash | bittensor | bitcoin | ethereum | manual | x402 | "" (unknown)
+	// the market: stripe | apple | apple_family | google | solana | monero | zcash | bittensor | bitcoin | ethereum | manual | x402 | "" (unknown)
 	Store string `json:"store"`
 	// the wire plan value ("supporter"); the ui names it Pro
 	Plan string `json:"plan"`
@@ -72,7 +72,9 @@ type SubscriptionDetail struct {
 	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
 	// POST /subscription/cancel works for this entry (Stripe only)
 	CanCancel bool `json:"can_cancel"`
-	// where the customer manages it when we cannot (App Store / Google Play)
+	// where the customer manages it when we cannot (App Store / Google Play).
+	// Google Play's names the subscription when its lookup named the product
+	// (playSubscriptionManageUrl), else it is Play's subscriptions center
 	ManageUrl string `json:"manage_url"`
 	// the store handle, for support: invoice id (stripe), original transaction
 	// id (apple), purchase token (google), payment reference (solana), invoice
@@ -121,6 +123,13 @@ type subscriptionStoreState struct {
 	PastDue bool
 	// the store's free trial, while the subscription is in it
 	Trial *SubscriptionTrial
+	// the store's product for the subscription, while it has not expired:
+	// Google Play's management page for exactly it names the product
+	// (playSubscriptionManageUrl)
+	ProductId string
+	// the store's page for exactly this subscription, when the lookup can name
+	// one; "" keeps the store's subscriptions page
+	ManageUrl string
 }
 
 // subscriptionStoreLookupSet are the per-store questions. Replaceable by tests;
@@ -344,6 +353,12 @@ func buildSubscriptionDetails(
 		case model.SubscriptionMarketApple:
 			detail.ManageUrl = appleManageSubscriptionsUrl
 			detail.TransactionId = renewal.TransactionId
+		case model.SubscriptionMarketAppleFamily:
+			// a family member's Pro from the organizer's App Store
+			// subscription: the member is billed nothing (its lookup answers
+			// no renewal), and sees the shared subscription in the App Store
+			detail.ManageUrl = appleManageSubscriptionsUrl
+			detail.TransactionId = renewal.TransactionId
 		case model.SubscriptionMarketGoogle:
 			detail.ManageUrl = googleManageSubscriptionsUrl
 			detail.TransactionId = renewal.PurchaseToken
@@ -439,6 +454,9 @@ func applySubscriptionStoreState(detail *SubscriptionDetail, state *subscription
 			detail.EndTime = *state.EndTime
 		}
 		detail.Cadence = state.Cadence
+		if state.ManageUrl != "" {
+			detail.ManageUrl = state.ManageUrl
+		}
 	}
 	if detail.Cadence == "" {
 		detail.Cadence = subscriptionCadenceFromWindow(detail.StartTime, detail.EndTime)
@@ -888,17 +906,42 @@ func playLookupSubscriptionState(ctx context.Context, purchaseToken string) (*su
 	if err != nil {
 		return nil, fmt.Errorf("subscriptionsv2: %w", err)
 	}
-	return playSubscriptionState(sub), nil
+	state := playSubscriptionState(sub)
+	state.ManageUrl = playSubscriptionManageUrl(playPackageNameFunc(), state.ProductId)
+	return state, nil
+}
+
+// Google Play's management page for exactly one subscription, where the
+// customer cancels it: Play's deep link that names the purchase's product and
+// the app's package
+// (https://developer.android.com/google/play/billing/subscriptions, "Link to
+// a specific subscription management page"). "" without both, which keeps
+// Play's subscriptions center (googleManageSubscriptionsUrl).
+func playSubscriptionManageUrl(packageName string, productId string) string {
+	if packageName == "" || productId == "" {
+		return ""
+	}
+	return fmt.Sprintf(
+		"%s?sku=%s&package=%s",
+		googleManageSubscriptionsUrl,
+		url.QueryEscape(productId),
+		url.QueryEscape(packageName),
+	)
 }
 
 // playSubscriptionState maps a subscriptionsv2 purchase to the store state.
 // The line items' autoRenewingPlan.autoRenewEnabled is the customer's switch;
 // SUBSCRIPTION_STATE_CANCELED with time remaining is "cancel at period end".
+// The product is named while the subscription has not expired, the only time
+// Play's page for it applies: the renewing line item's, else the first line
+// item's.
 func playSubscriptionState(sub *PlaySubscription) *subscriptionStoreState {
 	state := &subscriptionStoreState{}
 	var expiry *time.Time
 	autoRenewEnabled := false
 	sawAutoRenewPlan := false
+	productId := ""
+	renewingProductId := ""
 	for _, item := range sub.LineItems {
 		if t, err := item.ParseExpiryTime(); err == nil {
 			if expiry == nil || expiry.Before(t) {
@@ -910,17 +953,27 @@ func playSubscriptionState(sub *PlaySubscription) *subscriptionStoreState {
 			sawAutoRenewPlan = true
 			if item.AutoRenewingPlan.AutoRenewEnabled {
 				autoRenewEnabled = true
+				if renewingProductId == "" {
+					renewingProductId = item.ProductId
+				}
 			}
+		}
+		if productId == "" {
+			productId = item.ProductId
 		}
 		if state.Cadence == "" {
 			state.Cadence = subscriptionCadenceFromProductId(item.ProductId)
 		}
+	}
+	if renewingProductId != "" {
+		productId = renewingProductId
 	}
 	state.EndTime = expiry
 	now := server.NowUtc()
 	switch sub.SubscriptionState {
 	case "SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD":
 		state.Active = true
+		state.ProductId = productId
 		if sawAutoRenewPlan {
 			state.AutoRenew = boolPtr(autoRenewEnabled)
 			state.CancelAtPeriodEnd = !autoRenewEnabled
@@ -933,8 +986,12 @@ func playSubscriptionState(sub *PlaySubscription) *subscriptionStoreState {
 		state.Active = expiry != nil && expiry.After(now)
 		state.AutoRenew = boolPtr(false)
 		state.CancelAtPeriodEnd = state.Active
+		if state.Active {
+			state.ProductId = productId
+		}
 	case "SUBSCRIPTION_STATE_ON_HOLD", "SUBSCRIPTION_STATE_PAUSED", "SUBSCRIPTION_STATE_PENDING":
 		state.AutoRenew = boolPtr(autoRenewEnabled && sawAutoRenewPlan)
+		state.ProductId = productId
 	default:
 		// expired, cancelled purchase, unspecified
 		state.AutoRenew = boolPtr(false)

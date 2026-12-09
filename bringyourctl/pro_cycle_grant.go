@@ -117,11 +117,14 @@ func proCycleGrantDigest(networks []*proCycleGrantNetwork) string {
 	return hex.EncodeToString(hash[:])[:16]
 }
 
-// Why the plan can't be granted, or "".
+// Why the plan can't be granted, or "". The id must name a live network, and
+// a refusal of a user's id names the network it administers
+// (model.LiveNetworkRefusal).
 func proCycleGrantRefusal(ctx context.Context, plan *model.ProCycleGrantPlan) string {
+	if refusal := model.GetLiveNetworkRefusal(ctx, plan.NetworkId); refusal != "" {
+		return refusal
+	}
 	switch {
-	case !model.NetworkExists(ctx, plan.NetworkId):
-		return "no such network"
 	case plan.ByteCount <= 0:
 		return "no Pro data amount is configured (pro.yml)"
 	case !plan.Due:

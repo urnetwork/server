@@ -28,6 +28,8 @@ var SsoRedirectUrl = sync.OnceValue(func() string {
 type AuthWalletChallengeArgs struct {
 	WalletAddress *string `json:"wallet_address,omitempty"`
 	Blockchain    *string `json:"blockchain,omitempty"`
+	// the operator the client means to sign in to (model.WalletAuthChallengeArgs)
+	Operator *string `json:"operator,omitempty"`
 }
 
 type AuthWalletChallengeResult = model.WalletAuthChallengeResult
@@ -44,6 +46,7 @@ func AuthWalletChallenge(
 	result := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
 		WalletAddress: args.WalletAddress,
 		Blockchain:    args.Blockchain,
+		Operator:      args.Operator,
 	}, clientSession.Ctx)
 
 	success := result.Error == nil
@@ -243,6 +246,12 @@ func authVerifySend(
 				},
 			}, nil
 		}
+		if blockedError := emailDomainBlockedVerifySendError(err); blockedError != nil {
+			return &AuthVerifySendResult{
+				UserAuth: *userAuth,
+				Error:    blockedError,
+			}, nil
+		}
 		return nil, err
 	}
 
@@ -298,10 +307,29 @@ func legacyAuthVerifySendError(sendError *AuthVerifySendError) error {
 			message:           fmt.Sprintf("429 %s", sendError.Message),
 			retryAfterSeconds: sendError.RetryAfterSeconds,
 		}
+	case model.AuthVerifySendErrorCodeEmailDomainBlocked:
+		// a refusal of the address, not a failed send: retrying cannot help
+		return &verifySendStatusError{
+			message: fmt.Sprintf("400 %s", sendError.Message),
+		}
 	default:
 		return &verifySendStatusError{
 			message: fmt.Sprintf("502 %s", sendError.Message),
 		}
+	}
+}
+
+// The refusal of a code to an address at a blocked domain
+// (model/email_domain_block.go) as the code's send error, or nil for any other
+// error.
+func emailDomainBlockedVerifySendError(err error) *AuthVerifySendError {
+	var blocked *model.EmailDomainBlockedError
+	if !errors.As(err, &blocked) {
+		return nil
+	}
+	return &AuthVerifySendError{
+		Code:    model.AuthVerifySendErrorCodeEmailDomainBlocked,
+		Message: blocked.Message,
 	}
 }
 
@@ -395,6 +423,12 @@ func authPasswordReset(
 					Message:           strings.TrimPrefix(err.Error(), "429 "),
 					RetryAfterSeconds: rateLimit.RetryAfterSeconds(),
 				},
+			}, nil
+		}
+		if blockedError := emailDomainBlockedVerifySendError(err); blockedError != nil {
+			return &AuthPasswordResetResult{
+				UserAuth: *userAuth,
+				Error:    blockedError,
 			}, nil
 		}
 		return nil, err

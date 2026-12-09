@@ -29,7 +29,9 @@ const (
 // prefix per kind. At one registration per hosted window identity those two
 // prefixes grew by tens of millions of tiny objects (2026-10-22) while nothing
 // read them: validators receive these bytes inline from the observation
-// routes, and /sn/evidence serves them by content hash.
+// routes, and /sn/evidence serves them by content hash. Since 2026-12-08 a
+// registration is stored only when an observation route answers with it, not
+// when it is registered (controller.StRegisterClientKey).
 var evidenceHistoryUnindexedKinds = []string{ClientKeyRegistrationEvidenceKind, ClientKeyObservationEvidenceKind}
 
 // EvidenceHistoryIndexed reports whether evidence of this kind is also written

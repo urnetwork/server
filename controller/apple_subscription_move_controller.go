@@ -85,16 +85,17 @@ func appleSubscriptionMoveRefused(reason string) appleSubscriptionMoveResult {
 }
 
 // appleMoveDeletedOwnerSubscription applies the move rules to a verified
-// transaction whose appAccountToken names another network than
-// sessionNetworkId, the network that reported it. On a move or a credit the
-// transaction's networkId is the session network.
+// transaction whose appAccountToken, or the binding of a subscription bought
+// without one (apple_offer_code_binding_controller.go), names another network
+// than sessionNetworkId, the network that reported it. On a move or a credit
+// the transaction's networkId is the session network.
 func appleMoveDeletedOwnerSubscription(
 	store appleSubscriptionMoveTx,
 	transaction *validatedAppleTransaction,
 	sessionNetworkId server.Id,
 	now time.Time,
 ) appleSubscriptionMoveResult {
-	if transaction.unboundAccountToken || transaction.originalTransactionId == "" {
+	if transaction.networkId == (server.Id{}) || transaction.originalTransactionId == "" {
 		return appleSubscriptionMoveRefused("no subscription to move")
 	}
 	if !store.NetworkExists(sessionNetworkId) {
@@ -299,8 +300,8 @@ var appleSubscriptionMoveProRefreshFunc = func(ctx context.Context, networkId se
 }
 
 // verifyAppleTransactionForAnotherNetwork is the verify endpoint's answer to a
-// transaction whose appAccountToken names another network than the session's:
-// the move rules, wrong_network when they refuse.
+// transaction whose appAccountToken or binding names another network than the
+// session's: the move rules, wrong_network when they refuse.
 func verifyAppleTransactionForAnotherNetwork(
 	ctx context.Context,
 	transaction *validatedAppleTransaction,
@@ -316,7 +317,7 @@ func verifyAppleTransactionForAnotherNetwork(
 	}
 	if !result.commit || result.status == VerifyPurchaseStatusWrongNetwork || result.status == "" {
 		glog.Infof(
-			"[sub]verify apple transaction %s (original %s): appAccountToken names network %s, session is %s: %s\n",
+			"[sub]verify apple transaction %s (original %s): its token or binding names network %s, session is %s: %s\n",
 			transaction.transactionId,
 			transaction.originalTransactionId,
 			tokenNetworkId,
@@ -352,16 +353,17 @@ var appleSubscriptionMoveLookupFunc = func(
 	return model.GetAppleSubscriptionMoveTargetInConn(connOwner, ctx, originalTransactionId, tokenNetworkId)
 }
 
-// resolveAppleSubscriptionMove points a transaction whose appAccountToken
-// names a deleted network at the network its subscription moved to, for the
-// paths that credit and end windows without a session (the notification
-// webhook and the reconciler, through validateAppleTransactionBound).
+// resolveAppleSubscriptionMove points a transaction whose appAccountToken or
+// binding names a deleted network at the network its subscription moved to,
+// for the paths that credit and end windows without a session (the
+// notification webhook and the reconciler, through
+// validateAppleTransactionBound).
 func resolveAppleSubscriptionMove(
 	connOwner server.PgConn,
 	ctx context.Context,
 	transaction *validatedAppleTransaction,
 ) {
-	if transaction.unboundAccountToken || transaction.originalTransactionId == "" {
+	if transaction.networkId == (server.Id{}) || transaction.originalTransactionId == "" {
 		return
 	}
 	toNetworkId, ok := appleSubscriptionMoveLookupFunc(connOwner, ctx, transaction.originalTransactionId, transaction.networkId)

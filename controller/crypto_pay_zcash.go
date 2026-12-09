@@ -57,12 +57,13 @@ type zcashWallet struct {
 }
 
 func newZcashWallet(settings *cryptoWalletSettings, assetConfig *CryptoPayAssetConfig) *zcashWallet {
+	rpcSettings := cryptoRpcSettingsFunc()
 	wallet := &zcashWallet{
-		wallet:  newCryptoRpcClient(settings.WalletRpcUrl, settings.WalletRpcUser, settings.WalletRpcPass, cryptoRpcAuthBasic, "1.0"),
+		wallet:  newCryptoRpcClient(settings.WalletRpcUrl, settings.WalletRpcUser, settings.WalletRpcPass, cryptoRpcAuthBasic, "1.0", rpcSettings),
 		network: assetConfig.Network,
 	}
 	if settings.NodeRpcUrl != "" {
-		wallet.node = newCryptoRpcClient(settings.NodeRpcUrl, settings.NodeRpcUser, settings.NodeRpcPass, cryptoRpcAuthBasic, "1.0")
+		wallet.node = newCryptoRpcClient(settings.NodeRpcUrl, settings.NodeRpcUser, settings.NodeRpcPass, cryptoRpcAuthBasic, "1.0", rpcSettings)
 	}
 	return wallet
 }

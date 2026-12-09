@@ -847,6 +847,16 @@ func PlanProCycleGrant(ctx context.Context, networkId server.Id, now time.Time) 
 	return plan
 }
 
+// ReadProPaidStateInTx is the network's paid periods as the cycle grant reads
+// its renewals at now (a billing grace hold and an x402 month pay for no
+// period), and whether it holds a Pro balance at now: what a manual Pro grant
+// stacks after (bringyourctl upgrade-plan). It takes no lock and writes
+// nothing, so it runs in a read-only transaction too.
+func ReadProPaidStateInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time) (periods []ProPaidPeriod, pro bool) {
+	state := readProCycleStateInTx(tx, ctx, networkId, now)
+	return state.periods, isProNetworkAtWithConn(ctx, tx, networkId, now)
+}
+
 // One recorded cycle of a network and its grant, as pro_grant_cycle and
 // transfer_balance hold them.
 type ProGrantCycleRecord struct {

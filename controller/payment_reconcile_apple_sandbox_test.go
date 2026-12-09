@@ -56,6 +56,11 @@ func newAppleEnvironmentFake(t testing.TB) *appleEnvironmentFake {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /inApps/v1/subscriptions/{transactionId}", fake.serveStatuses)
+	// the notification history leg's reads: no notifications
+	mux.HandleFunc("POST /inApps/v1/notifications/history", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"notificationHistory":[],"hasMore":false}`)
+	})
 	fake.testServer = httptest.NewServer(mux)
 	t.Cleanup(fake.testServer.Close)
 	return fake

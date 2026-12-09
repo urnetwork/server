@@ -471,6 +471,18 @@ func networkCreateWithSeedphraseSettings(
 		return &NetworkCreateResult{Error: shapeError}, nil
 	}
 
+	// an email sign-up at a blocked domain is refused before any limiter
+	// (email_domain_block.go); a Google, Apple or seed-phrase sign-up is not
+	if networkCreate.UserAuth != nil && userAuth != nil && EmailDomainBlocked(*userAuth) {
+		return &NetworkCreateResult{
+			Error: &NetworkCreateResultError{
+				Code:          NetworkCreateErrorCodeEmailDomainBlocked,
+				Message:       emailDomainBlockedMessage(emailDomainBlockedSignUp, emailDomainBlockedLanguages(clientSession, networkCreate.Locales)),
+				refusalStatus: http.StatusBadRequest,
+			},
+		}, nil
+	}
+
 	containsProfanity := goaway.IsProfane(validatedNetworkName)
 
 	// email/SSO/wallet paths use the existing auth rate limit. The input is
@@ -485,6 +497,16 @@ func networkCreateWithSeedphraseSettings(
 		// user is creating a network via email/phone + pass
 		// validate the user does not exist
 		testAuthPolicy := testAuthPolicyForUserAuth(userAuth)
+
+		// the source's budgets, shared with seed-phrase sign-ups: 5 accounts
+		// per address bucket per day, and its /24 or /48 network's
+		// (CheckPasswordNetworkCreateRateLimit). The fixed acceptance phone is
+		// exercised repeatedly, as in UserAuthAttempt.
+		if !testAuthPolicy.BypassRateLimits {
+			if err := CheckPasswordNetworkCreateRateLimit(clientSession.Ctx, clientSession); err != nil {
+				return nil, err
+			}
+		}
 
 		resultNetworkCreate := networkCreateUserAuth(
 			clientSession.Ctx,

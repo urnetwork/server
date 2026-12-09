@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,14 @@ func TestSubscriptionMetricsCollectorPublishesCompleteBoundedSnapshot(t *testing
 			{Store: model.SubscriptionMarketGoogle, Window: model.SubscriptionMetricsWindow24Hours}: 1,
 		},
 		ReconciliationEvents: map[model.SubscriptionMetricsStoreActionWindow]int64{
-			{Store: model.SubscriptionMarketStripe, Action: model.PaymentReconcileActionCredited, Window: model.SubscriptionMetricsWindow7Days}: 2,
+			{Store: model.SubscriptionMarketStripe, Action: model.PaymentReconcileActionCredited, Window: model.SubscriptionMetricsWindow7Days}:              2,
+			{Store: model.SubscriptionMarketStripe, Action: model.PaymentReconcileActionCreditUnfulfillable, Window: model.SubscriptionMetricsWindow24Hours}: 1,
+			{Store: model.SubscriptionMarketGoogle, Action: model.PaymentReconcileActionError, Window: model.SubscriptionMetricsWindow24Hours}:               40,
+			{Store: model.SubscriptionMarketX402, Action: model.PaymentReconcileActionError, Window: model.SubscriptionMetricsWindow7Days}:                   2,
+		},
+		ReconciliationErrorRuns: map[model.SubscriptionMetricsStoreWindow]int64{
+			{Store: model.SubscriptionMarketGoogle, Window: model.SubscriptionMetricsWindow24Hours}: 3,
+			{Store: model.SubscriptionMarketX402, Window: model.SubscriptionMetricsWindow7Days}:     1,
 		},
 		ReconciliationHeartbeat: &heartbeat,
 		ReconciliationWatermarks: map[string]time.Time{
@@ -125,8 +133,45 @@ func TestSubscriptionMetricsCollectorPublishesCompleteBoundedSnapshot(t *testing
 	if got := len(metricFamilies["urnetwork_subscription_new_paid_accounts"].Metric); got != 33 {
 		t.Errorf("new-paid series = %d, want 11 stores x 3 windows", got)
 	}
-	if got := len(metricFamilies["urnetwork_subscription_reconciliation_events"].Metric); got != 180 {
-		t.Errorf("reconciliation series = %d, want 10 stores x 6 actions x 3 windows", got)
+	// the alarm actions and the error runs, by tracked store plus x402 and
+	// gift, zero included
+	for _, c := range []struct {
+		name   string
+		labels map[string]string
+		want   float64
+	}{
+		{"urnetwork_subscription_reconciliation_events", map[string]string{"store": model.SubscriptionMarketStripe, "action": model.PaymentReconcileActionCreditUnfulfillable, "window": model.SubscriptionMetricsWindow24Hours}, 1},
+		{"urnetwork_subscription_reconciliation_events", map[string]string{"store": model.SubscriptionMarketGoogle, "action": model.PaymentReconcileActionError, "window": model.SubscriptionMetricsWindow24Hours}, 40},
+		{"urnetwork_subscription_reconciliation_events", map[string]string{"store": model.SubscriptionMarketX402, "action": model.PaymentReconcileActionError, "window": model.SubscriptionMetricsWindow7Days}, 2},
+		{"urnetwork_subscription_reconciliation_events", map[string]string{"store": model.SubscriptionMarketGift, "action": model.PaymentReconcileActionCreditUnfulfillable, "window": model.SubscriptionMetricsWindow30Days}, 0},
+		{"urnetwork_subscription_reconciliation_events", map[string]string{"store": model.SubscriptionMarketApple, "action": model.PaymentReconcileActionError, "window": model.SubscriptionMetricsWindow24Hours}, 0},
+		{"urnetwork_subscription_reconciliation_error_runs", map[string]string{"store": model.SubscriptionMarketGoogle, "window": model.SubscriptionMetricsWindow24Hours}, 3},
+		{"urnetwork_subscription_reconciliation_error_runs", map[string]string{"store": model.SubscriptionMarketX402, "window": model.SubscriptionMetricsWindow7Days}, 1},
+		{"urnetwork_subscription_reconciliation_error_runs", map[string]string{"store": model.SubscriptionMarketGift, "window": model.SubscriptionMetricsWindow24Hours}, 0},
+		{"urnetwork_subscription_reconciliation_error_runs", map[string]string{"store": model.SubscriptionMarketMonero, "window": model.SubscriptionMetricsWindow30Days}, 0},
+	} {
+		if got := subscriptionMetricValue(t, metricFamilies, c.name, c.labels); got != c.want {
+			t.Errorf("%s %v = %v, want %v", c.name, c.labels, got, c.want)
+		}
+	}
+	// the lifecycle actions by the ten tracked stores (180), the alarm
+	// actions by the twelve alarm stores (72)
+	if got := len(metricFamilies["urnetwork_subscription_reconciliation_events"].Metric); got != 252 {
+		t.Errorf("reconciliation series = %d, want 10 stores x 6 actions x 3 windows plus 12 stores x 2 actions x 3 windows", got)
+	}
+	if got := len(metricFamilies["urnetwork_subscription_reconciliation_error_runs"].Metric); got != 36 {
+		t.Errorf("reconciliation error run series = %d, want 12 stores x 3 windows", got)
+	}
+	// x402 and gift publish only the alarm actions
+	for _, metric := range metricFamilies["urnetwork_subscription_reconciliation_events"].Metric {
+		labels := map[string]string{}
+		for _, pair := range metric.Label {
+			labels[pair.GetName()] = pair.GetValue()
+		}
+		if (labels["store"] == model.SubscriptionMarketX402 || labels["store"] == model.SubscriptionMarketGift) &&
+			!slices.Contains(model.SubscriptionMetricsReconciliationAlarmActions(), labels["action"]) {
+			t.Errorf("reconciliation series %v names a lifecycle action for a store that is not tracked", labels)
+		}
 	}
 	// the markets added after the first six publish a known zero, never no
 	// data, until a subscription in them is counted
@@ -160,6 +205,51 @@ func TestSubscriptionMetricsCollectorPublishesCompleteBoundedSnapshot(t *testing
 	metricFamilies = gatherSubscriptionMetricFamilies(t, collector)
 	if got := len(metricFamilies["urnetwork_subscription_reconciliation_source_timestamp_seconds"].Metric); got != 4 {
 		t.Errorf("reconciliation source timestamp series = %d, want heartbeat plus 3 present stores", got)
+	}
+}
+
+// App Store Family Sharing grants publish apart from the sales (owner
+// 2026-12-08, "Give family members Pro": a family grant, not a sale): their
+// own two series, every window with a known zero, and nothing in any
+// subscription series.
+func TestSubscriptionMetricsCollectorPublishesFamilyGrantsApartFromSales(t *testing.T) {
+	refreshedAt := time.Date(2026, 12, 8, 23, 0, 0, 0, time.UTC)
+	snapshot := &model.SubscriptionMetricsSnapshot{
+		FamilyGrantAccounts: 7,
+		FamilyGrantsStarted: map[string]int64{
+			model.SubscriptionMetricsWindow7Days:  3,
+			model.SubscriptionMetricsWindow30Days: 9,
+		},
+	}
+	collector := newSubscriptionMetricsCollector()
+	collector.set(snapshot, refreshedAt)
+	metricFamilies := gatherSubscriptionMetricFamilies(t, collector)
+
+	if got := subscriptionMetricValue(t, metricFamilies, "urnetwork_subscription_family_grant_accounts", nil); got != 7 {
+		t.Fatalf("family grant accounts = %v, want 7", got)
+	}
+	for window, want := range map[string]float64{
+		model.SubscriptionMetricsWindow24Hours: 0,
+		model.SubscriptionMetricsWindow7Days:   3,
+		model.SubscriptionMetricsWindow30Days:  9,
+	} {
+		if got := subscriptionMetricValue(t, metricFamilies, "urnetwork_subscription_family_grants", map[string]string{"window": window}); got != want {
+			t.Errorf("family grants %s = %v, want %v", window, got, want)
+		}
+	}
+	if got := len(metricFamilies["urnetwork_subscription_family_grants"].Metric); got != 3 {
+		t.Errorf("family grant series = %d, want 3 windows", got)
+	}
+	// the sales series know nothing of the grants
+	if got := subscriptionMetricValue(t, metricFamilies, "urnetwork_subscription_active_accounts", map[string]string{"store": model.SubscriptionMetricsStoreDeduplicated}); got != 0 {
+		t.Errorf("active deduplicated = %v, want 0", got)
+	}
+	for _, metric := range metricFamilies["urnetwork_subscription_active_accounts"].Metric {
+		for _, pair := range metric.Label {
+			if pair.GetName() == "store" && pair.GetValue() == model.SubscriptionMarketAppleFamily {
+				t.Errorf("the family market is published as a subscription store")
+			}
+		}
 	}
 }
 
@@ -269,6 +359,16 @@ func uniformSubscriptionMetricsSnapshot(value int64, sourceTime time.Time) *mode
 			}
 		}
 	}
+	snapshot.ReconciliationErrorRuns = map[model.SubscriptionMetricsStoreWindow]int64{}
+	for _, store := range model.SubscriptionMetricsReconciliationAlarmStores() {
+		for _, window := range model.SubscriptionMetricsWindows() {
+			for _, action := range model.SubscriptionMetricsReconciliationAlarmActions() {
+				key := model.SubscriptionMetricsStoreActionWindow{Store: store, Action: action, Window: window}
+				snapshot.ReconciliationEvents[key] = value
+			}
+			snapshot.ReconciliationErrorRuns[model.SubscriptionMetricsStoreWindow{Store: store, Window: window}] = value
+		}
+	}
 	dataPackSources := []string{
 		model.SubscriptionMetricsDataPackBalanceCode,
 		model.SubscriptionMetricsDataPackDirect,
@@ -307,6 +407,12 @@ func uniformSubscriptionMetricsSnapshot(value int64, sourceTime time.Time) *mode
 		}
 	}
 	snapshot.RevenueLoaded = true
+	// the Family Sharing grants: the accounts, and the grants started by window
+	snapshot.FamilyGrantAccounts = value
+	snapshot.FamilyGrantsStarted = map[string]int64{}
+	for _, window := range model.SubscriptionMetricsWindows() {
+		snapshot.FamilyGrantsStarted[window] = value
+	}
 	return snapshot
 }
 
@@ -330,10 +436,13 @@ func requireSubscriptionMetricsGeneration(
 	// revenue 121: the forecast and recurring revenue by eleven stores and
 	// three windows (66), the expected trial revenue, the convertible trials
 	// and the conversion rate by eleven stores (33), and the conversion's
-	// trials by eleven stores and two outcomes (22); and the revenue refresh
-	// failures in a row (1)
-	if len(metrics) != 521 {
-		t.Fatalf("collected metrics = %d, want 521 bounded samples", len(metrics))
+	// trials by eleven stores and two outcomes (22); the revenue refresh
+	// failures in a row (1); and the alarm actions (credit_unfulfillable,
+	// error) and the error runs by the ten tracked stores, x402 and gift by
+	// three windows (108); and the App Store Family Sharing grants, the
+	// accounts and the grants started by three windows (4)
+	if len(metrics) != 633 {
+		t.Fatalf("collected metrics = %d, want 633 bounded samples", len(metrics))
 	}
 	for _, metric := range metrics {
 		var dtoMetric dto.Metric

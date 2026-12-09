@@ -238,6 +238,14 @@ func payoutArtifactHistoryPrefix(blobPrefix, deploymentRaw, netuidRaw, epochRaw,
 // SnEvidence accepts and serves the generic signed release history envelope.
 // POST authorization is the configured operator artifact signature, checked
 // together with chain/deployment/netuid by the controller.
+//
+// GET answers 404 for a hash no stored object holds. A client-key
+// registration is stored only once a validator observes its client
+// (controller.StRegisterClientKey): until then its hash answers 404, and a
+// registration may also be removed again once it is old (bringyourctl
+// evidence move-flat --remove-created-before). No reader depends on finding
+// one here first: validators receive registrations inline from the
+// observation routes, which store every registration they answer with.
 func SnEvidence(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		body, err := readSnEvidenceBytes(r.Body, maximumSnEvidenceBytes)

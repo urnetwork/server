@@ -243,6 +243,12 @@ func (self *apiServer) HandleWarmup(w http.ResponseWriter, r *http.Request) {
 		proxyId,
 	)
 	if err != nil {
+		// a proxy gone for good is refused, not a server error: the same
+		// signed proxy id gets the same answer (proxy_gone.go)
+		if proxyDeviceGone(err) {
+			writeProxyGone(w)
+			return
+		}
 		// the proxy's last devices relayed nothing (proxy_device_unused_reopen.go)
 		var unusedReopen *proxyDeviceUnusedReopenRefusal
 		if errors.As(err, &unusedReopen) {

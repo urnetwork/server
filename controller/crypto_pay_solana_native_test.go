@@ -519,7 +519,7 @@ func newSolanaChainLegTest(t *testing.T) *solanaChainLegTest {
 		test.records = append(test.records, payment)
 		return nil
 	}
-	solanaChainOnboarding = func(clientSession *session.ClientSession, intent *model.PaymentIntentSearchResult) {
+	solanaChainOnboarding = func(connOwner server.PgConn, clientSession *session.ClientSession, intent *model.PaymentIntentSearchResult) {
 		test.onboarded += 1
 	}
 	addPaymentReconciliationEvent = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) error {
