@@ -282,6 +282,10 @@ func initTaskSchedule(ctx context.Context) {
 		// the drift model's weekly calibration: κ, σ₀ and the relay
 		// thresholds from lag.dev's tracks (lag.dev/DRIFTTEST.md V4)
 		work.ScheduleLagDriftCalibration(clientSession, tx)
+		// the watches of our domains' DNS records and of the certificates CT
+		// logs for them (CLOUDFLARE.md G14 in the xops repo); env main only
+		work.ScheduleDnsWatch(clientSession, tx)
+		work.ScheduleCtWatch(clientSession, tx)
 	}, server.TxReadCommitted)
 	work.ScheduleSettlementAccountingTasks(ctx)
 	// After the commit, in its own bounded transactions.
@@ -1000,6 +1004,15 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.LagDriftCalibration,
 			work.LagDriftCalibrationPost,
+		),
+		// CLOUDFLARE.md G14 in the xops repo
+		task.NewTaskTargetWithPost(
+			work.DnsWatch,
+			work.DnsWatchPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.CtWatch,
+			work.CtWatchPost,
 		),
 	)
 

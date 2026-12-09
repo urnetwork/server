@@ -1,0 +1,582 @@
+{
+  "uid": "urnetwork-domains",
+  "title": "urnetwork / domains",
+  "tags": [
+    "urnetwork",
+    "domains"
+  ],
+  "description": "Our domains seen from outside (CLOUDFLARE.md G14 in the xops repo): the DNS watch compares every domain's NS, MX, CAA and DS and the A, AAAA, CNAME and HTTPS records of its key names with the expected records in code, from each domain's authoritative servers, Quad9 and Google (taskworker/work/dns_watch.go); the CT watch reads Cert Spotter for certificates of our names from unexpected CAs or for unexpected names (taskworker/work/ct_watch.go). Alerts are warp's grafana/alerting/dns-watch.yml and ct-watch.yml.",
+  "editable": false,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "refresh": "5m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timezone": "",
+  "templating": {
+    "list": [
+      {
+        "name": "env",
+        "label": "env",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "warp-mimir"
+        },
+        "query": "label_values(urnetwork_taskworker_dns_watch_run_timestamp_seconds, env)",
+        "refresh": 2,
+        "sort": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "DNS watch",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "DNS watch: last run",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "time() - max(urnetwork_taskworker_dns_watch_run_timestamp_seconds{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true
+        }
+      ],
+      "description": "How long ago the last DNS watch run finished, in the taskworker that ran it. Runs come every 5 minutes. No value: no taskworker ran the watch in the last 15 minutes (DnsWatchStopped), or the build predates it."
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "DNS watch: changed checks",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (domain, record_type, source) (urnetwork_taskworker_dns_watch_mismatches{env=\"$env\"}))",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true
+        }
+      ],
+      "description": "Checks whose answer has differed from the expected records (server dnswatch.DefaultDomains) for two runs in a row. 0 when every domain serves what the code expects. An NS or MX change pages (DnsNsChanged, DnsMxChanged); any other change warns (DnsRecordChanged). The taskworker log line [dnswatch] names the served and expected values."
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "DNS watch: unobserved checks",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (domain, record_type, source) (urnetwork_taskworker_dns_watch_unobserved{env=\"$env\"}))",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true
+        }
+      ],
+      "description": "Checks the last run could not judge: the source did not answer (a timeout, SERVFAIL, REFUSED, a non-authoritative reply), the domain's nameservers did not resolve, or the lb's addresses were unreadable from services.yml. Lasting ones warn (DnsWatchUnobserved); every source failing for the Cloudflare zones is CLOUDFLARE.md scenario B."
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "DNS watch: changed checks by domain, type and source",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (domain, record_type, source) (urnetwork_taskworker_dns_watch_mismatches{env=\"$env\"}) > 0",
+          "refId": "A",
+          "legendFormat": "{{domain}} {{record_type}} from {{source}}"
+        }
+      ],
+      "description": "Each series is a domain's records of one type, from one source (authoritative, 9.9.9.9, 8.8.8.8), that differ from the expected records for two runs or more, by how many names. Only nonzero series are drawn. A change at the provider shows at the authority first and at the resolvers within the record's TTL; a changed delegation shows at the resolvers only."
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "DNS watch: unobserved checks by domain and source",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (domain, source) (max by (domain, record_type, source) (urnetwork_taskworker_dns_watch_unobserved{env=\"$env\"})) > 0",
+          "refId": "A",
+          "legendFormat": "{{domain}} from {{source}}"
+        }
+      ],
+      "description": "Checks of each domain that a source left unjudged in the last run. Only nonzero series are drawn."
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "CT watch",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "CT watch: last run",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "time() - max(urnetwork_taskworker_ct_watch_run_timestamp_seconds{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true
+        }
+      ],
+      "description": "How long ago the last CT watch run finished. Runs come every 10 minutes and ask Cert Spotter at most one question each. No value: no taskworker ran the watch in the last 30 minutes (CtWatchStopped), or the build predates it."
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "CT watch: unexpected certificates",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (domain, reason) (urnetwork_taskworker_ct_watch_unexpected_certificates{env=\"$env\"}))",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true
+        }
+      ],
+      "description": "Unexpired certificates in CT for our domains from a CA the domain does not use, or for a name of the domain we do not serve (server ctwatch.DefaultDomains). Each stays until it expires or its tbs_sha256 is accepted in code. The taskworker log line [ctwatch] names it; CLOUDFLARE.md R4 step 8 lists and revokes."
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "CT watch: unexpected certificates by domain and reason",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (domain, reason) (urnetwork_taskworker_ct_watch_unexpected_certificates{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{domain}} {{reason}}"
+        }
+      ],
+      "description": "Unexpected certificates by domain and reason: issuer (a CA the domain does not use) or name (a name of the domain its issuer may not certify)."
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "CT watch: time since each domain was read",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "time() - max by (domain) (urnetwork_taskworker_ct_watch_read_timestamp_seconds{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{domain}}"
+        }
+      ],
+      "description": "How long ago Cert Spotter last answered a question about each domain (before its first answer, since the watch began reading it). A caught-up domain is asked about once an hour or so, so a healthy value stays under 2 hours; over 6 hours warns (CtWatchStale)."
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "CT watch: Cert Spotter questions by outcome (per hour)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (outcome) (increase(urnetwork_taskworker_ct_watch_questions_total{env=\"$env\"}[1h]))",
+          "refId": "A",
+          "legendFormat": "{{outcome}}"
+        }
+      ],
+      "description": "Questions asked of Cert Spotter: read (a page of new issuances), caught_up (an empty page), rate_limited (the unauthenticated limit, about 10 an hour) and failed. At most 6 an hour by design."
+    }
+  ]
+}
