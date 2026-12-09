@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/glog"
 	"gopkg.in/yaml.v3"
@@ -726,6 +727,9 @@ func preflightTestEnvironmentService(
 func preflightTestEnvironment(
 	probe func(context.Context, string, testEnvironmentConfiguration) error,
 ) error {
+	if err := testEnvironmentPoisoned(); err != nil {
+		return err
+	}
 	configuration, err := loadTestEnvironmentConfiguration()
 	if err != nil {
 		return err
@@ -759,6 +763,171 @@ func testEnvTeardownBound() time.Duration {
 		}
 	}
 	return 60 * time.Second
+}
+
+// Restoring an abandoned fixture removes overrides and swaps pool pointers; it
+// never waits on the attempt, so it finishes at once unless the process itself
+// is wedged.
+const testEnvAbandonRecoveryBound = 10 * time.Second
+
+// The process-wide state one TestEnv setup redirected: the resource overrides
+// it pushed and the shared clients it resets. An abandoned teardown can resume
+// later, when those clients may belong to a later test, so once abandoned it
+// no longer resets them. Abandoning never waits on the stuck teardown.
+type testEnvFixture struct {
+	abandoned atomic.Bool
+	lock      sync.Mutex
+	restores  []func()
+}
+
+var testEnvFixtures struct {
+	lock   sync.Mutex
+	active []*testEnvFixture
+}
+
+func registerTestEnvFixture() *testEnvFixture {
+	fixture := &testEnvFixture{}
+	testEnvFixtures.lock.Lock()
+	defer testEnvFixtures.lock.Unlock()
+	testEnvFixtures.active = append(testEnvFixtures.active, fixture)
+	return fixture
+}
+
+func unregisterTestEnvFixture(fixture *testEnvFixture) {
+	testEnvFixtures.lock.Lock()
+	defer testEnvFixtures.lock.Unlock()
+	for i, active := range testEnvFixtures.active {
+		if active == fixture {
+			testEnvFixtures.active = append(testEnvFixtures.active[:i], testEnvFixtures.active[i+1:]...)
+			return
+		}
+	}
+}
+
+func testEnvFixtureDepth() int {
+	testEnvFixtures.lock.Lock()
+	defer testEnvFixtures.lock.Unlock()
+	return len(testEnvFixtures.active)
+}
+
+// The fixture a setup registered after the registry had depth entries, or nil
+// for a setup that registers none.
+func testEnvFixtureRegisteredAt(depth int) *testEnvFixture {
+	testEnvFixtures.lock.Lock()
+	defer testEnvFixtures.lock.Unlock()
+	if depth < len(testEnvFixtures.active) {
+		return testEnvFixtures.active[depth]
+	}
+	return nil
+}
+
+// Each restore removes its overrides at most once and never waits.
+func (self *testEnvFixture) addRestore(restore func()) {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	self.restores = append(self.restores, restore)
+}
+
+func (self *testEnvFixture) abandon() {
+	self.abandoned.Store(true)
+}
+
+// Reports whether the fixture's teardown still owns the shared clients.
+func (self *testEnvFixture) attached() bool {
+	return !self.abandoned.Load()
+}
+
+func (self *testEnvFixture) restoreAll() {
+	self.lock.Lock()
+	restores := append([]func(){}, self.restores...)
+	self.lock.Unlock()
+	for i := len(restores) - 1; 0 <= i; i-- {
+		restores[i]()
+	}
+}
+
+// PgReset closes each pool under its lock, so a connection that an attempt's
+// goroutine never releases would block every later session in the process.
+// Detach both pools while attached and close them after, outside the locks.
+func (self *testEnvFixture) resetPgPools() {
+	for _, pool := range detachTestPgPools(self.attached) {
+		pool.Close()
+	}
+}
+
+// Swaps out each process pool while attached holds under that pool's lock, so
+// later sessions open new pools from the resources current then. A later test
+// opens its pools only after the abandonment that ends attached, so a resumed
+// teardown cannot take them.
+func detachTestPgPools(attached func() bool) []*pgxpool.Pool {
+	detached := []*pgxpool.Pool{}
+	for _, pool := range []*safePgPool{safePool, safeMaintenancePool} {
+		pool.mutex.Lock()
+		if attached() && pool.pool != nil {
+			detached = append(detached, pool.pool)
+			pool.pool = nil
+		}
+		pool.mutex.Unlock()
+	}
+	return detached
+}
+
+// An abandoned teardown may still hold, or wait on, anything it touched.
+// Undo what its fixture redirected without waiting on any of that: remove the
+// fixture's resource overrides, detach the process pools (closing them in the
+// background, where a connection the attempt never releases blocks nothing
+// else) and reset the Redis clients, so the next preflight sees the configured
+// resources and the next setup opens fresh clients. If that cannot finish, the
+// process is wedged, and every later preflight names the abandoning test.
+func abandonTestEnvFixture(testName string, fixture *testEnvFixture, teardownBound time.Duration) {
+	if fixture == nil {
+		return
+	}
+	fixture.abandon()
+	restored := make(chan any, 1)
+	go func() {
+		defer func() {
+			restored <- recover()
+		}()
+		fixture.restoreAll()
+		for _, pool := range detachTestPgPools(func() bool { return true }) {
+			go pool.Close()
+		}
+		RedisReset()
+		unregisterTestEnvFixture(fixture)
+	}()
+	recoveryBound := min(teardownBound, testEnvAbandonRecoveryBound)
+	select {
+	case failure := <-restored:
+		if failure != nil {
+			poisonTestEnvironment(testName, fmt.Errorf("restoring its fixture panicked: %v", failure))
+			return
+		}
+		glog.Infof("[test_env]restored the process test environment after abandoning the teardown of %s\n", testName)
+	case <-time.After(recoveryBound):
+		poisonTestEnvironment(testName, fmt.Errorf("restoring its fixture did not finish within %s", recoveryBound))
+	}
+}
+
+var testEnvironmentPoison struct {
+	lock   sync.Mutex
+	reason error
+}
+
+// The first unrecoverable abandonment names the test for every later check.
+func poisonTestEnvironment(testName string, cause error) {
+	testEnvironmentPoison.lock.Lock()
+	defer testEnvironmentPoison.lock.Unlock()
+	if testEnvironmentPoison.reason == nil {
+		testEnvironmentPoison.reason = fmt.Errorf("process poisoned by the abandoned teardown of %s: %w", testName, cause)
+	}
+	glog.Errorf("[test_env]%v\n", testEnvironmentPoison.reason)
+}
+
+func testEnvironmentPoisoned() error {
+	testEnvironmentPoison.lock.Lock()
+	defer testEnvironmentPoison.lock.Unlock()
+	return testEnvironmentPoison.reason
 }
 
 func DefaultTestEnv() *TestEnv {
@@ -804,21 +973,29 @@ func pushTestPgResourcePair(pg, maintenancePg map[string]any, database, maintena
 }
 
 func pushTestPgResourcePairWithReset(pg, maintenancePg map[string]any, database, maintenanceDatabase string, reset func()) func() {
+	pop, _ := pushRestorableTestPgResourcePair(pg, maintenancePg, database, maintenanceDatabase, reset)
+	return pop
+}
+
+// restore removes both overrides at most once and never waits; pop restores
+// and then resets once. An abandoned teardown's recovery restores without
+// joining a pop that is stuck in its reset.
+func pushRestorableTestPgResourcePair(pg, maintenancePg map[string]any, database, maintenanceDatabase string, reset func()) (pop func(), restore func()) {
 	pgWire := testPgResourceForDatabase(pg, database)
 	maintenanceWire := testPgResourceForDatabase(maintenancePg, maintenanceDatabase)
 	popPg := Vault.PushSimpleResource(DefaultPgVaultResourceName, pgWire)
+	popMaintenance := func() {}
+	restore = sync.OnceFunc(func() {
+		defer popPg()
+		popMaintenance()
+	})
 	constructed := false
 	defer func() {
 		if !constructed {
-			popPg()
+			restore()
 		}
 	}()
-	popMaintenance := Vault.PushSimpleResource(MaintenancePgVaultResourceName, maintenanceWire)
-	defer func() {
-		if !constructed {
-			popMaintenance()
-		}
-	}()
+	popMaintenance = Vault.PushSimpleResource(MaintenancePgVaultResourceName, maintenanceWire)
 	reset()
 	constructed = true
 	var once sync.Once
@@ -829,17 +1006,21 @@ func pushTestPgResourcePairWithReset(pg, maintenancePg map[string]any, database,
 			// pool must already see the outer scope, not cache this scope again.
 			// Defers retain restoration if reset panics; repeated cleanup is safe.
 			defer reset()
-			defer popPg()
-			popMaintenance()
+			restore()
 		})
-	}
+	}, restore
 }
 
 func prepareResolvedTestPgResources(ctx context.Context, lookup func(context.Context, string) ([]string, error)) (pg, maintenancePg map[string]any, pop func(), err error) {
+	pg, maintenancePg, pop, _, err = prepareRestorableResolvedTestPgResources(ctx, lookup, PgReset)
+	return pg, maintenancePg, pop, err
+}
+
+func prepareRestorableResolvedTestPgResources(ctx context.Context, lookup func(context.Context, string) ([]string, error), reset func()) (pg, maintenancePg map[string]any, pop func(), restore func(), err error) {
 	// Validate original hostname/portable authority before private endpoint
 	// pinning. Rewritten literal resources are never authority attestation.
 	if _, err = loadTestEnvironmentConfiguration(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	// Parse returns raw YAML, while connection pools use RequireString's
 	// template expansion. Snapshot those same effective values on a copy.
@@ -860,7 +1041,7 @@ func prepareResolvedTestPgResources(ctx context.Context, lookup func(context.Con
 	}
 	resolvedPg, err := resolveTestPgResource(ctx, pg, lookup)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	var resolvedMaintenancePg map[string]any
 	if maintenancePg["authority"] == pg["authority"] {
@@ -872,11 +1053,11 @@ func prepareResolvedTestPgResources(ctx context.Context, lookup func(context.Con
 	} else {
 		resolvedMaintenancePg, err = resolveTestPgResource(ctx, maintenancePg, lookup)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
-	pop = pushTestPgResourcePair(resolvedPg, resolvedMaintenancePg, pg["db"].(string), maintenancePg["db"].(string))
-	return resolvedPg, resolvedMaintenancePg, pop, nil
+	pop, restore = pushRestorableTestPgResourcePair(resolvedPg, resolvedMaintenancePg, pg["db"].(string), maintenancePg["db"].(string), reset)
+	return resolvedPg, resolvedMaintenancePg, pop, restore, nil
 }
 
 // Redirect both application and direct-maintenance pools to one ephemeral
@@ -962,7 +1143,9 @@ func (self *TestEnv) runWithSetup(
 					tb.Fail()
 				}
 			}()
+			fixtureDepth := testEnvFixtureDepth()
 			teardown := setup()
+			fixture := testEnvFixtureRegisteredAt(fixtureDepth)
 			defer func() {
 				// Teardown can block forever when the attempt failed an
 				// assertion while sibling goroutines it spawned still hold
@@ -994,6 +1177,7 @@ func (self *TestEnv) runWithSetup(
 					if failFast {
 						tb.Errorf("release test environment abandoned teardown after %s", teardownBound)
 					}
+					abandonTestEnvFixture(t.Name(), fixture, teardownBound)
 				}
 			}()
 			defer testTxIoAudit(t.Name())()
@@ -1137,6 +1321,7 @@ func (self *retryTB) Skipped() bool {
 }
 
 func (self *TestEnv) setup() func() {
+	Raise(testEnvironmentPoisoned())
 	Reset()
 
 	// tests are allowed only in the `local` env
@@ -1146,16 +1331,25 @@ func (self *TestEnv) setup() func() {
 	}
 
 	ctx := context.Background()
+	fixture := registerTestEnvFixture()
+	setupSucceeded := false
+	defer func() {
+		if !setupSucceeded {
+			unregisterTestEnvFixture(fixture)
+		}
+	}()
 	// The pinned PostgreSQL address must be one the launcher attested; a
 	// refusal here names the host before any orphan sweep or CREATE runs.
-	pg, maintenancePg, popResolvedPg, resolveErr := prepareResolvedTestPgResources(
+	pg, maintenancePg, popResolvedPg, restoreResolvedPg, resolveErr := prepareRestorableResolvedTestPgResources(
 		ctx,
 		currentTestEnvDialGuard().lookupFunc("postgres", newTestEnvironmentProbeResolver().LookupHost),
+		fixture.resetPgPools,
 	)
 	Raise(resolveErr)
-	// This outer scope spans orphan sweep, CREATE, the independent owner,
-	// migrated pools (including PgReset/reconnect), and DROP. Pop it last.
-	setupSucceeded := false
+	fixture.addRestore(restoreResolvedPg)
+	// This outer scope spans orphan sweep, CREATE, the independent owner and
+	// migrated pools (including PgReset/reconnect). Teardown pops it before the
+	// drop, which reaches the outer database on a pinned connection of its own.
 	defer func() {
 		if !setupSucceeded {
 			popResolvedPg()
@@ -1216,6 +1410,7 @@ func (self *TestEnv) setup() func() {
 		)
 		Raise(err)
 	}, OptReadWrite())
+	dropConfiguration := testPgDbDropConfiguration(safePool.open().Config().ConnConfig)
 
 	testPgDbLease := acquireTestPgDbLease(ctx, testPgDbName)
 	defer func() {
@@ -1224,7 +1419,8 @@ func (self *TestEnv) setup() func() {
 		}
 	}()
 
-	popPgResources := pushTestPgResources(pg, maintenancePg, testPgDbName)
+	popPgResources, restorePgResources := pushRestorableTestPgResourcePair(pg, maintenancePg, testPgDbName, testPgDbName, fixture.resetPgPools)
+	fixture.addRestore(restorePgResources)
 	defer func() {
 		if !setupSucceeded {
 			popPgResources()
@@ -1245,11 +1441,15 @@ cluster: %t`,
 			false,
 		)),
 	)
+	restoreRedis := sync.OnceFunc(popRedis)
+	fixture.addRestore(restoreRedis)
 	var popRedisOnce sync.Once
 	popRedisResources := func() {
 		popRedisOnce.Do(func() {
-			defer popRedis()
-			RedisReset()
+			defer restoreRedis()
+			if fixture.attached() {
+				RedisReset()
+			}
 		})
 	}
 	defer func() {
@@ -1298,6 +1498,7 @@ cluster: %t`,
 
 	setupSucceeded = true
 	return func() {
+		defer unregisterTestEnvFixture(fixture)
 		defer popResolvedPg()
 		defer testRedisLease.release(ctx)
 		defer closePgConnection(ctx, testPgDbLease)
@@ -1306,33 +1507,56 @@ cluster: %t`,
 
 		Reset()
 
-		Redis(ctx, func(client RedisClient) {
-			cmd := client.FlushDB(ctx)
-			_, err := cmd.Result()
-			Raise(err)
-		})
+		flushTestRedisDb(ctx, redisAuthority, redisPassword, testRedisDb)
 
 		popRedisResources()
 
 		popPgResources()
 		closePgConnection(ctx, testPgDbLease)
+		// Every override is gone before the drop, which can wait on the whole
+		// cluster: a drop abandoned at the bound leaves nothing redirected.
+		popResolvedPg()
 		if self.beforePgDbDropForTest != nil {
 			self.beforePgDbDropForTest(ctx, testPgDbName)
 		}
 
-		Db(ctx, func(conn PgConn) {
-			_, err := conn.Exec(
-				ctx,
-				fmt.Sprintf(
-					`
-						DROP DATABASE IF EXISTS %s
-					`,
-					testPgDbName,
-				),
-			)
-			Raise(err)
-		}, OptReadWrite())
+		dropTestPgDb(ctx, dropConfiguration, testPgDbName)
 	}
+}
+
+// The drop reaches the outer database through the pinned authority on its own
+// connection, so neither the process pools nor any override waits with it.
+func testPgDbDropConfiguration(source *pgx.ConnConfig) *pgx.ConnConfig {
+	configuration := source.Copy()
+	configuration.RuntimeParams["application_name"] = "urnetwork-test-database-drop"
+	// The copied pool configuration already carries the guarded dialer.
+	configuration.LookupFunc = currentTestEnvDialGuard().lookupFunc("postgres", boundedTestEnvironmentLookup(newTestEnvironmentProbeResolver().LookupHost))
+	return configuration
+}
+
+func dropTestPgDb(ctx context.Context, configuration *pgx.ConnConfig, datname string) {
+	connection, err := pgx.ConnectConfig(ctx, configuration)
+	Raise(err)
+	defer closePgConnection(ctx, connection)
+	_, err = connection.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, datname))
+	Raise(err)
+}
+
+// Flushes only the leased logical database, on a client of its own: a teardown
+// that resumes after the process clients were restored cannot reach another.
+func flushTestRedisDb(ctx context.Context, authority string, password string, db int) {
+	options := &redis.Options{
+		Addr:         authority,
+		Password:     password,
+		DB:           db,
+		DialTimeout:  5 * time.Second,
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 5 * time.Second,
+	}
+	configureTestEnvRedisDial(currentTestEnvDialGuard(), options, NewDialer(options.DialTimeout).DialContext)
+	client := redis.NewClient(options)
+	defer client.Close()
+	Raise(client.FlushDB(ctx).Err())
 }
 
 // Keep one direct session alive for the fixture lifetime, independently of
