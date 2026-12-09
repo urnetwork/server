@@ -99,7 +99,12 @@ func requestClientCredential(r *http.Request) *session.ByJwt {
 	if !session.ByJwtNamesClientUnverified(token) {
 		return nil
 	}
-	byJwt, err := session.ParseByJwtForAudience(r.Context(), token, session.ByJwtAudienceApi)
+	// the token is counted by the app its request declares
+	// (urnetwork_auth_jwt_app_verifications_total)
+	verificationCtx := session.WithVerificationClientInfo(r.Context(), func() session.ClientInfo {
+		return session.ClientInfoFromHeader(r.Header)
+	})
+	byJwt, err := session.ParseByJwtForAudience(verificationCtx, token, session.ByJwtAudienceApi)
 	if err != nil || byJwt.ClientId == nil {
 		return nil
 	}
