@@ -34,6 +34,10 @@ const appleMaximumSubscriptionDuration = 2 * 366 * 24 * time.Hour
 const appleGracePeriodSubtype = "GRACE_PERIOD"
 const appleStatusBillingGrace = 4
 
+// The subscription status of a transaction the App Store refunded or revoked
+// from Family Sharing.
+const appleStatusRevoked = 5
+
 // How far a transaction's purchaseDate may lie after the moment its claims are
 // judged (the notification's signedDate, or now for the verify endpoint and
 // the reconciler). A purchase the customer made is dated when it was made, so
@@ -139,6 +143,10 @@ type validatedAppleTransaction struct {
 	// revoked is set when the claims carry a revocationDate: Apple refunded
 	// the transaction or revoked its family sharing
 	revoked bool
+	// upgraded is set when the claims carry isUpgraded: the customer upgraded,
+	// the subscription went on as another transaction from that moment, and
+	// Apple refunded the rest of this one
+	upgraded bool
 	// familyShared is set when the transaction is a family member's access to
 	// the purchaser's subscription (inAppOwnershipType FAMILY_SHARED), not a
 	// purchase of the account's own
@@ -528,6 +536,12 @@ func appleCreditSubscriptionTransactionInTx(
 		// returned, and the refund's end has already run
 		return false
 	}
+	if transaction.upgraded {
+		// the subscription went on as another transaction, which pays for the
+		// period from the upgrade: a credit of this one would give Pro to its
+		// old expiry a second time, and count a sale Apple refunded the rest of
+		return false
+	}
 	if transaction.familyShared {
 		// a family member's copy is not a purchase: its Pro is a family grant
 		// (apple_family_grant_controller.go), never a second sale of the
@@ -789,6 +803,9 @@ func validateAppleTransactionAccount(
 	validated.environment, _ = appleControllerStringClaim(transactionClaims, "environment")
 	if revocationMillis, ok := appleControllerInt64Claim(transactionClaims, "revocationDate"); ok && 0 < revocationMillis {
 		validated.revoked = true
+	}
+	if upgraded, _ := transactionClaims["isUpgraded"].(bool); upgraded {
+		validated.upgraded = true
 	}
 	validated.familyShared = familyShared
 	if !requireEntitlementFields {

@@ -85,6 +85,34 @@ func TestPaymentReconcileRetriesAPlayReadThatFailedOnce(t *testing.T) {
 	})
 }
 
+// The credit path reads the purchase again after the leg's read (to credit a
+// renewal its notification missed under the purchase's lock), and Play answers
+// that read with a 503 once. The run sends it once more and the purchase is
+// reconciled with no error. Before, the leg's own read was retried but the
+// credit path's was not, so a 503 there was the run's store error
+// (leg "credit"), as on Main after the retry shipped.
+func TestPaymentReconcileRetriesAPlayCreditReadThatFailedOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer disableAllReconcileStores(t)()
+		playEnv := paymentReconcileRetryTestPlayEnv(t)
+		failingToken := paymentReconcileRetryTestPlayPurchase(t, ctx, playEnv, "reconcileretrycredit")
+		cleanToken := paymentReconcileRetryTestPlayPurchase(t, ctx, playEnv, "reconcileretrycreditclean")
+		playEnv.statusFailures[failingToken] = http.StatusServiceUnavailable
+		playEnv.statusFailureFirstReads[failingToken] = 2
+		playEnv.statusFailureCounts[failingToken] = 1
+
+		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
+		connect.AssertEqual(t, err, nil)
+		if result.Errors != 0 {
+			t.Fatalf("the run counted %d errors, want a 503 of the credit path's read answered on its one retry to be no failure", result.Errors)
+		}
+		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
+		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketGoogle, model.PaymentReconcileActionError), 0)
+		connect.AssertEqual(t, playEnv.readCount(failingToken), playEnv.readCount(cleanToken)+1)
+	})
+}
+
 // A read that fails on its retry too is the run's one store error for that
 // purchase, and the read is not sent a third time; the watermark stays.
 func TestPaymentReconcileCountsAPlayReadThatFailsTwiceOnce(t *testing.T) {

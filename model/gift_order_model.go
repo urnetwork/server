@@ -586,10 +586,15 @@ func GetGiftOrderForToken(ctx context.Context, giftOrderId server.Id, token stri
 // GetGiftOrderIdForStripeSession is the order keyed to the session, nil when
 // none is: a Checkout session that is not a gift's.
 func GetGiftOrderIdForStripeSession(ctx context.Context, sessionId string) *server.Id {
+	return GetGiftOrderIdForStripeSessionInConn(nil, ctx, sessionId)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetGiftOrderIdForStripeSessionInConn(connOwner server.PgConn, ctx context.Context, sessionId string) *server.Id {
 	if sessionId == "" {
 		return nil
 	}
-	return getGiftOrderIdFor(ctx, "stripe_session_id", sessionId)
+	return getGiftOrderIdForInConn(connOwner, ctx, "stripe_session_id", sessionId)
 }
 
 // PendingStripeGiftOrder is a card order the payment reconciler reads from

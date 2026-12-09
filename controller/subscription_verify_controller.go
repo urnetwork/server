@@ -390,6 +390,7 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           already_credited;
 //	                                                           apple_subscription_move_controller.go)
 //	refunded or revoked (a revocationDate)                  -> invalid
+//	upgraded (isUpgraded: it went on as another transaction) -> invalid
 //	ledger insert landed                                    -> credited
 //	transaction already in the ledger                       -> already_credited
 //
@@ -442,6 +443,12 @@ func VerifyAppleTransactionClaims(
 		// end has run (the credit gate refuses it as well). The binding and
 		// move rules above refuse it on their own paths
 		glog.Infof("[sub]verify apple transaction %s: refunded or revoked\n", transaction.transactionId)
+		return NewVerifyStorePurchaseInvalid(), nil
+	}
+	if transaction.upgraded {
+		// the subscription went on as another transaction, which is the one
+		// to credit (the credit gate refuses this one as well)
+		glog.Infof("[sub]verify apple transaction %s: upgraded\n", transaction.transactionId)
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 

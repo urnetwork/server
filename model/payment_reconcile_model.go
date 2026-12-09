@@ -738,6 +738,53 @@ func GetReconcileSubscriptionRenewalsInConn(connOwner server.PgConn,
 	return renewals
 }
 
+// GetOpenReconcileSubscriptionRenewalsForNetworkInConn is the network's
+// supporter renewals of the market still open at now, latest end first: the
+// rows an end of one of its transactions' windows chooses from.
+func GetOpenReconcileSubscriptionRenewalsForNetworkInConn(connOwner server.PgConn,
+	ctx context.Context,
+	market SubscriptionMarket,
+	networkId server.Id,
+	now time.Time,
+) []*ReconcileSubscriptionRenewal {
+	renewals := []*ReconcileSubscriptionRenewal{}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT network_id, start_time, end_time,
+			       COALESCE(purchase_token, ''), COALESCE(transaction_id, ''),
+			       paid_end_time
+			FROM subscription_renewal
+			WHERE network_id = $1
+			  AND market = $2
+			  AND subscription_type = $3
+			  AND end_time > $4
+			ORDER BY end_time DESC
+			`,
+			networkId,
+			market,
+			SubscriptionTypeSupporter,
+			now,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				renewal := &ReconcileSubscriptionRenewal{}
+				server.Raise(result.Scan(
+					&renewal.NetworkId,
+					&renewal.StartTime,
+					&renewal.EndTime,
+					&renewal.PurchaseToken,
+					&renewal.TransactionId,
+					&renewal.PaidEndTime,
+				))
+				renewals = append(renewals, renewal)
+			}
+		})
+	})
+	return renewals
+}
+
 // A Google Play data plan purchase with a data window open now.
 type ActivePlayDataPlan struct {
 	NetworkId     server.Id

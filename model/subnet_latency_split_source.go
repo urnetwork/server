@@ -34,9 +34,15 @@ func readSubnetLatencyDrainedBlock(ctx context.Context) (blockNumber int64, ok b
 	return
 }
 
-// The valid rows of a block, each with the connect latency and measured
-// throughput of the provider's newest connected connection on the row's hash.
-// A provider with no connected connection there has neither.
+// The valid rows of a block, each with the provider's newest connect latency
+// and newest measured throughput on the row's hash: each from the newest of its
+// connections there, open now or closed since the block began, that has one.
+// A provider can hold several connections on one hash (two transports, or one
+// opened before the other closed), and the connect service tests the latency
+// of some only (connect/transport.go: an H3 connection, or an H1 connection
+// below transport version 2, is never tested), so the newest connection alone
+// would miss a test the provider has. A connection closed since the block
+// began served the block; a closed connection's rows are kept 8 hours.
 func readSubnetLatencyBlockRows(ctx context.Context, blockNumber int64) (rows []subnetLatencyBlockRow, returnErr error) {
 	rows = []subnetLatencyBlockRow{}
 	returnErr = server.HandleError1(func() error {
@@ -49,31 +55,40 @@ func readSubnetLatencyBlockRows(ctx context.Context, blockNumber int64) (rows []
 					client_reliability.network_id,
 					client_reliability.client_address_hash,
 					GREATEST(client_reliability.send_byte_count, client_reliability.receive_byte_count),
-					connection.latency_ms,
-					connection.bytes_per_second,
+					latency.latency_ms,
+					speed.bytes_per_second,
 					client_reliability.latency_share_ppb
 				FROM client_reliability
 				LEFT JOIN LATERAL (
-					SELECT
-						network_client_latency.latency_ms,
-						network_client_speed.bytes_per_second
+					SELECT network_client_latency.latency_ms
 					FROM network_client_connection
-					LEFT JOIN network_client_latency ON
+					INNER JOIN network_client_latency ON
 						network_client_latency.connection_id = network_client_connection.connection_id
-					LEFT JOIN network_client_speed ON
+					WHERE
+						network_client_connection.client_id = client_reliability.client_id AND
+						network_client_connection.client_address_hash = client_reliability.client_address_hash AND
+						(network_client_connection.connected = true OR $2 <= network_client_connection.disconnect_time)
+					ORDER BY network_client_connection.connect_time DESC
+					LIMIT 1
+				) latency ON true
+				LEFT JOIN LATERAL (
+					SELECT network_client_speed.bytes_per_second
+					FROM network_client_connection
+					INNER JOIN network_client_speed ON
 						network_client_speed.connection_id = network_client_connection.connection_id
 					WHERE
 						network_client_connection.client_id = client_reliability.client_id AND
-						network_client_connection.connected = true AND
-						network_client_connection.client_address_hash = client_reliability.client_address_hash
+						network_client_connection.client_address_hash = client_reliability.client_address_hash AND
+						(network_client_connection.connected = true OR $2 <= network_client_connection.disconnect_time)
 					ORDER BY network_client_connection.connect_time DESC
 					LIMIT 1
-				) connection ON true
+				) speed ON true
 				WHERE
 					client_reliability.valid = true AND
 					client_reliability.block_number = $1
 				`,
 				blockNumber,
+				reliabilityBlockTime(blockNumber),
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {

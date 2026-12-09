@@ -138,6 +138,31 @@ Two account emails are not transactional: the gift-ending offer (`gift_ending`, 
 
 Every SES email carries its stream in SES's Feedback-ID header through the message tags `ses:feedback-id-a` (the template) and `ses:feedback-id-b` (the class); SES writes `Feedback-ID: <a>:<b>:<SES account id>:AmazonSES`, and a sender cannot replace its last two fields. Received mail shows that the Easy DKIM signature (d=ur.io) does not list Feedback-ID in its signed headers, while the amazonses.com signature does, so whether Postmaster Tools reports these identifiers under ur.io is to be confirmed once tagged mail flows. Brevo writes its own Feedback-ID (sending IP, account and campaign, account, sender id) and signs it with d=ur.io.
 
+### Code budget per recipient domain (2026-12-08; email change and data review 2026-12-09)
+
+The SES probation case (2026-12-08) asked for the verification-code request to be rate-limited per IP address, per account and per recipient domain. The limits per address and per client network were in place (`model/auth_code_send_limit.go`, `model/auth_model_attempt.go`, `model/auth_verify_code_limit.go` and the sign-up source budgets); the recipient domain's is `model/auth_code_domain_limit.go`:
+
+- Every verification, password reset and email change code counts against an hourly budget of its address's registrable domain (the public suffix list, so every subdomain of a catch-all shares one budget): 60 codes an hour for a domain, 1,000 for the large mailbox providers in `DefaultUserAuthCodeDomainLimitSettings` (gmail.com, outlook.com, hotmail.com, icloud.com, yahoo.com, qq.com, proton.me and the like, 21 domains).
+- A spent budget refuses with the rate limit the apps already handle: HTTP 429 with Retry-After for older clients, `verify_rate_limited` with `retry_after_seconds` in a verify or password reset result, and `rate_limited` with `retry_after_seconds` for an email change. The wait is the rest of the hour, and the message says the limit is shared by everyone at the domain.
+- A code is counted only when the address's own budget admits it, and a refusal spends no budget. The two codes of an email change, to the current and the new address, spend their domains' budgets both or neither. Until 2026-12-09 an email change did not read the domain budget at all.
+- The counters live in Redis, one per domain and hour, named by a hash of the domain. The check and the count are one script, so concurrent requests never count past the limit. A Redis failure admits the code, and the address's own budget still applies.
+- Verification and password reset codes have spent the budget since the 2026-12-09 rollout (every api instance on 2026.12.8-1119934620 by about 11:40Z); email change codes from the build after it.
+
+The limits against the 14 days of email sign-ups to 2026-12-09 17:00Z, by registrable domain and hour (Main, `network_user_auth_password`). The code tables keep only the last hours, so codes are estimated at two a sign-up, which is what the farm was sent; the exact codes of the hours after the farm's domains were blocked show 1.1 to 1.4 a sign-up for everyone else.
+
+| Domain | Busiest hour | Codes at two a sign-up | Limit |
+| --- | --- | --- | --- |
+| Any provider domain in the list (outlook.com, in a burst when farms used provider addresses too) | 311 sign-ups | about 622 | 1,000 |
+| Any other domain that was not plainly a farm's | 15 sign-ups | about 30 | 60 |
+| The busiest privacy relay | 7 verified sign-ups | about 14 | 60 |
+| The farm's catch-all domain, kyznya.site | 20,237 sign-ups; about 2,900 in a typical hour | about 40,000; about 5,800 | 60 |
+
+- Every domain outside the provider list with more than 15 sign-ups in an hour looked like a farm's or a throwaway domain: no sign-ups before the farm, bursts of a few hours, the subdomains of one catch-all, or a disposable mail service.
+- Over the 14 days the budget would have sent about 184,000 of about 1.82 million codes. Every code it would have refused was to a farm's or a throwaway domain, and kyznya.site would have been sent about 15,100 codes instead of about 1.58 million.
+- For scale: during the farm the api sent 6,200 to 11,000 verification codes an hour; after its domains were blocked (from 12:00Z on 2026-12-09), 133 to 162 an hour, the busiest provider's domain (gmail.com) at most 58 of them, plus 4 to 9 password reset codes and almost no email change codes. In the 7 days to 2026-12-09 no domain was sent more than 10 password reset codes in an hour.
+- The provider tier is a list, not a rule from a domain's history: the domains with the longest history among our sign-ups include disposable mail services, which a history rule would have raised too. If a real domain outside the list is refused, it goes in `ProviderDomains` with a deploy; there is no vault override (owner rule: no hidden settings).
+- `TestDefaultUserAuthCodeDomainLimitFitsObservedVolume` and `TestUserAuthCodeDomainBudgetAdmitsProvidersAtObservedVolume` hold the limits to these numbers.
+
 ## 5. Plan
 
 Phase A. Authentication and feedback (before the templates ship; DNS and SES console; about a day plus propagation)
