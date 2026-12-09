@@ -6438,6 +6438,11 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		} else if postQuantumMarked != postQuantumReady {
 			glog.Infof("[nclm]client score post-quantum marker now %t\n", postQuantumMarked)
 		}
+		// after every page is published: the in-subnet latency shares this
+		// export's scores would give, as metrics only, at most once an
+		// interval across the fleet (subnet_latency_shadow.go). It copies
+		// what it reads and changes no score.
+		runSubnetLatencyShadow(ctx, locationClientScores, manifestTime)
 		glog.Infof(
 			"[nclm]update %d client locations x %d location scores, %d location group scores, %d of them empty, %d departed targets cleared\n",
 			len(clientLocationIds),
