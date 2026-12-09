@@ -423,7 +423,9 @@ func (self *locationWalk) run(ctx context.Context, cursor []string) (rewrittenCo
 					server.Raise(err)
 					batchRewrittenCount = tag.RowsAffected()
 				}
-			})
+				// read committed: a row another transaction updates while the
+				// batch runs is rechecked at its newest version, not refused
+			}, server.TxReadCommitted)
 		})
 		if r != nil {
 			if !locationWalkBounded(ctx, r) {
