@@ -1,5 +1,6 @@
 {{define "headline"}}{{Upper .Title}}{{end}}
 {{define "why"}}{{T "ending.why"}}{{end}}
+{{define "footer_unsubscribe"}}{{T "ending.unsubscribe"}}{{end}}
 {{define "content"}}
 {{.Body}}
 

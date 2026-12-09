@@ -382,6 +382,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /lag/drift-test/finish":                   routeAccessPublic,  // the drift test's token, in the body, is the credential
 	"POST /lag/drift-test/result":                   routeAccessPublic,  // the drift test's token, in the body, is the credential
 	"POST /updates/brevo":                           routeAccessPublic,
+	"GET /email/unsubscribe/([^/]+)":                routeAccessPublic, // a page; the signed link changes nothing on GET
+	"POST /email/unsubscribe/([^/]+)":               routeAccessPublic, // the signed link names the stream and the recipient
 	"POST /log/([^/]+)/upload":                      routeAccessClient,
 	"GET /\\.well-known/oauth-authorization-server": routeAccessPublic,
 	"GET /\\.well-known/openid-configuration":       routeAccessPublic,

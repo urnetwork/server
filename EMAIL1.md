@@ -127,6 +127,16 @@ Where URnetwork stands
 - Blind: no Postmaster Tools, no configuration set, no bounce or complaint consumer, so Gmail spam rate and SES reputation are unmonitored.
 - Plan: custom MAIL FROM, feedback consumer in code. One-click unsubscribe is not needed while every template is transactional; it arrives with the feedback system or product updates.
 
+### One-click unsubscribe and Feedback-ID (2026-12-09)
+
+Two account emails are not transactional: the gift-ending offer (`gift_ending`, sent only while product updates are on) and the epoch earnings email (`subscription_epoch_earnings`, a recurring notice to every network that earned). Both now carry RFC 8058 one-click unsubscribe; nothing else does. The rules live in `controller/account_email_stream.go`:
+
+- Every template has a stream: a class (security, billing, notice, earnings, marketing) and, for the two above, the stream its recipient stops (`product_updates`, `epoch_earnings`). A template without a stream is not sent, and a test fails until a new template has one.
+- An unsubscribable email goes as raw MIME (SES `SendRawEmail`; v1 `SendEmail` cannot add headers) with `List-Unsubscribe: <https://api.<domain>/email/unsubscribe/<token>>` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, which Easy DKIM signs, and the same link in the footer. If the link cannot be made, the send fails instead of going without it. Sign-in codes, password and security notices, receipts and billing notices never carry one.
+- The token (`controller/email_unsubscribe.go`) names the stream and the network, and its HMAC (a key derived from the deployment's JWT signing keys for this purpose alone) also covers the recipient's address without carrying it. A POST, with no sign-in or cookie, verifies it against the network's admin login and records the opt-out at once: `product_updates` turns product updates off as Brevo's unsubscribe webhook does, and the Brevo lists follow; `epoch_earnings` records the SHA-256 of the address in `email_unsubscribe`. A GET only shows a page whose button makes the POST. The send checks the stream again, so a queued message is not sent after an opt-out.
+
+Every SES email carries its stream in SES's Feedback-ID header through the message tags `ses:feedback-id-a` (the template) and `ses:feedback-id-b` (the class); SES writes `Feedback-ID: <a>:<b>:<SES account id>:AmazonSES`, and a sender cannot replace its last two fields. Received mail shows that the Easy DKIM signature (d=ur.io) does not list Feedback-ID in its signed headers, while the amazonses.com signature does, so whether Postmaster Tools reports these identifiers under ur.io is to be confirmed once tagged mail flows. Brevo writes its own Feedback-ID (sending IP, account and campaign, account, sender id) and signs it with d=ur.io.
+
 ## 5. Plan
 
 Phase A. Authentication and feedback (before the templates ship; DNS and SES console; about a day plus propagation)
