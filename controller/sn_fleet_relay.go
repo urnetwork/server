@@ -37,15 +37,28 @@ import (
 const (
 	// the vault file of the relay's keys. Absent means no relay
 	snFleetRelayVaultResource = "sn-fleet-relay.yml"
-	// nothing is sent above this gas price: 4 times today's 5 gwei
-	snFleetRelayMaxGasPriceWei = 20_000_000_000
-	// a key below this is treated as not funded: about 3 binds at the gas price limit
-	snFleetRelayMinBalanceWei = 16_000_000_000_000_000
-	// how long a funded key's reads hold, so a burst of requests reads once
-	snFleetRelayAvailableTtl = time.Minute
 	// one pass's work: each transaction waits for finality
 	snFleetRelayPassLimit = 16
 )
+
+// The relayer's tunables.
+type snFleetRelaySettings struct {
+	// nothing is sent above this gas price, in wei: 4 times today's 5 gwei
+	MaxGasPriceWei *big.Int
+	// a key below this balance, in wei, is treated as not funded: about 3 binds at the
+	// gas price limit
+	MinBalanceWei *big.Int
+	// how long a funded key's reads hold, so a burst of requests reads once
+	AvailableTtl time.Duration
+}
+
+func defaultSnFleetRelaySettings() *snFleetRelaySettings {
+	return &snFleetRelaySettings{
+		MaxGasPriceWei: big.NewInt(20_000_000_000),
+		MinBalanceWei:  big.NewInt(16_000_000_000_000_000),
+		AvailableTtl:   time.Minute,
+	}
+}
 
 type snFleetRelayKeysFile struct {
 	BindingKey string `yaml:"binding_key"`
@@ -70,15 +83,29 @@ var snFleetRelayerFn = func() snFleetRelayer {
 }
 
 type snFleetCoreRelayer struct {
-	keys map[string]*ecdsa.PrivateKey
+	keys     map[string]*ecdsa.PrivateKey
+	settings *snFleetRelaySettings
+	// signs and sends a transaction, and reads a key's nonce floor: the chain's and the
+	// model's, replaced in tests
+	submit     func(ctx context.Context, params onchain.SubmitParams, hooks onchain.SubmitHooks) (*types.Receipt, error)
+	nonceFloor func(ctx context.Context, deploymentKey model.StDeploymentKey, fromAddress string) uint64
 
 	stateLock sync.Mutex
 	available map[string]bool
 	expiry    time.Time
 }
 
+func newSnFleetCoreRelayer(keys map[string]*ecdsa.PrivateKey, settings *snFleetRelaySettings) *snFleetCoreRelayer {
+	return &snFleetCoreRelayer{
+		keys:       keys,
+		settings:   settings,
+		submit:     onchain.SubmitWithHooks,
+		nonceFloor: model.GetSnFleetAutoRelayNonceFloor,
+	}
+}
+
 var snFleetCoreRelayerInstance = sync.OnceValue(func() *snFleetCoreRelayer {
-	return &snFleetCoreRelayer{keys: snFleetRelayKeysFromVault()}
+	return newSnFleetCoreRelayer(snFleetRelayKeysFromVault(), defaultSnFleetRelaySettings())
 })
 
 func snFleetParseRelayKey(value string) *ecdsa.PrivateKey {
@@ -122,10 +149,10 @@ func snFleetRelayKeysFromVault() (keys map[string]*ecdsa.PrivateKey) {
 
 // A key is usable while it holds enough and gas isn't priced above the ceiling. A read
 // that fails is not usable.
-func snFleetRelayKeyUsable(balanceWei *big.Int, gasPriceWei *big.Int) bool {
+func (self *snFleetRelaySettings) keyUsable(balanceWei *big.Int, gasPriceWei *big.Int) bool {
 	return balanceWei != nil && gasPriceWei != nil &&
-		0 <= balanceWei.Cmp(big.NewInt(snFleetRelayMinBalanceWei)) &&
-		gasPriceWei.Cmp(big.NewInt(snFleetRelayMaxGasPriceWei)) <= 0
+		0 <= balanceWei.Cmp(self.MinBalanceWei) &&
+		gasPriceWei.Cmp(self.MaxGasPriceWei) <= 0
 }
 
 func (self *snFleetCoreRelayer) client(ctx context.Context) (*ethclient.Client, error) {
@@ -167,7 +194,7 @@ func (self *snFleetCoreRelayer) Available(ctx context.Context, fromKey string) b
 		balance, balanceErr := client.BalanceAt(callCtx, crypto.PubkeyToAddress(key.PublicKey), nil)
 		price, priceErr := client.SuggestGasPrice(callCtx)
 		if balanceErr == nil && priceErr == nil {
-			available = snFleetRelayKeyUsable(balance, price)
+			available = self.settings.keyUsable(balance, price)
 			snFleetRelayBalance.WithLabelValues(fromKey).Set(snFleetWeiToTao(balance))
 		}
 	}
@@ -175,7 +202,7 @@ func (self *snFleetCoreRelayer) Available(ctx context.Context, fromKey string) b
 	defer self.stateLock.Unlock()
 	if self.available == nil || !now.Before(self.expiry) {
 		self.available = map[string]bool{}
-		self.expiry = now.Add(snFleetRelayAvailableTtl)
+		self.expiry = now.Add(self.settings.AvailableTtl)
 	}
 	self.available[fromKey] = available
 	return available
@@ -202,14 +229,14 @@ func (self *snFleetCoreRelayer) Send(ctx context.Context, relay *model.SnFleetAu
 	}
 	from := strings.ToLower(crypto.PubkeyToAddress(key.PublicKey).Hex())
 	saved := false
-	receipt, err := onchain.SubmitWithHooks(ctx, onchain.SubmitParams{
+	receipt, err := self.submit(ctx, onchain.SubmitParams{
 		Contract:   common.HexToAddress(relay.ToAddress),
 		Rpcs:       cfg.RpcUrls,
 		Key:        key,
 		Calldata:   relay.Calldata,
 		ChainID:    new(big.Int).SetUint64(cfg.ChainId),
 		Value:      value,
-		NonceFloor: model.GetSnFleetAutoRelayNonceFloor(ctx, deploymentKey, from),
+		NonceFloor: self.nonceFloor(ctx, deploymentKey, from),
 	}, onchain.SubmitHooks{
 		Prepared: func(hash common.Hash, raw []byte) error {
 			var signed types.Transaction
