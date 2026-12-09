@@ -1,7 +1,8 @@
 // Package dnswatch judges the public DNS of our domains against the records
 // they are expected to serve, as one DNS server serves them: the apex NS, MX,
-// CAA and DS records, and the A, AAAA and CNAME records and the HTTPS record's
-// presence at each key name (CLOUDFLARE.md G14 in the xops repo). It reads
+// CAA and DS records, the A, AAAA and CNAME records and the HTTPS record's
+// presence at each key name, and the Amazon SES DKIM CNAMEs (CLOUDFLARE.md
+// G14 in the xops repo). It reads
 // public DNS only and knows nothing of where it runs: the taskworker's watch
 // (taskworker/work/dns_watch.go) asks each domain's authoritative servers and
 // two public resolvers outside Cloudflare through it, so neither a change
@@ -28,6 +29,11 @@
 //   - HTTPS at a key name: present or absent at the name itself. Cloudflare
 //     serves one for every proxied name; its contents rotate with the ECH
 //     keys, so only its presence is judged.
+//   - An SES Easy DKIM token's <token>._domainkey name: the one CNAME to
+//     <token>.dkim.amazonses.com. SES requires all three of an identity's
+//     CNAMEs to stay published, the standbys whose keys are empty too. The
+//     check is asked as a CNAME and reported as TypeDkim, so that a missing
+//     or repointed one pages like an MX change.
 //
 // A mismatch's Detail carries the served and expected values, which are public
 // DNS data.
@@ -93,6 +99,10 @@ type Domain struct {
 	Ds []string
 	// the key names
 	Names []*Name
+	// The Easy DKIM tokens of the domain's Amazon SES identity, all of them:
+	// each <token>._domainkey name must answer a CNAME to
+	// <token>.dkim.amazonses.com.
+	SesDkimTokens []string
 }
 
 // The name's fully qualified form.
@@ -161,6 +171,9 @@ func cloudflareUniversalSslCaa() []string {
 //     and Sectigo, and Cloudflare serves its Universal SSL CAs' records
 //     beside them (ServedCaa). bringyour.com and ur.network allow Let's
 //     Encrypt, and Amazon for the ACM certificates of their apex and www.
+//   - ur.io and bringyour.com are Amazon SES identities with Easy DKIM. Each
+//     publishes its three tokens' CNAMEs, the two standbys with empty keys
+//     too, which SES requires to stay published.
 func DefaultDomains() []*Domain {
 	cloudflareMarioSierra := []string{"mario.ns.cloudflare.com", "sierra.ns.cloudflare.com"}
 	cloudflareGregMary := []string{"greg.ns.cloudflare.com", "mary.ns.cloudflare.com"}
@@ -233,6 +246,11 @@ func DefaultDomains() []*Domain {
 				vendor("status", "stats.uptimerobot.com"),
 				proxied("feedback"),
 			},
+			SesDkimTokens: []string{
+				"gspi5d42v3dgu44z3hxw3oxbrpthkf7n",
+				"w4g7i33vibzg67arjy7ydpmh3pvovx5q",
+				"ywtbmhsmtal5cw5xesw5h2sch5ca3dha",
+			},
 		},
 		{
 			Name:              "ur.xyz",
@@ -299,6 +317,11 @@ func DefaultDomains() []*Domain {
 			Mx:    []string{"1 smtp.google.com"},
 			Caa:   route53Caa,
 			Names: []*Name{lb("api"), lb("connect")},
+			SesDkimTokens: []string{
+				"6echbnd7jeo36uwd3ojerq6i5ehq6fvi",
+				"pmdt3cpurlu62vzo442vcyo3coelzmzs",
+				"yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5",
+			},
 		},
 		{
 			Name: "ur.network",
@@ -364,8 +387,9 @@ type question struct {
 
 // CheckDomain judges every check of domain as resolver answers them, in a
 // fixed order: the apex NS, MX, CAA and DS, then each key name's CNAME, A,
-// AAAA and HTTPS. A check whose question resolver did not answer is
-// unobserved, and so is an AddressLb check without lb addresses.
+// AAAA and HTTPS, then each SES DKIM CNAME. A check whose question resolver
+// did not answer is unobserved, and so is an AddressLb check without lb
+// addresses.
 func CheckDomain(ctx context.Context, resolver Resolver, domain *Domain, inputs *Inputs, settings *CheckSettings) []Result {
 	if inputs == nil {
 		inputs = &Inputs{}
@@ -484,6 +508,18 @@ func domainChecks(domain *Domain, inputs *Inputs, settings *CheckSettings) []*ch
 					return "served an HTTPS record, want none", false
 				}
 				return "served no HTTPS record, want one", false
+			},
+		})
+	}
+	for _, token := range domain.SesDkimTokens {
+		fqdn := domain.Fqdn(token + "._domainkey")
+		target := normalizeName(token + ".dkim.amazonses.com")
+		checks = append(checks, &check{
+			name:       fqdn,
+			recordType: TypeDkim,
+			question:   &question{name: fqdn, recordType: TypeCname},
+			judge: func(records []Record) (string, bool) {
+				return judgeExactSet(ownedData(records, fqdn, TypeCname), []string{target})
 			},
 		})
 	}

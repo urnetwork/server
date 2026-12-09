@@ -136,6 +136,10 @@ func testPublishedAnswers() testAnswers {
 	answers.cname("pay.ur.io", "hosted-checkout.stripecdn.com", "198.51.100.7", true)
 	answers.cname("shop.ur.io", "shops.myshopify.com", "198.51.100.8", false)
 	answers.cname("status.ur.io", "stats.uptimerobot.com", "198.51.100.9", false)
+	// the SES Easy DKIM CNAMEs, a CNAME question answered with the CNAME alone
+	for _, token := range []string{"gspi5d42v3dgu44z3hxw3oxbrpthkf7n", "w4g7i33vibzg67arjy7ydpmh3pvovx5q", "ywtbmhsmtal5cw5xesw5h2sch5ca3dha"} {
+		answers.set(token+"._domainkey.ur.io", TypeCname, token+".dkim.amazonses.com")
+	}
 
 	answers.set("ur.xyz", TypeNs, marioSierra...)
 	answers.set("ur.xyz", TypeMx, "10 smtp.google.com")
@@ -170,6 +174,9 @@ func testPublishedAnswers() testAnswers {
 	answers.set("api.bringyour.com", TypeAaaa, testLbV6[0])
 	answers.set("connect.bringyour.com", TypeA, testLbV4[1])
 	answers.set("connect.bringyour.com", TypeAaaa, testLbV6[0])
+	for _, token := range []string{"6echbnd7jeo36uwd3ojerq6i5ehq6fvi", "pmdt3cpurlu62vzo442vcyo3coelzmzs", "yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5"} {
+		answers.set(token+"._domainkey.bringyour.com", TypeCname, token+".dkim.amazonses.com")
+	}
 
 	answers.set("ur.network", TypeNs, "ns-1136.awsdns-14.org", "ns-136.awsdns-17.com", "ns-1883.awsdns-43.co.uk", "ns-656.awsdns-18.net")
 	answers.set("ur.network", TypeMx, append(slices.Clone(googleMx), "15 o4r6wjsase2nc7g3bauhendonptira2vwvrxxnuhmw7fcvcujxga.mx-verification.google.com")...)
@@ -222,9 +229,10 @@ func TestCheckDomainPublishedRecordsMatch(t *testing.T) {
 		if authoritative && dsAsked != 0 || !authoritative && dsAsked != len(DefaultDomains()) {
 			t.Fatalf("authoritative=%t asked DS %d times", authoritative, dsAsked)
 		}
-		// every domain's apex checks, and each key name's CNAME, HTTPS and,
-		// unless it follows a vendor, its A and AAAA
+		// every domain's apex checks, each key name's CNAME, HTTPS and, unless
+		// it follows a vendor, its A and AAAA, and each SES DKIM CNAME
 		want := 0
+		dkim := 0
 		for _, domain := range DefaultDomains() {
 			want += 3
 			if !authoritative {
@@ -236,9 +244,20 @@ func TestCheckDomainPublishedRecordsMatch(t *testing.T) {
 					want += 2
 				}
 			}
+			want += len(domain.SesDkimTokens)
+			dkim += len(domain.SesDkimTokens)
 		}
 		if len(results) != want {
 			t.Fatalf("authoritative=%t: %d results, want %d", authoritative, len(results), want)
+		}
+		dkimResults := 0
+		for _, result := range results {
+			if result.Type == TypeDkim {
+				dkimResults += 1
+			}
+		}
+		if dkim != 6 || dkimResults != dkim {
+			t.Fatalf("authoritative=%t: %d DKIM results of %d tokens, want 6", authoritative, dkimResults, dkim)
 		}
 	}
 }
@@ -373,6 +392,28 @@ func TestCheckDomainReportsEachChange(t *testing.T) {
 			},
 			want: []string{"privacytxt.dev A mismatch: served [185.199.108.153 185.199.109.153 185.199.110.153] want [185.199.108.153 185.199.109.153 185.199.110.153 185.199.111.153]"},
 		},
+		{
+			// the 12-08 cleanup deleted ur.io's standby as dead; SES requires it
+			name: "an SES standby DKIM CNAME deleted",
+			change: func(answers testAnswers) {
+				delete(answers, question{name: "gspi5d42v3dgu44z3hxw3oxbrpthkf7n._domainkey.ur.io", recordType: TypeCname})
+			},
+			want: []string{"gspi5d42v3dgu44z3hxw3oxbrpthkf7n._domainkey.ur.io DKIM mismatch: served [] want [gspi5d42v3dgu44z3hxw3oxbrpthkf7n.dkim.amazonses.com]"},
+		},
+		{
+			name: "an SES DKIM CNAME repointed",
+			change: func(answers testAnswers) {
+				answers.set("yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5._domainkey.bringyour.com", TypeCname, "dkim.attacker.example")
+			},
+			want: []string{"yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5._domainkey.bringyour.com DKIM mismatch: served [dkim.attacker.example] want [yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5.dkim.amazonses.com]"},
+		},
+		{
+			name: "an SES DKIM CNAME replaced by a key of its own",
+			change: func(answers testAnswers) {
+				answers.set("w4g7i33vibzg67arjy7ydpmh3pvovx5q._domainkey.ur.io", TypeCname)
+			},
+			want: []string{"w4g7i33vibzg67arjy7ydpmh3pvovx5q._domainkey.ur.io DKIM mismatch: served [] want [w4g7i33vibzg67arjy7ydpmh3pvovx5q.dkim.amazonses.com]"},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			answers := testPublishedAnswers()
@@ -458,6 +499,16 @@ func TestDefaultDomainsAreWellFormed(t *testing.T) {
 		for _, ns := range domain.Ns {
 			if ns != normalizeName(ns) {
 				t.Errorf("%s nameserver %q is not normalized", domain.Name, ns)
+			}
+		}
+		// an SES Easy DKIM identity has three tokens, 32 lower case letters
+		// and digits each, and every one stays published
+		if len(domain.SesDkimTokens) != 0 && len(slices.Compact(slices.Sorted(slices.Values(domain.SesDkimTokens)))) != 3 {
+			t.Errorf("%s has SES DKIM tokens %v, want three distinct", domain.Name, domain.SesDkimTokens)
+		}
+		for _, token := range domain.SesDkimTokens {
+			if len(token) != 32 || strings.Trim(token, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+				t.Errorf("%s: SES DKIM token %q is not 32 lower case letters and digits", domain.Name, token)
 			}
 		}
 		cloudflare := slices.ContainsFunc(domain.Ns, func(ns string) bool { return strings.HasSuffix(ns, ".ns.cloudflare.com") })

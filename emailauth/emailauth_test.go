@@ -55,7 +55,9 @@ func testPublishedRecords() map[string][]string {
 		"brevo1._domainkey.ur.io":                           {"k=rsa;p=" + testRsa2048Spki},
 		"brevo2._domainkey.ur.io":                           {"k=rsa;p=" + testRsa2048Spki},
 		"w4g7i33vibzg67arjy7ydpmh3pvovx5q._domainkey.ur.io": {"p=" + testRsa2048Spki},
-		// the dead SES selector, not expected
+		// an SES standby selector: its key is empty by design, so it is not
+		// expected here, but its CNAME must stay published (SES requires all
+		// three; the DNS watch, dnswatch, pages if one goes)
 		"gspi5d42v3dgu44z3hxw3oxbrpthkf7n._domainkey.ur.io": {"p="},
 		"ur.xyz":                   {"google-site-verification=synthetic", "v=spf1 include:_spf.google.com ~all"},
 		"_dmarc.ur.xyz":            {"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:aggregate@reports.example"},
@@ -253,7 +255,8 @@ func TestUpdatesUrIoBrevoRecordsAreJudged(t *testing.T) {
 // bringyour.com is the mail switch's ready sender (12-09): the SES identity's
 // active selector and Brevo's two selectors must each publish a valid key, so a
 // missing or emptied one is a regression before the switch needs it. The SES
-// standby selectors may be empty or gone.
+// standby selectors' keys are not judged here: they are empty by design, and
+// a missing standby CNAME is the DNS watch's to page on (dnswatch).
 func TestBringyourComMailSwitchSelectorsAreJudged(t *testing.T) {
 	bringyour := testDomain("bringyour.com")
 	if bringyour == nil {

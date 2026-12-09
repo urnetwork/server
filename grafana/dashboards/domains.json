@@ -5,7 +5,7 @@
     "urnetwork",
     "domains"
   ],
-  "description": "Our domains seen from outside (CLOUDFLARE.md G14 in the xops repo): the DNS watch compares every domain's NS, MX, CAA and DS and the A, AAAA, CNAME and HTTPS records of its key names with the expected records in code, from each domain's authoritative servers, Quad9 and Google (taskworker/work/dns_watch.go); the CT watch reads Cert Spotter for certificates of our names from unexpected CAs or for unexpected names (taskworker/work/ct_watch.go). Alerts are warp's grafana/alerting/dns-watch.yml and ct-watch.yml.",
+  "description": "Our domains seen from outside (CLOUDFLARE.md G14 in the xops repo): the DNS watch compares every domain's NS, MX, CAA and DS, the A, AAAA, CNAME and HTTPS records of its key names, and its SES DKIM CNAMEs (record type DKIM) with the expected records in code, from each domain's authoritative servers, Quad9 and Google (taskworker/work/dns_watch.go); the CT watch reads Cert Spotter for certificates of our names from unexpected CAs or for unexpected names (taskworker/work/ct_watch.go). Alerts are warp's grafana/alerting/dns-watch.yml and ct-watch.yml.",
   "editable": false,
   "graphTooltip": 1,
   "schemaVersion": 39,
