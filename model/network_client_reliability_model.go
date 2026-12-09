@@ -597,11 +597,49 @@ func upsertClientReliabilityStatsBlock(
 		return strings.Compare(a.clientIdStr, b.clientIdStr)
 	})
 
+	// the latency split's stored shares (subnet_latency_split_ab.go), for the
+	// block's valid rows of the subnets it applies to; every other row keeps
+	// 1/k. The block is final, so its valid rows are all here.
+	keySharePpbs := map[rowKey]int64{}
+	func() {
+		drainRows := []subnetLatencyDrainRow{}
+		drainKeys := []rowKey{}
+		for _, key := range orderedKeys {
+			counters := rows[key]
+			if !subnetLatencyRowValid(counters) {
+				continue
+			}
+			clientAddressHash, err := hex.DecodeString(key.clientAddressHashHex)
+			if err != nil || len(clientAddressHash) != 32 {
+				continue
+			}
+			clientId, err := server.ParseId(key.clientIdStr)
+			if err != nil {
+				continue
+			}
+			drainRows = append(drainRows, subnetLatencyDrainRow{
+				clientId:          clientId,
+				clientAddressHash: clientAddressHash,
+				byteCount:         max(counters[reliabilityCounterSendByte], counters[reliabilityCounterReceiveByte]),
+			})
+			drainKeys = append(drainKeys, key)
+		}
+		settings := DefaultSubnetLatencySplitAbSettings()
+		blockTime := reliabilityBlockTime(blockNumber)
+		snapshot := subnetLatencySplitSnapshots.current(ctx, server.NowUtc(), settings)
+		sharePpbs, outcome := subnetLatencySplitDrainShares(drainRows, blockTime, snapshot, settings.Split)
+		for i, ppb := range sharePpbs {
+			keySharePpbs[drainKeys[i]] = ppb
+		}
+		observeSubnetLatencySplitDrain(snapshot, outcome)
+	}()
+
 	rollupChunkCount := 5000
 	for chunk := range slices.Chunk(orderedKeys, rollupChunkCount) {
 		clientAddressHashes := [][]byte{}
 		networkIdStrs := []string{}
 		clientIdStrs := []string{}
+		latencySharePpbs := []*int64{}
 		counterColumns := [clientReliabilityCounterCount][]int64{}
 		for i := range counterColumns {
 			counterColumns[i] = []int64{}
@@ -626,6 +664,11 @@ func upsertClientReliabilityStatsBlock(
 			clientAddressHashes = append(clientAddressHashes, clientAddressHash)
 			networkIdStrs = append(networkIdStrs, key.networkIdStr)
 			clientIdStrs = append(clientIdStrs, key.clientIdStr)
+			if ppb, ok := keySharePpbs[key]; ok {
+				latencySharePpbs = append(latencySharePpbs, &ppb)
+			} else {
+				latencySharePpbs = append(latencySharePpbs, nil)
+			}
 			counters := rows[key]
 			for i := range counterColumns {
 				counterColumns[i] = append(counterColumns[i], counters[i])
@@ -653,7 +696,8 @@ func upsertClientReliabilityStatsBlock(
 					send_message_count,
 					send_byte_count,
 					connection_excused_new_count,
-					valid
+					valid,
+					latency_share_ppb
 				)
 				SELECT
 					$1,
@@ -676,7 +720,8 @@ func upsertClientReliabilityStatsBlock(
 						t.provide_changed_count,
 						t.receive_message_count,
 						$14
-					)
+					),
+					t.latency_share_ppb
 				FROM unnest(
 					$2::bytea[],
 					$3::uuid[],
@@ -689,7 +734,8 @@ func upsertClientReliabilityStatsBlock(
 					$10::bigint[],
 					$11::bigint[],
 					$12::bigint[],
-					$13::bigint[]
+					$13::bigint[],
+					$15::bigint[]
 				) AS t(
 					client_address_hash,
 					network_id,
@@ -702,7 +748,8 @@ func upsertClientReliabilityStatsBlock(
 					receive_byte_count,
 					send_message_count,
 					send_byte_count,
-					connection_excused_new_count
+					connection_excused_new_count,
+					latency_share_ppb
 				)
 				ON CONFLICT (block_number, client_address_hash, client_id) DO UPDATE
 				SET
@@ -716,7 +763,10 @@ func upsertClientReliabilityStatsBlock(
 					send_message_count = EXCLUDED.send_message_count,
 					send_byte_count = EXCLUDED.send_byte_count,
 					connection_excused_new_count = EXCLUDED.connection_excused_new_count,
-					valid = EXCLUDED.valid
+					valid = EXCLUDED.valid,
+					-- written once: a re-drain keeps the share the running
+					-- sums already hold
+					latency_share_ppb = COALESCE(client_reliability.latency_share_ppb, EXCLUDED.latency_share_ppb)
 				`,
 				blockNumber,
 				clientAddressHashes,
@@ -732,6 +782,7 @@ func upsertClientReliabilityStatsBlock(
 				counterColumns[reliabilityCounterSendByte],
 				counterColumns[reliabilityCounterConnectionExcusedNew],
 				ReliabilityAllowDisconnectCountPerBlock,
+				latencySharePpbs,
 			))
 		})
 	}
@@ -1301,9 +1352,12 @@ func writeReliabilityRunningWindow(
 
 // reliabilityRunningAggSql is the per-(network_id, client_id) location-INDEPENDENT
 // reliability aggregate over the block range [$1, $2) excluding degraded blocks
-// $3: ind = COUNT of the client's valid rows, rel = SUM(1/valid_client_count),
+// $3: ind = COUNT of the client's valid rows, rel = SUM of each row's share of
+// its subnet's block: the latency share the drain stored for it
+// (latency_share_ppb, subnet_latency_split_ab.go), else 1/valid_client_count,
 // where valid_client_count is the number of valid clients sharing the row's
-// (block_number, client_address_hash). This is the SAME inner aggregation #1/#3
+// (block_number, client_address_hash). A stored share is written once, so it is
+// as immutable as the block's counts. This is the SAME inner aggregation #1/#3
 // used to run over the full window; here it is restricted to a block set so it
 // can be applied to just the blocks entering or leaving the window.
 //
@@ -1327,11 +1381,12 @@ const reliabilityRunningAggSql = `
 		network_id,
 		client_id,
 		COUNT(*)::float8 AS ind,
-		SUM(1.0/valid_client_count)::float8 AS rel
+		SUM(COALESCE(latency_share_ppb / 1000000000.0, 1.0/valid_client_count))::float8 AS rel
 	FROM (
 		SELECT
 			network_id,
 			client_id,
+			latency_share_ppb,
 			COUNT(*) OVER (PARTITION BY block_number, client_address_hash) AS valid_client_count
 		FROM client_reliability
 		WHERE
@@ -2112,7 +2167,7 @@ func UpdateNetworkReliabilityWindow(ctx context.Context, minTime time.Time, maxT
 			SELECT
 			    valid_counts.network_id,
 			    valid_counts.block_number / $3 AS bucket_number,
-			    SUM(CASE WHEN valid_counts.valid = true THEN 1.0/valid_counts.valid_client_count ELSE 0 END) / COALESCE(NULLIF(MAX(covered.covered_block_count), 0), $3) AS reliability_weight,
+			    SUM(CASE WHEN valid_counts.valid = true THEN COALESCE(valid_counts.latency_share_ppb / 1000000000.0, 1.0/valid_counts.valid_client_count) ELSE 0 END) / COALESCE(NULLIF(MAX(covered.covered_block_count), 0), $3) AS reliability_weight,
 			    COUNT(DISTINCT valid_counts.client_id) FILTER (WHERE valid_counts.valid = true) AS client_count,
 			    COUNT(DISTINCT valid_counts.client_id) AS total_client_count
 			FROM (
@@ -2128,6 +2183,7 @@ func UpdateNetworkReliabilityWindow(ctx context.Context, minTime time.Time, maxT
 					block_number,
 					client_id,
 					valid,
+					latency_share_ppb,
 					COUNT(*) FILTER (WHERE valid = true) OVER (
 						PARTITION BY block_number, client_address_hash
 					) AS valid_client_count

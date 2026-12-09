@@ -12108,6 +12108,13 @@ var migrations = []any{
 	// never reads it. Apply before deploying the api and taskworker that read
 	// and write it; the nightly's migrate does.
 	newSqlMigration(emailUnsubscribeSchemaSql),
+
+	// The latency split's stored share (client_reliability_latency_share_schema.go,
+	// model/subnet_latency_split_ab.go): one nullable column without a default
+	// on client_reliability, a catalog change only, under a five-second lock
+	// bound. The running release never reads it. Apply before deploying the
+	// taskworker that writes and reads it.
+	newSqlMigration(clientReliabilityLatencyShareSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

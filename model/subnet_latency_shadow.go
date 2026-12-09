@@ -215,6 +215,9 @@ type subnetLatencyShadowSummary struct {
 	latencyRatios         *subnetLatencyHistogram
 	loadRatios            map[string]*subnetLatencyHistogram
 	draws                 map[string]*subnetLatencyShadowDraw
+	// the A/B's arms as stored (subnet_latency_split_ab_metrics.go); nil
+	// without them
+	arms map[string]*subnetLatencyArm
 }
 
 // The latency split of a block's valid rows beside 1/k, and the draw weights
@@ -687,6 +690,7 @@ func (self *subnetLatencyShadowCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- subnetLatencyShadowDrawMovedFractionDesc
 	ch <- subnetLatencyShadowDrawZeroedMembersDesc
 	ch <- subnetLatencyShadowDrawEffectiveMembersDesc
+	describeSubnetLatencyArms(ch)
 }
 
 func (self *subnetLatencyShadowCollector) Collect(ch chan<- prometheus.Metric) {
@@ -704,6 +708,9 @@ func (self *subnetLatencyShadowCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstHistogram(desc, h.count, h.sum, h.buckets(), labels...)
 	}
 	gauge(subnetLatencyShadowMeasuredDesc, float64(summary.measuredAt.UnixMilli())/1000)
+	if summary.arms != nil {
+		collectSubnetLatencyArms(ch, summary.arms)
+	}
 	gauge(subnetLatencyShadowUrlLatencyProvidersDesc, float64(summary.urlLatencyProviders))
 	gauge(subnetLatencyShadowSubnetsDesc, float64(summary.sharedSubnets), "shared")
 	gauge(subnetLatencyShadowSubnetsDesc, float64(summary.singleSubnets), "single")
@@ -785,7 +792,13 @@ func runSubnetLatencyShadow(ctx context.Context, locationClientScores map[server
 			failed("[nclm]latency split shadow url latency read: %s\n", err)
 			return
 		}
+		okCounts, totalCounts, err := readSubnetLatencyUrlOutcomes(readCtx, measuredAt, settings.Split)
+		if err != nil {
+			failed("[nclm]latency split shadow url outcome read: %s\n", err)
+			return
+		}
 		summary := newSubnetLatencyShadowSummary(measuredAt, blockNumber, rows, urlTcpMillis, locationClientScores, settings)
+		summary.arms = newSubnetLatencyArms(blockNumber, rows, urlTcpMillis, okCounts, totalCounts, settings.Split)
 		subnetLatencyShadowMetrics.publish(ctx, summary)
 		subnetLatencyShadowRuns.WithLabelValues("computed").Inc()
 		glog.Infof(

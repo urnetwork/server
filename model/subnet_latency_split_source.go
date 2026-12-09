@@ -50,7 +50,8 @@ func readSubnetLatencyBlockRows(ctx context.Context, blockNumber int64) (rows []
 					client_reliability.client_address_hash,
 					GREATEST(client_reliability.send_byte_count, client_reliability.receive_byte_count),
 					connection.latency_ms,
-					connection.bytes_per_second
+					connection.bytes_per_second,
+					client_reliability.latency_share_ppb
 				FROM client_reliability
 				LEFT JOIN LATERAL (
 					SELECT
@@ -86,6 +87,7 @@ func readSubnetLatencyBlockRows(ctx context.Context, blockNumber int64) (rows []
 						&row.byteCount,
 						&latencyMillis,
 						&bytesPerSecond,
+						&row.storedSharePpb,
 					))
 					if latencyMillis != nil {
 						connectMillis := float64(*latencyMillis)
@@ -183,5 +185,46 @@ func readSubnetLatencyUrlTcpMillis(ctx context.Context, now time.Time, settings 
 			urlTcpMillis[clientId] = median
 		}
 	}
+	return
+}
+
+// Each provider's URL probe outcomes in the window: its successes and its
+// outcomes, for the success ratio the A/B compares its arms by.
+func readSubnetLatencyUrlOutcomes(ctx context.Context, now time.Time, settings *SubnetLatencySplitSettings) (okCounts map[server.Id]int64, totalCounts map[server.Id]int64, returnErr error) {
+	okCounts = map[server.Id]int64{}
+	totalCounts = map[server.Id]int64{}
+	if settings.UrlRunMaxAge <= 0 {
+		return
+	}
+	returnErr = server.HandleError1(func() error {
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`
+				SELECT client_id, SUM(ok_count), SUM(total_count)
+				FROM provider_egress_health_history
+				WHERE
+					$1 <= measured_at AND
+					measured_at <= $2 AND
+					url_probe = true
+				GROUP BY client_id
+				`,
+				now.Add(-settings.UrlRunMaxAge).UTC(),
+				now.UTC(),
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var clientId server.Id
+					var okCount, totalCount int64
+					server.Raise(result.Scan(&clientId, &okCount, &totalCount))
+					okCounts[clientId] = okCount
+					totalCounts[clientId] = totalCount
+				}
+			})
+		}, server.OptNoRetry())
+		return nil
+	}, func(err error) error {
+		return err
+	})
 	return
 }
