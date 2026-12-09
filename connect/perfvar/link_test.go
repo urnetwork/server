@@ -51,7 +51,9 @@ type linkScheduleObservation struct {
 	duplicateReleaseTime   time.Time
 }
 
-// An admitted packet is owned by the link until delivery or drop.
+// An admitted packet is owned by the link until delivery or drop. It occupies
+// the serialization buffer only until its serialization completes; in the
+// propagation delay line it keeps link ownership but no buffer space.
 type linkPacket struct {
 	sequence            uint64
 	packetBytes         []byte
@@ -59,6 +61,9 @@ type linkPacket struct {
 	deliver             linkDeliver
 	terminalDropCause   linkTerminalDropCause
 	terminalDropAllowed bool
+	// Set from admission until serialization completes or an earlier terminal
+	// disposition. The owning link's stateLock protects it.
+	buffered bool
 	// duplicatePacket follows a pending reorder candidate when its paired
 	// packet moves the candidate's release boundary.
 	duplicatePacket *linkPacket
@@ -66,6 +71,14 @@ type linkPacket struct {
 	heapIndex       int
 	// Nil except in the explicitly scoped request-prefix experiment.
 	fenceEpoch *directionalLinkFenceEpoch
+}
+
+// A scheduled packet's share of the serialization buffer. One FIFO rate
+// serializes packets in scheduling order, so rate-ready times never decrease
+// along the reservation queue and every completed share sits at its front.
+type linkBufferReservation struct {
+	packet        *linkPacket
+	rateReadyTime time.Time
 }
 
 // The release heap orders time first and admission order second.
@@ -138,6 +151,9 @@ type directionalLinkCounters struct {
 }
 
 // A plain snapshot is serialized into result records and Markdown summaries.
+// Queued values count link ownership, including the propagation delay line.
+// Buffered values count only the serialization backlog, which the configured
+// queue bounds govern.
 type directionalLinkSnapshot struct {
 	AdmittedPacketCount             uint64 `json:"admitted_packet_count"`
 	AdmittedByteCount               uint64 `json:"admitted_byte_count"`
@@ -165,17 +181,23 @@ type directionalLinkSnapshot struct {
 	QueuedByteCount                 int    `json:"queued_byte_count"`
 	MaximumQueuedPackets            int    `json:"maximum_queued_packets"`
 	MaximumQueuedBytes              int    `json:"maximum_queued_bytes"`
+	BufferedPacketCount             int    `json:"buffered_packet_count"`
+	BufferedByteCount               int    `json:"buffered_byte_count"`
+	MaximumBufferedPackets          int    `json:"maximum_buffered_packets"`
+	MaximumBufferedBytes            int    `json:"maximum_buffered_bytes"`
 	MaximumSubmittedPacketBytes     int    `json:"maximum_submitted_packet_bytes"`
 	ConfiguredRateBits              int64  `json:"configured_rate_bits_per_second"`
 	AchievedRateBits                int64  `json:"achieved_rate_bits_per_second"`
 	ConfiguredAllowQueueDrops       bool   `json:"configured_allow_queue_drops"`
 
-	measurementMaximumEpoch       *directionalLinkMaximumEpoch
-	measurementMaximumPackets     int
-	measurementMaximumBytes       int
-	measurementMaximumPacketBytes int
-	submittedPacketCount          uint64
-	activeSubmissionCount         int
+	measurementMaximumEpoch           *directionalLinkMaximumEpoch
+	measurementMaximumPackets         int
+	measurementMaximumBytes           int
+	measurementMaximumBufferedPackets int
+	measurementMaximumBufferedBytes   int
+	measurementMaximumPacketBytes     int
+	submittedPacketCount              uint64
+	activeSubmissionCount             int
 }
 
 // One immutable identity owns queue high-water marks for exactly one workload
@@ -183,6 +205,8 @@ type directionalLinkSnapshot struct {
 type directionalLinkMaximumEpoch struct {
 	maximumQueuedPacket        int
 	maximumQueuedByte          int
+	maximumBufferedPacket      int
+	maximumBufferedByte        int
 	maximumSubmittedPacketByte int
 }
 
@@ -224,14 +248,27 @@ type directionalLink struct {
 	// after shutdown closes admission and begins its single Wait.
 	submissionWaitGroup sync.WaitGroup
 
+	// The lock guards every field through the fence epochs. Queued counts each
+	// admitted packet until its terminal disposition, so idle, terminal, and
+	// fence boundaries also join the propagation delay line. Buffered counts
+	// the subset still waiting for or under serialization: the bottleneck
+	// buffer that the configured queue bounds govern.
+	// bufferReservations[bufferReservationHead:] holds the scheduled shares
+	// that have not retired yet.
 	stateLock                   sync.Mutex
 	profile                     linkProfile
 	closed                      bool
 	activeSubmissionCount       int
 	queuedPacketCount           int
 	queuedByteCount             int
+	bufferedPacketCount         int
+	bufferedByteCount           int
+	bufferReservations          []linkBufferReservation
+	bufferReservationHead       int
 	maximumQueuedPacket         int
 	maximumQueuedByte           int
+	maximumBufferedPacket       int
+	maximumBufferedByte         int
 	maximumSubmittedPacketByte  int
 	measurementMaximum          *directionalLinkMaximumEpoch
 	fenceCurrent, fencePrevious *directionalLinkFenceEpoch
@@ -296,6 +333,9 @@ func newDirectionalLink(
 	deliver linkDeliver,
 ) *directionalLink {
 	linkCtx, cancel := context.WithCancel(ctx)
+	// Every packet waiting in ingress still holds a buffer share, so the queue
+	// bound also bounds ingress occupancy. Delay-line residency never occupies
+	// ingress; only a later profile that raises the bound can fill it.
 	ingressCapacity := max(profile.QueuePacketCount, 1)
 	idle := make(chan struct{})
 	close(idle)
@@ -422,8 +462,13 @@ func (self *directionalLink) submitPacket(
 		self.recordSubmission()
 		return packetByteCount, nil
 	}
-	if profile.QueuePacketCount <= self.queuedPacketCount ||
-		profile.QueueByteCount < self.queuedByteCount+packetByteCount {
+	// The bounds apply to the serialization backlog only. A packet already on
+	// the wire is in the propagation delay line and holds no buffer space.
+	if self.bufferReservationHead < len(self.bufferReservations) {
+		self.retireSerializedWithLock(time.Now())
+	}
+	if profile.QueuePacketCount <= self.bufferedPacketCount ||
+		profile.QueueByteCount < self.bufferedByteCount+packetByteCount {
 		self.stateLock.Unlock()
 		self.tracePacketForTest("queue-drop", 0, packetBytes, linkScheduleObservation{})
 		self.invalidateFence(fenceEpoch)
@@ -441,21 +486,12 @@ func (self *directionalLink) submitPacket(
 	}
 	self.queuedPacketCount += 1
 	self.queuedByteCount += packetByteCount
+	self.bufferedPacketCount += 1
+	self.bufferedByteCount += packetByteCount
 	if fenceEpoch != nil {
 		fenceEpoch.pending++ // separate queue ownership may outlive submit
 	}
-	self.maximumQueuedPacket = max(self.maximumQueuedPacket, self.queuedPacketCount)
-	self.maximumQueuedByte = max(self.maximumQueuedByte, self.queuedByteCount)
-	if self.measurementMaximum != nil {
-		self.measurementMaximum.maximumQueuedPacket = max(
-			self.measurementMaximum.maximumQueuedPacket,
-			self.queuedPacketCount,
-		)
-		self.measurementMaximum.maximumQueuedByte = max(
-			self.measurementMaximum.maximumQueuedByte,
-			self.queuedByteCount,
-		)
-	}
+	self.recordQueueMaximaWithLock()
 	self.stateLock.Unlock()
 	// Publish the generation after reservation but before scheduler ingress.
 	// An idle barrier therefore observes either the reservation or its generation.
@@ -468,10 +504,13 @@ func (self *directionalLink) submitPacket(
 	if !owned {
 		ownedPacketBytes = append([]byte(nil), packetBytes...)
 	}
+	// The packet carries the buffer share reserved above. Ingress publishes it
+	// to the scheduler; every later access to buffered holds stateLock.
 	packet := &linkPacket{
 		sequence:    self.nextSequence.Add(1),
 		packetBytes: ownedPacketBytes,
 		deliver:     deliver,
+		buffered:    true,
 		heapIndex:   -1,
 		fenceEpoch:  fenceEpoch,
 	}
@@ -533,12 +572,20 @@ func (self *directionalLink) waitForSubmissionCount(ctx context.Context, target 
 	return true
 }
 
-// A duplicate is admitted against the same hard queue bounds.
-func (self *directionalLink) reserveDuplicate(packetByteCount int, fenceEpoch *directionalLinkFenceEpoch) bool {
+// A duplicate is admitted against the same serialization buffer bounds. The
+// caller passes its scheduling instant so completed shares retire first.
+func (self *directionalLink) reserveDuplicate(
+	packetByteCount int,
+	fenceEpoch *directionalLinkFenceEpoch,
+	now time.Time,
+) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.closed || self.profile.QueuePacketCount <= self.queuedPacketCount ||
-		self.profile.QueueByteCount < self.queuedByteCount+packetByteCount {
+	if self.bufferReservationHead < len(self.bufferReservations) {
+		self.retireSerializedWithLock(now)
+	}
+	if self.closed || self.profile.QueuePacketCount <= self.bufferedPacketCount ||
+		self.profile.QueueByteCount < self.bufferedByteCount+packetByteCount {
 		return false
 	}
 	if self.activeSubmissionCount == 0 && self.queuedPacketCount == 0 {
@@ -546,33 +593,120 @@ func (self *directionalLink) reserveDuplicate(packetByteCount int, fenceEpoch *d
 	}
 	self.queuedPacketCount += 1
 	self.queuedByteCount += packetByteCount
+	self.bufferedPacketCount += 1
+	self.bufferedByteCount += packetByteCount
 	if fenceEpoch != nil {
 		fenceEpoch.pending++
 		fenceEpoch.duplicates++
 	}
-	self.maximumQueuedPacket = max(self.maximumQueuedPacket, self.queuedPacketCount)
-	self.maximumQueuedByte = max(self.maximumQueuedByte, self.queuedByteCount)
-	if self.measurementMaximum != nil {
-		self.measurementMaximum.maximumQueuedPacket = max(
-			self.measurementMaximum.maximumQueuedPacket,
-			self.queuedPacketCount,
-		)
-		self.measurementMaximum.maximumQueuedByte = max(
-			self.measurementMaximum.maximumQueuedByte,
-			self.queuedByteCount,
-		)
-	}
+	self.recordQueueMaximaWithLock()
 	return true
 }
 
-// Every terminal delivery or drop releases one queue reservation.
+// Ownership and buffer occupancy only grow at a reservation, so both lifetime
+// and interval high-water marks are exact when updated here. Callers must
+// hold stateLock.
+func (self *directionalLink) recordQueueMaximaWithLock() {
+	self.maximumQueuedPacket = max(self.maximumQueuedPacket, self.queuedPacketCount)
+	self.maximumQueuedByte = max(self.maximumQueuedByte, self.queuedByteCount)
+	self.maximumBufferedPacket = max(self.maximumBufferedPacket, self.bufferedPacketCount)
+	self.maximumBufferedByte = max(self.maximumBufferedByte, self.bufferedByteCount)
+	if epoch := self.measurementMaximum; epoch != nil {
+		epoch.maximumQueuedPacket = max(epoch.maximumQueuedPacket, self.queuedPacketCount)
+		epoch.maximumQueuedByte = max(epoch.maximumQueuedByte, self.queuedByteCount)
+		epoch.maximumBufferedPacket = max(epoch.maximumBufferedPacket, self.bufferedPacketCount)
+		epoch.maximumBufferedByte = max(epoch.maximumBufferedByte, self.bufferedByteCount)
+	}
+}
+
+// The scheduler records each packet's rate-ready time once. A packet that is
+// ready at its scheduling instant leaves the buffer at once; rate-ready times
+// never decrease, so every earlier share has then completed as well.
+func (self *directionalLink) scheduleBufferReservation(
+	packet *linkPacket,
+	now time.Time,
+	rateReadyTime time.Time,
+) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.bufferReservationHead < len(self.bufferReservations) {
+		self.retireSerializedWithLock(now)
+	}
+	if !now.Before(rateReadyTime) {
+		self.releaseBufferWithLock(packet)
+		return
+	}
+	self.bufferReservations = append(self.bufferReservations, linkBufferReservation{
+		packet:        packet,
+		rateReadyTime: rateReadyTime,
+	})
+}
+
+// Completed shares retire lazily from the front, which keeps every admission
+// O(1) amortized: each reservation is appended once and removed once, and the
+// backing array is compacted only after at least half of it has retired. A
+// share that an earlier terminal disposition already returned leaves only its
+// entry behind. Callers must hold stateLock.
+func (self *directionalLink) retireSerializedWithLock(now time.Time) {
+	reservations := self.bufferReservations
+	head := self.bufferReservationHead
+	for head < len(reservations) {
+		reservation := &reservations[head]
+		if reservation.packet.buffered {
+			if now.Before(reservation.rateReadyTime) {
+				break
+			}
+			self.releaseBufferWithLock(reservation.packet)
+		}
+		*reservation = linkBufferReservation{}
+		head += 1
+	}
+	switch {
+	case head == len(reservations):
+		self.bufferReservations = reservations[:0]
+		head = 0
+	case len(reservations) <= 2*head:
+		liveCount := copy(reservations, reservations[head:])
+		clear(reservations[liveCount:])
+		self.bufferReservations = reservations[:liveCount]
+		head = 0
+	}
+	self.bufferReservationHead = head
+}
+
+// One packet returns its buffer share exactly once. Callers must hold
+// stateLock.
+func (self *directionalLink) releaseBufferWithLock(packet *linkPacket) {
+	packet.buffered = false
+	self.bufferedPacketCount -= 1
+	self.bufferedByteCount -= len(packet.packetBytes)
+	if self.bufferedPacketCount < 0 || self.bufferedByteCount < 0 {
+		panic("simulated link buffer ownership became negative")
+	}
+}
+
+// Every terminal delivery or drop releases one ownership reservation. A
+// packet whose buffer share has not retired yet returns it here: no retirement
+// ran since its serialization completed, or serialization never completed
+// because it was refused at ingress, canceled, or released early when negative
+// jitter exceeded the fixed delay.
 func (self *directionalLink) releasePacketQueue(packet *linkPacket, invalid bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if packet.buffered {
+		self.releaseBufferWithLock(packet)
+	}
+	if self.bufferReservationHead < len(self.bufferReservations) {
+		self.retireSerializedWithLock(time.Now())
+	}
 	self.queuedPacketCount -= 1
 	self.queuedByteCount -= len(packet.packetBytes)
 	if self.queuedPacketCount < 0 || self.queuedByteCount < 0 {
 		panic("simulated link queue ownership became negative")
+	}
+	if self.queuedPacketCount < self.bufferedPacketCount ||
+		self.queuedByteCount < self.bufferedByteCount {
+		panic("simulated link buffer exceeded queue ownership")
 	}
 	if self.activeSubmissionCount == 0 && self.queuedPacketCount == 0 {
 		close(self.idle)
@@ -610,8 +744,12 @@ func (self *directionalLink) updateProfile(
 }
 
 // The lock-held snapshot keeps an interval reset and its monotonic baseline in
-// one linearized operation. Callers must hold stateLock.
+// one linearized operation. Completed buffer shares retire first, so current
+// occupancy is exact. Callers must hold stateLock.
 func (self *directionalLink) snapshotWithLock() directionalLinkSnapshot {
+	if self.bufferReservationHead < len(self.bufferReservations) {
+		self.retireSerializedWithLock(time.Now())
+	}
 	queuedPacketCount := self.queuedPacketCount
 	queuedByteCount := self.queuedByteCount
 	maximumQueuedPacket := self.maximumQueuedPacket
@@ -620,10 +758,14 @@ func (self *directionalLink) snapshotWithLock() directionalLinkSnapshot {
 	measurementMaximumEpoch := self.measurementMaximum
 	measurementMaximumPackets := 0
 	measurementMaximumBytes := 0
+	measurementMaximumBufferedPackets := 0
+	measurementMaximumBufferedBytes := 0
 	measurementMaximumPacketBytes := 0
 	if measurementMaximumEpoch != nil {
 		measurementMaximumPackets = measurementMaximumEpoch.maximumQueuedPacket
 		measurementMaximumBytes = measurementMaximumEpoch.maximumQueuedByte
+		measurementMaximumBufferedPackets = measurementMaximumEpoch.maximumBufferedPacket
+		measurementMaximumBufferedBytes = measurementMaximumEpoch.maximumBufferedByte
 		measurementMaximumPacketBytes = measurementMaximumEpoch.maximumSubmittedPacketByte
 	}
 	configuredRateBits := self.profile.RateBitsPerSecond
@@ -662,20 +804,28 @@ func (self *directionalLink) snapshotWithLock() directionalLinkSnapshot {
 		QueuedByteCount:                 queuedByteCount,
 		MaximumQueuedPackets:            maximumQueuedPacket,
 		MaximumQueuedBytes:              maximumQueuedByte,
+		BufferedPacketCount:             self.bufferedPacketCount,
+		BufferedByteCount:               self.bufferedByteCount,
+		MaximumBufferedPackets:          self.maximumBufferedPacket,
+		MaximumBufferedBytes:            self.maximumBufferedByte,
 		MaximumSubmittedPacketBytes:     maximumSubmittedPacketByte,
 		ConfiguredRateBits:              configuredRateBits,
 		AchievedRateBits:                achievedRateBits,
 		ConfiguredAllowQueueDrops:       configuredAllowQueueDrops,
-		measurementMaximumEpoch:         measurementMaximumEpoch,
-		measurementMaximumPackets:       measurementMaximumPackets,
-		measurementMaximumBytes:         measurementMaximumBytes,
-		measurementMaximumPacketBytes:   measurementMaximumPacketBytes,
-		submittedPacketCount:            self.submittedPackets.Load(),
-		activeSubmissionCount:           self.activeSubmissionCount,
+
+		measurementMaximumEpoch:           measurementMaximumEpoch,
+		measurementMaximumPackets:         measurementMaximumPackets,
+		measurementMaximumBytes:           measurementMaximumBytes,
+		measurementMaximumBufferedPackets: measurementMaximumBufferedPackets,
+		measurementMaximumBufferedBytes:   measurementMaximumBufferedBytes,
+		measurementMaximumPacketBytes:     measurementMaximumPacketBytes,
+		submittedPacketCount:              self.submittedPackets.Load(),
+		activeSubmissionCount:             self.activeSubmissionCount,
 	}
 }
 
-// The current counters include in-flight queue occupancy and achieved rate.
+// The current counters include link ownership, serialization buffer
+// occupancy, and achieved rate.
 func (self *directionalLink) snapshot() directionalLinkSnapshot {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -1025,6 +1175,9 @@ func (self *directionalLink) run(seed int64) {
 		if rateReady.Before(rateCursor) {
 			rateReady = rateCursor
 		}
+		// The packet leaves the serialization buffer at its rate-ready time,
+		// including a loss or outage that later terminates it in the delay line.
+		self.scheduleBufferReservation(packet, now, rateReady)
 		jitter := time.Duration(0)
 		reorderCandidate := false
 		// Loss and outage are classified before the survivor-only stochastic
@@ -1086,7 +1239,7 @@ func (self *directionalLink) run(seed int64) {
 		var duplicateReleaseTime time.Time
 		if terminalDropCause == linkTerminalDropNone &&
 			random.Float64() < profile.DuplicateProbability &&
-			self.reserveDuplicate(len(packet.packetBytes), packet.fenceEpoch) {
+			self.reserveDuplicate(len(packet.packetBytes), packet.fenceEpoch, now) {
 			// A duplicate is another physical outer packet. It consumes the next
 			// token serialization without drawing another stochastic decision.
 			rateCursor = rateCursor.Add(serializationDuration)
@@ -1109,10 +1262,12 @@ func (self *directionalLink) run(seed int64) {
 				packetBytes: append([]byte(nil), packet.packetBytes...),
 				deliver:     packet.deliver,
 				releaseTime: duplicateReleaseTime,
+				buffered:    true,
 				orderIndex:  orderIndex,
 				heapIndex:   -1,
 				fenceEpoch:  packet.fenceEpoch,
 			}
+			self.scheduleBufferReservation(duplicate, now, duplicateRateReady)
 			heap.Push(packets, duplicate)
 			packet.duplicatePacket = duplicate
 			self.counters.duplicatePacketCount.Add(1)
@@ -1346,6 +1501,7 @@ func TestDirectionalLinkIntervalIncludesProducerAdmittedAfterBoundary(t *testing
 	delta := subtractDirectionalLinkSnapshot(start, link.snapshot(), time.Second)
 	if delta.AdmittedPacketCount != 1 || delta.AdmittedByteCount != packetByteCount ||
 		delta.MaximumQueuedPackets != 1 || delta.MaximumQueuedBytes != packetByteCount ||
+		delta.MaximumBufferedPackets != 1 || delta.MaximumBufferedBytes != packetByteCount ||
 		delta.MaximumSubmittedPacketBytes != packetByteCount {
 		t.Fatalf("post-boundary producer interval=%+v", delta)
 	}

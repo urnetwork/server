@@ -11,7 +11,7 @@ import (
 
 const (
 	perfvarShapedLinkProtocol = "shaped-link-v1"
-	perfvarShapedLinkSchema   = 15
+	perfvarShapedLinkSchema   = 17
 	perfvarHeadroomLimited    = "headroom-limited"
 	perfvarHeadroomReason     = "calibration is not at least 10% faster than the tunneled result"
 )
