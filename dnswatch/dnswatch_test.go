@@ -80,13 +80,50 @@ func (self testAnswers) cname(name string, target string, targetV4 string, targe
 	self[question{name: name, recordType: TypeHttps}] = https
 }
 
-// What public DNS served for DefaultDomains on 2026-12-09, with synthetic lb
-// and vendor addresses.
+// The CAA records the apex of a Cloudflare zone of ours serves: the zone's
+// own eight, then the ten Cloudflare adds for its Universal SSL CAs, two of
+// which repeat ours.
+func testCloudflareServedCaa() []string {
+	return []string{
+		"0 issue letsencrypt.org",
+		"0 issue pki.goog",
+		"0 issue sectigo.com",
+		"0 issue ssl.com",
+		"0 issuewild letsencrypt.org",
+		"0 issuewild pki.goog",
+		"0 issuewild sectigo.com",
+		"0 issuewild ssl.com",
+		"0 issue comodoca.com",
+		"0 issue digicert.com; cansignhttpexchanges=yes",
+		"0 issue letsencrypt.org",
+		"0 issue pki.goog; cansignhttpexchanges=yes",
+		"0 issue ssl.com",
+		"0 issuewild comodoca.com",
+		"0 issuewild digicert.com; cansignhttpexchanges=yes",
+		"0 issuewild letsencrypt.org",
+		"0 issuewild pki.goog; cansignhttpexchanges=yes",
+		"0 issuewild ssl.com",
+	}
+}
+
+// The CAA records the apex of bringyour.com and ur.network serves.
+func testRoute53ServedCaa() []string {
+	return []string{"0 issue letsencrypt.org", "0 issuewild letsencrypt.org", "0 issue amazon.com"}
+}
+
+// What public DNS served for DefaultDomains on 2026-12-09, once the CAA
+// records were added, with synthetic lb and vendor addresses.
 func testPublishedAnswers() testAnswers {
 	answers := testAnswers{}
 	marioSierra := []string{"mario.ns.cloudflare.com", "sierra.ns.cloudflare.com"}
 	gregMary := []string{"greg.ns.cloudflare.com", "mary.ns.cloudflare.com"}
 	googleMx := []string{"1 aspmx.l.google.com", "5 alt1.aspmx.l.google.com", "5 alt2.aspmx.l.google.com", "10 alt3.aspmx.l.google.com", "10 alt4.aspmx.l.google.com"}
+	for _, zone := range []string{"ur.io", "ur.xyz", "ww.dev", "vpn.dev", "lag.dev", "privacytxt.dev", "bringyour.dev", "bringyour.app", "bringyour.info", "bringyour.tools", "beingyour.com"} {
+		answers.set(zone, TypeCaa, testCloudflareServedCaa()...)
+	}
+	for _, zone := range []string{"bringyour.com", "ur.network"} {
+		answers.set(zone, TypeCaa, testRoute53ServedCaa()...)
+	}
 
 	answers.set("ur.io", TypeNs, marioSierra...)
 	answers.set("ur.io", TypeMx, googleMx...)
@@ -236,11 +273,25 @@ func TestCheckDomainReportsEachChange(t *testing.T) {
 			want: []string{"beingyour.com MX mismatch: served [10 mx.attacker.example] want []"},
 		},
 		{
-			name: "CAA added",
+			name: "a CA added to CAA",
 			change: func(answers testAnswers) {
-				answers.set("ur.xyz", TypeCaa, "0 issue ca.example")
+				answers.set("bringyour.com", TypeCaa, append(testRoute53ServedCaa(), "0 issue ca.example")...)
 			},
-			want: []string{"ur.xyz CAA mismatch: served [0 issue ca.example] want []"},
+			want: []string{"bringyour.com CAA mismatch: served [0 issue amazon.com 0 issue ca.example 0 issue letsencrypt.org 0 issuewild letsencrypt.org] want [0 issue amazon.com 0 issue letsencrypt.org 0 issuewild letsencrypt.org]"},
+		},
+		{
+			name: "CAA removed from a Cloudflare zone",
+			change: func(answers testAnswers) {
+				answers.set("ur.xyz", TypeCaa)
+			},
+			want: []string{"ur.xyz CAA mismatch: served [] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com +6]"},
+		},
+		{
+			name: "Cloudflare's own CAA records gone, ours kept",
+			change: func(answers testAnswers) {
+				answers.set("ww.dev", TypeCaa, testCloudflareServedCaa()[:8]...)
+			},
+			want: []string{"ww.dev CAA mismatch: served [0 issue letsencrypt.org 0 issue pki.goog 0 issue sectigo.com 0 issue ssl.com 0 issuewild letsencrypt.org 0 issuewild pki.goog 0 issuewild sectigo.com 0 issuewild ssl.com] want [0 issue comodoca.com 0 issue digicert.com; cansignhttpexchanges=yes 0 issue letsencrypt.org 0 issue pki.goog 0 issue pki.goog; cansignhttpexchanges=yes 0 issue sectigo.com 0 issue ssl.com 0 issuewild comodoca.com +6]"},
 		},
 		{
 			name: "DS changed",
@@ -409,6 +460,16 @@ func TestDefaultDomainsAreWellFormed(t *testing.T) {
 				t.Errorf("%s nameserver %q is not normalized", domain.Name, ns)
 			}
 		}
+		cloudflare := slices.ContainsFunc(domain.Ns, func(ns string) bool { return strings.HasSuffix(ns, ".ns.cloudflare.com") })
+		if domain.CloudflareAddsCaa != cloudflare {
+			t.Errorf("%s: CloudflareAddsCaa is %t for nameservers %v", domain.Name, domain.CloudflareAddsCaa, domain.Ns)
+		}
+		for _, value := range domain.Caa {
+			fields := strings.Fields(value)
+			if len(fields) < 3 || fields[0] != "0" || (fields[1] != "issue" && fields[1] != "issuewild") || strings.Contains(value, `"`) {
+				t.Errorf("%s: CAA %q is not \"0 issue|issuewild value\" with the value unquoted", domain.Name, value)
+			}
+		}
 		labels := map[string]bool{}
 		for _, name := range domain.Names {
 			if labels[name.Label] {
@@ -443,11 +504,57 @@ func TestDefaultDomainsAreWellFormed(t *testing.T) {
 	if DefaultDomains()[0].Ns[0] == "changed.example" {
 		t.Fatal("DefaultDomains shares its slices between calls")
 	}
+	domains[0].Caa[0] = "0 issue changed.example"
+	if DefaultDomains()[0].Caa[0] == "0 issue changed.example" {
+		t.Fatal("DefaultDomains shares its CAA records between calls")
+	}
 	if !slices.Equal(slices.Sorted(maps.Keys(seen)), []string{
 		"beingyour.com", "bringyour.app", "bringyour.com", "bringyour.dev", "bringyour.info", "bringyour.tools",
 		"lag.dev", "privacytxt.dev", "ur.io", "ur.network", "ur.xyz", "vpn.dev", "ww.dev",
 	}) {
 		t.Fatalf("domains = %v", slices.Sorted(maps.Keys(seen)))
+	}
+}
+
+// The apex of a zone off Cloudflare serves exactly its own CAA records. A
+// Cloudflare zone's apex serves Cloudflare's Universal SSL records beside its
+// own, but only once it has records of its own: without any, it serves none.
+// The served records are a new slice each time.
+func TestServedCaa(t *testing.T) {
+	own := []string{"0 issue letsencrypt.org", "0 issuewild letsencrypt.org"}
+	for _, c := range []struct {
+		name   string
+		domain *Domain
+		want   []string
+	}{
+		{name: "off cloudflare", domain: &Domain{Name: "a.example", Caa: own}, want: own},
+		{name: "off cloudflare, none", domain: &Domain{Name: "b.example"}, want: []string{}},
+		{name: "cloudflare", domain: &Domain{Name: "c.example", Caa: own, CloudflareAddsCaa: true}, want: append(slices.Clone(own), cloudflareUniversalSslCaa()...)},
+		{name: "cloudflare, none", domain: &Domain{Name: "d.example", CloudflareAddsCaa: true}, want: []string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			served := c.domain.ServedCaa()
+			if !slices.Equal(served, c.want) {
+				t.Fatalf("served %v, want %v", served, c.want)
+			}
+			if 0 < len(served) {
+				served[0] = "0 issue changed.example"
+				if c.domain.ServedCaa()[0] == "0 issue changed.example" {
+					t.Fatal("ServedCaa shares its slice")
+				}
+			}
+			// the check judges the served records, from a resolver that serves them
+			resolver := &tableResolver{answers: map[question][]Record{}}
+			apex := c.domain.Fqdn("")
+			for _, value := range c.want {
+				resolver.answers[question{name: apex, recordType: TypeCaa}] = append(resolver.answers[question{name: apex, recordType: TypeCaa}], Record{Name: apex, Type: TypeCaa, Data: value})
+			}
+			for _, result := range CheckDomain(context.Background(), resolver, c.domain, nil, &CheckSettings{Authoritative: true}) {
+				if result.Type == TypeCaa && result.Outcome != OutcomeMatch {
+					t.Fatalf("CAA %s: %s", result.Outcome, result.Detail)
+				}
+			}
+		})
 	}
 }
 

@@ -16,7 +16,9 @@
 //
 // What each check compares:
 //   - NS, MX, CAA and DS at the apex: the exact set of records. DS lives at
-//     the parent, so only a recursive resolver is asked for it.
+//     the parent, so only a recursive resolver is asked for it. A Cloudflare
+//     zone's apex serves the CAA records Cloudflare adds for its Universal
+//     SSL CAs beside the zone's own, once the zone has any of its own.
 //   - CNAME at a key name: the one target, or none. A proxied name and a
 //     flattened apex answer no CNAME.
 //   - A and AAAA at a key name, by its AddressRule: inside Cloudflare's ranges
@@ -81,8 +83,12 @@ type Domain struct {
 	Ns []string
 	// "preference host" each
 	Mx []string
-	// "flags tag value" each
+	// "flags tag value" each, the value unquoted: the zone's own CAA records
 	Caa []string
+	// Whether Cloudflare serves its Universal SSL CAs' CAA records
+	// (cloudflareUniversalSslCaa) at the apex beside Caa. It does so in a
+	// Cloudflare zone with Universal SSL once the zone holds any CAA record.
+	CloudflareAddsCaa bool
 	// "keytag algorithm digesttype DIGEST" each, the digest upper case hex
 	Ds []string
 	// the key names
@@ -95,6 +101,39 @@ func (self *Domain) Fqdn(label string) string {
 		return normalizeName(self.Name)
 	}
 	return normalizeName(label + "." + self.Name)
+}
+
+// The CAA records the apex serves: the zone's own, and Cloudflare's for its
+// Universal SSL CAs when Cloudflare adds them and the zone has any of its own.
+func (self *Domain) ServedCaa() []string {
+	if self.CloudflareAddsCaa && 0 < len(self.Caa) {
+		return append(slices.Clone(self.Caa), cloudflareUniversalSslCaa()...)
+	}
+	return slices.Clone(self.Caa)
+}
+
+// The CAA records Cloudflare serves at the apex of a zone with Universal SSL
+// once the zone holds any CAA record of its own, so that the CAs Cloudflare
+// uses for the zone's edge certificates can keep issuing them. They are not
+// records of the zone: the API, the dashboard and the export don't show
+// them, and they can't be removed while Universal SSL is on. These are the
+// values public DNS served for Cloudflare zones with CAA records on
+// 2026-12-09. Cloudflare's documentation lists sectigo.com and no DigiCert,
+// and says the list changes for operational reasons: a change here follows
+// one of Cloudflare's.
+func cloudflareUniversalSslCaa() []string {
+	return []string{
+		"0 issue comodoca.com",
+		"0 issue digicert.com; cansignhttpexchanges=yes",
+		"0 issue letsencrypt.org",
+		"0 issue pki.goog; cansignhttpexchanges=yes",
+		"0 issue ssl.com",
+		"0 issuewild comodoca.com",
+		"0 issuewild digicert.com; cansignhttpexchanges=yes",
+		"0 issuewild letsencrypt.org",
+		"0 issuewild pki.goog; cansignhttpexchanges=yes",
+		"0 issuewild ssl.com",
+	}
 }
 
 // The domains the watch judges and the records they serve, written from the
@@ -117,7 +156,11 @@ func (self *Domain) Fqdn(label string) string {
 //   - bringyour.com and ur.network are Route 53 zones. api and connect on
 //     bringyour.com and ur.network's apex answer lb addresses (Route 53's
 //     weighted sets, one address a question).
-//   - No domain publishes CAA (CLOUDFLARE.md G12).
+//   - Every domain publishes CAA (CLOUDFLARE.md G12, added 2026-12-09). The
+//     Cloudflare zones allow Let's Encrypt, Google Trust Services, SSL.com
+//     and Sectigo, and Cloudflare serves its Universal SSL CAs' records
+//     beside them (ServedCaa). bringyour.com and ur.network allow Let's
+//     Encrypt, and Amazon for the ACM certificates of their apex and www.
 func DefaultDomains() []*Domain {
 	cloudflareMarioSierra := []string{"mario.ns.cloudflare.com", "sierra.ns.cloudflare.com"}
 	cloudflareGregMary := []string{"greg.ns.cloudflare.com", "mary.ns.cloudflare.com"}
@@ -127,6 +170,28 @@ func DefaultDomains() []*Domain {
 		"5 alt2.aspmx.l.google.com",
 		"10 alt3.aspmx.l.google.com",
 		"10 alt4.aspmx.l.google.com",
+	}
+	// The CAs of Cloudflare's edge certificates and R2's custom domains, of
+	// the vendors whose names have no CAA of their own (pay, newsletter,
+	// feedback), of GitHub Pages and of our own certificates. The names that
+	// CNAME to Shopify, UptimeRobot and Brevo follow their targets' CAA.
+	cloudflareCaa := []string{
+		"0 issue letsencrypt.org",
+		"0 issue pki.goog",
+		"0 issue sectigo.com",
+		"0 issue ssl.com",
+		"0 issuewild letsencrypt.org",
+		"0 issuewild pki.goog",
+		"0 issuewild sectigo.com",
+		"0 issuewild ssl.com",
+	}
+	// Our certificates, wildcards included, are Let's Encrypt's. The apex
+	// and www certificates of the CloudFront distributions are ACM's, and
+	// name no wildcard.
+	route53Caa := []string{
+		"0 issue amazon.com",
+		"0 issue letsencrypt.org",
+		"0 issuewild letsencrypt.org",
 	}
 	proxied := func(label string) *Name {
 		return &Name{Label: label, Addresses: AddressCloudflare, Https: true}
@@ -141,14 +206,22 @@ func DefaultDomains() []*Domain {
 		return &Name{Label: label, Addresses: AddressLb}
 	}
 	parked := func(name string, ns []string) *Domain {
-		return &Domain{Name: name, Ns: ns, Names: []*Name{empty(""), empty("www")}}
+		return &Domain{
+			Name:              name,
+			Ns:                ns,
+			Caa:               cloudflareCaa,
+			CloudflareAddsCaa: true,
+			Names:             []*Name{empty(""), empty("www")},
+		}
 	}
 	return []*Domain{
 		{
-			Name: "ur.io",
-			Ns:   cloudflareMarioSierra,
-			Mx:   googleWorkspaceMx,
-			Ds:   []string{"2371 13 2 924BD455EF2D242DB9A9F76DB1077CD169408A83C318DF5EAB6A9F9ACF25FDAA"},
+			Name:              "ur.io",
+			Ns:                cloudflareMarioSierra,
+			Mx:                googleWorkspaceMx,
+			Caa:               cloudflareCaa,
+			CloudflareAddsCaa: true,
+			Ds:                []string{"2371 13 2 924BD455EF2D242DB9A9F76DB1077CD169408A83C318DF5EAB6A9F9ACF25FDAA"},
 			Names: []*Name{
 				proxied(""),
 				proxied("www"),
@@ -162,28 +235,36 @@ func DefaultDomains() []*Domain {
 			},
 		},
 		{
-			Name:  "ur.xyz",
-			Ns:    cloudflareMarioSierra,
-			Mx:    []string{"10 smtp.google.com"},
-			Names: []*Name{proxied(""), proxied("www")},
+			Name:              "ur.xyz",
+			Ns:                cloudflareMarioSierra,
+			Mx:                []string{"10 smtp.google.com"},
+			Caa:               cloudflareCaa,
+			CloudflareAddsCaa: true,
+			Names:             []*Name{proxied(""), proxied("www")},
 		},
 		{
-			Name:  "ww.dev",
-			Ns:    cloudflareGregMary,
-			Names: []*Name{proxied(""), proxied("www")},
+			Name:              "ww.dev",
+			Ns:                cloudflareGregMary,
+			Caa:               cloudflareCaa,
+			CloudflareAddsCaa: true,
+			Names:             []*Name{proxied(""), proxied("www")},
 		},
 		parked("vpn.dev", cloudflareGregMary),
 		{
-			Name: "lag.dev",
-			Ns:   cloudflareGregMary,
+			Name:              "lag.dev",
+			Ns:                cloudflareGregMary,
+			Caa:               cloudflareCaa,
+			CloudflareAddsCaa: true,
 			Names: []*Name{
 				lb(""),
 				vendor("www", "main-lb.bringyour.com"),
 			},
 		},
 		{
-			Name: "privacytxt.dev",
-			Ns:   cloudflareMarioSierra,
+			Name:              "privacytxt.dev",
+			Ns:                cloudflareMarioSierra,
+			Caa:               cloudflareCaa,
+			CloudflareAddsCaa: true,
 			Names: []*Name{
 				{
 					Label:     "",
@@ -216,6 +297,7 @@ func DefaultDomains() []*Domain {
 				"ns-864.awsdns-44.net",
 			},
 			Mx:    []string{"1 smtp.google.com"},
+			Caa:   route53Caa,
 			Names: []*Name{lb("api"), lb("connect")},
 		},
 		{
@@ -229,6 +311,7 @@ func DefaultDomains() []*Domain {
 			Mx: append(slices.Clone(googleWorkspaceMx),
 				"15 o4r6wjsase2nc7g3bauhendonptira2vwvrxxnuhmw7fcvcujxga.mx-verification.google.com",
 			),
+			Caa:   route53Caa,
 			Names: []*Name{lb("")},
 		},
 	}
@@ -351,7 +434,7 @@ func domainChecks(domain *Domain, inputs *Inputs, settings *CheckSettings) []*ch
 	checks = append(checks,
 		exactSet(TypeNs, domain.Ns),
 		exactSet(TypeMx, domain.Mx),
-		exactSet(TypeCaa, domain.Caa),
+		exactSet(TypeCaa, domain.ServedCaa()),
 	)
 	if !settings.Authoritative {
 		checks = append(checks, exactSet(TypeDs, domain.Ds))
