@@ -49,6 +49,11 @@ import (
 // drift. A real payment cannot precede the quote by more than this.
 const solanaMemolessClockSkew = 2 * time.Minute
 
+// The match note of a payment the webhook records because its memo matched no
+// intent: the reconcile's amount leg takes it up past the memo grace, and
+// rewrites the note with what it found.
+const solanaMemoBlockedNote = "memo-less: not matched by amount: the transaction carries a memo that matched no open intent"
+
 type solanaMemolessTransfer struct {
 	amountMicro     int64
 	tokenAmountUsd  float64
@@ -92,7 +97,7 @@ func solanaTransactionHasMemo(transaction *SolanaTransaction) bool {
 // the memo grace (pastMemoGrace, see the file header).
 func solanaMemolessTransferOf(transaction *SolanaTransaction, pastMemoGrace bool) (*solanaMemolessTransfer, string) {
 	if !pastMemoGrace && solanaTransactionHasMemo(transaction) {
-		return nil, "memo-less: not matched by amount: the transaction carries a memo that matched no open intent"
+		return nil, solanaMemoBlockedNote
 	}
 	transfers := solanaReceivedUsdcTransfers(transaction)
 	if len(transfers) != 1 {
