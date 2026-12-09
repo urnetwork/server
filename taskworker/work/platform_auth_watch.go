@@ -41,7 +41,7 @@ const platformAuthWatchTaskKey = "platform_auth_watch"
 func DefaultPlatformAuthWatchSettings() *PlatformAuthWatchSettings {
 	return &PlatformAuthWatchSettings{
 		Cadence:        10 * time.Minute,
-		Lookback:       48 * time.Hour,
+		Lookback:       6 * time.Hour,
 		ObservationTtl: 30 * time.Minute,
 		MaxTime:        2 * time.Minute,
 	}
@@ -51,8 +51,9 @@ func DefaultPlatformAuthWatchSettings() *PlatformAuthWatchSettings {
 type PlatformAuthWatchSettings struct {
 	// Time between runs. 10 minutes: an unscheduled issue alerts within it.
 	Cadence time.Duration
-	// How far back an issue is judged. Two days: an alert outlasts a weekend
-	// morning.
+	// How far back an issue is judged. 6 hours: an unscheduled issue is seen
+	// through a watch outage of a few hours, and the alert of an expected
+	// manual issue clears the same morning.
 	Lookback time.Duration
 	// How long a run's gauges are exported: three runs.
 	ObservationTtl time.Duration
@@ -179,7 +180,7 @@ func runPlatformAuthWatch(
 var (
 	platformAuthUnscheduledIssuesDesc = prometheus.NewDesc(
 		"urnetwork_taskworker_platform_auth_unscheduled_issues",
-		"Post-quantum server keys issued for the fronts in the last two days that the daily schedule did not make: by hand, or outside the daily window (platformauth)",
+		"Post-quantum server keys issued for the fronts in the last 6 hours that the daily schedule did not make: by hand, or outside the daily window (platformauth)",
 		nil, nil,
 	)
 	platformAuthKeyEndDesc = prometheus.NewDesc(
