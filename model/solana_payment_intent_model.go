@@ -234,7 +234,9 @@ type UnfulfilledSolanaPayment struct {
 	// why a payment without a reference was not matched by its amount, with
 	// the candidate intents, for support to credit by hand
 	MatchNote *string
-	// when the webhook recorded it; set only by GetUnfulfilledSolanaPaymentInTx
+	// when it was recorded; set by GetUnfulfilledSolanaPaymentInTx and by the
+	// reconcile legs' reads (ListUnfulfilledSolanaPaymentsNewestInConn,
+	// ListUnfulfilledSolanaPaymentsSentBetweenInConn)
 	RecordTime time.Time
 }
 
@@ -354,10 +356,10 @@ func ListUnfulfilledSolanaPaymentsInConn(connOwner server.PgConn,
 // ListUnfulfilledSolanaPaymentsSentBetweenInConn lists the recorded payments
 // of reason sent (on-chain time) in [minTransactionTime, maxTransactionTime]
 // that moved at least minAmountUsd, newest first, at most limit, each with
-// its signature, amount and on-chain time: the payments the reconcile's
-// amount leg matches by their exact amount. A record without an on-chain time
-// is never listed. Reuse the caller's PostgreSQL session; nil selects the
-// outer acquisition boundary.
+// its signature, amount, on-chain time, record time and match note: the
+// payments the reconcile's amount leg matches by their exact amount. A record
+// without an on-chain time is never listed. Reuse the caller's PostgreSQL
+// session; nil selects the outer acquisition boundary.
 func ListUnfulfilledSolanaPaymentsSentBetweenInConn(
 	connOwner server.PgConn,
 	ctx context.Context,
@@ -372,7 +374,7 @@ func ListUnfulfilledSolanaPaymentsSentBetweenInConn(
 		result, err := conn.Query(
 			ctx,
 			`
-			SELECT tx_signature, token_amount_usd, transaction_time
+			SELECT tx_signature, token_amount_usd, transaction_time, record_time, match_note
 			FROM solana_unfulfilled_payment
 			WHERE reason = $1
 			  AND $2 <= transaction_time
@@ -396,12 +398,123 @@ func ListUnfulfilledSolanaPaymentsSentBetweenInConn(
 					&payment.TxSignature,
 					&payment.TokenAmountUsd,
 					&payment.TransactionTime,
+					&payment.RecordTime,
+					&payment.MatchNote,
 				))
 				payments = append(payments, payment)
 			}
 		})
 	})
 	return payments
+}
+
+// Where a newest-first read of recorded payments goes on: after the payment
+// recorded at RecordTime with TxSignature.
+type UnfulfilledSolanaPaymentCursor struct {
+	RecordTime  time.Time
+	TxSignature string
+}
+
+// ListUnfulfilledSolanaPaymentsNewestInConn lists one page of the recorded
+// payments of reason that moved at least minAmountUsd, newest recorded first,
+// at most limit, after before (nil starts at the newest), each with every
+// column the reconcile's reference leg reads: the signature, the amounts, the
+// reference, the network, the reference candidates, the on-chain time, the
+// match note and the record time. The next page starts after the last
+// payment of this one. Reuse the caller's PostgreSQL session; nil selects the
+// outer acquisition boundary.
+func ListUnfulfilledSolanaPaymentsNewestInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	reason string,
+	minAmountUsd float64,
+	before *UnfulfilledSolanaPaymentCursor,
+	limit int,
+) []*UnfulfilledSolanaPayment {
+	payments := []*UnfulfilledSolanaPayment{}
+	// with no cursor, every record is before the end of time
+	beforeRecordTime := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	beforeSignature := ""
+	if before != nil {
+		beforeRecordTime = before.RecordTime
+		beforeSignature = before.TxSignature
+	}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT tx_signature, token_amount_usd, expected_amount_usd,
+			       payment_reference, network_id, reference_candidates,
+			       transaction_time, match_note, record_time
+			FROM solana_unfulfilled_payment
+			WHERE reason = $1
+			  AND $2 <= token_amount_usd
+			  AND (record_time < $3 OR (record_time = $3 AND $4 <> '' AND tx_signature < $4))
+			ORDER BY record_time DESC, tx_signature DESC
+			LIMIT $5
+			`,
+			reason,
+			minAmountUsd,
+			beforeRecordTime,
+			beforeSignature,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				payment := &UnfulfilledSolanaPayment{
+					Reason: reason,
+				}
+				var referenceCandidates *string
+				server.Raise(result.Scan(
+					&payment.TxSignature,
+					&payment.TokenAmountUsd,
+					&payment.ExpectedAmountUsd,
+					&payment.PaymentReference,
+					&payment.NetworkId,
+					&referenceCandidates,
+					&payment.TransactionTime,
+					&payment.MatchNote,
+					&payment.RecordTime,
+				))
+				if referenceCandidates != nil {
+					json.Unmarshal([]byte(*referenceCandidates), &payment.ReferenceCandidates)
+				}
+				payments = append(payments, payment)
+			}
+		})
+	})
+	return payments
+}
+
+// SetUnfulfilledSolanaPaymentNoteInConn replaces the match note of the
+// recorded payment of reason with txSignature, when it is another note:
+// why the reconcile, looking at it again, still did not credit it. updated =
+// false when there is no such record or its note is already that. Reuse the
+// caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func SetUnfulfilledSolanaPaymentNoteInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	txSignature string,
+	reason string,
+	note string,
+) (updated bool) {
+	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+			UPDATE solana_unfulfilled_payment
+			SET match_note = $3
+			WHERE tx_signature = $1
+			  AND reason = $2
+			  AND match_note IS DISTINCT FROM $3
+			`,
+			txSignature,
+			reason,
+			note,
+		))
+		updated = tag.RowsAffected() == 1
+	})
+	return
 }
 
 // RemoveUnfulfilledSolanaPayment clears a recorded payment once it is no
@@ -1127,6 +1240,7 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 				ON invoice.solana_reference = intent.payment_reference
 			WHERE intent.expected_amount_micro = $1
 			  AND $2 < intent.expires_at
+			ORDER BY intent.payment_reference
 			LIMIT 8
 			`,
 			amountMicro,

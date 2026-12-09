@@ -944,7 +944,16 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 			}
 			read += 1
 			run.examine(store)
-			solanaChainAct(run, store, signature.Signature, solanaDecidePayment(solanaTransactionFromParsed(signature.Signature, parsed), lookups), solanaChainLegName)
+			// each transaction is its own step: a panic in one is its error
+			// event, and the leg goes on; nothing handled it, so the next run
+			// reads it again
+			run.isolatePurchase(store, nil, signature.Signature, func() bool {
+				if paymentReconcilePurchaseFault != nil {
+					paymentReconcilePurchaseFault(store, signature.Signature)
+				}
+				solanaChainAct(run, store, signature.Signature, solanaDecidePayment(solanaTransactionFromParsed(signature.Signature, parsed), lookups), solanaChainLegName)
+				return true
+			})
 		}
 	}
 	run.storeDetail(store)["chain_references"] = len(references)

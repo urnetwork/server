@@ -597,6 +597,9 @@ type PaymentReconcileRunOptions struct {
 	// The Solana store's amount leg (solana_unfulfilled_amount_match.go); nil
 	// runs it with DefaultSolanaUnfulfilledAmountMatchSettings.
 	SolanaUnfulfilledAmountMatchSettings *SolanaUnfulfilledAmountMatchSettings
+	// The Solana store's reference leg (solana_unfulfilled_reference_match.go);
+	// nil runs it with DefaultSolanaUnfulfilledReferenceSettings.
+	SolanaUnfulfilledReferenceSettings *SolanaUnfulfilledReferenceSettings
 	// The legs' budgets and the run's time budget
 	// (payment_reconcile_budget.go); nil runs with
 	// DefaultPaymentReconcileSettings.
@@ -657,6 +660,8 @@ type paymentReconcileRun struct {
 	solanaReceiverSweepSettings *SolanaReceiverSweepSettings
 	// the Solana amount leg's tunables; nil reads the defaults
 	solanaUnfulfilledAmountMatchSettings *SolanaUnfulfilledAmountMatchSettings
+	// the Solana reference leg's tunables; nil reads the defaults
+	solanaUnfulfilledReferenceSettings *SolanaUnfulfilledReferenceSettings
 	// the legs' budgets and the time budget; nil reads the defaults
 	// (runSettings)
 	settings *PaymentReconcileSettings
@@ -1186,6 +1191,7 @@ func runPaymentReconciliation(
 		dryRun:                               options.DryRun,
 		solanaReceiverSweepSettings:          options.SolanaReceiverSweepSettings,
 		solanaUnfulfilledAmountMatchSettings: options.SolanaUnfulfilledAmountMatchSettings,
+		solanaUnfulfilledReferenceSettings:   options.SolanaUnfulfilledReferenceSettings,
 		settings:                             options.Settings,
 		clock:                                options.clock,
 		storeDetails:                         map[string]map[string]any{},
@@ -1196,6 +1202,9 @@ func runPaymentReconciliation(
 	}
 	if run.solanaUnfulfilledAmountMatchSettings == nil {
 		run.solanaUnfulfilledAmountMatchSettings = DefaultSolanaUnfulfilledAmountMatchSettings()
+	}
+	if run.solanaUnfulfilledReferenceSettings == nil {
+		run.solanaUnfulfilledReferenceSettings = DefaultSolanaUnfulfilledReferenceSettings()
 	}
 	if runTimeBudget := run.runSettings().RunTimeBudget; 0 < runTimeBudget {
 		run.deadline = run.now.Add(runTimeBudget)
@@ -2931,11 +2940,18 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 // decision table:
 //
 //	recorded no_intent payment whose reference NOW resolves to an open intent,
-//	    amount >= quote - tolerance -> credit (through the intent one-shot)
+//	    amount >= quote - tolerance -> credit (through the intent one-shot),
+//	    newest records first; under the quote -> left, with a match note
 //	recorded no_intent payment already credited elsewhere -> clear the record
 //	recorded no_intent payment past the memo grace whose exact amount names
-//	    one intent, as a payment without a memo is matched -> credit (through
-//	    the intent one-shot), clear the record; anything else stays recorded
+//	    one intent, as a payment without a memo is matched, its network not
+//	    credited again since -> credit (through the intent one-shot), clear
+//	    the record; anything else stays recorded, its note saying why
+//
+//	each record, credited payment, receiver transaction and reference
+//	signature is its own step: a panic in one is its error event, and the
+//	leg goes on (a receiver transaction's stops the receiver leg, which reads
+//	it again next run)
 //	active renewal whose credited tx signature is NOT on-chain (per Helius,
 //	    full-history lookup, credited > 1h and < unlink_after ago) -> end
 //	underpaid records -> left for the operator (still underpaid)
@@ -2946,76 +2962,11 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketSolana
 
-	// leg 1: unfulfilled payments -- money that arrived and bought nothing.
-	// The DB sweep costs no store API budget.
-	unfulfilledPayments := model.ListUnfulfilledSolanaPaymentsInConn(run.connOwner,
-		ctx,
-		model.SolanaUnfulfilledReasonNoIntent,
-		run.runSettings().RowLimit,
-	)
-	for _, payment := range unfulfilledPayments {
-		run.examine(store)
-		if model.IsSolanaPaymentCompletedInConn(run.connOwner, ctx, payment.TxSignature) {
-			// a redelivery already credited this exact payment -- the record
-			// is stale. A dry run leaves the record for the real run to clear.
-			if !run.dryRun {
-				model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
-			}
-			continue
-		}
-		if len(payment.ReferenceCandidates) == 0 {
-			continue
-		}
-		searchResult, err := model.SearchPaymentIntentsInConn(run.connOwner, payment.ReferenceCandidates, run.clientSession)
-		if err != nil || searchResult == nil {
-			continue
-		}
-		// same amount rule as the webhook: underpaying the resolved quote still
-		// buys nothing
-		if solanaAmountTolerance < searchResult.ExpectedAmountUsd-payment.TokenAmountUsd {
-			continue
-		}
-		if run.dryRun {
-			run.record(
-				store,
-				model.PaymentReconcileActionWouldCredit,
-				searchResult.NetworkId,
-				payment.TxSignature,
-				map[string]any{"reference": searchResult.PaymentReference},
-			)
-			continue
-		}
-		credited, err := solanaCreditPaymentIntentInConn(run.connOwner,
-			run.clientSession,
-			searchResult,
-			payment.TxSignature,
-			payment.TokenAmountUsd,
-		)
-		if err != nil {
-			run.record(
-				store,
-				model.PaymentReconcileActionError,
-				searchResult.NetworkId,
-				payment.TxSignature,
-				map[string]any{"error": err.Error(), "leg": "credit"},
-			)
-			continue
-		}
-		if credited {
-			run.record(
-				store,
-				model.PaymentReconcileActionCredited,
-				searchResult.NetworkId,
-				payment.TxSignature,
-				map[string]any{"reference": searchResult.PaymentReference},
-			)
-			model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
-		} else if model.IsSolanaPaymentCompletedInConn(run.connOwner, ctx, payment.TxSignature) {
-			// lost the race to a concurrent webhook redelivery of this same
-			// payment -- credited either way, the record is resolved
-			model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
-		}
-	}
+	// leg 1, the reference leg: a recorded payment whose reference now
+	// resolves to an open intent is credited, newest records first
+	// (solana_unfulfilled_reference_match.go). The DB sweep costs no store API
+	// budget.
+	reconcileSolanaUnfulfilledByReference(run)
 
 	// the amount leg: a recorded payment whose memo matched no intent, past
 	// the memo grace, matched by its exact amount as a payment without a memo
@@ -3103,31 +3054,39 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 
 		for i, status := range statuses.Result.Value {
 			target := targets[start+i]
-			if status != nil {
-				// The exact credited payment is present in authoritative chain
-				// history. Only a successful confirmed/finalized execution is a
-				// positive payment verdict from which to reconstruct metadata.
-				if solanaStatusConfirmsPayment(status.Err, status.ConfirmationStatus) {
-					run.repairEntitlement(
-						store,
-						target.renewal,
-						target.signature,
-						map[string]any{"confirmation_status": status.ConfirmationStatus},
-					)
+			// each credited payment is its own step: a panic in one is its
+			// error event, and the leg goes on
+			run.isolatePurchase(store, &target.renewal.NetworkId, target.signature, func() bool {
+				if paymentReconcilePurchaseFault != nil {
+					paymentReconcilePurchaseFault(store, target.signature)
 				}
-				continue
-			}
-			// only the purchase this vanished transaction paid for
-			run.end(
-				store,
-				target.renewal.NetworkId,
-				paymentReconcileEndScope{transactionIds: []string{target.renewal.TransactionId}},
-				target.signature,
-				map[string]any{
-					"reason":    "tx_signature_not_found_on_chain",
-					"reference": target.renewal.TransactionId,
-				},
-			)
+				if status != nil {
+					// The exact credited payment is present in authoritative chain
+					// history. Only a successful confirmed/finalized execution is a
+					// positive payment verdict from which to reconstruct metadata.
+					if solanaStatusConfirmsPayment(status.Err, status.ConfirmationStatus) {
+						run.repairEntitlement(
+							store,
+							target.renewal,
+							target.signature,
+							map[string]any{"confirmation_status": status.ConfirmationStatus},
+						)
+					}
+					return true
+				}
+				// only the purchase this vanished transaction paid for
+				run.end(
+					store,
+					target.renewal.NetworkId,
+					paymentReconcileEndScope{transactionIds: []string{target.renewal.TransactionId}},
+					target.signature,
+					map[string]any{
+						"reason":    "tx_signature_not_found_on_chain",
+						"reference": target.renewal.TransactionId,
+					},
+				)
+				return true
+			})
 		}
 	}
 
