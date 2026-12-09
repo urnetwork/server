@@ -97,16 +97,23 @@ type EmailChangeSettings struct {
 	// fill someone else's inbox.
 	CodeSendLimit  int
 	CodeSendWindow time.Duration
+	// the hourly budget of the codes sent to the addresses of one email
+	// domain (auth_code_domain_limit.go). A change spends one code at the
+	// current address's domain and one at the new address's, both or
+	// neither, as a verification code spends one at its domain: a domain
+	// whose budget sign-ups have spent is sent no change codes either.
+	CodeDomainLimit UserAuthCodeDomainLimitSettings
 }
 
 func DefaultEmailChangeSettings() *EmailChangeSettings {
 	return &EmailChangeSettings{
-		CodeTtl:        30 * time.Minute,
-		TryLimit:       5,
-		RequestLimit:   3,
-		RequestWindow:  24 * time.Hour,
-		CodeSendLimit:  5,
-		CodeSendWindow: 24 * time.Hour,
+		CodeTtl:         30 * time.Minute,
+		TryLimit:        5,
+		RequestLimit:    3,
+		RequestWindow:   24 * time.Hour,
+		CodeSendLimit:   5,
+		CodeSendWindow:  24 * time.Hour,
+		CodeDomainLimit: *DefaultUserAuthCodeDomainLimitSettings(),
 	}
 }
 
@@ -242,6 +249,19 @@ func StartEmailChange(ctx context.Context, settings *EmailChangeSettings, userId
 			if !allow {
 				refuse(maxUserAuthCodeSendsError(retryAfter))
 			}
+		}
+		// the domains' budgets last, after every refusal above, so a refused
+		// request spends none of them; their refusal rolls back the budgets
+		// recorded above. Read on the verification code limits' clock, which
+		// tests move (verifyCodeLimitNow).
+		domainBudgetAddresses := []string{}
+		for _, address := range []string{currentUserAuth, newUserAuth} {
+			if !testAuthPolicyForUserAuth(&address).BypassRateLimits {
+				domainBudgetAddresses = append(domainBudgetAddresses, address)
+			}
+		}
+		if err := spendUserAuthCodeDomainBudgets(ctx, domainBudgetAddresses, verifyCodeLimitNow(ctx), &settings.CodeDomainLimit); err != nil {
+			refuse(err)
 		}
 		watch := watchSignInMethodsInTx(ctx, tx, userId)
 		change := newSecuritySignInChange(ctx, SecuritySignInChangeRequested, SecuritySignInMethodEmail, maskEmailAddress(currentUserAuth))
