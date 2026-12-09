@@ -159,3 +159,45 @@ func TestPaymentReconcileAppleHistoryEndsTheWindowOfARefund(t *testing.T) {
 		connect.AssertEqual(t, env.infoReadCount(endedId), reads)
 	})
 }
+
+// A goodwill marker holds against a refund's end too (owner, 2026-12-09:
+// "always honour the goodwill marker"): the history leg reads the REFUND and
+// would end the window, and the marker keeps it to its own end.
+func TestPaymentReconcileAppleHistoryRefundKeepsAGoodwillWindow(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		setProCycleTestData(t, reconcileTestProByteCount)
+		defer disableAllReconcileStores(t)()
+		env := newAppleHistoryTestEnv(t)
+		now := server.NowUtc().Truncate(time.Millisecond)
+		day := 24 * time.Hour
+
+		networkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "synthetic-history-refund-goodwill", server.NewId())
+		transactionId := "synthetic-history-refund-goodwill"
+		purchase, expires := now.Add(-20*day), now.Add(345*day)
+		appleTestCredit(t, ctx, networkId, transactionId, appleHistoryTestYearly, purchase, expires)
+		claims := appleHistoryTestTransaction(t, &networkId, transactionId, appleHistoryTestYearly, purchase, expires)
+		claims["revocationDate"] = now.Add(-3 * day).UnixMilli()
+		claims["revocationReason"] = 0
+		env.add(t, "REFUND", now.Add(-3*day), claims)
+		keptEnd := appleRefundTestWindowEnd(t, ctx, networkId, transactionId)
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(model.AddPaymentGoodwillInTx(tx, ctx, server.NewId(), &model.PaymentGoodwill{
+				Store:         model.SubscriptionMarketApple,
+				NetworkId:     networkId,
+				TransactionId: transactionId,
+				Until:         keptEnd,
+				Reason:        "synthetic-goodwill",
+			}))
+		})
+
+		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Errors, 0)
+		connect.AssertEqual(t, result.Ended, 0)
+		connect.AssertEqual(t, appleRefundTestWindowEnd(t, ctx, networkId, transactionId).Equal(keptEnd), true)
+		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+	})
+}
