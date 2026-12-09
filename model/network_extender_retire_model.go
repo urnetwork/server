@@ -19,11 +19,11 @@ import (
 // activation accepted on the tcp carrier proves that no other key answers at
 // its address. An identity of the same network still listed there can no
 // longer pass a probe or carry a client on it. Before this, the probes failed
-// it ("extender leaf is not signed by the record key") until its budget ran
-// out, about half an hour, the revocation followed, gossip carried it all the
-// while, and the probes for its return failed it for days. A provider that
-// restarts without its state makes a new identity at its address every time,
-// so these piled up.
+// it ("extender leaf is not signed by the record key") until its failure
+// budget ran out and revoked it, about an hour on, gossip carried it all the
+// while, and the probes for its return kept failing it for days. A provider
+// that restarts without its state makes a new identity at its address every
+// time, so these piled up.
 //
 // The activation that proves the address retires them at once instead, through
 // the probes' own path: each displaced address is deactivated, and an identity
@@ -47,11 +47,11 @@ import (
 // (GetNetworkExtenderRecoveryProbeTargets), leave it alone: its identity comes
 // back only by activating again where it is reachable.
 
-// One address an activation retired. ExtenderRevoked is whether its identity
-// lost its last active address with it and was revoked.
+// One address an activation retired.
 type NetworkExtenderRetirement struct {
-	ExtenderId      server.Id
-	IpVersion       int
+	ExtenderId server.Id
+	IpVersion  int
+	// the identity lost its last active address with this one and was revoked
 	ExtenderRevoked bool
 }
 
