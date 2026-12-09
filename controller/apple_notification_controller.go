@@ -34,6 +34,10 @@ const appleMaximumSubscriptionDuration = 2 * 366 * 24 * time.Hour
 const appleGracePeriodSubtype = "GRACE_PERIOD"
 const appleStatusBillingGrace = 4
 
+// The subscription status of a transaction the App Store refunded or revoked
+// from Family Sharing.
+const appleStatusRevoked = 5
+
 // How far a transaction's purchaseDate may lie after the moment its claims are
 // judged (the notification's signedDate, or now for the verify endpoint and
 // the reconciler). A purchase the customer made is dated when it was made, so
