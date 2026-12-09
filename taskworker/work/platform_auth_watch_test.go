@@ -2,12 +2,14 @@ package work
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/platformauth"
 )
@@ -77,5 +79,32 @@ func TestPlatformAuthWatchCountsUnscheduledIssues(t *testing.T) {
 	platformAuthWatchObservations.nowForTest = func() time.Time { return now.Add(DefaultPlatformAuthWatchSettings().ObservationTtl) }
 	if count, err := testutil.GatherAndCount(registry); err != nil || count != 0 {
 		t.Fatalf("a stale run exported %d series (%v)", count, err)
+	}
+}
+
+// The watch's gauges push under the stats push's grouping: no label of theirs
+// is one the push reserves, which would stop every metric of the taskworker.
+func TestPlatformAuthWatchLabelsAreNotReserved(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	platformAuthWatchObservations.nowForTest = func() time.Time { return now }
+	defer func() { platformAuthWatchObservations.nowForTest = nil }()
+	observePlatformAuthWatch(1, map[string]time.Time{"test-edge-1": now.Add(time.Hour)}, now, time.Hour)
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(platformAuthWatchObservations)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(families) != 3 {
+		t.Fatalf("%d families", len(families))
+	}
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if slices.Contains(server.StatsPushReservedLabelNames(), label.GetName()) {
+					t.Errorf("%s has the reserved label %s", family.GetName(), label.GetName())
+				}
+			}
+		}
 	}
 }

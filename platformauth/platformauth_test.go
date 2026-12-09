@@ -6,13 +6,18 @@ import (
 	"crypto/mldsa"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
 
@@ -360,5 +365,33 @@ func TestSignerSkipsWhenEverySlotIsTaken(t *testing.T) {
 	<-signer.slots
 	if _, result := signer.Prove(bytes.Repeat([]byte{0x42}, protocol.PlatformAuthExporterSize), protocol.PlatformServiceApi, nil); result != ProofResultSigned {
 		t.Fatalf("result %s", result)
+	}
+}
+
+// The front's metrics push under the stats push's grouping: no label of theirs
+// is one the push reserves, which would stop every metric of the connect
+// process.
+func TestMetricsLabelsAreNotReserved(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(proofsCounter, signSecondsHistogram, keyExpiryGauge, clientOutcomesCounter, issuedKeysCounter)
+	CountProof("test-transport", ProofResultSigned)
+	countClientReport(map[string]uint32{"verified": 1}, connect.ClientInfo{AppVersion: "2026.12.9", DeviceType: "android"}, testIssueNow)
+	issuedKeysCounter.WithLabelValues(model.PlatformAuthScheduleManual).Add(0)
+	signSecondsHistogram.Observe(0.001)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(families) != 5 {
+		t.Fatalf("%d families", len(families))
+	}
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if slices.Contains(server.StatsPushReservedLabelNames(), label.GetName()) {
+					t.Errorf("%s has the reserved label %s", family.GetName(), label.GetName())
+				}
+			}
+		}
 	}
 }

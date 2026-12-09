@@ -7,7 +7,7 @@ package work
 //   - urnetwork_taskworker_platform_auth_unscheduled_issues: issues in the
 //     last Lookback the daily schedule did not make, by hand or outside its
 //     window (platformauth.IssueSettings); any one alerts at once;
-//   - urnetwork_taskworker_platform_auth_key_end_timestamp_seconds{host}: when
+//   - urnetwork_taskworker_platform_auth_key_end_timestamp_seconds{front_host}: when
 //     each front host's newest key ends, 0 for a host with none; a key that
 //     ends within a day alerts, a missed daily issue;
 //   - urnetwork_taskworker_platform_auth_watch_run_timestamp_seconds.
@@ -184,8 +184,8 @@ var (
 	)
 	platformAuthKeyEndDesc = prometheus.NewDesc(
 		"urnetwork_taskworker_platform_auth_key_end_timestamp_seconds",
-		"When the newest post-quantum server key of a front host ends, unix seconds; 0 for a host of the edge inventory with none",
-		[]string{"host"}, nil,
+		"When the newest post-quantum server key of a front host ends, unix seconds; 0 for a host of the edge inventory with none. The label is front_host: host is the metrics push's own (server.StatsPushReservedLabelNames)",
+		[]string{"front_host"}, nil,
 	)
 	platformAuthWatchRunDesc = prometheus.NewDesc(
 		"urnetwork_taskworker_platform_auth_watch_run_timestamp_seconds",
