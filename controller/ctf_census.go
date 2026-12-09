@@ -234,6 +234,14 @@ func stCtfBuildCensus(ctx context.Context, cfg *StConfig, client StClient, setti
 		stLedgerV2Alert(cfg, StCtfDataAlertCensus, fmt.Sprintf("epoch %d", epoch), "epoch %d has no census: its end passed %s ago, past the %s its boundary can still be read in, so every slot of it carries", epoch, lag.Round(time.Second), ctfCensusCaptureWindow)
 		return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d's capture window has passed", epoch)}
 	}
+	// A mixed draw's census commits the epoch's draw secret
+	// (st_ctf_draw_secret.go). It waits, and alerts, while the entry in force
+	// is unknown or the draw secret key is missing.
+	secret, err := stCtfCensusSecret(ctx, cfg, epoch)
+	if err != nil {
+		stLedgerV2Alert(cfg, StCtfDataAlertCensus, fmt.Sprintf("epoch %d draw secret", epoch), "epoch %d's census waits: %s", epoch, err)
+		return stCtfCensusRetry(fmt.Sprintf("epoch %d draw secret: %s", epoch, err))
+	}
 
 	providers, err := model.ReadCtfPresenceProviders(ctx)
 	if err != nil {
@@ -336,7 +344,7 @@ func stCtfBuildCensus(ctx context.Context, cfg *StConfig, client StClient, setti
 	facts.Coldkeys = coldkeys
 
 	decision := decideCtfCensus(facts)
-	encoded, err := encodeCtfCensus(cfg.NoId, epoch, &excused, decision)
+	encoded, err := encodeCtfCensus(cfg.NoId, epoch, &excused, decision, secret)
 	if err != nil {
 		// the rules give a canonical census; one that is not is a fault here
 		ctfDataCensusConcluded.Store(concludedKey, true)
@@ -453,9 +461,11 @@ func ctfExtenderMoved(record *model.CtfExtenderBoundary) bool {
 
 // encodeCtfCensus encodes a decided census in the sn ctf census format (§4.3):
 // one row per candidate in its own country, the excused samples and the
-// exclusion counts.
-func encodeCtfCensus(noId uint64, epoch uint64, excused *model.CtfSampleSet, decision *ctfCensusDecision) (*ctf.CensusObjects, error) {
-	census := &ctf.Census{NoID: noId, Epoch: epoch}
+// exclusion counts; and, for a mixed draw, the reference of its draw secret,
+// nil otherwise. The secret object is not among the encoded objects, which
+// are published before the commitment: the root reveals it.
+func encodeCtfCensus(noId uint64, epoch uint64, excused *model.CtfSampleSet, decision *ctfCensusDecision, secret []byte) (*ctf.CensusObjects, error) {
+	census := &ctf.Census{NoID: noId, Epoch: epoch, Secret: secret}
 	for _, member := range decision.candidates() {
 		country, ok := ctf.ParseCountry(member.CountryCode)
 		if !ok {
