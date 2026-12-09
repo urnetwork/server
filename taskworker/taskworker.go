@@ -290,6 +290,10 @@ func initTaskSchedule(ctx context.Context) {
 		// logs for them (CLOUDFLARE.md G14 in the xops repo); env main only
 		work.ScheduleDnsWatch(clientSession, tx)
 		work.ScheduleCtWatch(clientSession, tx)
+		// the watch of the fronts' post-quantum server keys: alerts on an
+		// issue outside the daily schedule and on a key near its end
+		// (connect PLATFORM-AUTH.md)
+		work.SchedulePlatformAuthWatch(clientSession, tx)
 		// the SES account's bounce and complaint rates from CloudWatch, for
 		// the warp alert rules that warn before AWS's review lines; env main
 		// only
@@ -1025,6 +1029,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.CtWatch,
 			work.CtWatchPost,
+		),
+		// connect PLATFORM-AUTH.md
+		task.NewTaskTargetWithPost(
+			work.PlatformAuthWatch,
+			work.PlatformAuthWatchPost,
 		),
 		// the SES reputation watch (taskworker/work/ses_watch.go)
 		task.NewTaskTargetWithPost(
