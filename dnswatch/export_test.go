@@ -35,19 +35,24 @@ func readExport(t *testing.T, path string) []exportRecord {
 			continue
 		}
 		proxied := strings.Contains(line, "cf-proxied:true")
-		// the comment starts at the first " ;" outside the data's quotes; the
-		// records this test reads (NS, MX, CAA, A, AAAA, CNAME) have no quotes
-		if index := strings.Index(line, " ;"); 0 <= index {
-			line = line[:index]
-		}
+		line = withoutExportComment(line)
 		fields := strings.Fields(line)
 		if len(fields) < 5 {
 			continue
 		}
+		data := strings.Join(fields[4:], " ")
+		if fields[3] == "CAA" && 7 <= len(fields) {
+			// "flags tag value", the value unquoted as the resolver reads it
+			value := strings.Join(fields[6:], " ")
+			if 2 <= len(value) && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
+				value = value[1 : len(value)-1]
+			}
+			data = fields[4] + " " + fields[5] + " " + value
+		}
 		records = append(records, exportRecord{
 			name:       normalizeName(fields[0]),
 			recordType: fields[3],
-			data:       strings.Join(fields[4:], " "),
+			data:       data,
 			proxied:    proxied,
 		})
 	}
@@ -57,10 +62,53 @@ func readExport(t *testing.T, path string) []exportRecord {
 	return records
 }
 
+// A line of an export without its comment, which starts at the first ";"
+// after a blank outside the data's quotes: a CAA or TXT value may hold "; ".
+func withoutExportComment(line string) string {
+	quoted := false
+	for index, char := range line {
+		switch {
+		case char == '"':
+			quoted = !quoted
+		case char == ';' && !quoted && 0 < index && (line[index-1] == ' ' || line[index-1] == '\t'):
+			return line[:index-1]
+		}
+	}
+	return line
+}
+
+// Export lines read as the resolver reads their records: the comment cut
+// outside quotes, and a CAA value unquoted, a "; " inside it kept.
+func TestReadExport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "example.com.bind")
+	lines := []string{
+		";; header",
+		"example.com.\t1\tIN\tCAA\t0 issue \"letsencrypt.org\"",
+		"example.com.\t1\tIN\tCAA\t0 issuewild \"pki.goog; cansignhttpexchanges=yes\" ; a comment",
+		"example.com.\t1\tIN\tMX\t10 mx.example.com.",
+		"www.example.com.\t1\tIN\tCNAME\torigin.example.com. ; cf_tags=cf-proxied:true",
+		"",
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := readExport(t, path)
+	want := []exportRecord{
+		{name: "example.com", recordType: "CAA", data: "0 issue letsencrypt.org"},
+		{name: "example.com", recordType: "CAA", data: "0 issuewild pki.goog; cansignhttpexchanges=yes"},
+		{name: "example.com", recordType: "MX", data: "10 mx.example.com."},
+		{name: "www.example.com", recordType: "CNAME", data: "origin.example.com.", proxied: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("read %+v, want %+v", got, want)
+	}
+}
+
 // DefaultDomains agrees with a Cloudflare export: every zone exported is
-// watched, and for each watched zone its apex NS, MX and CAA are the export's,
-// and each key name's rule is what its records mean once Cloudflare serves
-// them. A proxied record answers Cloudflare's addresses and an HTTPS record; a
+// watched, and for each watched zone its apex NS, MX and CAA are the export's
+// (the zone's own CAA: the records Cloudflare adds for Universal SSL are not
+// in the export), and each key name's rule is what its records mean once
+// Cloudflare serves them. A proxied record answers Cloudflare's addresses and an HTTPS record; a
 // DNS-only CNAME answers itself, except at the apex, where Cloudflare
 // flattens it into its target's addresses (main-lb.bringyour.com's are the
 // lb's); DNS-only addresses answer exactly; no record answers nothing. Name
