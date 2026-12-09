@@ -29,7 +29,7 @@ func TestReliabilityDrainStoresTheLatencySplitOnceAndTheSumsReadIt(t *testing.T)
 			subnetLatencySplitSnapshots.readUrl = func(ctx context.Context, now time.Time, settings *SubnetLatencySplitSettings) (map[server.Id]float64, error) {
 				return urlLatencies, nil
 			}
-			subnetLatencySplitSnapshots.readConnections = func(ctx context.Context) (map[subnetLatencyConnectionKey]subnetLatencyConnection, error) {
+			subnetLatencySplitSnapshots.readConnections = func(ctx context.Context, minDisconnectTime time.Time) (map[subnetLatencyConnectionKey]subnetLatencyConnection, error) {
 				return map[subnetLatencyConnectionKey]subnetLatencyConnection{}, nil
 			}
 			t.Cleanup(func() {
@@ -137,6 +137,86 @@ func TestReliabilityDrainStoresTheLatencySplitOnceAndTheSumsReadIt(t *testing.T)
 		for _, clientId := range clientIds[3:] {
 			if math.Abs(rels[clientId]-0.5) > 1e-12 {
 				t.Fatalf("control rel %f, want 1/k = 0.5", rels[clientId])
+			}
+		}
+	})
+}
+
+// The drain's snapshot reads a provider's latency test from any of its
+// connections on a hash, open or closed since minDisconnectTime, as the shadow
+// does (readSubnetLatencyBlockRows).
+func TestSubnetLatencyConnectionsReadTheNewestMeasuredConnection(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.RerunCount = 0
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc().Truncate(time.Millisecond)
+		handlerId := CreateNetworkClientHandler(ctx)
+		hash := []byte{0xc1, 0x01}
+		clientIds := []server.Id{}
+		for range 4 {
+			clientIds = append(clientIds, server.NewId())
+		}
+		minDisconnectTime := now.Add(-time.Hour)
+		closedRecently := now.Add(-10 * time.Minute)
+		closedLongAgo := now.Add(-2 * time.Hour)
+		type connection struct {
+			clientId       server.Id
+			connectTime    time.Time
+			disconnectTime *time.Time
+			latencyMillis  int
+			bytesPerSecond int64
+		}
+		connections := []connection{
+			// two transports on the hash: the newer is never tested
+			{clientIds[0], now.Add(-2 * time.Hour), nil, 25, 5e7},
+			{clientIds[0], now.Add(-time.Hour), nil, 0, 0},
+			// closed since minDisconnectTime
+			{clientIds[1], now.Add(-3 * time.Hour), &closedRecently, 40, 6e7},
+			// closed before it
+			{clientIds[2], now.Add(-3 * time.Hour), &closedLongAgo, 50, 7e7},
+			// two tested: the newer test
+			{clientIds[3], now.Add(-2 * time.Hour), nil, 30, 1e7},
+			{clientIds[3], now.Add(-time.Hour), nil, 35, 2e7},
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			for _, c := range connections {
+				connectionId := server.NewId()
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_client_connection
+						(client_id, connection_id, connected, connect_time, disconnect_time, connection_host, connection_service, connection_block,
+						 client_address_hash, handler_id, ip_version, ip_family_intent)
+					VALUES ($1, $2, $3, $4, $5, 'fixture', 'connect', 'fixture', $6, $7, 4, 4)`,
+					c.clientId, connectionId, c.disconnectTime == nil, c.connectTime, c.disconnectTime, hash, handlerId))
+				if 0 < c.latencyMillis {
+					server.RaisePgResult(tx.Exec(ctx, `
+						INSERT INTO network_client_latency (connection_id, latency_ms, sample_count) VALUES ($1, $2, 1)`,
+						connectionId, c.latencyMillis))
+				}
+				if 0 < c.bytesPerSecond {
+					server.RaisePgResult(tx.Exec(ctx, `
+						INSERT INTO network_client_speed (connection_id, bytes_per_second, sample_count) VALUES ($1, $2, 1)`,
+						connectionId, c.bytesPerSecond))
+				}
+			}
+		}, server.TxReadCommitted)
+
+		read, err := readSubnetLatencyConnections(ctx, minDisconnectTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[int][2]float64{0: {25, 5e7}, 1: {40, 6e7}, 3: {35, 2e7}}
+		for i, clientId := range clientIds {
+			got, ok := read[subnetLatencyConnectionKey{clientId: clientId, clientAddressHash: string(hash)}]
+			w, wantOk := want[i]
+			if ok != wantOk {
+				t.Fatalf("provider %d read %t, want %t", i, ok, wantOk)
+			}
+			if !ok {
+				continue
+			}
+			if got.connectMillis == nil || *got.connectMillis != w[0] || got.capacityBytesPerSecond != w[1] {
+				t.Fatalf("provider %d reads %v %f, want %v", i, got.connectMillis, got.capacityBytesPerSecond, w)
 			}
 		}
 	})

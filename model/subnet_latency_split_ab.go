@@ -12,8 +12,8 @@
 //
 // Which subnets: before subnetLatencySplitEverySubnetFrom, those whose keyed
 // address hash has its first bit set (the treated half; the other half is the
-// control); from that date, every subnet. A subnet without a signal, or of one
-// valid provider, keeps 1/k either way, as the split itself does.
+// control); from that date, every subnet. A subnet with no provider measured,
+// or of one valid provider, keeps 1/k either way, as the split itself does.
 //
 // The share is written once: the drain's upsert keeps a stored share over a
 // later one, so a block re-drained after a crash keeps the contribution the
@@ -132,21 +132,30 @@ type SubnetLatencySplitAbSettings struct {
 	SnapshotMaxStale time.Duration
 	// The bound of a snapshot's reads together.
 	SnapshotReadTimeout time.Duration
+	// How long a closed connection's latency and throughput stay in the
+	// snapshot: a block drained this long after it ended still reads the
+	// connections that served it. Closed connections are kept 8 hours.
+	ClosedConnectionMaxAge time.Duration
 }
 
 // A new instance on every call.
 func DefaultSubnetLatencySplitAbSettings() *SubnetLatencySplitAbSettings {
 	return &SubnetLatencySplitAbSettings{
-		Split:               DefaultSubnetLatencySplitSettings(),
-		SnapshotMaxAge:      10 * time.Minute,
-		SnapshotMaxStale:    30 * time.Minute,
-		SnapshotReadTimeout: 30 * time.Second,
+		Split:                  DefaultSubnetLatencySplitSettings(),
+		SnapshotMaxAge:         10 * time.Minute,
+		SnapshotMaxStale:       30 * time.Minute,
+		SnapshotReadTimeout:    30 * time.Second,
+		ClosedConnectionMaxAge: 2 * time.Hour,
 	}
 }
 
-// Each provider's newest connected connection on each hash, with its connect
-// latency and measured throughput.
-func readSubnetLatencyConnections(ctx context.Context) (connections map[subnetLatencyConnectionKey]subnetLatencyConnection, returnErr error) {
+// Each provider's newest connect latency and newest measured throughput on
+// each hash: each from the newest of its connections there, open or closed
+// since minDisconnectTime, that has one. A provider can hold several
+// connections on one hash, and the connect service tests the latency of some
+// only (readSubnetLatencyBlockRows); a connection closed since a block began
+// served the block.
+func readSubnetLatencyConnections(ctx context.Context, minDisconnectTime time.Time) (connections map[subnetLatencyConnectionKey]subnetLatencyConnection, returnErr error) {
 	connections = map[subnetLatencyConnectionKey]subnetLatencyConnection{}
 	returnErr = server.HandleError1(func() error {
 		server.Db(ctx, func(conn server.PgConn) {
@@ -156,36 +165,62 @@ func readSubnetLatencyConnections(ctx context.Context) (connections map[subnetLa
 				SELECT DISTINCT ON (network_client_connection.client_id, network_client_connection.client_address_hash)
 					network_client_connection.client_id,
 					network_client_connection.client_address_hash,
-					network_client_latency.latency_ms,
-					network_client_speed.bytes_per_second
+					network_client_latency.latency_ms
 				FROM network_client_connection
-				LEFT JOIN network_client_latency ON
+				INNER JOIN network_client_latency ON
 					network_client_latency.connection_id = network_client_connection.connection_id
-				LEFT JOIN network_client_speed ON
-					network_client_speed.connection_id = network_client_connection.connection_id
-				WHERE network_client_connection.connected = true
+				WHERE network_client_connection.connected = true OR $1 <= network_client_connection.disconnect_time
 				ORDER BY
 					network_client_connection.client_id,
 					network_client_connection.client_address_hash,
 					network_client_connection.connect_time DESC
 				`,
+				minDisconnectTime.UTC(),
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var clientId server.Id
 					var clientAddressHash []byte
-					var latencyMillis *int64
-					var bytesPerSecond *int64
-					server.Raise(result.Scan(&clientId, &clientAddressHash, &latencyMillis, &bytesPerSecond))
-					connection := subnetLatencyConnection{}
-					if latencyMillis != nil {
-						connectMillis := float64(*latencyMillis)
-						connection.connectMillis = &connectMillis
+					var latencyMillis int64
+					server.Raise(result.Scan(&clientId, &clientAddressHash, &latencyMillis))
+					key := subnetLatencyConnectionKey{clientId: clientId, clientAddressHash: string(clientAddressHash)}
+					connection := connections[key]
+					connectMillis := float64(latencyMillis)
+					connection.connectMillis = &connectMillis
+					connections[key] = connection
+				}
+			})
+			result, err = conn.Query(
+				ctx,
+				`
+				SELECT DISTINCT ON (network_client_connection.client_id, network_client_connection.client_address_hash)
+					network_client_connection.client_id,
+					network_client_connection.client_address_hash,
+					network_client_speed.bytes_per_second
+				FROM network_client_connection
+				INNER JOIN network_client_speed ON
+					network_client_speed.connection_id = network_client_connection.connection_id
+				WHERE network_client_connection.connected = true OR $1 <= network_client_connection.disconnect_time
+				ORDER BY
+					network_client_connection.client_id,
+					network_client_connection.client_address_hash,
+					network_client_connection.connect_time DESC
+				`,
+				minDisconnectTime.UTC(),
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var clientId server.Id
+					var clientAddressHash []byte
+					var bytesPerSecond int64
+					server.Raise(result.Scan(&clientId, &clientAddressHash, &bytesPerSecond))
+					if bytesPerSecond <= 0 {
+						continue
 					}
-					if bytesPerSecond != nil && 0 < *bytesPerSecond {
-						connection.capacityBytesPerSecond = float64(*bytesPerSecond)
-					}
-					connections[subnetLatencyConnectionKey{clientId: clientId, clientAddressHash: string(clientAddressHash)}] = connection
+					key := subnetLatencyConnectionKey{clientId: clientId, clientAddressHash: string(clientAddressHash)}
+					connection := connections[key]
+					connection.capacityBytesPerSecond = float64(bytesPerSecond)
+					connections[key] = connection
 				}
 			})
 		}, server.OptNoRetry())
@@ -203,7 +238,7 @@ type subnetLatencySplitSnapshotCache struct {
 	snapshot  *subnetLatencySplitSnapshot
 	// the reads, which tests replace
 	readUrl         func(ctx context.Context, now time.Time, settings *SubnetLatencySplitSettings) (map[server.Id]float64, error)
-	readConnections func(ctx context.Context) (map[subnetLatencyConnectionKey]subnetLatencyConnection, error)
+	readConnections func(ctx context.Context, minDisconnectTime time.Time) (map[subnetLatencyConnectionKey]subnetLatencyConnection, error)
 }
 
 var subnetLatencySplitSnapshots = &subnetLatencySplitSnapshotCache{
@@ -226,7 +261,7 @@ func (self *subnetLatencySplitSnapshotCache) current(ctx context.Context, now ti
 	urlTcpMillis, err := self.readUrl(readCtx, now, settings.Split)
 	var connections map[subnetLatencyConnectionKey]subnetLatencyConnection
 	if err == nil {
-		connections, err = self.readConnections(readCtx)
+		connections, err = self.readConnections(readCtx, now.Add(-settings.ClosedConnectionMaxAge))
 	}
 	if err != nil {
 		subnetLatencySplitSnapshotReads.WithLabelValues("failed").Inc()
@@ -260,10 +295,12 @@ type subnetLatencyDrainRow struct {
 
 // What a block's split stored, by arm.
 type subnetLatencyDrainOutcome struct {
-	// rows that store a share, and those of them that store none of the block
-	sharedRows map[string]int
-	cutoffRows map[string]int
-	// subnets split, and subnets that kept 1/k for want of a signal
+	// rows that store a share, and those of them that store none of the
+	// block: cut off at 1.5 times, or without a latency
+	sharedRows     map[string]int
+	cutoffRows     map[string]int
+	unmeasuredRows map[string]int
+	// subnets split, and subnets that kept 1/k with no provider measured
 	splitSubnets  map[string]int
 	signalSubnets map[string]int
 }
@@ -279,10 +316,11 @@ func subnetLatencySplitDrainShares(
 ) (sharePpbs map[int]int64, outcome *subnetLatencyDrainOutcome) {
 	sharePpbs = map[int]int64{}
 	outcome = &subnetLatencyDrainOutcome{
-		sharedRows:    map[string]int{},
-		cutoffRows:    map[string]int{},
-		splitSubnets:  map[string]int{},
-		signalSubnets: map[string]int{},
+		sharedRows:     map[string]int{},
+		cutoffRows:     map[string]int{},
+		unmeasuredRows: map[string]int{},
+		splitSubnets:   map[string]int{},
+		signalSubnets:  map[string]int{},
 	}
 	if snapshot == nil {
 		return
@@ -337,7 +375,10 @@ func subnetLatencySplitDrainShares(
 		for j, i := range indexes {
 			sharePpbs[i] = ppbs[j]
 			outcome.sharedRows[arm] += 1
-			if ppbs[j] == 0 {
+			switch {
+			case split.unmeasured[j]:
+				outcome.unmeasuredRows[arm] += 1
+			case split.cutoff[j]:
 				outcome.cutoffRows[arm] += 1
 			}
 		}
@@ -361,11 +402,11 @@ var (
 	}, []string{"outcome"})
 	subnetLatencySplitDrainRows = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_subnet_latency_split_drain_rows_total",
-		Help: "Valid reliability rows the drain stored a latency share for, by arm (treated: the split applies; control: 1/k) and kind: shared (a share stored) and cutoff (a share of nothing, at or over 1.5 times the subnet's lowest latency)",
+		Help: "Valid reliability rows the drain stored a latency share for, by arm (treated: the split applies; control: 1/k) and kind: shared (a share stored), cutoff (a share of nothing, at or over 1.5 times the subnet's lowest latency of the signal the provider is compared by) and unmeasured (a share of nothing, no latency measurement while another provider of the subnet has one)",
 	}, []string{"arm", "kind"})
 	subnetLatencySplitDrainSubnets = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_subnet_latency_split_drain_subnets_total",
-		Help: "Shared subnets of drained reliability blocks, by arm and outcome: split (shares stored) and no_signal (too few providers measured; 1/k)",
+		Help: "Shared subnets of drained reliability blocks, by arm and outcome: split (shares stored) and no_signal (no provider measured; 1/k)",
 	}, []string{"arm", "outcome"})
 	subnetLatencySplitDrainBlocks = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_subnet_latency_split_drain_blocks_total",
@@ -378,7 +419,7 @@ func init() {
 		subnetLatencySplitSnapshotReads.WithLabelValues(outcome)
 	}
 	for _, arm := range []string{subnetLatencySplitArmTreated, subnetLatencySplitArmControl} {
-		for _, kind := range []string{"shared", "cutoff"} {
+		for _, kind := range []string{"shared", "cutoff", "unmeasured"} {
 			subnetLatencySplitDrainRows.WithLabelValues(arm, kind)
 		}
 		for _, outcome := range []string{"split", "no_signal"} {
@@ -403,6 +444,9 @@ func observeSubnetLatencySplitDrain(snapshot *subnetLatencySplitSnapshot, outcom
 	}
 	for arm, count := range outcome.cutoffRows {
 		subnetLatencySplitDrainRows.WithLabelValues(arm, "cutoff").Add(float64(count))
+	}
+	for arm, count := range outcome.unmeasuredRows {
+		subnetLatencySplitDrainRows.WithLabelValues(arm, "unmeasured").Add(float64(count))
 	}
 	for arm, count := range outcome.splitSubnets {
 		subnetLatencySplitDrainSubnets.WithLabelValues(arm, "split").Add(float64(count))

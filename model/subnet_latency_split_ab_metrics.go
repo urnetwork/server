@@ -61,7 +61,8 @@ func newSubnetLatencyArms(
 		}
 		arm := arms[subnetLatencySplitArm([]byte(key), blockTime)]
 		members := subnetLatencySplitMembers(keyRows, urlTcpMillis, ReliabilityBlockDuration)
-		// the latencies by the subnet's signal, as the split compares them
+		// the latencies by the signal each member is compared by, as the
+		// split compares them
 		split := newSubnetLatencySplit(members, settings)
 		k := float64(len(keyRows))
 		squares := float64(0)
@@ -72,8 +73,8 @@ func newSubnetLatencyArms(
 			}
 			squares += share * share
 			if latencyMillis := split.latencyMillis[i]; !math.IsNaN(latencyMillis) {
-				arm.latencySums[split.signal] += share * latencyMillis
-				arm.latencyWeights[split.signal] += share
+				arm.latencySums[split.memberSignals[i]] += share * latencyMillis
+				arm.latencyWeights[split.memberSignals[i]] += share
 			}
 			if total := totalCounts[row.clientId]; 0 < total {
 				arm.successSum += share * float64(okCounts[row.clientId]) / float64(total)
@@ -105,7 +106,7 @@ var (
 	)
 	subnetLatencyArmLatencyDesc = prometheus.NewDesc(
 		"urnetwork_subnet_latency_split_arm_latency_ms",
-		"Reliability-weighted latency of each arm's providers as stored, in ms, by the signal their subnet compares by; the treated arm should be lower",
+		"Reliability-weighted latency of each arm's providers as stored, in ms, by the signal each is compared by; the treated arm should be lower",
 		[]string{"arm", "signal"}, nil,
 	)
 	subnetLatencyArmUrlSuccessDesc = prometheus.NewDesc(

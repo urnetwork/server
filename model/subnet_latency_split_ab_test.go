@@ -171,3 +171,29 @@ func TestSubnetLatencyArmsCompareTheStoredAllocation(t *testing.T) {
 		t.Fatalf("over capacity treated %d control %d", treatedArm.overCapacity, controlArm.overCapacity)
 	}
 }
+
+func TestSubnetLatencySplitDrainSharesCountTheUnmeasuredApart(t *testing.T) {
+	// a treated subnet: 100 and 110 ms by URL time, 160 ms cut off at 1.5
+	// times, and a provider with no latency, cut as unmeasured
+	treated := []byte{0x83, 0x03}
+	clientIds := []server.Id{}
+	for range 4 {
+		clientIds = append(clientIds, server.NewId())
+	}
+	rows := []subnetLatencyDrainRow{}
+	for _, clientId := range clientIds {
+		rows = append(rows, subnetLatencyDrainRow{clientId: clientId, clientAddressHash: treated})
+	}
+	snapshot := &subnetLatencySplitSnapshot{
+		readAt:       server.NowUtc(),
+		urlTcpMillis: map[server.Id]float64{clientIds[0]: 100, clientIds[1]: 110, clientIds[2]: 160},
+		connections:  map[subnetLatencyConnectionKey]subnetLatencyConnection{},
+	}
+	sharePpbs, outcome := subnetLatencySplitDrainShares(rows, subnetLatencySplitEverySubnetFrom.Add(-time.Hour), snapshot, DefaultSubnetLatencySplitSettings())
+	if len(sharePpbs) != 4 || sharePpbs[2] != 0 || sharePpbs[3] != 0 || sharePpbs[0]+sharePpbs[1] != subnetLatencyShareScale {
+		t.Fatalf("shares %v", sharePpbs)
+	}
+	if outcome.sharedRows[subnetLatencySplitArmTreated] != 4 || outcome.cutoffRows[subnetLatencySplitArmTreated] != 1 || outcome.unmeasuredRows[subnetLatencySplitArmTreated] != 1 {
+		t.Fatalf("outcome %+v", outcome)
+	}
+}
