@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,4 +260,69 @@ func TestX402ReconcileResolvesWithoutDoubleGrant(t *testing.T) {
 	connect.AssertEqual(t, table.count(model.PaymentReconcileActionAlreadyCredited, retried.Transaction, false), 1)
 	connect.AssertEqual(t, table.count(model.PaymentReconcileActionCreditUnfulfillable, deleted.Transaction, false), 1)
 	connect.AssertEqual(t, len(table.unresolved(ctx, 10)), 0)
+}
+
+// An agent that hangs up while its payment settles: the facilitator settles,
+// and the request's context ends as it answers. The purchase still reads the
+// answer and grants. Before, the settle's read of the answer and the grant's
+// transaction ran on the request's context: the read failed ("settle
+// failed") or the grant raised on the canceled context, and the record for
+// the reconciler failed on it too, so the payment was taken with nothing
+// granted and nothing to repair it from. The grant fake raises on a canceled
+// context, as the database's transactions do.
+func TestX402PurchaseGrantsWhenTheAgentHangsUpDuringTheSettle(t *testing.T) {
+	setup := newX402V2TestSetup(t)
+	payment, _ := x402V2TestClientPayment(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	previousData := x402GrantDataFunc
+	x402GrantDataFunc = func(connOwner server.PgConn, grantCtx context.Context, networkId server.Id, sku *X402Sku, revenue model.NanoCents, response *X402SettleResponse, receipt *x402Receipt) error {
+		if err := grantCtx.Err(); err != nil {
+			panic(err)
+		}
+		return previousData(connOwner, grantCtx, networkId, sku, revenue, response, receipt)
+	}
+	t.Cleanup(func() { x402GrantDataFunc = previousData })
+	previousAdd := addPaymentReconciliationEvent
+	addPaymentReconciliationEvent = func(connOwner server.PgConn, eventCtx context.Context, event *model.PaymentReconciliationEvent) error {
+		if err := eventCtx.Err(); err != nil {
+			return err
+		}
+		return previousAdd(connOwner, eventCtx, event)
+	}
+	t.Cleanup(func() { addPaymentReconciliationEvent = previousAdd })
+
+	// the agent hangs up as the facilitator answers the settle
+	hangUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/settle") {
+			cancel()
+		}
+		setup.facilitator.serve(w, r)
+	}))
+	t.Cleanup(hangUp.Close)
+	previous := *setup.config
+	c := *setup.config
+	c.Facilitator.Url = hangUp.URL + setup.facilitator.basePath
+	SetX402Config(&c)
+	defer SetX402Config(&previous)
+	setup.facilitator.set(func(f *x402CdpTestFacilitator) {
+		f.requireJwt = false
+	})
+
+	var purchaseErr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				purchaseErr = fmt.Errorf("the purchase raised: %v", r)
+			}
+		}()
+		_, purchaseErr = X402Purchase(ctx, server.NewId(), payment, &X402PurchaseArgs{SkuId: X402SkuData1Tib}, x402PurchaseResource)
+	}()
+	if purchaseErr != nil {
+		t.Fatalf("the settled purchase failed when the agent hung up: %v", purchaseErr)
+	}
+	if len(setup.grants.granted) != 1 {
+		t.Fatalf("the settled purchase granted %d transactions, want its one", len(setup.grants.granted))
+	}
 }

@@ -1456,6 +1456,12 @@ type ProviderEgressCounts struct {
 	// §12.4): bucket, then signal, to providers; every bucket and signal
 	// present.
 	PostQuantumCounts map[string]map[string]int64
+	// The seal-proven providers, the online bucket's positive signal, by
+	// whether the platform lists a post-quantum identity key for them
+	// (ProviderPostQuantumIdentityStates): the share that starts strict
+	// post-quantum identity (network_client_post_quantum_identity.go). nil
+	// when the listings could not be read, and in a snapshot written before it.
+	PostQuantumIdentityCounts map[string]int64
 }
 
 // The IP and protocol labels the dashboard counts publish, in that order.
@@ -1618,6 +1624,9 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 			}
 		})
 	})
+	// the online bucket's seal-proven providers, for the post-quantum
+	// identity share
+	sealProvenClientIds := []server.Id{}
 	// Capture the exact dashboard population before loading its evidence.
 	// Quality follows the score export's published ARIN decision.
 	countFilter := newProviderQualityFilterForClients(ctx, clientIds)
@@ -1656,7 +1665,38 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 			classifiedFacts := countFilter.classifiedEgressFacts(row.clientId, row.claimedCountryCode, row.egressIndex, row.egressQuality, settings, classification)
 			classifiedDecision = decideProviderEgress(classifiedFacts, egressTestEnabled)
 		}
-		counts.addCapability(classifiedDecision, classification, providerPostQuantumSignal(healthCounts))
+		signal := providerPostQuantumSignal(healthCounts)
+		counts.addCapability(classifiedDecision, classification, signal)
+		if classifiedDecision.online && signal == ProviderPostQuantumSignalPositive {
+			sealProvenClientIds = append(sealProvenClientIds, row.clientId)
+		}
+	}
+	counts.PostQuantumIdentityCounts = countProviderPostQuantumIdentity(ctx, sealProvenClientIds, ReadClientPostQuantumKeyListed)
+	return counts
+}
+
+// The seal-proven providers by whether a post-quantum identity key is listed
+// for them, every state present; nil when the listings cannot be read, so an
+// unknown never reads as a share.
+func countProviderPostQuantumIdentity(
+	ctx context.Context,
+	sealProvenClientIds []server.Id,
+	readListed func(context.Context, []server.Id) (map[server.Id]bool, error),
+) map[string]int64 {
+	listed, err := readListed(ctx, sealProvenClientIds)
+	if err != nil {
+		return nil
+	}
+	counts := map[string]int64{
+		ProviderPostQuantumIdentityListed:   0,
+		ProviderPostQuantumIdentityUnlisted: 0,
+	}
+	for _, clientId := range sealProvenClientIds {
+		if listed[clientId] {
+			counts[ProviderPostQuantumIdentityListed] += 1
+		} else {
+			counts[ProviderPostQuantumIdentityUnlisted] += 1
+		}
 	}
 	return counts
 }

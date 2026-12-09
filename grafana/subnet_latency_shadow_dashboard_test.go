@@ -41,7 +41,8 @@ func TestLatencySplitShadowPanelsReadTheNewestComputation(t *testing.T) {
 		190: {
 			gauge("kind", "urnetwork_subnet_latency_shadow_subnets"),
 			gauge("signal", "urnetwork_subnet_latency_shadow_signal_subnets"),
-			gauge("", "urnetwork_subnet_latency_shadow_unmeasured_members"),
+			gauge("outcome", "urnetwork_subnet_latency_shadow_unmeasured_members"),
+			gauge("signal", "urnetwork_subnet_latency_shadow_other_signal_members"),
 			gauge("", "urnetwork_subnet_latency_shadow_url_latency_providers"),
 		},
 		191: {
@@ -82,7 +83,7 @@ func TestLatencySplitShadowPanelsReadTheNewestComputation(t *testing.T) {
 			t.Errorf("panel %d (%s) reads\n%s\nwant\n%s", panelId, panel.Title, strings.Join(got, "\n"), strings.Join(expressions, "\n"))
 		}
 	}
-	for _, part := range []string{"Nothing reads the shadow", "1.5 times", "2 times", "takes no action", "bringyourctl provider subnet-latency-split", "every subnet keeps its total", "until measured"} {
+	for _, part := range []string{"Nothing reads the shadow", "1.5 times", "2 times", "takes no action", "bringyourctl provider subnet-latency-split", "every subnet keeps its total", "no latency measurement", "should be cut", "until measured"} {
 		found := false
 		for panelId := range want {
 			if panel := dashboardPanelById(dashboard, panelId); panel != nil && strings.Contains(panel.Description, part) {

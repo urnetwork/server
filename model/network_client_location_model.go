@@ -2856,7 +2856,7 @@ func adoptCityRowInTx(
 			if row == nil {
 				return
 			}
-			resolution := names.resolveCity(countryCode, listRegion, row.name)
+			resolution := names.resolveCity(countryCode, listRegion, row.name, storedLocationCoordinate(row.latitude, row.longitude))
 			if !resolution.resolved() || resolution.candidate.city.Place.GeonameId != listPlace.GeonameId {
 				continue
 			}
@@ -5266,6 +5266,13 @@ type FindProviders2Args struct {
 	// declaration. A client that requires end-to-end encryption sets it.
 	// Unset keeps the capability-blind answer.
 	RequireModernProvider bool `json:"require_modern_provider"`
+	// RequirePostQuantumIdentity answers only providers the platform lists
+	// with a post-quantum identity key (`ckeypq_`), named providers included,
+	// and says so (FindProviders2Result.PostQuantumIdentityStrict): a client in
+	// strict post-quantum mode sets it (connect PQ-IDENTITY.md §3.6). A
+	// RequireModernProvider request is answered the same way once strict
+	// post-quantum identity has started (network_client_post_quantum_identity.go).
+	RequirePostQuantumIdentity bool `json:"require_post_quantum_identity,omitempty"`
 	// Strict answers the requested targets only. Unset, as every client
 	// before the field sends, a city or region target the score export
 	// published without an admitted provider is answered from its region,
@@ -5351,6 +5358,11 @@ type FindProviders2Result struct {
 	// The request's carrier, echoed: a client that finds no echo is talking
 	// to a server without the filter, which ignored it. Absent without one.
 	Carrier string `json:"carrier,omitempty"`
+	// The answer holds only providers listed with a post-quantum identity
+	// key, under strict post-quantum identity: the request asked, or strict
+	// has started for post-quantum requests. A client makes its next window
+	// clients strict on it (connect PQ-IDENTITY.md §3.6). Absent otherwise.
+	PostQuantumIdentityStrict bool `json:"post_quantum_identity_strict,omitempty"`
 }
 
 // A refused find-providers2 request, in auth-client's refusal shape
@@ -6802,6 +6814,28 @@ func findProviders2LoadCount(count int, exclusionCount int) int {
 }
 
 func FindProviders2(
+	findProviders2 *FindProviders2Args,
+	session *session.ClientSession,
+) (*FindProviders2Result, error) {
+	result, err := findProviders2Answer(findProviders2, session)
+	if err != nil {
+		return result, err
+	}
+	// strict post-quantum identity filters every answer, in either mode
+	// (network_client_post_quantum_identity.go)
+	return applyFindProviders2PostQuantumIdentity(
+		session.Ctx,
+		findProviders2,
+		result,
+		func() bool {
+			return PostQuantumIdentityStrictStarted(session.Ctx, time.Now())
+		},
+		ReadClientPostQuantumKeyListed,
+	)
+}
+
+// The answer to a request before strict post-quantum identity filters it.
+func findProviders2Answer(
 	findProviders2 *FindProviders2Args,
 	session *session.ClientSession,
 ) (*FindProviders2Result, error) {

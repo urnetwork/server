@@ -176,3 +176,62 @@ func TestSubnetLatencyShadowKeepsAProviderAbsentFromTheBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestSubnetLatencyShadowCountsTheUnmeasuredApartFromTheCutoff(t *testing.T) {
+	clientIds := []server.Id{}
+	for range 7 {
+		clientIds = append(clientIds, server.NewId())
+	}
+	millis := func(value float64) *float64 {
+		return &value
+	}
+	row := func(clientId server.Id, hash byte, connectMillis *float64) subnetLatencyBlockRow {
+		return subnetLatencyBlockRow{
+			clientId:               clientId,
+			networkId:              server.NewId(),
+			clientAddressHash:      []byte{hash},
+			byteCount:              60_000,
+			connectMillis:          connectMillis,
+			capacityBytesPerSecond: 1e8,
+		}
+	}
+	rows := []subnetLatencyBlockRow{
+		// a subnet compared by URL time: two URL members; a member without a
+		// URL time at 1.75 times the lowest connect latency, cut off; a member
+		// with no latency, cut as unmeasured
+		row(clientIds[0], 0x61, millis(20)),
+		row(clientIds[1], 0x61, millis(22)),
+		row(clientIds[2], 0x61, millis(35)),
+		row(clientIds[3], 0x61, nil),
+		// a subnet where no member is measured: 1/k
+		row(clientIds[4], 0x62, nil),
+		row(clientIds[5], 0x62, nil),
+		// alone
+		row(clientIds[6], 0x63, nil),
+	}
+	urlTcpMillis := map[server.Id]float64{clientIds[0]: 100, clientIds[1]: 120}
+	locationClientScores := subnetLatencyShadowTestScores(clientIds)
+	summary := newSubnetLatencyShadowSummary(server.NowUtc(), 7, rows, urlTcpMillis, locationClientScores, DefaultSubnetLatencyShadowSettings())
+	if summary.sharedSubnets != 2 || summary.signalSubnets[SubnetLatencySignalUrlTcp] != 1 || summary.signalSubnets[SubnetLatencySignalNone] != 1 {
+		t.Fatalf("shared %d by signal %v", summary.sharedSubnets, summary.signalSubnets)
+	}
+	if summary.unmeasuredCut != 1 || summary.unmeasuredKept != 2 {
+		t.Fatalf("unmeasured cut %d kept %d; want 1 and 2", summary.unmeasuredCut, summary.unmeasuredKept)
+	}
+	if summary.cutoffMembers != 1 || summary.signalCutoffMembers[SubnetLatencySignalConnectRtt] != 1 || summary.signalCutoffMembers[SubnetLatencySignalUrlTcp] != 0 {
+		t.Fatalf("cut off %d by signal %v; want the 35 ms member, by its connect latency", summary.cutoffMembers, summary.signalCutoffMembers)
+	}
+	if summary.cutoffSubnets != 1 || summary.signalCutoffSubnets[SubnetLatencySignalUrlTcp] != 1 {
+		t.Fatalf("cutoff subnets %d by signal %v", summary.cutoffSubnets, summary.signalCutoffSubnets)
+	}
+	if summary.otherSignalMembers[SubnetLatencySignalConnectRtt] != 1 || summary.otherSignalMembers[SubnetLatencySignalUrlTcp] != 0 {
+		t.Fatalf("other signal members %v", summary.otherSignalMembers)
+	}
+	if summary.recursiveMember != 0 {
+		t.Fatalf("recursive %d, want none at 1.75 times", summary.recursiveMember)
+	}
+	// the cut off and the unmeasured members lose their draw weight
+	if quality := summary.draws[RankModeQuality]; quality.members != 7 || quality.zeroedMembers != 2 {
+		t.Fatalf("quality members %d zeroed %d", quality.members, quality.zeroedMembers)
+	}
+}

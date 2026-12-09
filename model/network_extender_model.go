@@ -1111,30 +1111,48 @@ func RecordNetworkExtenderProbeResult(
 			return
 		}
 
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			UPDATE network_extender
-			SET active = false, revoke_time = $2
-			WHERE extender_id = $1
-			`,
-			extenderId,
-			probeTime.UTC(),
-		))
-		message, err := signRevocation(extender, probeTime)
-		server.Raise(err)
-		insertNetworkExtenderPublishInTx(
-			ctx,
-			tx,
-			extenderId,
-			NetworkExtenderPublishKindRevocation,
-			message,
-			probeTime,
-		)
+		revokeNetworkExtenderInTx(ctx, tx, extender, probeTime, signRevocation)
 		outcome.ExtenderRevoked = true
 	})
 
 	return outcome
+}
+
+// Revokes an active extender that has just lost its last active address,
+// inside the transaction that deactivated it: the extender is inactive from
+// revokeTime, and the revocation signed at the same time is queued with it, so
+// the directory never learns of a withdrawal without its proof, and the seed's
+// revocation, which is signed at the stored time, orders exactly as the queued
+// one. The probes revoke through here (RecordNetworkExtenderProbeResult), and
+// so does an activation that displaces an identity
+// (RetireDisplacedNetworkExtenders).
+func revokeNetworkExtenderInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	extender *NetworkExtender,
+	revokeTime time.Time,
+	signRevocation NetworkExtenderRevocationSigner,
+) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		UPDATE network_extender
+		SET active = false, revoke_time = $2
+		WHERE extender_id = $1
+		`,
+		extender.ExtenderId,
+		revokeTime.UTC(),
+	))
+	message, err := signRevocation(extender, revokeTime)
+	server.Raise(err)
+	insertNetworkExtenderPublishInTx(
+		ctx,
+		tx,
+		extender.ExtenderId,
+		NetworkExtenderPublishKindRevocation,
+		message,
+		revokeTime,
+	)
 }
 
 // PublishNetworkExtenderRecord signs and queues a fresh record for one
