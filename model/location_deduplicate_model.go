@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/urnetwork/glog"
 
@@ -15,16 +16,18 @@ import (
 // The init task de-duplicates (connect/GEOMAP.md §4.2): every stored row is
 // resolved to a place of the canonical place list by the rule of
 // location_match.go -- its geoname id, else the place its name anchors to,
-// else the single place within the matching distance -- and the rows that
-// resolve to the same place are one place. Each group keeps one row: the row
+// else the single place within the matching distance whose coordinate the
+// row's own agrees with -- and the rows that resolve to the same place are one
+// place. Each group keeps one row: the row
 // with the place's id, else the most referenced, else the oldest. The kept row
 // takes the place's id (and a city its coordinate) when it lacks them; a row
 // that resolves to nothing is left alone, as is a row that is alone in its
 // place apart from taking the id. Every column that names a merged row is then
-// repointed to the kept row, once per column for the whole run, the merged rows
-// are deleted, and one more pass catches any reference written in between.
-// Regions are merged before cities, since a city is resolved within the
-// region its region row is, which must be settled first.
+// repointed to the kept row, one walk per column for the whole run in bounded
+// batches by the table's primary key (location_reference_walk.go), the merged
+// rows are deleted, and one more walk catches any reference written in
+// between. Regions are merged before cities, since a city is resolved within
+// the region its region row is, which must be settled first.
 
 // How a merge repoints one column.
 type locationReferenceKind int
@@ -214,15 +217,41 @@ func locationReferenceDriftInTx(ctx context.Context, tx server.PgTx) (unknownCol
 // The tunables of a de-duplication run.
 type LocationDeduplicationSettings struct {
 	// the rows of one statement's merge mapping or deletion; a mapping of this
-	// many pairs is two arrays of 1.6 MB, and each statement over a history
-	// table without a location index reads that table once
+	// many pairs is two arrays of 1.6 MB, and each one is walked over every
+	// referencing table
 	MergeBatchSize int
+	// the rows of a referencing table one walk statement reads, by primary
+	// key. 50k rows of the reliability history are about 50k page reads,
+	// about 0.1-0.3 s when cached; its 170M rows are about 3,400 batches
+	WalkBatchSize int
+	// the fewest rows a batch that ended on its bounds is retried with
+	WalkMinBatchSize int
+	// each walk statement's statement_timeout; a batch past it is retried
+	// with half the rows
+	WalkStatementTimeout time.Duration
+	// the least rest between batches; a walk also rests as long as its last
+	// batch took. Non-positive rests only that long
+	WalkPause time.Duration
+	// consecutive batches ending on their bounds that stop the run; the next
+	// run resumes from the last committed batch
+	WalkMaxAttempts int
+	// the bound of each Redis read or write of the walk's progress
+	WalkProgressTimeout time.Duration
+	// how long Redis keeps a walk's progress after its last batch
+	WalkProgressTtl time.Duration
 }
 
 // The settings DeduplicateLocations runs with.
 func DefaultLocationDeduplicationSettings() *LocationDeduplicationSettings {
 	return &LocationDeduplicationSettings{
-		MergeBatchSize: 100000,
+		MergeBatchSize:       100000,
+		WalkBatchSize:        50000,
+		WalkMinBatchSize:     100,
+		WalkStatementTimeout: 10 * time.Second,
+		WalkPause:            100 * time.Millisecond,
+		WalkMaxAttempts:      8,
+		WalkProgressTimeout:  2 * time.Second,
+		WalkProgressTtl:      30 * 24 * time.Hour,
 	}
 }
 
@@ -284,6 +313,48 @@ func deduplicateLocationsWithSettings(
 	}
 
 	deduplication := &LocationDeduplication{}
+	// the walk keys of the referencing tables, read once per run
+	walkKeys := locationWalkKeys{}
+
+	// A sweep a stopped run owes goes first: its merged rows are gone, so
+	// nothing below would plan them again. A merged row whose deletion rolled
+	// back still exists, and is planned again below like any other.
+	if progress := loadLocationWalkProgress(ctx, settings); progress != nil && progress.Pass == locationWalkPassSweep {
+		existingLocationIds := map[server.Id]bool{}
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `SELECT location_id FROM location WHERE location_id = ANY($1::uuid[])`, progress.MemberIds)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var locationId server.Id
+					server.Raise(result.Scan(&locationId))
+					existingLocationIds[locationId] = true
+				}
+			})
+		})
+		memberIds := []server.Id{}
+		canonicalIds := []server.Id{}
+		for i, memberId := range progress.MemberIds {
+			if i < len(progress.CanonicalIds) && !existingLocationIds[memberId] {
+				memberIds = append(memberIds, memberId)
+				canonicalIds = append(canonicalIds, progress.CanonicalIds[i])
+			}
+		}
+		if 0 < len(memberIds) {
+			glog.Infof("[loc]resuming the sweep of %d merged %s rows at %s\n", len(memberIds), progress.LocationType, progress.Reference)
+			walk := &locationMergeWalk{
+				locationType: progress.LocationType,
+				memberIds:    memberIds,
+				canonicalIds: canonicalIds,
+				digest:       progress.Digest,
+				pass:         locationWalkPassSweep,
+				resume:       progress,
+				settings:     settings,
+				keys:         walkKeys,
+			}
+			deduplication.RepointedReferenceCount += walk.repoint(ctx)
+		}
+		clearLocationWalkProgress(ctx, settings)
+	}
 
 	regionMerges := planLocationMerges(loadLocationRows(ctx, LocationTypeRegion), func(row *locationRow) (placeKey, placeResolution, bool) {
 		if row.geonameId != 0 {
@@ -303,6 +374,7 @@ func deduplicateLocationsWithSettings(
 		regionMerges,
 		deduplication,
 		settings,
+		walkKeys,
 	)
 
 	// the list's region of each region row as it now stands, the scope its
@@ -317,7 +389,7 @@ func deduplicateLocationsWithSettings(
 		if row.geonameId != 0 {
 			return placeKey{countryCode: row.countryCode, geonameId: row.geonameId}, placeResolution{}, true
 		}
-		resolution := placeNames.resolveCity(row.countryCode, locationIdListRegions[row.regionLocationId], row.name)
+		resolution := placeNames.resolveCity(row.countryCode, locationIdListRegions[row.regionLocationId], row.name, row.coordinate)
 		if !resolution.resolved() {
 			return placeKey{}, resolution, false
 		}
@@ -330,6 +402,7 @@ func deduplicateLocationsWithSettings(
 		cityMerges,
 		deduplication,
 		settings,
+		walkKeys,
 	)
 
 	glog.Infof(
@@ -357,7 +430,9 @@ func loadLocationRows(ctx context.Context, locationType LocationType) []*locatio
 					location_name,
 					country_code,
 					region_location_id,
-					geoname_id
+					geoname_id,
+					latitude,
+					longitude
 				FROM location
 				WHERE location_type = $1
 			`,
@@ -368,13 +443,18 @@ func loadLocationRows(ctx context.Context, locationType LocationType) []*locatio
 				row := &locationRow{}
 				var regionLocationId *server.Id
 				var geonameId *int64
+				var latitude *float64
+				var longitude *float64
 				server.Raise(result.Scan(
 					&row.locationId,
 					&row.name,
 					&row.countryCode,
 					&regionLocationId,
 					&geonameId,
+					&latitude,
+					&longitude,
 				))
+				row.coordinate = storedLocationCoordinate(latitude, longitude)
 				row.countryCode = strings.ToLower(row.countryCode)
 				if regionLocationId != nil {
 					row.regionLocationId = *regionLocationId
@@ -391,46 +471,50 @@ func loadLocationRows(ctx context.Context, locationType LocationType) []*locatio
 type locationReferenceCounts map[string]map[server.Id]int
 
 // Counts, for each column a merge of locationType rows rewrites, the rows
-// naming each of the given locations. Columns without an index are read in
-// full, once each, joined against the ids.
-func countLocationReferences(ctx context.Context, locationType LocationType, locationIds []server.Id) locationReferenceCounts {
+// naming each of the given locations. The columns without a location index
+// are walked by primary key in bounded batches (location_reference_walk.go);
+// the key columns, indexed by location, are counted in one statement each.
+func countLocationReferences(
+	ctx context.Context,
+	locationType LocationType,
+	locationIds []server.Id,
+	settings *LocationDeduplicationSettings,
+	walkKeys locationWalkKeys,
+) locationReferenceCounts {
 	counts := locationReferenceCounts{}
+	for _, reference := range walkedLocationReferences(locationType) {
+		walk := &locationWalk{
+			reference: reference,
+			key:       walkKeys.get(ctx, reference.table),
+			statement: locationWalkCount,
+			memberIds: locationIds,
+			settings:  settings,
+		}
+		_, locationIdCounts := walk.run(ctx, nil)
+		counts[reference.table+"."+reference.column] = locationIdCounts
+	}
 	server.Db(ctx, func(conn server.PgConn) {
 		for _, reference := range locationReferences {
-			if !reference.repoints(locationType) {
+			if !reference.repoints(locationType) || reference.kind != locationReferenceKey {
 				continue
 			}
 			locationIdCounts := map[server.Id]int{}
-			sql := fmt.Sprintf(
-				`
-					SELECT
-						referencing.%[2]s,
-						COUNT(*)
-					FROM %[1]s AS referencing
-					INNER JOIN unnest($1::uuid[]) AS merged(location_id) ON merged.location_id = referencing.%[2]s
-					GROUP BY referencing.%[2]s
-				`,
-				reference.table,
-				reference.column,
-			)
-			if reference.kind == locationReferenceHierarchy {
-				// a region's own row names itself; only its cities count
-				sql = fmt.Sprintf(
+			result, err := conn.Query(
+				ctx,
+				fmt.Sprintf(
 					`
 						SELECT
 							referencing.%[2]s,
 							COUNT(*)
 						FROM %[1]s AS referencing
 						INNER JOIN unnest($1::uuid[]) AS merged(location_id) ON merged.location_id = referencing.%[2]s
-						WHERE referencing.location_type = '%[3]s'
 						GROUP BY referencing.%[2]s
 					`,
 					reference.table,
 					reference.column,
-					LocationTypeCity,
-				)
-			}
-			result, err := conn.Query(ctx, sql, locationIds)
+				),
+				locationIds,
+			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var locationId server.Id
@@ -455,10 +539,11 @@ func (self locationReferenceCounts) total(locationId server.Id) int {
 }
 
 // Carries out a plan: the kept rows take their place's id (and a city its
-// coordinate), every reference to a merged row is repointed in one pass per
-// column, the merged rows are deleted, and a second pass repoints any
-// reference written in between. It returns the places with merged rows, the
-// rows merged and the rows keyed.
+// coordinate), every reference to a merged row is repointed in one walk per
+// column, the merged rows are deleted, and a second walk repoints any
+// reference written in between. The walks keep their progress, so a stopped
+// run's successor resumes them (location_reference_walk.go). It returns the
+// places with merged rows, the rows merged and the rows keyed.
 func applyLocationMerges(
 	ctx context.Context,
 	placeNames *locationPlaceNames,
@@ -466,9 +551,10 @@ func applyLocationMerges(
 	merges []*locationMerge,
 	deduplication *LocationDeduplication,
 	settings *LocationDeduplicationSettings,
+	walkKeys locationWalkKeys,
 ) (groupCount int, mergedRowCount int, keyedRowCount int) {
 	// Which of several rows without the place's id is kept depends on their
-	// references, which are counted only for those rows: counting reads the
+	// references, which are counted only for those rows: counting walks the
 	// connection history tables in full.
 	unkeyedIds := []server.Id{}
 	for _, merge := range merges {
@@ -480,7 +566,7 @@ func applyLocationMerges(
 		}
 	}
 	if 0 < len(unkeyedIds) {
-		counts := countLocationReferences(ctx, locationType, unkeyedIds)
+		counts := countLocationReferences(ctx, locationType, unkeyedIds, settings, walkKeys)
 		for _, merge := range merges {
 			if len(merge.memberRows) == 0 || merge.canonicalRow.geonameId == merge.key.geonameId {
 				continue
@@ -596,7 +682,26 @@ func applyLocationMerges(
 		return
 	}
 
-	deduplication.RepointedReferenceCount += repointLocationReferences(ctx, locationType, memberIds, canonicalIds, settings)
+	walk := &locationMergeWalk{
+		locationType: locationType,
+		memberIds:    memberIds,
+		canonicalIds: canonicalIds,
+		digest:       locationMergeMappingDigest(locationType, memberIds, canonicalIds),
+		pass:         locationWalkPassRepoint,
+		settings:     settings,
+		keys:         walkKeys,
+	}
+	// a repoint a stopped run left part done, for these same merges
+	if progress := loadLocationWalkProgress(ctx, settings); progress != nil && progress.Pass == locationWalkPassRepoint && progress.Digest == walk.digest {
+		glog.Infof("[loc]resuming the repoint of %d merged %s rows at %s\n", len(memberIds), locationType, progress.Reference)
+		walk.resume = progress
+	}
+	deduplication.RepointedReferenceCount += walk.repoint(ctx)
+	// From the first deletion the merged rows cannot be planned again, so the
+	// sweep they are owed is kept with its mapping before any goes.
+	walk.pass = locationWalkPassSweep
+	walk.resume = nil
+	saveLocationWalkProgress(ctx, walk.progress("", nil), settings)
 	for start := 0; start < len(memberIds); start += settings.MergeBatchSize {
 		end := min(start+settings.MergeBatchSize, len(memberIds))
 		var batchDeletedCount int
@@ -620,7 +725,8 @@ func applyLocationMerges(
 	}
 	// No lookup finds a deleted row, so a reference to one can only have been
 	// written between the pass above and the deletion; this pass takes those.
-	sweptCount := repointLocationReferences(ctx, locationType, memberIds, canonicalIds, settings)
+	sweptCount := walk.repoint(ctx)
+	clearLocationWalkProgress(ctx, settings)
 	if 0 < sweptCount {
 		glog.Infof("[loc]swept %d references to merged %s rows written during the merge\n", sweptCount, locationType)
 	}
@@ -628,79 +734,150 @@ func applyLocationMerges(
 	return
 }
 
+// One pass of a merge over every column that can name its merged rows.
+type locationMergeWalk struct {
+	locationType LocationType
+	memberIds    []server.Id
+	canonicalIds []server.Id
+	// locationMergeMappingDigest of the mapping
+	digest string
+	pass   string
+	// where a stopped run left this pass, or nil to start it
+	resume   *locationWalkProgress
+	settings *LocationDeduplicationSettings
+	keys     locationWalkKeys
+	// test only: called with each batch's column and range before it runs
+	observeBatch func(reference *locationReference, lower []string, upper []string)
+}
+
+// The progress of the pass at a column and cursor, with the mapping for a
+// sweep.
+func (self *locationMergeWalk) progress(reference string, cursor []string) *locationWalkProgress {
+	progress := &locationWalkProgress{
+		Digest:       self.digest,
+		LocationType: self.locationType,
+		Pass:         self.pass,
+		Reference:    reference,
+		Cursor:       cursor,
+	}
+	if self.pass == locationWalkPassSweep {
+		progress.MemberIds = self.memberIds
+		progress.CanonicalIds = self.canonicalIds
+	}
+	return progress
+}
+
 // Rewrites every column that can name the merged rows to name their kept rows
-// instead: one statement per column for the whole mapping (per batch of it),
-// each joining the column against the mapping, so a column without an index
-// is read once, not once per place.
-func repointLocationReferences(
-	ctx context.Context,
-	locationType LocationType,
-	memberIds []server.Id,
-	canonicalIds []server.Id,
-	settings *LocationDeduplicationSettings,
-) int64 {
+// instead, and returns the rows rewritten. The walked columns go in bounded
+// batches by primary key, keeping the pass's progress after each one; the key
+// columns, indexed by location and small, in one statement per batch of the
+// mapping as before. A resumed pass skips the columns before the one it
+// stopped in and continues that one from its cursor.
+func (self *locationMergeWalk) repoint(ctx context.Context) int64 {
 	var repointedCount int64
+	resumeReference := ""
+	var resumeCursor []string
+	if self.resume != nil {
+		resumeReference = self.resume.Reference
+		resumeCursor = self.resume.Cursor
+	}
+	walkedReferences := walkedLocationReferences(self.locationType)
+	if resumeReference != "" && !slices.ContainsFunc(walkedReferences, func(reference *locationReference) bool {
+		return reference.table+"."+reference.column == resumeReference
+	}) {
+		// the inventory changed under the progress: start the pass over
+		resumeReference = ""
+		resumeCursor = nil
+	}
+	for _, reference := range walkedReferences {
+		name := reference.table + "." + reference.column
+		var cursor []string
+		if resumeReference != "" {
+			if name != resumeReference {
+				continue
+			}
+			cursor = resumeCursor
+			resumeReference = ""
+		}
+		// a mapping of more than one batch keeps progress in its last, so a
+		// resumed column has walked the others
+		lastStart := ((len(self.memberIds) - 1) / self.settings.MergeBatchSize) * self.settings.MergeBatchSize
+		for start := 0; start < len(self.memberIds); start += self.settings.MergeBatchSize {
+			end := min(start+self.settings.MergeBatchSize, len(self.memberIds))
+			batchCursor := cursor
+			if start != lastStart {
+				if cursor != nil {
+					continue
+				}
+				batchCursor = nil
+			}
+			startTime := time.Now()
+			walk := &locationWalk{
+				reference:    reference,
+				key:          self.keys.get(ctx, reference.table),
+				statement:    locationWalkRepoint,
+				memberIds:    self.memberIds[start:end],
+				canonicalIds: self.canonicalIds[start:end],
+				settings:     self.settings,
+			}
+			if start == lastStart {
+				walk.progress = func(cursor []string) {
+					saveLocationWalkProgress(ctx, self.progress(name, cursor), self.settings)
+				}
+			}
+			if self.observeBatch != nil {
+				walk.observeBatch = func(lower []string, upper []string) {
+					self.observeBatch(reference, lower, upper)
+				}
+			}
+			rewrittenCount, _ := walk.run(ctx, batchCursor)
+			if 0 < rewrittenCount {
+				glog.Infof("[loc]%s pass repointed %d rows of %s in %s\n", self.pass, rewrittenCount, name, time.Since(startTime).Round(time.Millisecond))
+			}
+			repointedCount += rewrittenCount
+		}
+	}
+
 	for _, reference := range locationReferences {
-		if !reference.repoints(locationType) {
+		if !reference.repoints(self.locationType) || reference.kind != locationReferenceKey {
 			continue
 		}
-		for start := 0; start < len(memberIds); start += settings.MergeBatchSize {
-			end := min(start+settings.MergeBatchSize, len(memberIds))
-			batchMemberIds := memberIds[start:end]
-			batchCanonicalIds := canonicalIds[start:end]
+		for start := 0; start < len(self.memberIds); start += self.settings.MergeBatchSize {
+			end := min(start+self.settings.MergeBatchSize, len(self.memberIds))
+			batchMemberIds := self.memberIds[start:end]
+			batchCanonicalIds := self.canonicalIds[start:end]
 			var rewrittenCount int64
 			server.Tx(ctx, func(tx server.PgTx) {
-				switch reference.kind {
-				case locationReferenceUpdate, locationReferenceHierarchy:
-					sql := fmt.Sprintf(
+				joinedKeyColumns := strings.Join(reference.keyColumns, ", ")
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					fmt.Sprintf(
 						`
-							UPDATE %[1]s AS referencing
-							SET %[2]s = merged.canonical_id
-							FROM unnest($1::uuid[], $2::uuid[]) AS merged(member_id, canonical_id)
-							WHERE referencing.%[2]s = merged.member_id
+							INSERT INTO %[1]s (%[3]s, %[2]s)
+							SELECT %[3]s, merged.canonical_id
+							FROM %[1]s AS referencing
+							INNER JOIN unnest($1::uuid[], $2::uuid[]) AS merged(member_id, canonical_id) ON
+								merged.member_id = referencing.%[2]s
+							ON CONFLICT DO NOTHING
 						`,
 						reference.table,
 						reference.column,
-					)
-					if reference.kind == locationReferenceHierarchy {
-						// a region row names itself; only its cities move
-						sql += fmt.Sprintf(` AND referencing.location_type = '%s'`, LocationTypeCity)
-					}
-					tag, err := tx.Exec(ctx, sql, batchMemberIds, batchCanonicalIds)
-					server.Raise(err)
-					rewrittenCount = tag.RowsAffected()
-				case locationReferenceKey:
-					joinedKeyColumns := strings.Join(reference.keyColumns, ", ")
-					server.RaisePgResult(tx.Exec(
-						ctx,
-						fmt.Sprintf(
-							`
-								INSERT INTO %[1]s (%[3]s, %[2]s)
-								SELECT %[3]s, merged.canonical_id
-								FROM %[1]s AS referencing
-								INNER JOIN unnest($1::uuid[], $2::uuid[]) AS merged(member_id, canonical_id) ON
-									merged.member_id = referencing.%[2]s
-								ON CONFLICT DO NOTHING
-							`,
-							reference.table,
-							reference.column,
-							joinedKeyColumns,
-						),
-						batchMemberIds,
-						batchCanonicalIds,
-					))
-					tag, err := tx.Exec(
-						ctx,
-						fmt.Sprintf(
-							`DELETE FROM %[1]s WHERE %[2]s = ANY($1::uuid[])`,
-							reference.table,
-							reference.column,
-						),
-						batchMemberIds,
-					)
-					server.Raise(err)
-					rewrittenCount = tag.RowsAffected()
-				}
+						joinedKeyColumns,
+					),
+					batchMemberIds,
+					batchCanonicalIds,
+				))
+				tag, err := tx.Exec(
+					ctx,
+					fmt.Sprintf(
+						`DELETE FROM %[1]s WHERE %[2]s = ANY($1::uuid[])`,
+						reference.table,
+						reference.column,
+					),
+					batchMemberIds,
+				)
+				server.Raise(err)
+				rewrittenCount = tag.RowsAffected()
 			})
 			repointedCount += rewrittenCount
 		}

@@ -124,19 +124,47 @@ func TestPlaceRuneDistanceWithinLimitMatchesFullDistance(t *testing.T) {
 	}
 }
 
-// The shorter name decides the limit: 2 below 8 runes, 3 from 8.
-func TestPlaceNameMatchLimit(t *testing.T) {
-	limit := func(a string, b string) int {
-		return placeNameMatchLimit([]rune(normalizePlaceName(a)), []rune(normalizePlaceName(b)))
+// A loose match is at most LooseMaxNameDistance edits for every length --
+// the old 3 for names of 8 or more letters is gone -- and needs the row's
+// coordinate within LooseMaxKm of the place's.
+func TestLooseMatchLimits(t *testing.T) {
+	settings := defaultLocationMatchSettings()
+	connect.AssertEqual(t, settings.LooseMaxNameDistance, 2)
+	connect.AssertEqual(t, settings.LooseMaxKm, float64(10))
+
+	placeNames := loadMatchTestPlaceNames(t)
+	stratford := &geo.LatLon{Latitude: 52.1824, Longitude: -1.6992}
+	for _, test := range []struct {
+		name       string
+		coordinate *geo.LatLon
+		kind       placeResolutionKind
+	}{
+		// 1 and 2 edits at the place's coordinate: loose
+		{name: "Stratford-upon-Avn", coordinate: stratford, kind: placeLooselyMatched},
+		{name: "Stratfrd-upon-Avn", coordinate: stratford, kind: placeLooselyMatched},
+		// 3 edits, which the old limit took for a name this long: none
+		{name: "Strtfrd-upon-Avn", coordinate: stratford, kind: placeUnresolved},
+		// 1 edit, but no coordinate: a place of its own
+		{name: "Stratford-upon-Avn", coordinate: nil, kind: placeDistinct},
+		// 1 edit, 11 km north of the place: a place of its own
+		{name: "Stratford-upon-Avn", coordinate: &geo.LatLon{Latitude: 52.2813, Longitude: -1.6992}, kind: placeDistinct},
+		// 9 km north: loose
+		{name: "Stratford-upon-Avn", coordinate: &geo.LatLon{Latitude: 52.2633, Longitude: -1.6992}, kind: placeLooselyMatched},
+	} {
+		resolution := resolveStoredCity(placeNames, "gb", "England", test.name, test.coordinate)
+		if resolution.kind != test.kind {
+			t.Errorf("%q at %v resolves %s, want %s", test.name, test.coordinate, resolution.kind, test.kind)
+		}
 	}
-	// the shorter name decides
-	connect.AssertEqual(t, limit("Bath", "Bathgate"), 2)
-	connect.AssertEqual(t, limit("Hessen", "Hesse"), 2)
-	// 7 characters: 2
-	connect.AssertEqual(t, limit("St Ives", "Saint Ives"), 2)
-	// 8 characters: 3
-	connect.AssertEqual(t, limit("St Denis", "Saint Denis"), 3)
-	connect.AssertEqual(t, limit("Sao Paulo", "Sao Pualo"), 3)
+
+	// non-positive or negative settings disable loose matches
+	noRadius := newLocationPlaceNames(placeNames.places)
+	noRadius.settings.LooseMaxKm = 0
+	connect.AssertEqual(t, resolveStoredCity(noRadius, "gb", "England", "Stratford-upon-Avn", stratford).kind, placeDistinct)
+	noDistance := newLocationPlaceNames(placeNames.places)
+	noDistance.settings.LooseMaxNameDistance = -1
+	connect.AssertEqual(t, resolveStoredCity(noDistance, "gb", "England", "Stratford-upon-Avn", stratford).kind, placeUnresolved)
+	connect.AssertEqual(t, resolveStoredCity(noDistance, "gb", "England", "Stratford-upon-Avon", stratford).kind, placeAnchored)
 }
 
 // A place list of real GeoLite2 entries (names, ids, coordinates of the
@@ -205,21 +233,26 @@ func loadMatchTestPlaceNames(t *testing.T) *locationPlaceNames {
 }
 
 // Resolves a city row by the rule: its region row's name to the list's region
-// first, then its own name within that region, or within the whole country
-// when the region row resolves to none.
-func resolveStoredCity(placeNames *locationPlaceNames, countryCode string, regionRowName string, name string) placeResolution {
-	return placeNames.resolveCity(countryCode, placeNames.regionOfRow(countryCode, regionRowName, 0), name)
+// first, then its own name and coordinate (nil for none) within that region,
+// or within the whole country when the region row resolves to none.
+func resolveStoredCity(placeNames *locationPlaceNames, countryCode string, regionRowName string, name string, coordinate *geo.LatLon) placeResolution {
+	return placeNames.resolveCity(countryCode, placeNames.regionOfRow(countryCode, regionRowName, 0), name, coordinate)
 }
 
 // The rule on stored rows without ids: every variant of a place resolves to
 // it, every real place resolves to itself -- so no two distinct places can
-// ever merge -- and a name in reach of two places resolves to neither.
+// ever merge -- a name in reach of two places resolves to neither, and a name
+// in reach of one is taken for it only at its coordinate.
 func TestResolveStoredPlaceNames(t *testing.T) {
 	placeNames := loadMatchTestPlaceNames(t)
+	kyiv := &geo.LatLon{Latitude: 50.4501, Longitude: 30.5234}
+	stratford := &geo.LatLon{Latitude: 52.1916, Longitude: -1.7083}
+	uxbridge := &geo.LatLon{Latitude: 51.5461, Longitude: -0.4786}
 	for _, test := range []struct {
 		countryCode string
 		regionRow   string
 		name        string
+		coordinate  *geo.LatLon
 		geonameId   uint32
 		kind        placeResolutionKind
 		distance    int
@@ -227,12 +260,16 @@ func TestResolveStoredPlaceNames(t *testing.T) {
 		// variants of one place
 		{countryCode: "br", regionRow: "São Paulo", name: "Sao Paulo", geonameId: 3448439, kind: placeAnchored},
 		{countryCode: "br", regionRow: "Sao Paulo", name: "SÃO PAULO", geonameId: 3448439, kind: placeAnchored},
-		{countryCode: "ua", regionRow: "Kyiv City", name: "Kiev", geonameId: 703448, kind: placeLooselyMatched, distance: 2},
+		{countryCode: "ua", regionRow: "Kyiv City", name: "Kiev", coordinate: kyiv, geonameId: 703448, kind: placeLooselyMatched, distance: 2},
 		// a region row that resolves to no region: the whole country is the scope
-		{countryCode: "ua", regionRow: "Kiev Oblast (old)", name: "Kiev", geonameId: 703448, kind: placeLooselyMatched, distance: 2},
-		{countryCode: "gb", regionRow: "England", name: "Stratford-upon-Avn", geonameId: 2636713, kind: placeLooselyMatched, distance: 1},
-		{countryCode: "gb", regionRow: "England", name: "Stratfrd-upon-Avn", geonameId: 2636713, kind: placeLooselyMatched, distance: 2},
-		{countryCode: "gb", regionRow: "England", name: "Uxbridg", geonameId: 2635042, kind: placeLooselyMatched, distance: 1},
+		{countryCode: "ua", regionRow: "Kiev Oblast (old)", name: "Kiev", coordinate: kyiv, geonameId: 703448, kind: placeLooselyMatched, distance: 2},
+		{countryCode: "gb", regionRow: "England", name: "Stratford-upon-Avn", coordinate: stratford, geonameId: 2636713, kind: placeLooselyMatched, distance: 1},
+		{countryCode: "gb", regionRow: "England", name: "Stratfrd-upon-Avn", coordinate: stratford, geonameId: 2636713, kind: placeLooselyMatched, distance: 2},
+		{countryCode: "gb", regionRow: "England", name: "Uxbridg", coordinate: uxbridge, geonameId: 2635042, kind: placeLooselyMatched, distance: 1},
+		// the same names without a coordinate, as the 2023 city list stored
+		// them: a place of their own
+		{countryCode: "ua", regionRow: "Kyiv City", name: "Kiev", kind: placeDistinct, distance: 2},
+		{countryCode: "gb", regionRow: "England", name: "Uxbridg", kind: placeDistinct, distance: 1},
 		{countryCode: "gb", regionRow: "England", name: "Forest Hill (geoname 11593192)", geonameId: 11593192, kind: placeAnchored},
 		{countryCode: "gb", regionRow: "England", name: "Forest Hill", geonameId: 2649216, kind: placeAnchored},
 		{countryCode: "sg", regionRow: "Singapore", name: "BEDOK NEW TOWN", geonameId: 1884382, kind: placeAnchored},
@@ -250,14 +287,14 @@ func TestResolveStoredPlaceNames(t *testing.T) {
 		{countryCode: "br", regionRow: "São Paulo", name: "São Pedro", geonameId: 3448403, kind: placeAnchored},
 		{countryCode: "br", regionRow: "São Paulo", name: "São Paulo", geonameId: 3448439, kind: placeAnchored},
 		// in reach of two places (Alfold and Alford, one edit each): neither
-		{countryCode: "gb", regionRow: "England", name: "Alfod", kind: placeAmbiguous},
+		{countryCode: "gb", regionRow: "England", name: "Alfod", coordinate: &geo.LatLon{Latitude: 53.2467, Longitude: 0.1869}, kind: placeAmbiguous},
 		// the same name where only one of them is in scope: that one
-		{countryCode: "gb", regionRow: "Scotland", name: "Alfod", geonameId: 2657509, kind: placeLooselyMatched, distance: 1},
+		{countryCode: "gb", regionRow: "Scotland", name: "Alfod", coordinate: &geo.LatLon{Latitude: 57.2353, Longitude: -2.6976}, geonameId: 2657509, kind: placeLooselyMatched, distance: 1},
 		// in reach of nothing
 		{countryCode: "gb", regionRow: "England", name: "Atlantis", kind: placeUnresolved},
 		{countryCode: "fr", regionRow: "Ile-de-France", name: "Paris", kind: placeUnresolved},
 	} {
-		resolution := resolveStoredCity(placeNames, test.countryCode, test.regionRow, test.name)
+		resolution := resolveStoredCity(placeNames, test.countryCode, test.regionRow, test.name, test.coordinate)
 		var geonameId uint32
 		resolvedName := "-"
 		if resolution.resolved() {
@@ -282,6 +319,46 @@ func TestResolveStoredPlaceNames(t *testing.T) {
 	}
 }
 
+// Real places the list lacks, a letter or two from places it has (merged on
+// 2026-12-09), are places of their own with or without their coordinates,
+// while a misspelling stored at the place is still taken for it.
+func TestResolveStoredLookAlikesAsDistinctPlaces(t *testing.T) {
+	places, err := geo.LoadPlaces([]byte(lookAlikePlacesYaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeNames := newLocationPlaceNames(places)
+	for _, test := range []struct {
+		countryCode string
+		regionRow   string
+		name        string
+		coordinate  *geo.LatLon
+		geonameId   uint32
+		kind        placeResolutionKind
+	}{
+		// Danbury, Essex: one edit from Banbury, 140 km away
+		{countryCode: "gb", regionRow: "England", name: "Danbury", kind: placeDistinct},
+		{countryCode: "gb", regionRow: "England", name: "Danbury", coordinate: &geo.LatLon{Latitude: 51.7176, Longitude: 0.5713}, kind: placeDistinct},
+		// Sylva: two edits from Nytva, 85 km away
+		{countryCode: "ru", regionRow: "Perm Krai", name: "Sylva", kind: placeDistinct},
+		{countryCode: "ru", regionRow: "Perm Krai", name: "Sylva", coordinate: &geo.LatLon{Latitude: 58.0333, Longitude: 56.7667}, kind: placeDistinct},
+		// the places themselves
+		{countryCode: "gb", regionRow: "England", name: "Banbury", geonameId: 2656406, kind: placeAnchored},
+		{countryCode: "ru", regionRow: "Perm Krai", name: "Nytva", geonameId: 516576, kind: placeAnchored},
+		// a misspelling stored at the place
+		{countryCode: "gb", regionRow: "England", name: "Banbry", coordinate: &geo.LatLon{Latitude: 52.0601, Longitude: -1.3403}, geonameId: 2656406, kind: placeLooselyMatched},
+	} {
+		resolution := resolveStoredCity(placeNames, test.countryCode, test.regionRow, test.name, test.coordinate)
+		var geonameId uint32
+		if resolution.resolved() {
+			geonameId = resolution.candidate.geonameId
+		}
+		if geonameId != test.geonameId || resolution.kind != test.kind {
+			t.Errorf("%s, %s, %q at %v resolves to %d (%s), want %d (%s)", test.countryCode, test.regionRow, test.name, test.coordinate, geonameId, resolution.kind, test.geonameId, test.kind)
+		}
+	}
+}
+
 // A region row resolves among its country's regions, by anchor or loosely,
 // and the region named for a country has no id.
 func TestResolveStoredRegionNames(t *testing.T) {
@@ -294,7 +371,8 @@ func TestResolveStoredRegionNames(t *testing.T) {
 	}{
 		{countryCode: "br", name: "Sao Paulo", geonameId: 3448433, kind: placeAnchored},
 		{countryCode: "gb", name: "ENGLAND", geonameId: 6269131, kind: placeAnchored},
-		{countryCode: "gb", name: "Englnd", geonameId: 6269131, kind: placeLooselyMatched},
+		// a region has no coordinate, so a region row only anchors
+		{countryCode: "gb", name: "Englnd", kind: placeDistinct},
 		// the region named for a country whose cities have no subdivision has
 		// no id of its own
 		{countryCode: "sg", name: "Singapore", geonameId: 0, kind: placeAnchored},
@@ -336,6 +414,8 @@ func TestPlanLocationMergesByResolvedPlace(t *testing.T) {
 	kyiv := testLocationRow("00000000-0000-0000-0000-000000000003", "Kyiv", "ua", regionLocationId, 0)
 	kiev := testLocationRow("00000000-0000-0000-0000-000000000004", "Kiev", "ua", regionLocationId, 0)
 	kiev.referenceCount = 9
+	// stored at Kyiv by a lookup
+	kiev.coordinate = &geo.LatLon{Latitude: 50.4501, Longitude: 30.5234}
 	cambridge := testLocationRow("00000000-0000-0000-0000-000000000005", "Cambridge", "gb", regionLocationId, 0)
 	uxbridge := testLocationRow("00000000-0000-0000-0000-000000000006", "Uxbridge", "gb", regionLocationId, 0)
 	abridge := testLocationRow("00000000-0000-0000-0000-000000000007", "Abridge", "gb", regionLocationId, 0)
@@ -347,7 +427,7 @@ func TestPlanLocationMergesByResolvedPlace(t *testing.T) {
 		}
 		// the region row resolves in its own country: England in gb, and to
 		// nothing (so the whole country) elsewhere
-		resolution := resolveStoredCity(placeNames, row.countryCode, locationIdRegionNames[row.regionLocationId], row.name)
+		resolution := resolveStoredCity(placeNames, row.countryCode, locationIdRegionNames[row.regionLocationId], row.name, row.coordinate)
 		if !resolution.resolved() {
 			return placeKey{}, resolution, false
 		}
@@ -447,7 +527,13 @@ func TestGeoLite2CitiesAsLegacyRowsResolveToThemselves(t *testing.T) {
 			regionRowIds[regionKey] = regionRowId
 			regionRows = append(regionRows, &locationRow{locationId: regionRowId, name: place.Region, countryCode: place.CountryCode})
 		}
-		cityRows = append(cityRows, &locationRow{locationId: server.NewId(), name: place.City, countryCode: place.CountryCode, regionLocationId: regionRowId})
+		cityRows = append(cityRows, &locationRow{
+			locationId:       server.NewId(),
+			name:             place.City,
+			countryCode:      place.CountryCode,
+			regionLocationId: regionRowId,
+			coordinate:       &geo.LatLon{Latitude: place.Latitude, Longitude: place.Longitude},
+		})
 	}
 
 	kindCounts := map[placeResolutionKind]int{}
@@ -471,7 +557,7 @@ func TestGeoLite2CitiesAsLegacyRowsResolveToThemselves(t *testing.T) {
 
 	wrongResolutions := []string{}
 	cityMerges := planLocationMerges(cityRows, func(row *locationRow) (placeKey, placeResolution, bool) {
-		resolution := placeNames.resolveCity(row.countryCode, locationIdListRegions[row.regionLocationId], row.name)
+		resolution := placeNames.resolveCity(row.countryCode, locationIdListRegions[row.regionLocationId], row.name, row.coordinate)
 		kindCounts[resolution.kind] += 1
 		if !resolution.resolved() {
 			return placeKey{}, resolution, false

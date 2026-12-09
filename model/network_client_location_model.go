@@ -2856,7 +2856,7 @@ func adoptCityRowInTx(
 			if row == nil {
 				return
 			}
-			resolution := names.resolveCity(countryCode, listRegion, row.name)
+			resolution := names.resolveCity(countryCode, listRegion, row.name, storedLocationCoordinate(row.latitude, row.longitude))
 			if !resolution.resolved() || resolution.candidate.city.Place.GeonameId != listPlace.GeonameId {
 				continue
 			}
