@@ -936,3 +936,87 @@ func TestSocketStoreListenerPagesBatch(t *testing.T) {
 		}
 	})
 }
+
+// A group's hash is a hashtable, its m records longer than a listpack holds, and HSCAN gives it a bucket or a few a
+// call. At a count of one, a bucket holding two leases is a batch larger than its page: the next page scans that same
+// batch again past the last listener it gave, never the batch after it, so every lease lists, each once.
+func TestSocketStoreListenerPagesAHashtablesBatches(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		store := testSocketStore(clock, socketsservice.DefaultSocketStoreSettings())
+		networkId := testSocketStoreId()
+		registration := testSocketStoreRegistration()
+		want := map[connect.Id]bool{}
+		// two fields a lease, m and r, two hundred in a table of a few hundred buckets
+		for range 100 {
+			listenerId := testSocketStoreId()
+			copied := *registration
+			listenId := testSocketStoreId()
+			copied.ListenId = &listenId
+			if _, err := store.ApplyPage(ctx, &socketsservice.SocketStorePage{
+				NetworkId: networkId, ListenerClientId: listenerId, SetVersion: 1, SidecarId: &listenerId,
+				Registrations: []*sidecar.SocketRegistration{&copied},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want[listenerId] = true
+		}
+		groupKey := socketGroupKeys(networkId, registration.NameKey())[0]
+		server.Redis(ctx, func(client server.RedisClient) {
+			encoding, err := client.ObjectEncoding(ctx, groupKey).Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if encoding != "hashtable" {
+				t.Fatalf("the group's hash is a %s, not a hashtable", encoding)
+			}
+			// each lookup takes a step of an incremental rehash: settle any, so the scan's buckets hold still while
+			// the pages run, as nothing writes the group between them
+			absent := make([]string, 4096)
+			for index := range absent {
+				absent[index] = fmt.Sprintf("absent:%d", index)
+			}
+			if err := client.HMGet(ctx, groupKey, absent...).Err(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		seen := map[connect.Id]bool{}
+		// pages whose batch had more past them
+		resumedCount := 0
+		cursor := ""
+		for pageCount := 0; ; pageCount += 1 {
+			if 10000 < pageCount {
+				t.Fatal("the pages never ended")
+			}
+			page, next, err := store.ListListenerPage(ctx, networkId, registration.NameKey(), cursor, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if 1 < len(page) {
+				t.Fatalf("a page of %d", len(page))
+			}
+			for _, listener := range page {
+				if seen[listener.Candidate.ListenerClientId] || !want[listener.Candidate.ListenerClientId] {
+					t.Fatal("a lease twice or another's")
+				}
+				seen[listener.Candidate.ListenerClientId] = true
+			}
+			if next == "" {
+				break
+			}
+			if _, after, _ := strings.Cut(next, ":"); after != "" {
+				resumedCount += 1
+			}
+			cursor = next
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("%d of %d leases listed", len(seen), len(want))
+		}
+		// a hundred leases in a table of a few hundred buckets share one somewhere, all but surely
+		if resumedCount == 0 {
+			t.Fatal("no batch held more than its page")
+		}
+	})
+}
