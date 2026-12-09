@@ -1860,7 +1860,12 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		// Auth failures are client-driven and unbounded in rate, so they are
 		// counted in the jwt package rather than logged per occurrence.
 		var err error
-		byJwt, err = session.ParseByJwtForAudience(authCtx, auth.ByJwt, session.ByJwtAudienceConnect)
+		// the token is counted by the app its auth declares
+		// (urnetwork_auth_jwt_app_verifications_total)
+		verificationCtx := session.WithVerificationClientInfo(authCtx, func() session.ClientInfo {
+			return session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
+		})
+		byJwt, err = session.ParseByJwtForAudience(verificationCtx, auth.ByJwt, session.ByJwtAudienceConnect)
 		if err != nil {
 			h1Observation.result = connectH1ResultJwtRefused
 			if glog.V(1) {
@@ -2973,8 +2978,13 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				return errConnectKeyExchange
 			}
 			var authErr error
+			// the token is counted by the app its auth declares
+			// (urnetwork_auth_jwt_app_verifications_total)
+			verifiedClientInfo := clientInfo
 			byJwt, authErr = session.ParseByJwtForAudience(
-				authCtx,
+				session.WithVerificationClientInfo(authCtx, func() session.ClientInfo {
+					return verifiedClientInfo
+				}),
 				auth.ByJwt,
 				session.ByJwtAudienceConnect,
 			)
