@@ -18,8 +18,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/glog"
 
@@ -76,22 +74,6 @@ func (self *IssueSettings) NextWindowStart(t time.Time) time.Time {
 // Whether an issue was the schedule's: issued daily, in the window.
 func (self *IssueSettings) Scheduled(issue *model.PlatformAuthIssue) bool {
 	return issue.Schedule == model.PlatformAuthScheduleDaily && self.InWindow(issue.IssueTime)
-}
-
-// The issued keys, by schedule; pushed by the unit and counted by the
-// command.
-var issuedKeysCounter = prometheus.NewCounterVec(
-	prometheus.CounterOpts{
-		Namespace: "urnetwork",
-		Subsystem: "platform_auth",
-		Name:      "issued_keys_total",
-		Help:      "Post-quantum server keys this process issued for the fronts (platformauth), by schedule: daily, made by the daily issue in its window, or manual",
-	},
-	[]string{"schedule"},
-)
-
-func init() {
-	prometheus.MustRegister(issuedKeysCounter)
 }
 
 // One key issued.
@@ -177,7 +159,6 @@ func IssueServerKeys(
 			Certificate:     certificate,
 			WrappedSeed:     wrappedSeed,
 		})
-		issuedKeysCounter.WithLabelValues(schedule).Inc()
 		glog.Infof(
 			"[platformauth]issued a server key for %s: certificate %x, issuer %x, %s to %s, %s\n",
 			host,

@@ -373,16 +373,15 @@ func TestSignerSkipsWhenEverySlotIsTaken(t *testing.T) {
 // process.
 func TestMetricsLabelsAreNotReserved(t *testing.T) {
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(proofsCounter, signSecondsHistogram, keyExpiryGauge, clientOutcomesCounter, issuedKeysCounter)
+	registry.MustRegister(proofsCounter, signSecondsHistogram, keyExpiryGauge, clientOutcomesCounter)
 	CountProof("test-transport", ProofResultSigned)
 	countClientReport(map[string]uint32{"verified": 1}, connect.ClientInfo{AppVersion: "2026.12.9", DeviceType: "android"}, testIssueNow)
-	issuedKeysCounter.WithLabelValues(model.PlatformAuthScheduleManual).Add(0)
 	signSecondsHistogram.Observe(0.001)
 	families, err := registry.Gather()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(families) != 5 {
+	if len(families) != 4 {
 		t.Fatalf("%d families", len(families))
 	}
 	for _, family := range families {
