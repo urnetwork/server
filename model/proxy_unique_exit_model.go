@@ -448,7 +448,8 @@ func SetProviderEgressKey(ctx context.Context, clientId server.Id, exitIp netip.
 // fallback behavior"), so only exitClass keeps a draw residential. The draw
 // follows the plan of the proxy's network, as its device's discovery does
 // (FindProviders2WithQualityPool): without UR Pro or an Embed plan it starts
-// at Speed.
+// at Speed. Like every lookup it draws modern providers only
+// (FindProviders2ForLookup).
 type UniqueExitCandidateSource func(
 	clientSession *session.ClientSession,
 	specs []*ProviderSpec,
@@ -469,7 +470,7 @@ func findProvidersUniqueExitCandidates(
 		usLocationId = &locationId
 	}
 	result, err := FindProviders2(
-		FindProviders2WithQualityPool(&FindProviders2Args{
+		FindProviders2ForLookup(&FindProviders2Args{
 			Specs:            uniqueExitDrawSpecs(specs, usLocationId),
 			Count:            count,
 			ExcludeClientIds: excludeClientIds,

@@ -431,8 +431,10 @@ func (self *Authority) FindProviders2(ctx context.Context, token string, args *c
 		}
 		self.withExitClass(request)
 		// the Quality pool follows the plan of the network that owns the
-		// hosted proxy (owner, 2026-12-09: "Yes, Pro proxies use Quality")
-		result, err := model.FindProviders2(model.FindProviders2WithQualityPool(request, s, model.FindProviders2LookupHosted), s)
+		// hosted proxy (owner, 2026-12-09: "Yes, Pro proxies use Quality"),
+		// and only modern providers are answered, whatever the device's
+		// profile asks (model.FindProviders2ForLookup)
+		result, err := model.FindProviders2(model.FindProviders2ForLookup(request, s, model.FindProviders2LookupHosted), s)
 		if err != nil {
 			return nil, err
 		}
@@ -550,7 +552,7 @@ func (self *Authority) Post(ctx context.Context, requestUrl string, body []byte,
 			var args model.FindProviders2Args
 			if err = json.Unmarshal(body, &args); err == nil {
 				self.withExitClass(&args)
-				result, err = model.FindProviders2(model.FindProviders2WithQualityPool(&args, s, model.FindProviders2LookupHosted), s)
+				result, err = model.FindProviders2(model.FindProviders2ForLookup(&args, s, model.FindProviders2LookupHosted), s)
 			}
 		case "/network/find-provider-locations":
 			var args model.FindLocationsArgs

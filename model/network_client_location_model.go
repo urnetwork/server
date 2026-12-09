@@ -5263,8 +5263,10 @@ type FindProviders2Args struct {
 	// in every draw of the request, named providers included (FP2-MODERN.md):
 	// the probe's evidence of post-quantum encryption with resizable windows,
 	// whatever provide keys the provider holds, and never its own
-	// declaration. A client that requires end-to-end encryption sets it.
-	// Unset keeps the capability-blind answer.
+	// declaration. A client that requires end-to-end encryption sets it, and
+	// the platform sets it on every lookup it answers, whatever the client
+	// sent (FindProviders2ForLookup). Unset keeps the capability-blind answer,
+	// which only a direct call of FindProviders2 still gets.
 	RequireModernProvider bool `json:"require_modern_provider"`
 	// Strict answers the requested targets only. Unset, as every client
 	// before the field sends, a city or region target the score export
@@ -5307,6 +5309,10 @@ type FindProviders2Args struct {
 	// neither UR Pro nor an Embed plan, over http and for hosted proxies alike
 	// (FindProviders2WithQualityPool). Unset keeps the answer as it was.
 	ExcludeQualityPool bool `json:"-"`
+	// The modern rule, not the request, set RequireModernProvider
+	// (findProviders2WithModernRule): the metrics that count what requests
+	// ask for read the request's own field. Never on the wire.
+	modernRequiredByRule bool
 }
 
 // The selectors of a selector-mode request (FP2-PROTOCOL.md §5.1), and the

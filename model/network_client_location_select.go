@@ -499,12 +499,14 @@ func init() {
 	prometheus.MustRegister(findProviders2SelectRequests, findProviders2SelectAnswered, findProviders2SelectOverflow, findProviders2SelectIpv6Need, findProviders2PostQuantumRequests)
 }
 
-// Counts a request's post-quantum fields.
+// Counts a request's post-quantum fields, as the request set them: a lookup
+// the modern rule alone requires modern providers of counts in neither
+// (findProviders2WithModernRule).
 func recordFindProviders2PostQuantumRequest(findProviders2 *FindProviders2Args) {
 	if findProviders2.PostQuantumEncryption {
 		findProviders2PostQuantumRequests.WithLabelValues("post_quantum_encryption").Inc()
 	}
-	if findProviders2.RequireModernProvider {
+	if findProviders2RequestedModernProvider(findProviders2) {
 		findProviders2PostQuantumRequests.WithLabelValues("require_modern_provider").Inc()
 	}
 }
