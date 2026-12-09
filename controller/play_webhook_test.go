@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,12 @@ type playWebhookTestEnv struct {
 	acknowledged map[string]*atomic.Int64
 	// purchase token -> synthetic status returned by the subscription GET
 	statusFailures map[string]int
+	// purchase token -> how many reads statusFailures answers before the
+	// subscription is served; none or zero fails every read
+	statusFailureCounts map[string]int
+	// purchase token -> how many times the subscription GET was read
+	subscriptionReads map[string]int
+	readsLock         sync.Mutex
 	// when true, the acknowledge endpoint answers 500
 	failAcknowledge bool
 	// when true, acknowledging a purchase the subscription already reports as
@@ -48,10 +55,12 @@ type playWebhookTestEnv struct {
 
 func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestEnv {
 	env := &playWebhookTestEnv{
-		packageName:    "network.ur.test",
-		subscriptions:  map[string]*PlaySubscription{},
-		acknowledged:   map[string]*atomic.Int64{},
-		statusFailures: map[string]int{},
+		packageName:         "network.ur.test",
+		subscriptions:       map[string]*PlaySubscription{},
+		acknowledged:        map[string]*atomic.Int64{},
+		statusFailures:      map[string]int{},
+		statusFailureCounts: map[string]int{},
+		subscriptionReads:   map[string]int{},
 	}
 
 	mux := http.NewServeMux()
@@ -59,7 +68,12 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 	mux.HandleFunc(
 		fmt.Sprintf("GET /androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/{token}", env.packageName),
 		func(w http.ResponseWriter, r *http.Request) {
-			if status := env.statusFailures[r.PathValue("token")]; status != 0 {
+			env.readsLock.Lock()
+			env.subscriptionReads[r.PathValue("token")] += 1
+			reads := env.subscriptionReads[r.PathValue("token")]
+			failureCount := env.statusFailureCounts[r.PathValue("token")]
+			env.readsLock.Unlock()
+			if status := env.statusFailures[r.PathValue("token")]; status != 0 && (failureCount <= 0 || reads <= failureCount) {
 				http.Error(w, "synthetic provider failure", status)
 				return
 			}
@@ -130,6 +144,13 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 	})
 
 	return env
+}
+
+// How many times the subscription GET of purchaseToken was read.
+func (self *playWebhookTestEnv) readCount(purchaseToken string) int {
+	self.readsLock.Lock()
+	defer self.readsLock.Unlock()
+	return self.subscriptionReads[purchaseToken]
 }
 
 func (self *playWebhookTestEnv) acknowledgeCount(purchaseToken string) int64 {

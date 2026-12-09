@@ -356,7 +356,16 @@ func TestPaymentReconcileAppleUnknownToStoreBoundCountsOnlyNotFound(t *testing.T
 			if gotReason := statusErrors[0].Details["reason"] == appleTestUnknownToStoreReason; gotReason != test.wantReason {
 				t.Fatalf("%s: status error reason %v, want reason %t", test.name, statusErrors[0].Details["reason"], test.wantReason)
 			}
-			connect.AssertEqual(t, env.sandbox.requestCount(transactionId) == 1, test.wantSandboxAsked)
+			// a transient sandbox answer (a 5xx) is asked once more before it
+			// counts (payment_reconcile_retry.go); any other answer once
+			wantSandboxRequests := 0
+			if test.wantSandboxAsked {
+				wantSandboxRequests = 1
+				if http.StatusInternalServerError <= test.sandboxCode {
+					wantSandboxRequests = 2
+				}
+			}
+			connect.AssertEqual(t, env.sandbox.requestCount(transactionId), wantSandboxRequests)
 			connect.AssertEqual(t, appleCountEvidenceEvents(t, ctx, appleTestUnknownToStoreAction, transactionId, false), 0)
 
 			// each case has its own renewal; earlier ones keep erroring in

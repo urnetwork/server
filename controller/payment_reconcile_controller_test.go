@@ -33,6 +33,10 @@ import (
 // even on a machine whose vault carries real store credentials.
 func disableAllReconcileStores(t testing.TB) func() {
 	closeScope := guardPaymentReconciliationConnections(t)
+	// a store call's retry never waits in tests (payment_reconcile_retry.go);
+	// a test that reads the waits replaces it again
+	prevRetrySleep := paymentReconcileRetrySleep
+	paymentReconcileRetrySleep = func(ctx context.Context, d time.Duration) bool { return ctx.Err() == nil }
 	prevStripe := stripeReconcileHasCredentials
 	prevApple := appleReconcileHasCredentials
 	prevPlay := playReconcileHasCredentials
@@ -50,6 +54,7 @@ func disableAllReconcileStores(t testing.TB) func() {
 	zcashReconcileHasCredentials = func() bool { return false }
 	cryptoRailReconcileHasCredentials = func() bool { return false }
 	t.Cleanup(func() {
+		paymentReconcileRetrySleep = prevRetrySleep
 		stripeReconcileHasCredentials = prevStripe
 		appleReconcileHasCredentials = prevApple
 		playReconcileHasCredentials = prevPlay
@@ -559,18 +564,55 @@ func stripeTestFullInvoice(
 type appleReconcileTestEnv struct {
 	// original transaction id -> the statuses response the fake API serves
 	statuses map[string]*appleSubscriptionStatusesResponse
+	// original transaction id -> the failing answers served, in order, before
+	// the statuses response
+	failures map[string][]appleReconcileTestFailure
+	// original transaction id -> how many times its statuses were read
+	reads     map[string]int
+	readsLock sync.Mutex
 
 	testServer *httptest.Server
+}
+
+// A failing answer of the fake App Store Server API: an HTTP status and the
+// App Store's error object with errorCode.
+type appleReconcileTestFailure struct {
+	status    int
+	errorCode int64
+}
+
+// How many times the statuses of transactionId were read.
+func (self *appleReconcileTestEnv) readCount(transactionId string) int {
+	self.readsLock.Lock()
+	defer self.readsLock.Unlock()
+	return self.reads[transactionId]
 }
 
 func newAppleReconcileTestEnv(t testing.TB, productIds []string) *appleReconcileTestEnv {
 	env := &appleReconcileTestEnv{
 		statuses: map[string]*appleSubscriptionStatusesResponse{},
+		failures: map[string][]appleReconcileTestFailure{},
+		reads:    map[string]int{},
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /inApps/v1/subscriptions/{transactionId}", func(w http.ResponseWriter, r *http.Request) {
-		statuses, ok := env.statuses[r.PathValue("transactionId")]
+		transactionId := r.PathValue("transactionId")
+		env.readsLock.Lock()
+		env.reads[transactionId] += 1
+		var failure *appleReconcileTestFailure
+		if failures := env.failures[transactionId]; 0 < len(failures) {
+			failure = &failures[0]
+			env.failures[transactionId] = failures[1:]
+		}
+		env.readsLock.Unlock()
+		if failure != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(failure.status)
+			json.NewEncoder(w).Encode(map[string]any{"errorCode": failure.errorCode, "errorMessage": "synthetic failure"})
+			return
+		}
+		statuses, ok := env.statuses[transactionId]
 		if !ok {
 			http.Error(w, "not found", http.StatusNotFound)
 			return

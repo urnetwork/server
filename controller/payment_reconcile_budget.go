@@ -112,6 +112,19 @@ type PaymentReconcileSettings struct {
 	// notification being delivered: 10 minutes. The overlap reads it again
 	// in a later pass. Non-positive acts at once.
 	AppleHistoryCreditGrace time.Duration
+	// A store call that failed transiently (a 5xx, or an App Store error code
+	// Apple documents as retryable) is sent once more after StoreRetryDelay
+	// plus a random part of StoreRetryJitter (payment_reconcile_retry.go): one
+	// bad answer from a store is not a failed call. 1 s plus up to 1 s, so the
+	// retries of many calls don't land together. Non-positive: no wait, or no
+	// jitter.
+	StoreRetryDelay  time.Duration
+	StoreRetryJitter time.Duration
+	// The most one run waits for retries, all stores together, so a store that
+	// fails every call can't stall the run: past it a transient failure counts
+	// at once. 60 s, a small part of the run's time budget. Non-positive
+	// retries nothing.
+	StoreRetryMaxDelay time.Duration
 }
 
 func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
@@ -127,6 +140,9 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		AppleHistoryCoverStartSlack: 2 * 24 * time.Hour,
 		AppleHistoryCoverEndSlack:   26 * time.Hour,
 		AppleHistoryCreditGrace:     10 * time.Minute,
+		StoreRetryDelay:             1 * time.Second,
+		StoreRetryJitter:            1 * time.Second,
+		StoreRetryMaxDelay:          60 * time.Second,
 	}
 }
 

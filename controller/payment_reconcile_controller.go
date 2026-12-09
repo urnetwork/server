@@ -676,6 +676,9 @@ type paymentReconcileRun struct {
 	leg *paymentReconcileLeg
 	// remaining store API budget of the current leg
 	budget int
+	// how long the run has waited for store call retries, all stores together
+	// (payment_reconcile_retry.go)
+	retryDelay time.Duration
 	// per store, the errors that hold its watermark (countStoreError)
 	watermarkErrors map[string]int
 	// per store, the time its watermark advances to when not the run's start
@@ -1465,14 +1468,17 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 			if lastHandled != "" {
 				listUrl = fmt.Sprintf("%s&starting_after=%s", listUrl, url.QueryEscape(lastHandled))
 			}
-			invoiceList, err := server.HttpGetRequireStatusOk[*stripeReconcileInvoiceList](
-				ctx,
-				listUrl,
-				func(header http.Header) {
-					header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
-				},
-				server.ResponseJsonObject[*stripeReconcileInvoiceList],
-			)
+			// a transient failure is sent once more (payment_reconcile_retry.go)
+			invoiceList, err := paymentReconcileStoreCall(self, store, func() (*stripeReconcileInvoiceList, error) {
+				return server.HttpGetRequireStatusOk[*stripeReconcileInvoiceList](
+					ctx,
+					listUrl,
+					func(header http.Header) {
+						header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
+					},
+					server.ResponseJsonObject[*stripeReconcileInvoiceList],
+				)
+			})
 			if err != nil {
 				glog.Errorf("[reconcile]%s: list invoices: %s\n", store, err)
 				self.record(
@@ -1748,14 +1754,17 @@ func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.Reconcile
 		stripeApiBaseUrl,
 		renewal.TransactionId,
 	)
-	fullInvoice, err := server.HttpGetRequireStatusOk[*stripeReconcileInvoiceExpanded](
-		ctx,
-		invoiceUrl,
-		func(header http.Header) {
-			header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
-		},
-		server.ResponseJsonObject[*stripeReconcileInvoiceExpanded],
-	)
+	// a transient failure is sent once more (payment_reconcile_retry.go)
+	fullInvoice, err := paymentReconcileStoreCall(self, store, func() (*stripeReconcileInvoiceExpanded, error) {
+		return server.HttpGetRequireStatusOk[*stripeReconcileInvoiceExpanded](
+			ctx,
+			invoiceUrl,
+			func(header http.Header) {
+				header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
+			},
+			server.ResponseJsonObject[*stripeReconcileInvoiceExpanded],
+		)
+	})
 	if err != nil {
 		self.record(
 			store,
@@ -1796,7 +1805,10 @@ func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.Reconcile
 				if !self.spend(store) {
 					return false
 				}
-				charge, err := stripeReconcileFetchCharge(ctx, chargeId)
+				// a transient failure is sent once more (payment_reconcile_retry.go)
+				charge, err := paymentReconcileStoreCall(self, store, func() (*stripeReconcileCharge, error) {
+					return stripeReconcileFetchCharge(ctx, chargeId)
+				})
 				if err != nil {
 					// as for an invoice that can't be read: nothing ends this run
 					self.record(
@@ -2018,7 +2030,10 @@ func (run *paymentReconcileRun) reconcileAppleRenewal(
 		return false
 	}
 
-	statuses, err := appleGetSubscriptionStatuses(ctx, appleAppStoreServerApiBaseUrl, renewal.TransactionId)
+	// a transient failure is sent once more (payment_reconcile_retry.go)
+	statuses, err := paymentReconcileStoreCall(run, store, func() (*appleSubscriptionStatusesResponse, error) {
+		return appleGetSubscriptionStatuses(ctx, appleAppStoreServerApiBaseUrl, renewal.TransactionId)
+	})
 	// every environment the deployment accepts answered
 	// TransactionIdNotFoundError
 	unknownToStore := false
@@ -2027,7 +2042,9 @@ func (run *paymentReconcileRun) reconcileAppleRenewal(
 		if !run.spend(store) {
 			return false
 		}
-		sandboxStatuses, sandboxErr := appleGetSubscriptionStatuses(ctx, appleAppStoreServerApiSandboxBaseUrl, renewal.TransactionId)
+		sandboxStatuses, sandboxErr := paymentReconcileStoreCall(run, store, func() (*appleSubscriptionStatusesResponse, error) {
+			return appleGetSubscriptionStatuses(ctx, appleAppStoreServerApiSandboxBaseUrl, renewal.TransactionId)
+		})
 		if sandboxErr == nil {
 			sandboxErr = validateAppleSubscriptionStatuses(sandboxStatuses)
 		}
@@ -2551,14 +2568,17 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 		packageName,
 		purchaseToken,
 	)
-	sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-		ctx,
-		subUrl,
-		func(header http.Header) {
-			playAuthHeaderFunc(ctx, header)
-		},
-		server.ResponseJsonObject[*PlaySubscription],
-	)
+	// a transient failure is sent once more (payment_reconcile_retry.go)
+	sub, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscription, error) {
+		return server.HttpGetRequireStatusOk[*PlaySubscription](
+			ctx,
+			subUrl,
+			func(header http.Header) {
+				playAuthHeaderFunc(ctx, header)
+			},
+			server.ResponseJsonObject[*PlaySubscription],
+		)
+	})
 	if err != nil {
 		if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
 			// the purchase is gone from the store entirely
@@ -2792,14 +2812,17 @@ func reconcilePlayDataPlans(run *paymentReconcileRun, packageName string) bool {
 				packageName,
 				plan.PurchaseToken,
 			)
-			sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-				ctx,
-				subUrl,
-				func(header http.Header) {
-					playAuthHeaderFunc(ctx, header)
-				},
-				server.ResponseJsonObject[*PlaySubscription],
-			)
+			// a transient failure is sent once more (payment_reconcile_retry.go)
+			sub, err := paymentReconcileStoreCall(run, store, func() (*PlaySubscription, error) {
+				return server.HttpGetRequireStatusOk[*PlaySubscription](
+					ctx,
+					subUrl,
+					func(header http.Header) {
+						playAuthHeaderFunc(ctx, header)
+					},
+					server.ResponseJsonObject[*PlaySubscription],
+				)
+			})
 			if err != nil {
 				if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
 					// gone from the store: nothing left to poll
@@ -3027,21 +3050,24 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 			return false, nil
 		}
 
-		statuses, err := server.HttpPostRequireStatusOk(
-			ctx,
-			solanaRpcUrlFunc(),
-			map[string]any{
-				"jsonrpc": "2.0",
-				"id":      1,
-				"method":  "getSignatureStatuses",
-				"params": []any{
-					signatures[start:end],
-					map[string]any{"searchTransactionHistory": true},
+		// a transient failure is sent once more (payment_reconcile_retry.go)
+		statuses, err := paymentReconcileStoreCall(run, store, func() (*solanaSignatureStatusesResponse, error) {
+			return server.HttpPostRequireStatusOk(
+				ctx,
+				solanaRpcUrlFunc(),
+				map[string]any{
+					"jsonrpc": "2.0",
+					"id":      1,
+					"method":  "getSignatureStatuses",
+					"params": []any{
+						signatures[start:end],
+						map[string]any{"searchTransactionHistory": true},
+					},
 				},
-			},
-			server.NoCustomHeaders,
-			server.ResponseJsonObject[*solanaSignatureStatusesResponse],
-		)
+				server.NoCustomHeaders,
+				server.ResponseJsonObject[*solanaSignatureStatusesResponse],
+			)
+		})
 		if err != nil {
 			return false, fmt.Errorf("getSignatureStatuses: %w", err)
 		}
