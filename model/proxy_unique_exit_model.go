@@ -445,7 +445,10 @@ func SetProviderEgressKey(ctx context.Context, clientId server.Id, exitIp netip.
 // passed, with blackhole and TLS-authentication verdicts excluded. A Quality
 // draw short of count borrows Speed and then Online providers, which need no
 // subscriber classification (arindbctl/ARINDB.md, "Boundary with FP2 and
-// fallback behavior"), so only exitClass keeps a draw residential.
+// fallback behavior"), so only exitClass keeps a draw residential. The draw
+// follows the plan of the proxy's network, as its device's discovery does
+// (FindProviders2WithQualityPool): without UR Pro or an Embed plan it starts
+// at Speed.
 type UniqueExitCandidateSource func(
 	clientSession *session.ClientSession,
 	specs []*ProviderSpec,
@@ -466,13 +469,13 @@ func findProvidersUniqueExitCandidates(
 		usLocationId = &locationId
 	}
 	result, err := FindProviders2(
-		&FindProviders2Args{
+		FindProviders2WithQualityPool(&FindProviders2Args{
 			Specs:            uniqueExitDrawSpecs(specs, usLocationId),
 			Count:            count,
 			ExcludeClientIds: excludeClientIds,
 			RankMode:         RankModeQuality,
 			ExitClass:        exitClass,
-		},
+		}, clientSession, FindProviders2LookupHosted),
 		clientSession,
 	)
 	if err != nil {
