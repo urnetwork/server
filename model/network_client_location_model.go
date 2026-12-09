@@ -5272,8 +5272,10 @@ type FindProviders2Args struct {
 	// with a post-quantum identity key (`ckeypq_`), named providers included,
 	// and says so (FindProviders2Result.PostQuantumIdentityStrict): a client in
 	// strict post-quantum mode sets it (connect PQ-IDENTITY.md §3.6). A
-	// RequireModernProvider request is answered the same way once strict
-	// post-quantum identity has started (network_client_post_quantum_identity.go).
+	// request that itself sets RequireModernProvider, a post-quantum client,
+	// is answered the same way once strict post-quantum identity has started
+	// (network_client_post_quantum_identity.go); the modern rule's flag on
+	// every other lookup is not such a request.
 	RequirePostQuantumIdentity bool `json:"require_post_quantum_identity,omitempty"`
 	// Strict answers the requested targets only. Unset, as every client
 	// before the field sends, a city or region target the score export
@@ -5318,7 +5320,8 @@ type FindProviders2Args struct {
 	ExcludeQualityPool bool `json:"-"`
 	// The modern rule, not the request, set RequireModernProvider
 	// (findProviders2WithModernRule): the metrics that count what requests
-	// ask for read the request's own field. Never on the wire.
+	// ask for, and strict post-quantum identity, read the request's own
+	// field. Never on the wire.
 	modernRequiredByRule bool
 }
 

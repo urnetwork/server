@@ -37,7 +37,9 @@ no longer decides any lookup's answer; it remains only for a direct call of
 clients aren't offered it (`not_modern`). The capability label of the outcome
 metrics, and `urnetwork_findproviders2_post_quantum_requests_total`, still
 count what each request asked for, so the cohorts of post-quantum clients stay
-apart. The probe is not a lookup: URL turns take their providers from the due
+apart, and strict post-quantum identity (`network_client_post_quantum_identity.go`)
+still applies only to a request that set `require_modern_provider` itself or
+asks for the identity: clients with post-quantum off are left out of it. The probe is not a lookup: URL turns take their providers from the due
 queue and dial each through a tunnel pinned to its client id, which connect
 never looks up while post-quantum is off, so providers that are not modern
 keep being measured and return once a turn measures them modern. There is no

@@ -58,8 +58,11 @@ func FindProviders2ForLookup(findProviders2 *FindProviders2Args, clientSession *
 
 // The request with RequireModernProvider set: the request itself when it
 // asked for modern providers, else a copy that records the rule set it, so
-// the metrics that tell requests apart by what they asked for still read
-// the request's own field (findProviders2RequestedModernProvider).
+// what is for post-quantum clients alone still reads the request's own field
+// (findProviders2RequestedModernProvider): the metrics that tell requests
+// apart by what they asked for, and strict post-quantum identity
+// (network_client_post_quantum_identity.go), which leaves a client with
+// post-quantum off alone.
 func findProviders2WithModernRule(findProviders2 *FindProviders2Args) *FindProviders2Args {
 	if findProviders2 == nil || findProviders2.RequireModernProvider {
 		return findProviders2

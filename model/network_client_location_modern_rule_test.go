@@ -6,6 +6,8 @@ package model
 // request's own fields.
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -132,5 +134,50 @@ func TestModernRuleKeepsTheRequestsOwnFieldsInItsMetrics(t *testing.T) {
 			wantCount = 1
 		}
 		connect.AssertEqual(t, requiredCount()-before, wantCount)
+	}
+}
+
+// Strict post-quantum identity (network_client_post_quantum_identity.go) is
+// for the requests that ask for post-quantum providers. A lookup the modern
+// rule alone requires modern providers of, a client with post-quantum off, is
+// never answered strict, even after strict started, and no listing is read
+// for it; one whose request set require_modern_provider is, as is one that
+// asks for the identity.
+func TestModernRuleLeavesPostQuantumIdentityToPostQuantumRequests(t *testing.T) {
+	listedId, unlistedId := server.NewId(), server.NewId()
+	reads := 0
+	readListed := func(_ context.Context, clientIds []server.Id) (map[server.Id]bool, error) {
+		reads += 1
+		return map[server.Id]bool{listedId: true}, nil
+	}
+	for _, c := range []struct {
+		name    string
+		args    *FindProviders2Args
+		started bool
+		strict  bool
+	}{
+		{name: "post-quantum off, strict started", args: &FindProviders2Args{}, started: true, strict: false},
+		{name: "post-quantum off, before strict", args: &FindProviders2Args{}, started: false, strict: false},
+		{name: "post-quantum, strict started", args: &FindProviders2Args{RequireModernProvider: true}, started: true, strict: true},
+		{name: "post-quantum, before strict", args: &FindProviders2Args{RequireModernProvider: true}, started: false, strict: false},
+		{name: "asks for the identity", args: &FindProviders2Args{RequirePostQuantumIdentity: true}, started: false, strict: true},
+	} {
+		reads = 0
+		applied := findProviders2WithModernRule(c.args)
+		connect.AssertEqual(t, applied.RequireModernProvider, true)
+		result := &FindProviders2Result{Providers: postQuantumIdentityTestProviders(listedId, unlistedId)}
+		got, err := applyFindProviders2PostQuantumIdentity(context.Background(), applied, result, func() bool { return c.started }, readListed)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		want := []server.Id{listedId, unlistedId}
+		wantReads := 0
+		if c.strict {
+			want = []server.Id{listedId}
+			wantReads = 1
+		}
+		if !slices.Equal(postQuantumIdentityTestClientIds(got.Providers), want) || got.PostQuantumIdentityStrict != c.strict || reads != wantReads {
+			t.Errorf("%s: providers %v strict %t after %d listing reads", c.name, postQuantumIdentityTestClientIds(got.Providers), got.PostQuantumIdentityStrict, reads)
+		}
 	}
 }
