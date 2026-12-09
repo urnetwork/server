@@ -1521,7 +1521,7 @@ func TestContractLegacyExportSwapOverrunEnds(t *testing.T) {
 			self.settings.Hooks.UnderLock = func(ctx context.Context, tx PgTx, step string) {
 				go func() {
 					start := time.Now()
-					queued <- contractPartitionTx(self.ctx, func(other PgTx) {
+					err := contractPartitionTx(self.ctx, func(other PgTx) {
 						RaisePgResult(other.Exec(self.ctx, contractLockTimeoutSql(PgLockTimeout)))
 						var rows int64
 						Raise(other.QueryRow(self.ctx, `SELECT count(*) FROM transfer_contract WHERE contract_id = $1`, world.captured[0]).Scan(&rows))
@@ -1529,7 +1529,9 @@ func TestContractLegacyExportSwapOverrunEnds(t *testing.T) {
 							panic(fmt.Errorf("%d rows", rows))
 						}
 					})
+					// written before the send, so the receive orders the test's read after it
 					waited = time.Since(start)
+					queued <- err
 				}()
 				if wait == "the client" {
 					time.Sleep(3 * time.Second)

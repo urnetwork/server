@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -167,10 +169,70 @@ func runSourceGitBuilderFixtureForScope(t *testing.T, mode string, protectedPatc
 	if err := os.WriteFile(filepath.Join(root, "canonical.patch"), []byte(patch), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	digest := func(content []byte) string {
+		sum := sha256.Sum256(content)
+		return hex.EncodeToString(sum[:])
+	}
+	// The approved producer (prepare-evaluation-source.sh) installs the image's
+	// source lock beside the identity and binds its digest. The scoped builder
+	// authenticates that evidence before its installed validator applies source.
+	lockBytes, err := json.Marshal(map[string]any{"schema": 1, "development_snapshot": false, "repositories": repositoryCommits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".evaluation-source-lock.json"), lockBytes, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	policyBytes := []byte("{}\n")
+	if err := os.WriteFile(filepath.Join(root, "policy.json"), policyBytes, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	// Stands in for the installed validator, which routes and applies source
+	// with its own Git invocations (applyRepositoryPatchesContext in competitionpatch):
+	// the injected Git below also reaches it, and a Git failure is its exit 2.
+	validatorPath := filepath.Join(t.TempDir(), "competitionpatch")
+	const validator = `#!/usr/bin/env bash
+set -Eeuo pipefail
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --base-sha) base_sha="$2" ;;
+        --patch) patch="$2" ;;
+        --expected-patch-sha256) expected_patch="$2" ;;
+        --policy) policy="$2" ;;
+        --expected-policy-sha256) expected_policy="$2" ;;
+        --apply-source-root) apply_root="$2" ;;
+        --source-identity) identity="$2" ;;
+        --expected-source-identity-sha256) expected_identity="$2" ;;
+        *) exit 2 ;;
+    esac
+    shift 2
+done
+[[ "$(sha256sum "$patch" | awk '{print $1}')" == "$expected_patch" &&
+   "$(sha256sum "$policy" | awk '{print $1}')" == "$expected_policy" &&
+   "$(sha256sum "$identity" | awk '{print $1}')" == "$expected_identity" ]] || exit 2
+server="$apply_root/server"
+protected_tree="$(git -C "$server" rev-parse HEAD:connect/sim-latency)" || exit 2
+git -C "$server" apply --check --whitespace=error-all "$patch" || exit 42
+git -C "$server" apply --index --whitespace=error-all "$patch" || exit 2
+git -C "$server" diff --cached --check || exit 2
+git -C "$server" commit --quiet --no-gpg-sign -m "competition submission $expected_patch" || exit 2
+candidate="$(git -C "$server" rev-parse HEAD)" || exit 2
+candidate_status="$(git -C "$server" status --porcelain=v1 --untracked-files=all)" || exit 2
+[[ -z "$candidate_status" ]] || exit 2
+candidate_tree="$(git -C "$server" rev-parse HEAD:connect/sim-latency)" || exit 2
+[[ "$candidate_tree" == "$protected_tree" ]] || { printf 'candidate changed protected evaluator source\n' >&2; exit 2; }
+jq -cn --arg base_sha "$base_sha" --arg patch_sha256 "$expected_patch" --arg policy_sha256 "$expected_policy" \
+    --arg server "$candidate" --slurpfile identity "$identity" \
+    '{schema:1,base_sha:$base_sha,patch_sha256:$patch_sha256,policy_sha256:$policy_sha256,
+      candidate_commits:($identity[0].repositories + {server:$server})}'
+`
+	if err := os.WriteFile(validatorPath, []byte(validator), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	identityBytes, err := json.Marshal(map[string]any{
 		"schema": 1, "kind": "sim-latency-evaluation-source", "temporary": true,
 		"base_image_id": "sha256:" + strings.Repeat("b", 64), "base_sha": repositoryCommits["server"],
-		"staging": staging, "branch": sourceBranch(staging), "source_lock_sha256": strings.Repeat("c", 64),
+		"staging": staging, "branch": sourceBranch(staging), "source_lock_sha256": digest(lockBytes),
 		"repositories": repositoryCommits, "candidate_patch_sha256": nil,
 	})
 	if err != nil {
@@ -190,8 +252,12 @@ source_branch="$SOURCE_TEST_BRANCH"
 build_context="$SOURCE_TEST_ROOT"
 base_image_id="sha256:$(printf 'b%.0s' {1..64})"
 base_sha="$SOURCE_TEST_BASE"
-source_lock_sha256="$(printf 'c%.0s' {1..64})"
-patch_sha256="$(printf 'd%.0s' {1..64})"
+source_lock_sha256="$SOURCE_TEST_LOCK_SHA256"
+patch_sha256="$SOURCE_TEST_PATCH_SHA256"
+patch_path_base=""
+policy_sha256="$SOURCE_TEST_POLICY_SHA256"
+SOURCE_APPLICATION_TIMEOUT_SECONDS=70
+trusted_validator="$SOURCE_TEST_VALIDATOR"
 subevaluation_scoped="$SOURCE_TEST_SCOPED"
 git() {
     local fail=false operation="" option_value=false argument
@@ -223,6 +289,7 @@ git() {
         : > "$SOURCE_TEST_ROOT/committed"
     fi
 }
+export -f git
 `
 	errorFunction := sourceGitScriptSection(t, "build-submission.sh", "infrastructure_failure() {\n", "\nusage() {")
 	repositoryPolicy := sourceGitScriptSection(t, "build-submission.sh", "REPOSITORIES=(", "\nbase_sha=")
@@ -231,7 +298,9 @@ git() {
 	command.Env = append(os.Environ(), "SOURCE_TEST_ROOT="+root, "SOURCE_TEST_GIT="+gitPath,
 		"SOURCE_TEST_STAGING="+strconv.FormatBool(staging), "SOURCE_TEST_BRANCH="+sourceBranch(staging),
 		"SOURCE_TEST_BASE="+repositoryCommits["server"], "SOURCE_TEST_MODE="+mode,
-		"SOURCE_TEST_SCOPED="+strconv.FormatBool(scoped))
+		"SOURCE_TEST_SCOPED="+strconv.FormatBool(scoped), "SOURCE_TEST_LOCK_SHA256="+digest(lockBytes),
+		"SOURCE_TEST_PATCH_SHA256="+digest([]byte(patch)), "SOURCE_TEST_POLICY_SHA256="+digest(policyBytes),
+		"SOURCE_TEST_VALIDATOR="+validatorPath)
 	return command.CombinedOutput()
 }
 
@@ -283,6 +352,11 @@ func TestStagingSubmissionBuilderRetainsStageBranchAndProtectedSource(t *testing
 func TestSubmissionBuilderClassifiesSourceGitFailuresAsInfrastructure(t *testing.T) {
 	for _, scoped := range []bool{false, true} {
 		for _, mode := range []string{"status", "protected-status", "protected-diff", "protected-tree", "candidate-tree", "candidate-status", "candidate-commit"} {
+			// The scoped builder has no server-relative protected status or diff:
+			// its validator authenticates the clean candidate and protected tree.
+			if scoped && (mode == "protected-status" || mode == "protected-diff") {
+				continue
+			}
 			output, err := runSourceGitBuilderFixtureForScope(t, mode, false, false, scoped)
 			exitError, ok := err.(*exec.ExitError)
 			if !ok || exitError.ExitCode() != 2 || !strings.Contains(string(output), "evaluator infrastructure failure:") ||
