@@ -37,6 +37,9 @@ type playWebhookTestEnv struct {
 	// purchase token -> how many reads statusFailures answers before the
 	// subscription is served; none or zero fails every read
 	statusFailureCounts map[string]int
+	// purchase token -> the read statusFailures starts answering at (1 for
+	// the first read); none or zero starts at the first
+	statusFailureFirstReads map[string]int
 	// purchase token -> how many times the subscription GET was read
 	subscriptionReads map[string]int
 	readsLock         sync.Mutex
@@ -65,6 +68,8 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 		statusFailures:      map[string]int{},
 		statusFailureCounts: map[string]int{},
 		subscriptionReads:   map[string]int{},
+
+		statusFailureFirstReads: map[string]int{},
 	}
 
 	mux := http.NewServeMux()
@@ -76,8 +81,12 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 			env.subscriptionReads[r.PathValue("token")] += 1
 			reads := env.subscriptionReads[r.PathValue("token")]
 			failureCount := env.statusFailureCounts[r.PathValue("token")]
+			// reads counted from the first one that fails
+			if firstRead := env.statusFailureFirstReads[r.PathValue("token")]; 1 < firstRead {
+				reads -= firstRead - 1
+			}
 			env.readsLock.Unlock()
-			if status := env.statusFailures[r.PathValue("token")]; status != 0 && (failureCount <= 0 || reads <= failureCount) {
+			if status := env.statusFailures[r.PathValue("token")]; status != 0 && 0 < reads && (failureCount <= 0 || reads <= failureCount) {
 				http.Error(w, "synthetic provider failure", status)
 				return
 			}

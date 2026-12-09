@@ -2652,15 +2652,20 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 		if !self.spend(store) {
 			return false
 		}
-		result, err := PlaySubscriptionRenewalInConn(self.connOwner,
-			&PlaySubscriptionRenewalArgs{
-				NetworkId:      renewal.NetworkId,
-				PackageName:    packageName,
-				SubscriptionId: sub.LineItems[0].ProductId,
-				PurchaseToken:  purchaseToken,
-			},
-			self.clientSession,
-		)
+		// the path reads the purchase again before it writes anything, so a
+		// transient failure of that read is sent once more
+		// (payment_reconcile_retry.go)
+		result, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscriptionRenewalResult, error) {
+			return PlaySubscriptionRenewalInConn(self.connOwner,
+				&PlaySubscriptionRenewalArgs{
+					NetworkId:      renewal.NetworkId,
+					PackageName:    packageName,
+					SubscriptionId: sub.LineItems[0].ProductId,
+					PurchaseToken:  purchaseToken,
+				},
+				self.clientSession,
+			)
+		})
 		if err != nil {
 			self.record(
 				store,
@@ -2747,15 +2752,22 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 		if !self.spend(store) {
 			return false
 		}
-		result, err := PlaySubscriptionRenewalInConn(self.connOwner,
-			&PlaySubscriptionRenewalArgs{
-				NetworkId:      renewal.NetworkId,
-				PackageName:    packageName,
-				SubscriptionId: sub.LineItems[0].ProductId,
-				PurchaseToken:  purchaseToken,
-			},
-			self.clientSession,
-		)
+		// the path reads the purchase again before it writes anything, and
+		// credits under the purchase's lock after its overlap re-check, so a
+		// transient failure of that read is sent once more
+		// (payment_reconcile_retry.go). Before, a 503 there was the run's
+		// store error, though the leg's own read had been retried.
+		result, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscriptionRenewalResult, error) {
+			return PlaySubscriptionRenewalInConn(self.connOwner,
+				&PlaySubscriptionRenewalArgs{
+					NetworkId:      renewal.NetworkId,
+					PackageName:    packageName,
+					SubscriptionId: sub.LineItems[0].ProductId,
+					PurchaseToken:  purchaseToken,
+				},
+				self.clientSession,
+			)
+		})
 		if err != nil {
 			self.record(
 				store,
