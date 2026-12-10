@@ -118,7 +118,21 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 		return nil, ErrDnsScopeUnknown
 	}
 	facts.ScopeLabels = scopeLabels
-	facts.Tier = string(NetworkTierOf(ctx, networkId))
+	tier := NetworkTierOf(ctx, networkId)
+	facts.Tier = string(tier)
+	// §20.7's tls_endpoints, which a Community network's live tls/ names are counted against at ValidateListen
+	// (D-TLS-16): the grant activation check's own limit after the network's standing, none while the limits ship
+	// dark. Read on Community alone: Pro and Team count theirs at grant activation, so their facts never wait on the
+	// standing read
+	facts.TlsEndpoints = -1
+	if tier == NetworkTierFree && Pro().EnforceSidecarLimits {
+		_, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
+		limit, _, err := networkTlsEndpointsLimit(ctx, networkId, limits.Limit(sidecar.AclTlsEndpointsLimitKey))
+		if err != nil {
+			return nil, fmt.Errorf("the network's standing: %w", err)
+		}
+		facts.TlsEndpoints = limit
+	}
 	if downgradeTime, _, ok := NetworkDowngradeTime(ctx, networkId); ok {
 		if endTime := downgradeTime.Add(settings.DowngradeGrace); now.Before(endTime) {
 			facts.StandingGrantsEndTime = endTime

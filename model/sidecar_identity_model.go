@@ -90,20 +90,20 @@ var sidecarReregistrationAdmits = sidecarProjectionAdmitsIdentity
 
 // Whether the network's verified log, as this process's sequencer holds it,
 // admits sidecarId under exactly identityPublicKey: a live, unparked row of
-// that key. No sequencer, a log that does not load, no such row and another
-// key all answer false, so a restored binding waits, refused as
-// generation_conflict, and the sidecar posts it again at its next refresh.
+// that key's hash (D-TEAM-44). No sequencer, a log that does not load, no such
+// row and another key all answer false, so a restored binding waits, refused
+// as generation_conflict, and the sidecar posts it again at its next refresh.
 func sidecarProjectionAdmitsIdentity(ctx context.Context, networkId server.Id, sidecarId server.Id, identityPublicKey []byte) bool {
 	sequencer, err := CurrentConfigLogSequencer()
 	if err != nil {
 		return false
 	}
-	admitted, err := sequencer.AdmittedIdentityKey(ctx, networkId, sidecar.Id(sidecarId))
+	admits, err := sequencer.AdmitsIdentityKey(ctx, networkId, sidecar.Id(sidecarId), identityPublicKey)
 	if err != nil {
 		glog.Warningf("[sidecar][%s]the projection did not load for a re-registration: %s\n", networkId, err)
 		return false
 	}
-	return admitted != nil && bytes.Equal(admitted, identityPublicKey)
+	return admits
 }
 
 // Replaces the re-registration seam for a test, returning the restore.
