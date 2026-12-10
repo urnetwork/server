@@ -228,20 +228,22 @@ func TestPaymentReconcileRetriesADaemonReadTheRelayLost(t *testing.T) {
 			*c.hasCredentials = func() bool { return true }
 			// the scanner is current, so the ledger leg reads the daemon
 			model.SetCryptoScanCursorSuccessInConn(nil, ctx, c.asset, 1000, 1000, 1000, 1000, server.NowUtc())
-			reconcile := func() (*PaymentReconcileStoreResult, []*model.PaymentReconciliationEvent) {
+			// the run reconciles the one store, so its errors are the store's (a
+			// store with nothing to report has no result of its own)
+			reconcile := func() (*PaymentReconcileRunResult, []*model.PaymentReconciliationEvent) {
 				result, err := RunPaymentReconciliationWithOptions(
 					reconcileTestSession(t, ctx),
 					&PaymentReconcileRunOptions{Stores: []string{c.store}},
 				)
 				connect.AssertEqual(t, err, nil)
-				return result.StoreResults[c.store], model.GetPaymentReconciliationEvents(ctx, result.RunId)
+				return result, model.GetPaymentReconciliationEvents(ctx, result.RunId)
 			}
 
 			// lost once, then answered
 			daemon.failNext(c.read, fakeRelayedFailure{})
-			storeResult, events := reconcile()
-			if storeResult.Errors != 0 {
-				t.Fatalf("%s: the run counted %d errors, want a read the relay lost answered on its one retry to be no failure", c.asset, storeResult.Errors)
+			result, events := reconcile()
+			if result.Errors != 0 {
+				t.Fatalf("%s: the run counted %d errors, want a read the relay lost answered on its one retry to be no failure", c.asset, result.Errors)
 			}
 			connect.AssertEqual(t, countReconcileEvents(events, c.store, model.PaymentReconcileActionError), 0)
 			counts := daemon.counts()
@@ -252,8 +254,8 @@ func TestPaymentReconcileRetriesADaemonReadTheRelayLost(t *testing.T) {
 
 			// a 4xx in its place: one request, the run's one error
 			daemon.failNext(c.read, fakeRelayedFailure{status: http.StatusTooManyRequests})
-			storeResult, events = reconcile()
-			connect.AssertEqual(t, storeResult.Errors, 1)
+			result, events = reconcile()
+			connect.AssertEqual(t, result.Errors, 1)
 			connect.AssertEqual(t, countReconcileEvents(events, c.store, model.PaymentReconcileActionError), 1)
 			counts = daemon.counts()
 			connect.AssertEqual(t, counts.failed[c.read], 2)
