@@ -544,8 +544,9 @@ func TestSolanaWebhookBatchSurvivesLeadingNoise(t *testing.T) {
 
 // TestSolanaWebhookLatePaymentStillCredits pins the late-payment half of S3: an
 // intent EXPIRES an hour after creation but is only DELETED by the periodic sweep
-// ~1-2h later. A payment landing in that gap still resolves the reference -- the
-// search ignores expires_at on purpose -- and is credited. Late is not fraudulent.
+// once its unique amount's hold has run out, 30 days past its expiry. A payment
+// landing in that gap still resolves the reference -- the search ignores
+// expires_at on purpose -- and is credited. Late is not fraudulent.
 func TestSolanaWebhookLatePaymentStillCredits(t *testing.T) {
 	skipWithoutProYml(t)
 
