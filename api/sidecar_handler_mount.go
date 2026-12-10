@@ -33,8 +33,8 @@ package api
 //     on, as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
 //     client with no member, role or consent, which reads the balance alone, and never 503 for a state api will not
 //     load; the network's own credential, the owner's sign-in, carries the Community mark, by which the frame lets it
-//     read the spend view, and a personal network's names its owner, network.admin_user_id, as its member, whom every
-//     charge there counts to and who pays;
+//     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
+//     used for billing;
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
 //     right reaches (§9.10).
 //  4. The body, read to the frame's bound and one byte more, so a longer one is refused whole.
@@ -156,7 +156,7 @@ var computeApiNetworkCommunity = func(ctx context.Context, networkId server.Id) 
 	if !model.GetNetworkLogLocalSettings().CommunityLocal {
 		return false
 	}
-	return model.NetworkTierOf(ctx, networkId) == model.NetworkTierFree
+	return model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree
 }
 
 // A personal network's owner, network.admin_user_id, its one member; false for a network with no row. Tests replace
@@ -266,9 +266,9 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 		if !model.ScopesPermit(clientSession.ApiKeyScopes, model.RolePermissionBilling) {
 			return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialAgent, NetworkId: networkId}, nil
 		}
-		return self.networkCaller(ctx, byJwt), nil
+		return self.networkCaller(ctx, byJwt, false), nil
 	case byJwt.ClientId == nil:
-		return self.networkCaller(ctx, byJwt), nil
+		return self.networkCaller(ctx, byJwt, true), nil
 	}
 	sidecarId, bound := computeApiClientSidecar(ctx, networkId, *byJwt.ClientId)
 	if !bound {
@@ -296,7 +296,7 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 // network's own credential, which names none; a role that cannot be read leaves none, which every right refuses. On
 // Community it carries the mark, and a personal network's own names the network's owner as its member (D-CACL-9),
 // none where the owner does not read, which the routes that need a payer refuse.
-func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.ByJwt) *handler.ComputeApiCaller {
+func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.ByJwt, signedIn bool) *handler.ComputeApiCaller {
 	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId}
 	caller.Community = computeApiNetworkCommunity(ctx, byJwt.NetworkId)
 	if byJwt.MemberId == nil {
@@ -305,6 +305,7 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 			if caller.Community {
 				if ownerId, ok := computeApiNetworkOwner(ctx, byJwt.NetworkId); ok {
 					caller.MemberId = &ownerId
+					caller.CommunityOwnerSignedIn = signedIn && byJwt.ApiKeyId == nil && byJwt.UserId == ownerId
 				}
 			}
 		}

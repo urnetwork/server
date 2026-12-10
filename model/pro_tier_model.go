@@ -179,6 +179,17 @@ func networkTierOfWithQuery(ctx context.Context, query server.PgCanQuery, networ
 	return entitlement.tier
 }
 
+// Reads the current billing tier without consulting or updating either cache or network verification. Pass a
+// transaction to compare the tier with ownership facts from the same snapshot, or nil for a standalone read.
+func ReadNetworkTier(ctx context.Context, networkId server.Id, query server.PgCanQuery) NetworkTier {
+	if query != nil {
+		_, entitlement := loadNetworkTierWithConn(ctx, query, networkId)
+		return entitlement.tier
+	}
+	_, entitlement := loadNetworkTierInConn(nil, ctx, networkId)
+	return entitlement.tier
+}
+
 // The tier from the source of truth, refreshing both cache tiers, for anything baked
 // into a durable artifact such as a token, as IsProNetworkFresh says: a stale read
 // frozen into a token outlives every ttl.

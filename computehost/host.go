@@ -16,8 +16,8 @@
 //   - Community's broker (D-CACL-9; owner decision 816): the gate cache's source answers a network local, with no
 //     proj/ read, where model's Community switch is on and the network's tier is free (hostLocalStore), and a caller
 //     there counts to the network's owner, network.admin_user_id, which a computeservice.ComputeOwnerCache keeps in
-//     memory over the block's Postgres (hostNetworkOwner), so the broker reads no policy of a Community network and
-//     Pro and Team keep the projection;
+//     memory over the block's Postgres (hostNetworkOwner). A Community caller confirms the current tier and the
+//     cached personal owner in one database snapshot. Pro and Team use the verified projection;
 //   - the block's own vault files for the areas that read their credentials there (HostDeps.SecretFile): the
 //     providers' adapters (PROV), K_P's signer (GAMMA) and the mTLS client to searchsigner (SRCH), each by its name
 //     alone, none read until its area asks;
@@ -459,7 +459,7 @@ func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 		owners.Close()
 		closeCache()
 	}
-	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, host.Clock), closeAll, nil
+	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, hostCheckCommunity, host.Clock), closeAll, nil
 }
 
 // Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): only while
@@ -467,19 +467,44 @@ func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 // a downgrade's grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace).
 // A paid network is never local here: model.NetworkLogLocal's paid rule reads api's sequencer, which this block does
 // not run, and a paid network whose log api has not adopted has no entry 0 at proj/, so its load fails and its callers
-// are answered 503 until the adoption lands, as Pro's rule fails closed. The tier is NetworkTierOf's, from memory or
-// Redis, read on each load; one that does not read fails the load, never opens it.
+// are answered 503 until the adoption lands. Each load reads the billing tier at the source.
 func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
 	if !model.GetNetworkLogLocalSettings().CommunityLocal {
 		return false, nil
 	}
 	var tier model.NetworkTier
 	if r := server.HandleError(func() {
-		tier = model.NetworkTierOf(ctx, server.Id(networkId))
+		tier = model.ReadNetworkTier(ctx, server.Id(networkId), nil)
 	}); r != nil {
 		return false, errors.New("the network's tier did not read")
 	}
 	return tier == model.NetworkTierFree, nil
+}
+
+// Rechecks a local cache entry at authorization time. A failed projection load can leave that entry behind after an
+// upgrade. An in-place Team conversion can also leave the former payer warm in the owner cache.
+func hostCheckCommunity(ctx context.Context, networkId sidecar.Id, ownerId sidecar.Id) computeservice.ComputeAuthAnswer {
+	if !model.GetNetworkLogLocalSettings().CommunityLocal {
+		return computeservice.ComputeAuthUnknown
+	}
+	answer := computeservice.ComputeAuthUnknown
+	if r := server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			answer = computeservice.ComputeAuthUnknown
+			if model.ReadNetworkTier(ctx, server.Id(networkId), tx) != model.NetworkTierFree {
+				return
+			}
+			currentOwner, ok := hostPersonalNetworkOwner(ctx, tx, server.Id(networkId))
+			if !ok || currentOwner != server.Id(ownerId) {
+				answer = computeservice.ComputeAuthDenied
+				return
+			}
+			answer = computeservice.ComputeAuthAllowed
+		}, server.TxRepeatableRead)
+	}); r != nil {
+		return computeservice.ComputeAuthUnknown
+	}
+	return answer
 }
 
 // A Community network's owner, its one member, whom its charges count to (D-CACL-9): network.admin_user_id, a
@@ -490,21 +515,24 @@ func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, retu
 func hostNetworkOwner(ctx context.Context, networkId sidecar.Id) (sidecar.Id, error) {
 	var ownerId server.Id
 	found := false
-	team := false
 	if r := server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			ownerId, found = model.GetNetworkAdminUserIdInTx(tx, ctx, server.Id(networkId))
+			ownerId, found = hostPersonalNetworkOwner(ctx, tx, server.Id(networkId))
 		})
-		if found {
-			team = model.NetworkIsTeam(ctx, server.Id(networkId))
-		}
 	}); r != nil {
 		return sidecar.Id{}, errors.New("the network's owner did not read")
 	}
-	if !found || team {
+	if !found {
 		return sidecar.Id{}, computeservice.ErrComputeNetworkOwnerNone
 	}
 	return sidecar.Id(ownerId), nil
+}
+
+func hostPersonalNetworkOwner(ctx context.Context, tx server.PgTx, networkId server.Id) (server.Id, bool) {
+	if model.GetNetworkTeamInTx(ctx, tx, networkId) != nil {
+		return server.Id{}, false
+	}
+	return model.GetNetworkAdminUserIdInTx(tx, ctx, networkId)
 }
 
 // The broker's region lookup (§17.2, CARCH-M12-01): the process's GeoLite2 City reader, the database every api lookup

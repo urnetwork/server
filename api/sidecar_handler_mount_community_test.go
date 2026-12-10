@@ -9,6 +9,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/urnetwork/sidecar/handler"
@@ -60,24 +61,60 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 		}
 		return mount.callerOf(clientSession)
 	}
-	network := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false)
+	network := session.NewByJwt(networkId, ownerId, "compute-api", false, false)
 	strict := network.Client(server.NewId(), clientId)
 	strict.SetStrictExp(true)
+	var spend *handler.ComputeApiRoute
+	for _, route := range handler.ComputeApiRoutes(nil) {
+		if route.Method == http.MethodGet && route.Path == "/compute/spend" {
+			spend = route
+			break
+		}
+	}
+	if spend == nil {
+		t.Fatal("the spend route is missing")
+	}
+	wantSpendStatus := func(caller *handler.ComputeApiCaller, want int) {
+		t.Helper()
+		answer := spend.Serve(t.Context(), caller, url.Values{"unexpected": {"1"}}, nil)
+		if answer.Status != want {
+			t.Errorf("the spend route returned %d, want %d: %s", answer.Status, want, answer.Body)
+		}
+	}
 
-	// the owner's sign-in, and an API key reaching billing: the Owner, naming the owner, with the mark
-	for label, edit := range map[string]func(clientSession *session.ClientSession){
-		"the owner's sign-in": nil,
-		"a key scoped all": func(clientSession *session.ClientSession) {
+	// Both key forms keep ordinary billing rights. Only the owner's sign-in reaches spend request validation.
+	for _, credential := range []struct {
+		label  string
+		edit   func(*session.ClientSession)
+		status int
+	}{
+		{label: "the owner's sign-in", status: http.StatusBadRequest},
+		{label: "a key scoped all", status: http.StatusForbidden, edit: func(clientSession *session.ClientSession) {
 			clientSession.ApiKeyAuthenticated = true
 			clientSession.ApiKeyScopes = []string{model.ApiKeyScopeAll}
-		},
+		}},
+		{label: "a legacy key", status: http.StatusForbidden, edit: func(clientSession *session.ClientSession) {
+			clientSession.ApiKeyAuthenticated = true
+		}},
 	} {
-		caller, refusal := callerOf(network, edit)
-		if refusal != nil || caller.Credential != handler.ComputeApiCredentialNetwork || caller.NetworkId != networkId ||
+		caller, refusal := callerOf(network, credential.edit)
+		if refusal != nil || caller == nil || caller.Credential != handler.ComputeApiCredentialNetwork || caller.NetworkId != networkId ||
 			caller.Role != bridge.MemberRole_MEMBER_ROLE_OWNER || caller.MemberId == nil || *caller.MemberId != ownerId ||
 			!caller.Community || caller.SidecarId != nil || !caller.MayBuy() || !caller.SeesNetwork() {
-			t.Fatalf("%s on Community: %+v, %+v", label, caller, refusal)
+			t.Fatalf("%s on Community: %+v, %+v", credential.label, caller, refusal)
 		}
+		wantSpendStatus(caller, credential.status)
+	}
+	otherUser := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false)
+	derivedFromKey := *network
+	apiKeyId := server.NewId()
+	derivedFromKey.ApiKeyId = &apiKeyId
+	for _, credential := range []*session.ByJwt{otherUser, &derivedFromKey} {
+		caller, refusal := callerOf(credential, nil)
+		if refusal != nil || caller == nil {
+			t.Fatalf("the network caller: %+v, %+v", caller, refusal)
+		}
+		wantSpendStatus(caller, http.StatusForbidden)
 	}
 	// a bound sidecar's token: the network's client, no person's surface, and no state read
 	caller, refusal := callerOf(strict, nil)
@@ -104,10 +141,12 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 	team = true
 	member := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false)
 	member.MemberId = &memberId
-	if caller, refusal := callerOf(member, nil); refusal != nil || caller.MemberId == nil || *caller.MemberId != memberId ||
-		caller.Role != bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN || !caller.Community {
-		t.Fatalf("a lapsed team member's credential: %+v, %+v", caller, refusal)
+	teamCaller, refusal := callerOf(member, nil)
+	if refusal != nil || teamCaller == nil || teamCaller.MemberId == nil || *teamCaller.MemberId != memberId ||
+		teamCaller.Role != bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN || !teamCaller.Community {
+		t.Fatalf("a lapsed team member's credential: %+v, %+v", teamCaller, refusal)
 	}
+	wantSpendStatus(teamCaller, http.StatusForbidden)
 	if caller, refusal := callerOf(network, nil); refusal != nil || caller.MemberId != nil || caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED {
 		t.Fatalf("a lapsed team's own credential: %+v, %+v", caller, refusal)
 	}

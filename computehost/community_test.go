@@ -46,16 +46,19 @@ func installCommunityServiceTokenKeys(tb testing.TB) *oauth.ServiceTokenVerifier
 
 // Makes networkId Pro for a month from an hour ago, its tier refreshed.
 func communityTestPro(ctx context.Context, networkId server.Id) {
+	model.AddTransferBalance(ctx, communityTestProBalance(networkId))
+}
+
+func communityTestProBalance(networkId server.Id) *model.TransferBalance {
 	now := server.NowUtc()
-	model.AddTransferBalance(ctx, &model.TransferBalance{
+	return &model.TransferBalance{
 		NetworkId:             networkId,
 		StartTime:             now.Add(-time.Hour),
 		EndTime:               now.Add(30 * 24 * time.Hour),
 		StartBalanceByteCount: 1024,
 		BalanceByteCount:      1024,
 		Pro:                   true,
-	})
-	model.UpdateProNetwork(ctx, networkId)
+	}
 }
 
 // Off, no network is local; on, a free network is and a Pro network is not. A personal network's owner is its
@@ -135,8 +138,10 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		pro := server.NewId()
 		model.Testing_CreateNetwork(ctx, pro, "community-block-pro", server.NewId())
 		communityTestPro(ctx, pro)
+		team := server.NewId()
+		model.Testing_CreateNetwork(ctx, team, "community-block-team", server.NewId())
 		unknown := server.NewId()
-		networks := []string{community.String(), pro.String(), unknown.String()}
+		networks := []string{community.String(), pro.String(), team.String(), unknown.String()}
 		tb.Cleanup(server.Testing_PushSidecarConfig("sidecar:\n  compute: {enabled: true, networks: [" + strings.Join(networks, ", ") + "], percent: 0}\n"))
 
 		gateLoads := make(chan sidecar.Id, 64)
@@ -206,11 +211,47 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 			}
 		}
 
-		requireAnswer("the Community network before its load", community, http.StatusServiceUnavailable, "unavailable", "")
-		awaitCommunityLoad(tb, gateLoads, sidecar.Id(community), "the gate cache's load")
-		requireAnswer("the Community network before its owner's read", community, http.StatusServiceUnavailable, "unavailable", "")
-		awaitCommunityLoad(tb, ownerLoads, sidecar.Id(community), "the owner's read")
-		requireAnswer("the Community caller's raise", community, http.StatusForbidden, "approval_refused", "community")
+		warmCommunity := func(networkId server.Id) {
+			tb.Helper()
+			requireAnswer("the Community network before its load", networkId, http.StatusServiceUnavailable, "unavailable", "")
+			awaitCommunityLoad(tb, gateLoads, sidecar.Id(networkId), "the gate cache's load")
+			requireAnswer("the Community network before its owner's read", networkId, http.StatusServiceUnavailable, "unavailable", "")
+			awaitCommunityLoad(tb, ownerLoads, sidecar.Id(networkId), "the owner's read")
+			requireAnswer("the Community caller's raise", networkId, http.StatusForbidden, "approval_refused", "community")
+		}
+		warmCommunity(community)
+
+		// The purchase has committed, but a broker on another process may still hold the free-tier cache entry.
+		if tier := model.NetworkTierOf(ctx, community); tier != model.NetworkTierFree {
+			tb.Fatalf("the initial Community tier: %v", tier)
+		}
+		balance := communityTestProBalance(community)
+		server.Tx(ctx, func(tx server.PgTx) {
+			model.AddTransferBalanceInTx(ctx, tx, balance)
+		})
+		requireAnswer("paid before the gate reload", community, http.StatusServiceUnavailable, "unavailable", "")
+		awaitCommunityLoad(tb, gateLoads, sidecar.Id(community), "the failed hosted load")
+		requireAnswer("paid without a hosted Genesis", community, http.StatusServiceUnavailable, "unavailable", "")
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, balance.BalanceId, server.NowUtc().Add(-time.Minute)))
+		})
+		requireAnswer("Community after the paid balance expires", community, http.StatusForbidden, "approval_refused", "community")
+
+		if server.SidecarMg6Linked() {
+			warmCommunity(team)
+			// The conversion changes ownership while the network stays free and the old owner's cache is still warm.
+			ownerOfRecord := server.NewId()
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_user (user_id, user_name, auth_type, credential_change_time)
+					VALUES ($1, 'team', $2, now())
+				`, ownerOfRecord, model.AuthTypeTeamOwnerOfRecord))
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network SET admin_user_id = $2 WHERE network_id = $1`, team, ownerOfRecord))
+				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, team))
+			})
+			requireAnswer("the warm network after Team conversion", team, http.StatusForbidden, "scope", "")
+		}
 
 		requireAnswer("a network with no row before its load", unknown, http.StatusServiceUnavailable, "unavailable", "")
 		awaitCommunityLoad(tb, gateLoads, sidecar.Id(unknown), "the gate cache's load")
