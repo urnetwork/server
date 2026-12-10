@@ -288,6 +288,8 @@ type SidecarIdentityView struct {
 	IdentityPublicKey []byte
 	IdentityAlg       string
 	Status            string
+	// The queried client's tag mark in a by-client lookup, when its owner row is present.
+	Tagged *bool
 	// The current binding's bytes: the newest generation's, or, from a client
 	// lookup, that client's.
 	Binding []byte
@@ -402,12 +404,17 @@ func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarI
 	return view
 }
 
-// The identity a client of any generation is bound to, with that client's
-// binding, or nil when it has none callerNetworkId may read, under the same
-// rule as GetSidecarIdentity (plan-CORE-client-to-sidecar-lookup).
+// The identity a client of any generation is bound to, with that client's binding and tag mark. Reads are
+// authorized as in GetSidecarIdentity. A Community holder checks the tag mark before pairing (QD-1560).
 func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, clientId server.Id) *SidecarIdentityView {
 	var view *SidecarIdentityView
 	server.Db(ctx, func(conn server.PgConn) {
+		tagged := "NULL::boolean"
+		ownerJoin := ""
+		if server.SidecarMg0Linked() {
+			tagged = "network_client_owner.tagged"
+			ownerJoin = "LEFT JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id"
+		}
 		result, err := conn.Query(
 			ctx,
 			`
@@ -417,9 +424,11 @@ func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, 
 					sidecar_identity.identity_public_key,
 					sidecar_identity.identity_alg,
 					sidecar_identity.status,
-					sidecar_identity_binding.signatures
+					sidecar_identity_binding.signatures,
+					`+tagged+`
 				FROM sidecar_identity_binding
 				INNER JOIN sidecar_identity ON sidecar_identity.sidecar_id = sidecar_identity_binding.sidecar_id
+				`+ownerJoin+`
 				WHERE sidecar_identity_binding.client_id = $1
 			`,
 			clientId,
@@ -434,6 +443,7 @@ func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, 
 					&view.IdentityAlg,
 					&view.Status,
 					&view.Binding,
+					&view.Tagged,
 				))
 			}
 		})

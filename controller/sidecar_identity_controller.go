@@ -146,6 +146,8 @@ type GetSidecarIdentityResult struct {
 	IdentityPublicKey []byte    `json:"identity_public_key"`
 	IdentityAlg       string    `json:"identity_alg"`
 	Status            string    `json:"status"`
+	// The client's tag mark from its owner row, for a lookup by client id.
+	Tagged *bool `json:"tagged,omitempty"`
 	// The current binding: the newest generation's, or the asked client's.
 	Binding []byte `json:"binding"`
 	// By sidecar_id: a page of bindings, newest first, at most 64.
@@ -192,6 +194,7 @@ func GetSidecarIdentity(lookup *GetSidecarIdentityArgs, clientSession *session.C
 		IdentityPublicKey: view.IdentityPublicKey,
 		IdentityAlg:       view.IdentityAlg,
 		Status:            view.Status,
+		Tagged:            view.Tagged,
 		Binding:           view.Binding,
 	}
 	if lookup.BrowserAdmission != nil {
