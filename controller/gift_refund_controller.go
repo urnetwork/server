@@ -122,7 +122,7 @@ func stripeHandleGiftDisputeClosed(
 	ledgerId := "lost/" + dispute.Id
 	action := model.PaymentReconcileActionRevoked
 	if won {
-		ledgerId = "won/" + dispute.Id
+		ledgerId = model.StripeRefundLedgerDisputeWonPrefix + dispute.Id
 		action = model.PaymentReconcileActionDisputeWon
 	}
 

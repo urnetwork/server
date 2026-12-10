@@ -19,10 +19,10 @@ package controller
 // continues there instead of starting again at the same place, so every store
 // object is reached within a few runs whatever the backlog:
 //
-//   - the Stripe invoice listing walks a pass over the paid invoices since the
-//     watermark, newest first, and resumes the pass where it stopped. The
-//     watermark advances to the pass's start once the pass is complete without
-//     an error;
+//   - the Stripe invoice listing walks a pass over the paid invoices made since
+//     the watermark, then the invoice.paid events since it, newest first, and
+//     resumes the pass where it stopped. The watermark advances to the pass's
+//     start once the pass is complete without an error;
 //   - the renewal legs (Stripe, Play) walk a cycle over the open renewals in a
 //     stable order, and a new cycle starts once one is complete.
 //
@@ -143,6 +143,20 @@ type PaymentReconcileSettings struct {
 	// ones already processed are in the ledger: 120 days, Stripe's longest
 	// dispute window.
 	StripeDisputeLookback time.Duration
+	// The bounded retry of a paid Stripe invoice whose credit fails
+	// (stripeCreditErrorRetrySpent): each failure is an error that holds the
+	// store's watermark, so the next pass lists the invoice again, until it
+	// has failed in this many runs within StripeCreditErrorRetryLookback.
+	// The run that spends the last retry records the invoice once as
+	// credit_unfulfillable (credit_error), and the watermark moves past it.
+	// 24, about a day of hourly runs, as the App Store's unknown_to_store
+	// retry: a failure that clears within a day credits as usual. 1 or less
+	// records the first failure at once.
+	StripeCreditErrorRetryRuns int
+	// How far back the runs that spent the retry are counted: 7 days, so a
+	// failure seen again after a quiet week starts a new retry. Non-positive
+	// counts every earlier run.
+	StripeCreditErrorRetryLookback time.Duration
 }
 
 func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
@@ -163,6 +177,9 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		StoreRetryMaxDelay:          60 * time.Second,
 		RefundLookback:              30 * 24 * time.Hour,
 		StripeDisputeLookback:       120 * 24 * time.Hour,
+		// about a day of hourly runs
+		StripeCreditErrorRetryRuns:     24,
+		StripeCreditErrorRetryLookback: 7 * 24 * time.Hour,
 	}
 }
 
