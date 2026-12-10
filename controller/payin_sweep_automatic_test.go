@@ -346,3 +346,35 @@ func TestPayinSweepConfigDefaultsSweepEveryConfiguredCoin(t *testing.T) {
 		t.Fatalf("every coin off: %v", err)
 	}
 }
+
+// XMR goes to the swap venue daily, so the venue on the validator's host holds
+// about a day's pay-ins (owner 2026-12-10: keep its balances minimal); ZEC goes
+// to the exchange weekly.
+func TestPayinSweepXmrGoesToTheVenueDaily(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", payinTestAsbYaml), true)
+	h.cfg.Enabled = map[string]bool{"xmr": true, "zec": true}
+	h.approved()
+	_, shadowEnd := payinSweepShadowWeek(payinTestStart)
+	// $300 of each in the shadow week: each cap is $600 a week
+	h.receipt(model.CryptoAssetXmr, 2_000_000_000_000, 300, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetZec, 750_000_000, 300, payinTestStart.Add(time.Hour))
+	h.xmr.spendable, h.zec.spendable = 1_000_000_000, 1_000_000_000
+	h.run(shadowEnd.Add(time.Hour))
+	if len(h.xmr.sent) != 1 || len(h.zec.sent) != 1 {
+		t.Fatalf("Monday: xmr sends %v, zec sends %v", h.xmr.sent, h.zec.sent)
+	}
+	h.receipt(model.CryptoAssetXmr, 1_000_000_000_000, 150, shadowEnd.Add(20*time.Hour))
+	h.receipt(model.CryptoAssetZec, 250_000_000, 100, shadowEnd.Add(20*time.Hour))
+	h.run(shadowEnd.Add(25 * time.Hour))
+	h.run(shadowEnd.Add(26 * time.Hour))
+	if len(h.xmr.sent) != 2 || h.xmr.sent[1] != payinTestAsbMonero+" 100000000" {
+		t.Fatalf("Tuesday: xmr sends %v", h.xmr.sent)
+	}
+	if len(h.zec.sent) != 1 {
+		t.Fatalf("Tuesday: zec sends %v, want the week's one", h.zec.sent)
+	}
+	state := h.state(model.PayinSweepModeLive)
+	if week := payinSweepWeek(shadowEnd); state.CommittedMicro[week+"/xmr"] != 450_000_000 || state.WalletBase8["zec"] != 250_000_000 {
+		t.Fatalf("committed %v, zec waiting %d", state.CommittedMicro, state.WalletBase8["zec"])
+	}
+}
