@@ -8084,7 +8084,6 @@ func findProviders2Answer(
 					findProviders2,
 					rankMode,
 					count,
-					ipInfo.CountryCode,
 					float64(loadDuration.Nanoseconds())/1e6,
 					clientScores,
 					chosenClientIds,

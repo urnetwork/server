@@ -1785,7 +1785,6 @@ func findProviders2WithSelect(
 					findProviders2,
 					rankMode,
 					count,
-					ipInfo.CountryCode,
 					float64(loadDuration.Nanoseconds())/1e6,
 					mainClientScores,
 					chosenClientIds,
