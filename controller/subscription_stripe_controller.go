@@ -794,7 +794,10 @@ func stripeFulfillCheckoutLineItemsForSale(
 					quantity = 1
 				}
 
-				glog.Infof("[sub]create balance code: %s %s\n", purchaseEmail, string(stripeItemJsonBytes))
+				// the product and amounts only: the buyer's email and the
+				// line's stripe ids identify the buyer (owner 2026-12-08: "logs
+				// should not include unhashed ids")
+				glog.Infof("[sub]create balance code: %s x%d (%d %s)\n", stripeSku, quantity, lineItem.AmountTotal, lineItem.Currency)
 
 				purchaseEventId := stripeCheckoutPurchaseEventId(stripeSessionId, lineIndex)
 				balanceByteCount := quantity * sku.BalanceByteCount()

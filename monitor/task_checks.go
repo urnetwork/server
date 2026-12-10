@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 )
 
@@ -752,6 +753,11 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 				"logs", env.cfg.env, "taskworker",
 				"--since=5m", "--limit=5000", "--query="+task, "--utc",
 			)
+			// the taskworker logs the task's id as its token: put the row's id
+			// back where its token stands (resolveTaskLogIds)
+			if id, err := server.ParseId(taskID); err == nil {
+				activeLog = resolveTaskLogIds(activeLog, server.ProcessLogIdHasher(), []connect.Id{connect.Id(id)}, time.Now())
+			}
 			active = parseTaskActiveRunForID(activeLog, task, taskID)
 			if active.taskID == taskID && 0 < active.seconds && active.seconds <= thresholdSeconds {
 				// The row waited in the due queue and only recently began running.

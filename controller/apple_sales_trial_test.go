@@ -55,7 +55,7 @@ func appleSalesTrialClaims(
 }
 
 func appleSalesTrialText(headline string, item string, amount string) string {
-	return "*" + headline + ":* " + item + "\n*Network:* acme\n*Amount:* " + amount + "\n*Payment method:* Apple App Store"
+	return "*" + headline + ":* " + item + "\n*Amount:* " + amount + "\n*Payment method:* Apple App Store"
 }
 
 // appleSalesTrialCredit validates the claims and credits them.
@@ -76,7 +76,7 @@ func TestAppleTrialStartPostsATrialWithNoCharge(t *testing.T) {
 	appleSalesTrialCredit(t, tx, appleSalesTrialClaims(networkId, "2000", "PURCHASE", start, start, trialEnd, 0))
 	got := notices()
 	connect.AssertEqual(t, len(got), 1)
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), appleSalesTrialText("Trial", "Pro yearly (new)", "no charge (free trial until 2026-11-22)"))
+	connect.AssertEqual(t, salesNoticeLines(got[0]), appleSalesTrialText("Trial", "Pro yearly (new)", "no charge (free trial until 2026-11-22)"))
 }
 
 func TestAppleTrialConversionIsTheFirstSale(t *testing.T) {
@@ -95,7 +95,7 @@ func TestAppleTrialConversionIsTheFirstSale(t *testing.T) {
 
 	texts := []string{}
 	for _, notice := range notices() {
-		texts = append(texts, salesNoticeLines(notice, "acme"))
+		texts = append(texts, salesNoticeLines(notice))
 	}
 	connect.AssertEqual(t, texts, []string{
 		appleSalesTrialText("Trial", "Pro yearly (new)", "no charge (free trial until 2026-11-22)"),
@@ -125,5 +125,5 @@ func TestAppleRenewalAfterAPaidPeriodIsARenewal(t *testing.T) {
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, transaction.originalPurchaseTime.IsZero(), true)
 	connect.AssertEqual(t, appleSalesNotice(transaction).Kind, "renewal")
-	connect.AssertEqual(t, strings.HasPrefix(salesNoticeLines(appleSalesNotice(transaction), "acme"), "*Sale:*"), true)
+	connect.AssertEqual(t, strings.HasPrefix(salesNoticeLines(appleSalesNotice(transaction)), "*Sale:*"), true)
 }

@@ -167,7 +167,7 @@ func (self *netEscrowProbe) statementProfile(ctx context.Context, env *probeEnv)
 
 func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding, error) {
 	target := pgTarget(env)
-	lifecycleLog, lifecycleLogSource, lifecycleLogErr := readTaskLifecycleLog(
+	lifecycleLog, lifecycleLogSource, lifecycleLogErr := readTaskLifecycleLogIds(
 		ctx,
 		env,
 		"ReconcileNetEscrow",
@@ -185,17 +185,12 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 	)
 	retryActiveRun := parseTaskActiveRunForID(lifecycleLog, "ReconcileNetEscrow", terminalRun.taskID)
 
-	// These ids come only from taskRunIDRe's fixed hexadecimal shape, so they
-	// are safe SQL literals. Selecting both identities prevents later fast
-	// successors from pushing an exact retry completion out of the bounded set.
-	activeTaskIDLiteral := "NULL"
-	if activeRun.taskID != "" {
-		activeTaskIDLiteral = "'" + activeRun.taskID + "'"
-	}
-	terminalTaskIDLiteral := "NULL"
-	if terminalRun.taskID != "" {
-		terminalTaskIDLiteral = "'" + terminalRun.taskID + "'"
-	}
+	// taskIDLiteral writes an id only in taskRunIDRe's fixed hexadecimal
+	// shape, so it is a safe SQL literal. Selecting both identities prevents
+	// later fast successors from pushing an exact retry completion out of the
+	// bounded set.
+	activeTaskIDLiteral := taskIDLiteral(activeRun.taskID)
+	terminalTaskIDLiteral := taskIDLiteral(terminalRun.taskID)
 	rows, err := env.runner.pg(ctx, fmt.Sprintf(`
 		WITH recent AS (
 			SELECT task_id::text AS task_id,
@@ -363,7 +358,9 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 	}
 	completionForHeartbeat := latestCompletion
 	hasCompletionForHeartbeat := hasLatestCompletion
-	if activeRun.taskID != "" {
+	// only a real id names a completion; a token no task's matched, or the
+	// marker, leaves the latest one (completedTaskSupersedesHeartbeat)
+	if taskUuidRe.MatchString(activeRun.taskID) {
 		completionForHeartbeat = activeCompletion
 		hasCompletionForHeartbeat = hasActiveCompletion
 	}

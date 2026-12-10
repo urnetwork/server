@@ -74,6 +74,10 @@ class Fixture(n.Reader):
         self.status_missing = False
         self.changed_ticks = False
         self.stat_calls = {}
+        # child pids of each first process, and executable files by pid
+        self.children_of = {}
+        self.executables_of = {}
+        self.zombies = set()
 
     def command(self, args):
         if args[0] == 'ps':
@@ -99,6 +103,8 @@ class Fixture(n.Reader):
         if path.endswith('/timens_offsets'):
             return 'monotonic 0 0\nboottime 0 0\n'
         pid = int(path.split('/')[2])
+        if pid in self.zombies and path.endswith('/stat'):
+            return str(pid) + ' (chromium) Z ' + '0 ' * 20 + '\n'
         if path.endswith('/status'):
             if self.status_missing and pid == 101:
                 raise FileNotFoundError()
@@ -109,6 +115,14 @@ class Fixture(n.Reader):
 
     def executable(self, pid):
         return artifact(), None
+
+    def children(self, pid):
+        return sorted(self.children_of.get(pid, []))
+
+    def exe_identity(self, pid):
+        if pid in self.zombies:
+            raise FileNotFoundError('/proc/' + str(pid) + '/exe')
+        return self.executables_of.get(pid, 'bringyour-connect')
 
 
 def collect(fixture):
@@ -155,6 +169,43 @@ class NativeControls(unittest.TestCase):
         self.assertEqual(sum(row['block'] == 'g1' for row in result['rows']), 2)
         self.assertTrue(all(row['native']['rss_bytes'] > 0 for row in result['rows']))
         self.assertEqual(result['rows'][0]['native']['process_start_time_seconds'], 1800000101.)
+
+    def test_scrubbing_parent_reports_its_one_child_of_the_same_executable(self):
+        # The scrubbing parent (server scrub_supervisor.go) is the container's
+        # first process, docker's State.Pid, and starts before the connect main.
+        fixture = Fixture(); fixture.children_of = {101: [201]}
+        result = collect(fixture)
+        row = result['rows'][0]
+        self.assertTrue(result['complete'])
+        self.assertEqual(row['pid'], 201)
+        self.assertEqual(row['native']['start_ticks'], 20100)
+        self.assertEqual(row['native']['rss_bytes'], 201000 * 1024)
+        self.assertEqual(row['native']['process_start_time_seconds'], 1800000201.)
+
+    def test_first_process_without_a_same_executable_child_is_the_service(self):
+        for children_of, executables_of in (({}, {}), ({101: [201]}, {201: 'other-binary'})):
+            with self.subTest(children_of=children_of):
+                fixture = Fixture(); fixture.children_of = children_of; fixture.executables_of = executables_of
+                row = collect(fixture)['rows'][0]
+                self.assertEqual(row['pid'], 101)
+                self.assertEqual(row['native']['rss_bytes'], 101000 * 1024)
+
+    def test_zombie_children_are_skipped(self):
+        # Chromium helpers the taskworker kills stay zombies until reaped.
+        for children, main in (([201, 789], 201), ([789], 101)):
+            with self.subTest(children=children):
+                fixture = Fixture(); fixture.children_of = {101: children}; fixture.zombies = {789}
+                result = collect(fixture)
+                self.assertTrue(result['complete'])
+                self.assertEqual(result['rows'][0]['pid'], main)
+
+    def test_two_children_of_the_same_executable_are_ambiguous(self):
+        fixture = Fixture(); fixture.children_of = {101: [201, 202]}
+        result = collect(fixture)
+        row = result['rows'][0]
+        self.assertFalse(result['complete'])
+        self.assertIsNone(row['native'])
+        self.assertIn('service-process-ambiguous', row['causes'])
 
     def test_empty_and_missing_slot_stay_incomplete(self):
         for rows in ([], [listing()]):

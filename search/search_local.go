@@ -155,7 +155,9 @@ func (self *SearchLocal) index(update *SearchValueUpdate) {
 		// update the value
 
 		if glog.V(1) {
-			glog.Infof("[s][%s][%s/%d]index update[%d] add %s\n", self.Realm(), update.ValueId, update.ValueVariant, update.UpdateId, server.MaskValue(update.Value))
+			// the value is not logged, even masked: a network name's first and
+			// last characters are part of the person's own name for it
+			glog.Infof("[s][%s][%s/%d]index update[%d] add\n", self.Realm(), update.ValueId, update.ValueVariant, update.UpdateId)
 		}
 
 		if self.blocks.has(&update.SearchValue) {

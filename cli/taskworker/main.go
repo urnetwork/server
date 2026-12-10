@@ -13,12 +13,12 @@ import (
 )
 
 func main() {
-	// Address scrubbing for everything this process writes to stdout and
-	// stderr, installed before anything can log. A failure here is not fatal:
-	// it degrades to the previous unscrubbed behavior rather than losing
-	// logging entirely. Every way out of main flushes it first, so the last
-	// lines written, a failure's report included, are not lost: the deferred
-	// Flush for a return or a panic, logs.Exit for an exit, and
+	// Address and identifier scrubbing for everything this process writes to
+	// stdout and stderr, installed before anything can log. A failure here is
+	// fatal: the process says why and refuses to start, so nothing is logged
+	// unscrubbed (owner 2026-12-08). Every way out of main flushes it first, so
+	// the last lines written, a failure's report included, are not lost: the
+	// deferred Flush for a return or a panic, logs.Exit for an exit, and
 	// logs.DocoptHelp for docopt's own. See server.ScrubCommandLogs.
 	logs := server.ScrubCommandLogs()
 	defer logs.Flush()

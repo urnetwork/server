@@ -389,7 +389,10 @@ func cryptoBitcoinTxPayments(tx *bitcoinTx, ours map[string]int64) ([]*bitcoinCh
 		}
 		sats, err := cryptoBitcoinSats(vout.Value)
 		if err != nil {
-			return nil, fmt.Errorf("transaction %s output %d: %w", tx.Txid, vout.N, err)
+			// without the txid: the error reaches the scan's log and the
+			// cursor's row, and a txid finds the buyer's payment on a public
+			// ledger
+			return nil, fmt.Errorf("transaction output %d: %w", vout.N, err)
 		}
 		if sats == 0 {
 			continue

@@ -12100,6 +12100,13 @@ var migrations = []any{
 	// never reads it. Apply before deploying the api, proxy and taskworker
 	// that read and write it; the nightly's migrate does.
 	newSqlMigration(networkBanSchemaSql),
+
+	// The monitor's write heartbeat (monitor_heartbeat_schema.go, monitor
+	// SIGNALS.md §2.2b): one new empty table, created only when absent, under
+	// a five-second lock bound. Nothing existing is locked or rewritten, and
+	// no service reads or writes it. Apply before starting a continuous
+	// monitor watcher that runs pg-freeze; the nightly's migrate does.
+	newSqlMigration(monitorHeartbeatSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

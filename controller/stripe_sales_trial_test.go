@@ -21,7 +21,7 @@ import (
 // Stripe API.
 
 func stripeSalesTrialText(headline string, item string, amount string, method string) string {
-	return strings.Replace(salesNoticeText(item, "acme", amount, method), "*Sale:*", "*"+headline+":*", 1)
+	return strings.Replace(salesNoticeText(item, amount, method), "*Sale:*", "*"+headline+":*", 1)
 }
 
 func TestStripeTrialStartPostsATrialWithNoCharge(t *testing.T) {
@@ -53,10 +53,10 @@ func TestStripeTrialStartPostsATrialWithNoCharge(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 1)
 	want := stripeSalesTrialText("Trial", "Pro yearly (new)", "no charge (free trial until 2026-11-22)", "Stripe")
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), want)
+	connect.AssertEqual(t, salesNoticeLines(got[0]), want)
 	// the worker's read back agrees
 	got[0].Enrich(context.Background(), got[0])
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), want)
+	connect.AssertEqual(t, salesNoticeLines(got[0]), want)
 }
 
 func TestStripeTrialConversionIsTheFirstSale(t *testing.T) {
@@ -96,9 +96,9 @@ func TestStripeTrialConversionIsTheFirstSale(t *testing.T) {
 
 	got := notices()
 	connect.AssertEqual(t, len(got), 1)
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro yearly (new, after a free trial)", "acme", "39.99 USD", "Stripe"))
+	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro yearly (new, after a free trial)", "39.99 USD", "Stripe"))
 	got[0].Enrich(context.Background(), got[0])
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro yearly (new, after a free trial)", "acme", "39.99 USD", "Stripe (card)"))
+	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro yearly (new, after a free trial)", "39.99 USD", "Stripe (card)"))
 
 	// a year later, the cycle's invoice looks back on a paid year: a renewal
 	renewal := &StripeEventInvoiceObject{
@@ -135,10 +135,10 @@ func TestStripeReconcilerCreditLeavesTheTrialToTheReadBack(t *testing.T) {
 	notice := stripeInvoiceSalesNotice(networkId, &StripeEventInvoiceObject{Id: "in_short"}, start, shortEnd)
 	connect.AssertEqual(t, notice.Trial, false)
 	notice.Enrich(context.Background(), notice)
-	connect.AssertEqual(t, salesNoticeLines(notice, "acme"), salesNoticeText("Pro yearly (plan change)", "acme", "12.50 USD", "Stripe (card)"))
+	connect.AssertEqual(t, salesNoticeLines(notice), salesNoticeText("Pro yearly (plan change)", "12.50 USD", "Stripe (card)"))
 
 	notice = stripeInvoiceSalesNotice(networkId, &StripeEventInvoiceObject{Id: "in_missed_trial"}, start, start.Add(14*24*time.Hour))
 	connect.AssertEqual(t, notice.Trial, false)
 	notice.Enrich(context.Background(), notice)
-	connect.AssertEqual(t, salesNoticeLines(notice, "acme"), stripeSalesTrialText("Trial", "Pro yearly (new)", "no charge (free trial until 2026-11-22)", "Stripe"))
+	connect.AssertEqual(t, salesNoticeLines(notice), stripeSalesTrialText("Trial", "Pro yearly (new)", "no charge (free trial until 2026-11-22)", "Stripe"))
 }

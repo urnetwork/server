@@ -21,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/urfoundation/sn/stabi"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
 
@@ -196,7 +197,9 @@ func stHeadExcludedClients(ctx context.Context, cfg *StConfig, client StClient, 
 	excluded := map[[16]byte]*StFleetBindingState{}
 	for index, binding := range bindings {
 		if binding == nil {
-			return nil, fmt.Errorf("bindingAt batch row %d for %x is nil", index, candidates[index])
+			// the client in its canonical form, which the logs' scrubber
+			// hashes, as everywhere else an error names one
+			return nil, fmt.Errorf("bindingAt batch row %d for %s is nil", index, server.Id(candidates[index]))
 		}
 		if binding.Active {
 			excluded[candidates[index]] = binding

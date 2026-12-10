@@ -32,7 +32,8 @@ func (*observationStateUnavailableError) Error() string {
 	return "required observation state is unavailable"
 }
 
-var taskDeadlineTimeoutPattern = regexp.MustCompile(`(?i)^timeout(?:\s+\[[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\])?$`)
+// the task's id in brackets is logged as its token, or without a key a marker
+var taskDeadlineTimeoutPattern = regexp.MustCompile(`(?i)^timeout(?:\s+\[(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|` + logIdTokenPattern + `|` + logIdMarkerPattern + `)\])?$`)
 
 // classifyTaskError reduces task-owned or dependency-owned error text to a
 // fixed vocabulary before it reaches Alert Markdown. Callers may still use the

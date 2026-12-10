@@ -894,12 +894,12 @@ func (self *SlackAlertNotifier) retryDelay(retryAfter string) time.Duration {
 	return self.settings.RetryDelay
 }
 
-// Posts one message once. Addresses are scrubbed as on the process's stdout
-// and stderr (server.ScrubProcessLogs), and link and media unfurling stay
-// off, so nothing in an alert makes Slack fetch a URL.
+// Posts one message once. Addresses and identifiers are scrubbed as on the
+// process's stdout and stderr (server.ScrubProcessLogs), and link and media
+// unfurling stay off, so nothing in an alert makes Slack fetch a URL.
 func (self *SlackAlertNotifier) post(text string) slackPostOutcome {
 	payload, err := json.Marshal(map[string]any{
-		"text":         server.ScrubAddrsText(text),
+		"text":         server.ScrubLogText(text),
 		"unfurl_links": false,
 		"unfurl_media": false,
 	})

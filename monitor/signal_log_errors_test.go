@@ -632,6 +632,10 @@ func TestLogErrorsSignalSyntheticStructuredProblemClasses(t *testing.T) {
 		{"taskworker drain", "[taskworker]drain gave up with 2 tasks", "taskworker-drain-gave-up"},
 		{"legacy database maintenance", "[db]maintenance reindex[16/22] contract_close", "db-maintenance-legacy-reindex"},
 		{"legacy signal send", "[fixture-edge][taskworker][g2][cid:fixture][I][2026-09-11T22:04:45Z][transport_p2p_webrtc.go:149][signal]send failed ->11111111-1111-1111-1111-111111111111", "signal-send-unclassified"},
+		// the peer's id as the services' logs write it: its token, or the marker
+		// without a key (server scrub.go)
+		{"legacy signal send, hashed peer", "[fixture-edge][taskworker][g2][cid:fixture][I][2026-09-11T22:04:45Z][transport_p2p_webrtc.go:149][signal]send failed ->h:0123456789ab", "signal-send-unclassified"},
+		{"legacy signal send, peer marker", "[fixture-edge][taskworker][g2][cid:fixture][I][2026-09-11T22:04:45Z][transport_p2p_webrtc.go:149][signal]send failed ->[id]", "signal-send-unclassified"},
 		{"signal admission", "[fixture-edge][taskworker][g2][cid:fixture][I][2026-09-11T22:04:45Z][transport_p2p_webrtc.go:164][signal]send failed mode=receive-reply reason=not-admitted", "signal-send-not-admitted"},
 		{"signal encryption", "[fixture-edge][taskworker][g2][cid:fixture][I][2026-09-11T22:04:45Z][transport_p2p_webrtc.go:164][signal]send failed mode=sender reason=encryption-not-ready", "signal-send-encryption-not-ready"},
 		{"signal closure", "[fixture-edge][taskworker][g2][cid:fixture][I][2026-09-11T22:04:45Z][transport_p2p_webrtc.go:164][signal]send failed mode=sender reason=canceled-or-closed", "signal-send-canceled-or-closed"},

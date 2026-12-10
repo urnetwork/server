@@ -15,7 +15,7 @@ import (
 func scrubThrough(t *testing.T, input string) string {
 	t.Helper()
 	var out bytes.Buffer
-	scrubLoop(strings.NewReader(input), &out)
+	newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader(input), &out)
 	return out.String()
 }
 
@@ -75,7 +75,7 @@ func TestScrubLoopHoldsPartialLines(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scrubLoop(reader, writerFunc(func(b []byte) (int, error) {
+		newLogScrubber(DefaultLogScrubSettings()).forward(reader, writerFunc(func(b []byte) (int, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			return out.Write(b)
@@ -103,43 +103,29 @@ func TestScrubLoopHoldsPartialLines(t *testing.T) {
 // A writer that never emits a newline must not grow the buffer without bound.
 func TestScrubLoopBoundsAnUnterminatedLine(t *testing.T) {
 	var out bytes.Buffer
-	scrubLoop(strings.NewReader(strings.Repeat("x", scrubMaxLineSize+16)), &out)
-	if out.Len() < scrubMaxLineSize {
-		t.Fatalf("held %d bytes without flushing, bound is %d", out.Len(), scrubMaxLineSize)
+	newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader(strings.Repeat("x", DefaultLogScrubSettings().MaxLineSize+16)), &out)
+	if out.Len() < DefaultLogScrubSettings().MaxLineSize {
+		t.Fatalf("held %d bytes without flushing, bound is %d", out.Len(), DefaultLogScrubSettings().MaxLineSize)
 	}
 }
 
-// A crash dump is rare and is the most valuable thing in the log when it
-// happens, so it passes through untouched.
-func TestScrubLoopPassesCrashDumpsThrough(t *testing.T) {
-	dump := "panic: runtime error: invalid memory address\n" +
-		"\n" +
-		"goroutine 42 [running]:\n" +
-		"main.handle(0xc000123456, 203.0.113.9)\n"
-	got := scrubThrough(t, dump)
-
-	if !strings.Contains(got, "203.0.113.9") {
-		t.Fatal("scrubbed a crash dump")
-	}
-	// and the transition is announced rather than silent
-	if !strings.Contains(got, "[scrub] crash output detected") {
-		t.Fatal("disabled scrubbing without saying so")
-	}
-}
-
-// Everything before the dump is still scrubbed.
-func TestScrubLoopScrubsUpToTheDump(t *testing.T) {
+// Every line of a crash is scrubbed, the lines before it, its message and its
+// frames alike, and the frames' hex comes through as written.
+func TestScrubLoopScrubsEveryLineOfACrash(t *testing.T) {
 	got := scrubThrough(t,
 		"serving 203.0.113.9\n"+
 			"panic: boom\n"+
 			"goroutine 1 [running]:\n"+
-			"main.f(198.51.100.7)\n")
+			"main.f(0xc000123456, 198.51.100.7)\n")
 
 	if strings.Contains(got, "203.0.113.9") {
-		t.Error("a line before the dump was not scrubbed")
+		t.Error("a line before the crash was not scrubbed")
 	}
-	if !strings.Contains(got, "198.51.100.7") {
-		t.Error("a line inside the dump was scrubbed")
+	if strings.Contains(got, "198.51.100.7") {
+		t.Error("a line inside the crash was not scrubbed")
+	}
+	if !strings.Contains(got, "main.f(0xc000123456, [scrubbed])\n") || strings.Contains(got, "[scrub]") {
+		t.Errorf("the crash's frame changed or a notice was added: %q", got)
 	}
 }
 
@@ -225,6 +211,8 @@ func TestCommandLogsFlushForwardsWhatWasWritten(t *testing.T) {
 		os.Stderr = realStderr
 	}()
 
+	// a key, so the process has no notice of a missing one to write
+	t.Cleanup(Vault.PushSimpleResource(LogVaultResourceName, []byte(testingLogVaultYaml())))
 	logs := ScrubCommandLogs()
 	defer logs.Flush()
 	if _, err := syscall.Write(2, []byte("all: dial 203.0.113.9:5432: connection refused\n")); err != nil {

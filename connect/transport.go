@@ -1689,7 +1689,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					ResidentMoveVersion: residentMoveVersionFromHeader(r.Header.Get(HeaderResidentMoveVersion)),
 				}, transportVersion
 			} else {
-				glog.Infof("[c]Bad header X-UR-InstanceId: %s\n", headerInstanceId)
+				// Never the value: it is what a client sent, and an id written a
+				// little wrong (a digit too many, no dashes and a stray byte) is
+				// still the client's id but no scrubber recognizes it.
+				glog.Infof("[c]bad header X-UR-InstanceId (%d bytes)\n", len(headerInstanceId))
 			}
 		}
 

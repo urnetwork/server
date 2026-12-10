@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 )
 
@@ -1375,6 +1377,46 @@ func TestSlackAlertNotifierScrubsAddressesFromMessages(t *testing.T) {
 		if strings.Contains(texts[0], address) {
 			t.Fatalf("message carries %s: %q", address, texts[0])
 		}
+	}
+}
+
+// An identifier in an alert is posted as the token the monitor's own logs give
+// it under the deployment's key, never as written: an alert's text leaves the
+// services for Slack. Messages scrubbed only addresses (2026-12-09 review).
+func TestSlackAlertNotifierHashesIdentifiersInMessages(t *testing.T) {
+	logIdKey := []byte("synthetic-log-id-key-for-tests-only-0123456789")
+	pop := server.Vault.PushSimpleResource("log.yml", []byte("id_hash_key: "+base64.StdEncoding.EncodeToString(logIdKey)+"\n"))
+	defer pop()
+	webhook, webhookUrl := newFakeSlackWebhook(t)
+	harness := newSlackTestHarness()
+	notifier := NewSlackAlertNotifier(harness.settings(webhookUrl))
+	networkId := connect.NewId()
+	email := "synthetic.person@example.com"
+	alert := slackTestAlert("pg-1", "", SeverityPage)
+	alert.Symptom = "Network " + networkId.String() + " of " + email + " stalls"
+	before := time.Now()
+	notifier.Handle(slackTestSignal, SignalExecution{Alerts: Alerts{alert}})
+	closeSlackNotifier(t, notifier)
+	after := time.Now()
+
+	texts := webhook.posted()
+	if len(texts) != 1 {
+		t.Fatalf("posted %d messages, want 1", len(texts))
+	}
+	if strings.Contains(texts[0], networkId.String()) || strings.Contains(texts[0], email) {
+		t.Fatalf("message carries an identifier: %q", texts[0])
+	}
+	hasher := connect.NewLogIdHasher(&connect.LogIdHashSettings{Key: logIdKey, RotationPeriod: 7 * 24 * time.Hour})
+	tokenIn := func(kind connect.LogIdKind, value []byte) bool {
+		for _, at := range []time.Time{before, after} {
+			if strings.Contains(texts[0], string(hasher.Token(kind, value, at))) {
+				return true
+			}
+		}
+		return false
+	}
+	if !tokenIn(connect.LogIdKindId, networkId[:]) || !tokenIn(connect.LogIdKindEmail, []byte(email)) {
+		t.Fatalf("message lacks an identifier's token: %q", texts[0])
 	}
 }
 
