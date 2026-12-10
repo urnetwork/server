@@ -121,6 +121,11 @@ var alertClassKinds = map[string]alertClassKind{
 	"sidecar-dump-run-failed":         incidentAlertClass,
 	"sidecar-dump-offsite-stale":      incidentAlertClass,
 	"sidecar-dump-unobservable":       visibilityAlertClass,
+	// SIGNALS.md §34.1's downgrade grace findings (storage-grace-monitor); a blind read holds the rest open
+	"downgrade-grace-deletion-late": incidentAlertClass,
+	"downgrade-grace-warning-late":  incidentAlertClass,
+	"downgrade-grace-kind-unknown":  incidentAlertClass,
+	"downgrade-grace-unobservable":  visibilityAlertClass,
 	// SIGNALS.md §33.1's other dns findings; a blind check holds the rest open
 	"dns-ns-serial-divergence": incidentAlertClass,
 	"dns-key-window":           incidentAlertClass,
