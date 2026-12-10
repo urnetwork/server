@@ -20,14 +20,23 @@ package controller
 //	    pending, as an abandoned order of every rail does)
 //	complete, payment not cleared (unpaid) -> nothing: a delayed method's money
 //	    is on its way; the window ends the checks
-//	complete and paid, its charge refunded or disputed (not kept whole, as the
-//	    client report of a Pro invoice judges it: keptWholePayment)
-//	                                      -> refunded or disputed, recorded
-//	    once (store stripe, leg gift_checkout); never fulfilled, and not read
-//	    again. A dispute of an order with no codes voids nothing
-//	    (model.DisputeGiftOrderCodesInTx), so a fulfilment now would make its
-//	    codes live mid-dispute; a refund the webhook missed would be given
-//	    away. A lost dispute still refunds the order (its webhook)
+//	complete and paid, its charge refunded, in part or in full (not kept
+//	    whole, as the client report of a Pro invoice judges it:
+//	    keptWholePayment)                 -> refunded, recorded once (store
+//	    stripe, leg gift_checkout); never fulfilled, and not read again: a
+//	    refund the webhook missed would be given away
+//	complete and paid, its charge disputed -> its disputes are read, since the
+//	    flag stays on a charge whose dispute was an inquiry or was won:
+//	    every one an inquiry (warning_*) or won
+//	                                      -> fulfilled, as a charge kept whole
+//	    one withdrew the funds and has not closed
+//	                                      -> nothing, with no record: read again
+//	        next run. A dispute of an order with no codes voids nothing
+//	        (model.DisputeGiftOrderCodesInTx), so a fulfilment now would make
+//	        its codes live mid-dispute. Its close fulfils the order when it is
+//	        won (stripeHandleGiftDisputeClosed), past the window too
+//	    one lost                          -> refunded, recorded once; never
+//	        fulfilled, and not read again
 //	complete and paid, the charge kept whole, the order's total in usd
 //	                                      -> fulfilled through the webhook's own
 //	    path (stripeFulfillGiftCheckoutInConn): the order, its codes, its
@@ -153,10 +162,11 @@ const (
 	giftCheckoutReconcileResultExpired = "expired"
 	// paid another amount or currency: recorded for an operator, not fulfilled
 	giftCheckoutReconcileResultMismatch = "mismatch"
-	// refunded since it was listed, or paid with a charge since refunded:
-	// nothing fulfilled
+	// refunded since it was listed, or paid with a charge since refunded or
+	// whose dispute was lost: nothing fulfilled
 	giftCheckoutReconcileResultRefunded = "refunded"
-	// paid with a charge since disputed: recorded once, nothing fulfilled
+	// paid with a charge whose dispute withdrew the funds and has not closed:
+	// nothing fulfilled, nothing recorded, and read again next run
 	giftCheckoutReconcileResultDisputed = "disputed"
 	// Stripe does not know the session, past the bounded retry: recorded once
 	// as unknown_to_store, read again next run, and no longer an error
@@ -184,7 +194,7 @@ var giftCheckoutReconcileResults = prometheus.NewCounterVec(prometheus.CounterOp
 	Namespace: "urnetwork",
 	Subsystem: "gift",
 	Name:      "checkout_reconcile_total",
-	Help:      "Pending card gift orders the hourly payment reconciler read from Stripe, by result: fulfilled (paid and still pending, so the webhook was missed; fulfilled through the webhook's path), already_fulfilled, open, unpaid (a delayed payment not cleared yet), expired (recorded; no longer read), mismatch (another amount or currency; recorded for an operator, not fulfilled), refunded (the order, or its charge before fulfilment), disputed (its charge before fulfilment; recorded, not fulfilled), unknown_to_store (Stripe does not know the session, past the bounded retry), error (read again next run)",
+	Help:      "Pending card gift orders the hourly payment reconciler read from Stripe, by result: fulfilled (paid and still pending, so the webhook was missed; fulfilled through the webhook's path), already_fulfilled, open, unpaid (a delayed payment not cleared yet), expired (recorded; no longer read), mismatch (another amount or currency; recorded for an operator, not fulfilled), refunded (the order, or its charge before fulfilment, or a dispute of it lost), disputed (a dispute of its charge holds the funds; not fulfilled, read again next run), unknown_to_store (Stripe does not know the session, past the bounded retry), error (read again next run)",
 }, []string{"result"})
 
 func init() {
@@ -248,8 +258,10 @@ func stripeCheckoutSessionCharge(checkoutSession *stripeVerifyCheckoutSession) (
 }
 
 // What a paid session's charge says of its gift order: kept whole, so it may
-// be fulfilled (keptWholePayment); refunded or disputed, so it never is; or
-// neither yet (a charge that has not succeeded), to read again.
+// be fulfilled (keptWholePayment); refunded, in part or in full, so it never
+// is; disputed, so its disputes decide (stripeChargeDisputesVerdict); or none
+// of these yet (a charge that has not succeeded), to read again. A refund
+// decides before a dispute: money given back stays given back.
 const (
 	giftCheckoutChargeKept      = "kept"
 	giftCheckoutChargeRefunded  = "refunded"
@@ -259,10 +271,10 @@ const (
 
 func giftCheckoutChargeState(charge *stripeReconcileCharge) string {
 	switch {
-	case charge.Disputed:
-		return giftCheckoutChargeDisputed
 	case charge.Refunded || 0 < charge.AmountRefunded:
 		return giftCheckoutChargeRefunded
+	case charge.Disputed:
+		return giftCheckoutChargeDisputed
 	case charge.keptWholePayment():
 		return giftCheckoutChargeKept
 	default:
@@ -439,8 +451,9 @@ func (self *paymentReconcileRun) reconcileStripeGiftCheckout(
 	})
 	// paid is not enough: the charge must still hold the money, as the client
 	// report of a Pro invoice requires (keptWholePayment). A refund the
-	// webhook missed, or a dispute (which voids nothing of an order with no
-	// codes), is recorded once and never fulfilled.
+	// webhook missed, or a lost dispute, is recorded once and never
+	// fulfilled; a dispute that holds the funds (which voids nothing of an
+	// order with no codes) leaves the order to the next run.
 	charge, err := stripeCheckoutSessionCharge(checkoutSession)
 	if err != nil {
 		fail("charge", err)
@@ -454,11 +467,40 @@ func (self *paymentReconcileRun) reconcileStripeGiftCheckout(
 		"charge_amount_refunded": charge.AmountRefunded,
 		"charge_disputed":        charge.Disputed,
 	})
-	switch giftCheckoutChargeState(charge) {
-	case giftCheckoutChargeDisputed:
-		self.recordGiftCheckoutOnce(store, model.PaymentReconcileActionDisputed, sessionId, chargeDetails)
-		glog.Infof("[reconcile]stripe: checkout %s of gift order %s is paid and its charge %s is disputed: not fulfilled\n", sessionId, order.GiftOrderId, charge.Id)
-		return giftCheckoutReconcileResultDisputed, false
+	state := giftCheckoutChargeState(charge)
+	if state == giftCheckoutChargeDisputed {
+		// the flag stays on a charge whose dispute was an inquiry, or was won:
+		// its disputes say whether the money is ours
+		if !self.spend(store) {
+			// the leg's budget is spent: read again next run
+			return giftCheckoutReconcileResultDisputed, false
+		}
+		disputes, err := paymentReconcileStoreCall(self, store, func() ([]*StripeEventDisputeObject, error) {
+			return stripeListChargeDisputes(ctx, charge.Id)
+		})
+		if err != nil {
+			fail("disputes", err)
+			return giftCheckoutReconcileResultError, true
+		}
+		chargeDetails["dispute_statuses"] = stripeChargeDisputeStatuses(disputes)
+		switch stripeChargeDisputesVerdict(disputes) {
+		case stripeChargeDisputesOpen:
+			// nothing settles it: the next run reads it again, and the
+			// dispute's close fulfils it when it is won
+			// (stripeHandleGiftDisputeClosed)
+			glog.Infof("[reconcile]stripe: checkout %s of gift order %s is paid and a dispute holds its charge %s: not fulfilled yet\n", sessionId, order.GiftOrderId, charge.Id)
+			return giftCheckoutReconcileResultDisputed, false
+		case stripeChargeDisputesLost:
+			self.recordGiftCheckoutOnce(store, model.PaymentReconcileActionRefunded, sessionId, chargeDetails)
+			glog.Infof("[reconcile]stripe: checkout %s of gift order %s is paid and a dispute of its charge %s was lost: not fulfilled\n", sessionId, order.GiftOrderId, charge.Id)
+			return giftCheckoutReconcileResultRefunded, false
+		}
+		// every dispute an inquiry or won: the money is ours
+		undisputed := *charge
+		undisputed.Disputed = false
+		state = giftCheckoutChargeState(&undisputed)
+	}
+	switch state {
 	case giftCheckoutChargeRefunded:
 		self.recordGiftCheckoutOnce(store, model.PaymentReconcileActionRefunded, sessionId, chargeDetails)
 		glog.Infof("[reconcile]stripe: checkout %s of gift order %s is paid and its charge %s is refunded: not fulfilled\n", sessionId, order.GiftOrderId, charge.Id)

@@ -22142,8 +22142,8 @@ every card gift order still pending that was made from 15 minutes to 21 days
 ago, at most 100 per run: the newest first, so a recent payment is reached at
 the next run even in a burst of open sessions, and 20 of the 100 for the oldest
 when more are pending. When Stripe reports a session paid and its charge kept
-whole (neither refunded nor disputed), the leg fulfils it through the
-webhook's own idempotent path (`stripeFulfillGiftCheckoutInConn`), so the
+whole (not refunded, and any dispute of it an inquiry or won), the leg
+fulfils it through the webhook's own idempotent path (`stripeFulfillGiftCheckoutInConn`), so the
 order, its codes, its delivery and its sales notice are made once, whichever of
 the two reports the session first. Its `credited` row has evidence the session
 and details `leg=gift_checkout` with the gift order. Either kind of repair
@@ -22151,13 +22151,17 @@ means a Stripe webhook delivery was lost, failed or rejected, or the endpoint
 is disabled: check the endpoint's deliveries for the same window. The gift
 leg's other records are not alarms. An expired session is a `checkout_expired`
 row, written once, after which the order is not read again; no probe reads
-those rows. A paid session whose charge was refunded or disputed before the
-order was fulfilled is a stripe `refunded` or `disputed` row (evidence the
-session, `leg=gift_checkout`, the charge), written once and never fulfilled:
-a dispute voids nothing of an order with no codes, so a fulfilment would make
-its codes live mid-dispute, and a refund the webhook missed would be given
-away. The order stays pending; a lost dispute still refunds it through its
-webhook, and an operator settles a won one. These rows also count on the
+those rows. A paid session whose charge was refunded, or whose dispute was
+lost, before the order was fulfilled is a stripe `refunded` row (evidence the
+session, `leg=gift_checkout`, the charge), written once and never fulfilled: a
+refund the webhook missed would be given away. The order stays pending; a lost
+dispute still refunds it through its webhook. A dispute that withdrew the
+funds and has not closed writes no row: a dispute voids nothing of an order
+with no codes, so a fulfilment would make its codes live mid-dispute, and the
+order is read again every run until the dispute closes. Its won close
+fulfils the order through the webhook (`stripeFulfillWonDisputeGiftCheckout`),
+past the 21-day window too. A `disputed` row an earlier server wrote for a
+session no longer settles it. These rows also count on the
 subscriptions dashboard's provider-confirmed terminal events. A session paid in
 another amount or currency goes through the webhook's mismatch record (store
 `gift`, §2.22 `payment-gift-mismatch`, with `leg=gift_checkout`), and the order
@@ -22203,9 +22207,20 @@ conditions write `credit_unfulfillable`, not `error`: each consumes no
 `stripe_invoice` row, renewal, or balance and does not pin the Stripe watermark
 or suppress genuine provider, schema, transport, or database failures. Missing
 or malformed authority data is not proof of an unresolved destination.
+`credit_error` is the third `leg=credit` reason: a paid invoice whose credit
+failed on every pass of its bounded retry (24 runs within 7 days, about a day
+of hourly runs; `PaymentReconcileSettings.StripeCreditErrorRetryRuns` and
+`StripeCreditErrorRetryLookback`), such as one whose subscription names a
+malformed `network_id` or whose checkout sessions name two networks. Each
+failing pass is an `error` row with reason `credit_error` that pins the
+watermark; the pass that spends the last retry writes `credit_unfulfillable`
+with the last error, and the watermark moves past the invoice. Each reason is
+written once per invoice: the listing's overlap lists the invoice again and
+adds no row, so `observations_24h` no longer grows with every hourly pass.
 `payment-reconciliation-credit-unfulfillable-invalid` is a separate PAGE when
 the bounded aggregate finds a record without provider evidence, an audited
-`destination_deleted`/`destination_unresolved` reason, or the `credit` leg.
+`destination_deleted`/`destination_unresolved`/`credit_error` reason, or the
+`credit` leg.
 There is one separate valid writer contract: nonblank evidence with
 `reason=destination_unresolved` and `leg=webhook`. The API intentionally writes
 this tuple after complete destination reads, durably preserves the payment,
@@ -22501,8 +22516,10 @@ establish:
   The customer-email fallback is removed (UPGRADE.md S11). With complete
   reads but neither destination, the webhook records `destination_unresolved`
   with `leg=webhook` before acknowledging delivery. Reconciliation uses
-  `leg=credit` for unresolved destinations and for a named network absent
-  under the credit lifecycle lock (`destination_deleted`). The aggregate
+  `leg=credit` for unresolved destinations, for a named network absent
+  under the credit lifecycle lock (`destination_deleted`), and for an invoice
+  whose credit failed on every pass of its bounded retry (`credit_error`,
+  about a day of hourly runs, with the last error). The aggregate
   does not distinguish those reasons or establish deletion or provider failure.
   Each `credit_unfulfillable` `payment_reconciliation_event` retains invoice
   evidence; unresolved-webhook details also carry the subscription, customer,
@@ -22584,7 +22601,10 @@ not credit is counted per rail by the subscriptions snapshot as
 (a `solana_unfulfilled_payment` row, written by the Helius webhook, the
 reconcile or its receiver leg), each crypto coin (a `crypto_payment_receipt`
 in `seen`, `confirmed` or `review`), and `gamma` (a spent `gamma_charge` whose
-intent is neither credited nor voided). The panel is "received payments not
+intent is neither credited nor voided). A payment whose coins the owner sent
+back on the customer's request is recorded with `bringyourctl crypto return`
+(owner decision 3, 2026-12-10): its receipt moves to `returned`, its USDC row
+to the `returned` reason, and neither the panel nor any alert counts it. The panel is "received payments not
 credited" on the subscriptions dashboard. The alerts read the same rows
 directly: a Solana row pages as `payment-solana-unfulfilled` above, a gamma
 charge as §2.22a, and the crypto receipts no class above names page or warn
@@ -22622,8 +22642,9 @@ here, per coin, with first-seen ages:
   USDC) credits it at any age and delivers the order's cards; past 30 days
   the order has lost its note, signature and friends' addresses to the gift
   retention, so the buyer gets every card. Once it is credited, the usual
-  unlink follows 30 days after the credit; void it (`bringyourctl crypto
-  void`) once its coins are returned or the payment is given up, and the next
+  unlink follows 30 days after the credit; once its coins are returned,
+  record it with `bringyourctl crypto return` (void the invoice with
+  `bringyourctl crypto void` when the payment is given up), and the next
   daily unlink forgets the order. A gift invoice therefore reads `unlinked`
   only for a payment first seen after its unlink, which no tool credits.
   Network invoices are unlinked at 30 days paid or not: one with a held

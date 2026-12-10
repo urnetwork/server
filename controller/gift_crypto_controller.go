@@ -395,12 +395,3 @@ func giftHideOrderId(err error, giftOrderId server.Id) error {
 	}
 	return &giftOrderHiddenError{text: giftWithoutOrderId(err, giftOrderId), err: err}
 }
-
-// giftOrderIdForCryptoRefund is the gift order of a gift invoice an operator
-// refunds, else nil. Read before the refund's transaction.
-func giftOrderIdForCryptoRefund(clientSession *session.ClientSession, intent *model.CryptoPaymentIntent) *server.Id {
-	if !cryptoGiftInvoice(intent) {
-		return nil
-	}
-	return model.GetGiftOrderIdForCryptoIntent(clientSession.Ctx, intent.IntentId)
-}

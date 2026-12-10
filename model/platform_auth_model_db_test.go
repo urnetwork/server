@@ -82,3 +82,41 @@ func TestPlatformAuthServerKeysReadBack(t *testing.T) {
 		}
 	})
 }
+
+// The certificates of a signer's keys in date are read newest first, at most
+// the limit: never another purpose's, another signer's, or one outside its
+// dates, and never a seed.
+func TestPlatformAuthCertificatesInDateReadBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		day := time.Date(2026, 12, 9, 0, 25, 0, 0, time.UTC)
+		signerKey := func(host string, purpose int, issueTime time.Time, hashByte byte) *PlatformAuthServerKey {
+			key := testPlatformAuthServerKey(host, issueTime, hashByte, PlatformAuthScheduleDaily)
+			key.Purpose = purpose
+			return key
+		}
+		ended := signerKey("extender-directory", 3, day.Add(-4*24*time.Hour), 0x11)
+		older := signerKey("extender-directory", 3, day, 0x12)
+		newer := signerKey("extender-directory", 3, day.Add(24*time.Hour), 0x13)
+		history := signerKey("key-history", 2, day.Add(24*time.Hour), 0x14)
+		front := signerKey("extender-directory", 1, day.Add(24*time.Hour), 0x15)
+		for _, key := range []*PlatformAuthServerKey{ended, older, newer, history, front} {
+			InsertPlatformAuthServerKey(ctx, key)
+		}
+
+		at := day.Add(30 * time.Hour)
+		certificates := GetPlatformAuthCertificates(ctx, "extender-directory", 3, at, 4)
+		if len(certificates) != 2 || !bytes.Equal(certificates[0], newer.Certificate) || !bytes.Equal(certificates[1], older.Certificate) {
+			t.Fatalf("certificates %x", certificates)
+		}
+		if certificates := GetPlatformAuthCertificates(ctx, "extender-directory", 3, at, 1); len(certificates) != 1 || !bytes.Equal(certificates[0], newer.Certificate) {
+			t.Fatalf("limited certificates %x", certificates)
+		}
+		if certificates := GetPlatformAuthCertificates(ctx, "key-history", 2, at, 4); len(certificates) != 1 || !bytes.Equal(certificates[0], history.Certificate) {
+			t.Fatalf("key-history certificates %x", certificates)
+		}
+		if certificates := GetPlatformAuthCertificates(ctx, "extender-directory", 3, day.Add(200*time.Hour), 4); len(certificates) != 0 {
+			t.Fatalf("ended certificates %x", certificates)
+		}
+	})
+}

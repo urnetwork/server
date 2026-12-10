@@ -23,7 +23,9 @@ import (
 )
 
 // Creates one active extender with a real-sized identity key, which the dns
-// fixture's keys are not, and an active address per family given.
+// fixture's keys are not, and an active address per family given. Its identity
+// is two days old, so the cohort takes it as stable
+// (model.ExtenderSampleSettings StableTimeout).
 func createTestSeedTableExtender(ctx context.Context, index int, ipVersions ...int) (server.Id, []byte) {
 	publicKey := testExtenderSeedPublicKey(3_000_000 + index)
 	extenderId := server.NewId()
@@ -47,7 +49,7 @@ func createTestSeedTableExtender(ctx context.Context, index int, ipVersions ...i
 		NetworkId:   server.NewId(),
 		ClientId:    server.NewId(),
 		PublicKey:   publicKey,
-		CreateTime:  now,
+		CreateTime:  now.Add(-48 * time.Hour),
 		TcpPort:     443,
 		UdpPort:     443,
 		DnsPort:     53,

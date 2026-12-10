@@ -1004,9 +1004,9 @@ const findProvidersCountPerLocation = 5000
 //  1. GET /network/provider-locations -- no auth required
 //     (router.WrapNoAuth in the server's
 //     api/handlers/network_client_location_handlers.go) -- which returns
-//     every location, at every granularity (city/region/country) that
-//     currently has at least one provider (model.GetProviderLocations,
-//     filtered to locations present in loadLocationStables). Verified
+//     every country that currently has at least one modern provider, the
+//     only providers a find-providers2 lookup answers since 2026-12-09
+//     (model.GetProviderLocations, locationSupply.listed). Verified
 //     against the server source at api/api.go and
 //     model/network_client_location_model.go: the response is a
 //     model.FindLocationsResult, whose `locations` field is

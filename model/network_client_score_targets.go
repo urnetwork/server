@@ -370,8 +370,8 @@ func exportClientScoresWithPieces(forceMinimum bool, rankMode RankMode, s map[se
 	// count in UpdateClientLocations it counts only providers a stranger can
 	// reach: a location whose only supply is network-only is not stable, and
 	// with zero public providers it reports no providers at all. The modern
-	// count is the same population's modern providers, the supply a list that
-	// requires modern providers publishes.
+	// count is the same population's modern providers, the only supply the
+	// lists publish (locationSupply.listed).
 	filter := &ClientFilter{
 		Count:                      publicCount,
 		NetReliabilityWeight:       publicNetReliabilityWeight,
