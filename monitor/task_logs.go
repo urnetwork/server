@@ -31,6 +31,11 @@ const taskLogIdPattern = `[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|`
 var taskActiveDurationRe = regexp.MustCompile(`eval active\(([0-9]+(?:\.[0-9]+)?)s\)`)
 var taskTerminalDurationRe = regexp.MustCompile(`eval error\(([0-9]+(?:\.[0-9]+)?)s\).* = (.+)$`)
 var taskRunIDRe = regexp.MustCompile(`\[(` + taskLogIdPattern + `)\]eval (?:active|done|error)\(`)
+
+// The marker in a run-id position: a service without the deployment's log key
+// names each run by it (server scrub.go), so the line is some run's, but not
+// which run's.
+var taskRunMarkerRe = regexp.MustCompile(`\[` + logIdMarkerPattern + `\]eval (?:active|done|error)\(`)
 var taskUuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 var warpLogTimeRe = regexp.MustCompile(`\[(\d{4}-\d{2}-\d{2}T[^]]+Z)\]`)
 var taskActiveFunctionRe = regexp.MustCompile(`eval active\([0-9]+(?:\.[0-9]+)?s\) ([^\s(]+)\(`)
@@ -52,9 +57,11 @@ type taskTerminalRun struct {
 }
 
 type executorActiveTask struct {
-	name       string
-	seconds    int
-	taskID     string
+	name    string
+	seconds int
+	taskID  string
+	// named by the marker: some run's line, but not which run's
+	unnamed    bool
 	observedAt time.Time
 }
 
@@ -511,6 +518,8 @@ func parseExecutorActiveTasks(logOutput, host, block string, now time.Time) []ex
 		candidate := executorActiveTask{name: name, seconds: int(seconds)}
 		if idMatch := taskRunIDRe.FindStringSubmatch(line); len(idMatch) == 2 {
 			candidate.taskID = idMatch[1]
+		} else {
+			candidate.unnamed = taskRunMarkerRe.MatchString(line)
 		}
 		if timeMatch := warpLogTimeRe.FindStringSubmatch(line); len(timeMatch) == 2 {
 			candidate.observedAt, _ = time.Parse(time.RFC3339Nano, timeMatch[1])
@@ -567,6 +576,22 @@ func formatExecutorActiveTasks(runs []executorActiveTask, limit int) string {
 		parts = append(parts, part)
 	}
 	return strings.Join(parts, ",")
+}
+
+// Whether a line for taskName names its run by the marker. A probe looking for
+// one task's run cannot then tell whether the log shows it: that run is not
+// observable from logs, which is not the same as absent from them.
+func taskLogNamesARunByTheMarker(logOutput, taskName string) bool {
+	if taskName == "" {
+		return false
+	}
+	marker := "." + taskName + "("
+	for _, line := range strings.Split(logOutput, "\n") {
+		if strings.Contains(line, marker) && taskRunMarkerRe.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseTaskActiveRun selects the newest matching heartbeat when warpctl's UTC

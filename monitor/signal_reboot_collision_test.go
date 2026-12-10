@@ -469,3 +469,57 @@ func TestRebootCollisionOldBootCompletesWithoutJournalReads(t *testing.T) {
 		t.Error("reboot command contains ambiguous status handling or an unbounded read")
 	}
 }
+
+// A long run at a reboot counts as interrupted unless finished_task shows it
+// finished first, which needs the run's id. Without the deployment's log key
+// the taskworker names the run by the marker, so that check cannot be made:
+// the run is not observable from logs and never counts as interrupted. A run
+// named by its id, or by a token, with no finished row still collides. A token
+// is not a task id, so it stays out of the query, where PostgreSQL would
+// refuse it as a uuid and fail the whole signal.
+func TestRebootCollisionRunNamedByTheMarkerIsNotObservable(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		runID     string
+		collision bool
+	}{
+		{"marker", "[id]", false},
+		{"raw id", "01a0558c-3405-5671-1f3d-7429f4dd08f7", true},
+		{"token", "h:0123456789ab", true},
+	} {
+		source := &syntheticSource{
+			postgresFn: func(query string) ([]Row, error) {
+				if strings.Contains(query, "h:") || strings.Contains(query, "[id]") {
+					t.Errorf("%s: the finished-task check queried a run name that is not a task id: %s", test.name, query)
+				}
+				return nil, nil
+			},
+			hostTimeoutFn: func(host HostSettings, command string, timeout time.Duration) (string, error) {
+				return strings.Join([]string{
+					"monitor_boot_epoch=1788142395",
+					"monitor_boot_age_s=300",
+					rebootPreviousEndMarker,
+					`{"SYSLOG_TIMESTAMP":"2026-08-31T02:10:05.172966Z","MESSAGE":"Journal stopped"}`,
+					rebootPreviousEndMarker + "_status=0",
+					rebootCauseMarker,
+					`{"MESSAGE":"Starting Scheduled Reboot Service..."}`,
+					rebootCauseMarker + "_status=0",
+					rebootTaskLogsMarker,
+					`{"SYSLOG_TIMESTAMP":"2026-08-31T02:09:51.757953Z","MESSAGE":"I0831 02:09:40.000000 1 task.go:1938] [` + test.runID + `]eval active(541.17s) github.com/urnetwork/server/taskworker/work.CloseExpiredContracts({})","CONTAINER_TAG":"warp|synthetic|taskworker|g2","CONTAINER_ID":"closeworker1","_HOSTNAME":"edge-0"}`,
+					rebootTaskLogsMarker + "_status=0",
+					rebootCollisionTestCompleteMarker,
+				}, "\n"), nil
+			},
+		}
+		settings := syntheticSettings(source)
+		settings.Hosts = append(settings.Hosts, HostSettings{Name: "edge-0", Roles: []string{"services"}})
+		alerts, err := NewRebootCollisionSignal().Run(context.Background(), settings)
+		if err != nil {
+			t.Errorf("%s: %v", test.name, err)
+			continue
+		}
+		if collision := requireAlertClassCount(alerts, "reboot-task-collision") == 1; collision != test.collision {
+			t.Errorf("%s: reboot-task-collision = %t, want %t: %+v", test.name, collision, test.collision, alerts)
+		}
+	}
+}

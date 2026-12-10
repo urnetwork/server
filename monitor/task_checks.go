@@ -764,6 +764,13 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 				// Task convergence owns queue delay; this signal owns execution time.
 				continue
 			}
+			if active.taskID != taskID && taskLogNamesARunByTheMarker(activeLog, task) {
+				// Without the deployment's log key the taskworker names its runs
+				// by the marker, so this row's run is not observable from the
+				// log. Its due time alone, which counts time in the due queue,
+				// is not execution time and does not warn.
+				continue
+			}
 		}
 
 		elapsedSeconds := overdueSeconds

@@ -269,6 +269,13 @@ func parseRebootCollisionObservation(target *host, raw string) (rebootCollisionO
 			if run.seconds < int(rebootCollisionTaskLimit/time.Second) {
 				continue
 			}
+			if run.unnamed {
+				// Without the deployment's log key the taskworker names its runs
+				// by the marker, so whether this run finished before the reboot
+				// cannot be checked (completedBeforeReboot): it is not observable
+				// from logs, and never counts as interrupted.
+				continue
+			}
 			active := parseTaskActiveRunForID(normalized, run.name, run.taskID)
 			observation.tasks = append(observation.tasks, rebootCollisionTask{
 				name:       run.name,
@@ -297,7 +304,9 @@ func completedBeforeReboot(
 	seen := map[string]bool{}
 	for _, observation := range observations {
 		for _, task := range observation.tasks {
-			if task.taskID == "" || seen[task.taskID] {
+			// only a task id names a row; a token is not one, and PostgreSQL
+			// would refuse it as a uuid
+			if !taskUuidRe.MatchString(task.taskID) || seen[task.taskID] {
 				continue
 			}
 			seen[task.taskID] = true

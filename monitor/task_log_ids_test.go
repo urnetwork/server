@@ -348,3 +348,88 @@ func TestCloseAndNetEscrowSignalsSupersedeAHeartbeatWhoseIdIsNotResolved(t *test
 		t.Errorf("net escrow: a finished run read as still running: %+v", alert)
 	}
 }
+
+// Without the deployment's log key the taskworker names each run by the
+// marker, so the overdue row's run cannot be found in its log: the check
+// counted the row's 6283 s since its due time as execution time and warned
+// (the canary). That run is not observable from logs, so it does not warn. A
+// task whose log shows no run at all still warns from its due time.
+func TestTaskCanariesSignalDoesNotWarnForARunNamedByTheMarker(t *testing.T) {
+	taskID := "01a052d2-9c33-c78e-1e37-66e411e45c1e"
+	for _, test := range []struct {
+		name string
+		log  string
+		warn bool
+	}{
+		{"marker", "[edge-1][taskworker][g1][cid:new][I][2026-08-30T15:03:44Z][task.go:1938][[id]]eval active(600.00s) github.com/urnetwork/server/taskworker/work.RemoveDisconnectedNetworkClients({})", false},
+		{"no lines", "", true},
+	} {
+		source := &syntheticSource{
+			postgresFn: func(query string) ([]Row, error) {
+				switch {
+				case strings.Contains(query, "UpdateClientLocations"):
+					return []Row{{"12"}}, nil
+				case strings.Contains(query, "WITH history AS"):
+					return []Row{{"RemoveDisconnectedNetworkClients", "6283", "3552", "t", "14400", "42", taskID}}, nil
+				default:
+					return nil, nil
+				}
+			},
+			localFn: func(string, ...string) (string, error) {
+				return test.log, nil
+			},
+		}
+		alerts, err := NewTaskCanariesSignal().Run(context.Background(), syntheticSettings(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		overdue := requireAlertClassCount(alerts, "task-overdue")
+		if !test.warn && overdue != 0 {
+			t.Errorf("%s: a run the log names by the marker raised task-overdue: %+v", test.name, alerts)
+		}
+		if test.warn && (overdue != 1 || !strings.Contains(requireAlertClass(t, alerts, "task-overdue").Observed, "elapsed_source=run-at-fallback")) {
+			t.Errorf("%s: a task whose log shows no run did not warn from its due time: %+v", test.name, alerts)
+		}
+	}
+}
+
+// Close-duration and net-escrow join a heartbeat with its finished run by the
+// run's id. The marker names no run, so a heartbeat it names is matched with a
+// finished run by its duration and age, as an unlabelled one is, and a run
+// that finished is not read as still running.
+func TestCloseAndNetEscrowSignalsMatchAHeartbeatNamedByTheMarkerAsUnlabelled(t *testing.T) {
+	taskID := "01a05446-9d23-9e06-7cd9-1e3db5d91423"
+	heartbeat := func(seconds string, task string) string {
+		return "[edge-1][taskworker][g2][cid:hot][I][2026-08-30T20:09:24.977311Z][task.go:1938][[id]]eval active(" + seconds + "s) github.com/urnetwork/server/taskworker/work." + task + "({})"
+	}
+	closeSource := &syntheticSource{
+		postgresFn: func(sql string) ([]Row, error) {
+			return []Row{{taskID, "completed", "253", "60", "1788106166"}}, nil
+		},
+		localFn: func(string, ...string) (string, error) {
+			return heartbeat("251.78", "CloseExpiredContracts"), nil
+		},
+	}
+	alerts, err := NewCloseDurationSignal().Run(context.Background(), syntheticSettings(closeSource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alert := requireAlertClass(t, alerts, "close-duration-overrun"); !strings.Contains(alert.Observed, "phase=completed duration_s=253") {
+		t.Errorf("close-duration: a finished run read as still running: %+v", alert)
+	}
+	netEscrowSource := &syntheticSource{
+		postgresFn: func(sql string) ([]Row, error) {
+			return []Row{{"completed", "1492", "60", taskID, "1788000000"}}, nil
+		},
+		localFn: func(string, ...string) (string, error) {
+			return heartbeat("1481.89", "ReconcileNetEscrow"), nil
+		},
+	}
+	alerts, err = NewNetEscrowSignal().Run(context.Background(), syntheticSettings(netEscrowSource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alert := requireAlertClass(t, alerts, "netescrow-reconcile-overrun"); !strings.Contains(alert.Observed, "phase=completed") {
+		t.Errorf("net escrow: a finished run read as still running: %+v", alert)
+	}
+}
