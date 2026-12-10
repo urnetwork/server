@@ -224,6 +224,23 @@ type proRenewalRow struct {
 	legacyCredit bool
 }
 
+// The end of the period the row pays for, as it reads now: its paid end, cut
+// to its end when an end path (refund, revoke, reconcile cut) ended it early,
+// or for a row written before paid_end_time, its end less its market's grace.
+// paid is false for a hold, which pays for no period, and for a row that ended
+// before its period began.
+func (self proRenewalRow) paidEnd() (paidEndTime time.Time, paid bool) {
+	switch {
+	case self.paidEndTime != nil:
+		paidEndTime = server.MinTime(*self.paidEndTime, self.endTime)
+	case self.legacyCredit:
+		paidEndTime = self.endTime.Add(-legacyRenewalGrace(self.market, self.startTime, self.endTime))
+	default:
+		return time.Time{}, false
+	}
+	return paidEndTime, self.startTime.Before(paidEndTime)
+}
+
 // The grace a renewal row's end carries past its paid period, for a row
 // written before paid_end_time was recorded. The App Store, Play and a manual
 // upgrade have a day (controller.SubscriptionGracePeriod). Stripe, the crypto
@@ -274,17 +291,8 @@ func proPaidPeriods(rows []proRenewalRow) []ProPaidPeriod {
 		if row.market == SubscriptionMarketX402 {
 			continue
 		}
-		var paidEndTime time.Time
-		switch {
-		case row.paidEndTime != nil:
-			// an end path (refund, revoke, reconcile cut) ends the row early
-			paidEndTime = server.MinTime(*row.paidEndTime, row.endTime)
-		case row.legacyCredit:
-			paidEndTime = row.endTime.Add(-legacyRenewalGrace(row.market, row.startTime, row.endTime))
-		default:
-			continue
-		}
-		if !row.startTime.Before(paidEndTime) {
+		paidEndTime, paid := row.paidEnd()
+		if !paid {
 			continue
 		}
 		if row.market == SubscriptionMarketGoogle && row.purchaseToken != "" {
@@ -367,6 +375,14 @@ func readProCycleStateInTx(tx server.PgTx, ctx context.Context, networkId server
 		}
 	}
 
+	rows := readProRenewalRowsInTx(tx, ctx, networkId, server.MinTime(state.head, now).Add(-proCycleRenewalHistory))
+	state.periods = proPaidPeriods(rows)
+	return state
+}
+
+// The network's supporter renewal rows that end after `after`, as the cycles
+// read them (proRenewalRow), oldest start first.
+func readProRenewalRowsInTx(tx server.PgTx, ctx context.Context, networkId server.Id, after time.Time) []proRenewalRow {
 	rows := []proRenewalRow{}
 	result, err := tx.Query(
 		ctx,
@@ -399,12 +415,13 @@ func readProCycleStateInTx(tx server.PgTx, ctx context.Context, networkId server
 				renewal.network_id = $1 AND
 				renewal.subscription_type = $2 AND
 				$5 < renewal.end_time
+			ORDER BY renewal.start_time, renewal.end_time, COALESCE(renewal.market, '')
 		`,
 		networkId,
 		SubscriptionTypeSupporter,
 		SubscriptionMarketApple,
 		SubscriptionMarketGoogle,
-		server.MinTime(state.head, now).Add(-proCycleRenewalHistory),
+		after,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
@@ -421,8 +438,7 @@ func readProCycleStateInTx(tx server.PgTx, ctx context.Context, networkId server
 			rows = append(rows, row)
 		}
 	})
-	state.periods = proPaidPeriods(rows)
-	return state
+	return rows
 }
 
 // The lock that serializes one network's cycle grants: the renewal paths and the
