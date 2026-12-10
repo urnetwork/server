@@ -12,6 +12,10 @@ The owner's decisions:
   profile we hand out. the openvpn profile should allow the user to choose tcp or udp as
   their transport. we should lock in all the encryption options to the version we think is
   strong enough."
+- The key exchange (2026-12-10), option A of three: offer X25519MLKEM768 first and accept
+  X25519 from clients without it, counted by `urnetwork_proxy_openvpn_key_exchanges`. Not
+  chosen: X25519MLKEM768 only, which OpenVPN Connect for Windows 3.9, every OpenSSL 3.0
+  build and mbedTLS routers cannot make; and a per-profile post-quantum-only switch.
 
 The api is specified for the ur.io/app UI in `~/Library/Caches/sidecar-6d/par/openvpn/API.md`.
 
@@ -49,18 +53,32 @@ in-process like the WireGuard bridge, memory safe, and speaks only what our prof
 |---|---|
 | Control channel | TLS 1.3 only, crypto/tls |
 | Control channel wrapping | tls-crypt-v2, a key of each profile's own; its metadata names the profile |
-| Key exchange | X25519MLKEM768 when the client has it, else X25519 (openvpn.yml `key_exchange`) |
+| Key exchange | X25519MLKEM768 first, and X25519 from a client without it (the owner's choice); `urnetwork_proxy_openvpn_key_exchanges` counts each by group. Not a setting |
 | TLS 1.3 suite | any of TLS 1.3's AEAD suites; `tls13_cipher_suite: TLS_AES_256_GCM_SHA384` pins one |
 | Data channel | AES-256-GCM, P_DATA_V2 with a peer id |
 | Data channel keys | the TLS keying material exporter (`tls-ekm`): OpenVPN 2.6 or later |
 | Certificates | ECDSA P-256; the client's pinned by SHA-256 in the profile store |
 | Compression | none |
-| Tunnel | IPv4, a random /30 per session; `redirect-gateway def1`; DNS 1.1.1.1 |
+| Tunnel | `dev tun`, IPv4, a random /30 per proxy, kept across its reconnects; `redirect-gateway def1`; DNS 1.1.1.1 |
 
 Refusals: a packet without a valid tls-crypt-v2 key of a held profile gets no answer, before
 any TLS work. TLS below 1.3 or a certificate we did not issue fails the handshake. A client
-that differs after TLS (another data cipher, compression, a username, too old for tls-ekm,
-no Pro) gets `AUTH_FAILED` with the reason and stops.
+that differs after TLS (another data cipher, compression, `dev tap`, `fragment`, a
+username, too old for tls-ekm, no Pro) gets `AUTH_FAILED` with the reason and stops.
+
+How a session ends, and what the client is told:
+
+| Event | The client gets | Found by |
+|---|---|---|
+| Profile revoked, or replaced past its expiry | `AUTH_FAILED,this profile was revoked` / `…was replaced and has expired` | The proxy client delivery (change row) |
+| Proxy removed (`/network/remove-client`) | `AUTH_FAILED,this proxy was removed` | The client's removal notice, which also closes its devices (`proxy_client_removed.go`); a device open that finds the client gone (`proxyDeviceGone`) |
+| Network lost Pro | `AUTH_FAILED,OpenVPN is a UR Pro feature…` at the next key | `ProxyFeatureAllowed` on every key |
+| Another connection of the same proxy | `HALT,another connection of this proxy replaced this one` | The bridge |
+| Proxy host drains or a key is over two hours old | `RESTART` | The bridge |
+
+A removed proxy's profiles stay gone: a delivery read before the removal and applied after
+it does not bring them back (`openVpnServer.endRemovedClient`), and the next full sync drops
+the proxy.
 
 The server never renegotiates. It follows the client's soft resets (hourly by default) and
 ends with `RESTART` a session whose newest key is over two hours old.
@@ -70,33 +88,78 @@ IPv6 address on the tunnel, and OpenVPN 2.6 on Linux exits when it cannot set on
 
 ## The privacy NAT
 
-The bridge hands each session's tunnel to the device with `SetReceiveForAddress(addr,
-receive)` and its packets with `Send`, the WireGuard peer's calls. The device then rewrites
-the source to its NAT address on the way out and back on the way in (`natRewriteEgress`,
-`natRewriteReturn`), so no tunnel address reaches a provider. The bridge's address is drawn
-at random for each session, so it is not stable even before the rewrite.
+The bridge hands a session's tunnel to the device with `SetReceiveForAddress(addr,
+receive)` and its packets with `Send`, the WireGuard peer's calls (proxy `openvpn.go`
+`OpenVpnProxy.attach` and `ovpnTunnel.fromClient`). On main today the device rewrites the
+source to its NAT address on the way out and back on the way in (`natRewriteEgress`,
+`natRewriteReturn`), so no tunnel address reaches a provider.
 
-The privacy NAT change that lands first (one reserved list, a random pick per NAT) changes
-how a device chooses its NAT address. The OpenVPN path needs no change for it: it reaches
-the NAT only through the device. If that change moves the rewrite out of `ProxyDevice`, the
-one place to hook it is `OpenVpnProxy.attach` (proxy `openvpn.go`), which makes the device
-attachment, and `ovpnTunnel.fromClient`, which sends. `TestOpenVpnTrafficGoesThroughTheDeviceNat`
-(server `proxy/openvpn_server_test.go`) runs a real client through a real device and fails
-if any packet reaches a provider from an address other than the device's NAT address.
+The privacy NAT that lands before this change (connect `tunnel_nat.go`, sdk
+`DeviceLocal.MapTunnelNatAddresses`, server `proxy/proxy_device_tunnel_nat.go`; on
+`integ/privacy-main-1210`, not on main when this was written) sends every hosted tunnel's
+connections from one reserved list, 10.0.0.2 to 10.0.0.9 and fd00:7572:6e65:1::2 to ::9, a
+random pick per NAT. Where the OpenVPN path meets it:
+
+1. **The hook is already there.** `ProxyDevice.SetReceiveForAddress` maps the peer address
+   through the tunnel NAT (`mapPeerTunnelNatAddressWithLock`), and the bridge reaches the
+   device only through it. No bridge code changes.
+2. **The bridge never draws a reserved address.** The landing cancels a device asked to
+   map an address of the list. The bridge draws its /30s from 10/8 outside 10.0.0.0/24
+   (`newOvpnTunnelAddrs`, `TestOpenVpnTunnelAddrs`). Once `connect.IsTunnelNatAddress` is on
+   main, `newOvpnTunnelAddrs` should also skip any address it names.
+3. **One address per proxy.** A mapping holds until the device closes, so the bridge gives
+   all sessions of a proxy the same tunnel address (`OpenVpnProxy.proxyTunnelAddrs`), and a
+   device maps one address however often its client reconnects.
+4. **One test to rewrite at the rebase.** `TestOpenVpnTrafficGoesThroughTheDeviceNat` uses
+   `natTestDevice`, `natAddrs`, `sendOwnedPacketForTest` and `deliverReturnPackets`, which
+   the landing removes. Rebuilt on the landing's test device, it keeps its check: a real
+   client's packets reach a provider only from a reserved address, never the tunnel
+   address.
 
 ## Ops
 
-1. **Vault `openvpn.yml`** (proxy hosts and api):
+What to add:
+
+1. **Vault `openvpn.yml`** (proxy and api):
    `ca_cert`, `server_cert`, `server_key`, `tls_crypt_v2_server_keys` (a list; the first
-   wraps new profiles' keys, any unwraps), and the owner's `key_exchange` and
-   `tls13_cipher_suite`.
-2. **Vault `openvpn_issuer.yml`** (api only): `ca_key`.
-3. Make them once with the proxy repo's `GenerateOpenVpnCa` (ECDSA P-256, 20 years),
-   `IssueOpenVpnServerCertificate` (named `urnetwork-openvpn`) and
-   `GenerateOpenVpnTlsCryptV2ServerKey`, or `openvpn --genkey tls-crypt-v2-server`.
-4. **services.yml**: a new version with port `8085` in the proxy's `ports` and
-   `8085: ovpn` in its `public_ports`. warp allocates each block's external port and
-   forwards it on udp and tcp; the router opens it.
-5. **proxy.yml**: each block's `ovpn: <external port>` beside its `wg`.
-6. **DNS**: none new; profiles name the proxy host as WireGuard configs do.
-7. Migrate (the new table), deploy the proxy, then the api.
+   wraps new profiles' keys, any unwraps), and `tls13_cipher_suite` (empty, or
+   `TLS_AES_256_GCM_SHA384` to pin that suite). Any other key is refused, `key_exchange`
+   among them: the key exchange is locked.
+2. **Vault `openvpn_issuer.yml`**: `ca_key`. Only the api reads it, but the edges' vault
+   sync copies all of `vault/main` to every edge, and the proxy mounts the whole vault, so
+   in practice it sits beside the proxy too. An edge already holds the server key and the
+   tls-crypt-v2 server key, so an edge's compromise means a new trust and new profiles either
+   way; keeping the CA key off the proxy would need a narrower vault mount in warp.
+3. Make them once with `bringyourctl proxy openvpn-keygen`, which prints both files: the
+   proxy repo's `GenerateOpenVpnCa` (ECDSA P-256, 20 years), `IssueOpenVpnServerCertificate`
+   (named `urnetwork-openvpn`, 5 years) and `GenerateOpenVpnTlsCryptV2ServerKey`.
+4. **services.yml**: a new version, a copy of the newest with `8085` added to the proxy's
+   `ports` and `8085: ovpn` to its `public_ports`. Never edit or drop an old version: warp
+   gives each port block its port over all versions, oldest first, and a new block the
+   lowest external port never used, so dropping a version moves every port. The new
+   external ports are therefore not next to `wg`'s (the ones after them are status ports):
+   read them from `warpctl service create-units main proxy`, never guess. warp forwards
+   every port block on udp and tcp, with UDP replies sent back from the external port, and
+   the router opens each public port as one tcp+udp rule, as for `wg`.
+5. **proxy.yml** (edited by hand): each block's `ovpn: <external port>` beside its `wg`, the
+   same port on every host. The api reads it at start.
+6. **DNS and certificates**: none new; profiles name the proxy host as WireGuard configs do.
+7. **Monitoring**: the proxy dashboard has no OpenVPN panels yet. The bridge's metrics are
+   `urnetwork_proxy_openvpn_*`, and `urnetwork_proxy_client_removed_openvpn_session_ends_total`.
+
+The order:
+
+1. Land the vault files and the new services.yml version.
+2. Render the proxy units (`create-units`): each block gains only `8085:<ext>:<internal>`,
+   and every other entry stays the same.
+3. Migrate the database (the new table), and deploy the proxy image. The bridge stays off
+   on a block without the port, so this is safe before the next steps.
+4. One edge at a time: converge it without restarting its services, then restart its proxy
+   blocks one at a time (restarting all at once has queued hundreds of clients), and check
+   the units.
+5. Converge each edge's router. Its rule numbers shift as rules are added: let the router
+   migration renumber them, never edit them by hand. Hosts still listed in services.yml but
+   not serving get the port too.
+6. Smoke-test each edge with a local proxy.yml that lists `ovpn` (the smoke test checks the
+   tcp side only).
+7. Land proxy.yml, sync the vault, deploy the api and restart it, rolling.
