@@ -39,7 +39,7 @@ func TestMigrationCurrentSuffixQueriesRefuseDuplicateVersions(t *testing.T) {
 // contracts' expressions in list order, with no placeholder.
 func TestMigrationCurrentSuffixQueriesKeepThePublishedSuffix(t *testing.T) {
 	published := []snMainnetMigrationContract{}
-	for _, contract := range migrationCurrentSuffixContracts {
+	for _, contract := range migrationCurrentSuffixContracts() {
 		if contract.artifact.requiredVersion <= 857 {
 			published = append(published, contract)
 		}

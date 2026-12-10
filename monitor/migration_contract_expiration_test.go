@@ -10,9 +10,9 @@ import (
 
 func TestMigrationsContractExpirationVersionAndMissingColumn(t *testing.T) {
 	var artifact *migrationArtifact
-	for i := range migrationArtifacts {
-		if migrationArtifacts[i].requiredVersion == 790 {
-			artifact = &migrationArtifacts[i]
+	for i := range migrationArtifacts() {
+		if migrationArtifacts()[i].requiredVersion == 790 {
+			artifact = &migrationArtifacts()[i]
 		}
 	}
 	if artifact == nil || artifact.rowColumn != 201 {

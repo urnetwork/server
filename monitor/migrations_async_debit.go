@@ -44,7 +44,7 @@ func financialGuardArtifact(table, trigger, function, body string, mask int, upd
  AND p.proconfig IS NULL AND p.prosrc='%s')`, table, trigger, function, mask, attributes, strings.ReplaceAll(body, "'", "''"))
 }
 
-var providerPaymentBonusArtifactQuery = func() string {
+var providerPaymentBonusArtifactQuery = migrationCatalogValue(func() string {
 	bonus, submission := server.ProviderPaymentBonusGuardBodiesSql()
 	return `(` + financialColumnsArtifact("account_payment", `('bonus_payout_nano_cents','bigint','NO','0'),('attribution_review_required','boolean','NO','false')`) + ` AND ` +
 		financialColumnsArtifact("account_payment_bonus", `('operation_id','uuid','NO',NULL),('origin_payment_id','uuid','NO',NULL),('payment_id','uuid','NO',NULL),('payment_plan_id','uuid','NO',NULL),('network_id','uuid','NO',NULL),('amount_nano_cents','bigint','NO',NULL),('reason','text','NO',NULL),('latest_contract_close_time','timestamp without time zone','NO',NULL),('subsidy_end_time','timestamp without time zone','YES',NULL),('policy_sha256','character varying','NO',NULL),('create_time','timestamp without time zone','NO','now()')`) + ` AND ` +
@@ -53,35 +53,39 @@ var providerPaymentBonusArtifactQuery = func() string {
 		financialIndexArtifact("account_payment_bonus", "account_payment_bonus_payment", "payment_id") + ` AND ` +
 		financialGuardArtifact("account_payment_bonus", "account_payment_bonus_guard", "guard_account_payment_bonus", bonus, 31) + ` AND ` +
 		financialGuardArtifact("account_payment", "account_payment_submission_basis_guard", "guard_account_payment_submission_basis", submission, 19) + `)`
-}()
+})
 
-var providerPayoutBoundaryArtifactQuery = `(` +
-	financialColumnsArtifact("provider_payout_boundary", `('singleton','boolean','NO','true'),('earning_identity','text','NO',NULL),('identity_sha256','character varying','NO',NULL),('initial_config_sha256','character varying','NO',NULL),('prepared_at','timestamp without time zone','NO','timezone(''utc''::text, now())')`) + ` AND ` +
-	`(SELECT count(*)=2 FROM information_schema.columns WHERE table_schema='public' AND table_name='provider_payout_boundary' AND column_name IN ('identity_sha256','initial_config_sha256') AND character_maximum_length=64) AND ` + financialConstraintsArtifact("provider_payout_boundary", `('PRIMARY KEY (singleton)'),('CHECK (singleton)'),('CHECK (((octet_length(earning_identity) >= 1) AND (octet_length(earning_identity) <= 4096)))'),('CHECK (((identity_sha256)::text ~ ''^[0-9a-f]{64}$''::text))'),('CHECK (((initial_config_sha256)::text ~ ''^[0-9a-f]{64}$''::text))')`) + ` AND ` +
-	financialGuardArtifact("provider_payout_boundary", "provider_payout_boundary_guard", "guard_provider_payout_boundary", server.ProviderPayoutBoundaryGuardBodySql(), 27) + ` AND ` +
-	financialGuardArtifact("provider_payout_boundary", "provider_payout_boundary_truncate_guard", "guard_provider_payout_boundary", server.ProviderPayoutBoundaryGuardBodySql(), 34) + `)`
+var providerPayoutBoundaryArtifactQuery = migrationCatalogValue(func() string {
+	return `(` +
+		financialColumnsArtifact("provider_payout_boundary", `('singleton','boolean','NO','true'),('earning_identity','text','NO',NULL),('identity_sha256','character varying','NO',NULL),('initial_config_sha256','character varying','NO',NULL),('prepared_at','timestamp without time zone','NO','timezone(''utc''::text, now())')`) + ` AND ` +
+		`(SELECT count(*)=2 FROM information_schema.columns WHERE table_schema='public' AND table_name='provider_payout_boundary' AND column_name IN ('identity_sha256','initial_config_sha256') AND character_maximum_length=64) AND ` + financialConstraintsArtifact("provider_payout_boundary", `('PRIMARY KEY (singleton)'),('CHECK (singleton)'),('CHECK (((octet_length(earning_identity) >= 1) AND (octet_length(earning_identity) <= 4096)))'),('CHECK (((identity_sha256)::text ~ ''^[0-9a-f]{64}$''::text))'),('CHECK (((initial_config_sha256)::text ~ ''^[0-9a-f]{64}$''::text))')`) + ` AND ` +
+		financialGuardArtifact("provider_payout_boundary", "provider_payout_boundary_guard", "guard_provider_payout_boundary", server.ProviderPayoutBoundaryGuardBodySql(), 27) + ` AND ` +
+		financialGuardArtifact("provider_payout_boundary", "provider_payout_boundary_truncate_guard", "guard_provider_payout_boundary", server.ProviderPayoutBoundaryGuardBodySql(), 34) + `)`
+})
 
-var transferDebitArtifactQuery = `(` +
-	financialColumnsArtifact("transfer_debit_journal", `('contract_id','uuid','NO',NULL),('balance_id','uuid','NO',NULL),('shard','smallint','NO',NULL),('debit_byte_count','bigint','NO',NULL),('applied','boolean','NO','false'),('create_time','timestamp without time zone','NO','(clock_timestamp() AT TIME ZONE ''UTC''::text)')`) + ` AND ` +
-	financialConstraintsArtifact("transfer_debit_journal", `('PRIMARY KEY (balance_id, contract_id)'),('CHECK ((shard = (get_byte(uuid_send(balance_id), 15) % 16)))'),('CHECK ((debit_byte_count >= 0))')`) + ` AND ` +
-	financialIndexArtifact("transfer_debit_journal", "transfer_debit_journal_contract", "contract_id, balance_id") + ` AND ` +
-	financialIndexArtifact("transfer_debit_journal", "transfer_debit_journal_shard", "shard, balance_id, contract_id") + ` AND ` +
-	financialIndexArtifact("transfer_debit_journal", "transfer_debit_journal_age", "shard, applied, create_time") + ` AND ` +
-	financialGuardArtifact("transfer_balance", "transfer_balance_pending_debit_guard", "protect_pending_transfer_debit", server.TransferDebitGuardBodySql(), 11) + `
+var transferDebitArtifactQuery = migrationCatalogValue(func() string {
+	return `(` +
+		financialColumnsArtifact("transfer_debit_journal", `('contract_id','uuid','NO',NULL),('balance_id','uuid','NO',NULL),('shard','smallint','NO',NULL),('debit_byte_count','bigint','NO',NULL),('applied','boolean','NO','false'),('create_time','timestamp without time zone','NO','(clock_timestamp() AT TIME ZONE ''UTC''::text)')`) + ` AND ` +
+		financialConstraintsArtifact("transfer_debit_journal", `('PRIMARY KEY (balance_id, contract_id)'),('CHECK ((shard = (get_byte(uuid_send(balance_id), 15) % 16)))'),('CHECK ((debit_byte_count >= 0))')`) + ` AND ` +
+		financialIndexArtifact("transfer_debit_journal", "transfer_debit_journal_contract", "contract_id, balance_id") + ` AND ` +
+		financialIndexArtifact("transfer_debit_journal", "transfer_debit_journal_shard", "shard, balance_id, contract_id") + ` AND ` +
+		financialIndexArtifact("transfer_debit_journal", "transfer_debit_journal_age", "shard, applied, create_time") + ` AND ` +
+		financialGuardArtifact("transfer_balance", "transfer_balance_pending_debit_guard", "protect_pending_transfer_debit", server.TransferDebitGuardBodySql(), 11) + `
  AND NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.transfer_debit_journal') AND contype='f')
  AND NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.transfer_debit_journal') AND NOT tgisinternal))`
+})
 
 // The age index keyed applied, which made marking a debit applied a non-HOT
 // update; a write-path migration drops it once its (shard, create_time)
 // replacement is built. The rest of the v758 custody is republished
 // unchanged, with the age index required absent instead.
-var transferDebitJournalHotArtifactQuery = func() string {
+var transferDebitJournalHotArtifactQuery = migrationCatalogValue(func() string {
 	ageIndex := financialIndexArtifact("transfer_debit_journal", "transfer_debit_journal_age", "shard, applied, create_time")
-	if strings.Count(transferDebitArtifactQuery, ageIndex) != 1 {
+	if strings.Count(transferDebitArtifactQuery(), ageIndex) != 1 {
 		panic("transfer debit monitor cannot locate its published age index")
 	}
-	return strings.Replace(transferDebitArtifactQuery, ageIndex, migrationIndexRemoved("transfer_debit_journal", "transfer_debit_journal_age"), 1)
-}()
+	return strings.Replace(transferDebitArtifactQuery(), ageIndex, migrationIndexRemoved("transfer_debit_journal", "transfer_debit_journal_age"), 1)
+})
 
 // One index of the journal in either layout: the plain table's, or the
 // partitioned parent's, which pg_get_indexdef renders ON ONLY and which is
@@ -112,17 +116,19 @@ const transferDebitJournalLayoutArtifactQuery = `(EXISTS(SELECT 1 FROM pg_class 
 // the contract, shard and shard time indexes, the applied age index absent,
 // the pending debit guard on transfer_balance, no foreign key and no trigger,
 // fillfactor 70), and the drop guard's published body.
-var transferDebitJournalPartitionCustodyArtifactQuery = `(` +
-	financialColumnsArtifact("transfer_debit_journal", `('contract_id','uuid','NO',NULL),('balance_id','uuid','NO',NULL),('shard','smallint','NO',NULL),('debit_byte_count','bigint','NO',NULL),('applied','boolean','NO','false'),('create_time','timestamp without time zone','NO','(clock_timestamp() AT TIME ZONE ''UTC''::text)')`) + ` AND ` +
-	financialConstraintsArtifact("transfer_debit_journal", `('PRIMARY KEY (balance_id, contract_id)'),('CHECK ((shard = (get_byte(uuid_send(balance_id), 15) % 16)))'),('CHECK ((debit_byte_count >= 0))')`) + ` AND ` +
-	transferDebitJournalIndexArtifact("transfer_debit_journal_contract", "contract_id, balance_id") + ` AND ` +
-	transferDebitJournalIndexArtifact("transfer_debit_journal_shard", "shard, balance_id, contract_id") + ` AND ` +
-	transferDebitJournalIndexArtifact("transfer_debit_journal_shard_create_time", "shard, create_time") + ` AND ` +
-	migrationIndexRemoved("transfer_debit_journal", "transfer_debit_journal_age") + ` AND ` +
-	financialGuardArtifact("transfer_balance", "transfer_balance_pending_debit_guard", "protect_pending_transfer_debit", server.TransferDebitGuardBodySql(), 11) + ` AND ` +
-	transferDebitJournalLayoutArtifactQuery + ` AND ` +
-	`EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid=to_regprocedure('public.transfer_debit_journal_drop_guard(text)')
+var transferDebitJournalPartitionCustodyArtifactQuery = migrationCatalogValue(func() string {
+	return `(` +
+		financialColumnsArtifact("transfer_debit_journal", `('contract_id','uuid','NO',NULL),('balance_id','uuid','NO',NULL),('shard','smallint','NO',NULL),('debit_byte_count','bigint','NO',NULL),('applied','boolean','NO','false'),('create_time','timestamp without time zone','NO','(clock_timestamp() AT TIME ZONE ''UTC''::text)')`) + ` AND ` +
+		financialConstraintsArtifact("transfer_debit_journal", `('PRIMARY KEY (balance_id, contract_id)'),('CHECK ((shard = (get_byte(uuid_send(balance_id), 15) % 16)))'),('CHECK ((debit_byte_count >= 0))')`) + ` AND ` +
+		transferDebitJournalIndexArtifact("transfer_debit_journal_contract", "contract_id, balance_id") + ` AND ` +
+		transferDebitJournalIndexArtifact("transfer_debit_journal_shard", "shard, balance_id, contract_id") + ` AND ` +
+		transferDebitJournalIndexArtifact("transfer_debit_journal_shard_create_time", "shard, create_time") + ` AND ` +
+		migrationIndexRemoved("transfer_debit_journal", "transfer_debit_journal_age") + ` AND ` +
+		financialGuardArtifact("transfer_balance", "transfer_balance_pending_debit_guard", "protect_pending_transfer_debit", server.TransferDebitGuardBodySql(), 11) + ` AND ` +
+		transferDebitJournalLayoutArtifactQuery + ` AND ` +
+		`EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid=to_regprocedure('public.transfer_debit_journal_drop_guard(text)')
  AND p.prorettype='void'::regtype AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
  AND p.prokind='f' AND NOT p.prosecdef AND p.proconfig IS NULL AND p.prosrc=` + snMainnetMigrationLiteral(server.TransferDebitJournalDropGuardBodySql()) + `)
  AND NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.transfer_debit_journal') AND contype='f')
  AND NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.transfer_debit_journal') AND NOT tgisinternal))`
+})

@@ -119,9 +119,9 @@ func TestMigrationCensusBoundsCompletePublishedSource(t *testing.T) {
 	// Its v844 readiness guard predated the runtime-correction boundary.
 	priorContracts := []snMainnetMigrationContract{}
 	priorHead := server.CompetitionSilleStorageRecoveryMigrationVersion()
-	for _, contract := range migrationCurrentSuffixContracts {
+	for _, contract := range migrationCurrentSuffixContracts() {
 		if contract.artifact.requiredVersion == priorHead {
-			priorContracts = append(priorContracts, competitionSilleStorageRecoveryMigrationContract)
+			priorContracts = append(priorContracts, competitionSilleStorageRecoveryMigrationContract())
 		} else if contract.artifact.requiredVersion < server.CompetitionEpochThreeSourceRecoveryMigrationVersion() {
 			priorContracts = append(priorContracts, contract)
 		}
@@ -132,7 +132,7 @@ func TestMigrationCensusBoundsCompletePublishedSource(t *testing.T) {
 	}
 	prior := strings.Replace(query, currentSuffix, migrationCurrentSuffixVersionQueries(priorContracts), 1)
 	readiness := snMainnetMigrationFunction("competition_v2_source_readiness_guard()", "trigger", "plpgsql", "v", false, competitionMigration844CompetitionV2SourceReadinessGuardBody)
-	boundedReadiness := migrationCompetitionBefore(competitionEpochThreeRuntimeCorrectionVersion, readiness)
+	boundedReadiness := migrationCompetitionBefore(competitionEpochThreeRuntimeCorrectionVersion(), readiness)
 	if strings.Count(prior, boundedReadiness) != 1 {
 		t.Fatal("predecessor comparison cannot restore the historical readiness predicate")
 	}

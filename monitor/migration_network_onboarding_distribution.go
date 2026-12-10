@@ -9,6 +9,8 @@ import "github.com/urnetwork/server"
 // One varchar(32) column on network_onboarding, not null with an empty-string
 // default. The migration publishes no index or check. The default expression
 // is the catalog's own text on PostgreSQL 18, as for 905's columns.
-var networkOnboardingDistributionMigrationContract = migrationCurrentSuffix(server.NetworkOnboardingDistributionMigrationVersion(), "onboarding platform distribution column",
-	snMainnetMigrationColumns("network_onboarding",
-		snMainnetMigrationColumn{name: "distribution", kind: "character varying(32)", notNull: true, defaultExpression: "''::character varying"}))
+var networkOnboardingDistributionMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(server.NetworkOnboardingDistributionMigrationVersion(), "onboarding platform distribution column",
+		snMainnetMigrationColumns("network_onboarding",
+			snMainnetMigrationColumn{name: "distribution", kind: "character varying(32)", notNull: true, defaultExpression: "''::character varying"}))
+})

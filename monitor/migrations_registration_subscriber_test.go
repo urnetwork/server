@@ -12,7 +12,7 @@ import (
 // Every prefix remains observable before its future tables/functions exist;
 // a missing published contract is drift attributed to its own migration.
 func TestMigrationsRegistrationSubscriberArtifactLifetimes(t *testing.T) {
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if artifact.requiredVersion < 749 || artifact.requiredVersion > 751 {
 			continue
 		}
@@ -73,7 +73,7 @@ func TestMigrationsSubscriberQualityArtifactActualSchema(t *testing.T) {
 			`ALTER TABLE network_client_location ALTER COLUMN arin_quality_verified DROP DEFAULT;
 			 ALTER TABLE network_client_location ALTER COLUMN arin_quality_verified TYPE text USING arin_quality_verified::text`,
 		})
-		assertMigrationArtifactFaults(t, subscriberQualityWriteGuardArtifactQuery, []string{
+		assertMigrationArtifactFaults(t, subscriberQualityWriteGuardArtifactQuery(), []string{
 			`ALTER TABLE network_client_location RENAME COLUMN arin_quality_write_token TO synthetic_hidden_token`,
 			`ALTER TABLE network_client_location ALTER COLUMN arin_quality_write_token SET NOT NULL`,
 			`ALTER TABLE network_client_location ALTER COLUMN arin_quality_write_token SET DEFAULT '00000000-0000-0000-0000-000000000000'::uuid`,

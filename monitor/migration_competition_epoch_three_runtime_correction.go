@@ -9,15 +9,17 @@ const (
 	competitionIntakeBaselineValidSignature = "competition_v2_intake_baseline_valid(uuid,bytea,text,text,text,text,text,text,text)"
 )
 
-var competitionEpochThreeRuntimeCorrectionVersion = server.CompetitionEpochThreeRuntimeCorrectionMigrationVersion()
+var competitionEpochThreeRuntimeCorrectionVersion = migrationCatalogValue(func() int {
+	return server.CompetitionEpochThreeRuntimeCorrectionMigrationVersion()
+})
 
 // Require the exact installed executable bodies, journal storage and enabled
 // trigger wiring from the same registered version that releases the old bodies.
-var competitionEpochThreeRuntimeCorrectionMigrationContract = func() snMainnetMigrationContract {
+var competitionEpochThreeRuntimeCorrectionMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	const table = "competition_epoch_three_runtime_correction"
 	const roundKey = "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)"
 	bodies := server.CompetitionEpochThreeRuntimeCorrectionBodiesSql()
-	return migrationCurrentSuffix(competitionEpochThreeRuntimeCorrectionVersion, "epoch-three runtime correction journal and readiness guards",
+	return migrationCurrentSuffix(competitionEpochThreeRuntimeCorrectionVersion(), "epoch-three runtime correction journal and readiness guards",
 		migrationFp2Table(table),
 		snMainnetMigrationColumns(table,
 			snMainnetMigrationColumn{name: "round_id", kind: "uuid", notNull: true},
@@ -42,4 +44,4 @@ var competitionEpochThreeRuntimeCorrectionMigrationContract = func() snMainnetMi
 		snMainnetMigrationTrigger(table, "competition_epoch_three_runtime_correction_identity", "competition_epoch_three_runtime_correction_guard", 7),
 		snMainnetMigrationTrigger(table, "competition_epoch_three_runtime_correction_append_only", "competition_append_only_guard", 27),
 		snMainnetMigrationTrigger(table, "competition_epoch_three_runtime_correction_no_truncate", "competition_append_only_guard", 34))
-}()
+})

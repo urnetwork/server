@@ -9,10 +9,10 @@ import "github.com/urnetwork/server"
 // selected product and checks the evaluated path base. So 900 retires v897
 // and republishes its custody with the 900 body. It also requires both new
 // functions with their exact bodies and metadata.
-var competitionMigration900ArtifactQuery = func() string {
+var competitionMigration900ArtifactQuery = migrationCatalogValue(func() string {
 	lockDigest, productIntent, sourceAuthorized := server.CompetitionTrustedInstrumentBodiesSql()
 	return "(" +
 		snMainnetMigrationFunction("competition_v2_instrument_lock_digest(jsonb)", "text", "sql", "i", false, lockDigest, "commits") + " AND " +
 		snMainnetMigrationFunction("competition_v2_instrument_product_intent(jsonb,text,text,text)", "jsonb", "plpgsql", "v", false, productIntent, "intent", "env", "competition", "season") + " AND " +
 		competitionSnowTwoMemberCustodyArtifactQuery(sourceAuthorized) + ")"
-}()
+})

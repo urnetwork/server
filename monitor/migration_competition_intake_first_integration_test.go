@@ -22,7 +22,7 @@ func TestMigrationsCompetitionIntakeFirstIntegrationRetiresExactlyFourOwners(t *
 		t.Fatal("four distinct registered predecessor owners are required")
 	}
 	retired := map[int]bool{}
-	for _, contract := range migrationCurrentSuffixContracts {
+	for _, contract := range migrationCurrentSuffixContracts() {
 		if contract.artifact.removedVersion == version {
 			retired[contract.artifact.requiredVersion] = true
 		}

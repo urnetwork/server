@@ -14,7 +14,8 @@ const providerUsageTimeRestoredIndexDefinition = "CREATE INDEX transfer_contract
 // On partitioned contract tables the parent index is compared without ONLY
 // (migrationIndexDefinitionSql); it is valid only once every partition has its
 // copy.
-var providerUsageTimeIndexArtifactQuery = `EXISTS (
+var providerUsageTimeIndexArtifactQuery = migrationCatalogValue(func() string {
+	return `EXISTS (
 	SELECT 1 FROM pg_index AS index_record
 	JOIN pg_class AS index_relation ON index_relation.oid = index_record.indexrelid
 	WHERE index_record.indrelid = to_regclass('public.transfer_contract')
@@ -24,3 +25,4 @@ var providerUsageTimeIndexArtifactQuery = `EXISTS (
 			IN ('` + strings.ReplaceAll(providerUsageTimeIndexDefinition, "'", "''") + `',
 				'` + strings.ReplaceAll(providerUsageTimeRestoredIndexDefinition, "'", "''") + `')
 )`
+})
