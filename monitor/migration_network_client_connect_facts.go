@@ -8,9 +8,11 @@ import "github.com/urnetwork/server"
 // Follow the migration's position after merges instead of pinning a number.
 // Without the columns the connect service cannot register a connection. Both
 // are nullable with no default, so every row stored before them reads NULL.
-var networkClientConnectFactsMigrationContract = migrationCurrentSuffix(
-	server.NetworkClientConnectFactsSchemaVersion(),
-	"a client's latest price tier and whether it ever connected",
-	snMainnetMigrationColumns("network_client",
-		snMainnetMigrationColumn{name: "price_tier", kind: "character varying(32)"},
-		snMainnetMigrationColumn{name: "has_connected", kind: "boolean"}))
+var networkClientConnectFactsMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.NetworkClientConnectFactsSchemaVersion(),
+		"a client's latest price tier and whether it ever connected",
+		snMainnetMigrationColumns("network_client",
+			snMainnetMigrationColumn{name: "price_tier", kind: "character varying(32)"},
+			snMainnetMigrationColumn{name: "has_connected", kind: "boolean"}))
+})

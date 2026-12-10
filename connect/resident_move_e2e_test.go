@@ -243,10 +243,21 @@ func testResidentMoveHandsOffToTargetExchange(t *testing.T, delivery localDelive
 		connect.AssertEqual(t, true, <-arrivalsB)
 		current := model.GetResidentForClient(ctx, clientIdX, 0)
 		connect.AssertEqual(t, residentB.residentId, current.ResidentId)
+		// residentB is published and announced inside the takeover's
+		// nomination; the takeover then removes the intent it used and counts
+		// the arrival, its last step. Read what it left only after that count.
+		arrivals := func() float64 {
+			return testutil.ToFloat64(residentMovesArrivedCounter.WithLabelValues(string(model.ResidentMoveKindAdvisory), "alpha-edge-1"))
+		}
+		if !waitFor(ctx, 10*time.Second, func() bool {
+			return arrivedBefore+1 <= arrivals()
+		}) {
+			t.Fatal("the takeover was not counted")
+		}
+		connect.AssertEqual(t, arrivedBefore+1, arrivals())
 		taken, err := model.GetResidentMoveIntent(ctx, clientIdX)
 		connect.AssertEqual(t, nil, err)
 		connect.AssertEqual(t, true, taken == nil)
-		connect.AssertEqual(t, arrivedBefore+1, testutil.ToFloat64(residentMovesArrivedCounter.WithLabelValues(string(model.ResidentMoveKindAdvisory), "alpha-edge-1")))
 
 		// the source retires the replaced resident within the poll interval
 		select {
@@ -870,7 +881,18 @@ func testExchangeDrainMovesConvergeByIntent(t *testing.T, delivery localDelivery
 		// before the draining resident's deadline
 		residentB := waitForResidentMoveTestResident(ctx, t, env2.exchange, clientIdA, anyResidentMoveTestResident)
 		connect.AssertEqual(t, false, residentB.arrivedMoveId == (server.Id{}))
-		connect.AssertEqual(t, arrivedBefore+1, testutil.ToFloat64(residentMovesArrivedCounter.WithLabelValues(string(model.ResidentMoveKindDrain), "alpha-edge-0")))
+		// residentB is published inside the takeover's nomination; the
+		// takeover counts the arrival after the nomination returns, its last
+		// step. Read the count only after it.
+		arrivals := func() float64 {
+			return testutil.ToFloat64(residentMovesArrivedCounter.WithLabelValues(string(model.ResidentMoveKindDrain), "alpha-edge-0"))
+		}
+		if !waitFor(ctx, 10*time.Second, func() bool {
+			return arrivedBefore+1 <= arrivals()
+		}) {
+			t.Fatal("the takeover was not counted")
+		}
+		connect.AssertEqual(t, arrivedBefore+1, arrivals())
 		connect.AssertEqual(t, residentB.residentId, model.GetResidentForClient(ctx, clientIdA, 0).ResidentId)
 
 		var drainDuration time.Duration

@@ -11,7 +11,7 @@ import "github.com/urnetwork/server"
 // name, so this contract owns its body. The checks and the defaults are the
 // catalog's own text on PostgreSQL 18. The version is the migration's position in
 // the server's list.
-var competitionJobReevaluationMigrationContract = func() snMainnetMigrationContract {
+var competitionJobReevaluationMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	insertGuard, commitGuard, jobImmutableGuard, slotGuard := server.CompetitionJobReevaluationBodiesSql()
 	contract := migrationCurrentSuffix(server.CompetitionJobReevaluationMigrationVersion(), "audited single-use competition job recovery",
 		snMainnetMigrationColumns("competition_job",
@@ -58,4 +58,4 @@ var competitionJobReevaluationMigrationContract = func() snMainnetMigrationContr
 		snMainnetMigrationTrigger("competition_worker_slot", "competition_recovery_slot_authority", "competition_recovery_slot_guard", 19))
 	contract.artifact.removedVersion = server.CompetitionReevaluationPostCloseMigrationVersion()
 	return contract
-}()
+})

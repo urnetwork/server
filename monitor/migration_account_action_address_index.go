@@ -12,8 +12,10 @@ const accountActionAddressIndexPredicate = "((action)::text = ANY ((ARRAY['exten
 // the index concurrently, so the contract reads it as the index catalog does:
 // present only once valid and ready, with its complete definition and
 // predicate.
-var accountActionAddressIndexMigrationContract = migrationCurrentSuffix(
-	server.AccountActionAddressIndexMigrationVersion(),
-	"address-keyed account action attempts by time",
-	migrationFp2Index("network_user_action_attempt", "network_user_action_attempt_address_time",
-		"create_time", accountActionAddressIndexPredicate, false))
+var accountActionAddressIndexMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.AccountActionAddressIndexMigrationVersion(),
+		"address-keyed account action attempts by time",
+		migrationFp2Index("network_user_action_attempt", "network_user_action_attempt_address_time",
+			"create_time", accountActionAddressIndexPredicate, false))
+})

@@ -19,9 +19,9 @@ func TestMigrationsLegacySettlementRetirementSupersedesTheQueueArtifact(t *testi
 		t.Fatalf("the retirement migration is not published: version=%d head=%d", retirement, server.MigrationCount())
 	}
 	var queue *migrationArtifact
-	for index := range migrationArtifacts {
-		if migrationArtifacts[index].requiredVersion == 763 {
-			queue = &migrationArtifacts[index]
+	for index := range migrationArtifacts() {
+		if migrationArtifacts()[index].requiredVersion == 763 {
+			queue = &migrationArtifacts()[index]
 		}
 	}
 	if queue == nil || queue.removedVersion != retirement {
@@ -29,15 +29,15 @@ func TestMigrationsLegacySettlementRetirementSupersedesTheQueueArtifact(t *testi
 	}
 	retired := migrationCurrentSuffixTestContract(t, retirement)
 	if retired.artifact.name != legacySettlementIntentRetirementArtifactName || retired.artifact.removedVersion != 0 ||
-		retired.artifact.rowColumn != retirement-589 || retired.query != legacySettlementIntentRetirementArtifactQuery {
+		retired.artifact.rowColumn != retirement-589 || retired.query != legacySettlementIntentRetirementArtifactQuery() {
 		t.Fatal("the retirement contract is not registered at its own version", retired.artifact)
 	}
-	for _, kept := range []string{legacySettlementIntentColumns, legacySettlementIntentPrimaryKey, legacySettlementIntentChecks, legacySettlementIntentIndexArtifactQuery} {
-		if !strings.Contains(legacySettlementIntentArtifactQuery, kept) || !strings.Contains(legacySettlementIntentRetirementArtifactQuery, kept) {
+	for _, kept := range []string{legacySettlementIntentColumns, legacySettlementIntentPrimaryKey, legacySettlementIntentChecks, legacySettlementIntentIndexArtifactQuery()} {
+		if !strings.Contains(legacySettlementIntentArtifactQuery(), kept) || !strings.Contains(legacySettlementIntentRetirementArtifactQuery(), kept) {
 			t.Fatal("the retirement does not republish the queue table's kept shape", kept)
 		}
 	}
-	if strings.Contains(legacySettlementIntentRetirementArtifactQuery, legacySettlementIntentContractKey) {
+	if strings.Contains(legacySettlementIntentRetirementArtifactQuery(), legacySettlementIntentContractKey) {
 		t.Fatal("the retirement still requires the dropped contract key")
 	}
 	for _, absent := range []string{
@@ -45,7 +45,7 @@ func TestMigrationsLegacySettlementRetirementSupersedesTheQueueArtifact(t *testi
 		"NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='transfer_contract_legacy_settlement_owner')",
 		"to_regprocedure('public.guard_legacy_settlement_intent_outcome()') IS NULL",
 	} {
-		if !strings.Contains(legacySettlementIntentRetirementArtifactQuery, absent) {
+		if !strings.Contains(legacySettlementIntentRetirementArtifactQuery(), absent) {
 			t.Fatal("the retirement does not require a dropped object gone", absent)
 		}
 	}
@@ -59,7 +59,7 @@ func TestMigrationsLegacySettlementRetirementDriftFollowsTheVersion(t *testing.T
 	retiredName := fmt.Sprintf("%s@v%d", legacySettlementIntentRetirementArtifactName, retirement)
 	retiredColumn := migrationCurrentSuffixTestContract(t, retirement).artifact.rowColumn
 	queueColumn := 0
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if artifact.requiredVersion == 763 {
 			queueColumn = artifact.rowColumn
 		}

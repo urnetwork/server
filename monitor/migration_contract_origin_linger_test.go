@@ -14,11 +14,11 @@ import (
 // body, the prune time index and the storage options.
 func TestContractOriginLingerMigrationContract(t *testing.T) {
 	version := server.ContractOriginLingerMigrationVersion()
-	artifact := contractOriginLingerMigrationContract.artifact
+	artifact := contractOriginLingerMigrationContract().artifact
 	if artifact.requiredVersion != version || artifact.rowColumn != version-589 || artifact.removedVersion != 0 {
 		t.Fatalf("%s at version %d column %d removed %d, want version %d", artifact.name, artifact.requiredVersion, artifact.rowColumn, artifact.removedVersion, version)
 	}
-	if migrationCurrentSuffixTestContract(t, version).query != contractOriginLingerMigrationContract.query {
+	if migrationCurrentSuffixTestContract(t, version).query != contractOriginLingerMigrationContract().query {
 		t.Fatalf("%s is not the suffix contract of its version", artifact.name)
 	}
 	for _, pin := range []string{
@@ -29,12 +29,12 @@ func TestContractOriginLingerMigrationContract(t *testing.T) {
 		"PRIMARY KEY (source_id, destination_id, contract_id)",
 		"CHECK (singleton)",
 	} {
-		if !strings.Contains(contractOriginLingerMigrationContract.query, pin) {
+		if !strings.Contains(contractOriginLingerMigrationContract().query, pin) {
 			t.Fatalf("the side table contract does not pin %q", pin)
 		}
 	}
 	// the operator's trigger may be absent at this version, never different
-	if !strings.Contains(contractOriginLingerMigrationContract.query, "("+contractOriginLingerTriggerAbsent+" OR "+contractOriginLingerTriggerPresent+")") {
+	if !strings.Contains(contractOriginLingerMigrationContract().query, "("+contractOriginLingerTriggerAbsent()+" OR "+contractOriginLingerTriggerPresent()+")") {
 		t.Fatal("the side table contract does not admit exactly an absent or the published trigger")
 	}
 }

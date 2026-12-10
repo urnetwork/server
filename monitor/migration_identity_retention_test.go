@@ -18,14 +18,14 @@ func TestIdentityRetentionMigrationContracts(t *testing.T) {
 		pins     []string
 	}{
 		{
-			contract: retiredChildNetworkClientIndexMigrationContract,
+			contract: retiredChildNetworkClientIndexMigrationContract(),
 			version:  server.RetiredChildNetworkClientIndexMigrationVersion(),
 			pins: []string{
 				"CREATE INDEX network_client_retired_child_deactivate_time ON public.network_client USING btree (deactivate_time, client_id) WHERE ((NOT active) AND (source_client_id IS NOT NULL))",
 			},
 		},
 		{
-			contract: clientKeyHistoryRetentionMigrationContract,
+			contract: clientKeyHistoryRetentionMigrationContract(),
 			version:  server.ClientKeyHistoryRetentionMigrationVersion(),
 			pins: []string{
 				"st_client_key_history_truncate_guard",
@@ -35,7 +35,7 @@ func TestIdentityRetentionMigrationContracts(t *testing.T) {
 			},
 		},
 		{
-			contract: clientKeyHistoryRetentionFloorMigrationContract,
+			contract: clientKeyHistoryRetentionFloorMigrationContract(),
 			version:  server.ClientKeyHistoryRetentionFloorMigrationVersion(),
 			pins: []string{
 				"st_client_key_history_truncate_guard",
@@ -47,7 +47,7 @@ func TestIdentityRetentionMigrationContracts(t *testing.T) {
 			},
 		},
 		{
-			contract: clientKeyHistoryRetentionSevenDayFloorMigrationContract,
+			contract: clientKeyHistoryRetentionSevenDayFloorMigrationContract(),
 			version:  server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(),
 			pins: []string{
 				"st_client_key_history_truncate_guard",
@@ -59,7 +59,7 @@ func TestIdentityRetentionMigrationContracts(t *testing.T) {
 			},
 		},
 		{
-			contract: clientKeyHistoryRegistrationHashUniqueDropMigrationContract,
+			contract: clientKeyHistoryRegistrationHashUniqueDropMigrationContract(),
 			version:  server.ClientKeyHistoryRegistrationHashUniqueDropMigrationVersion(),
 			pins: []string{
 				"constraint_name = 'st_client_key_history_registration_hash_key'",
@@ -87,13 +87,13 @@ func TestIdentityRetentionMigrationContracts(t *testing.T) {
 // keeps everything else it required, on the new body only.
 func TestClientKeyHistoryRetentionFloorSupersedesTheRetentionContract(t *testing.T) {
 	floor := server.ClientKeyHistoryRetentionFloorMigrationVersion()
-	if removed := clientKeyHistoryRetentionMigrationContract.artifact.removedVersion; removed != floor {
+	if removed := clientKeyHistoryRetentionMigrationContract().artifact.removedVersion; removed != floor {
 		t.Fatalf("the retention contract ends at %d, want the floor's %d", removed, floor)
 	}
-	if !strings.Contains(clientKeyHistoryRetentionArtifactQuery, clientKeyGoneArtifactQuery) || !strings.Contains(clientKeyHistoryRetentionFloorArtifactQuery, clientKeyGoneArtifactQuery) {
+	if !strings.Contains(clientKeyHistoryRetentionArtifactQuery(), clientKeyGoneArtifactQuery()) || !strings.Contains(clientKeyHistoryRetentionFloorArtifactQuery(), clientKeyGoneArtifactQuery()) {
 		t.Fatal("the floor contract does not keep the record of when a client went")
 	}
-	if strings.Contains(clientKeyHistoryRetentionFloorArtifactQuery, strings.ReplaceAll(server.ClientKeyHistoryGuardBodySql(), "'", "''")) {
+	if strings.Contains(clientKeyHistoryRetentionFloorArtifactQuery(), strings.ReplaceAll(server.ClientKeyHistoryGuardBodySql(), "'", "''")) {
 		t.Fatal("the floor contract still accepts the 91-day guard body")
 	}
 }
@@ -103,16 +103,16 @@ func TestClientKeyHistoryRetentionFloorSupersedesTheRetentionContract(t *testing
 // floor's contract keeps everything else it required, on the 7-day body only.
 func TestClientKeyHistoryRetentionSevenDayFloorSupersedesTheFloorContract(t *testing.T) {
 	sevenDay := server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion()
-	if removed := clientKeyHistoryRetentionFloorMigrationContract.artifact.removedVersion; removed != sevenDay {
+	if removed := clientKeyHistoryRetentionFloorMigrationContract().artifact.removedVersion; removed != sevenDay {
 		t.Fatalf("the 30-day floor contract ends at %d, want the 7-day floor's %d", removed, sevenDay)
 	}
-	if removed := clientKeyHistoryRetentionSevenDayFloorMigrationContract.artifact.removedVersion; removed != 0 {
+	if removed := clientKeyHistoryRetentionSevenDayFloorMigrationContract().artifact.removedVersion; removed != 0 {
 		t.Fatalf("the 7-day floor contract ends at %d", removed)
 	}
-	if strings.Replace(clientKeyHistoryRetentionFloorArtifactQuery, strings.ReplaceAll(server.ClientKeyHistoryRetentionFloorBodySql(), "'", "''"), strings.ReplaceAll(server.ClientKeyHistoryRetentionSevenDayFloorBodySql(), "'", "''"), 1) != clientKeyHistoryRetentionSevenDayFloorArtifactQuery {
+	if strings.Replace(clientKeyHistoryRetentionFloorArtifactQuery(), strings.ReplaceAll(server.ClientKeyHistoryRetentionFloorBodySql(), "'", "''"), strings.ReplaceAll(server.ClientKeyHistoryRetentionSevenDayFloorBodySql(), "'", "''"), 1) != clientKeyHistoryRetentionSevenDayFloorArtifactQuery() {
 		t.Fatal("the 7-day floor contract changes more than the floor body")
 	}
-	if strings.Contains(clientKeyHistoryRetentionSevenDayFloorArtifactQuery, strings.ReplaceAll(server.ClientKeyHistoryRetentionFloorBodySql(), "'", "''")) {
+	if strings.Contains(clientKeyHistoryRetentionSevenDayFloorArtifactQuery(), strings.ReplaceAll(server.ClientKeyHistoryRetentionFloorBodySql(), "'", "''")) {
 		t.Fatal("the 7-day floor contract still accepts the 30-day floor body")
 	}
 }

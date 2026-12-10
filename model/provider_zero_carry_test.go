@@ -308,12 +308,28 @@ func TestProviderZeroCarrySqlIsBounded(t *testing.T) {
 		"older.destination_id = candidate.client_id",
 		"older.create_time >= candidate.evidence_from",
 		"older.close_time < confirmed.oldest_close_time",
-		"(older.provider_usage->>'byte_count')::numeric END > 0 AS carried",
+		"SELECT " + providerZeroCarryOlderCarriedSql("older") + " AS carried\n",
 		"ORDER BY older.close_time DESC\n\t\t\t\tLIMIT $6",
 	} {
 		if !strings.Contains(confirmation, part) {
 			t.Errorf("the confirming read lacks %q", part)
 		}
+	}
+	// past the read limit a contract keeps its provider at the floor the sum
+	// is held to, or with any byte for a network under two weeks old; the
+	// byte count is asked before the prober and network lookups
+	older := providerZeroCarryOlderCarriedSql("older")
+	for _, part := range []string{
+		providerZeroCarryCountedSql("older"),
+		fmt.Sprintf("(older.provider_usage->>'byte_count')::numeric END >= %d\n", ProviderZeroCarryMaxCarriedByteCount),
+		"OR NOT " + providerZeroCarryAgedSql("older") + ")",
+	} {
+		if !strings.Contains(older, part) {
+			t.Errorf("the search's carrying contract lacks %q:\n%s", part, older)
+		}
+	}
+	if !strings.HasPrefix(older, providerZeroCarryByteCountSql("older")+" > 0\n") || ProviderZeroCarryMaxCarriedByteCount != 1024 {
+		t.Errorf("the search's carrying contract does not ask the byte count first, or the floor is not 1 KiB:\n%s", older)
 	}
 	if strings.Contains(evidence, "contract_close_report_evidence") {
 		t.Error("the evidence read reads close evidence for every candidate")
@@ -324,9 +340,10 @@ func TestProviderZeroCarrySqlIsBounded(t *testing.T) {
 	if !strings.Contains(evidence, "COALESCE(sum(recent.byte_count) FILTER (WHERE recent.counted), 0)::bigint AS carried_byte_count") {
 		t.Error("the evidence read's byte sum is not every counted contract's")
 	}
-	// a carrying contract clears in the search whatever its network's age
-	if strings.Contains(confirmation, providerZeroCarryAgedSql("older")) {
-		t.Error("the search past the read limit asks the network's age")
+	// the search asks a network's age only to hold an older network's
+	// contract to the floor: once, inside the carrying contract
+	if strings.Count(confirmation, providerZeroCarryAgedSql("older")) != 1 {
+		t.Error("the search past the read limit asks the network's age outside the floor")
 	}
 	// the age floor is the place rule's, which the country sites'
 	// graduation shares: the owner's two weeks, before the judgement

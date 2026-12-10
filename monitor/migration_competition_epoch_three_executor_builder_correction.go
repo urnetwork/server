@@ -6,8 +6,12 @@ import "github.com/urnetwork/server"
 
 const competitionExecutorAmendmentGuardSignature = "competition_executor_control_amendment_guard()"
 
-var competitionEpochThreeExecutorBuilderCorrectionVersion = server.CompetitionEpochThreeExecutorBuilderCorrectionMigrationVersion()
+var competitionEpochThreeExecutorBuilderCorrectionVersion = migrationCatalogValue(func() int {
+	return server.CompetitionEpochThreeExecutorBuilderCorrectionMigrationVersion()
+})
 
-var competitionEpochThreeExecutorBuilderCorrectionMigrationContract = migrationCurrentSuffix(competitionEpochThreeExecutorBuilderCorrectionVersion,
-	"epoch-three executor builder amendment guard",
-	snMainnetMigrationFunction(competitionExecutorAmendmentGuardSignature, "trigger", "plpgsql", "v", false, server.CompetitionEpochThreeExecutorBuilderCorrectionBodySql()))
+var competitionEpochThreeExecutorBuilderCorrectionMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(competitionEpochThreeExecutorBuilderCorrectionVersion(),
+		"epoch-three executor builder amendment guard",
+		snMainnetMigrationFunction(competitionExecutorAmendmentGuardSignature, "trigger", "plpgsql", "v", false, server.CompetitionEpochThreeExecutorBuilderCorrectionBodySql()))
+})

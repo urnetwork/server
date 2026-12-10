@@ -18,11 +18,11 @@ import (
 // recovery table, its keys, checks and qualification-run key, its three
 // functions, its append-only, truncate and insert guards, and the guard that
 // keeps a replacement job out of public submissions are new.
-var competitionExecutorQualificationRecoveryMigrationContract = func() snMainnetMigrationContract {
+var competitionExecutorQualificationRecoveryMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	bodies := server.CompetitionExecutorQualificationRecoveryBodiesSql()
 	control := server.CompetitionExecutorControlAmendmentBodiesSql()
 	old := snMainnetMigrationLiteral(control.EquivalenceGuard)
-	inherited := competitionExecutorControlAmendmentMigrationContract.query
+	inherited := competitionExecutorControlAmendmentMigrationContract().query
 	if strings.Count(inherited, old) != 1 {
 		panic("executor qualification recovery predecessor custody body is absent or ambiguous")
 	}
@@ -85,4 +85,4 @@ var competitionExecutorQualificationRecoveryMigrationContract = func() snMainnet
 		queries = append(queries, snMainnetMigrationTrigger(trigger.table, trigger.name, trigger.function, trigger.kind))
 	}
 	return migrationCurrentSuffix(server.CompetitionExecutorQualificationRecoveryMigrationVersion(), "single-use executor qualification recovery with retained executor control amendment custody", queries...)
-}()
+})

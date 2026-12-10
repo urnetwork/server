@@ -20,7 +20,7 @@ func TestMigrationsSignalUsageArchiveLifetime(t *testing.T) {
 			if strings.Contains(query, "FROM migration_catalog") {
 				return syntheticMigrationCatalogRows(version), nil
 			}
-			if !strings.Contains(query, providerUsageArchiveArtifactQuery) {
+			if !strings.Contains(query, providerUsageArchiveArtifactQuery()) {
 				t.Fatal("migration admission omitted archive custody")
 			}
 			return []Row{row}, nil
@@ -54,7 +54,7 @@ func TestMigrationsSignalUsageArchiveExecutesActualSchema(t *testing.T) {
 			assertAdmitted := func(want bool) {
 				t.Helper()
 				var admitted bool
-				server.Raise(conn.QueryRow(ctx, `SELECT `+providerUsageArchiveArtifactQuery).Scan(&admitted))
+				server.Raise(conn.QueryRow(ctx, `SELECT `+providerUsageArchiveArtifactQuery()).Scan(&admitted))
 				if admitted != want {
 					t.Fatalf("actual archive custody admitted=%t, want %t", admitted, want)
 				}

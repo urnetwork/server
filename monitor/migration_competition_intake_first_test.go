@@ -18,20 +18,22 @@ func competitionIntakeFirstCatalogTestQuery(t testing.TB) string {
 }
 
 // These published successors retain the intake predicate at each transfer.
-var competitionIntakeFirstCatalogSuccessors = []snMainnetMigrationContract{
-	competitionReviewHandoffMigrationContract,
-	competitionOfficialReviewMigrationContract,
-	competitionExecutorControlAmendmentMigrationContract,
-	competitionExecutorQualificationRecoveryMigrationContract,
-	competitionExecutorAdmissionExceptionMigrationContract,
-	competitionExecutorAdmissionClaimMigrationContract,
-	competitionDistributedReevaluationMigrationContract,
-	competitionOperatorRequestedPatchRetryMigrationContract,
-	competitionSecondRecoveryMigrationContract,
-	competitionOfficialReviewEpochTwoMigrationContract,
-	competitionOfficialReviewEpochTwoAstra62MigrationContract,
-	competitionSilleStorageRecoveryMigrationContract,
-	competitionEpochThreeSourceRecoveryMigrationContract,
+func competitionIntakeFirstCatalogSuccessors() []snMainnetMigrationContract {
+	return []snMainnetMigrationContract{
+		competitionReviewHandoffMigrationContract(),
+		competitionOfficialReviewMigrationContract(),
+		competitionExecutorControlAmendmentMigrationContract(),
+		competitionExecutorQualificationRecoveryMigrationContract(),
+		competitionExecutorAdmissionExceptionMigrationContract(),
+		competitionExecutorAdmissionClaimMigrationContract(),
+		competitionDistributedReevaluationMigrationContract(),
+		competitionOperatorRequestedPatchRetryMigrationContract(),
+		competitionSecondRecoveryMigrationContract(),
+		competitionOfficialReviewEpochTwoMigrationContract(),
+		competitionOfficialReviewEpochTwoAstra62MigrationContract(),
+		competitionSilleStorageRecoveryMigrationContract(),
+		competitionEpochThreeSourceRecoveryMigrationContract(),
+	}
 }
 
 // Verify every retirement and its replacement query before selecting the owner.
@@ -42,7 +44,7 @@ func competitionIntakeFirstCatalogTestPredicateAt(t testing.TB, head int) string
 	if previous == 0 {
 		return query
 	}
-	for _, successor := range competitionIntakeFirstCatalogSuccessors {
+	for _, successor := range competitionIntakeFirstCatalogSuccessors() {
 		version := successor.artifact.requiredVersion
 		prior := migrationCurrentSuffixTestContract(t, previous)
 		registered := migrationCurrentSuffixTestContract(t, version)
@@ -64,7 +66,7 @@ func competitionIntakeFirstCatalogTestPredicateAt(t testing.TB, head int) string
 func TestMigrationsCompetitionIntakeFirstCatalogSelectsExactPublishedOwner(t *testing.T) {
 	owners := append([]snMainnetMigrationContract{
 		migrationCurrentSuffixTestContract(t, server.CompetitionIntakeFirstMigrationVersion()),
-	}, competitionIntakeFirstCatalogSuccessors...)
+	}, competitionIntakeFirstCatalogSuccessors()...)
 	for index, owner := range owners {
 		heads := []int{owner.artifact.requiredVersion}
 		if index+1 < len(owners) {
@@ -103,9 +105,9 @@ func TestMigrationsCompetitionIntakeFirstCarriesExactPredecessorCustody(t *testi
 	}
 	round, reserved, baseline := server.CompetitionIntakeFirstLegacyBodiesSql()
 	for _, predecessor := range []struct{ query, old, next string }{
-		{query: competitionProductionBenefitMigrationContract.query, old: round, next: bodies["competition_v2_round_insert_guard()"]},
-		{query: competitionMigration846ArtifactQuery, old: reserved, next: bodies["competition_v2_round_reserved_identity_guard()"]},
-		{query: competitionDistributedEvaluationMigrationContract.query, old: baseline, next: bodies["competition_round_baseline_insert_guard()"]},
+		{query: competitionProductionBenefitMigrationContract().query, old: round, next: bodies["competition_v2_round_insert_guard()"]},
+		{query: competitionMigration846ArtifactQuery(), old: reserved, next: bodies["competition_v2_round_reserved_identity_guard()"]},
+		{query: competitionDistributedEvaluationMigrationContract().query, old: baseline, next: bodies["competition_round_baseline_insert_guard()"]},
 		{query: "(" + strings.Join(competitionWorkCoverageArtifactQueries(), " AND ") + ")", old: server.CompetitionIntakeFirstLegacyCoverageRoundBodySql(), next: bodies["competition_work_coverage_round_guard()"]},
 	} {
 		want := strings.Replace(predecessor.query, snMainnetMigrationLiteral(predecessor.old), snMainnetMigrationLiteral(predecessor.next), 1)

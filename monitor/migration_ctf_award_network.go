@@ -11,7 +11,9 @@ import "github.com/urnetwork/server"
 // network's. A default would name a network for every such award, and a
 // required column would refuse its inserts. Follow the migration's position
 // after merges instead of pinning a number.
-var ctfAwardNetworkMigrationContract = migrationCurrentSuffix(server.CtfAwardNetworkMigrationVersion(), "capture the flag award network",
-	snMainnetMigrationColumns("ctf_award",
-		snMainnetMigrationColumn{name: "network_id", kind: "uuid"}),
-	migrationFp2Index("ctf_award", "ctf_award_network", "deployment_key, no_id, network_id, epoch", "", false))
+var ctfAwardNetworkMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(server.CtfAwardNetworkMigrationVersion(), "capture the flag award network",
+		snMainnetMigrationColumns("ctf_award",
+			snMainnetMigrationColumn{name: "network_id", kind: "uuid"}),
+		migrationFp2Index("ctf_award", "ctf_award_network", "deployment_key, no_id, network_id, epoch", "", false))
+})

@@ -11,9 +11,11 @@ import "github.com/urnetwork/server"
 // default expression is the catalog's own text on PostgreSQL 18, as for the
 // URL source columns. Follow the migration's position after merges instead of
 // pinning a number.
-var providerEgressFp2EvidenceMigrationContract = migrationCurrentSuffix(
-	server.ProviderEgressFp2EvidenceMigrationVersion(),
-	"URL outcome failed later legs and post-quantum outcome",
-	snMainnetMigrationColumns("provider_egress_health_history",
-		snMainnetMigrationColumn{name: "failed_later_legs", kind: "smallint", notNull: true, defaultExpression: "0"},
-		snMainnetMigrationColumn{name: "pq_outcome", kind: "smallint", notNull: true, defaultExpression: "0"}))
+var providerEgressFp2EvidenceMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.ProviderEgressFp2EvidenceMigrationVersion(),
+		"URL outcome failed later legs and post-quantum outcome",
+		snMainnetMigrationColumns("provider_egress_health_history",
+			snMainnetMigrationColumn{name: "failed_later_legs", kind: "smallint", notNull: true, defaultExpression: "0"},
+			snMainnetMigrationColumn{name: "pq_outcome", kind: "smallint", notNull: true, defaultExpression: "0"}))
+})

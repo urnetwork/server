@@ -5,12 +5,14 @@ package monitor
 import "github.com/urnetwork/server"
 
 // Follow the migration's position after merges instead of pinning a number.
-var storeNotificationFlowMigrationContract = migrationCurrentSuffix(
-	server.StoreNotificationFlowVersion(),
-	"store notification flow",
-	migrationFp2Table("store_notification_flow"),
-	snMainnetMigrationColumns("store_notification_flow",
-		snMainnetMigrationColumn{name: "store", kind: "character varying(32)", notNull: true},
-		snMainnetMigrationColumn{name: "last_accepted_at", kind: "timestamp without time zone", notNull: true},
-		snMainnetMigrationColumn{name: "update_time", kind: "timestamp without time zone", notNull: true}),
-	snMainnetMigrationConstraints("store_notification_flow", "PRIMARY KEY (store)"))
+var storeNotificationFlowMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.StoreNotificationFlowVersion(),
+		"store notification flow",
+		migrationFp2Table("store_notification_flow"),
+		snMainnetMigrationColumns("store_notification_flow",
+			snMainnetMigrationColumn{name: "store", kind: "character varying(32)", notNull: true},
+			snMainnetMigrationColumn{name: "last_accepted_at", kind: "timestamp without time zone", notNull: true},
+			snMainnetMigrationColumn{name: "update_time", kind: "timestamp without time zone", notNull: true}),
+		snMainnetMigrationConstraints("store_notification_flow", "PRIMARY KEY (store)"))
+})

@@ -23,7 +23,7 @@ func contractCloseOwnerCatalogTestQuery(t testing.TB) string {
 	if _, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source)); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(emitted, strings.Join(contractCloseOwnerArtifactQueries, ",\n")) {
+	if !strings.Contains(emitted, strings.Join(contractCloseOwnerArtifactQueries(), ",\n")) {
 		t.Fatal("deployment signal omitted the actual close-owner schema contract")
 	}
 	_, indexQuery, found := strings.Cut(emitted, "index_artifact AS (")
@@ -34,7 +34,7 @@ func contractCloseOwnerCatalogTestQuery(t testing.TB) string {
 	if !found {
 		t.Fatal("deployment signal changed the index catalog boundary")
 	}
-	return "WITH index_artifact AS (" + indexQuery + ") SELECT ARRAY[" + strings.Join(contractCloseOwnerArtifactQueries, ",") + "]"
+	return "WITH index_artifact AS (" + indexQuery + ") SELECT ARRAY[" + strings.Join(contractCloseOwnerArtifactQueries(), ",") + "]"
 }
 
 // PostgreSQL retains the whitespace inside the dollar quotes in prosrc. The
@@ -58,12 +58,12 @@ func TestMigrationsContractCloseOwnerPublishedArtifacts(t *testing.T) {
 	contractCloseOwnerCatalogTestQuery(t)
 	for version := 803; version <= 805; version++ {
 		var artifact *migrationArtifact
-		for index := range migrationArtifacts {
-			if migrationArtifacts[index].requiredVersion == version {
+		for index := range migrationArtifacts() {
+			if migrationArtifacts()[index].requiredVersion == version {
 				if artifact != nil {
 					t.Fatal("close owner has duplicate migration artifact definitions")
 				}
-				artifact = &migrationArtifacts[index]
+				artifact = &migrationArtifacts()[index]
 			}
 		}
 		if artifact == nil || artifact.rowColumn != version-589 {
