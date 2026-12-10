@@ -1422,12 +1422,13 @@ func SolanaMatchNoteNetworkIds(note string) []server.Id {
 // intents and the networks they paid for, once cutoff has passed since the
 // credit. An intent keeps no credit time of its own. A plan's credit wrote
 // its renewal with its own clock (start_time), so that is a plan's credit
-// time. A data pack's credit wrote nothing the intent can be joined to, so its
-// clock is the intent's created_at: a pack is credited only while its intent
-// is kept, and the sweep keeps an unpaid intent until its day-long quote's
-// expiry plus SolanaUniqueAmountHold (CleanupExpiredPaymentIntents). Its link
-// is kept at most unlink_after past the credit; a pack paid that late loses it
-// soon after its credit.
+// time. A data pack's clock is the intent's created_at, as the packs credited
+// before their balance carried the reference have nothing else the intent can
+// be joined to: a pack is credited only while its intent is kept, and the
+// sweep keeps an unpaid intent until its day-long quote's expiry plus
+// SolanaUniqueAmountHold (CleanupExpiredPaymentIntents). Its link is kept at
+// most unlink_after past the credit; a pack paid that late loses it soon after
+// its credit.
 //
 // For each intent, in one transaction:
 //   - a plan's renewal gets the payment's unlink pointer as its transaction
