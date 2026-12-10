@@ -13,9 +13,15 @@ package controller
 //	  carry_address: "0x…"             # STCtfCarry; live requires it
 //	  pot_capture_alert_rao: 5000000000
 //	  drand_urls: ["https://api.drand.sh", …]
-//	  amendment_lines: ["UR settlement amendment v2: …"]
+//	  amendment_lines: ["UR settlement amendment v3: …"]
+//	  draw_secret_key: "0x…"           # 32 bytes; a version 3 entry requires it
+//
+// draw_secret_key derives each epoch's draw secret, which a mixed draw's
+// census commits and its root reveals (st_ctf_draw_secret.go, sn
+// CAPTURETHEFLAG-DRAW-MIX.md). It is a secret: it lives in the vault only.
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -71,6 +77,9 @@ type StCtfConfig struct {
 	// of WHITEPAPER.md §8.6.7: a line stands in only for a kind with no signed
 	// entry in force for the epoch.
 	AmendmentLines []string
+	// DrawSecretKey derives each epoch's draw secret (stCtfDrawSecret), nil
+	// when unset. An entry that mixes the draw (version 3) requires it.
+	DrawSecretKey []byte
 }
 
 // On reports whether capture the flag runs in either mode.
@@ -85,6 +94,7 @@ type stCtfFile struct {
 	PotCaptureAlertRao *uint64  `yaml:"pot_capture_alert_rao"`
 	DrandUrls          []string `yaml:"drand_urls"`
 	AmendmentLines     []string `yaml:"amendment_lines"`
+	DrawSecretKey      string   `yaml:"draw_secret_key"`
 }
 
 // stCtfSelect selects the profile's capture the flag block. A block that is
@@ -144,6 +154,14 @@ func stCtfParse(cfg *StConfig, node *yaml.Node) (StCtfConfig, error) {
 		}
 	}
 	ctf.AmendmentLines = append([]string(nil), file.AmendmentLines...)
+	if file.DrawSecretKey != "" {
+		// The error never quotes the key.
+		key, err := hex.DecodeString(strings.TrimPrefix(file.DrawSecretKey, "0x"))
+		if err != nil || len(key) != stCtfDrawSecretKeyBytes {
+			return ctf, fmt.Errorf("draw_secret_key is not %d bytes of hex", stCtfDrawSecretKeyBytes)
+		}
+		ctf.DrawSecretKey = key
+	}
 	if !ctf.On() {
 		return ctf, nil
 	}

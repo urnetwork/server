@@ -372,12 +372,17 @@ func TestAppleRestoreOfLiveOrUndeletedAccountStaysRefused(t *testing.T) {
 
 // Only an active purchase of the customer's own moves: not one whose paid
 // period is over, one Apple refunded or revoked, or a family member's shared
-// access.
+// access, which is a family grant to the reporting network through the copy's
+// own binding (apple_family_grant_controller.go), whatever its token names.
 func TestAppleRestoreMoveRefusesEndedRevokedOrSharedPurchases(t *testing.T) {
 	env := installMoveFakes(t)
+	familyEnv := installFamilyGrantFakes(t)
+	appleVerifyNowFunc = func() time.Time {
+		return moveTestNow
+	}
 	_, deletedNetworkId := env.addNetwork()
 	env.deleteNetwork(deletedNetworkId)
-	clientSession, _ := env.addNetwork()
+	clientSession, networkId := env.addNetwork()
 
 	ended := moveTestClaims(deletedNetworkId, "orig-ended", "tx-ended", 400*24*time.Hour)
 	connect.AssertEqual(t, verifyMove(t, ended, clientSession), VerifyPurchaseStatusWrongNetwork)
@@ -388,7 +393,8 @@ func TestAppleRestoreMoveRefusesEndedRevokedOrSharedPurchases(t *testing.T) {
 
 	shared := moveTestClaims(deletedNetworkId, "orig-shared", "tx-shared", 24*time.Hour)
 	shared["inAppOwnershipType"] = "FAMILY_SHARED"
-	connect.AssertEqual(t, verifyMove(t, shared, clientSession), VerifyPurchaseStatusWrongNetwork)
+	connect.AssertEqual(t, verifyMove(t, shared, clientSession), VerifyPurchaseStatusCredited)
+	connect.AssertEqual(t, familyEnv.state.grants["tx-shared"], networkId)
 
 	connect.AssertEqual(t, len(env.state.moves), 0)
 	connect.AssertEqual(t, len(env.state.ledger), 0)

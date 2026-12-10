@@ -112,6 +112,37 @@ type PaymentReconcileSettings struct {
 	// notification being delivered: 10 minutes. The overlap reads it again
 	// in a later pass. Non-positive acts at once.
 	AppleHistoryCreditGrace time.Duration
+	// A store call that failed transiently (a 5xx, or an App Store error code
+	// Apple documents as retryable) is sent once more after StoreRetryDelay
+	// plus a random part of StoreRetryJitter (payment_reconcile_retry.go): one
+	// bad answer from a store is not a failed call. 1 s plus up to 1 s, so the
+	// retries of many calls don't land together. Non-positive: no wait, or no
+	// jitter.
+	StoreRetryDelay  time.Duration
+	StoreRetryJitter time.Duration
+	// The most one run waits for retries, all stores together, so a store that
+	// fails every call can't stall the run: past it a transient failure counts
+	// at once. 60 s, a small part of the run's time budget. Non-positive
+	// retries nothing.
+	StoreRetryMaxDelay time.Duration
+	// How far back a store's refund leg reads on every pass
+	// (payment_reconcile_stripe_refunds.go, payment_reconcile_play_voided.go):
+	// the refunds created, or the orders voided, in the last 30 days. Every
+	// refund a webhook processed is in its ledger and costs no store call, so
+	// a pass reads little more than a page. A pass the budget cuts short is
+	// continued by the next run from its checkpoint; a complete pass leaves
+	// none. Play keeps 30 days of voided purchases. The Stripe refunds no
+	// webhook ever processed are older and predate the ledger, and none bought
+	// a window still open (read 2026-12-09): a pass reaching them would only
+	// record each as unmatched at once, which the payment monitor reads as new
+	// unmatched refunds.
+	RefundLookback time.Duration
+	// How far back the Stripe refund leg reads disputes on every pass: an
+	// inquiry that becomes a dispute keeps its creation time, so a window from
+	// the last pass would never see the change. Disputes are few, and the
+	// ones already processed are in the ledger: 120 days, Stripe's longest
+	// dispute window.
+	StripeDisputeLookback time.Duration
 }
 
 func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
@@ -127,6 +158,11 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		AppleHistoryCoverStartSlack: 2 * 24 * time.Hour,
 		AppleHistoryCoverEndSlack:   26 * time.Hour,
 		AppleHistoryCreditGrace:     10 * time.Minute,
+		StoreRetryDelay:             1 * time.Second,
+		StoreRetryJitter:            1 * time.Second,
+		StoreRetryMaxDelay:          60 * time.Second,
+		RefundLookback:              30 * 24 * time.Hour,
+		StripeDisputeLookback:       120 * 24 * time.Hour,
 	}
 }
 
@@ -146,6 +182,10 @@ const (
 	// the App Store's notification history: every sale it notified, whatever
 	// our records hold (payment_reconcile_apple_history.go)
 	paymentReconcileLegHistory = "history"
+	// the refunds, disputes and voided purchases a store lists, each handled
+	// through its webhook's gate (payment_reconcile_stripe_refunds.go,
+	// payment_reconcile_play_voided.go)
+	paymentReconcileLegRefunds = "refunds"
 )
 
 // The legs of the stores that run their own (paymentReconcileStoreLeg.legs);
@@ -155,10 +195,12 @@ var paymentReconcileStoreOwnLegs = map[string][]string{
 		paymentReconcileLegGiftCheckouts,
 		paymentReconcileLegInvoices,
 		paymentReconcileLegRenewals,
+		paymentReconcileLegRefunds,
 	},
 	model.SubscriptionMarketGoogle: {
 		paymentReconcileLegDataPlans,
 		paymentReconcileLegRenewals,
+		paymentReconcileLegRefunds,
 	},
 	// the App Store's latest renewal per network keeps the one leg it always
 	// had (all), beside the notification history

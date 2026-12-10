@@ -130,8 +130,14 @@ func validateTCPRecoveryProfile(profile networkProfile) error {
 	return nil
 }
 
+// Every diagnostic scenario and profile identity carries the link model
+// version: the same settings describe a different network under each model.
+// Trace seeds come from perfvarTraceForRun instead and do not change.
 func tcpRecoveryHash(value any) string {
-	encoded, err := json.Marshal(value)
+	encoded, err := json.Marshal(struct {
+		LinkModelVersion int `json:"link_model_version"`
+		Value            any `json:"value"`
+	}{perfvarLinkModelVersion, value})
 	if err != nil {
 		panic(err)
 	}

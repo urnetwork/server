@@ -423,7 +423,7 @@ func DropContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 		scope := &contractLockScope{relations: []string{drop.Table}, toast: true, request: contractLockAccessExclusive, settings: settings.LockSettings}
 		start := time.Now()
 		if err := contractPartitionRetryWhen(ctx, scope, func() error {
-			return settings.tx(ctx, func(tx PgTx) {
+			err := settings.tx(ctx, func(tx PgTx) {
 				requireContractLegacyExportRun(ctx, tx, step, contractLegacyExportVerified, contractLegacyExportDropping)
 				RaisePgResult(tx.Exec(ctx, contractStatementTimeoutSql(settings.DropWorkTimeout)))
 				RaisePgResult(tx.Exec(ctx, statement))
@@ -431,13 +431,37 @@ func DropContractLegacyExport(ctx context.Context, settings *ContractLegacyExpor
 				setContractLegacyExportStep(ctx, tx, contractLegacyExportDropping)
 				settings.beforeCommit(ctx, tx, "drop")
 			})
+			if err == nil && settings.Hooks != nil && settings.Hooks.AfterCommit != nil {
+				err = settings.Hooks.AfterCommit(ctx, step)
+			}
+			return err
 		}, settings.LockAttempts, settings.LockRetryWait, settings.logf); err != nil {
-			return fmt.Errorf("drop %s: %w", drop.Table, err)
+			// The server unlinks the table's files inside its commit, after the
+			// commit record: a TB-size table can outlast PgCommitTimeout, and the
+			// commit's answer is then an error for a drop that is durable
+			// (12-08: 571 GiB and 1,821 GiB tables). The record decides: the
+			// table gone and its row marked dropped is a made drop.
+			committed, readErr := plan.dropCommitted(ctx, drop.Table)
+			if readErr != nil || !committed {
+				return fmt.Errorf("drop %s: %w", drop.Table, err)
+			}
+			settings.logf("drop %s: the commit's answer was lost (%v), and the record says dropped", drop.Table, err)
 		}
 		settings.committed("dropped", 0)
 		settings.logf("dropped %s (%d rows) in %s", drop.Table, rows, time.Since(start).Round(time.Millisecond))
 		return nil
 	})
+}
+
+// Whether the drop of table is made: the table gone and its verified row
+// marked dropped, read in a transaction of its own.
+func (self *contractLegacyExportPlan) dropCommitted(ctx context.Context, table string) (committed bool, err error) {
+	err = contractLegacyExportRead(ctx, func(conn PgConn) {
+		Raise(conn.QueryRow(ctx, `
+			SELECT coalesce((SELECT dropped_time IS NOT NULL FROM contract_legacy_export.verified WHERE relation = $1), false)
+				AND to_regclass($1) IS NULL`, table).Scan(&committed))
+	})
+	return
 }
 
 // Finish: once every detached table is dropped, the tool's triggers, checks and

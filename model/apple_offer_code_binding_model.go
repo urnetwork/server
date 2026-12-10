@@ -13,9 +13,10 @@ import (
 // offer code redeemed through the App Store redeem sheet or link, or a
 // subscription bought in that sheet, carries no token, so nothing in the
 // transaction names a network. The verify endpoint binds such a transaction's
-// subscription (its original transaction id) to the reporting network: an
-// offer-code redemption when that network holds the issued, unredeemed welcome
-// offer code, any other purchase when the network's signed-in app reports it
+// subscription (its original transaction id) to the reporting network, when
+// the network's signed-in app reports it: an offer-code redemption through the
+// issued, unredeemed welcome offer code it matches, and any other purchase
+// Apple charged, or that is not an offer code
 // (controller/apple_offer_code_binding_controller.go). Renewals of the same
 // subscription then resolve to the same network through this table.
 
@@ -24,6 +25,14 @@ import (
 // network's signed-in app. A welcome-offer binding keeps the identifier of
 // the offer it matched.
 const AppleBindingSignedInReport = "signed_in_report"
+
+// AppleBindingChargedOfferCode is the offer_identifier of a binding made for
+// an offer-code purchase Apple charged outside the welcome offer's rules (a
+// code redeemed after the offer expired, one that is not the welcome offer, or
+// one for a network never issued it), from the report of the network's
+// signed-in app (owner 2026-12-08, "Yes, credit every paid one"). It redeems
+// no welcome offer.
+const AppleBindingChargedOfferCode = "charged_offer_code"
 
 // GetAppleOfferCodeBindingNetworkId is the network an original transaction id is
 // bound to, if any.

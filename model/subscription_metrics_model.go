@@ -221,6 +221,13 @@ type SubscriptionMetricsSnapshot struct {
 	// step (loadSubscriptionMetricsRevenue): when it fails, the fields stay
 	// empty and the rest of the snapshot is whole
 	RevenueLoaded bool
+	// App Store Family Sharing grants (apple_family_grant_model.go), apart
+	// from every sale, subscriber and revenue series above: the networks
+	// holding one now, and the grants that started inside each rolling window
+	// (one per family member's transaction: its first period and each renewal
+	// of the organizer's subscription)
+	FamilyGrantAccounts int64
+	FamilyGrantsStarted map[string]int64
 }
 
 // The subscriptions snapshot's tunables.
@@ -228,6 +235,12 @@ type SubscriptionMetricsSettings struct {
 	// How long a received payment may wait for its credit before it counts
 	// as uncredited. Zero counts every uncredited payment at once.
 	UncreditedMinAge time.Duration
+	// The USDC amount under which a recorded Solana payment is dust, not a
+	// purchase, and is not counted as uncredited: address poisoning transfers
+	// and wallet tests, under every quote the server makes (the reconcile's
+	// receiver and amount legs pass over the same dust, and support does not
+	// list it). Zero counts every recorded payment.
+	UncreditedSolanaDustUsd float64
 	// The Pro price tiers the revenue values a plan at, the first the default
 	// (for a window with no tier or one pro.yml no longer names). Nil reads
 	// pro.yml.
@@ -264,6 +277,8 @@ func DefaultSubscriptionMetricsSettings() *SubscriptionMetricsSettings {
 		// the webhook, the scanner and the reconcile's legs have had their
 		// turn
 		UncreditedMinAge: 30 * time.Minute,
+		// as the reconcile's Solana legs (DustUsd): every quote is more
+		UncreditedSolanaDustUsd: 0.5,
 		// six two-week trial cohorts: enough trials per store for a steady
 		// rate, recent enough to follow the funnel's changes
 		TrialConversionPeriod: 90 * 24 * time.Hour,
@@ -296,7 +311,10 @@ func SubscriptionMetricsUncreditedRails() []string {
 //   - usdc_solana: a USDC payment into a Solana receiver that bought nothing
 //     (solana_unfulfilled_payment: no intent matched it, or it was short of
 //     its quote), recorded by the webhook, the reconcile or its receiver leg,
-//     aged from its on-chain time;
+//     aged from its on-chain time. Dust ($3, UncreditedSolanaDustUsd) is not
+//     a purchase and is not counted: on Main a dust transfer recorded months
+//     earlier kept the uncredited payments alert firing with nothing anyone
+//     could credit;
 //   - each crypto rail coin: a receipt not credited (in the mempool, in a
 //     block, or held for review), aged from when the scanner first saw it;
 //   - gamma: a charge our spend took whose intent is neither credited nor
@@ -309,6 +327,7 @@ WITH received AS (
     SELECT 'usdc_solana'::text AS rail,
            COALESCE(unfulfilled.transaction_time, unfulfilled.record_time) AS received_at
     FROM solana_unfulfilled_payment unfulfilled
+    WHERE $3 <= unfulfilled.token_amount_usd
     UNION ALL
     SELECT receipt.asset::text, receipt.first_seen_at
     FROM crypto_payment_receipt receipt
@@ -765,6 +784,35 @@ var subscriptionMetricsWatermarkQuery = `SELECT store, update_time FROM payment_
 // set includes Solana and any other architecture-consistent direct paid data
 // path. Existing schema does not retain a reliable processor/item dimension,
 // so only these bounded ledger-source labels are exported.
+// The App Store Family Sharing grants (the apple_family market, never a
+// tracked store): the networks whose grant window covers now ($1), and the
+// grants that started inside each rolling window ($2, $3, $4). Both read the
+// supporter window index (end_time, start_time): a window that covers now
+// ends after now, and one that started inside a window ends after its start.
+// Only counts leave PostgreSQL.
+var subscriptionMetricsFamilyGrantQuery = `
+/* subscription-metrics-family-grants */
+WITH metric_window(window_name, since_time) AS (
+    VALUES ('` + SubscriptionMetricsWindow24Hours + `', $2::timestamp), ('` + SubscriptionMetricsWindow7Days + `', $3::timestamp), ('` + SubscriptionMetricsWindow30Days + `', $4::timestamp)
+)
+SELECT 'active'::text AS kind, ''::text AS window_name, count(DISTINCT renewal.network_id)::bigint AS value
+FROM subscription_renewal renewal
+WHERE renewal.subscription_type = 'supporter'
+  AND renewal.market = '` + SubscriptionMarketAppleFamily + `'
+  AND $1 < renewal.end_time
+  AND renewal.start_time <= $1
+UNION ALL
+SELECT 'started'::text, metric_window.window_name, count(renewal.start_time)::bigint
+FROM metric_window
+LEFT JOIN subscription_renewal renewal
+  ON renewal.subscription_type = 'supporter'
+ AND renewal.market = '` + SubscriptionMarketAppleFamily + `'
+ AND metric_window.since_time < renewal.end_time
+ AND metric_window.since_time <= renewal.start_time
+ AND renewal.start_time <= $1
+GROUP BY metric_window.window_name
+`
+
 const subscriptionMetricsDataPackQuery = `
 /* subscription-metrics-data-packs */
 WITH fulfillment AS MATERIALIZED (
@@ -835,6 +883,7 @@ func newSubscriptionMetricsSnapshot() *SubscriptionMetricsSnapshot {
 		TrialsConvertible:          map[string]int64{},
 		TrialConversionRates:       map[string]float64{},
 		TrialConversionTrials:      map[SubscriptionMetricsStoreOutcome]int64{},
+		FamilyGrantsStarted:        map[string]int64{},
 	}
 }
 
@@ -976,6 +1025,29 @@ func LoadSubscriptionMetricsSnapshotWithSettings(ctx context.Context, now time.T
 
 		result, err = conn.Query(
 			ctx,
+			subscriptionMetricsFamilyGrantQuery,
+			now,
+			cutoff24Hours,
+			cutoff7Days,
+			cutoff30Days,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var kind string
+				var window string
+				var value int64
+				server.Raise(result.Scan(&kind, &window, &value))
+				switch kind {
+				case "active":
+					snapshot.FamilyGrantAccounts = value
+				case "started":
+					snapshot.FamilyGrantsStarted[window] = value
+				}
+			}
+		})
+
+		result, err = conn.Query(
+			ctx,
 			subscriptionMetricsDataPackQuery,
 			now,
 			cutoff24Hours,
@@ -1000,6 +1072,7 @@ func LoadSubscriptionMetricsSnapshotWithSettings(ctx context.Context, now time.T
 			subscriptionMetricsUncreditedQuery,
 			now,
 			now.Add(-settings.UncreditedMinAge),
+			settings.UncreditedSolanaDustUsd,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

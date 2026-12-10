@@ -28,7 +28,9 @@ const LogFileMaxByteCount = int64(100 * 1024 * 1024)
 const FeedbackLogKeyPrefix = "logs"
 
 // How long a stored log file is kept. The retention is a code-owned minio ILM
-// rule (ApplyFeedbackLogRetention), the same as for the stats sample streams.
+// rule (ApplyFeedbackLogRetention), the same as for the stats sample streams,
+// and the upload reaper (blob_reaper.go), which removes the expired files
+// itself because MinIO applies ILM only while its data scanner runs.
 const FeedbackLogRetention = 7 * 24 * time.Hour
 
 // the sdk uploads one zip of its log files (sdk `DeviceLocal.UploadLogs`)

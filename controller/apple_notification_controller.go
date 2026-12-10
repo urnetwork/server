@@ -34,6 +34,10 @@ const appleMaximumSubscriptionDuration = 2 * 366 * 24 * time.Hour
 const appleGracePeriodSubtype = "GRACE_PERIOD"
 const appleStatusBillingGrace = 4
 
+// The subscription status of a transaction the App Store refunded or revoked
+// from Family Sharing.
+const appleStatusRevoked = 5
+
 // How far a transaction's purchaseDate may lie after the moment its claims are
 // judged (the notification's signedDate, or now for the verify endpoint and
 // the reconciler). A purchase the customer made is dated when it was made, so
@@ -139,6 +143,10 @@ type validatedAppleTransaction struct {
 	// revoked is set when the claims carry a revocationDate: Apple refunded
 	// the transaction or revoked its family sharing
 	revoked bool
+	// upgraded is set when the claims carry isUpgraded: the customer upgraded,
+	// the subscription went on as another transaction from that moment, and
+	// Apple refunded the rest of this one
+	upgraded bool
 	// familyShared is set when the transaction is a family member's access to
 	// the purchaser's subscription (inAppOwnershipType FAMILY_SHARED), not a
 	// purchase of the account's own
@@ -223,12 +231,15 @@ func ProcessAppleNotification(
 	var revokedNetworkIds []server.Id
 	graceHeld := false
 	var restored *model.ReconcileSubscriptionRenewal
+	family := transaction != nil && transaction.familyShared
+	var familyEndedNetworkIds []server.Id
 	server.Tx(ctx, func(tx server.PgTx) {
 		processed = false
 		returnErr = nil
 		revokedNetworkIds = nil
 		graceHeld = false
 		restored = nil
+		familyEndedNetworkIds = nil
 
 		if transaction != nil {
 			if !appleNetworkExistsInTx(tx, ctx, transaction.networkId) {
@@ -254,7 +265,20 @@ func ProcessAppleNotification(
 			notification.Subtype,
 			time.UnixMilli(notification.SignedDate).UTC(),
 		))
-		if notificationTag.RowsAffected() == 0 || !(actionable || revocation || reversal || graceTransaction != nil) {
+		if notificationTag.RowsAffected() == 0 {
+			return
+		}
+		if family {
+			// a family member's copy: a family grant, never a sale
+			// (apple_family_grant_controller.go)
+			var familyErr error
+			processed, familyEndedNetworkIds, familyErr = appleFamilyNotificationInTx(tx, ctx, notification, transaction, server.NowUtc())
+			// the grant or end commits with the notification's ledger row or
+			// neither does; Apple retries the notification
+			server.Raise(familyErr)
+			return
+		}
+		if !(actionable || revocation || reversal || graceTransaction != nil) {
 			return
 		}
 
@@ -322,6 +346,9 @@ func ProcessAppleNotification(
 		// immediately rather than after ProCacheTtl
 		model.UpdateProNetwork(ctx, networkId)
 	}
+	for _, networkId := range familyEndedNetworkIds {
+		model.UpdateProNetwork(ctx, networkId)
+	}
 	if restored != nil {
 		// a marker retention removed has no row to reopen; the repair's own
 		// checks make this a no-op when the marker came back with the window
@@ -334,7 +361,9 @@ func ProcessAppleNotification(
 	if actionable && errors.Is(returnErr, errAppleAccountNetworkMissing) {
 		appleRecordUnownedTransaction(ctx, notification, "destination_deleted", &transaction.networkId)
 	}
-	if returnErr == nil && transaction != nil {
+	if returnErr == nil && transaction != nil && !family {
+		// a family member is no customer of the onboarding funnel: no trial
+		// outcome and no refund of its own
 		appleRecordOnboardingOutcome(ctx, notification.NotificationType, transaction, processed, revokedNetworkIds)
 	}
 	return processed, returnErr
@@ -500,6 +529,23 @@ func appleCreditSubscriptionTransactionInTx(
 ) bool {
 	if appleSandboxCreditRefused(transaction, transaction.networkId) {
 		// a free purchase for a network that is not an internal tester
+		return false
+	}
+	if transaction.revoked {
+		// Apple refunded or revoked it: a credit now would give Pro for money
+		// returned, and the refund's end has already run
+		return false
+	}
+	if transaction.upgraded {
+		// the subscription went on as another transaction, which pays for the
+		// period from the upgrade: a credit of this one would give Pro to its
+		// old expiry a second time, and count a sale Apple refunded the rest of
+		return false
+	}
+	if transaction.familyShared {
+		// a family member's copy is not a purchase: its Pro is a family grant
+		// (apple_family_grant_controller.go), never a second sale of the
+		// organizer's price
 		return false
 	}
 	if appleTransactionCreditedBeforeLedgerInTx(tx, ctx, transaction) {
@@ -703,10 +749,17 @@ func validateAppleTransactionAccount(
 	if len(originalTransactionId) > 128 {
 		return nil, errors.New("invalid App Store original transaction ID")
 	}
+	// a family member's copy (inAppOwnershipType FAMILY_SHARED) is never the
+	// account's own purchase: whatever token it carries would name the
+	// organizer, so only the copy's own binding names its network
+	// (apple_family_grant_controller.go)
+	ownership, _ := appleControllerStringClaim(transactionClaims, "inAppOwnershipType")
+	familyShared := ownership == "FAMILY_SHARED"
 	var networkId server.Id
 	unboundAccountToken := false
-	if accountToken == "" && allowUnboundAccountToken && originalTransactionId != "" {
-		// no token at all: only a binding can name the network
+	if (accountToken == "" || familyShared) && allowUnboundAccountToken && originalTransactionId != "" {
+		// no token at all, or a family member's copy: only a binding can name
+		// the network
 		unboundAccountToken = true
 	} else {
 		var err error
@@ -751,9 +804,10 @@ func validateAppleTransactionAccount(
 	if revocationMillis, ok := appleControllerInt64Claim(transactionClaims, "revocationDate"); ok && 0 < revocationMillis {
 		validated.revoked = true
 	}
-	if ownership, _ := appleControllerStringClaim(transactionClaims, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
-		validated.familyShared = true
+	if upgraded, _ := transactionClaims["isUpgraded"].(bool); upgraded {
+		validated.upgraded = true
 	}
+	validated.familyShared = familyShared
 	if !requireEntitlementFields {
 		return validated, nil
 	}

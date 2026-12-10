@@ -36,6 +36,8 @@ func DefaultProxyDeviceManagerSettings() *ProxyDeviceManagerSettings {
 		ProxyLockCacheMaxEntries:       16 * 1024,
 		DeviceCreationRetryTimeout:     time.Second,
 		CreationFailureSweepMinEntries: 1024,
+		NetworkBanTryCount:             5,
+		NetworkBanRetryTimeout:         5 * time.Second,
 		UnusedReopen:                   DefaultUnusedReopenSettings(),
 		WindowClientStats:              defaultWindowClientStats,
 		DisableStrictWindowHandover:    !proxyWindowStrictHandoverFromConfig(),
@@ -158,6 +160,11 @@ type ProxyDeviceManagerSettings struct {
 	// Initial failure-count threshold for expiry sweeps; later sweeps follow
 	// map growth. Nonpositive starts at one entry.
 	CreationFailureSweepMinEntries int
+	// A hosted device that sends to SMTP's port 25 bans its network
+	// (proxy_device_ban.go). A failed ban record is tried this many times in
+	// all, NetworkBanRetryTimeout apart. Nonpositive tries once.
+	NetworkBanTryCount     int
+	NetworkBanRetryTimeout time.Duration
 	// Holds a client's opens that would build a device for a proxy whose last
 	// devices closed idle without carrying user traffic
 	// (proxy_device_unused_reopen.go). The zero value holds none.
@@ -290,6 +297,9 @@ type ProxyDeviceManager struct {
 	// this manager opens, instead of a detector goroutine and timer per
 	// client. Stops with the manager.
 	schedulerPauseDetector *connect.SchedulerPauseDetector
+	// Records the network bans its devices report (proxy_device_ban.go).
+	// Stops with the manager.
+	bans *proxyDeviceBans
 	// The one contract origin notification owner every device's local
 	// authority borrows (settings.ContractOriginNotificationSettings). A
 	// device's watches are per request and closed by their requests before
@@ -377,6 +387,7 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 		mintAdmission:          localclient.NewMintAdmission(settings.HostedMintConcurrency),
 		contractAdmission:      localclient.NewContractAdmission(settings.HostedContractConcurrency),
 		schedulerPauseDetector: connect.NewSchedulerPauseDetector(cancelCtx),
+		bans:                   newProxyDeviceBans(cancelCtx, settings),
 	}
 	if 0 < settings.ContractOriginNotificationSettings.MaxWaiters {
 		// its goroutines park without I/O until a request registers a watch
@@ -846,6 +857,7 @@ func (self *ProxyDeviceManager) proxyDeviceSettings() *ProxyDeviceSettings {
 	settings.contractAdmission = self.contractAdmission
 	settings.contractOriginNotifications = self.contractOriginNotifications
 	settings.schedulerPauseDetector = self.schedulerPauseDetector
+	settings.hostedSmtpAttempt = self.bans.report
 	settings.windowClientStats = self.settings.WindowClientStats
 	settings.DisableStrictWindowHandover = self.settings.DisableStrictWindowHandover
 	return settings
@@ -1195,6 +1207,8 @@ func (self *ProxyDeviceManager) Close() {
 			if self.clientRemoved != nil {
 				<-self.clientRemoved.Done()
 			}
+			// and so does the ban worker
+			<-self.bans.done
 			// every device's authority has stopped creating contracts
 			self.contractAdmission.Close()
 			// and holds no watch or route refusal lookup
@@ -1400,6 +1414,10 @@ type ProxyDeviceSettings struct {
 	schedulerPauseDetector *connect.SchedulerPauseDetector
 	// the owning manager's window client counters; nil counts nothing
 	windowClientStats *connect.WindowClientStats
+	// the owning manager's ban of the network that holds a client
+	// (proxy_device_ban.go), called with the device's client when it sends to
+	// SMTP's port 25; nil bans nothing
+	hostedSmtpAttempt func(clientId server.Id)
 	// Turns off the device's strict window handover, which hosted devices
 	// otherwise turn on (sdk DeviceLocalSettings.StrictWindowHandover): its
 	// windows at their hard max build candidates the hard max refuses, and
@@ -1564,6 +1582,14 @@ func NewProxyDevice(
 	// device holds for its shorter hold and builds its smaller windows
 	freePlan := !localControl.Pro()
 	deviceLocalSettings := newProxyDeviceLocalSettings(ctx, proxyDeviceConfig, settings, freePlan)
+	// a refused packet to SMTP's port 25 bans the proxy's network, with
+	// nothing of the packet (proxy_device_ban.go)
+	if attempt := settings.hostedSmtpAttempt; attempt != nil {
+		clientId := proxyDeviceConfig.ClientId
+		deviceLocalSettings.HostedSmtpAttempt = func() {
+			attempt(clientId)
+		}
+	}
 	deviceLocalSettings.ClientCredentials = localControl
 	deviceLocalSettings.ClientControl = localControl
 	deviceLocalSettings.ProviderDiscovery = localControl

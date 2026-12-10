@@ -28,16 +28,52 @@ import (
 //     exactly, so a real place is never taken for a misspelling of another:
 //     "Cambridge" is Cambridge, never Abridge
 //  3. loose: a name that is no place's normalized name is the one place within
-//     the optimal string alignment distance of placeNameMatchLimit, when there
-//     is exactly one; a second within the distance, or none, leaves the row as
-//     it is. "Kiev" is Kyiv; "Bartun", within reach of both Barton and Burton,
-//     is neither
+//     the optimal string alignment distance of LooseMaxNameDistance, when
+//     there is exactly one, and only for a row whose own coordinate lies
+//     within LooseMaxKm of that place's (locationMatchSettings). A second place
+//     within the distance, none, a row without a coordinate, or a place
+//     farther away leaves the row as it is. "Kiev" stored at Kyiv's coordinate
+//     is Kyiv; "Bartun", within reach of both Barton and Burton, is neither
+//
+// A name the list does not have is more often a real place the list lacks
+// than a misspelling: the list is the cities GeoLite2 answers with, about 76k,
+// and most stored rows without an id came from the 2023 city list, which named
+// far more places and carried no coordinates. The name distance alone took
+// such rows for their look-alikes -- Danbury for Banbury, Sylva for Nytva,
+// White Oak for White Hall -- and the de-duplication merged them: on
+// 2026-12-09, 50 of the 55 rows it merged loosely were distinct real places.
+// So a loose match needs the row's coordinate to agree, and a row without one,
+// every region row included, resolves by anchor only.
 //
 // A city is resolved among the cities of the list's region its region row
 // resolves to, or of its whole country when that row resolves to none. A row
 // that resolves to nothing is left alone. This file is pure; the place list is
 // loaded in location_place_names.go and the rows read in
 // network_client_location_model.go and location_deduplicate_model.go.
+
+// The rule's tunables.
+type locationMatchSettings struct {
+	// the most edits (placeNameDistance) between a stored name and a place's
+	// for a loose match. 2 keeps transliterations ("Bobrovytsia" and
+	// "Bobrovytsya", "Kiev" and "Kyiv"); 3, the old limit for names of 8 or
+	// more letters, also reached neighbouring districts ("Sanggye-dong" and
+	// "Hagye-dong"). Negative disables loose matches
+	LooseMaxNameDistance int
+	// the farthest, in km, a stored row's coordinate may lie from the place it
+	// is loosely taken for. Two spellings of one place from two sources lie a
+	// few km apart; the distinct places the name rule merged were mostly far
+	// farther (Danbury and Banbury 140 km, Sylva and Nytva 85 km).
+	// Non-positive disables loose matches
+	LooseMaxKm float64
+}
+
+// The settings the matcher runs with.
+func defaultLocationMatchSettings() *locationMatchSettings {
+	return &locationMatchSettings{
+		LooseMaxNameDistance: 2,
+		LooseMaxKm:           10,
+	}
+}
 
 // Folds a place name to the key the matcher compares: case-folded, decomposed
 // (NFKD) with the combining marks dropped, and every run of anything that is
@@ -134,17 +170,6 @@ func placeRuneDistance(a []rune, b []rune, limit int) int {
 	return min(previous[n], limit+1)
 }
 
-// The largest distance at which a name may be taken for a place's.
-func placeNameMatchLimit(a []rune, b []rune) int {
-	if 8 <= min(len(a), len(b)) {
-		return 3
-	}
-	return 2
-}
-
-// the largest placeNameMatchLimit
-const placeNameMaxMatchLimit = 3
-
 // The set of runes a name contains, folded to 64 bits (a-z and 0-9 each their
 // own bit, anything else hashed onto the rest). An edit changes at most two
 // members of the set, so two names within distance d differ in at most 2d
@@ -177,6 +202,9 @@ type geoNameCandidate struct {
 	// one of the two is set
 	region *geo.RegionNames
 	city   *geo.NamedPlace
+	// a city's representative coordinate, which a loose match is checked
+	// against; nil for a region, which the list gives none
+	coordinate *geo.LatLon
 }
 
 // A candidate for a name and its normalized form; the caller sets the region
@@ -223,10 +251,14 @@ const (
 	placeUnresolved placeResolutionKind = iota
 	// the normalized name of exactly one place
 	placeAnchored
-	// the normalized name of no place, and within the distance of exactly one
+	// the normalized name of no place, within the distance of exactly one, and
+	// stored at that place's coordinate
 	placeLooselyMatched
 	// could be two or more places, so none
 	placeAmbiguous
+	// within the distance of exactly one place, but stored without a
+	// coordinate or away from that place: a place of its own, so none
+	placeDistinct
 )
 
 // Implements fmt.Stringer, for logs and test tables.
@@ -238,6 +270,8 @@ func (self placeResolutionKind) String() string {
 		return "loose"
 	case placeAmbiguous:
 		return "ambiguous"
+	case placeDistinct:
+		return "distinct"
 	default:
 		return "unresolved"
 	}
@@ -256,8 +290,9 @@ func (self placeResolution) resolved() bool {
 	return self.kind == placeAnchored || self.kind == placeLooselyMatched
 }
 
-// Applies the anchor, then the loose rule, to a stored name.
-func (self *geoNameScope) resolve(name string) placeResolution {
+// Applies the anchor, then the loose rule, to a stored name and the row's
+// coordinate, nil when it has none.
+func (self *geoNameScope) resolve(name string, coordinate *geo.LatLon, settings *locationMatchSettings) placeResolution {
 	normalized := []rune(normalizePlaceName(name))
 	if len(normalized) == 0 {
 		return placeResolution{kind: placeUnresolved}
@@ -284,13 +319,16 @@ func (self *geoNameScope) resolve(name string) placeResolution {
 		return placeResolution{kind: placeAmbiguous}
 	}
 
+	limit := settings.LooseMaxNameDistance
+	if limit < 0 {
+		return placeResolution{kind: placeUnresolved}
+	}
 	signature := placeRuneSignature(normalized)
 	var within *geoNameCandidate
 	withinDistance := 0
 	withinCount := 0
-	for length := len(normalized) - placeNameMaxMatchLimit; length <= len(normalized)+placeNameMaxMatchLimit; length += 1 {
+	for length := len(normalized) - limit; length <= len(normalized)+limit; length += 1 {
 		for _, candidate := range self.lengthCandidates[length] {
-			limit := placeNameMatchLimit(normalized, candidate.normalized)
 			if 2*limit < bits.OnesCount64(signature^candidate.signature) {
 				continue
 			}
@@ -308,10 +346,26 @@ func (self *geoNameScope) resolve(name string) placeResolution {
 			withinDistance = distance
 		}
 	}
-	if withinCount == 1 {
-		return placeResolution{kind: placeLooselyMatched, candidate: within, distance: withinDistance}
+	if withinCount == 0 {
+		return placeResolution{kind: placeUnresolved}
 	}
-	return placeResolution{kind: placeUnresolved}
+	// A name alone does not tell a spelling of the place from another place
+	// the list lacks; the row's coordinate does.
+	if coordinate == nil ||
+		within.coordinate == nil ||
+		settings.LooseMaxKm <= 0 ||
+		settings.LooseMaxKm < geo.DistanceKm(coordinate.Latitude, coordinate.Longitude, within.coordinate.Latitude, within.coordinate.Longitude) {
+		return placeResolution{kind: placeDistinct, distance: withinDistance}
+	}
+	return placeResolution{kind: placeLooselyMatched, candidate: within, distance: withinDistance}
+}
+
+// A stored row's coordinate from its nullable columns: nil unless both are set.
+func storedLocationCoordinate(latitude *float64, longitude *float64) *geo.LatLon {
+	if latitude == nil || longitude == nil {
+		return nil
+	}
+	return &geo.LatLon{Latitude: *latitude, Longitude: *longitude}
 }
 
 // A place of the list rows resolve to. The region named for a country has no
@@ -329,6 +383,9 @@ type locationRow struct {
 	// a city's region row
 	regionLocationId server.Id
 	geonameId        uint32
+	// the row's own coordinate, nil when it has none (every region row, and
+	// most rows the 2023 city list seeded)
+	coordinate *geo.LatLon
 	// how many rows elsewhere name this one; decides only which of several
 	// rows without the place's id is kept
 	referenceCount int

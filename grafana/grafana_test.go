@@ -916,6 +916,8 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"payments no network can be credited for",
 		"reconciliation errors",
 		"reconciliation runs with errors",
+		"App Store Family Sharing grants (not sales)",
+		"A family grant is not a sale",
 	} {
 		if !strings.Contains(document, required) {
 			t.Errorf("subscriptions dashboard lacks %q", required)
@@ -943,6 +945,8 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"urnetwork_subscription_trial_conversion_rate",
 		"urnetwork_subscription_trial_conversion_trials",
 		"urnetwork_subscription_revenue_refresh_failures",
+		"urnetwork_subscription_family_grant_accounts",
+		"urnetwork_subscription_family_grants",
 	} {
 		if !strings.Contains(document, metric) {
 			t.Errorf("subscriptions dashboard does not cover %s", metric)
@@ -2104,12 +2108,14 @@ func TestProvidersDashboardPinsInternalMeasurements(t *testing.T) {
 	// observes its own answers, so they are summed as rates across them, and
 	// TestProvidersDashboardShowsTheEgressBuckets pins those reads instead. So
 	// are the ARIN canary's decision reads, each process's own counter, which
-	// TestProvidersDashboardShowsTheArindbCanaryRow pins, and the selector-mode
+	// TestProvidersDashboardShowsTheArindbCanaryRow pins, the selector-mode
 	// and strict post-quantum request counters, which
-	// TestProvidersDashboardShowsTheCapabilityAwareSelection pins
+	// TestProvidersDashboardShowsTheCapabilityAwareSelection pins, and the
+	// quality lookups by plan, which
+	// TestProvidersDashboardShowsTheQualityLookupsByPlan pins
 	for _, expression := range expressions {
 		for _, metric := range metricNamePattern.FindAllString(expression, -1) {
-			if providersPerProcessMetric(metric) || metric == providersArindbDecisionReadsMetric || slices.Contains(providersCapabilityRequestMetrics, metric) {
+			if providersPerProcessMetric(metric) || metric == providersArindbDecisionReadsMetric || slices.Contains(providersCapabilityRequestMetrics, metric) || metric == providersQualityLookupsMetric {
 				continue
 			}
 			assertReplicaSafeReads(t, "providers dashboard", expression, metric, `{env="$env"`)

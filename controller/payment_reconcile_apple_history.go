@@ -19,13 +19,41 @@ package controller
 //     (appleReconcileCreditTransactionInConn), exactly as the webhook would;
 //   - one whose token names a deleted network, or no network: recorded once as
 //     credit_unfulfillable (destination_deleted, destination_unresolved), as
-//     the other paths do, for support;
+//     the other paths do, for support. A deleted network's period that an App
+//     Store renewal of that network covered was delivered before the network
+//     was deleted, and is left alone: on Main the first pass handed support
+//     such months, credited to their networks before the networks were
+//     deleted, as payments no network was credited for;
 //   - one whose period has already ended and that no App Store renewal of its
 //     network covers: recorded once as credit_unfulfillable, reason
 //     period_ended. Crediting an ended window gives the customer nothing; a
 //     person makes it good;
 //   - a Family Sharing copy (not a payment), a revoked transaction and one
-//     already in the ledger: nothing.
+//     already in the ledger: nothing;
+//   - a REFUND of a transaction credited to a network whose window is still
+//     open: the window ends, as the webhook's REFUND would have ended it, when
+//     the transaction's current state still shows it revoked (a refund
+//     reversed since, or an upgrade, leaves it). The webhook can miss a
+//     refund (a refused or undelivered notification), and the renewal leg
+//     ends only the latest renewal's window; a refunded purchase must not
+//     keep Pro. The end records the revocation, which a later
+//     REFUND_REVERSED reads to give the window back.
+//
+// A notification carries the transaction as it was when the App Store signed
+// it, and a refund, a revocation or an upgrade can come later. So before the
+// leg credits or records a transaction it reads the transaction's current
+// state (Get Transaction Info), and that state decides:
+//   - revoked (a revocationDate: refunded, or revoked from Family Sharing):
+//     nothing, since the refund path owns it;
+//   - upgraded (isUpgraded: the subscription went on as another transaction):
+//     nothing;
+//   - anything else is decided from the current claims, not the notification's.
+// On Main the first pass credited five yearlies Apple had refunded months
+// before and one it had upgraded, and handed support a refunded month as a
+// payment no network was credited for, all from the notifications' copies.
+// The read is a store call of its own, spent from the leg's budget. A
+// transaction whose current state can't be read is the leg's error for that
+// transaction, and nothing is credited or recorded for it.
 //
 // A notification is left to the webhook for a grace after the App Store
 // signed it (PaymentReconcileSettings.AppleHistoryCreditGrace), so the leg
@@ -33,10 +61,10 @@ package controller
 //
 // Each pass reads from where the last complete pass ended, less an overlap,
 // to now (the first pass reads PaymentReconcileSettings.AppleHistoryFirstLookback
-// back), one store API call per page. A pass the budget cuts short is read
-// again from the same start by the next run: every action above is
-// idempotent. The leg's errors don't hold the store's watermark, which
-// belongs to the renewal leg.
+// back), one store API call per page and one per transaction it would act on.
+// A pass the budget cuts short is read again from the same start by the next
+// run: every action above is idempotent. The leg's errors don't hold the
+// store's watermark, which belongs to the renewal leg.
 
 import (
 	"context"
@@ -65,6 +93,9 @@ var appleHistoryTransactionTypes = map[string]bool{
 	"DID_CHANGE_RENEWAL_PREF":   true,
 	"DID_CHANGE_RENEWAL_STATUS": true,
 }
+
+// The notification of a refund the App Store granted.
+const appleHistoryRefundType = "REFUND"
 
 // The reason a credit_unfulfillable records for a sale whose period ended
 // before anything credited it.
@@ -114,6 +145,66 @@ func appleGetNotificationHistory(
 	)
 }
 
+// One answer of Get Transaction Info.
+type appleTransactionInfoResponse struct {
+	SignedTransactionInfo string `json:"signedTransactionInfo"`
+}
+
+// Reads one transaction's current signed info (Get Transaction Info) from the
+// environment baseUrl names, over TLS with our client credentials.
+func appleGetTransactionInfo(
+	ctx context.Context,
+	baseUrl string,
+	transactionId string,
+) (*appleTransactionInfoResponse, error) {
+	return server.HttpGetRequireStatusOk[*appleTransactionInfoResponse](
+		ctx,
+		fmt.Sprintf("%s/inApps/v1/transactions/%s", baseUrl, url.PathEscape(transactionId)),
+		func(header http.Header) {
+			appleServerApiAuthHeaderFunc(ctx, header)
+		},
+		server.ResponseJsonObject[*appleTransactionInfoResponse],
+	)
+}
+
+// The transaction's current claims (Get Transaction Info), its read spent from
+// the leg's budget. read is false, and nothing should be done for the
+// transaction, when the budget ran out (spent false) or the read failed (the
+// transaction's error, recorded once).
+func (self *paymentReconcileRun) appleHistoryCurrentClaims(
+	store string,
+	transactionId string,
+) (claims map[string]any, read bool, spent bool) {
+	ctx := self.clientSession.Ctx
+	if !self.spend(store) {
+		return nil, false, false
+	}
+	// a transient failure is sent once more (payment_reconcile_retry.go)
+	info, err := paymentReconcileStoreCall(self, store, func() (*appleTransactionInfoResponse, error) {
+		return appleGetTransactionInfo(ctx, appleAppStoreServerApiBaseUrl, transactionId)
+	})
+	if err == nil && (info == nil || info.SignedTransactionInfo == "") {
+		err = errors.New("the App Store answered the transaction's info with no signed transaction")
+	}
+	if err == nil {
+		claims, err = appleDecodeJwsPayload(info.SignedTransactionInfo)
+	}
+	if err == nil {
+		if currentId, _ := appleControllerStringClaim(claims, "transactionId"); currentId != transactionId {
+			err = fmt.Errorf("the App Store answered the transaction's info with transaction %q", currentId)
+		}
+	}
+	if err != nil {
+		self.record(store, model.PaymentReconcileActionError, nil, transactionId, map[string]any{
+			"error": err.Error(),
+			"leg":   paymentReconcileLegHistory,
+			"read":  "transaction_info",
+		})
+		return nil, false, true
+	}
+	return claims, true, true
+}
+
 // reconcileAppleHistory is the leg's pass (the file header). Its store API
 // calls are its pages.
 func (self *paymentReconcileRun) reconcileAppleHistory(creds *appleServerApiCredentials) {
@@ -137,13 +228,17 @@ func (self *paymentReconcileRun) reconcileAppleHistory(creds *appleServerApiCred
 	}
 
 	seenTransactionIds := map[string]bool{}
+	seenRefundIds := map[string]bool{}
 	paginationToken := ""
 	complete := false
 	for {
 		if !self.spend(store) {
 			break
 		}
-		page, err := appleGetNotificationHistory(ctx, appleAppStoreServerApiBaseUrl, start, end, paginationToken)
+		// a transient failure is sent once more (payment_reconcile_retry.go)
+		page, err := paymentReconcileStoreCall(self, store, func() (*appleNotificationHistoryResponse, error) {
+			return appleGetNotificationHistory(ctx, appleAppStoreServerApiBaseUrl, start, end, paginationToken)
+		})
 		if err == nil && page == nil {
 			// a JSON null: no page to read, and nothing to conclude from it
 			err = errors.New("the App Store answered the notification history with no page")
@@ -158,11 +253,20 @@ func (self *paymentReconcileRun) reconcileAppleHistory(creds *appleServerApiCred
 			)
 			break
 		}
+		spent := true
 		for _, item := range page.NotificationHistory {
 			if item == nil || item.SignedPayload == "" {
 				continue
 			}
-			self.reconcileAppleHistoryNotification(creds, item.SignedPayload, seenTransactionIds)
+			if !self.reconcileAppleHistoryNotification(creds, item.SignedPayload, seenTransactionIds, seenRefundIds) {
+				// the budget ran out before a transaction's current state was
+				// read: the pass is incomplete, and the next run reads it again
+				spent = false
+				break
+			}
+		}
+		if !spent {
+			break
 		}
 		if !page.HasMore || page.PaginationToken == "" {
 			complete = true
@@ -183,58 +287,89 @@ func (self *paymentReconcileRun) reconcileAppleHistory(creds *appleServerApiCred
 
 // reconcileAppleHistoryNotification acts on one notification's transaction
 // (the file header), once per transaction in a pass. A panic is the
-// transaction's error, not the leg's (isolatePurchase).
+// transaction's error, not the leg's (isolatePurchase). false when the budget
+// ran out before the transaction's current state was read: the pass stops,
+// incomplete.
 func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 	creds *appleServerApiCredentials,
 	signedPayload string,
 	seenTransactionIds map[string]bool,
-) {
+	seenRefundIds map[string]bool,
+) bool {
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketApple
 
 	payload, err := appleDecodeJwsPayload(signedPayload)
 	if err != nil {
 		self.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{"error": err.Error(), "leg": paymentReconcileLegHistory})
-		return
+		return true
 	}
 	notificationType, _ := appleControllerStringClaim(payload, "notificationType")
-	if !appleHistoryTransactionTypes[notificationType] {
-		return
+	refund := notificationType == appleHistoryRefundType
+	if !appleHistoryTransactionTypes[notificationType] && !refund {
+		return true
 	}
 	// a notification still within the grace is the webhook's; a later pass
 	// reads it again
 	if signedMillis, ok := appleControllerInt64Claim(payload, "signedDate"); ok &&
 		self.now.Sub(time.UnixMilli(signedMillis)) < self.runSettings().AppleHistoryCreditGrace {
-		return
+		return true
 	}
 	data, _ := payload["data"].(map[string]any)
 	signedTransactionInfo, _ := appleControllerStringClaim(data, "signedTransactionInfo")
 	if signedTransactionInfo == "" {
-		return
+		return true
 	}
 	claims, err := appleDecodeJwsPayload(signedTransactionInfo)
 	if err != nil {
 		self.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{"error": err.Error(), "leg": paymentReconcileLegHistory})
-		return
+		return true
 	}
 	transactionId, _ := appleControllerStringClaim(claims, "transactionId")
-	if transactionId == "" || seenTransactionIds[transactionId] {
-		return
+	if refund {
+		return self.reconcileAppleHistoryRefund(claims, transactionId, seenRefundIds)
 	}
-	seenTransactionIds[transactionId] = true
+	if transactionId == "" || seenTransactionIds[transactionId] {
+		return true
+	}
 	// a Family Sharing member's copy is not a payment, and a revoked
 	// transaction's refund path ends it
 	if ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
-		return
+		seenTransactionIds[transactionId] = true
+		return true
 	}
 	if _, revoked := appleControllerInt64Claim(claims, "revocationDate"); revoked {
-		return
+		seenTransactionIds[transactionId] = true
+		return true
 	}
 
-	self.isolatePurchase(store, nil, transactionId, func() bool {
+	return self.isolatePurchase(store, nil, transactionId, func() bool {
 		if _, credited := model.GetAppleTransactionNetworkIdInConn(self.connOwner, ctx, transactionId); credited {
+			seenTransactionIds[transactionId] = true
 			return true
 		}
+		// the notification's copy can predate a refund, a revocation or an
+		// upgrade: the transaction's current state decides (the file header)
+		current, read, spent := self.appleHistoryCurrentClaims(store, transactionId)
+		if !spent {
+			return false
+		}
+		seenTransactionIds[transactionId] = true
+		if !read {
+			return true
+		}
+		if _, revoked := appleControllerInt64Claim(current, "revocationDate"); revoked {
+			// refunded or revoked since the notification: the refund path owns it
+			return true
+		}
+		if upgraded, _ := current["isUpgraded"].(bool); upgraded {
+			// the subscription went on as another transaction
+			return true
+		}
+		if ownership, _ := appleControllerStringClaim(current, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
+			return true
+		}
+		claims := current
 		details := map[string]any{"notification_type": notificationType}
 		for _, key := range []string{"originalTransactionId", "productId", "currency", "storefront"} {
 			if value, ok := appleControllerStringClaim(claims, key); ok {
@@ -254,7 +389,21 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 		// the gate's own read first: who the token names, and whether the
 		// ledger or the handler before it already credited the window
 		wouldCredit, networkId, err := appleReconcileCreditTransactionInConn(self.connOwner, ctx, claims, creds.ProductIds, true)
+		covered := func() bool {
+			return model.HasAppleRenewalCoveringInConn(
+				self.connOwner,
+				ctx,
+				networkId,
+				purchaseTime,
+				expiresTime,
+				self.runSettings().AppleHistoryCoverStartSlack,
+				self.runSettings().AppleHistoryCoverEndSlack,
+			)
+		}
 		switch {
+		case errors.Is(err, errAppleAccountNetworkMissing) && networkId != (server.Id{}) && covered():
+			// a renewal of the deleted network covered the period: delivered
+			// before the network was deleted
 		case errors.Is(err, errAppleAccountNetworkMissing):
 			details["reason"] = "destination_deleted"
 			self.recordCreditUnfulfillableOnce(store, &networkId, transactionId, details)
@@ -270,15 +419,7 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 			self.recordOnce(store, model.PaymentReconcileActionError, nil, transactionId, details)
 		case !wouldCredit:
 			// the ledger gate, or the handler before it, credited its window
-		case model.HasAppleRenewalCoveringInConn(
-			self.connOwner,
-			ctx,
-			networkId,
-			purchaseTime,
-			expiresTime,
-			self.runSettings().AppleHistoryCoverStartSlack,
-			self.runSettings().AppleHistoryCoverEndSlack,
-		):
+		case covered():
 			// a renewal of the network already covers the period, whatever
 			// wrote it: never a second credit
 		case !expiresTime.After(self.now):
@@ -297,6 +438,77 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 				self.record(store, self.creditAction(), &networkId, transactionId, details)
 			}
 		}
+		return true
+	})
+}
+
+// reconcileAppleHistoryRefund ends the open window of a transaction a REFUND
+// notification names (the file header), once per transaction in a pass. false
+// when the budget ran out before the transaction's current state was read.
+func (self *paymentReconcileRun) reconcileAppleHistoryRefund(
+	claims map[string]any,
+	transactionId string,
+	seenRefundIds map[string]bool,
+) bool {
+	ctx := self.clientSession.Ctx
+	store := model.SubscriptionMarketApple
+	if transactionId == "" || seenRefundIds[transactionId] {
+		return true
+	}
+	// a Family Sharing member's copy is the family path's
+	// (apple_family_grant_controller.go)
+	if ownership, _ := appleControllerStringClaim(claims, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
+		seenRefundIds[transactionId] = true
+		return true
+	}
+	return self.isolatePurchase(store, nil, transactionId, func() bool {
+		networkId, credited := model.GetAppleTransactionNetworkIdInConn(self.connOwner, ctx, transactionId)
+		if !credited {
+			// nothing was credited for it here, and the credit path leaves a
+			// revoked transaction alone
+			seenRefundIds[transactionId] = true
+			return true
+		}
+		renewals := model.GetOpenReconcileSubscriptionRenewalsForNetworkInConn(self.connOwner, ctx, store, networkId, self.now)
+		window := appleOpenWindow(renewals, networkId, transactionId, self.now)
+		if window == nil {
+			// ended already: by the webhook's REFUND, the renewal leg, an
+			// earlier pass, or its own end
+			seenRefundIds[transactionId] = true
+			return true
+		}
+		current, read, spent := self.appleHistoryCurrentClaims(store, transactionId)
+		if !spent {
+			return false
+		}
+		seenRefundIds[transactionId] = true
+		if !read {
+			return true
+		}
+		revocationMillis, revoked := appleControllerInt64Claim(current, "revocationDate")
+		if !revoked {
+			// the refund was reversed since
+			return true
+		}
+		if upgraded, _ := current["isUpgraded"].(bool); upgraded {
+			return true
+		}
+		details := map[string]any{
+			"leg":               paymentReconcileLegHistory,
+			"notification_type": appleHistoryRefundType,
+			"revoked":           true,
+			"revocation_date":   time.UnixMilli(revocationMillis).UTC().Format(time.RFC3339),
+		}
+		if reason, ok := appleControllerInt64Claim(current, "revocationReason"); ok {
+			details["revocation_reason"] = reason
+		}
+		self.end(
+			store,
+			networkId,
+			paymentReconcileEndScope{transactionIds: appleWindowTransactionIds(renewals, window)},
+			transactionId,
+			details,
+		)
 		return true
 	})
 }

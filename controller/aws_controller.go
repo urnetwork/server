@@ -47,6 +47,9 @@ const DefaultAccountMessageSendTimeout = 15 * time.Second
 const maxAccountMessageSendTimeout = 2 * time.Minute
 
 type EmailConfig struct {
+	// CompanySenderEmail is the From of every account email. The vault's
+	// email_sender.yml, read on every send, can stand in for it and for
+	// ReplyToEmail without a restart (aws_email_sender.go).
 	CompanySenderEmail string `yaml:"company_sender_email"`
 	// ReplyToEmail, when set, is the Reply-To of every account email. Empty
 	// means replies go to the sender address, which is a monitored mailbox.
@@ -131,12 +134,20 @@ func templateLanguage(template Template) (lang string, dir string) {
 	return
 }
 
-// The functions every template has (`Lang`, `Dir`), then the template's own.
+// The functions every template has (`Lang`, `Dir`, `UnsubscribeUrl`), then
+// the template's own. `UnsubscribeUrl` is the one-click unsubscribe link of an
+// email a recipient can stop (account_email_stream.go), and "" in every other
+// email, whose layout then shows no unsubscribe line.
 func TemplateFuncs(template Template) texttemplate.FuncMap {
+	return templateFuncs(template, "")
+}
+
+func templateFuncs(template Template, unsubscribeUrl string) texttemplate.FuncMap {
 	lang, dir := templateLanguage(template)
 	funcs := texttemplate.FuncMap{
-		"Lang": func() string { return lang },
-		"Dir":  func() string { return dir },
+		"Lang":           func() string { return lang },
+		"Dir":            func() string { return dir },
+		"UnsubscribeUrl": func() string { return unsubscribeUrl },
 	}
 	template.Funcs(funcs)
 	return funcs
@@ -446,6 +457,12 @@ type AWSMessageSender struct {
 	// nil uses the production send caps, kept in Redis; tests that send texts
 	// without Redis pass caps of their own
 	smsCaps smsSendCaps
+	// nil signs unsubscribe links with the keys derived from the vault's JWT
+	// signing keys; tests pass keys of their own
+	unsubscribeKeys emailUnsubscribeKeys
+	// nil checks a stream a recipient can stop in the database; tests that
+	// send without a database pass a gate of their own
+	unsubscribeGate emailUnsubscribeGate
 }
 
 // A `MessageSender`: an email address gets the email, a phone number the SMS.
@@ -547,9 +564,47 @@ func SendAccountEmailTemplate(emailAddress string, template Template, sendOpts .
 }
 
 // Renders the template and sends it as one email, with the template's own
-// reply-to and attachments when it has them.
+// reply-to and attachments when it has them. A template with no stream
+// (account_email_stream.go) is not sent. An email a recipient can stop is not
+// sent once its recipient has stopped its stream, and otherwise only with its
+// one-click unsubscribe link: in the List-Unsubscribe header, with
+// List-Unsubscribe-Post, and in the footer. If the link cannot be made (no
+// network named, no key, no domain), the send fails rather than go without it.
 func (self *AWSMessageSender) sendEmailTemplate(emailAddress string, template Template, sendOpts ...any) error {
-	subject, bodyHtml, bodyText, err := RenderEmailTemplate(template)
+	stream, err := accountEmailStreamOf(template.Name())
+	if err != nil {
+		return err
+	}
+	unsubscribeUrl := ""
+	if stream.unsubscribe != "" {
+		var networkId *server.Id
+		for _, sendOpt := range sendOpts {
+			if v, ok := sendOpt.(*sendAccountEmailNetwork); ok && v != nil {
+				networkId = &v.networkId
+			}
+		}
+		if networkId == nil || *networkId == (server.Id{}) {
+			return fmt.Errorf("account email %s can be unsubscribed from, and its send names no network for the link", template.Name())
+		}
+		allowed, err := self.unsubscribeAllowed(stream.unsubscribe, *networkId, emailAddress)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			// the recipient stopped the stream: nothing is sent, and the
+			// caller sees a delivered message. No SES call, so the send metric
+			// counts nothing (its results are the SES call's)
+			glog.V(1).Infof("[aws]account email %s is not sent: its recipient unsubscribed from %s\n", template.Name(), stream.unsubscribe)
+			return nil
+		}
+		unsubscribeUrl, err = emailUnsubscribeUrl(self.unsubscribeKeysOrDefault(), stream.unsubscribe, *networkId, emailAddress)
+		if err != nil {
+			return fmt.Errorf("account email %s is not sent without its unsubscribe link: %w", template.Name(), err)
+		}
+		sendOpts = append(sendOpts, &sendAccountEmailUnsubscribe{url: unsubscribeUrl})
+	}
+	sendOpts = append(sendOpts, &sendAccountEmailStream{stream: stream})
+	subject, bodyHtml, bodyText, err := renderEmailTemplate(template, unsubscribeUrl)
 	if err != nil {
 		return err
 	}
@@ -574,15 +629,21 @@ const emailTemplateDir = "email_templates"
 // eyebrow, accent, headline, why, content). Executing the layout renders the whole
 // message, so a change to the shell changes every template at once. See EMAIL1.md.
 func RenderEmailTemplate(template Template) (subject string, bodyHtml string, bodyText string, returnErr error) {
+	return renderEmailTemplate(template, "")
+}
+
+// RenderEmailTemplate with the email's one-click unsubscribe link, "" for an
+// email a recipient cannot stop.
+func renderEmailTemplate(template Template, unsubscribeUrl string) (subject string, bodyHtml string, bodyText string, returnErr error) {
 	subject, returnErr = renderEmailSubject(template)
 	if returnErr != nil {
 		return
 	}
-	bodyHtml, returnErr = renderEmailHtml(template)
+	bodyHtml, returnErr = renderEmailHtmlWith(template, unsubscribeUrl)
 	if returnErr != nil {
 		return
 	}
-	bodyText, returnErr = renderEmailText(template)
+	bodyText, returnErr = renderEmailTextWith(template, unsubscribeUrl)
 	return
 }
 
@@ -604,8 +665,12 @@ func renderEmailSubject(template Template) (string, error) {
 }
 
 func renderEmailHtml(template Template) (string, error) {
+	return renderEmailHtmlWith(template, "")
+}
+
+func renderEmailHtmlWith(template Template, unsubscribeUrl string) (string, error) {
 	layoutTemplate, err := htmltemplate.New("_layout.html").
-		Funcs(TemplateFuncs(template)).
+		Funcs(templateFuncs(template, unsubscribeUrl)).
 		ParseFS(
 			emailTemplates,
 			fmt.Sprintf("%s/_layout.html", emailTemplateDir),
@@ -622,8 +687,12 @@ func renderEmailHtml(template Template) (string, error) {
 }
 
 func renderEmailText(template Template) (string, error) {
+	return renderEmailTextWith(template, "")
+}
+
+func renderEmailTextWith(template Template, unsubscribeUrl string) (string, error) {
 	layoutTemplate, err := texttemplate.New("_layout.txt").
-		Funcs(TemplateFuncs(template)).
+		Funcs(templateFuncs(template, unsubscribeUrl)).
 		ParseFS(
 			emailTemplates,
 			fmt.Sprintf("%s/_layout.txt", emailTemplateDir),
@@ -728,8 +797,40 @@ type sendAccountEmailAttachments struct {
 	attachments []*EmailAttachment
 }
 
+// The stream of one email (account_email_stream.go), for its Feedback-ID.
+type sendAccountEmailStream struct {
+	stream accountEmailStream
+}
+
+// The one-click unsubscribe link of one email a recipient can stop.
+type sendAccountEmailUnsubscribe struct {
+	url string
+}
+
+// The keys unsubscribe links are signed with.
+func (self *AWSMessageSender) unsubscribeKeysOrDefault() emailUnsubscribeKeys {
+	if self.unsubscribeKeys != nil {
+		return self.unsubscribeKeys
+	}
+	return defaultEmailUnsubscribeKeys
+}
+
+// Whether the stream may still go to the address, read under the database
+// bound. A failed read fails the send: it is never taken as consent.
+func (self *AWSMessageSender) unsubscribeAllowed(stream EmailUnsubscribeStream, networkId server.Id, emailAddress string) (bool, error) {
+	gate := self.unsubscribeGate
+	if gate == nil {
+		gate = dbEmailUnsubscribeGate{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), emailUnsubscribeDbTimeout)
+	defer cancel()
+	return gate.allowed(ctx, stream, networkId, emailAddress)
+}
+
 // One SES call, bounded by the send timeout: SendEmail, or SendRawEmail for an
-// email that carries files.
+// email that carries files or a one-click unsubscribe link (SendEmail cannot
+// add headers). Every call carries the email's stream in the
+// ses:feedback-id-a and ses:feedback-id-b tags (account_email_stream.go).
 // https://docs.aws.amazon.com/sdk-for-go/api/aws/session/
 // https://docs.aws.amazon.com/sdk-for-go/v1/developer-guide/ses-example-send-email.html
 // https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html
@@ -738,10 +839,15 @@ func (self *AWSMessageSender) sendEmail(emailAddress string, templateName string
 	awsRegion := "us-west-1"
 	charSet := "UTF-8"
 
-	// note any sender email domain will need to be registed as an identity in SES
-	senderEmail := EnvEmailConfig().CompanySenderEmail
+	emailConfig := EnvEmailConfig()
+	// note any sender email domain will need to be registed as an identity in SES.
+	// The vault's email_sender.yml, read now, can stand in for email.yml's
+	// sender and reply-to (aws_email_sender.go).
+	senderEmail, replyTo := accountEmailSender(emailConfig)
 	templateReplyTo := ""
 	var attachments []*EmailAttachment
+	var stream *accountEmailStream
+	unsubscribeUrl := ""
 	for _, sendOpt := range sendOpts {
 		switch v := sendOpt.(type) {
 		case SendAccountEmailSenderEmail:
@@ -752,16 +858,57 @@ func (self *AWSMessageSender) sendEmail(emailAddress string, templateName string
 			templateReplyTo = v.replyTo
 		case *sendAccountEmailAttachments:
 			attachments = v.attachments
+		case *sendAccountEmailStream:
+			stream = &v.stream
+		case *sendAccountEmailUnsubscribe:
+			unsubscribeUrl = v.url
 		}
 	}
-	emailConfig := EnvEmailConfig()
-	replyTo := strings.TrimSpace(emailConfig.ReplyToEmail)
 	if address, ok := emailHeaderAddress(templateReplyTo); ok {
 		replyTo = address
 	}
+	if stream == nil {
+		// a direct send (sendEmail without a template) still gets a stream
+		templateStream, err := accountEmailStreamOf(templateName)
+		if err != nil {
+			return err
+		}
+		stream = &templateStream
+	}
+	if stream.unsubscribe != "" && unsubscribeUrl == "" {
+		// marketing and subscribed mail never goes without its link
+		return fmt.Errorf("account email %s is not sent without its unsubscribe link", templateName)
+	}
+
+	// SES writes these into its Feedback-ID header, with or without a
+	// configuration set
+	tags := []*ses.MessageTag{}
+	for _, tag := range stream.feedbackIdTags() {
+		tags = append(tags, &ses.MessageTag{
+			Name:  aws.String(tag[0]),
+			Value: aws.String(tag[1]),
+		})
+	}
+	configurationSet := strings.TrimSpace(emailConfig.ConfigurationSet)
+	if configurationSet != "" {
+		// the configuration set publishes send/bounce/complaint events, and the
+		// template tag splits every metric by template (EMAIL1.md §5)
+		tags = append(tags, &ses.MessageTag{
+			Name:  aws.String("template"),
+			Value: aws.String(templateName),
+		})
+	}
 
 	var rawMessage []byte
-	if 0 < len(attachments) {
+	if 0 < len(attachments) || unsubscribeUrl != "" {
+		var headers []rawEmailHeader
+		if unsubscribeUrl != "" {
+			// RFC 8058, in this order; SES's DKIM signature covers both
+			headers = append(headers,
+				rawEmailHeader{name: "List-Unsubscribe", value: "<" + unsubscribeUrl + ">"},
+				rawEmailHeader{name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click"},
+			)
+		}
 		var err error
 		rawMessage, err = buildRawEmail(&rawEmail{
 			from:        senderEmail,
@@ -771,6 +918,7 @@ func (self *AWSMessageSender) sendEmail(emailAddress string, templateName string
 			bodyText:    bodyText,
 			bodyHtml:    bodyHtml,
 			attachments: attachments,
+			headers:     headers,
 			date:        server.NowUtc(),
 		})
 		if err != nil {
@@ -797,13 +945,10 @@ func (self *AWSMessageSender) sendEmail(emailAddress string, templateName string
 			RawMessage: &ses.RawMessage{
 				Data: rawMessage,
 			},
+			Tags: tags,
 		}
-		if configurationSet := strings.TrimSpace(emailConfig.ConfigurationSet); configurationSet != "" {
+		if configurationSet != "" {
 			rawInput.ConfigurationSetName = aws.String(configurationSet)
-			rawInput.Tags = []*ses.MessageTag{{
-				Name:  aws.String("template"),
-				Value: aws.String(templateName),
-			}}
 		}
 		// the call and every SDK retry inside it stop at the send timeout
 		_, err = sesService.SendRawEmailWithContext(sendCtx, rawInput)
@@ -838,14 +983,9 @@ func (self *AWSMessageSender) sendEmail(emailAddress string, templateName string
 	if replyTo != "" {
 		input.ReplyToAddresses = []*string{aws.String(replyTo)}
 	}
-	if configurationSet := strings.TrimSpace(emailConfig.ConfigurationSet); configurationSet != "" {
-		// the configuration set publishes send/bounce/complaint events, and the
-		// template tag splits every metric by template (EMAIL1.md §5)
+	input.Tags = tags
+	if configurationSet != "" {
 		input.ConfigurationSetName = aws.String(configurationSet)
-		input.Tags = []*ses.MessageTag{{
-			Name:  aws.String("template"),
-			Value: aws.String(templateName),
-		}}
 	}
 
 	// the call and every SDK retry inside it stop at the send timeout

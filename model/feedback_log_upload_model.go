@@ -10,6 +10,44 @@ import (
 // at most one log upload per network per rate period
 const FeedbackLogUploadRatePeriod = 5 * time.Minute
 
+// How long an upload's metadata row is kept after its upload_time: as long as
+// the log file it describes (controller.FeedbackLogRetention). The rate limit
+// reads only the current FeedbackLogUploadRatePeriod. Nothing on the server
+// knows whether a support case is still open, so no row is kept longer; the
+// support tooling copies what a case needs while the row exists.
+const FeedbackLogUploadRetention = 7 * 24 * time.Hour
+
+// feedback_log_upload holds a row per accepted upload and no index on
+// upload_time; its rows number in the hundreds, so its expired rows are found by
+// a scan.
+var feedbackLogUploadRetention = newScannedRetention(RetentionTableFeedbackLogUpload, "upload_time")
+
+// The most due rows one probe counts.
+const feedbackLogUploadDueProbeLimit = 10000
+
+// Removes the upload rows from before minTime, then counts the rows still due
+// (at most feedbackLogUploadDueProbeLimit) as the table's due rows: deletes
+// are urnetwork_retention_deleted_rows_total{table="feedback_log_upload"}, and
+// the two are the warp RetentionStalled alert.
+func RemoveExpiredFeedbackLogUploads(ctx context.Context, minTime time.Time) (removedCount int64) {
+	removedCount, _ = feedbackLogUploadRetention.RemoveBefore(ctx, minTime, retentionBatchSize, time.Now().Add(retentionRunBudget))
+	var dueCount int64
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT count(*) FROM (
+					SELECT 1 FROM feedback_log_upload WHERE upload_time < $1 LIMIT $2
+				) due
+			`,
+			minTime.UTC(),
+			feedbackLogUploadDueProbeLimit,
+		).Scan(&dueCount))
+	})
+	recordRetentionDueRows(RetentionTableFeedbackLogUpload, dueCount, time.Now())
+	return
+}
+
 type CreateFeedbackLogUploadArgs struct {
 	FeedbackId  server.Id
 	NetworkId   server.Id

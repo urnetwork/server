@@ -124,10 +124,14 @@ type VerifyPlayPurchaseArgs struct {
 //	token unknown / malformed (400, 404, 410)                    -> invalid
 //	linked account (obfuscated/external id) != session network   -> wrong_network
 //	no account identifiers                                       -> the unlinked
-//	                                                                binding rules
+//	                                                                binding rules:
+//	                                                                bound to the
+//	                                                                session network
 //	                                                                (credited /
-//	                                                                already_credited
-//	                                                                / invalid)
+//	                                                                already_credited),
+//	                                                                or wrong_network
+//	                                                                when it belongs
+//	                                                                to another
 //	SUBSCRIPTION_STATE_PENDING / PAUSED / ON_HOLD / GRACE        -> pending (retry)
 //	SUBSCRIPTION_STATE_ACTIVE, credit landed                     -> credited
 //	SUBSCRIPTION_STATE_ACTIVE, balance already overlaps expiry   -> already_credited
@@ -240,11 +244,11 @@ func VerifyPlayPurchase(
 	}
 
 	if linkedNetworkId == nil {
-		// no account identifiers: bought outside the app's billing flow (a
-		// Play Store promo code redemption). Credited only through the
-		// binding to the welcome offer this server issued to the session
-		// network (play_purchase_binding_controller.go) -- never to whichever
-		// session reports it first.
+		// no account identifiers: bought outside the app's billing flow (the
+		// Play Store's own pages, a Play promo code). Bound, once, to the
+		// network whose signed-in app reports it, and credited there; a token
+		// that belongs to another network is never moved
+		// (play_purchase_binding_controller.go).
 		return verifyPlayUnlinkedPurchase(clientSession, packageName, purchaseToken, sub)
 	}
 
@@ -355,13 +359,23 @@ type VerifyAppleTransactionArgs struct {
 //	is not an internal tester (apple_sandbox_testers.go)    -> invalid, with
 //	                                                           error code
 //	                                                           sandbox_purchase
+//	a family member's copy (FAMILY_SHARED)                  -> a family grant
+//	                                                           to the session
+//	                                                           network, never a
+//	                                                           sale (credited /
+//	                                                           already_credited
+//	                                                           / wrong_network /
+//	                                                           invalid;
+//	                                                           apple_family_grant_controller.go)
 //	no appAccountToken                                      -> the binding
 //	                                                           rules: an offer
 //	                                                           code through the
 //	                                                           welcome offer,
-//	                                                           any other
-//	                                                           purchase to the
-//	                                                           session network
+//	                                                           or when Apple
+//	                                                           charged it, any
+//	                                                           other purchase
+//	                                                           to the session
+//	                                                           network
 //	                                                           (credited /
 //	                                                           already_credited
 //	                                                           / wrong_network /
@@ -375,6 +389,8 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           here (credited /
 //	                                                           already_credited;
 //	                                                           apple_subscription_move_controller.go)
+//	refunded or revoked (a revocationDate)                  -> invalid
+//	upgraded (isUpgraded: it went on as another transaction) -> invalid
 //	ledger insert landed                                    -> credited
 //	transaction already in the ledger                       -> already_credited
 //
@@ -403,6 +419,13 @@ func VerifyAppleTransactionClaims(
 	if appleSandboxCreditRefused(transaction, clientSession.ByJwt.NetworkId) {
 		return appleSandboxPurchaseRefusal(), nil
 	}
+	if transaction.familyShared {
+		// a family member's copy of the organizer's subscription: bound to the
+		// session network and granted Pro as a family grant, never a sale
+		// (owner 2026-12-08, "Give family members Pro";
+		// apple_family_grant_controller.go)
+		return verifyAppleFamilySharedTransaction(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
+	}
 	if transaction.unboundAccountToken {
 		// no appAccountToken: bought in Apple's sheets or the App Store, and
 		// bound to the session network by the binding rules
@@ -414,6 +437,19 @@ func VerifyAppleTransactionClaims(
 		// another account's purchase stays its own (wrong_network), unless
 		// that account is deleted and the subscription moves here
 		return verifyAppleTransactionForAnotherNetwork(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
+	}
+	if transaction.revoked {
+		// Apple refunded or revoked it: nothing to credit, and the refund's
+		// end has run (the credit gate refuses it as well). The binding and
+		// move rules above refuse it on their own paths
+		glog.Infof("[sub]verify apple transaction %s: refunded or revoked\n", transaction.transactionId)
+		return NewVerifyStorePurchaseInvalid(), nil
+	}
+	if transaction.upgraded {
+		// the subscription went on as another transaction, which is the one
+		// to credit (the credit gate refuses this one as well)
+		glog.Infof("[sub]verify apple transaction %s: upgraded\n", transaction.transactionId)
+		return NewVerifyStorePurchaseInvalid(), nil
 	}
 
 	credited := false

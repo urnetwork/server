@@ -154,7 +154,11 @@ func runJsonlQualificationCapture(t *testing.T, mode string) jsonlQualificationC
 	defer cancel()
 	command := exec.CommandContext(ctx, executable, "-test.run=^TestJsonlCoupledCaptureFixture$", "-test.count=1")
 	childHome := t.TempDir()
-	command.Env = []string{"WARP_HOME=" + childHome, "WARP_ENV=local", "WARP_TEST_ENV_FAIL_FAST=1", "URNETWORK_JSONL_CAPTURE_FIXTURE=" + mode}
+	// The resolver's [env]try lines matched below are glog V(2) since
+	// db35b9734, so off at the default level. Package initialization logs
+	// them before any flag is parsed, so the child's -v comes from BY_LOG_V,
+	// which env.go initGlog applies first.
+	command.Env = []string{"WARP_HOME=" + childHome, "WARP_ENV=local", "WARP_TEST_ENV_FAIL_FAST=1", "BY_LOG_V=2", "URNETWORK_JSONL_CAPTURE_FIXTURE=" + mode}
 	command.Stdout, command.Stderr = stdout, stderr
 	err = command.Run()
 	if ctx.Err() != nil {
@@ -192,10 +196,11 @@ func runJsonlQualificationCapture(t *testing.T, mode string) jsonlQualificationC
 	result.startupStderr, result.commandStderr, _ = bytes.Cut(result.stderr, boundary)
 	// Match every initializer byte to its bound source site and child profile.
 	// Timestamp metadata varies; message bodies, source sites, PID and paths do not.
+	// env.go:1210 is the [env]try line inside its V(2) guard (1205 before db35b9734).
 	header := `I[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +` + strconv.Itoa(command.Process.Pid) + ` env\.go:`
 	startupPattern := `\A` + regexp.QuoteMeta("[env]glog not configured from command line. Using default configuration.\n") +
-		header + `1205\] ` + regexp.QuoteMeta("[env]try "+filepath.Join(childHome, "config")+", [settings.yml]\n") +
-		header + `1205\] ` + regexp.QuoteMeta("[env]try "+filepath.Join(childHome, "site")+", [settings.yml]\n") +
+		header + `1210\] ` + regexp.QuoteMeta("[env]try "+filepath.Join(childHome, "config")+", [settings.yml]\n") +
+		header + `1210\] ` + regexp.QuoteMeta("[env]try "+filepath.Join(childHome, "site")+", [settings.yml]\n") +
 		header + `81\] ` + regexp.QuoteMeta("[env]settings loaded\n") + `\z`
 	if !regexp.MustCompile(startupPattern).Match(result.startupStderr) {
 		t.Fatalf("initializer source grammar or private child profile mismatch: bytes=%d", len(result.startupStderr))

@@ -738,6 +738,53 @@ func GetReconcileSubscriptionRenewalsInConn(connOwner server.PgConn,
 	return renewals
 }
 
+// GetOpenReconcileSubscriptionRenewalsForNetworkInConn is the network's
+// supporter renewals of the market still open at now, latest end first: the
+// rows an end of one of its transactions' windows chooses from.
+func GetOpenReconcileSubscriptionRenewalsForNetworkInConn(connOwner server.PgConn,
+	ctx context.Context,
+	market SubscriptionMarket,
+	networkId server.Id,
+	now time.Time,
+) []*ReconcileSubscriptionRenewal {
+	renewals := []*ReconcileSubscriptionRenewal{}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT network_id, start_time, end_time,
+			       COALESCE(purchase_token, ''), COALESCE(transaction_id, ''),
+			       paid_end_time
+			FROM subscription_renewal
+			WHERE network_id = $1
+			  AND market = $2
+			  AND subscription_type = $3
+			  AND end_time > $4
+			ORDER BY end_time DESC
+			`,
+			networkId,
+			market,
+			SubscriptionTypeSupporter,
+			now,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				renewal := &ReconcileSubscriptionRenewal{}
+				server.Raise(result.Scan(
+					&renewal.NetworkId,
+					&renewal.StartTime,
+					&renewal.EndTime,
+					&renewal.PurchaseToken,
+					&renewal.TransactionId,
+					&renewal.PaidEndTime,
+				))
+				renewals = append(renewals, renewal)
+			}
+		})
+	})
+	return renewals
+}
+
 // A Google Play data plan purchase with a data window open now.
 type ActivePlayDataPlan struct {
 	NetworkId     server.Id
@@ -1210,6 +1257,10 @@ func EndReconciledEntitlementForNetworkPurchaseTokenInConn(connOwner server.PgCo
 // revenue or a paid period, else its latest hold. The window's other holds,
 // rows with neither, are removed, and their markers end with the rest; its
 // other paid rows keep their revenue and end a microsecond apart before it.
+//
+// A transaction a goodwill marker keeps past now (payment_goodwill_model.go)
+// is taken out of the scope first, so its window runs to its own end; a scope
+// of nothing but kept transactions ends nothing.
 func endReconciledEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1219,6 +1270,22 @@ func endReconciledEntitlementInTx(
 	purchaseToken string,
 	now time.Time,
 ) []server.Id {
+	if transactionIds != nil {
+		kept := paymentGoodwillKeptTransactionIdsInTx(tx, ctx, market, networkId, transactionIds, now)
+		if 0 < len(kept) {
+			scope := []string{}
+			for _, transactionId := range transactionIds {
+				if !kept[transactionId] {
+					scope = append(scope, transactionId)
+				}
+			}
+			if len(scope) == 0 {
+				return nil
+			}
+			transactionIds = scope
+		}
+	}
+
 	// The period balances the ended renewals granted, matched by window end, and
 	// the running Pro cycle grant (pro_grant_cycle_model.go) of each network the
 	// ending leaves with no supporter renewal open. A cycle's grant has its own

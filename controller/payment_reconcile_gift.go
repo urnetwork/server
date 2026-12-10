@@ -389,7 +389,13 @@ func (self *paymentReconcileRun) reconcileStripeGiftCheckout(
 		}))
 	}
 
-	checkoutSession, found, err := stripeReconcileFetchCheckoutSession(ctx, sessionId)
+	// a transient failure is sent once more (payment_reconcile_retry.go)
+	found := false
+	checkoutSession, err := paymentReconcileStoreCall(self, store, func() (*stripeVerifyCheckoutSession, error) {
+		checkoutSession, sessionFound, err := stripeReconcileFetchCheckoutSession(ctx, sessionId)
+		found = sessionFound
+		return checkoutSession, err
+	})
 	if err != nil {
 		fail("read", err)
 		return giftCheckoutReconcileResultError, true

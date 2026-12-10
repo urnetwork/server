@@ -14,6 +14,7 @@ import (
 // A round may be prepared before admission, but neither an early nor a delayed
 // writer may replace its exact immutable opening or shorten its full window.
 func TestCompetitionScheduledOpeningIsBoundInStoreAndDatabase(t *testing.T) {
+	outer := t
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		for _, staging := range []bool{false, true} {
@@ -28,6 +29,10 @@ func TestCompetitionScheduledOpeningIsBoundInStoreAndDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 			intent := competitionAutomationSourceIntent(t, fixture, sealed, 2)
+			if !staging {
+				// A production successor is a trusted instrument transition (Nov 5 coverage rule).
+				intent = competitionAutomationInstrumentedSourceIntent(outer, t, fixture, intent)
+			}
 			intent.OpensAt = fixture.now.Add(48 * time.Hour)
 			stored, err := fixture.store.RecordSourceIntent(ctx, fixture.settings, *lease, intent)
 			if err != nil {
@@ -48,13 +53,18 @@ func TestCompetitionScheduledOpeningIsBoundInStoreAndDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 			qualified.automationTargetRoundId = stored.TargetRoundId
+			// A production round freezes the activated instrument's scoring policy.
+			roundSettings := fixture.settings
+			if !staging {
+				roundSettings = qualified
+			}
 			window := 7 * 24 * time.Hour
 			if staging {
 				window = time.Duration(stored.StagingRoundWindowSeconds) * time.Second
 			}
 			for _, offset := range []time.Duration{-time.Minute, time.Minute} {
 				wrongOpening := stored.OpensAt.Add(offset)
-				if _, err := fixture.store.CreateAutomationRound(ctx, fixture.settings, *lease, stored.Generation, wrongOpening); !errors.Is(err, ErrReviewNotReady) {
+				if _, err := fixture.store.CreateAutomationRound(ctx, roundSettings, *lease, stored.Generation, wrongOpening); !errors.Is(err, ErrReviewNotReady) {
 					t.Fatalf("Go accepted a moved schedule staging=%t: %v", staging, err)
 				}
 				wrong, err := fixture.store.prepareRound(ctx, qualified, GenerateRoundArgs{OpensAt: wrongOpening, ClosesAt: wrongOpening.Add(window), RevealAt: wrongOpening.Add(window)}, staging)
@@ -73,7 +83,7 @@ func TestCompetitionScheduledOpeningIsBoundInStoreAndDatabase(t *testing.T) {
 					t.Fatalf("SQL accepted a moved schedule staging=%t: %v", staging, databaseErr)
 				}
 			}
-			created, err := fixture.store.CreateAutomationRound(ctx, fixture.settings, *lease, stored.Generation, stored.OpensAt)
+			created, err := fixture.store.CreateAutomationRound(ctx, roundSettings, *lease, stored.Generation, stored.OpensAt)
 			if err != nil || created == nil || created.Status != "scheduled" || !created.OpensAt.Equal(stored.OpensAt) || created.ClosesAt.Sub(created.OpensAt) != window {
 				t.Fatalf("exact scheduled round rejected staging=%t: %+v %v", staging, created, err)
 			}

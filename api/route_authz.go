@@ -204,6 +204,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
 	"POST /preferences/confirm-email":               routeAccessPublic,   // the product-updates email's confirmation link; the token is the proof
 	"GET /preferences":                              routeAccessClient,
+	"GET /preferences/epoch-earnings-email":         routeAccessClient,   // the earnings email setting, read as GET /preferences is
+	"POST /preferences/set-epoch-earnings-email":    routeAccessAppAdmin, // account email preferences, as set-preferences
 	"POST /feedback/send-feedback":                  routeAccessClient,
 	"POST /pay/stripe":                              routeAccessPublic,
 	"POST /pay/coinbase":                            routeAccessPublic,
@@ -382,6 +384,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /lag/drift-test/finish":                   routeAccessPublic,  // the drift test's token, in the body, is the credential
 	"POST /lag/drift-test/result":                   routeAccessPublic,  // the drift test's token, in the body, is the credential
 	"POST /updates/brevo":                           routeAccessPublic,
+	"GET /email/unsubscribe/([^/]+)":                routeAccessPublic, // a page; the signed link changes nothing on GET
+	"POST /email/unsubscribe/([^/]+)":               routeAccessPublic, // the signed link names the stream and the recipient
 	"POST /log/([^/]+)/upload":                      routeAccessClient,
 	"GET /\\.well-known/oauth-authorization-server": routeAccessPublic,
 	"GET /\\.well-known/openid-configuration":       routeAccessPublic,

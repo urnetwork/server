@@ -214,6 +214,10 @@ func RegisterAndSignInTx(ctx context.Context, tx server.PgTx, credential *ByJwt,
 	if credential.ClientId != nil && credential.RootClientId == nil {
 		return "", errors.New("client mint requires resolved root")
 	}
+	// a banned network mints nothing (network_ban_mint.go)
+	if err := refuseBannedNetworkMintInTx(ctx, tx, credential.NetworkId); err != nil {
+		return "", err
+	}
 	if credential.SessionId != nil {
 		// The exemption read and the registration each within the mint
 		// budget. When Redis answers neither, a mint that starts its session

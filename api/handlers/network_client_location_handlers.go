@@ -50,16 +50,23 @@ func NetworkFindProviders2(w http.ResponseWriter, r *http.Request) {
 // Serves find-providers2 to any caller, as a public route, and authenticates
 // only a request with `exit_class`: the residential lock is answered for the
 // caller its Authorization header names (findProviders2WithExitClassGate), and
-// a credential that does not verify is a 401. Every other request reads no
-// credential, as before, so a stale or bad token never refuses an ordinary
-// find, and the route's hot path does no credential work.
+// a credential that does not verify is a 401. Every other request is found
+// with no caller, as before, so a stale or bad token never refuses an
+// ordinary find. The Quality pool, though, follows the plan of the network
+// the request's credential names (owner, 2026-12-09: "non-pro users only get
+// speed pool. find providers 2 can enforce this in the api and just
+// substitute speed for quality for non pro"): a request whose network is on
+// neither UR Pro nor an Embed plan, or that names none, is answered without it
+// (model.FindProviders2WithQualityPool). Every request is answered from
+// modern providers only, whatever it sent (owner, 2026-12-09; the modern rule
+// of model.FindProviders2ForLookup).
 //
 // The payout diversity rule exempts the caller's own exits only where the
 // caller is authenticated: in process (localclient) and here with
-// `exit_class`. An ordinary find over this route names no caller, so its own
-// exits count as any party's, which can only answer fewer of them. Reading the
-// credential of every find to lift that would put credential work and its
-// refusals back on the hot path, for a caller who can name its own exits.
+// `exit_class`. An ordinary find over this route names no caller: its
+// credential is read for the Quality pool alone, never for the find, so its
+// own exits count as any party's, which can only answer fewer of them. A
+// caller can still name its own exits, which the rule always answers.
 func serveFindProviders2(
 	find func(*model.FindProviders2Args, *session.ClientSession) (*model.FindProviders2Result, error),
 	w http.ResponseWriter,
@@ -69,7 +76,20 @@ func serveFindProviders2(
 		func(args *model.FindProviders2Args) bool {
 			return args != nil && args.ExitClass != ""
 		},
-		find,
+		func(args *model.FindProviders2Args, clientSession *session.ClientSession) (*model.FindProviders2Result, error) {
+			// The caller the Quality pool is answered for: the request's own
+			// when the route authenticated it (exit_class), and otherwise a
+			// view of the session authenticated for this one check, so the
+			// find itself still reads no caller. A credential that does not
+			// verify, or one the session store cannot check now, leaves the
+			// view signed out: no caller, and never a refusal.
+			caller := clientSession
+			if clientSession.ByJwt == nil && r.Header.Get("Authorization") != "" {
+				caller = clientSession.WithByJwt(nil)
+				_ = caller.Auth(r)
+			}
+			return find(model.FindProviders2ForLookup(args, caller, model.FindProviders2LookupApp), clientSession)
+		},
 		w,
 		r,
 	)

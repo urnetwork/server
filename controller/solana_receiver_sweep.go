@@ -42,8 +42,10 @@ package controller
 // by hand on 2026-11-12 (the plan above), so a first run starts there.
 //
 // The cursor is checkpointed at the last transaction examined whenever the
-// leg stops (a call cap, a budget, a failure), so one failed transaction never
-// restarts the read; it is read again first on the next run.
+// leg stops (a call cap, a budget, a failure, a panic in one transaction's
+// step), so one failed transaction never restarts the read; it is read again
+// first on the next run. A panic is that transaction's error event
+// (paymentReconcileRun.isolatePurchase), and the store's other legs go on.
 
 import (
 	"context"
@@ -320,14 +322,29 @@ func reconcileSolanaReceivers(run *paymentReconcileRun) {
 					if transaction.Type == "TRANSFER" && settings.DustUsd <= receivedUsd(transaction) {
 						readCount += 1
 						run.examine(store)
-						decision := solanaDecidePayment(transaction, lookups)
-						recognized, err := solanaReceiverShopifyOrder(run, transaction, decision, settings)
-						if err != nil {
-							fail(tokenAccount, err)
-							stopped = true
-							break
+						// the transaction is its own step: a panic in it is its
+						// error event, and the leg stops here without moving its
+						// cursor past it, so it is read again next run; the
+						// store's other legs go on
+						act := func() bool {
+							if paymentReconcilePurchaseFault != nil {
+								paymentReconcilePurchaseFault(store, signature.Signature)
+							}
+							decision := solanaDecidePayment(transaction, lookups)
+							recognized, err := solanaReceiverShopifyOrder(run, transaction, decision, settings)
+							if err != nil {
+								fail(tokenAccount, err)
+								return false
+							}
+							return recognized || solanaChainAct(run, store, signature.Signature, decision, solanaReceiverLegName)
 						}
-						if !recognized && !solanaChainAct(run, store, signature.Signature, decision, solanaReceiverLegName) {
+						completed := false
+						acted := run.isolatePurchase(store, nil, signature.Signature, func() bool {
+							ok := act()
+							completed = true
+							return ok
+						})
+						if !completed || !acted {
 							stopped = true
 							break
 						}

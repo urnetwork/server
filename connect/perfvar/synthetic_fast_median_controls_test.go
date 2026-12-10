@@ -24,14 +24,14 @@ func TestSyntheticFastMedianRunsThreeJoinedFiveWindowSequences(t *testing.T) {
 		selected int
 		passed   bool
 	}{
-		{name: "one slow sample", means: [3]float64{100, 205, 210}, median: 205, selected: 2, passed: true},
-		{name: "two slow samples", means: [3]float64{190, 195, 1000}, median: 195, selected: 2},
-		{name: "inclusive boundary", means: [3]float64{100, 200, 300}, median: 200, selected: 2, passed: true},
-		{name: "below boundary without rounding", means: [3]float64{199.998, 199.999, 200}, median: 199.999, selected: 2},
-		{name: "two early passes still measure third", means: [3]float64{210, 220, 10}, median: 210, selected: 1, passed: true},
+		{name: "one slow sample", means: [3]float64{100, 355, 360}, median: 355, selected: 2, passed: true},
+		{name: "two slow samples", means: [3]float64{340, 345, 1000}, median: 345, selected: 2},
+		{name: "inclusive boundary", means: [3]float64{100, 350, 450}, median: 350, selected: 2, passed: true},
+		{name: "below boundary without rounding", means: [3]float64{349.998, 349.999, 350}, median: 349.999, selected: 2},
+		{name: "two early passes still measure third", means: [3]float64{360, 370, 10}, median: 360, selected: 1, passed: true},
 		{name: "two early misses still measure third", means: [3]float64{100, 150, 1000}, median: 150, selected: 2},
-		{name: "original order survives selection", means: [3]float64{300, 100, 205}, median: 205, selected: 3, passed: true},
-		{name: "stable equal means", means: [3]float64{210, 210, 100}, median: 210, selected: 1, passed: true},
+		{name: "original order survives selection", means: [3]float64{450, 100, 355}, median: 355, selected: 3, passed: true},
+		{name: "stable equal means", means: [3]float64{360, 360, 100}, median: 360, selected: 1, passed: true},
 	} {
 		var report syntheticFastMedianReport
 		var events []string
@@ -68,7 +68,7 @@ func TestSyntheticFastMedianRunsThreeJoinedFiveWindowSequences(t *testing.T) {
 		})
 		if (err == nil) != row.passed || report.Valid != row.passed || !report.EvidenceValid || report.Stop != "completed" ||
 			report.ExpectedIterations != 3 || report.AttemptedIterations != 3 || created != 3 || closed != 3 || alive || windows != 15 || drains != 15 ||
-			math.Abs(report.MedianMeanMbps-row.median) > 1e-9 || report.SelectedIteration != row.selected || report.MinimumMedianMbps != 200 {
+			math.Abs(report.MedianMeanMbps-row.median) > 1e-9 || report.SelectedIteration != row.selected || report.MinimumMedianMbps != 350 {
 			t.Fatalf("%s: wrong complete median verdict: report=%+v err=%v created=%d closed=%d windows=%d drains=%d", row.name, report, err, created, closed, windows, drains)
 		}
 		var expected []string
@@ -83,7 +83,7 @@ func TestSyntheticFastMedianRunsThreeJoinedFiveWindowSequences(t *testing.T) {
 			t.Fatalf("%s: measured lifetime/order changed: %v", row.name, events)
 		}
 		for index, iteration := range report.Iterations {
-			meets := row.means[index] >= 200
+			meets := row.means[index] >= 350
 			if iteration.Index != index+1 || iteration.State != "valid" || !iteration.MeanObserved || !iteration.EvidenceValid ||
 				!iteration.OwnersJoined || !iteration.EnvironmentClosed || math.Abs(iteration.Mean.ArithmeticMeanMbps-row.means[index]) > 1e-9 ||
 				iteration.MeetsMinimum != meets || iteration.Mean.Valid != meets || (iteration.Error == "") != meets {
@@ -142,7 +142,7 @@ func TestSyntheticFastMedianStopsAtInvalidIteration(t *testing.T) {
 		var sourceErr error
 		err := collectSyntheticFastMedian(&report, func(index int) (syntheticFastIterationSample, error) {
 			calls++
-			sequence := syntheticFastMeanControl([5]float64{210, 210, 210, 210, 210})
+			sequence := syntheticFastMeanControl([5]float64{360, 360, 360, 360, 360})
 			sample := syntheticFastIterationSample{OwnersJoined: true, EnvironmentClosed: true}
 			if index == 2 {
 				row.mutate(&sequence, &sample, &sourceErr)
@@ -161,7 +161,7 @@ func TestSyntheticFastMedianStopsAtInvalidIteration(t *testing.T) {
 		if row.cause && !errors.Is(err, sourceErr) {
 			t.Fatalf("%s: original hard-error cause was lost: %v", row.name, err)
 		}
-		if row.name == "owners not joined" && (!report.Iterations[1].MeanObserved || report.Iterations[1].Mean.ArithmeticMeanMbps != 210) {
+		if row.name == "owners not joined" && (!report.Iterations[1].MeanObserved || report.Iterations[1].Mean.ArithmeticMeanMbps != 360) {
 			t.Fatalf("%s: finite invalid-sample evidence was lost", row.name)
 		}
 	}
@@ -192,7 +192,7 @@ func TestSyntheticFastMedianRejectsMalformedScalarEvidence(t *testing.T) {
 		calls := 0
 		err := collectSyntheticFastMedian(&report, func(int) (syntheticFastIterationSample, error) {
 			calls++
-			mean, sampleErr := syntheticFastFiveWindowMean(syntheticFastMeanControl([5]float64{210, 210, 210, 210, 210}))
+			mean, sampleErr := syntheticFastFiveWindowMean(syntheticFastMeanControl([5]float64{360, 360, 360, 360, 360}))
 			sample := syntheticFastIterationSample{Mean: mean, OwnersJoined: true, EnvironmentClosed: true}
 			row.mutate(&sample, &sampleErr)
 			return sample, sampleErr
@@ -234,7 +234,7 @@ func TestSyntheticFastMedianRequiresEveryNativeJoinReceipt(t *testing.T) {
 				if target == 64*1024*1024 {
 					providerCount = 12
 				}
-				sequence := syntheticFastMeanControl([5]float64{210, 210, 210, 210, 210})
+				sequence := syntheticFastMeanControl([5]float64{360, 360, 360, 360, 360})
 				native := syntheticFastNativeIterationReport{ConsumerTarget: target, ProviderTarget: 128 * 1024 * 1024, ProviderCount: providerCount, Sequence: sequence,
 					WorkerFinalJoined: [5]bool{true, true, true, true, true}, OriginHandlersStarted: 5, OriginHandlersFinished: 5,
 					ClientAfterJoin: &sdk.DeviceLocalMemoryUsage{}, ProviderAfterJoin: make([]*sdk.DeviceLocalMemoryUsage, providerCount)}
@@ -273,7 +273,7 @@ func TestSyntheticFastMedianIncompleteCallbackRetainsEvidence(t *testing.T) {
 			if index == 2 {
 				panic(cause)
 			}
-			mean, err := syntheticFastFiveWindowMean(syntheticFastMeanControl([5]float64{210, 210, 210, 210, 210}))
+			mean, err := syntheticFastFiveWindowMean(syntheticFastMeanControl([5]float64{360, 360, 360, 360, 360}))
 			return syntheticFastIterationSample{Mean: mean, OwnersJoined: true, EnvironmentClosed: true}, err
 		})
 	}()
@@ -296,7 +296,7 @@ func TestSyntheticFastMedianGoexitRetainsEvidence(t *testing.T) {
 			if index == 2 {
 				runtime.Goexit()
 			}
-			mean, err := syntheticFastFiveWindowMean(syntheticFastMeanControl([5]float64{210, 210, 210, 210, 210}))
+			mean, err := syntheticFastFiveWindowMean(syntheticFastMeanControl([5]float64{360, 360, 360, 360, 360}))
 			return syntheticFastIterationSample{Mean: mean, OwnersJoined: true, EnvironmentClosed: true}, err
 		})
 	}()

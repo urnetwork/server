@@ -1891,6 +1891,33 @@ func (self *extenderActivateService) activate(
 		return refuse("the activation could not be stored")
 	}
 
+	// the tcp address this activation proved serves its key alone, so the
+	// network's older identities still listed there are retired now rather
+	// than failed by the probes for an hour (model.RetireDisplacedNetworkExtenders).
+	// The activation is stored whatever becomes of this: it never fails the
+	// activation, and a caller that leaves does not cut it short
+	server.HandleError(func() {
+		retirements := model.RetireDisplacedNetworkExtenders(
+			context.WithoutCancel(clientSession.Ctx),
+			activated,
+			ipVersion,
+			server.NowUtc(),
+			func(extender *model.NetworkExtender, issueTime time.Time) ([]byte, error) {
+				_, message, err := SignExtenderRevocation(config, rootPrivateKey, extender, issueTime)
+				return message, err
+			},
+		)
+		for _, retirement := range retirements {
+			glog.Infof(
+				"[extender]extender %s ipv%d retired, extender %s of its network now holds its tcp address (revoked %t)\n",
+				retirement.ExtenderId,
+				retirement.IpVersion,
+				activated.Extender.ExtenderId,
+				retirement.ExtenderRevoked,
+			)
+		}
+	})
+
 	// the lag.dev measurement certificate request rides the activation
 	// (lag.dev/PLAN.md A10); what becomes of it never changes this answer.
 	// While the owner opts out the request is not stored: the flag wins

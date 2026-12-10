@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -221,32 +222,476 @@ func TestFocusedRateProfileQueuesAdvertisedBurstWithoutLoss(t *testing.T) {
 	}
 }
 
-// Both packet and byte queue bounds remain hard under saturation.
+// Both packet and byte queue bounds remain hard under saturation of the
+// serialization backlog. Synthetic time stands still while the burst is
+// offered, so no share retires mid-burst and every count is exact.
 func TestSimulatorQueueBoundsAndOverflowAccounting(t *testing.T) {
-	profile := simulatorTestLinkProfile()
-	profile.BaseDelay = 100 * time.Millisecond
-	profile.QueuePacketCount = 4
-	profile.QueueByteCount = 4000
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	link := newDirectionalLink(ctx, profile, 2, func([]byte) bool { return false })
-	defer link.close()
-	for range 10 {
-		if _, err := link.submit(make([]byte, 1000)); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		profile := simulatorTestLinkProfile()
+		profile.BurstByteCount = 1
+		profile.BaseDelay = 100 * time.Millisecond
+		profile.QueuePacketCount = 4
+		profile.QueueByteCount = 4000
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		link := newDirectionalLink(ctx, profile, 2, func([]byte) bool { return false })
+		defer link.close()
+		for range 10 {
+			if _, err := link.submit(make([]byte, 1000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !link.waitIdle(ctx) {
+			t.Fatal("bounded queue did not drain")
+		}
+		snapshot := link.snapshot()
+		if snapshot.MaximumBufferedPackets != 4 || snapshot.MaximumBufferedBytes != 4000 {
+			t.Fatalf("queue exceeded bounds: %+v", snapshot)
+		}
+		if snapshot.QueueDropPacketCount != 6 || snapshot.ReceiverDropPacketCount != 4 ||
+			snapshot.AchievedRateBits <= 0 {
+			t.Fatalf("expected queue and receiver drops: %+v", snapshot)
+		}
+	})
+}
+
+// The configured queue bounds only the serialization backlog. A stream offered
+// at the link rate keeps far more packets in the propagation delay line than
+// the queue holds, yet none is tail-dropped and each keeps its exact delay.
+func TestSimulatorDelayLineDoesNotOccupyQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		const packetByteCount = 1000
+		const packetCount = 200
+		profile := simulatorTestLinkProfile()
+		profile.RateBitsPerSecond = 8_000_000 // one 1000-byte packet per millisecond
+		profile.BurstByteCount = packetByteCount
+		profile.BaseDelay = time.Second
+		profile.QueuePacketCount = 4
+		profile.QueueByteCount = 4 * packetByteCount
+		var stateLock sync.Mutex
+		submittedTimes := make([]time.Time, packetCount)
+		deliveredSequences := []uint64{}
+		deliveredLatencies := []time.Duration{}
+		link := newDirectionalLink(ctx, profile, 2026120901, func(packetBytes []byte) bool {
+			sequence := binary.BigEndian.Uint64(packetBytes)
+			stateLock.Lock()
+			deliveredSequences = append(deliveredSequences, sequence)
+			deliveredLatencies = append(deliveredLatencies, time.Since(submittedTimes[sequence-1]))
+			stateLock.Unlock()
+			return true
+		})
+		defer link.close()
+		for packetIndex := range packetCount {
+			packetBytes := make([]byte, packetByteCount)
+			binary.BigEndian.PutUint64(packetBytes, uint64(packetIndex+1))
+			stateLock.Lock()
+			submittedTimes[packetIndex] = time.Now()
+			stateLock.Unlock()
+			if _, err := link.submit(packetBytes); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		snapshot := link.snapshot()
+		if snapshot.QueueDropPacketCount != 0 || snapshot.AdmittedPacketCount != packetCount ||
+			snapshot.DeliveredPacketCount != 0 || snapshot.QueuedPacketCount != packetCount ||
+			snapshot.MaximumQueuedPackets != packetCount || snapshot.BufferedPacketCount != 0 ||
+			snapshot.MaximumBufferedPackets != 1 || snapshot.MaximumBufferedBytes != packetByteCount {
+			t.Fatalf("delay line occupied the queue: %+v", snapshot)
+		}
+		if !link.waitIdle(ctx) {
+			t.Fatalf("delay line did not drain: %v", ctx.Err())
+		}
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		if len(deliveredSequences) != packetCount {
+			t.Fatalf("delivered %d/%d packets", len(deliveredSequences), packetCount)
+		}
+		for deliveryIndex, sequence := range deliveredSequences {
+			if sequence != uint64(deliveryIndex+1) || deliveredLatencies[deliveryIndex] != profile.BaseDelay {
+				t.Fatalf(
+					"delivery %d sequence=%d latency=%s want sequence=%d latency=%s",
+					deliveryIndex,
+					sequence,
+					deliveredLatencies[deliveryIndex],
+					deliveryIndex+1,
+					profile.BaseDelay,
+				)
+			}
+		}
+	})
+}
+
+// A burst whose serialization backlog exceeds either configured bound is
+// tail-dropped exactly as before, and the survivors keep exact token spacing.
+// Once that backlog is on the wire, the same queue admits a new burst while
+// every earlier packet is still in the propagation delay line.
+func TestSimulatorSerializationBacklogTailDropsAtQueueBounds(t *testing.T) {
+	const packetByteCount = 1000
+	const burstPacketCount = 10
+	for _, test := range []struct {
+		name             string
+		queuePacketCount int
+		queueByteCount   int
+		admittedCount    int
+	}{
+		{name: "packet bound", queuePacketCount: 4, queueByteCount: 64 * packetByteCount, admittedCount: 4},
+		{name: "byte bound", queuePacketCount: 64, queueByteCount: 5 * packetByteCount / 2, admittedCount: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				profile := simulatorTestLinkProfile()
+				profile.RateBitsPerSecond = 8_000_000 // one 1000-byte packet per millisecond
+				profile.BurstByteCount = 1
+				profile.BaseDelay = time.Second
+				profile.QueuePacketCount = test.queuePacketCount
+				profile.QueueByteCount = test.queueByteCount
+				observations := make(chan linkScheduleObservation, 2*burstPacketCount)
+				link := newDirectionalLink(ctx, profile, 2026120902, func([]byte) bool { return true })
+				link.setAfterPacketScheduledForTest(func(observation linkScheduleObservation) {
+					observations <- observation
+				})
+				defer link.close()
+				offerBurst := func() {
+					for range burstPacketCount {
+						if _, err := link.submit(make([]byte, packetByteCount)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				droppedCount := burstPacketCount - test.admittedCount
+				offerBurst()
+				snapshot := link.snapshot()
+				if snapshot.AdmittedPacketCount != uint64(test.admittedCount) ||
+					snapshot.QueueDropPacketCount != uint64(droppedCount) ||
+					snapshot.BufferedPacketCount != test.admittedCount ||
+					snapshot.BufferedByteCount != test.admittedCount*packetByteCount {
+					t.Fatalf("first burst disposition=%+v", snapshot)
+				}
+				var previous linkScheduleObservation
+				for observationIndex := range test.admittedCount {
+					var observation linkScheduleObservation
+					select {
+					case observation = <-observations:
+					case <-ctx.Done():
+						t.Fatalf("observed %d/%d burst schedules: %v", observationIndex, test.admittedCount, ctx.Err())
+					}
+					rateDelay := observation.rateReadyTime.Sub(observation.scheduleTime)
+					if 0 < observationIndex {
+						rateDelay = observation.rateReadyTime.Sub(previous.rateReadyTime)
+					}
+					wantRateDelay := time.Millisecond
+					if observationIndex == 0 {
+						wantRateDelay = time.Millisecond - time.Microsecond
+					}
+					if rateDelay != wantRateDelay ||
+						observation.releaseTime.Sub(observation.rateReadyTime) != profile.BaseDelay {
+						t.Fatalf("burst schedule %d=%+v previous=%+v", observationIndex, observation, previous)
+					}
+					previous = observation
+				}
+				// The whole backlog serializes and stays in the one-second delay line.
+				time.Sleep(time.Until(previous.rateReadyTime))
+				snapshot = link.snapshot()
+				if snapshot.BufferedPacketCount != 0 || snapshot.BufferedByteCount != 0 ||
+					snapshot.QueuedPacketCount != test.admittedCount || snapshot.DeliveredPacketCount != 0 {
+					t.Fatalf("serialized backlog disposition=%+v", snapshot)
+				}
+				offerBurst()
+				snapshot = link.snapshot()
+				if snapshot.AdmittedPacketCount != uint64(2*test.admittedCount) ||
+					snapshot.QueueDropPacketCount != uint64(2*droppedCount) ||
+					snapshot.QueuedPacketCount != 2*test.admittedCount ||
+					snapshot.BufferedPacketCount != test.admittedCount {
+					t.Fatalf("second burst disposition=%+v", snapshot)
+				}
+				if !link.waitIdle(ctx) {
+					t.Fatalf("bursts did not drain: %v", ctx.Err())
+				}
+				snapshot = link.snapshot()
+				if snapshot.DeliveredPacketCount != uint64(2*test.admittedCount) ||
+					snapshot.MaximumBufferedPackets != test.admittedCount ||
+					snapshot.MaximumBufferedBytes != test.admittedCount*packetByteCount ||
+					snapshot.MaximumQueuedPackets != 2*test.admittedCount ||
+					snapshot.BufferedPacketCount != 0 || snapshot.BufferedByteCount != 0 {
+					t.Fatalf("burst terminal disposition=%+v", snapshot)
+				}
+			})
+		})
+	}
+}
+
+// A packet refused at scheduler ingress never reaches serialization and
+// returns its buffer share at that terminal. Ingress capacity follows the
+// construction profile, so only a later queue increase can reach this path.
+func TestSimulatorIngressRefusalReturnsBufferShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		const packetByteCount = 1000
+		profile := simulatorTestLinkProfile()
+		profile.RateBitsPerSecond = 8_000_000 // one 1000-byte packet per millisecond
+		profile.BurstByteCount = 1
+		profile.QueuePacketCount = 1
+		profile.QueueByteCount = 4 * packetByteCount
+		link := newDirectionalLink(ctx, profile, 2026120903, func([]byte) bool { return true })
+		releaseSchedule := make(chan struct{})
+		var releaseScheduleOnce sync.Once
+		release := func() {
+			releaseScheduleOnce.Do(func() { close(releaseSchedule) })
+		}
+		t.Cleanup(func() {
+			release()
+			link.close()
+		})
+		raisedProfile := profile
+		raisedProfile.QueuePacketCount = 4
+		if _, err := link.updateProfile(raisedProfile, "raise-queue", time.Now()); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if !link.waitIdle(ctx) {
-		t.Fatal("bounded queue did not drain")
-	}
-	snapshot := link.snapshot()
-	if 4 < snapshot.MaximumQueuedPackets || 4000 < snapshot.MaximumQueuedBytes {
-		t.Fatalf("queue exceeded bounds: %+v", snapshot)
-	}
-	if snapshot.QueueDropPacketCount == 0 || snapshot.ReceiverDropPacketCount == 0 ||
-		snapshot.AchievedRateBits <= 0 {
-		t.Fatalf("expected queue and receiver drops: %+v", snapshot)
-	}
+		scheduled := make(chan struct{})
+		link.setAfterPacketScheduledForTest(func(observation linkScheduleObservation) {
+			if observation.sequence == 1 {
+				close(scheduled)
+				<-releaseSchedule
+			}
+		})
+		for packetIndex := range 3 {
+			if _, err := link.submit(make([]byte, packetByteCount)); err != nil {
+				t.Fatal(err)
+			}
+			if packetIndex == 0 {
+				select {
+				case <-scheduled:
+				case <-ctx.Done():
+					t.Fatalf("first packet did not reach the scheduler: %v", ctx.Err())
+				}
+			}
+		}
+		// The first packet is under serialization, the second fills the
+		// one-slot ingress, and the third was admitted but refused there.
+		snapshot := link.snapshot()
+		if link.submittedPackets.Load() != 3 || snapshot.AdmittedPacketCount != 2 ||
+			snapshot.QueueDropPacketCount != 1 || snapshot.QueuedPacketCount != 2 ||
+			snapshot.QueuedByteCount != 2*packetByteCount || snapshot.BufferedPacketCount != 2 ||
+			snapshot.BufferedByteCount != 2*packetByteCount || snapshot.MaximumBufferedPackets != 3 {
+			t.Fatalf("ingress refusal disposition=%+v submitted=%d", snapshot, link.submittedPackets.Load())
+		}
+		release()
+		if !link.waitIdle(ctx) {
+			t.Fatalf("ingress refusal link did not drain: %v", ctx.Err())
+		}
+		snapshot = link.snapshot()
+		if snapshot.DeliveredPacketCount != 2 || snapshot.QueueDropPacketCount != 1 ||
+			snapshot.QueuedPacketCount != 0 || snapshot.BufferedPacketCount != 0 ||
+			snapshot.BufferedByteCount != 0 {
+			t.Fatalf("ingress refusal terminal=%+v", snapshot)
+		}
+	})
+}
+
+// Negative jitter larger than the fixed delay can deliver a packet before its
+// serialization completes. Delivery ends link ownership, so the packet returns
+// its buffer share then. Seed 2026120904 draws -49.51 ms of jitter for the
+// first packet, which the precondition below verifies.
+func TestSimulatorEarlyJitterReleaseReturnsBufferShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		const packetByteCount = 1000
+		profile := simulatorTestLinkProfile()
+		profile.RateBitsPerSecond = 80_000 // one 1000-byte packet per 100 ms
+		profile.BurstByteCount = 1
+		profile.BaseDelay = 10 * time.Millisecond
+		profile.Jitter = 100 * time.Millisecond
+		profile.QueuePacketCount = 1
+		profile.QueueByteCount = packetByteCount
+		observations := make(chan linkScheduleObservation, 2)
+		link := newDirectionalLink(ctx, profile, 2026120904, func([]byte) bool { return true })
+		link.setAfterPacketScheduledForTest(func(observation linkScheduleObservation) {
+			observations <- observation
+		})
+		defer link.close()
+		if _, err := link.submit(make([]byte, packetByteCount)); err != nil {
+			t.Fatal(err)
+		}
+		var observation linkScheduleObservation
+		select {
+		case observation = <-observations:
+		case <-ctx.Done():
+			t.Fatalf("early packet did not reach the scheduler: %v", ctx.Err())
+		}
+		if !observation.releaseTime.Before(observation.rateReadyTime) {
+			t.Fatalf("seed no longer releases before serialization completes: %+v", observation)
+		}
+		if !link.waitIdle(ctx) {
+			t.Fatalf("early packet was not delivered: %v", ctx.Err())
+		}
+		if !time.Now().Before(observation.rateReadyTime) {
+			t.Fatalf("delivery waited for serialization: now=%s %+v", time.Now(), observation)
+		}
+		snapshot := link.snapshot()
+		if snapshot.DeliveredPacketCount != 1 || snapshot.QueuedPacketCount != 0 ||
+			snapshot.BufferedPacketCount != 0 || snapshot.BufferedByteCount != 0 {
+			t.Fatalf("early delivery disposition=%+v", snapshot)
+		}
+		if _, err := link.submit(make([]byte, packetByteCount)); err != nil {
+			t.Fatal(err)
+		}
+		snapshot = link.snapshot()
+		if snapshot.AdmittedPacketCount != 2 || snapshot.QueueDropPacketCount != 0 ||
+			snapshot.BufferedPacketCount != 1 {
+			t.Fatalf("early delivery left a stale buffer share: %+v", snapshot)
+		}
+		if !link.waitIdle(ctx) {
+			t.Fatalf("second packet was not delivered: %v", ctx.Err())
+		}
+		snapshot = link.snapshot()
+		if snapshot.DeliveredPacketCount != 2 || snapshot.QueuedPacketCount != 0 ||
+			snapshot.BufferedPacketCount != 0 || snapshot.BufferedByteCount != 0 {
+			t.Fatalf("early delivery terminal=%+v", snapshot)
+		}
+	})
+}
+
+// A duplicate is a second physical packet with its own serialization slot, so
+// its buffer share retires one serialization after the original's. A full
+// buffer still refuses a later duplicate.
+func TestSimulatorDuplicateBufferShareRetiresAtItsRateReadyTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		const packetByteCount = 1000
+		profile := simulatorTestLinkProfile()
+		profile.RateBitsPerSecond = 8_000_000 // one 1000-byte packet per millisecond
+		profile.BurstByteCount = 1
+		profile.BaseDelay = time.Second
+		profile.QueuePacketCount = 2
+		profile.QueueByteCount = 2 * packetByteCount
+		profile.DuplicateProbability = 1
+		observations := make(chan linkScheduleObservation, 2)
+		link := newDirectionalLink(ctx, profile, 2026120905, func([]byte) bool { return true })
+		link.setAfterPacketScheduledForTest(func(observation linkScheduleObservation) {
+			observations <- observation
+		})
+		defer link.close()
+		nextObservation := func() linkScheduleObservation {
+			t.Helper()
+			select {
+			case observation := <-observations:
+				return observation
+			case <-ctx.Done():
+				t.Fatalf("duplicate schedule was not observed: %v", ctx.Err())
+				return linkScheduleObservation{}
+			}
+		}
+		requireBuffer := func(name string, queuedPacketCount int, bufferedPacketCount int) {
+			t.Helper()
+			snapshot := link.snapshot()
+			if snapshot.QueuedPacketCount != queuedPacketCount ||
+				snapshot.BufferedPacketCount != bufferedPacketCount ||
+				snapshot.BufferedByteCount != bufferedPacketCount*packetByteCount {
+				t.Fatalf("%s disposition=%+v", name, snapshot)
+			}
+		}
+		if _, err := link.submit(make([]byte, packetByteCount)); err != nil {
+			t.Fatal(err)
+		}
+		first := nextObservation()
+		if !first.duplicateScheduled ||
+			first.duplicateRateReadyTime.Sub(first.rateReadyTime) != time.Millisecond {
+			t.Fatalf("first duplicate schedule=%+v", first)
+		}
+		if _, err := link.submit(make([]byte, packetByteCount)); err != nil {
+			t.Fatal(err)
+		}
+		requireBuffer("original and duplicate serializing", 2, 2)
+		time.Sleep(time.Until(first.rateReadyTime))
+		requireBuffer("duplicate serializing", 2, 1)
+		if _, err := link.submit(make([]byte, packetByteCount)); err != nil {
+			t.Fatal(err)
+		}
+		if second := nextObservation(); second.duplicateScheduled {
+			t.Fatalf("full buffer admitted a duplicate: %+v", second)
+		}
+		requireBuffer("duplicate and next original serializing", 3, 2)
+		time.Sleep(time.Until(first.duplicateRateReadyTime))
+		requireBuffer("next original serializing", 3, 1)
+		if !link.waitIdle(ctx) {
+			t.Fatalf("duplicate link did not drain: %v", ctx.Err())
+		}
+		snapshot := link.snapshot()
+		if snapshot.AdmittedPacketCount != 2 || snapshot.QueueDropPacketCount != 1 ||
+			snapshot.DuplicatePacketCount != 1 || snapshot.DeliveredPacketCount != 3 ||
+			snapshot.MaximumBufferedPackets != 2 || snapshot.BufferedPacketCount != 0 ||
+			snapshot.BufferedByteCount != 0 {
+			t.Fatalf("duplicate terminal disposition=%+v", snapshot)
+		}
+	})
+}
+
+// A duplicate is admitted against the serialization backlog alone. Two packets
+// ten milliseconds apart each get a duplicate on a two-packet queue while the
+// first pair is still in the one-second delay line; charging that delay line
+// would refuse the second duplicate.
+func TestSimulatorDuplicateAdmissionIgnoresDelayLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		const packetByteCount = 1000
+		profile := simulatorTestLinkProfile()
+		profile.RateBitsPerSecond = 8_000_000 // one 1000-byte packet per millisecond
+		profile.BurstByteCount = 2 * packetByteCount
+		profile.BaseDelay = time.Second
+		profile.QueuePacketCount = 2
+		profile.QueueByteCount = 2 * packetByteCount
+		profile.DuplicateProbability = 1
+		observations := make(chan linkScheduleObservation, 2)
+		link := newDirectionalLink(ctx, profile, 2026120906, func([]byte) bool { return true })
+		link.setAfterPacketScheduledForTest(func(observation linkScheduleObservation) {
+			observations <- observation
+		})
+		defer link.close()
+		for packetIndex := range 2 {
+			if 0 < packetIndex {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if _, err := link.submit(make([]byte, packetByteCount)); err != nil {
+				t.Fatal(err)
+			}
+			var observation linkScheduleObservation
+			select {
+			case observation = <-observations:
+			case <-ctx.Done():
+				t.Fatalf("packet %d schedule was not observed: %v", packetIndex, ctx.Err())
+			}
+			// Burst credit serializes the packet and its duplicate at once, so
+			// both enter the delay line and the buffer is empty again.
+			if !observation.duplicateScheduled ||
+				!observation.rateReadyTime.Equal(observation.scheduleTime) ||
+				!observation.duplicateRateReadyTime.Equal(observation.scheduleTime) {
+				t.Fatalf("packet %d duplicate schedule=%+v", packetIndex, observation)
+			}
+		}
+		snapshot := link.snapshot()
+		if snapshot.AdmittedPacketCount != 2 || snapshot.DuplicatePacketCount != 2 ||
+			snapshot.QueueDropPacketCount != 0 || snapshot.QueuedPacketCount != 4 ||
+			snapshot.BufferedPacketCount != 0 || snapshot.MaximumBufferedPackets != 1 {
+			t.Fatalf("duplicate admission charged the delay line: %+v", snapshot)
+		}
+		if !link.waitIdle(ctx) {
+			t.Fatalf("duplicated delay line did not drain: %v", ctx.Err())
+		}
+		snapshot = link.snapshot()
+		if snapshot.DeliveredPacketCount != 4 || snapshot.QueuedPacketCount != 0 ||
+			snapshot.BufferedPacketCount != 0 || snapshot.BufferedByteCount != 0 {
+			t.Fatalf("duplicated delay line terminal=%+v", snapshot)
+		}
+	})
 }
 
 // Measurement snapshots retain the resolved queue-loss policy so a composed
@@ -369,7 +814,7 @@ func TestSimulatorEveryNLossMatchesExpectedVector(t *testing.T) {
 	}
 }
 
-// In-path loss retains queue ownership, consumes exact token serialization and
+// In-path loss retains link ownership, consumes exact token serialization and
 // fixed delay, and charges outer wire bytes before its terminal disposition.
 func TestSimulatorLossConsumesWireScheduleBeforeTerminalDrop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -450,7 +895,7 @@ func TestSimulatorLossConsumesWireScheduleBeforeTerminalDrop(t *testing.T) {
 }
 
 // An outage takes precedence over configured loss but still consumes the same
-// exact serialization, fixed delay, queue residency, and outer wire bytes.
+// exact serialization, fixed delay, link ownership, and outer wire bytes.
 func TestSimulatorBlackholeConsumesWireScheduleBeforeTerminalDrop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -514,59 +959,87 @@ func TestSimulatorBlackholeConsumesWireScheduleBeforeTerminalDrop(t *testing.T) 
 	}
 }
 
-// A loss packet held inside the wire scheduler continues to occupy the hard
-// ingress queue, so the next admission has one exact queue-drop disposition.
+// A scheduled loss holds its buffer share until its serialization completes,
+// so an admission meanwhile has one exact queue-drop disposition. On the wire
+// the loss keeps only link ownership in the delay line, and the one-packet
+// queue admits the next packet before the loss reaches its terminal drop.
 func TestSimulatorScheduledLossRetainsQueueReservation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	profile := simulatorTestLinkProfile()
-	profile.QueuePacketCount = 1
-	profile.QueueByteCount = 1000
-	profile.LossModel = lossModelEveryN
-	profile.DropEveryPacketCount = 1
-	link := newDirectionalLink(ctx, profile, 403, func([]byte) bool { return true })
-	releaseSchedule := make(chan struct{})
-	var releaseScheduleOnce sync.Once
-	release := func() {
-		releaseScheduleOnce.Do(func() { close(releaseSchedule) })
-	}
-	t.Cleanup(func() {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		profile := simulatorTestLinkProfile()
+		profile.RateBitsPerSecond = 8_000_000
+		profile.BurstByteCount = 1
+		profile.BaseDelay = 10 * time.Millisecond
+		profile.QueuePacketCount = 1
+		profile.QueueByteCount = 1000
+		profile.LossModel = lossModelEveryN
+		profile.DropEveryPacketCount = 1
+		link := newDirectionalLink(ctx, profile, 403, func([]byte) bool { return true })
+		releaseSchedule := make(chan struct{})
+		var releaseScheduleOnce sync.Once
+		release := func() {
+			releaseScheduleOnce.Do(func() { close(releaseSchedule) })
+		}
+		t.Cleanup(func() {
+			release()
+			link.close()
+		})
+		scheduled := make(chan linkScheduleObservation, 1)
+		link.setAfterPacketScheduledForTest(func(observation linkScheduleObservation) {
+			if observation.sequence == 1 {
+				scheduled <- observation
+				<-releaseSchedule
+			}
+		})
+		if _, err := link.submit(make([]byte, 1000)); err != nil {
+			t.Fatal(err)
+		}
+		var observation linkScheduleObservation
+		select {
+		case observation = <-scheduled:
+		case <-ctx.Done():
+			t.Fatalf("first loss did not enter scheduler: %v", ctx.Err())
+		}
+		if observation.terminalDropCause != linkTerminalDropLoss ||
+			observation.rateReadyTime.Sub(observation.scheduleTime) != 999*time.Microsecond {
+			t.Fatalf("first loss schedule=%+v", observation)
+		}
+		if _, err := link.submit(make([]byte, 1000)); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := link.snapshot()
+		if link.submittedPackets.Load() != 2 || snapshot.AdmittedPacketCount != 1 ||
+			snapshot.QueueDropPacketCount != 1 || snapshot.LossDropPacketCount != 0 ||
+			snapshot.WireByteCount != 1000 || snapshot.QueuedPacketCount != 1 ||
+			snapshot.QueuedByteCount != 1000 || snapshot.BufferedPacketCount != 1 ||
+			snapshot.BufferedByteCount != 1000 {
+			t.Fatalf("held loss queue disposition=%+v submitted=%d", snapshot, link.submittedPackets.Load())
+		}
+		// The held scheduler cannot release the loss; only its serialization ends.
+		time.Sleep(time.Until(observation.rateReadyTime))
+		if _, err := link.submit(make([]byte, 1000)); err != nil {
+			t.Fatal(err)
+		}
+		snapshot = link.snapshot()
+		if link.submittedPackets.Load() != 3 || snapshot.AdmittedPacketCount != 2 ||
+			snapshot.QueueDropPacketCount != 1 || snapshot.LossDropPacketCount != 0 ||
+			snapshot.QueuedPacketCount != 2 || snapshot.QueuedByteCount != 2000 ||
+			snapshot.BufferedPacketCount != 1 || snapshot.BufferedByteCount != 1000 {
+			t.Fatalf("serialized loss queue disposition=%+v submitted=%d", snapshot, link.submittedPackets.Load())
+		}
 		release()
-		link.close()
+		if !link.waitIdle(ctx) {
+			t.Fatalf("held loss did not drain: %v", ctx.Err())
+		}
+		snapshot = link.snapshot()
+		if snapshot.LossDropPacketCount != 2 || snapshot.QueueDropPacketCount != 1 ||
+			snapshot.WireByteCount != 2000 || snapshot.QueuedPacketCount != 0 ||
+			snapshot.QueuedByteCount != 0 || snapshot.BufferedPacketCount != 0 ||
+			snapshot.BufferedByteCount != 0 {
+			t.Fatalf("held loss terminal disposition=%+v", snapshot)
+		}
 	})
-	scheduled := make(chan linkScheduleObservation, 1)
-	link.setAfterPacketScheduledForTest(func(observation linkScheduleObservation) {
-		scheduled <- observation
-		<-releaseSchedule
-	})
-	if _, err := link.submit(make([]byte, 1000)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-scheduled:
-	case <-ctx.Done():
-		t.Fatalf("first loss did not enter scheduler: %v", ctx.Err())
-	}
-	if _, err := link.submit(make([]byte, 1000)); err != nil {
-		t.Fatal(err)
-	}
-	snapshot := link.snapshot()
-	if link.submittedPackets.Load() != 2 || snapshot.AdmittedPacketCount != 1 ||
-		snapshot.QueueDropPacketCount != 1 || snapshot.LossDropPacketCount != 0 ||
-		snapshot.WireByteCount != 1000 || snapshot.QueuedPacketCount != 1 ||
-		snapshot.QueuedByteCount != 1000 {
-		t.Fatalf("held loss queue disposition=%+v submitted=%d", snapshot, link.submittedPackets.Load())
-	}
-	release()
-	if !link.waitIdle(ctx) {
-		t.Fatalf("held loss did not drain: %v", ctx.Err())
-	}
-	snapshot = link.snapshot()
-	if snapshot.LossDropPacketCount != 1 || snapshot.QueueDropPacketCount != 1 ||
-		snapshot.WireByteCount != 1000 || snapshot.QueuedPacketCount != 0 ||
-		snapshot.QueuedByteCount != 0 {
-		t.Fatalf("held loss terminal disposition=%+v", snapshot)
-	}
 }
 
 // Loss classification precedes survivor-only duplication and reordering, so
@@ -720,16 +1193,19 @@ func TestSimulatorDuplicatesConsumeSerializationQueueAndWire(t *testing.T) {
 	if link.submittedPackets.Load() != 3 || snapshot.AdmittedPacketCount != 2 ||
 		snapshot.DuplicatePacketCount != 2 || snapshot.QueueDropPacketCount != 1 ||
 		snapshot.WireByteCount != 4*packetByteCount || snapshot.QueuedPacketCount != 4 ||
-		snapshot.QueuedByteCount != 4*packetByteCount || snapshot.AchievedRateBits != 0 {
+		snapshot.QueuedByteCount != 4*packetByteCount || snapshot.AchievedRateBits != 0 ||
+		snapshot.BufferedPacketCount != 4 || snapshot.BufferedByteCount != 4*packetByteCount {
 		t.Fatalf("scheduled duplicate disposition=%+v submitted=%d", snapshot, link.submittedPackets.Load())
 	}
 	release()
 	link.close()
+	// Cancellation before serialization completes returns every buffer share.
 	snapshot = link.snapshot()
 	if snapshot.CanceledDropPacketCount != 4 || snapshot.DeliveredPacketCount != 0 ||
 		snapshot.ReceiverDropPacketCount != 0 || snapshot.QueuedPacketCount != 0 ||
 		snapshot.QueuedByteCount != 0 || snapshot.WireByteCount != 4*packetByteCount ||
-		snapshot.AchievedRateBits <= 0 {
+		snapshot.AchievedRateBits <= 0 || snapshot.BufferedPacketCount != 0 ||
+		snapshot.BufferedByteCount != 0 {
 		t.Fatalf("canceled duplicate wire disposition=%+v", snapshot)
 	}
 }
@@ -1022,6 +1498,7 @@ func TestSimulatorShutdownJoinsReservedSubmission(t *testing.T) {
 		if link.submittedPackets.Load() != 1 || snapshot.AdmittedPacketCount != 1 ||
 			snapshot.AdmittedByteCount != 100 || snapshot.CanceledDropPacketCount != 1 ||
 			snapshot.QueuedPacketCount != 0 || snapshot.QueuedByteCount != 0 ||
+			snapshot.BufferedPacketCount != 0 || snapshot.BufferedByteCount != 0 ||
 			snapshot.WireByteCount != 0 || snapshot.AchievedRateBits != 0 {
 			t.Fatalf("%s: ownership disposition=%+v submitted=%d", test.name, snapshot, link.submittedPackets.Load())
 		}
@@ -1055,6 +1532,7 @@ func TestSimulatorCloseDrainsQueuedPackets(t *testing.T) {
 		t.Fatalf("delivered %d packets after immediate close", deliveredPacketCount.Load())
 	}
 	if snapshot := link.snapshot(); snapshot.QueuedPacketCount != 0 || snapshot.QueuedByteCount != 0 ||
+		snapshot.BufferedPacketCount != 0 || snapshot.BufferedByteCount != 0 ||
 		snapshot.CanceledDropPacketCount != 20 || snapshot.AdmittedPacketCount != 20 {
 		t.Fatalf("close disposition was not 20 exact cancellation drops: %+v", snapshot)
 	}

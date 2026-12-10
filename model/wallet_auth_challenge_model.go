@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -29,11 +30,39 @@ const (
 	// client-supplied timestamp.
 	WalletAuthChallengeSkewFuture = 1 * time.Minute
 	WalletAuthChallengeValueBytes = 32
+
+	// joins a challenge token to the operator it binds to, in the challenge line
+	walletAuthChallengeOperatorSeparator = " for "
+	// the stored challenge value is at most 128 characters: the 44 of the
+	// token, the separator and the domain
+	walletAuthOperatorDomainMaxLength = 79
 )
+
+// A sign-in challenge names the operator that issued it, so a wallet (a
+// miner's hotkey) that signs in to several operators can tell one operator's
+// challenge from another's, and a signature over one operator's challenge
+// cannot be passed on to sign in at another:
+//
+//	Sign in to URnetwork
+//	Challenge: <token> for <operator domain>
+//	Timestamp: <unix seconds>
+//
+// The domain is this server's WARP_DOMAIN (bringyour.com on main). A client
+// asks for a bound challenge by naming the operator; one that names none gets
+// the challenge without an operator until walletAuthUnboundChallengeEnd, which
+// every client from before bound challenges reads. From then on every
+// challenge is bound and a signed challenge that names no operator is refused.
+// The apps, the web app and the sdk accept the bound form: they read the
+// challenge line as any non-empty value.
+var walletAuthUnboundChallengeEnd = time.Date(2027, time.January, 12, 0, 0, 0, 0, time.UTC)
 
 type WalletAuthChallengeArgs struct {
 	WalletAddress *string `json:"wallet_address,omitempty"`
 	Blockchain    *string `json:"blockchain,omitempty"`
+	// The operator the client means to sign in to: its domain, or the API
+	// host it reached. A domain outside this operator's is refused. The
+	// challenge names this operator's domain.
+	Operator *string `json:"operator,omitempty"`
 }
 
 // WalletAuthChallengeResult carries everything a wallet needs to sign in.
@@ -55,15 +84,102 @@ type WalletAuthChallengeArgs struct {
 // session it was issued in. If a login QR is ever wanted, it must encode a
 // pairing or hand-off reference, never this payload.
 type WalletAuthChallengeResult struct {
-	Challenge       string                          `json:"challenge"`
-	Timestamp       int64                           `json:"timestamp"`
-	ExpiresIn       int64                           `json:"expires_in"`
-	MessageTemplate string                          `json:"message_template"`
-	Error           *WalletAuthChallengeResultError `json:"error,omitempty"`
+	// the challenge line's value: the token, and for a bound challenge
+	// " for " and the operator's domain
+	Challenge       string `json:"challenge"`
+	Timestamp       int64  `json:"timestamp"`
+	ExpiresIn       int64  `json:"expires_in"`
+	MessageTemplate string `json:"message_template"`
+	// the operator the challenge is bound to; empty for an unbound challenge
+	Operator string                          `json:"operator,omitempty"`
+	Error    *WalletAuthChallengeResultError `json:"error,omitempty"`
 }
 
 type WalletAuthChallengeResultError struct {
 	Message string `json:"message"`
+}
+
+// This operator's domain, as sign-in challenges name it, or "" when the
+// server has none (a development host without WARP_DOMAIN), which issues and
+// accepts only unbound challenges.
+func walletAuthOperatorDomain() string {
+	domain, err := server.Domain()
+	if err != nil {
+		return ""
+	}
+	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	if !validWalletAuthOperatorDomain(domain) {
+		glog.Errorf("[wallet auth]WARP_DOMAIN %q is not a DNS name of at most %d characters; sign-in challenges are not bound", domain, walletAuthOperatorDomainMaxLength)
+		return ""
+	}
+	return domain
+}
+
+// Lowercase labels of letters, digits and inner hyphens; at least two labels,
+// a top-level label that is not all digits, and short enough to store.
+func validWalletAuthOperatorDomain(domain string) bool {
+	if len(domain) == 0 || len(domain) > walletAuthOperatorDomainMaxLength {
+		return false
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, character := range label {
+			if !(character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || character == '-') {
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+// The operator a new challenge binds to, or "" for an unbound one. A client
+// that names an operator gets a challenge bound to this one, unless the name is
+// a domain outside this operator's (an address or a loopback name says nothing
+// about which operator it reached). A client that names none gets an unbound
+// challenge until walletAuthUnboundChallengeEnd.
+func walletAuthChallengeOperator(requested string, domain string, now time.Time) (string, error) {
+	requested = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(requested)), ".")
+	switch {
+	case requested == "":
+		if domain == "" || now.Before(walletAuthUnboundChallengeEnd) {
+			return "", nil
+		}
+		return domain, nil
+	case domain == "":
+		return "", errors.New("400 this operator has no domain to bind a sign-in challenge to")
+	case requested == "localhost" || net.ParseIP(requested) != nil:
+		return domain, nil
+	case requested != domain && !strings.HasSuffix(requested, "."+domain):
+		return "", fmt.Errorf("400 this operator is %s, not %s", domain, requested)
+	}
+	return domain, nil
+}
+
+// Whether a signed challenge may sign in here: one bound to this operator, or
+// one bound to none before walletAuthUnboundChallengeEnd (or on a server with
+// no domain). Its message must still be the exact one issued, which the
+// stored challenge value enforces.
+func checkWalletAuthChallengeOperator(challengeValue string, domain string, now time.Time) error {
+	token, operator, bound := strings.Cut(challengeValue, walletAuthChallengeOperatorSeparator)
+	switch {
+	case !bound && (domain == "" || now.Before(walletAuthUnboundChallengeEnd)):
+		return nil
+	case !bound:
+		return fmt.Errorf("400 the challenge names no operator; sign-in challenges name their operator since %s", walletAuthUnboundChallengeEnd.Format("2006-01-02"))
+	case token == "" || strings.Contains(operator, " "):
+		return errors.New("400 invalid message format")
+	case domain == "":
+		return fmt.Errorf("400 the challenge is for the operator %s, and this operator has no domain", operator)
+	case operator != domain:
+		return fmt.Errorf("400 the challenge is for the operator %s, not this operator %s", operator, domain)
+	}
+	return nil
 }
 
 func CreateWalletAuthChallenge(
@@ -72,6 +188,19 @@ func CreateWalletAuthChallenge(
 ) *WalletAuthChallengeResult {
 	now := server.NowUtc()
 	expire := now.Add(WalletAuthChallengeLifetime)
+
+	requestedOperator := ""
+	if args.Operator != nil {
+		requestedOperator = *args.Operator
+	}
+	operator, err := walletAuthChallengeOperator(requestedOperator, walletAuthOperatorDomain(), now)
+	if err != nil {
+		return &WalletAuthChallengeResult{
+			Error: &WalletAuthChallengeResultError{
+				Message: err.Error(),
+			},
+		}
+	}
 
 	challengeBytes := make([]byte, WalletAuthChallengeValueBytes)
 	if _, err := rand.Read(challengeBytes); err != nil {
@@ -83,6 +212,11 @@ func CreateWalletAuthChallenge(
 		}
 	}
 	challengeValue := base64.URLEncoding.EncodeToString(challengeBytes)
+	if operator != "" {
+		// the stored value is the whole challenge line, so a signed message
+		// with the operator taken out or changed finds no challenge
+		challengeValue += walletAuthChallengeOperatorSeparator + operator
+	}
 
 	blockchainStr := ""
 	if args.Blockchain != nil {
@@ -158,11 +292,13 @@ func CreateWalletAuthChallenge(
 		Timestamp:       now.Unix(),
 		ExpiresIn:       int64(WalletAuthChallengeLifetime / time.Second),
 		MessageTemplate: message,
+		Operator:        operator,
 	}
 }
 
 // FormatWalletAuthChallengeMessage builds the exact text the wallet signs:
-// three LF-separated lines carrying the challenge and the server timestamp.
+// three LF-separated lines carrying the challenge (for a bound challenge, the
+// token and the operator) and the server timestamp.
 // The server returns the finished string as WalletAuthChallengeResult
 // .MessageTemplate, so a client never needs to build it -- but any client
 // that does (the dashboard hook, the apps' wallet sheets, the SDK) must match
@@ -318,6 +454,15 @@ func UseWalletAuthChallenge(
 			Valid:             false,
 			SignatureMismatch: true,
 			Error:             &WalletAuthChallengeResultError{Message: "401 invalid signature"},
+		}, nil
+	}
+
+	// a challenge another operator issued, or one naming none once those end,
+	// never signs in here, even if this server holds a challenge of that value
+	if err := checkWalletAuthChallengeOperator(challengeValue, walletAuthOperatorDomain(), now); err != nil {
+		return &UseWalletAuthChallengeResult{
+			Valid: false,
+			Error: &WalletAuthChallengeResultError{Message: err.Error()},
 		}, nil
 	}
 
