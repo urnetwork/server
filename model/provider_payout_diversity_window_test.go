@@ -156,3 +156,76 @@ func TestLimitProvidersPerPayoutGroupCountsANamedWindowExitOnce(t *testing.T) {
 		t.Errorf("kept %d exits and dropped %d, want the named window exit and one more, and one dropped", len(kept), dropped)
 	}
 }
+
+// Whether FindProviders2 answers the exit a request names by client id, with
+// the window destinations, as connect encodes them.
+func payoutWindowTestFindNamed(
+	ctx context.Context,
+	t testing.TB,
+	clientId server.Id,
+	windowDestinations [][]server.Id,
+) bool {
+	t.Helper()
+	body := map[string]any{
+		"specs": []map[string]any{{"client_id": clientId}},
+	}
+	if windowDestinations != nil {
+		body["window_destinations"] = windowDestinations
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := &FindProviders2Args{}
+	if err := json.Unmarshal(encoded, args); err != nil {
+		t.Fatal(err)
+	}
+	clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "payout-window-test", false, false))
+	result, err := FindProviders2(args, clientSession)
+	if err != nil || result == nil {
+		t.Fatalf("find providers: %v", err)
+	}
+	for _, provider := range result.Providers {
+		if provider.ClientId == clientId {
+			return true
+		}
+	}
+	return false
+}
+
+// A window's remembered exits are asked for by client id, each with the window
+// and the remembered exits before it as window destinations (connect
+// ip_remote_multi_client_recent_exits.go). The rule holds such a request's
+// named exit as it holds any exit: a remembered exit of the party the window
+// already holds is not answered, and one of another party is. A sticky
+// window's request, which sends no window, is answered the exit it names.
+func TestFindProviders2PayoutRuleHoldsTheNamedExitsOfARequestWithAWindow(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		locationId := server.NewId()
+		fleetClientIds, rememberedClientId := payoutWindowTestPool(ctx, t, locationId)
+		var windowClientId server.Id
+		for clientId := range fleetClientIds {
+			windowClientId = clientId
+			break
+		}
+		otherClientId := payoutDiversityTestProvider(ctx, server.NewId()).ClientId
+		window := [][]server.Id{{windowClientId}}
+
+		if payoutWindowTestFindNamed(ctx, t, rememberedClientId, window) {
+			t.Errorf("a remembered exit of the party the window holds was answered")
+		}
+		if !payoutWindowTestFindNamed(ctx, t, otherClientId, window) {
+			t.Errorf("a remembered exit of another party was not answered")
+		}
+		// the exits remembered before it count as the window's
+		if payoutWindowTestFindNamed(ctx, t, rememberedClientId, [][]server.Id{{otherClientId}, {windowClientId}}) {
+			t.Errorf("a remembered exit of the party an earlier remembered exit holds was answered")
+		}
+		if !payoutWindowTestFindNamed(ctx, t, rememberedClientId, nil) {
+			t.Errorf("a sticky window's named exit was not answered")
+		}
+	})
+}
