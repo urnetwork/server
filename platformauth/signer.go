@@ -172,9 +172,9 @@ type Signer struct {
 	ctx      context.Context
 	settings *SignerSettings
 	host     string
-	purpose  protocol.PlatformKeyPurpose
-	// whether the signer's key end is the process's key expiry gauge: a
-	// front's server key only
+	// what the keys it signs with are certified for; only a front's server
+	// key's end is the process's key expiry gauge
+	purpose protocol.PlatformKeyPurpose
 	// the host's newest key in date (model.GetPlatformAuthServerKey)
 	load func(ctx context.Context, host string, at time.Time) (*model.PlatformAuthServerKey, error)
 	// the wrapping secret (LoadWrapSecret)
