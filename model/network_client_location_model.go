@@ -6852,6 +6852,23 @@ func FindProviders2(
 	)
 }
 
+// The network whose exits the payout diversity rule exempts as the caller's
+// own, in legacy and in selector mode: the caller the session names, or else
+// the caller the route verified for the rule alone
+// (WithFindProviders2PayoutCaller). Only the rule reads it. The request
+// filter, which answers a network's network-only exits to that network alone,
+// and every other part of a find read the session's caller, so a find that
+// names no caller is answered what it was before the route verified one.
+func findProviders2PayoutCallerNetworkId(clientSession *session.ClientSession) server.Id {
+	if clientSession.ByJwt != nil {
+		return clientSession.ByJwt.NetworkId
+	}
+	if networkId, ok := findProviders2PayoutCaller(clientSession.Ctx); ok {
+		return networkId
+	}
+	return server.Id{}
+}
+
 // The answer to a request before strict post-quantum identity filters it.
 func findProviders2Answer(
 	findProviders2 *FindProviders2Args,
@@ -6952,16 +6969,16 @@ func findProviders2Answer(
 	for _, clientId := range specClientIds {
 		namedClientIds[clientId] = true
 	}
-	// at most MaxProvidersPerPayoutGroup exits of a party in the caller's
-	// window, kept by every draw of the answer (provider_payout_diversity.go)
+	// the caller the session names, which the request filter reads: a find
+	// without one is answered no network's network-only exits
 	var callerNetworkId server.Id
 	if session.ByJwt != nil {
 		callerNetworkId = session.ByJwt.NetworkId
-	} else if networkId, ok := findProviders2PayoutCaller(session.Ctx); ok {
-		// a caller the route verified for this rule alone
-		callerNetworkId = networkId
 	}
-	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, callerNetworkId, namedClientIds)
+	// at most MaxProvidersPerPayoutGroup exits of a party in the caller's
+	// window, kept by every draw of the answer (provider_payout_diversity.go);
+	// the rule alone also knows a caller the route verified
+	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, findProviders2PayoutCallerNetworkId(session), namedClientIds)
 	// under strict post-quantum identity every draw takes listed providers
 	// only, which the filter of the answer keeps (FindProviders2), so the
 	// rule draws from them alone

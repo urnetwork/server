@@ -282,3 +282,60 @@ func TestFindProviders2PayoutRuleExemptsTheVerifiedCallersOwnExits(t *testing.T)
 		}
 	})
 }
+
+// The caller the route verified is the payout rule's alone: the request
+// filter, which answers a network's network-only exits to that network only,
+// reads the session's caller, and a find over http names none. So the
+// verified caller's network-only exits stay out of the answer, as they are out
+// of any find that names no caller, while its public exits are no other party
+// to the rule. The caller the session names, as in process, is answered both.
+func TestFindProviders2PayoutCallerIsAnsweredNoNetworkOnlyExit(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		locationId := server.NewId()
+		callerNetworkId := server.NewId()
+		networkOnlyClientIds := map[server.Id]bool{}
+		scores := []*ClientScore{}
+		for range 2 {
+			score := payoutDiversityTestProvider(ctx, callerNetworkId)
+			score.NetworkOnly = true
+			networkOnlyClientIds[score.ClientId] = true
+			scores = append(scores, score)
+		}
+		for range 2 {
+			scores = append(scores, payoutDiversityTestProvider(ctx, callerNetworkId))
+		}
+		for range 2 {
+			scores = append(scores, payoutDiversityTestProvider(ctx, server.NewId()))
+		}
+		writePayoutDiversityTestPool(ctx, t, locationId, scores)
+
+		find := func(clientSession *session.ClientSession) (networkOnlyCount int, total int) {
+			t.Helper()
+			args := &FindProviders2Args{Specs: []*ProviderSpec{{LocationId: &locationId}}}
+			result, err := FindProviders2(args, clientSession)
+			if err != nil || result == nil {
+				t.Fatalf("find providers: %v", err)
+			}
+			assertEgressTestNoRepeats(t, result.Providers)
+			for _, provider := range result.Providers {
+				if networkOnlyClientIds[provider.ClientId] {
+					networkOnlyCount += 1
+				}
+			}
+			return networkOnlyCount, len(result.Providers)
+		}
+		// the public route's find, which names no caller
+		verified := testingCreateProviderSearchSession(ctx, nil)
+		verified.Ctx = WithFindProviders2PayoutCaller(verified.Ctx, callerNetworkId)
+		if networkOnlyCount, total := find(verified); networkOnlyCount != 0 || total != 4 {
+			t.Errorf("with the caller verified for the payout rule, the answer holds %d of its 2 network-only exits of %d, want 0 of 4", networkOnlyCount, total)
+		}
+		named := testingCreateProviderSearchSession(ctx, session.NewByJwt(callerNetworkId, server.NewId(), "payout-caller-network-only", false, false))
+		if networkOnlyCount, total := find(named); networkOnlyCount != 2 || total != 6 {
+			t.Errorf("with the caller named, the answer holds %d of its 2 network-only exits of %d, want 2 of 6", networkOnlyCount, total)
+		}
+	})
+}
