@@ -271,12 +271,16 @@ func TestCryptoOperatorUsdcCreditCreditsAnOverpaidMemolessPaymentOnce(t *testing
 		})
 		connect.AssertEqual(t, subsidyRevenue, intent.PriceUsdNanoCents)
 		renewal := cryptoDbRenewals(t, ctx, fixture.networkId, model.SubscriptionMarketSolana)
-		connect.AssertEqual(t, renewal.transactionId, fixture.reference)
+		// unlinked at the credit: the renewal no longer carries the reference,
+		// which is on the chain, and the invoice keeps no grant
+		connect.AssertEqual(t, renewal.transactionId != fixture.reference, true)
+		connect.AssertEqual(t, renewal.transactionId != "", true)
 		connect.AssertEqual(t, renewal.netRevenue, intent.PriceUsdNanoCents)
 		connect.AssertEqual(t, *renewal.priceTier, intent.Tier)
 		credited := model.GetCryptoPaymentIntent(ctx, intent.IntentId)
 		connect.AssertEqual(t, *credited.CreditedUsdNanoCents, intent.PriceUsdNanoCents)
-		connect.AssertEqual(t, *credited.BalanceId, pro.BalanceId)
+		connect.AssertEqual(t, credited.BalanceId, (*server.Id)(nil))
+		connect.AssertEqual(t, credited.UnlinkedAt != nil, true)
 		// the buyer's checkout reads paid
 		status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: intent.IntentId.String(), StatusToken: fixture.statusToken}, fixture.clientSession)
 		connect.AssertEqual(t, err, nil)

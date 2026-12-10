@@ -12,6 +12,10 @@ package controller
 //	x402 (Pro and data)                     settle-transaction lock and grant re-check
 //	Solana Pay (Pro and data)               solana_payment_intent one-shot
 //	crypto invoices (every rail coin)       crypto_payment_intent one-shot
+//
+// A crypto payment's notice (Solana Pay, crypto invoices) names no network:
+// the payment is unlinked from the account it paid for at its credit (owner,
+// 2026-12-10), and the channel keeps every notice.
 //	Pay with Gamma (Pro and data)           gamma_payment_intent credited mark
 //
 // The webhooks, the client reports, the scheduled renewals and the payment
@@ -937,10 +941,13 @@ func solanaSalesNotice(
 ) *model.SalesPaymentNotice {
 	notice := &model.SalesPaymentNotice{
 		RecordKey: "solana_intent/" + paymentSearchResult.PaymentReference,
-		NetworkId: paymentSearchResult.NetworkId,
-		Kind:      model.SalesPaymentKindOneTime,
-		Amount:    solanaSalesAmount(tokenAmountUsd),
-		Method:    "USDC on Solana (Solana Pay)",
+		// no network: the payment is unlinked from the account it paid for at
+		// its credit, and the channel keeps what it is posted (owner,
+		// 2026-12-10)
+		Unlinked: true,
+		Kind:     model.SalesPaymentKindOneTime,
+		Amount:   solanaSalesAmount(tokenAmountUsd),
+		Method:   "USDC on Solana (Solana Pay)",
 	}
 	switch {
 	case 0 < byteCount:
@@ -1008,9 +1015,12 @@ func cryptoSalesMethod(asset string) string {
 func cryptoSalesNotice(intent *model.CryptoPaymentIntent, credit *cryptoCredit, plan bool, byteCount model.ByteCount) *model.SalesPaymentNotice {
 	notice := &model.SalesPaymentNotice{
 		RecordKey: "crypto_intent/" + intent.IntentId.String(),
-		NetworkId: intent.NetworkId,
-		Kind:      model.SalesPaymentKindOneTime,
-		Method:    cryptoSalesMethod(intent.Asset),
+		// no network: the invoice is unlinked from the account it paid for at
+		// its credit, and the channel keeps what it is posted (owner,
+		// 2026-12-10). A data code bought without one has none to name
+		Unlinked: intent.Delivery != model.CryptoDeliveryCode,
+		Kind:     model.SalesPaymentKindOneTime,
+		Method:   cryptoSalesMethod(intent.Asset),
 	}
 	switch {
 	case plan && intent.Item == model.SolanaPlanYearlyOnboarding:

@@ -12131,6 +12131,16 @@ var migrations = []any{
 	// running release never reads them. Apply before deploying the taskworker
 	// that reads and writes them; the nightly's migrate does.
 	newSqlMigration(payinSweepSchemaSql),
+
+	// Crypto payments unlinked at their credit, with a refund hash
+	// (crypto_payment_refund_schema.go, model/crypto_payment_refund_model.go;
+	// owner, 2026-12-10): four nullable columns with no default on
+	// crypto_payment_intent and solana_payment_intent, added only when
+	// absent, which rewrite no row, and three partial indexes on those two
+	// small tables, under a five-second lock bound. The running release
+	// never reads them. Apply before deploying the api and taskworker that
+	// read and write them; the nightly's migrate does.
+	newSqlMigration(cryptoPaymentRefundSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

@@ -1178,6 +1178,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	[]snMainnetMigrationContract{oauthClientSecretMigrationContract},
 	// the weekly pay-in sweep, versioned by its position
 	[]snMainnetMigrationContract{payinSweepMigrationContract},
+	// crypto payments unlinked at their credit, with a refund hash, versioned
+	// by its position
+	[]snMainnetMigrationContract{cryptoPaymentRefundMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

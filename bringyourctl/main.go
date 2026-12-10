@@ -132,7 +132,7 @@ Usage:
     bringyourctl crypto credit-usdc --intent=<intent_id> --tx=<signature> [(--commit --expect=<digest>)]
     bringyourctl payouts close-attempted [--forfeit=<payment_ids>] [(--commit --expect=<digest>)]
     bringyourctl crypto void --intent=<intent_id>
-    bringyourctl crypto refund (--intent=<intent_id> | --reference=<reference>) --address=<payout_address> [--return-tx=<return_tx>] [(--commit --expect=<digest>)]
+    bringyourctl crypto refund (--refund-code=<refund_code> | --intent=<intent_id> | --reference=<reference>) --address=<payout_address> [--return-tx=<return_tx>] [(--commit --expect=<digest>)]
     bringyourctl crypto return (--asset=<asset> --receipt=<receipt> | --usdc-tx=<signature>) --address=<payout_address> --return-tx=<return_tx> [--sanctions-cleared] [(--commit --expect=<digest>)]
     bringyourctl crypto alchemy-webhook [--signing-key-file=<path>]
     bringyourctl payins status
@@ -440,7 +440,8 @@ Options:
     --signing-key-file=<path>  With crypto alchemy-webhook, the file the webhook's signing key is written to (mode 0600) when Alchemy returns it; it is never printed.
     --tx=<signature>  With crypto credit-usdc, the Solana transaction signature of the payment recorded unfulfilled (no_intent) that pays the invoice: owner's go only, for a memo-less payment whose amount is not the quote's.
     --address=<payout_address>  The address the account holder gave for a refund or a return, in the payment's coin.
-    --reference=<reference>  With crypto refund, the Solana Pay reference of a payment of the old endpoints (POST /solana/payment-intent, POST /pay/data/solana-intent), which no crypto invoice names.
+    --reference=<reference>  With crypto refund, the Solana Pay reference of a payment of the old endpoints (POST /solana/payment-intent, POST /pay/data/solana-intent), which no crypto invoice names, made before refund codes.
+    --refund-code=<refund_code>  With crypto refund, the refund code the buyer received with the invoice (REFUND-XXXX-...), which they present to claim a refund: the only way to what a payment unlinked at its credit bought.
     --return-tx=<return_tx>  With crypto refund or crypto return, the outgoing transaction the owner sent the coins back in.
     --receipt=<receipt>  With crypto return, a held receipt of the crypto rail as crypto show prints it: <tx>/<output>, with --asset.
     --usdc-tx=<signature>  With crypto return, the Solana transaction signature of a USDC payment recorded unfulfilled (no_intent or underpaid).

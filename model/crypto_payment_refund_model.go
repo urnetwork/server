@@ -1,0 +1,203 @@
+package model
+
+// Unlinked at the credit (owner, 2026-12-10): a crypto payment stops being
+// linked to the account it paid for as soon as it is credited, and only a
+// refund hash is kept, a value the buyer presents to claim a refund that names
+// no account. Every coin of the crypto rail and the USDC of the old Solana Pay
+// endpoints; the 30-day window the unlink waited before is gone
+// (UnlinkCryptoPaymentIntents, UnlinkSolanaPaymentIntents).
+//
+// The refund code. A crypto invoice, and a Solana Pay intent of the old
+// endpoints, gets a refund secret when it is made: 20 random bytes, which the
+// buyer receives as its refund code (FormatCryptoRefundCode) with the invoice, in
+// the intent's answer and, while the payment is open, its status. The row
+// keeps the secret only while the payment is open; nothing grants anything
+// before the credit, so there is nothing a refund could find.
+//
+// At the credit, in the credit's own transaction, the unlink
+// (unlinkCryptoPaymentIntentInTx, unlinkSolanaPaymentIntentInTx) gives each
+// thing the payment bought, a plan's renewal, a data pack's balance, a data
+// code, a gift order's codes, an id derived from the secret
+// (cryptoRefundPointer, an HMAC-SHA256 under the server's pepper), keeps the
+// refund hash (CryptoRefundHash, another HMAC of the secret) on the payment,
+// and forgets the secret. From then on the server holds no value that ties
+// the payment, its address or its transaction to what it bought: the pepper
+// alone derives neither the pointers nor the hash. The buyer's refund code
+// derives both, so `bringyourctl crypto refund --refund-code` finds the
+// payment by its hash and what it bought by its pointers, and nothing else.
+//
+// A payment made before refund codes (an invoice or intent with no secret,
+// made before this build or by an older api during its deploy) is unlinked
+// with the old pointers, keyed by the payment's own id (cryptoUnlinkPointer):
+// nothing in the database alone ties it, the server's pepper does, and its
+// refund still finds what it bought by its invoice id or reference.
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
+	"strings"
+
+	"github.com/urnetwork/server"
+)
+
+// The bytes of a refund secret: 160 bits, 32 base32 characters.
+const cryptoRefundSecretBytes = 20
+
+// The prefix of a refund code, so a buyer, support and the operator tools tell
+// it apart from a balance code and a status token.
+const CryptoRefundCodePrefix = "REFUND-"
+
+// The characters of a refund code's groups.
+const cryptoRefundCodeGroup = 4
+
+var cryptoRefundEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// NewCryptoRefundSecret is a fresh refund secret.
+func NewCryptoRefundSecret() []byte {
+	secret := make([]byte, cryptoRefundSecretBytes)
+	// crypto/rand.Read never fails as of go 1.24; a predictable secret would
+	// let anyone claim a refund, so there is deliberately no fallback
+	if _, err := rand.Read(secret); err != nil {
+		panic(err)
+	}
+	return secret
+}
+
+// FormatCryptoRefundCode is the refund code of a secret, as the buyer receives it:
+// the prefix and the secret in base32, in groups of four
+// ("REFUND-ABCD-EFGH-..."). "" for no secret.
+func FormatCryptoRefundCode(secret []byte) string {
+	if len(secret) != cryptoRefundSecretBytes {
+		return ""
+	}
+	text := cryptoRefundEncoding.EncodeToString(secret)
+	groups := []string{}
+	for start := 0; start < len(text); start += cryptoRefundCodeGroup {
+		groups = append(groups, text[start:min(start+cryptoRefundCodeGroup, len(text))])
+	}
+	return CryptoRefundCodePrefix + strings.Join(groups, "-")
+}
+
+// ParseCryptoRefundCode is the secret of a refund code as a person may type
+// it: any case, with or without the prefix, its dashes and spaces. ok = false
+// for anything that cannot be one.
+func ParseCryptoRefundCode(code string) (secret []byte, ok bool) {
+	text := strings.ToUpper(strings.TrimSpace(code))
+	text = strings.TrimPrefix(text, CryptoRefundCodePrefix)
+	text = strings.NewReplacer("-", "", " ", "", "\t", "").Replace(text)
+	decoded, err := cryptoRefundEncoding.DecodeString(text)
+	if err != nil || len(decoded) != cryptoRefundSecretBytes {
+		return nil, false
+	}
+	return decoded, true
+}
+
+// cryptoRefundMac is HMAC-SHA256 under the server's pepper of the domain and
+// the parts, each ended by a zero byte.
+func cryptoRefundMac(domain string, parts ...[]byte) []byte {
+	mac := hmac.New(sha256.New, passwordPepper())
+	for _, part := range append([][]byte{[]byte(domain)}, parts...) {
+		_, err := mac.Write(part)
+		server.Raise(err)
+		_, err = mac.Write([]byte{0})
+		server.Raise(err)
+	}
+	return mac.Sum(nil)
+}
+
+// CryptoRefundHash is what a payment keeps of its refund secret once it is
+// credited: a keyed hash, so the database alone does not confirm a guessed
+// code, and a value that names no account. nil for no secret.
+func CryptoRefundHash(secret []byte) []byte {
+	if len(secret) == 0 {
+		return nil
+	}
+	return cryptoRefundMac("urnetwork/crypto-refund-hash/v1", secret)
+}
+
+// cryptoRefundPointer is the id the unlink writes in place of a payment's own
+// on one thing it bought, from the payment's refund secret: unlike the old
+// pointer (cryptoUnlinkPointer, keyed by the payment's id), nothing the server
+// keeps derives it.
+func cryptoRefundPointer(purpose string, secret []byte) server.Id {
+	var pointer server.Id
+	copy(pointer[:], cryptoRefundMac("urnetwork/crypto-refund-pointer/v1", []byte(purpose), secret))
+	return pointer
+}
+
+// CryptoUnlinkKeys names what one payment bought once it is unlinked: from its
+// refund secret, or, for a payment made before refund codes, from its own id
+// (the old pointers).
+type CryptoUnlinkKeys struct {
+	// the payment's own id: an invoice's id, or an old endpoint's reference
+	paymentId string
+	// nil for a payment made before refund codes
+	secret []byte
+}
+
+// CryptoInvoiceUnlinkKeys are a crypto invoice's keys: from its refund secret
+// (nil for an invoice made before refund codes).
+func CryptoInvoiceUnlinkKeys(intentId server.Id, secret []byte) *CryptoUnlinkKeys {
+	return &CryptoUnlinkKeys{paymentId: intentId.String(), secret: bytes.Clone(secret)}
+}
+
+// SolanaPaymentUnlinkKeys are a payment of the old Solana Pay endpoints' keys,
+// by its reference: from its refund secret (nil for an intent made before
+// refund codes).
+func SolanaPaymentUnlinkKeys(reference string, secret []byte) *CryptoUnlinkKeys {
+	return &CryptoUnlinkKeys{paymentId: reference, secret: bytes.Clone(secret)}
+}
+
+// Whether the keys come from a refund secret.
+func (self *CryptoUnlinkKeys) Refundable() bool {
+	return self.secret != nil
+}
+
+func (self *CryptoUnlinkKeys) pointer(purpose string) server.Id {
+	if self.secret != nil {
+		return cryptoRefundPointer(purpose, self.secret)
+	}
+	return cryptoUnlinkPointer(purpose, self.paymentId)
+}
+
+// The transaction id of a crypto invoice's plan renewal once unlinked, with
+// the SOL prefix for a SOL year (CryptoRenewalAsset).
+func (self *CryptoUnlinkKeys) RenewalTransactionId(asset string) string {
+	transactionId := self.pointer(cryptoUnlinkPointerRenewal).String()
+	if asset == CryptoAssetSol {
+		return CryptoUnlinkedSolTransactionPrefix + transactionId
+	}
+	return transactionId
+}
+
+// The purchase event of a crypto invoice's data code once unlinked.
+func (self *CryptoUnlinkKeys) CodePurchaseEventId() string {
+	return cryptoUnlinkedPurchasePrefix + self.pointer(cryptoUnlinkPointerCode).String()
+}
+
+// The purchase event base of the codes of the gift order a crypto invoice paid
+// once unlinked.
+func (self *CryptoUnlinkKeys) GiftPurchaseEventBase() string {
+	return cryptoUnlinkedPurchasePrefix + self.pointer(cryptoUnlinkPointerGift).String()
+}
+
+// The purchase token of the data balance a crypto invoice delivered to a
+// network once unlinked.
+func (self *CryptoUnlinkKeys) BalancePurchaseToken() string {
+	return cryptoUnlinkedPurchasePrefix + self.pointer(cryptoUnlinkPointerBalance).String()
+}
+
+// The transaction id of the renewal of a plan bought through POST
+// /solana/payment-intent once unlinked.
+func (self *CryptoUnlinkKeys) SolanaRenewalTransactionId() string {
+	return self.pointer(solanaUnlinkPointerRenewal).String()
+}
+
+// The purchase token of the balance of a data pack bought through POST
+// /pay/data/solana-intent once unlinked.
+func (self *CryptoUnlinkKeys) SolanaDataPackPurchaseToken() string {
+	return solanaDataPackUnlinkedPurchasePrefix + self.pointer(solanaUnlinkPointerBalance).String()
+}

@@ -105,7 +105,8 @@ func TestSolanaReconcileCreditsAPaymentOfThePriceWithoutItsSuffix(t *testing.T) 
 			t.Fatalf("the reconcile credited %d payments, want the payment of the price without its suffix credited once", len(credited))
 		}
 		connect.AssertEqual(t, credited[0].Evidence, signature)
-		connect.AssertEqual(t, *credited[0].NetworkId, networkId)
+		// a crypto store's event names no network
+		connect.AssertEqual(t, credited[0].NetworkId, (*server.Id)(nil))
 		connect.AssertEqual(t, len(test.events(result, model.PaymentReconcileActionError)), 0)
 		test.assertCreditedOnce(networkId, reference, signature)
 

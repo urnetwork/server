@@ -3443,11 +3443,12 @@ func solanaDecidePaymentMatching(
 		}, pastMemoGrace)
 		switch decision.action {
 		case solanaPaymentActionCredit:
+			// never the network beside the payment: its credit unlinks the
+			// two
 			glog.Infof(
-				"HeliusWebhook: transaction %s has no reference; matched intent %s (network %s) by its unique amount %.6f USDC\n",
+				"HeliusWebhook: transaction %s has no reference; matched intent %s by its unique amount %.6f USDC\n",
 				transaction.Signature,
 				decision.intent.PaymentReference,
-				*decision.intent.NetworkId,
 				decision.tokenAmountUsd,
 			)
 		case solanaPaymentActionRecord:
@@ -3577,6 +3578,13 @@ func solanaCreditPaymentIntentInConn(connOwner server.PgConn,
 	return credited, nil
 }
 
+// The unlink in an old endpoint's credit's transaction
+// (model.UnlinkCreditedSolanaPaymentIntentInTx). Replaceable only by tests,
+// which leave it out to credit as a build before it did: the link a credit of
+// an older api or taskworker leaves during a deploy, which the unlink job
+// clears (RunCryptoPaymentUnlink).
+var solanaCreditUnlinkInTx = model.UnlinkCreditedSolanaPaymentIntentInTx
+
 // solanaCreditPlanIntentInTx is one attempt of a plan intent's credit, in the
 // caller's ReadCommitted transaction: the intent one-shot, then the renewal and
 // the pro balance, then the sales notice of the new payment.
@@ -3653,6 +3661,13 @@ func solanaCreditPlanIntentInTx(
 	)
 	// the term's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, clientSession.Ctx, *paymentSearchResult.NetworkId)
+	// the regional tier and the welcome offer, in the credit's transaction
+	// and before its unlink, which takes the reference off the renewal
+	solanaRecordOnboardingInTx(tx, clientSession.Ctx, paymentSearchResult, startTime)
+	// unlinked at the credit, in its transaction: the renewal takes an id only
+	// the buyer's refund code derives, and the intent forgets the network
+	// (owner, 2026-12-10)
+	solanaCreditUnlinkInTx(tx, clientSession.Ctx, paymentSearchResult.PaymentReference)
 
 	// this call consumed the intent: a new payment, posted once the
 	// transaction commits
@@ -3730,6 +3745,12 @@ type SolanaPaymentIntentResult struct {
 	// rotated receiving address reaches every client with the quote.
 	Recipient    string `json:"recipient,omitempty"`
 	SplTokenMint string `json:"spl_token_mint,omitempty"`
+	// the payment's refund code, the value its buyer presents to claim a
+	// refund once it is paid, which names no account: the credit unlinks the
+	// payment from the network and keeps only the code's keyed hash
+	// (model/crypto_payment_refund_model.go), so the server cannot show it
+	// again. Added after the other fields; older clients ignore it
+	RefundCode string `json:"refund_code,omitempty"`
 }
 
 type SolanaPaymentIntentError struct {
@@ -3839,7 +3860,11 @@ func CreateSolanaPaymentIntent(
 	//
 	// The quote is the price plus a reserved sub-cent suffix, so a payment sent
 	// without the reference is still identified by its exact amount.
-	amountUsd, err := model.CreateSolanaPlanPaymentIntentWithUniqueAmount(
+	// the refund code is the buyer's: the credit unlinks the payment from
+	// the network and keeps only its keyed hash
+	// (model/crypto_payment_refund_model.go)
+	refundSecret := model.NewCryptoRefundSecret()
+	amountUsd, err := model.CreateSolanaPaymentIntentWithRefundSecret(
 		clientSession.Ctx,
 		intent.Reference,
 		clientSession.ByJwt.NetworkId,
@@ -3848,6 +3873,7 @@ func CreateSolanaPaymentIntent(
 		server.NowUtc().Add(solanaPlanIntentDuration),
 		solanaPickAmountSuffixMicro,
 		tier.Evidence.rowJson(),
+		refundSecret,
 	)
 	if err != nil {
 		glog.Errorf("[sub]could not create solana payment intent: %s\n", err)
@@ -3861,7 +3887,9 @@ func CreateSolanaPaymentIntent(
 
 	// Hand the quoted amount back so the payment url the client builds and the intent the
 	// webhook checks against cannot disagree.
-	return solanaPaymentIntentQuote(amountUsd, regularUsd, tier.Tier.Name, intent.Plan, offerApplied), nil
+	result := solanaPaymentIntentQuote(amountUsd, regularUsd, tier.Tier.Name, intent.Plan, offerApplied)
+	result.RefundCode = model.FormatCryptoRefundCode(refundSecret)
+	return result, nil
 }
 
 // solanaPaymentIntentQuote is the successful intent result: the quoted amount

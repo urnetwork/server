@@ -587,7 +587,7 @@ func (self *solanaChainLegTest) intent() *model.PaymentIntentSearchResult {
 // what it would.
 func TestSolanaChainLegCreditsALostDelivery(t *testing.T) {
 	test := newSolanaChainLegTest(t)
-	intent := test.intent()
+	test.intent()
 
 	run := solanaChainLegTestRun(false)
 	complete, err := reconcileSolanaChainReferences(run)
@@ -599,7 +599,8 @@ func TestSolanaChainLegCreditsALostDelivery(t *testing.T) {
 	connect.AssertEqual(t, test.events[0].Store, model.SubscriptionMarketSolana)
 	connect.AssertEqual(t, test.events[0].Action, model.PaymentReconcileActionCredited)
 	connect.AssertEqual(t, test.events[0].Evidence, solanaFixtureUsdcSignature)
-	connect.AssertEqual(t, test.events[0].NetworkId, intent.NetworkId)
+	// a crypto store's event names no network: the credit unlinks the payment
+	connect.AssertEqual(t, test.events[0].NetworkId, (*server.Id)(nil))
 	connect.AssertEqual(t, test.events[0].Details["leg"], "chain")
 	// the native transfer of the same address's history pays no USDC intent:
 	// skipped, unrecorded

@@ -351,6 +351,11 @@ func cryptoCreditGiftIntentInTx(
 	firstCodeId := codes[0].BalanceCodeId
 	model.SetCryptoPaymentIntentGrantInTx(tx, ctx, intent.IntentId, nil, &firstCodeId)
 	cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
+	// unlinked at the credit, in its transaction: the order forgets the
+	// invoice, and its codes move to a base only the refund code derives. The
+	// order keeps its codes, its buyer's address and its delivery, which the
+	// unlink does not touch
+	cryptoCreditUnlinkInTx(tx, ctx, intent.IntentId, now)
 	// this call won the invoice one-shot: a new payment, posted once the
 	// transaction commits
 	quantity := len(codes)

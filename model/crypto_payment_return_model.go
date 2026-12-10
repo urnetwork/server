@@ -18,14 +18,17 @@ package model
 //     returned reason, with a returned event. Neither counts as uncredited nor
 //     alerts again.
 //
-// The unlink pointer. The 30-day unlinks (UnlinkCryptoPaymentIntents,
-// UnlinkSolanaPaymentIntents) give what a payment bought a new id in place of
-// the payment's own: a plan's renewal a new transaction id, a data code a new
-// purchase event, a gift order's codes a new purchase event base, a data pack's
-// balance a purchase token. That id is an HMAC of the payment's id under the
-// server's pepper (password.yml), so a refund past the unlink finds exactly
-// what that payment bought, and nobody who reads only the database can tie it
-// to the payment. Payments unlinked before the pointer have random ids, which
+// The unlink pointer. The unlinks (at the credit, and the unlink job's for the
+// links an older build left; crypto_payment_refund_model.go) give what a
+// payment bought a new id in place of the payment's own: a plan's renewal a new
+// transaction id, a data code a new purchase event, a gift order's codes a new
+// purchase event base, a data pack's balance a purchase token. That id is an
+// HMAC under the server's pepper (password.yml) of the payment's refund secret,
+// which only its buyer's refund code carries once it is credited
+// (cryptoRefundPointer), or, for a payment made before refund codes, of the
+// payment's id (cryptoUnlinkPointer, below), so a refund finds exactly what
+// that payment bought, and nobody who reads only the database can tie it to
+// the payment. Payments unlinked before the pointer have random ids, which
 // nothing can find again: their refund ends nothing and says so.
 //
 // A refund names both the payment and what it bought (the payment's event, the
@@ -110,10 +113,12 @@ const (
 	solanaDataPackUnlinkedPurchasePrefix = "solana_data_pack/unlinked/"
 )
 
-// The id the unlinks write in place of a payment's own on one thing it bought:
-// HMAC-SHA256 of the purpose and the payment's id under the server's pepper,
-// truncated to an id. Deterministic, so a refund computes it again; keyed, so
-// the database alone does not.
+// The id the unlinks write in place of a payment's own on one thing it bought,
+// for a payment made before refund codes: HMAC-SHA256 of the purpose and the
+// payment's id under the server's pepper, truncated to an id. Deterministic,
+// so a refund computes it again; keyed, so the database alone does not. A
+// payment with a refund secret uses cryptoRefundPointer instead, which the
+// server cannot compute again.
 func cryptoUnlinkPointer(purpose string, paymentId string) server.Id {
 	mac := hmac.New(sha256.New, passwordPepper())
 	for _, part := range []string{"urnetwork/crypto-unlink-pointer/v1", purpose, paymentId} {
@@ -127,9 +132,10 @@ func cryptoUnlinkPointer(purpose string, paymentId string) server.Id {
 	return pointer
 }
 
-// The transaction id the 30-day unlink gives a crypto invoice's plan renewal,
-// for every coin: its pointer, with the SOL prefix for a SOL year (a SOL year
-// shares the solana market with USDC, CryptoRenewalAsset).
+// The transaction id the unlink gives the plan renewal of a crypto invoice made
+// before refund codes, for every coin: its pointer, with the SOL prefix for a
+// SOL year (a SOL year shares the solana market with USDC,
+// CryptoRenewalAsset). CryptoUnlinkKeys has every pointer of either kind.
 func CryptoPaymentUnlinkedRenewalTransactionId(asset string, intentId server.Id) string {
 	transactionId := cryptoUnlinkPointer(cryptoUnlinkPointerRenewal, intentId.String()).String()
 	if asset == CryptoAssetSol {

@@ -2,7 +2,7 @@ package work
 
 // The crypto payment rail's tasks (mmm/ZCASH-CONTRACT.md §3.8): a
 // scan chain and an address refill chain per scanned coin (Zcash, Monero),
-// and the daily retention unlink. Thin shells: the work is in
+// and the hourly unlink job. Thin shells: the work is in
 // controller/crypto_pay_scan.go.
 //
 // A coin's chains always run: the kill switch gates selling only, and payments
@@ -30,8 +30,15 @@ const cryptoPayTaskMaxTime = 10 * time.Minute
 // The pool is topped up this often.
 const cryptoAddressRefillInterval = 1 * time.Minute
 
-// The retention unlink runs this often.
-const cryptoPaymentUnlinkInterval = 24 * time.Hour
+// The unlink job runs this often: the credit unlinks its own payment, and the
+// job clears a link an older build left while a deploy rolled
+// (controller.RunCryptoPaymentUnlink).
+const cryptoPaymentUnlinkInterval = 1 * time.Hour
+
+// A taskworker that starts runs the unlink job this soon, whenever the
+// pending run was due: the first run of a build that unlinks at the credit
+// clears the links the builds before it kept.
+const cryptoPaymentUnlinkStartDelay = 1 * time.Minute
 
 // The longest a chain waits while its coin's daemon is not configured.
 const cryptoPayIdleMaxDelay = 10 * time.Minute
@@ -153,25 +160,32 @@ type CryptoPaymentUnlinkArgs struct{}
 
 type CryptoPaymentUnlinkResult = controller.CryptoPaymentUnlinkResult
 
-// ScheduleCryptoPaymentUnlink starts the daily retention unlink. It runs
-// whatever coins are on: paid invoices outlive a kill switch.
+// ScheduleCryptoPaymentUnlink starts the unlink job at a taskworker's start,
+// a minute on: a run already pending later is brought forward (a RunOnce
+// task keeps the earlier time). It runs whatever coins are on: paid invoices
+// outlive a kill switch.
 func ScheduleCryptoPaymentUnlink(clientSession *session.ClientSession, tx server.PgTx) {
+	scheduleCryptoPaymentUnlink(clientSession, tx, server.NowUtc().Add(cryptoPaymentUnlinkStartDelay))
+}
+
+func scheduleCryptoPaymentUnlink(clientSession *session.ClientSession, tx server.PgTx, runAt time.Time) {
 	task.ScheduleTaskInTx(
 		tx,
 		CryptoPaymentUnlink,
 		&CryptoPaymentUnlinkArgs{},
 		clientSession,
 		task.RunOnce("crypto_payment_unlink"),
-		task.RunAt(server.NowUtc().Add(cryptoPaymentUnlinkInterval)),
+		task.RunAt(runAt),
 		task.MaxTime(cryptoPayTaskMaxTime),
 	)
 }
 
-// CryptoPaymentUnlink drops the link between invoices paid more than
-// unlink_after ago and their networks (decision 9), and between the old
-// Solana Pay endpoints' payments and theirs. An invoice never credited goes
-// unlink_after past its creation, except a gift order's invoice whose payment
-// is still unresolved (controller.RunCryptoPaymentUnlink).
+// CryptoPaymentUnlink clears the links between crypto payments and the
+// networks they paid for that are older than their credit: those credited
+// before the credit unlinked its own payment, or by an older build during a
+// deploy, which it unlinks now; an invoice never credited unlink_after past
+// its creation, except a gift order's invoice whose payment is still
+// unresolved (controller.RunCryptoPaymentUnlink).
 func CryptoPaymentUnlink(
 	args *CryptoPaymentUnlinkArgs,
 	clientSession *session.ClientSession,
@@ -185,6 +199,6 @@ func CryptoPaymentUnlinkPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	ScheduleCryptoPaymentUnlink(clientSession, tx)
+	scheduleCryptoPaymentUnlink(clientSession, tx, server.NowUtc().Add(cryptoPaymentUnlinkInterval))
 	return nil
 }

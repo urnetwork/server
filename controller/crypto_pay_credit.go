@@ -21,7 +21,14 @@ package controller
 //     (item gift_pro_year): the order's codes and its delivery
 //     (gift_crypto_controller.go)
 //  6. the receipts that made up the payment move to credited
-//  7. after commit, the Pro cache is refreshed
+//  7. the unlink (model.UnlinkCreditedCryptoPaymentIntentInTx): the invoice
+//     forgets the network, the gift order and the email it was for, what it
+//     bought takes ids only its refund code derives, and the invoice keeps
+//     the code's keyed hash in place of its secret (owner, 2026-12-10: a
+//     crypto payment stops being linked to the account it paid for as soon as
+//     it is credited). The credit and its unlink commit together or not at
+//     all, so no committed state links a credited payment
+//  8. after commit, the Pro cache is refreshed
 //
 // A scanner run racing a reconcile credit of the same invoice credits once:
 // the one-shot is the gate, exactly as for the Solana intents.
@@ -246,10 +253,11 @@ func cryptoCreditIntentInTx(
 			// sends it after
 			normalEmail, userAuthType := model.NormalUserAuth(intent.Email)
 			if userAuthType == model.UserAuthTypeEmail {
-				// keyed by the code too: a code granted again after its
-				// payment left the chain and came back is a new email
+				// keyed by the code, never by the invoice: a code granted
+				// again after its payment left the chain and came back is a
+				// new code, and a new email
 				addAccountMessageInTx(ctx, tx, &accountMessage{
-					key:      fmt.Sprintf("crypto_code/%s/%s", intent.IntentId, balanceCode.BalanceCodeId),
+					key:      model.CryptoCodeEmailKey(balanceCode.BalanceCodeId),
 					userAuth: normalEmail,
 					template: &SubscriptionTransferBalanceCodeTemplate{
 						Secret:           balanceCode.Secret,
@@ -273,11 +281,14 @@ func cryptoCreditIntentInTx(
 		}
 		model.AddTransferBalanceInTx(ctx, tx, transferBalance)
 		balanceId = &transferBalance.BalanceId
-		addDataAppliedNoteInTx(ctx, tx, networkId, byteCount, fmt.Sprintf("crypto_data_pack/%s", intent.IntentId))
+		// keyed by the balance the network holds, never by the invoice
+		addDataAppliedNoteInTx(ctx, tx, networkId, byteCount, model.CryptoDataAppliedNoteKey(transferBalance.BalanceId))
 	}
 
 	model.SetCryptoPaymentIntentGrantInTx(tx, ctx, intent.IntentId, balanceId, balanceCodeId)
 	cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
+	// unlinked at the credit, in its transaction
+	cryptoCreditUnlinkInTx(tx, ctx, intent.IntentId, now)
 	// this call won the invoice one-shot: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
@@ -285,6 +296,13 @@ func cryptoCreditIntentInTx(
 	})
 	return true, nil
 }
+
+// The unlink in the credit's transaction
+// (model.UnlinkCreditedCryptoPaymentIntentInTx). Replaceable only by tests,
+// which leave it out to credit as a build before it did: the link a credit of
+// an older api or taskworker leaves during a deploy, which the unlink job
+// clears (RunCryptoPaymentUnlink).
+var cryptoCreditUnlinkInTx = model.UnlinkCreditedCryptoPaymentIntentInTx
 
 // cryptoClaimIntentInTx wins an invoice's one-shot for this credit, and for
 // USDC the linked Solana intent's own in the same transaction (with an

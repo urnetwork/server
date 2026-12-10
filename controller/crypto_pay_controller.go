@@ -21,6 +21,14 @@ package controller
 // read the invoice's status, which is how a page or an app that is not signed
 // in follows its payment. Only its SHA-256 is stored, and it travels only in
 // request bodies, never in a url or a log.
+//
+// The refund code is the buyer's other secret of an invoice: the value they
+// present to claim a refund once it is paid, which names no account
+// (model/crypto_payment_refund_model.go). The invoice hands it out with its
+// status token, and the status repeats it while the invoice is open. Its
+// credit unlinks the invoice from the account it paid for and keeps only the
+// refund code's keyed hash, so from then on the server cannot show it again:
+// the app and the page keep it with the receipt.
 
 import (
 	"context"
@@ -106,7 +114,8 @@ type CryptoTerm struct {
 	Market string `json:"market"`
 	// the coin the term was paid with: usdc_solana | sol | xmr | zec | tao |
 	// btc | eth. USDC and native SOL share the solana market; this tells
-	// them apart for the whole term (after the 30-day unlink too)
+	// them apart for the whole term, though its payment is unlinked from the
+	// renewal at its credit
 	Asset string `json:"asset"`
 	// when the paid term ends and the grace begins; apps show the renewal
 	// notice from here until GraceEndTime, never before
@@ -192,8 +201,12 @@ type CryptoPaymentStatusResult struct {
 	ConfirmationGraceSeconds int        `json:"confirmation_grace_seconds,omitempty"`
 	CreditedAt               *time.Time `json:"credited_at"`
 	// delivery code, once paid: the balance code to redeem
-	BalanceCode string              `json:"balance_code"`
-	Error       *CryptoPaymentError `json:"error,omitempty"`
+	BalanceCode string `json:"balance_code"`
+	// the invoice's refund code while it is open: what its buyer presents to
+	// claim a refund once it is paid. Left out once the invoice is credited,
+	// when the server forgets it, and for an invoice made before refund codes
+	RefundCode string              `json:"refund_code,omitempty"`
+	Error      *CryptoPaymentError `json:"error,omitempty"`
 }
 
 // CryptoPaymentIntentResult is an invoice (§2.3), from intent, data-intent and
@@ -202,7 +215,14 @@ type CryptoPaymentIntentResult struct {
 	IntentId string `json:"intent_id"`
 	// the invoice's bearer secret: keep it in memory, device storage, request
 	// bodies and url fragments; never in a query string or a log
-	StatusToken  string  `json:"status_token"`
+	StatusToken string `json:"status_token"`
+	// the invoice's refund code ("REFUND-XXXX-..."), the value its buyer
+	// presents to claim a refund once it is paid, which names no account.
+	// Show it with the invoice and keep it with the receipt: the credit
+	// unlinks the payment from the account and the server keeps only the
+	// code's keyed hash, so it cannot show the code again. "" for an invoice
+	// made before refund codes. Kept like the status token
+	RefundCode   string  `json:"refund_code"`
 	Asset        string  `json:"asset"`
 	Plan         string  `json:"plan"`
 	ItemId       string  `json:"item_id"`
@@ -945,6 +965,8 @@ func cryptoStartIntent(
 				glog.Errorf("[cryptopay]could not hand out invoice %s again: %s\n", open.IntentId, err)
 				return cryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 			}
+			// an open invoice made before refund codes gets its own now
+			open.RefundSecret = cryptoEnsureRefundSecret(ctx, open)
 			if glog.V(1) {
 				glog.Infof("[cryptopay]reused open invoice %s (%s, %s)\n", open.IntentId, asset, request.item)
 			}
@@ -1006,6 +1028,7 @@ func cryptoStartIntent(
 		RegularPriceUsdNanoCents: model.UsdToNanoCents(request.regularUsd),
 		PriceTierEvidenceJson:    request.priceTierEvidence,
 		Email:                    request.email,
+		RefundSecret:             model.NewCryptoRefundSecret(),
 		AmountAtomic:             amountAtomic,
 		RateUsd:                  rateQuote.RateUsd,
 		RateSourcesJson:          cryptoRateSourcesJson(rateQuote),
@@ -1063,6 +1086,7 @@ func cryptoStartUsdcIntent(
 		RegularPriceUsdNanoCents: model.UsdToNanoCents(request.regularUsd),
 		PriceTierEvidenceJson:    request.priceTierEvidence,
 		Email:                    request.email,
+		RefundSecret:             model.NewCryptoRefundSecret(),
 		Address:                  solanaPaymentRecipient(),
 		SolanaReference:          &reference,
 		RateUsd:                  1,
@@ -1103,6 +1127,7 @@ func cryptoIntentResult(
 	result := &CryptoPaymentIntentResult{
 		IntentId:                 intent.IntentId.String(),
 		StatusToken:              token,
+		RefundCode:               model.FormatCryptoRefundCode(intent.RefundSecret),
 		Asset:                    intent.Asset,
 		Plan:                     plan,
 		ItemId:                   itemId,
@@ -1291,12 +1316,26 @@ func CryptoPaymentStatus(
 	}
 	// a USDC payment its webhook has not delivered is found on the chain
 	intent = cryptoUsdcStatusCheck(clientSession, intent)
+	// an open invoice made before refund codes gets its own while it is
+	// open, so its buyer has one before the credit
+	intent.RefundSecret = cryptoEnsureRefundSecret(ctx, intent)
 	config := cryptoPayConfigFunc()
 	receipts := []*model.CryptoPaymentReceipt{}
 	if intent.Asset != model.CryptoAssetUsdcSolana {
 		receipts = model.GetCryptoPaymentReceiptsForIntent(ctx, intent.IntentId)
 	}
 	return cryptoStatusResult(ctx, config, intent, receipts, cryptoIntentNetworkName(ctx, intent), server.NowUtc()), nil
+}
+
+// cryptoEnsureRefundSecret is an open invoice's refund secret: its own, or,
+// for an invoice made before refund codes (by a build before them, or an
+// older api during the deploy), a new one it keeps from now on. nil once the
+// invoice is credited, or voided: the credit forgets the secret.
+func cryptoEnsureRefundSecret(ctx context.Context, intent *model.CryptoPaymentIntent) []byte {
+	if intent.CreditedAt != nil || intent.VoidedAt != nil || intent.RefundSecret != nil {
+		return intent.RefundSecret
+	}
+	return model.EnsureCryptoPaymentIntentRefundSecret(ctx, intent.IntentId, model.NewCryptoRefundSecret())
 }
 
 // cryptoIntentNetworkName is the name of the network an invoice delivers to by
@@ -1347,6 +1386,7 @@ func cryptoStatusResult(
 		ExpiresAt:                &expiresAt,
 		ConfirmationGraceSeconds: int(cryptoAssetConfirmationGrace(intent.Asset) / time.Second),
 		CreditedAt:               intent.CreditedAt,
+		RefundCode:               model.FormatCryptoRefundCode(intent.RefundSecret),
 	}
 	switch view.Status {
 	case CryptoPaymentStatusExpired:
@@ -1448,6 +1488,7 @@ func CryptoPaymentRequote(
 	if requoted == nil {
 		return cryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
 	}
+	requoted.RefundSecret = cryptoEnsureRefundSecret(ctx, requoted)
 	if glog.V(1) {
 		glog.Infof("[cryptopay]requoted invoice %s\n", intent.IntentId)
 	}

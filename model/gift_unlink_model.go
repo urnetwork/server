@@ -20,47 +20,43 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A payment a gift order is linked to until the 30-day unlink.
+// A payment a gift order is linked to until its unlink: a coin's invoice's
+// at its credit, a Gamma intent's 30 days on.
 type giftOrderPaymentLink struct {
 	// the gift_order column that holds the payment's id (a source literal)
 	column string
 	// the purchase event base of the codes the payment made
 	purchaseEventBase func(intentId server.Id) string
-	// where an unlinked order's codes move
-	unlinkedBase func(intentId server.Id) string
 }
 
 var (
 	// a coin's invoice: codes crypto/<intent id>/gift/<n>, unlinked to a base
-	// of the invoice's unlink pointer, by which a refund of the invoice past
-	// the unlink finds the order (crypto_payment_return_model.go)
+	// of the invoice's unlink pointer, by which a refund of the invoice with
+	// its refund code finds the order (crypto_payment_refund_model.go)
 	giftOrderCryptoLink = &giftOrderPaymentLink{
 		column:            "crypto_intent_id",
 		purchaseEventBase: CryptoPaymentPurchaseEventId,
-		unlinkedBase:      CryptoPaymentUnlinkedGiftPurchaseEventBase,
 	}
 	// a Pay with Gamma intent: codes gamma/<intent id>/gift/<n>, unlinked to
 	// a fresh random base (Gamma is final sale: nothing refunds it)
 	giftOrderGammaLink = &giftOrderPaymentLink{
 		column:            "gamma_intent_id",
 		purchaseEventBase: GammaPaymentPurchaseEventId,
-		unlinkedBase: func(intentId server.Id) string {
-			return "gamma/unlinked/" + server.NewId().String()
-		},
 	}
 )
 
-// unlinkGiftOrderPaymentInTx is the 30-day unlink of the gift order the
-// payment paid for, or was made for, in the caller's transaction: the order
-// forgets the payment's id, and its codes' purchase events, "<payment
-// base>/gift/<n>", become "<base>/gift/<n>" under the link's unlinked base
-// (an invoice's unlink pointer, a fresh random id for Gamma), which the order
-// takes as its own purchase event base, so it still finds its codes
-// (GetGiftOrderCodes); they lose their purchase record and email. The codes
-// are matched by their exact purchase event ids, the unique key. An order
-// never paid by it only forgets the id. Then the order's facts go
-// (unlinkGiftOrderFactsInTx). Nothing for a payment no gift order names.
-func unlinkGiftOrderPaymentInTx(tx server.PgTx, ctx context.Context, link *giftOrderPaymentLink, intentId server.Id) {
+// unlinkGiftOrderPaymentInTx is the unlink of the gift order the payment paid
+// for, or was made for, in the caller's transaction: the order forgets the
+// payment's id, and its codes' purchase events, "<payment base>/gift/<n>",
+// become "<base>/gift/<n>" under unlinkedBase (an invoice's unlink pointer, a
+// fresh random id for Gamma), which the order takes as its own purchase event
+// base, so it still finds its codes (GetGiftOrderCodes); they lose their
+// purchase record and email. The codes are matched by their exact purchase
+// event ids, the unique key. An order never paid by it only forgets the id.
+// Then the order's facts go (unlinkGiftOrderFactsInTx), its buyer's address
+// only when clearBuyerEmail: an order its payment's credit has just paid is
+// still owed its cards. Nothing for a payment no gift order names.
+func unlinkGiftOrderPaymentInTx(tx server.PgTx, ctx context.Context, link *giftOrderPaymentLink, intentId server.Id, unlinkedBase string, clearBuyerEmail bool) {
 	var giftOrderId server.Id
 	var quantity int
 	var purchaseEventBase *string
@@ -96,10 +92,9 @@ func unlinkGiftOrderPaymentInTx(tx server.PgTx, ctx context.Context, link *giftO
 			fmt.Sprintf(`UPDATE gift_order SET %s = NULL WHERE gift_order_id = $1`, link.column),
 			giftOrderId,
 		))
-		unlinkGiftOrderFactsInTx(tx, ctx, giftOrderId)
+		unlinkGiftOrderFactsInTx(tx, ctx, giftOrderId, clearBuyerEmail)
 		return
 	}
-	unlinkedBase := link.unlinkedBase(intentId)
 	fromIds := make([]string, 0, quantity)
 	toIds := make([]string, 0, quantity)
 	for n := 0; n < quantity; n += 1 {
@@ -136,7 +131,7 @@ func unlinkGiftOrderPaymentInTx(tx server.PgTx, ctx context.Context, link *giftO
 		giftOrderId,
 		unlinkedBase,
 	))
-	unlinkGiftOrderFactsInTx(tx, ctx, giftOrderId)
+	unlinkGiftOrderFactsInTx(tx, ctx, giftOrderId, clearBuyerEmail)
 }
 
 // What else of a gift order could tie it to its unlinked payment: its times
@@ -147,10 +142,12 @@ func unlinkGiftOrderPaymentInTx(tx server.PgTx, ctx context.Context, link *giftO
 // (cancel_time stays set), and nothing reads those times but whether one is
 // set: a code's redeem window is its start_time and end_time, which its
 // fulfilment sets on day boundaries already. Its referrer goes (its codes keep
-// theirs, which the referral credit at redemption reads); and its buyer's
-// email is blanked unless a friend's email is still owed, whose reply-to it is
-// (ClearUnlinkedGiftOrderBuyerEmail blanks it once none is).
-func unlinkGiftOrderFactsInTx(tx server.PgTx, ctx context.Context, giftOrderId server.Id) {
+// theirs, which the referral credit at redemption reads); and, when
+// clearBuyerEmail, its buyer's email is blanked unless a friend's email is
+// still owed, whose reply-to it is (ClearUnlinkedGiftOrderBuyerEmail blanks it
+// once none is). An order a coin's credit has just paid keeps it: its cards
+// are owed to it, and the delivery and the gift retention blank it after.
+func unlinkGiftOrderFactsInTx(tx server.PgTx, ctx context.Context, giftOrderId server.Id, clearBuyerEmail bool) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -184,7 +181,9 @@ func unlinkGiftOrderFactsInTx(tx server.PgTx, ctx context.Context, giftOrderId s
 		`,
 		giftOrderId,
 	))
-	clearUnlinkedGiftOrderBuyerEmailInTx(tx, ctx, giftOrderId)
+	if clearBuyerEmail {
+		clearUnlinkedGiftOrderBuyerEmailInTx(tx, ctx, giftOrderId)
+	}
 }
 
 // GiftGammaUnlinkAfter is how long a gift order paid with Gamma stays linked
@@ -286,7 +285,7 @@ func UnlinkGammaGiftOrders(ctx context.Context, cutoff time.Time, limit int, now
 			}
 		})
 		for _, intentId := range intentIds {
-			unlinkGiftOrderPaymentInTx(tx, ctx, giftOrderGammaLink, intentId)
+			unlinkGiftOrderPaymentInTx(tx, ctx, giftOrderGammaLink, intentId, "gamma/unlinked/"+server.NewId().String(), true)
 			unlinked += 1
 		}
 	}, server.TxReadCommitted)

@@ -486,6 +486,7 @@ func TestX402GrantPostsOncePerSettleTransaction(t *testing.T) {
 // already credited, finds the intent consumed and posts nothing.
 func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 	notices := captureSalesNotices(t)
+	salesNoticeTestSkipUnlink(t)
 	networkId := server.NewId()
 	tx := newSalesLedgerTx(networkId)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
@@ -506,8 +507,28 @@ func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "solana_intent/ref-yearly")
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro yearly (one-time)", "acme", "40.000123 USDC", "USDC on Solana (Solana Pay)"))
-	connect.AssertEqual(t, salesNoticeLines(got[1], "acme"), salesNoticeText("1 TiB data (one-time)", "acme", "95.000017 USDC", "USDC on Solana (Solana Pay)"))
+	// a crypto payment's notice names no network: it is unlinked at its
+	// credit
+	connect.AssertEqual(t, got[0].NetworkId == nil, true)
+	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro yearly (one-time)", salesNoticeUnlinked, "40.000123 USDC", "USDC on Solana (Solana Pay)"))
+	connect.AssertEqual(t, salesNoticeLines(got[1], "acme"), salesNoticeText("1 TiB data (one-time)", salesNoticeUnlinked, "95.000017 USDC", "USDC on Solana (Solana Pay)"))
+}
+
+// What a crypto payment's notice says of its network.
+const salesNoticeUnlinked = "not named (a crypto payment is unlinked at its credit)"
+
+// The credits these hermetic tests run on a fake transaction post their
+// notices; their unlink at the credit is the database tests'
+// (crypto_pay_unlink_credit_db_test.go).
+func salesNoticeTestSkipUnlink(t *testing.T) {
+	previousCrypto := cryptoCreditUnlinkInTx
+	previousSolana := solanaCreditUnlinkInTx
+	cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) {}
+	solanaCreditUnlinkInTx = func(server.PgTx, context.Context, string) {}
+	t.Cleanup(func() {
+		cryptoCreditUnlinkInTx = previousCrypto
+		solanaCreditUnlinkInTx = previousSolana
+	})
 }
 
 // ----- crypto invoices -----
@@ -516,6 +537,7 @@ func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 // one-shot: the first posts, the rest post nothing.
 func TestCryptoCreditPostsOncePerInvoice(t *testing.T) {
 	notices := captureSalesNotices(t)
+	salesNoticeTestSkipUnlink(t)
 	networkId := server.NewId()
 	tx := newSalesLedgerTx(networkId)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
@@ -553,7 +575,8 @@ func TestCryptoCreditPostsOncePerInvoice(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "crypto_intent/"+yearly.IntentId.String())
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro yearly (one-time)", "acme", "0.123456789 XMR invoice (credited as 40.00 USD)", "Monero"))
+	connect.AssertEqual(t, got[0].NetworkId == nil, true)
+	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro yearly (one-time)", salesNoticeUnlinked, "0.123456789 XMR invoice (credited as 40.00 USD)", "Monero"))
 	connect.AssertEqual(t, got[1].NetworkId == nil, true)
 	connect.AssertEqual(t, salesNoticeLines(got[1], ""), salesNoticeText("1 TiB data (one-time)", "none yet (a data code, redeemed later)", "2.5 ZEC invoice (credited as 94.50 USD), paid late", "Zcash (shielded)"))
 }

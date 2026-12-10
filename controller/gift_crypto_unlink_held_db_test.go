@@ -5,10 +5,10 @@ package controller
 // only unpaid gift invoices unlink; model.UnlinkCryptoPaymentIntents): such an
 // invoice stays linked to its order past its 30 days, so the scan or an
 // operator still credits it, and the order's codes are made and its cards
-// delivered. Once it is credited it unlinks 30 days after the credit, as every
-// credited invoice does; once it is voided or refunded, or no payment holds it
-// any more, at the next run. A gift invoice never paid, and every network or
-// data code invoice, paid or not, unlinks as before. Needs the test database
+// delivered. Once it is credited it unlinks at the credit, as every credited
+// invoice does; once it is voided or refunded, or no payment holds it any
+// more, at the next run. A gift invoice never paid, and every network or data
+// code invoice never credited, unlinks as before. Needs the test database
 // (server.DefaultTestEnv).
 
 import (
@@ -122,26 +122,35 @@ func giftUnlinkTestRenders(t testing.TB, ctx context.Context, giftOrderId server
 	return count
 }
 
-// The order is paid by its invoice's credit: its codes are made under the
-// invoice's purchase events, the invoice records the first as its grant, and
-// the delivery of its cards is owed.
+// The order is paid by its invoice's credit, which unlinked them: its codes
+// are made under a purchase event base of the invoice's unlink pointer, which
+// the order keeps, never the invoice's id; the invoice keeps no grant and
+// names no order; the order keeps its buyer's address, and the delivery of its
+// cards is owed.
 func giftUnlinkTestDelivered(t testing.TB, ctx context.Context, giftOrderId server.Id, intentId server.Id, quantity int) {
 	t.Helper()
 	order := model.GetGiftOrder(ctx, giftOrderId)
 	connect.AssertEqual(t, order.Status, model.GiftOrderStatusPaid)
 	connect.AssertEqual(t, order.PaidTime != nil, true)
 	connect.AssertEqual(t, order.BuyerEmail, "buyer@synthetic.example")
+	var purchaseEventBase string
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT purchase_event_base FROM gift_order WHERE gift_order_id = $1`, giftOrderId).Scan(&purchaseEventBase))
+	})
+	connect.AssertEqual(t, strings.HasPrefix(purchaseEventBase, "crypto/unlinked/"), true)
 	codes := model.GetGiftOrderCodes(ctx, giftOrderId)
 	connect.AssertEqual(t, len(codes), quantity)
 	for n, code := range codes {
 		balanceCode, err := model.GetBalanceCode(ctx, code.BalanceCodeId)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, balanceCode.PurchaseEventId, fmt.Sprintf("crypto/%s/gift/%d", intentId, n))
+		connect.AssertEqual(t, balanceCode.PurchaseEventId, fmt.Sprintf("%s/gift/%d", purchaseEventBase, n))
+		connect.AssertEqual(t, strings.Contains(balanceCode.PurchaseEventId, intentId.String()), false)
 		connect.AssertEqual(t, code.Voided, false)
 	}
 	credited := model.GetCryptoPaymentIntent(ctx, intentId)
 	connect.AssertEqual(t, credited.CreditedAt != nil, true)
-	connect.AssertEqual(t, *credited.BalanceCodeId, codes[0].BalanceCodeId)
+	connect.AssertEqual(t, credited.BalanceCodeId, (*server.Id)(nil))
+	connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, giftOrderId, intentId), false)
 	connect.AssertEqual(t, giftUnlinkTestRenders(t, ctx, giftOrderId), 1)
 }
 
@@ -149,9 +158,9 @@ func giftUnlinkTestDelivered(t testing.TB, ctx context.Context, giftOrderId serv
 // for stays linked to its order: one held for review (underpaid), and one
 // still in the mempool, below its credit depth, that arrived after its quote.
 // An operator's `crypto credit` of the first, and the scan's credit of the
-// second once it is mined, make each order's codes and owe its cards. Then
-// each unlinks 30 days after its credit, as any credited gift invoice does:
-// the order forgets the invoice, and its codes move to a fresh base.
+// second once it is mined, make each order's codes and owe its cards, and
+// unlink each at its credit, as any credited gift invoice is: the order
+// forgets the invoice, and its codes are under a fresh base.
 func TestGiftCryptoUnlinkKeepsAnInvoiceWithAPayment(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -204,45 +213,25 @@ func TestGiftCryptoUnlinkKeepsAnInvoiceWithAPayment(t *testing.T) {
 		connect.AssertEqual(t, scan.Credited, 1)
 		giftUnlinkTestDelivered(t, ctx, receivedOrder.GiftOrderId, received.IntentId, 2)
 
-		// credited now, both keep the link for 30 days after the credit
+		// unlinked at their credits: the job finds nothing to do
 		connect.AssertEqual(t, giftUnlinkTestRun(t, taskSession), 0)
-		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, heldOrder.GiftOrderId, held.IntentId), true)
-
-		// and then unlink as any credited gift invoice does
-		for _, intentId := range []server.Id{held.IntentId, received.IntentId} {
-			cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, intentId, server.NowUtc().Add(-721*time.Hour))
-		}
-		connect.AssertEqual(t, giftUnlinkTestRun(t, taskSession), 2)
 		for _, paid := range []struct {
 			giftOrderId server.Id
 			intentId    server.Id
-			quantity    int
 		}{
-			{heldOrder.GiftOrderId, held.IntentId, 3},
-			{receivedOrder.GiftOrderId, received.IntentId, 2},
+			{heldOrder.GiftOrderId, held.IntentId},
+			{receivedOrder.GiftOrderId, received.IntentId},
 		} {
-			connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, paid.giftOrderId, paid.intentId), false)
-			var purchaseEventBase string
 			var namingCodes int
 			server.Db(ctx, func(conn server.PgConn) {
-				server.Raise(conn.QueryRow(ctx, `SELECT purchase_event_base FROM gift_order WHERE gift_order_id = $1`, paid.giftOrderId).Scan(&purchaseEventBase))
 				server.Raise(conn.QueryRow(
 					ctx,
 					`SELECT count(*) FROM transfer_balance_code WHERE starts_with(purchase_event_id, $1)`,
 					model.CryptoPaymentPurchaseEventId(paid.intentId),
 				).Scan(&namingCodes))
 			})
-			connect.AssertEqual(t, strings.HasPrefix(purchaseEventBase, "crypto/unlinked/"), true)
 			connect.AssertEqual(t, namingCodes, 0)
-			codes := model.GetGiftOrderCodes(ctx, paid.giftOrderId)
-			connect.AssertEqual(t, len(codes), paid.quantity)
-			for n, code := range codes {
-				balanceCode, err := model.GetBalanceCode(ctx, code.BalanceCodeId)
-				connect.AssertEqual(t, err, nil)
-				connect.AssertEqual(t, balanceCode.PurchaseEventId, fmt.Sprintf("%s/gift/%d", purchaseEventBase, n))
-			}
 		}
-		connect.AssertEqual(t, giftUnlinkTestRun(t, taskSession), 0)
 	})
 }
 
@@ -328,13 +317,16 @@ func TestGiftCryptoUnlinkReleasesAResolvedPayment(t *testing.T) {
 
 		// two paid orders whose payments then left the chain (the reconcile's
 		// orphan leg: the receipt held as orphaned, the credit taken back),
-		// one of them refunded first
+		// one of them refunded first: credited by a build before the unlink
+		// at the credit, so still linked, as the orphan leg needs
+		restoreUnlink := cryptoTestOlderBuildCredits(t)
 		refunded := giftCryptoTestPaidOrder(t, ctx, taskSession, 2, 963, "tx-gift-unlink-refunded", 2)
 		payout := "5" + fmt.Sprintf("%094d", 9)
 		refund, err := CryptoOperatorRefund(taskSession, refunded.intent.IntentId, payout)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refund.Gift.Refunded, 2)
 		orphaned := giftCryptoTestPaidOrder(t, ctx, taskSession, 1, 964, "tx-gift-unlink-orphaned", 2)
+		restoreUnlink()
 		for _, paid := range []*giftCryptoTestOrder{refunded, orphaned} {
 			intentId := paid.intent.IntentId
 			server.Tx(ctx, func(tx server.PgTx) {
@@ -474,14 +466,15 @@ func TestGiftCryptoUnlinkHoldsAUsdcInvoiceWithARecordedPayment(t *testing.T) {
 		_, err = model.GetUnfulfilledSolanaPayment(ctx, signature)
 		connect.AssertNotEqual(t, err, nil)
 
-		// the underpayment is given up: voided, the next run unlinks it; the
-		// credited one keeps its link for 30 days after its credit
+		// the credited one was unlinked at its credit
+		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, memolessOrderId, memoless.IntentId), false)
+
+		// the underpayment is given up: voided, the next run unlinks it
 		voided, err := CryptoOperatorVoid(ctx, underpaid.IntentId)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, voided, true)
 		connect.AssertEqual(t, giftUnlinkTestRun(t, taskSession), 1)
 		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, underpaidOrderId, underpaid.IntentId), false)
-		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, memolessOrderId, memoless.IntentId), true)
 
 		// the other underpayment's coins went back by hand: its return,
 		// recorded, holds nothing, and the next run unlinks the invoice

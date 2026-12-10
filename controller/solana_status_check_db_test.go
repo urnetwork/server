@@ -158,7 +158,11 @@ func TestCryptoUsdcStatusFindsAPaymentItsWebhookLost(t *testing.T) {
 		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, networkId), true)
 		renewal := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana)
 		connect.AssertEqual(t, renewal.count, 1)
-		connect.AssertEqual(t, renewal.transactionId, reference)
+		// unlinked at the credit: the pointer of the invoice's refund code,
+		// never the reference, which is on the chain
+		secret, ok := model.ParseCryptoRefundCode(result.RefundCode)
+		connect.AssertEqual(t, ok, true)
+		connect.AssertEqual(t, renewal.transactionId, model.CryptoInvoiceUnlinkKeys(server.RequireParseId(result.IntentId), secret).RenewalTransactionId(model.CryptoAssetUsdcSolana))
 
 		// the screen keeps polling, and Helius's delivery arrives late: once
 		status, err = CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)

@@ -7,15 +7,23 @@ package controller
 // for one (owner, 2026-11-11), and nothing here offers one.
 //
 // It refunds:
-//   - a crypto invoice (--intent): linked to its network, or past the 30-day
-//     unlink, through the invoice's unlink pointer (model
-//     crypto_payment_return_model.go), which finds exactly what that invoice
-//     bought and nothing else, never by network or amount;
-//   - a payment of the old Solana Pay endpoints (--reference): POST
-//     /solana/payment-intent (a plan, its renewal keyed by the reference, or
-//     by the signature for the credits of 2025-09-06 to 2025-09-09) and POST
-//     /pay/data/solana-intent (a data pack, its balance keyed by the
-//     reference as its purchase token), linked or past their unlink.
+//   - a payment by its refund code (--refund-code), the value its buyer
+//     received with the invoice and presents to claim a refund
+//     (model/crypto_payment_refund_model.go): a crypto invoice or a payment of
+//     the old Solana Pay endpoints that its credit unlinked from the account
+//     it paid for. The code's keyed hash finds the payment, and the pointers
+//     it derives find exactly what the payment bought and nothing else, never
+//     by network or amount. It is the only way to what such a payment bought:
+//     nothing the server keeps derives it;
+//   - a crypto invoice (--intent) made before refund codes: linked to its
+//     network, or unlinked, through the invoice's old unlink pointer, keyed
+//     by its id (model crypto_payment_return_model.go). An invoice that keeps
+//     a refund hash is refused here: its refund needs its code;
+//   - a payment of the old Solana Pay endpoints (--reference) made before
+//     refund codes: POST /solana/payment-intent (a plan, its renewal keyed by
+//     the reference, or by the signature for the credits of 2025-09-06 to
+//     2025-09-09) and POST /pay/data/solana-intent (a data pack, its balance
+//     keyed by the reference as its purchase token), linked or unlinked.
 //
 // What still runs ends at the commit's time, through the end paths: a plan's
 // renewal, its Pro balance and the running Pro cycle grant
@@ -79,19 +87,33 @@ var ErrCryptoRefundDigestMismatch = errors.New("crypto refund: --expect is not t
 // A refund of an old endpoint's payment that was refunded in the meantime.
 var errCryptoRefundSolanaRefused = errors.New("the payment was refunded already")
 
-// What a refund takes back: a crypto invoice by its id, or a payment of the
-// old Solana Pay endpoints by its reference. Exactly one is set.
+// What a refund takes back: a payment by its refund code, a crypto invoice by
+// its id, or a payment of the old Solana Pay endpoints by its reference.
+// Exactly one is set; the refund of a refund code names the payment it found
+// in IntentId or SolanaReference beside it.
 type CryptoRefundTarget struct {
 	IntentId        *server.Id
 	SolanaReference string
+	// the buyer's refund code (model.FormatCryptoRefundCode)
+	RefundCode string
 }
 
-// The target as the dry run and the audit name it.
+// The target as the dry run and the audit name it, never with the refund
+// code itself.
 func (self CryptoRefundTarget) String() string {
-	if self.IntentId != nil {
-		return "invoice " + self.IntentId.String()
+	byCode := ""
+	if self.RefundCode != "" {
+		byCode = " by its refund code"
 	}
-	return "solana payment " + self.SolanaReference
+	switch {
+	case self.IntentId != nil:
+		return "invoice " + self.IntentId.String() + byCode
+	case self.SolanaReference != "":
+		return "solana payment " + self.SolanaReference + byCode
+	case self.RefundCode != "":
+		return "a refund code"
+	}
+	return "nothing"
 }
 
 // What a refund buys back, by the purchase's delivery.
@@ -251,11 +273,16 @@ func commitCryptoRefundInTx(
 	now time.Time,
 ) (*CryptoRefundPlan, error) {
 	// a concurrent refund of the payment waits here, and then reads it
-	// refunded
-	if target.IntentId != nil {
-		model.LockCryptoPaymentIntentInTx(tx, ctx, *target.IntentId)
-	} else {
-		model.LockSolanaPaymentIntentInTx(tx, ctx, target.SolanaReference)
+	// refunded. A refund code's payment is found by its hash first
+	lockTarget := target
+	if target.RefundCode != "" {
+		lockTarget = cryptoRefundCodeTargetInTx(tx, ctx, target.RefundCode)
+	}
+	switch {
+	case lockTarget.IntentId != nil:
+		model.LockCryptoPaymentIntentInTx(tx, ctx, *lockTarget.IntentId)
+	case lockTarget.SolanaReference != "":
+		model.LockSolanaPaymentIntentInTx(tx, ctx, lockTarget.SolanaReference)
 	}
 	plan := readCryptoRefundPlanInTx(tx, ctx, target, payoutAddress, returnTx, now)
 	if plan.State == CryptoRefundStateRefused {
@@ -264,6 +291,8 @@ func commitCryptoRefundInTx(
 	if plan.Digest != expect {
 		return plan, ErrCryptoRefundDigestMismatch
 	}
+	// the payment the plan found: a refund code's, or the one named
+	target = plan.Target
 
 	details := map[string]any{
 		"asset":           plan.Asset,
@@ -277,6 +306,10 @@ func commitCryptoRefundInTx(
 	}
 	if plan.PastUnlink {
 		details["past_unlink"] = true
+	}
+	if target.RefundCode != "" {
+		// found by its buyer's refund code, which the event never holds
+		details["by_refund_code"] = true
 	}
 	evidence := ""
 	if target.IntentId != nil {
@@ -385,16 +418,38 @@ func readCryptoRefundPlanInTx(
 		GoodwillKept:  map[string]bool{},
 	}
 	switch {
-	case target.IntentId != nil && target.SolanaReference == "":
-		if !readCryptoRefundInvoiceInTx(tx, ctx, plan, *target.IntentId) {
+	case target.RefundCode != "" && target.IntentId == nil && target.SolanaReference == "":
+		secret, ok := model.ParseCryptoRefundCode(target.RefundCode)
+		if !ok {
+			plan.refuse(errors.New("that is not a refund code"))
 			return plan
 		}
-	case target.IntentId == nil && target.SolanaReference != "":
-		if !readCryptoRefundSolanaPaymentInTx(tx, ctx, plan, target.SolanaReference) {
+		found := cryptoRefundCodeTargetInTx(tx, ctx, target.RefundCode)
+		switch {
+		case found.IntentId != nil:
+			plan.Target = found
+			if !readCryptoRefundInvoiceInTx(tx, ctx, plan, *found.IntentId, model.CryptoInvoiceUnlinkKeys(*found.IntentId, secret)) {
+				return plan
+			}
+		case found.SolanaReference != "":
+			plan.Target = found
+			if !readCryptoRefundSolanaPaymentInTx(tx, ctx, plan, found.SolanaReference, model.SolanaPaymentUnlinkKeys(found.SolanaReference, secret)) {
+				return plan
+			}
+		default:
+			plan.refuse(errors.New("no credited payment has that refund code: a payment keeps it from its credit on"))
+			return plan
+		}
+	case target.IntentId != nil && target.SolanaReference == "" && target.RefundCode == "":
+		if !readCryptoRefundInvoiceInTx(tx, ctx, plan, *target.IntentId, nil) {
+			return plan
+		}
+	case target.IntentId == nil && target.SolanaReference != "" && target.RefundCode == "":
+		if !readCryptoRefundSolanaPaymentInTx(tx, ctx, plan, target.SolanaReference, nil) {
 			return plan
 		}
 	default:
-		plan.refuse(errors.New("name exactly one of an invoice and a Solana Pay reference"))
+		plan.refuse(errors.New("name exactly one of a refund code, an invoice and a Solana Pay reference"))
 		return plan
 	}
 
@@ -406,15 +461,47 @@ func readCryptoRefundPlanInTx(
 	return plan
 }
 
+// cryptoRefundCodeTargetInTx is the payment a refund code names, by its refund
+// hash (or, credited by an older build and not unlinked yet, its secret): a
+// crypto invoice's id, or an old endpoint's reference, with the code; neither
+// when no credited payment has it, or the code is not one.
+func cryptoRefundCodeTargetInTx(tx server.PgTx, ctx context.Context, refundCode string) CryptoRefundTarget {
+	target := CryptoRefundTarget{RefundCode: refundCode}
+	secret, ok := model.ParseCryptoRefundCode(refundCode)
+	if !ok {
+		return target
+	}
+	if intent := model.GetCryptoPaymentIntentByRefundSecretInTx(tx, ctx, secret); intent != nil {
+		target.IntentId = &intent.IntentId
+	} else if reference, ok := model.GetSolanaPaymentIntentByRefundSecretInTx(tx, ctx, secret); ok {
+		target.SolanaReference = reference
+	}
+	return target
+}
+
+// A payment that keeps a refund hash was unlinked from what it bought at its
+// credit: only its refund code finds that.
+var errCryptoRefundNeedsCode = errors.New("the payment was unlinked from what it bought at its credit, and only its refund code finds that: ask the buyer for it and refund with --refund-code")
+
 // The invoice and what it bought, and the destination, checked before what
-// the invoice bought, as the refund has always checked it. false when the
-// invoice is refused before anything else is read: it does not exist, was
-// never credited, or was refunded already.
-func readCryptoRefundInvoiceInTx(tx server.PgTx, ctx context.Context, plan *CryptoRefundPlan, intentId server.Id) bool {
+// the invoice bought, as the refund has always checked it. keys find what an
+// unlinked invoice bought: a refund code's (model.CryptoInvoiceUnlinkKeys with
+// its secret), or nil for the invoice's old pointer, keyed by its id, which an
+// invoice that keeps a refund hash refuses. false when the invoice is refused
+// before anything else is read: it does not exist, was never credited, or was
+// refunded already.
+func readCryptoRefundInvoiceInTx(tx server.PgTx, ctx context.Context, plan *CryptoRefundPlan, intentId server.Id, keys *model.CryptoUnlinkKeys) bool {
 	intent := model.GetCryptoPaymentIntentInTx(tx, ctx, intentId)
 	if intent == nil {
 		plan.refuse(errors.New("no such invoice"))
 		return false
+	}
+	if keys == nil {
+		if intent.RefundHash != nil {
+			plan.refuse(errCryptoRefundNeedsCode)
+			return false
+		}
+		keys = model.CryptoInvoiceUnlinkKeys(intentId, nil)
 	}
 	plan.intent = intent
 	plan.Asset = intent.Asset
@@ -455,12 +542,12 @@ func readCryptoRefundInvoiceInTx(tx server.PgTx, ctx context.Context, plan *Cryp
 	case cryptoGiftInvoice(intent):
 		plan.Kind = cryptoRefundKindGift
 		// a gift order's invoice refunds only its unredeemed codes
-		// (model.RefundCryptoGiftOrderInTx); past the unlink the order is
+		// (model.RefundCryptoGiftOrderInTx); once unlinked the order is
 		// found by its codes' base, the invoice's pointer
 		if linked {
 			plan.GiftOrderId = model.GetCryptoGiftOrderIdInTx(tx, ctx, intentId)
 		} else {
-			plan.GiftOrderId = model.GetGiftOrderIdByPurchaseEventBaseInTx(tx, ctx, model.CryptoPaymentUnlinkedGiftPurchaseEventBase(intentId))
+			plan.GiftOrderId = model.GetGiftOrderIdByPurchaseEventBaseInTx(tx, ctx, keys.GiftPurchaseEventBase())
 		}
 		if plan.GiftOrderId == nil {
 			plan.refuse(errors.New("the gift invoice's order cannot be found (it was unlinked before the unlink kept its pointer): settle it with its buyer by hand"))
@@ -482,7 +569,7 @@ func readCryptoRefundInvoiceInTx(tx server.PgTx, ctx context.Context, plan *Cryp
 		if linked {
 			_, transactionId = model.CryptoPaymentRenewalHandle(intent)
 		} else {
-			transactionId = model.CryptoPaymentUnlinkedRenewalTransactionId(intent.Asset, intentId)
+			transactionId = keys.RenewalTransactionId(intent.Asset)
 		}
 		if transactionId != "" {
 			plan.Renewals = model.GetCryptoRefundRenewalsInTx(tx, ctx, plan.Market, []string{transactionId})
@@ -504,7 +591,7 @@ func readCryptoRefundInvoiceInTx(tx server.PgTx, ctx context.Context, plan *Cryp
 		if linked {
 			plan.codePurchaseEventId = model.CryptoPaymentPurchaseEventId(intentId)
 		} else {
-			plan.codePurchaseEventId = model.CryptoPaymentUnlinkedPurchaseEventId(intentId)
+			plan.codePurchaseEventId = keys.CodePurchaseEventId()
 		}
 		plan.Codes = model.GetCryptoRefundCodesInTx(tx, ctx, plan.codePurchaseEventId)
 		for _, code := range plan.Codes {
@@ -527,7 +614,7 @@ func readCryptoRefundInvoiceInTx(tx server.PgTx, ctx context.Context, plan *Cryp
 				}
 			}
 		} else {
-			plan.Balances = model.GetCryptoRefundBalancesByPurchaseTokenInTx(tx, ctx, model.CryptoPaymentUnlinkedBalancePurchaseToken(intentId))
+			plan.Balances = model.GetCryptoRefundBalancesByPurchaseTokenInTx(tx, ctx, keys.BalancePurchaseToken())
 		}
 		for _, balance := range plan.Balances {
 			if balance.Pro {
@@ -542,16 +629,25 @@ func readCryptoRefundInvoiceInTx(tx server.PgTx, ctx context.Context, plan *Cryp
 }
 
 // The old endpoints' payment and what it bought, and the destination, checked
-// first. false when it is refused before anything else is read: there is no
-// such payment, it pays a crypto invoice, it was never paid, or it was
-// refunded already.
-func readCryptoRefundSolanaPaymentInTx(tx server.PgTx, ctx context.Context, plan *CryptoRefundPlan, reference string) bool {
+// first. keys find what an unlinked payment bought: a refund code's, or nil
+// for the payment's old pointer, keyed by its reference, which a payment that
+// keeps a refund hash refuses. false when it is refused before anything else
+// is read: there is no such payment, it pays a crypto invoice, it was never
+// paid, or it was refunded already.
+func readCryptoRefundSolanaPaymentInTx(tx server.PgTx, ctx context.Context, plan *CryptoRefundPlan, reference string, keys *model.CryptoUnlinkKeys) bool {
 	plan.Asset = model.CryptoAssetUsdcSolana
 	plan.Market = model.SubscriptionMarketSolana
 	solanaIntent := model.GetSolanaPaymentIntentInTx(tx, ctx, reference)
 	if solanaIntent == nil {
 		plan.refuse(errors.New("no Solana Pay payment has that reference"))
 		return false
+	}
+	if keys == nil {
+		if solanaIntent.RefundHash != nil {
+			plan.refuse(errCryptoRefundNeedsCode)
+			return false
+		}
+		keys = model.SolanaPaymentUnlinkKeys(reference, nil)
 	}
 	plan.Item = solanaIntent.SubscriptionPlan
 	if invoice := model.GetCryptoPaymentIntentBySolanaReferenceInTx(tx, ctx, reference); invoice != nil {
@@ -587,7 +683,7 @@ func readCryptoRefundSolanaPaymentInTx(tx server.PgTx, ctx context.Context, plan
 		plan.Kind = cryptoRefundKindData
 		purchaseToken := model.SolanaDataPackPurchaseToken(reference)
 		if !linked {
-			purchaseToken = model.SolanaDataPackUnlinkedPurchaseToken(reference)
+			purchaseToken = keys.SolanaDataPackPurchaseToken()
 		}
 		for _, balance := range model.GetCryptoRefundBalancesByPurchaseTokenInTx(tx, ctx, purchaseToken) {
 			if matchesNetwork(balance.NetworkId) {
@@ -603,7 +699,7 @@ func readCryptoRefundSolanaPaymentInTx(tx server.PgTx, ctx context.Context, plan
 	plan.Kind = cryptoRefundKindPlan
 	transactionIds := []string{reference, plan.Signature}
 	if !linked {
-		transactionIds = []string{model.SolanaPaymentUnlinkedRenewalTransactionId(reference)}
+		transactionIds = []string{keys.SolanaRenewalTransactionId()}
 	}
 	for _, renewal := range model.GetCryptoRefundRenewalsInTx(tx, ctx, plan.Market, transactionIds) {
 		if matchesNetwork(renewal.NetworkId) {

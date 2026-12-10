@@ -225,7 +225,11 @@ func (self *solanaAmountLegTest) assertCreditedOnce(networkId server.Id, referen
 	}
 	renewal := cryptoDbRenewals(self.t, self.ctx, networkId, model.SubscriptionMarketSolana)
 	connect.AssertEqual(self.t, renewal.count, 1)
-	connect.AssertEqual(self.t, renewal.transactionId, reference)
+	// unlinked at the credit: the renewal no longer carries the reference,
+	// and the intent no longer names the network
+	connect.AssertEqual(self.t, renewal.transactionId != reference, true)
+	connect.AssertEqual(self.t, renewal.transactionId != "", true)
+	connect.AssertEqual(self.t, intent.NetworkId, server.Id{})
 	connect.AssertEqual(self.t, renewal.endTime.Sub(renewal.startTime), solanaPlanDuration(model.SolanaPlanMonthly)+manualPaymentGracePeriod)
 	connect.AssertEqual(self.t, model.IsProNetwork(self.ctx, networkId), true)
 	_, err := model.GetUnfulfilledSolanaPayment(self.ctx, signature)
@@ -263,7 +267,8 @@ func TestSolanaReconcileCreditsAnExactPaymentWhoseMemoMatchedNoIntent(t *testing
 			t.Fatalf("the reconcile credited %d payments, want the exact payment whose memo matched no intent credited once", len(credited))
 		}
 		connect.AssertEqual(t, credited[0].Evidence, signature)
-		connect.AssertEqual(t, *credited[0].NetworkId, networkId)
+		// a crypto store's event names no network
+		connect.AssertEqual(t, credited[0].NetworkId, (*server.Id)(nil))
 		connect.AssertEqual(t, len(test.events(result, model.PaymentReconcileActionError)), 0)
 		test.assertCreditedOnce(networkId, reference, signature)
 

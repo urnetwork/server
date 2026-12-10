@@ -759,7 +759,7 @@ func cryptoRegisterAddresses(ctx context.Context, asset string, registrar crypto
 	cryptoPayWebhookRegistrations.WithLabelValues(asset, "registered").Add(float64(len(addresses)))
 }
 
-// ----- the retention unlink (decision 9) -----
+// ----- the unlink job (decision 9; at the credit since 2026-12-10) -----
 
 // One unlink batch.
 const cryptoUnlinkBatchSize = 500
@@ -776,23 +776,32 @@ type CryptoPaymentUnlinkResult struct {
 	SolanaUnfulfilledUnlinked int `json:"solana_unfulfilled_unlinked"`
 }
 
-// RunCryptoPaymentUnlink drops the link between invoices and their networks
-// once unlink_after has passed since the credit, or since the invoice was
-// made when it was never credited (decision 9, mmm/ZCASH-CONTRACT.md §3.13.6;
-// model.UnlinkCryptoPaymentIntents has the steps). Transaction ids, amounts
-// and days stay. A gift order's invoice that was never credited but received
-// a payment (a receipt not credited yet or held for review, or a recorded
-// USDC payment that names it) is not unlinked while the payment is
-// unresolved, so the scan or `bringyourctl crypto credit` can still credit it
-// and deliver the order's cards; once it is credited, voided or refunded, the
-// first run past its due time unlinks it (owner, 2026-11-16). Network
-// invoices unlink as before, paid or not.
+// RunCryptoPaymentUnlink is the unlink job (owner, 2026-12-10: a crypto
+// payment stops being linked to the account it paid for as soon as it is
+// credited). The credit itself unlinks its payment, in its own transaction
+// (model.UnlinkCreditedCryptoPaymentIntentInTx,
+// model.UnlinkCreditedSolanaPaymentIntentInTx); this job clears the links that
+// are older than their credit:
+//   - every credited invoice still linked, and every paid intent of the old
+//     Solana Pay endpoints (POST /solana/payment-intent, POST
+//     /pay/data/solana-intent) still linked: those credited before this build,
+//     the 30 days of links the unlink used to keep, on its first run, and any
+//     an older api or taskworker credits while a deploy rolls, on the run
+//     after. Each is unlinked as the credit unlinks one, with the refund
+//     secret it has, or the old pointer keyed by its id when it has none
+//     (model/crypto_payment_refund_model.go);
+//   - every invoice never credited, unlink_after (30 days) past its creation:
+//     until then a late payment still credits the account it was for. A gift
+//     order's invoice that received a payment it was not credited for yet
+//     stays linked until the payment is resolved (owner, 2026-11-16);
+//   - the code of every data code invoice that its buyer no longer needs to
+//     read with the status token: redeemed, or credited unlink_after ago;
+//   - every unfulfilled Solana payment recorded unlink_after ago loses its
+//     network (model.UnlinkSolanaUnfulfilledPayments), and so does every
+//     crypto store's reconciliation event older than that.
 //
-// The USDC paid through the old Solana Pay endpoints (POST
-// /solana/payment-intent, POST /pay/data/solana-intent), which older apps and
-// the SDK still use, is unlinked after the same unlink_after
-// (model.UnlinkSolanaPaymentIntents), and so is every unfulfilled Solana
-// payment recorded before then (model.UnlinkSolanaUnfulfilledPayments).
+// Transaction ids, amounts and days stay. It runs hourly, and a minute after
+// a taskworker starts (work.ScheduleCryptoPaymentUnlink).
 func RunCryptoPaymentUnlink(clientSession *session.ClientSession) (*CryptoPaymentUnlinkResult, error) {
 	config := cryptoPayConfigFunc()
 	now := server.NowUtc()
@@ -820,7 +829,7 @@ func RunCryptoPaymentUnlink(clientSession *session.ClientSession) (*CryptoPaymen
 		}
 	}
 	if 0 < result.Unlinked {
-		glog.Infof("[cryptopay]unlinked %d paid invoices from their networks\n", result.Unlinked)
+		glog.Infof("[cryptopay]unlinked %d invoices from their networks\n", result.Unlinked)
 	}
 	if 0 < result.SolanaUnlinked || 0 < result.SolanaUnfulfilledUnlinked {
 		glog.Infof(

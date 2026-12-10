@@ -1,0 +1,100 @@
+package model
+
+// The refund code and the ids it derives (crypto_payment_refund_model.go).
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/server"
+)
+
+// A refund code reads back as its secret however a person types it: any case,
+// with or without its prefix, its dashes or spaces. Anything else is no code.
+func TestCryptoRefundCodeRoundTrip(t *testing.T) {
+	secret := NewCryptoRefundSecret()
+	if len(secret) != cryptoRefundSecretBytes || bytes.Equal(secret, NewCryptoRefundSecret()) {
+		t.Fatal("a refund secret is 20 fresh random bytes")
+	}
+	code := FormatCryptoRefundCode(secret)
+	if !strings.HasPrefix(code, CryptoRefundCodePrefix) || len(code) != len(CryptoRefundCodePrefix)+32+7 {
+		t.Fatalf("refund code %q", code)
+	}
+	bare := strings.ReplaceAll(strings.TrimPrefix(code, CryptoRefundCodePrefix), "-", "")
+	for _, typed := range []string{
+		code,
+		strings.ToLower(code),
+		" " + code + "\n",
+		bare,
+		strings.ToLower(bare),
+		strings.ReplaceAll(code, "-", " "),
+	} {
+		parsed, ok := ParseCryptoRefundCode(typed)
+		if !ok || !bytes.Equal(parsed, secret) {
+			t.Fatalf("%q does not read back as its secret", typed)
+		}
+	}
+	for _, notACode := range []string{"", "REFUND-", code[:len(code)-1], code + "AB", "REFUND-11111111", strings.Repeat("0", 32)} {
+		if _, ok := ParseCryptoRefundCode(notACode); ok {
+			t.Fatalf("%q reads as a refund code", notACode)
+		}
+	}
+	if FormatCryptoRefundCode(nil) != "" || CryptoRefundHash(nil) != nil {
+		t.Fatal("no secret is no code and no hash")
+	}
+}
+
+// The ids a refund secret derives are the server's to compute only with the
+// secret: none is the old pointer of the payment's id, no two of one payment
+// are equal, the hash the payment keeps is none of them, and another secret
+// derives others.
+func TestCryptoRefundKeysNeedTheSecret(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		intentId := server.NewId()
+		secret := NewCryptoRefundSecret()
+		refundable := CryptoInvoiceUnlinkKeys(intentId, secret)
+		legacy := CryptoInvoiceUnlinkKeys(intentId, nil)
+		other := CryptoInvoiceUnlinkKeys(intentId, NewCryptoRefundSecret())
+		if !refundable.Refundable() || legacy.Refundable() {
+			t.Fatal("only keys with a secret are refundable")
+		}
+		ids := func(keys *CryptoUnlinkKeys) []string {
+			return []string{
+				keys.RenewalTransactionId(CryptoAssetXmr),
+				keys.CodePurchaseEventId(),
+				keys.GiftPurchaseEventBase(),
+				keys.BalancePurchaseToken(),
+				keys.SolanaRenewalTransactionId(),
+				keys.SolanaDataPackPurchaseToken(),
+			}
+		}
+		// the old pointers stay what they were, keyed by the payment's id
+		if legacy.RenewalTransactionId(CryptoAssetXmr) != CryptoPaymentUnlinkedRenewalTransactionId(CryptoAssetXmr, intentId) ||
+			legacy.CodePurchaseEventId() != CryptoPaymentUnlinkedPurchaseEventId(intentId) ||
+			legacy.GiftPurchaseEventBase() != CryptoPaymentUnlinkedGiftPurchaseEventBase(intentId) ||
+			legacy.BalancePurchaseToken() != CryptoPaymentUnlinkedBalancePurchaseToken(intentId) {
+			t.Fatal("the old pointers moved")
+		}
+		seen := map[string]bool{}
+		for _, id := range append(append(ids(refundable), ids(legacy)...), ids(other)...) {
+			if seen[id] {
+				t.Fatalf("id %s derived twice", id)
+			}
+			seen[id] = true
+		}
+		hash := CryptoRefundHash(secret)
+		if len(hash) != 32 || bytes.Equal(hash, CryptoRefundHash(NewCryptoRefundSecret())) {
+			t.Fatal("the refund hash is a 32-byte keyed hash of its secret")
+		}
+		for _, id := range ids(refundable) {
+			if strings.Contains(id, intentId.String()) || strings.Contains(strings.ReplaceAll(id, "-", ""), strings.ReplaceAll(server.Id(hash[:16]).String(), "-", "")) {
+				t.Fatalf("id %s names the payment or its hash", id)
+			}
+		}
+		// a SOL year keeps its coin
+		if !strings.HasPrefix(refundable.RenewalTransactionId(CryptoAssetSol), CryptoUnlinkedSolTransactionPrefix) {
+			t.Fatal("a SOL year's renewal lost its prefix")
+		}
+	})
+}

@@ -269,8 +269,9 @@ var errCryptoRefundGiftFinalSale = fmt.Errorf("%w; no refund was recorded", mode
 // A credit of a refunded invoice: its coins went back.
 var errCryptoCreditRefunded = errors.New("the invoice was refunded: its coins went back, so it is never credited again")
 
-// CryptoOperatorRefund refunds a credited invoice at once, linked or past the
-// 30-day unlink, whether what it bought still runs or not: the refund's plan
+// CryptoOperatorRefund refunds a credited invoice made before refund codes at
+// once, linked or unlinked, whether what it bought still runs or not: the
+// refund's plan
 // (CryptoOperatorPlanRefund), then its commit with the plan's own digest
 // (CryptoOperatorCommitRefund). It records the refund (with the address the
 // coins go to) as a reconciliation event, once: refunded_at is the one-shot
@@ -281,7 +282,17 @@ var errCryptoCreditRefunded = errors.New("the invoice was refunded: its coins we
 // `bringyourctl crypto refund` runs the plan and the commit as a dry run and a
 // commit of its digest instead.
 func CryptoOperatorRefund(clientSession *session.ClientSession, intentId server.Id, payoutAddress string) (*CryptoOperatorRefundResult, error) {
-	target := CryptoRefundTarget{IntentId: &intentId}
+	return cryptoOperatorRefund(clientSession, CryptoRefundTarget{IntentId: &intentId}, payoutAddress)
+}
+
+// CryptoOperatorRefundByCode is CryptoOperatorRefund of the payment a refund
+// code names: the only way to what a payment unlinked at its credit bought
+// (model/crypto_payment_refund_model.go).
+func CryptoOperatorRefundByCode(clientSession *session.ClientSession, refundCode string, payoutAddress string) (*CryptoOperatorRefundResult, error) {
+	return cryptoOperatorRefund(clientSession, CryptoRefundTarget{RefundCode: refundCode}, payoutAddress)
+}
+
+func cryptoOperatorRefund(clientSession *session.ClientSession, target CryptoRefundTarget, payoutAddress string) (*CryptoOperatorRefundResult, error) {
 	plan, err := CryptoOperatorPlanRefund(clientSession.Ctx, target, payoutAddress, "")
 	if err != nil {
 		return nil, err

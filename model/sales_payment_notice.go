@@ -45,6 +45,10 @@ type SalesPaymentNotice struct {
 	// NetworkId is the network the payment is for. nil when it has none: a data
 	// code bought without a network, redeemed later.
 	NetworkId *server.Id
+	// Unlinked marks a crypto payment's notice, which names no network: the
+	// payment is unlinked from the account it paid for at its credit (owner,
+	// 2026-12-10), and the channel keeps what it is posted.
+	Unlinked bool
 	// Item is what was bought: "Pro monthly", "Pro yearly", "1 TiB data".
 	Item string
 	// Kind is "new", "renewal", "one-time", ...; "" when the store does not say.
@@ -389,6 +393,8 @@ func SalesPaymentNoticeText(notice *SalesPaymentNotice, networkName string) stri
 	}
 	var network string
 	switch {
+	case notice.Unlinked:
+		network = "not named (a crypto payment is unlinked at its credit)"
 	case notice.NetworkId == nil:
 		network = "none yet (a data code, redeemed later)"
 	default:
