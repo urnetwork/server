@@ -13,7 +13,7 @@ package model
 // Records, all strings a script splits by hand, so that no number passes through cjson:
 //
 //	m:<L>  listen_id;protocol;version;weight;max_streams;flags;alpns;app_mode;name;token;sealed;claim;
-//	       certified;acme;store_genesis;sidecar;pv;sv
+//	       certified;acme;store_genesis;stated;sidecar;pv;sv
 //	       ids, protocol, ALPN ids (comma separated), app mode, name and token in hex, sealed and claim
 //	       in base64; flags 1 exclusive, 2 affinity, 4 serving, 8 draining; certified the custom hosts and
 //	       aliases ValidateListen kept certified for a tls/ listener and acme the names it holds a
@@ -21,9 +21,12 @@ package model
 //	       17.2.10); sidecar the listener's sidecar_id in hex, empty for ur/; pv the highest authorization
 //	       log position the lease was admitted at and sv the set_version of the page that last wrote it
 //	       (DESIGN-DETAILS 13.2.3); store_genesis evs/store's SHA-256 of its store's Signed Genesis in
-//	       hex, empty for every other name (§9.8, D-SOCK-17). An m written before store_genesis has
-//	       seventeen fields, one written before 17.2.10 has no certified or acme field (fifteen), and one
-//	       of the first twelve fields alone, written before positions were kept, reads as "", 0 and 0.
+//	       hex, empty for every other name (§9.8, D-SOCK-17); stated the expiry a tls/ registration
+//	       states, Unix milliseconds in decimal, empty for none and for every other name, which a
+//	       Community ticket's grant end reads (D-TLS-16; QD-1576). An m written before stated has
+//	       eighteen fields, one written before store_genesis seventeen, one written before 17.2.10 has no
+//	       certified or acme field (fifteen), and one of the first twelve fields alone, written before
+//	       positions were kept, reads as "", 0 and 0.
 //	r:<L>  inflight;report_ms
 //	i:<L>  dialer;exclusion_count;exclusion_start_ms;issue_ms,issue_ms,... per dialer, joined by |
 //	e:<L>  ejection_count;ejection_start_ms;network:report_ms,network:report_ms,...
@@ -83,13 +86,14 @@ local function parse_m(s)
     alpns = split(f[7], ",")
   end
   local flags = tonumber(f[6])
-  -- 14, 17 or 18 fields carry 17.2.10's two lists, 12 or 15 do not; 18 carries store_genesis too, and 15
-  -- always means 12 and the lease's three
+  -- 14, 17, 18 or 19 fields carry 17.2.10's two lists, 12 or 15 do not; 18 carries store_genesis too, 19
+  -- store_genesis and the stated expiry, and 15 always means 12 and the lease's three
   local certified = {}
   local acme = {}
   local genesis = ""
+  local stated = ""
   local lease_field = 13
-  if #f == 14 or #f == 17 or #f == 18 then
+  if #f == 14 or #f == 17 or #f == 18 or #f == 19 then
     if f[13] ~= "" then
       certified = split(f[13], ",")
     end
@@ -103,6 +107,10 @@ local function parse_m(s)
     if #f == 18 then
       genesis = f[15]
       lease_field = 16
+    elseif #f == 19 then
+      genesis = f[15]
+      stated = f[16]
+      lease_field = 17
     end
   end
   return {
@@ -119,6 +127,7 @@ local function parse_m(s)
     certified = certified,
     acme = acme,
     genesis = genesis,
+    stated = stated,
     sidecar = f[lease_field] or "",
     pv = f[lease_field + 1] or "0",
     sv = f[lease_field + 2] or "0"
@@ -233,8 +242,9 @@ end
 // One group's put or del, a page's step or a removal (§9.5; DESIGN-DETAILS 13.2.3).
 //
 // KEYS: group, ix. put's ARGV: "put", now_ms, listener, lease_ms, m's fields up to acme, inflight,
-// protocol, exclusive ("1" or "0"), sidecar, sv, pv, store_genesis (hex, "" for none). del's ARGV: "del", now_ms, listener, cause, sv (""
-// for the lease's own, as a removal no page carries passes), pv, the tombstone's ttl_ms.
+// protocol, exclusive ("1" or "0"), sidecar, sv, pv, store_genesis (hex, "" for none), stated (decimal, "" for none).
+// del's ARGV: "del", now_ms, listener, cause, sv ("" for the lease's own, as a removal no page carries passes), pv, the
+// tombstone's ttl_ms.
 //
 // put returns {status, first_listener, remaining, max_lease_ms, position, cause}: "fenced" with the
 // tombstone's position and cause when one stands at a newer position or set; "stale" with the lease's
@@ -307,6 +317,7 @@ local sidecar = ARGV[9]
 local sv = ARGV[10]
 local pv = ARGV[11]
 local genesis = ARGV[12] or ""
+local stated = ARGV[13] or ""
 
 local tombstone = live_tombstone(group, listener, now)
 if tombstone and (version_less(pv, tombstone.pv) or version_less(sv, tombstone.sv)) then
@@ -356,7 +367,7 @@ local first = 0
 if redis.call("ZCARD", ix) == 0 then
   first = 1
 end
-redis.call("HSET", group, "m:" .. listener, record .. ";" .. genesis .. ";" .. sidecar .. ";" .. written_pv .. ";" .. sv, "r:" .. listener, inflight .. ";" .. int(now))
+redis.call("HSET", group, "m:" .. listener, record .. ";" .. genesis .. ";" .. stated .. ";" .. sidecar .. ";" .. written_pv .. ";" .. sv, "r:" .. listener, inflight .. ";" .. int(now))
 redis.call("HPEXPIRE", group, lease, "FIELDS", 2, "m:" .. listener, "r:" .. listener)
 redis.call("HDEL", group, "x:" .. listener)
 redis.call("ZADD", ix, now + lease, listener)
