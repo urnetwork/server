@@ -95,11 +95,14 @@ WITH active_supporter AS (
       )
     GROUP BY renewal.market
 ), unfulfilled_solana AS (
+    -- a payment the owner returned by hand (bringyourctl crypto return) is
+    -- resolved: its row keeps the returned reason
     SELECT reason AS target,
            count(*)::bigint AS issue_count,
            extract(epoch FROM now() - min(record_time))::bigint AS oldest_age,
            extract(epoch FROM now() - max(record_time))::bigint AS newest_age
     FROM solana_unfulfilled_payment
+    WHERE reason <> '` + model.SolanaUnfulfilledReasonReturned + `'
     GROUP BY reason
 ), payment_audit AS (
     SELECT event.store AS target,
@@ -380,8 +383,8 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		common.class = "payment-solana-unfulfilled"
 		common.symptom = fmt.Sprintf("%d received Solana payment(s) remain unfulfilled with reason %s", count, target)
 		common.mechanism = "Helius delivered a confirmed transfer but the server could not match a live intent or the received amount was below the quoted amount. The webhook was acknowledged, so the durable row is the only bounded recovery source. A Shopify order paid with Solana Pay that its order record verifies is recorded as the order's payment instead (solana_shopify_order_payment) and never lands here; one no order verifies does, with why in its match note."
-		common.action = "Validate the on-chain transfer and intent lookup through the supported reconciliation path. Credit only an exactly matched, sufficiently funded payment; otherwise route the durable row for an authorized refund/support decision. Never delete it to clear the alert."
-		common.verify = "Every valid transfer is credited idempotently or receives a documented authorized resolution, the durable row clears through the supported path, and no duplicate grant is created."
+		common.action = "Validate the on-chain transfer and intent lookup through the supported reconciliation path. Credit only an exactly matched, sufficiently funded payment; otherwise route the durable row for an authorized refund/support decision. Once the owner has sent the coins back on the customer's request, record it with bringyourctl crypto return --usdc-tx: the row keeps the returned reason, which no alert counts. Never delete it to clear the alert."
+		common.verify = "Every valid transfer is credited idempotently or receives a documented authorized resolution (a return is recorded by bringyourctl crypto return), the durable row clears through the supported path, and no duplicate grant is created."
 	case "refund_unmatched":
 		if target != "stripe" {
 			return finding{}, fmt.Errorf("payment failures returned an unknown unmatched-refund store")
@@ -431,7 +434,7 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		common.class = "crypto-sanctions-hold"
 		common.symptom = fmt.Sprintf("%d %s crypto invoice payment(s) are held because a sender is on OFAC's sanctioned addresses", count, target)
 		common.mechanism = "Before a TAO, Bitcoin, ETH or SOL credit the scanner screens every sender the chain names against the newest config/all/crypto table (cryptosanctions.Match, BTCPAY.md §17.3, §17.5). A match moved the payment's receipts to review (sanctions_hold); nothing was credited, and the buyer sees only \"screening\"."
-		common.action = "Do not credit and do not refund. Bring the invoice (bringyourctl crypto show) to the owner and counsel, who decide. Only a hold they cleared is credited, with bringyourctl crypto credit --sanctions-cleared; never move funds out of Coinbase for it without their go."
+		common.action = "Do not credit and do not refund. Bring the invoice (bringyourctl crypto show) to the owner and counsel, who decide. Only a hold they cleared is credited, with bringyourctl crypto credit --sanctions-cleared, or returned, recorded with bringyourctl crypto return --sanctions-cleared once the owner has sent it; never move funds out of Coinbase for it without their go."
 		common.verify = "Each held invoice has the owner's and counsel's documented disposition; a cleared one is credited once; the receipts leave review only through the operator tools."
 	case "crypto_screening_unavailable":
 		if !paymentFailuresCryptoAssets[target] {
@@ -450,7 +453,7 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		common.class = "crypto-payment-held"
 		common.symptom = fmt.Sprintf("%d %s crypto invoice payment(s) wait for an operator", count, target)
 		common.mechanism = "A TAO transfer of a shape the rail does not credit by itself (a batch, a proxy or multisig call, an EVM precompile send, a stake transfer: transfer_shape), or a payment to a coin's one shared deposit address whose amount no open invoice was quoted (amount_unmatched). Coinbase publishes nothing on which TAO transfer shapes it credits."
-		common.action = "Confirm in our Coinbase account that the funds arrived as the coin, then credit the invoice with bringyourctl crypto credit, or return the coins on the owner's go. Never credit on the chain's word alone for these shapes."
+		common.action = "Confirm in our Coinbase account that the funds arrived as the coin, then credit the invoice with bringyourctl crypto credit, or return the coins on the customer's request and the owner's go and record it with bringyourctl crypto return. Never credit on the chain's word alone for these shapes."
 		common.verify = "Each held invoice is credited once or has a documented refund; the aggregate returns to zero."
 	case "crypto_scanner_stalled":
 		if !paymentFailuresCryptoAssets[target] {
@@ -480,7 +483,7 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		common.symptom = fmt.Sprintf("%d received %s payment(s) are held uncredited for an operator or the customer; the oldest arrived %d minutes ago", count, target, oldestAge/60)
 		common.mechanism = "The scanner held the payment for review instead of crediting it: short of its invoice at expiry (underpaid), late and short (late_underpaid), a second payment of a paid invoice (extra), a payment to an address no invoice was given (unknown_address), a payment to a voided invoice (voided), a credited payment that left the chain (orphaned), a late payment the rules would credit to an invoice past the retention unlink, whose network or gift order is forgotten (unlinked), or a sanctions or shape hold that names no invoice. A gift order's invoice that received a payment within its 30 days is not unlinked while that payment is unresolved, so a gift invoice reads unlinked only for a payment first seen after its unlink. The BTC, ETH, SOL and TAO scanners record a payment to any address an invoice was ever given, however old. The customer may have paid and have no Pro, and no other alert names these."
 		common.context = "Crypto returns are held until the customer asks for one (owner, 2026-11-11); a held payment is never returned or offered back unprompted. urnetwork_subscription_payments_uncredited{rail} on the subscriptions dashboard shows the same backlog with the payments the rail still credits by itself."
-		common.action = "Look the invoice up with bringyourctl crypto show and match it to its support thread. Credit a payment that covers what the customer bought with bringyourctl crypto credit after review, or keep it for the customer's request with a documented disposition. A gift invoice stays linked to its order while its payment is held, so crediting it delivers the order's cards at any age; void it (bringyourctl crypto void) once its coins are returned or the payment is given up, and the next retention unlink forgets the order. An unlinked invoice cannot be credited by the tool: grant or deliver by hand. Never credit on an address or amount match alone, and never return funds without the customer's request and the owner's go."
+		common.action = "Look the invoice up with bringyourctl crypto show and match it to its support thread. Credit a payment that covers what the customer bought with bringyourctl crypto credit after review, or keep it for the customer's request with a documented disposition. A gift invoice stays linked to its order while its payment is held, so crediting it delivers the order's cards at any age. Once the owner has sent a payment's coins back on the customer's request, record it with bringyourctl crypto return: the receipt is returned, which no alert or gauge counts, and the next retention unlink forgets a gift order it held; void an invoice whose payment is given up (bringyourctl crypto void). An unlinked invoice cannot be credited by the tool: grant or deliver by hand. Never credit on an address or amount match alone, and never return funds without the customer's request and the owner's go."
 		common.verify = "Each held payment is credited once or has a documented disposition, and the aggregate returns to zero; a payment kept for the customer's request stays visible here."
 	default:
 		return finding{}, fmt.Errorf("payment failures returned an unknown kind")

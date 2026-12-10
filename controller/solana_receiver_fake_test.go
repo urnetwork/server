@@ -41,8 +41,10 @@ type fakeSolanaReceiverRpc struct {
 	// token account -> its transactions, newest first
 	tokenAccountHistories map[string][]*solanaReceiverFakeTransaction
 	// method -> an error every call of it answers
-	methodErrs  map[string]error
-	methodCalls map[string]int
+	methodErrs map[string]error
+	// method -> the errors its next calls answer, one each, in order
+	methodErrsOnce map[string][]error
+	methodCalls    map[string]int
 	// the signatures getTransaction was asked for, in order
 	readSignatures []string
 }
@@ -54,6 +56,7 @@ func newFakeSolanaReceiverRpc(t testing.TB) *fakeSolanaReceiverRpc {
 		ownerTokenAccounts:    map[string][]string{},
 		tokenAccountHistories: map[string][]*solanaReceiverFakeTransaction{},
 		methodErrs:            map[string]error{},
+		methodErrsOnce:        map[string][]error{},
 		methodCalls:           map[string]int{},
 	}
 }
@@ -74,6 +77,10 @@ func (self *fakeSolanaReceiverRpc) call(ctx context.Context, method string, para
 	self.methodCalls[method] += 1
 	if err := self.methodErrs[method]; err != nil {
 		return err
+	}
+	if errs := self.methodErrsOnce[method]; 0 < len(errs) {
+		self.methodErrsOnce[method] = errs[1:]
+		return errs[0]
 	}
 	args, _ := params.([]any)
 	switch method {

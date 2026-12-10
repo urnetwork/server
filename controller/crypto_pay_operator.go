@@ -5,15 +5,16 @@ package controller
 // one by hand after review (including one whose credit was taken back when
 // its payment seemed to leave the chain), void an open one, and refund one
 // once (the entitlement ends and the balance is clawed back like the Stripe
-// refund path; the coins are sent by hand from the cold wallet, decision 8).
+// refund path; the coins are sent by hand from the cold wallet, decision 8:
+// crypto_pay_operator_refund.go). A refunded invoice is never credited again,
+// and a returned receipt never counts toward a credit
+// (crypto_pay_operator_return.go).
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"math/big"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -97,11 +98,18 @@ func CryptoOperatorUnmatchedReceipts(ctx context.Context, asset string, limit in
 // only with sanctionsCleared: the owner and counsel cleared it (mmm/BTCPAY.md
 // §17.3). A payment held because it could not be screened is not refused:
 // the operator's review stands in for the screen.
+//
+// A refunded invoice is refused: its coins went back, so nothing grants it
+// again, also when the reconcile's verify leg found its payment gone from the
+// chain after the refund. A receipt the owner returned never counts.
 func CryptoOperatorCredit(clientSession *session.ClientSession, intentId server.Id, sanctionsCleared bool) (bool, error) {
 	ctx := clientSession.Ctx
 	intent := model.GetCryptoPaymentIntent(ctx, intentId)
 	if intent == nil {
 		return false, errors.New("no such invoice")
+	}
+	if intent.RefundedAt != nil {
+		return false, errCryptoCreditRefunded
 	}
 	if !sanctionsCleared {
 		for _, receipt := range model.GetCryptoPaymentReceiptsForIntent(ctx, intentId) {
@@ -136,6 +144,9 @@ func CryptoOperatorCredit(clientSession *session.ClientSession, intentId server.
 	for _, receipt := range model.GetCryptoPaymentReceiptsForIntent(ctx, intentId) {
 		switch {
 		case receipt.State == model.CryptoReceiptStateIgnored, receipt.State == model.CryptoReceiptStateOrphaned:
+			continue
+		case receipt.State == model.CryptoReceiptStateReturned:
+			// its coins went back to the payer
 			continue
 		case receipt.State == model.CryptoReceiptStateSeen && receipt.ReviewReason == model.CryptoReviewReasonDoubleSpend:
 			continue
@@ -244,11 +255,7 @@ func cryptoValidRefundAddress(asset string, address string) bool {
 	return false
 }
 
-// A refund that would end nothing: everything the credit granted already
-// ended (or was redeemed and used up), so there is nothing to take back.
-var errCryptoRefundEndedNothing = errors.New("nothing the credit granted is still running: there is nothing to end, so no refund was recorded")
-
-// A refund of an invoice that was refunded (or unlinked) in the meantime.
+// A refund of an invoice that was refunded in the meantime.
 var errCryptoRefundRefused = errors.New("the invoice was refunded already")
 
 // A refund of a gift order's invoice none of whose codes is refundable.
@@ -259,118 +266,38 @@ var errCryptoRefundGiftNothingRefundable = errors.New("every code of the gift or
 // invoice pays such an order, so only a defect reaches this.
 var errCryptoRefundGiftFinalSale = fmt.Errorf("%w; no refund was recorded", model.ErrGiftOrderFinalSale)
 
-// CryptoOperatorRefund ends what a credited invoice granted, at now, and
-// records the refund (with the address the coins go to) as a reconciliation
-// event, once: refunded_at is the one-shot (mmm/ZCASH-CONTRACT.md §3.13.8). It refuses
-// an invoice unlinked from its network (the grant can no longer be found)
-// and one whose grant ended already. The coins themselves are sent by hand
-// from the cold wallet. A gift order's invoice refunds only its unredeemed
-// codes (decision 16), and the result's Gift says how much of what was
-// received to send back.
+// A credit of a refunded invoice: its coins went back.
+var errCryptoCreditRefunded = errors.New("the invoice was refunded: its coins went back, so it is never credited again")
+
+// CryptoOperatorRefund refunds a credited invoice at once, linked or past the
+// 30-day unlink, whether what it bought still runs or not: the refund's plan
+// (CryptoOperatorPlanRefund), then its commit with the plan's own digest
+// (CryptoOperatorCommitRefund). It records the refund (with the address the
+// coins go to) as a reconciliation event, once: refunded_at is the one-shot
+// (mmm/ZCASH-CONTRACT.md §3.13.8). The coins themselves are sent by hand from
+// the cold wallet. A gift order's invoice refunds only its unredeemed codes
+// (decision 16), and the result's Gift says how much of what was received to
+// send back. A refusal is its first reason; nothing was written.
+// `bringyourctl crypto refund` runs the plan and the commit as a dry run and a
+// commit of its digest instead.
 func CryptoOperatorRefund(clientSession *session.ClientSession, intentId server.Id, payoutAddress string) (*CryptoOperatorRefundResult, error) {
-	ctx := clientSession.Ctx
-	intent := model.GetCryptoPaymentIntent(ctx, intentId)
-	if intent == nil {
-		return nil, errors.New("no such invoice")
-	}
-	if intent.CreditedAt == nil {
-		return nil, errors.New("the invoice was never credited: void it instead")
-	}
-	if intent.UnlinkedAt != nil {
-		return nil, errors.New("the invoice is unlinked from its network (retention): its grant can no longer be found; refund by hand")
-	}
-	if intent.RefundedAt != nil {
-		return nil, errCryptoRefundRefused
-	}
-	payoutAddress = strings.TrimSpace(payoutAddress)
-	if !cryptoValidRefundAddress(intent.Asset, payoutAddress) {
-		return nil, fmt.Errorf("that does not look like a %s address", intent.Asset)
-	}
-	if intent.Asset == model.CryptoAssetTao {
-		// the customer's own SS58 address, or a quantum-resistant tao_ address
-		// written as its SS58 account: the destination is never the observed
-		// sender, which may be a mirror, a multisig, a proxy or an exchange
-		canonical, err := cryptoTaoRefundAddressCanonical(payoutAddress)
-		if err != nil {
-			return nil, fmt.Errorf("that does not look like a TAO address: %w", err)
-		}
-		payoutAddress = canonical
-	}
-	// every refund destination is screened against OFAC's addresses first, in
-	// every coin (mmm/BTCPAY.md §17.3): a match, or an address the list cannot
-	// screen, records nothing
-	if err := cryptoScreenRefundDestination(intent.Asset, payoutAddress); err != nil {
+	target := CryptoRefundTarget{IntentId: &intentId}
+	plan, err := CryptoOperatorPlanRefund(clientSession.Ctx, target, payoutAddress, "")
+	if err != nil {
 		return nil, err
 	}
-	result := &CryptoOperatorRefundResult{Intent: intent}
-	for _, receipt := range model.GetCryptoPaymentReceiptsForIntent(ctx, intentId) {
-		if receipt.State == model.CryptoReceiptStateCredited {
-			result.ReceivedAtomic += receipt.AmountAtomic
-		}
+	if plan.State == CryptoRefundStateRefused {
+		return nil, plan.RefusalError()
 	}
-	if intent.Asset == model.CryptoAssetUsdcSolana {
-		result.ReceivedAtomic = intent.AmountAtomic
+	committed, err := CryptoOperatorCommitRefund(clientSession, target, payoutAddress, "", plan.Digest)
+	if err != nil {
+		return nil, err
 	}
-	result.Received = cryptoFormatAtomic(result.ReceivedAtomic, cryptoAssetDecimals(intent.Asset))
-
-	market, transactionId := model.CryptoPaymentRenewalHandle(intent)
-	plan := slices.Contains(cryptoPayKnownPlans, intent.Item)
-	// a gift order's invoice refunds only its unredeemed codes
-	// (model.RefundCryptoGiftOrderInTx)
-	giftOrderId := giftOrderIdForCryptoRefund(clientSession, intent)
-	now := server.NowUtc()
-	var refundErr error
-	server.HandleError(func() {
-		server.Tx(ctx, func(tx server.PgTx) {
-			if !model.MarkCryptoPaymentIntentRefundedInTx(tx, ctx, intent.IntentId, now) {
-				server.Raise(errCryptoRefundRefused)
-			}
-			details := map[string]any{
-				"asset":           intent.Asset,
-				"item":            intent.Item,
-				"received_atomic": fmt.Sprintf("%d", result.ReceivedAtomic),
-				"payout_address":  payoutAddress,
-				"leg":             "operator_refund",
-			}
-			if giftOrderId != nil {
-				// only the unredeemed codes are refunded, and paid back; a
-				// redeemed code's year never ends. The order is not named: the
-				// event keeps the invoice's id
-				refund := model.RefundCryptoGiftOrderInTx(tx, ctx, *giftOrderId, now)
-				if refund != nil && refund.FinalSale {
-					server.Raise(errCryptoRefundGiftFinalSale)
-				}
-				if refund == nil || refund.Refunded == 0 {
-					server.Raise(errCryptoRefundGiftNothingRefundable)
-				}
-				result.Gift = cryptoOperatorGiftRefund(intent, result.ReceivedAtomic, refund)
-				details["gift_codes_refunded"] = refund.Refunded
-				details["gift_codes_redeemed"] = refund.Redeemed
-				details["refund_atomic"] = fmt.Sprintf("%d", result.Gift.RefundAtomic)
-			} else {
-				endedNetworkIds, ended := model.EndCryptoPaymentGrantInTx(tx, ctx, intent, market, transactionId, plan, now)
-				if !ended {
-					server.Raise(errCryptoRefundEndedNothing)
-				}
-				result.EndedNetworkIds = endedNetworkIds
-			}
-			server.Raise(model.AddPaymentReconciliationEventInTx(tx, ctx, &model.PaymentReconciliationEvent{
-				RunId:     server.NewId(),
-				Store:     market,
-				NetworkId: intent.NetworkId,
-				Action:    model.PaymentReconcileActionRefunded,
-				Evidence:  intent.IntentId.String(),
-				Details:   details,
-			}))
-		}, server.TxReadCommitted, server.OptNoRetry())
-	}, func(err error) {
-		refundErr = err
-	})
-	if refundErr != nil {
-		return nil, refundErr
-	}
-	for _, networkId := range result.EndedNetworkIds {
-		model.UpdateProNetwork(ctx, networkId)
-	}
-	return result, nil
+	return &CryptoOperatorRefundResult{
+		Intent:          committed.intent,
+		EndedNetworkIds: committed.EndedNetworkIds,
+		ReceivedAtomic:  committed.ReceivedAtomic,
+		Received:        committed.Received,
+		Gift:            committed.Gift,
+	}, nil
 }

@@ -163,8 +163,8 @@ applied before a taskworker that scans Bitcoin is deployed.
 - `store` takes the new markets `bittensor`, `bitcoin` and `ethereum`; a SOL year's store is `solana`, as USDC's.
 - `crypto_asset`: a one-time crypto year's coin (`usdc_solana`, `sol`, `xmr`, `zec`, `tao`, `btc`, `eth`), left out
   for the other stores. Manage subscription names the coin from it ("Paid with SOL", not "USDC on Solana"). It is
-  read from the renewal: a SOL year's transaction id is its invoice's id, and after the 30-day unlink a random id
-  with the `sol/` prefix, so the coin outlives the link.
+  read from the renewal: a SOL year's transaction id is its invoice's id, and after the 30-day unlink the invoice's
+  unlink pointer with the `sol/` prefix, so the coin outlives the link.
 
 ## POST /pay/crypto/quote
 
@@ -548,6 +548,22 @@ and screened. The destination is never the observed sender, which may be an EVM 
 exchange (address poisoning is a known scam). TAO refunds take an SS58 address under any prefix, written with
 prefix 42.
 
+The operator tools only record a return the owner made (owner decision 3, 2026-12-10); a return starts only when the
+customer asks for one. Each is a dry run that prints a digest, then a commit of that digest:
+
+- `bringyourctl crypto refund --intent=<id>` refunds a credited invoice, linked or past the 30-day unlink, whether
+  what it bought still runs or is over: what runs ends (a plan's renewal, its Pro balance and its running Pro cycle
+  grant; a data pack's balance; a data code, voided or its balance ended; a gift order's unredeemed codes), and
+  each renewal window and data balance it covers is marked refunded, so the subscriptions dashboard's revenue and
+  data-pack fulfilment stop counting it. `refunded_at` is the invoice's one-shot, and a refunded invoice is never
+  credited again (nor uncredited by a payment that then seems to leave the chain).
+- `bringyourctl crypto refund --reference=<reference>` refunds a payment of the old Solana Pay endpoints (`POST
+  /solana/payment-intent`, `POST /pay/data/solana-intent`) by its reference, the same way.
+- `bringyourctl crypto return` records coins sent back for a payment that bought nothing: a receipt held for review
+  (any reason but `orphaned`) or ignored moves to the receipt state `returned`, an unfulfilled USDC payment to the
+  reason `returned`, with the outgoing transaction. Neither counts as uncredited, alerts, holds a gift invoice from
+  its unlink, nor can be credited.
+
 ### Alerts and metrics
 
 The monitor's payment failures signal (SIGNALS.md §2.22) pages on `crypto-sanctions-hold`,
@@ -560,8 +576,11 @@ The dashboard "urnetwork / crypto payments" charts every `urnetwork_crypto_pay_*
 Every coin's invoices are unlinked from their network 30 days after their credit (or their creation, when never
 credited), as Monero's are: the invoice forgets its network, email and balance code, every exact time of the
 invoice, its receipts and its pool address (a Coinbase deposit address included) becomes the day, its quotes are
-deleted, and its renewal's transaction id becomes a random id. A SOL year's becomes `sol/` and a random id, so
-the term and Manage subscription still name SOL. A Coinbase address keeps the invoice id it was named with,
+deleted, and its renewal's transaction id becomes the invoice's unlink pointer (a data code's purchase event, a gift
+order's code base and a data pack's purchase token likewise): an HMAC of the invoice's id under the server's pepper,
+which only the server computes, so a refund past the unlink finds exactly what the invoice bought and nothing in
+the database alone ties it to the invoice. A SOL year's becomes `sol/` and the pointer, so the term and Manage
+subscription still name SOL. Invoices unlinked before the pointer have random ids, which nothing finds again. A Coinbase address keeps the invoice id it was named with,
 which names no network after the unlink. The sanctions screen keeps no record of its own: a hold is its receipts'
 state and reason (which stay, for the owner and counsel), and the senders it read are never stored.
 
@@ -570,9 +589,10 @@ A gift order's invoice (item `gift_pro_year`) is unlinked from its order the sam
 scan or `bringyourctl crypto credit` (`credit-usdc` for USDC) can still credit it and deliver the order's cards. A
 payment holds it while a receipt is `seen`, `confirmed` or in `review` (any reason), or, for USDC, while a recorded
 unfulfilled Solana payment names its reference (an underpayment, or a payment without the reference whose match
-note names it). A receipt `ignored` or `orphaned` before any credit holds nothing. The hold ends when the invoice
-is credited (then unlinked 30 days after the credit, like any credited invoice), voided or refunded (unlinked at
-the next daily run), or when no payment holds it any more (the next run). A gift invoice that never received a
+note names it). A receipt `ignored`, `orphaned` before any credit or `returned` holds nothing, nor does a USDC
+payment recorded `returned`. The hold ends when the invoice is credited (then unlinked 30 days after the credit,
+like any credited invoice; a refunded invoice stays credited), voided (unlinked at the next daily run), or when no
+payment holds it any more (the next run), its coins returned (`bringyourctl crypto return`) included. A gift invoice that never received a
 payment is unlinked at 30 days as before, and so is every network invoice, paid or not.
 
 ### Database

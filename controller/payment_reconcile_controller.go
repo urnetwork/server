@@ -163,8 +163,10 @@ func solanaReconcileCredentialsPresent() bool {
 
 var solanaReconcileHasCredentials = solanaReconcileCredentialsPresent
 
-// The x402 leg reads only our own settled_not_granted events and retries the
-// grant locally; it needs no store credentials, so it always runs.
+// The x402 leg reads only our own settled_not_granted and settlement_pending
+// events, retries the grant locally, and reads a pending settlement's
+// transaction through the crypto rails' chain sources (x402_chain.go); it
+// needs no store credentials, so it always runs.
 var x402ReconcileHasCredentials = func() bool {
 	return true
 }
@@ -3350,6 +3352,12 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 //	USDC transfer into a receiver, older than MinAge, at least DustUsd,
 //	    that no record names -> the webhook's decision: credit through an
 //	    intent's one-shot when one matches, else recorded once (no_intent)
+//
+//	a chain read that failed transiently is sent once more
+//	    (payment_reconcile_retry.go); a read that fails anyway is its leg's
+//	    error event, and the legs after it still run: the verify leg's
+//	    failure never keeps the receiver, chain and native SOL legs from
+//	    running, nor the chain leg's the native SOL leg
 func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketSolana
@@ -3437,14 +3445,21 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 				server.ResponseJsonObject[*solanaSignatureStatusesResponse],
 			)
 		})
-		if err != nil {
-			return false, fmt.Errorf("getSignatureStatuses: %w", err)
-		}
-		if len(statuses.Result.Value) != end-start {
-			return false, fmt.Errorf(
-				"getSignatureStatuses answered %d statuses for %d signatures",
+		if err == nil && len(statuses.Result.Value) != end-start {
+			err = fmt.Errorf(
+				"answered %d statuses for %d signatures",
 				len(statuses.Result.Value), end-start,
 			)
+		}
+		if err != nil {
+			// the leg's own error event: the receiver, chain and native SOL
+			// legs still run, and the next run verifies these again
+			glog.Errorf("[reconcile]%s: the verify leg: getSignatureStatuses: %s\n", store, err)
+			run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
+				"error": fmt.Sprintf("getSignatureStatuses: %s", err),
+				"leg":   "verify",
+			})
+			break
 		}
 
 		for i, status := range statuses.Result.Value {
@@ -3495,8 +3510,16 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	// leg 3: the chain itself, for every open USDC intent's reference: a
 	// payment whose Helius delivery was lost is found and credited through the
 	// webhook's own decision (mmm/BTCPAY.md §17.3, closing the gap of §2.5)
-	if complete, err := reconcileSolanaChainReferences(run); err != nil || !complete {
-		return complete, err
+	if complete, err := reconcileSolanaChainReferences(run); err != nil {
+		// the leg's own error event: the native SOL leg still runs, and the
+		// next run reads the chain again
+		glog.Errorf("[reconcile]%s: the chain leg: %s\n", store, err)
+		run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
+			"error": err.Error(),
+			"leg":   solanaChainLegName,
+		})
+	} else if !complete {
+		return false, nil
 	}
 
 	// leg 4: native SOL invoices, on the rail's own legs (credited from the
@@ -3517,12 +3540,19 @@ func solanaStatusConfirmsPayment(statusErr any, confirmationStatus *string) bool
 // decision table (our settled_not_granted events -> action):
 //
 //	unresolved, settle tx already granted       -> already_credited (resolves)
-//	unresolved, not granted                     -> grant (idempotent on the settle tx) -> credited
+//	unresolved, not granted                     -> grant (idempotent on the settle tx) -> credited,
+//	                                               booked in Stripe
 //	unresolved, network deleted                 -> credit_unfulfillable (resolves)
 //	unresolved, grant fails otherwise           -> error (retried next run)
 //
 // There is no store to pull from: the facilitator already settled, so the
-// truth is our own record of the settle transaction (S9).
+// truth is our own record of the settle transaction (S9). Then our
+// settlement_pending events, whose transactions the chain decides
+// (payment_reconcile_x402_pending.go).
+//
+// The purchase books a payment in Stripe only once it granted it, so a grant
+// the reconciler makes is booked here, the same way (x402RecordStripePayment:
+// bookkeeping only, a failure logged and never propagated).
 
 var (
 	x402ListUnresolvedSettledNotGranted = func(connOwner server.PgConn, ctx context.Context, limit int) []*model.PaymentReconciliationEvent {
@@ -3572,19 +3602,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 			continue
 		}
 
-		err = func() error {
-			settleResponse := &X402SettleResponse{
-				Success:     true,
-				Transaction: transaction,
-				Network:     network,
-			}
-			netRevenue := model.UsdToNanoCents(sku.PriceUsd)
-			// the purchase's email is not kept with the event: no receipt
-			if sku.Pro {
-				return x402GrantProMonthFunc(run.connOwner, ctx, networkId, sku, netRevenue, settleResponse, nil)
-			}
-			return x402GrantDataFunc(run.connOwner, ctx, networkId, sku, netRevenue, settleResponse, nil)
-		}()
+		settleResponse := &X402SettleResponse{
+			Success:     true,
+			Transaction: transaction,
+			Network:     network,
+		}
+		err = x402ReconcileGrant(run, networkId, sku, settleResponse)
 		switch {
 		case errors.Is(err, model.ErrPaymentNetworkNotFound):
 			run.recordCreditUnfulfillable(store, transaction, "destination_deleted")
@@ -3595,9 +3618,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 			})
 		default:
 			run.record(store, model.PaymentReconcileActionCredited, &networkId, transaction, details)
+			x402ReconcileRecordStripePayment(ctx, sku, network, x402ReconcileAmount(event.Details, sku), settleResponse)
 		}
 	}
-	return true, nil
+
+	// the settlement_pending events, on the rest of the leg's budget
+	return reconcileX402SettlementPending(run), nil
 }
 
 // ----- monero and zcash (crypto_pay_*.go) -----
@@ -3793,8 +3819,17 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 	if 0 < len(toVerify) && !irreversible {
 		cursor := model.GetCryptoScanCursorInConn(run.connOwner, ctx, asset)
 		refused := ""
-		if err := cryptoCheckWallet(ctx, run.connOwner, asset, wallet); err != nil {
-			refused = "the wallet check failed: " + err.Error()
+		// the check reads the daemon (its network, a pool address): a store
+		// call of the leg's, and a read that failed transiently is sent once
+		// more (payment_reconcile_retry.go)
+		if !run.spend(store) {
+			return false, nil
+		}
+		_, checkErr := paymentReconcileStoreCall(run, store, func() (bool, error) {
+			return true, cryptoCheckWallet(ctx, run.connOwner, asset, wallet)
+		})
+		if checkErr != nil {
+			refused = "the wallet check failed: " + checkErr.Error()
 		} else if !cryptoCursorFresh(cursor, config, run.now) {
 			refused = "the scanner is not current"
 		} else if cursor.WalletHeight == nil || cursor.NetworkHeight == nil ||
@@ -3864,7 +3899,14 @@ func cryptoReconcileVerify(
 		if !run.spend(store) {
 			return false
 		}
-		walletReceipts, found, err := wallet.Transaction(ctx, txId)
+		// a read that failed transiently is sent once more
+		// (payment_reconcile_retry.go)
+		var walletReceipts []*cryptoWalletReceipt
+		found, err := paymentReconcileStoreCall(run, store, func() (bool, error) {
+			receipts, found, err := wallet.Transaction(ctx, txId)
+			walletReceipts = receipts
+			return found, err
+		})
 		if err != nil {
 			run.record(store, model.PaymentReconcileActionError, nil, txId, map[string]any{
 				"error": err.Error(),
@@ -4095,7 +4137,16 @@ func cryptoReconcileLedger(
 	if toHeight <= fromHeight {
 		return nil
 	}
-	walletReceipts, _, err := wallet.IncomingSince(ctx, uint64(fromHeight))
+	// a read that failed transiently is sent once more
+	// (payment_reconcile_retry.go): on 2026-12-09 a few of the Monero
+	// daemon's reads a day failed in transport (EOF, a reset), each one the
+	// run's store error
+	var walletReceipts []*cryptoWalletReceipt
+	_, err := paymentReconcileStoreCall(run, store, func() (uint64, error) {
+		receipts, walletHeight, err := wallet.IncomingSince(ctx, uint64(fromHeight))
+		walletReceipts = receipts
+		return walletHeight, err
+	})
 	if err != nil {
 		return err
 	}

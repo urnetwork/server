@@ -135,12 +135,12 @@ func solanaUnlinkTestDayAligned(value time.Time) bool {
 
 // A plan paid through POST /solana/payment-intent forgets its network once
 // unlink_after has passed since the credit: the intent's network goes, its
-// times become the day, the renewal's transaction id becomes random (also a
-// renewal keyed by the signature, as the first credits were), and the events
-// and match notes about the payment lose the network. A plan credited
-// 29 days ago is untouched, even one quoted 31 days ago: a plan's clock is its
-// credit. The entitlement, the amounts and the signature stay; a redelivery
-// still credits nothing; a second run changes nothing.
+// times become the day, the renewal's transaction id becomes the payment's
+// unlink pointer (also a renewal keyed by the signature, as the first credits
+// were), and the events and match notes about the payment lose the network. A
+// plan credited 29 days ago is untouched, even one quoted 31 days ago: a
+// plan's clock is its credit. The entitlement, the amounts and the signature
+// stay; a redelivery still credits nothing; a second run changes nothing.
 func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

@@ -433,7 +433,10 @@ func solanaCreditDataPackInConn(connOwner server.PgConn,
 
 // solanaCreditDataPackInTx is one attempt of a data pack intent's credit, in
 // the caller's ReadCommitted transaction: the intent one-shot, then the data
-// balance, the applied note and the sales notice of the new payment.
+// balance, the applied note and the sales notice of the new payment. The
+// balance keeps the payment's reference as its purchase token
+// (model.SolanaDataPackPurchaseToken), so a refund by the reference ends
+// exactly it (`bringyourctl crypto refund --reference`).
 func solanaCreditDataPackInTx(
 	tx server.PgTx,
 	clientSession *session.ClientSession,
@@ -473,6 +476,7 @@ func solanaCreditDataPackInTx(
 			StartBalanceByteCount: byteCount,
 			BalanceByteCount:      byteCount,
 			NetRevenue:            netRevenue,
+			PurchaseToken:         model.SolanaDataPackPurchaseToken(paymentSearchResult.PaymentReference),
 			Pro:                   false,
 		},
 	)

@@ -3,6 +3,11 @@ package platformauth
 // A front's signer: the host's current server key, reloaded in the
 // background, and the proof of a connection, signed once per connection
 // (ConnectionProof) under a bound on signatures at once.
+//
+// The platform's other online signers are the same kind of Signer over the
+// keys of their purpose (NewPurposeSigner, G6 and G8): the api's key-history
+// signer attests key histories, and the api's and the taskworker's extender
+// directory signer signs directory records and revocations (Sign).
 
 import (
 	"bytes"
@@ -10,6 +15,7 @@ import (
 	"crypto/mldsa"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -68,18 +74,28 @@ var keyExpiryGauge = prometheus.NewGauge(
 	},
 )
 
+var signaturesCounter = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Namespace: "urnetwork",
+		Subsystem: "platform_auth",
+		Name:      "signatures_total",
+		Help:      "Post-quantum signatures of the platform's online signers other than the fronts' (platformauth, connect PLATFORM-AUTH.md §11, §12), by purpose (key-history: the attestation of a key history's head, asked for by a client with post quantum on; extender-directory: the proof of a directory record or revocation) and result: signed, no_key (no key of the purpose in date), busy (every signing slot taken), error",
+	},
+	[]string{"purpose", "result"},
+)
+
 var clientOutcomesCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "platform_auth_client_outcomes_total",
-		Help:      "What clients with post quantum on found when they checked the platform's post-quantum proof, as they report it on a later request: connections by outcome (verified, unavailable, malformed, unknown_certificate, unpinned_root, certificate_signature, expired, not_yet_valid, purpose, proof_signature, exporter_unavailable), the app's release month (the newest three, older, other, unknown) and platform",
+		Help:      "What clients with post quantum on found when they checked the platform's post-quantum proof, as they report it on a later request: connections by outcome (verified, unavailable, malformed, unknown_certificate, unpinned_root, certificate_signature, expired, not_yet_valid, purpose, proof_signature, exporter_unavailable), and the platform's other post-quantum signatures by check and outcome (history_ for the attestation of a key history's head, directory_ for the proof of an extender directory record or revocation, each then verified, unavailable, malformed, unknown_certificate, unpinned_root, certificate_signature, expired, not_yet_valid, purpose or signature), the app's release month (the newest three, older, other, unknown) and platform",
 	},
 	[]string{"outcome", "version", "platform"},
 )
 
 func init() {
-	prometheus.MustRegister(proofsCounter, signSecondsHistogram, keyExpiryGauge, clientOutcomesCounter)
+	prometheus.MustRegister(proofsCounter, signSecondsHistogram, keyExpiryGauge, signaturesCounter, clientOutcomesCounter)
 }
 
 // Counts a client's report, each outcome at most maxCount (connect
@@ -150,11 +166,15 @@ type signerKey struct {
 	privateKey      *mldsa.PrivateKey
 }
 
-// A front's signer for one host. Safe for concurrent use.
+// A front's signer for one host, or a signer of another purpose (its
+// purpose's name as its host). Safe for concurrent use.
 type Signer struct {
 	ctx      context.Context
 	settings *SignerSettings
 	host     string
+	// what the keys it signs with are certified for; only a front's server
+	// key's end is the process's key expiry gauge
+	purpose protocol.PlatformKeyPurpose
 	// the host's newest key in date (model.GetPlatformAuthServerKey)
 	load func(ctx context.Context, host string, at time.Time) (*model.PlatformAuthServerKey, error)
 	// the wrapping secret (LoadWrapSecret)
@@ -192,10 +212,51 @@ func NewSignerWithSources(
 	wrapSecret func() ([]byte, error),
 	now func() time.Time,
 ) *Signer {
+	return newSignerWithSources(ctx, host, protocol.PlatformKeyPurposeServer, settings, load, wrapSecret, now)
+}
+
+// The signer of one of the platform's other online keys (G6, G8): the newest
+// key of purpose in date, recorded and sealed under the signer's name
+// (SignerHost), read from the database and opened with the vault's wrapping
+// secret, until ctx ends.
+func NewPurposeSigner(ctx context.Context, purpose protocol.PlatformKeyPurpose, settings *SignerSettings) *Signer {
+	load := func(ctx context.Context, host string, at time.Time) (key *model.PlatformAuthServerKey, returnErr error) {
+		server.HandleError(func() {
+			key = model.GetPlatformAuthServerKey(ctx, host, int(purpose), at)
+		}, func(err error) {
+			returnErr = err
+		})
+		return
+	}
+	return NewPurposeSignerWithSources(ctx, purpose, settings, load, LoadWrapSecret, time.Now)
+}
+
+// NewPurposeSigner over the given sources.
+func NewPurposeSignerWithSources(
+	ctx context.Context,
+	purpose protocol.PlatformKeyPurpose,
+	settings *SignerSettings,
+	load func(ctx context.Context, host string, at time.Time) (*model.PlatformAuthServerKey, error),
+	wrapSecret func() ([]byte, error),
+	now func() time.Time,
+) *Signer {
+	return newSignerWithSources(ctx, SignerHost(purpose), purpose, settings, load, wrapSecret, now)
+}
+
+func newSignerWithSources(
+	ctx context.Context,
+	host string,
+	purpose protocol.PlatformKeyPurpose,
+	settings *SignerSettings,
+	load func(ctx context.Context, host string, at time.Time) (*model.PlatformAuthServerKey, error),
+	wrapSecret func() ([]byte, error),
+	now func() time.Time,
+) *Signer {
 	signer := &Signer{
 		ctx:        ctx,
 		settings:   settings,
 		host:       host,
+		purpose:    purpose,
 		load:       load,
 		wrapSecret: wrapSecret,
 		now:        now,
@@ -227,11 +288,11 @@ func (self *Signer) run() {
 		switch {
 		case errors.Is(err, errNoKey):
 			if !noKeyLogged {
-				glog.Infof("[platformauth]server key of %s: %s\n", self.host, err)
+				glog.Infof("[platformauth]%s key of %s: %s\n", protocol.PlatformKeyPurposeName(self.purpose), self.host, err)
 				noKeyLogged = true
 			}
 		case err != nil:
-			glog.Infof("[platformauth]server key of %s: %s\n", self.host, err)
+			glog.Infof("[platformauth]%s key of %s: %s\n", protocol.PlatformKeyPurposeName(self.purpose), self.host, err)
 			wait = self.settings.RetryInterval
 		default:
 			noKeyLogged = false
@@ -274,16 +335,20 @@ func (self *Signer) reload() error {
 		return err
 	}
 	self.current.Store(loaded)
-	glog.Infof("[platformauth]server key of %s: certificate %x until %s\n", self.host, loaded.certificateHash[:8], loaded.notAfter.Format(time.RFC3339))
+	glog.Infof("[platformauth]%s key of %s: certificate %x until %s\n", protocol.PlatformKeyPurposeName(self.purpose), self.host, loaded.certificateHash[:8], loaded.notAfter.Format(time.RFC3339))
 	return nil
 }
 
-// Opens a recorded key: its certificate must parse with this hash, and its
-// seed must open for this host and certificate and make the certificate's key.
+// Opens a recorded key: its certificate must parse with this hash and be of
+// the signer's purpose, and its seed must open for this host and certificate
+// and make the certificate's key.
 func (self *Signer) openKey(key *model.PlatformAuthServerKey) (*signerKey, error) {
 	certificate, _, _, err := protocol.ParsePlatformCertificate(key.Certificate)
 	if err != nil {
 		return nil, err
+	}
+	if certificate.Purpose != self.purpose {
+		return nil, fmt.Errorf("the certificate is for %s, not %s", protocol.PlatformKeyPurposeName(certificate.Purpose), protocol.PlatformKeyPurposeName(self.purpose))
 	}
 	certificateHash := protocol.PlatformCertificateHash(key.Certificate)
 	if !bytes.Equal(certificateHash[:], key.CertificateHash) {
@@ -314,6 +379,9 @@ func (self *Signer) openKey(key *model.PlatformAuthServerKey) (*signerKey, error
 }
 
 func (self *Signer) publishExpiry() {
+	if self.purpose != protocol.PlatformKeyPurposeServer {
+		return
+	}
 	if current := self.current.Load(); current != nil {
 		keyExpiryGauge.Set(float64(current.notAfter.Unix()))
 	} else {
@@ -376,6 +444,50 @@ func (self *Signer) Prove(exporter []byte, service string, held [][protocol.Plat
 		return nil, ProofResultError
 	}
 	return encoded, ProofResultSigned
+}
+
+// The certificate of the key a signature was made with.
+type SignedBy struct {
+	Certificate     []byte
+	CertificateHash [protocol.PlatformCertificateHashSize]byte
+}
+
+// Signs with the current key under the bound on signatures at once: sign gets
+// the key and its certificate's hash. The certificate the signature is under,
+// the signature, and the result (signed, no_key, busy, error), counted by the
+// signer's purpose. Nil with any result but signed.
+func (self *Signer) Sign(sign func(privateKey *mldsa.PrivateKey, certificateHash [protocol.PlatformCertificateHashSize]byte) ([]byte, error)) (*SignedBy, []byte, string) {
+	signedBy, signature, result := func() (*SignedBy, []byte, string) {
+		if self == nil {
+			return nil, nil, ProofResultNoKey
+		}
+		current := self.current.Load()
+		if current == nil || !self.now().Before(current.notAfter.Add(-self.settings.ExpiryMargin)) {
+			return nil, nil, ProofResultNoKey
+		}
+		select {
+		case self.slots <- struct{}{}:
+		default:
+			select {
+			case self.slots <- struct{}{}:
+			case <-time.After(self.settings.SignSlotWait):
+				return nil, nil, ProofResultBusy
+			}
+		}
+		defer func() { <-self.slots }()
+		signature, err := sign(current.privateKey, current.certificateHash)
+		if err != nil {
+			return nil, nil, ProofResultError
+		}
+		return &SignedBy{
+			Certificate:     current.certificate,
+			CertificateHash: current.certificateHash,
+		}, signature, ProofResultSigned
+	}()
+	if self != nil {
+		signaturesCounter.WithLabelValues(protocol.PlatformKeyPurposeName(self.purpose), result).Inc()
+	}
+	return signedBy, signature, result
 }
 
 // The proof of a connection whose tls state is state (Prove).

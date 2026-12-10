@@ -1283,10 +1283,12 @@ func X402Purchase(
 }
 
 // x402RecordSettlementPending records a settlement the facilitator broadcast
-// but could not confirm, keyed by its transaction, for the operator: the money
-// may still move, and nothing is granted for it. The facilitator was already
-// asked twice (x402Settle). A record that cannot be written leaves the log
-// line as the only trace.
+// but could not confirm, keyed by its transaction: the money may still move,
+// and nothing is granted for it here. The facilitator was already asked twice
+// (x402Settle). The payment reconciler reads the transaction on its chain and
+// grants it exactly as bought, from what the details keep, once the chain
+// confirms it (payment_reconcile_x402_pending.go). A record that cannot be
+// written leaves the log line as the only trace.
 func x402RecordSettlementPending(
 	ctx context.Context,
 	networkId server.Id,
