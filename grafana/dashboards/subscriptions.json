@@ -1585,7 +1585,7 @@
       "id": 25,
       "type": "bargauge",
       "title": "received payments not credited",
-      "description": "Payments that reached us at least 30 minutes ago and that no credit consumed, per rail: `usdc_solana` is a USDC payment into a Solana receiver that bought nothing (a `solana_unfulfilled_payment` row: the Helius webhook's, the reconcile's or its receiver leg's, which reads the receivers' own history); each crypto coin is a receipt not credited (seen, confirmed, or held for review); `gamma` is a Pay with Gamma charge spent but not credited. Each one is a customer who paid and may have no Pro. Every rail should read zero; SIGNALS.md §2.22 names the alert for each.",
+      "description": "Payments that reached us at least 30 minutes ago and that no credit consumed, per rail: `usdc_solana` is a USDC payment into a Solana receiver that bought nothing (a `solana_unfulfilled_payment` row: the Helius webhook's, the reconcile's or its receiver leg's, which reads the receivers' own history); each crypto coin is a receipt not credited (seen, confirmed, or held for review); `gamma` is a Pay with Gamma charge spent but not credited; `x402` is an x402 settlement whose grant failed (`settled_not_granted`) or that the facilitator broadcast and could not confirm (`settlement_pending`), which the hourly reconciliation has not granted, failed on chain or recorded for support yet: a pending one may not have moved the money, and the reconciliation grants it once its chain confirms it. Each one is a customer who paid and may have no Pro. Every rail should read zero; SIGNALS.md §2.22 names the alert for each crypto rail, and PaymentsUncredited (warp) fires for any rail.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -1620,7 +1620,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "max by (rail) (urnetwork_subscription_payments_uncredited{env=\"$env\",service=\"taskworker\",rail=~\"usdc_solana|zec|xmr|tao|btc|eth|sol|gamma\"} and on(env,service,block,host,instance) topk(1, (urnetwork_subscription_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_subscription_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "expr": "max by (rail) (urnetwork_subscription_payments_uncredited{env=\"$env\",service=\"taskworker\",rail=~\"usdc_solana|zec|xmr|tao|btc|eth|sol|gamma|x402\"} and on(env,service,block,host,instance) topk(1, (urnetwork_subscription_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_subscription_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
           "refId": "A",
           "legendFormat": "{{rail}}",
           "instant": true,
@@ -1667,7 +1667,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "max by (rail) (urnetwork_subscription_payments_uncredited_oldest_age_seconds{env=\"$env\",service=\"taskworker\",rail=~\"usdc_solana|zec|xmr|tao|btc|eth|sol|gamma\"} and on(env,service,block,host,instance) topk(1, (urnetwork_subscription_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_subscription_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "expr": "max by (rail) (urnetwork_subscription_payments_uncredited_oldest_age_seconds{env=\"$env\",service=\"taskworker\",rail=~\"usdc_solana|zec|xmr|tao|btc|eth|sol|gamma|x402\"} and on(env,service,block,host,instance) topk(1, (urnetwork_subscription_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_subscription_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
           "refId": "A",
           "legendFormat": "{{rail}}",
           "instant": true,
@@ -1679,7 +1679,7 @@
       "id": 41,
       "type": "bargauge",
       "title": "payments no network can be credited for",
-      "description": "Paid store objects no live network could be credited for, recorded as `credit_unfulfillable` (payment_reconciliation_event) by the webhooks and the hourly reconciliation, in the selected rolling window: a Stripe invoice, an App Store transaction or a Google Play purchase whose network was deleted or is named nowhere (no account token, no metadata, no binding), an x402 settlement with no network, or a gift checkout that paid another amount than its order. Each counts once however many times it was recorded, in the windows of its latest record, and drops out once its store's own ledger credits it (stripe_invoice, apple_subscription_transaction, or a Play balance with its purchase token); a credit made by hand outside the store's path stays counted until its last record leaves the window. Each one is a customer who paid and may have no Pro. Any store above zero in the last 24 hours warns (PaymentUnfulfillable, warp grafana/alerting/payment-delivery.yml).",
+      "description": "Paid store objects no live network could be credited for, recorded as `credit_unfulfillable` (payment_reconciliation_event) by the webhooks and the hourly reconciliation, in the selected rolling window: a Stripe invoice, an App Store transaction or a Google Play purchase whose network was deleted or is named nowhere (no account token, no metadata, no binding), an x402 settlement with no network, an x402 settlement the facilitator answered `settlement_pending` for that its chain never showed within the reconciliation's max age (reason `settlement_unconfirmed`, recorded once for support: the money never moved, or moved under another transaction), or a gift checkout that paid another amount than its order. Each counts once however many times it was recorded, in the windows of its latest record, and drops out once its store's own ledger credits it (stripe_invoice, apple_subscription_transaction, or a Play balance with its purchase token); a credit made by hand outside the store's path stays counted until its last record leaves the window. Each one is a customer who paid and may have no Pro. Any store above zero in the last 24 hours warns (PaymentUnfulfillable, warp grafana/alerting/payment-delivery.yml).",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"

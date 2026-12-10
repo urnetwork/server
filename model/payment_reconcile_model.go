@@ -86,16 +86,26 @@ const (
 	// (credited, already_credited or credit_unfulfillable) with the same
 	// evidence exists.
 	PaymentReconcileActionSettledNotGranted = "settled_not_granted"
-	// the reconciler found a settled_not_granted transaction already granted
-	// (an agent retry got there first): resolved without a new credit
+	// the reconciler found a settled_not_granted or settlement_pending
+	// transaction already granted (an agent retry got there first): resolved
+	// without a new credit
 	PaymentReconcileActionAlreadyCredited = "already_credited"
 	// X402Purchase's settlement came back settlement_pending twice: the
 	// facilitator broadcast the transaction and could not confirm it, so it
 	// may still move the money (x402 v2 spec §9). Nothing was granted.
 	// Evidence is the broadcast transaction; details carry what was bought.
-	// An operator disposition: the reconciler does not grant from it, since
-	// a broadcast transaction can still fail on chain.
+	// The reconciler reads the transaction on its chain
+	// (controller/payment_reconcile_x402_pending.go) until a resolving event
+	// (credited, already_credited, credit_unfulfillable or settlement_failed)
+	// with the same evidence exists: it grants a transaction the chain
+	// confirms, through the same idempotent grant as settled_not_granted, and
+	// records one the chain never shows for support (credit_unfulfillable,
+	// reason settlement_unconfirmed).
 	PaymentReconcileActionSettlementPending = "settlement_pending"
+	// The chain finalized a settlement_pending transaction as failed: the
+	// money did not move and nothing is granted. Written by the reconciler;
+	// resolves the settlement_pending event with the same evidence.
+	PaymentReconcileActionSettlementFailed = "settlement_failed"
 	// A Stripe checkout paid with a delayed method (a bank debit or transfer)
 	// completed, and its payment failed afterwards
 	// (checkout.session.async_payment_failed). Nothing was fulfilled: a
@@ -342,6 +352,36 @@ func GetPaymentReconcileUnknownToStoreInConn(connOwner server.PgConn,
 	return
 }
 
+// The actions that resolve a settled_not_granted event with the same
+// evidence: the grant landed (credited, or already_credited when an agent
+// retry got there first), or no live network can take it
+// (credit_unfulfillable).
+var paymentReconcileSettledNotGrantedResolvingActions = []string{
+	PaymentReconcileActionCredited,
+	PaymentReconcileActionAlreadyCredited,
+	PaymentReconcileActionCreditUnfulfillable,
+}
+
+// The actions that resolve a settlement_pending event with the same
+// evidence: those of settled_not_granted (credit_unfulfillable also records
+// a transaction the chain never showed, for support), and settlement_failed.
+var paymentReconcileSettlementPendingResolvingActions = append(
+	append([]string{}, paymentReconcileSettledNotGrantedResolvingActions...),
+	PaymentReconcileActionSettlementFailed,
+)
+
+// The actions that resolve a settled_not_granted event, a new slice on every
+// call.
+func PaymentReconcileSettledNotGrantedResolvingActions() []string {
+	return append([]string(nil), paymentReconcileSettledNotGrantedResolvingActions...)
+}
+
+// The actions that resolve a settlement_pending event, a new slice on every
+// call.
+func PaymentReconcileSettlementPendingResolvingActions() []string {
+	return append([]string(nil), paymentReconcileSettlementPendingResolvingActions...)
+}
+
 // GetUnresolvedSettledNotGrantedEvents reads the store's settled_not_granted
 // events that no real (non-dry-run) credited, already_credited or
 // credit_unfulfillable event with the same evidence resolves yet, one per
@@ -359,6 +399,59 @@ func GetUnresolvedSettledNotGrantedEvents(
 func GetUnresolvedSettledNotGrantedEventsInConn(connOwner server.PgConn,
 	ctx context.Context,
 	store string,
+	limit int,
+) []*PaymentReconciliationEvent {
+	return getUnresolvedPaymentReconcileEventsInConn(
+		connOwner,
+		ctx,
+		store,
+		PaymentReconcileActionSettledNotGranted,
+		paymentReconcileSettledNotGrantedResolvingActions,
+		limit,
+	)
+}
+
+// GetUnresolvedSettlementPendingEvents reads the store's settlement_pending
+// events that no real (non-dry-run) resolving event
+// (PaymentReconcileSettlementPendingResolvingActions) with the same evidence
+// resolves yet, one per evidence (its first record, from whose time the
+// reconciler counts its delay and its max age), oldest first, bounded by
+// limit. Events without evidence (no transaction to read) are left to the
+// operator.
+func GetUnresolvedSettlementPendingEvents(
+	ctx context.Context,
+	store string,
+	limit int,
+) []*PaymentReconciliationEvent {
+	return GetUnresolvedSettlementPendingEventsInConn(nil, ctx, store, limit)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetUnresolvedSettlementPendingEventsInConn(connOwner server.PgConn,
+	ctx context.Context,
+	store string,
+	limit int,
+) []*PaymentReconciliationEvent {
+	return getUnresolvedPaymentReconcileEventsInConn(
+		connOwner,
+		ctx,
+		store,
+		PaymentReconcileActionSettlementPending,
+		paymentReconcileSettlementPendingResolvingActions,
+		limit,
+	)
+}
+
+// The store's events of action that no real (non-dry-run) event of one of
+// resolvingActions with the same evidence resolves yet, one per evidence (its
+// first record), oldest first, bounded by limit. One statement on the
+// caller's session, outside any transaction, whose reads are ranges of the
+// (store, action, event_time) index.
+func getUnresolvedPaymentReconcileEventsInConn(connOwner server.PgConn,
+	ctx context.Context,
+	store string,
+	action string,
+	resolvingActions []string,
 	limit int,
 ) []*PaymentReconciliationEvent {
 	events := []*PaymentReconciliationEvent{}
@@ -380,26 +473,24 @@ func GetUnresolvedSettledNotGrantedEventsInConn(connOwner server.PgConn,
 					FROM payment_reconciliation_event r
 					WHERE r.store = e.store
 					  AND r.evidence = e.evidence
-					  AND r.action IN ($3, $4, $5)
+					  AND r.action = ANY($3::text[])
 					  AND NOT r.dry_run
 				  )
 				ORDER BY e.evidence, e.event_time ASC, e.event_id ASC
 			) unresolved
 			ORDER BY event_time ASC, event_id ASC
-			LIMIT $6
+			LIMIT $4
 			`,
 			store,
-			PaymentReconcileActionSettledNotGranted,
-			PaymentReconcileActionCredited,
-			PaymentReconcileActionAlreadyCredited,
-			PaymentReconcileActionCreditUnfulfillable,
+			action,
+			resolvingActions,
 			limit,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				event := &PaymentReconciliationEvent{
 					Store:  store,
-					Action: PaymentReconcileActionSettledNotGranted,
+					Action: action,
 				}
 				var detailsJson *string
 				server.Raise(result.Scan(

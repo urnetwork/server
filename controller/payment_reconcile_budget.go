@@ -143,6 +143,24 @@ type PaymentReconcileSettings struct {
 	// ones already processed are in the ledger: 120 days, Stripe's longest
 	// dispute window.
 	StripeDisputeLookback time.Duration
+	// How long after its first record an x402 settlement_pending event waits
+	// before the x402 leg reads its transaction on its chain
+	// (payment_reconcile_x402_pending.go). By then the transaction has landed
+	// or never will: the EVM authorization is quoted for 300 s, and a Solana
+	// transaction expires with its blockhash in about a minute. 10 minutes.
+	// Non-positive reads it at the next run.
+	X402SettlementPendingDelay time.Duration
+	// How long after its first record a settlement_pending transaction the
+	// chain does not show (or cannot be asked about) may wait before it is
+	// recorded once for support (credit_unfulfillable, reason
+	// settlement_unconfirmed) and no longer read. Long past the delay it can
+	// no longer land, so the money either never moved or moved under another
+	// transaction the facilitator broadcast in its place, which only a person
+	// can find; a day of hourly reads covers a chain source that answered
+	// late. A transaction the chain shows but has not finalized, or one that
+	// cannot be read (an error), is never handed over this way. 24 hours.
+	// Non-positive records it at the first read that does not show it.
+	X402SettlementPendingMaxAge time.Duration
 }
 
 func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
@@ -163,6 +181,8 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		StoreRetryMaxDelay:          60 * time.Second,
 		RefundLookback:              30 * 24 * time.Hour,
 		StripeDisputeLookback:       120 * 24 * time.Hour,
+		X402SettlementPendingDelay:  10 * time.Minute,
+		X402SettlementPendingMaxAge: 24 * time.Hour,
 	}
 }
 
