@@ -174,7 +174,19 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // deletion, which stays until the pass's next run. A Community network outside a
 // grace has no head row at all. With the rule off every head is here, as before.
 // The tick tasks skip a network by the same test (NetworkAclLogFrozenInGrace).
+// §19.10's restore reads every head, a grace's included (getNetworkAclHeads).
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {
+	return getNetworkAclHeads(ctx, GetNetworkLogLocalSettings().CommunityLocal)
+}
+
+// Every network's head, leaving out a network in a downgrade's grace where
+// leaveOutGraces (GetNetworkAclHeads). §19.10's restore step
+// (AdvanceAclHeadsAfterRestore) takes every head, leaveOutGraces false: a
+// grace's head stands through the grace (D-OPS-23) as api's last state, which
+// evs's and gkm's gates judge and the grace's deletion copies into the holds
+// that cover it, so a restored head below the store's tip advances in a grace
+// too, whatever Community's rule says.
+func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[server.Id]*NetworkAclHead, returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return nil, ErrNetworkAclHeadUnavailable
 	}
@@ -182,7 +194,7 @@ func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHea
 		SELECT network_id, version, chain, has_document
 		FROM network_acl_head
 	`
-	if GetNetworkLogLocalSettings().CommunityLocal {
+	if leaveOutGraces {
 		sql = `
 			SELECT network_acl_head.network_id, network_acl_head.version, network_acl_head.chain, network_acl_head.has_document
 			FROM network_acl_head

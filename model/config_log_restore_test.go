@@ -70,6 +70,46 @@ func TestAdvanceAclHeadsAfterRestore(t *testing.T) {
 	})
 }
 
+// A network in a downgrade's grace, which the contract gate's GetNetworkAclHeads leaves out while Community's rules hold
+// at api (QD-1546), still has its restored head advanced to the store's verified tip: the head stands through the grace
+// as api's last state (D-OPS-23), which evs's and gkm's gates judge and the grace's deletion copies into its holds.
+func TestAdvanceAclHeadsAfterRestoreTakesAGracesHead(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newReseedWorld(t, false)
+		connect.AssertEqual(t, func() error {
+			_, err := AdvanceNetworkAclHead(ctx, self.networkId, 1, self.chainAt(t, 1), false)
+			return err
+		}(), nil)
+		server.Tx(ctx, func(tx server.PgTx) {
+			connect.AssertEqual(t, StartNetworkDowngradeGraceInTx(ctx, tx, self.networkId, server.NowUtc().Add(30*24*time.Hour)), true)
+		})
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		heads, err := GetNetworkAclHeads(ctx)
+		connect.AssertEqual(t, err, nil)
+		_, listed := heads[self.networkId]
+		connect.AssertEqual(t, listed, false)
+
+		outcomes, err := AdvanceAclHeadsAfterRestore(ctx, self.sequencer)
+		connect.AssertEqual(t, err, nil)
+		found := false
+		for _, outcome := range outcomes {
+			if outcome.NetworkId != self.networkId {
+				continue
+			}
+			found = true
+			connect.AssertEqual(t, outcome.Err, nil)
+			connect.AssertEqual(t, outcome.From, uint64(1))
+			connect.AssertEqual(t, outcome.To, self.tip.GetVersion())
+		}
+		connect.AssertEqual(t, found, true)
+		head, err := GetNetworkAclHead(ctx, self.networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, head.Version, self.tip.GetVersion())
+		connect.AssertEqual(t, bytes.Equal(head.Chain, self.tip.GetChain()), true)
+	})
+}
+
 // The chain value the world's log holds at n.
 func (self *reseedWorld) chainAt(t testing.TB, n uint64) []byte {
 	t.Helper()
