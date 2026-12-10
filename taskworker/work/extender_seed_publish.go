@@ -140,10 +140,11 @@ func newExtenderSeedPublisher(config *controller.ExtenderConfig, store server.Bl
 }
 
 // Signs one cohort member's record with the configured lifetime. The record is
-// signed by controller.SignExtenderRecord, the drip's and the dns TXT sets'
-// signer, so a seed record is the record every other channel carries; only a
-// lifetime other than the record default re-signs the same body with that
-// expiry.
+// signed by controller.SignExtenderRecordWithoutPostQuantumProof, the dns TXT
+// sets' signer, so a seed record is the record every other channel carries
+// less the post-quantum proof, which a bundle's bounded size leaves out (G8);
+// only a lifetime other than the record default re-signs the same body with
+// that expiry.
 func newExtenderSeedRecordSigner(
 	config *controller.ExtenderConfig,
 	rootPrivateKey ed25519.PrivateKey,
@@ -154,7 +155,7 @@ func newExtenderSeedRecordSigner(
 		issueTime time.Time,
 		lifetime time.Duration,
 	) (*protocol.ExtenderRecord, error) {
-		record, _, err := controller.SignExtenderRecord(config, rootPrivateKey, extender, addresses, issueTime)
+		record, _, err := controller.SignExtenderRecordWithoutPostQuantumProof(config, rootPrivateKey, extender, addresses, issueTime)
 		if err != nil {
 			return nil, err
 		}
@@ -588,7 +589,7 @@ func (self *extenderSeedPublisher) revocations(
 		}
 	}
 	for _, revocation := range revoked {
-		signed, _, err := controller.SignExtenderRevocation(
+		signed, _, err := controller.SignExtenderRevocationWithoutPostQuantumProof(
 			self.config,
 			self.rootPrivateKey,
 			&model.NetworkExtender{PublicKey: revocation.PublicKey},

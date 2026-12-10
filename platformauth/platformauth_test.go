@@ -221,11 +221,15 @@ func TestRunIssueKeepsTheDailySchedule(t *testing.T) {
 	if err := runIssue(context.Background(), "", false, settings, dependencies); err != nil {
 		t.Fatal(err)
 	}
-	if len(recorded) != 1 {
+	// one run issues the host's server key and a key for each signer
+	runKeyCount := 1 + len(SignerPurposes)
+	if len(recorded) != runKeyCount {
 		t.Fatalf("a timer that fired twice issued %d keys", len(recorded))
 	}
-	if !settings.Scheduled(&model.PlatformAuthIssue{Schedule: recorded[0].Schedule, IssueTime: recorded[0].IssueTime}) {
-		t.Fatal("the daily issue is not the schedule's")
+	for _, key := range recorded {
+		if !settings.Scheduled(&model.PlatformAuthIssue{Schedule: key.Schedule, IssueTime: key.IssueTime}) {
+			t.Fatal("the daily issue is not the schedule's")
+		}
 	}
 
 	now = testIssueNow.Add(2 * time.Hour)
@@ -235,10 +239,10 @@ func TestRunIssueKeepsTheDailySchedule(t *testing.T) {
 	if err := runIssue(context.Background(), "", true, settings, dependencies); err != nil {
 		t.Fatal(err)
 	}
-	if len(recorded) != 2 || recorded[1].Schedule != model.PlatformAuthScheduleManual {
+	if len(recorded) != 2*runKeyCount || recorded[runKeyCount].Schedule != model.PlatformAuthScheduleManual {
 		t.Fatalf("a manual run recorded %v", recorded)
 	}
-	if settings.Scheduled(&model.PlatformAuthIssue{Schedule: recorded[1].Schedule, IssueTime: recorded[1].IssueTime}) {
+	if settings.Scheduled(&model.PlatformAuthIssue{Schedule: recorded[runKeyCount].Schedule, IssueTime: recorded[runKeyCount].IssueTime}) {
 		t.Fatal("a manual issue counts as scheduled")
 	}
 	// a daily label outside its window is not the schedule's either
@@ -373,15 +377,16 @@ func TestSignerSkipsWhenEverySlotIsTaken(t *testing.T) {
 // process.
 func TestMetricsLabelsAreNotReserved(t *testing.T) {
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(proofsCounter, signSecondsHistogram, keyExpiryGauge, clientOutcomesCounter)
+	registry.MustRegister(proofsCounter, signSecondsHistogram, keyExpiryGauge, signaturesCounter, clientOutcomesCounter)
 	CountProof("test-transport", ProofResultSigned)
+	signaturesCounter.WithLabelValues(SignerHost(protocol.PlatformKeyPurposeKeyHistory), ProofResultSigned).Inc()
 	countClientReport(map[string]uint32{"verified": 1}, connect.ClientInfo{AppVersion: "2026.12.9", DeviceType: "android"}, testIssueNow)
 	signSecondsHistogram.Observe(0.001)
 	families, err := registry.Gather()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(families) != 4 {
+	if len(families) != 5 {
 		t.Fatalf("%d families", len(families))
 	}
 	for _, family := range families {

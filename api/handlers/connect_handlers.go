@@ -3,6 +3,8 @@ package handlers
 import (
 	"net/http"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
@@ -82,8 +84,13 @@ func GetClientKeyHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid client id.", http.StatusBadRequest)
 		return
 	}
+	// a client with post quantum on asks for the attestation of the head
+	// (connect PLATFORM-AUTH.md §11)
+	postQuantum, held := connect.ParsePlatformSignatureRequest(r.URL.Query())
 	args := &controller.GetClientKeyHistoryArgs{
-		ClientId: clientId,
+		ClientId:                    clientId,
+		PostQuantum:                 postQuantum,
+		HeldCertificateHashPrefixes: held,
 	}
 	impl := func(clientSession *session.ClientSession) (*controller.GetClientKeyHistoryResult, error) {
 		return controller.GetClientKeyHistory(args, clientSession)
