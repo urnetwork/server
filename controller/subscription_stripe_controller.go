@@ -599,12 +599,27 @@ func StripeWebhook(
 // Fulfils a checkout session whose payment cleared: checkout.session.completed
 // for a payment that cleared at once, checkout.session.async_payment_succeeded
 // for a delayed one, and the client's report (VerifyStripeCheckout). A session
-// that is not paid fulfils nothing (stripeCheckoutSessionPaid). Each line is
-// fulfilled once, keyed by its purchase event id, however many of these arrive.
+// that is not paid fulfils nothing (stripeCheckoutSessionPaid), and a data
+// pack whose charge gave the money back, or that a dispute holds, is not
+// fulfilled (stripeReadDataPackCharge). Each line is fulfilled once, keyed by
+// its purchase event id, however many of these arrive.
 func stripeHandleCheckoutSessionCompleted(
 	checkoutComplete *StripeEventCheckoutCompleteObject,
 	clientSession *session.ClientSession,
 ) (*StripeWebhookResult, error) {
+	if _, err := stripeFulfillCheckoutSession(checkoutComplete, clientSession); err != nil {
+		return nil, err
+	}
+	return &StripeWebhookResult{}, nil
+}
+
+// stripeFulfillCheckoutSession is stripeHandleCheckoutSessionCompleted with
+// what it did. An error is a failure a retry can change: the webhook answers
+// it non-2xx, so Stripe delivers the event again.
+func stripeFulfillCheckoutSession(
+	checkoutComplete *StripeEventCheckoutCompleteObject,
+	clientSession *session.ClientSession,
+) (stripeCheckoutFulfilment, error) {
 
 	glog.Infof("Stripe stripeHandleCheckoutSessionCompleted")
 
@@ -615,16 +630,16 @@ func stripeHandleCheckoutSessionCompleted(
 		// session before its money arrives: async_payment_succeeded fulfils it
 		// once it clears, and async_payment_failed records it when it does not
 		glog.Infof("[sub]checkout %s is %q, not paid: nothing is fulfilled until its payment clears\n", stripeSessionId, checkoutComplete.PaymentStatus)
-		return &StripeWebhookResult{}, nil
+		return stripeCheckoutFulfilmentUnpaid, nil
 	}
 
 	// a gift order's checkout (metadata gift_order_id) fulfils its order's
 	// codes, never the data pack skus below (gift_checkout_controller.go)
 	if stripeGiftCheckout(checkoutComplete) {
 		if err := stripeFulfillGiftCheckout(clientSession.Ctx, checkoutComplete); err != nil {
-			return nil, err
+			return "", err
 		}
-		return &StripeWebhookResult{}, nil
+		return stripeCheckoutFulfilmentFulfilled, nil
 	}
 
 	// need to make a second call to get the line items for the order
@@ -643,7 +658,42 @@ func stripeHandleCheckoutSessionCompleted(
 	)
 	if err != nil {
 		glog.Errorf("Failed to fetch line items: %v", err)
-		return nil, err
+		return "", err
+	}
+
+	// paid is not enough to make a data pack's codes: its charge may have
+	// given the money back since (subscription_stripe_checkout_payment.go).
+	// Only a line that sells data (a known sku that is not the Pro plan's)
+	// makes codes.
+	sellsData := func() bool {
+		skus := stripeSkusFunc()
+		for _, lineItem := range lineItems.Data {
+			if lineItem == nil || lineItem.Price == nil {
+				continue
+			}
+			if sku, ok := skus[lineItem.Price.Product]; ok && !sku.Supporter {
+				return true
+			}
+		}
+		return false
+	}
+	if sellsData() {
+		verdict, chargeDetails, err := stripeReadDataPackCharge(clientSession.Ctx, stripeSessionId)
+		if err != nil {
+			glog.Errorf("[sub]checkout %s is paid; its charge could not be judged: %s\n", stripeSessionId, err)
+			return "", err
+		}
+		switch verdict {
+		case stripeDataPackChargeDisputeOpen:
+			// the dispute's close fulfils it if it is won (stripeHandleDisputeClosed)
+			glog.Infof("[sub]checkout %s is paid and a dispute withdrew its charge's funds: not fulfilled unless the dispute is won\n", stripeSessionId)
+			return stripeCheckoutFulfilmentWaiting, nil
+		case stripeDataPackChargeRefunded, stripeDataPackChargeDisputeLost:
+			if err := stripeRecordDataPackRefusal(clientSession.Ctx, checkoutComplete, verdict, chargeDetails); err != nil {
+				return "", err
+			}
+			return stripeCheckoutFulfilmentRefused, nil
+		}
 	}
 
 	// The checkout session we created carries client_reference_id = the network of the
@@ -676,7 +726,7 @@ func stripeHandleCheckoutSessionCompleted(
 	// never fulfilled once Stripe's retry window (72h) lapsed.
 	if purchaseEmail == "" && redeemNetworkId == nil {
 		glog.Infof("missing purchase email")
-		return nil, errors.New("missing purchase email to send balance code")
+		return "", errors.New("missing purchase email to send balance code")
 	}
 
 	// a buy-data checkout made FOR a network: the credit lands there and the
@@ -695,10 +745,10 @@ func stripeHandleCheckoutSessionCompleted(
 		redeemNetworkId,
 		appliedNetworkName,
 	); err != nil {
-		return nil, err
+		return "", err
 	}
 
-	return &StripeWebhookResult{}, nil
+	return stripeCheckoutFulfilmentFulfilled, nil
 
 }
 
@@ -1547,7 +1597,9 @@ func stripeHandleDisputeFunds(
 // ended gets its end back, or is made again with what it held when balance
 // retention removed it, unless the charge is refunded in full. A dispute
 // whose clawback recorded nothing (it found no codes, or it ran before the
-// record was kept) restores nothing, and its event says so.
+// record was kept) restores nothing, and its event says so. A data pack the
+// dispute kept from its fulfilment (its funds were withdrawn before it was
+// fulfilled) is fulfilled now (stripeFulfillWonDisputeCheckout).
 func stripeHandleDisputeClosed(
 	dispute *StripeEventDisputeObject,
 	clientSession *session.ClientSession,
@@ -1764,7 +1816,45 @@ func stripeHandleDisputeClosed(
 		model.UpdateProNetwork(ctx, restored.NetworkId)
 		glog.Infof("[sub]won dispute %s (charge %s): restored invoice %s\n", dispute.Id, charge.Id, charge.Invoice)
 	}
+	if charge.Invoice == "" && reason == "" {
+		// a data pack the dispute kept from its fulfilment (its funds were
+		// withdrawn first: stripeCheckoutFulfilmentWaiting) is fulfilled now.
+		// Every delivery tries, so a failure is answered non-2xx and the next
+		// delivery fulfils it.
+		if err := stripeFulfillWonDisputeCheckout(clientSession, checkoutSessionId); err != nil {
+			glog.Errorf("[sub]won dispute %s (charge %s): could not fulfil checkout %s: %s\n", dispute.Id, charge.Id, checkoutSessionId, err)
+			return nil, err
+		}
+	}
 	return &StripeWebhookResult{}, nil
+}
+
+// Fulfils a data pack checkout that a dispute kept from its fulfilment (the
+// dispute withdrew the charge's funds before the checkout was fulfilled:
+// stripeCheckoutFulfilmentWaiting), once the dispute is won. The session is
+// read from Stripe and fulfilled as checkout.session.completed fulfils it,
+// its charge judged again. A checkout that has its codes, or that is not
+// complete, is left as it is.
+func stripeFulfillWonDisputeCheckout(clientSession *session.ClientSession, sessionId string) error {
+	ctx := clientSession.Ctx
+	if _, err := model.GetBalanceCodeIdForPurchaseEventId(ctx, stripeCheckoutPurchaseEventId(sessionId, 0)); err == nil {
+		// fulfilled before the dispute, or by an earlier delivery of its close
+		return nil
+	}
+	checkoutSession, found, err := stripeReconcileFetchCheckoutSession(ctx, sessionId)
+	if err != nil {
+		return err
+	}
+	if !found || checkoutSession.Status != "complete" {
+		glog.Infof("[sub]checkout %s of a won dispute is not complete (found %t): nothing to fulfil\n", sessionId, found)
+		return nil
+	}
+	fulfilment, err := stripeFulfillCheckoutSession(checkoutSession.completedObject(), clientSession)
+	if err != nil {
+		return err
+	}
+	glog.Infof("[sub]checkout %s of a won dispute, never fulfilled before: %s\n", sessionId, fulfilment)
+	return nil
 }
 
 // stripeHandleRefund is the ONE place a Stripe refund or dispute turns into a
