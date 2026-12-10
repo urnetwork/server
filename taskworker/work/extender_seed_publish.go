@@ -55,9 +55,10 @@ import (
 // claim keeps two overlapping passes from storing two bodies at one sequence.
 //
 // What may be published. Only open-tier records with no canary channel, from
-// the dns default partitions (extender_seed_cohort.go), each checked again
-// after signing, with only public addresses no other record of the bundle
-// lists, within the envelope's limits. Revocations are the root-signed
+// the dns default partitions of the stable extenders, the unstable ones only
+// where the stable ones cannot fill the cohort (extender_seed_cohort.go), each
+// checked again after signing, with only public addresses no other record of
+// the bundle lists, within the envelope's limits. Revocations are the root-signed
 // revocations of members the operator revoked, carried while a record they
 // dominate could still be valid.
 
@@ -97,7 +98,7 @@ type extenderSeedPublisher struct {
 	secret         []byte
 	store          server.BlobStore
 
-	pool       func(ctx context.Context) []*model.NetworkExtenderDnsAddress
+	pool       func(ctx context.Context, stableBefore time.Time) []*model.NetworkExtenderDnsAddress
 	recordOf   func(ctx context.Context, extenderId server.Id) (*model.NetworkExtender, []*model.NetworkExtenderAddress)
 	revoked    func(ctx context.Context, publicKeys [][]byte) []*model.NetworkExtenderSeedRevocation
 	signRecord func(extender *model.NetworkExtender, addresses []*model.NetworkExtenderAddress, issueTime time.Time, lifetime time.Duration) (*protocol.ExtenderRecord, error)
@@ -276,7 +277,13 @@ func (self *extenderSeedPublisher) publish(ctx context.Context, now time.Time) *
 	if stored.bundle != nil && connect.ExtenderEpoch(stored.bundle.IssueTime, ExtenderSeedCohortEpochTimeout) == epoch {
 		previousKeyHexes = storedKeyHexes
 	}
-	draw := newExtenderSeedCohortDraw(self.pool(ctx), self.secret, epoch, previousKeyHexes, self.config.Seed.RecordCount)
+	draw := newExtenderSeedCohortDraw(
+		self.pool(ctx, newExtenderSampleSettings().StableBefore(now)),
+		self.secret,
+		epoch,
+		previousKeyHexes,
+		self.config.Seed.RecordCount,
+	)
 
 	// the members the operator has revoked since they were published
 	storedPublicKeys := [][]byte{}
