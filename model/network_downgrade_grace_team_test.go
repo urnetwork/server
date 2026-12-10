@@ -463,9 +463,9 @@ func TestDowngradeGraceTeamMailRoom(t *testing.T) {
 	})
 }
 
-// A Team that pays inside its grace is restored whole (FS-51; §20.7's renew row): its next period's grant takes it back
-// to Team, so the over-limit list and its limits carry no grace within the tier cache, the pass clears the grace with
-// its warnings, and no warning or deletion follows past the old end.
+// Renewal inside a grace restores the Team's paid limits and keeps its hosted bytes (FS-51 and §20.7's renew row).
+// The payment clears the grace and its warning metadata in its own transaction. Later passes send no more warnings
+// and queue no deletion for that grace.
 func TestDowngradeGraceTeamRenewalInsideTheGraceRestoresIt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -479,13 +479,20 @@ func TestDowngradeGraceTeamRenewalInsideTheGraceRestoresIt(t *testing.T) {
 		testingGraceStep(ctx, server.NowUtc(), team.networkId, deps)
 		step := testingGraceStep(ctx, end.Add(-30*testGraceDay), team.networkId, deps)
 		connect.AssertEqual(t, step.warned, 1)
-		connect.AssertEqual(t, testingGraceWarnedLead(t, ctx, team.networkId), 30)
+		row := testingGraceRow(t, ctx, team.networkId)
+		connect.AssertEqual(t, row.warnedLeadDays != nil && *row.warnedLeadDays == 30, true)
+		connect.AssertEqual(t, row.warnedTime != nil, true)
 		_, listed := testingOverLimit(t, ctx).GraceNetworks[connect.Id(team.networkId)]
 		connect.AssertEqual(t, listed, true)
 
-		// the Team pays: the period around now
+		// The renewal clears the stored grace before the next pass.
 		start, periodEnd := testingTeamPeriod()
 		testingAddTeamGrant(t, ctx, team.networkId, start, periodEnd)
+		row = testingGraceRow(t, ctx, team.networkId)
+		connect.AssertEqual(t, row, downgradeGraceRow{
+			exists:          true,
+			storedByteCount: testTeamGraceHostedByteCount,
+		})
 		connect.AssertEqual(t, NetworkTierOfFresh(ctx, team.networkId), NetworkTierTeam)
 		_, listed = testingOverLimit(t, ctx).GraceNetworks[connect.Id(team.networkId)]
 		connect.AssertEqual(t, listed, false)
@@ -493,13 +500,10 @@ func TestDowngradeGraceTeamRenewalInsideTheGraceRestoresIt(t *testing.T) {
 		connect.AssertEqual(t, limits.Tier, string(NetworkTierTeam))
 		connect.AssertEqual(t, limits.GraceKind, "")
 		connect.AssertEqual(t, limits.GraceEndTime == nil, true)
+		connect.AssertEqual(t, limits.StoredByteCount, testTeamGraceHostedByteCount)
 
 		step = testingGraceStep(ctx, end.Add(-29*testGraceDay), team.networkId, deps)
-		connect.AssertEqual(t, step.cleared, 1)
-		row := testingGraceRow(t, ctx, team.networkId)
-		connect.AssertEqual(t, row.kind, "")
-		connect.AssertEqual(t, row.endTime == nil, true)
-		connect.AssertEqual(t, testingGraceWarnedLead(t, ctx, team.networkId), 0)
+		connect.AssertEqual(t, step, downgradeGraceStepResult{})
 
 		// past the old leads and end: nothing more
 		sent := modelOutboxMessageCount(ctx, team.networkId, StorageGraceWarningTemplateName)
