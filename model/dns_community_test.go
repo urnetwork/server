@@ -537,16 +537,25 @@ func TestDnsCommunityEdgeRecordsLiftDuringRootRestore(t *testing.T) {
 		if err := SuspendZone(ctx, networkId, "abuse", nil); err != nil {
 			t.Fatal(err)
 		}
+		laterNetworkId, laterAdminUserId, laterApex := testDnsUnverifiedNetwork(t, ctx, root)
+		if err := SuspendZone(ctx, laterNetworkId, "abuse", nil); err != nil {
+			t.Fatal(err)
+		}
 		beforeLift := testDnsRootSerial(t, ctx, root)
 		if err := SetDnsRestoring(ctx, root, true); err != nil {
 			t.Fatal(err)
 		}
 		testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypeEmail, true)
+		testAddPasswordAuth(t, ctx, laterAdminUserId, UserAuthTypeEmail, true)
 		if err := Restore(ctx, networkId, ""); err != nil {
 			t.Fatal(err)
 		}
 		requireDnsSerial(t, ctx, root, beforeLift)
 		testDnsCommunityRequireFlags(t, ctx, root, networkId, true, true)
+		restoreSerial, err := CommitDnsRestore(ctx, nil, root, server.NewId(), beforeLift)
+		if err != nil {
+			t.Fatal(err)
+		}
 		served := testDnsSnapshotRows(t, ctx, root)
 		for _, key := range testDnsCommunityEdgeKeys(apex) {
 			set, ok := served[key]
@@ -560,6 +569,123 @@ func TestDnsCommunityEdgeRecordsLiftDuringRootRestore(t *testing.T) {
 				t.Errorf("root restore snapshot has %+v at %+v", set, key)
 			}
 		}
+		if err := Restore(ctx, laterNetworkId, ""); !errors.Is(err, dnsservice.ErrDnsRestoring) {
+			t.Fatalf("lift after restore publication returned %v", err)
+		}
+		requireDnsSerial(t, ctx, root, restoreSerial)
+		testDnsCommunityRequireFlags(t, ctx, root, laterNetworkId, false, false)
+		served = testDnsSnapshotRows(t, ctx, root)
+		if _, held := served[dnsservice.DnsRecordKey{Owner: laterApex, Type: dnsservice.DnsWithheldType}]; !held {
+			t.Fatal("a deferred lift changed the published snapshot")
+		}
+		testDnsEdgeServed(t, served, laterApex, false)
+		if err := SetDnsRestoring(ctx, root, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := Restore(ctx, laterNetworkId, ""); err != nil {
+			t.Fatal(err)
+		}
+		requireDnsSerial(t, ctx, root, restoreSerial+1)
+		testDnsCommunityRequireFlags(t, ctx, root, laterNetworkId, true, true)
+		journal := testDnsJournal(t, ctx, root, restoreSerial)
+		if len(journal) != 1 {
+			t.Fatalf("the retried lift wrote %d journal rows", len(journal))
+		}
+		upserts := testDnsCommunityUpsertKeys(journal[0])
+		for _, key := range testDnsCommunityEdgeKeys(laterApex) {
+			if !slices.Contains(upserts, key) {
+				t.Errorf("the retried lift omitted %+v from its journal write", key)
+			}
+		}
+	})
+}
+
+func TestDnsCommunityEdgeRecordsExpiryKeepsLaterSuspensions(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testDnsCommunityOn()()
+		dueRoot := testDnsRoot(t, ctx)
+		laterRoot := testDnsRoot(t, ctx)
+		networkId, adminUserId, dueApex := testDnsUnverifiedNetwork(t, ctx, dueRoot)
+		laterLabel, err := EnsureNetworkLabel(ctx, networkId, laterRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := server.NowUtc()
+		expired, extended := now.Add(-time.Hour), now.Add(time.Hour)
+		if err := SuspendZone(ctx, networkId, "abuse", &expired); err != nil {
+			t.Fatal(err)
+		}
+		testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypeEmail, true)
+		if _, err := changeDnsSuspensionAtRoot(ctx, laterRoot, networkId, nil, func(suspension *dnsSuspension) {
+			suspension.until = &extended
+		}); err != nil {
+			t.Fatal(err)
+		}
+		laterSerial := testDnsRootSerial(t, ctx, laterRoot)
+		if lifted, err := changeDnsSuspensionAtRoot(ctx, laterRoot, networkId, &now, liftDnsZoneSuspension); err != nil || lifted {
+			t.Fatalf("stale expiry candidate lifted an extended suspension: %t, %v", lifted, err)
+		}
+		if lifted, err := LiftExpiredDnsSuspensions(ctx, now); err != nil || lifted != 1 {
+			t.Fatalf("expiry lifted %d networks, %v", lifted, err)
+		}
+		testDnsCommunityRequireFlags(t, ctx, dueRoot, networkId, true, true)
+		testDnsEdgeServed(t, testDnsSnapshotRows(t, ctx, dueRoot), dueApex, true)
+		testDnsCommunityRequireFlags(t, ctx, laterRoot, networkId, false, false)
+		requireDnsSerial(t, ctx, laterRoot, laterSerial)
+
+		if _, err := changeDnsSuspensionAtRoot(ctx, laterRoot, networkId, nil, func(suspension *dnsSuspension) {
+			suspension.reason = "new-abuse-hold"
+			suspension.until = nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cutoff := extended.Add(time.Second)
+		if lifted, err := changeDnsSuspensionAtRoot(ctx, laterRoot, networkId, &cutoff, liftDnsZoneSuspension); err != nil || lifted {
+			t.Fatalf("stale expiry candidate lifted an indefinite suspension: %t, %v", lifted, err)
+		}
+		requireDnsSerial(t, ctx, laterRoot, laterSerial)
+		laterApex := laterLabel + "." + laterRoot
+		served := testDnsSnapshotRows(t, ctx, laterRoot)
+		if _, held := served[dnsservice.DnsRecordKey{Owner: laterApex, Type: dnsservice.DnsWithheldType}]; !held {
+			t.Fatal("expiry removed the later root's suspension")
+		}
+		testDnsEdgeServed(t, served, laterApex, false)
+		if err := Restore(ctx, networkId, ""); err != nil {
+			t.Fatal(err)
+		}
+		testDnsEdgeServed(t, testDnsSnapshotRows(t, ctx, laterRoot), laterApex, true)
+	})
+}
+
+func TestDnsCommunityEdgeRecordsReadVerificationAndTierAtTheSameTime(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testDnsCommunityOn()()
+		end := server.NowUtc().Truncate(time.Microsecond)
+		start := end.Add(-time.Hour)
+		networkId, _ := testVerifiedNetwork(t, ctx, end)
+		AddTransferBalance(ctx, &TransferBalance{
+			NetworkId:             networkId,
+			StartTime:             start,
+			EndTime:               end,
+			StartBalanceByteCount: 1024,
+			BalanceByteCount:      1024,
+			NetRevenue:            UsdToNanoCents(5),
+			Pro:                   true,
+		})
+		check := func(at time.Time, wantVerified, wantCommunity bool) {
+			server.Db(ctx, func(conn server.PgConn) {
+				verified, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, at)
+				if verified != wantVerified || community != wantCommunity {
+					t.Errorf("at %v policy reads verified=%t community=%t, want %t and %t", at, verified, community, wantVerified, wantCommunity)
+				}
+			})
+		}
+		check(start, true, false)
+		check(end, false, true)
+		testDnsCommunityHead(ctx, networkId)
+		check(end, false, false)
 	})
 }
 

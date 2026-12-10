@@ -19,10 +19,10 @@ package model
 //     network_dns_record is the suspension itself.
 //   - tlsedge and mxedge read the same state through the label map
 //     (DnsLabelMapSince): each change moves the network's names' change serial.
-//   - While a root is restoring, every hook sets only its rows and takes no
-//     serial, so §19.10's abuse step lands in the snapshot the edges reload
-//     (§12.6). Its map change takes the serial after the restored one, which no
-//     write can hold before the restore's jump.
+//   - Before a root's restore serial is published, hooks set only their rows,
+//     so §19.10's abuse step lands in the snapshot the edges reload (§12.6).
+//     Once that snapshot is published, changes visible to edges wait until
+//     the restore clears and the journal can deliver them.
 //   - Every change plans copy rows in its own journal row, as every writer does
 //     (dnsservice.PlanCopyRows over what edges serve once it commits; QD-1190):
 //     at and below a withheld owner nothing, so a suspension keeps the copies it
@@ -119,11 +119,7 @@ func SuspendHost(ctx context.Context, networkId server.Id, host string) error {
 // A Community zone's edge addresses follow its verification at the lift.
 func Restore(ctx context.Context, networkId server.Id, host string) error {
 	if host == "" {
-		return changeDnsSuspension(ctx, networkId, func(suspension *dnsSuspension) {
-			suspension.zoneSuspended = false
-			suspension.reason = ""
-			suspension.until = nil
-		})
+		return changeDnsSuspension(ctx, networkId, liftDnsZoneSuspension)
 	}
 	host, err := dnsSuspendHost(host)
 	if err != nil {
@@ -134,34 +130,49 @@ func Restore(ctx context.Context, networkId server.Id, host string) error {
 	})
 }
 
-// Lifts every zone suspension whose until has passed at now. Returns how many
-// lifted.
+func liftDnsZoneSuspension(suspension *dnsSuspension) {
+	suspension.zoneSuspended = false
+	suspension.reason = ""
+	suspension.until = nil
+}
+
+// Lifts every zone suspension whose current until has passed at now. Returns
+// how many networks had a zone lifted.
 func LiftExpiredDnsSuspensions(ctx context.Context, now time.Time) (int, error) {
 	if !server.SidecarMg5Linked() {
 		return 0, nil
 	}
-	networkIds := []server.Id{}
+	type dueZone struct {
+		root      string
+		networkId server.Id
+	}
+	zones := []dueZone{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
-			`SELECT DISTINCT network_id FROM network_dns_zone WHERE suspend_until <= $1`,
+			`SELECT root, network_id FROM network_dns_zone WHERE suspend_until <= $1`,
 			now.UTC(),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
-				var networkId server.Id
-				server.Raise(result.Scan(&networkId))
-				networkIds = append(networkIds, networkId)
+				var zone dueZone
+				server.Raise(result.Scan(&zone.root, &zone.networkId))
+				zones = append(zones, zone)
 			}
 		})
 	})
+	liftedNetworks := map[server.Id]bool{}
 	errs := []error{}
-	for _, networkId := range networkIds {
-		if err := Restore(ctx, networkId, ""); err != nil {
+	for _, zone := range zones {
+		lifted, err := changeDnsSuspensionAtRoot(ctx, zone.root, zone.networkId, &now, liftDnsZoneSuspension)
+		if err != nil {
 			errs = append(errs, err)
 		}
+		if lifted {
+			liftedNetworks[zone.networkId] = true
+		}
 	}
-	return len(networkIds) - len(errs), errors.Join(errs...)
+	return len(liftedNetworks), errors.Join(errs...)
 }
 
 // host as a suspension keys it: lowercase, no final dot, a name below an apex.
@@ -209,20 +220,27 @@ func changeDnsSuspension(ctx context.Context, networkId server.Id, change func(s
 	})
 	slices.Sort(roots)
 	for _, root := range roots {
-		var returnErr error
-		err := dnsCatchRefusal(func() {
-			server.Tx(ctx, func(tx server.PgTx) {
-				returnErr = changeDnsSuspensionInTx(ctx, tx, root, networkId, change)
-				if returnErr != nil {
-					panic(dnsWriteRefusal{err: returnErr})
-				}
-			}, server.TxReadCommitted)
-		})
-		if err != nil {
+		if _, err := changeDnsSuspensionAtRoot(ctx, root, networkId, nil, change); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// An automatic lift passes a cutoff so a suspension extended after selection
+// is checked again under the zone's lock. A manual change passes nil.
+func changeDnsSuspensionAtRoot(ctx context.Context, root string, networkId server.Id, cutoff *time.Time, change func(suspension *dnsSuspension)) (bool, error) {
+	changed := false
+	err := dnsCatchRefusal(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			var returnErr error
+			changed, returnErr = changeDnsSuspensionInTx(ctx, tx, root, networkId, cutoff, change)
+			if returnErr != nil {
+				panic(dnsWriteRefusal{err: returnErr})
+			}
+		}, server.TxReadCommitted)
+	})
+	return changed && err == nil, err
 }
 
 // The suspension as it stands: network_dns_zone's reason and until, its row
@@ -416,22 +434,37 @@ func (self *dnsSuspensionRows) planCopies(apexes []string) {
 // One zone's change, in its own transaction: the suspension it asks for, as
 // the visible rows it leaves and the copy rows they need, diffed against what
 // edges hold now.
-func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, change func(suspension *dnsSuspension)) error {
+func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, cutoff *time.Time, change func(suspension *dnsSuspension)) (bool, error) {
 	lockDnsZoneInTx(ctx, tx, root, networkId)
-	now := server.NowUtc()
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		`
-			INSERT INTO network_dns_zone (root, network_id, create_time) VALUES ($1, $2, $3)
-			ON CONFLICT (root, network_id) DO NOTHING
-		`,
-		root,
-		networkId,
-		now,
-	))
+	if cutoff == nil {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_dns_zone (root, network_id, create_time) VALUES ($1, $2, $3)
+				ON CONFLICT (root, network_id) DO NOTHING
+			`,
+			root,
+			networkId,
+			server.NowUtc(),
+		))
+	}
 	apexes := getDnsZoneApexesInTx(ctx, tx, root, networkId)
 	stored := getDnsZoneRowsInTx(ctx, tx, root, networkId)
 	before := getDnsSuspensionInTx(ctx, tx, root, networkId, apexes, stored)
+	if cutoff != nil && (!before.zoneSuspended || before.until == nil || before.until.After(*cutoff)) {
+		return false, nil
+	}
+
+	// DNS writes take the zone lock before the root row. Taking the same
+	// root lock as CommitDnsRestore makes the unpublished snapshot boundary
+	// authoritative through the end of this transaction.
+	var restoring bool
+	var serialColumn int64
+	var restoreIncidentId *server.Id
+	server.Raise(tx.QueryRow(ctx, `SELECT restoring, serial, restore_incident_id FROM dns_root WHERE root = $1 FOR UPDATE`, root).
+		Scan(&restoring, &serialColumn, &restoreIncidentId))
+	now := server.NowUtc()
+
 	suspension := before.clone()
 	change(suspension)
 	visible := dnsSuspensionVisible(suspension, apexes)
@@ -439,10 +472,11 @@ func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, n
 	rows := planDnsSuspensionRows(stored, apexes, before, suspension)
 	var communityVerified *bool
 	if before.zoneSuspended && !suspension.zoneSuspended && len(apexes) > 0 && networkId != (server.Id{}) &&
-		isDnsCommunityNetworkWithQuery(ctx, tx, networkId) {
-		verified := isNetworkVerifiedWithQuery(ctx, tx, networkId, now)
-		communityVerified = &verified
-		rows.reconcileCommunityEdge(apexes[0], stored, verified)
+		GetNetworkLogLocalSettings().CommunityLocal {
+		if verified, community := dnsZoneVerificationWithQuery(ctx, tx, networkId, now); community {
+			communityVerified = &verified
+			rows.reconcileCommunityEdge(apexes[0], stored, verified)
+		}
 	}
 	rows.planCopies(apexes)
 	upserts := rows.upserts
@@ -451,12 +485,11 @@ func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, n
 	quietInserts := rows.quietInserts
 	quietDeletes := rows.quietDeletes
 
-	var restoring bool
-	var serialColumn int64
-	server.Raise(tx.QueryRow(ctx, `SELECT restoring, serial FROM dns_root WHERE root = $1`, root).Scan(&restoring, &serialColumn))
 	var mapSerial uint64
 	journaled := 0 < len(upserts)+len(deletes)+len(withholds)
 	switch {
+	case restoring && restoreIncidentId != nil && journaled:
+		return false, fmt.Errorf("%w: %s", dnsservice.ErrDnsRestoring, root)
 	case restoring:
 		// rows only, so the snapshot the edges reload carries it
 		quietInserts = append(quietInserts, upserts...)
@@ -479,7 +512,7 @@ func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, n
 			Deletes:   deletes,
 		}, now, withholds)
 		if err != nil {
-			return err
+			return false, err
 		}
 		mapSerial = serial
 		server.AddTxPostCommit(tx, "dns_write:"+root, func() any {
@@ -536,7 +569,7 @@ func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, n
 	if 0 < mapSerial {
 		touchDnsLabelMapInTx(ctx, tx, root, networkId, mapSerial)
 	}
-	return nil
+	return true, nil
 }
 
 // Deletes the zone's rows at keys that a suspension withholds, with no journal

@@ -24,7 +24,7 @@ package model
 // (dns_edge_grants_model.go). A network is Community here while Community's
 // rules hold at api (NetworkLogLocalSettings.CommunityLocal), it has no
 // network_acl_head row and its tier, read at the source of truth, is free
-// (isDnsCommunityNetworkWithQuery). A downgrade's grace, whose head row stands,
+// (dnsZoneVerificationWithQuery). A downgrade's grace, whose head row stands,
 // stays grant-driven from the frozen projection, and a paid network whose log
 // stays local until its upgrade's adoption keeps Pro's and Team's reading, as
 // the gates do (sidecar's AclGateLocalStore takes the tier fact too): its
@@ -151,10 +151,10 @@ func ensureNetworkZoneInTx(ctx context.Context, tx server.PgTx, networkId server
 	case 0 < len(*directMx):
 		state.DirectMx = *directMx
 	}
-	// one read of the verification for both of its inputs, under both locks
-	verified := isNetworkVerifiedWithQuery(ctx, tx, networkId, server.NowUtc())
+	// Read the same verification for mail and edge addresses under both locks.
+	verified, community := dnsZoneVerificationWithQuery(ctx, tx, networkId, server.NowUtc())
 	// D-DNS-13: a Community zone's * and @ follow the verification, with no grant behind them
-	communityMoved := (state.EdgeWildcard != verified || state.EdgeApex != verified) && isDnsCommunityNetworkWithQuery(ctx, tx, networkId)
+	communityMoved := community && (state.EdgeWildcard != verified || state.EdgeApex != verified)
 	if communityMoved {
 		state.EdgeWildcard = verified
 		state.EdgeApex = verified
@@ -437,7 +437,7 @@ func ReconcileNetworkZoneMailPolicyInConn(connOwner server.PgConn, ctx context.C
 
 // The roots of the network's unsuspended zones whose _mta-sts can follow its
 // verification: mail on, or an _mta-sts row still held; and where the network
-// is Community (isDnsCommunityNetworkWithQuery), every other one, whose * and
+// is Community (dnsZoneVerificationWithQuery), every other one, whose * and
 // @ follow it (D-DNS-13). The network's tier is read only when it has such
 // another zone, so a network with no zone costs one indexed read.
 func getDnsMailPolicyZoneRootsInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id) []string {
@@ -479,9 +479,11 @@ func getDnsMailPolicyZoneRootsInTx(ctx context.Context, query server.PgCanQuery,
 			}
 		}
 	})
-	if 0 < len(others) && isDnsCommunityNetworkWithQuery(ctx, query, networkId) {
-		roots = append(roots, others...)
-		slices.Sort(roots)
+	if 0 < len(others) && GetNetworkLogLocalSettings().CommunityLocal {
+		if _, community := dnsZoneVerificationWithQuery(ctx, query, networkId, server.NowUtc()); community {
+			roots = append(roots, others...)
+			slices.Sort(roots)
+		}
 	}
 	return roots
 }
@@ -567,9 +569,8 @@ func isDnsZoneMailPolicyStaleInTx(ctx context.Context, tx server.PgTx, root stri
 	}
 	apex := label + "." + root
 	stored := getDnsZoneRowsInTx(ctx, tx, root, networkId)
-	verified := isNetworkVerifiedWithQuery(ctx, tx, networkId, now)
-	// the tier only where the flags do not follow the verification
-	if (state.EdgeWildcard != verified || state.EdgeApex != verified) && isDnsCommunityNetworkWithQuery(ctx, tx, networkId) {
+	verified, community := dnsZoneVerificationWithQuery(ctx, tx, networkId, now)
+	if community && (state.EdgeWildcard != verified || state.EdgeApex != verified) {
 		return true
 	}
 	publishes := state.Mail && verified
@@ -640,22 +641,31 @@ func isNetworkCommunityTierWithQuery(ctx context.Context, query server.PgCanQuer
 	return tierEntitlement.tier == NetworkTierFree
 }
 
-// Whether D-DNS-13's rule writes the network's * and @ (the file header): it
-// has no network_acl_head row, so no projection reaches dns, and Community's
-// rules reach it (isNetworkCommunityTierWithQuery). A downgrade's grace, its
-// head row standing, is not: its flags stay grant-driven from the frozen
-// projection. Read through query, in the caller's transaction where it has one.
-// A binary that does not link MG2 has no zones and answers false.
-func isDnsCommunityNetworkWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
+// Reads network_verified and whether it controls the zone's edge addresses.
+// Community eligibility requires both no hosted head and no active Pro
+// balance. Team balances imply Pro. One statement and timestamp keep the
+// decision on a single snapshot when adoption and payment change concurrently.
+func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
 	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
-		return false
+		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
 	}
-	head := true
-	result, err := query.Query(ctx, `SELECT EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1)`, networkId)
+	result, err := query.Query(ctx, `
+		SELECT
+			COALESCE((
+				SELECT `+networkVerifiedSql()+`
+				FROM network
+				WHERE network.network_id = $1
+			), false),
+			NOT EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) AND
+			NOT EXISTS (
+				SELECT 1 FROM transfer_balance
+				WHERE network_id = $1 AND pro = true AND start_time <= $2 AND $2 < end_time
+			)
+	`, networkId, now.UTC())
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&head))
+			server.Raise(result.Scan(&verified, &community))
 		}
 	})
-	return !head && isNetworkCommunityTierWithQuery(ctx, query, networkId)
+	return
 }

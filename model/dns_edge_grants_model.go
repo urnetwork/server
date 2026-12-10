@@ -39,7 +39,7 @@ package model
 //	          each one journal row a transition in a transaction of its own, since §7.9 commits by a conditional
 //	          PUT and has no transaction to join
 //	community D-DNS-13 (owner decision 816): a Community network, one with no network_acl_head row whose tier is
-//	          free while Community's rules hold at api (dns_zone_model.go's isDnsCommunityNetworkWithQuery), has no
+//	          free while Community's rules hold at api (dns_zone_model.go's dnsZoneVerificationWithQuery), has no
 //	          projection, so no grant reaches dns: its * and @ carry A and AAAA while it holds network_verified, with
 //	          no grant or registration behind them, and no Team scope. Every write of its zone sets both from the
 //	          verification (ensureNetworkZoneInTx), the verification refresh reconciles them where it reconciles
@@ -559,9 +559,8 @@ func syncDnsCommunityEdgeZone(ctx context.Context, networkId server.Id, root str
 	}
 	stale := false
 	server.Db(ctx, func(conn server.PgConn) {
-		verified := isNetworkVerifiedWithQuery(ctx, conn, networkId, now)
-		// the tier only where the flags do not follow the verification
-		stale = (zone.EdgeWildcard != verified || zone.EdgeApex != verified) && isDnsCommunityNetworkWithQuery(ctx, conn, networkId)
+		verified, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, now)
+		stale = community && (zone.EdgeWildcard != verified || zone.EdgeApex != verified)
 	})
 	if !stale {
 		return nil, nil
