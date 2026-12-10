@@ -91,7 +91,7 @@ func ServerMetadata() *AuthorizationServerMetadata {
 		CodeChallengeMethodsSupported: []string{PkceMethodS256},
 		// every client here is public: a native or browser client cannot keep
 		// a secret, and cimd clients have none by construction
-		TokenEndpointAuthMethodsSupported: []string{"none"},
+		TokenEndpointAuthMethodsSupported: TokenEndpointAuthMethodsSupported(),
 		SubjectTypesSupported:             []string{"public"},
 		IdTokenSigningAlgValuesSupported:  []string{signerAlgEs256},
 		ClaimsSupported: []string{

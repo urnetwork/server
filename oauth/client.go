@@ -67,6 +67,31 @@ type Client struct {
 	ApplicationType string
 	RedirectUris    []string
 	Scopes          []string
+	// the sha-256 hash of a confidential client's secret; nil for a public
+	// client (client_auth.go)
+	SecretHash []byte
+}
+
+// A confidential client authenticates at the token endpoint with a secret.
+func (self *Client) Confidential() bool {
+	return 0 < len(self.SecretHash)
+}
+
+// The scope a request without one is granted (rfc 6749 3.3): what the client
+// registered, else the mcp resource's scopes, with a refresh token.
+func (self *Client) DefaultScopes() []string {
+	if scopes := FilterSupportedScopes(self.Scopes); 0 < len(scopes) {
+		return scopes
+	}
+	return append(McpResourceScopes(), ScopeOfflineAccess)
+}
+
+// The token endpoint auth method the client registered.
+func (self *Client) TokenEndpointAuthMethod() string {
+	if self.Confidential() {
+		return TokenEndpointAuthSecretBasic
+	}
+	return TokenEndpointAuthNone
 }
 
 // Reports whether a redirect uri was registered by this client, and is one this
@@ -190,6 +215,10 @@ type clientMetadataDocument struct {
 	RedirectUris    []string `json:"redirect_uris"`
 	Scope           string   `json:"scope"`
 	GrantTypes      []string `json:"grant_types"`
+	// rfc 7591: none (the default), client_secret_basic or
+	// client_secret_post. Only a registered client may be confidential: a cimd
+	// document is public by construction.
+	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method"`
 }
 
 func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
@@ -265,9 +294,11 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 
 // Registers a client dynamically (rfc 7591). Deprecated by the spec in favor
 // of cimd, kept for clients that do not support it.
-func RegisterClient(ctx context.Context, document *clientMetadataDocument) (*Client, error) {
+//
+// A confidential client gets a secret, returned here once and never again.
+func RegisterClient(ctx context.Context, document *clientMetadataDocument) (client *Client, secret string, err error) {
 	if len(document.RedirectUris) == 0 {
-		return nil, fmt.Errorf("%w: no redirect_uris", ErrInvalidClientMeta)
+		return nil, "", fmt.Errorf("%w: no redirect_uris", ErrInvalidClientMeta)
 	}
 
 	applicationType := document.ApplicationType
@@ -276,10 +307,27 @@ func RegisterClient(ctx context.Context, document *clientMetadataDocument) (*Cli
 	}
 
 	if err := validateRedirectUris(document.RedirectUris, applicationType); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
-	client := &Client{
+	var secretHash []byte
+	switch document.TokenEndpointAuthMethod {
+	case "", TokenEndpointAuthNone:
+	case TokenEndpointAuthSecretBasic, TokenEndpointAuthSecretPost:
+		// a native app cannot keep a secret (rfc 8252 8.5)
+		if applicationType != ApplicationTypeWeb {
+			return nil, "", fmt.Errorf("%w: a native client cannot be confidential", ErrInvalidClientMeta)
+		}
+		secret, err = newOpaqueToken()
+		if err != nil {
+			return nil, "", err
+		}
+		secretHash = tokenHash(secret)
+	default:
+		return nil, "", fmt.Errorf("%w: unsupported token_endpoint_auth_method", ErrInvalidClientMeta)
+	}
+
+	client = &Client{
 		// opaque: a dynamically registered id must not be confusable with a
 		// cimd url
 		ClientId:        fmt.Sprintf("urn_client_%s", server.NewId()),
@@ -290,10 +338,11 @@ func RegisterClient(ctx context.Context, document *clientMetadataDocument) (*Cli
 		ApplicationType: applicationType,
 		RedirectUris:    document.RedirectUris,
 		Scopes:          ParseScope(document.Scope),
+		SecretHash:      secretHash,
 	}
 
 	saveClient(ctx, client, time.Time{})
-	return client, nil
+	return client, secret, nil
 }
 
 // A native client may register a loopback redirect or a private-use scheme; a
@@ -410,7 +459,8 @@ func loadClient(ctx context.Context, clientId string) *Client {
 				logo_uri,
 				application_type,
 				redirect_uris_json,
-				scope
+				scope,
+				client_secret_hash
 			FROM oauth_client
 			WHERE client_id = $1
 			`,
@@ -426,6 +476,7 @@ func loadClient(ctx context.Context, clientId string) *Client {
 					applicationType  string
 					redirectUrisJson string
 					scope            *string
+					secretHash       []byte
 				)
 				server.Raise(result.Scan(
 					&clientType,
@@ -435,6 +486,7 @@ func loadClient(ctx context.Context, clientId string) *Client {
 					&applicationType,
 					&redirectUrisJson,
 					&scope,
+					&secretHash,
 				))
 
 				redirectUris := []string{}
@@ -445,6 +497,7 @@ func loadClient(ctx context.Context, clientId string) *Client {
 					ClientType:      clientType,
 					ApplicationType: applicationType,
 					RedirectUris:    redirectUris,
+					SecretHash:      secretHash,
 				}
 				if clientName != nil {
 					client.ClientName = *clientName
@@ -518,9 +571,10 @@ func saveClient(ctx context.Context, client *Client, metadataExpireTime time.Tim
 				scope,
 				create_time,
 				update_time,
-				metadata_expire_time
+				metadata_expire_time,
+				client_secret_hash
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11)
 			ON CONFLICT (client_id) DO UPDATE
 			SET
 				client_type = $2,
@@ -531,7 +585,8 @@ func saveClient(ctx context.Context, client *Client, metadataExpireTime time.Tim
 				redirect_uris_json = $7,
 				scope = $8,
 				update_time = $9,
-				metadata_expire_time = $10
+				metadata_expire_time = $10,
+				client_secret_hash = $11
 			`,
 			client.ClientId,
 			client.ClientType,
@@ -543,6 +598,7 @@ func saveClient(ctx context.Context, client *Client, metadataExpireTime time.Tim
 			FormatScope(client.Scopes),
 			server.NowUtc(),
 			expireTime,
+			client.SecretHash,
 		))
 	})
 }
