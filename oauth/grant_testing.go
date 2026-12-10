@@ -103,6 +103,7 @@ func (self *Testing_Grant) redeem(ctx context.Context, codeStr string) (*Authori
 		testingGrantRedirectUri,
 		testingGrantCodeVerifier,
 		testingGrantResource,
+		false,
 	)
 }
 

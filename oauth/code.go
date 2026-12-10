@@ -71,7 +71,13 @@ func CreateAuthorizationCode(ctx context.Context, code *AuthorizationCode) (stri
 
 // Checks a code before it is minted, and draws its raw value.
 func newAuthorizationCode(code *AuthorizationCode) (string, error) {
-	if code.CodeChallengeMethod != PkceMethodS256 {
+	// a code without a challenge is minted only for a confidential client
+	// (grant.go), and redeemed only by one that authenticates (code.go)
+	if code.CodeChallenge == "" {
+		if code.CodeChallengeMethod != "" {
+			return "", fmt.Errorf("code_challenge_method without code_challenge")
+		}
+	} else if code.CodeChallengeMethod != PkceMethodS256 {
 		return "", fmt.Errorf("unsupported code_challenge_method %q", code.CodeChallengeMethod)
 	}
 	if code.Resource == "" {
@@ -135,7 +141,11 @@ func RedeemAuthorizationCode(
 	clientId string,
 	redirectUri string,
 	codeVerifier string,
+	// empty matches the resource the code was minted for
 	resource string,
+	// the client proved a secret; only then may a code without a pkce
+	// challenge be redeemed
+	clientAuthenticated bool,
 ) (code *AuthorizationCode, returnErr error) {
 	codeHash := tokenHash(codeStr)
 
@@ -231,11 +241,18 @@ func RedeemAuthorizationCode(
 		}
 		// the resource the token is minted for must be the one consent was
 		// given for, or the audience binding means nothing
-		if storedResource != resource {
+		if resource != "" && storedResource != resource {
 			returnErr = fmt.Errorf("%w: resource mismatch", ErrInvalidCode)
 			return
 		}
-		if !verifyPkce(codeChallenge, codeVerifier) {
+		if codeChallenge == "" {
+			// minted only for a confidential client (grant.go), so it is
+			// redeemed only by one that authenticated
+			if !clientAuthenticated {
+				returnErr = ErrPkceFailed
+				return
+			}
+		} else if !verifyPkce(codeChallenge, codeVerifier) {
 			returnErr = ErrPkceFailed
 			return
 		}
