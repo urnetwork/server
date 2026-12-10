@@ -91,6 +91,9 @@ func TestExchangeMissingHandshakeWakesOnResidentGenerationChange(t *testing.T) {
 			missingOnce.Do(func() { close(missingObserved) })
 		},
 	}
+	// the requested generation's nomination is in flight here: its record
+	// is readable before its resident is installed
+	exchange.beginResidentNomination(clientId, requestedResidentId)
 
 	peerConn, exchangeConn := net.Pipe()
 	defer peerConn.Close()

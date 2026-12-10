@@ -29,6 +29,7 @@ type residentMoveArrivalRedis struct {
 	valueKVs        map[string]string
 	intentRemovals  int
 	nominations     int
+	restores        int
 	unexpectedCalls int
 	dialAttempts    atomic.Int64
 }
@@ -61,8 +62,10 @@ func (self *residentMoveArrivalRedis) ProcessPipelineHook(redis.ProcessPipelineH
 	}
 }
 
-// Implements GET, SET, GETDEL and the server's one-key compare scripts. A
-// GETDEL remains unconditional so the original cleanup deterministically fails.
+// Implements GET, SET, GETDEL, PEXPIRETIME and the one-key compare scripts of
+// the server and the resident model. Keys carry no expiry, so PEXPIRETIME
+// answers -1 for a key and -2 for none. A GETDEL remains unconditional so the
+// original cleanup deterministically fails.
 func (self *residentMoveArrivalRedis) execute(ctx context.Context, command redis.Cmder) (returnErr error) {
 	defer func() { command.SetErr(returnErr) }()
 	if err := ctx.Err(); err != nil {
@@ -102,6 +105,12 @@ func (self *residentMoveArrivalRedis) execute(ctx context.Context, command redis
 	case "set":
 		self.valueKVs[argString(args[1])] = argString(args[2])
 		command.(*redis.StatusCmd).SetVal("OK")
+	case "pexpiretime":
+		expireTimeMillis := int64(-2)
+		if _, ok := self.valueKVs[argString(args[1])]; ok {
+			expireTimeMillis = -1
+		}
+		command.(*redis.Cmd).SetVal(expireTimeMillis)
 	case "eval":
 		if len(args) < 5 || argString(args[2]) != "1" {
 			self.unexpectedCalls++
@@ -114,6 +123,15 @@ func (self *residentMoveArrivalRedis) execute(ctx context.Context, command redis
 		case len(args) == 7 && strings.Contains(script, "redis.call('SET', key, new_value)"):
 			if strings.HasPrefix(key, "ncr_") {
 				self.nominations++
+			}
+			if ok && current == expected {
+				self.valueKVs[key] = argString(args[5])
+				result = 1
+			}
+		case len(args) == 7 && strings.Contains(script, "redis.call('SET', KEYS[1], ARGV[2])"):
+			// the model's restore of a replaced record, its expiry dropped
+			if strings.HasPrefix(key, "ncr_") {
+				self.restores++
 			}
 			if ok && current == expected {
 				self.valueKVs[key] = argString(args[5])
@@ -313,7 +331,12 @@ func TestResidentMoveArrivalRefusedNominationKeepsIntent(t *testing.T) {
 }
 
 // Cancellation after reservation aborts real construction and leaves both the
-// intent and independent exchange alive while reclaiming the reserved resident.
+// intent and independent exchange alive. The reservation had replaced the
+// moved resident's record, and that resident still serves: the cleanup puts
+// its record back instead of deleting it, so the client stays reachable by its
+// peers and a sibling transport can still take over by the intent the arrival
+// kept. Deleted, no sibling could match the intent, and the client would have
+// no record until the moved resident's own refresh retired it.
 func TestResidentMoveArrivalCanceledNominationKeepsIntent(t *testing.T) {
 	fixture := newResidentMoveArrivalFixture(t)
 	fixture.publish(t, fixture.intent)
@@ -331,7 +354,21 @@ func TestResidentMoveArrivalCanceledNominationKeepsIntent(t *testing.T) {
 	if abandoned == nil || !abandoned.IsDone() || abandoned.residentController.ctx.Err() == nil || fixture.redis.intentRemovals != 0 || fixture.exchange.ctx.Err() != nil || fixture.exchange.localResident(fixture.current.ClientId) != nil {
 		t.Fatal("canceled arrival retained construction, changed the intent, or canceled the exchange")
 	}
-	if current := model.GetResidentForClient(fixture.ctx, fixture.current.ClientId, 0); current != nil {
-		t.Fatal("canceled arrival retained its Redis reservation")
+	current := model.GetResidentForClient(fixture.ctx, fixture.current.ClientId, 0)
+	if current == nil || current.ResidentId != fixture.current.ResidentId {
+		t.Fatal("canceled arrival did not put back the moved resident's record")
+	}
+	if fixture.redis.restores != 1 {
+		t.Fatalf("canceled arrival restored %d records, want the one it replaced", fixture.redis.restores)
+	}
+
+	// a sibling transport of the same client arrives by the kept intent
+	fixture.exchange.beforeResidentProfileForTest = nil
+	if !fixture.exchange.takeOverMovedResident(fixture.ctx, fixture.current.ClientId, fixture.current.InstanceId, current, false) {
+		t.Fatal("a sibling could not take over by the intent the canceled arrival kept")
+	}
+	fixture.requireIntent(t, nil)
+	if resident := fixture.exchange.localResident(fixture.current.ClientId); resident == nil || resident.IsDone() || resident.arrivedMoveId != fixture.intent.MoveId {
+		t.Fatal("the sibling's arrival did not retain a live resident for the kept move")
 	}
 }
