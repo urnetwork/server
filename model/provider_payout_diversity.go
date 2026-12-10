@@ -38,9 +38,14 @@
 // The client cannot enforce this itself: an answer names each exit by client
 // id, location and capability, never by network or wallet, so the platform is
 // the only party that can tell two exits apart by payer. A provider the request
-// names by client id is the caller's own choice and is always answered, but it
-// counts toward its groups. An exit of the caller's own network is the caller's
-// own device, no other party, and neither counts nor is left out. The caller
+// names by client id counts toward its groups. A request that sends no window,
+// a sticky window's, is always answered the providers it names, the caller's
+// own choice. A request that sends its window gets the rule for them as for any
+// exit: a window asks so for the exits it remembers (connect
+// ip_remote_multi_client_recent_exits.go), which would otherwise bring back a
+// second exit of a party the window holds. An exit of the caller's own network
+// is the caller's own device, no other party, and neither counts nor is left
+// out. The caller
 // is known only where the request is authenticated: hosted devices
 // (localclient) and an exit_class request over http. The public route reads no
 // credential for any other find (handlers.serveFindProviders2), so there the
@@ -392,15 +397,16 @@ func (self *payoutGroupReadFailureLog) failed(now time.Time, interval time.Durat
 	return failureCount
 }
 
-// Keeps, in answer order, every named provider, every exit of the caller's own
-// network, and a discovered exit only while each of its payout groups holds
-// fewer of the window's exits and of the exits kept before it than the
-// settings allow the group (payoutGroupMaxCount). A window exit the answer
+// Keeps, in answer order, every exempt provider (a named provider of a request
+// without a window), every exit of the caller's own network, and any other
+// exit only while each of its payout groups holds fewer of the window's exits
+// and of the exits kept before it than the settings allow the group
+// (payoutGroupMaxCount). A window exit the answer
 // holds again counts once, as answered. An exit without a known group stands
 // alone. Returns the kept providers and how many were left out.
 func limitProvidersPerPayoutGroup(
 	providers []*FindProvidersProvider,
-	namedClientIds map[server.Id]bool,
+	exemptClientIds map[server.Id]bool,
 	windowClientIds []server.Id,
 	callerNetworkId server.Id,
 	clientPayoutGroups map[server.Id]providerPayoutGroup,
@@ -442,7 +448,7 @@ func limitProvidersPerPayoutGroup(
 		full := slices.ContainsFunc(keys, func(key string) bool {
 			return settings.payoutGroupMaxCount(key) <= heldCounts[key]
 		})
-		if full && !namedClientIds[provider.ClientId] {
+		if full && !exemptClientIds[provider.ClientId] {
 			dropped += 1
 			continue
 		}
@@ -461,6 +467,10 @@ type findProviders2PayoutRule struct {
 	settings        *EgressIndexSettings
 	callerNetworkId server.Id
 	namedClientIds  map[server.Id]bool
+	// the named providers the rule answers whatever their groups hold: all of
+	// them for a request that sends no window, a sticky window's, and none
+	// for one that sends its window
+	exemptClientIds map[server.Id]bool
 	// the last hop of each window destination, once each, in request order
 	windowClientIds []server.Id
 	// whether the window was read, with the first draw
@@ -504,11 +514,18 @@ func newFindProviders2PayoutRule(
 			windowClientIds = append(windowClientIds, clientId)
 		}
 	}
+	exemptClientIds := namedClientIds
+	if slices.ContainsFunc(findProviders2.WindowDestinations, func(destination []server.Id) bool {
+		return 0 < len(destination)
+	}) {
+		exemptClientIds = map[server.Id]bool{}
+	}
 	return &findProviders2PayoutRule{
 		ctx:                    ctx,
 		settings:               settings,
 		callerNetworkId:        callerNetworkId,
 		namedClientIds:         namedClientIds,
+		exemptClientIds:        exemptClientIds,
 		windowClientIds:        windowClientIds,
 		clientPayoutGroups:     map[server.Id]providerPayoutGroup{},
 		levelWithheldClientIds: map[server.Id]bool{},
@@ -781,25 +798,26 @@ func (self *findProviders2PayoutRule) levelShortfall(short int) int {
 }
 
 // Applies the rule to the finished answer, for any provider no draw of the
-// rule answered: a discovered exit of a full group is left out. The draws kept
-// the rule as they drew, so this leaves out none of theirs.
+// rule answered: an exit of a full group that is not exempt, a discovered one
+// or one a request with a window names, is left out. The draws kept the rule
+// as they drew, so this leaves out none of theirs.
 func (self *findProviders2PayoutRule) limit(providers []*FindProvidersProvider) []*FindProvidersProvider {
 	if self == nil {
 		return providers
 	}
-	discoveredClientIds := []server.Id{}
+	limitedClientIds := []server.Id{}
 	for _, provider := range providers {
-		if !self.namedClientIds[provider.ClientId] {
-			discoveredClientIds = append(discoveredClientIds, provider.ClientId)
+		if !self.exemptClientIds[provider.ClientId] {
+			limitedClientIds = append(limitedClientIds, provider.ClientId)
 		}
 	}
-	if len(discoveredClientIds) == 0 {
+	if len(limitedClientIds) == 0 {
 		return providers
 	}
-	self.read(discoveredClientIds, nil)
+	self.read(limitedClientIds, nil)
 	kept, dropped := limitProvidersPerPayoutGroup(
 		providers,
-		self.namedClientIds,
+		self.exemptClientIds,
 		self.windowClientIds,
 		self.callerNetworkId,
 		self.clientPayoutGroups,

@@ -6945,7 +6945,8 @@ func findProviders2Answer(
 			}
 		}
 	}
-	// the named providers, which the payout rule always answers
+	// the named providers, which the payout rule answers whatever their
+	// groups hold unless the request sends its window
 	// (provider_payout_diversity.go); a fallback level clears specClientIds
 	namedClientIds := map[server.Id]bool{}
 	for _, clientId := range specClientIds {
