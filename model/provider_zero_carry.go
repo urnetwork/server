@@ -234,12 +234,13 @@ type ProviderZeroCarrySettings struct {
 	VerdictReadLimit int
 	// The bound on each of the judge's page and contract statements, past
 	// which the database cancels the statement. On Main a page of 5,000
-	// providers takes about 0.15 s, twenty candidates' contracts 0.03 to
-	// 0.2 s, and a whole-day check of a day of 16,000 contracts about 4 s; a
-	// plan that stopped using its index is cancelled here rather than scan
-	// transfer_contract. A whole-day check past it makes no verdict; any other
-	// statement past it ends the run. Non-positive sets none, leaving the
-	// role's default.
+	// providers takes about 0.15 s and twenty candidates' contracts 0.03 to
+	// 0.2 s, and on 2026-12-10 one read-only statement read the whole days of
+	// the five candidates the confirming read capped, 12,000 to 15,000
+	// contracts each, with its other reads in about 9 s; a plan that stopped
+	// using its index is cancelled here rather than scan transfer_contract. A
+	// whole-day check past it makes no verdict; any other statement past it
+	// ends the run. Non-positive sets none, leaving the role's default.
 	StatementTimeout time.Duration
 	// The most contracts a whole-day check examines past its read limit
 	// (readProviderZeroCarryWholeDay): a check that reaches it without a
