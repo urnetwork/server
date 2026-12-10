@@ -48,8 +48,9 @@ const (
 	// the Online URL ratio, while it is on: measured repeatedly with a
 	// success, but with too few
 	ProviderStatusReasonEgressLowSuccess = "egress_low_success"
-	// the modern provider gate, while it is on: the probe has not shown
-	// end-to-end post-quantum encryption with resizable transfer windows
+	// the probe has not shown end-to-end post-quantum encryption with
+	// resizable transfer windows, so no lookup answers the provider
+	// (FindProviders2ForLookup)
 	ProviderStatusReasonNotModern        = "not_modern"
 	ProviderStatusReasonSpeedTestMissing = "speed_test_missing"
 	ProviderStatusReasonSlow             = "slow"
@@ -88,7 +89,7 @@ var providerStatusReasonTexts = map[string]string{
 	ProviderStatusReasonEgressLowSuccess:     "Too many test sites failed to load through this connection in the last 8 hours, so clients aren't offered this device. Check that its internet connection is steady and that no firewall, VPN or DNS filter on it blocks sites. Checks keep running, and it's offered again shortly after enough of them load.",
 	ProviderStatusReasonEgressUnprobed:       "The network check hasn't run on this connection yet. Until it passes, clients are offered this device only when checked providers run out.",
 	ProviderStatusReasonEgressFailing:        "Too many test sites failed to load through this connection in the last 8 hours. Clients are offered this device only when checked providers run out.",
-	ProviderStatusReasonNotModern:            "The network check hasn't confirmed end-to-end post-quantum encryption and resizable transfer windows on this device's connection, so clients are offered it only when providers that have both run out. The latest app supports both: update the app on this device. The check repeats every few days, and it's offered normally again once a check confirms both.",
+	ProviderStatusReasonNotModern:            "The network check hasn't confirmed end-to-end post-quantum encryption and resizable transfer windows on this device's connection, so clients aren't offered this device. The latest app supports both: update the app on this device. The check keeps running, and clients are offered it again once a check confirms both.",
 	ProviderStatusReasonSpeedTestMissing:     "No speed test yet. Until one completes, clients are offered this device much less often.",
 	ProviderStatusReasonSlow:                 "This connection measured slower than clients need, so it is offered much less often.",
 	ProviderStatusReasonNone:                 "Everything checks out. How often clients are offered this device depends on demand in its region and on how it ranks against nearby providers.",
@@ -165,8 +166,10 @@ const (
 	// the selection's unprobed for a provider whose checks pass on too few
 	// runs for a native bucket yet
 	providerStatusCauseEgressWarmingUp = "egress_warming_up"
-	// in its buckets, but drawn after the modern providers of each band
-	// (modern-first priority)
+	// in its buckets, but not modern, so no lookup answers it
+	// (FindProviders2ForLookup); named for the modern-first priority it
+	// told before every lookup required modern providers, and told while
+	// rank_modern_first is on, as it is by default
 	providerStatusCauseModernPriority   = "modern_priority"
 	providerStatusCauseSpeedTestMissing = "speed_test_missing"
 	providerStatusCauseSlow             = "slow"
@@ -858,8 +861,8 @@ func evaluateProviderStatus(
 		// non-quality, which the table tells as withheld
 		evaluation.cause = decision.reason
 	case egressSettings.RankModernFirst && !egressFacts.modernGate && (decision.quality || decision.speed) && !decision.modern:
-		// in its buckets, but modern-first priority draws it after the
-		// modern providers of each band (FP2-MODERN.md). After the ARIN
+		// in its buckets, but every lookup requires modern providers
+		// (FindProviders2ForLookup), so none answers it. After the ARIN
 		// non-quality reason, so the anti-abuse signals stay one generic
 		// reason whatever the provider's modern status.
 		evaluation.cause = providerStatusCauseModernPriority

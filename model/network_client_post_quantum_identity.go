@@ -220,13 +220,17 @@ func ReadClientPostQuantumKeyListed(ctx context.Context, clientIds []server.Id) 
 }
 
 // Whether a request is answered under strict post-quantum identity: it asks,
-// or it is a post-quantum request (`require_modern_provider`) after strict
-// started.
+// or it is a post-quantum request (`require_modern_provider`, as the request
+// itself set it) after strict started. Every lookup requires modern providers
+// (network_client_location_modern_rule.go), so the rule's flag alone, on a
+// lookup from a client with post-quantum off, is no post-quantum request:
+// those clients are left out of strict identity, as the owner's post-quantum
+// goal leaves them (2026-12-09).
 func findProviders2PostQuantumIdentityStrict(findProviders2 *FindProviders2Args, started func() bool) bool {
 	if findProviders2.RequirePostQuantumIdentity {
 		return true
 	}
-	return findProviders2.RequireModernProvider && started()
+	return findProviders2RequestedModernProvider(findProviders2) && started()
 }
 
 // The answer's providers that are listed, in order.

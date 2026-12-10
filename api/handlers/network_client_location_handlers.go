@@ -57,7 +57,9 @@ func NetworkFindProviders2(w http.ResponseWriter, r *http.Request) {
 // speed pool. find providers 2 can enforce this in the api and just
 // substitute speed for quality for non pro"): a request whose network is on
 // neither UR Pro nor an Embed plan, or that names none, is answered without it
-// (model.FindProviders2WithQualityPool).
+// (model.FindProviders2WithQualityPool). Every request is answered from
+// modern providers only, whatever it sent (owner, 2026-12-09; the modern rule
+// of model.FindProviders2ForLookup).
 func serveFindProviders2(
 	find func(*model.FindProviders2Args, *session.ClientSession) (*model.FindProviders2Result, error),
 	w http.ResponseWriter,
@@ -79,7 +81,7 @@ func serveFindProviders2(
 				caller = clientSession.WithByJwt(nil)
 				_ = caller.Auth(r)
 			}
-			return find(model.FindProviders2WithQualityPool(args, caller, model.FindProviders2LookupApp), clientSession)
+			return find(model.FindProviders2ForLookup(args, caller, model.FindProviders2LookupApp), clientSession)
 		},
 		w,
 		r,
