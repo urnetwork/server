@@ -69,14 +69,14 @@ var providerZeroCarryConfirmationsTotal = prometheus.NewCounterVec(prometheus.Co
 	Namespace: "urnetwork",
 	Subsystem: "provider_zero_carry",
 	Name:      "confirmations_total",
-	Help:      "Candidates the zero-carry judge read again before a verdict, by outcome: verdict (confirmed), older_carried (the read stopped at its limit and a contract closed earlier in the day carried bytes), capped (the search of the rest of the day examined its bound of contracts and found none that carried, so the provider's whole day is checked in a statement of its own, urnetwork_provider_zero_carry_whole_day_checks_total), idle (with the sessions their clients reported idle left out, they fell below the rule)",
+	Help:      "Candidates the zero-carry judge read again before a verdict, by outcome: verdict (confirmed), older_carried (the read stopped at its limit and a contract closed earlier in the day carried 1 KiB or more, or any byte for a network under two weeks old), capped (the search of the rest of the day examined its bound of contracts and found none that carried, so the provider's whole day is checked in a statement of its own, urnetwork_provider_zero_carry_whole_day_checks_total), idle (with the sessions their clients reported idle left out, they fell below the rule)",
 }, []string{"outcome"})
 
 var providerZeroCarryWholeDayChecksTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "provider_zero_carry",
 	Name:      "whole_day_checks_total",
-	Help:      "Whole-day checks of the candidates the zero-carry judge's confirming read capped, each the confirming read of one provider alone with its search reaching the start of the provider's day, by outcome: verdict (the whole day carried nothing, under the same contract and network rule), older_carried (a contract earlier in the day carried bytes), idle (the counted contracts fell below the rule), capped (the search examined its whole-day bound without finding one that carried), timeout (the statement ran past the judge's statement timeout), deferred (the run had made its most checks; the provider waits for its next turn in the pass)",
+	Help:      "Whole-day checks of the candidates the zero-carry judge's confirming read capped, each the confirming read of one provider alone with its search reaching the start of the provider's day, by outcome: verdict (nothing in the whole day carried past the 1 KiB noise floor, under the same contract and network rule), older_carried (a contract earlier in the day carried 1 KiB or more, or any byte for a network under two weeks old), idle (the counted contracts fell below the rule), capped (the search examined its whole-day bound without finding one that carried), timeout (the statement ran past the judge's statement timeout), deferred (the run had made its most checks; the provider waits for its next turn in the pass)",
 }, []string{"outcome"})
 
 var providerZeroCarryJudgeLastRunTimestamp = prometheus.NewGauge(prometheus.GaugeOpts{

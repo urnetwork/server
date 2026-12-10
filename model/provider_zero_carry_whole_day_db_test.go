@@ -8,7 +8,9 @@
 // that bound made no verdict, so a zombie that closed more contracts a day
 // than the read limit and the bound together (old builds on Main closed
 // 12,700 to 16,000 a day in December 2026, against 3,000) was never excluded,
-// however many client networks its empty contracts came from.
+// however many client networks its empty contracts came from. And the search
+// past the read limit cleared a provider on any byte, so a few noise
+// contracts kept a zombie whose newest contracts were held to a 1 KiB floor.
 package model
 
 import (
@@ -95,10 +97,10 @@ func TestZeroCarryWholeDayCheckExcludesTheBusyZombie(t *testing.T) {
 	})
 }
 
-// A provider as busy whose day carried anything is kept: one contract that
-// carried 50 KB ten hours ago, past the confirming read's search, or a single
-// byte for a network a day short of two weeks old, which clears whatever its
-// network's age.
+// A provider as busy whose day carried is kept: one contract that carried
+// 50 KB ten hours ago, past the confirming read's search, or a single byte
+// for a network a day short of two weeks old, which keeps the provider under
+// the 1 KiB floor that holds older networks' contracts.
 func TestZeroCarryWholeDayCheckKeepsABusyProviderThatCarried(t *testing.T) {
 	useSyntheticIpDb(t)
 
@@ -267,5 +269,89 @@ func TestZeroCarryWholeDayCheckPastItsTimeoutMakesNoVerdict(t *testing.T) {
 		if !complete || !evidence.ZeroCarry() || evidence.OlderExaminedCount != 42 {
 			t.Fatalf("the whole-day check after the lock read %+v (complete %t)", evidence, complete)
 		}
+	})
+}
+
+// The rest of the day is held to the floor the newest contracts' sum is held
+// to (owner 2026-12-10: "Same 1 KiB floor"): past the read limit a contract
+// of a network two weeks old that carried under 1 KiB is noise, and only one
+// of 1 KiB or more keeps the provider. A provider whose whole day holds only
+// contracts under 1 KiB is excluded, busy or not; one with a contract of
+// 1 KiB or more anywhere in its day is kept, and a network under two weeks
+// old keeps it with any byte.
+func TestZeroCarryRestOfTheDayIsHeldToTheOneKibFloor(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		city := egressTestCity(ctx, "Telavi", "Kakheti", "Georgia", "ge")
+		settings := zeroCarryWholeDayTestSettings()
+		floor := ProviderZeroCarryMaxCarriedByteCount
+		young := func() []server.Id {
+			return zeroCarryTestNetworksCreated(ctx, 1, server.NowUtc().Add(-ProviderZeroCarryMinNetworkAge+24*time.Hour))
+		}
+		// 30 empty contracts half an hour ago, past the read limit of 25: a
+		// day the confirming read searches whole when little else is in it
+		quietDay := func(provider *egressTestProvider, networkIds []server.Id) {
+			zeroCarryTestContractsWith(ctx, t, provider, networkIds, 10, zeroCarryTestContract{closedAgo: 30 * time.Minute, sourceReport: "unacked"})
+		}
+
+		// under the floor: three contracts of 1 KiB less a byte ten hours
+		// ago, past a busy day, which only the whole-day check reaches, and
+		// past a quiet day, which the confirming read's search reaches
+		busyNoise := zeroCarryTestCandidate(ctx, t, city)
+		busyNoiseNetworks := zeroCarryTestNetworks(ctx, 3)
+		zeroCarryWholeDayTestBusyDay(ctx, t, busyNoise, busyNoiseNetworks, 10, 14)
+		zeroCarryTestContracts(ctx, t, busyNoise, busyNoiseNetworks, 1, floor-1, 10*time.Hour)
+		quietNoise := zeroCarryTestCandidate(ctx, t, city)
+		quietNoiseNetworks := zeroCarryTestNetworks(ctx, 3)
+		quietDay(quietNoise, quietNoiseNetworks)
+		zeroCarryTestContracts(ctx, t, quietNoise, quietNoiseNetworks, 1, floor-1, 10*time.Hour)
+
+		// at the floor: the busy day with one contract of exactly 1 KiB eleven
+		// hours ago, past its noise, and the quiet day with one ten hours ago
+		busyKib := zeroCarryTestCandidate(ctx, t, city)
+		busyKibNetworks := zeroCarryTestNetworks(ctx, 3)
+		zeroCarryWholeDayTestBusyDay(ctx, t, busyKib, busyKibNetworks, 10, 14)
+		zeroCarryTestContracts(ctx, t, busyKib, busyKibNetworks, 1, floor-1, 10*time.Hour)
+		zeroCarryTestContracts(ctx, t, busyKib, busyKibNetworks[:1], 1, floor, 11*time.Hour)
+		quietKib := zeroCarryTestCandidate(ctx, t, city)
+		quietKibNetworks := zeroCarryTestNetworks(ctx, 3)
+		quietDay(quietKib, quietKibNetworks)
+		zeroCarryTestContracts(ctx, t, quietKib, quietKibNetworks[:1], 1, floor, 10*time.Hour)
+		// 2 KiB among the newest contracts, past their sum's floor
+		newestKib := zeroCarryTestCandidate(ctx, t, city)
+		newestKibNetworks := zeroCarryTestNetworks(ctx, 3)
+		quietDay(newestKib, newestKibNetworks)
+		zeroCarryTestContracts(ctx, t, newestKib, newestKibNetworks[:1], 1, 2*floor, 20*time.Minute)
+		// one byte ten hours ago, for a network a day short of two weeks old
+		quietYoung := zeroCarryTestCandidate(ctx, t, city)
+		quietDay(quietYoung, zeroCarryTestNetworks(ctx, 3))
+		zeroCarryTestContracts(ctx, t, quietYoung, young(), 1, 1, 10*time.Hour)
+		egressTestPasses(ctx, t)
+
+		judgement := JudgeProviderZeroCarry(ctx, server.NowUtc(), server.Id{}, settings)
+		for name, provider := range map[string]*egressTestProvider{"busy": busyNoise, "quiet": quietNoise} {
+			if !zeroCarryTestHeld(ctx, provider) {
+				t.Errorf("a %s provider whose day holds only contracts under 1 KiB holds no verdict", name)
+			}
+		}
+		for name, provider := range map[string]*egressTestProvider{
+			"busy provider with 1 KiB in its day":            busyKib,
+			"quiet provider with 1 KiB in its day":           quietKib,
+			"provider with 2 KiB among its newest contracts": newestKib,
+			"provider with a byte for a young network":       quietYoung,
+		} {
+			if zeroCarryTestHeld(ctx, provider) {
+				t.Errorf("a %s is zero-carry", name)
+			}
+		}
+		connect.AssertEqual(t, judgement.Created, 2)
+		// the busy days were checked whole: the noise made a verdict, the
+		// kilobyte kept its provider
+		connect.AssertEqual(t, judgement.WholeDayCounts, zeroCarryWholeDayTestCounts(map[string]int{
+			ProviderZeroCarryWholeDayVerdict:      1,
+			ProviderZeroCarryWholeDayOlderCarried: 1,
+		}))
 	})
 }
