@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/proxy"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 )
@@ -638,9 +639,18 @@ type ProxyClient struct {
 
 	WgConfig *WgConfig `json:"wg_config"`
 
+	// the live OpenVPN profiles, public fields only, in the proxies list;
+	// never stored (network_client_proxy_openvpn_model.go)
+	OpenVpnProfiles []*OpenVpnProfile `json:"openvpn_profiles,omitempty"`
+
 	// the rows of proxy_client_wg_peer, for a proxy host and the proxies list;
 	// never part of any json (network_client_proxy_wg_peer_model.go)
 	wgPeers []*ProxyWgPeer
+	// the rows of proxy_client_openvpn_profile, for a proxy host, from the
+	// same read as wgPeers; never part of any json
+	openvpnProfiles []*ProxyOpenVpnProfileKey
+	// the profile a create made, every field, for its answer only
+	createdOpenVpnProfile *OpenVpnProfile
 	// when the read that loaded them began; zero when none did
 	wgPeersReadTime time.Time
 }
@@ -700,6 +710,13 @@ type CreateProxyClientOptions struct {
 	// create fails.
 	WgPresharedKey      bool
 	WgPresharedKeyHosts map[string]map[string]map[string]int
+	// EnableOpenVpn gives the proxy an OpenVPN profile on the transport,
+	// placed on one of OpenVpnHosts, the blocks that serve OpenVPN with the
+	// issuer's trust (proxyOpenVpnCreatePlan)
+	EnableOpenVpn    bool
+	OpenVpnIssuer    *proxy.OpenVpnIssuer
+	OpenVpnHosts     map[string]map[string]map[string]int
+	OpenVpnTransport string
 }
 
 // The server's proxy config has no hosts (proxy.yml has no hosts block), so
@@ -773,6 +790,10 @@ func createProxyClientInTx(
 	if opts.EnableWg && opts.WgPresharedKey {
 		// never a host that cannot set the secret
 		hostBlockServicePorts = opts.WgPresharedKeyHosts
+	}
+	if opts.EnableOpenVpn {
+		// never a host that does not serve OpenVPN
+		hostBlockServicePorts = opts.OpenVpnHosts
 	}
 	hosts := slices.Collect(maps.Keys(hostBlockServicePorts))
 	if len(hosts) == 0 {
@@ -927,6 +948,25 @@ func createProxyClientInTx(
 		)
 	}
 
+	if opts.EnableOpenVpn {
+		profile, err := insertProxyOpenVpnProfileInTx(
+			ctx,
+			tx,
+			opts.OpenVpnIssuer,
+			proxyId,
+			proxyClient.ProxyHost,
+			proxyClient.Block,
+			servicePorts[ProxyOpenVpnService],
+			opts.OpenVpnTransport,
+			proxyClient.CreateTime,
+		)
+		if err != nil {
+			returnErr = err
+			return
+		}
+		proxyClient.createdOpenVpnProfile = profile
+	}
+
 	proxyClient.ChangeId = insertProxyClientChangeInTx(ctx, tx, proxyClient.ProxyHost, proxyClient.Block, proxyId)
 	proxyClient.setCreatedWgPeers()
 
@@ -938,6 +978,8 @@ func createProxyClientInTx(
 // older release, which reads only the json, sees no peer to add.
 func proxyClientStoredJson(proxyClient *ProxyClient) ([]byte, error) {
 	stored := *proxyClient
+	// a list's view, never stored
+	stored.OpenVpnProfiles = nil
 	if stored.WgConfig != nil && stored.WgConfig.HasPresharedKey {
 		stored.WgConfig = nil
 	}
@@ -1041,8 +1083,10 @@ func GetProxyClientsSince(
 		// one that counts
 		if changeId <= 0 {
 			setProxyClientWgPeers(proxyClients, loadBlockProxyWgPeersInConn(ctx, conn, proxyHost, block), readTime)
+			setProxyClientOpenVpnProfiles(proxyClients, loadBlockProxyOpenVpnProfilesInConn(ctx, conn, proxyHost, block))
 		} else {
 			setProxyClientWgPeers(proxyClients, loadProxyWgPeersInConn(ctx, conn, true, slices.Collect(maps.Keys(proxyClients))), readTime)
+			setProxyClientOpenVpnProfiles(proxyClients, loadProxyOpenVpnProfilesInConn(ctx, conn, slices.Collect(maps.Keys(proxyClients))))
 		}
 	})
 	return

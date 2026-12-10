@@ -182,6 +182,15 @@ func CreateProxyWgConfig(
 	return result, nil
 }
 
+// CreateProxyOpenVpnProfile makes a hosted proxy a new OpenVPN profile
+// (model.CreateProxyOpenVpnProfile).
+func CreateProxyOpenVpnProfile(
+	args *model.ProxyOpenVpnProfileArgs,
+	clientSession *session.ClientSession,
+) (*model.ProxyOpenVpnProfileResult, error) {
+	return model.CreateProxyOpenVpnProfile(args, clientSession, model.DefaultProxyOpenVpnSettings())
+}
+
 // ConnectNetworkClient records a legacy, family-agnostic connection (intent
 // 0). Family-pinned transports use ConnectNetworkClientWithIpFamily.
 func ConnectNetworkClient(

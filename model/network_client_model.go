@@ -36,6 +36,7 @@ import (
 	// "github.com/urnetwork/server/ulid"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/proxy"
 )
 
 const NetworkClientHandlerHeartbeatTimeout = 60 * time.Second
@@ -231,6 +232,12 @@ type ProxyConfig struct {
 	// (ProxyWgSecretModeAlways), so it matters only while proxy.yml sets
 	// wg_preshared_key to asked or off.
 	WgPresharedKey bool `json:"wg_preshared_key,omitempty"`
+	// EnableOpenVpn gives the proxy an OpenVPN profile
+	// (network_client_proxy_openvpn_model.go). UR Pro only; a proxy carries
+	// WireGuard or OpenVPN, not both.
+	EnableOpenVpn bool `json:"enable_openvpn,omitempty"`
+	// OpenVpnTransport is the profile's transport, udp (the default) or tcp.
+	OpenVpnTransport string `json:"openvpn_transport,omitempty"`
 
 	InitialDeviceState *ExtendedProxyDeviceState `json:"initial_device_state,omitempty"`
 
@@ -292,8 +299,12 @@ type AuthNetworkClientError struct {
 	// a WireGuard config with a shared secret was asked for and cannot be made
 	// right now. Nothing was created, and neither the proxy cap nor the create
 	// rate was spent.
-	WgPresharedKeyUnavailable bool   `json:"wg_preshared_key_unavailable,omitempty"`
-	Message                   string `json:"message"`
+	WgPresharedKeyUnavailable bool `json:"wg_preshared_key_unavailable,omitempty"`
+	// an OpenVPN proxy was asked for and no proxy host can serve OpenVPN right
+	// now. Nothing was created, and neither the proxy cap nor the create rate
+	// was spent.
+	OpenVpnUnavailable bool   `json:"openvpn_unavailable,omitempty"`
+	Message            string `json:"message"`
 }
 
 type ProxyConfigResult struct {
@@ -301,6 +312,9 @@ type ProxyConfigResult struct {
 	ProxyClient
 	// the unique exit of a proxy created with unique_exit
 	Exit *ProxyExit `json:"exit,omitempty"`
+	// the OpenVPN profile of a proxy created with enable_openvpn, shown here
+	// and never again
+	OpenVpnProfile *OpenVpnProfile `json:"openvpn_profile,omitempty"`
 }
 
 type ProxyAuthResult struct {
@@ -596,6 +610,24 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				proxyWgSecretHosts = capableHosts
 			}
 		}
+		// An OpenVPN proxy needs Pro, a transport, and a proxy host block that
+		// serves OpenVPN with the vault's trust. Refused here, before its rate
+		// is counted and anything is created.
+		var proxyOpenVpnIssuer *proxy.OpenVpnIssuer
+		var proxyOpenVpnHosts map[string]map[string]map[string]int
+		var proxyOpenVpnTransport string
+		if authClient.ProxyConfig != nil && authClient.ProxyConfig.EnableOpenVpn {
+			var refusal *AuthNetworkClientError
+			proxyOpenVpnIssuer, proxyOpenVpnHosts, proxyOpenVpnTransport, refusal = proxyOpenVpnCreatePlan(
+				clientSession.Ctx,
+				clientSession.ByJwt.NetworkId,
+				authClient.ProxyConfig,
+			)
+			if refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+		}
 		// the device state the proxy is created with, and the exit it is pinned
 		// to; each try of the transaction below sets them again
 		var proxyCreateDeviceState *ProxyDeviceState
@@ -714,6 +746,12 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				proxyClientOptions.EnableWg = proxyClientOptions.EnableWg && proxyWgSecretHosts != nil
 				proxyClientOptions.WgPresharedKey = proxyClientOptions.EnableWg
 				proxyClientOptions.WgPresharedKeyHosts = proxyWgSecretHosts
+			}
+			if proxyOpenVpnIssuer != nil {
+				proxyClientOptions.EnableOpenVpn = true
+				proxyClientOptions.OpenVpnIssuer = proxyOpenVpnIssuer
+				proxyClientOptions.OpenVpnHosts = proxyOpenVpnHosts
+				proxyClientOptions.OpenVpnTransport = proxyOpenVpnTransport
 			}
 		}
 
@@ -1186,7 +1224,8 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			}
 			if proxyClient != nil {
 				authClientResult.ProxyConfigResult = &ProxyConfigResult{
-					ProxyClient: *proxyClient,
+					ProxyClient:    *proxyClient,
+					OpenVpnProfile: proxyClient.createdOpenVpnProfile,
 				}
 				if uniqueExitAssignment != nil {
 					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignment(
@@ -1225,6 +1264,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			if proxyClient != nil {
 				if proxyClient.WgConfig != nil {
 					countProxyWgConfigRequest(proxyWgConfigOpCreate, proxyClient.WgConfig.HasPresharedKey, proxyWgConfigResultOk)
+				}
+				if proxyClient.createdOpenVpnProfile != nil {
+					countProxyOpenVpnProfileRequest(proxyOpenVpnOpCreate, proxyOpenVpnResultOk)
 				}
 				server.HandleError(func() {
 					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson)
@@ -2527,6 +2569,7 @@ func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsRes
 		return result, err
 	}
 	addProxyWgPeersToClientList(clientSession.Ctx, result)
+	addProxyOpenVpnProfilesToClientList(clientSession.Ctx, result)
 	addProxyExitsToClientList(clientSession.Ctx, result)
 	addProxyProFeaturesToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	return result, nil
@@ -2546,7 +2589,7 @@ func addProxyProFeaturesToClientList(ctx context.Context, networkId server.Id, r
 	var uses map[server.Id]map[string]time.Time
 	// with no Pro-only proxy feature (no pro.yml) no proxy lists one, and the
 	// marks are not read
-	if c.ProOnlyFeature(FeatureSocksProxy) || c.ProOnlyFeature(FeatureWireguardProxy) {
+	if c.ProOnlyFeature(FeatureSocksProxy) || c.ProOnlyFeature(FeatureWireguardProxy) || c.ProOnlyFeature(FeatureOpenVpnProxy) {
 		proxyIds := []server.Id{}
 		for _, client := range result.Clients {
 			if client.ProxyClient != nil {
