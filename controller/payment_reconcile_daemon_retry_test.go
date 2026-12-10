@@ -2,13 +2,15 @@ package controller
 
 // The payment reconciliation's one retry of a coin's daemon or chain read
 // (payment_reconcile_retry.go, cryptoRpcTransientRead): which failures of the
-// JSON-RPC client are transient, and the client's errors for a failure on the
-// way against a relayed daemon. Hermetic: 127.0.0.1 listeners and synthetic
+// JSON-RPC client are transient, the client's errors for a failure on the way
+// against a relayed daemon, a leg's chain RPC, and the receiver leg's retry
+// within its call cap. Hermetic: 127.0.0.1 listeners, fakes and synthetic
 // values only. The composed tests through the run are in
 // payment_reconcile_retry_db_test.go.
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -112,4 +115,104 @@ func TestCryptoRpcTypesAFailureOnTheWay(t *testing.T) {
 	connect.AssertEqual(t, errors.As(err, &transportErr), true)
 	connect.AssertEqual(t, transportErr.Method, "z_getaddressforaccount")
 	connect.AssertEqual(t, cryptoRpcTransientRead(err), false)
+}
+
+// A chain RPC whose next calls fail with err, failures of them, and answer
+// an empty object after.
+type paymentReconcileTestFailingRpc struct {
+	err      error
+	failures int
+	calls    int
+}
+
+func (self *paymentReconcileTestFailingRpc) call(ctx context.Context, method string, params any, result any) error {
+	self.calls += 1
+	if self.calls <= self.failures {
+		return self.err
+	}
+	return json.Unmarshal([]byte(`{}`), result)
+}
+
+// A leg's chain RPC sends a read that failed on the way once more, after one
+// wait, and nothing else: not a call that may change the chain source however
+// it failed, and not a read the source answered with a JSON-RPC error or a
+// 4xx. A read that fails on its retry too is sent twice in all.
+func TestPaymentReconcileLegRpcRetriesOnlyTransientReads(t *testing.T) {
+	for _, c := range []struct {
+		method   string
+		err      error
+		failures int
+		calls    int
+		ok       bool
+	}{
+		{method: "getTransaction", err: &cryptoRpcStatusError{Method: "getTransaction", StatusCode: http.StatusServiceUnavailable, undecodable: true}, failures: 1, calls: 2, ok: true},
+		{method: "getSignaturesForAddress", err: &cryptoRpcTransportError{Method: "getSignaturesForAddress", err: io.EOF}, failures: 1, calls: 2, ok: true},
+		{method: "getTokenAccountsByOwner", err: &cryptoRpcTransportError{Method: "getTokenAccountsByOwner", err: context.DeadlineExceeded}, failures: 2, calls: 2, ok: false},
+		{method: "getSignaturesForAddress", err: &cryptoRpcStatusError{Method: "getSignaturesForAddress", StatusCode: http.StatusTooManyRequests, undecodable: true}, failures: 1, calls: 1, ok: false},
+		{method: "getTransaction", err: &cryptoRpcError{Method: "getTransaction", Code: -32009, Message: "synthetic"}, failures: 1, calls: 1, ok: false},
+		{method: "sendTransaction", err: &cryptoRpcTransportError{Method: "sendTransaction", err: io.EOF}, failures: 1, calls: 1, ok: false},
+		{method: "sendTransaction", err: &cryptoRpcStatusError{Method: "sendTransaction", StatusCode: http.StatusServiceUnavailable}, failures: 1, calls: 1, ok: false},
+	} {
+		store := model.SubscriptionMarketSolana
+		waits := []time.Duration{}
+		run := paymentReconcileRetryTestRun(t, paymentReconcileRetryTestSettings(), store, 10, &waits)
+		connect.AssertEqual(t, run.spend(store), true)
+		fake := &paymentReconcileTestFailingRpc{err: c.err, failures: c.failures}
+		var result map[string]any
+		err := newPaymentReconcileLegRpc(run, store, fake, nil).call(run.clientSession.Ctx, c.method, []any{}, &result)
+		wantWaits := c.calls - 1
+		if (err == nil) != c.ok || fake.calls != c.calls || len(waits) != wantWaits || run.budget != 9-wantWaits {
+			t.Errorf("%s %v: err %v, %d calls, %d waits, budget %d; want ok %t, %d calls", c.method, c.err, err, fake.calls, len(waits), run.budget, c.ok, c.calls)
+		}
+	}
+}
+
+// The receiver leg sends a read that failed transiently once more, and counts
+// the retry as one of its calls: a getTransaction answered with a 503 once is
+// read again and the payment recorded, with no error. With the leg's cap spent
+// by the first read, the retry is not taken: the read's failure is the leg's
+// error event, and the retry marks no cap spent.
+func TestSolanaReceiverLegRetriesAReadWithinItsCap(t *testing.T) {
+	store := model.SubscriptionMarketSolana
+	waits := []time.Duration{}
+	previousSleep := paymentReconcileRetrySleep
+	paymentReconcileRetrySleep = func(ctx context.Context, d time.Duration) bool {
+		waits = append(waits, d)
+		return ctx.Err() == nil
+	}
+	t.Cleanup(func() {
+		paymentReconcileRetrySleep = previousSleep
+	})
+	unavailable := func() error {
+		return &cryptoRpcStatusError{Method: "getTransaction", StatusCode: http.StatusServiceUnavailable, undecodable: true}
+	}
+
+	test := newSolanaReceiverLegTest(t)
+	test.history(test.payment("lost", 3, 2*time.Hour, 40_000_000, "SweptReference"))
+	test.rpc.methodErrsOnce["getTransaction"] = []error{unavailable()}
+	run := test.run(false)
+	reconcileSolanaReceivers(run)
+	connect.AssertEqual(t, len(test.records), 1)
+	connect.AssertEqual(t, test.records[0].TxSignature, "lost")
+	connect.AssertEqual(t, test.rpc.methodCalls["getTransaction"], 2)
+	connect.AssertEqual(t, len(waits), 1)
+	connect.AssertEqual(t, run.storeResult(store).Errors, 0)
+	// the token accounts, the history page, the transaction and its retry
+	connect.AssertEqual(t, run.storeDetails[store]["receiver_calls"], 4)
+	connect.AssertEqual(t, test.cursorSignature(), "lost")
+
+	capped := newSolanaReceiverLegTest(t)
+	capped.history(capped.payment("lost", 3, 2*time.Hour, 40_000_000, "SweptReference"))
+	capped.settings.MaxCallsPerRun = 3
+	capped.rpc.methodErrsOnce["getTransaction"] = []error{unavailable()}
+	run = capped.run(false)
+	reconcileSolanaReceivers(run)
+	connect.AssertEqual(t, len(capped.records), 0)
+	connect.AssertEqual(t, capped.rpc.methodCalls["getTransaction"], 1)
+	connect.AssertEqual(t, len(waits), 1)
+	connect.AssertEqual(t, run.storeResult(store).Errors, 1)
+	connect.AssertEqual(t, run.storeDetails[store]["receiver_calls"], 3)
+	connect.AssertEqual(t, run.storeDetails[store]["receiver_calls_exhausted"], nil)
+	connect.AssertEqual(t, run.storeDetails[store]["retries_skipped"], 1)
+	connect.AssertEqual(t, capped.cursorSignature(), "")
 }

@@ -3099,6 +3099,12 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 //	USDC transfer into a receiver, older than MinAge, at least DustUsd,
 //	    that no record names -> the webhook's decision: credit through an
 //	    intent's one-shot when one matches, else recorded once (no_intent)
+//
+//	a chain read that failed transiently is sent once more
+//	    (payment_reconcile_retry.go); a read that fails anyway is its leg's
+//	    error event, and the legs after it still run: the verify leg's
+//	    failure never keeps the receiver, chain and native SOL legs from
+//	    running, nor the chain leg's the native SOL leg
 func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketSolana
@@ -3186,14 +3192,21 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 				server.ResponseJsonObject[*solanaSignatureStatusesResponse],
 			)
 		})
-		if err != nil {
-			return false, fmt.Errorf("getSignatureStatuses: %w", err)
-		}
-		if len(statuses.Result.Value) != end-start {
-			return false, fmt.Errorf(
-				"getSignatureStatuses answered %d statuses for %d signatures",
+		if err == nil && len(statuses.Result.Value) != end-start {
+			err = fmt.Errorf(
+				"answered %d statuses for %d signatures",
 				len(statuses.Result.Value), end-start,
 			)
+		}
+		if err != nil {
+			// the leg's own error event: the receiver, chain and native SOL
+			// legs still run, and the next run verifies these again
+			glog.Errorf("[reconcile]%s: the verify leg: getSignatureStatuses: %s\n", store, err)
+			run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
+				"error": fmt.Sprintf("getSignatureStatuses: %s", err),
+				"leg":   "verify",
+			})
+			break
 		}
 
 		for i, status := range statuses.Result.Value {
@@ -3244,8 +3257,16 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	// leg 3: the chain itself, for every open USDC intent's reference: a
 	// payment whose Helius delivery was lost is found and credited through the
 	// webhook's own decision (mmm/BTCPAY.md §17.3, closing the gap of §2.5)
-	if complete, err := reconcileSolanaChainReferences(run); err != nil || !complete {
-		return complete, err
+	if complete, err := reconcileSolanaChainReferences(run); err != nil {
+		// the leg's own error event: the native SOL leg still runs, and the
+		// next run reads the chain again
+		glog.Errorf("[reconcile]%s: the chain leg: %s\n", store, err)
+		run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
+			"error": err.Error(),
+			"leg":   solanaChainLegName,
+		})
+	} else if !complete {
+		return false, nil
 	}
 
 	// leg 4: native SOL invoices, on the rail's own legs (credited from the

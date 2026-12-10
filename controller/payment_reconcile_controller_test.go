@@ -772,6 +772,26 @@ type solanaReconcileTestEnv struct {
 	onChain map[string]bool
 
 	testServer *httptest.Server
+
+	stateLock sync.Mutex
+	// getSignatureStatuses calls still to answer with a 503
+	statusFailures int
+	// getSignatureStatuses calls that reached the fake
+	statusRequests int
+}
+
+// Answers the next count getSignatureStatuses calls with a 503.
+func (self *solanaReconcileTestEnv) failStatuses(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.statusFailures += count
+}
+
+// The getSignatureStatuses calls that reached the fake.
+func (self *solanaReconcileTestEnv) statusRequestCount() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.statusRequests
 }
 
 func newSolanaReconcileTestEnv(t testing.TB) *solanaReconcileTestEnv {
@@ -798,6 +818,20 @@ func newSolanaReconcileTestEnv(t testing.TB) *solanaReconcileTestEnv {
 		}
 		if request.Method != "getSignatureStatuses" || len(request.Params) == 0 {
 			http.Error(w, "unknown method", http.StatusBadRequest)
+			return
+		}
+		fail := false
+		func() {
+			env.stateLock.Lock()
+			defer env.stateLock.Unlock()
+			env.statusRequests += 1
+			if 0 < env.statusFailures {
+				env.statusFailures -= 1
+				fail = true
+			}
+		}()
+		if fail {
+			http.Error(w, "synthetic: service unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		signatures, _ := request.Params[0].([]any)

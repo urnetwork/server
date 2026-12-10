@@ -57,8 +57,10 @@ package controller
 //
 // Each record is its own step (paymentReconcileRun.isolatePurchase): a panic
 // in one is that record's error event, and the leg goes on. A dry run reads as
-// a real run does and records would_credit; it writes nothing else. A failed
-// read or credit is an error event, and the record is examined again next run.
+// a real run does and records would_credit; it writes nothing else. A chain
+// read that failed transiently is sent once more (paymentReconcileLegRpc). A
+// failed read or credit is an error event, and the record is examined again
+// next run.
 
 import (
 	"fmt"
@@ -117,7 +119,7 @@ func reconcileSolanaUnfulfilledByAmount(run *paymentReconcileRun) {
 	if !ok {
 		return
 	}
-	rpc := solanaChainRpcFor(rpcUrl)
+	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), nil)
 	lookups := solanaChainLookupsFor(run)
 	memoGrace := max(settings.MemoGrace, 0)
 
