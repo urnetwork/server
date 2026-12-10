@@ -1174,6 +1174,8 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	[]snMainnetMigrationContract{emailUnsubscribeMigrationContract},
 	// the fronts' post-quantum server keys, versioned by its position
 	[]snMainnetMigrationContract{platformAuthServerKeyMigrationContract},
+	// confidential oauth clients' secret hash, versioned by its position
+	[]snMainnetMigrationContract{oauthClientSecretMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
