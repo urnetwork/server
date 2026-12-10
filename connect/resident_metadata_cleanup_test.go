@@ -91,9 +91,9 @@ func newReplacedResidentTestRecords(ctx context.Context, t testing.TB) *replaced
 	if records.movedExpireTimeMillis < 0 {
 		t.Fatalf("the moved resident's record has no expiry: %d", records.movedExpireTimeMillis)
 	}
-	nominated, replaced := model.NominateResidentWithFormatReplacing(ctx, &moved.ResidentId, records.arrival, time.Hour, model.NetworkClientResidentFormatGob)
-	if !nominated || replaced == nil {
-		t.Fatalf("the arrival did not replace the moved resident's record: nominated=%t replaced=%t", nominated, replaced != nil)
+	nominated, replaced, held := model.NominateResidentWithFormatReplacing(ctx, &moved.ResidentId, records.arrival, time.Hour, model.NetworkClientResidentFormatGob)
+	if !nominated || replaced == nil || held {
+		t.Fatalf("the arrival did not replace the moved resident's record: nominated=%t replaced=%t held=%t", nominated, replaced != nil, held)
 	}
 	records.replaced = replaced
 	return records
@@ -127,6 +127,29 @@ func TestNominateResidentReplacingReturnsTheReplacedRecordAndItsExpiry(t *testin
 		}
 		if model.Testing_ResidentRecordExpireTimeMillis(ctx, records.clientId) <= records.movedExpireTimeMillis {
 			t.Fatal("the arrival's reservation kept the replaced expiry instead of its own ttl")
+		}
+	})
+}
+
+// A sibling arrival by the same move finds the first arrival's reservation in
+// the moved resident's place: another nomination holds the record. It is held,
+// not refused, and leaves the reservation and reports no replaced record.
+func TestNominateResidentReplacingReportsARecordHeldByAnotherArrival(t *testing.T) {
+	replacedResidentTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		records := newReplacedResidentTestRecords(ctx, t)
+		reservationBytes := model.Testing_ResidentRecord(ctx, records.clientId)
+		sibling := &model.NetworkClientResident{
+			ClientId: records.clientId, InstanceId: records.arrival.InstanceId, ResidentId: server.NewId(),
+			ResidentHost: "sibling.example", ResidentService: "connect", ResidentBlock: "synthetic",
+		}
+		nominated, replaced, held := model.NominateResidentWithFormatReplacing(ctx, &records.moved.ResidentId, sibling, time.Hour, model.NetworkClientResidentFormatGob)
+		if nominated || replaced != nil || !held {
+			t.Fatalf("the sibling arrival was not held by the first arrival's reservation: nominated=%t replaced=%t held=%t", nominated, replaced != nil, held)
+		}
+		if !bytes.Equal(model.Testing_ResidentRecord(ctx, records.clientId), reservationBytes) {
+			t.Fatal("the held sibling arrival changed the first arrival's reservation")
 		}
 	})
 }

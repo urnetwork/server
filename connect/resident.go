@@ -1247,7 +1247,7 @@ func (self *Exchange) NominateLocalResidentWithContext(
 	instanceId server.Id,
 	residentIdToReplace *server.Id,
 ) bool {
-	nominated, _ := self.nominateLocalResident(callerCtx, clientId, instanceId, residentIdToReplace, residentNominationArgs{})
+	nominated, _, _ := self.nominateLocalResident(callerCtx, clientId, instanceId, residentIdToReplace, residentNominationArgs{})
 	return nominated
 }
 
@@ -1262,15 +1262,16 @@ type residentNominationArgs struct {
 }
 
 // Nominates for a transport that may have declared provide intent. Returns
-// whether the resident was nominated, and whether a refusal was for the
-// concurrent client limit.
+// whether the resident was nominated, whether a refusal was for the
+// concurrent client limit, and, for a move arrival, whether another
+// nomination held the record (model.NominateResidentWithFormatReplacing).
 func (self *Exchange) nominateLocalResident(
 	callerCtx context.Context,
 	clientId server.Id,
 	instanceId server.Id,
 	residentIdToReplace *server.Id,
 	args residentNominationArgs,
-) (bool, bool) {
+) (bool, bool, bool) {
 	admissionCtx, admissionCancel := context.WithCancel(callerCtx)
 	stopExchangeCancel := context.AfterFunc(self.ctx, admissionCancel)
 	defer func() {
@@ -1278,7 +1279,7 @@ func (self *Exchange) nominateLocalResident(
 		admissionCancel()
 	}()
 	if admissionCtx.Err() != nil || self.ctx.Err() != nil {
-		return false, false
+		return false, false, false
 	}
 	// Admit before any model work. Close takes the same lock, so WaitForIdle
 	// cannot observe a zero worker count while a pre-close nomination is still
@@ -1286,7 +1287,7 @@ func (self *Exchange) nominateLocalResident(
 	self.residentWorkerLock.Lock()
 	if self.residentWorkersClosed {
 		self.residentWorkerLock.Unlock()
-		return false, false
+		return false, false, false
 	}
 	self.residentWorkers.Add(1)
 	self.residentWorkerLock.Unlock()
@@ -1331,11 +1332,11 @@ func (self *Exchange) nominateLocalResident(
 		if glog.V(1) {
 			glog.Infof("[exchange]nominate refused: draining\n")
 		}
-		return false, false
+		return false, false, false
 	}
 
 	if refuse := self.refuseNominationForTest; refuse != nil && refuse(clientId) {
-		return false, false
+		return false, false, false
 	}
 
 	// Refuse to nominate a resident for a client that would push the network past
@@ -1352,11 +1353,11 @@ func (self *Exchange) nominateLocalResident(
 				clientId,
 			)
 		}
-		return false, true
+		return false, true, false
 	}
 
 	if admissionCtx.Err() != nil {
-		return false, false
+		return false, false, false
 	}
 	residentId := server.NewId()
 
@@ -1377,8 +1378,9 @@ func (self *Exchange) nominateLocalResident(
 	// already have succeeded. Generation comparison preserves replacements.
 	abandonedNomination = nomination
 	var nominated bool
+	var held bool
 	if args.arrivedMoveId != (server.Id{}) {
-		nominated, replacedRecord = model.NominateResidentWithFormatReplacing(
+		nominated, replacedRecord, held = model.NominateResidentWithFormatReplacing(
 			admissionCtx,
 			residentIdToReplace,
 			nomination,
@@ -1398,10 +1400,10 @@ func (self *Exchange) nominateLocalResident(
 		if admissionCtx.Err() == nil {
 			abandonedNomination = nil
 		}
-		return false, false
+		return false, false, held
 	}
 	if admissionCtx.Err() != nil {
-		return false, false
+		return false, false, false
 	}
 
 	resident := newResidentDuringAdmission(
@@ -1416,7 +1418,7 @@ func (self *Exchange) nominateLocalResident(
 		if err := resident.CloseAndWait(context.Background()); err != nil {
 			glog.Errorf("[r]abandoned resident close wait = %s\n", err)
 		}
-		return false, false
+		return false, false, false
 	}
 	resident.arrivedMoveId = args.arrivedMoveId
 	// Publish before any lifecycle worker can remove this generation. A worker
@@ -1508,7 +1510,7 @@ func (self *Exchange) nominateLocalResident(
 	}
 	self.notifyResidentArrival(resident)
 
-	return true, false
+	return true, false, false
 }
 
 // residentReplaced reports whether another resident now serves the client: a
@@ -4170,16 +4172,29 @@ func (self *ResidentTransport) runWithResidentLookup(
 		// transport's reservation replaced the record first, or the admission
 		// failed) also routes by the record as it is now: forwarding to the
 		// moved resident the record no longer names would keep this transport
-		// from the sibling's resident, or from the intent once an abandoned
-		// sibling puts the moved resident's record back.
-		if resident != nil && self.exchange.takeOverMovedResidentOutcome(
-			self.ctx,
-			self.clientId,
-			self.instanceId,
-			resident,
-			self.admission.ProvideIntent,
-		) != residentMoveTakeoverNone {
-			resident = lookup(self.ctx, self.clientId, self.instanceId, 0)
+		// from the sibling's resident.
+		if resident != nil {
+			movedResidentId := resident.ResidentId
+			takeover := self.exchange.takeOverMovedResidentOutcome(
+				self.ctx,
+				self.clientId,
+				self.instanceId,
+				resident,
+				self.admission.ProvideIntent,
+			)
+			if takeover != residentMoveTakeoverNone {
+				resident = lookup(self.ctx, self.clientId, self.instanceId, 0)
+			}
+			// The nomination that held the record was abandoned and put it back:
+			// take over again rather than forward, which nothing would retry.
+			if takeover == residentMoveTakeoverHeld && resident != nil && resident.ResidentId == movedResidentId {
+				select {
+				case <-self.ctx.Done():
+					return
+				case <-reconnect.After():
+				}
+				continue
+			}
 		}
 		if resident != nil && 0 < len(resident.ResidentInternalPorts) {
 			headerCopy := self.header
@@ -4261,7 +4276,7 @@ func (self *ResidentTransport) runWithResidentLookup(
 		}
 
 		c := func() bool {
-			nominated, clientLimitExceeded := self.exchange.nominateLocalResident(
+			nominated, clientLimitExceeded, _ := self.exchange.nominateLocalResident(
 				self.ctx,
 				self.clientId,
 				self.instanceId,

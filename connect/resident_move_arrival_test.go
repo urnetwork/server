@@ -32,6 +32,9 @@ type residentMoveArrivalRedis struct {
 	restores        int
 	unexpectedCalls int
 	dialAttempts    atomic.Int64
+	// runs before each command, outside the lock, so a test can land another
+	// operation between two commands of one; set before the first command
+	beforeCommand func(context.Context, redis.Cmder)
 }
 
 // Every attempted dial fails before touching a socket.
@@ -68,6 +71,9 @@ func (self *residentMoveArrivalRedis) ProcessPipelineHook(redis.ProcessPipelineH
 // original cleanup deterministically fails.
 func (self *residentMoveArrivalRedis) execute(ctx context.Context, command redis.Cmder) (returnErr error) {
 	defer func() { command.SetErr(returnErr) }()
+	if beforeCommand := self.beforeCommand; beforeCommand != nil {
+		beforeCommand(ctx, command)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -235,6 +241,22 @@ func (self *residentMoveArrivalFixture) publish(t *testing.T, intent *model.Resi
 	}
 }
 
+// Writes the client's record as the moved resident's, routable at port 1 of
+// its host as a serving resident's record is, for a transport to route by.
+func (self *residentMoveArrivalFixture) writeRoutableRecord(t *testing.T) model.NetworkClientResident {
+	t.Helper()
+	moved := *self.current
+	moved.ResidentInternalPorts = []int{1}
+	var movedBytes bytes.Buffer
+	if err := gob.NewEncoder(&movedBytes).Encode(&moved); err != nil {
+		t.Fatal(err)
+	}
+	self.redis.stateLock.Lock()
+	self.redis.valueKVs[fmt.Sprintf("ncr_%s", moved.ClientId)] = movedBytes.String()
+	self.redis.stateLock.Unlock()
+	return moved
+}
+
 // Reads the authoritative synthetic store through the production decoder.
 func (self *residentMoveArrivalFixture) requireIntent(t *testing.T, expected *model.ResidentMoveIntent) {
 	t.Helper()
@@ -304,6 +326,28 @@ func TestResidentMoveArrivalRemovesConsumedIntent(t *testing.T) {
 	}
 }
 
+// The transport that took over leaves as soon as the resident is published,
+// as a sibling the client's dial race closes does. The arrival is the
+// exchange's by then and still consumes its intent: removed within the leaving
+// transport's context, the intent would outlive the arrival until its ttl.
+func TestResidentMoveArrivalOfALeavingTransportConsumesItsIntent(t *testing.T) {
+	fixture := newResidentMoveArrivalFixture(t)
+	fixture.publish(t, fixture.intent)
+	callerCtx, cancelCaller := context.WithCancel(fixture.ctx)
+	defer cancelCaller()
+	fixture.exchange.afterResidentWorkersStartedForTest = func(*Resident) {
+		cancelCaller()
+	}
+	if !fixture.exchange.takeOverMovedResident(callerCtx, fixture.current.ClientId, fixture.current.InstanceId, fixture.current, false) {
+		t.Fatal("the published arrival was not accepted")
+	}
+	fixture.requireIntent(t, nil)
+	resident := fixture.exchange.localResident(fixture.current.ClientId)
+	if resident == nil || resident.IsDone() || resident.arrivedMoveId != fixture.intent.MoveId || fixture.redis.intentRemovals != 1 {
+		t.Fatal("the arrival of a leaving transport did not keep its resident and consume its intent")
+	}
+}
+
 // No intent grants no nomination and performs no cleanup.
 func TestResidentMoveArrivalWithoutIntent(t *testing.T) {
 	fixture := newResidentMoveArrivalFixture(t)
@@ -328,6 +372,65 @@ func TestResidentMoveArrivalRefusedNominationKeepsIntent(t *testing.T) {
 	if fixture.redis.intentRemovals != 0 || fixture.redis.nominations != 0 || fixture.exchange.ctx.Err() != nil {
 		t.Fatal("refusal cleaned up another arrival's intent or canceled the exchange")
 	}
+}
+
+// A transport whose takeover a draining exchange refuses forwards to the moved
+// resident at once, as before moves. Only a takeover another nomination held
+// is tried again: a refusal would refuse each retry, and the transport would
+// reach no resident until the intent ends.
+func TestResidentTransportForwardsToTheMovedResidentAfterARefusedTakeover(t *testing.T) {
+	fixture := newResidentMoveArrivalFixture(t)
+	fixture.publish(t, fixture.intent)
+	exchange := fixture.exchange
+	clientId, instanceId := fixture.current.ClientId, fixture.current.InstanceId
+	exchange.hostToServicePorts = map[int]int{2: 2}
+	moved := fixture.writeRoutableRecord(t)
+	exchange.settings.EnableDrainCoordination = true
+	exchange.draining.Store(true)
+
+	transport := NewResidentTransport(fixture.ctx, exchange, clientId, instanceId)
+	// the takeover's read and its re-read; a third read is a retried takeover
+	lookupCount := 0
+	lookup := func(ctx context.Context, clientId server.Id, instanceId server.Id, ttl time.Duration) *model.NetworkClientResident {
+		lookupCount += 1
+		if 2 < lookupCount {
+			transport.Cancel()
+			return nil
+		}
+		return model.GetResidentForClientWithInstance(ctx, clientId, instanceId, ttl)
+	}
+	dialedAddresses := make(chan string, 1)
+	exchange.settings.DialContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
+		select {
+		case dialedAddresses <- address:
+		default:
+		}
+		// one routing decision is the test; the transport stops here
+		transport.Cancel()
+		return nil, errors.New("synthetic exchange dial")
+	}
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		transport.runWithResidentLookup(lookup)
+	}()
+	select {
+	case <-runDone:
+	case <-fixture.ctx.Done():
+		t.Fatal("the transport did not stop")
+	}
+	if 2 < lookupCount {
+		t.Fatalf("a refused takeover was tried again: %d record reads before any route", lookupCount)
+	}
+	select {
+	case dialedAddress := <-dialedAddresses:
+		if movedAddress := fmt.Sprintf("%s:%d", moved.ResidentHost, moved.ResidentInternalPorts[0]); dialedAddress != movedAddress {
+			t.Fatalf("after a refused takeover the transport routed to %s, not to the moved resident at %s", dialedAddress, movedAddress)
+		}
+	default:
+		t.Fatal("the transport did not route after a refused takeover")
+	}
+	fixture.requireIntent(t, fixture.intent)
 }
 
 // Cancellation after reservation aborts real construction and leaves both the
