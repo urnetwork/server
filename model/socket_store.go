@@ -378,10 +378,10 @@ func socketRegistrationRecord(registration *sidecar.SocketRegistration) string {
 
 // Where m:<L>'s lease fields begin, by its field count: an m with 17.2.10's two lists has fourteen
 // registration fields, one from before has twelve, and either may carry the three lease fields or not; an
-// m the group script writes now carries store_genesis as a fifteenth registration field and always the
-// three lease fields, eighteen in all. A record of registration fields alone is never written with
-// store_genesis, so fifteen keeps meaning twelve and the lease's three. 0 for no lease, -1 for a count no
-// record has.
+// m the group script writes now carries store_genesis and the stated expiry as a fifteenth and sixteenth
+// registration field and always the three lease fields, nineteen in all, and one written before the stated
+// expiry eighteen. A record of registration fields alone is never written with store_genesis, so fifteen
+// keeps meaning twelve and the lease's three. 0 for no lease, -1 for a count no record has.
 func socketLeaseFieldIndex(fieldCount int) int {
 	switch fieldCount {
 	case 12, 14:
@@ -392,14 +392,26 @@ func socketLeaseFieldIndex(fieldCount int) int {
 		return 14
 	case 18:
 		return 15
+	case 19:
+		return 16
 	}
 	return -1
 }
 
-// The store_genesis field of an m, in hex, after acme and before the lease's three (DESIGN §9.8's
+// The store_genesis field of an m, in hex, after acme and before the stated expiry (DESIGN §9.8's
 // registration record, D-SOCK-17): empty for every name but evs/store.
 func socketStoreGenesisField(registration *sidecar.SocketRegistration) string {
 	return hex.EncodeToString(registration.StoreGenesis)
+}
+
+// The stated expiry field of an m, after store_genesis and before the lease's three: the expiry a tls/
+// registration states, SocketRegistration.GrantExpireMillis in decimal, which a Community ticket's grant end
+// reads (sock-1; D-TLS-16, QD-1576). Empty for none, as for every other name.
+func socketStatedExpireField(registration *sidecar.SocketRegistration) string {
+	if registration.GrantExpireMillis <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(registration.GrantExpireMillis, 10)
 }
 
 // What m:<L>'s last three fields hold: the listener's sidecar, the lease's position and its set
@@ -494,7 +506,7 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 	if registration.Claim, err = base64.StdEncoding.DecodeString(fields[11]); err != nil {
 		return nil, 0, malformed
 	}
-	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 {
+	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 || len(fields) == 19 {
 		if fields[12] != "" {
 			for _, nameHex := range strings.Split(fields[12], ",") {
 				name, err := hexText(nameHex)
@@ -522,12 +534,18 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 			}
 		}
 	}
-	if len(fields) == 18 {
+	if len(fields) == 18 || len(fields) == 19 {
 		if registration.StoreGenesis, err = hex.DecodeString(fields[14]); err != nil {
 			return nil, 0, malformed
 		}
 		if len(registration.StoreGenesis) == 0 {
 			registration.StoreGenesis = nil
+		}
+	}
+	if len(fields) == 19 && fields[15] != "" {
+		// the stated expiry, positive where written
+		if registration.GrantExpireMillis, err = strconv.ParseInt(fields[15], 10, 64); err != nil || registration.GrantExpireMillis <= 0 {
+			return nil, 0, malformed
 		}
 	}
 	reportMillis := int64(0)
@@ -841,6 +859,7 @@ func (self *SocketStore) ApplyPage(ctx context.Context, page *socketsservice.Soc
 					socketRegistrationRecord(registration), registration.Inflight,
 					hex.EncodeToString([]byte(registration.Protocol)), exclusive,
 					sidecarHex, setVersion, policyVersion, socketStoreGenesisField(registration),
+					socketStatedExpireField(registration),
 				},
 			})
 		}

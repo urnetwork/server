@@ -9,8 +9,10 @@
 //     raised limit takes the second, and the model's reader lists what is live, each name once.
 //   - 8 days is refused and 7 pass; none stated is refused; on probation the box is 24 h; a lease is revoked by the
 //     heartbeat that reaches the expiry it stated, and its endpoint is then another name's to take.
-//   - An edge's Find of a live name gets a ticket the host's keys verify, at policy_version 0 with no grant, and none
-//     once the heartbeat at the stated expiry has revoked the lease.
+//   - An edge's Find of a live name gets a ticket the host's keys verify, at policy_version 0 with no grant id, its
+//     grant ending at the expiry the registration's newest call stated, which the script keeps in m (QD-1576), and none
+//     once the heartbeat at the stated expiry has revoked the lease; a Find between the stated expiry and that
+//     heartbeat refuses the lease and removes it.
 //   - An unverified network publishes nothing.
 //
 // Nothing sleeps: the facts are read through LoadFacts and time moves on the Net's clock.
@@ -19,7 +21,6 @@ package socketshost
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -127,7 +128,7 @@ func (self *t3TlsCommunityWorld) tlsRegistration(caller *t3Sidecar, name string,
 	}
 	claim, err := proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 		Body:      body,
-		Signature: ed25519.Sign(caller.device.Key, bridge.SignedBytes(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body)),
+		Signature: socketsSeamKey(caller.device.Key).Sign(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body),
 		Type:      uint32(bridge.SignedType_SIGNED_SOCKET_REGISTRATION),
 	})
 	if err != nil {
@@ -329,8 +330,9 @@ func (self *t3TlsCommunityWorld) edgeFind(name string) (*sidecar.SocketFindResul
 	return result, ticket
 }
 
-// D-TLS-16's Find on Redis: a live registration of the host is found on membership alone, its ticket naming nothing of
-// §8, and the revocation at the heartbeat that reaches its stated expiry ends it, so the next Find signs nothing.
+// D-TLS-16's Find on Redis: a live registration of the host is found on membership alone, its ticket naming no grant
+// of §8 and ending where the registration's newest call said its publish ends (QD-1576), and the revocation at the
+// heartbeat that reaches its stated expiry ends it, so the next Find signs nothing.
 func TestT3TlsCommunityEdgeFindsALiveName(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.Run(t, func(t testing.TB) {
@@ -346,18 +348,63 @@ func TestT3TlsCommunityEdgeFindsALiveName(t *testing.T) {
 		if ticket.GetPolicyVersion() != 0 || len(ticket.GetGrantId()) != 0 {
 			t.Fatalf("the ticket carries policy_version %d and grant %x", ticket.GetPolicyVersion(), ticket.GetGrantId())
 		}
+		if ticket.GetGrantExpireTimeMillis() != uint64(blog.GrantExpireMillis) {
+			t.Fatalf("the ticket's grant ends at %d, not at the stated %d", ticket.GetGrantExpireTimeMillis(), blog.GrantExpireMillis)
+		}
+		// a heartbeat stating another expiry, as a listener whose publish moved sends at once, moves the next ticket's end
+		blog.GrantExpireMillis = world.world.clock.Now().Add(20 * time.Second).UnixMilli()
+		if status := world.status(world.listener, 2, blog); status != sidecar.SocketRegistrationStatusOk {
+			t.Fatalf("a sooner stated expiry answered %s", status)
+		}
+		if result, ticket = world.edgeFind("tls/443/blog"); ticket == nil || ticket.GetGrantExpireTimeMillis() != uint64(blog.GrantExpireMillis) {
+			t.Fatalf("after a moved expiry the edge's Find answered %+v, %v", result.Error, ticket)
+		}
+		blog.GrantExpireMillis = world.world.clock.Now().Add(30 * time.Second).UnixMilli()
+		if status := world.status(world.listener, 3, blog); status != sidecar.SocketRegistrationStatusOk {
+			t.Fatalf("the stated expiry again answered %s", status)
+		}
 		listenerClientId, err := connect.IdFromBytes(ticket.GetListenerClientId())
 		if err != nil || listenerClientId != world.listener.clientId {
 			t.Fatalf("the ticket names listener %s, %v", listenerClientId, err)
 		}
 		// the heartbeat at the stated expiry revokes the lease, and the Find after it signs nothing
 		world.world.clock.Advance(30 * time.Second)
-		if status := world.status(world.listener, 2, blog); status != sidecar.SocketRegistrationStatusRevoked {
+		if status := world.status(world.listener, 4, blog); status != sidecar.SocketRegistrationStatusRevoked {
 			t.Fatalf("the heartbeat at the stated expiry answered %s", status)
 		}
 		result, ticket = world.edgeFind("tls/443/blog")
 		if ticket != nil || result.Error == nil || result.Error.Code != sidecar.SocketErrorCodeNoListener {
 			t.Fatalf("after the revocation the edge's Find answered %+v", result)
+		}
+	})
+}
+
+// Find's time box between heartbeats on Redis: once the expiry a lease's registration stated has come, which the
+// script read back from m, a Find refuses the lease before its listener's next call and removes it, so the listing
+// holds no live tls/ name and no ticket is signed; the listener's next call stating a later expiry lists it again.
+func TestT3TlsCommunityFindRefusesALeasePastItsStatedExpiry(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.Run(t, func(t testing.TB) {
+		world := newT3TlsCommunityWorld(t)
+		blog := world.tlsRegistration(world.listener, "tls/443/blog", 10*time.Second)
+		if status := world.status(world.listener, 1, blog); status != sidecar.SocketRegistrationStatusOk {
+			t.Fatalf("10 s answered %s", status)
+		}
+		// within the lease, past what was stated
+		world.world.clock.Advance(10 * time.Second)
+		result, ticket := world.edgeFind("tls/443/blog")
+		if ticket != nil || result.Error == nil || result.Error.Code != sidecar.SocketErrorCodeNoListener {
+			t.Fatalf("past the stated expiry the edge's Find answered %+v", result)
+		}
+		if names := world.liveNames(); len(names) != 0 {
+			t.Fatalf("past the stated expiry the listing holds %q", names)
+		}
+		blog.GrantExpireMillis = world.world.clock.Now().Add(time.Hour).UnixMilli()
+		if status := world.status(world.listener, 2, blog); status != sidecar.SocketRegistrationStatusOk {
+			t.Fatalf("a later stated expiry after the removal answered %s", status)
+		}
+		if result, ticket = world.edgeFind("tls/443/blog"); ticket == nil || ticket.GetGrantExpireTimeMillis() != uint64(blog.GrantExpireMillis) {
+			t.Fatalf("after the later expiry the edge's Find answered %+v, %v", result.Error, ticket)
 		}
 	})
 }
