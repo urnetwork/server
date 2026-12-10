@@ -828,19 +828,21 @@ func (self *paymentReconcileRun) recordCreditUnfulfillableOnce(
 }
 
 // recordOnce writes a terminal disposition (credit_unfulfillable,
-// unknown_to_store) once per store object: later runs that see the same
-// object add nothing. A dry run writes its dry_run row like every dry-run
-// event.
+// unknown_to_store, a Bitcoin credit that left the chain) once per store
+// object: later runs that see the same object add nothing. A dry run writes
+// its dry_run row like every dry-run event. recorded = false when the row
+// could not be written (a store error, so the next run writes it); a caller
+// that moves the object out of later runs' sight does so only once it is
+// recorded.
 func (self *paymentReconcileRun) recordOnce(
 	store string,
 	action string,
 	networkId *server.Id,
 	evidence string,
 	details map[string]any,
-) {
+) (recorded bool) {
 	if self.dryRun {
-		self.record(store, action, networkId, evidence, details)
-		return
+		return self.record(store, action, networkId, evidence, details)
 	}
 	if _, err := addPaymentReconciliationEventOnce(self.connOwner, self.clientSession.Ctx, &model.PaymentReconciliationEvent{
 		RunId:     self.runId,
@@ -854,7 +856,9 @@ func (self *paymentReconcileRun) recordOnce(
 		// run shows it and the next run writes it
 		glog.Errorf("[reconcile]could not record %s/%s event: %s\n", store, action, err)
 		self.countStoreError(store)
+		return false
 	}
+	return true
 }
 
 // Terminal destination exceptions retain durable disposition evidence. All
@@ -3367,10 +3371,13 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 //	       receipts, end what the credit granted, take the credit back and
 //	       hold the receipt for review (orphaned), so `bringyourctl crypto
 //	       credit` can grant it again. More than
-//	       cryptoReconcileMaxOrphansPerRun at once ends none: an error for
-//	       an operator (a rebuilt or resyncing wallet looks like that).
+//	       PaymentReconcileSettings.CryptoMaxOrphansPerRun at once ends none:
+//	       an error for an operator (a rebuilt or resyncing wallet looks like
+//	       that).
 //	       A coin whose credits stand over a reorg (Bitcoin,
-//	       cryptoWalletKeepsCredits) ends none: an error for an operator
+//	       cryptoWalletKeepsCredits) ends none: its transaction is recorded
+//	       once for an operator (an error event, written once), and its
+//	       receipts are marked orphaned, out of the re-verification
 //	    otherwise -> skipped and retried next run (an error when the wallet
 //	       cannot be trusted at all)
 //	the daemon's incoming total over a day of final blocks differs from our
@@ -3387,12 +3394,6 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 // it is re-checked anyway: a credited transaction that left the chain stops
 // being reported, so it would never reach final depth.
 const cryptoReconcileStaleCredit = 2 * time.Hour
-
-// The most credited receipts one run takes as gone from the chain. Real
-// reorgs past the final depth are near impossible; many receipts vanishing at
-// once is a wallet that was rebuilt or lost its history, and ending paid
-// years on its word would be the outage.
-const cryptoReconcileMaxOrphansPerRun = 3
 
 // Blocks in a day, per coin: the ledger leg's window.
 func cryptoBlocksPerDay(assetConfig *CryptoPayAssetConfig, asset string, height int64) int64 {
@@ -3583,8 +3584,8 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 // cryptoReconcileVerify is leg 2 on a wallet already found trustworthy:
 // every credited receipt's transaction must still show the same output and
 // amount. A receipt the wallet does not show is gone only once the wallet is
-// the final depth past it; more than cryptoReconcileMaxOrphansPerRun gone at
-// once ends none. complete = false when the run's budget ran out.
+// the final depth past it; more than the settings' CryptoMaxOrphansPerRun gone
+// at once ends or marks none. complete = false when the run's budget ran out.
 func cryptoReconcileVerify(
 	run *paymentReconcileRun,
 	config *CryptoPayConfig,
@@ -3658,34 +3659,74 @@ func cryptoReconcileVerify(
 			model.MarkCryptoPaymentReceiptsFinalInConn(run.connOwner, ctx, asset, finalKeys, run.now)
 		}
 	}
-	if keeper, ok := wallet.(cryptoWalletKeepsCredits); ok && keeper.KeepsCredits() {
-		// the coin's credits stand over a reorg (Bitcoin, mmm/BTCPAY.md
-		// §16.7): each one the chain no longer shows is for an operator, who
-		// checks the Coinbase account; nothing is ended
-		for _, candidate := range gone {
-			details := map[string]any{
-				"error":  "a credited payment is no longer on the chain; its credit stands (credits are never taken back for this coin): check the Coinbase account",
-				"leg":    "verify",
-				"reason": candidate.reason,
-			}
-			if candidate.receipt.IntentId != nil {
-				details["intent_id"] = candidate.receipt.IntentId.String()
-			}
-			run.record(store, model.PaymentReconcileActionError, nil, candidate.receipt.TxId, details)
-			glog.Errorf("[reconcile]%s: a credited payment for invoice %v is no longer on the chain; its credit stands\n", store, candidate.receipt.IntentId)
-		}
-		return true
-	}
-	if cryptoReconcileMaxOrphansPerRun < len(gone) {
+	if run.runSettings().CryptoMaxOrphansPerRun < len(gone) {
 		run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
 			"error": fmt.Sprintf(
-				"%d credited receipts are no longer shown by the wallet at once; nothing was ended. A rebuilt or resyncing wallet looks like this: check it, and end only what really left the chain",
+				"%d credited receipts are no longer shown by the wallet at once; nothing was ended or marked. A rebuilt or resyncing wallet looks like this: check it, and act only on what really left the chain",
 				len(gone),
 			),
 			"leg":      "verify",
 			"receipts": len(gone),
 		})
 		glog.Errorf("[reconcile]%s: %d credited receipts vanished at once; ended none\n", store, len(gone))
+		return true
+	}
+	if keeper, ok := wallet.(cryptoWalletKeepsCredits); ok && keeper.KeepsCredits() {
+		// the coin's credits stand over a reorg (Bitcoin, mmm/BTCPAY.md
+		// §16.7): nothing is ended or taken back. Each transaction the chain
+		// no longer shows is recorded once, a disposition for an operator, who
+		// checks the Coinbase account; then its receipts are marked orphaned,
+		// out of the re-verification, so later runs neither report them again
+		// nor hold the coin's watermark for them. One transaction may have
+		// paid several invoices: its record names each
+		goneTxIds := []string{}
+		goneByTx := map[string][]*vanished{}
+		for _, candidate := range gone {
+			txId := candidate.receipt.TxId
+			if _, ok := goneByTx[txId]; !ok {
+				goneTxIds = append(goneTxIds, txId)
+			}
+			goneByTx[txId] = append(goneByTx[txId], candidate)
+		}
+		for _, txId := range goneTxIds {
+			candidates := goneByTx[txId]
+			intentIds := []string{}
+			for _, candidate := range candidates {
+				if candidate.receipt.IntentId != nil {
+					intentIds = append(intentIds, candidate.receipt.IntentId.String())
+				}
+			}
+			details := map[string]any{
+				"error":  "a credited payment is no longer on the chain; its credit stands (credits are never taken back for this coin): check the Coinbase account",
+				"leg":    "verify",
+				"reason": candidates[0].reason,
+			}
+			if 0 < len(intentIds) {
+				details["intent_id"] = intentIds[0]
+			}
+			if 1 < len(intentIds) {
+				details["intent_ids"] = intentIds
+			}
+			if !run.recordOnce(store, model.PaymentReconcileActionError, nil, txId, details) {
+				// not recorded: its receipts stay to be verified, and the next
+				// run records them
+				continue
+			}
+			if run.dryRun {
+				continue
+			}
+			for _, candidate := range candidates {
+				model.SetCryptoPaymentReceiptsStateInConn(
+					run.connOwner,
+					ctx,
+					candidate.receipt.IntentId,
+					[]model.CryptoPaymentReceiptKey{candidate.receipt.Key()},
+					model.CryptoReceiptStateOrphaned,
+					"",
+				)
+			}
+			glog.Errorf("[reconcile]%s: a credited payment for invoices %v is no longer on the chain; its credit stands\n", store, intentIds)
+		}
 		return true
 	}
 	for _, candidate := range gone {
