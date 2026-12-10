@@ -495,20 +495,76 @@ func TestRebootCollisionRunNamedByTheMarkerIsNotObservable(t *testing.T) {
 				return nil, nil
 			},
 			hostTimeoutFn: func(host HostSettings, command string, timeout time.Duration) (string, error) {
-				return strings.Join([]string{
-					"monitor_boot_epoch=1788142395",
-					"monitor_boot_age_s=300",
-					rebootPreviousEndMarker,
-					`{"SYSLOG_TIMESTAMP":"2026-08-31T02:10:05.172966Z","MESSAGE":"Journal stopped"}`,
-					rebootPreviousEndMarker + "_status=0",
-					rebootCauseMarker,
-					`{"MESSAGE":"Starting Scheduled Reboot Service..."}`,
-					rebootCauseMarker + "_status=0",
-					rebootTaskLogsMarker,
-					`{"SYSLOG_TIMESTAMP":"2026-08-31T02:09:51.757953Z","MESSAGE":"I0831 02:09:40.000000 1 task.go:1938] [` + test.runID + `]eval active(541.17s) github.com/urnetwork/server/taskworker/work.CloseExpiredContracts({})","CONTAINER_TAG":"warp|synthetic|taskworker|g2","CONTAINER_ID":"closeworker1","_HOSTNAME":"edge-0"}`,
-					rebootTaskLogsMarker + "_status=0",
-					rebootCollisionTestCompleteMarker,
-				}, "\n"), nil
+				return rebootCollisionTestRunJournal(test.runID), nil
+			},
+		}
+		settings := syntheticSettings(source)
+		settings.Hosts = append(settings.Hosts, HostSettings{Name: "edge-0", Roles: []string{"services"}})
+		alerts, err := NewRebootCollisionSignal().Run(context.Background(), settings)
+		if err != nil {
+			t.Errorf("%s: %v", test.name, err)
+			continue
+		}
+		if collision := requireAlertClassCount(alerts, "reboot-task-collision") == 1; collision != test.collision {
+			t.Errorf("%s: reboot-task-collision = %t, want %t: %+v", test.name, collision, test.collision, alerts)
+		}
+	}
+}
+
+// A scheduled reboot of edge-0 that ends a 541 s CloseExpiredContracts run, its
+// last heartbeat at 02:09:51.757953Z, named in its run-id position by runID.
+func rebootCollisionTestRunJournal(runID string) string {
+	return strings.Join([]string{
+		"monitor_boot_epoch=1788142395",
+		"monitor_boot_age_s=300",
+		rebootPreviousEndMarker,
+		`{"SYSLOG_TIMESTAMP":"2026-08-31T02:10:05.172966Z","MESSAGE":"Journal stopped"}`,
+		rebootPreviousEndMarker + "_status=0",
+		rebootCauseMarker,
+		`{"MESSAGE":"Starting Scheduled Reboot Service..."}`,
+		rebootCauseMarker + "_status=0",
+		rebootTaskLogsMarker,
+		`{"SYSLOG_TIMESTAMP":"2026-08-31T02:09:51.757953Z","MESSAGE":"I0831 02:09:40.000000 1 task.go:1938] [` + runID + `]eval active(541.17s) github.com/urnetwork/server/taskworker/work.CloseExpiredContracts({})","CONTAINER_TAG":"warp|synthetic|taskworker|g2","CONTAINER_ID":"closeworker1","_HOSTNAME":"edge-0"}`,
+		rebootTaskLogsMarker + "_status=0",
+		rebootCollisionTestCompleteMarker,
+	}, "\n")
+}
+
+// With the deployment's log key the taskworker names a run by its task id's
+// token. The token is put back as the id of a task of that function that
+// finished between the run's last heartbeat and the reboot, so a run that
+// finished first is not reported as interrupted, as it was. A token that
+// matches no such task stays a token, and its run, like a raw-id run with no
+// finished row, still collides.
+func TestRebootCollisionPutsBackTheTaskIdOfATokenNamedRun(t *testing.T) {
+	pushTestingTaskLogIdKey(t)
+	taskID := "01a0558c-3405-5671-1f3d-7429f4dd08f7"
+	token := testingTaskLogToken(t, taskID, time.Date(2026, 8, 31, 2, 9, 51, 757953000, time.UTC))
+	for _, test := range []struct {
+		name      string
+		runID     string
+		finished  bool
+		collision bool
+	}{
+		{"token, finished before the reboot", token, true, false},
+		{"token, no finished row", token, false, true},
+		{"raw id, no finished row", taskID, false, true},
+	} {
+		source := &syntheticSource{
+			postgresFn: func(query string) ([]Row, error) {
+				if strings.Contains(query, "h:") {
+					t.Errorf("%s: a token reached a query: %s", test.name, query)
+				}
+				// the function's tasks that finished before the reboot, or the
+				// run's own finished row
+				if test.finished && (strings.Contains(query, "split_part(function_name,'.',3) = 'CloseExpiredContracts'") ||
+					strings.Contains(query, "task_id = '"+taskID+"'")) {
+					return []Row{{taskID}}, nil
+				}
+				return nil, nil
+			},
+			hostTimeoutFn: func(host HostSettings, command string, timeout time.Duration) (string, error) {
+				return rebootCollisionTestRunJournal(test.runID), nil
 			},
 		}
 		settings := syntheticSettings(source)

@@ -419,15 +419,42 @@ func readTaskLifecycleLogIds(
 const taskLogIdHashSkew = time.Minute
 
 // logOutput with the token in each run-id position (taskRunIDRe) put back as
-// the candidate id whose token it is, under hasher at the line's time or
-// taskLogIdHashSkew either side; a line without a time is matched at now. The
-// tokens of the candidates are computed once for each period the lines fall
-// in, which a fixed id's token tells apart.
+// the candidate id whose token it is (newTaskLogIdResolver); a line without a
+// time is matched at now.
 func resolveTaskLogIds(logOutput string, hasher *connect.LogIdHasher, candidates []connect.Id, now time.Time) string {
-	var periodId connect.Id
-	if len(candidates) == 0 || !strings.HasPrefix(hasher.HashId(periodId, now), "h:") {
+	resolve := newTaskLogIdResolver(hasher, candidates, now)
+	if resolve == nil {
 		// no key: a line holds markers, which name no task
 		return logOutput
+	}
+	lines := strings.Split(logOutput, "\n")
+	for i, line := range lines {
+		match := taskRunIDRe.FindStringSubmatchIndex(line)
+		if len(match) < 4 || !strings.HasPrefix(line[match[2]:match[3]], "h:") {
+			continue
+		}
+		at := now
+		if timeMatch := warpLogTimeRe.FindStringSubmatch(line); len(timeMatch) == 2 {
+			if lineTime, err := time.Parse(time.RFC3339Nano, timeMatch[1]); err == nil {
+				at = lineTime
+			}
+		}
+		if id, ok := resolve(line[match[2]:match[3]], at); ok {
+			lines[i] = line[:match[2]] + id.String() + line[match[3]:]
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Finds the candidate whose token a run-id position holds, under hasher at the
+// line's time or taskLogIdHashSkew either side. The tokens of the candidates
+// are computed once for each period, which a fixed id's token tells apart. Nil
+// when hasher has no key, so that the services write markers, or there are no
+// candidates.
+func newTaskLogIdResolver(hasher *connect.LogIdHasher, candidates []connect.Id, now time.Time) func(token string, at time.Time) (connect.Id, bool) {
+	var periodId connect.Id
+	if len(candidates) == 0 || !strings.HasPrefix(hasher.HashId(periodId, now), "h:") {
+		return nil
 	}
 	periodIds := map[string]map[string]connect.Id{}
 	candidateOf := func(token string, at time.Time) (connect.Id, bool) {
@@ -443,27 +470,14 @@ func resolveTaskLogIds(logOutput string, hasher *connect.LogIdHasher, candidates
 		id, ok := ids[token]
 		return id, ok
 	}
-	lines := strings.Split(logOutput, "\n")
-	for i, line := range lines {
-		match := taskRunIDRe.FindStringSubmatchIndex(line)
-		if len(match) < 4 || !strings.HasPrefix(line[match[2]:match[3]], "h:") {
-			continue
-		}
-		at := now
-		if timeMatch := warpLogTimeRe.FindStringSubmatch(line); len(timeMatch) == 2 {
-			if lineTime, err := time.Parse(time.RFC3339Nano, timeMatch[1]); err == nil {
-				at = lineTime
-			}
-		}
-		token := line[match[2]:match[3]]
+	return func(token string, at time.Time) (connect.Id, bool) {
 		for _, hashedAt := range []time.Time{at, at.Add(-taskLogIdHashSkew), at.Add(taskLogIdHashSkew)} {
 			if id, ok := candidateOf(token, hashedAt); ok {
-				lines[i] = line[:match[2]] + id.String() + line[match[3]:]
-				break
+				return id, true
 			}
 		}
+		return connect.Id{}, false
 	}
-	return strings.Join(lines, "\n")
 }
 
 // A task id as a SQL literal: the id, which taskUuidRe allows only in its

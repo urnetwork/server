@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/server"
 )
 
 // SIGNALS.md §2.13 maps to signal_reboot_collision.go and
@@ -335,6 +338,65 @@ func completedBeforeReboot(
 	return completed, nil
 }
 
+// Puts back the task id of each run a reboot ended that the taskworker named by
+// the id's token. The candidates are the tasks of the run's function that
+// finished between its last heartbeat and the previous boot's end, at most
+// taskLogIdCandidateLimit, and a token is matched at the heartbeat's time
+// (newTaskLogIdResolver). A token that matches none stays as it is, so its run
+// counts as interrupted; so does every token when the rows cannot be read.
+func resolveRebootCollisionTaskIds(ctx context.Context, env *probeEnv, observations []rebootCollisionObservation) {
+	conditions := []string{}
+	for _, observation := range observations {
+		for _, task := range observation.tasks {
+			// the task name is a literal of the query
+			if !strings.HasPrefix(task.taskID, "h:") || task.observedAt.IsZero() || !taskworkerJournalTokenRe.MatchString(task.name) {
+				continue
+			}
+			conditions = append(conditions, fmt.Sprintf(
+				"(split_part(function_name,'.',3) = '%s' AND run_end_time > to_timestamp(%d) AND run_end_time <= to_timestamp(%d))",
+				task.name,
+				task.observedAt.Add(-taskLogIdHashSkew).Unix(),
+				observation.previousBootEnd.Unix(),
+			))
+		}
+	}
+	if len(conditions) == 0 {
+		return
+	}
+	rows, err := env.runner.pg(ctx, fmt.Sprintf(`
+		SELECT task_id::text
+		FROM finished_task
+		WHERE %s
+		LIMIT %d;
+	`, strings.Join(conditions, " OR "), taskLogIdCandidateLimit))
+	if err != nil {
+		return
+	}
+	candidates := make([]connect.Id, 0, len(rows))
+	for _, row := range rows {
+		if 0 < len(row) {
+			if id, err := server.ParseId(row[0]); err == nil {
+				candidates = append(candidates, connect.Id(id))
+			}
+		}
+	}
+	resolve := newTaskLogIdResolver(server.ProcessLogIdHasher(), candidates, time.Now())
+	if resolve == nil {
+		return
+	}
+	for i := range observations {
+		for j := range observations[i].tasks {
+			task := &observations[i].tasks[j]
+			if !strings.HasPrefix(task.taskID, "h:") {
+				continue
+			}
+			if id, ok := resolve(task.taskID, task.observedAt); ok {
+				task.taskID = id.String()
+			}
+		}
+	}
+}
+
 func formatRebootCollisionTasks(tasks []rebootCollisionTask) string {
 	parts := make([]string, 0, len(tasks))
 	for _, task := range tasks {
@@ -392,6 +454,8 @@ func (rebootCollisionProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		}
 	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].host.name < ordered[j].host.name })
+	// the observations share their tasks with ordered's results
+	resolveRebootCollisionTaskIds(ctx, env, observations)
 	completed, err := completedBeforeReboot(ctx, env, observations)
 	if err != nil {
 		return nil, fmt.Errorf("exclude tasks completed before reboot: %w", err)
