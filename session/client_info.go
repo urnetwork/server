@@ -30,7 +30,9 @@ const (
 
 type ClientInfo = connect.ClientInfo
 type SessionLastUsed struct {
-	UnixTime    int64  `json:"unix_time"`
+	UnixTime int64 `json:"unix_time"`
+	// always empty: a use keeps its address's country only (owner,
+	// 2026-12-10); the keys stay for the apps that read them
 	City        string `json:"city"`
 	Region      string `json:"region"`
 	Country     string `json:"country"`

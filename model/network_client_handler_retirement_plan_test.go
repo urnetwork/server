@@ -153,11 +153,19 @@ func TestHandlerRetirementPlansBoundWorkUnderFence(t *testing.T) {
 							if len(addresses) != 64 {
 								t.Fatal("point-lock fixture lost candidates", len(addresses))
 							}
-							server.RaisePgResult(tx.Exec(ctx, `PREPARE handler_retire(timestamp,text[]) AS `+networkClientOrphanConnectionRetireSql))
-							inspect(fmt.Sprintf("EXECUTE handler_retire(timestamp '2026-01-02',ARRAY['%s']::text[])", strings.Join(addresses, "','")))
+							server.RaisePgResult(tx.Exec(ctx, `PREPARE handler_retire(text[]) AS `+networkClientOrphanConnectionRetireSql))
+							inspect(fmt.Sprintf("EXECUTE handler_retire(ARRAY['%s']::text[])", strings.Join(addresses, "','")))
 						}
 						var retired, wrong int
-						server.Raise(tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE NOT connected),count(*) FILTER(WHERE NOT connected AND (client_id<>$1 OR handler_id<>$2)) FROM network_client_connection`, clientId, missingHandlerId).Scan(&retired, &wrong))
+						if candidate {
+							// the owned page deletes its rows (deleteClosedConnectionsInTx)
+							var remaining, total int
+							server.Raise(tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE client_id=$1 AND handler_id=$2),count(*) FROM network_client_connection`, clientId, missingHandlerId).Scan(&remaining, &total))
+							retired = 64 - remaining
+							wrong = 2*background - total
+						} else {
+							server.Raise(tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE NOT connected),count(*) FILTER(WHERE NOT connected AND (client_id<>$1 OR handler_id<>$2)) FROM network_client_connection`, clientId, missingHandlerId).Scan(&retired, &wrong))
+						}
 						if retired != 64 || wrong != 0 {
 							t.Fatal("plan mutation changed the exact eligible set", retired, wrong)
 						}

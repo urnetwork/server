@@ -804,6 +804,10 @@ func GetNetworkSessionsPage(clientSession *ClientSession, args *NetworkSessionsA
 			if row.Used != "" {
 				var use SessionLastUsed
 				if json.Unmarshal([]byte(row.Used), &use) == nil {
+					// a use recorded before uses kept the country only
+					// (LastUsedObservation) is listed with its country only
+					use.City = ""
+					use.Region = ""
 					item.LastUsed = &use
 				}
 			}

@@ -538,9 +538,9 @@ func NetworkProductUpdates(ctx context.Context, networkId server.Id) (productUpd
 // NetworkConnectDays counts the distinct UTC days since `since` on which the
 // network connected, and whether it connected at all. Three records show a
 // connection:
-//   - a network_client_connection row. RemoveDisconnectedNetworkClients
-//     deletes a closed connection's row 8 h after the disconnect, so the table
-//     alone forgets every earlier day;
+//   - a network_client_connection row. A connection's row is deleted as it
+//     closes, so the table alone forgets every day but today's live
+//     connections;
 //   - a connect.day event, which the connection path writes once per network
 //     and UTC day (RecordConnectDay) and the event retention keeps;
 //   - a connect.first event, which apps send once after their first

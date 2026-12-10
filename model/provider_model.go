@@ -962,7 +962,11 @@ func windowLookbackDays(windowStart time.Time, now time.Time) int {
 }
 
 // connectionInterval is one network_client_connection row overlapping the
-// window: an active period [connectTime, disconnectTime|now].
+// window: an active period [connectTime, disconnectTime|now]. A connection's
+// row is deleted as it closes (owner, 2026-12-10), so the rows are the live
+// connections, and a closed row only one a release before that left: the
+// uptime always counted the live ones alone, and the events are their
+// connects.
 type connectionInterval struct {
 	connectTime    time.Time
 	disconnectTime *time.Time

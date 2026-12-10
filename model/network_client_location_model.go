@@ -3699,6 +3699,12 @@ type ConnectionLocationScores struct {
 // lets the database revoke positive facts when an older writer updates the row.
 // Each ARIN slot has its own token, so a writer that predates the old slot
 // cannot leave an earlier old-slot positive or epoch in place.
+//
+// Only a connection whose row records its address, a provider's, is located
+// (network_client_connection_address.go): for any other the write is
+// ErrConnectionAddressNotRecorded and writes nothing. The row is read under a
+// share lock, so a write that races ClearConnectionAddress either commits
+// before the clear, which then deletes it, or finds the address gone.
 func SetConnectionLocation(
 	ctx context.Context,
 	connectionId server.Id,
@@ -3706,32 +3712,42 @@ func SetConnectionLocation(
 	connectionLocationScores *ConnectionLocationScores,
 ) (returnErr error) {
 	server.Tx(ctx, func(tx server.PgTx) {
+		// reset in case the tx is retried on a transient error
+		returnErr = nil
 		// note the network_id is allowed to be nil for a connection without an associated client
 		result, err := tx.Query(
 			ctx,
 			`
                 SELECT
                     network_client_connection.client_id,
-                    network_client.network_id
-                FROM network_client_connection 
+                    network_client.network_id,
+                    network_client_connection.client_address_hash IS NOT NULL
+                FROM network_client_connection
                 LEFT JOIN network_client ON network_client.client_id = network_client_connection.client_id
                 WHERE network_client_connection.connection_id = $1
+                FOR SHARE OF network_client_connection
             `,
 			connectionId,
 		)
 		var clientId *server.Id
 		var networkId *server.Id
+		addressRecorded := false
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				server.Raise(result.Scan(
 					&clientId,
 					&networkId,
+					&addressRecorded,
 				))
 			}
 		})
 
 		if clientId == nil {
 			returnErr = fmt.Errorf("Missing client connection.")
+			return
+		}
+		if !addressRecorded {
+			returnErr = ErrConnectionAddressNotRecorded
 			return
 		}
 

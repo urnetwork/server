@@ -95,10 +95,10 @@ func TestPurchasePriceTierRegionalOnlyWhenEverySignalAgrees(t *testing.T) {
 
 	regional := func() *model.NetworkCountrySignals {
 		return &model.NetworkCountrySignals{
-			Signup:      "IN",
-			Connections: []string{"BR", "IN"},
-			Billing:     "IN",
-			Stores:      []string{"", "IN"},
+			Signup:               "IN",
+			ConnectionPriceTiers: []string{priceTierTestRegional},
+			Billing:              "IN",
+			Stores:               []string{"", "IN"},
 		}
 	}
 	priceTierTestSignals(t, "IN", regional())
@@ -109,8 +109,7 @@ func TestPurchasePriceTierRegionalOnlyWhenEverySignalAgrees(t *testing.T) {
 	connect.AssertEqual(t, tier.Evidence.Signals, []*PriceTierSignal{
 		priceTierTestSignal(PriceTierSignalIp, "IN", priceTierTestRegional),
 		priceTierTestSignal(PriceTierSignalSignup, "IN", priceTierTestRegional),
-		priceTierTestSignal(PriceTierSignalConnection, "BR", priceTierTestRegional),
-		priceTierTestSignal(PriceTierSignalConnection, "IN", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalConnection, "", priceTierTestRegional),
 		priceTierTestSignal(PriceTierSignalBilling, "IN", priceTierTestRegional),
 		priceTierTestSignal(PriceTierSignalStore, "IN", priceTierTestRegional),
 	})
@@ -123,7 +122,7 @@ func TestPurchasePriceTierRegionalOnlyWhenEverySignalAgrees(t *testing.T) {
 		{name: "ip", ipCountry: "US", standard: func(countries *model.NetworkCountrySignals) {}},
 		{name: "signup", ipCountry: "IN", standard: func(countries *model.NetworkCountrySignals) { countries.Signup = "DE" }},
 		{name: "connection", ipCountry: "IN", standard: func(countries *model.NetworkCountrySignals) {
-			countries.Connections = append(countries.Connections, "GB")
+			countries.ConnectionPriceTiers = append(countries.ConnectionPriceTiers, model.PriceTierStandard)
 		}},
 		{name: "billing", ipCountry: "IN", standard: func(countries *model.NetworkCountrySignals) { countries.Billing = "CA" }},
 		{name: "store", ipCountry: "IN", standard: func(countries *model.NetworkCountrySignals) { countries.Stores[0] = "US" }},
@@ -138,8 +137,9 @@ func TestPurchasePriceTierRegionalOnlyWhenEverySignalAgrees(t *testing.T) {
 	}
 }
 
-// No signal prices the default tier. A value that is not a country is no
-// signal, so it neither prices regional alone nor disagrees with the rest.
+// No signal prices the default tier. A value that is not a country, or a
+// connection without a tier, is no signal, so it neither prices regional
+// alone nor disagrees with the rest.
 func TestPurchasePriceTierWithoutASignalIsTheDefault(t *testing.T) {
 	priceTierTestTiers(t)
 	clientSession := solanaTestPaymentSession(server.NewId())
@@ -151,12 +151,12 @@ func TestPurchasePriceTierWithoutASignalIsTheDefault(t *testing.T) {
 	connect.AssertEqual(t, tier.Result().Estimate, true)
 	connect.AssertEqual(t, len(tier.Evidence.Signals), 0)
 
-	priceTierTestSignals(t, "EU", &model.NetworkCountrySignals{Connections: []string{"A1", "ZZ"}, Stores: []string{"", ""}})
+	priceTierTestSignals(t, "EU", &model.NetworkCountrySignals{ConnectionPriceTiers: []string{""}, Stores: []string{"", ""}})
 	tier = ResolvePurchasePriceTier(clientSession, "")
 	connect.AssertEqual(t, tier.Tier.Name, model.PriceTierStandard)
 	connect.AssertEqual(t, tier.Source, PriceTierSourceDefault)
 
-	priceTierTestSignals(t, "EU", &model.NetworkCountrySignals{Signup: "BR", Connections: []string{"A1"}})
+	priceTierTestSignals(t, "EU", &model.NetworkCountrySignals{Signup: "BR", ConnectionPriceTiers: []string{""}})
 	tier = ResolvePurchasePriceTier(clientSession, "")
 	connect.AssertEqual(t, tier.Tier.Name, priceTierTestRegional)
 	connect.AssertEqual(t, tier.Result().Estimate, false)
@@ -206,35 +206,35 @@ func TestPriceTierDisplayKeepsTheStorefront(t *testing.T) {
 	connect.AssertEqual(t, display.Result().Estimate, false)
 }
 
-// The evidence a row keeps names the countries; what a Stripe subscription
-// keeps names each signal's kind and tier once, without a country, and fits
-// one Stripe metadata value even with every kind in both tiers.
+// The evidence a row keeps names the countries of the country signals, and a
+// connection signal's tier with no country; what a Stripe subscription keeps
+// names each signal's kind and tier once, without a country, and fits one
+// Stripe metadata value even with every kind in both tiers.
 func TestPriceTierEvidenceForTheRowAndForStripe(t *testing.T) {
 	priceTierTestTiers(t)
 	clientSession := solanaTestPaymentSession(server.NewId())
-	priceTierTestSignals(t, "IN", &model.NetworkCountrySignals{Signup: "IN", Connections: []string{"BR", "IN"}})
+	priceTierTestSignals(t, "IN", &model.NetworkCountrySignals{Signup: "IN", ConnectionPriceTiers: []string{priceTierTestRegional}})
 	tier := ResolvePurchasePriceTier(clientSession, "PK")
 
 	connect.AssertEqual(t, tier.Evidence.rowJson(), `{"tier":"regional","source":"signals","claimed_country":"PK","signals":[`+
 		`{"kind":"ip","country":"IN","tier":"regional"},`+
 		`{"kind":"signup","country":"IN","tier":"regional"},`+
-		`{"kind":"connection","country":"BR","tier":"regional"},`+
-		`{"kind":"connection","country":"IN","tier":"regional"}]}`)
+		`{"kind":"connection","tier":"regional"}]}`)
 	connect.AssertEqual(t, tier.Evidence.stripe().metadataValue(), `{"tier":"regional","source":"signals","signals":["ip:regional","signup:regional","connection:regional"]}`)
 	connect.AssertEqual(t, (*PriceTierEvidence)(nil).rowJson(), "")
 
 	every := &model.NetworkCountrySignals{
-		Signup:      "US",
-		Connections: []string{"AR", "BR", "CA", "DE", "GB", "IN", "MX", "NG", "PH", "US", "VN"},
-		Billing:     "GB",
-		Stores:      []string{"DE", "IN"},
+		Signup:               "US",
+		ConnectionPriceTiers: []string{priceTierTestRegional, model.PriceTierStandard},
+		Billing:              "GB",
+		Stores:               []string{"DE", "IN"},
 	}
 	priceTierTestSignals(t, "BR", every)
 	value := ResolvePurchasePriceTier(clientSession, "IN").Evidence.stripe().metadataValue()
 	if value == "" || stripeMetadataValueMaxLength < len(value) {
 		t.Fatalf("the evidence of every kind does not fit a Stripe metadata value: %q", value)
 	}
-	for _, country := range append(every.Connections, "IN") {
+	for _, country := range []string{"US", "GB", "DE", "IN", "BR"} {
 		if strings.Contains(value, `"`+country) || strings.Contains(value, ":"+country) {
 			t.Fatalf("what Stripe keeps names country %s: %s", country, value)
 		}

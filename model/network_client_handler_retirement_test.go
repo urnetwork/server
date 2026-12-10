@@ -249,11 +249,13 @@ func TestHandlerRetirementRechecksDiscoveredRows(t *testing.T) {
 		}
 		retireNetworkClientHandlerPage(f.ctx, f.sourceId, []server.Id{orphanId}, at)
 		retireNetworkClientHandlerPage(f.ctx, f.sourceId, []server.Id{orphanId}, at.Add(time.Hour))
+		// the retired row is deleted (owner, 2026-12-10), and the replay
+		// finds nothing to retire again
 		server.Db(f.ctx, func(conn server.PgConn) {
-			var actual time.Time
-			server.Raise(conn.QueryRow(f.ctx, `SELECT disconnect_time FROM network_client_connection WHERE connection_id=$1`, orphanId).Scan(&actual))
-			if !actual.Equal(at.Truncate(time.Microsecond)) {
-				t.Fatal("replayed page changed the committed retirement time")
+			var remaining int
+			server.Raise(conn.QueryRow(f.ctx, `SELECT COUNT(*) FROM network_client_connection WHERE connection_id=$1`, orphanId).Scan(&remaining))
+			if remaining != 0 {
+				t.Fatal("the retired row was kept")
 			}
 		})
 		requireProviderWorkConnectionJournal(t, f, 4, 1)
@@ -272,8 +274,9 @@ func TestHandlerRetirementFailureAndCancellationLeaveNoPartialJournal(t *testing
 		defer conn.Release()
 		server.RaisePgResult(conn.Exec(f.ctx, `CREATE FUNCTION pg_temp.refuse_handler_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
 		 BEGIN RAISE EXCEPTION 'synthetic retirement refusal' USING ERRCODE='40001'; END; $$`))
+		// a retirement deletes the row (owner, 2026-12-10)
 		server.RaisePgResult(conn.Exec(f.ctx, fmt.Sprintf(`CREATE TRIGGER zz_test_handler_retirement_refusal
-		 AFTER UPDATE ON network_client_connection FOR EACH ROW
+		 AFTER UPDATE OR DELETE ON network_client_connection FOR EACH ROW
 		 WHEN (OLD.connection_id='%s'::uuid) EXECUTE FUNCTION pg_temp.refuse_handler_retirement()`, orphanId)))
 		defer func() {
 			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)

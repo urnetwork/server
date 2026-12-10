@@ -1,9 +1,9 @@
 package model
 
 // GetNetworkCountrySignals against the database: a network's sign-up,
-// billing and store countries, and the countries its newest active devices
-// last connected from, each once, in one read. Needs the test database
-// (server.DefaultTestEnv).
+// billing and store countries, and the price tiers the latest connections of
+// its newest active devices qualified for, each once, in one read. Needs the
+// test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -28,8 +28,8 @@ func TestGetNetworkCountrySignals(t *testing.T) {
 		}
 
 		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 32), &NetworkCountrySignals{
-			Stores:      []string{},
-			Connections: []string{},
+			Stores:               []string{},
+			ConnectionPriceTiers: []string{},
 		})
 
 		connect.AssertEqual(t, CreateNetworkOnboarding(ctx, &NetworkOnboarding{
@@ -59,48 +59,49 @@ func TestGetNetworkCountrySignals(t *testing.T) {
 		storeRow(SubscriptionMarketGoogle, "play-1", start, "MX")
 		storeRow(SubscriptionMarketGoogle, "play-2", start.Add(30*24*time.Hour), "PH")
 
-		// one location row per country: the location's full name is unique.
-		// Ids are minted in order, so the last device made is the newest
-		countryIds := map[string]server.Id{}
-		device := func(networkId server.Id, countryCode string) server.Id {
-			countryId, ok := countryIds[countryCode]
-			if !ok {
-				countryId = server.NewId()
-				countryIds[countryCode] = countryId
-			}
+		// A device whose latest connection resolved to priceTier, as a
+		// connect leaves its row; nil is a device without a tier. Ids are
+		// minted in order, so the last device made is the newest.
+		device := func(networkId server.Id, priceTier *string) server.Id {
 			clientId := server.NewId()
-			Testing_CreateProviderAtLocation(ctx, networkId, clientId, countryId, countryCode)
+			Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "", "")
+			exec(`UPDATE network_client SET price_tier = $2 WHERE client_id = $1`, clientId, priceTier)
 			return clientId
 		}
-		device(networkId, "US")
-		device(networkId, "IN")
-		device(networkId, "IN")
-		device(otherNetworkId, "GB")
+		tier := func(name string) *string {
+			return &name
+		}
+		device(networkId, tier("standard"))
+		device(networkId, tier("regional"))
+		// a device not connected since the tier was kept, or whose latest
+		// address had no country, is no signal
+		device(networkId, nil)
+		device(otherNetworkId, tier("other"))
 		// a client a device provisions connects from our servers, and an
 		// inactive client is no device of the network any more
-		provisioned := device(networkId, "DE")
-		parent := device(networkId, "BR")
+		provisioned := device(networkId, tier("provisioned"))
+		parent := device(networkId, tier("regional"))
 		exec(`UPDATE network_client SET source_client_id = $2 WHERE client_id = $1`, provisioned, parent)
-		inactive := device(networkId, "JP")
+		inactive := device(networkId, tier("inactive"))
 		exec(`UPDATE network_client SET active = false WHERE client_id = $1`, inactive)
 
 		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 32), &NetworkCountrySignals{
-			Signup:      "IN",
-			Billing:     "BR",
-			Stores:      []string{"DE", "PH"},
-			Connections: []string{"BR", "IN", "US"},
+			Signup:               "IN",
+			Billing:              "BR",
+			Stores:               []string{"DE", "PH"},
+			ConnectionPriceTiers: []string{"regional", "standard"},
 		})
-		// the newest devices only
-		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 2).Connections, []string{"BR", "IN"})
-		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 0).Connections, []string{})
-		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, -1).Connections, []string{})
+		// the newest devices only: the parent and the device without a tier
+		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 2).ConnectionPriceTiers, []string{"regional"})
+		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 0).ConnectionPriceTiers, []string{})
+		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, -1).ConnectionPriceTiers, []string{})
 		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, otherNetworkId, 32), &NetworkCountrySignals{
-			Stores:      []string{},
-			Connections: []string{"GB"},
+			Stores:               []string{},
+			ConnectionPriceTiers: []string{"other"},
 		})
 
-		// a placement whose country row is gone names no country
-		exec(`DELETE FROM location WHERE location_id = $1`, countryIds["BR"])
-		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 32).Connections, []string{"IN", "US"})
+		// a device's next connect overwrites its tier: only its latest counts
+		exec(`UPDATE network_client SET price_tier = 'standard' WHERE client_id = $1`, parent)
+		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 2).ConnectionPriceTiers, []string{"standard"})
 	})
 }

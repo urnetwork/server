@@ -1178,6 +1178,9 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	[]snMainnetMigrationContract{oauthClientSecretMigrationContract},
 	// the weekly pay-in sweep, versioned by its position
 	[]snMainnetMigrationContract{payinSweepMigrationContract},
+	// what a client's row keeps of its connections, which are deleted as
+	// they close, versioned by its position
+	[]snMainnetMigrationContract{networkClientConnectFactsMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an

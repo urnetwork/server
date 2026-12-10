@@ -55,7 +55,8 @@ var connectionSyncReadFailuresCounter = prometheus.NewCounter(
 )
 
 // The announcement workers' writes, by operation: the measurement publisher's
-// database write and the verify egress lease refresh in Redis.
+// database write, the verify egress lease refresh and clear in Redis, and the
+// sync rounds' record or clear of a connection's address facts.
 var connectionWorkerFailuresCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
@@ -69,6 +70,23 @@ var connectionWorkerFailuresCounter = prometheus.NewCounterVec(
 const (
 	connectionWorkerOperationMeasurementWrite  = "measurement_write"
 	connectionWorkerOperationVerifyEgressLease = "verify_egress_lease"
+	connectionWorkerOperationConnectionAddress = "connection_address"
+)
+
+// How long registered connections live, from the commit of their row to their
+// final disconnect. A connection's row is deleted as it closes (owner,
+// 2026-12-10), so this aggregate, with no label, is what remains of the closed
+// connections' lifetimes that the connect storm diagnostic read from their
+// rows (monitor pg/connects-rate).
+var connectionLifetimeHistogram = prometheus.NewHistogram(
+	prometheus.HistogramOpts{
+		Namespace: "urnetwork",
+		Subsystem: "connect",
+		Name:      "connection_lifetime_seconds",
+		Help:      "Lifetimes of registered connections, from the commit of their row to their final disconnect, which deletes the row",
+		// 1 s to about 36 hours
+		Buckets: prometheus.ExponentialBuckets(1, 2, 18),
+	},
 )
 
 func init() {
@@ -76,9 +94,11 @@ func init() {
 	prometheus.MustRegister(drainExcusesConsumedCounter)
 	prometheus.MustRegister(connectionSyncReadFailuresCounter)
 	prometheus.MustRegister(connectionWorkerFailuresCounter)
+	prometheus.MustRegister(connectionLifetimeHistogram)
 	for _, operation := range []string{
 		connectionWorkerOperationMeasurementWrite,
 		connectionWorkerOperationVerifyEgressLease,
+		connectionWorkerOperationConnectionAddress,
 	} {
 		connectionWorkerFailuresCounter.WithLabelValues(operation)
 	}
@@ -292,7 +312,11 @@ type ConnectionAnnounce struct {
 	// the client's app version from its auth, for the provider rollout gauge
 	// (providerVersionConnection); "" when it sent none
 	appVersion string
-	handlerId  server.Id
+	// the transport declared its client intends to provide publicly
+	// (provider_intent.go): its row records its address as it connects, as
+	// for a client whose registered provide modes provide
+	provideIntent bool
+	handlerId     server.Id
 	// the handler's reconcile, which holds this connection's row from its
 	// registration until the end of its final disconnect; nil without a
 	// handler owner (transport_announce_reconcile.go)
@@ -309,6 +333,10 @@ type ConnectionAnnounce struct {
 	receiveByteCount    ByteCount
 	sendMessageCount    uint64
 	sendByteCount       ByteCount
+	// whether the client provides for discovery (Public or Network), as the
+	// announcement last read it: the connection is measured only while it
+	// does (owner, 2026-12-10)
+	providing bool
 
 	measurementWake     chan struct{}
 	measurementSnapshot connectionMeasurements
@@ -369,9 +397,9 @@ type connectionMeasurements struct {
 // production: connectionReconcile is that handler's, holds the row while the
 // transport lives, and retires it if its final disconnect fails. ipFamilyIntent
 // is the address family the transport declared it intends to prove (0, 4 or
-// 6) and appVersion the client's app version from its auth. Tests announce
-// without a reconcile through NewConnectionAnnounce*
-// (transport_announce_testing_test.go).
+// 6), appVersion the client's app version from its auth, and provideIntent
+// whether the transport declared provide intent. Tests announce without a
+// reconcile through NewConnectionAnnounce* (transport_announce_testing_test.go).
 func newConnectionAnnounceWithReconcile(
 	ctx context.Context,
 	cancel context.CancelFunc,
@@ -380,6 +408,7 @@ func newConnectionAnnounceWithReconcile(
 	clientAddress string,
 	ipFamilyIntent int,
 	appVersion string,
+	provideIntent bool,
 	handlerId server.Id,
 	connectionReconcile *handlerConnectionReconcile,
 	announceTimeout time.Duration,
@@ -394,6 +423,7 @@ func newConnectionAnnounceWithReconcile(
 		clientAddress:          clientAddress,
 		ipFamilyIntent:         ipFamilyIntent,
 		appVersion:             appVersion,
+		provideIntent:          provideIntent,
 		handlerId:              handlerId,
 		connectionReconcile:    connectionReconcile,
 		announceTimeout:        announceTimeout,
@@ -522,12 +552,29 @@ func (self *ConnectionAnnounce) run() {
 	// FIXME remove ip
 	// glog.Infof("[t]announce %s [%s]\n", self.clientId, self.clientAddress)
 
+	// Whether the client provides as it connects: its transport declared
+	// provide intent, or the provide modes it registered provide for
+	// discovery (the announce window gives a reconnecting client's provide
+	// time to land). Only then does its row record the address facts and is
+	// the connection located; a client that does not provide leaves no
+	// address data on the server, and the sync rounds below record them if
+	// it starts (owner, 2026-12-10). A read that fails is no provide modes:
+	// the first round reads them again.
+	providing := self.provideIntent
+	if !providing {
+		if readErr := self.recoverLiveCall(func() {
+			provideModes, err := model.GetProvideModes(self.ctx, self.clientId)
+			providing = err == nil && providesForDiscovery(provideModes)
+		}); readErr != nil {
+			providing = false
+		}
+	}
+	self.setProviding(providing)
+
 	// verify egress feeder (observed source ip, sn/VALIDATOR.md §8): while
-	// connected, this client's observed address is a candidate provider
-	// egress for `/verify` source-ip attribution. Feed on connect,
-	// ttl-refresh while connected, release only this connection on disconnect.
-	// Overlapping H1/H3 connections retain independent leases. The bijection gate in
-	// the model excludes shared or ambiguous ips (§8.2).
+	// its client provides, this connection's observed address is a candidate
+	// provider egress for `/verify` source-ip attribution
+	// (transport_announce_verify_lease.go).
 	// The settings resolve before the connection row commits: they raise when
 	// verify.yml cannot be read, and a raise after the commit but before the
 	// cleanup below is registered would leave the row connected.
@@ -556,14 +603,17 @@ func (self *ConnectionAnnounce) run() {
 		defer func() {
 			endConnect(heldConnectionId)
 		}()
-		connectionId, clientAddressHash, err = controller.ConnectNetworkClientWithIpFamily(
+		connectionId, clientAddressHash, err = controller.ConnectNetworkClientWithOptions(
 			self.ctx,
 			self.clientId,
 			self.clientAddress,
 			self.handlerId,
 			self.settings.LocationRetryTimeout,
-			self.ipFamilyIntent,
-			self.networkId,
+			&model.ConnectNetworkClientOptions{
+				IpFamilyIntent:          self.ipFamilyIntent,
+				Providing:               providing,
+				AuthenticatedNetworkIds: []server.Id{self.networkId},
+			},
 		)
 		if err == nil {
 			heldConnectionId = &connectionId
@@ -576,6 +626,10 @@ func (self *ConnectionAnnounce) run() {
 		glog.Infof("[t]could not connect client. err = %s\n", err)
 		return
 	}
+	// the connection's verify egress lease; nil when verification is off or
+	// the address cannot be attributed
+	var verifyLease *connectionVerifyLease
+	connectedTime := time.Now()
 	// Registered as soon as the committed row's id exists, so a raise in any
 	// later step still disconnects the row, exactly once. Handler retirement
 	// does not cover a row whose handler is alive, so when this final
@@ -594,9 +648,14 @@ func (self *ConnectionAnnounce) run() {
 			// database response cannot strand an idle transaction indefinitely.
 			cleanupCtx, cleanupCancel := connectionCleanupContext(self.ctx)
 			defer cleanupCancel()
+			// deletes the connection's row (owner, 2026-12-10)
 			disconnectErr := model.DisconnectNetworkClient(cleanupCtx, connectionId)
 			disconnectWritten = true
-			if verifyEgressOk {
+			connectionLifetimeHistogram.Observe(time.Since(connectedTime).Seconds())
+			// the workers are joined: a lease that may be in place is
+			// released, and none was ever written for a client that did not
+			// provide
+			if verifyLease != nil && verifyLease.held {
 				model.ClearVerifyConnectionEgress(cleanupCtx, self.clientId, connectionId, verifyEgressIp, verifySettings)
 			}
 			if glog.V(1) {
@@ -609,56 +668,10 @@ func (self *ConnectionAnnounce) run() {
 	}
 
 	if verifyEgressOk {
-		// A lease write that fails, the first one included, is retried with
-		// the bounded backoff, never later than the regular refresh, and never
-		// ends the transport: at worst the lease lapses after EgressTtl, which
-		// withdraws the address from attribution, as a closed connection does.
-		feedFailureCount := 0
-		feed := func() {
-			if feedErr := self.recoverLiveCall(func() {
-				// The lease refresh goes out with the process's other due
-				// refreshes, in one batch.
-				self.batcher().feedVerifyEgress(self.ctx, model.VerifyConnectionEgressFeed{
-					ClientId:     self.clientId,
-					ConnectionId: connectionId,
-					Ip:           verifyEgressIp,
-					Settings:     verifySettings,
-				})
-			}); feedErr != nil {
-				feedFailureCount += 1
-				defaultLiveFailureLog.record(liveFailureOperationVerifyEgressLease, feedFailureCount, feedErr)
-				return
-			}
-			feedFailureCount = 0
-		}
-		feed()
-		// only this worker feeds from here on. A refresh may come a sweep
-		// tick late, against a lease ttl several refreshes long.
-		feedTimeout := func() time.Duration {
-			timeout := verifySettings.EgressRefreshInterval
-			if 0 < feedFailureCount {
-				timeout = min(timeout, self.retryTimeout(feedFailureCount))
-			}
-			return timeout
-		}
-		self.startWorker(func() {
-			timeout := feedTimeout()
-			self.announceTimerArmedForTest(announceTimerVerify, timeout)
-			feedTimer := self.settings.timerSweep.NewTimer(timeout)
-			defer feedTimer.Stop()
-			for {
-				select {
-				case <-self.ctx.Done():
-					return
-				case <-feedTimer.C:
-					self.announceTimerFiredForTest(announceTimerVerify)
-				}
-				feed()
-				timeout = feedTimeout()
-				self.announceTimerArmedForTest(announceTimerVerify, timeout)
-				feedTimer.Reset(timeout)
-			}
-		})
+		verifyLease = newConnectionVerifyLease(self, connectionId, verifyEgressIp, verifySettings)
+		// fed now, before the connection is registered, for a client that
+		// provides as it connects
+		verifyLease.set(providing)
 	}
 
 	self.setConnectionId(connectionId)
@@ -745,7 +758,8 @@ func (self *ConnectionAnnounce) run() {
 		func() {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
-			if self.latencyTest == nil && self.speedTest == nil {
+			// a connection is tested only while its client provides
+			if self.providing && self.latencyTest == nil && self.speedTest == nil {
 				self.latencyCount = 0
 				self.speedCount = 0
 				if self.testConfig.AllowLatency() {
@@ -771,6 +785,14 @@ func (self *ConnectionAnnounce) run() {
 	nextStartTime := server.NowUtc()
 	// consecutive sync rounds whose read failed
 	syncFailureCount := 0
+	// whether the row records the connection's address facts, as it does
+	// from the connect for a client that provides as it connects, and
+	// consecutive failures to record or clear them
+	addressRecorded := providing
+	addressFailureCount := 0
+	// whether the last read found the client providing publicly, which a
+	// round's reliability stats follow
+	statsProvideEnabled := false
 	// One timer for the next test and one for the next sync round, each re-armed
 	// only after it fires. A time.After for both on every round left the one
 	// that did not fire in the timer heap, the test's for 12 to 24 hours. Both
@@ -859,9 +881,55 @@ func (self *ConnectionAnnounce) run() {
 			provideEnabled := currentProvideModes[model.ProvideModePublic]
 			providerVersion.update(provideEnabled, nextStartTime)
 			livenessLease.afterRead(currentProvideModes)
-			// stats only matter for providers
-			// avoid populating stats for non-providers
-			if provideEnabled || 0 < changedCount {
+
+			// The address facts, measurements and verify lease follow
+			// whether the client provides for discovery: a client that
+			// starts providing has its address recorded and its connection
+			// located from the address held in memory, so it is found
+			// without reconnecting, and one that stops has them cleared
+			// (owner, 2026-12-10). A write that fails keeps the transport
+			// and is retried next round.
+			providing := providesForDiscovery(currentProvideModes)
+			self.setProviding(providing)
+			if providing != addressRecorded {
+				var addressErr error
+				if raised := self.recoverLiveCall(func() {
+					if providing {
+						// a row no longer connected is neither recorded
+						// nor retried
+						_, addressErr = controller.RecordConnectionAddress(
+							self.ctx,
+							connectionId,
+							self.clientAddress,
+							self.ipFamilyIntent,
+							self.settings.LocationRetryTimeout,
+						)
+					} else {
+						model.ClearConnectionAddress(self.ctx, connectionId)
+					}
+				}); raised != nil {
+					addressErr = raised
+				}
+				if addressErr != nil {
+					addressFailureCount += 1
+					defaultLiveFailureLog.record(liveFailureOperationConnectionAddress, addressFailureCount, addressErr)
+				} else {
+					addressFailureCount = 0
+					addressRecorded = providing
+				}
+			}
+			if verifyLease != nil {
+				verifyLease.set(providing)
+			}
+
+			// stats only matter for providers: a round is recorded while
+			// the client provides publicly, and once more for the change
+			// that ends it, which invalidates its block. A client that does
+			// not provide records none, though every client's provide
+			// counts as a change (owner, 2026-12-10).
+			recordStats := provideEnabled || (0 < changedCount && statsProvideEnabled)
+			statsProvideEnabled = provideEnabled
+			if recordStats {
 				if established {
 					nextLatency := false
 					nextSpeed := false
@@ -1070,6 +1138,15 @@ func connectionVerifySettings() (*model.VerifySettings, bool) {
 		return nil, false
 	}
 	return controller.VerifySettings(), true
+}
+
+// Sets whether the client provides for discovery, as the announcement read it.
+// While it does not, the connection is neither tested nor sampled, and no
+// measurement is admitted (addMeasurementsWithLock).
+func (self *ConnectionAnnounce) setProviding(providing bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.providing = providing
 }
 
 // Installs the freshly minted registration identity and admits earlier samples
@@ -1323,13 +1400,15 @@ func (self *ConnectionAnnounce) updateMeasurements(updateWithLock func() connect
 }
 
 // Each fresh connection has one announcement and no preexisting measurement
-// rows (ConnectNetworkClientWithIpFamily mints its id inside registration).
+// rows (ConnectNetworkClientWithOptions mints its id inside registration).
 // Fold every sample in order before coalescing publication, retaining both
 // metrics. Counts saturate at the database bigint limit; further samples for a
 // saturated metric are ignored rather than wrapping or changing an unfenced
 // value. Closing refuses admission and discards the final unpublished snapshot.
+// A sample taken while the client does not provide is not admitted: only a
+// provider's connection is measured (owner, 2026-12-10).
 func (self *ConnectionAnnounce) addMeasurementsWithLock(measurements connectionMeasurements) {
-	if self.connectionId == nil || self.measurementsClosed ||
+	if self.connectionId == nil || self.measurementsClosed || !self.providing ||
 		(self.ctx != nil && self.ctx.Err() != nil) || (!measurements.latency && !measurements.speed) {
 		return
 	}

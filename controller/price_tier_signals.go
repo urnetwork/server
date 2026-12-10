@@ -3,16 +3,22 @@ package controller
 // The price tier of a purchase the server prices itself: crypto (USDC
 // through Solana Pay among it), Gamma and Stripe. These rails have no store
 // between the buyer and the price that would set the tier from its own
-// storefront, so the tier comes from the country signals the server holds
-// about the caller, never from a country the client sends
-// (storefront_country, the claimed country). A tier other than the default
-// (the regional tier) is priced only when every signal resolves to it (the
-// owner, 2026-11-21):
+// storefront, so the tier comes from the signals the server holds about the
+// caller, never from a country the client sends (storefront_country, the
+// claimed country). A tier other than the default (the regional tier) is
+// priced only when every signal resolves to it (the owner, 2026-11-21):
 //
 //   - ip: the purchase request's address;
 //   - signup: the address the account signed up from (network_onboarding);
-//   - connection: where the network's devices last connected from, as the
-//     connect servers placed them (model.NetworkConnectionCountries);
+//   - connection: the price tiers the latest connections of the network's
+//     devices qualified for, as the connect servers judged each address as
+//     it connected (model.ConnectionPriceTier), kept on each device's row
+//     and overwritten by its next connect. A tier, not a country: the server
+//     keeps no address data for a client that does not provide, and no
+//     connection row once it closes (owner, 2026-12-10). A device with no
+//     tier (one not connected since the tier was kept, or whose latest
+//     address had no country) is no signal, as a device the connect servers
+//     could not place was before;
 //   - billing: the Stripe customer's billing country, from its card
 //     (stripe_customer);
 //   - store: where the App Store and Google Play sold the network's
@@ -41,13 +47,14 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// Where a price tier signal's country came from.
+// Where a price tier signal came from.
 const (
 	// the purchase request's address
 	PriceTierSignalIp = "ip"
 	// the address the account signed up from (network_onboarding.country)
 	PriceTierSignalSignup = "signup"
-	// where one of the network's devices last connected from
+	// a price tier the latest connection of one of the network's devices
+	// qualified for; it carries no country
 	PriceTierSignalConnection = "connection"
 	// the Stripe customer's billing country: the card's billing address,
 	// else its issuing country
@@ -60,13 +67,15 @@ const (
 	PriceTierSignalCheckout = "checkout"
 )
 
-// PriceTierSignal is one country signal a price tier was decided from.
+// PriceTierSignal is one signal a price tier was decided from.
 type PriceTierSignal struct {
 	// one of the PriceTierSignal* values
 	Kind string `json:"kind"`
-	// upper-case ISO 3166-1 alpha-2
+	// upper-case ISO 3166-1 alpha-2; "" for a connection signal, which is a
+	// tier only
 	Country string `json:"country,omitempty"`
-	// the tier the country resolved to when the purchase was priced
+	// the tier the country resolved to when the purchase was priced, or for a
+	// connection signal the tier its connections qualified for
 	Tier string `json:"tier"`
 }
 
@@ -74,7 +83,7 @@ type PriceTierSignal struct {
 // purchase so its price can be audited.
 type PriceTierEvidence struct {
 	Tier string `json:"tier"`
-	// signals when a signal had a country, default when none did
+	// signals when there was a signal, default when there was none
 	Source string `json:"source"`
 	// the country the client sent (storefront_country), "" for none: kept to
 	// audit with, never priced from
@@ -85,9 +94,10 @@ type PriceTierEvidence struct {
 
 // The reads behind a purchase's price tier.
 type priceTierSignalSettings struct {
-	// The most of the network's devices whose connection countries are read,
-	// newest first. 32: an account's own devices are far fewer, and a
-	// provider fleet's newest 32 name where it runs. Non-positive reads none.
+	// The most of the network's devices whose latest connection's price tier
+	// is read, newest first. 32: an account's own devices are far fewer, and
+	// a provider fleet's newest 32 name where it runs. Non-positive reads
+	// none.
 	MaxConnectionDevices int
 }
 
@@ -106,7 +116,7 @@ var priceTierSignalSettingsFunc = defaultPriceTierSignalSettings
 // tests.
 var priceTierClientCountryFunc = clientCountryCode
 
-// The countries the server holds about a network, in one statement.
+// The signals the server holds about a network, in one statement.
 // Replaceable only by tests.
 var priceTierNetworkCountriesFunc = func(ctx context.Context, networkId server.Id, settings *priceTierSignalSettings) *model.NetworkCountrySignals {
 	return model.GetNetworkCountrySignals(ctx, networkId, settings.MaxConnectionDevices)
@@ -123,8 +133,8 @@ func ResolvePurchasePriceTier(clientSession *session.ClientSession, claimedCount
 	if clientSession.ByJwt != nil {
 		countries := priceTierNetworkCountriesFunc(clientSession.Ctx, clientSession.ByJwt.NetworkId, priceTierSignalSettingsFunc())
 		evidence.addSignal(PriceTierSignalSignup, countries.Signup)
-		for _, country := range countries.Connections {
-			evidence.addSignal(PriceTierSignalConnection, country)
+		for _, tierName := range countries.ConnectionPriceTiers {
+			evidence.addTierSignal(PriceTierSignalConnection, tierName)
 		}
 		evidence.addSignal(PriceTierSignalBilling, countries.Billing)
 		for _, country := range countries.Stores {
@@ -158,6 +168,27 @@ func (self *PriceTierEvidence) addSignal(kind string, country string) {
 		Kind:    kind,
 		Country: code,
 		Tier:    model.Pro().PriceTierForCountry(code).Name,
+	})
+}
+
+// addTierSignal records a tier as a signal of the kind, with no country: a
+// connection signal, whose tier the connect servers resolved from the
+// connection's address. An empty tier is no signal, and a signal is kept once.
+// A tier pro.yml no longer names is a signal all the same, which only a
+// signal of the same name agrees with, so it never prices a cheaper tier by
+// itself (decidePriceTier).
+func (self *PriceTierEvidence) addTierSignal(kind string, tierName string) {
+	if tierName == "" {
+		return
+	}
+	for _, signal := range self.Signals {
+		if signal.Kind == kind && signal.Country == "" && signal.Tier == tierName {
+			return
+		}
+	}
+	self.Signals = append(self.Signals, &PriceTierSignal{
+		Kind: kind,
+		Tier: tierName,
 	})
 }
 

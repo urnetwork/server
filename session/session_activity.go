@@ -57,6 +57,11 @@ redis.call('SET',KEYS[2],ARGV[4]);redis.call('PEXPIREAT',KEYS[2],accept);return 
 `
 
 // The hash-only task context intentionally cannot produce a usage observation.
+//
+// The place of a use is its address's country only, never its city or region
+// (owner, 2026-12-10). Its one reader is the network's own sessions list
+// (GetNetworkSessionsPage), which the apps show as where a session was last
+// used, with the parts they have, and color by its country code.
 func (self *ClientSession) LastUsedObservation(now time.Time) *SessionLastUsed {
 	if self.clientAddressHash != nil {
 		return nil
@@ -68,8 +73,6 @@ func (self *ClientSession) LastUsedObservation(now time.Time) *SessionLastUsed {
 	observation := &SessionLastUsed{UnixTime: now.Unix(), DeviceType: info.DeviceType, AppVersion: info.AppVersion, Distribution: info.Distribution}
 	if ip, _, err := self.ParseClientIpPort(); err == nil {
 		if place, err := server.GetIpInfo(ip); err == nil && place != nil {
-			observation.City = place.City
-			observation.Region = place.Region
 			observation.Country = place.Country
 			observation.CountryCode = place.CountryCode
 		}

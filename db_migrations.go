@@ -10955,9 +10955,9 @@ var migrations = []any{
 	// open rows in client order.
 	connectionOpenClientIndexMigration,
 
-	// Open rows by address: IsIpConnectedToNetwork, the ipinfo answer of
-	// whether the caller's address has an open connection
-	// (client_address_hash = $1 AND connected).
+	// Open rows by address: IsIpNetworkExit (IsIpConnectedToNetwork when this
+	// was written), the ipinfo answer of whether the caller's address has an
+	// open connection (client_address_hash = $1 AND connected).
 	connectionOpenAddressIndexMigration,
 
 	// Closed rows by disconnect time: the reaper's oldest closed rows
@@ -12131,6 +12131,16 @@ var migrations = []any{
 	// running release never reads them. Apply before deploying the taskworker
 	// that reads and writes them; the nightly's migrate does.
 	newSqlMigration(payinSweepSchemaSql),
+
+	// What a client's row keeps of its connections, which are deleted as they
+	// close (network_client_connect_facts_schema.go, owner 2026-12-10): a
+	// device's latest price tier and whether a client ever connected, two
+	// nullable columns with no default on network_client, added only when
+	// absent under a two-second lock bound. No row is rewritten, and the
+	// running release, which names the columns it writes, leaves them NULL.
+	// Apply before deploying the connect, api, taskworker and monitor that
+	// write and read them.
+	networkClientConnectFactsSchemaMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

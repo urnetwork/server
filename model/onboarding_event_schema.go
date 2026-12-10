@@ -108,8 +108,8 @@ const (
 	// EventConnectDay is written by the client connection path once per
 	// network per UTC day with at least one connection: the durable
 	// connection history the rollup's connect_7d, retention_d7 and
-	// retention_d30 read (network_client_connection is pruned 8 h after
-	// disconnect and cannot back them).
+	// retention_d30 read (network_client_connection rows are deleted as
+	// their connections close and cannot back them).
 	EventConnectDay = "connect.day"
 	// EventFeedbackTapped is a one-tap answer from a campaign feedback email
 	// (ur.io/f/<token>?r=n | ?why=reason), recorded when the link resolves, so
