@@ -1184,8 +1184,10 @@ func TestStripeInvoiceCreditTimesAreUtc(t *testing.T) {
 // A paid invoice can outlive the network named by its subscription metadata.
 // The lifecycle lock must still refuse every ledger/credit write, but this
 // terminal business exception must not masquerade as a Stripe adapter error
-// that pins the whole store watermark. The one-hour overlap may audit the same
-// evidence again; idempotency remains the absence of any credit-side write.
+// that pins the whole store watermark. The one-hour overlap lists the invoice
+// again, which adds no credit-side write and no second record: the
+// disposition is written once per invoice. Before, every pass that listed it
+// wrote another.
 func TestPaymentReconcileStripeDeletedDestinationIsDurableNotStoreError(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -1241,8 +1243,12 @@ func TestPaymentReconcileStripeDeletedDestinationIsDurableNotStoreError(t *testi
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, second.Credited, 0)
 		connect.AssertEqual(t, second.Errors, 0)
+		// the overlap listed the invoice again (its credit was refused again)
+		// and recorded nothing more
+		connect.AssertEqual(t, second.StoreResults[model.SubscriptionMarketStripe].Examined, 1)
 		secondEvents := model.GetPaymentReconciliationEvents(ctx, second.RunId)
-		connect.AssertEqual(t, countReconcileEvents(secondEvents, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable), 1)
+		connect.AssertEqual(t, countReconcileEvents(secondEvents, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable), 0)
+		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable, invoiceId), 1)
 		_, credited = model.GetStripeInvoiceNetworkId(ctx, invoiceId)
 		connect.AssertEqual(t, credited, false)
 		renewals, balances = paymentGuardWriteCounts(ctx, invoiceId)
@@ -1274,7 +1280,9 @@ func TestPaymentReconcileStripeDeletedDestinationAuditFailurePinsWatermark(t *te
 			"active", false,
 		)
 
+		// a dry run appends its row, and a real run appends the disposition once
 		previousAdder := addPaymentReconciliationEvent
+		previousOnceAdder := addPaymentReconciliationEventOnce
 		failTerminalAppend := true
 		addPaymentReconciliationEvent = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) error {
 			if failTerminalAppend && event.Action == model.PaymentReconcileActionCreditUnfulfillable {
@@ -1282,7 +1290,16 @@ func TestPaymentReconcileStripeDeletedDestinationAuditFailurePinsWatermark(t *te
 			}
 			return model.AddPaymentReconciliationEventInConn(connOwner, ctx, event)
 		}
-		t.Cleanup(func() { addPaymentReconciliationEvent = previousAdder })
+		addPaymentReconciliationEventOnce = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) (bool, error) {
+			if failTerminalAppend && event.Action == model.PaymentReconcileActionCreditUnfulfillable {
+				return false, errors.New("synthetic terminal audit append failure")
+			}
+			return model.AddPaymentReconciliationEventOnceInConn(connOwner, ctx, event)
+		}
+		t.Cleanup(func() {
+			addPaymentReconciliationEvent = previousAdder
+			addPaymentReconciliationEventOnce = previousOnceAdder
+		})
 
 		dryRun, err := RunPaymentReconciliationWithOptions(
 			reconcileTestSession(t, ctx),

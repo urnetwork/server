@@ -304,6 +304,33 @@ func GetPaymentReconcileUnknownToStoreInConn(connOwner server.PgConn,
 	reason string,
 	since time.Time,
 ) (recorded bool, errorRuns int) {
+	return GetPaymentReconcileRetryInConn(
+		connOwner,
+		ctx,
+		store,
+		evidence,
+		PaymentReconcileActionUnknownToStore,
+		reason,
+		since,
+	)
+}
+
+// GetPaymentReconcileRetryInConn reads the bounded-retry state of a store
+// object whose reconcile step keeps failing: whether its terminal disposition
+// (an event of action disposition, whatever its details) is recorded, and in
+// how many distinct runs since `since` it got an error event whose details
+// carry reason. Only real (non-dry-run) rows count, so a dry run never spends
+// or stands in for a real run's retry.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetPaymentReconcileRetryInConn(connOwner server.PgConn,
+	ctx context.Context,
+	store string,
+	evidence string,
+	disposition string,
+	reason string,
+	since time.Time,
+) (recorded bool, errorRuns int) {
 	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -327,7 +354,7 @@ func GetPaymentReconcileUnknownToStoreInConn(connOwner server.PgConn,
 				)
 			`,
 			store,
-			PaymentReconcileActionUnknownToStore,
+			disposition,
 			evidence,
 			PaymentReconcileActionError,
 			since,

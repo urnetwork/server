@@ -605,8 +605,9 @@ type PaymentReconcileRunOptions struct {
 	// DefaultPaymentReconcileSettings.
 	Settings *PaymentReconcileSettings
 
-	// the clock the run's time budget is read on; nil reads server.NowUtc.
-	// Set only by tests.
+	// the clock the run's start (its now) and its time budget are read on;
+	// nil reads server.NowUtc. Set only by tests, to run hourly runs back to
+	// back.
 	clock func() time.Time
 }
 
@@ -783,30 +784,51 @@ func (self *paymentReconcileRun) record(
 }
 
 // recordCreditUnfulfillable is the narrow exception to record's best-effort
-// contract. This event is the only durable handle for a paid invoice whose
-// destination is deleted or unresolved. If it is not persisted, count a store
-// error so the watermark stays fixed and the ordinary overlap retries it.
-// Completed credits/ends/metadata repairs retain their existing best-effort
-// audit behavior: their durable business writes must not be re-executed merely
-// because the secondary audit insert failed.
+// contract, for the x402 leg, whose record resolves the settled_not_granted
+// event it was written for, so each payment is recorded once. This event is
+// the only durable handle for a paid purchase whose destination is deleted or
+// unresolved. If it is not persisted, count a store error so the watermark
+// stays fixed and the next run retries it. Completed credits/ends/metadata
+// repairs retain their existing best-effort audit behavior: their durable
+// business writes must not be re-executed merely because the secondary audit
+// insert failed.
 func (self *paymentReconcileRun) recordCreditUnfulfillable(store string, evidence string, reason string) {
-	self.recordCreditUnfulfillableDetails(store, evidence, map[string]any{"reason": reason})
-}
-
-// recordCreditUnfulfillableDetails is recordCreditUnfulfillable with the
-// store identities support needs to place the payment (details must carry
-// "reason").
-func (self *paymentReconcileRun) recordCreditUnfulfillableDetails(store string, evidence string, details map[string]any) {
-	details["leg"] = "credit"
 	if !self.record(
 		store,
 		model.PaymentReconcileActionCreditUnfulfillable,
 		nil,
 		evidence,
-		details,
+		map[string]any{"reason": reason, "leg": "credit"},
 	) {
 		self.countStoreError(store)
 	}
+}
+
+// recordStripeCreditUnfulfillable records a paid Stripe invoice the credit
+// leg cannot credit (details must carry "reason": destination_deleted,
+// destination_unresolved, or credit_error once its bounded retry is spent),
+// with the store identities support needs to place the payment. It is a
+// disposition, written once per invoice like recordCreditUnfulfillableOnce:
+// a later pass that lists the invoice again (the listing's overlap) adds
+// nothing. Before, every pass that listed it wrote another row.
+//
+// It is the narrow exception to record's best-effort contract: the event is
+// the only durable handle for the payment, so a write that fails counts a
+// store error, the watermark stays fixed and the next pass writes it.
+// Completed credits, ends and metadata repairs keep their best-effort audit:
+// their durable business writes must not be re-executed merely because the
+// secondary audit insert failed. A dry run writes its dry_run row on every
+// pass, and counts the same error when that write fails.
+func (self *paymentReconcileRun) recordStripeCreditUnfulfillable(evidence string, details map[string]any) {
+	store := model.SubscriptionMarketStripe
+	details["leg"] = "credit"
+	if self.dryRun {
+		if !self.record(store, model.PaymentReconcileActionCreditUnfulfillable, nil, evidence, details) {
+			self.countStoreError(store)
+		}
+		return
+	}
+	self.recordOnce(store, model.PaymentReconcileActionCreditUnfulfillable, nil, evidence, details)
 }
 
 var addPaymentReconciliationEventOnce = model.AddPaymentReconciliationEventOnceInConn
@@ -857,31 +879,102 @@ func (self *paymentReconcileRun) recordOnce(
 	}
 }
 
-// Terminal destination exceptions retain durable disposition evidence. All
-// provider, schema, and local persistence failures continue to block progress.
+// The reason of a Stripe invoice's credit errors, which spend its bounded
+// retry, and of the credit_unfulfillable disposition the retry ends in
+// (stripeCreditErrorRetrySpent).
+const stripeCreditErrorReason = "credit_error"
+
+// Terminal destination exceptions retain durable disposition evidence, once
+// per invoice. Every other failure (provider, schema, local persistence, a
+// malformed or conflicting destination) is an error that holds the
+// watermark, so the next pass retries the invoice, until the invoice's
+// bounded retry is spent (stripeCreditErrorRetrySpent).
 func (self *paymentReconcileRun) recordStripeCreditError(invoice *StripeEventInvoiceObject, err error) {
 	evidence := invoice.Id
 	var unresolved *stripeInvoiceDestinationUnresolvedError
 	switch {
 	case errors.Is(err, model.ErrPaymentNetworkNotFound):
-		self.recordCreditUnfulfillable(model.SubscriptionMarketStripe, evidence, "destination_deleted")
+		self.recordStripeCreditUnfulfillable(evidence, map[string]any{"reason": "destination_deleted"})
 	case errors.As(err, &unresolved):
 		// a paid invoice that names no network (S11: no customer-email guess)
 		details := unresolved.details()
 		details["amount_total"] = invoice.Total
 		details["currency"] = invoice.Currency
-		self.recordCreditUnfulfillableDetails(model.SubscriptionMarketStripe, evidence, details)
+		self.recordStripeCreditUnfulfillable(evidence, details)
 	case errors.Is(err, errStripeInvoiceDestinationUnresolved):
-		self.recordCreditUnfulfillable(model.SubscriptionMarketStripe, evidence, "destination_unresolved")
+		self.recordStripeCreditUnfulfillable(evidence, map[string]any{"reason": "destination_unresolved"})
 	default:
+		details := map[string]any{
+			"error":  err.Error(),
+			"leg":    "credit",
+			"reason": stripeCreditErrorReason,
+		}
+		if self.stripeCreditErrorRetrySpent(invoice, details) {
+			return
+		}
 		self.record(
 			model.SubscriptionMarketStripe,
 			model.PaymentReconcileActionError,
 			nil,
 			evidence,
-			map[string]any{"error": err.Error(), "leg": "credit"},
+			details,
 		)
 	}
+}
+
+// stripeCreditErrorRetrySpent applies the bounded retry to a paid invoice whose
+// credit failed with an error (details: the error event's), as appleUnknownToStore
+// does to an App Store renewal the store does not know. Within the retry
+// (PaymentReconcileSettings.StripeCreditErrorRetryRuns runs within
+// StripeCreditErrorRetryLookback) it returns false, and the caller records the
+// error, which holds the watermark: the next pass lists the invoice again, so a
+// failure that clears is credited as usual. On the run that spends the last
+// retry, and on every run once the invoice's disposition is recorded, it
+// records credit_unfulfillable (credit_error, with the last error) once and
+// returns true: the invoice is no longer a store error, and the watermark
+// moves past it.
+//
+// Before, an invoice whose credit failed on every pass, such as one whose
+// subscription names a malformed network id or whose checkout sessions name
+// two networks, held the watermark forever: every later pass listed a longer
+// window, and the store's errors never cleared. A credit_unfulfillable
+// already recorded for the invoice, for any reason, is its disposition.
+// Nothing is credited from it; support credits the invoice once its
+// destination is fixed (the invoice.paid webhook resent from Stripe).
+func (self *paymentReconcileRun) stripeCreditErrorRetrySpent(
+	invoice *StripeEventInvoiceObject,
+	details map[string]any,
+) bool {
+	settings := self.runSettings()
+	// the runs that spent the retry: within the lookback, or all of them
+	since := time.Time{}
+	if 0 < settings.StripeCreditErrorRetryLookback {
+		since = self.now.Add(-settings.StripeCreditErrorRetryLookback)
+	}
+	recorded, errorRuns := model.GetPaymentReconcileRetryInConn(
+		self.connOwner,
+		self.clientSession.Ctx,
+		model.SubscriptionMarketStripe,
+		invoice.Id,
+		model.PaymentReconcileActionCreditUnfulfillable,
+		stripeCreditErrorReason,
+		since,
+	)
+	// this run's failure is one more attempt
+	if !recorded && errorRuns+1 < settings.StripeCreditErrorRetryRuns {
+		return false
+	}
+	if !recorded {
+		disposition := map[string]any{
+			"reason":       stripeCreditErrorReason,
+			"error":        details["error"],
+			"error_runs":   errorRuns + 1,
+			"amount_total": invoice.Total,
+			"currency":     invoice.Currency,
+		}
+		self.recordStripeCreditUnfulfillable(invoice.Id, disposition)
+	}
+	return true
 }
 
 // spend takes one unit of the current leg's API budget. false means the budget
@@ -1186,11 +1279,15 @@ func runPaymentReconciliation(
 	clientSession *session.ClientSession,
 	options *PaymentReconcileRunOptions,
 ) *PaymentReconcileRunResult {
+	now := server.NowUtc()
+	if options.clock != nil {
+		now = options.clock()
+	}
 	run := &paymentReconcileRun{
 		clientSession:                        clientSession,
 		connOwner:                            connOwner,
 		runId:                                server.NewId(),
-		now:                                  server.NowUtc(),
+		now:                                  now,
 		dryRun:                               options.DryRun,
 		solanaReceiverSweepSettings:          options.SolanaReceiverSweepSettings,
 		solanaUnfulfilledAmountMatchSettings: options.SolanaUnfulfilledAmountMatchSettings,
@@ -1340,6 +1437,11 @@ func runPaymentReconciliation(
 //
 //	paid subscription invoice since watermark, not in stripe_invoice ledger -> credit
 //	    (through stripeHandleInvoicePaid, gated by the ledger)
+//	deleted or unresolved destination                                         -> nothing
+//	    recorded once (credit_unfulfillable)
+//	any other credit failure                                                  -> error
+//	    which holds the watermark, so the next pass retries it; past its
+//	    bounded retry, recorded once (credit_unfulfillable, credit_error)
 //	subscription status canceled / incomplete_expired / unpaid, renewal active -> end
 //	    that invoice's renewal only (every open renewal is checked against its
 //	    own invoice's subscription; a network's other subscriptions keep theirs)
@@ -1617,7 +1719,7 @@ func (self *paymentReconcileRun) reconcileStripeInvoice(invoice *StripeEventInvo
 			// Match the real credit's lifecycle-lock refusal without
 			// consuming its ledger or pretending a different destination
 			// would receive the paid invoice.
-			self.recordCreditUnfulfillable(store, invoice.Id, "destination_deleted")
+			self.recordStripeCreditUnfulfillable(invoice.Id, map[string]any{"reason": "destination_deleted"})
 			return true
 		}
 		self.record(
