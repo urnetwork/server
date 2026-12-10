@@ -116,6 +116,9 @@ func (self *ProxyOpenVpnProfileKey) live(now time.Time) bool {
 // now. Nil for a proxy without OpenVPN, and for a proxy client from a read that
 // does not load them.
 func (self *ProxyClient) HostOpenVpnProfiles(now time.Time) []*ProxyOpenVpnProfileKey {
+	if !self.openvpnProfilesLoaded {
+		return nil
+	}
 	var profiles []*ProxyOpenVpnProfileKey
 	for _, profile := range self.openvpnProfiles {
 		if profile.live(now) {
@@ -125,10 +128,18 @@ func (self *ProxyClient) HostOpenVpnProfiles(now time.Time) []*ProxyOpenVpnProfi
 	return profiles
 }
 
+// OpenVpnProfilesLoaded is whether the read of the proxy client loaded its
+// OpenVPN profiles, so that HostOpenVpnProfiles is its whole set: an empty set
+// from such a read means the proxy has none.
+func (self *ProxyClient) OpenVpnProfilesLoaded() bool {
+	return self.openvpnProfilesLoaded
+}
+
 // Testing_NewProxyClientWithOpenVpnProfiles gives a proxy client the profiles a
 // read at readTime would have loaded, for tests without a database.
 func Testing_NewProxyClientWithOpenVpnProfiles(proxyClient ProxyClient, readTime time.Time, profiles ...*ProxyOpenVpnProfileKey) *ProxyClient {
 	proxyClient.openvpnProfiles = profiles
+	proxyClient.openvpnProfilesLoaded = true
 	proxyClient.wgPeersReadTime = readTime
 	return &proxyClient
 }
@@ -867,6 +878,7 @@ func setProxyClientOpenVpnProfiles(
 ) {
 	for proxyId, proxyClient := range proxyClients {
 		proxyClient.openvpnProfiles = proxyIdProfiles[proxyId]
+		proxyClient.openvpnProfilesLoaded = true
 	}
 }
 

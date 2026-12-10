@@ -222,6 +222,11 @@ func TestCreateOpenVpnProxy(t *testing.T) {
 				hostProfiles[0].CertificateSha256 != testOpenVpnCertificateSha256(t, profile.ClientCert) {
 				t.Fatalf("host profiles = %+v", hostProfiles)
 			}
+			// the warmup's read of the one proxy too
+			warmed, err := GetProxyClient(ctx, proxyResult.ProxyId)
+			if err != nil || len(warmed.HostOpenVpnProfiles(time.Now())) != 1 || !warmed.OpenVpnProfilesLoaded() {
+				t.Fatalf("warmup read: %v %+v", err, warmed)
+			}
 			// a delivery of the change reads the same
 			proxyClients, _, err = GetProxyClientsSince(ctx, proxyResult.ProxyHost, proxyResult.Block, proxyResult.ChangeId)
 			if err != nil || len(proxyClients[proxyResult.ProxyId].HostOpenVpnProfiles(time.Now())) != 1 {

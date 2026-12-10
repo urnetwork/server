@@ -134,6 +134,12 @@ func TestOpenVpnServerFollowsDeliveries(t *testing.T) {
 	)), nil)
 	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 2)
 
+	// a read that did not load the profiles, as a warmup's WireGuard read,
+	// revokes nothing
+	readTime = readTime.Add(time.Second)
+	connect.AssertEqual(t, s.AddProxyClients(model.Testing_NewProxyClientWithWgPeers(model.ProxyClient{ProxyId: proxyId}, readTime)), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 2)
+
 	// a full sync without the other proxy removes its profile; an empty full
 	// set removes nothing
 	syncStart := time.Now().Add(time.Second)

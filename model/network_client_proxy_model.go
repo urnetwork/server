@@ -649,6 +649,9 @@ type ProxyClient struct {
 	// the rows of proxy_client_openvpn_profile, for a proxy host, from the
 	// same read as wgPeers; never part of any json
 	openvpnProfiles []*ProxyOpenVpnProfileKey
+	// whether the read loaded them: a read that did not (GetActiveProxyWgClients)
+	// says nothing about the proxy's profiles
+	openvpnProfilesLoaded bool
 	// the profile a create made, every field, for its answer only
 	createdOpenVpnProfile *OpenVpnProfile
 	// when the read that loaded them began; zero when none did
@@ -1209,6 +1212,10 @@ func GetProxyClient(ctx context.Context, proxyId server.Id) (proxyClient *ProxyC
 				map[server.Id]*ProxyClient{proxyId: proxyClient},
 				loadProxyWgPeersInConn(ctx, conn, true, []server.Id{proxyId}),
 				readTime,
+			)
+			setProxyClientOpenVpnProfiles(
+				map[server.Id]*ProxyClient{proxyId: proxyClient},
+				loadProxyOpenVpnProfilesInConn(ctx, conn, []server.Id{proxyId}),
 			)
 		}
 	})

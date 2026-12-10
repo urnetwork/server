@@ -245,7 +245,8 @@ func (self *openVpnServer) AddProxyClients(proxyClients ...*model.ProxyClient) e
 		self.viewLock.Lock()
 		defer self.viewLock.Unlock()
 		for _, proxyClient := range proxyClients {
-			if proxyClient == nil {
+			// a read that did not load the profiles says nothing about them
+			if proxyClient == nil || !proxyClient.OpenVpnProfilesLoaded() {
 				continue
 			}
 			readTime := proxyClient.WgPeersReadTime()
@@ -289,7 +290,7 @@ func (self *openVpnServer) SyncProxyClients(proxyClients []*model.ProxyClient, s
 	self.openVpnProxy.SyncClients(clients, syncStartTime)
 	held := map[server.Id]bool{}
 	for _, proxyClient := range proxyClients {
-		if proxyClient != nil {
+		if proxyClient != nil && proxyClient.OpenVpnProfilesLoaded() {
 			held[proxyClient.ProxyId] = true
 		}
 	}
