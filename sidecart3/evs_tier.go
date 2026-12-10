@@ -75,14 +75,13 @@ func newEvsTier(settings *EvsTierSettings) (*fault.EvsTier, func()) {
 	install := func() error {
 		installOnce.Do(func() {
 			key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
-			revocationKey := oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)
 			stateLock.Lock()
 			defer stateLock.Unlock()
 			if removed {
 				installErr = errEvsTierRemoved
 				return
 			}
-			pops = append(pops, oauth.Testing_SetIssuer(evsTierIssuer), oauth.Testing_SetSignerKeys(key, revocationKey))
+			pops = append(pops, oauth.Testing_SetIssuer(evsTierIssuer), oauth.Testing_SetSignerKeys(key))
 			verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 				Issuer: evsTierIssuer,
 				Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,

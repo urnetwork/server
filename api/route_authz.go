@@ -408,6 +408,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
+	"GET /sidecar/signing-key/([^/]+)":              routeAccessClient,   // a signing key the caller's network names, by its hash (§5.15)
 	"GET /sidecar/sync/poll":                        routeAccessClient,   // the bearer's own client's hints (§6.8)
 	"GET /sidecar/sync/versions":                    routeAccessClient,   // the bearer's own client's versions (§6.8)
 	"GET /sidecar/sync/([^/]+)":                     routeAccessClient,   // core: the bearer's own client's state (§6.8)
@@ -421,6 +422,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /internal/gate/usage-batch":               routeAccessPublic,   // a host's internal bearer; the batch's producer is its own (QD-055)
 	"POST /sidecar/push-token":                      routeAccessClient,   // the bearer's own client's wake token (§18.7)
 	"POST /sidecar/wake":                            routeAccessClient,   // another admitted device of the bearer's member, by the controller (§6.16)
+	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
 	"GET /mail/status":                              routeAccessClient,   // the bearer's network's mail status (§15.15)
@@ -607,9 +609,10 @@ var strictExpRoutes = map[string]bool{
 	"GET /key/([^/]+)":            true,
 	"POST /connect/control":       true,
 	// §5.15's sidecar routes (CORE-M1-06)
-	"POST /sidecar/bind":            true,
-	"GET /sidecar/identity/([^/]+)": true,
-	"GET /sidecar/identity":         true,
+	"POST /sidecar/bind":               true,
+	"GET /sidecar/identity/([^/]+)":    true,
+	"GET /sidecar/identity":            true,
+	"GET /sidecar/signing-key/([^/]+)": true,
 	// §6.8's sync routes (PROTO-M1-10)
 	"GET /sidecar/sync/poll":     true,
 	"GET /sidecar/sync/versions": true,
@@ -626,6 +629,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /sidecar/push-token": true,
 	// §6.16's summons of a silent own app host (PROTO-M8-02)
 	"POST /sidecar/wake": true,
+	// §6.8's Local stores: a store holder's content-free evs hints for its sleeping subscribers (D-PROTO-24)
+	"POST /sidecar/hint": true,
 	// §18.8's unload beacon (TEAM-M1-10), Public: a bearer is ignored there
 	"POST /sidecar/close": true,
 	// §7.8's enrollment (TEAM-M1-04), Public: a bearer is ignored there
@@ -698,15 +703,16 @@ var strictExpRoutes = map[string]bool{
 // the Public token route's, which takes F's token in its form (oauth's
 // exchange_scopes.go gives it the config's r alone).
 var forwardOnlyRoutes = map[string]bool{
-	"GET /auth/refresh":              true,
-	"POST /network/auth-client":      true,
-	"POST /network/remove-client":    true,
-	"GET /network/config/projection": true,
-	"GET /sidecar/identity/([^/]+)":  true,
-	"GET /sidecar/identity":          true,
-	"GET /sidecar/sync/poll":         true,
-	"GET /key/([^/]+)":               true,
-	"POST /connect/control":          true,
+	"GET /auth/refresh":                true,
+	"POST /network/auth-client":        true,
+	"POST /network/remove-client":      true,
+	"GET /network/config/projection":   true,
+	"GET /sidecar/identity/([^/]+)":    true,
+	"GET /sidecar/identity":            true,
+	"GET /sidecar/signing-key/([^/]+)": true,
+	"GET /sidecar/sync/poll":           true,
+	"GET /key/([^/]+)":                 true,
+	"POST /connect/control":            true,
 }
 
 // The routes where a strict_exp bearer proves its ClientKey (§7.4). The third

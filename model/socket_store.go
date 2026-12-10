@@ -378,10 +378,10 @@ func socketRegistrationRecord(registration *sidecar.SocketRegistration) string {
 
 // Where m:<L>'s lease fields begin, by its field count: an m with 17.2.10's two lists has fourteen
 // registration fields, one from before has twelve, and either may carry the three lease fields or not; an
-// m the group script writes now carries store_genesis as a fifteenth registration field and always the
-// three lease fields, eighteen in all. A record of registration fields alone is never written with
-// store_genesis, so fifteen keeps meaning twelve and the lease's three. 0 for no lease, -1 for a count no
-// record has.
+// m the group script writes now carries store_genesis and the stated expiry as a fifteenth and sixteenth
+// registration field and always the three lease fields, nineteen in all, and one written before the stated
+// expiry eighteen. A record of registration fields alone is never written with store_genesis, so fifteen
+// keeps meaning twelve and the lease's three. 0 for no lease, -1 for a count no record has.
 func socketLeaseFieldIndex(fieldCount int) int {
 	switch fieldCount {
 	case 12, 14:
@@ -392,14 +392,26 @@ func socketLeaseFieldIndex(fieldCount int) int {
 		return 14
 	case 18:
 		return 15
+	case 19:
+		return 16
 	}
 	return -1
 }
 
-// The store_genesis field of an m, in hex, after acme and before the lease's three (DESIGN §9.8's
+// The store_genesis field of an m, in hex, after acme and before the stated expiry (DESIGN §9.8's
 // registration record, D-SOCK-17): empty for every name but evs/store.
 func socketStoreGenesisField(registration *sidecar.SocketRegistration) string {
 	return hex.EncodeToString(registration.StoreGenesis)
+}
+
+// The stated expiry field of an m, after store_genesis and before the lease's three: the expiry a tls/
+// registration states, SocketRegistration.GrantExpireMillis in decimal, which a Community ticket's grant end
+// reads (sock-1; D-TLS-16, QD-1576). Empty for none, as for every other name.
+func socketStatedExpireField(registration *sidecar.SocketRegistration) string {
+	if registration.GrantExpireMillis <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(registration.GrantExpireMillis, 10)
 }
 
 // What m:<L>'s last three fields hold: the listener's sidecar, the lease's position and its set
@@ -494,7 +506,7 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 	if registration.Claim, err = base64.StdEncoding.DecodeString(fields[11]); err != nil {
 		return nil, 0, malformed
 	}
-	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 {
+	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 || len(fields) == 19 {
 		if fields[12] != "" {
 			for _, nameHex := range strings.Split(fields[12], ",") {
 				name, err := hexText(nameHex)
@@ -522,12 +534,18 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 			}
 		}
 	}
-	if len(fields) == 18 {
+	if len(fields) == 18 || len(fields) == 19 {
 		if registration.StoreGenesis, err = hex.DecodeString(fields[14]); err != nil {
 			return nil, 0, malformed
 		}
 		if len(registration.StoreGenesis) == 0 {
 			registration.StoreGenesis = nil
+		}
+	}
+	if len(fields) == 19 && fields[15] != "" {
+		// the stated expiry, positive where written
+		if registration.GrantExpireMillis, err = strconv.ParseInt(fields[15], 10, 64); err != nil || registration.GrantExpireMillis <= 0 {
+			return nil, 0, malformed
 		}
 	}
 	reportMillis := int64(0)
@@ -841,6 +859,7 @@ func (self *SocketStore) ApplyPage(ctx context.Context, page *socketsservice.Soc
 					socketRegistrationRecord(registration), registration.Inflight,
 					hex.EncodeToString([]byte(registration.Protocol)), exclusive,
 					sidecarHex, setVersion, policyVersion, socketStoreGenesisField(registration),
+					socketStatedExpireField(registration),
 				},
 			})
 		}
@@ -1138,8 +1157,9 @@ var _ socketsservice.SocketListenersStore = (*SocketStore)(nil)
 
 // See socketsservice.SocketListenersStore (§9.6's listeners list; D-SOCK-21, D-SOCK-22). One script on the group's
 // slot: an HSCAN of the group's m: fields, count a call, each kept only while its lease in ix is live, sorted by
-// listener client id within the batch. The cursor is opaque to the caller: HSCAN's cursor with the last listener
-// this batch gave, so a batch larger than count, as a small hash's whole listpack is, still pages, and no lease of a
+// listener client id within the batch. The cursor is opaque to the caller: while a batch has more past the last
+// listener a page gave, that batch's own HSCAN cursor with that listener, and once it is spent the next batch's, so
+// a batch larger than count, as a hashtable bucket holding several leases can be, still pages, and no lease of a
 // batch shows twice; a lease written between pages may show or not, as the interface allows.
 func (self *SocketStore) ListListenerPage(ctx context.Context, networkId connect.Id, nameKey []byte, cursor string, count int) ([]*socketsservice.SocketStoreListener, string, error) {
 	if count <= 0 || len(nameKey) == 0 {
@@ -1185,7 +1205,9 @@ func (self *SocketStore) ListListenerPage(ctx context.Context, networkId connect
 		}
 		switch {
 		case values[1] != "":
-			nextCursor = values[0] + ":" + values[1]
+			// the batch has more past the last listener taken: the next page scans this batch again, as the next
+			// batch would leave the rest of this one out and drop its own leases below that listener
+			nextCursor = strconv.FormatUint(scanCursor, 10) + ":" + values[1]
 		case values[0] != "0":
 			nextCursor = values[0] + ":"
 		}

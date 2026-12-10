@@ -33,9 +33,8 @@ package model
 //     Team, and on Community while a downgrade's or a lapse's grace keeps hosted copies, its network_acl_head row
 //     standing, or a hold placed during one keeps them past its end, the grace's deletion having copied the head row
 //     into that hold (copyHeldAclHeadBeforeRemovalInTx) while the repos it covers stay at the shred's step 4. A
-//     Community network outside both keeps its store on its own devices, so these sections say no store held, whole
-//     and empty, and read nothing. A hold placed outside a grace keeps no store: it covers the network's server rows
-//     alone, and the store's sections still say no store held;
+//     Community network with neither hosted copy keeps its store on its own devices, so these sections say no store
+//     held, whole and empty;
 //   - sock-1 on Community alone: the network's live leases at production time through the sockets store
 //     (socketsservice.SocketStore's ListNames, then ListListeners for each name), each lease's name, in plaintext for
 //     tls/, smtp/, ur/ and evs/store and else its token path, its listener's client and sidecar, its listen, protocol,
@@ -43,8 +42,7 @@ package model
 //     draining flags, certified hosts and lease end; never a sealed name or a signed claim. On another network the
 //     section says not reached.
 //
-// A head that does not read never says no store held: the store's sections then read as any network's. A sockets
-// store that does not read makes sock-1 unavailable.
+// A failed custody read makes the store's sections unavailable. A failed sockets read makes sock-1 unavailable.
 //
 // AbuseReader.ProduceLegalRequest is the one way to a production: it refuses a closed request and one lacking either
 // sign-off or signed twice by one person, writes the read's abuse_access_log row first (lookup kind production, the
@@ -62,6 +60,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/connect"
@@ -283,79 +282,42 @@ func currentAbuseProductionSocketStore() socketsservice.SocketStore {
 type abuseProductionReach struct {
 	// Community's rules hold for the network: at api, and on its tier
 	community bool
+	tierKnown bool
 	// URnetwork holds the network's store: its projection, evs's repos or gkm's groups
 	storeHeld bool
+	// The hosted head or a hold's retained copy could not be read.
+	storeErr error
 }
 
-// The table a grace's deletion copies into the holds that cover the network (copyHeldAclHeadBeforeRemovalInTx).
-const abuseProductionHeadTable = "network_acl_head"
-
-// The network's reach at now, Community as NetworkLogLocal reads a free network, from one read of the tier at the
-// source of truth, so a tier that changes during the reading cannot pair one tier's answer with the other's. The read
-// refreshes no cache: NetworkTierOfFresh's refresh reconciles the zone's mail policy, and a production writes nothing
-// the network could see. A paid network whose log stays local until its upgrade's migration adopts it keeps Pro's and
-// Team's reading. A Community network's store is held while its network_acl_head row stands, a downgrade's or a
-// lapse's grace, or while a live hold keeps the hosted copies past the grace's end; a binary that links no head table
-// keeps no head, so no grace, as NetworkLogLocal reads it. A head that does not read is taken as standing.
+// Read the tier and hosted custody in one snapshot. The read refreshes no cache and does not reconcile the zone's
+// mail policy. A paid network keeps Pro or Team's reading while its upgrade's migration adopts the local log.
 func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time.Time) *abuseProductionReach {
 	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return &abuseProductionReach{storeHeld: true}
+		return &abuseProductionReach{tierKnown: true, storeHeld: true}
 	}
-	if _, tierEntitlement := loadNetworkTierInConn(nil, ctx, networkId); tierEntitlement.tier != NetworkTierFree {
-		return &abuseProductionReach{storeHeld: true}
-	}
-	head, err := GetNetworkAclHead(ctx, networkId)
-	if (err != nil && !errors.Is(err, ErrNetworkAclHeadUnavailable)) || head != nil {
-		return &abuseProductionReach{community: true, storeHeld: true}
-	}
-	return &abuseProductionReach{community: true, storeHeld: abuseProductionHoldKeepsHostedCopies(ctx, networkId, now)}
-}
-
-// Whether a hold of the network live at now keeps hosted copies of its store past a grace's end: the grace's deletion
-// copies the network_acl_head row into each hold covering the network before it removes the row, and a hold keeps the
-// repos it covers at the shred's step 4 and defers the deletion's objects stage, gkm's objects and the projection's,
-// until it ends (sidecarrestore/network_evs_delete.go), so a deletion part of that table under a live hold says so,
-// one an ended hold's move gave it (moveLegalHoldCopiesInTx) as well. A network's own deletion under a hold copies its
-// head row the same way, and reads the same. Only each part's header is read.
-func abuseProductionHoldKeepsHostedCopies(ctx context.Context, networkId server.Id, now time.Time) bool {
-	if !server.SidecarMg5Linked() {
-		return false
-	}
-	settings := DefaultAbuseHoldCopySettings()
-	kept := false
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT substring(copied.copied_rows FROM 1 FOR $3)
-				FROM abuse_legal_hold hold
-				INNER JOIN abuse_legal_hold copied ON
-					copied.network_id = hold.network_id AND
-					copied.case_id = hold.case_id AND
-					0 < copied.part
-				WHERE
-					hold.network_id = $1 AND
-					hold.part = 0 AND
-					(hold.expire_time IS NULL OR $2 < hold.expire_time) AND
-					copied.copied_rows IS NOT NULL
-			`,
-			networkId,
-			now.UTC(),
-			holdCopyPartPrefixByteCount+settings.PartHeaderMaxByteCount,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var prefix []byte
-				server.Raise(result.Scan(&prefix))
-				header, _, err := readHoldCopyPartHeader(prefix, settings)
-				// a part no copy wrote says nothing
-				if err == nil && header.Kind == HoldCopyPartKindDeletion && header.Table == abuseProductionHeadTable {
-					kept = true
+	reach := &abuseProductionReach{}
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			*reach = abuseProductionReach{}
+			_, entitlement := loadNetworkTierWithConn(ctx, tx, networkId)
+			reach.community = entitlement.tier == NetworkTierFree
+			reach.tierKnown = true
+			if !reach.community {
+				reach.storeHeld = true
+				return
+			}
+			if server.SidecarMg2Linked() {
+				head, err := getNetworkAclHeadIn(ctx, tx, networkId)
+				if err != nil || head != nil {
+					reach.storeHeld = head != nil
+					reach.storeErr = err
+					return
 				}
 			}
-		})
-	})
-	return kept
+			reach.storeHeld, reach.storeErr = readHeldHostedCopiesIn(ctx, tx, networkId, now)
+		}, pgx.ReadOnly)
+	}, func(err error) { reach.storeErr = err })
+	return reach
 }
 
 // Exports the request for counsel at now, the path in the file header.
@@ -420,10 +382,16 @@ func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, 
 	}
 	switch row.Networks {
 	case AbuseProductionStoreNetwork:
+		if reach.storeErr != nil {
+			return unavailable("the network's hosted storage custody could not be verified")
+		}
 		if !reach.storeHeld {
 			return withState(AbuseProductionStateNoStoreHeld, "a Community network outside a downgrade's or a lapse's grace keeps its store on its own devices, so URnetwork holds none of its projection, evs or gkm objects (owner decision 816, D-ABUSE-9)")
 		}
 	case AbuseProductionCommunityNetwork:
+		if !reach.tierKnown {
+			return unavailable("the network's tier could not be verified")
+		}
 		if !reach.community {
 			return withState(AbuseProductionStateNotReached, "§21.9 reaches this row for a Community network alone")
 		}
@@ -486,7 +454,7 @@ func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, 
 		var err error
 		records, truncated, err = exportAbuseProductionSocketRegistrations(ctx, networkId, settings)
 		if err != nil {
-			return unavailable(fmt.Sprintf("the sockets store could not be read: %v", err))
+			return unavailable("the sockets store could not be read")
 		}
 		if truncated {
 			section.State = AbuseProductionStateTruncated

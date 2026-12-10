@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 // §5.15's routes through the controller, on bindings sidecar signs for real.
@@ -49,11 +50,21 @@ type sidecarBindTestKeys struct {
 
 func newSidecarBindTestKeys(t testing.TB) *sidecarBindTestKeys {
 	t.Helper()
-	identitySeed := make([]byte, 32)
+	identitySeed := make([]byte, bridge.SigningSeedByteCount)
 	if _, err := rand.Read(identitySeed); err != nil {
 		t.Fatal(err)
 	}
 	return &sidecarBindTestKeys{identitySeed: identitySeed, sidecarId: server.NewId()}
+}
+
+// The identity key's public key.
+func (self *sidecarBindTestKeys) identityPublicKey(t testing.TB) []byte {
+	t.Helper()
+	identityKey, err := bridge.SigningKeyFromSeed(self.identitySeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identityKey.PublicKey()
 }
 
 // A binding of generation for the session's client, signed by both keys.
