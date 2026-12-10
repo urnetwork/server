@@ -22616,7 +22616,10 @@ not credit is counted per rail by the subscriptions snapshot as
 (a `solana_unfulfilled_payment` row, written by the Helius webhook, the
 reconcile or its receiver leg), each crypto coin (a `crypto_payment_receipt`
 in `seen`, `confirmed` or `review`), and `gamma` (a spent `gamma_charge` whose
-intent is neither credited nor voided). The panel is "received payments not
+intent is neither credited nor voided). A payment whose coins the owner sent
+back on the customer's request is recorded with `bringyourctl crypto return`
+(owner decision 3, 2026-12-10): its receipt moves to `returned`, its USDC row
+to the `returned` reason, and neither the panel nor any alert counts it. The panel is "received payments not
 credited" on the subscriptions dashboard. The alerts read the same rows
 directly: a Solana row pages as `payment-solana-unfulfilled` above, a gamma
 charge as §2.22a, and the crypto receipts no class above names page or warn
@@ -22654,8 +22657,9 @@ here, per coin, with first-seen ages:
   USDC) credits it at any age and delivers the order's cards; past 30 days
   the order has lost its note, signature and friends' addresses to the gift
   retention, so the buyer gets every card. Once it is credited, the usual
-  unlink follows 30 days after the credit; void it (`bringyourctl crypto
-  void`) once its coins are returned or the payment is given up, and the next
+  unlink follows 30 days after the credit; once its coins are returned,
+  record it with `bringyourctl crypto return` (void the invoice with
+  `bringyourctl crypto void` when the payment is given up), and the next
   daily unlink forgets the order. A gift invoice therefore reads `unlinked`
   only for a payment first seen after its unlink, which no tool credits.
   Network invoices are unlinked at 30 days paid or not: one with a held
