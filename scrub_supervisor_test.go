@@ -31,13 +31,22 @@ import (
 // added, opted in to the scrubbing parent when supervised.
 func testingScrubChild(t *testing.T, childTest string, supervised bool, env ...string) *exec.Cmd {
 	t.Helper()
+	return testingScrubChildWithLogYaml(t, childTest, supervised, testingLogVaultYaml(), env...)
+}
+
+// testingScrubChild with logYaml as the vault's log.yml, or no log.yml where
+// logYaml is empty, as a deployment without a log key has none.
+func testingScrubChildWithLogYaml(t *testing.T, childTest string, supervised bool, logYaml string, env ...string) *exec.Cmd {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	vaultHome := t.TempDir()
-	if err := os.WriteFile(vaultHome+"/log.yml", []byte(testingLogVaultYaml()), 0600); err != nil {
-		t.Fatal(err)
+	if logYaml != "" {
+		if err := os.WriteFile(vaultHome+"/log.yml", []byte(logYaml), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	child := exec.Command(executable, "-test.run=^"+childTest+"$", "-test.count=1")
 	child.Env = append([]string{
@@ -205,6 +214,46 @@ func TestScrubbingParentExitChild(t *testing.T) {
 	logs := ScrubCommandLogs()
 	fmt.Fprintf(os.Stderr, "failed for network %s from 203.0.113.9 as pid %d with parent %d\n", networkId, os.Getpid(), os.Getppid())
 	logs.Exit(3)
+}
+
+// A main starts the scrubbing parent only with the deployment's log key. With
+// no log.yml it scrubs in its own process, its identifiers dropped for
+// markers, and stays the process its caller started: a container's first
+// process, whose start a monitor older than the scrubbing parent joins with
+// the main's own (monitor provider_connections_native.go). So services that
+// roll out before their log key keep that monitor's censuses matching. With
+// the key, the main runs as the scrubbing parent's child.
+func TestScrubbingParentStartsOnlyWithALogKey(t *testing.T) {
+	for _, withKey := range []bool{false, true} {
+		networkId := connect.NewId()
+		logYaml := ""
+		if withKey {
+			logYaml = testingLogVaultYaml()
+		}
+		child := testingScrubChildWithLogYaml(t, "TestScrubbingParentExitChild", true, logYaml,
+			"URNETWORK_SCRUB_PARENT_EXIT_NETWORK_ID="+networkId.String(),
+		)
+		output, err := child.CombinedOutput()
+		exitErr, ok := err.(*exec.ExitError)
+		if !ok || exitErr.ExitCode() != 3 {
+			t.Fatalf("key %t: the main ended with %v, want its exit code 3: %q", withKey, err, output)
+		}
+		if strings.Contains(string(output), networkId.String()) || strings.Contains(string(output), "203.0.113.9") {
+			t.Fatalf("key %t: the main's id or address reached the descriptor: %q", withKey, output)
+		}
+		ranAsStarted := strings.Contains(string(output), fmt.Sprintf(" as pid %d with parent ", child.Process.Pid))
+		ranAsChild := strings.Contains(string(output), fmt.Sprintf(" with parent %d\n", child.Process.Pid))
+		if !withKey {
+			if !ranAsStarted || ranAsChild {
+				t.Fatalf("no key: the main did not run in the process its caller started (%d): %q", child.Process.Pid, output)
+			}
+			if !strings.Contains(string(output), "failed for network [id] from [scrubbed] as pid ") {
+				t.Fatalf("no key: the main's id was not dropped for its marker: %q", output)
+			}
+		} else if ranAsStarted || !ranAsChild {
+			t.Fatalf("key: the main did not run as the scrubbing parent's child (%d): %q", child.Process.Pid, output)
+		}
+	}
 }
 
 // The variable that tells a process it is the scrubbing parent's child, set by

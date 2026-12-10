@@ -270,17 +270,19 @@ func scrubKeyNotice(keyErr error) string {
 }
 
 // ScrubProcessLogs for a main that runs its command itself rather than
-// through CommandLogs (cli/monitor). It makes the process the scrubbing parent
-// (scrub_supervisor.go), as ScrubCommandLogs does, so it returns only in the
-// child, whose descriptors already are the parent's pipes and whose restore
-// does nothing, or where the child cannot be started, as ScrubProcessLogs.
+// through CommandLogs (cli/monitor). With the deployment's log key it makes
+// the process the scrubbing parent (scrub_supervisor.go), as ScrubCommandLogs
+// does, so it returns only in the child, whose descriptors already are the
+// parent's pipes and whose restore does nothing; without a key, or where the
+// child cannot be started, it returns as ScrubProcessLogs.
 func SuperviseProcessLogs() (func(), error) {
 	if scrubbedByParent {
 		watchScrubbingParent()
 		return func() {}, nil
 	}
 	settings, keyErr := LoadLogScrubSettings()
-	if scrubCommandSupervises && scrubMaySupervise() {
+	// only with the deployment's log key (scrubSupervisesWithKeyError)
+	if scrubCommandSupervises && scrubSupervisesWithKeyError(keyErr) && scrubMaySupervise() {
 		superviseScrubbedChild(settings, keyErr, syscall.Stderr, syscall.Stdout)
 	}
 	return scrubProcessLogsWithKeyError(settings, keyErr, syscall.Stderr, syscall.Stdout)
@@ -310,10 +312,11 @@ type CommandLogs struct {
 }
 
 // ScrubCommandLogs is ScrubProcessLogs for a command's main. Call it as the
-// first statement, before anything can log, and defer Flush. It makes the
-// process the scrubbing parent of a child that runs the main
-// (scrub_supervisor.go), so it returns only in the child, or where the child
-// cannot be started, having scrubbed in the process. When the scrubber cannot
+// first statement, before anything can log, and defer Flush. With the
+// deployment's log key it makes the process the scrubbing parent of a child
+// that runs the main (scrub_supervisor.go), so it returns only in the child;
+// without a key, or where the child cannot be started, it returns having
+// scrubbed in the process. When the scrubber cannot
 // be installed the process refuses to start: it says why on stderr and exits
 // with ScrubSetupFailureExitCode, so the deploy's health check fails at once
 // and nothing is logged unscrubbed.
@@ -329,6 +332,19 @@ func ScrubCommandStderr() *CommandLogs {
 	return scrubCommandDescriptors(syscall.Stderr)
 }
 
+// Whether a main whose log key loaded with keyErr becomes the scrubbing
+// parent: only when the deployment's key loaded. Without one, identifiers are
+// dropped for markers in the main's own process, as before the scrubbing
+// parent, and the main stays the process its caller started: a container's
+// first process (docker's State.Pid), which a monitor older than the
+// scrubbing parent joins with the main's own start
+// (monitor provider_connections_native.go). So services can roll out before
+// their key and that monitor's censuses still match; once the key is in the
+// vault, the next start makes the scrubbing parent (owner, 2026-12-10).
+func scrubSupervisesWithKeyError(keyErr error) bool {
+	return keyErr == nil
+}
+
 func scrubCommandDescriptors(fds ...int) *CommandLogs {
 	if scrubbedByParent {
 		watchScrubbingParent()
@@ -338,7 +354,8 @@ func scrubCommandDescriptors(fds ...int) *CommandLogs {
 		}
 	}
 	settings, keyErr := LoadLogScrubSettings()
-	if scrubCommandSupervises && scrubMaySupervise() {
+	// only with the deployment's log key (scrubSupervisesWithKeyError)
+	if scrubCommandSupervises && scrubSupervisesWithKeyError(keyErr) && scrubMaySupervise() {
 		superviseScrubbedChild(settings, keyErr, fds...)
 	}
 	restore, err := scrubProcessLogsWithKeyError(settings, keyErr, fds...)

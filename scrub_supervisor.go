@@ -17,7 +17,9 @@ package server
 // restart policy.
 //
 // So a main's first call (ScrubCommandLogs, ScrubCommandStderr,
-// SuperviseProcessLogs) makes its process the scrubbing parent. It starts the
+// SuperviseProcessLogs) makes its process the scrubbing parent, when the
+// deployment's log key loaded (scrub.go scrubSupervisesWithKeyError); without
+// one, the main scrubs in its own process with markers. It starts the
 // image it runs again (scrubChildExecutable), with the same arguments and
 // environment and scrubChildEnv set, as the child that runs the main, in a
 // process group of the child's own. It reads the child's stdout and stderr,
