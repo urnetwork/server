@@ -24,6 +24,7 @@ import (
 	gojwt "github.com/golang-jwt/jwt/v5"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/sidecar"
 )
 
 // one RSA-3072 key per process: making one takes a large part of a second
@@ -51,8 +52,8 @@ type byJwtPairTestVault struct {
 func newByJwtPairTestKeyring(t *testing.T, vault *byJwtPairTestVault, clock *byJwtTestClock) *byJwtKeyring {
 	t.Helper()
 	return newByJwtKeyring(&byJwtKeyringSettings{
-		keyPaths: func() ([]string, error) {
-			return []string{"single", "pair"}, nil
+		keyPaths: func() ([]byJwtKeyPath, error) {
+			return []byJwtKeyPath{{name: "single"}, {name: "pair", pair: true}}, nil
 		},
 		resourcePaths: func(keyPath string) ([]string, error) {
 			return vault.files[keyPath], nil
@@ -176,9 +177,10 @@ func TestByJwtPairAdminRefusedNeedsBoth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(signature) != byJwtPairSignatureByteCount {
+	if len(signature) != sidecar.TokenPairSignatureByteCount {
 		t.Fatalf("a pair signature of %d bytes", len(signature))
 	}
+	rsaSignatureByteCount := byJwtPairRsaBitCount / 8
 	withSignature := func(signature []byte) string {
 		return parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(signature)
 	}
@@ -189,9 +191,9 @@ func TestByJwtPairAdminRefusedNeedsBoth(t *testing.T) {
 	}
 	refused := map[string]string{
 		"rsa half altered":    withSignature(flipped(10)),
-		"ml-dsa half altered": withSignature(flipped(byJwtPairRsaSignatureByteCount + 10)),
-		"rsa half alone":      withSignature(signature[:byJwtPairRsaSignatureByteCount]),
-		"ml-dsa half alone":   withSignature(signature[byJwtPairRsaSignatureByteCount:]),
+		"ml-dsa half altered": withSignature(flipped(rsaSignatureByteCount + 10)),
+		"rsa half alone":      withSignature(signature[:rsaSignatureByteCount]),
+		"ml-dsa half alone":   withSignature(signature[rsaSignatureByteCount:]),
 	}
 	// the single key signing an admin_refused claim, as the old form did
 	single := gojwt.NewWithClaims(gojwt.SigningMethodES256, newByJwtPairTestAdminRefused())
@@ -200,6 +202,14 @@ func TestByJwtPairAdminRefusedNeedsBoth(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused["single key"] = singleSigned
+	pairKey := keyring.pairSigningKey()
+	unmarked := gojwt.NewWithClaims(byJwtPairMethod, newByJwtTestClaims())
+	unmarked.Header["kid"] = pairKey.kid
+	unmarkedSigned, err := unmarked.SignedString(pairKey.privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused["pair key without admin_refused"] = unmarkedSigned
 
 	for name, token := range refused {
 		if _, err := parseByJwtSigned(keyring, token); !errors.Is(err, gojwt.ErrTokenSignatureInvalid) {
@@ -209,6 +219,61 @@ func TestByJwtPairAdminRefusedNeedsBoth(t *testing.T) {
 	// and the full path refuses it with the signature cause
 	if _, err := parseByJwtForAudience(context.Background(), keyring, singleSigned, ByJwtAudienceApi); err == nil {
 		t.Fatal("a single-key admin_refused token passed")
+	}
+	brokenEncoding := signed[:len(signed)-1] + "\n" + signed[len(signed)-1:]
+	if _, err := parseByJwtSigned(keyring, brokenEncoding); !errors.Is(err, gojwt.ErrTokenMalformed) {
+		t.Fatalf("line break in signature encoding: %v", err)
+	}
+}
+
+// The path determines the expected key kind. A partial pair stays out of the
+// legacy keyring, and trailing certificate material on a legacy key is accepted.
+func TestByJwtPairKeyPathsKeepKeyKinds(t *testing.T) {
+	vault := newByJwtPairTestVault(t)
+	clock := newByJwtTestClock()
+	singleKey := writeByJwtPairTestSingle(t, vault, "single.key")
+	singlePath := vault.files["single"][0]
+	singlePem, err := os.ReadFile(singlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailingCertificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("synthetic trailing block")})
+	if err := os.WriteFile(singlePath, append(singlePem, trailingCertificate...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeByJwtPairTestPair(t, vault, "pair.key", 0)
+	pairPath := vault.files["pair"][0]
+	pairPem, err := os.ReadFile(pairPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaBlock, _ := pem.Decode(pairPem)
+	if rsaBlock == nil {
+		t.Fatal("synthetic pair has no RSA block")
+	}
+	rsaPem := pem.EncodeToMemory(rsaBlock)
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{name: "only RSA", data: rsaPem},
+		{name: "extra key", data: append(pairPem, rsaPem...)},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(pairPath, test.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			keyring := newByJwtPairTestKeyring(t, vault, clock)
+			keys := keyring.heldKeys()
+			if len(keys.keys) != 1 || !singleKey.Equal(keys.keys[0].privateKey) {
+				t.Fatalf("held %d keys, want only the legacy key", len(keys.keys))
+			}
+			signed := signWithKeyring(keyring, newByJwtTestClaims())
+			if _, err := parseByJwtSigned(keyring, signed); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

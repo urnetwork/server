@@ -3,4 +3,5 @@
 # clients minted admin_refused (§7.8).
 tls_key_paths:
   - jwt-local-evaluator.pem
+pair_key_paths:
   - jwt-local-evaluator-pair.pem

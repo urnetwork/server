@@ -539,10 +539,8 @@ func parseByJwtSigned(keyring *byJwtKeyring, jwtSigned string) (*ByJwt, error) {
 }
 
 // The verification of parseByJwtSigned against keys, rereading once as it
-// describes, with the key set that verified the token. A token whose alg is
-// the pair's verifies only under the held pairs, both signatures; any other
-// verifies under the single keys, as before, and is refused when it claims
-// admin_refused: such a client's tokens are signed with the pair alone (§7.8).
+// describes, with the key set that verified the token. The admin_refused
+// claim and the signing algorithm must agree (§7.8).
 func verifyByJwtSigned(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string) (*ByJwt, *byJwtKeys, error) {
 	if byJwtSignedAlg(jwtSigned) == byJwtAlgPair {
 		byJwt, kidMissed, err := verifyByJwtPair(keys, jwtSigned)
@@ -571,74 +569,53 @@ func byJwtSignedAlg(jwtSigned string) string {
 	if !ok {
 		return ""
 	}
-	headerBytes, err := base64.RawURLEncoding.DecodeString(headerSegment)
+	headerBytes, err := gojwt.NewParser().DecodeSegment(headerSegment)
 	if err != nil {
 		return ""
 	}
-	header := struct {
-		Alg string `json:"alg"`
-	}{}
+	var header map[string]any
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return ""
 	}
-	return header.Alg
+	alg, _ := header[gojwt.HeaderAlgorithm].(string)
+	return alg
 }
 
 // Verifies a pair token under keys' pairs: the one its kid names, else each.
 // kidMissed when the kid named no held pair.
-func verifyByJwtPair(keys *byJwtKeys, jwtSigned string) (byJwt *ByJwt, kidMissed bool, err error) {
-	parts := strings.Split(jwtSigned, ".")
-	if len(parts) != 3 {
-		return nil, false, fmt.Errorf("%w: %d segments", gojwt.ErrTokenMalformed, len(parts))
-	}
-	header := struct {
-		Alg string `json:"alg"`
-		Kid string `json:"kid"`
-	}{}
-	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+func verifyByJwtPair(keys *byJwtKeys, jwtSigned string) (*ByJwt, bool, error) {
+	byJwt := &ByJwt{}
+	token, parts, err := gojwt.NewParser().ParseUnverified(jwtSigned, byJwt)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: header: %v", gojwt.ErrTokenMalformed, err)
+		return nil, false, err
 	}
-	if err := json.Unmarshal(headerBytes, &header); err != nil || header.Alg != byJwtAlgPair {
-		return nil, false, fmt.Errorf("%w: header", gojwt.ErrTokenMalformed)
+	if token.Header[gojwt.HeaderAlgorithm] != byJwtAlgPair || !byJwt.AdminRefused {
+		return nil, false, gojwt.ErrTokenSignatureInvalid
 	}
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: signature: %v", gojwt.ErrTokenMalformed, err)
+	kid, ok := token.Header["kid"].(string)
+	if !ok && token.Header["kid"] != nil {
+		return nil, false, fmt.Errorf("%w: kid is not a string", gojwt.ErrTokenMalformed)
 	}
-	signingString := parts[0] + "." + parts[1]
 
+	signingString := parts[0] + "." + parts[1]
 	candidates := keys.pairVerificationKeys
-	if matched, ok := keys.kidPublicKeys[header.Kid]; ok && header.Kid != "" {
+	kidMissed := true
+	if matched, ok := keys.kidPublicKeys[kid]; ok && kid != "" {
 		pairPublicKey, ok := matched.(*byJwtPairPublicKey)
 		if !ok {
 			// a single key's kid on a pair token
 			return nil, false, gojwt.ErrTokenSignatureInvalid
 		}
 		candidates = []*byJwtPairPublicKey{pairPublicKey}
-	} else {
-		kidMissed = true
+		kidMissed = false
 	}
-	verified := false
 	for _, publicKey := range candidates {
-		if byJwtPairMethod.Verify(signingString, signature, publicKey) == nil {
-			verified = true
-			break
+		// Use the session verifier even when OAuth registered its method for the same alg.
+		if byJwtPairMethod.Verify(signingString, token.Signature, publicKey) == nil {
+			return byJwt, false, nil
 		}
 	}
-	if !verified {
-		return nil, kidMissed, gojwt.ErrTokenSignatureInvalid
-	}
-
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: payload: %v", gojwt.ErrTokenMalformed, err)
-	}
-	byJwt = &ByJwt{}
-	if err := json.Unmarshal(payload, byJwt); err != nil {
-		return nil, false, fmt.Errorf("%w: claims: %v", gojwt.ErrTokenMalformed, err)
-	}
-	return byJwt, false, nil
+	return nil, kidMissed, gojwt.ErrTokenSignatureInvalid
 }
 
 // The single-key verification: verifyByJwtSigned's for any alg but the pair's.
