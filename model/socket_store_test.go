@@ -859,17 +859,37 @@ func TestSocketStoreStoreFindIsOneScript(t *testing.T) {
 				t.Fatalf("a named holder's pick: %+v", pick)
 			}
 		}
-		page, cursor, err := store.ListListenerPage(ctx, networkId, []byte(sidecar.SocketStoreName), "", 10)
-		if err != nil || cursor != "" || len(page) != 3 {
-			t.Fatalf("the listeners page: %d %q %v", len(page), cursor, err)
+		// every page to the end: a scan may stop with a cursor short of the group's last bucket once count is sampled,
+		// its m fields all given, and the next page then comes back empty
+		listed := map[connect.Id]bool{}
+		cursor := ""
+		for pageCount := 0; ; pageCount += 1 {
+			if 100 < pageCount {
+				t.Fatal("the pages never ended")
+			}
+			page, next, err := store.ListListenerPage(ctx, networkId, []byte(sidecar.SocketStoreName), cursor, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for index, listener := range page {
+				if 0 < index && page[index-1].Candidate.ListenerClientId.Cmp(listener.Candidate.ListenerClientId) >= 0 {
+					t.Fatal("a page out of order")
+				}
+				if listed[listener.Candidate.ListenerClientId] {
+					t.Fatal("a lease listed twice")
+				}
+				listed[listener.Candidate.ListenerClientId] = true
+				if !bytes.Equal(listener.Registration.StoreGenesis, geneses[listener.Candidate.ListenerClientId]) {
+					t.Fatal("a listed lease's store_genesis")
+				}
+			}
+			if next == "" {
+				break
+			}
+			cursor = next
 		}
-		for index, listener := range page {
-			if 0 < index && page[index-1].Candidate.ListenerClientId.Cmp(listener.Candidate.ListenerClientId) >= 0 {
-				t.Fatal("a page out of order")
-			}
-			if !bytes.Equal(listener.Registration.StoreGenesis, geneses[listener.Candidate.ListenerClientId]) {
-				t.Fatal("a listed lease's store_genesis")
-			}
+		if len(listed) != len(holders) {
+			t.Fatalf("%d listed of %d leases", len(listed), len(holders))
 		}
 		listeners, err := store.ListListeners(ctx, networkId, []byte(sidecar.SocketStoreName))
 		if err != nil || len(listeners) != 3 {
@@ -878,8 +898,8 @@ func TestSocketStoreStoreFindIsOneScript(t *testing.T) {
 	})
 }
 
-// A listeners page bounds what one call examines: a group larger than count pages through a small hash's single
-// HSCAN batch by the cursor, each lease once, a malformed cursor refused.
+// A listeners page bounds what one call examines: a group larger than count pages through its HSCAN batches by the
+// cursor, each lease once, a malformed cursor refused.
 func TestSocketStoreListenerPagesBatch(t *testing.T) {
 	testEnv := server.DefaultTestEnv()
 	testEnv.Run(t, func(t testing.TB) {
