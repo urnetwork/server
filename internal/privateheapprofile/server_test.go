@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -65,7 +66,9 @@ func TestMalformedRequestDoesNotConsume(t *testing.T) {
 func TestPrivateDirectoryAndExistingPathRefusal(t *testing.T) {
 	for _, kind := range []string{"public_directory", "directory_symlink", "existing_socket_path"} {
 		t.Run(kind, func(t *testing.T) {
-			base := t.TempDir()
+			// A bound socket path, so each refusal is for the named reason
+			// and not an over-long path's EINVAL.
+			base := privateSocketBase(t)
 			dir := filepath.Join(base, "private")
 			switch kind {
 			case "public_directory":
@@ -101,6 +104,24 @@ func TestPrivateDirectoryAndExistingPathRefusal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Long caller temp roots must not consume the fixture socket's pathname budget.
+func TestFixtureSocketIgnoresLongTempDirectory(t *testing.T) {
+	root, err := os.MkdirTemp("", strings.Repeat("s", len(syscall.RawSockaddrUnix{}.Path)+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Setenv("TMPDIR", root)
+	s := testServer(t, rootPeer, collect)
+	if len(syscall.RawSockaddrUnix{}.Path) <= len(s.path) {
+		t.Fatalf("fixture socket exceeds the native path limit: %d bytes", len(s.path))
 	}
 }
 

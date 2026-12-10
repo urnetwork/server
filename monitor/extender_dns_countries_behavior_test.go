@@ -199,9 +199,10 @@ func extenderDnsCountryStates(t *testing.T, settings *ExtenderDnsRecordsSettings
 // of each kind on the regions' paths: Alidns's DoH serves 3 of the 15
 // records, DNSPod's DoH an answer marked truncated with none, Electro refuses
 // foreign questions; and here Shecan's cache serves expired records, Yandex
-// drops the TXT, one NSDI address answers that the name does not exist, a
-// DNSPod DoH address is unreachable, and the default 1.1.1.1 DoH answer runs
-// past what a client reads.
+// drops the TXT (over its DoH presets, ru's since connect b70d62f9, as over
+// plain DNS, so ru falls back to its plain resolvers), one NSDI address
+// answers that the name does not exist, a DNSPod DoH address is unreachable,
+// and the default 1.1.1.1 DoH answer runs past what a client reads.
 func TestExtenderDnsRecordsJudgesEachCountryResolver(t *testing.T) {
 	const zone = "main/extender-dns-records"
 	fresh := extenderDnsCountryTestValues(t, 0, 15, extenderDnsTestNow.Add(-4*time.Minute))
@@ -233,6 +234,8 @@ func TestExtenderDnsRecordsJudgesEachCountryResolver(t *testing.T) {
 				return 200, extenderDnsCountryDohBody(t, nil, func(message *dnsmessage.Message) { message.Header.Truncated = true }), nil
 			case "https://120.53.53.53/dns-query":
 				return 0, nil, fmt.Errorf("doh query: %w", syscall.ECONNREFUSED)
+			case "https://77.88.8.8/dns-query", "https://77.88.8.1/dns-query":
+				return 200, extenderDnsCountryDohBody(t, nil, nil), nil
 			case "https://1.1.1.1/dns-query":
 				body := extenderDnsCountryDohBody(t, oversize, nil)
 				if len(body) <= 16*1024 || maxBytes < len(body) {
@@ -271,7 +274,12 @@ func TestExtenderDnsRecordsJudgesEachCountryResolver(t *testing.T) {
 		partial("ir/Shecan"):  "healthy",
 		stale("ir/Electro"):   "hold",
 		partial("ir/Electro"): "hold",
-		// ru
+		// ru: its DoH presets yield no TXT value, so its plain resolvers are
+		// asked, as a client falls back
+		stale("ru/DoH 77.88.8.8"):                     "warn",
+		partial("ru/DoH 77.88.8.8"):                   "healthy",
+		stale("ru/DoH 77.88.8.1"):                     "warn",
+		partial("ru/DoH 77.88.8.1"):                   "healthy",
 		stale("ru/Yandex.DNS"):                        "warn",
 		stale("ru/National DNS (NSDI) 195.208.4.1"):   "healthy",
 		partial("ru/National DNS (NSDI) 195.208.4.1"): "healthy",
@@ -299,6 +307,7 @@ func TestExtenderDnsRecordsJudgesEachCountryResolver(t *testing.T) {
 		partial("cn/DoH 223.5.5.5"):    {"country=cn", "transport=doh", "kept=3", "authoritative=15", "missing=12", "authority=vantage", "reasons=fewer_than_authoritative", "path_unreachable=DoH 120.53.53.53"},
 		stale("cn/DoH 1.12.12.12"):     {"truncated_flag=true", "kept=0", "reasons=truncated_empty"},
 		stale("ir/Shecan"):             {"transport=dns", "endpoint=178.22.122.100:53", "valid=0", "expired=15", "reasons=all_expired,newest_too_old", "path_unreachable=Electro"},
+		stale("ru/DoH 77.88.8.8"):      {"transport=doh", "served=0", "reasons=none_served"},
 		stale("ru/Yandex.DNS"):         {"served=0", "reasons=none_served"},
 		partial("default/DoH 1.1.1.1"): {"served=90", "reasons=client_cap"},
 	} {

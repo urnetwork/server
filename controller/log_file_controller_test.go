@@ -635,7 +635,8 @@ feedback_log_bucket: %q
 // A minimal S3 endpoint for the minio client behind the feedback
 // log store; the repo has no local minio fixture. It answers bucket location
 // reads (the client asks before its first request to a bucket), serves retained
-// lifecycle state, accepts object and lifecycle writes, and records them.
+// lifecycle state, accepts object and lifecycle writes, and records them. It
+// also lists and removes the objects a test places (fake_minio_objects_test.go).
 type fakeMinio struct {
 	server *httptest.Server
 
@@ -646,6 +647,10 @@ type fakeMinio struct {
 	lifecycleConfigs    map[string][]byte
 	afterLifecycleRead  func(context.Context, string) error
 	afterLifecycleWrite func(string)
+	// listed and removable objects by bucket and key, and the removals the
+	// fake answered (fake_minio_objects_test.go)
+	objects map[string]map[string]fakeMinioObject
+	removes []fakeMinioRemove
 }
 
 // One write the fake accepted.
@@ -743,6 +748,10 @@ func (self *fakeMinio) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/xml")
 			_, _ = w.Write(current)
 		}
+	case r.Method == http.MethodGet && query.Get("list-type") == "2":
+		self.serveListObjects(w, r)
+	case r.Method == http.MethodPost && query.Has("delete"):
+		self.serveRemoveObjects(w, r)
 	case r.Method == http.MethodPut && denyWrites:
 		writeFakeMinioXml(w, http.StatusForbidden, `<Error><Code>AccessDenied</Code><Message>denied</Message></Error>`)
 	case r.Method == http.MethodPut:

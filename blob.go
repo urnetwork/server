@@ -161,7 +161,9 @@ var errLocalBlobListScanLimitExceeded = errors.New("local blob list scan limit e
 // are full object keys; callers compose any namespace under Prefix. Retention
 // is the backing store's job (a MinIO ILM lifecycle rule; the local backend
 // does not expire), so there is deliberately no Delete — the store only writes,
-// reads, and lists.
+// reads, and lists. The one code-owned removal, a retention reaper for stores
+// whose ILM may not run, goes through the optional ReapableBlobStore, which
+// removes only inside the store's namespace.
 type BlobStore interface {
 	// Put uploads the file at localPath to key with the given content type.
 	Put(ctx context.Context, key string, localPath string, contentType string) error
@@ -228,6 +230,64 @@ type ProtectedBlobStore interface {
 type VersionedBlobStore interface {
 	BlobStore
 	ListVersions(ctx context.Context, keyPrefix string, visit func(BlobObjectVersion) error) error
+}
+
+// A listed object with the time it was last written, as ListModifiedPage
+// returns it.
+type BlobObjectModified struct {
+	Key          string
+	Size         int64
+	LastModified time.Time
+}
+
+// The most keys one RemoveObjects call takes: one S3 multi-object delete.
+const MaximumBlobRemoveObjects = 1000
+
+// ReapableBlobStore is the optional capability of a code-owned retention
+// reaper (controller/blob_reaper.go): a bounded listing page with each
+// object's write time, and the removal of named objects inside the store's own
+// namespace. It exists because MinIO applies the lifecycle rules that
+// SetLifecycle declares only from its data scanner, which can be off. BlobStore
+// itself keeps no Delete: a caller that removes objects asks for this
+// capability, and a store without it removes nothing.
+type ReapableBlobStore interface {
+	BlobStore
+	// ListModifiedPage is PagedBlobStore.ListPage with each object's last
+	// write time.
+	ListModifiedPage(ctx context.Context, keyPrefix string, startAfter string, limit int) (objects []BlobObjectModified, more bool, err error)
+	// RemoveObjects removes at most MaximumBlobRemoveObjects objects by key.
+	// Every key must lie under Prefix()+"/" (checkBlobRemoveKeys): one that
+	// does not refuses the whole call before any request. removed holds the
+	// requested keys the backend confirmed, a key that held no object
+	// included. err, when some were not removed, counts them and wraps the
+	// first failure; it names no key, since keys can carry account ids, and
+	// removed says which keys went.
+	RemoveObjects(ctx context.Context, keys []string) (removed []string, err error)
+}
+
+// Refuses a removal that names more keys than one call takes, or a key outside
+// the store's namespace prefix+"/": a key must name an object below it, by
+// non-empty path segments that are neither "." nor "..", which MinIO would
+// resolve elsewhere.
+func checkBlobRemoveKeys(prefix string, keys []string) error {
+	if MaximumBlobRemoveObjects < len(keys) {
+		return fmt.Errorf("blob removal names %d keys, more than %d", len(keys), MaximumBlobRemoveObjects)
+	}
+	if prefix == "" {
+		return errors.New("blob removal needs a store namespace")
+	}
+	for _, key := range keys {
+		rest, ok := strings.CutPrefix(key, prefix+"/")
+		if !ok || rest == "" {
+			return fmt.Errorf("blob removal key %q is outside the namespace %s/", key, prefix)
+		}
+		for _, segment := range strings.Split(rest, "/") {
+			if segment == "" || segment == "." || segment == ".." {
+				return fmt.Errorf("blob removal key %q has an empty, . or .. segment", key)
+			}
+		}
+	}
+	return nil
 }
 
 // Charges every physical version with constant accumulator memory, never just
@@ -820,6 +880,32 @@ func (self *localBlobStore) ListVersions(ctx context.Context, keyPrefix string, 
 // ListPage uses a separately cancelable MinIO iterator so discovery stops as
 // soon as one object beyond the requested page proves that another page exists.
 func (self *minioBlobStore) ListPage(ctx context.Context, keyPrefix string, startAfter string, limit int) ([]BlobObject, bool, error) {
+	infos, more, err := self.listObjectInfoPage(ctx, keyPrefix, startAfter, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	objects := make([]BlobObject, 0, len(infos))
+	for _, info := range infos {
+		objects = append(objects, BlobObject{Key: info.Key, Size: info.Size})
+	}
+	return objects, more, nil
+}
+
+// ListModifiedPage is ListPage with the write time MinIO lists for each object.
+func (self *minioBlobStore) ListModifiedPage(ctx context.Context, keyPrefix string, startAfter string, limit int) ([]BlobObjectModified, bool, error) {
+	infos, more, err := self.listObjectInfoPage(ctx, keyPrefix, startAfter, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	objects := make([]BlobObjectModified, 0, len(infos))
+	for _, info := range infos {
+		objects = append(objects, BlobObjectModified{Key: info.Key, Size: info.Size, LastModified: info.LastModified.UTC()})
+	}
+	return objects, more, nil
+}
+
+// One bounded page of MinIO's listing, for ListPage and ListModifiedPage.
+func (self *minioBlobStore) listObjectInfoPage(ctx context.Context, keyPrefix string, startAfter string, limit int) ([]minio.ObjectInfo, bool, error) {
 	if limit <= 0 || MaximumBlobListPageObjects < limit {
 		return nil, false, fmt.Errorf("blob list page limit must be between 1 and %d", MaximumBlobListPageObjects)
 	}
@@ -828,7 +914,7 @@ func (self *minioBlobStore) ListPage(ctx context.Context, keyPrefix string, star
 	}
 	listCtx, listCancel := context.WithCancel(ctx)
 	defer listCancel()
-	objects := make([]BlobObject, 0, limit)
+	objects := make([]minio.ObjectInfo, 0, limit)
 	more := false
 	objectCh := self.client.ListObjects(listCtx, self.bucket, minio.ListObjectsOptions{
 		Prefix:     keyPrefix,
@@ -848,12 +934,57 @@ func (self *minioBlobStore) ListPage(ctx context.Context, keyPrefix string, star
 			listCancel()
 			continue
 		}
-		objects = append(objects, BlobObject{Key: object.Key, Size: object.Size})
+		objects = append(objects, object)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
 	return objects, more, nil
+}
+
+// RemoveObjects sends the keys as one multi-object delete (the SDK splits only
+// past MaximumBlobRemoveObjects, which checkBlobRemoveKeys refuses), after the
+// namespace check. A key the response confirms but the call did not name is
+// ignored.
+func (self *minioBlobStore) RemoveObjects(ctx context.Context, keys []string) ([]string, error) {
+	if err := checkBlobRemoveKeys(self.prefix, keys); err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	requested := make(map[string]bool, len(keys))
+	objects := make(chan minio.ObjectInfo, len(keys))
+	for _, key := range keys {
+		requested[key] = true
+		objects <- minio.ObjectInfo{Key: key}
+	}
+	close(objects)
+	removed := make([]string, 0, len(keys))
+	var firstFailure error
+	for result := range self.client.RemoveObjectsWithResult(ctx, self.bucket, objects, minio.RemoveObjectsOptions{}) {
+		if result.Err != nil {
+			if firstFailure == nil {
+				firstFailure = result.Err
+			}
+			continue
+		}
+		if requested[result.ObjectName] {
+			// each requested key counts once
+			delete(requested, result.ObjectName)
+			removed = append(removed, result.ObjectName)
+		}
+	}
+	if len(removed) < len(keys) {
+		if firstFailure == nil {
+			firstFailure = errors.New("the backend confirmed no removal")
+		}
+		return removed, fmt.Errorf("%d of %d objects were not removed: %w", len(keys)-len(removed), len(keys), firstFailure)
+	}
+	return removed, nil
 }
 
 // blobObjectMaxHeap retains the lexically largest selected candidate at its

@@ -33,6 +33,8 @@ const (
 	// the lingering origins' side table, past its prune time
 	// (contract_origin_linger.go)
 	RetentionTableContractOriginLinger = "contract_origin_linger"
+	// the feedback log uploads' metadata (feedback_log_upload_model.go)
+	RetentionTableFeedbackLogUpload = "feedback_log_upload"
 )
 
 var retentionTables = []string{
@@ -53,6 +55,7 @@ var retentionTables = []string{
 	RetentionTableAuditDeviceState,
 	RetentionTableNetworkClientLocationReliability,
 	RetentionTableContractOriginLinger,
+	RetentionTableFeedbackLogUpload,
 }
 
 // Rows the expiry and retention tasks deleted, by table: their rate signal,

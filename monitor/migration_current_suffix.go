@@ -1170,6 +1170,10 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	[]snMainnetMigrationContract{embedRequestHistoryMigrationContract},
 	// network bans, versioned by its position
 	[]snMainnetMigrationContract{networkBanMigrationContract},
+	// one-click unsubscribe, versioned by its position
+	[]snMainnetMigrationContract{emailUnsubscribeMigrationContract},
+	// the fronts' post-quantum server keys, versioned by its position
+	[]snMainnetMigrationContract{platformAuthServerKeyMigrationContract},
 	// the pg-freeze write heartbeat's row, versioned by its position
 	[]snMainnetMigrationContract{monitorHeartbeatMigrationContract},
 ))

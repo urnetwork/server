@@ -1734,6 +1734,40 @@ func stripeHandleRefund(
 	amount int,
 	keepsPaidAmount bool,
 ) error {
+	_, _, err := stripeHandleRefundInConn(
+		nil,
+		clientSession,
+		refundId,
+		chargeId,
+		invoiceId,
+		paymentIntentId,
+		action,
+		eventType,
+		amount,
+		keepsPaidAmount,
+	)
+	return err
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition
+// boundary. The payment reconciliation's refund leg calls it on the run's one
+// session (payment_reconcile_stripe_refunds.go), which is why the onboarding
+// refund outcome, an analytics event written on a connection of its own, is
+// recorded only from the webhook (connOwner nil). handled is false when the
+// stripe_refund ledger already held refundId: nothing was done again.
+// endedNetworkIds are the networks whose paid window or balance it ended.
+func stripeHandleRefundInConn(
+	connOwner server.PgConn,
+	clientSession *session.ClientSession,
+	refundId string,
+	chargeId string,
+	invoiceId string,
+	paymentIntentId string,
+	action string,
+	eventType string,
+	amount int,
+	keepsPaidAmount bool,
+) (handled bool, endedNetworkIds []server.Id, returnErr error) {
 	ctx := clientSession.Ctx
 	now := server.NowUtc()
 
@@ -1741,7 +1775,7 @@ func stripeHandleRefund(
 	var ledgerNetworkId *server.Id
 	stripeSessionId := ""
 	if invoiceId != "" {
-		if networkId, ok := model.GetStripeInvoiceNetworkId(ctx, invoiceId); ok {
+		if networkId, ok := model.GetStripeInvoiceNetworkIdInConn(connOwner, ctx, invoiceId); ok {
 			ledgerNetworkId = &networkId
 		}
 	} else if paymentIntentId != "" {
@@ -1749,7 +1783,7 @@ func stripeHandleRefund(
 		// the balance-code ledger
 		sessionId, err := stripeCheckoutSessionIdForPaymentIntent(ctx, paymentIntentId)
 		if err != nil {
-			return err
+			return false, nil, err
 		}
 		stripeSessionId = sessionId
 	}
@@ -1757,10 +1791,9 @@ func stripeHandleRefund(
 	// rules, never the data pack clawback (gift_refund_controller.go)
 	var giftOrderId *server.Id
 	if stripeSessionId != "" {
-		giftOrderId = model.GetGiftOrderIdForStripeSession(ctx, stripeSessionId)
+		giftOrderId = model.GetGiftOrderIdForStripeSessionInConn(connOwner, ctx, stripeSessionId)
 	}
 
-	handled := false
 	eventAction := action
 	eventNetworkId := ledgerNetworkId
 	details := map[string]any{
@@ -1773,9 +1806,9 @@ func stripeHandleRefund(
 	if keepsPaidAmount {
 		details["partial"] = true
 	}
-	endedNetworkIds := []server.Id{}
+	endedNetworkIds = []server.Id{}
 
-	server.Tx(ctx, func(tx server.PgTx) {
+	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 		ledgerTag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -1880,18 +1913,18 @@ func stripeHandleRefund(
 		for _, networkId := range endedNetworkIds {
 			// the entitlement changed under the network -- make the downgrade
 			// visible immediately rather than after ProCacheTtl
-			model.UpdateProNetwork(ctx, networkId)
+			model.UpdateProNetworkInConn(connOwner, ctx, networkId)
 		}
 		glog.Infof(
 			"[sub]%s %s (charge %s): action=%s ended=%d\n",
 			eventType, refundId, chargeId, eventAction, len(endedNetworkIds),
 		)
-		if ledgerNetworkId != nil {
+		if ledgerNetworkId != nil && connOwner == nil {
 			// the onboarding refund outcome (cents to dollars)
 			RecordRefund(ctx, *ledgerNetworkId, model.OnboardingStoreStripe, float64(amount)/100)
 		}
 	}
-	return nil
+	return handled, endedNetworkIds, nil
 }
 
 type SubscriptionType string

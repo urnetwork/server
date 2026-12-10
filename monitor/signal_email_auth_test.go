@@ -54,7 +54,28 @@ func emailAuthTestRecords() map[string][]string {
 		"_dmarc.bringyour.com":                {"v=DMARC1; p=reject; rua=mailto:reports@bringyour.example"},
 		"google._domainkey.bringyour.com":     {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa1024},
 		"google2048._domainkey.bringyour.com": {"v=DKIM1; k=rsa; p=" + emailAuthTestRsa2048},
+		// the mail switch's senders on bringyour.com (12-09): Brevo, and the
+		// SES identity's active selector
+		"brevo1._domainkey.bringyour.com":                           {"k=rsa;p=" + emailAuthTestRsa2048},
+		"brevo2._domainkey.bringyour.com":                           {"k=rsa;p=" + emailAuthTestRsa2048},
+		"yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5._domainkey.bringyour.com": {"p=" + emailAuthTestRsa2048},
+		// Brevo's newsletter subdomain (12-08)
+		"updates.ur.io":                   {"v=spf1 include:spf.brevo.com mx -all"},
+		"spf.brevo.com":                   {"v=spf1 ip4:192.0.2.128/25 -all"},
+		"_dmarc.updates.ur.io":            {"v=DMARC1; p=reject; rua=mailto:aggregate@reports.example"},
+		"brevo1._domainkey.updates.ur.io": {"k=rsa;p=" + emailAuthTestRsa2048},
+		"brevo2._domainkey.updates.ur.io": {"k=rsa;p=" + emailAuthTestRsa2048},
 	}
+}
+
+// The names of the default domains, each of which reports its own unknown
+// state.
+func emailAuthTestDomainNames() []string {
+	names := []string{}
+	for _, domain := range emailauth.DefaultDomains() {
+		names = append(names, domain.Name)
+	}
+	return names
 }
 
 // The default settings, each resolver answering from its own table, or
@@ -122,7 +143,7 @@ func TestEmailAuthPublishedRecordsAreHealthy(t *testing.T) {
 	settings := emailAuthTestSettings(map[string]map[string][]string{"1.1.1.1:53": records, "8.8.8.8:53": records})
 	states, _ := emailAuthTestStates(t, emailAuthProbe{settings: settings}.check)
 	want := emailAuthTestAll("healthy")
-	for _, domain := range []string{"ur.io", "ur.xyz", "bringyour.com"} {
+	for _, domain := range emailAuthTestDomainNames() {
 		want[emailAuthUnobservableClass+" main/email-auth/"+domain] = "healthy"
 	}
 	if len(states) != len(want) {
@@ -195,7 +216,7 @@ func TestEmailAuthHoldsWhatNoResolverAnswered(t *testing.T) {
 	settings := emailAuthTestSettings(map[string]map[string][]string{})
 	states, _ := emailAuthTestStates(t, emailAuthProbe{settings: settings}.check)
 	want := emailAuthTestAll("hold")
-	for _, domain := range []string{"ur.io", "ur.xyz", "bringyour.com"} {
+	for _, domain := range emailAuthTestDomainNames() {
 		want[emailAuthUnobservableClass+" main/email-auth/"+domain] = "unobservable"
 	}
 	for key, state := range want {

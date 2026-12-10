@@ -338,15 +338,17 @@ func findProvidersExitClassSupply(clientSession *session.ClientSession, specs []
 		usLocationId = &locationId
 	}
 	// one provider, drawn as the proxy's device draws: a hosted device
-	// discovers without an address, so best available is the US
+	// discovers without an address, so best available is the US, with the
+	// Quality pool only for a network on UR Pro or an Embed plan, and from
+	// modern providers only (FindProviders2ForLookup)
 	result, err := FindProviders2(
-		&FindProviders2Args{
+		FindProviders2ForLookup(&FindProviders2Args{
 			Specs:      uniqueExitDrawSpecs(specs, usLocationId),
 			Count:      1,
 			ForceCount: true,
 			RankMode:   RankModeQuality,
 			ExitClass:  exitClass,
-		},
+		}, clientSession, FindProviders2LookupHosted),
 		clientSession,
 	)
 	if err != nil {

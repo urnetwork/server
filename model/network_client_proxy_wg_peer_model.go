@@ -2,17 +2,21 @@ package model
 
 // The WireGuard peers of a hosted proxy.
 //
-// A proxy made before shared secrets, or without asking for one, has one peer:
-// the key and tunnel address in its proxy_client json, which also keeps the
-// private key and the config, and shows them in every proxies list.
+// A proxy made without a secret has one peer: the key and tunnel address in its
+// proxy_client json, which also keeps the private key and the config, and shows
+// them in every proxies list. Those are the proxies made before shared secrets,
+// and those whose create did not ask for one while a secret was given only when
+// asked (before 2026-12-09, or with wg_preshared_key asked or off). They keep
+// working as they are.
 //
 // A proxy that was given a config with a secret has its peers in
 // proxy_client_wg_peer instead (proxy_client_wg_peer_schema.go): the current
 // one, and for a time the one before it. The json's wg_config then names no
 // peer any more. Of such a config only the public key, the tunnel address and
 // the sealed secret are kept, so it is shown once, in the answer that makes it:
-// the create of a proxy that asks for a secret (wg_preshared_key), or
-// CreateProxyWgConfig, which gives a proxy a new key pair and a secret.
+// the create of a proxy, which has a secret unless wg_preshared_key says
+// otherwise (GetProxyWgSecretMode), or CreateProxyWgConfig, which gives a proxy
+// a new key pair and a secret.
 //
 // WireGuard gives each tunnel address to one peer, so a new config takes a new
 // address, and the config before it keeps its own while it works:
@@ -79,12 +83,17 @@ func DefaultProxyWgSettings() *ProxyWgSettings {
 // When new WireGuard configs get a secret: wg_preshared_key in the config's
 // proxy.yml, one of three words. It is read on every call, so a change needs no
 // restart.
-//   - asked, the default: a create that asks for one, and every new config of
-//     a proxy that exists.
-//   - always: every new config.
+//   - always, the default: every new config (owner, 2026-12-09: "Every new
+//     config"). A create that finds no proxy block able to set the secret is
+//     refused, never answered without it.
+//   - asked: a create that asks for one, and every new config of a proxy that
+//     exists. What a create got before 2026-12-09.
 //   - off: none. A request that asks for one is refused, never answered
 //     without it; a create that does not ask works as it did before secrets.
 //     This is the way back.
+//
+// A config made without a secret is never changed by the mode: it works until
+// its proxy is removed or given a new config.
 type ProxyWgSecretMode string
 
 const (
@@ -92,10 +101,13 @@ const (
 	ProxyWgSecretModeAsked  ProxyWgSecretMode = "asked"
 	ProxyWgSecretModeAlways ProxyWgSecretMode = "always"
 
+	// what a proxy.yml without the key, or no proxy.yml, gives
+	proxyWgSecretModeDefault = ProxyWgSecretModeAlways
+
 	proxyWgSecretModeKey = "wg_preshared_key"
 )
 
-// GetProxyWgSecretMode reads the switch. A missing resource or key is asked. A
+// GetProxyWgSecretMode reads the switch. A missing resource or key is always. A
 // value that is none of the three is off, with an error line: the switch is the
 // way back, and a mistyped way back must not leave it on.
 func GetProxyWgSecretMode() ProxyWgSecretMode {
@@ -106,7 +118,7 @@ func GetProxyWgSecretMode() ProxyWgSecretMode {
 			glog.Errorf("[wg]proxy.yml is unreadable; %s is off\n", proxyWgSecretModeKey)
 			return ProxyWgSecretModeOff
 		}
-		return ProxyWgSecretModeAsked
+		return proxyWgSecretModeDefault
 	}
 	values, err := resource.ParseE()
 	if err != nil {
@@ -115,7 +127,7 @@ func GetProxyWgSecretMode() ProxyWgSecretMode {
 	}
 	value, ok := values[proxyWgSecretModeKey]
 	if !ok {
-		return ProxyWgSecretModeAsked
+		return proxyWgSecretModeDefault
 	}
 	if text, ok := value.(string); ok {
 		switch mode := ProxyWgSecretMode(text); mode {
@@ -448,6 +460,17 @@ func Testing_ProxyWgSecretCapable(ctx context.Context, proxyHost string, block s
 	})
 	_, capable := capableHosts[proxyHost][block]
 	return capable
+}
+
+// Testing_AnnounceProxyWgSecretCapability gives every block of the configured
+// proxy hosts the word that it sets secrets, for ttl, as a live proxy host gives
+// it, so a test can make WireGuard configs: every new one has a secret.
+func Testing_AnnounceProxyWgSecretCapability(ctx context.Context, ttl time.Duration) {
+	for proxyHost, blockServicePorts := range LoadServerProxyConfig().Hosts {
+		for block := range blockServicePorts {
+			AnnounceProxyWgSecretCapability(ctx, proxyHost, block, ttl)
+		}
+	}
 }
 
 // allocateProxyClientIpv4InTx draws a tunnel address no peer of the (host,

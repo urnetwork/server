@@ -388,6 +388,10 @@ func (self *fakeSolanaChainLookups) intentsByAmountMicro(amountMicro int64, minE
 	return []*model.SolanaPaymentIntent{}, nil
 }
 
+func (self *fakeSolanaChainLookups) intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error) {
+	return []*model.SolanaPaymentIntent{}, nil
+}
+
 // The Helius webhook's native branch: a native transfer to a SOL invoice
 // address asks the SOL scanner to read the address next, and the delivery
 // says so; it credits nothing and leaves the USDC decision as it was. A

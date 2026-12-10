@@ -12101,6 +12101,22 @@ var migrations = []any{
 	// that read and write it; the nightly's migrate does.
 	newSqlMigration(networkBanSchemaSql),
 
+	// One-click unsubscribe (email_unsubscribe_schema.go,
+	// model/email_unsubscribe_model.go, controller/email_unsubscribe.go): one
+	// new empty table, created only when absent, under a five-second lock
+	// bound. Nothing existing is locked or rewritten, and the running release
+	// never reads it. Apply before deploying the api and taskworker that read
+	// and write it; the nightly's migrate does.
+	newSqlMigration(emailUnsubscribeSchemaSql),
+
+	// The post-quantum server keys of the fronts (platform_auth_schema.go,
+	// model/platform_auth_model.go, connect PLATFORM-AUTH.md): one new empty
+	// table and its two indexes, created only when absent, under a
+	// five-second lock bound. Nothing existing is locked or rewritten, and the
+	// running release never reads it. Apply before deploying the connect,
+	// taskworker and platformauth that use it; the nightly's migrate does.
+	newSqlMigration(platformAuthServerKeySchemaSql),
+
 	// The monitor's write heartbeat (monitor_heartbeat_schema.go, monitor
 	// SIGNALS.md §2.2b): one new empty table, created only when absent, under
 	// a five-second lock bound. Nothing existing is locked or rewritten, and

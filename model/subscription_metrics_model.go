@@ -235,6 +235,12 @@ type SubscriptionMetricsSettings struct {
 	// How long a received payment may wait for its credit before it counts
 	// as uncredited. Zero counts every uncredited payment at once.
 	UncreditedMinAge time.Duration
+	// The USDC amount under which a recorded Solana payment is dust, not a
+	// purchase, and is not counted as uncredited: address poisoning transfers
+	// and wallet tests, under every quote the server makes (the reconcile's
+	// receiver and amount legs pass over the same dust, and support does not
+	// list it). Zero counts every recorded payment.
+	UncreditedSolanaDustUsd float64
 	// The Pro price tiers the revenue values a plan at, the first the default
 	// (for a window with no tier or one pro.yml no longer names). Nil reads
 	// pro.yml.
@@ -271,6 +277,8 @@ func DefaultSubscriptionMetricsSettings() *SubscriptionMetricsSettings {
 		// the webhook, the scanner and the reconcile's legs have had their
 		// turn
 		UncreditedMinAge: 30 * time.Minute,
+		// as the reconcile's Solana legs (DustUsd): every quote is more
+		UncreditedSolanaDustUsd: 0.5,
 		// six two-week trial cohorts: enough trials per store for a steady
 		// rate, recent enough to follow the funnel's changes
 		TrialConversionPeriod: 90 * 24 * time.Hour,
@@ -303,7 +311,10 @@ func SubscriptionMetricsUncreditedRails() []string {
 //   - usdc_solana: a USDC payment into a Solana receiver that bought nothing
 //     (solana_unfulfilled_payment: no intent matched it, or it was short of
 //     its quote), recorded by the webhook, the reconcile or its receiver leg,
-//     aged from its on-chain time;
+//     aged from its on-chain time. Dust ($3, UncreditedSolanaDustUsd) is not
+//     a purchase and is not counted: on Main a dust transfer recorded months
+//     earlier kept the uncredited payments alert firing with nothing anyone
+//     could credit;
 //   - each crypto rail coin: a receipt not credited (in the mempool, in a
 //     block, or held for review), aged from when the scanner first saw it;
 //   - gamma: a charge our spend took whose intent is neither credited nor
@@ -316,6 +327,7 @@ WITH received AS (
     SELECT 'usdc_solana'::text AS rail,
            COALESCE(unfulfilled.transaction_time, unfulfilled.record_time) AS received_at
     FROM solana_unfulfilled_payment unfulfilled
+    WHERE $3 <= unfulfilled.token_amount_usd
     UNION ALL
     SELECT receipt.asset::text, receipt.first_seen_at
     FROM crypto_payment_receipt receipt
@@ -1060,6 +1072,7 @@ func LoadSubscriptionMetricsSnapshotWithSettings(ctx context.Context, now time.T
 			subscriptionMetricsUncreditedQuery,
 			now,
 			now.Add(-settings.UncreditedMinAge),
+			settings.UncreditedSolanaDustUsd,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

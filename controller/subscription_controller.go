@@ -898,7 +898,24 @@ type PlayRtdnMessage struct {
 	Version                  string                        `json:"version"`
 	PackageName              string                        `json:"packageName"`
 	SubscriptionNotification *PlaySubscriptionNotification `json:"subscriptionNotification,omitempty"`
+	// an order Play voided: a refund, a chargeback or a revocation
+	// (payment_reconcile_play_voided.go)
+	VoidedPurchaseNotification *PlayVoidedPurchaseNotification `json:"voidedPurchaseNotification,omitempty"`
 }
+
+// https://developer.android.com/google/play/billing/rtdn-reference#voided-purchase
+type PlayVoidedPurchaseNotification struct {
+	PurchaseToken string `json:"purchaseToken"`
+	OrderId       string `json:"orderId"`
+	// 1 a subscription, 2 a one-time product
+	ProductType int `json:"productType"`
+	// 1 a full refund, 2 a quantity-based partial refund
+	RefundType int `json:"refundType"`
+}
+
+// The refundType of a voided purchase notification for a partial refund of a
+// multi-quantity one-time product. A fact of Play's notification format.
+const playVoidedRefundTypeQuantityPartial = 2
 
 type PlaySubscriptionNotification struct {
 	Version          string `json:"version"`
@@ -1211,6 +1228,11 @@ func playWebhook(
 	err = json.Unmarshal(data, &rtdnMessage)
 	if err != nil {
 		return nil, err
+	}
+
+	if rtdnMessage.PackageName == playPackageNameFunc() && rtdnMessage.VoidedPurchaseNotification != nil {
+		// a refund, a chargeback or a revocation: what the order paid for ends
+		return playHandleVoidedPurchaseNotification(clientSession, rtdnMessage.PackageName, rtdnMessage.VoidedPurchaseNotification)
 	}
 
 	if rtdnMessage.PackageName == playPackageNameFunc() {
@@ -1953,6 +1975,15 @@ func playCreditWindowInTx(
 	// owner just closed. A real renewal has a future max expiry and
 	// still proceeds.
 	if !server.NowUtc().Before(maxExpiryTime) {
+		return playWindowCovered, false, nil
+	}
+	// The order that paid for the window was voided (a refund, a
+	// chargeback): Play can keep the purchase active until its next renewal,
+	// and the window the voiding ended is no longer in the purchase's credit
+	// history, so without this the window was credited afresh, or held
+	// (payment_reconcile_play_voided.go). The record is read under the
+	// purchase's lock, which the end that writes it holds too.
+	if model.PlayOrderVoidedInTx(tx, clientSession.Ctx, playPaidOrderIds(sub, maxExpiryTime)) {
 		return playWindowCovered, false, nil
 	}
 
@@ -3246,10 +3277,18 @@ type solanaPaymentLookups interface {
 	// every intent, open or consumed, quoted exactly amountMicro that expires
 	// after minExpiresAt (model.ListSolanaPaymentIntentsByAmountMicro)
 	intentsByAmountMicro(amountMicro int64, minExpiresAt time.Time) ([]*model.SolanaPaymentIntent, error)
+	// every intent, open or consumed, quoted priceMicro plus a sub-cent
+	// suffix whose window covers sentAt, allowing the memo-less clock skew
+	// (model.ListSolanaPaymentIntentsQuotingPriceMicroInConn)
+	intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error)
 }
 
 type solanaDbPaymentLookups struct {
 	clientSession *session.ClientSession
+}
+
+func (self *solanaDbPaymentLookups) intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error) {
+	return model.ListSolanaPaymentIntentsQuotingPriceMicroInConn(nil, self.clientSession.Ctx, priceMicro, sentAt, solanaMemolessClockSkew)
 }
 
 func (self *solanaDbPaymentLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {

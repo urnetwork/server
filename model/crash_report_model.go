@@ -9,7 +9,9 @@ package model
 // A report is stored in MinIO, in the feedback log bucket (vault minio.yml
 // `feedback_log_bucket`) under the crash/ prefix, one object per report, and
 // expires after CrashReportSettings.Retention (a code-owned ILM rule,
-// CrashReportLifecycleRules). The object holds the report re-encoded from an
+// CrashReportLifecycleRules, and the upload reaper, controller
+// blob_reaper.go, which removes expired reports whether or not MinIO's
+// lifecycle scanner runs). The object holds the report re-encoded from an
 // allow list (NormalizeCrashReport): its kind, the app's version and build,
 // the os version, the device's model, the cpu architecture, the bundle id, the
 // day it happened, the exception's type, code and signal, an objective-c

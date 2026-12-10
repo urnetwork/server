@@ -227,8 +227,9 @@ type ProxyConfig struct {
 	EnableWg         bool `json:"enable_wg"`
 	// WgPresharedKey, with EnableWg, asks for a WireGuard config with a shared
 	// secret (network_client_proxy_wg_peer_model.go). A create that cannot give
-	// it one is refused. Without it the config has none, unless the server
-	// gives every config one (ProxyWgSecretModeAlways).
+	// it one is refused. Every new config has one by default
+	// (ProxyWgSecretModeAlways), so it matters only while proxy.yml sets
+	// wg_preshared_key to asked or off.
 	WgPresharedKey bool `json:"wg_preshared_key,omitempty"`
 
 	InitialDeviceState *ExtendedProxyDeviceState `json:"initial_device_state,omitempty"`

@@ -13,6 +13,42 @@ retires the gate, so `main/provider.yml` must set
 a config release and a restart of every taskworker, api and alt block. See
 [Rollout](#rollout), step 0.
 
+**Every lookup requires modern providers (owner, 2026-12-09).** "Apply the
+modern provider gates so that all providers support pq tls to the operator."
+Since then the platform sets `require_modern_provider` on every lookup it
+answers, whatever the client sent, post-quantum on or off
+(`model.FindProviders2ForLookup`, `network_client_location_modern_rule.go`):
+an app's lookup over http, a hosted proxy's discovery (localclient), and the
+unique-exit and residential-lock draws for its exits, the taskworker's exit
+sweep included. Each is answered as the [request filter](#the-request-filter)
+below answers a request with the field:
+
+- every band, `rank_mode: online` and `force_minimum` draw modern providers
+  only, from modern pages only;
+- a provider named by `client_id` (a Fixed IP redial, a recent exit) is
+  answered only when modern, except the caller's own device on a lookup that
+  has a caller (Decision 7's 2026-11-24 amendment); an http lookup has none.
+
+It is a selection filter of each request: the export, the buckets and the
+pages are unchanged, so it moves no provider in or out of Quality or Speed
+(the lesson of the 2026-10-21 postmortem). [Priority](#priority-within-each-band)
+no longer decides any lookup's answer; it remains only for a direct call of
+`FindProviders2`. Provider status tells a provider that is not modern that
+clients aren't offered it (`not_modern`). The capability label of the outcome
+metrics, and `urnetwork_findproviders2_post_quantum_requests_total`, still
+count what each request asked for, so the cohorts of post-quantum clients stay
+apart, and strict post-quantum identity (`network_client_post_quantum_identity.go`)
+still applies only to a request that set `require_modern_provider` itself or
+asks for the identity: clients with post-quantum off are left out of it. The probe is not a lookup: URL turns take their providers from the due
+queue and dial each through a tunnel pinned to its client id, which connect
+never looks up while post-quantum is off, so providers that are not modern
+keep being measured and return once a turn measures them modern. There is no
+setting; reverting the change is the undo.
+
+Not covered, because they are not lookups: a hosted proxy pinned to a provider
+through a client-id location, and an assigned unique exit, keep their provider
+until it is replaced, and nothing replaces a pin for not being modern.
+
 ## Decisions (owner, 2026-10-28)
 
 1. **End-to-end discovery requires modern providers only.** While its profile

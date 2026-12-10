@@ -468,11 +468,14 @@ func alertClassAcknowledgmentIssues(computedValues map[string][]string, acknowle
 func TestEveryAlertClassIsClassified(t *testing.T) {
 	// "file function" -> every class its computed class values can take
 	siteComputedClasses := map[string][]string{
-		"pg_query_sample_continuous.go pgSampleFindings":            {"pg-query-repeated-work", "pg-query-slow"},
-		"registry.go legacyVisibilityAlert":                         {"provider-api", "provider-authentication", "provider-data-invalid"},
-		"signal_credentials.go Run":                                 {"credential-fields-missing", "credential-resource-malformed", "credential-resource-missing"},
-		"signal_edge_ipv6.go edgeIPv6Findings":                      {"edge-ipv6-http", "edge-ipv6-policy-route", "edge-ipv6-reset", "edge-ipv6-timeout", "edge-ipv6-upstream-drop", "edge-lb-config-rejected"},
-		"signal_egress_coverage.go egressCoverageStallFinding":      {"egress-blackhole-stalled", "egress-full-stalled"},
+		"pg_query_sample_continuous.go pgSampleFindings":       {"pg-query-repeated-work", "pg-query-slow"},
+		"registry.go legacyVisibilityAlert":                    {"provider-api", "provider-authentication", "provider-data-invalid"},
+		"signal_credentials.go Run":                            {"credential-fields-missing", "credential-resource-malformed", "credential-resource-missing"},
+		"signal_edge_ipv6.go edgeIPv6Findings":                 {"edge-ipv6-http", "edge-ipv6-policy-route", "edge-ipv6-reset", "edge-ipv6-timeout", "edge-ipv6-upstream-drop", "edge-lb-config-rejected"},
+		"signal_egress_coverage.go egressCoverageStallFinding": {"egress-blackhole-stalled", "egress-full-stalled"},
+		// one incident class per check: the DMARC, SPF and each expected DKIM selector
+		"signal_email_auth.go domainFindings":                       {"email-dkim-regressed", "email-dmarc-regressed", "email-spf-regressed"},
+		"signal_email_auth.go emailAuthRegression":                  {"email-dkim-regressed", "email-dmarc-regressed", "email-spf-regressed"},
 		"signal_mimir_continuity.go mimirContinuityHealthyFindings": {"mimir-continuity-gap-unclassified", "mimir-ingestion-gap", "mimir-query-store-visibility-gap"},
 		"signal_provider_count.go assess":                           {"provider-count-effective-empty", "provider-count-small-list"},
 		"signal_provider_count.go providerCountFinding":             {"provider-count-effective-empty", "provider-count-small-list", "provider-count-small-list-unclassified"},

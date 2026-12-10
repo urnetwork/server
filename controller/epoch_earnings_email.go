@@ -169,7 +169,9 @@ func stSendEpochEarnings(ctx context.Context, deploymentKey model.StDeploymentKe
 			skipped += 1
 			continue
 		}
-		if err := sender.SendAccountMessageTemplate(userAuth, template); err != nil {
+		// the network names the email's one-click unsubscribe link, and a
+		// recipient who used it gets nothing (account_email_stream.go)
+		if err := sender.SendAccountMessageTemplate(userAuth, template, AccountEmailNetwork(networkId)); err != nil {
 			glog.Warningf("[st]epoch %d earnings email to network %s failed: %s\n", epoch, networkId, err)
 			skipped += 1
 		} else {

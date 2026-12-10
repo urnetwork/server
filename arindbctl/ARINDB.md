@@ -1557,10 +1557,39 @@ output partitions, so the release host needs that memory free.
 | `audit-subscriber-catalog --rules … --geolite2 … --output …` | `catalog-audit.json` and manifest, described below |
 | `augment-subscribers --source … --rules … [--geolite2 …] --output …` | Globally augmented MMDB and manifest, using a registration MMDB, operator catalog and pinned evidence; `--geolite2` is required by, and only by, the reviewed-country policy |
 | `validate-database --source arin.mmdb --atlas-probes … --output …` | `validation.json` and manifest, described below |
+| `supply-change --database new/arin.mmdb (--previous-config … --previous-env … \| --previous-database …)` | One JSON document on stdout, described below; publishes nothing |
 
 `refresh` remains for registration-only work and compatibility; it does not
 run the subscriber stage. The individual commands reproduce an update step by
 step from pinned inputs, for review or investigation.
+
+### Supply change
+
+Risk removes a provider from every bucket and always follows the latest
+database, so the canary (below) cannot fall back from a release that marks
+providers' addresses risky. The release runner therefore measures each new
+build before publishing it (the build repository's `all/ip-databases.zsh`,
+`arin_supply_gate`), and holds a build whose change exceeds its limit.
+
+`supply-change` compares the new build with the database in force: the file
+a process of the environment opens now (`--previous-config` and
+`--previous-env`, resolved as update's copy-forward resolves it), or
+`--previous-database`. It measures address space, since raw provider
+addresses are never stored, exactly over the overlay of both trees:
+
+- `risk`: the space the database in force marks risky (`previous`) and the
+  space the new build marks risky that it does not (`changed`);
+- `quality`: the space the database in force marks quality-verified and the
+  part of it the new build no longer verifies;
+- each in `ipv4` (addresses) and `ipv6` (/64 networks), with
+  `change` = `changed` / `previous`;
+- `change` and `largest`: the largest of the four, and which one it is;
+- `sources`: the five largest sources of newly risky space;
+- `summary`: one line for the release message.
+
+Space with no record is neither risky nor quality-verified, as at runtime.
+Without a database in force, `previous` is null and `change` is 0. A database
+that does not open, or is not an `urnetwork arindb`, fails the command.
 
 ### Catalog audit
 

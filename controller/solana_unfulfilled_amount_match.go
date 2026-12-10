@@ -24,8 +24,12 @@ package controller
 //     intent was quoted the amount, more than one was, the one quoted it was
 //     paid, made after the payment or expired before it, or its crypto
 //     invoice is credited, voided, refunded or holds a payment for sanctions
-//     screening (solanaMemolessIntentOf). A payment off the quote by an
-//     exchange's fee or a typo never matches an amount;
+//     screening (solanaMemolessIntentOf). A payment of exactly a plan's price
+//     that no intent was quoted is matched by its price: the one intent of
+//     that price open when it was sent, its suffix left off (on Main, a
+//     payment of the price sent minutes after such a quote bought nothing).
+//     A payment off the quote by an exchange's fee or a mistyped suffix never
+//     matches;
 //   - a payment whose network was credited again after it was sent is left
 //     too: a supporter renewal that started at or after its on-chain time
 //     means the customer paid again by another route (or support already
@@ -43,14 +47,22 @@ package controller
 //   - a credit goes through the intent's one-shot, as every credit does
 //     (solanaChainAct), so a late delivery or another leg crediting the same
 //     payment credits once, and the record is cleared as the first leg clears
-//     one. Anything else leaves the record as it is, for support.
+//     one. Anything else leaves the record for support, its match note
+//     rewritten to say why the leg left it (solanaNoteUnfulfilledPayment,
+//     starting "past the memo grace: "), not why the webhook did. Only the
+//     webhook's memo note, its note that no intent was quoted the amount (when
+//     the leg found more, such as an intent of the price), and the leg's own
+//     are rewritten: another leg's note (the reference leg's, a Shopify
+//     order's) says more about the payment.
 //
-// A dry run reads as a real run does and records would_credit; it writes
-// nothing else. A failed read or credit is an error event, and the record is
-// examined again next run.
+// Each record is its own step (paymentReconcileRun.isolatePurchase): a panic
+// in one is that record's error event, and the leg goes on. A dry run reads as
+// a real run does and records would_credit; it writes nothing else. A failed
+// read or credit is an error event, and the record is examined again next run.
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/server/model"
@@ -113,12 +125,7 @@ func reconcileSolanaUnfulfilledByAmount(run *paymentReconcileRun) {
 	defer func() {
 		run.storeDetail(store)["amount_transactions"] = readCount
 	}()
-	fail := func(signature string, err error) {
-		run.record(store, model.PaymentReconcileActionError, nil, signature, map[string]any{
-			"error": err.Error(),
-			"leg":   solanaAmountLegName,
-		})
-	}
+	noteSince := solanaUnfulfilledNoteSince(run)
 
 	payments := model.ListUnfulfilledSolanaPaymentsSentBetweenInConn(
 		run.connOwner,
@@ -130,72 +137,168 @@ func reconcileSolanaUnfulfilledByAmount(run *paymentReconcileRun) {
 		run.runSettings().RowLimit,
 	)
 	for _, payment := range payments {
-		if model.IsSolanaPaymentCompletedInConn(run.connOwner, ctx, payment.TxSignature) {
-			// a delivery or another leg credited it: the record is stale. A
-			// dry run leaves it for the real run to clear.
-			if !run.dryRun {
-				model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
-			}
-			continue
-		}
-		intent, _, err := solanaMemolessIntentOf(&solanaMemolessTransfer{
-			amountMicro:     model.SolanaUsdToMicro(payment.TokenAmountUsd),
-			tokenAmountUsd:  payment.TokenAmountUsd,
-			transactionTime: *payment.TransactionTime,
-		}, lookups)
-		if err != nil {
-			fail(payment.TxSignature, err)
-			continue
-		}
-		if intent == nil {
-			// its amount and time decide it: it stays recorded as it is
-			continue
-		}
-		// credited again since it was sent: a second term for one purchase
-		// is support's to decide (see the file header)
-		if model.HasSupporterRenewalStartedSinceInConn(run.connOwner, ctx, intent.NetworkId, *payment.TransactionTime) {
-			continue
-		}
-
-		if !run.spend(store) {
+		// each record is its own step: a panic in one is its error event,
+		// and the leg goes on. false: the store's budget ran out.
+		if !run.isolatePurchase(store, nil, payment.TxSignature, func() bool {
+			return solanaReconcileUnfulfilledAmount(run, store, rpc, lookups, memoGrace, noteSince, payment, &readCount)
+		}) {
 			return
 		}
-		parsed, err := solanaFinalizedTransaction(ctx, rpc, payment.TxSignature)
-		if err != nil {
-			fail(payment.TxSignature, fmt.Errorf("getTransaction: %w", err))
-			continue
+	}
+}
+
+// One record of the amount leg (see the file header). false when the store's
+// budget ran out before its chain read; it is read again next run.
+func solanaReconcileUnfulfilledAmount(
+	run *paymentReconcileRun,
+	store string,
+	rpc solanaChainRpc,
+	lookups solanaPaymentLookups,
+	memoGrace time.Duration,
+	noteSince time.Time,
+	payment *model.UnfulfilledSolanaPayment,
+	readCount *int,
+) bool {
+	ctx := run.clientSession.Ctx
+	if paymentReconcilePurchaseFault != nil {
+		paymentReconcilePurchaseFault(store, payment.TxSignature)
+	}
+	fail := func(err error) {
+		run.record(store, model.PaymentReconcileActionError, nil, payment.TxSignature, map[string]any{
+			"error": err.Error(),
+			"leg":   solanaAmountLegName,
+		})
+	}
+	// leaves the payment recorded, its note saying why. Only a note this leg
+	// stands behind is replaced: the webhook's memo note, its note that no
+	// intent was quoted the amount once the leg found more (an intent of the
+	// price), or the leg's own from an earlier run. Another leg's note (the
+	// reference leg's, a Shopify order's) says more about the payment than its
+	// amount does, and stays.
+	noIntentQuotedNote := solanaNoIntentQuotedNote(model.SolanaUsdToMicro(payment.TokenAmountUsd))
+	leave := func(note string) {
+		if note == "" {
+			return
 		}
-		if parsed == nil {
-			// recorded, but not served as finalized yet: read again next run
-			continue
+		if payment.MatchNote != nil &&
+			*payment.MatchNote != solanaMemoBlockedNote &&
+			!(*payment.MatchNote == noIntentQuotedNote && note != noIntentQuotedNote) &&
+			!strings.HasPrefix(*payment.MatchNote, solanaAmountLegNotePrefix) {
+			return
 		}
-		transaction := solanaTransactionFromParsed(payment.TxSignature, parsed)
-		if transaction.Timestamp == 0 || run.now.Sub(time.Unix(transaction.Timestamp, 0)) < memoGrace {
-			// the chain's own time is what the grace is measured on
-			continue
-		}
-		readCount += 1
-		run.examine(store)
-		decision := solanaDecidePaymentPastMemoGrace(transaction, lookups)
-		switch decision.action {
-		case solanaPaymentActionCredit:
-			// the network the chain's decision credits, held to the same rule
-			if decision.intent.NetworkId != nil &&
-				model.HasSupporterRenewalStartedSinceInConn(run.connOwner, ctx, *decision.intent.NetworkId, *payment.TransactionTime) {
-				continue
-			}
-		case solanaPaymentActionError:
-		default:
-			// recorded already, with the note support reads
-			continue
-		}
-		if !solanaChainAct(run, store, payment.TxSignature, decision, solanaAmountLegName) || run.dryRun {
-			continue
-		}
-		if model.IsSolanaPaymentCompletedInConn(run.connOwner, ctx, payment.TxSignature) {
-			// credited, by this leg or by a delivery racing it: the record
-			// is resolved
+		solanaNoteUnfulfilledPayment(run, payment, noteSince, solanaAmountLegNotePrefix+note)
+	}
+
+	if model.IsSolanaPaymentCompletedInConn(run.connOwner, ctx, payment.TxSignature) {
+		// a delivery or another leg credited it: the record is stale. A dry
+		// run leaves it for the real run to clear.
+		if !run.dryRun {
 			model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
 		}
+		return true
 	}
+	transfer := &solanaMemolessTransfer{
+		amountMicro:     model.SolanaUsdToMicro(payment.TokenAmountUsd),
+		tokenAmountUsd:  payment.TokenAmountUsd,
+		transactionTime: *payment.TransactionTime,
+	}
+	// past the memo grace: a payment of exactly a plan's price is matched by
+	// its price too
+	intent, note, err := solanaMemolessIntentOf(transfer, lookups, true)
+	if err != nil {
+		fail(err)
+		return true
+	}
+	if intent == nil {
+		// its amount and time decide it: it stays recorded, with why
+		leave(note)
+		return true
+	}
+	// credited again since it was sent: a second term for one purchase is
+	// support's to decide (see the file header)
+	if model.HasSupporterRenewalStartedSinceInConn(run.connOwner, ctx, intent.NetworkId, *payment.TransactionTime) {
+		leave(solanaAmountLegCreditedSinceNote(intent, transfer))
+		return true
+	}
+
+	if !run.spend(store) {
+		return false
+	}
+	parsed, err := solanaFinalizedTransaction(ctx, rpc, payment.TxSignature)
+	if err != nil {
+		fail(fmt.Errorf("getTransaction: %w", err))
+		return true
+	}
+	if parsed == nil {
+		// recorded, but not served as finalized yet: read again next run
+		return true
+	}
+	transaction := solanaTransactionFromParsed(payment.TxSignature, parsed)
+	if transaction.Timestamp == 0 || run.now.Sub(time.Unix(transaction.Timestamp, 0)) < memoGrace {
+		// the chain's own time is what the grace is measured on
+		return true
+	}
+	*readCount += 1
+	run.examine(store)
+	decision := solanaDecidePaymentPastMemoGrace(transaction, lookups)
+	switch decision.action {
+	case solanaPaymentActionCredit:
+		// the network the chain's decision credits, held to the same rule
+		if decision.intent.NetworkId != nil &&
+			model.HasSupporterRenewalStartedSinceInConn(run.connOwner, ctx, *decision.intent.NetworkId, *payment.TransactionTime) {
+			leave(fmt.Sprintf(
+				"memo-less: intent %s (network %s, plan %s): %s",
+				decision.intent.PaymentReference,
+				*decision.intent.NetworkId,
+				decision.intent.SubscriptionPlan,
+				solanaAmountLegCreditedSinceReason,
+			))
+			return true
+		}
+	case solanaPaymentActionError:
+	case solanaPaymentActionRecord:
+		// it stays recorded, with the chain's own reason
+		if decision.unfulfilled != nil && decision.unfulfilled.MatchNote != nil {
+			leave(*decision.unfulfilled.MatchNote)
+		}
+		return true
+	default:
+		return true
+	}
+	if !solanaChainAct(run, store, payment.TxSignature, decision, solanaAmountLegName) || run.dryRun {
+		return true
+	}
+	if model.IsSolanaPaymentCompletedInConn(run.connOwner, ctx, payment.TxSignature) {
+		// credited, by this leg or by a delivery racing it: the record is
+		// resolved
+		model.RemoveUnfulfilledSolanaPaymentInConn(run.connOwner, ctx, payment.TxSignature)
+	}
+	return true
+}
+
+// How the amount leg's match notes start: what it found when it looked at the
+// payment again past the memo grace.
+const solanaAmountLegNotePrefix = "past the memo grace: "
+
+// Why the amount leg leaves a payment whose network was credited again after
+// it was sent, as its match note says.
+const solanaAmountLegCreditedSinceReason = "the network got another supporter term after this payment was sent; a second term for one purchase (a return, or a longer term) is support's decision"
+
+// The match note of a payment the amount leg leaves because its network was
+// credited again since it was sent. A payment matched by its price says what
+// it paid beside the quote.
+func solanaAmountLegCreditedSinceNote(intent *model.SolanaPaymentIntent, transfer *solanaMemolessTransfer) string {
+	quoteMicro := model.SolanaUsdToMicro(intent.ExpectedAmountUsd)
+	quoted := solanaFormatMicro(quoteMicro)
+	if quoteMicro != transfer.amountMicro {
+		quoted = fmt.Sprintf("%s, paid %s", quoted, solanaFormatMicro(transfer.amountMicro))
+	}
+	return fmt.Sprintf(
+		"memo-less: intent %s (network %s, plan %s, quoted %s USDC): %s",
+		intent.PaymentReference,
+		intent.NetworkId,
+		intent.SubscriptionPlan,
+		quoted,
+		solanaAmountLegCreditedSinceReason,
+	)
 }
