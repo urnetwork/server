@@ -228,6 +228,15 @@ type NetworkExtenderDnsAddress struct {
 	CountryCode   string
 	DirectoryTier int
 	CanaryChannel string
+	// when the extender's identity was first activated, which a re-activation
+	// keeps: where the stable extenders cannot fill a sample, the oldest
+	// identity is taken first
+	CreateTime time.Time
+	// whether a sample takes this address only once the stable ones cannot
+	// fill it (ExtenderSampleSettings.StableTimeout): its extender's identity
+	// was created, or last revoked, after the reader's stableBefore, or the
+	// address failed its latest uptime probe (C3). The zero value is stable.
+	Unstable bool
 }
 
 // GetActiveNetworkExtenderForRecord loads what a record of one extender is
@@ -568,7 +577,10 @@ func splitExtenderDnsPorts(dnsPorts string) []int {
 // active and neither would revoke -- leaving an extender with no address
 // marked active and no revocation ever published. Locking makes the second
 // transaction fail to serialize and run again on a snapshot that includes the
-// first, which is the only reading that can decide this correctly.
+// first, which is the only reading that can decide this correctly. A writer
+// that may lock several addresses of an extender locks the extender's row
+// first (lockNetworkExtenderInTx), so two of them queue there instead of each
+// holding one address and waiting for the other's.
 func getActiveNetworkExtenderAddressesInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -624,6 +636,27 @@ func getActiveNetworkExtenderAddressesInTx(
 		}
 	})
 	return addresses
+}
+
+// Locks one extender's row inside an open transaction, ahead of any of its
+// addresses. Every writer that locks more than one row of an extender takes
+// them in this order: the extender rows in extender id order, then their
+// addresses in family order. An activation upserts the extender before its
+// address, a probe for an address's return and a publish read the extender
+// FOR UPDATE before the addresses, and a probe's failure
+// (RecordNetworkExtenderProbeResult) and an activation's retirement of the
+// identities it displaced (RetireDisplacedNetworkExtenders) lock here first.
+// An extender that is gone locks nothing.
+func lockNetworkExtenderInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	extenderId server.Id,
+) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`SELECT 1 FROM network_extender WHERE extender_id = $1 FOR UPDATE`,
+		extenderId,
+	))
 }
 
 // Reads one extender inside an open transaction, or nil when it is gone.
@@ -1062,6 +1095,18 @@ func RecordNetworkExtenderProbeResult(
 			return
 		}
 
+		// The extender's row first, then its addresses: the order an
+		// activation, a probe for an address's return and a publish take them
+		// in (lockNetworkExtenderInTx). A failure may deactivate its address
+		// and then lock the extender's other addresses to decide the
+		// revocation, so two workers of one pass that failed the two families
+		// of one extender, each holding its own address first, each waited for
+		// the other's: PostgreSQL broke the cycle after deadlock_timeout and
+		// Tx ran the loser again (Main 2026-12-09, 9-16 an hour). Now the
+		// second waits for the extender's row. A success writes one row and
+		// waits for nothing while it holds it, so it takes no lock first.
+		lockNetworkExtenderInTx(ctx, tx, extenderId)
+
 		var consecutiveProbeFailures int
 		found := false
 		result, err := tx.Query(
@@ -1111,30 +1156,48 @@ func RecordNetworkExtenderProbeResult(
 			return
 		}
 
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			UPDATE network_extender
-			SET active = false, revoke_time = $2
-			WHERE extender_id = $1
-			`,
-			extenderId,
-			probeTime.UTC(),
-		))
-		message, err := signRevocation(extender, probeTime)
-		server.Raise(err)
-		insertNetworkExtenderPublishInTx(
-			ctx,
-			tx,
-			extenderId,
-			NetworkExtenderPublishKindRevocation,
-			message,
-			probeTime,
-		)
+		revokeNetworkExtenderInTx(ctx, tx, extender, probeTime, signRevocation)
 		outcome.ExtenderRevoked = true
 	})
 
 	return outcome
+}
+
+// Revokes an active extender that has just lost its last active address,
+// inside the transaction that deactivated it: the extender is inactive from
+// revokeTime, and the revocation signed at the same time is queued with it, so
+// the directory never learns of a withdrawal without its proof, and the seed's
+// revocation, which is signed at the stored time, orders exactly as the queued
+// one. The probes revoke through here (RecordNetworkExtenderProbeResult), and
+// so does an activation that displaces an identity
+// (RetireDisplacedNetworkExtenders).
+func revokeNetworkExtenderInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	extender *NetworkExtender,
+	revokeTime time.Time,
+	signRevocation NetworkExtenderRevocationSigner,
+) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		UPDATE network_extender
+		SET active = false, revoke_time = $2
+		WHERE extender_id = $1
+		`,
+		extender.ExtenderId,
+		revokeTime.UTC(),
+	))
+	message, err := signRevocation(extender, revokeTime)
+	server.Raise(err)
+	insertNetworkExtenderPublishInTx(
+		ctx,
+		tx,
+		extender.ExtenderId,
+		NetworkExtenderPublishKindRevocation,
+		message,
+		revokeTime,
+	)
 }
 
 // PublishNetworkExtenderRecord signs and queues a fresh record for one
@@ -1293,7 +1356,16 @@ func GetActiveNetworkExtenderProbeTargets(ctx context.Context) []*NetworkExtende
 // this pool are a client's first contact, and the webrtc carrier signals
 // through an exchange connection a client in first contact does not have
 // (connect/EXTENDER.md S8).
-func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtenderDnsAddress {
+//
+// stableBefore is ExtenderSampleSettings.StableBefore at the time of the
+// draw. An address is Unstable when its extender's identity was created after
+// it, when a revocation of the identity was queued after it, or when the
+// address failed its latest uptime probe. Every revocation is queued as a
+// publish row (revokeNetworkExtenderInTx), so an identity withdrawn and back
+// within the window is caught; one revoked before the window and back within
+// it is judged by its age alone. The revocations are read through the
+// queue's publish time index, which bounds the read to the window's rows.
+func GetActiveNetworkExtenderDnsAddresses(ctx context.Context, stableBefore time.Time) []*NetworkExtenderDnsAddress {
 	addresses := []*NetworkExtenderDnsAddress{}
 
 	server.Db(ctx, func(conn server.PgConn) {
@@ -1309,7 +1381,13 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 				network_extender_address.ip,
 				network_extender.directory_tier,
 				COALESCE(network_extender.canary_channel, ''),
-				network_extender_address.carriers
+				network_extender_address.carriers,
+				network_extender.create_time,
+				(
+					$2 < network_extender.create_time OR
+					revocation.extender_id IS NOT NULL OR
+					0 < network_extender_address.consecutive_probe_failures
+				)
 			FROM network_extender
 			INNER JOIN network_extender_address ON
 				network_extender_address.extender_id = network_extender.extender_id AND
@@ -1319,10 +1397,21 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 				derived_location.node_id = network_extender.extender_id
 			LEFT JOIN location AS derived_country ON
 				derived_country.location_id = derived_location.country_location_id
+			LEFT JOIN (
+				SELECT DISTINCT extender_id
+				FROM network_extender_publish
+				WHERE
+					(published_time IS NULL OR $2 < published_time) AND
+					$2 < create_time AND
+					kind = $3
+			) AS revocation ON
+				revocation.extender_id = network_extender.extender_id
 			WHERE network_extender.active
 			ORDER BY network_extender.extender_id, network_extender_address.ip_version
 			`,
 			DerivedLocationNodeKindExtender,
+			stableBefore.UTC(),
+			NetworkExtenderPublishKindRevocation,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -1338,6 +1427,8 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 					&address.DirectoryTier,
 					&address.CanaryChannel,
 					&carriers,
+					&address.CreateTime,
+					&address.Unstable,
 				))
 				if !ExtenderAddressFirstContact(splitExtenderCarriers(carriers)) {
 					continue

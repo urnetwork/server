@@ -586,10 +586,15 @@ func GetGiftOrderForToken(ctx context.Context, giftOrderId server.Id, token stri
 // GetGiftOrderIdForStripeSession is the order keyed to the session, nil when
 // none is: a Checkout session that is not a gift's.
 func GetGiftOrderIdForStripeSession(ctx context.Context, sessionId string) *server.Id {
+	return GetGiftOrderIdForStripeSessionInConn(nil, ctx, sessionId)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetGiftOrderIdForStripeSessionInConn(connOwner server.PgConn, ctx context.Context, sessionId string) *server.Id {
 	if sessionId == "" {
 		return nil
 	}
-	return getGiftOrderIdFor(ctx, "stripe_session_id", sessionId)
+	return getGiftOrderIdForInConn(connOwner, ctx, "stripe_session_id", sessionId)
 }
 
 // PendingStripeGiftOrder is a card order the payment reconciler reads from
@@ -607,19 +612,21 @@ type PendingStripeGiftOrder struct {
 // PaymentReconcileActionCheckoutExpired) or its delayed payment failed (the
 // checkout.session.async_payment_failed webhook,
 // PaymentReconcileActionPaymentFailed), so it can never be paid; or it was
-// paid and its charge was refunded or disputed before the order was fulfilled
-// (the reconciler read it, PaymentReconcileActionRefunded,
-// PaymentReconcileActionDisputed), so it is never fulfilled. The webhooks'
-// own refunded and disputed records name a refund or a dispute, never a
-// session. A session that paid another amount or currency than its order
-// (store gift, PaymentReconcileActionCreditUnfulfillable, reason
+// paid and its charge was refunded, or a dispute of it lost, before the order
+// was fulfilled (the reconciler read it, PaymentReconcileActionRefunded), so
+// it is never fulfilled. A dispute that holds the funds settles nothing: the
+// reconciler reads the order again, inside its window, until the dispute
+// closes, and a won close fulfils it through the webhook; so a disputed
+// record of an earlier server leaves its order to be read again. The
+// webhooks' own refunded and disputed records name a refund or a dispute,
+// never a session. A session that paid another amount or currency than its
+// order (store gift, PaymentReconcileActionCreditUnfulfillable, reason
 // gift_payment_mismatch) is settled too. An operator settles the paid ones,
 // and no read of Stripe changes them.
 var stripeGiftCheckoutSettledActions = []string{
 	PaymentReconcileActionCheckoutExpired,
 	PaymentReconcileActionPaymentFailed,
 	PaymentReconcileActionRefunded,
-	PaymentReconcileActionDisputed,
 }
 
 // ListPendingStripeGiftOrdersInConn lists the card orders still pending that

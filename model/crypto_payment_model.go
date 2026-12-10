@@ -69,7 +69,9 @@ const (
 // needs an operator (review_reason says why); orphaned: dropped from the
 // chain before it was credited, so it no longer counts (it comes back if the
 // chain shows it again); ignored: never counted (time-locked, or a
-// transparent Zcash output).
+// transparent Zcash output). A held or ignored receipt whose coins the owner
+// sent back is returned (CryptoReceiptStateReturned,
+// crypto_payment_return_model.go).
 const (
 	CryptoReceiptStateSeen      = "seen"
 	CryptoReceiptStateConfirmed = "confirmed"
@@ -826,7 +828,9 @@ func SetCryptoPaymentIntentGrantInTx(
 // invoice is open again (not credited), with its receipts held for review, so
 // `bringyourctl crypto credit` can grant it again through the one credit. A
 // code's balance code stops naming the invoice, so a new credit makes a new
-// code. uncredited = false when it was not credited.
+// code. A refunded invoice keeps its credit: its coins went back, so nothing
+// may grant it again. uncredited = false when it was not credited, or was
+// refunded.
 func UncreditCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, intentId server.Id) (uncredited bool) {
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
@@ -837,7 +841,7 @@ func UncreditCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent
 				balance_id = NULL,
 				balance_code_id = NULL,
 				credit_failure_count = 0
-			WHERE intent_id = $1 AND credited_at IS NOT NULL
+			WHERE intent_id = $1 AND credited_at IS NOT NULL AND refunded_at IS NULL
 		`,
 		intentId,
 	))
@@ -858,18 +862,22 @@ func UncreditCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent
 }
 
 // MarkCryptoPaymentIntentRefundedInTx is the operator refund's one-shot: only
-// a credited invoice that is still linked to its network and was not refunded
-// yet is marked. refunded = false otherwise.
+// a credited invoice that was not refunded yet is marked, linked or past the
+// 30-day unlink (its refund finds what it bought through the unlink pointer,
+// crypto_payment_return_model.go). An unlinked invoice keeps its times to the
+// day, as the unlink left them. refunded = false otherwise.
 func MarkCryptoPaymentIntentRefundedInTx(tx server.PgTx, ctx context.Context, intentId server.Id, now time.Time) (refunded bool) {
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			UPDATE crypto_payment_intent
-			SET refunded_at = $2
+			SET refunded_at = CASE
+				WHEN unlinked_at IS NULL THEN $2
+				ELSE date_trunc('day', $2::timestamp)
+			END
 			WHERE intent_id = $1
 			  AND refunded_at IS NULL
 			  AND credited_at IS NOT NULL
-			  AND unlinked_at IS NULL
 		`,
 		intentId,
 		now,
@@ -2311,18 +2319,23 @@ type CryptoPaymentUnlinkResult struct {
 // gift order's invoice that has received a payment it was not credited for
 // yet, which stays linked until that payment is resolved
 // (cryptoGiftInvoiceHeldSql). For each, in one transaction:
-//   - the renewal's transaction id becomes a fresh random id;
+//   - the renewal's transaction id becomes the invoice's unlink pointer
+//     (CryptoPaymentUnlinkedRenewalTransactionId), and a refund's markers of
+//     its window follow it;
+//   - a data pack's balance takes the invoice's unlink pointer as its
+//     purchase token (CryptoPaymentUnlinkedBalancePurchaseToken);
 //   - a USDC invoice's Solana intent loses its network, and its times are
 //     truncated to the day;
-//   - a code's purchase event id stops naming the invoice, and its purchase
+//   - a code's purchase event id stops naming the invoice and becomes its
+//     unlink pointer (CryptoPaymentUnlinkedPurchaseEventId), and its purchase
 //     record and email are cleared;
 //   - a gift order the invoice paid forgets it: its codes' purchase events
-//     (crypto/<id>/gift/<n>) move to a fresh base, the order's own, and lose
-//     their purchase record and email, and the order loses the invoice's id,
-//     its exact times (its day stays), its referrer (its codes keep theirs)
-//     and, once no friend's email is owed, the buyer's email
-//     (unlinkCryptoGiftOrderInTx). The order keeps its codes, so its cards
-//     still deliver and its codes still redeem;
+//     (crypto/<id>/gift/<n>) move to a base of the invoice's unlink pointer,
+//     the order's own, and lose their purchase record and email, and the
+//     order loses the invoice's id, its exact times (its day stays), its
+//     referrer (its codes keep theirs) and, once no friend's email is owed,
+//     the buyer's email (unlinkCryptoGiftOrderInTx). The order keeps its
+//     codes, so its cards still deliver and its codes still redeem;
 //   - the invoice forgets its network, email and grant handles, and the
 //     evidence of its price tier (the network's countries; its tier stays),
 //     and its times are truncated to the day, as are its receipts' and its
@@ -2333,8 +2346,11 @@ type CryptoPaymentUnlinkResult struct {
 //
 // The transaction ids, amounts and days stay for accounting. Someone with
 // database access could still correlate an amount and a day with a
-// subscription record; the launch notes say so. One batch per call, oldest
-// first; the caller repeats while a batch comes back full.
+// subscription record; the launch notes say so. The unlink pointers tie
+// nothing to the invoice for them: each is keyed with the server's pepper,
+// so only the server finds what an unlinked invoice bought, for its refund.
+// One batch per call, oldest first; the caller repeats while a batch comes
+// back full.
 func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int, now time.Time) (unlinked int) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		unlinked = 0
@@ -2343,12 +2359,13 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 			asset           string
 			networkId       *server.Id
 			solanaReference *string
+			balanceId       *server.Id
 		}
 		rows := []*unlinkRow{}
 		result, err := tx.Query(
 			ctx,
 			`
-				SELECT intent_id, asset, network_id, solana_reference
+				SELECT intent_id, asset, network_id, solana_reference, balance_id
 				FROM crypto_payment_intent
 				WHERE intent_id IN (
 					(
@@ -2376,19 +2393,17 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				row := &unlinkRow{}
-				server.Raise(result.Scan(&row.intentId, &row.asset, &row.networkId, &row.solanaReference))
+				server.Raise(result.Scan(&row.intentId, &row.asset, &row.networkId, &row.solanaReference, &row.balanceId))
 				rows = append(rows, row)
 			}
 		})
 		for _, row := range rows {
 			if row.networkId != nil {
 				market, transactionId := cryptoPaymentRenewalHandle(row.asset, row.intentId, row.solanaReference)
-				// the renewal keeps no link to the invoice, but a SOL year
-				// keeps its coin: it shares USDC's market (CryptoRenewalAsset)
-				unlinkedTransactionId := server.NewId().String()
-				if row.asset == CryptoAssetSol {
-					unlinkedTransactionId = CryptoUnlinkedSolTransactionPrefix + unlinkedTransactionId
-				}
+				// the renewal keeps no link to the invoice but its pointer,
+				// and a SOL year keeps its coin: it shares USDC's market
+				// (CryptoRenewalAsset)
+				unlinkedTransactionId := CryptoPaymentUnlinkedRenewalTransactionId(row.asset, row.intentId)
 				if market != "" && transactionId != "" {
 					server.RaisePgResult(tx.Exec(
 						ctx,
@@ -2402,7 +2417,24 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 						transactionId,
 						unlinkedTransactionId,
 					))
+					carryRefundedRenewalMarkersInTx(tx, ctx, market, []string{transactionId}, unlinkedTransactionId)
 				}
+			}
+			if row.balanceId != nil {
+				// a data pack's balance (a plan's is its Pro marker, found by
+				// its renewal's window): its pointer, for a refund
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						UPDATE transfer_balance
+						SET purchase_token = $2
+						WHERE balance_id = $1
+						  AND NOT pro
+						  AND COALESCE(purchase_token, '') = ''
+					`,
+					*row.balanceId,
+					CryptoPaymentUnlinkedBalancePurchaseToken(row.intentId),
+				))
 			}
 			if row.solanaReference != nil {
 				server.RaisePgResult(tx.Exec(
@@ -2425,7 +2457,7 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 					WHERE purchase_event_id = $1
 				`,
 				CryptoPaymentPurchaseEventId(row.intentId),
-				"crypto/unlinked/"+server.NewId().String(),
+				CryptoPaymentUnlinkedPurchaseEventId(row.intentId),
 			))
 			unlinkCryptoGiftOrderInTx(tx, ctx, row.intentId)
 			// the events name the invoice, or one of its receipts' transactions
@@ -2527,6 +2559,8 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 //     gift invoice's, is never matched by its amount alone: an operator
 //     credits it with `bringyourctl crypto credit-usdc`, which needs the
 //     Solana Pay intent that the sweep deletes once the invoice is unlinked.
+//     A payment the owner returned (`bringyourctl crypto return`, the
+//     returned reason) holds nothing, as a returned receipt does not.
 //
 // Unlinked, the invoice would forget its order (unlinkCryptoGiftOrderInTx)
 // and nothing could credit the payment or deliver the order's cards: the scan
@@ -2541,13 +2575,15 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 // invoice at its first run past its due time:
 //   - credited: by the credited rule, as every credited invoice is, at the
 //     first run unlink_after past the credit;
-//   - voided (`bringyourctl crypto void`: the coins are returned by hand, or
-//     the payment is given up) or refunded (a refunded invoice whose payment
-//     then left the chain, uncredited again): by the never-credited rule,
-//     unlink_after past the invoice's creation, which an invoice the hold
-//     kept is already past, so at the next run;
-//   - no payment left that holds it (each receipt orphaned or ignored, each
-//     USDC record resolved): at the next run too.
+//   - voided (`bringyourctl crypto void`: the payment is given up): by the
+//     never-credited rule, unlink_after past the invoice's creation, which an
+//     invoice the hold kept is already past, so at the next run;
+//   - no payment left that holds it (each receipt orphaned, ignored or
+//     returned, each USDC record resolved or returned: `bringyourctl crypto
+//     return` records coins the owner sent back): at the next run too.
+//
+// A refunded invoice stays credited (UncreditCryptoPaymentIntentInTx), so the
+// credited rule takes it.
 //
 // A receipt never counted (ignored: time-locked, or a transparent Zcash
 // output) or one that left the chain before any credit (orphaned) does not
@@ -2575,8 +2611,11 @@ func cryptoGiftInvoiceHeldSql(alias string) string {
 				` + alias + `.solana_reference <> '' AND
 				EXISTS (
 					SELECT 1 FROM solana_unfulfilled_payment held_unfulfilled
-					WHERE held_unfulfilled.payment_reference = ` + alias + `.solana_reference
-					   OR strpos(held_unfulfilled.match_note, ` + alias + `.solana_reference) > 0
+					WHERE held_unfulfilled.reason <> '` + SolanaUnfulfilledReasonReturned + `'
+					  AND (
+						held_unfulfilled.payment_reference = ` + alias + `.solana_reference
+						OR strpos(held_unfulfilled.match_note, ` + alias + `.solana_reference) > 0
+					  )
 				)
 			)
 		)
@@ -2587,19 +2626,22 @@ func cryptoGiftInvoiceHeldSql(alias string) string {
 // invoice paid for, or was made for (UnlinkCryptoPaymentIntents), in its
 // transaction: the order forgets the invoice's id, and its codes' purchase
 // events, "crypto/<intent id>/gift/<n>", become "<base>/gift/<n>" under a
-// fresh random base, "crypto/unlinked/<id>", which the order takes as its own
-// purchase event base, so it still finds its codes (GetGiftOrderCodes); like
-// an invoice's data code, they lose their purchase record and email. The
+// base of the invoice's unlink pointer, "crypto/unlinked/<pointer>"
+// (CryptoPaymentUnlinkedGiftPurchaseEventBase), which the order takes as its
+// own purchase event base, so it still finds its codes (GetGiftOrderCodes);
+// like an invoice's data code, they lose their purchase record and email. The
 // codes are matched by their exact purchase event ids, the unique key. Nothing
 // for an invoice no gift order names. A Gamma intent's order is unlinked the
-// same way (unlinkGiftOrderPaymentInTx, UnlinkGammaGiftOrders).
+// same way, to a random base (unlinkGiftOrderPaymentInTx,
+// UnlinkGammaGiftOrders).
 func unlinkCryptoGiftOrderInTx(tx server.PgTx, ctx context.Context, intentId server.Id) {
 	unlinkGiftOrderPaymentInTx(tx, ctx, giftOrderCryptoLink, intentId)
 }
 
 // CryptoUnlinkedSolTransactionPrefix starts the transaction id the 30-day
-// unlink gives a SOL year's renewal: a random id, with no link to the
-// invoice, that keeps the coin (USDC's renewals share the solana market).
+// unlink gives a SOL year's renewal: the invoice's unlink pointer, which
+// nothing but the server ties to the invoice, with the coin kept (USDC's
+// renewals share the solana market).
 const CryptoUnlinkedSolTransactionPrefix = "sol/"
 
 // The coin of each one-time crypto market but solana, which USDC and native
@@ -2645,7 +2687,7 @@ func cryptoRenewalSolSql(alias string) string {
 // (usdc_solana, sol, xmr, zec, tao, btc, eth), read from its market and
 // transaction id; "" for a market that is not one-time crypto. Native SOL
 // and USDC share the solana market: a SOL year's transaction id is its
-// invoice's id, and after the 30-day unlink a random id with the SOL prefix.
+// invoice's id, and after the 30-day unlink its pointer with the SOL prefix.
 func CryptoRenewalAsset(ctx context.Context, market string, transactionId string) string {
 	if market != SubscriptionMarketSolana {
 		return cryptoRenewalMarketAssets[market]

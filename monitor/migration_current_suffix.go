@@ -1173,6 +1173,12 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{networkBanMigrationContract()},
 		// one-click unsubscribe, versioned by its position
 		[]snMainnetMigrationContract{emailUnsubscribeMigrationContract()},
+		// the fronts' post-quantum server keys, versioned by its position
+		[]snMainnetMigrationContract{platformAuthServerKeyMigrationContract()},
+		// confidential oauth clients' secret hash, versioned by its position
+		[]snMainnetMigrationContract{oauthClientSecretMigrationContract()},
+		// the weekly pay-in sweep, versioned by its position
+		[]snMainnetMigrationContract{payinSweepMigrationContract()},
 	))
 })
 

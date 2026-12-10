@@ -330,15 +330,16 @@ func TestProxyClientHostWgPeers(t *testing.T) {
 	}
 }
 
-// The switch is asked by default; a value it does not know, a yaml bool
+// The switch is always by default: a proxy.yml without it gives every new
+// config a secret (owner, 2026-12-09). A value it does not know, a yaml bool
 // included, is off.
 func TestGetProxyWgSecretMode(t *testing.T) {
 	for _, c := range []struct {
 		resource string
 		want     ProxyWgSecretMode
 	}{
-		{resource: "{}\n", want: ProxyWgSecretModeAsked},
-		{resource: "wg_peers_on_demand: true\n", want: ProxyWgSecretModeAsked},
+		{resource: "{}\n", want: ProxyWgSecretModeAlways},
+		{resource: "wg_peers_on_demand: true\n", want: ProxyWgSecretModeAlways},
 		{resource: "wg_preshared_key: asked\n", want: ProxyWgSecretModeAsked},
 		{resource: "wg_preshared_key: always\n", want: ProxyWgSecretModeAlways},
 		{resource: "wg_preshared_key: off\n", want: ProxyWgSecretModeOff},

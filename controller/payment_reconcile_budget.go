@@ -19,10 +19,10 @@ package controller
 // continues there instead of starting again at the same place, so every store
 // object is reached within a few runs whatever the backlog:
 //
-//   - the Stripe invoice listing walks a pass over the paid invoices since the
-//     watermark, newest first, and resumes the pass where it stopped. The
-//     watermark advances to the pass's start once the pass is complete without
-//     an error;
+//   - the Stripe invoice listing walks a pass over the paid invoices made since
+//     the watermark, then the invoice.paid events since it, newest first, and
+//     resumes the pass where it stopped. The watermark advances to the pass's
+//     start once the pass is complete without an error;
 //   - the renewal legs (Stripe, Play) walk a cycle over the open renewals in a
 //     stable order, and a new cycle starts once one is complete.
 //
@@ -83,6 +83,14 @@ type PaymentReconcileSettings struct {
 	// forgotten two days after the lapse. A lapsed row can only be credited:
 	// the end direction acts only on a window that is still open. 90 days.
 	LapsedWindow time.Duration
+	// The most credited coin receipts one run of a coin takes as gone from the
+	// chain (cryptoReconcileVerify): their credits ended, or for a coin whose
+	// credits stand (Bitcoin) their receipts marked orphaned. Real reorgs past
+	// the final depth are near impossible; many receipts vanishing at once is
+	// a wallet that was rebuilt or lost its history, and acting on its word
+	// would be the outage, so more than this at once changes nothing and is an
+	// error for an operator. 3. Non-positive takes no receipt as gone.
+	CryptoMaxOrphansPerRun int
 	// How long after its start a run may still spend store calls. Past it every
 	// leg stops as if its budget had run out (budget_exhausted, deadline), so
 	// the run writes its checkpoints and heartbeat well inside its task's
@@ -125,6 +133,56 @@ type PaymentReconcileSettings struct {
 	// at once. 60 s, a small part of the run's time budget. Non-positive
 	// retries nothing.
 	StoreRetryMaxDelay time.Duration
+	// How far back a store's refund leg reads on every pass
+	// (payment_reconcile_stripe_refunds.go, payment_reconcile_play_voided.go):
+	// the refunds created, or the orders voided, in the last 30 days. Every
+	// refund a webhook processed is in its ledger and costs no store call, so
+	// a pass reads little more than a page. A pass the budget cuts short is
+	// continued by the next run from its checkpoint; a complete pass leaves
+	// none. Play keeps 30 days of voided purchases. The Stripe refunds no
+	// webhook ever processed are older and predate the ledger, and none bought
+	// a window still open (read 2026-12-09): a pass reaching them would only
+	// record each as unmatched at once, which the payment monitor reads as new
+	// unmatched refunds.
+	RefundLookback time.Duration
+	// How far back the Stripe refund leg reads disputes on every pass: an
+	// inquiry that becomes a dispute keeps its creation time, so a window from
+	// the last pass would never see the change. Disputes are few, and the
+	// ones already processed are in the ledger: 120 days, Stripe's longest
+	// dispute window.
+	StripeDisputeLookback time.Duration
+	// The bounded retry of a paid Stripe invoice whose credit fails
+	// (stripeCreditErrorRetrySpent): each failure is an error that holds the
+	// store's watermark, so the next pass lists the invoice again, until it
+	// has failed in this many runs within StripeCreditErrorRetryLookback.
+	// The run that spends the last retry records the invoice once as
+	// credit_unfulfillable (credit_error), and the watermark moves past it.
+	// 24, about a day of hourly runs, as the App Store's unknown_to_store
+	// retry: a failure that clears within a day credits as usual. 1 or less
+	// records the first failure at once.
+	StripeCreditErrorRetryRuns int
+	// How far back the runs that spent the retry are counted: 7 days, so a
+	// failure seen again after a quiet week starts a new retry. Non-positive
+	// counts every earlier run.
+	StripeCreditErrorRetryLookback time.Duration
+	// How long after its first record an x402 settlement_pending event waits
+	// before the x402 leg reads its transaction on its chain
+	// (payment_reconcile_x402_pending.go). By then the transaction has landed
+	// or never will: the EVM authorization is quoted for 300 s, and a Solana
+	// transaction expires with its blockhash in about a minute. 10 minutes.
+	// Non-positive reads it at the next run.
+	X402SettlementPendingDelay time.Duration
+	// How long after its first record a settlement_pending transaction the
+	// chain does not show (or cannot be asked about) may wait before it is
+	// recorded once for support (credit_unfulfillable, reason
+	// settlement_unconfirmed) and no longer read. Long past the delay it can
+	// no longer land, so the money either never moved or moved under another
+	// transaction the facilitator broadcast in its place, which only a person
+	// can find; a day of hourly reads covers a chain source that answered
+	// late. A transaction the chain shows but has not finalized, or one that
+	// cannot be read (an error), is never handed over this way. 24 hours.
+	// Non-positive records it at the first read that does not show it.
+	X402SettlementPendingMaxAge time.Duration
 }
 
 func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
@@ -133,7 +191,9 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		RenewalLegApiBudget: 2000,
 		RowLimit:            1000,
 		LapsedWindow:        90 * 24 * time.Hour,
-		RunTimeBudget:       20 * time.Minute,
+		// credits left the chain at once beyond this: a wallet to check
+		CryptoMaxOrphansPerRun: 3,
+		RunTimeBudget:          20 * time.Minute,
 		// the App Store keeps 180 days of notification history
 		AppleHistoryFirstLookback:   180 * 24 * time.Hour,
 		AppleHistoryOverlap:         24 * time.Hour,
@@ -143,6 +203,13 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		StoreRetryDelay:             1 * time.Second,
 		StoreRetryJitter:            1 * time.Second,
 		StoreRetryMaxDelay:          60 * time.Second,
+		RefundLookback:              30 * 24 * time.Hour,
+		StripeDisputeLookback:       120 * 24 * time.Hour,
+		// about a day of hourly runs
+		StripeCreditErrorRetryRuns:     24,
+		StripeCreditErrorRetryLookback: 7 * 24 * time.Hour,
+		X402SettlementPendingDelay:     10 * time.Minute,
+		X402SettlementPendingMaxAge:    24 * time.Hour,
 	}
 }
 
@@ -162,6 +229,10 @@ const (
 	// the App Store's notification history: every sale it notified, whatever
 	// our records hold (payment_reconcile_apple_history.go)
 	paymentReconcileLegHistory = "history"
+	// the refunds, disputes and voided purchases a store lists, each handled
+	// through its webhook's gate (payment_reconcile_stripe_refunds.go,
+	// payment_reconcile_play_voided.go)
+	paymentReconcileLegRefunds = "refunds"
 )
 
 // The legs of the stores that run their own (paymentReconcileStoreLeg.legs);
@@ -171,10 +242,12 @@ var paymentReconcileStoreOwnLegs = map[string][]string{
 		paymentReconcileLegGiftCheckouts,
 		paymentReconcileLegInvoices,
 		paymentReconcileLegRenewals,
+		paymentReconcileLegRefunds,
 	},
 	model.SubscriptionMarketGoogle: {
 		paymentReconcileLegDataPlans,
 		paymentReconcileLegRenewals,
+		paymentReconcileLegRefunds,
 	},
 	// the App Store's latest renewal per network keeps the one leg it always
 	// had (all), beside the notification history

@@ -84,7 +84,7 @@ var subscriptionMetricsReconciliationEventsDesc = prometheus.NewDesc(
 	"urnetwork_subscription_reconciliation_events",
 	"Durable non-dry-run payment audit events inside the rolling window, by bounded store and action. "+
 		"The lifecycle actions (credited, ended, entitlement_repaired, refunded, disputed, revoked) count rows, per tracked store. "+
-		"The alarm actions are per tracked store plus x402 and gift: credit_unfulfillable counts the paid store objects (an invoice, an App Store transaction, a Play purchase, an x402 settlement, a gift checkout) no live network could be credited for, each once however many times it was recorded, while the store's ledger still has no credit for it; error counts rows, one per failed store object or failed leg.",
+		"The alarm actions are per tracked store plus x402 and gift: credit_unfulfillable counts the paid store objects (an invoice, an App Store transaction, a Play purchase, an x402 settlement, a gift checkout) no live network could be credited for, each once however many times it was recorded, while the store's ledger still has no credit for it, and the x402 settlements the chain never showed within the reconciler's max age after the facilitator answered settlement_pending (reason settlement_unconfirmed), recorded once for support; error counts rows, one per failed store object or failed leg.",
 	[]string{"store", "action", "window"},
 	nil,
 )
@@ -120,7 +120,7 @@ var subscriptionMetricsDataPackBytesDesc = prometheus.NewDesc(
 
 var subscriptionMetricsUncreditedPaymentsDesc = prometheus.NewDesc(
 	"urnetwork_subscription_payments_uncredited",
-	"Payments received at least the snapshot's minimum age ago (30 minutes by default) that no credit consumed, per rail: a USDC payment into a Solana receiver that bought nothing (usdc_solana), a crypto rail receipt not credited (seen, confirmed or held for review), a Pay with Gamma charge spent but not credited (gamma).",
+	"Payments received at least the snapshot's minimum age ago (30 minutes by default) that no credit consumed, per rail: a USDC payment into a Solana receiver that bought nothing (usdc_solana), a crypto rail receipt not credited (seen, confirmed or held for review), a Pay with Gamma charge spent but not credited (gamma), an x402 settlement whose grant failed (settled_not_granted) or that the facilitator broadcast and could not confirm (settlement_pending) that the payment reconciler has not granted, failed on chain or recorded for support yet (x402). A pending x402 settlement may not have moved the money.",
 	[]string{"rail"},
 	nil,
 )

@@ -232,30 +232,33 @@ func TestByJwtKeyVerificationsCounted(t *testing.T) {
 	keyring := newByJwtTestKeyringWithPaths(vault, clock, &keyPaths)
 	clientClaims := newByJwtTestClaims().Client(server.NewId(), server.NewId())
 
-	count := func(algorithm string, key AuthKeyState, kind AuthCredentialKind) float64 {
-		return testutil.ToFloat64(authKeyVerificationCounter.WithLabelValues(algorithm, string(key), string(kind)))
+	tokenKid := byJwtTestKid(t, tokenKey)
+	webKid := byJwtTestKid(t, webKey)
+	count := func(algorithm string, key AuthKeyState, kind AuthCredentialKind, kid string) float64 {
+		return testutil.ToFloat64(authKeyVerificationCounter.WithLabelValues(algorithm, string(key), string(kind), kid))
 	}
-	expect := func(name string, signed string, algorithm string, key AuthKeyState, kind AuthCredentialKind) {
+	expect := func(name string, signed string, algorithm string, key AuthKeyState, kind AuthCredentialKind, kid string) {
 		t.Helper()
-		before := count(algorithm, key, kind)
+		before := count(algorithm, key, kind, kid)
 		if _, err := parseByJwtSigned(keyring, signed); err != nil {
 			t.Fatalf("%s: %s", name, err)
 		}
-		if counted := count(algorithm, key, kind) - before; counted != 1 {
-			t.Fatalf("%s counted %v times as %s", name, counted, fmt.Sprintf("%s %s %s", algorithm, key, kind))
+		if counted := count(algorithm, key, kind, kid) - before; counted != 1 {
+			t.Fatalf("%s counted %v times as %s", name, counted, fmt.Sprintf("%s %s %s %s", algorithm, key, kind, kid))
 		}
 	}
-	expect("signing key", signWithKeyring(keyring, newByJwtTestClaims()), "ES384", AuthKeySigning, AuthCredentialNetwork)
-	expect("signing key, client", signWithKeyring(keyring, clientClaims), "ES384", AuthKeySigning, AuthCredentialClient)
-	expect("listed key", signByJwtWithCurve(t, newByJwtTestClaims(), webKey), "ES256", AuthKeyListed, AuthCredentialNetwork)
-	expect("no kid", signByJwtWithKey(t, newByJwtTestClaims(), webKey, false), "ES256", AuthKeyUnnamed, AuthCredentialNetwork)
+	expect("signing key", signWithKeyring(keyring, newByJwtTestClaims()), "ES384", AuthKeySigning, AuthCredentialNetwork, tokenKid)
+	expect("signing key, client", signWithKeyring(keyring, clientClaims), "ES384", AuthKeySigning, AuthCredentialClient, tokenKid)
+	expect("listed key", signByJwtWithCurve(t, newByJwtTestClaims(), webKey), "ES256", AuthKeyListed, AuthCredentialNetwork, webKid)
+	// a token that names no key counts under the key that verified it
+	expect("no kid", signByJwtWithKey(t, newByJwtTestClaims(), webKey, false), "ES256", AuthKeyUnnamed, AuthCredentialNetwork, webKid)
 
 	keyPaths = []string{byJwtTestTokenKeyPath}
 	keyring.reread(keyring.heldKeys())
-	expect("retired key", signByJwtWithCurve(t, newByJwtTestClaims(), webKey), "ES256", AuthKeyRetired, AuthCredentialNetwork)
+	expect("retired key", signByJwtWithCurve(t, newByJwtTestClaims(), webKey), "ES256", AuthKeyRetired, AuthCredentialNetwork, webKid)
 
 	// a refused token is not counted
-	before := count("ES256", AuthKeyUnnamed, AuthCredentialNetwork)
+	before := count("ES256", AuthKeyUnnamed, AuthCredentialNetwork, webKid)
 	foreignKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +266,7 @@ func TestByJwtKeyVerificationsCounted(t *testing.T) {
 	if _, err := parseByJwtSigned(keyring, signByJwtWithKey(t, newByJwtTestClaims(), foreignKey, false)); err == nil {
 		t.Fatal("a foreign token verified")
 	}
-	if counted := count("ES256", AuthKeyUnnamed, AuthCredentialNetwork) - before; counted != 0 {
+	if counted := count("ES256", AuthKeyUnnamed, AuthCredentialNetwork, webKid) - before; counted != 0 {
 		t.Fatalf("a refused token counted %v times", counted)
 	}
 }
@@ -272,7 +275,7 @@ func TestByJwtKeyVerificationsCounted(t *testing.T) {
 func TestByJwtKeyVerificationsCountedOncePerCacheAge(t *testing.T) {
 	vault := newByJwtTestVault(t)
 	clock := newByJwtTestClock()
-	writeByJwtTestKey(t, vault, "1.0.0", clock.time.Add(-3*time.Hour))
+	key := writeByJwtTestKey(t, vault, "1.0.0", clock.time.Add(-3*time.Hour))
 	keyring := newByJwtKeyring(&byJwtKeyringSettings{
 		keyPaths: func() ([]string, error) {
 			return []string{byJwtRotationKeyPath}, nil
@@ -291,7 +294,7 @@ func TestByJwtKeyVerificationsCountedOncePerCacheAge(t *testing.T) {
 	// reads it: move it to now so the token is remembered
 	clock.time = server.NowUtc()
 	signed := signWithKeyring(keyring, newByJwtTestClaims())
-	counter := authKeyVerificationCounter.WithLabelValues("ES256", string(AuthKeySigning), string(AuthCredentialNetwork))
+	counter := authKeyVerificationCounter.WithLabelValues("ES256", string(AuthKeySigning), string(AuthCredentialNetwork), byJwtTestKid(t, key))
 	before := testutil.ToFloat64(counter)
 	for range 5 {
 		if _, err := parseByJwtSigned(keyring, signed); err != nil {

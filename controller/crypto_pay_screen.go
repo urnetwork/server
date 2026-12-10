@@ -5,16 +5,18 @@ package controller
 // the chain names (a Bitcoin payment's inputs, an ETH transfer's sender and
 // its transaction's origin, a SOL transfer's source, a TAO transfer's origin)
 // is checked against OFAC's sanctioned addresses, and every refund
-// destination is checked before a refund is recorded, in every coin.
+// destination is checked before a refund is recorded, in every coin. Both
+// automatic credits screen: the scanner's, and the hourly reconcile's credit
+// of a review its top-up cleared (reconcileCryptoAsset).
 //
 //   - a match: the payment is held for review (sanctions_hold), for the owner
-//     and counsel; the scanner never credits it;
+//     and counsel; neither credits it;
 //   - a sender that cannot be screened (no list loaded, an address the list
 //     cannot read, an input that names no address): held as well
 //     (screening_unavailable), never credited unscreened. The scanner screens
 //     it again each scan and lets it through once the screen is clean;
 //   - senders that cannot be read right now (the chain source is down): the
-//     credit waits for the next scan.
+//     credit waits for the next scan or run.
 //
 // The list is the newest config/all/crypto/<release>/ table, which cryptoctl
 // refreshes on every release build; the cryptosanctions package reads it
@@ -131,9 +133,24 @@ func cryptoReceiptSenders(ctx context.Context, wallet cryptoWallet, keys []model
 	return senders, true
 }
 
-// cryptoScreenCredit screens the receipts an invoice is about to be credited
-// with. A hold moves them to review with its reason. Clean and retry write
-// nothing.
+// cryptoScreenReceipts is what cryptoScreenCredit decides for the receipts,
+// without writing anything (the reconcile's dry run): retry when their senders
+// cannot be read now, else the screen of their senders.
+func cryptoScreenReceipts(
+	ctx context.Context,
+	asset string,
+	wallet cryptoWallet,
+	keys []model.CryptoPaymentReceiptKey,
+) (outcome cryptoScreenOutcome, reason string, listVersion string) {
+	senders, ok := cryptoReceiptSenders(ctx, wallet, keys)
+	if !ok {
+		return cryptoScreenRetry, "", ""
+	}
+	return cryptoScreenSenders(asset, senders)
+}
+
+// cryptoScreenCredit is cryptoScreenCreditInConn on its own connection (the
+// scanner's).
 func cryptoScreenCredit(
 	ctx context.Context,
 	asset string,
@@ -141,18 +158,31 @@ func cryptoScreenCredit(
 	wallet cryptoWallet,
 	keys []model.CryptoPaymentReceiptKey,
 ) cryptoScreenOutcome {
-	senders, ok := cryptoReceiptSenders(ctx, wallet, keys)
-	if !ok {
+	return cryptoScreenCreditInConn(nil, ctx, asset, intentId, wallet, keys)
+}
+
+// cryptoScreenCreditInConn screens the receipts an invoice is about to be
+// credited with, before every automatic credit: the scanner's and the hourly
+// reconcile's. A hold moves them to review with its reason, on the caller's
+// PostgreSQL session (nil selects the outer acquisition boundary). Clean and
+// retry write nothing.
+func cryptoScreenCreditInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	asset string,
+	intentId server.Id,
+	wallet cryptoWallet,
+	keys []model.CryptoPaymentReceiptKey,
+) cryptoScreenOutcome {
+	outcome, reason, listVersion := cryptoScreenReceipts(ctx, asset, wallet, keys)
+	switch outcome {
+	case cryptoScreenRetry:
 		cryptoPayScreenings.WithLabelValues(asset, "retry").Inc()
 		if glog.V(1) {
 			glog.Infof("[cryptopay]%s invoice %s: the payment's senders could not be read now; the credit waits\n", asset, intentId)
 		}
-		return cryptoScreenRetry
-	}
-	outcome, reason, listVersion := cryptoScreenSenders(asset, senders)
-	switch outcome {
 	case cryptoScreenHeld:
-		cryptoSetReceiptsState(nil, ctx, &intentId, keys, model.CryptoReceiptStateReview, reason)
+		cryptoSetReceiptsState(connOwner, ctx, &intentId, keys, model.CryptoReceiptStateReview, reason)
 		if reason == model.CryptoReviewReasonSanctionsHold {
 			cryptoPayScreenings.WithLabelValues(asset, "matched").Inc()
 			glog.Errorf("[cryptopay]%s invoice %s held for review: a sender is on the sanctions list (list %s); the owner and counsel decide\n", asset, intentId, listVersion)

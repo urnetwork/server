@@ -119,9 +119,9 @@ func TestSolanaExchangeMemoPaymentPastTheGraceNeedsAnUnambiguousMatch(t *testing
 			transaction: solanaExchangeMemoPayment("sig-amount-match-second", 6.002417, sentAt),
 		},
 		{
-			name:        "sent after the quote expired",
+			name:        "sent after the amount's hold ended",
 			intents:     []*model.SolanaPaymentIntent{solanaMemolessIntent("amount-match-e", server.NewId(), 6.002417)},
-			transaction: solanaExchangeMemoPayment("sig-amount-match-late", 6.002417, solanaMemolessQuoteTime.Add(time.Hour+time.Second)),
+			transaction: solanaExchangeMemoPayment("sig-amount-match-late", 6.002417, solanaMemolessQuoteTime.Add(time.Hour+model.SolanaUniqueAmountHold+time.Second)),
 		},
 		{
 			name:        "sent before the quote was made",

@@ -689,6 +689,9 @@ type ctfFixture struct {
 	census  map[uint64]*StCtfCensus
 	alerts  *[]string
 	bound   map[[16]byte]bool
+	// rules are the audit's rules per epoch, the entry's in force; none draw
+	// by drand alone with no award cap.
+	rules map[uint64]ctf.Rules
 }
 
 func newCtfFixture(t testing.TB, mode StCtfMode) *ctfFixture {
@@ -794,7 +797,7 @@ func (self *ctfFixture) verify(previous *ledger.Root) *ctf.Result {
 	}
 	for k := first; k <= pending.Epoch; k++ {
 		in.FundedThrough[k] = chain.funded[k]
-		facts := ctf.EpochFacts{Recycled: chain.recycled[k]}
+		facts := ctf.EpochFacts{Recycled: chain.recycled[k], Rules: self.rules[k]}
 		if census := chain.census[k]; census.hash != [32]byte{} {
 			at, _ := chain.CtfBlockTime(self.ctx, census.block)
 			facts.Census = &ctf.CensusCommitment{Hash: census.hash, Block: census.block, Time: at}

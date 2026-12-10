@@ -98,20 +98,25 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientId := r.PostFormValue("client_id")
-	if clientId == "" {
-		writeOauthError(w, http.StatusBadRequest, "invalid_client", "client_id is required.")
+	// a public client is identified by client_id; a confidential one must
+	// authenticate, by basic or by its secret in the body (client_auth.go)
+	client, err := AuthenticateClient(r.Context(), r)
+	if err != nil {
+		glog.Infof("[oauth]token client auth error = %s\n", err)
+		writeClientAuthError(w, err, r.Header.Get("Authorization") != "")
 		return
 	}
+	clientId := client.ClientId
 
 	switch r.PostFormValue("grant_type") {
 	case "authorization_code":
 		response, err := ExchangeCode(r.Context(), &ExchangeCodeArgs{
-			Code:         r.PostFormValue("code"),
-			ClientId:     clientId,
-			RedirectUri:  r.PostFormValue("redirect_uri"),
-			CodeVerifier: r.PostFormValue("code_verifier"),
-			Resource:     r.PostFormValue("resource"),
+			Code:                r.PostFormValue("code"),
+			ClientId:            clientId,
+			RedirectUri:         r.PostFormValue("redirect_uri"),
+			CodeVerifier:        r.PostFormValue("code_verifier"),
+			Resource:            r.PostFormValue("resource"),
+			ClientAuthenticated: client.Confidential,
 		})
 		if err != nil {
 			writeGrantError(w, err)
@@ -160,22 +165,39 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, err := RegisterClient(clientSession.Ctx, &document)
+	client, secret, err := RegisterClient(clientSession.Ctx, &document)
 	if err != nil {
 		glog.Infof("[oauth]register error = %s\n", err)
 		writeOauthError(w, http.StatusBadRequest, "invalid_client_metadata", "The metadata was rejected.")
 		return
 	}
 
-	writeJson(w, http.StatusCreated, map[string]any{
-		"client_id":        client.ClientId,
-		"client_name":      client.ClientName,
-		"application_type": client.ApplicationType,
-		"redirect_uris":    client.RedirectUris,
-		"scope":            FormatScope(client.Scopes),
-		// public clients only: there is no secret to return
-		"token_endpoint_auth_method": "none",
-	})
+	tokenEndpointAuthMethod := TokenEndpointAuthNone
+	if client.Confidential() {
+		// echo what the client asked for; both are accepted at the token
+		// endpoint either way
+		tokenEndpointAuthMethod = document.TokenEndpointAuthMethod
+	}
+
+	response := map[string]any{
+		"client_id":                  client.ClientId,
+		"client_id_issued_at":        server.NowUtc().Unix(),
+		"client_name":                client.ClientName,
+		"application_type":           client.ApplicationType,
+		"redirect_uris":              client.RedirectUris,
+		"scope":                      FormatScope(client.Scopes),
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": tokenEndpointAuthMethod,
+	}
+	if secret != "" {
+		// shown once: only its hash is kept
+		response["client_secret"] = secret
+		response["client_secret_expires_at"] = 0
+	}
+	// rfc 7591: the response must not be cached, as it can carry a secret
+	w.Header().Set("Cache-Control", "no-store")
+	writeJson(w, http.StatusCreated, response)
 }
 
 // Token revocation (rfc 7009). Always answers 200: per the rfc, a client must
@@ -184,6 +206,16 @@ func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The form could not be parsed.")
 		return
+	}
+
+	// rfc 7009: a confidential client authenticates to revoke. A request
+	// that names no client at all is still served, as before, since a public
+	// client's revocation carries nothing to check.
+	if r.PostFormValue("client_id") != "" || r.Header.Get("Authorization") != "" {
+		if _, err := AuthenticateClient(r.Context(), r); err != nil {
+			writeClientAuthError(w, err, r.Header.Get("Authorization") != "")
+			return
+		}
 	}
 
 	if token := r.PostFormValue("token"); token != "" {
@@ -412,7 +444,7 @@ func (self *ConsentRequest) authorizationRequest() *AuthorizationRequest {
 		responseType = "code"
 	}
 	codeChallengeMethod := self.CodeChallengeMethod
-	if codeChallengeMethod == "" {
+	if codeChallengeMethod == "" && self.CodeChallenge != "" {
 		codeChallengeMethod = PkceMethodS256
 	}
 

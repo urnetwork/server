@@ -223,7 +223,8 @@ func TestCryptoBitcoinReorgKeepsCreditsAndJudgesTheRestAgain(t *testing.T) {
 		connect.AssertEqual(t, model.IsProNetwork(ctx, pendingNetworkId), true)
 
 		// the final depth past the gone payment: the reconciler finds it gone
-		// and ends nothing, an error for an operator
+		// and ends nothing, recorded once for an operator (an error event that
+		// does not hold the watermark), its receipt marked orphaned
 		node.mine()
 		cryptoDbBitcoinScan(t, taskSession)
 		cryptoDbExec(ctx, `UPDATE crypto_payment_receipt SET update_time = $2 WHERE intent_id = $1`, credited.IntentId, server.NowUtc().Add(-3*time.Hour))
@@ -234,9 +235,13 @@ func TestCryptoBitcoinReorgKeepsCreditsAndJudgesTheRestAgain(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		storeResult := result.StoreResults[model.SubscriptionMarketBitcoin]
 		connect.AssertEqual(t, storeResult.Ended, 0)
-		connect.AssertEqual(t, storeResult.Errors, 1)
+		connect.AssertEqual(t, storeResult.Errors, 0)
 		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
 		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketBitcoin, model.PaymentReconcileActionEnded), 0)
+		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketBitcoin, model.PaymentReconcileActionError), 1)
+		for _, receipt := range model.GetCryptoPaymentReceiptsForIntent(ctx, credited.IntentId) {
+			connect.AssertEqual(t, receipt.State, model.CryptoReceiptStateOrphaned)
+		}
 		connect.AssertEqual(t, model.IsProNetwork(ctx, creditedNetworkId), true)
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, credited.IntentId).CreditedAt != nil, true)
 	})

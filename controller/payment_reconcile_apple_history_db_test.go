@@ -42,13 +42,41 @@ type appleHistoryTestEnv struct {
 	notifications []*appleHistoryTestNotification
 	requests      []appleHistoryTestRequest
 	pageSize      int
+	// transaction id -> the claims Get Transaction Info serves: the latest
+	// notification's copy, unless current names the transaction's state now
+	transactions map[string]map[string]any
+	current      map[string]map[string]any
+	infoReads    map[string]int
 }
 
 func newAppleHistoryTestEnv(t testing.TB) *appleHistoryTestEnv {
 	t.Helper()
 	newAppleReconcileTestEnv(t, []string{appleHistoryTestMonthly, appleHistoryTestYearly})
-	env := &appleHistoryTestEnv{pageSize: 2}
+	env := &appleHistoryTestEnv{
+		pageSize:     2,
+		transactions: map[string]map[string]any{},
+		current:      map[string]map[string]any{},
+		infoReads:    map[string]int{},
+	}
 	mux := http.NewServeMux()
+	// Get Transaction Info: the transaction's state now
+	mux.HandleFunc("GET /inApps/v1/transactions/{transactionId}", func(w http.ResponseWriter, r *http.Request) {
+		transactionId := r.PathValue("transactionId")
+		env.mutex.Lock()
+		env.infoReads[transactionId] += 1
+		claims, ok := env.current[transactionId]
+		if !ok {
+			claims, ok = env.transactions[transactionId]
+		}
+		env.mutex.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"errorCode":4040010,"errorMessage":"Transaction id not found."}`)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"signedTransactionInfo": appleTestJws(t, claims)})
+	})
 	// the renewal leg: nothing to conclude about any subscription
 	mux.HandleFunc("GET /inApps/v1/subscriptions/{transactionId}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -114,6 +142,24 @@ func (self *appleHistoryTestEnv) add(t testing.TB, notificationType string, sign
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 	self.notifications = append(self.notifications, &appleHistoryTestNotification{signedDate: signedDate, payload: payload})
+	if transactionId, ok := transaction["transactionId"].(string); ok {
+		self.transactions[transactionId] = transaction
+	}
+}
+
+// Sets the transaction's state now, which Get Transaction Info serves in place
+// of the notifications' copy.
+func (self *appleHistoryTestEnv) setCurrent(transactionId string, claims map[string]any) {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.current[transactionId] = claims
+}
+
+// How many times Get Transaction Info was read for the transaction.
+func (self *appleHistoryTestEnv) infoReadCount(transactionId string) int {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	return self.infoReads[transactionId]
 }
 
 func (self *appleHistoryTestEnv) requestWindows() []appleHistoryTestRequest {

@@ -36,6 +36,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -905,7 +906,10 @@ func (self *solanaReconcileLookups) intentsQuotingPriceMicro(priceMicro int64, s
 // put through the webhook's own decision and acted on as the webhook acts: a
 // credit through the intent's one-shot (a linked crypto invoice's too), an
 // unfulfilled record for an operator, or nothing. A dry run writes nothing
-// but its would_credit events. complete = false when the budget ran out.
+// but its would_credit events. complete = false when the budget ran out. A
+// read that failed transiently is sent once more (paymentReconcileLegRpc); one
+// that fails anyway ends the leg with its error, which the Solana pass records
+// before its native SOL leg.
 func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketSolana
@@ -913,7 +917,7 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 	if !ok {
 		return true, nil
 	}
-	rpc := solanaChainRpcFor(rpcUrl)
+	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), nil)
 	references := solanaChainOpenReferences(
 		run.connOwner,
 		ctx,
@@ -1016,6 +1020,20 @@ func solanaChainAct(run *paymentReconcileRun, store string, signature string, de
 			return true
 		}
 		credited, err := solanaChainCredit(run.connOwner, run.clientSession, decision.intent, signature, decision.tokenAmountUsd)
+		if errors.Is(err, model.ErrPaymentNetworkNotFound) {
+			// The intent's network was deleted: no retry can credit it. As an
+			// error the leg read it again on every run, and the receiver leg
+			// never moved its cursor past it, so every later transfer into
+			// that receiver went unexamined for good. It is recorded once for
+			// the owner, who places the payment; nothing picks another network.
+			run.recordCreditUnfulfillableOnce(store, decision.intent.NetworkId, signature, map[string]any{
+				"reason":     "destination_deleted",
+				"reference":  decision.intent.PaymentReference,
+				"amount_usd": decision.tokenAmountUsd,
+				"chain_leg":  leg,
+			})
+			return true
+		}
 		if err != nil {
 			run.record(store, model.PaymentReconcileActionError, decision.intent.NetworkId, signature, map[string]any{
 				"error": err.Error(),

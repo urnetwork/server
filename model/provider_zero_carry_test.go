@@ -54,6 +54,61 @@ func TestProviderZeroCarryEvidenceRule(t *testing.T) {
 	}
 }
 
+// A whole-day check ends in a verdict exactly when its own evidence is
+// zero-carry, under the same rule: never past its timeout, never on fewer
+// networks or contracts than the rule's however many it read, never when
+// anything in the day carried, never when its search reached its bound. The
+// reasons follow the confirming read's order.
+func TestProviderZeroCarryWholeDayOutcome(t *testing.T) {
+	zombie := ProviderZeroCarryEvidence{RowCount: 1000, ContractCount: 1000, NetworkCount: 61, OlderExaminedCount: 15000}
+	for _, c := range []struct {
+		name     string
+		evidence ProviderZeroCarryEvidence
+		timedOut bool
+		want     string
+	}{
+		{"a busy zombie's whole day", zombie, false, ProviderZeroCarryWholeDayVerdict},
+		{"at the rule's minimums", ProviderZeroCarryEvidence{ContractCount: ProviderZeroCarryMinContracts, NetworkCount: ProviderZeroCarryMinNetworks, OlderExaminedCount: 15000}, false, ProviderZeroCarryWholeDayVerdict},
+		{"past its timeout", zombie, true, ProviderZeroCarryWholeDayTimeout},
+		{"many contracts from two networks", ProviderZeroCarryEvidence{RowCount: 1000, ContractCount: 1000, NetworkCount: ProviderZeroCarryMinNetworks - 1, OlderExaminedCount: 15000}, false, ProviderZeroCarryWholeDayIdle},
+		{"one contract short", ProviderZeroCarryEvidence{ContractCount: ProviderZeroCarryMinContracts - 1, NetworkCount: 40}, false, ProviderZeroCarryWholeDayIdle},
+		{"over the noise floor", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 61, CarriedByteCount: ProviderZeroCarryMaxCarriedByteCount + 1}, false, ProviderZeroCarryWholeDayIdle},
+		{"an older contract carried", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 61, OlderCarried: true}, false, ProviderZeroCarryWholeDayOlderCarried},
+		{"carried and under the rule", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 2, OlderCarried: true}, false, ProviderZeroCarryWholeDayOlderCarried},
+		{"past its bound", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 61, OlderCapped: true}, false, ProviderZeroCarryWholeDayCapped},
+		{"past its bound and under the rule", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 2, OlderCapped: true}, false, ProviderZeroCarryWholeDayIdle},
+	} {
+		got := providerZeroCarryWholeDayOutcome(c.evidence, c.timedOut)
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+		if (got == ProviderZeroCarryWholeDayVerdict) != (!c.timedOut && c.evidence.ZeroCarry()) {
+			t.Errorf("%s: a verdict %t, but the evidence is zero-carry %t", c.name, got == ProviderZeroCarryWholeDayVerdict, c.evidence.ZeroCarry())
+		}
+	}
+	if len(ProviderZeroCarryWholeDayOutcomes) != 6 {
+		t.Fatalf("the outcomes are %v", ProviderZeroCarryWholeDayOutcomes)
+	}
+}
+
+// The whole-day check's defaults: its bound reaches past the busiest day seen
+// on Main, 16,000 contracts, and past the confirming read's, and it is the
+// same statement timeout as every other read.
+func TestProviderZeroCarryWholeDayDefaults(t *testing.T) {
+	settings := DefaultProviderZeroCarrySettings()
+	if settings.WholeDaySearchLimit < 16000 || settings.WholeDaySearchLimit <= settings.OlderSearchLimit {
+		t.Errorf("the whole-day bound is %d", settings.WholeDaySearchLimit)
+	}
+	if settings.WholeDayCheckLimit <= 0 || settings.StatementTimeout != 10*time.Second {
+		t.Errorf("the whole-day checks per run are %d and the statement timeout %s", settings.WholeDayCheckLimit, settings.StatementTimeout)
+	}
+	// a fresh instance on every call
+	settings.WholeDaySearchLimit = 1
+	if DefaultProviderZeroCarrySettings().WholeDaySearchLimit == 1 {
+		t.Error("the defaults share their state")
+	}
+}
+
 // The window's start, or the time the device reported its current app
 // version when that is later: a new build is judged only on what it carried.
 func TestProviderZeroCarryEvidenceFrom(t *testing.T) {
@@ -253,12 +308,28 @@ func TestProviderZeroCarrySqlIsBounded(t *testing.T) {
 		"older.destination_id = candidate.client_id",
 		"older.create_time >= candidate.evidence_from",
 		"older.close_time < confirmed.oldest_close_time",
-		"(older.provider_usage->>'byte_count')::numeric END > 0 AS carried",
+		"SELECT " + providerZeroCarryOlderCarriedSql("older") + " AS carried\n",
 		"ORDER BY older.close_time DESC\n\t\t\t\tLIMIT $6",
 	} {
 		if !strings.Contains(confirmation, part) {
 			t.Errorf("the confirming read lacks %q", part)
 		}
+	}
+	// past the read limit a contract keeps its provider at the floor the sum
+	// is held to, or with any byte for a network under two weeks old; the
+	// byte count is asked before the prober and network lookups
+	older := providerZeroCarryOlderCarriedSql("older")
+	for _, part := range []string{
+		providerZeroCarryCountedSql("older"),
+		fmt.Sprintf("(older.provider_usage->>'byte_count')::numeric END >= %d\n", ProviderZeroCarryMaxCarriedByteCount),
+		"OR NOT " + providerZeroCarryAgedSql("older") + ")",
+	} {
+		if !strings.Contains(older, part) {
+			t.Errorf("the search's carrying contract lacks %q:\n%s", part, older)
+		}
+	}
+	if !strings.HasPrefix(older, providerZeroCarryByteCountSql("older")+" > 0\n") || ProviderZeroCarryMaxCarriedByteCount != 1024 {
+		t.Errorf("the search's carrying contract does not ask the byte count first, or the floor is not 1 KiB:\n%s", older)
 	}
 	if strings.Contains(evidence, "contract_close_report_evidence") {
 		t.Error("the evidence read reads close evidence for every candidate")
@@ -269,9 +340,10 @@ func TestProviderZeroCarrySqlIsBounded(t *testing.T) {
 	if !strings.Contains(evidence, "COALESCE(sum(recent.byte_count) FILTER (WHERE recent.counted), 0)::bigint AS carried_byte_count") {
 		t.Error("the evidence read's byte sum is not every counted contract's")
 	}
-	// a carrying contract clears in the search whatever its network's age
-	if strings.Contains(confirmation, providerZeroCarryAgedSql("older")) {
-		t.Error("the search past the read limit asks the network's age")
+	// the search asks a network's age only to hold an older network's
+	// contract to the floor: once, inside the carrying contract
+	if strings.Count(confirmation, providerZeroCarryAgedSql("older")) != 1 {
+		t.Error("the search past the read limit asks the network's age outside the floor")
 	}
 	// the age floor is the place rule's, which the country sites'
 	// graduation shares: the owner's two weeks, before the judgement

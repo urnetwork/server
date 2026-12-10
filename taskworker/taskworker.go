@@ -277,6 +277,10 @@ func initTaskSchedule(ctx context.Context) {
 		// Pay with Gamma (controller/gamma_biller.go): the biller and the
 		// watcher, one chain
 		work.ScheduleGammaBiller(clientSession, tx)
+		// the weekly pay-in sweep (controller/payin_sweep.go): our crypto
+		// pay-ins sold for USDC and sent to the demand wallet; shadow unless
+		// payins.yml approves live
+		work.SchedulePayinSweep(clientSession, tx)
 		// lag.dev guest expiry and result retention (lag.dev/PLAN.md A2, A5)
 		work.ScheduleSweepLag(clientSession, tx)
 		// lag.dev drift tests: runs completed past their report wait, the
@@ -290,10 +294,17 @@ func initTaskSchedule(ctx context.Context) {
 		// logs for them (CLOUDFLARE.md G14 in the xops repo); env main only
 		work.ScheduleDnsWatch(clientSession, tx)
 		work.ScheduleCtWatch(clientSession, tx)
+		// the watch of the fronts' post-quantum server keys: alerts on an
+		// issue outside the daily schedule and on a key near its end
+		// (connect PLATFORM-AUTH.md)
+		work.SchedulePlatformAuthWatch(clientSession, tx)
 		// the SES account's bounce and complaint rates from CloudWatch, for
 		// the warp alert rules that warn before AWS's review lines; env main
 		// only
 		work.ScheduleSesWatch(clientSession, tx)
+		// the HTTPS checks of our public sites' key URLs (CLOUDFLARE.md G14's
+		// outside probe, in the xops repo); env main only
+		work.ScheduleSiteWatch(clientSession, tx)
 	}, server.TxReadCommitted)
 	work.ScheduleSettlementAccountingTasks(ctx)
 	// After the commit, in its own bounded transactions.
@@ -1002,6 +1013,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.GammaBiller,
 			work.GammaBillerPost,
 		),
+		// the weekly pay-in sweep (controller/payin_sweep.go)
+		task.NewTaskTargetWithPost(
+			work.PayinSweep,
+			work.PayinSweepPost,
+		),
 		// lag.dev/PLAN.md A2, A5
 		task.NewTaskTargetWithPost(
 			work.SweepLag,
@@ -1026,10 +1042,20 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.CtWatch,
 			work.CtWatchPost,
 		),
+		// connect PLATFORM-AUTH.md
+		task.NewTaskTargetWithPost(
+			work.PlatformAuthWatch,
+			work.PlatformAuthWatchPost,
+		),
 		// the SES reputation watch (taskworker/work/ses_watch.go)
 		task.NewTaskTargetWithPost(
 			work.SesWatch,
 			work.SesWatchPost,
+		),
+		// the site watch (taskworker/work/site_watch.go)
+		task.NewTaskTargetWithPost(
+			work.SiteWatch,
+			work.SiteWatchPost,
 		),
 	)
 

@@ -36,6 +36,7 @@ import (
 	// "github.com/urnetwork/server/controller"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/platformauth"
 	"github.com/urnetwork/server/session"
 )
 
@@ -994,6 +995,10 @@ type ConnectHandler struct {
 	exchange  *Exchange
 	settings  *ConnectHandlerSettings
 
+	// the platform's post-quantum signer (platform_auth.go); nil, outside a
+	// connect process that serves the public names, signs nothing
+	platformAuthSigner atomic.Pointer[platformauth.Signer]
+
 	transportTls               *server.TransportTls
 	serviceTransitionTime      time.Time
 	h3PacketConn               net.PacketConn
@@ -1732,6 +1737,9 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	// decided once for either carrier, so a later switch of the Redis control
 	// leaves this connection's wire as it is
 	upgradeResponseHeader := connectH1TransportDelayResponseHeader(self.acceptTransportDelay(), auth != nil, r)
+	// a client with post quantum on asks for the platform's proof, which the
+	// 101 carries (platform_auth.go)
+	upgradeResponseHeader = self.platformAuthUpgradeHeader(r, upgradeResponseHeader)
 	// After a 101 that accepted the header, ws stamps and strips it on every
 	// message, the out-of-band closes and keepalives included. The peer conn
 	// only stamps and echoes and publishes nothing, so it needs no client id,
@@ -1860,7 +1868,12 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		// Auth failures are client-driven and unbounded in rate, so they are
 		// counted in the jwt package rather than logged per occurrence.
 		var err error
-		byJwt, err = session.ParseByJwtForAudience(authCtx, auth.ByJwt, session.ByJwtAudienceConnect)
+		// the token is counted by the app its auth declares
+		// (urnetwork_auth_jwt_app_verifications_total)
+		verificationCtx := session.WithVerificationClientInfo(authCtx, func() session.ClientInfo {
+			return session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
+		})
+		byJwt, err = session.ParseByJwtForAudience(verificationCtx, auth.ByJwt, session.ByJwtAudienceConnect)
 		if err != nil {
 			h1Observation.result = connectH1ResultJwtRefused
 			if glog.V(1) {
@@ -2885,6 +2898,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	if err := AwaitQuicHandshake(authCtx, conn); err != nil {
 		return err
 	}
+	// a client with post quantum on asks for the platform's proof on a
+	// stream of its own (platform_auth.go)
+	self.servePlatformAuthQuic(conn, carrier)
 
 	rateLimit, err := NewConnectionRateLimit(
 		authCtx,
@@ -2973,8 +2989,13 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				return errConnectKeyExchange
 			}
 			var authErr error
+			// the token is counted by the app its auth declares
+			// (urnetwork_auth_jwt_app_verifications_total)
+			verifiedClientInfo := clientInfo
 			byJwt, authErr = session.ParseByJwtForAudience(
-				authCtx,
+				session.WithVerificationClientInfo(authCtx, func() session.ClientInfo {
+					return verifiedClientInfo
+				}),
 				auth.ByJwt,
 				session.ByJwtAudienceConnect,
 			)
