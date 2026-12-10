@@ -572,7 +572,7 @@ func TestGkmReconcilerAfterARestartReadsAQuietNetwork(t *testing.T) {
 		_, phone := admission.ConsentedMember("restart phone")
 		forwarding := admission.Sign(phone, bridge.SignedType_SIGNED_DELEGATION, &protocol.Delegation{
 			Header:               admission.Header(),
-			Pubkey:               bridge.TestSigningKey("restart forwarding key").PublicKey(),
+			Pubkey:               sidecartest.TestForwardingKey("restart forwarding key").PublicKey(),
 			ReaderXwingPublicKey: bytes.Repeat([]byte{0x5a}, 1216),
 			Forward:              &bridge.ForwardScope{ForwardSidecarId: phone.SidecarId.Bytes()},
 		})
