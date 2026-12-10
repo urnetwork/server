@@ -266,6 +266,8 @@ func RestoreRefundedAppleEntitlementInTx(
 		cutTime,
 		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
 	))
+	// the window restored: a downgrade's grace ends in this transaction
+	endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
 		StartTime:     startTime,

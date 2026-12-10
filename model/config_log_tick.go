@@ -26,6 +26,15 @@ package model
 //	             ActivationCap), is looked at again an hour on, until it
 //	             closes or expires
 //
+// A log api holds frozen through a downgrade's grace takes no tick (owner
+// decision of 2026-12-08): while Community's rules hold at api, both tasks skip a
+// network whose grace the pass has started, by GetNetworkAclHeads's own test
+// (NetworkAclLogFrozenInGrace). A reap's tick then appends nothing, and the
+// network's next tick, which a later reap schedules, names those reaps too, as it
+// names one whose tick a crash lost; an activation is looked at again
+// ActivationRecheckInterval on, as one api does not take yet, and lands once the
+// grace ends.
+//
 // A tick is judged by ConfigLog.CheckTick, the verdict every reader gives it at
 // its position, an activation from its proposal's row, so api appends no tick
 // a reader refuses and refuses none a reader takes. The tasks here append
@@ -234,6 +243,14 @@ func AppendConfigLogTickTask(
 }
 
 func appendConfigLogTickAt(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, settings *ConfigLogTickSettings) (*AppendConfigLogTickResult, error) {
+	// a log frozen in a grace takes no tick (the file header)
+	frozen, err := NetworkAclLogFrozenInGrace(ctx, networkId)
+	if err != nil {
+		return nil, task.WithRetryDelay(err, settings.TickInterval)
+	}
+	if frozen {
+		return &AppendConfigLogTickResult{}, nil
+	}
 	reaped, err := reapedEphemeralAdmissions(ctx, sequencer, networkId, settings)
 	if err != nil {
 		return nil, task.WithRetryDelay(err, settings.TickInterval)
@@ -489,6 +506,16 @@ func appendConfigLogActivationAt(ctx context.Context, sequencer *ConfigLogSequen
 	}
 	if read.tick == nil {
 		return &AppendConfigLogActivationResult{RunAt: read.runAt}, nil
+	}
+	// a log frozen in a grace takes no tick: looked at again as one api does not
+	// take yet (the file header)
+	frozen, err := NetworkAclLogFrozenInGrace(ctx, networkId)
+	if err != nil {
+		return nil, task.WithRetryDelay(err, settings.TickInterval)
+	}
+	if frozen {
+		runAt := sequencer.now().Add(settings.ActivationRecheckInterval)
+		return &AppendConfigLogActivationResult{RunAt: &runAt}, nil
 	}
 	pin, err := sequencer.AppendTickSpaced(ctx, networkId, read.tick, settings.TickInterval)
 	if err != nil {

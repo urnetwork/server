@@ -6,9 +6,8 @@ package model
 //	upgrade   with no entry 0 at api, the run from the retention point checked as a new device and as a site-loss
 //	          upload, by descent from C_0 (sidecar.VerifyConfigHandoff), its Genesis naming an untagged sidecar of the
 //	          network's owner (the caller's check, as base 1's)
-//	renewal   with entry 0, only a renewal's return inside a downgrade's grace: the holder's entries past api's tip,
-//	          verified on api's own log at its pin (ConfigLog.VerifyContinuation, question
-//	          storage-plan-renewal-handback, QD-1569); an empty continuation reopens api at its own tip
+//	renewal   a payment inside grace records a hand-back at api's existing head. The holder's continuation starts
+//	          there, or an Owner device presents that pin in an empty continuation (QD-1569).
 //	retry     the same upgrade run again, ending at the store's tip, completes and answers its adoption once more
 //	second    any other adoption once entry 0 exists is refused, 409 config_adopted
 //
@@ -38,6 +37,8 @@ const ConfigLogCodeAdopted = "config_adopted"
 
 // The handed-over log, each message verbatim.
 type ConfigLogAdoption struct {
+	// The Owner's verified hosted pin for an empty renewal hand-back.
+	Pin *bridge.AuthPin
 	// The Signed Genesis; required with no entry 0 at api.
 	Genesis []byte
 	// The entries from the retention point, or with entry 0 at api those past its tip.
@@ -56,19 +57,8 @@ type ConfigLogAdoptCaller struct {
 	CheckGenesis func(genesis *bridge.Genesis) error
 }
 
-// Whether a renewal may hand the log back: entry 0 at api, a standing network_acl_head and an open grace. A test
-// replaces it.
-var configLogAdoptInGrace = func(ctx context.Context, networkId server.Id) (bool, error) {
-	head, err := GetNetworkAclHead(ctx, networkId)
-	if err != nil || head == nil {
-		return false, err
-	}
-	grace, err := GetNetworkDowngradeGrace(ctx, networkId)
-	if err != nil || grace == nil {
-		return false, err
-	}
-	return server.NowUtc().Before(grace.EndTime), nil
-}
+// The in-memory continuation fixture's grace check. Paid renewals use a durable hand-back receipt.
+var configLogAdoptInGrace = func(context.Context, server.Id) (bool, error) { return false, nil }
 
 // Replaces the renewal's grace check, returning a restore function. For tests.
 func Testing_SetConfigLogAdoptInGrace(inGrace func(ctx context.Context, networkId server.Id) (bool, error)) func() {
@@ -87,6 +77,13 @@ func configLogAdoptRefused(err error) error {
 func (self *ConfigLogSequencer) Adopt(ctx context.Context, networkId server.Id, adoption *ConfigLogAdoption, caller *ConfigLogAdoptCaller) (*bridge.AuthPin, error) {
 	if adoption == nil || caller == nil || caller.SidecarId == (sidecar.Id{}) {
 		return nil, &ConfigLogError{Status: http.StatusBadRequest, Code: "bad_request", Err: errors.New("an adoption names its caller")}
+	}
+	handback, err := readConfigLogHandback(ctx, networkId)
+	if err != nil {
+		return nil, configLogHandbackUnavailable(nil, err)
+	}
+	if handback != nil {
+		return self.adoptConfigLogHandback(ctx, networkId, handback, adoption, caller)
 	}
 	core := self.Core()
 	tip, err := self.Tip(ctx, networkId)

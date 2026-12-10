@@ -198,8 +198,23 @@ func TestSidecarIdentityRoutesBindAndLookUp(t *testing.T) {
 		}
 		byClient := map[string]any{}
 		self.call(t, http.MethodGet, "/sidecar/identity?client_id="+laptop.clientId.String(), phone.authorization(), nil, http.StatusOK, &byClient)
-		if byClient["sidecar_id"] != laptop.sidecarId.String() {
+		if byClient["sidecar_id"] != laptop.sidecarId.String() || byClient["tagged"] != false {
 			t.Errorf("by client: %v", byClient)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			tag := server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_client_owner SET tagged = true, owner_user_id = NULL, member_id = NULL WHERE client_id = $1
+			`, laptop.clientId))
+			if tag.RowsAffected() != 1 {
+				tb.Fatalf("the bound client has no owner row")
+			}
+		})
+		for clientId, tagged := range map[server.Id]bool{laptop.clientId: true, phone.clientId: false} {
+			byClient := map[string]any{}
+			self.call(t, http.MethodGet, "/sidecar/identity?client_id="+clientId.String(), phone.authorization(), nil, http.StatusOK, &byClient)
+			if byClient["tagged"] != tagged {
+				tb.Errorf("tag mark for client %s: %v, want %t", clientId, byClient["tagged"], tagged)
+			}
 		}
 
 		stranger := newRouteAccessDbFixture(tb, ctx)
@@ -207,6 +222,17 @@ func TestSidecarIdentityRoutesBindAndLookUp(t *testing.T) {
 		strangerClient := newSidecarRouteClient(t, stranger, nil, nil)
 		if w := stranger.serve(http.MethodGet, "/sidecar/identity/"+laptop.sidecarId.String(), strangerClient.authorization(), nil); w.Code != http.StatusNotFound {
 			t.Errorf("another network's sidecar: %d %s", w.Code, w.Body.String())
+		}
+		tb.Cleanup(model.Testing_SetNetworkBridgeShareOutboundCheck(func(context.Context, server.Id) (bool, error) { return true, nil }))
+		shareId := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(model.CreateNetworkBridgeShareInTx(ctx, tx, shareId, self.networkId, []byte("test targets"), 1))
+			server.Raise(model.AcceptNetworkBridgeShareInTx(ctx, tx, shareId, stranger.networkId, []byte("test aliases"), 1, model.NetworkBridgeShareAcceptStatusActive))
+		})
+		shared := map[string]any{}
+		stranger.call(t, http.MethodGet, "/sidecar/identity?client_id="+laptop.clientId.String(), strangerClient.authorization(), nil, http.StatusOK, &shared)
+		if _, hasTagged := shared["tagged"]; shared["sidecar_id"] != laptop.sidecarId.String() || shared["binding"] == nil || hasTagged {
+			tb.Errorf("shared identity response: %v", shared)
 		}
 	})
 }

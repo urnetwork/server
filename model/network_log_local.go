@@ -154,7 +154,7 @@ func ConfigLogAppendLocalCheck(ctx context.Context, networkId server.Id) error {
 	if local {
 		return NewConfigLogLocalStoreError("the network's log is held by its local store")
 	}
-	return nil
+	return configLogHandbackAppendCheck(ctx, networkId)
 }
 
 // The refusal a log read answers on a local network outside a grace, nil where api serves its log.
