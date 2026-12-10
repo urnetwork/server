@@ -163,7 +163,7 @@ func NominateResidentWithFormat(
 	ttl time.Duration,
 	format NetworkClientResidentFormat,
 ) (nominated bool) {
-	nominated, _ = nominateResident(ctx, residentIdToReplace, nomination, ttl, format, false)
+	nominated, _, _ = nominateResident(ctx, residentIdToReplace, nomination, ttl, format, false)
 	return
 }
 
@@ -182,13 +182,19 @@ type ReplacedNetworkClientResident struct {
 // before the replacement, so only a caller that may have to undo the
 // replacement asks for it: a move arrival, whose replaced record is a resident
 // that still serves.
+//
+// held is another nomination keeping this one out: the record read named a
+// generation of the nomination's instance other than the one to replace, or
+// the record changed before the compare-and-set. A store error holds nothing.
+// A sibling transport's arrival holds the record this way until it publishes
+// its resident or, abandoned, puts the replaced record back.
 func NominateResidentWithFormatReplacing(
 	ctx context.Context,
 	residentIdToReplace *server.Id,
 	nomination *NetworkClientResident,
 	ttl time.Duration,
 	format NetworkClientResidentFormat,
-) (bool, *ReplacedNetworkClientResident) {
+) (nominated bool, replaced *ReplacedNetworkClientResident, held bool) {
 	return nominateResident(ctx, residentIdToReplace, nomination, ttl, format, true)
 }
 
@@ -199,13 +205,16 @@ func nominateResident(
 	ttl time.Duration,
 	format NetworkClientResidentFormat,
 	captureReplaced bool,
-) (nominated bool, replaced *ReplacedNetworkClientResident) {
+) (nominated bool, replaced *ReplacedNetworkClientResident, held bool) {
 	nominationBytes := encodeNetworkClientResident(format, nomination)
 
 	server.Redis(ctx, func(r server.RedisClient) {
 		key := residentKey(nomination.ClientId)
 		cmd := r.Get(ctx, key)
-		residentBytes, _ := cmd.Bytes()
+		residentBytes, readErr := cmd.Bytes()
+		if readErr == server.RedisNil {
+			readErr = nil
+		}
 		resident, _ := loadResident(residentBytes)
 		// The readable record's expiry, read before the replacement compares
 		// the same bytes: a renewal between the two reads only makes this
@@ -240,6 +249,7 @@ func nominateResident(
 		if err != nil {
 			glog.V(1).Infof("[ncrm]nominated=%t err=%v\n", nominated, err)
 		}
+		held = !nominated && readErr == nil && err == nil
 		if nominated && resident != nil && replacedExpireTimeMillis != -2 {
 			replaced = &ReplacedNetworkClientResident{
 				ResidentBytes:    residentBytes,

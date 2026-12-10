@@ -19,8 +19,11 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -282,5 +285,239 @@ func TestResidentTransportRoutesByTheCurrentRecordAfterAMissedTakeover(t *testin
 	fixture.requireIntent(t, fixture.intent)
 	if exchange.localResident(clientId) != nil {
 		t.Fatal("a missed takeover installed a resident")
+	}
+}
+
+// A transport arriving by a move whose takeover a sibling transport's arrival
+// held, and that re-reads the record only after the sibling was abandoned and
+// its cleanup put the moved resident's record back, takes over by the intent
+// the cleanup kept. Routed by that record, it forwards to the moved resident
+// for as long as the moved resident serves: nothing retries an advisory move,
+// and the client stays on its source.
+func TestResidentTransportTakesOverAfterTheArrivalThatHeldItWasAbandoned(t *testing.T) {
+	fixture := newResidentMoveArrivalFixture(t)
+	fixture.publish(t, fixture.intent)
+	exchange := fixture.exchange
+	clientId, instanceId := fixture.current.ClientId, fixture.current.InstanceId
+	// both the moved resident and a resident of this exchange are routable
+	exchange.hostToServicePorts = map[int]int{2: 2}
+	moved := fixture.writeRoutableRecord(t)
+
+	// the sibling's construction holds once its reservation is written; any
+	// later construction passes
+	siblingReserved := make(chan struct{})
+	releaseSiblingChannel := make(chan struct{})
+	releaseSibling := sync.OnceFunc(func() { close(releaseSiblingChannel) })
+	defer releaseSibling()
+	var holdSiblingOnce sync.Once
+	exchange.beforeResidentProfileForTest = func(resident *Resident) {
+		holds := false
+		holdSiblingOnce.Do(func() { holds = true })
+		if !holds {
+			return
+		}
+		close(siblingReserved)
+		select {
+		case <-releaseSiblingChannel:
+		case <-fixture.ctx.Done():
+		}
+	}
+	siblingCtx, cancelSibling := context.WithCancel(fixture.ctx)
+	defer cancelSibling()
+	siblingArrived := make(chan bool, 1)
+
+	// this transport reads the moved resident's record before the sibling's
+	// reservation, and reads it again only after the sibling's cleanup
+	lookupCount := 0
+	lookup := func(ctx context.Context, clientId server.Id, instanceId server.Id, ttl time.Duration) *model.NetworkClientResident {
+		lookupCount += 1
+		switch lookupCount {
+		case 1:
+			current := model.GetResidentForClientWithInstance(ctx, clientId, instanceId, ttl)
+			go func() {
+				siblingArrived <- exchange.takeOverMovedResident(siblingCtx, clientId, instanceId, current, false)
+			}()
+			select {
+			case <-siblingReserved:
+			case <-fixture.ctx.Done():
+			}
+			return current
+		case 2:
+			// the sibling leaves before its resident is published
+			cancelSibling()
+			releaseSibling()
+			select {
+			case arrived := <-siblingArrived:
+				if arrived {
+					t.Error("the abandoned sibling arrived")
+				}
+			case <-fixture.ctx.Done():
+			}
+		}
+		return model.GetResidentForClientWithInstance(ctx, clientId, instanceId, ttl)
+	}
+
+	transport := NewResidentTransport(fixture.ctx, exchange, clientId, instanceId)
+	dialedAddresses := make(chan string, 1)
+	exchange.settings.DialContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
+		select {
+		case dialedAddresses <- address:
+		default:
+		}
+		// one routing decision is the test; the transport stops here
+		transport.Cancel()
+		return nil, errors.New("synthetic exchange dial")
+	}
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		transport.runWithResidentLookup(lookup)
+	}()
+	var dialedAddress string
+	select {
+	case dialedAddress = <-dialedAddresses:
+	case <-fixture.ctx.Done():
+		t.Fatal("the transport did not route")
+	}
+	select {
+	case <-runDone:
+	case <-fixture.ctx.Done():
+		t.Fatal("the transport did not stop")
+	}
+	if lookupCount < 2 {
+		t.Fatal("the transport routed before the sibling's cleanup")
+	}
+
+	if movedAddress := fmt.Sprintf("%s:%d", moved.ResidentHost, moved.ResidentInternalPorts[0]); dialedAddress == movedAddress {
+		t.Fatalf("after the arrival that held its takeover was abandoned, the transport forwarded to the moved resident at %s instead of taking over", dialedAddress)
+	}
+	if localAddress := fmt.Sprintf("%s:%d", exchange.host, 2); dialedAddress != localAddress {
+		t.Fatalf("the transport routed to %s, not to its own resident at %s", dialedAddress, localAddress)
+	}
+	resident := exchange.localResident(clientId)
+	if resident == nil || resident.IsDone() || resident.arrivedMoveId != fixture.intent.MoveId {
+		t.Fatal("the transport did not take over by the intent the abandoned sibling kept")
+	}
+	fixture.requireIntent(t, nil)
+	if fixture.redis.restores != 1 {
+		t.Fatalf("the abandoned sibling restored %d records, want the one it replaced", fixture.redis.restores)
+	}
+}
+
+// The transport's nomination reads the moved resident's record, and a
+// sibling's arrival reserves the record before the transport's compare-and-set
+// (the expiry read is the one command between them). The sibling is then
+// abandoned and puts the record back. The transport's takeover was held, not
+// refused, and it takes over by the intent when it tries again.
+func TestResidentTransportTakesOverAfterItsCompareAndSetLostToAnAbandonedArrival(t *testing.T) {
+	fixture := newResidentMoveArrivalFixture(t)
+	fixture.publish(t, fixture.intent)
+	exchange := fixture.exchange
+	clientId, instanceId := fixture.current.ClientId, fixture.current.InstanceId
+	exchange.hostToServicePorts = map[int]int{2: 2}
+	moved := fixture.writeRoutableRecord(t)
+
+	// the sibling's construction holds once its reservation is written; any
+	// later construction passes
+	siblingReserved := make(chan struct{})
+	releaseSiblingChannel := make(chan struct{})
+	releaseSibling := sync.OnceFunc(func() { close(releaseSiblingChannel) })
+	defer releaseSibling()
+	var holdSiblingOnce sync.Once
+	exchange.beforeResidentProfileForTest = func(resident *Resident) {
+		holds := false
+		holdSiblingOnce.Do(func() { holds = true })
+		if !holds {
+			return
+		}
+		close(siblingReserved)
+		select {
+		case <-releaseSiblingChannel:
+		case <-fixture.ctx.Done():
+		}
+	}
+	siblingCtx, cancelSibling := context.WithCancel(fixture.ctx)
+	defer cancelSibling()
+	siblingArrived := make(chan bool, 1)
+	// the sibling reserves at the transport's expiry read, after its read of
+	// the record and before its compare-and-set
+	var siblingStarted atomic.Bool
+	fixture.redis.beforeCommand = func(ctx context.Context, command redis.Cmder) {
+		if command.Name() != "pexpiretime" || !siblingStarted.CompareAndSwap(false, true) {
+			return
+		}
+		current := moved
+		go func() {
+			siblingArrived <- exchange.takeOverMovedResident(siblingCtx, clientId, instanceId, &current, false)
+		}()
+		select {
+		case <-siblingReserved:
+		case <-fixture.ctx.Done():
+		}
+	}
+
+	// the transport reads the record again only after the sibling's cleanup
+	lookupCount := 0
+	lookup := func(ctx context.Context, clientId server.Id, instanceId server.Id, ttl time.Duration) *model.NetworkClientResident {
+		lookupCount += 1
+		if lookupCount == 2 {
+			// the sibling leaves before its resident is published
+			cancelSibling()
+			releaseSibling()
+			select {
+			case arrived := <-siblingArrived:
+				if arrived {
+					t.Error("the abandoned sibling arrived")
+				}
+			case <-fixture.ctx.Done():
+			}
+		}
+		return model.GetResidentForClientWithInstance(ctx, clientId, instanceId, ttl)
+	}
+
+	transport := NewResidentTransport(fixture.ctx, exchange, clientId, instanceId)
+	dialedAddresses := make(chan string, 1)
+	exchange.settings.DialContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
+		select {
+		case dialedAddresses <- address:
+		default:
+		}
+		// one routing decision is the test; the transport stops here
+		transport.Cancel()
+		return nil, errors.New("synthetic exchange dial")
+	}
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		transport.runWithResidentLookup(lookup)
+	}()
+	var dialedAddress string
+	select {
+	case dialedAddress = <-dialedAddresses:
+	case <-fixture.ctx.Done():
+		t.Fatal("the transport did not route")
+	}
+	select {
+	case <-runDone:
+	case <-fixture.ctx.Done():
+		t.Fatal("the transport did not stop")
+	}
+	if !siblingStarted.Load() || lookupCount < 2 {
+		t.Fatalf("the sibling did not reserve between the read and the compare-and-set: started=%t reads=%d", siblingStarted.Load(), lookupCount)
+	}
+
+	if movedAddress := fmt.Sprintf("%s:%d", moved.ResidentHost, moved.ResidentInternalPorts[0]); dialedAddress == movedAddress {
+		t.Fatalf("after its compare-and-set lost to an abandoned arrival, the transport forwarded to the moved resident at %s instead of taking over", dialedAddress)
+	}
+	if localAddress := fmt.Sprintf("%s:%d", exchange.host, 2); dialedAddress != localAddress {
+		t.Fatalf("the transport routed to %s, not to its own resident at %s", dialedAddress, localAddress)
+	}
+	resident := exchange.localResident(clientId)
+	if resident == nil || resident.IsDone() || resident.arrivedMoveId != fixture.intent.MoveId {
+		t.Fatal("the transport did not take over by the intent the abandoned sibling kept")
+	}
+	fixture.requireIntent(t, nil)
+	if fixture.redis.restores != 1 {
+		t.Fatalf("the abandoned sibling restored %d records, want the one it replaced", fixture.redis.restores)
 	}
 }

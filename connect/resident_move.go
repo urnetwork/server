@@ -696,11 +696,15 @@ const (
 	residentMoveTakeoverNone residentMoveTakeover = iota
 	// a local resident replaced the moved one
 	residentMoveTakeoverArrived
-	// the intent matched, but its nomination did not replace the record
+	// the intent matched, but its nomination did not replace the record: it
+	// was refused, or the store failed
 	residentMoveTakeoverMissed
+	// the intent matched, but another nomination of the same instance held
+	// the record
+	residentMoveTakeoverHeld
 )
 
-// takeOverMovedResident, with whether a matching intent's nomination missed.
+// takeOverMovedResident, with how a matching intent's nomination failed.
 func (self *Exchange) takeOverMovedResidentOutcome(
 	ctx context.Context,
 	clientId server.Id,
@@ -715,16 +719,22 @@ func (self *Exchange) takeOverMovedResidentOutcome(
 	if err != nil || intent == nil || !self.matchesResidentMoveIntent(intent, current) {
 		return residentMoveTakeoverNone
 	}
-	nominated, _ := self.nominateLocalResident(ctx, clientId, instanceId, &intent.FromResidentId, residentNominationArgs{
+	nominated, _, held := self.nominateLocalResident(ctx, clientId, instanceId, &intent.FromResidentId, residentNominationArgs{
 		provideIntent: provideIntent,
 		arrivedMoveId: intent.MoveId,
 	})
 	if !nominated {
+		if held {
+			return residentMoveTakeoverHeld
+		}
 		return residentMoveTakeoverMissed
 	}
 	// Nomination can overlap a newer move; remove only the intent we used.
-	// Best effort: an intent left behind only ends with its ttl.
-	if _, err := model.DeleteResidentMoveIntent(ctx, clientId, intent.MoveId); err != nil && glog.V(1) {
+	// Best effort: an intent left behind only ends with its ttl. The arrival
+	// is the exchange's once its resident is published, and the transport
+	// that took over may already be leaving, as a sibling the client's dial
+	// race closes is: remove the intent within the exchange's lifetime.
+	if _, err := model.DeleteResidentMoveIntent(self.ctx, clientId, intent.MoveId); err != nil && glog.V(1) {
 		glog.Infof("[move]delete intent %s = %s\n", clientId, err)
 	}
 	residentMovesArrivedCounter.WithLabelValues(string(intent.Kind), self.localMoveHost()).Inc()
