@@ -546,6 +546,35 @@ func TestSidecarMg2AclPartIsAdditive(t *testing.T) {
 	}
 }
 
+// CODESTYLE's migration rules for MG2's §20 part's tail (storage-tiers-server; §20.7; owner decision 816): its last
+// three entries add network_quota_state's two nullable grace columns, each with its lock wait bounded, and their partial
+// index, changing nothing the running release uses.
+func TestSidecarMg2QuotaGracePartIsAdditive(t *testing.T) {
+	migrations := sidecarMg2QuotaMigrations()
+	if len(migrations) < 3 {
+		t.Fatalf("MG2's §20 part holds %d migrations", len(migrations))
+	}
+	want := []*regexp.Regexp{
+		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_kind varchar\(8\) NULL\s*$`),
+		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_end_time timestamp NULL\s*$`),
+		regexp.MustCompile(`(?is)^\s*CREATE INDEX network_quota_state_grace_end ON network_quota_state \(grace_end_time, network_id\) WHERE grace_end_time IS NOT NULL\s*$`),
+	}
+	refused := regexp.MustCompile(`(?i)\b(DROP|RENAME|NOT VALID|SET NOT NULL|NULL DEFAULT|DEFAULT|TRUNCATE|UPDATE|DELETE|REFERENCES|transaction_timeout)\b`)
+	tail := migrations[len(migrations)-len(want):]
+	for index, migration := range tail {
+		value, ok := migration.(*SqlMigration)
+		if !ok {
+			t.Fatalf("entry %d is a %T", index, migration)
+		}
+		if !want[index].MatchString(value.sql) {
+			t.Errorf("entry %d is not the grace's addition: %s", index, value.sql)
+		}
+		if refused.MatchString(value.sql) {
+			t.Errorf("entry %d changes what the running release uses: %s", index, value.sql)
+		}
+	}
+}
+
 // The metadata row each column of MG2's §8 part shows under (§2.8, I-18), with
 // words of that row's sees that name it.
 var sidecarMg2AclColumnRows = map[string][2]string{
@@ -679,5 +708,27 @@ func TestSidecarMg5TlsSignInMigrationsAreAdditive(t *testing.T) {
 	}
 	for _, finding := range sidecarGroupFindings("MG5's §13 part", migrations) {
 		t.Error(finding)
+	}
+}
+
+// CODESTYLE's migration rules for MG2's grace warning part (storage-grace-pass; §19.4's downgrade grace): two nullable
+// columns on network_quota_state, each with its lock wait bounded, changing nothing the running release uses.
+func TestSidecarMg2GraceWarningPartIsAdditive(t *testing.T) {
+	want := []*regexp.Regexp{
+		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_warned_lead_days integer NULL\s*$`),
+		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_warned_time timestamp NULL\s*$`),
+	}
+	migrations := sidecarMg2GraceWarningMigrations()
+	if len(migrations) != len(want) {
+		t.Fatalf("the part holds %d migrations", len(migrations))
+	}
+	for index, migration := range migrations {
+		value, ok := migration.(*SqlMigration)
+		if !ok {
+			t.Fatalf("entry %d is a %T", index, migration)
+		}
+		if !want[index].MatchString(value.sql) {
+			t.Errorf("entry %d is not the warning's addition: %s", index, value.sql)
+		}
 	}
 }

@@ -131,6 +131,11 @@ var accountMessageTemplates = map[string]func() Template{
 	(&AbuseActionNoticeTemplate{}).Name(): func() Template {
 		return &AbuseActionNoticeTemplate{}
 	},
+	// §19.4's downgrade grace warnings, written by the model's grace pass
+	// (model.RunDowngradeGracePass); email only
+	(&StorageGraceWarningTemplate{}).Name(): func() Template {
+		return &StorageGraceWarningTemplate{}
+	},
 }
 
 // Counts delivery outcomes by template and result (sent, retried, abandoned,

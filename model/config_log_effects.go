@@ -199,62 +199,45 @@ type configLogEffectsRead struct {
 	sponsorMemberIds []server.Id
 }
 
-// Applies the store's entries past this instance's tip to its verifier, so a
-// read sees what other api instances appended.
-func (self *configLogNetwork) catchUpWithLock(ctx context.Context, sequencer *ConfigLogSequencer) error {
-	networkId := sidecar.Id(self.networkId)
-	positions, _, err := sequencer.listPositions(ctx, self.networkId, self.log.Pin().GetVersion(), 1<<30)
-	if err != nil {
-		return err
-	}
-	for _, n := range positions {
-		entryBytes, found, err := configLogGet(ctx, sequencer.cluster, sidecar.ConfigEntryKey(networkId, n))
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("entry %d listed and gone", n)
-		}
-		if err := self.applyWithLock(ctx, sequencer, entryBytes); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // The effects of the entries after this process's watermark, read under the
 // network's lock from its verifier, its states and its kept verdicts.
 func (self *ConfigLogSequencer) readConfigLogEffects(ctx context.Context, networkId server.Id, limit int) (*configLogEffectsRead, error) {
-	network := self.network(networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	if err := network.loadWithLock(ctx, self, nil); err != nil {
-		return nil, err
-	}
+	side := self.side(networkId)
+	side.stateLock.Lock()
+	defer side.stateLock.Unlock()
 	read := &configLogEffectsRead{}
-	if network.log == nil {
-		return read, nil
+	err := self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
+		if log == nil {
+			return nil
+		}
+		return self.readConfigLogEffectsAt(ctx, networkId, log, side.effectsThrough, limit, read)
+	})
+	if err != nil {
+		return nil, configLogCoreReadError(err)
 	}
-	if err := network.catchUpWithLock(ctx, self); err != nil {
-		return nil, err
-	}
-	read.through = network.effectsThrough
-	read.reconcileSponsors = network.effectsThrough == 0
-	for _, entryBytes := range network.log.Retained().Entries {
+	return read, nil
+}
+
+// readConfigLogEffects at log, caught up with the store by the core, under its
+// network lock.
+func (self *ConfigLogSequencer) readConfigLogEffectsAt(ctx context.Context, networkId server.Id, log *sidecar.ConfigLog, effectsThrough uint64, limit int, read *configLogEffectsRead) error {
+	read.through = effectsThrough
+	read.reconcileSponsors = effectsThrough == 0
+	for _, entryBytes := range log.Retained().Entries {
 		entry := &bridge.AuthEntry{}
 		if err := proto.Unmarshal(entryBytes, entry); err != nil {
-			return nil, err
+			return err
 		}
-		if entry.GetN() <= network.effectsThrough {
+		if entry.GetN() <= effectsThrough {
 			continue
 		}
 		if limit <= len(read.effects) {
 			read.more = true
 			break
 		}
-		effect, err := network.entryEffectWithLock(ctx, self, entry, entryBytes)
+		effect, err := self.entryEffect(ctx, networkId, log, entry, entryBytes)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if effect != nil {
 			read.effects = append(read.effects, effect)
@@ -265,7 +248,7 @@ func (self *ConfigLogSequencer) readConfigLogEffects(ctx context.Context, networ
 		read.through = entry.GetN()
 	}
 	if read.reconcileSponsors {
-		state := network.log.State()
+		state := log.State()
 		read.sponsors = map[server.Id]*server.Id{}
 		for _, sidecarId := range state.SidecarIds() {
 			row := state.SidecarRow(sidecarId)
@@ -281,22 +264,22 @@ func (self *ConfigLogSequencer) readConfigLogEffects(ctx context.Context, networ
 			}
 		}
 	}
-	return read, nil
+	return nil
 }
 
 // Raises this process's watermark to through, after a run applied every
 // effect up to it.
 func (self *ConfigLogSequencer) configLogEffectsApplied(networkId server.Id, through uint64) {
-	network := self.network(networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	network.effectsThrough = max(network.effectsThrough, through)
+	side := self.side(networkId)
+	side.stateLock.Lock()
+	defer side.stateLock.Unlock()
+	side.effectsThrough = max(side.effectsThrough, through)
 }
 
 // One entry's effect, from its kept verdict and the states before and after it,
 // nil when it does nothing here: a base, a refused statement, a type that
 // carries no effect, or a position whose states this verifier no longer holds.
-func (self *configLogNetwork) entryEffectWithLock(ctx context.Context, sequencer *ConfigLogSequencer, entry *bridge.AuthEntry, entryBytes []byte) (*configLogEntryEffect, error) {
+func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId server.Id, log *sidecar.ConfigLog, entry *bridge.AuthEntry, entryBytes []byte) (*configLogEntryEffect, error) {
 	effect := &configLogEntryEffect{
 		n:      entry.GetN(),
 		timeMs: entry.GetTimeMs(),
@@ -334,13 +317,13 @@ func (self *configLogNetwork) entryEffectWithLock(ctx context.Context, sequencer
 	}
 
 	// the verdict the verifier gave the entry at its own position
-	verdict, err := self.log.Apply(entryBytes, sequencer.rowsSource(ctx))
+	verdict, err := log.Apply(entryBytes, self.rowsSource(ctx))
 	if err != nil {
 		return nil, err
 	}
 	if entry.GetKind() == bridge.AuthEntryKindStatement && verdict.SignedType == 0 && verdict.Accepted() {
 		// a position before what the verifier keeps: no verdict to go by
-		glog.Warningf("[config]%s effects pass entry %d: its verdict is not kept\n", self.networkId, entry.GetN())
+		glog.Warningf("[config]%s effects pass entry %d: its verdict is not kept\n", networkId, entry.GetN())
 		return nil, nil
 	}
 	if !verdict.Accepted() {
@@ -351,14 +334,14 @@ func (self *configLogNetwork) entryEffectWithLock(ctx context.Context, sequencer
 		return nil, err
 	}
 	effect.chain = chain
-	after, err := self.log.StateAt(&bridge.AuthPin{Version: entry.GetN(), Chain: chain[:]})
+	after, err := log.StateAt(&bridge.AuthPin{Version: entry.GetN(), Chain: chain[:]})
 	if err != nil {
-		glog.Warningf("[config]%s effects pass entry %d: %v\n", self.networkId, entry.GetN(), err)
+		glog.Warningf("[config]%s effects pass entry %d: %v\n", networkId, entry.GetN(), err)
 		return nil, nil
 	}
-	before, err := self.log.StateAt(&bridge.AuthPin{Version: entry.GetN() - 1, Chain: entry.GetPrevChain()})
+	before, err := log.StateAt(&bridge.AuthPin{Version: entry.GetN() - 1, Chain: entry.GetPrevChain()})
 	if err != nil {
-		glog.Warningf("[config]%s effects pass entry %d: %v\n", self.networkId, entry.GetN(), err)
+		glog.Warningf("[config]%s effects pass entry %d: %v\n", networkId, entry.GetN(), err)
 		return nil, nil
 	}
 

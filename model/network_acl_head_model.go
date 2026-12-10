@@ -20,7 +20,8 @@ import (
 // verified proj/ entries before the exchange and CreateContract reopen
 // (TEAM-M3-02's AdvanceAclHeadsAfterRestore). Nothing lowers it: a position
 // at or below the head changes nothing, and a second A_n at the head's own n is
-// a fork, refused and counted (§8.9, I-16). The row goes with its network.
+// a fork, refused and counted (§8.9, I-16). The row goes with its network, or
+// with its hosted log at a downgrade grace's end (§19.4, D-OPS-23).
 //
 // The head belongs to migration group MG2, pending until its Gn-out. A binary
 // that does not link MG2 refuses to write it and reads no head, so every
@@ -226,8 +227,34 @@ func ListNetworkAclHeadNetworkIds(ctx context.Context, afterNetworkId *server.Id
 	return networkIds, nil
 }
 
-// Removes networkId's head in the network's deletion transaction, the one way
-// the row goes.
+// One network's head in tx, or nil when it has none.
+func getNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (*NetworkAclHead, error) {
+	return getNetworkAclHeadIn(ctx, tx, networkId)
+}
+
+// Locks networkId's head row until tx ends and answers it, nil when the network
+// has none: no advance moves the head between this read and what tx then does
+// with it. A downgrade grace's end reads it so, and removes the head it read,
+// never one a hand-back raised meanwhile (FinishDowngradeGraceDelete).
+func lockNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (*NetworkAclHead, error) {
+	head := &NetworkAclHead{NetworkId: networkId}
+	var version int64
+	err := tx.QueryRow(ctx, `SELECT version, chain, has_document FROM network_acl_head WHERE network_id=$1 FOR UPDATE`, networkId).
+		Scan(&version, &head.Chain, &head.HasDocument)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	head.Version = uint64(version)
+	return head, nil
+}
+
+// Removes networkId's head in the network's deletion transaction, or in a
+// downgrade grace's end once the hosted log's repos are shredded or held
+// (storage-grace-delete; FinishDowngradeGraceDelete), the two ways the row goes.
+// Each copies the row into the network's live holds first.
 func removeNetworkAclHeadInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	server.RaisePgResult(tx.Exec(
 		ctx,

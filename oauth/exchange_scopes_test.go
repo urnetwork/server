@@ -11,7 +11,6 @@ package oauth
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"net/http"
@@ -163,14 +162,10 @@ func (self *exchangeScopesWorld) load() *sidecar.AclGateSnapshot {
 	}
 }
 
-// A new Ed25519 identity key.
-func exchangeScopesIdentityKey(t testing.TB) ed25519.PublicKey {
+// A new signing key's public key (an identity's or a Delegation's), through bridge's signing seam.
+func exchangeScopesIdentityKey(t testing.TB) []byte {
 	t.Helper()
-	publicKey, _, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return publicKey
+	return bridge.TestSigningKey(server.NewId().String()).PublicKey()
 }
 
 // The owner's admission of another device of its member.
@@ -927,17 +922,14 @@ func TestExchangeReadsNoResumedMarkerOutsideARestore(t *testing.T) {
 // be signed: a member's first device, say, that then makes that member's vault.
 type exchangeScopesDevice struct {
 	sidecarId server.Id
-	key       ed25519.PrivateKey
+	key       *bridge.SigningSeamKey
 }
 
 // A fresh device and its identity key.
 func newExchangeScopesDevice(t testing.TB) *exchangeScopesDevice {
 	t.Helper()
-	_, privateKey, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &exchangeScopesDevice{sidecarId: server.NewId(), key: privateKey}
+	sidecarId := server.NewId()
+	return &exchangeScopesDevice{sidecarId: sidecarId, key: bridge.TestSigningKey(sidecarId.String())}
 }
 
 // body signed by device under its type's purpose, as a Signed's bytes, the
@@ -958,7 +950,7 @@ func (self *exchangeScopesWorld) signAs(device *exchangeScopesDevice, signedType
 	signed, err := proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 		Body:      bodyBytes,
 		SignerId:  sidecar.Id(device.sidecarId).Bytes(),
-		Signature: ed25519.Sign(device.key, bridge.SignedBytes(purpose, signedType, bodyBytes)),
+		Signature: device.key.Sign(purpose, signedType, bodyBytes),
 		Type:      uint32(signedType),
 	})
 	if err != nil {
@@ -975,7 +967,7 @@ func (self *exchangeScopesWorld) admitDevice(signer *exchangeScopesDevice, devic
 		Header:            self.world.Header(),
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(device.sidecarId).Bytes(),
-		IdentityPublicKey: device.key.Public().(ed25519.PublicKey),
+		IdentityPublicKey: device.key.PublicKey(),
 		IdentityAlg:       "ed25519",
 		MemberId:          sidecar.Id(memberId).Bytes(),
 		Capabilities:      capabilities,

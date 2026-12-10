@@ -3,8 +3,6 @@ package gkm
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -161,24 +159,32 @@ func awaitHostTestProbe(t testing.TB, engine *gkmservice.GkmEngine) {
 // One sidecar of the test: its identity key signs as its daemon would.
 type hostTestDevice struct {
 	sidecarId  sidecar.Id
-	publicKey  ed25519.PublicKey
-	privateKey ed25519.PrivateKey
+	publicKey  []byte
+	privateKey *bridge.SigningSeamKey
 }
 
 func newHostTestDevice(t testing.TB) *hostTestDevice {
 	t.Helper()
-	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	sidecarId := sidecar.NewId()
+	privateKey := bridge.TestSigningKey(sidecarId.String())
+	return &hostTestDevice{sidecarId: sidecarId, publicKey: privateKey.PublicKey(), privateKey: privateKey}
+}
+
+// The test device of a sidecartest admission, whose identity key sidecartest still holds as raw Ed25519.
+func hostTestDeviceOfAdmission(t testing.TB, device *sidecartest.AdmissionDevice) *hostTestDevice {
+	t.Helper()
+	privateKey, err := bridge.SigningKeyFromSeed(device.Key.Seed())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &hostTestDevice{sidecarId: sidecar.NewId(), publicKey: publicKey, privateKey: privateKey}
+	return &hostTestDevice{sidecarId: device.SidecarId, publicKey: privateKey.PublicKey(), privateKey: privateKey}
 }
 
 func (self *hostTestDevice) sign(purpose string, signedType bridge.SignedType, body []byte, agentId *sidecar.Id) (*bridge.Signed, error) {
 	return &bridge.Signed{
 		Body:      bytes.Clone(body),
 		SignerId:  self.sidecarId.Bytes(),
-		Signature: ed25519.Sign(self.privateKey, bridge.SignedBytes(purpose, signedType, body)),
+		Signature: self.privateKey.Sign(purpose, signedType, body),
 		Type:      uint32(signedType),
 	}, nil
 }
