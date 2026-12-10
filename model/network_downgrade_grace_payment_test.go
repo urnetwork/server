@@ -304,7 +304,7 @@ func TestDowngradeGracePaymentSerializesWithTheFirstGrace(t *testing.T) {
 				}
 				if attempts == 1 {
 					// A separate transaction commits the payment while this one holds its free-tier snapshot.
-					paid := make(chan error, 1)
+					paid := make(chan any, 1)
 					go func() {
 						paid <- server.HandleError(func() {
 							server.Tx(ctx, func(tx server.PgTx) {
@@ -312,7 +312,9 @@ func TestDowngradeGracePaymentSerializesWithTheFirstGrace(t *testing.T) {
 							})
 						})
 					}()
-					server.Raise(<-paid)
+					if failure := <-paid; failure != nil {
+						panic(failure)
+					}
 				}
 				// Both the pass and detector lock the quota row before starting grace.
 				row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
