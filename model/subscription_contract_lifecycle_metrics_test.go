@@ -61,7 +61,7 @@ func TestContractLifecycleCountersRedisCreateReuseCloseReplay(t *testing.T) {
 		before := readContractLifecycleCounterTestSnapshot(t)
 		contract := createRedisAdmissionTest(ctx, fixture, 100)
 		requireContractLifecycleCounterTestDelta(t, before, 1, 0)
-		existing := GetOpenTransferEscrowsOrderedByPriorityCreateTime(ctx, fixture.sourceId, fixture.destinationId, 100)
+		existing := GetOpenTransferEscrowsOrderedByCreateTime(ctx, fixture.sourceId, fixture.destinationId, 100)
 		if len(existing) != 1 || existing[0].ContractId != contract.ContractId {
 			t.Fatal("open-reservation reuse did not return the existing contract")
 		}

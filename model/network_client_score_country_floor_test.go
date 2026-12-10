@@ -506,6 +506,13 @@ const egressTestCountryFloorOffConfig = "egress_index: {country_floor_providers:
 // after it.
 func egressTestCountryFloorOff(t testing.TB) {
 	t.Helper()
+	egressTestIndexSetting(t, "country_floor_providers", 0)
+}
+
+// Sets one key of provider.yml's egress_index block until the test ends,
+// keeping every other setting, for a test that pushes nothing after it.
+func egressTestIndexSetting(t testing.TB, key string, value any) {
+	t.Helper()
 	config := map[string]any{}
 	if resource, err := server.Config.SimpleResource(providerConfigResourceName); err == nil && resource != nil {
 		parsed, err := resource.ParseE()
@@ -518,7 +525,7 @@ func egressTestCountryFloorOff(t testing.TB) {
 	if block, ok := config["egress_index"].(map[string]any); ok {
 		maps.Copy(egressIndex, block)
 	}
-	egressIndex["country_floor_providers"] = 0
+	egressIndex[key] = value
 	config["egress_index"] = egressIndex
 	encoded, err := yaml.Marshal(config)
 	if err != nil {

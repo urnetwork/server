@@ -53,6 +53,13 @@ func NetworkFindProviders2(w http.ResponseWriter, r *http.Request) {
 // a credential that does not verify is a 401. Every other request reads no
 // credential, as before, so a stale or bad token never refuses an ordinary
 // find, and the route's hot path does no credential work.
+//
+// The payout diversity rule exempts the caller's own exits only where the
+// caller is authenticated: in process (localclient) and here with
+// `exit_class`. An ordinary find over this route names no caller, so its own
+// exits count as any party's, which can only answer fewer of them. Reading the
+// credential of every find to lift that would put credential work and its
+// refusals back on the hot path, for a caller who can name its own exits.
 func serveFindProviders2(
 	find func(*model.FindProviders2Args, *session.ClientSession) (*model.FindProviders2Result, error),
 	w http.ResponseWriter,

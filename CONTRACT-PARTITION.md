@@ -226,7 +226,7 @@ they would probe every partition. Bound each one with
 `contract_id >= contract_id_floor(statement_timestamp() - interval '75 minutes')`,
 the bound the closed-origin branches already use:
 
-1. `GetOpenTransferEscrowsOrderedByPriorityCreateTime`
+1. `GetOpenTransferEscrowsOrderedByCreateTime`
    (`subscription_model.go` ~2500): unexpired contracts for a
    source/destination pair. Its caller is in `connect_controller.go`.
 2. `createCompanionTransferEscrow`'s open branches (~2239-2410) and
@@ -596,7 +596,7 @@ default on and ships with any build from main.
     next day's too around midnight.
   - The reads: the companion origin existence read, the plain and chained
     origin selections and the zero escrow origin reads, each in its side-table
-    and its legacy form, and `GetOpenTransferEscrowsOrderedByPriorityCreateTime`.
+    and its legacy form, and `GetOpenTransferEscrowsOrderedByCreateTime`.
   - PostgreSQL prunes partitions at plan time only by constants, so the
     literals prune the custom plans and the generic plan it caches alike. A
     statement's text changes when a day boundary enters or leaves the window,

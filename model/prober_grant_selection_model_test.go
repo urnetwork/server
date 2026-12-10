@@ -79,7 +79,7 @@ func TestDynamicProberGrantBoundsRowsAndDiscoversReplenishment(t *testing.T) {
 			if current := 80 + round + 1; query.discoveryQueries != 1 || query.discoveryRows != current {
 				t.Errorf("round %d: ownership discovery queries=%d rows=%d, want one read of the %d current grant ids", round, query.discoveryQueries, query.discoveryRows, current)
 			}
-			if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != newest.BalanceId || escrow.Balances[0].BalanceByteCount != 1024 || escrow.Priority != UnpaidPriority {
+			if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != newest.BalanceId || escrow.Balances[0].BalanceByteCount != 1024 {
 				t.Fatalf("round %d: newest sufficient internal grant did not fund the unchanged contract", round)
 			}
 			if Testing_NetEscrowByteCount(ctx, newest.BalanceId) != 1024 {
@@ -155,11 +155,9 @@ func TestDynamicProberGrantReservedWindowsAndExactFallback(t *testing.T) {
 			// before its locking read.
 			wantedIndex, wantedQueries, wantedRows := 48, proberGrantAttemptsPerWindow+3, 65+proberGrantAttemptsPerWindow
 			wantedDiscoveries, wantedDiscoveryRows := 1, 65
-			wantedPriority := Priority(UnpaidPriority)
 			if round == 1 {
 				wantedIndex, wantedQueries, wantedRows = 0, 2*proberGrantAttemptsPerWindow+3, 129+2*proberGrantAttemptsPerWindow
 				wantedDiscoveries, wantedDiscoveryRows = 2, 130
-				wantedPriority = PaidPriority
 			}
 			if query.grantQueries != wantedQueries || query.grantRows != wantedRows {
 				t.Fatalf("round %d: queries=%d rows=%d, want %d/%d", round, query.grantQueries, query.grantRows, wantedQueries, wantedRows)
@@ -167,8 +165,8 @@ func TestDynamicProberGrantReservedWindowsAndExactFallback(t *testing.T) {
 			if query.discoveryQueries != wantedDiscoveries || query.discoveryRows != wantedDiscoveryRows {
 				t.Fatalf("round %d: ownership discovery queries=%d rows=%d, want %d/%d", round, query.discoveryQueries, query.discoveryRows, wantedDiscoveries, wantedDiscoveryRows)
 			}
-			if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != grants[wantedIndex].BalanceId || escrow.Balances[0].BalanceByteCount != 1024 || escrow.Priority != wantedPriority {
-				t.Fatalf("round %d: changed selected grant, reserved bytes, or priority", round)
+			if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != grants[wantedIndex].BalanceId || escrow.Balances[0].BalanceByteCount != 1024 {
+				t.Fatalf("round %d: changed selected grant or reserved bytes", round)
 			}
 			server.Redis(ctx, func(r server.RedisClient) {
 				key := netEscrowKey(grants[64].BalanceId)
@@ -264,8 +262,8 @@ func TestDynamicProberGrantEligibilityAndReservationSemantics(t *testing.T) {
 				if legacy && name == "negative reservation" || name == "exact spendable" || name == "missing reservation" {
 					wanted = candidate.BalanceId
 				}
-				if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != wanted || escrow.Balances[0].BalanceByteCount != 1024 || escrow.Priority != UnpaidPriority {
-					t.Fatalf("legacy=%t %s: changed eligibility, exact allocation, or priority: %+v", legacy, name, escrow)
+				if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != wanted || escrow.Balances[0].BalanceByteCount != 1024 {
+					t.Fatalf("legacy=%t %s: changed eligibility or exact allocation: %+v", legacy, name, escrow)
 				}
 			}
 		}

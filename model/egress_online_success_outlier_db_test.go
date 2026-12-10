@@ -18,7 +18,10 @@ import (
 // networks, so they run against the commit before them: the first and the
 // third fail there, where a failing fleet holds its country exempt, and the
 // second passes there as here, since a country where every network fails
-// keeps its exemption.
+// keeps its exemption. The one exception is egressTestPayoutRuleOff, which
+// came later: the second and the third answer a fleet's providers together,
+// which the payout rule would cut to one per network, so they turn it off.
+// Drop that line to run them against the commit before the guard.
 
 // Connects count providers in city on networkId, each with five URL runs in
 // the general catalog: the first succeeded of them passed every run, and the
@@ -104,6 +107,7 @@ func TestOnlineUrlSuccessCountryGuardKeepsACountryWhereEveryNetworkFails(t *test
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		egressTestCountryFloorOff(t)
+		egressTestPayoutRuleOff(t)
 		ruCity := egressTestCity(ctx, "Moscow", "Moscow", "Russia", "ru")
 		npCity := egressTestCity(ctx, "Kathmandu", "Bagmati", "Nepal", "np")
 
@@ -151,6 +155,7 @@ func TestOnlineUrlSuccessCountryGuardLeavesOutFailingFleetsTogether(t *testing.T
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		egressTestCountryFloorOff(t)
+		egressTestPayoutRuleOff(t)
 		city := egressTestCity(ctx, "Hanoi", "Hanoi", "Vietnam", "vn")
 
 		fleet := onlineOutlierTestConnect(ctx, t, server.NewId(), city, 15, 0)

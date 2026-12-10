@@ -1,0 +1,158 @@
+// The window the payout diversity rule counts is the request's window
+// destinations, not its exclusions, however long the exclusions run. Every
+// request here travels as json, as connect and localclient send it, so the
+// window destinations are read by their wire name.
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
+)
+
+// Asks FindProviders2 for the location with the exclusions and window
+// destinations, as connect encodes them, and counts the answer's exits of
+// partyClientIds.
+func payoutWindowTestFind(
+	ctx context.Context,
+	t testing.TB,
+	locationId server.Id,
+	excludeDestinations [][]server.Id,
+	windowDestinations [][]server.Id,
+	partyClientIds map[server.Id]bool,
+) (partyCount int, total int) {
+	t.Helper()
+	body := map[string]any{
+		"specs": []map[string]any{{"location_id": locationId}},
+	}
+	if excludeDestinations != nil {
+		body["exclude_destinations"] = excludeDestinations
+	}
+	if windowDestinations != nil {
+		body["window_destinations"] = windowDestinations
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := &FindProviders2Args{}
+	if err := json.Unmarshal(encoded, args); err != nil {
+		t.Fatal(err)
+	}
+	clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "payout-window-test", false, false))
+	result, err := FindProviders2(args, clientSession)
+	if err != nil || result == nil {
+		t.Fatalf("find providers: %v", err)
+	}
+	assertEgressTestNoRepeats(t, result.Providers)
+	for _, provider := range result.Providers {
+		if partyClientIds[provider.ClientId] {
+			partyCount += 1
+		}
+	}
+	return partyCount, len(result.Providers)
+}
+
+// A fleet of three exits in one network and two exits of their own, and a
+// fourth exit of the fleet's network outside the pool, which the caller's
+// client holds or cools off. Returns the fleet's exits in the pool and the
+// fourth.
+func payoutWindowTestPool(ctx context.Context, t testing.TB, locationId server.Id) (map[server.Id]bool, server.Id) {
+	t.Helper()
+	fleetNetworkId := server.NewId()
+	fleetClientIds := map[server.Id]bool{}
+	scores := []*ClientScore{}
+	for range 3 {
+		score := payoutDiversityTestProvider(ctx, fleetNetworkId)
+		fleetClientIds[score.ClientId] = true
+		scores = append(scores, score)
+	}
+	for range 2 {
+		scores = append(scores, payoutDiversityTestProvider(ctx, server.NewId()))
+	}
+	outsideScore := payoutDiversityTestProvider(ctx, fleetNetworkId)
+	writePayoutDiversityTestPool(ctx, t, locationId, scores)
+	return fleetClientIds, outsideScore.ClientId
+}
+
+// The root cause: every excluded destination counted as a window member, and
+// connect also excludes the exits it cools off, avoids or has tried, so one
+// failed exit in its five-minute cool-off withheld its operator's other exits.
+// The fleet exit the request only excludes leaves the fleet one slot of the
+// answer; the same exit as a window destination leaves it none.
+func TestFindProviders2CountsWindowDestinationsNotExclusions(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		locationId := server.NewId()
+		fleetClientIds, coolOffClientId := payoutWindowTestPool(ctx, t, locationId)
+
+		excludeDestinations := [][]server.Id{{coolOffClientId}}
+		if fleetCount, total := payoutWindowTestFind(ctx, t, locationId, excludeDestinations, nil, fleetClientIds); fleetCount != 1 || total != 3 {
+			t.Errorf("with the fleet's exit only excluded, the answer holds %d exits of the fleet of %d, want 1 of 3", fleetCount, total)
+		}
+		if fleetCount, total := payoutWindowTestFind(ctx, t, locationId, excludeDestinations, excludeDestinations, fleetClientIds); fleetCount != 0 || total != 2 {
+			t.Errorf("with the fleet's exit in the window, the answer holds %d exits of the fleet of %d, want 0 of 2", fleetCount, total)
+		}
+	})
+}
+
+// The root cause: the window was read from the first excluded destinations up
+// to the window cap, while connect sends its whole exclusion history in map
+// order, so a window member past the cap went uncounted. The window's exit
+// comes after a hundred cool-off exits here, and the window destinations name
+// another window exit seventy times before it: each window exit counts once,
+// so the fleet's exit is still within the cap and its party stays out.
+func TestFindProviders2CountsWindowMembersPastLongExclusions(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		locationId := server.NewId()
+		fleetClientIds, windowClientId := payoutWindowTestPool(ctx, t, locationId)
+
+		excludeDestinations := [][]server.Id{}
+		for range 100 {
+			excludeDestinations = append(excludeDestinations, []server.Id{server.NewId()})
+		}
+		otherWindowClientId := server.NewId()
+		excludeDestinations = append(excludeDestinations, []server.Id{otherWindowClientId}, []server.Id{windowClientId})
+		windowDestinations := [][]server.Id{}
+		for range 70 {
+			windowDestinations = append(windowDestinations, []server.Id{otherWindowClientId})
+		}
+		windowDestinations = append(windowDestinations, []server.Id{windowClientId})
+		if fleetCount, total := payoutWindowTestFind(ctx, t, locationId, excludeDestinations, windowDestinations, fleetClientIds); fleetCount != 0 || total != 2 {
+			t.Errorf("with the fleet's exit in the window past a long exclusion list, the answer holds %d exits of the fleet of %d, want 0 of 2", fleetCount, total)
+		}
+	})
+}
+
+// The root cause: a window exit the request also named was counted once as a
+// window member and once as answered, so a limit above one withheld the next
+// exit of its group. With a limit of two, the named window exit and one more
+// exit of its network are answered, and a third is not.
+func TestLimitProvidersPerPayoutGroupCountsANamedWindowExitOnce(t *testing.T) {
+	networkId := server.NewId()
+	clientPayoutGroups := map[server.Id]providerPayoutGroup{}
+	member := func() server.Id {
+		clientId := server.NewId()
+		clientPayoutGroups[clientId] = providerPayoutGroup{
+			networkId: networkId,
+			keys:      []string{"network:" + networkId.String()},
+		}
+		return clientId
+	}
+	named, second, third := member(), member(), member()
+	providers := []*FindProvidersProvider{{ClientId: named}, {ClientId: second}, {ClientId: third}}
+	settings := DefaultEgressIndexSettings()
+	settings.MaxProvidersPerPayoutGroup = 2
+	kept, dropped := limitProvidersPerPayoutGroup(providers, map[server.Id]bool{named: true}, []server.Id{named}, server.NewId(), clientPayoutGroups, settings)
+	if len(kept) != 2 || kept[0].ClientId != named || kept[1].ClientId != second || dropped != 1 {
+		t.Errorf("kept %d exits and dropped %d, want the named window exit and one more, and one dropped", len(kept), dropped)
+	}
+}

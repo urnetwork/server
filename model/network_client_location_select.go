@@ -754,6 +754,14 @@ func findProviders2WithSelect(
 	// Named providers precede discovery results, pass the common gates and
 	// carry the labels of the named-provider sets (§6.4).
 	namedClientIds := map[server.Id]bool{}
+	// at most MaxProvidersPerPayoutGroup exits of a party in the caller's
+	// window, kept by every draw of the answer as in legacy mode
+	// (provider_payout_diversity.go)
+	var callerNetworkId server.Id
+	if session.ByJwt != nil {
+		callerNetworkId = session.ByJwt.NetworkId
+	}
+	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, callerNetworkId, namedClientIds)
 	appendSpecProviders := func(hardExcludedClientIds map[server.Id]bool) error {
 		answeredClientIds := []server.Id{}
 		for _, clientId := range specClientIds {
@@ -828,19 +836,16 @@ func findProviders2WithSelect(
 			return nil, err
 		}
 
-		var callerNetworkId server.Id
-		if session.ByJwt != nil {
-			callerNetworkId = session.ByJwt.NetworkId
-		}
-
 		var fallback *findProviders2LocationFallback
 		match := LocationType("")
 		// the discovered providers of the request and how each was answered:
-		// a level the location fallback climbs from answered none, and a
-		// best-available US fill keeps those of the caller's country, so every
-		// count below is of the whole answer
+		// a level the location fallback climbs from for want of supply
+		// answered none, and a best-available US fill and a level the payout
+		// rule left short keep theirs, so every count below is of the whole
+		// answer
 		clientIdAnswers := map[server.Id]*findProviders2SelectAnswer{}
 		for {
+			payoutRule.enterLevel()
 			// what the level knows of each candidate, shared by its phases
 			drawPools := make(findProviders2DrawPools, 0, 3)
 			hardExcludedClientIds := map[server.Id]bool{}
@@ -1391,13 +1396,15 @@ func findProviders2WithSelect(
 					}
 				}
 				phaseNativeClientScores = nativeClientScores
-				var clientIds []server.Id
 				drawPools.record(nativeClientScores, n, rankMode)
-				if rankMode == RankModeOnline {
-					clientIds = selectOnlineUniformly(nativeClientScores, n)
-				} else {
-					clientIds = selectProviders(nativeClientScores, rankMode, n)
-				}
+				// every draw for the answer keeps the payout rule
+				// (provider_payout_diversity.go)
+				clientIds := payoutRule.draw(providers, nativeClientScores, n, func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+					if rankMode == RankModeOnline {
+						return selectOnlineUniformly(candidateClientScores, n)
+					}
+					return selectProviders(candidateClientScores, rankMode, n)
+				})
 				for _, clientId := range clientIds {
 					clientScore := clientScores[clientId]
 					answer(clientScore, rankMode, clientScore.Tiers[rankMode], "native")
@@ -1471,7 +1478,7 @@ func findProviders2WithSelect(
 					}
 					observation.enter("select")
 					drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-					for _, clientId := range selectOnlineUniformly(onlineClientScores, remainingCount()) {
+					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnlineUniformly) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 						answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
@@ -1543,7 +1550,10 @@ func findProviders2WithSelect(
 					borrowableClientScores[clientId] = clientScore
 				}
 				drawPools.record(borrowableClientScores, remainingCount(), otherRankMode)
-				for _, clientId := range selectProviders(borrowableClientScores, otherRankMode, remainingCount()) {
+				selectOther := func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+					return selectProviders(candidateClientScores, otherRankMode, n)
+				}
+				for _, clientId := range payoutRule.draw(providers, borrowableClientScores, remainingCount(), selectOther) {
 					clientScore := otherClientScores[clientId]
 					answer(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, "borrowed")
 				}
@@ -1608,7 +1618,7 @@ func findProviders2WithSelect(
 					}
 				}
 				drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-				for _, clientId := range selectOnline(onlineClientScores, remainingCount()) {
+				for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnline) {
 					clientScore := onlineClientScores[clientId]
 					findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 					answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
@@ -1694,6 +1704,25 @@ func findProviders2WithSelect(
 				}
 			}
 			discovered := discoveredCount(allDiscovered)
+
+			// Climbs a level for the exits the payout rule kept out of a level
+			// it left short, as in legacy mode (provider_payout_diversity.go).
+			// The answers persist, and the next level draws only that many
+			// more; a level short for want of supply alone stays as it was.
+			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
+				if shortfall := payoutRule.levelShortfall(count - discovered); 0 < shortfall {
+					if fallback == nil {
+						fallback = newFindProviders2LocationFallback(locationIds, directory)
+					}
+					if level, ok := fallback.nextLevel(); ok {
+						count = discovered + shortfall
+						locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
+						observation.fallbackLevel = match
+						specClientIds = nil
+						continue
+					}
+				}
+			}
 
 			// Best available's US fill: the caller's own country answered
 			// fewer discovered providers than count, so the US draws the rest
@@ -1820,6 +1849,10 @@ func findProviders2WithSelect(
 			return nil, err
 		}
 	}
+
+	// the payout rule over the finished answer, for any provider no draw
+	// answered, as in legacy mode (provider_payout_diversity.go)
+	providers = payoutRule.limit(providers)
 
 	if 0 < len(providers) {
 		observation.enter("record_matches")

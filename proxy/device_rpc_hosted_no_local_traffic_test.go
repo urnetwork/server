@@ -95,14 +95,14 @@ func TestProxyDeviceRpcHostedDeviceHasNoLocalTraffic(t *testing.T) {
 		sendCount := int64(0)
 		for _, destination := range destinations {
 			// smtp to every destination class
-			syn := hostedNeverLocalTestSyn(t, destination, 25)
+			syn := hostedNeverLocalTestSyn(t, hosted, destination, 25)
 			if hosted.SendPacket(syn, int32(len(syn))) {
 				t.Fatalf("the hosted device took smtp to %s", destination)
 			}
 			sendCount += 1
 		}
 		// a privileged port the safety rules drop, to a public destination
-		syn := hostedNeverLocalTestSyn(t, "203.0.113.22", 22)
+		syn := hostedNeverLocalTestSyn(t, hosted, "203.0.113.22", 22)
 		if hosted.SendPacket(syn, int32(len(syn))) {
 			t.Fatal("the hosted device took the dropped destination")
 		}

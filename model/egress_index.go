@@ -249,6 +249,79 @@ type EgressIndexSettings struct {
 	// rollback: the next pass writes gob again. False, the default, writes
 	// gob. `typed_score_pages` in the egress_index block.
 	TypedScorePages bool
+	// The most discovered exits of one payout group that FindProviders2
+	// answers a client's window with (provider_payout_diversity.go), counted
+	// across the request's window destinations and the answer as each pool is
+	// drawn. A payout group is whatever pays one party: the exit's operator
+	// network, the subnet claim wallet or payout address that networks share,
+	// and the coldkey the exit's settled epochs paid. One, the default, keeps
+	// every party to one slot of a window, so colluding exits need as many
+	// parties as slots; exits under one payout wallet carried over a quarter
+	// of all credited bytes (paper data, 2026-12-08). The api, alt and the
+	// proxy apply it as they answer. Non-positive turns the rule off, and zero
+	// in the block is the kill switch: a config release and a restart of
+	// those readers, each applying it within RequestSettingsMaxAge.
+	// `max_providers_per_payout_group` in the block.
+	MaxProvidersPerPayoutGroup int
+	// How long the payout group reads of one request may take, their own
+	// durations summed: the request's other work between them does not
+	// count. A read that fails or runs out ends the request's reads, and the
+	// rule then groups exits as PayoutGroupStaleMaxAge and
+	// PayoutGroupUnverifiedMaxCount say. Non-positive bounds the reads by the
+	// request alone. Code only.
+	PayoutGroupReadTimeout time.Duration
+	// The most window destinations whose exits the rule counts, in the
+	// request's order: a window holds a handful, then the round's answers and
+	// remembered exits, so this bounds the read a request can ask for.
+	// Non-positive counts none, and the rule then counts the answer alone.
+	// Code only.
+	PayoutGroupWindowMaxCount int
+	// How many of the newest settled epochs of each deployment the rule reads
+	// earning coldkeys from (st_payout_wallet_resolution): an exit that
+	// earned to a coldkey in any of them belongs to that coldkey's group.
+	// Four keeps a provider that sat out an epoch or two in its group, at four
+	// primary key probes per exit read. Non-positive reads none. Code only.
+	PayoutGroupEarningEpochCount int
+	// The most draws one pool makes for an answer: a draw that loses
+	// candidates to the rule draws again from the rest of its pool, so a
+	// party that holds most of a pool cannot crowd out the pool's other
+	// parties. Each draw reads the groups of what it drew. A network's exits
+	// leave the pool without a read, so four is room for parties that share a
+	// wallet across networks. Below one is read as one. Code only.
+	PayoutGroupDrawMaxCount int
+	// How old the payout groups this process last read for an exit may be
+	// when a request whose reads fail groups the exit by them in their place.
+	// Groups change seldom: a network's wallets when its owner sets them, an
+	// earning coldkey when an epoch settles. An hour carries a process
+	// through a database or replica outage with the rule whole for every exit
+	// it read in that hour. Non-positive uses none. Code only.
+	PayoutGroupStaleMaxAge time.Duration
+	// The most exits whose last read payout groups, or network, this process
+	// keeps for requests whose reads fail, a few hundred bytes each; a new
+	// exit replaces an arbitrary one. 32 Ki holds about ten megabytes, room
+	// for the exits that answer windows. Non-positive keeps none. Code only.
+	PayoutGroupStaleMaxCount int
+	// The most exits one answer adds whose payout groups this process has not
+	// read in PayoutGroupStaleMaxAge, its reads having failed or held no row
+	// for them: each is grouped by its operator network alone, so a party
+	// whose networks share a wallet is not known as one. One refills a window
+	// an exit at a time, a dying exit replaced. Non-positive adds none. Code
+	// only.
+	PayoutGroupUnverifiedMaxCount int
+	// The most such exits a window and its answer hold, the window's own
+	// included, so however many answers an outage spans, a party whose
+	// networks share a wallet holds at most this many slots of a window, where
+	// the rule otherwise holds it to one. Two lets a window that holds one
+	// such exit still replace a dying exit with another; one would stop it
+	// refilling from exits this process has not read at all. Exits it read
+	// before, up to PayoutGroupStaleMaxAge, still join. Non-positive adds
+	// none. Code only.
+	PayoutGroupUnverifiedWindowMaxCount int
+	// How often at most this process logs that payout group reads fail, with
+	// how many failed since its last line;
+	// urnetwork_findproviders2_payout_group_reads counts each one.
+	// Non-positive logs none. Code only.
+	PayoutGroupReadFailureLogInterval time.Duration
 }
 
 // The format the score export writes its pages in.
@@ -325,6 +398,28 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		CountryFloorProviders: 3,
 		// as long as the online url-success guard's reads and writes wait
 		CountryFloorRedisTimeout: 2 * time.Second,
+		// one slot of a window per party (see the field)
+		MaxProvidersPerPayoutGroup: 1,
+		// the budget of FindProviders2's other per-request primary read
+		// (providerQualityValidationTimeout)
+		PayoutGroupReadTimeout: 250 * time.Millisecond,
+		// a quality window holds six exits; the rest is room for a round's
+		// answers and remembered exits
+		PayoutGroupWindowMaxCount: 64,
+		// see the field
+		PayoutGroupEarningEpochCount: 4,
+		// see the field
+		PayoutGroupDrawMaxCount: 4,
+		// see the field
+		PayoutGroupStaleMaxAge: time.Hour,
+		// see the field
+		PayoutGroupStaleMaxCount: 32 * 1024,
+		// see the field
+		PayoutGroupUnverifiedMaxCount: 1,
+		// see the field
+		PayoutGroupUnverifiedWindowMaxCount: 2,
+		// a failing process says so once a minute
+		PayoutGroupReadFailureLogInterval: time.Minute,
 	}
 }
 
@@ -347,6 +442,8 @@ type egressIndexSettingsBlock struct {
 	// non-positive turns the country floor off
 	CountryFloorProviders *int  `yaml:"country_floor_providers"`
 	TypedScorePages       *bool `yaml:"typed_score_pages"`
+	// zero turns the payout rule off
+	MaxProvidersPerPayoutGroup *int `yaml:"max_providers_per_payout_group"`
 }
 
 // Whether this process has logged that its provider.yml still carries the
@@ -600,6 +697,8 @@ func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
 	// zero turns the country floor off; a negative value is out of range
 	// and keeps the default, like any other
 	setInt("country_floor_providers", overrides.CountryFloorProviders, 0, &settings.CountryFloorProviders)
+	// zero turns the payout rule off, the same way
+	setInt("max_providers_per_payout_group", overrides.MaxProvidersPerPayoutGroup, 0, &settings.MaxProvidersPerPayoutGroup)
 
 	numerator := settings.QualityOkNumerator
 	denominator := settings.QualityOkDenominator

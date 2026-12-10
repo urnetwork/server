@@ -162,8 +162,8 @@ func TestDailyFreeGrantReachesProAndPaymentGraceNetworks(t *testing.T) {
 					t.Errorf("%s: the contract drew a %q balance, want the daily grant", grace.name, balance.grantKind)
 				}
 			}
-			if escrow.TransferByteCount != 1*Mib || escrow.Priority != UnpaidPriority {
-				t.Errorf("%s: contract of %d bytes at priority %d, want 1 MiB at unpaid priority", grace.name, escrow.TransferByteCount, escrow.Priority)
+			if escrow.TransferByteCount != 1*Mib {
+				t.Errorf("%s: contract of %d bytes, want 1 MiB", grace.name, escrow.TransferByteCount)
 			}
 		}
 
@@ -172,8 +172,8 @@ func TestDailyFreeGrantReachesProAndPaymentGraceNetworks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if allocations := proDailyGrantTestAllocations(escrow); len(allocations) != 1 || allocations[cycleGrantId] != 1*Mib || escrow.Priority != PaidPriority {
-			t.Errorf("a Pro network's contract drew %v at priority %d, want 1 MiB of its cycle grant at paid priority", allocations, escrow.Priority)
+		if allocations := proDailyGrantTestAllocations(escrow); len(allocations) != 1 || allocations[cycleGrantId] != 1*Mib {
+			t.Errorf("a Pro network's contract drew %v, want 1 MiB of its cycle grant", allocations)
 		}
 	})
 }

@@ -19,7 +19,7 @@ import (
 // An explicitly armed recorder must span the owned WireGuard submission and
 // authenticated provider return, including DNS before an HTTPS origin exists.
 func TestFlowTraceDNSOptInCapturesPacketBoundaries(t *testing.T) {
-	device := natTestDevice(t, true, netip.MustParseAddr("192.0.2.2"))
+	device := wgTestDevice(t)
 	device.ctx = context.Background()
 	handler := flowTraceHandler{
 		auth: func(string) (server.Id, error) { return server.Id{1}, nil },
@@ -53,7 +53,7 @@ func TestFlowTraceDNSOptInCapturesPacketBoundaries(t *testing.T) {
 }
 
 func TestFlowTraceDNSBatchCapturesBeforeOwnershipHandoff(t *testing.T) {
-	device := natTestDevice(t, true, netip.MustParseAddr("192.0.2.2"))
+	device := wgTestDevice(t)
 	device.ctx = context.Background()
 	r, _ := flowtrace.NewWithDns(443, true, time.Now())
 	device.flowTrace.Store(r)
@@ -74,7 +74,7 @@ func TestFlowTraceDNSBatchCapturesBeforeOwnershipHandoff(t *testing.T) {
 		t.Fatalf("DNS events=%d", len(snapshot.Events))
 	}
 	for _, event := range snapshot.Events {
-		if event.Dns == nil || !event.Dns.IdKnown || event.Dns.Id != 7 || event.Dns.Admission != "unproven-partial-batch" || event.Flow.Local.Addr() != device.natAddr {
+		if event.Dns == nil || !event.Dns.IdKnown || event.Dns.Id != 7 || event.Dns.Admission != "unproven-partial-batch" || event.Flow.Local.Addr() != netip.MustParseAddr("192.0.2.2") {
 			t.Fatalf("borrowed bytes or aggregate admission corrupted metadata: %+v", event)
 		}
 	}

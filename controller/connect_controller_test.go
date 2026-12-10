@@ -1286,9 +1286,8 @@ func TestCreateContractCompanionNetworkNormalization(t *testing.T) {
 				connect.AssertEqual(t, err, nil)
 				var payerNetworkId *server.Id
 				var escrowByteCount model.ByteCount
-				var contractPriority int64
 				server.Db(ctx, func(conn server.PgConn) {
-					server.Raise(conn.QueryRow(ctx, `SELECT payer_network_id, priority, (SELECT COALESCE(sum(balance_byte_count),0)::bigint FROM transfer_escrow WHERE contract_id=$1) FROM transfer_contract WHERE contract_id=$1`, contractId).Scan(&payerNetworkId, &contractPriority, &escrowByteCount))
+					server.Raise(conn.QueryRow(ctx, `SELECT payer_network_id, (SELECT COALESCE(sum(balance_byte_count),0)::bigint FROM transfer_escrow WHERE contract_id=$1) FROM transfer_contract WHERE contract_id=$1`, contractId).Scan(&payerNetworkId, &escrowByteCount))
 				})
 				if payerNetworkId == nil || *payerNetworkId != networkId || escrowByteCount != model.ByteCount(storedContract.TransferByteCount) {
 					t.Fatalf("normalized return is not escrowed from the network: payer=%v escrowed=%d signed=%d", payerNetworkId, escrowByteCount, storedContract.TransferByteCount)
@@ -1300,11 +1299,6 @@ func TestCreateContractCompanionNetworkNormalization(t *testing.T) {
 				usages, usageErr := model.GetStEpochProviderUsage(ctx, start, start.Add(time.Hour))
 				if usageErr != nil || len(usages) != 1 || usages[0].ClientId != source || usages[0].PayoutByteCount != 120 {
 					t.Fatalf("normalized return lost its service origin: %+v, %v", usages, usageErr)
-				}
-				connect.AssertEqual(t, storedContract.Priority != nil, true)
-				if storedContract.Priority != nil {
-					connect.AssertEqual(t, int64(*storedContract.Priority), contractPriority)
-					connect.AssertEqual(t, *storedContract.Priority != model.TrustedPriority, true)
 				}
 			}
 

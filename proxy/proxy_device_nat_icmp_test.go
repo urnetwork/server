@@ -20,7 +20,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
-// Exercise the real ProxyDevice return demultiplexer/NAT and the same gVisor
+// Exercise the real ProxyDevice return demultiplexer and the same gVisor
 // stack that consumes decrypted WireGuard packets. No remote DNS, crypto timer,
 // provider, or sleeps are needed. Inbound injection completes synchronously;
 // read deadlines only bound a broken implementation, not the test ordering.
@@ -40,7 +40,7 @@ func TestProxyDeviceWireGuardUDPTeardownReachesSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	device := natTestDevice(t, true, peer)
+	device := wgTestDevice(t)
 	device.ctx = ctx
 	receive := make(chan []byte, 1)
 	device.SetReceiveForAddress(peer, receive)
@@ -61,8 +61,8 @@ func TestProxyDeviceWireGuardUDPTeardownReachesSocket(t *testing.T) {
 	if !device.Send(original) || !bytes.Equal(original, before) {
 		t.Fatal("WireGuard send failed or mutated its borrowed packet")
 	}
-	if packetSource(providerPacket) != device.natAddr {
-		t.Fatal("provider packet did not pass through source NAT")
+	if packetSource(providerPacket) != peer {
+		t.Fatal("the device did not hand over the peer's packet as the peer sent it")
 	}
 
 	deliver := func(packet []byte) []byte {
@@ -81,7 +81,7 @@ func TestProxyDeviceWireGuardUDPTeardownReachesSocket(t *testing.T) {
 			return copy
 		default:
 			connect.MessagePoolReturn(owned)
-			t.Fatal("NAT-addressed return missed WireGuard")
+			t.Fatal("peer-addressed return missed WireGuard")
 			return nil
 		}
 	}

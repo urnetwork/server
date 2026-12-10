@@ -688,8 +688,8 @@ func TestRedeemGiftCodeCarriesItsRevenue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if allocations := proDailyGrantTestAllocations(escrow); len(allocations) != 1 || allocations[cycleGrantId] != 1*Mib || escrow.Priority != PaidPriority {
-			t.Fatalf("the gift recipient's contract drew %v at priority %d, want 1 MiB of its cycle grant at paid priority", allocations, escrow.Priority)
+		if allocations := proDailyGrantTestAllocations(escrow); len(allocations) != 1 || allocations[cycleGrantId] != 1*Mib {
+			t.Fatalf("the gift recipient's contract drew %v, want 1 MiB of its cycle grant", allocations)
 		}
 
 		// a data code, unchanged
@@ -721,8 +721,8 @@ func TestRedeemGiftCodeCarriesItsRevenue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if dataEscrow.Priority != PaidPriority {
-			t.Fatalf("the data code's contract is at priority %d, want paid priority as before", dataEscrow.Priority)
+		if allocations := proDailyGrantTestAllocations(dataEscrow); len(allocations) != 1 || allocations[dataResult.TransferBalance.TransferBalanceId] != 1*Mib {
+			t.Fatalf("the data code's contract drew %v, want 1 MiB of the data code's balance as before", allocations)
 		}
 	})
 }

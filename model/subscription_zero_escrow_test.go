@@ -22,12 +22,13 @@ type zeroEscrowTestState struct {
 	payerNetworkId      *server.Id
 	companionContractId *server.Id
 	usageOriginIsSource *bool
-	priority            Priority
-	outcome             *string
-	escrowCount         int
-	sweepCount          int
-	debitCount          int
-	providerTotalsTask  bool
+	// the retired column (retiredContractPriority)
+	priority           int
+	outcome            *string
+	escrowCount        int
+	sweepCount         int
+	debitCount         int
+	providerTotalsTask bool
 }
 
 // Reads the contract row with its escrow, sweep and debit rows and the
@@ -167,11 +168,11 @@ func TestZeroEscrowContractRunsNoEscrowAdmission(t *testing.T) {
 	})
 }
 
-// The priority is the one escrow admission gives the would-be payer: the
-// blend of the grants it would fund the request from, earliest expiry first,
-// counting whole balances because nothing is reserved, and unpaid with no
-// grant. It is never the trusted network priority.
-func TestZeroEscrowContractPriorityFollowsPayerGrants(t *testing.T) {
+// A zero escrow contract records no paid status, whatever grants the payer
+// holds. Contracts carried the payer's priority for the old idea that paid
+// traffic earned the provider more and should be prioritized, which no longer
+// holds.
+func TestZeroEscrowContractCarriesNoPaidStatus(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -185,15 +186,14 @@ func TestZeroEscrowContractPriorityFollowsPayerGrants(t *testing.T) {
 			name    string
 			grants  []grant
 			request ByteCount
-			want    Priority
 		}{
-			{name: "no grant", request: Mib, want: UnpaidPriority},
-			{name: "unpaid", grants: []grant{{byteCount: 64 * Mib, lifetime: time.Hour}}, request: Mib, want: UnpaidPriority},
-			{name: "paid", grants: []grant{{paid: true, byteCount: 64 * Mib, lifetime: time.Hour}}, request: Mib, want: PaidPriority},
+			{name: "no grant", request: Mib},
+			{name: "unpaid", grants: []grant{{byteCount: 64 * Mib, lifetime: time.Hour}}, request: Mib},
+			{name: "paid", grants: []grant{{paid: true, byteCount: 64 * Mib, lifetime: time.Hour}}, request: Mib},
 			// the earlier unpaid grant covers half, so escrow would draw both
-			{name: "blend", grants: []grant{{byteCount: Mib, lifetime: time.Hour}, {paid: true, byteCount: 64 * Mib, lifetime: 2 * time.Hour}}, request: 2 * Mib, want: (UnpaidPriority + PaidPriority) / 2},
+			{name: "blend", grants: []grant{{byteCount: Mib, lifetime: time.Hour}, {paid: true, byteCount: 64 * Mib, lifetime: 2 * time.Hour}}, request: 2 * Mib},
 			// the earlier paid grant covers the request alone
-			{name: "earliest covers", grants: []grant{{paid: true, byteCount: 64 * Mib, lifetime: time.Hour}, {byteCount: 64 * Mib, lifetime: 2 * time.Hour}}, request: Mib, want: PaidPriority},
+			{name: "earliest covers", grants: []grant{{paid: true, byteCount: 64 * Mib, lifetime: time.Hour}, {byteCount: 64 * Mib, lifetime: 2 * time.Hour}}, request: Mib},
 		} {
 			clients := newEscrowSelectionTestClients(t, ctx)
 			now := server.NowUtc()
@@ -215,8 +215,8 @@ func TestZeroEscrowContractPriorityFollowsPayerGrants(t *testing.T) {
 				t.Fatalf("%s: %v", test.name, err)
 			}
 			state := readZeroEscrowTestState(t, ctx, escrow.ContractId)
-			if escrow.Priority != test.want || state.priority != test.want || escrow.Priority == TrustedPriority {
-				t.Errorf("%s: priority %d (stored %d), want %d", test.name, escrow.Priority, state.priority, test.want)
+			if state.priority != retiredContractPriority {
+				t.Errorf("%s: the contract row records priority %d, want none", test.name, state.priority)
 			}
 		}
 	})

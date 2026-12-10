@@ -1117,7 +1117,7 @@ func CreateContract(
 	// the companion wait's watch, which newContract hands over, outlives the
 	// record of its verdict below
 	defer func() { originFence.watch.Close() }()
-	contractId, transferByteCount, priority, streamId, expirationTime, err := nextContract(context.WithValue(ctx, contractOriginFenceKey{}, originFence), clientId, createContract, companion, provideMode, contractManagerSettings)
+	contractId, transferByteCount, streamId, expirationTime, err := nextContract(context.WithValue(ctx, contractOriginFenceKey{}, originFence), clientId, createContract, companion, provideMode, contractManagerSettings)
 	// server.Logger().Printf("CONTROL CREATE CONTRACT TRANSFER BYTE COUNT %d %d %d\n", model.ByteCount(createContract.TransferByteCount), transferByteCount, uint64(transferByteCount))
 
 	if err != nil {
@@ -1169,12 +1169,14 @@ func CreateContract(
 		return nil, fmt.Errorf("new contract has no expiration time: %s", contractId)
 	}
 	expirationTimeUnixMilli := expirationTime.UnixMilli()
+	// No paid status: contracts carried the payer's priority for the old idea
+	// that paid traffic earned the provider more and should be prioritized,
+	// which no longer holds (transfer.proto, StoredContract field 6).
 	storedContract := &protocol.StoredContract{
 		ContractId:                               contractId.Bytes(),
 		TransferByteCount:                        uint64(transferByteCount),
 		SourceId:                                 clientId.Bytes(),
 		DestinationId:                            destinationId.Bytes(),
-		Priority:                                 &priority,
 		ExpirationTimeUnixMilli:                  &expirationTimeUnixMilli,
 		ProvideTlsCertificate:                    provideTlsCertificate,
 		DestinationClientPublicKey:               destinationClientPublicKey,
@@ -1234,7 +1236,7 @@ func nextContract(
 	companion bool,
 	provideMode model.ProvideMode,
 	contractManagerSettings *connect.ContractManagerSettings,
-) (server.Id, model.ByteCount, model.Priority, *server.Id, time.Time, error) {
+) (server.Id, model.ByteCount, *server.Id, time.Time, error) {
 	destinationId := server.Id(createContract.DestinationId)
 
 	/*
@@ -1246,7 +1248,7 @@ func nextContract(
 					usedContractIds[contractId] = true
 				}
 			}
-			escrows := model.GetOpenTransferEscrowsOrderedByPriorityCreateTime(
+			escrows := model.GetOpenTransferEscrowsOrderedByCreateTime(
 				ctx,
 				clientId,
 				destinationId,
@@ -1254,7 +1256,7 @@ func nextContract(
 			)
 			for _, escrow := range escrows {
 				if !usedContractIds[escrow.ContractId] {
-					return escrow.ContractId, escrow.TransferByteCount, escrow.Priority, nil
+					return escrow.ContractId, escrow.TransferByteCount, nil
 				}
 			}
 		}
@@ -1318,11 +1320,10 @@ var createZeroEscrowCompanionContract = model.CreateZeroEscrowCompanionContract
 // Only when escrow admission finds the balance exhausted
 // (model.ErrContractBalanceExhausted) and the contract degradation valve is
 // open (model/network_degradation_model.go) is the contract created without
-// escrow instead (model/subscription_zero_escrow.go), at the request size and
-// the payer's escrow priority. Every other refusal, including a data cap or
-// test drain, stands. Network and friends-and-family contracts escrow like
-// public contracts and differ from them only in how they join streams
-// (model/subscription_network_escrow.go).
+// escrow instead (model/subscription_zero_escrow.go), at the request size.
+// Every other refusal, including a data cap or test drain, stands. Network and
+// friends-and-family contracts escrow like public contracts and differ from
+// them only in how they join streams (model/subscription_network_escrow.go).
 func newContract(
 	ctx context.Context,
 	sourceId server.Id,
@@ -1335,7 +1336,7 @@ func newContract(
 	forceStream bool,
 	streamVersion int,
 	contractManagerSettings *connect.ContractManagerSettings,
-) (contractId server.Id, contractTransferByteCount model.ByteCount, priority model.Priority, streamId *server.Id, expirationTime time.Time, returnErr error) {
+) (contractId server.Id, contractTransferByteCount model.ByteCount, streamId *server.Id, expirationTime time.Time, returnErr error) {
 	// Recheck lifecycle at the write boundary. CreateContract's detailed lookup
 	// provides the fast rejection and diagnosis; this fresh active-only read closes
 	// the race where either endpoint is deactivated before the contract insert.
@@ -1400,7 +1401,6 @@ func newContract(
 		// the payer's balance. A zero escrow contract holds none and returns
 		// the request.
 		contractTransferByteCount = escrow.TransferByteCount
-		priority = escrow.Priority
 
 		defer server.EnterContractCreationStage(ctx, server.ContractStageStream)()
 		switch streamVersion {
@@ -1534,7 +1534,6 @@ func newContract(
 		// provider requested. Sign only the capacity actually held in escrow.
 		// A zero escrow companion holds none and returns the request.
 		contractTransferByteCount = escrow.TransferByteCount
-		priority = escrow.Priority
 
 		defer server.EnterContractCreationStage(ctx, server.ContractStageStream)()
 		switch streamVersion {
@@ -1588,7 +1587,6 @@ func newContract(
 		// request. Sign only the capacity actually held in escrow. A zero
 		// escrow contract holds none and returns the request.
 		contractTransferByteCount = escrow.TransferByteCount
-		priority = escrow.Priority
 
 		defer server.EnterContractCreationStage(ctx, server.ContractStageStream)()
 		switch streamVersion {

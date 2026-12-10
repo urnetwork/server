@@ -148,6 +148,13 @@ func TestPrivateProxyNativeRunNextReadPrecedesRemoteReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// as NewProxyDevice holds its tun before Run reads the first packet: the
+	// device's tunnel nat drops what a source it does not hold sends
+	unmapTun, err := sdkDevice.MapTunnelNatAddresses(tun.LocalAddresses())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unmapTun)
 	device = &ProxyDevice{ctx: ctx, cancel: cancel, deviceLocal: sdkDevice, deviceState: sdkDevice, tun: tun, settings: proxySettings, receiveMonitor: connect.NewMonitor()}
 	running := make(chan struct{})
 	runDone = running

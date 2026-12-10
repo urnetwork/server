@@ -17,9 +17,9 @@ package model
 // The year carries the code's net revenue, its share of what the giver paid,
 // as every paid Pro year carries its payment: on the renewal, whose cycles take
 // their subsidy revenue from it (proCycleSubsidyNetRevenue), and on the marker.
-// So the recipient's traffic is paid traffic (PaidPriority) and the providers
-// serving it are paid from it, as for a year bought with a card or coins (owner
-// decision, 2026-11-13). The gift market stays out of SubscriptionMarkets and
+// So the recipient's traffic is paid traffic and the providers serving it are
+// paid from it, as for a year bought with a card or coins (owner decision,
+// 2026-11-13). The gift market stays out of SubscriptionMarkets and
 // the winback's paid markets: the recipient did not pay.
 //
 // After the redeem's transaction commits, FinishGiftRedemption refreshes the
