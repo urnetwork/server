@@ -1339,7 +1339,9 @@ func stripeCreditInvoicePaidInTx(
 //	    transfer_balance
 //	no invoice and no checkout session / no codes      -> refund_unmatched event
 //	a dispute closed as won                            -> the window its clawback
-//	                                                      cut comes back
+//	                                                      cut comes back, or the
+//	                                                      codes and balances it
+//	                                                      took
 //	                                                      (stripeHandleDisputeClosed)
 //
 // A refund is delivered via BOTH charge.refunded and refund.created, so the
@@ -1537,6 +1539,15 @@ func stripeHandleDisputeFunds(
 // balance retention already removed has a zero-byte Pro marker in its place
 // (RepairReconciledProEntitlement), and data comes with the monthly Pro grant,
 // which the open renewal earns. No revenue and no bytes are minted.
+//
+// A data pack (a checkout's charge, with no invoice) gets back exactly what
+// the dispute's clawback took, which its disputed event recorded
+// (model.RestoreBalanceCodeClawbackInTx, owner 2026-12-10: "Restore
+// automatically"): each code it voided is live again, and each balance it
+// ended gets its end back, or is made again with what it held when balance
+// retention removed it, unless the charge is refunded in full. A dispute
+// whose clawback recorded nothing (it found no codes, or it ran before the
+// record was kept) restores nothing, and its event says so.
 func stripeHandleDisputeClosed(
 	dispute *StripeEventDisputeObject,
 	clientSession *session.ClientSession,
@@ -1579,12 +1590,17 @@ func stripeHandleDisputeClosed(
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch charge %s: %v", dispute.Charge, err)
 	}
-	// a gift order's won dispute restores exactly what the dispute voided
-	// (gift_refund_controller.go)
-	if charge.Invoice == "" {
-		if giftOrderId, err := stripeGiftOrderIdForPaymentIntent(ctx, charge.PaymentIntent); err != nil {
+	// a charge with no invoice was paid through a checkout session: a gift
+	// order's or a data pack's
+	checkoutSessionId := ""
+	if charge.Invoice == "" && charge.PaymentIntent != "" {
+		checkoutSessionId, err = stripeCheckoutSessionIdForPaymentIntent(ctx, charge.PaymentIntent)
+		if err != nil {
 			return nil, err
-		} else if giftOrderId != nil {
+		}
+		// a gift order's won dispute restores exactly what the dispute voided
+		// (gift_refund_controller.go)
+		if giftOrderId := model.GetGiftOrderIdForStripeSession(ctx, checkoutSessionId); giftOrderId != nil {
 			return stripeHandleGiftDisputeClosed(dispute, charge.Id, *giftOrderId, clientSession)
 		}
 	}
@@ -1595,11 +1611,15 @@ func stripeHandleDisputeClosed(
 	reason := ""
 	var credit *stripeInvoiceCredit
 	switch {
-	case charge.Invoice == "":
-		// a data pack: its code or balance is left to the operator
+	case charge.Invoice == "" && checkoutSessionId == "":
+		// paid through nothing this server sold
 		reason = "not_a_subscription_invoice"
 	case 0 < charge.Amount && charge.Amount <= charge.AmountRefunded:
 		reason = "charge_refunded"
+	case charge.Invoice == "":
+		// a data pack: the dispute's clawback kept what it took, and exactly
+		// that comes back
+		details["checkout_session"] = checkoutSessionId
 	default:
 		details["invoice"] = charge.Invoice
 		credit, err = stripeResolveInvoiceCredit(charge.Invoice, clientSession)
@@ -1628,6 +1648,7 @@ func stripeHandleDisputeClosed(
 
 	handled := false
 	var restored *model.ReconcileSubscriptionRenewal
+	var codesRestored *model.BalanceCodeClawbackRestoration
 	var eventNetworkId *server.Id
 	if credit != nil {
 		eventNetworkId = &credit.networkId
@@ -1637,6 +1658,7 @@ func stripeHandleDisputeClosed(
 	server.Tx(ctx, func(tx server.PgTx) {
 		handled = false
 		restored = nil
+		codesRestored = nil
 		ledgerTag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -1656,10 +1678,22 @@ func stripeHandleDisputeClosed(
 		handled = true
 
 		attemptReason := reason
-		if attemptReason == "" && !model.DisputeEndedEntitlementInTx(tx, ctx, dispute.Id) {
+		if attemptReason == "" && charge.Invoice == "" {
+			// a data pack: the codes the clawback voided are live again, and
+			// the balances it ended get their ends back, under one ownership
+			// admission (model.RestoreBalanceCodeClawbackInTx)
+			if clawback := model.GetDisputeBalanceCodeClawbackInTx(tx, ctx, dispute.Id); clawback == nil {
+				attemptReason = "dispute_ended_nothing"
+			} else {
+				codesRestored = model.RestoreBalanceCodeClawbackInTx(tx, ctx, clawback, now)
+				if !codesRestored.Restored() {
+					attemptReason = "nothing_to_restore"
+				}
+			}
+		} else if attemptReason == "" && !model.DisputeEndedEntitlementInTx(tx, ctx, dispute.Id) {
 			attemptReason = "dispute_ended_nothing"
 		}
-		if attemptReason == "" {
+		if attemptReason == "" && charge.Invoice != "" {
 			var restoreErr error
 			restored, restoreErr = model.RestoreDisputedStripeEntitlementInTx(
 				tx,
@@ -1684,13 +1718,23 @@ func stripeHandleDisputeClosed(
 		for key, value := range details {
 			eventDetails[key] = value
 		}
+		wonNetworkId := eventNetworkId
+		if codesRestored != nil {
+			eventDetails["restored"] = codesRestored.Restored()
+			eventDetails["restored_codes"] = len(codesRestored.CodeIds)
+			eventDetails["restored_balances"] = len(codesRestored.BalanceIds)
+			eventDetails["remade_balances"] = len(codesRestored.RemadeBalanceIds)
+			if wonNetworkId == nil && 0 < len(codesRestored.NetworkIds) {
+				wonNetworkId = &codesRestored.NetworkIds[0]
+			}
+		}
 		if attemptReason != "" {
 			eventDetails["reason"] = attemptReason
 		}
 		if eventErr := model.AddPaymentReconciliationEventInTx(tx, ctx, &model.PaymentReconciliationEvent{
 			RunId:     server.NewId(),
 			Store:     model.SubscriptionMarketStripe,
-			NetworkId: eventNetworkId,
+			NetworkId: wonNetworkId,
 			Action:    model.PaymentReconcileActionDisputeWon,
 			Evidence:  dispute.Id,
 			Details:   eventDetails,
@@ -1700,6 +1744,17 @@ func stripeHandleDisputeClosed(
 		}
 	}, server.TxReadCommitted, server.OptNoRetry())
 
+	if handled && codesRestored != nil {
+		// a restored balance may carry Pro (a data code's balance from before
+		// data codes stopped granting it)
+		for _, networkId := range codesRestored.NetworkIds {
+			model.UpdateProNetwork(ctx, networkId)
+		}
+		glog.Infof(
+			"[sub]won dispute %s (charge %s): restored %d codes and %d balances (%d made again) of checkout %s\n",
+			dispute.Id, charge.Id, len(codesRestored.CodeIds), len(codesRestored.BalanceIds), len(codesRestored.RemadeBalanceIds), checkoutSessionId,
+		)
+	}
 	if handled && restored != nil {
 		// a balance retention removed has no row to reopen; the marker's own
 		// checks make this a no-op when the balance came back with the window
@@ -1854,7 +1909,7 @@ func stripeHandleRefundInConn(
 		} else if stripeSessionId != "" {
 			details["checkout_session"] = stripeSessionId
 			if !keepsPaidAmount {
-				found, voidedCount, clawedNetworkIds := model.ClawbackBalanceCodesForPurchaseEventInTx(
+				found, clawback, clawedNetworkIds := model.ClawbackBalanceCodesForPurchaseEventWithRecordInTx(
 					tx,
 					ctx,
 					stripeSessionId,
@@ -1862,8 +1917,13 @@ func stripeHandleRefundInConn(
 				)
 				if found {
 					endedNetworkIds = clawedNetworkIds
-					details["voided_codes"] = voidedCount
+					details["voided_codes"] = len(clawback.VoidedCodeIds)
 					details["ended_balances"] = len(clawedNetworkIds)
+					if action == model.PaymentReconcileActionDisputed {
+						// exactly what the dispute took, kept with its event, so a
+						// won dispute puts back the same (stripeHandleDisputeClosed)
+						details["clawback"] = clawback
+					}
 				} else {
 					eventAction = model.PaymentReconcileActionRefundUnmatched
 					details["reason"] = "no_balance_code_for_session"
