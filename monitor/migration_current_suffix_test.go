@@ -13,7 +13,7 @@ import (
 
 func migrationCurrentSuffixTestContract(t testing.TB, version int) snMainnetMigrationContract {
 	t.Helper()
-	for _, contract := range migrationCurrentSuffixContracts {
+	for _, contract := range migrationCurrentSuffixContracts() {
 		if contract.artifact.requiredVersion == version {
 			return contract
 		}
@@ -32,7 +32,7 @@ func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
 			if drift != "" {
 				t.Fatalf("published prefix %d reports schema drift: %s", head, drift)
 			}
-			for _, contract := range migrationCurrentSuffixContracts {
+			for _, contract := range migrationCurrentSuffixContracts() {
 				artifact := contract.artifact
 				if len(row) <= artifact.rowColumn {
 					t.Fatalf("prefix %d omitted artifact column %d", head, artifact.rowColumn)

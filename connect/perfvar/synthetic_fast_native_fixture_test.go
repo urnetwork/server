@@ -278,7 +278,10 @@ func (self *syntheticFastNativeFixture) buildProvider(ordinal int, networkId, us
 	provider.device.SetProviderTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
 	provider.device.SetTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
 	provider.device.SetProvideMode(sdk.ProvideModePublic)
-	return self.waitProviders()
+	if err := self.waitProviders(); err != nil {
+		return err
+	}
+	return recordFixtureProviderModernEvidence(self.setupCtx, clientId)
 }
 
 // The bounded fixture waiter observes public state without forcing SDK work.

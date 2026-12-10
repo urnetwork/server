@@ -16,7 +16,7 @@ import (
 func TestMonitorHeartbeatMigrationContractOnAMigratedDatabase(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		artifact := monitorHeartbeatMigrationContract.artifact
+		artifact := monitorHeartbeatMigrationContract().artifact
 		name := fmt.Sprintf("%s@v%d", artifact.name, artifact.requiredVersion)
 		row, drift := migrationPingDatabaseCheck(t, ctx)
 		if row[artifact.rowColumn] != "t" || strings.Contains(drift, name) {

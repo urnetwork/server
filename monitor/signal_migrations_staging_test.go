@@ -65,7 +65,7 @@ func TestMigrationsSignalStagingWinnerPinsPublishedFunctions(t *testing.T) {
 	for _, guard := range []struct{ name, delimiter, query string }{
 		{name: "review", delimiter: "$staging_review_body$", query: competitionStagingWinnerArtifactQuery},
 		{name: "previous_winner", delimiter: "$staging_winner_body$", query: competitionStagingWinnerArtifactQuery},
-		{name: "winner", delimiter: "$staging_winner_body$", query: competitionStagingBestWinnerArtifactQuery},
+		{name: "winner", delimiter: "$staging_winner_body$", query: competitionStagingBestWinnerArtifactQuery()},
 	} {
 		_, remaining, ok := strings.Cut(guard.query, guard.delimiter)
 		if !ok {
@@ -82,7 +82,7 @@ func TestMigrationsSignalStagingWinnerPinsPublishedFunctions(t *testing.T) {
 			return syntheticMigrationCatalogRows(head), nil
 		}
 		if !strings.Contains(query, competitionStagingWinnerArtifactQuery) ||
-			!strings.Contains(query, competitionStagingBestWinnerArtifactQuery) {
+			!strings.Contains(query, competitionStagingBestWinnerArtifactQuery()) {
 			t.Fatal("migration query does not execute both staging winner contracts")
 		}
 		normalized := strings.Join(strings.Fields(query), " ")
@@ -127,7 +127,7 @@ func TestMigrationsSignalStagingWinnerArtifactLifetime(t *testing.T) {
 		{version: 691, missing: true},
 	} {
 		row := syntheticMigrationArtifactRow(test.version)
-		for _, artifact := range migrationArtifacts {
+		for _, artifact := range migrationArtifacts() {
 			if test.version < artifact.requiredVersion ||
 				artifact.removedVersion != 0 && artifact.removedVersion <= test.version ||
 				artifact.requiredVersion == test.version && test.missing {
@@ -324,7 +324,7 @@ func TestMigrationsSignalStagingWinnerExecutesAutomaticGuard(t *testing.T) {
 				if strings.Contains(query, "FROM migration_catalog") {
 					return syntheticMigrationCatalogRows(head), nil
 				}
-				if !strings.Contains(query, competitionStagingBestWinnerArtifactQuery) {
+				if !strings.Contains(query, competitionStagingBestWinnerArtifactQuery()) {
 					t.Fatal("migration query omitted the tested staging winner expression")
 				}
 				var admitted bool
@@ -342,7 +342,7 @@ func TestMigrationsSignalStagingWinnerExecutesAutomaticGuard(t *testing.T) {
 							update_columns text[]
 						)
 					)
-					SELECT `+competitionStagingBestWinnerArtifactQuery, string(functionJson), string(triggerJson),
+					SELECT `+competitionStagingBestWinnerArtifactQuery(), string(functionJson), string(triggerJson),
 				).Scan(&admitted)
 				if err != nil {
 					return nil, err

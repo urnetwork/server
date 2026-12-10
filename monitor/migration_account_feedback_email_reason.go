@@ -8,8 +8,10 @@ import "github.com/urnetwork/server"
 // Follow the migration's position after merges instead of pinning a number.
 // Without the column the api that stores feedback cannot insert a row. It is
 // nullable with no default, so every row stored before it reads NULL.
-var accountFeedbackEmailReasonMigrationContract = migrationCurrentSuffix(
-	server.AccountFeedbackEmailReasonSchemaVersion(),
-	"the email answer a feedback carries",
-	snMainnetMigrationColumns("account_feedback",
-		snMainnetMigrationColumn{name: "email_reason", kind: "character varying(32)"}))
+var accountFeedbackEmailReasonMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.AccountFeedbackEmailReasonSchemaVersion(),
+		"the email answer a feedback carries",
+		snMainnetMigrationColumns("account_feedback",
+			snMainnetMigrationColumn{name: "email_reason", kind: "character varying(32)"}))
+})

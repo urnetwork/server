@@ -33,7 +33,7 @@ func lagDriftTestVersions(t testing.TB) [4]int {
 		if version == 0 || (0 < index && version != versions[index-1]+1) {
 			t.Fatalf("the drift migrations are at %v, want four consecutive versions", versions)
 		}
-		if contract := lagDriftMigrationContracts[index]; contract.artifact.requiredVersion != version {
+		if contract := lagDriftMigrationContracts()[index]; contract.artifact.requiredVersion != version {
 			t.Fatalf("the %s contract is at %d, its migration at %d", contract.artifact.name, contract.artifact.requiredVersion, version)
 		}
 	}
@@ -56,7 +56,7 @@ func TestMigrationsLagDriftContractsNameTheirArtifacts(t *testing.T) {
 		contract snMainnetMigrationContract
 		want     []string
 	}{
-		{lagDriftMigrationContracts[lagDriftTestTables], []string{
+		{lagDriftMigrationContracts()[lagDriftTestTables], []string{
 			"public.lag_track", "'kind'", "'drift_test_id'", "'drift_run'",
 			"public.lag_drift_test", "'token_hash'", "'client_ip_hash'", "'parent_origins'", "'run_count'", "'result_json'",
 			"PRIMARY KEY (drift_test_id)", "UNIQUE (token_hash)",
@@ -65,11 +65,11 @@ func TestMigrationsLagDriftContractsNameTheirArtifacts(t *testing.T) {
 			"PRIMARY KEY (drift_test_id, run)", "UNIQUE (track_id)",
 			"lag_drift_run_open_started_at", "<> ''complete''",
 			"public.lag_drift_network", "'disable_time'", "'update_time'", "PRIMARY KEY (network_id)"}},
-		{lagDriftMigrationContracts[lagDriftTestCalibration], []string{
+		{lagDriftMigrationContracts()[lagDriftTestCalibration], []string{
 			"public.lag_drift_calibration", "'calibration_id'", "'kappa'", "'sigma0_ms'", "'relay_threshold_ms'", "'summary_json'", "'withdrawn_at'",
 			"PRIMARY KEY (calibration_id)", "lag_drift_calibration_calibrated_at", "withdrawn_at IS NULL"}},
-		{lagDriftMigrationContracts[lagDriftTestCountry], []string{"public.lag_drift_test", "'client_ip_country_code'", "'client_ip_country_name'"}},
-		{lagDriftMigrationContracts[lagDriftTestRunK], []string{"public.lag_drift_run", "'k'", "'k_early'"}},
+		{lagDriftMigrationContracts()[lagDriftTestCountry], []string{"public.lag_drift_test", "'client_ip_country_code'", "'client_ip_country_name'"}},
+		{lagDriftMigrationContracts()[lagDriftTestRunK], []string{"public.lag_drift_run", "'k'", "'k_early'"}},
 	} {
 		for _, want := range test.want {
 			if !strings.Contains(test.contract.query, want) {

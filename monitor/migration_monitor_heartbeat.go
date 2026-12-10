@@ -7,12 +7,14 @@ import "github.com/urnetwork/server"
 // One durable ordinary table: a slot, the time of its last write and a count
 // of writes, keyed by the slot, and nothing else. Follow the migration's
 // position after merges instead of pinning a number.
-var monitorHeartbeatMigrationContract = migrationCurrentSuffix(
-	server.MonitorHeartbeatSchemaMigrationVersion(),
-	"monitor write heartbeat",
-	migrationFp2Table("monitor_heartbeat"),
-	snMainnetMigrationColumns("monitor_heartbeat",
-		snMainnetMigrationColumn{name: "heartbeat_slot", kind: "smallint", notNull: true},
-		snMainnetMigrationColumn{name: "beat_time", kind: "timestamp without time zone", notNull: true},
-		snMainnetMigrationColumn{name: "beat_count", kind: "bigint", notNull: true}),
-	snMainnetMigrationConstraints("monitor_heartbeat", "PRIMARY KEY (heartbeat_slot)"))
+var monitorHeartbeatMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.MonitorHeartbeatSchemaMigrationVersion(),
+		"monitor write heartbeat",
+		migrationFp2Table("monitor_heartbeat"),
+		snMainnetMigrationColumns("monitor_heartbeat",
+			snMainnetMigrationColumn{name: "heartbeat_slot", kind: "smallint", notNull: true},
+			snMainnetMigrationColumn{name: "beat_time", kind: "timestamp without time zone", notNull: true},
+			snMainnetMigrationColumn{name: "beat_count", kind: "bigint", notNull: true}),
+		snMainnetMigrationConstraints("monitor_heartbeat", "PRIMARY KEY (heartbeat_slot)"))
+})

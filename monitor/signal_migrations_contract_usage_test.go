@@ -20,7 +20,7 @@ func TestMigrationsSignalContractUsageGuardLifetime(t *testing.T) {
 			if strings.Contains(query, "FROM migration_catalog") {
 				return syntheticMigrationCatalogRows(version), nil
 			}
-			if !strings.Contains(query, contractUsageGuardArtifactQuery) {
+			if !strings.Contains(query, contractUsageGuardArtifactQuery()) {
 				t.Fatal("migration admission omitted the actual usage guard")
 			}
 			return []Row{row}, nil
@@ -54,7 +54,7 @@ func TestMigrationsSignalContractUsageGuardExecutesActualSchema(t *testing.T) {
 			assertAdmitted := func(want bool) {
 				t.Helper()
 				var admitted bool
-				server.Raise(conn.QueryRow(ctx, `SELECT `+contractUsageGuardArtifactQuery).Scan(&admitted))
+				server.Raise(conn.QueryRow(ctx, `SELECT `+contractUsageGuardArtifactQuery()).Scan(&admitted))
 				if admitted != want {
 					t.Fatalf("actual usage custody admitted=%t, want %t", admitted, want)
 				}

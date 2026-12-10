@@ -604,11 +604,9 @@ func (self *privateSdkBrowsingFixture) captureProviderReports(lateAbsent bool) e
 	return result
 }
 
-// Each SDK device owns a non-nil generated instance, like the mobile host.
-// The public constructor treats this as required input, not an optional value.
-// The baselines measure a device without post-quantum encryption, the app
-// default before 2026-11-24, and these providers are not probed modern: an
-// explicit profile keeps them comparable.
+// Each SDK device owns the required generated instance, like the mobile host.
+// Keep post-quantum encryption off for comparison with the baseline, which
+// used the app default before 2026-11-24.
 func privateSdkBrowsingNewDevice(space *sdk.NetworkSpace, byJwt string, settings *sdk.DeviceLocalSettings) (*sdk.DeviceLocal, error) {
 	device, err := sdk.NewDeviceLocal(space, byJwt, "sdk browsing device", "synthetic sdk browsing device", "perfvar", sdk.NewId(), settings)
 	if err != nil {
@@ -705,11 +703,15 @@ func (self *privateSdkBrowsingFixture) buildProvider(index int, plan *nativeBrow
 	})
 	select {
 	case err := <-registered:
-		provider.provideAcked = err == nil
-		if err == nil {
-			provider.lifecycle.Store(privateSdkBrowsingProviderReady)
+		if err != nil {
+			return err
 		}
-		return err
+		if err := recordFixtureProviderModernEvidence(self.setupCtx, clientId); err != nil {
+			return err
+		}
+		provider.provideAcked = true
+		provider.lifecycle.Store(privateSdkBrowsingProviderReady)
+		return nil
 	case <-self.setupCtx.Done():
 		return self.setupCtx.Err()
 	}
