@@ -53,6 +53,8 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "self-serve Embed request history", sql: embedRequestHistorySchemaSql, version: EmbedRequestHistorySchemaMigrationVersion},
 		{name: "network bans", sql: networkBanSchemaSql, version: NetworkBanSchemaMigrationVersion},
 		{name: "one-click unsubscribe", sql: emailUnsubscribeSchemaSql, version: EmailUnsubscribeSchemaMigrationVersion},
+		{name: "the fronts' post-quantum server keys", sql: platformAuthServerKeySchemaSql, version: PlatformAuthServerKeySchemaMigrationVersion},
+		{name: "the weekly pay-in sweep", sql: payinSweepSchemaSql, version: PayinSweepSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {
