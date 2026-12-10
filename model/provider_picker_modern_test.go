@@ -1,8 +1,10 @@
-// The location list a client in post-quantum mode reads
-// (FindLocationsArgs.RequireModernProvider, FP2-MODERN.md "The location
-// list"): only modern supply, as the score export counted it in each
-// location's filter, so the client is never offered a location it cannot
-// connect to. A filter from an export before the count is listed as before.
+// Every location list publishes only modern supply (FP2-MODERN.md "The
+// location list"; owner, 2026-12-10: "Modern-only list"): the initial list
+// (GET /network/provider-locations), the blank list and every search (POST
+// /network/find-provider-locations), for every client, post-quantum on or
+// off, as the score export counted it in each location's filter. Every lookup
+// answers only modern providers, so a location without them would be offered
+// and then answer no provider.
 package model
 
 import (
@@ -52,13 +54,45 @@ func providerPickerModernTestListed(result *FindLocationsResult) map[server.Id]*
 	return locationResults
 }
 
+// Every list a client reads without a query, by what it reads: the initial
+// list, and the blank list of a client with post-quantum off and of one with
+// it on.
+func providerPickerModernTestBlankLists(t testing.TB, clientSession *session.ClientSession) map[string]*FindLocationsResult {
+	t.Helper()
+	initial, err := GetProviderLocations(clientSession)
+	connect.AssertEqual(t, err, nil)
+	lists := map[string]*FindLocationsResult{
+		"initial list": initial,
+	}
+	for name, body := range map[string]string{
+		"blank list, post-quantum off": `{"query":""}`,
+		"blank list, post-quantum on":  `{"query":"","require_modern_provider":true}`,
+	} {
+		result, err := FindProviderLocations(providerPickerModernTestArgs(t, body), clientSession)
+		connect.AssertEqual(t, err, nil)
+		lists[name] = result
+	}
+	return lists
+}
+
+// The location a list reads the filters for, as the export writes one per
+// caller location.
+func providerPickerModernTestCallerLocationId(t testing.TB, clientSession *session.ClientSession) server.Id {
+	t.Helper()
+	clientIp, _, err := clientSession.ParseClientIpPort()
+	connect.AssertEqual(t, err, nil)
+	ipInfo, err := server.GetIpInfo(clientIp)
+	connect.AssertEqual(t, err, nil)
+	return countryCodeLocationIds()[ipInfo.CountryCode]
+}
+
 // Four countries: modern supply that is stable, modern supply below the
 // stability bar, no modern supply, and a filter from an export before the
-// count. A client that requires modern providers is offered the two with
-// modern supply, counted and judged by their modern providers, and the
-// uncounted one as before; never the one without modern supply. Without the
-// field the list is the capability-blind one.
-func TestFindProviderLocationsRequiringModernListsOnlyModernSupply(t *testing.T) {
+// modern count. Every list, whatever the client sends, offers the two with
+// modern supply, counted and judged by their modern providers, and neither
+// the country without modern supply nor the one whose modern supply was never
+// counted.
+func TestProviderLocationsListOnlyModernSupply(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		country := func(name string, countryCode string, clientCount int) *ClientLocation {
@@ -100,13 +134,7 @@ func TestFindProviderLocationsRequiringModernListsOnlyModernSupply(t *testing.T)
 			},
 		}
 		clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "picker-modern", false, false))
-		// the filters are written for the caller location the list reads them
-		// for, as the export writes one per caller location
-		clientIp, _, err := clientSession.ParseClientIpPort()
-		connect.AssertEqual(t, err, nil)
-		ipInfo, err := server.GetIpInfo(clientIp)
-		connect.AssertEqual(t, err, nil)
-		callerLocationId := countryCodeLocationIds()[ipInfo.CountryCode]
+		callerLocationId := providerPickerModernTestCallerLocationId(t, clientSession)
 		server.Redis(ctx, func(r server.RedisClient) {
 			initial := &InitialClientLocations{
 				Locations: []*ClientLocation{modernCountry, thinModernCountry, classicalCountry, uncountedCountry},
@@ -118,33 +146,89 @@ func TestFindProviderLocationsRequiringModernListsOnlyModernSupply(t *testing.T)
 			}
 		})
 
-		result, err := FindProviderLocations(providerPickerModernTestArgs(t, `{"query":"","require_modern_provider":true}`), clientSession)
-		connect.AssertEqual(t, err, nil)
-		listed := providerPickerModernTestListed(result)
-		if location := listed[modernCountry.LocationId]; location == nil || location.ProviderCount != 2 || !location.Stable {
-			t.Errorf("modern supply: listed %+v, want 2 providers, stable", location)
-		}
-		if location := listed[thinModernCountry.LocationId]; location == nil || location.ProviderCount != 1 || location.Stable {
-			t.Errorf("thin modern supply: listed %+v, want 1 provider, not stable", location)
-		}
-		if location := listed[classicalCountry.LocationId]; location != nil {
-			t.Errorf("no modern supply: listed %+v to a client that requires modern providers", location)
-		}
-		if location := listed[uncountedCountry.LocationId]; location == nil || location.ProviderCount != 5 || !location.Stable {
-			t.Errorf("uncounted supply: listed %+v, want it as before, 5 providers, stable", location)
-		}
-		connect.AssertEqual(t, len(result.Locations), 3)
-		connect.AssertEqual(t, result.CountryCount, 3)
-
-		result, err = FindProviderLocations(providerPickerModernTestArgs(t, `{"query":""}`), clientSession)
-		connect.AssertEqual(t, err, nil)
-		listed = providerPickerModernTestListed(result)
-		for _, clientLocation := range []*ClientLocation{modernCountry, thinModernCountry, classicalCountry, uncountedCountry} {
-			location := listed[clientLocation.LocationId]
-			if location == nil || location.ProviderCount != clientLocation.ClientCount || !location.Stable {
-				t.Errorf("capability-blind list: %s listed %+v, want %d providers, stable", clientLocation.Name, location, clientLocation.ClientCount)
+		for name, result := range providerPickerModernTestBlankLists(t, clientSession) {
+			listed := providerPickerModernTestListed(result)
+			if location := listed[modernCountry.LocationId]; location == nil || location.ProviderCount != 2 || !location.Stable {
+				t.Errorf("%s: modern supply listed %+v, want 2 providers, stable", name, location)
+			}
+			if location := listed[thinModernCountry.LocationId]; location == nil || location.ProviderCount != 1 || location.Stable {
+				t.Errorf("%s: thin modern supply listed %+v, want 1 provider, not stable", name, location)
+			}
+			if location := listed[classicalCountry.LocationId]; location != nil {
+				t.Errorf("%s: listed %+v, a country without modern supply", name, location)
+			}
+			if location := listed[uncountedCountry.LocationId]; location != nil {
+				t.Errorf("%s: listed %+v, a country whose modern supply was never counted", name, location)
+			}
+			if len(result.Locations) != 2 || result.CountryCount != 2 || result.StableCount != 1 {
+				t.Errorf("%s: %d locations, %d countries, %d stable, want 2, 2 and 1", name, len(result.Locations), result.CountryCount, result.StableCount)
 			}
 		}
-		connect.AssertEqual(t, len(result.Locations), 4)
+	})
+}
+
+// A search lists only the matches with modern supply, whatever the client
+// sends: of two cities its query matches, the one whose providers are all
+// classical is left out, and the one with a modern provider is listed with its
+// modern providers.
+func TestProviderLocationSearchListsOnlyModernSupply(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		city := func(name string, clientCount int) *ClientLocation {
+			return &ClientLocation{
+				LocationId:   server.NewId(),
+				LocationType: LocationTypeCity,
+				Name:         name,
+				CountryCode:  "xa",
+				ClientCount:  clientCount,
+			}
+		}
+		modernCity := city("Synthetic modern city", 3)
+		classicalCity := city("Synthetic classical city", 2)
+		filters := map[server.Id]*providerPickerModernTestFilter{
+			modernCity.LocationId: {
+				Count:                      3,
+				NetReliabilityWeight:       3 * MinStableNetReliabilityWeight,
+				ModernCount:                1,
+				ModernNetReliabilityWeight: MinStableNetReliabilityWeight,
+				ModernCounted:              true,
+			},
+			classicalCity.LocationId: {
+				Count:                2,
+				NetReliabilityWeight: 2 * MinStableNetReliabilityWeight,
+				ModernCounted:        true,
+			},
+		}
+		clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "picker-modern-search", false, false))
+		callerLocationId := providerPickerModernTestCallerLocationId(t, clientSession)
+		server.Redis(ctx, func(r server.RedisClient) {
+			for _, clientLocation := range []*ClientLocation{modernCity, classicalCity} {
+				server.Raise(r.Set(ctx, clientLocationKey(clientLocation.LocationId), gobEncodeForTest(t, clientLocation), time.Minute).Err())
+				key := clientScoreLocationFilterKey(false, RankModeQuality, clientLocation.LocationId, callerLocationId)
+				server.Raise(r.Set(ctx, key, gobEncodeForTest(t, filters[clientLocation.LocationId]), time.Minute).Err())
+			}
+		})
+		// both cities go by one name, as two places can
+		for _, clientLocation := range []*ClientLocation{modernCity, classicalCity} {
+			locationSearch().Add(ctx, "syntheticmodernsearch", clientLocation.LocationId, 0)
+		}
+
+		for _, body := range []string{
+			`{"query":"syntheticmodernsearch"}`,
+			`{"query":"syntheticmodernsearch","require_modern_provider":true}`,
+		} {
+			result, err := FindProviderLocations(providerPickerModernTestArgs(t, body), clientSession)
+			connect.AssertEqual(t, err, nil)
+			listed := providerPickerModernTestListed(result)
+			if location := listed[modernCity.LocationId]; location == nil || location.ProviderCount != 1 || !location.Stable {
+				t.Errorf("%s: modern supply listed %+v, want 1 provider, stable", body, location)
+			}
+			if location := listed[classicalCity.LocationId]; location != nil {
+				t.Errorf("%s: listed %+v, a city without modern supply", body, location)
+			}
+			if len(result.Locations) != 1 || result.CityCount != 1 {
+				t.Errorf("%s: %d locations, %d cities, want 1 and 1", body, len(result.Locations), result.CityCount)
+			}
+		}
 	})
 }

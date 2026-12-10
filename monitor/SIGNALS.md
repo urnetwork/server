@@ -22235,9 +22235,20 @@ conditions write `credit_unfulfillable`, not `error`: each consumes no
 `stripe_invoice` row, renewal, or balance and does not pin the Stripe watermark
 or suppress genuine provider, schema, transport, or database failures. Missing
 or malformed authority data is not proof of an unresolved destination.
+`credit_error` is the third `leg=credit` reason: a paid invoice whose credit
+failed on every pass of its bounded retry (24 runs within 7 days, about a day
+of hourly runs; `PaymentReconcileSettings.StripeCreditErrorRetryRuns` and
+`StripeCreditErrorRetryLookback`), such as one whose subscription names a
+malformed `network_id` or whose checkout sessions name two networks. Each
+failing pass is an `error` row with reason `credit_error` that pins the
+watermark; the pass that spends the last retry writes `credit_unfulfillable`
+with the last error, and the watermark moves past the invoice. Each reason is
+written once per invoice: the listing's overlap lists the invoice again and
+adds no row, so `observations_24h` no longer grows with every hourly pass.
 `payment-reconciliation-credit-unfulfillable-invalid` is a separate PAGE when
 the bounded aggregate finds a record without provider evidence, an audited
-`destination_deleted`/`destination_unresolved` reason, or the `credit` leg.
+`destination_deleted`/`destination_unresolved`/`credit_error` reason, or the
+`credit` leg.
 There is one separate valid writer contract: nonblank evidence with
 `reason=destination_unresolved` and `leg=webhook`. The API intentionally writes
 this tuple after complete destination reads, durably preserves the payment,
@@ -22533,8 +22544,10 @@ establish:
   The customer-email fallback is removed (UPGRADE.md S11). With complete
   reads but neither destination, the webhook records `destination_unresolved`
   with `leg=webhook` before acknowledging delivery. Reconciliation uses
-  `leg=credit` for unresolved destinations and for a named network absent
-  under the credit lifecycle lock (`destination_deleted`). The aggregate
+  `leg=credit` for unresolved destinations, for a named network absent
+  under the credit lifecycle lock (`destination_deleted`), and for an invoice
+  whose credit failed on every pass of its bounded retry (`credit_error`,
+  about a day of hourly runs, with the last error). The aggregate
   does not distinguish those reasons or establish deletion or provider failure.
   Each `credit_unfulfillable` `payment_reconciliation_event` retains invoice
   evidence; unresolved-webhook details also carry the subscription, customer,

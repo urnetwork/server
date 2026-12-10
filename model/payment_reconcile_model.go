@@ -124,6 +124,15 @@ const (
 	// transaction; details say whether the paid window the refund ended came
 	// back, and if not, why.
 	PaymentReconcileActionRefundReversed = "refund_reversed"
+	// A paid Stripe invoice was not credited because its payment went back
+	// before its credit landed: the stripe_refund ledger holds a refund that
+	// left none of the charge paid, or a dispute that withdrew the funds and
+	// was not won, recorded as refund_unmatched (invoice_not_credited) because
+	// nothing was credited yet. Evidence is the invoice; network_id is the
+	// network the credit would have gone to, and details name the refund or
+	// dispute. Written once per invoice by the credit path, for the webhook and
+	// the reconciler alike (controller stripeCreditInvoicePaidInTx), for support.
+	PaymentReconcileActionCreditWithheld = "credit_withheld"
 )
 
 // PaymentReconcileStoreAll is the store label for run-level rows (heartbeat).
@@ -259,36 +268,47 @@ func AddPaymentReconciliationEventOnceInConn(connOwner server.PgConn,
 ) (added bool, err error) {
 	server.HandleError(func() {
 		server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-			added = false
-			result, queryErr := tx.Query(
-				ctx,
-				`
-				SELECT 1 FROM payment_reconciliation_event
-				WHERE store = $1
-				  AND action = $2
-				  AND evidence = $3
-				  AND NOT dry_run
-				LIMIT 1
-				`,
-				event.Store,
-				event.Action,
-				event.Evidence,
-			)
-			exists := false
-			server.WithPgResult(result, queryErr, func() {
-				exists = result.Next()
-			})
-			if exists {
-				return
-			}
-			server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, event))
-			added = true
+			added = AddPaymentReconciliationEventOnceInTx(tx, ctx, event)
 		})
 	}, func(handledErr error) {
 		added = false
 		err = handledErr
 	})
 	return
+}
+
+// AddPaymentReconciliationEventOnceInTx is AddPaymentReconciliationEventOnce
+// inside a caller-owned tx, so the event commits (or rolls back) with the
+// caller's writes. A failed statement raises and ends the caller's
+// transaction.
+func AddPaymentReconciliationEventOnceInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	event *PaymentReconciliationEvent,
+) (added bool) {
+	result, queryErr := tx.Query(
+		ctx,
+		`
+		SELECT 1 FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = $2
+		  AND evidence = $3
+		  AND NOT dry_run
+		LIMIT 1
+		`,
+		event.Store,
+		event.Action,
+		event.Evidence,
+	)
+	exists := false
+	server.WithPgResult(result, queryErr, func() {
+		exists = result.Next()
+	})
+	if exists {
+		return false
+	}
+	server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, event))
+	return true
 }
 
 // GetPaymentReconcileUnknownToStore reads the bounded-retry state of a store
@@ -311,6 +331,33 @@ func GetPaymentReconcileUnknownToStoreInConn(connOwner server.PgConn,
 	ctx context.Context,
 	store string,
 	evidence string,
+	reason string,
+	since time.Time,
+) (recorded bool, errorRuns int) {
+	return GetPaymentReconcileRetryInConn(
+		connOwner,
+		ctx,
+		store,
+		evidence,
+		PaymentReconcileActionUnknownToStore,
+		reason,
+		since,
+	)
+}
+
+// GetPaymentReconcileRetryInConn reads the bounded-retry state of a store
+// object whose reconcile step keeps failing: whether its terminal disposition
+// (an event of action disposition, whatever its details) is recorded, and in
+// how many distinct runs since `since` it got an error event whose details
+// carry reason. Only real (non-dry-run) rows count, so a dry run never spends
+// or stands in for a real run's retry.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetPaymentReconcileRetryInConn(connOwner server.PgConn,
+	ctx context.Context,
+	store string,
+	evidence string,
+	disposition string,
 	reason string,
 	since time.Time,
 ) (recorded bool, errorRuns int) {
@@ -337,7 +384,7 @@ func GetPaymentReconcileUnknownToStoreInConn(connOwner server.PgConn,
 				)
 			`,
 			store,
-			PaymentReconcileActionUnknownToStore,
+			disposition,
 			evidence,
 			PaymentReconcileActionError,
 			since,
@@ -1609,20 +1656,42 @@ func GetStripeInvoiceNetworkIdInConn(connOwner server.PgConn,
 	invoiceId string,
 ) (networkId server.Id, ok bool) {
 	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-			SELECT network_id FROM stripe_invoice
-			WHERE invoice_id = $1
-			`,
-			invoiceId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&networkId))
-				ok = true
-			}
-		})
+		networkId, ok = getStripeInvoiceNetworkId(ctx, conn, invoiceId)
+	})
+	return
+}
+
+// GetStripeInvoiceNetworkIdInTx is GetStripeInvoiceNetworkId in the caller's
+// transaction: it reads every credit of the invoice that committed before the
+// read.
+func GetStripeInvoiceNetworkIdInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	invoiceId string,
+) (networkId server.Id, ok bool) {
+	return getStripeInvoiceNetworkId(ctx, tx, invoiceId)
+}
+
+// The stripe_invoice ledger row of the invoice, on a connection or in a
+// transaction.
+func getStripeInvoiceNetworkId(
+	ctx context.Context,
+	conn server.PgCanQuery,
+	invoiceId string,
+) (networkId server.Id, ok bool) {
+	result, err := conn.Query(
+		ctx,
+		`
+		SELECT network_id FROM stripe_invoice
+		WHERE invoice_id = $1
+		`,
+		invoiceId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&networkId))
+			ok = true
+		}
 	})
 	return
 }

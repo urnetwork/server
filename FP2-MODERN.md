@@ -49,6 +49,17 @@ Not covered, because they are not lookups: a hosted proxy pinned to a provider
 through a client-id location, and an assigned unique exit, keep their provider
 until it is replaced, and nothing replaces a pin for not being modern.
 
+**Every location list lists only modern supply (owner, 2026-12-10).**
+"Modern-only list (Recommended)." With every lookup modern, a client with
+post-quantum off was still offered every location with public supply,
+whether or not its lookups could answer: that morning 11 of the 105 listed
+countries and 462 of the 1,440 listed cities had no modern provider. Since
+then every list publishes only the modern supply the score export counted, for
+every client: the initial list (`GET /network/provider-locations`), the blank
+list and every search (`find-provider-locations`, with `require_modern_provider`
+or without), and the lists a hosted proxy and the mcp server read. See
+[The location list](#the-location-list). There is no setting either.
+
 ## Decisions (owner, 2026-10-28)
 
 1. **End-to-end discovery requires modern providers only.** While its profile
@@ -88,6 +99,8 @@ until it is replaced, and nothing replaces a pin for not being modern.
    capability-blind. Counting modern supply there is a follow-up.
    **Done on 2026-11-24** (owner: "Fix first, then flip"): see
    [The location list](#the-location-list).
+   **Every list on 2026-12-10** (owner: "Modern-only list (Recommended)"),
+   since every lookup requires modern providers.
 10. **The field is named `require_modern_provider`.**
 11. **`post_quantum_encryption` keeps its meaning on the server**, for any
     client that sends it.
@@ -615,27 +628,45 @@ of a second's churn per second, against 250–760 a second on 10-21.
 
 Added on 2026-11-24, before post-quantum turns on by default in the apps, so
 a client in post-quantum mode is never offered a location it cannot connect
-to.
+to. Made every list on 2026-12-10 (owner: "Modern-only list (Recommended)"),
+once every lookup required modern providers: no client, post-quantum on or
+off, is offered a location whose lookups answer no provider.
 
 - **The count.** The score export counts, in each target's `ClientFilter`,
   the modern providers of the same public population as `Count`
   (`ModernCount`, `ModernNetReliabilityWeight`), and marks the filter
   `ModernCounted`. A filter from an export before the count decodes
   `ModernCounted == false`.
-- **The list.** `find-provider-locations` with `require_modern_provider`
-  (`locationSupply.listed`) leaves out a location whose filter counted no
-  modern provider, and lists every other with its modern provider count and
-  a stability decided by its modern providers' weight. A filter that was not
-  counted is listed exactly as without the field, so an api that runs ahead
-  of the first counting export lists what it listed before, not nothing.
-  Without the field the list is unchanged.
+- **The list.** Every list publishes only modern supply
+  (`locationSupply.listed`), whatever the request sent: the initial list
+  (`GET /network/provider-locations`), the blank list and every search
+  (`find-provider-locations`), and through them a hosted proxy's local api
+  (localclient) and the mcp server's location tool and proxy location. A
+  location is listed only when its filter counted a modern provider, with its
+  modern provider count and a stability decided by its modern providers'
+  weight. A filter that was not counted shows no modern supply and is not
+  listed; every export has counted since 2026-11-24. `require_modern_provider`
+  is accepted and changes nothing.
+  - Until 2026-12-10 only a request with the field was answered so, and it
+    listed an uncounted filter as without the field, for an api that ran ahead
+    of the first counting export. Without the field the list was
+    capability-blind.
+- **The candidates.** The locations a list considers, with their names and
+  hierarchy, come from the location cache (`UpdateClientLocations`): every
+  country with counted public supply for the blank list, and for a search the
+  matches, their parents and a matched place's top cities and regions. The
+  cache counts all public supply, modern or not, so it is a superset of the
+  modern locations, and no list publishes its count. Its counts still choose
+  which cities and regions a search for a country suggests.
 - **The client.** The sdk asks with the field, for the blank list and every
-  search, while its performance profile has post-quantum encryption on.
-  `GET /network/provider-locations` is unchanged.
-- **Deploy order.** Either order is safe: an older reader ignores the new
-  filter fields, and a new reader lists an uncounted filter as before. The
-  list narrows once both the taskworker (the export) and the api (the reader)
-  run the change.
+  search, while its performance profile has post-quantum encryption on; with
+  it off it reads `GET /network/provider-locations` for the blank list. Both
+  list the same since 2026-12-10. The sdk's blocked-locations screen offers the
+  countries the same GET lists, so it offers only countries with modern supply
+  to block; a country already blocked stays on its list.
+- **Deploy order.** The change is the reader's (api, and the proxy and mcp
+  that read the same filters); the export has counted since 2026-11-24, so a
+  reader on the change lists modern supply at once.
 
 ### Observability
 
@@ -926,11 +957,34 @@ clarifications. Each is addressed here.
   switch reverts it per reader; roll the readers out in stages.
 - **Supply for end-to-end users.** It is the modern natives plus the modern
   Online-only providers the widened probe finds. A country without one answers
-  empty, and the location list doesn't show that (Decision 9).
+  empty. Since 2026-11-24 the location list of a post-quantum client leaves it
+  out, and since 2026-12-10 every list does (Decision 9).
 - **Probe load** is about 1.8× today's at least. It is accepted on measured
   throughput, not on the estimate.
 - **A stalled probe** ages evidence out over seven days. Priority then draws as
   today, and modern-only requests answer empty. The page covers this.
+  - Since 2026-12-09 every lookup is modern-only, so a stalled writer empties
+    every answer, and since 2026-12-10 every location list. The writer is the
+    URL probe's post-quantum turns, about every four hours per provider. While
+    the post-quantum marker is held, which it is while turns keep storing
+    post-quantum outcomes, a provider is modern only with a positive in the
+    last eight hours, so turns that stop sealing empty every answer within
+    about eight hours. Turns that store nothing clear the marker, and the
+    seven days of evidence remain.
+  - The warp alerts (`grafana/alerting/modern-evidence.yml`) cover both:
+    - `ModernEvidencePositivesDropped` warns when the probe's positives fall
+      under a fifth of their usual rate for about an hour;
+    - `ModernEvidenceStalled` warns after four hours without a positive, one
+      refresh period, and holds a longer stop;
+    - `ModernEvidenceAging` warns once under 0.8 of the evidence is younger
+      than a day, and `ModernEvidenceAgingCritical` pages at half, about a
+      day into a stop and six days before the evidence goes stale;
+    - `ModernShareDropped` warns and `ModernShareCollapsed` pages on the
+      online modern share, the eight-hour case;
+    - `FreshEvidenceDropped` warns on the share with fresh evidence.
+
+    The monitor's page (SIGNALS.md §2.19g) watches the retired capability
+    probe.
 - **Network-only supply.** Since 2026-11-13 no declaration counts, so a
   network-only provider without fresh evidence drops out of modern-only and
   post-quantum answers. Its own network's requests without those fields still
