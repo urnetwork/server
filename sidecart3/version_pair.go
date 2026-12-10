@@ -87,7 +87,7 @@ func newT3SubprotocolSides(ctx context.Context, t testing.TB, platform *exchange
 	}
 	for _, name := range names {
 		clientKeySeed := make([]byte, ed25519.SeedSize)
-		identitySeed := make([]byte, ed25519.SeedSize)
+		identitySeed := make([]byte, bridge.SigningSeedByteCount)
 		if _, err := rand.Read(clientKeySeed); err != nil {
 			return fail(err)
 		}
@@ -116,10 +116,15 @@ func newT3SubprotocolSides(ctx context.Context, t testing.TB, platform *exchange
 			platformClient.Close()
 			return fail(err)
 		}
+		identityKey, err := bridge.SigningKeyFromSeed(identitySeed)
+		if err != nil {
+			platformClient.Close()
+			return fail(err)
+		}
 		at := authority.AdmitSidecar(&sidecartest.FakeAuthorityAdmission{
 			SidecarId:         sidecarId,
 			MemberId:          sidecar.NewId(),
-			IdentityPublicKey: ed25519.NewKeyFromSeed(identitySeed).Public().(ed25519.PublicKey),
+			IdentityPublicKey: identityKey.PublicKey(),
 		})
 		chain := sha256.Sum256(binary.BigEndian.AppendUint64([]byte("urnetwork-sidecar-test/t3-pair/"), at))
 		authority.SetPin(&bridge.AuthPin{Version: at, Chain: chain[:]})

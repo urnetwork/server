@@ -380,8 +380,8 @@ func TestByJwtVerifiedCacheKeepsEntriesAcrossRotation(t *testing.T) {
 func byJwtTestKeysWithout(keys *byJwtKeys, kid string) *byJwtKeys {
 	dropped := &byJwtKeys{
 		kidPublicKeys:         map[string]crypto.PublicKey{},
-		pathKeys:              map[string]*byJwtKey{},
-		pathFailedModifyTimes: map[string]time.Time{},
+		pathKeys:              map[byJwtKeyPath]*byJwtKey{},
+		pathFailedModifyTimes: map[byJwtKeyPath]time.Time{},
 	}
 	for _, key := range keys.keys {
 		if key.kid == kid {
@@ -389,7 +389,7 @@ func byJwtTestKeysWithout(keys *byJwtKeys, kid string) *byJwtKeys {
 		}
 		dropped.keys = append(dropped.keys, key)
 		dropped.kidPublicKeys[key.kid] = key.publicKey
-		dropped.pathKeys[key.path] = key
+		dropped.pathKeys[byJwtKeyPath{name: key.path}] = key
 		dropped.verificationKeys = append(dropped.verificationKeys, key.publicKey)
 	}
 	return dropped
@@ -732,8 +732,8 @@ func benchmarkParseByJwtForAudience(b *testing.B, remembered bool) {
 	clock.time = time.Now()
 	key := writeByJwtRotationKey(b, vault.root, "1.0.0")
 	keyring := newByJwtKeyring(&byJwtKeyringSettings{
-		keyPaths: func() ([]string, error) {
-			return []string{byJwtRotationKeyPath}, nil
+		keyPaths: func() ([]byJwtKeyPath, error) {
+			return []byJwtKeyPath{{name: byJwtRotationKeyPath}}, nil
 		},
 		resourcePaths: func(keyPath string) ([]string, error) {
 			return server.ResolveResourcePaths(vault.root, byJwtRotationEnv, keyPath)
@@ -780,8 +780,8 @@ func benchmarkByJwtLagGuestUnverified(b *testing.B, remembered bool) {
 	clock.time = time.Now()
 	key := writeByJwtRotationKey(b, vault.root, "1.0.0")
 	keyring := newByJwtKeyring(&byJwtKeyringSettings{
-		keyPaths: func() ([]string, error) {
-			return []string{byJwtRotationKeyPath}, nil
+		keyPaths: func() ([]byJwtKeyPath, error) {
+			return []byJwtKeyPath{{name: byJwtRotationKeyPath}}, nil
 		},
 		resourcePaths: func(keyPath string) ([]string, error) {
 			return server.ResolveResourcePaths(vault.root, byJwtRotationEnv, keyPath)

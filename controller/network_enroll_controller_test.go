@@ -23,6 +23,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -465,7 +466,7 @@ func TestEnrolledClientBindsOnlyItsKey(t *testing.T) {
 				ClientId:          result.ClientId,
 				Generation:        1,
 				ClientPublicKey:   key,
-				IdentityPublicKey: newEnrollClientKey(t),
+				IdentityPublicKey: bridge.TestSigningKey(server.NewId().String()).PublicKey(),
 				SignedBinding:     signed,
 			}, server.NowUtc())
 			return outcome

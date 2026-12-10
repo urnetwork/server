@@ -306,6 +306,8 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		if err == nil {
 			// a scope host's scope and consent are the projection's, read through the gate (TLS-M6-03)
 			tlsHooks.SetScopeConsent(gate)
+			// Community's tls_endpoints counts the live tls/ names of the engine's own store (D-TLS-16)
+			tlsHooks.SetLiveNames(store)
 			err = engine.RegisterNamespace(sidecar.SocketNamespaceTls, tlsHooks)
 		}
 		if err == nil {

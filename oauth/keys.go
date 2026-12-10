@@ -24,22 +24,17 @@ package oauth
 // two PKCS #8 "PRIVATE KEY" pem blocks, RSA first, as `warpctl oauth keygen`
 // writes it.
 //
-// The old ES256 form stays readable for what sidecar's own readers still check
-// in it until sig-token-verify converts them and deletes it: the chg- set's
-// grants (sidecar.SignTlsChargeGrant) and the svc- set's rev/ objects, whose
-// reader holds them to 2 KiB (sidecar.RevocationObjectMaxByteCount). An ES256
-// key signs and verifies nothing else, and a pair signs neither of those, so no
-// statement is checked in two forms.
+// Every set is pairs alone, the chg- set's grants (sidecar.SignTlsChargeGrant)
+// and the svc- set's rev/ objects included, which sidecar's readers check in the
+// same form (sidecar/token_pair.go). The old ES256 form is gone: auth.yml naming
+// an ES256 key refuses to load, and no verifier takes the alg.
 //
 // The kid is the set's prefix and a thumbprint of the public key, so it is
-// derived from the key rather than assigned: rfc 7638's for an ES256 key, and
-// for a pair SignerPairKid's. `warpctl oauth keygen` writes the key file under
+// derived from the key rather than assigned: SignerPairKid's. `warpctl oauth keygen` writes the key file under
 // that name and `warpctl oauth promote` inserts the matching auth.yml entry,
 // which keeps the three in agreement; `--set` names the set.
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
@@ -61,9 +56,6 @@ import (
 )
 
 const (
-	// the old form, for the chg- set's grants and the svc- set's rev/ objects
-	// alone until sig-token-verify
-	signerAlgEs256 = "ES256"
 	// every token of a pair (§7.8)
 	SignerAlgPair = "PS256+ML-DSA-65"
 	// an mcp id token, for a relying party outside URnetwork: the pair's RSA key
@@ -116,19 +108,14 @@ func (self SignerKeySet) KidPrefix() string {
 	return string(self) + "-"
 }
 
-// The alg the set's tokens are signed in: a pair's, but for the chg- set,
-// whose grants sidecar's format still signs ES256 until sig-token-verify.
+// The alg the set's tokens are signed in: a pair's, every set.
 func (self SignerKeySet) TokenAlg() string {
-	if self == SignerKeySetCharge {
-		return signerAlgEs256
-	}
 	return SignerAlgPair
 }
 
-// Whether a key of alg may be listed in the set: the set's token alg, and ES256
-// in the svc- set for its rev/ objects until sig-token-verify.
+// Whether a key of alg may be listed in the set: the set's token alg alone.
 func (self SignerKeySet) allowsAlg(alg string) bool {
-	return alg == self.TokenAlg() || self == SignerKeySetService && alg == signerAlgEs256
+	return alg == self.TokenAlg()
 }
 
 // The set a kid names: the one whose prefix it starts with, else the mcp set.
@@ -141,15 +128,11 @@ func SignerKeySetOfKid(kid string) SignerKeySet {
 	return SignerKeySetMcp
 }
 
-// A signer key: a pair (Alg SignerAlgPair, RsaKey and MlDsaKey) or an old ES256
-// key (PrivateKey).
+// A signer key: a pair, Alg SignerAlgPair, of RsaKey and MlDsaKey.
 type SignerKey struct {
-	Kid string
-	Alg string
-	Set SignerKeySet
-	// ES256 alone
-	PrivateKey *ecdsa.PrivateKey
-	// a pair alone
+	Kid      string
+	Alg      string
+	Set      SignerKeySet
 	RsaKey   *rsa.PrivateKey
 	MlDsaKey *mldsa.PrivateKey
 }
@@ -161,7 +144,7 @@ type SignerPublicKey struct {
 	MlDsa *mldsa.PublicKey
 }
 
-// The public half of a pair key; nil for an ES256 key.
+// The public half of a pair key; nil for a key that is none.
 func (self *SignerKey) PairPublicKey() *SignerPublicKey {
 	if self.Alg != SignerAlgPair || self.RsaKey == nil || self.MlDsaKey == nil {
 		return nil
@@ -190,13 +173,8 @@ func (self *SignerKey) validate() error {
 
 func (self *SignerKey) thumbprint() (string, error) {
 	switch self.Alg {
-	case signerAlgEs256:
-		if self.PrivateKey == nil || self.RsaKey != nil || self.MlDsaKey != nil {
-			return "", errors.New("an ES256 key holds one P-256 key")
-		}
-		return SignerKid(&self.PrivateKey.PublicKey)
 	case SignerAlgPair:
-		if self.PrivateKey != nil || self.RsaKey == nil || self.MlDsaKey == nil {
+		if self.RsaKey == nil || self.MlDsaKey == nil {
 			return "", errors.New("a pair holds an RSA and an ML-DSA-65 key")
 		}
 		return SignerPairKid(&self.RsaKey.PublicKey, self.MlDsaKey.PublicKey())
@@ -270,21 +248,6 @@ func parseSignerKey(keyConfig *signerKeyConfig, keyPem []byte) (*SignerKey, erro
 	}
 
 	switch keyConfig.Alg {
-	case signerAlgEs256:
-		if len(blocks) != 1 {
-			return refuse("not one pem block")
-		}
-		if parsed, err := x509.ParsePKCS8PrivateKey(blocks[0].Bytes); err == nil {
-			ecKey, ok := parsed.(*ecdsa.PrivateKey)
-			if !ok {
-				return refuse("not an ec key")
-			}
-			key.PrivateKey = ecKey
-		} else if ecKey, err := x509.ParseECPrivateKey(blocks[0].Bytes); err == nil {
-			key.PrivateKey = ecKey
-		} else {
-			return refuse("could not parse")
-		}
 	case SignerAlgPair:
 		if len(blocks) != 2 || blocks[0].Type != "PRIVATE KEY" || blocks[1].Type != "PRIVATE KEY" {
 			return refuse("not two PRIVATE KEY pem blocks")
@@ -466,20 +429,6 @@ func Testing_SignerKeyPairOf(set SignerKeySet, rsaKey *rsa.PrivateKey, mlDsaKey 
 	return &SignerKey{Kid: set.KidPrefix() + thumbprint, Alg: SignerAlgPair, Set: set, RsaKey: rsaKey, MlDsaKey: mlDsaKey}
 }
 
-// A test ES256 key of the set, under its thumbprint's kid: the chg- set's, or
-// the svc- set's for rev/ objects.
-func Testing_NewSignerKeyEs256(set SignerKeySet) *SignerKey {
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		panic(err)
-	}
-	thumbprint, err := SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		panic(err)
-	}
-	return &SignerKey{Kid: set.KidPrefix() + thumbprint, Alg: signerAlgEs256, Set: set, PrivateKey: privateKey}
-}
-
 // The JWS method of a pair (§7.8): RSA-PSS with SHA-256 (PS256) and ML-DSA-65,
 // each over the signing input, the signature the two joined. It signs with a
 // pair *SignerKey and verifies with a *SignerPublicKey, and both must pass.
@@ -539,7 +488,7 @@ type Jwk struct {
 	Kid string `json:"kid"`
 	Alg string `json:"alg"`
 	Use string `json:"use"`
-	// an EC key's point
+	// an EC key's point: read only to refuse a jwk that carries one
 	X string `json:"x,omitempty"`
 	Y string `json:"y,omitempty"`
 	// an RSA key's modulus and exponent
@@ -573,11 +522,8 @@ func PublicJwks(set SignerKeySet) *JwkSet {
 	jwks := &JwkSet{Keys: []*Jwk{}}
 
 	for _, key := range signerKeysOf(set) {
-		switch key.Alg {
-		case SignerAlgPair:
-			jwks.Keys = append(jwks.Keys, NewSignerPairJwk(key.PairPublicKey()))
-		case signerAlgEs256:
-			jwks.Keys = append(jwks.Keys, NewSignerJwk(key.Kid, key.Alg, &key.PrivateKey.PublicKey))
+		if publicKey := key.PairPublicKey(); publicKey != nil {
+			jwks.Keys = append(jwks.Keys, NewSignerPairJwk(publicKey))
 		}
 	}
 
@@ -600,43 +546,6 @@ func NewSignerPairJwk(publicKey *SignerPublicKey) *Jwk {
 	jwk := newRsaJwk(publicKey.Kid, SignerAlgPair, publicKey.Rsa)
 	jwk.Pub = base64.RawURLEncoding.EncodeToString(publicKey.MlDsa.Bytes())
 	return jwk
-}
-
-// The public jwk of an ES256 signer key.
-func NewSignerJwk(kid string, alg string, publicKey *ecdsa.PublicKey) *Jwk {
-	x, y := ecPublicCoordinates(publicKey)
-	return &Jwk{
-		Kty: "EC",
-		Crv: publicKey.Curve.Params().Name,
-		Kid: kid,
-		Alg: alg,
-		Use: "sig",
-		X:   x,
-		Y:   y,
-	}
-}
-
-// A jwk's ES256 public key: P-256 only, its point on the curve.
-func (self *Jwk) PublicKey() (*ecdsa.PublicKey, error) {
-	if self.Kty != "EC" || self.Crv != "P-256" {
-		return nil, fmt.Errorf("jwk %s is not a P-256 key", self.Kid)
-	}
-	x, err := base64.RawURLEncoding.DecodeString(self.X)
-	if err != nil || len(x) != 32 {
-		return nil, fmt.Errorf("jwk %s has no x", self.Kid)
-	}
-	y, err := base64.RawURLEncoding.DecodeString(self.Y)
-	if err != nil || len(y) != 32 {
-		return nil, fmt.Errorf("jwk %s has no y", self.Kid)
-	}
-	// the uncompressed point, which ParseUncompressedPublicKey checks is on the
-	// curve
-	point := append(append([]byte{4}, x...), y...)
-	publicKey, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
-	if err != nil {
-		return nil, fmt.Errorf("jwk %s is not a point on P-256", self.Kid)
-	}
-	return publicKey, nil
 }
 
 // A pair jwk's public keys, its kid unchecked: an RSA-3072 key with exponent
@@ -668,22 +577,6 @@ func (self *Jwk) PairPublicKey() (*SignerPublicKey, error) {
 	}, nil
 }
 
-// The rfc 7638 jwk thumbprint: base64url(sha256) over canonical json with
-// lexicographically ordered members and no whitespace. Mirrors the derivation
-// in `warpctl oauth keygen`, which is what names the key file.
-func SignerKid(publicKey *ecdsa.PublicKey) (string, error) {
-	if publicKey.Curve.Params().Name != "P-256" {
-		return "", fmt.Errorf("unsupported curve %s", publicKey.Curve.Params().Name)
-	}
-
-	x, y := ecPublicCoordinates(publicKey)
-
-	// the member order here is normative, not stylistic
-	canonical := fmt.Sprintf(`{"crv":"P-256","kty":"EC","x":"%s","y":"%s"}`, x, y)
-
-	return base64RawUrlSha256(canonical), nil
-}
-
 // A pair's thumbprint: base64url(sha256(a || b)), where a is the rfc 7638
 // thumbprint of the RSA key ({"e","kty":"RSA","n"}) and b the thumbprint of the
 // ML-DSA-65 key as an AKP jwk ({"alg":"ML-DSA-65","kty":"AKP","pub"},
@@ -703,22 +596,4 @@ func SignerPairKid(rsaKey *rsa.PublicKey, mlDsaKey *mldsa.PublicKey) (string, er
 	mlDsaThumbprint := sha256.Sum256([]byte(fmt.Sprintf(`{"alg":"%s","kty":"AKP","pub":"%s"}`, signerAlgMlDsa65, jwk.Pub)))
 	sum := sha256.Sum256(append(rsaThumbprint[:], mlDsaThumbprint[:]...))
 	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
-}
-
-// Fixed width base64url coordinates, as jwk requires: the leading zero bytes
-// are significant, so the big.Int bytes must be left padded to the curve size.
-func ecPublicCoordinates(publicKey *ecdsa.PublicKey) (string, string) {
-	byteLen := (publicKey.Curve.Params().BitSize + 7) / 8
-
-	pad := func(i *big.Int) string {
-		b := i.Bytes()
-		if len(b) < byteLen {
-			padded := make([]byte, byteLen)
-			copy(padded[byteLen-len(b):], b)
-			b = padded
-		}
-		return base64.RawURLEncoding.EncodeToString(b)
-	}
-
-	return pad(publicKey.X), pad(publicKey.Y)
 }

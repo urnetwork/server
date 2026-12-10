@@ -1,5 +1,5 @@
-// The by jwt keyring: the private keys under the vault jwt.yml `tls_key_paths`,
-// as this process has read them.
+// The by jwt keyring: the private keys the vault's jwt.yml lists under
+// `tls_key_paths` and `pair_key_paths`, as this process has read them.
 //
 // Verification accepts every key the keyring holds. The vault is read at first
 // use, and read again when a token names a kid the keyring does not hold, or
@@ -30,18 +30,32 @@
 // with the version. When no held key has settled, the newest signs, as it
 // always did. Ecdsa keys sign in preference to rsa keys.
 //
+// A file under pair_key_paths contains two PKCS #8 "PRIVATE KEY" PEM blocks,
+// an RSA-3072 key then an ML-DSA-65 key (§7.8; owner decision 821). These paths
+// keep their keys separate from tls_key_paths and auth.yml's OAuth key sets.
+// A pair signs only the tokens of a client minted admin_refused, as alg
+// PS256+ML-DSA-65 with both signatures (by_jwt.go's signWithKeyring), and
+// verifies only that alg; the single keys sign and verify every other token,
+// as before, until the other apps' releases carry the longer form. The newest
+// settled pair signs, else the newest pair, with the same signing delay.
+//
 // Safe for concurrent use.
 package session
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/mldsa"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,6 +64,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/sidecar"
 )
 
 // spaces rereads, bounding the vault reads that tokens naming unknown kids
@@ -60,9 +75,15 @@ const byJwtKeyRereadInterval = 10 * time.Second
 // long enough for a vault push to reach every host
 const byJwtKeySigningDelay = 2 * time.Hour
 
+// A configured vault path or a version it resolves to, with its expected key kind.
+type byJwtKeyPath struct {
+	name string
+	pair bool
+}
+
 type byJwtKeyringSettings struct {
-	// the vault key paths (jwt.yml `tls_key_paths`)
-	keyPaths func() ([]string, error)
+	// the vault key paths (jwt.yml `tls_key_paths` and `pair_key_paths`)
+	keyPaths func() ([]byJwtKeyPath, error)
 	// the vault files of a key path, newest version first
 	resourcePaths  func(keyPath string) ([]string, error)
 	now            func() time.Time
@@ -88,14 +109,28 @@ type byJwtKeyringSettings struct {
 
 func defaultByJwtKeyringSettings() *byJwtKeyringSettings {
 	return &byJwtKeyringSettings{
-		keyPaths: func() ([]string, error) {
+		keyPaths: func() ([]byJwtKeyPath, error) {
 			resource, err := server.Vault.SimpleResource("jwt.yml")
 			if err != nil {
 				return nil, err
 			}
-			keyPaths := resource.StringList("tls_key_paths")
-			if len(keyPaths) == 0 {
+			if _, err := resource.ParseE(); err != nil {
+				return nil, err
+			}
+			singlePaths := resource.StringList("tls_key_paths")
+			if len(singlePaths) == 0 {
 				return nil, errors.New("jwt.yml lists no tls_key_paths")
+			}
+			pairPaths := resource.StringList("pair_key_paths")
+			keyPaths := make([]byJwtKeyPath, 0, len(singlePaths)+len(pairPaths))
+			for _, path := range singlePaths {
+				if slices.Contains(pairPaths, path) {
+					return nil, fmt.Errorf("jwt.yml lists %q under tls_key_paths and pair_key_paths", path)
+				}
+				keyPaths = append(keyPaths, byJwtKeyPath{name: path})
+			}
+			for _, path := range pairPaths {
+				keyPaths = append(keyPaths, byJwtKeyPath{name: path, pair: true})
 			}
 			return keyPaths, nil
 		},
@@ -225,6 +260,17 @@ func (self *byJwtKeyring) signingKey() *byJwtKey {
 	return key
 }
 
+// The held pair that signs now (see byJwtKeys.pairSigningKey). Panics when
+// the keyring holds no pair: an admin_refused token is never signed with a
+// single key.
+func (self *byJwtKeyring) pairSigningKey() *byJwtKey {
+	key := self.heldKeys().pairSigningKey(self.settings.now(), self.settings.signingDelay)
+	if key == nil {
+		panic(fmt.Errorf("No %s signing key found under jwt.yml pair_key_paths", byJwtAlgPair))
+	}
+	return key
+}
+
 // One key file as read.
 type byJwtKey struct {
 	path       string
@@ -244,10 +290,13 @@ type byJwtKeys struct {
 	keys             []*byJwtKey
 	kidPublicKeys    map[string]crypto.PublicKey
 	verificationKeys []gojwt.VerificationKey
+	// the pairs' public keys, in the order of keys; a pair is in neither
+	// verificationKeys nor any single-key method's reach
+	pairVerificationKeys []*byJwtPairPublicKey
 	// the listed key of each file, and the modification time of each file that
 	// did not parse, so a reread reads only new and rewritten files
-	pathKeys              map[string]*byJwtKey
-	pathFailedModifyTimes map[string]time.Time
+	pathKeys              map[byJwtKeyPath]*byJwtKey
+	pathFailedModifyTimes map[byJwtKeyPath]time.Time
 	// raised whenever an installed set drops a key the set before it verified
 	// with (`byJwtKeyring.setKeys`); a verification remembered under an older
 	// generation no longer answers
@@ -305,14 +354,39 @@ func (self *byJwtKeys) signingKey(now time.Time, signingDelay time.Duration) *by
 	return nil
 }
 
-// The private keys in order, the signing key first. With no signing key, in
-// order.
+// The pair that signs at now: the newest settled pair, else the newest pair.
+// Retired pairs never sign. Nil when no listed pair can sign.
+func (self *byJwtKeys) pairSigningKey(now time.Time, signingDelay time.Duration) *byJwtKey {
+	settleTime := now.Add(-signingDelay)
+	var newestKey *byJwtKey
+	for _, key := range self.keys {
+		if key.retired {
+			continue
+		}
+		if _, ok := key.privateKey.(*byJwtPairPrivateKey); !ok {
+			continue
+		}
+		if !key.modifyTime.After(settleTime) {
+			return key
+		}
+		if newestKey == nil {
+			newestKey = key
+		}
+	}
+	return newestKey
+}
+
+// The single private keys in order, the signing key first. With no signing
+// key, in order. Pairs are left out.
 func (self *byJwtKeys) privateKeysSigningFirst(signingKey *byJwtKey) []crypto.PrivateKey {
 	privateKeys := []crypto.PrivateKey{}
 	if signingKey != nil {
 		privateKeys = append(privateKeys, signingKey.privateKey)
 	}
 	for _, key := range self.keys {
+		if _, ok := key.privateKey.(*byJwtPairPrivateKey); ok {
+			continue
+		}
 		if key != signingKey {
 			privateKeys = append(privateKeys, key.privateKey)
 		}
@@ -331,18 +405,18 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 		return nil, err
 	}
 	if previous == nil {
-		glog.Infof("[jwt]paths: %s", keyPaths)
+		glog.Infof("[jwt]configured %d key path(s)", len(keyPaths))
 	}
 
 	keys := &byJwtKeys{
 		kidPublicKeys:         map[string]crypto.PublicKey{},
-		pathKeys:              map[string]*byJwtKey{},
-		pathFailedModifyTimes: map[string]time.Time{},
+		pathKeys:              map[byJwtKeyPath]*byJwtKey{},
+		pathFailedModifyTimes: map[byJwtKeyPath]time.Time{},
 	}
 	listedKeys := map[*byJwtKey]bool{}
 	errs := []error{}
 	for _, keyPath := range keyPaths {
-		paths, err := settings.resourcePaths(keyPath)
+		paths, err := settings.resourcePaths(keyPath.name)
 		if err != nil {
 			if previous != nil {
 				return nil, err
@@ -351,6 +425,7 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 			continue
 		}
 		for _, path := range paths {
+			keyFile := byJwtKeyPath{name: path, pair: keyPath.pair}
 			info, err := os.Stat(path)
 			if err != nil {
 				errs = append(errs, err)
@@ -358,14 +433,14 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 			}
 			modifyTime := info.ModTime()
 			if previous != nil {
-				if key, ok := previous.pathKeys[path]; ok && key.modifyTime.Equal(modifyTime) {
+				if key, ok := previous.pathKeys[keyFile]; ok && key.modifyTime.Equal(modifyTime) {
 					keys.keys = append(keys.keys, key)
-					keys.pathKeys[path] = key
+					keys.pathKeys[keyFile] = key
 					listedKeys[key] = true
 					continue
 				}
-				if failedModifyTime, ok := previous.pathFailedModifyTimes[path]; ok && failedModifyTime.Equal(modifyTime) {
-					keys.pathFailedModifyTimes[path] = failedModifyTime
+				if failedModifyTime, ok := previous.pathFailedModifyTimes[keyFile]; ok && failedModifyTime.Equal(modifyTime) {
+					keys.pathFailedModifyTimes[keyFile] = failedModifyTime
 					continue
 				}
 			}
@@ -375,10 +450,10 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 				errs = append(errs, err)
 				continue
 			}
-			privateKey, keyType, err := parseByJwtPrivateKey(bytes)
+			privateKey, keyType, err := parseByJwtPrivateKey(bytes, keyPath.pair)
 			if err != nil {
 				glog.Errorf("[jwt]could not load key \"%s\". err = %s\n", path, err)
-				keys.pathFailedModifyTimes[path] = modifyTime
+				keys.pathFailedModifyTimes[keyFile] = modifyTime
 				errs = append(errs, err)
 				continue
 			}
@@ -395,7 +470,7 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 				glog.Errorf("[jwt]could not compute kid: %s\n", err)
 			}
 			keys.keys = append(keys.keys, key)
-			keys.pathKeys[path] = key
+			keys.pathKeys[keyFile] = key
 			listedKeys[key] = true
 		}
 	}
@@ -433,14 +508,26 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 		}
 	}
 	for _, key := range keys.keys {
+		if pairPublicKey, ok := key.publicKey.(*byJwtPairPublicKey); ok {
+			keys.pairVerificationKeys = append(keys.pairVerificationKeys, pairPublicKey)
+			continue
+		}
 		keys.verificationKeys = append(keys.verificationKeys, key.publicKey)
 	}
 	return keys, nil
 }
 
-// A pem private key in sec 1 (ec), pkcs 8 or pkcs 1 form, and the form's name.
-func parseByJwtPrivateKey(bytes []byte) (crypto.PrivateKey, string, error) {
-	block, _ := pem.Decode(bytes)
+// A pair is read only from its own path. A legacy path uses the first PEM
+// block, which can be followed by certificates or other legacy material.
+func parseByJwtPrivateKey(keyPem []byte, pair bool) (crypto.PrivateKey, string, error) {
+	if pair {
+		key, err := parseByJwtPairPrivateKey(keyPem)
+		if err != nil {
+			return nil, "", err
+		}
+		return key, "pair", nil
+	}
+	block, _ := pem.Decode(keyPem)
 	if block == nil {
 		return nil, "", errors.New("no pem block")
 	}
@@ -459,4 +546,112 @@ func parseByJwtPrivateKey(bytes []byte) (crypto.PrivateKey, string, error) {
 		keyErrs = append(keyErrs, err)
 	}
 	return nil, "", errors.Join(keyErrs...)
+}
+
+// The pair alg (§7.8): an RSA-PSS SHA-256 signature, then an ML-DSA-65
+// signature, each over the JWS signing input. The verifier needs both.
+const byJwtAlgPair = sidecar.TokenPairAlg
+
+const (
+	byJwtPairRsaBitCount = 3072
+	byJwtPairKidPrefix   = "pair-"
+)
+
+// A pair's private keys: RSA-3072 and ML-DSA-65.
+type byJwtPairPrivateKey struct {
+	rsa   *rsa.PrivateKey
+	mlDsa *mldsa.PrivateKey
+}
+
+// A pair's public keys.
+type byJwtPairPublicKey struct {
+	rsa   *rsa.PublicKey
+	mlDsa *mldsa.PublicKey
+}
+
+func (self *byJwtPairPrivateKey) Public() crypto.PublicKey {
+	return &byJwtPairPublicKey{rsa: &self.rsa.PublicKey, mlDsa: self.mlDsa.PublicKey()}
+}
+
+func (self *byJwtPairPublicKey) Equal(other crypto.PublicKey) bool {
+	o, ok := other.(*byJwtPairPublicKey)
+	return ok && self.rsa.Equal(o.rsa) && self.mlDsa.Equal(o.mlDsa)
+}
+
+// The pair's kid: "pair-" and the base64url sha256 of the RSA key's PKIX DER
+// followed by the ML-DSA-65 public key's encoding.
+func (self *byJwtPairPublicKey) kid() (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(self.rsa)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(append(der, self.mlDsa.Bytes()...))
+	return byJwtPairKidPrefix + base64.RawURLEncoding.EncodeToString(sum[:]), nil
+}
+
+// Exactly two PKCS #8 blocks, an RSA-3072 key with exponent 65537 then an ML-DSA-65 key.
+func parseByJwtPairPrivateKey(keyPem []byte) (*byJwtPairPrivateKey, error) {
+	rsaBlock, rest := pem.Decode(keyPem)
+	mlDsaBlock, rest := pem.Decode(rest)
+	if rsaBlock == nil || mlDsaBlock == nil || rsaBlock.Type != "PRIVATE KEY" ||
+		mlDsaBlock.Type != "PRIVATE KEY" || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("a pair requires exactly two PRIVATE KEY PEM blocks")
+	}
+	parsedRsa, err := x509.ParsePKCS8PrivateKey(rsaBlock.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("the pair's first block: %w", err)
+	}
+	rsaKey, ok := parsedRsa.(*rsa.PrivateKey)
+	if !ok || rsaKey.N.BitLen() != byJwtPairRsaBitCount || rsaKey.E != 65537 {
+		return nil, fmt.Errorf("the pair's first block is not an RSA-%d key", byJwtPairRsaBitCount)
+	}
+	parsedMlDsa, err := x509.ParsePKCS8PrivateKey(mlDsaBlock.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("the pair's second block: %w", err)
+	}
+	mlDsaKey, ok := parsedMlDsa.(*mldsa.PrivateKey)
+	if !ok || mlDsaKey.PublicKey().Parameters() != mldsa.MLDSA65() {
+		return nil, errors.New("the pair's second block is not an ML-DSA-65 key")
+	}
+	return &byJwtPairPrivateKey{rsa: rsaKey, mlDsa: mlDsaKey}, nil
+}
+
+// The pair's JWS method. It signs with a *byJwtPairPrivateKey and verifies
+// with a *byJwtPairPublicKey, both halves required. Registered under the alg
+// so a holder's unverified read of a pair token decodes in a process that
+// does not import oauth, whose own method for the same alg (oauth/keys.go)
+// replaces it where it does; session verifies pair tokens itself
+// (verifyByJwtPair), never through the registry.
+type byJwtSigningMethodPair struct{}
+
+var byJwtPairMethod = &byJwtSigningMethodPair{}
+
+func init() {
+	gojwt.RegisterSigningMethod(byJwtAlgPair, func() gojwt.SigningMethod {
+		return byJwtPairMethod
+	})
+}
+
+func (self *byJwtSigningMethodPair) Alg() string {
+	return byJwtAlgPair
+}
+
+func (self *byJwtSigningMethodPair) Sign(signingString string, key any) ([]byte, error) {
+	pairKey, ok := key.(*byJwtPairPrivateKey)
+	if !ok || pairKey == nil {
+		return nil, gojwt.ErrInvalidKeyType
+	}
+	return sidecar.SignTokenPair(&sidecar.TokenPairPrivateKey{Rsa: pairKey.rsa, MlDsa: pairKey.mlDsa}, []byte(signingString))
+}
+
+// Both halves must verify, and the signature must be the two exactly.
+func (self *byJwtSigningMethodPair) Verify(signingString string, sig []byte, key any) error {
+	publicKey, ok := key.(*byJwtPairPublicKey)
+	if !ok || publicKey == nil {
+		return gojwt.ErrInvalidKeyType
+	}
+	if err := sidecar.VerifyTokenPair(&sidecar.TokenPairPublicKey{Rsa: publicKey.rsa, MlDsa: publicKey.mlDsa}, []byte(signingString), sig); err != nil {
+		return gojwt.ErrSignatureInvalid
+	}
+	return nil
 }
