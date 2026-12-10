@@ -681,8 +681,21 @@ func TestAbuseProductionCommunityReachesOnlyWhatUrnetworkHolds(t *testing.T) {
 			t.Errorf("paged %s, whole %s", pagedBytes, recordsBytes)
 		}
 
-		// a hold placed outside a grace covers the network's server rows alone
-		testRetentionHold(t, ctx, world.networkId, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+		// A hold outside a grace can be placed without an available hosted log source.
+		newTestLegalHoldStore(t)
+		SetAbuseHoldSoftStateSource(NewAbuseHoldSoftStateSource(nil, nil))
+		hold, inserted, err := PlaceLegalHold(ctx, &LegalHoldArgs{
+			NetworkId: world.networkId,
+			CaseId:    world.caseId,
+			Kind:      sidecar.HoldKindPreserve2703f,
+		}, now, nil)
+		if err != nil || !inserted {
+			t.Fatalf("placing Community hold: inserted %t, err %v", inserted, err)
+		}
+		headers, keys := testHoldSoftStateParts(t, ctx, hold.NetworkId, hold.CaseId)
+		if len(headers) != 1 || !headers[0].Complete || len(keys) != 0 {
+			t.Fatalf("Community hold soft state: %d parts, %d keys", len(headers), len(keys))
+		}
 		if !HeldNetworkIds(ctx, now)[world.networkId] {
 			t.Fatal("the hold does not stand")
 		}
