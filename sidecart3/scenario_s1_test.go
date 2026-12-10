@@ -723,7 +723,7 @@ func (self *s1Network) confirmSignedInBrowser(ctx context.Context, signer *sidec
 	}
 	state := client.State()
 	row := state.SidecarRow(id)
-	if !bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) || !bytes.Equal(row.GetMemberId(), memberId.Bytes()) {
+	if !bytes.Equal(state.IdentityKey(id), identity.IdentityPublicKey) || !bytes.Equal(row.GetMemberId(), memberId.Bytes()) {
 		return errors.New("the log admitted a different identity")
 	}
 	if burner {

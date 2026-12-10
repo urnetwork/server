@@ -146,7 +146,10 @@ func (self *tlsInstallTestNetwork) device(targets []string, actions ...protocol.
 		t.Fatal(err)
 	}
 	sidecarId := self.view.AddDevice(self.memberId)
-	self.view.Sidecar(sidecarId).Row.IdentityPublicKey = identityPublicKey
+	// the row holds the key's hash (D-TEAM-44), the admission its key
+	identityKeySha256 := bridge.SigningKeyHash(identityPublicKey)
+	self.view.Sidecar(sidecarId).Row.IdentityKeySha256 = identityKeySha256[:]
+	self.view.Sidecar(sidecarId).IdentityKey = identityPublicKey
 	atom := sidecartest.FakeAclSidecarAtom(sidecarId)
 	self.atoms = append(self.atoms, atom)
 	if 0 < len(targets) {

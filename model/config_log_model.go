@@ -423,7 +423,8 @@ func (self *ConfigLogSequencer) Core() *sidecar.ConfigSequencer {
 }
 
 // The core's settings from this sequencer's: the counts settings set, its
-// clock, its verifiers' settings and a holder's control files.
+// clock, its verifiers' settings, the look-up of the keys their rows name by
+// hash and a holder's control files.
 func (self *ConfigLogSequencer) coreSettings() *sidecar.ConfigSequencerSettings {
 	coreSettings := sidecar.DefaultConfigSequencerSettings()
 	if 0 < self.settings.AppendAttemptCount {
@@ -439,6 +440,11 @@ func (self *ConfigLogSequencer) coreSettings() *sidecar.ConfigSequencerSettings 
 		coreSettings.Clock = self.settings.Clock
 	}
 	coreSettings.Verifier = self.verifierSettings()
+	// the keys a verifier's rows name by hash and no entry it applied carried, from the network's identity rows
+	// (D-TEAM-44)
+	coreSettings.SigningKeyFetcher = func(networkId sidecar.Id) sidecar.SigningKeyFetcher {
+		return sidecarSigningKeyIdentityFetcher{networkId: server.Id(networkId)}
+	}
 	coreSettings.Control = self.control
 	return coreSettings
 }
@@ -925,20 +931,23 @@ func (self *ConfigLogSequencer) Admitted(ctx context.Context, networkId server.I
 	return admitted, configLogCoreReadError(err)
 }
 
-// The identity key the network's verified state admits sidecarId under, nil
-// when it holds no live admission of it, revoked and parked rows included:
-// what api asks before it takes a restored sidecar's binding again (§5.6,
-// §19.10), so a binding re-registers only an identity key the log admits.
-func (self *ConfigLogSequencer) AdmittedIdentityKey(ctx context.Context, networkId server.Id, sidecarId sidecar.Id) ([]byte, error) {
+// Whether the network's verified state admits sidecarId under exactly
+// identityPublicKey: a live, unparked row whose identity_key_sha256 is that
+// key's hash (D-TEAM-44). What api asks before it takes a restored sidecar's
+// binding again (§5.6, §19.10), so a binding re-registers only an identity key
+// the log admits. The row holds the hash alone and the caller brings the key,
+// so the check needs no key look-up: a Postgres restore that lost the identity
+// row, the one place api kept the key, still finds the row that names it.
+func (self *ConfigLogSequencer) AdmitsIdentityKey(ctx context.Context, networkId server.Id, sidecarId sidecar.Id, identityPublicKey []byte) (bool, error) {
 	state, err := self.Core().State(ctx, sidecar.Id(networkId))
 	if err != nil || state == nil {
-		return nil, configLogCoreReadError(err)
+		return false, configLogCoreReadError(err)
 	}
 	row := state.SidecarRow(sidecarId)
-	if row == nil || row.GetRevokedAt() != 0 || row.GetParkedAt() != 0 || len(row.GetIdentityPublicKey()) == 0 {
-		return nil, nil
+	if row == nil || row.GetRevokedAt() != 0 || row.GetParkedAt() != 0 {
+		return false, nil
 	}
-	return bytes.Clone(row.GetIdentityPublicKey()), nil
+	return state.IdentityKeyMatches(sidecarId, identityPublicKey), nil
 }
 
 // This process's sequencers, in two slots (§19.4's writers that share a
