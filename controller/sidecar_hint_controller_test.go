@@ -180,7 +180,10 @@ func TestSidecarHintItemDecodesItsFourFieldsAlone(t *testing.T) {
 		"a null field": `"hint":null`,
 	} {
 		if err := json.Unmarshal([]byte(`{"hints":[{`+itemText+`,`+extra+`}]}`), &SidecarHintArgs{}); err == nil {
-			t.Errorf("%s decoded", name)
+			t.Errorf("%s decoded in a hint item", name)
+		}
+		if err := json.Unmarshal([]byte(`{"hints":[{`+itemText+`}],`+extra+`}`), &SidecarHintArgs{}); err == nil {
+			t.Errorf("%s decoded in the request envelope", name)
 		}
 	}
 	// a version as a JSON number is no decimal string

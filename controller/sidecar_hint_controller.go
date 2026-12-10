@@ -95,6 +95,19 @@ type SidecarHintArgs struct {
 	Hints []*SidecarHintItem `json:"hints"`
 }
 
+// Decodes the request envelope, which carries only the hints list.
+func (self *SidecarHintArgs) UnmarshalJSON(data []byte) error {
+	type plainArgs SidecarHintArgs
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	args := plainArgs{}
+	if err := decoder.Decode(&args); err != nil {
+		return err
+	}
+	*self = SidecarHintArgs(args)
+	return nil
+}
+
 // One item's answer.
 type SidecarHintItemResult struct {
 	// 200 when the hint was written; 403 for a target that is no client of the caller's network; 503 for one whose

@@ -164,6 +164,10 @@ func TestSidecarHintRateCountsAllOrNoneAMinuteANetwork(t *testing.T) {
 		if retryAfterMs, err := CountSidecarHintItems(ctx, networkId, 64, next, settings); err != nil || retryAfterMs != 0 {
 			t.Fatalf("the next minute: %d ms, %v", retryAfterMs, err)
 		}
+		// A host whose clock is still in the previous minute cannot reopen that window or erase the new count.
+		if retryAfterMs, err := CountSidecarHintItems(ctx, networkId, 1, next.Add(-time.Millisecond), settings); err != nil || retryAfterMs != 1 {
+			t.Fatalf("a call from the previous minute: %d ms, %v", retryAfterMs, err)
+		}
 		if itemCount := testSidecarHintItemCount(t, ctx, networkId, next); itemCount != 64 {
 			t.Fatalf("%d items counted in the next minute, want 64", itemCount)
 		}

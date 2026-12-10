@@ -70,14 +70,20 @@ func sidecarHintRateKey(networkId server.Id) string {
 
 // KEYS[1] is the network's counter; ARGV[1] the window's index, ARGV[2] the items to count, ARGV[3] the limit and
 // ARGV[4] the key's ttl in ms. Counts all of the items or none. Returns {counted, the items used in the window
-// after}. A counter of another window, or one in no form this writes, counts as none used.
+// after}. A past counter or one in no form this writes counts as none used. An out-of-order caller cannot roll a
+// later window back.
 var sidecarHintRateScript = redis.NewScript(`
 local used = 0
 local held = redis.call('GET', KEYS[1])
 if held then
 	local window, value = string.match(held, '^(%-?%d+):(%d+)$')
-	if window == ARGV[1] then
-		used = tonumber(value)
+	if window then
+		if tonumber(ARGV[1]) < tonumber(window) then
+			return {0, tonumber(value)}
+		end
+		if window == ARGV[1] then
+			used = tonumber(value)
+		end
 	end
 end
 local count = tonumber(ARGV[2])
@@ -89,7 +95,7 @@ return {1, used + count}
 `)
 
 // Counts itemCount items of networkId's against its rate at now. retryAfterMs is 0 when they were counted; otherwise
-// nothing was, and it says how long the window still runs, at least 1. An error is Redis not answering, or settings
+// nothing was, and it says how long until the caller's next window, at least 1. An error is Redis not answering, or settings
 // or a count the rate cannot run with: nothing is known to be counted then, and the caller asks for nothing.
 func CountSidecarHintItems(ctx context.Context, networkId server.Id, itemCount int, now time.Time, settings *SidecarHintRateSettings) (retryAfterMs uint32, returnErr error) {
 	if settings == nil {
