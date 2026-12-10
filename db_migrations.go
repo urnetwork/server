@@ -12116,6 +12116,13 @@ var migrations = []any{
 	// running release never reads it. Apply before deploying the connect,
 	// taskworker and platformauth that use it; the nightly's migrate does.
 	newSqlMigration(platformAuthServerKeySchemaSql),
+
+	// Confidential oauth clients (oauth_client_secret_schema.go): one nullable
+	// column on oauth_client, added only when absent under a five-second lock
+	// bound. Nothing is rewritten, and the running release never reads it.
+	// Apply before deploying the api that reads and writes it; the nightly's
+	// migrate does.
+	newSqlMigration(oauthClientSecretSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

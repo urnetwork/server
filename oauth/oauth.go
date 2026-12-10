@@ -50,6 +50,11 @@ const (
 	ScopeMcpFetch = "mcp:fetch"
 )
 
+// The resource a token is for when the authorization request names none: the
+// mcp server, the one resource this server issues tokens for. Kept equal to
+// mcp.McpResource (its test checks).
+var DefaultResource = "https://mcp.bringyour.com"
+
 // The scopes a client may request at the authorization server.
 func SupportedScopes() []string {
 	return []string{
