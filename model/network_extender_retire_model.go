@@ -88,20 +88,22 @@ func RetireDisplacedNetworkExtenders(
 	server.Tx(ctx, func(tx server.PgTx) {
 		retirements = []*NetworkExtenderRetirement{}
 
-		// the addresses first, then their extenders, in the order the probes
-		// lock them (RecordNetworkExtenderProbeResult). An address is probed
+		// the displaced extenders first, in extender id order, then their
+		// addresses: the order every writer of more than one row of an
+		// extender takes them in (lockNetworkExtenderInTx). Taking the
+		// addresses first, this held a displaced identity's address while it
+		// waited for that identity's other address, which a probe failing the
+		// other family holds while it waits for this one. An address is probed
 		// over tcp when it lists tcp, or lists no webrtc (probeExtenderAddress)
 		extenderIds := []server.Id{}
 		result, err := tx.Query(
 			ctx,
 			`
-			UPDATE network_extender_address
-			SET
-				active = false,
-				consecutive_probe_failures = 0
+			SELECT network_extender.extender_id
 			FROM network_extender
+			JOIN network_extender_address ON
+				network_extender_address.extender_id = network_extender.extender_id
 			WHERE
-				network_extender.extender_id = network_extender_address.extender_id AND
 				network_extender.network_id = $1 AND
 				network_extender.extender_id != $2 AND
 				network_extender.create_time < $3 AND
@@ -114,7 +116,8 @@ func RetireDisplacedNetworkExtenders(
 					network_extender_address.carriers ~ $7 OR
 					network_extender_address.carriers !~ $8
 				)
-			RETURNING network_extender_address.extender_id
+			ORDER BY network_extender.extender_id
+			FOR UPDATE OF network_extender
 			`,
 			activated.Extender.NetworkId,
 			activated.Extender.ExtenderId,
@@ -132,12 +135,34 @@ func RetireDisplacedNetworkExtenders(
 				extenderIds = append(extenderIds, extenderId)
 			}
 		})
+		if len(extenderIds) == 0 {
+			return
+		}
+
+		// An extender holds one address per family, so each id is one address.
+		// The rows the selection matched cannot change under the extenders'
+		// locks: only an activation, which upserts the extender first, moves
+		// an address or its carriers.
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+			UPDATE network_extender_address
+			SET
+				active = false,
+				consecutive_probe_failures = 0
+			WHERE
+				extender_id = ANY($1::uuid[]) AND
+				ip_version = $2 AND
+				active
+			`,
+			extenderIds,
+			ipVersion,
+		))
 
 		if Testing_NetworkExtenderRetireBarrier != nil {
 			Testing_NetworkExtenderRetireBarrier()
 		}
 
-		// an extender holds one address per family, so each id is one address
 		for _, extenderId := range extenderIds {
 			retirement := &NetworkExtenderRetirement{
 				ExtenderId: extenderId,
