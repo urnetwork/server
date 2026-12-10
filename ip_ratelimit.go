@@ -86,7 +86,11 @@ type ConnectionRateLimitSettings struct {
 	// Concurrent connections allowed for one ip and handler.
 	MaxTotalConnectionCount int
 	TotalConnectionDelay    time.Duration
-	TotalExpiration         time.Duration
+	// The concurrent counter's expiry, re-armed at each admission. The release
+	// of its last connection deletes the counter, so the expiry only ends a
+	// counter whose connections outlived it without a new admission, or one a
+	// connect process left when it ended without releasing.
+	TotalExpiration time.Duration
 
 	// How long an admission waits for its counters. One whose store fails or
 	// takes longer is admitted uncounted (ConnectionRateLimit.OpenErr). Well
@@ -120,7 +124,8 @@ type connectionRateLimitCharge struct {
 type rateLimitWindowCounter func(
 	ctx context.Context,
 	key string,
-	duration time.Duration,
+	// the time left in the key's window: the key expires then
+	ttl time.Duration,
 ) (int64, error)
 
 // Atomically records one sliding-window attempt. Key position is conditional:
@@ -172,6 +177,23 @@ end
 return 0
 `)
 
+// Releases one connection from its address's concurrent counter
+// ({connect_<hash>}total_<handler>) and returns the count left. The release of
+// the last connection deletes the counter, so the address hash in its name is
+// kept only while the address has a connection counted (owner, 2026-12-10).
+// A decrement can recreate an expired counter: one that falls to zero or below
+// is deleted, and a counter otherwise without an expiry gets ARGV[1] ms,
+// without extending a live counter's expiry.
+var connectionTotalReleaseScript = redis.NewScript(`
+local count = redis.call('DECR', KEYS[1])
+if count <= 0 then
+    redis.call('DEL', KEYS[1])
+elseif redis.call('PTTL', KEYS[1]) == -1 then
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+return count
+`)
+
 // Removes histories after a successful authenticated operation.
 var ipRateLimitAttemptSuccessScript = redis.NewScript(`
 for _, key in ipairs(KEYS) do
@@ -188,8 +210,12 @@ func DefaultConnectionRateLimitSettings() *ConnectionRateLimitSettings {
 		BurstConnectionDelay:    500 * time.Millisecond,
 		MaxTotalConnectionCount: 200,
 		TotalConnectionDelay:    30 * time.Second,
-		TotalExpiration:         7 * 24 * time.Hour,
-		StoreTimeout:            2 * time.Second,
+		// the counter is deleted at the release of its last connection; this
+		// bounds one a connect process left when it ended without releasing
+		// (owner, 2026-12-10: the hash in its name is kept no longer than its
+		// connections need; it was 7 days)
+		TotalExpiration: 24 * time.Hour,
+		StoreTimeout:    2 * time.Second,
 	}
 }
 
@@ -565,21 +591,23 @@ func CheckWalletChallengeIpRateLimit(
 
 	Tx(ctx, func(tx PgTx) {
 		attemptId = NewId()
-		// The port is recorded for forensics but must not be part of the
-		// count key: every request arrives on a fresh ephemeral port, so
-		// keying on it gave each attempt its own bucket and no limit ever
-		// engaged. Key on the address hash alone, as
-		// CheckNetworkCreateIpRateLimit and CheckIpRateLimitAttempt do.
+		// The port is not kept (owner, 2026-12-10: a rate limit keeps no more
+		// of an address than it counts by): the column, NOT NULL in the
+		// schema, is written 0. It must never be part of the count key either:
+		// every request arrives on a fresh ephemeral port, so keying on it gave
+		// each attempt its own bucket and no limit ever engaged. Key on the
+		// address hash alone, as CheckNetworkCreateIpRateLimit and
+		// CheckIpRateLimitAttempt do. An attempt is removed once past the
+		// lookback (model.RemoveExpiredWalletAuthChallengeAttempts).
 		RaisePgResult(tx.Exec(
 			ctx,
 			`
 				INSERT INTO wallet_auth_challenge_attempt
 				(wallet_auth_challenge_attempt_id, client_address_hash, client_address_port, success)
-				VALUES ($1, $2, $3, $4)
+				VALUES ($1, $2, 0, $3)
 			`,
 			attemptId,
 			client.clientIpHash[:],
-			clientPort,
 			false,
 		))
 
@@ -736,10 +764,20 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 
 	// Both counters for one caller share a Redis hash tag so the transaction
 	// stays in one cluster slot while different callers distribute normally.
+	burstNow := NowUtc()
+	burstWindowSeconds := int64(self.settings.BurstDuration / time.Second)
+	burstWindow := burstNow.Unix() / burstWindowSeconds
 	burstKey := fmt.Sprintf(
 		"{connect_%s}burst_%d",
 		self.client.clientIpHashHex,
-		NowUtc().Unix()/int64(self.settings.BurstDuration/time.Second),
+		burstWindow,
+	)
+	// the burst counter expires at the end of the window it counts (owner,
+	// 2026-12-10: a counter keeps the hash in its name no longer than its
+	// window); it was kept a whole window past its last admission
+	burstTtl := max(
+		time.Unix((burstWindow+1)*burstWindowSeconds, 0).Sub(burstNow),
+		time.Millisecond,
 	)
 	totalKey := fmt.Sprintf(
 		"{connect_%s}total_%s",
@@ -753,19 +791,12 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 		var cleanupErr error
 		var totalCount int64
 		Redis(cleanupCtx, func(r RedisClient) {
-			var totalCmd *redis.IntCmd
-			_, pipelineErr := r.Pipelined(cleanupCtx, func(pipe redis.Pipeliner) error {
-				totalCmd = pipe.Decr(cleanupCtx, totalKey)
-				// A decrement can recreate an expired key. Keep that repair bounded
-				// without extending a live counter's original expiry.
-				pipe.ExpireNX(cleanupCtx, totalKey, self.settings.TotalExpiration)
-				return nil
-			})
-			if pipelineErr != nil {
-				cleanupErr = pipelineErr
-				return
-			}
-			totalCount, cleanupErr = totalCmd.Result()
+			totalCount, cleanupErr = connectionTotalReleaseScript.Run(
+				cleanupCtx,
+				r,
+				[]string{totalKey},
+				self.settings.TotalExpiration.Milliseconds(),
+			).Int64()
 		})
 		// the connect limit lines name no caller: not its address, and not the
 		// address hash its counters are keyed by, which is reversible over the
@@ -790,7 +821,7 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 			charge.raised = recover()
 			charged <- charge
 		}()
-		self.charge(burstKey, totalKey, &charge)
+		self.charge(burstKey, burstTtl, totalKey, &charge)
 	}()
 	// what the store charges once nothing waits for it is released when it has
 	releaseLate := func() {
@@ -878,13 +909,13 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 }
 
 // Charges both counters for one connection.
-func (self *ConnectionRateLimit) charge(burstKey string, totalKey string, charge *connectionRateLimitCharge) {
+func (self *ConnectionRateLimit) charge(burstKey string, burstTtl time.Duration, totalKey string, charge *connectionRateLimitCharge) {
 	Redis(self.ctx, func(r RedisClient) {
 		var burstCmd *redis.IntCmd
 		var totalCmd *redis.IntCmd
 		_, pipelineErr := r.TxPipelined(self.ctx, func(pipe redis.Pipeliner) error {
 			burstCmd = pipe.Incr(self.ctx, burstKey)
-			pipe.Expire(self.ctx, burstKey, self.settings.BurstDuration)
+			pipe.PExpire(self.ctx, burstKey, burstTtl)
 
 			totalCmd = pipe.Incr(self.ctx, totalKey)
 			pipe.Expire(self.ctx, totalKey, self.settings.TotalExpiration)
@@ -939,7 +970,8 @@ func checkRateLimitWindow(
 		}, nil
 	}
 
-	window := NowUtc().UnixMilli() / settings.Duration.Milliseconds()
+	now := NowUtc()
+	window := now.UnixMilli() / settings.Duration.Milliseconds()
 	key := fmt.Sprintf(
 		"{ratelimit_%s_%s}%s_%d",
 		settings.Namespace,
@@ -947,7 +979,8 @@ func checkRateLimitWindow(
 		settings.Name,
 		window,
 	)
-	count, err := counter(ctx, key, settings.Duration)
+	// the counter is given the time left in its window as its ttl
+	count, err := counter(ctx, key, rateLimitWindowRemaining(settings.Duration, now))
 	if err != nil {
 		return RateLimitResult{}, err
 	}
@@ -970,7 +1003,10 @@ func rateLimitWindowKey(key string, duration time.Duration, now time.Time) (stri
 }
 
 // IncrementRateLimitWindow atomically increments the current epoch-aligned
-// fixed-window counter and gives that physical key a bounded cleanup TTL.
+// fixed-window counter. The window's key expires at the window's end (owner,
+// 2026-12-10: a counter keeps the hash in its name no longer than its window);
+// it used to be given a whole window from each count, so a counter last
+// counted near the end of its window lived almost two.
 func IncrementRateLimitWindow(ctx context.Context, key string, duration time.Duration) (int64, error) {
 	return incrementRateLimitWindowAt(ctx, key, duration, NowUtc())
 }
@@ -985,15 +1021,20 @@ func incrementRateLimitWindowAt(
 	if err != nil {
 		return 0, err
 	}
-	return incrementRateLimitCounter(ctx, windowKey, duration)
+	return incrementRateLimitCounter(ctx, windowKey, rateLimitWindowRemaining(duration, now))
 }
 
-// IncrementRateLimitWindowToEnd is IncrementRateLimitWindow for a counter
-// that must not outlive the window it counts: the window's key expires at the
-// window's end (PEXPIREAT). IncrementRateLimitWindow gives the key a TTL of a
-// whole window from each count instead, so a counter last counted near the
-// end of its window lives almost two. The lag limits keep no counter past
-// its window (lag.dev/PLAN.md A6).
+// The time from now to the end of the epoch-aligned fixed window of length
+// duration that now falls in, at least a millisecond.
+func rateLimitWindowRemaining(duration time.Duration, now time.Time) time.Duration {
+	windowMillis := duration.Milliseconds()
+	windowEnd := time.UnixMilli((now.UnixMilli()/windowMillis + 1) * windowMillis)
+	return max(windowEnd.Sub(now), time.Millisecond)
+}
+
+// IncrementRateLimitWindowToEnd is IncrementRateLimitWindow with the
+// window's end set as a time (PEXPIREAT) rather than as the time left in it.
+// The lag limits keep no counter past its window (lag.dev/PLAN.md A6).
 func IncrementRateLimitWindowToEnd(ctx context.Context, key string, duration time.Duration) (int64, error) {
 	return incrementRateLimitWindowToEndAt(ctx, key, duration, NowUtc())
 }
@@ -1027,17 +1068,18 @@ func incrementRateLimitWindowToEndAt(
 }
 
 // incrementRateLimitCounter owns only the atomic Redis increment and cleanup
-// TTL. Its callers must supply an already window-qualified physical key.
+// TTL. Its callers must supply an already window-qualified physical key, and
+// the time left in that window as its ttl.
 func incrementRateLimitCounter(
 	ctx context.Context,
 	key string,
-	duration time.Duration,
+	ttl time.Duration,
 ) (count int64, returnErr error) {
 	Redis(ctx, func(r RedisClient) {
 		var countCmd *redis.IntCmd
 		_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 			countCmd = pipe.Incr(ctx, key)
-			pipe.Expire(ctx, key, duration)
+			pipe.PExpire(ctx, key, ttl)
 			return nil
 		})
 		if err != nil {

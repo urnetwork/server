@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -21,9 +22,11 @@ func accountExpiryTestIdAt(t time.Time) server.Id {
 
 // The hourly account expiry removes the rate limit histories, the reset codes
 // and the name cool-downs that are past every reader, and keeps every row a
-// reader can still count: an attempt inside its 24-hour window or its day of
-// margin, a reset code issued an hour ago, a device add inside the last 30
-// minutes, and a name still cooling down or just released.
+// reader can still count: an account action attempt inside its 24-hour window
+// or its day of margin, an attempt of a budget keyed by an address hash and a
+// sign-up attempt inside their own window only (owner, 2026-12-10), a reset
+// code issued an hour ago, a device add inside the last 30 minutes, and a name
+// still cooling down or just released.
 func TestRemoveExpiredAuthCodesRemovesEndedAccountRows(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -37,15 +40,18 @@ func TestRemoveExpiredAuthCodesRemovesEndedAccountRows(t *testing.T) {
 			keep  bool
 		}
 		rows := []row{}
-		insertAttempt := func(at time.Time, keep bool) {
+		insertActionAttempt := func(action string, at time.Time, keep bool) {
 			id := accountExpiryTestIdAt(at)
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `
 					INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
-					VALUES ($1, $2, 'test_action', $3)
-				`, id, userId, at))
+					VALUES ($1, $2, $3, $4)
+				`, id, userId, action, at))
 			})
 			rows = append(rows, row{"network_user_action_attempt", id, keep})
+		}
+		insertAttempt := func(at time.Time, keep bool) {
+			insertActionAttempt("test_action", at, keep)
 		}
 		insertCreateAttempt := func(at time.Time, keep bool) {
 			id := accountExpiryTestIdAt(at)
@@ -92,8 +98,17 @@ func TestRemoveExpiredAuthCodesRemovesEndedAccountRows(t *testing.T) {
 		insertAttempt(ago(72*time.Hour), false)
 		insertAttempt(ago(30*time.Hour), true)
 		insertAttempt(ago(time.Hour), true)
+		// the budgets keyed by an address hash keep their attempts for their
+		// own window: an hour for an extender activation's, a day for a card
+		// purchase start's
+		insertActionAttempt(model.AccountActionExtenderActivateAddressV4, ago(2*time.Hour), false)
+		insertActionAttempt(model.AccountActionExtenderActivateAddressV4, ago(30*time.Minute), true)
+		insertActionAttempt(model.AccountActionStripePurchaseStartAddress, ago(30*time.Hour), false)
+		insertActionAttempt(model.AccountActionStripePurchaseStartAddress, ago(23*time.Hour), true)
+		// a sign-up attempt is kept for its 24-hour window
 		insertCreateAttempt(ago(72*time.Hour), false)
-		insertCreateAttempt(ago(30*time.Hour), true)
+		insertCreateAttempt(ago(30*time.Hour), false)
+		insertCreateAttempt(ago(23*time.Hour), true)
 		insertCreateAttempt(ago(time.Hour), true)
 		insertReset(ago(8*24*time.Hour), false)
 		insertReset(ago(time.Hour), true)

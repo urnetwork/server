@@ -201,8 +201,11 @@ func checkNetworkCreateRateLimit(
 	return nil
 }
 
-// Attempts are kept twice the window that counts them (NetworkCreateDailyWindow).
-const NetworkCreateAttemptRetention = 2 * NetworkCreateDailyWindow
+// Attempts are kept as long as the window that counts them
+// (NetworkCreateDailyWindow), which reads none older (owner, 2026-12-10: a rate
+// limit keeps an address hash no longer than its window needs). The hourly
+// sweep removes them, so an attempt is kept at most 25 hours; it was 49.
+const NetworkCreateAttemptRetention = NetworkCreateDailyWindow
 
 var networkCreateAttemptRetention = newTimeOrderedRetention(
 	RetentionTableNetworkCreateAttempt,

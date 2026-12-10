@@ -43,7 +43,11 @@ type ClientSession struct {
 	// working against the stored hash.
 	clientAddressHash     *[32]byte
 	clientAddressHashPort int
-	Header                map[string][]string
+	// a session a task runs with (NewDeferredClientSession): its record keeps
+	// no part of the scheduling client's address (owner, 2026-12-10), so it
+	// has none, and it never counts as a use of its credential's session
+	deferred bool
+	Header   map[string][]string
 	// the host the request was addressed to: the Host header, or the
 	// :authority of an h2 or h3 request, as the ingress passed it on. Empty on
 	// a session that was not made from a request.
@@ -208,6 +212,22 @@ func NewLocalClientSessionWithAddressHash(ctx context.Context, clientAddressHash
 	}
 }
 
+// Creates the session a task runs with, from a task record that keeps no part
+// of the scheduling client's address: the session has no address, so a
+// consumer that needs one gets a parse error, as for any unparseable address,
+// and it never observes a use (ObserveAuthenticatedUse).
+func NewDeferredClientSession(ctx context.Context, byJwt *ByJwt) *ClientSession {
+	cancelCtx, cancel := context.WithCancel(ctx)
+
+	return &ClientSession{
+		Ctx:      cancelCtx,
+		Cancel:   cancel,
+		deferred: true,
+		Header:   map[string][]string{},
+		ByJwt:    byJwt,
+	}
+}
+
 // Replies to a client credential's request before its client state query.
 // It runs with the credential's verified client id after the signature, the
 // claims, the session horizon, the session revocation marker and this
@@ -333,6 +353,7 @@ func (self *ClientSession) WithByJwt(byJwt *ByJwt) *ClientSession {
 		ClientAddress:         self.ClientAddress,
 		clientAddressHash:     self.clientAddressHash,
 		clientAddressHashPort: self.clientAddressHashPort,
+		deferred:              self.deferred,
 		Header:                self.Header,
 		Host:                  self.Host,
 		ClientInfo:            self.ClientInfo,

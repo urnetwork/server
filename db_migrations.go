@@ -12141,6 +12141,14 @@ var migrations = []any{
 	// Apply before deploying the connect, api, taskworker and monitor that
 	// write and read them.
 	networkClientConnectFactsSchemaMigration,
+
+	// The attempts of the account action budgets keyed by an address hash are
+	// removed once past their window (account_action_address_retention_schema.go,
+	// owner 2026-12-10). The sweep reads them by time through this partial
+	// index, built CONCURRENTLY; a rerun drops an interrupted build first. The
+	// running release neither reads nor needs it. Apply before deploying the
+	// taskworker that sweeps by it.
+	accountActionAddressIndexMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

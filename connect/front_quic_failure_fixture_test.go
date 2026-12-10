@@ -1419,6 +1419,9 @@ func (self *testFailureRedis) commands() int {
 
 // Answers one command: the counters, OK, and nothing for any other read.
 func (self *testFailureRedis) applyWithLock(cmd redis.Cmder) {
+	if self.applyReleaseWithLock(cmd) {
+		return
+	}
 	key := ""
 	if args := cmd.Args(); 1 < len(args) {
 		key = fmt.Sprint(args[1])
@@ -1452,6 +1455,33 @@ func (self *testFailureRedis) applyWithLock(cmd redis.Cmder) {
 	case *redis.StringCmd:
 		cmd.SetErr(redis.Nil)
 	}
+}
+
+// Answers the release of a connection from its total counter, the one script
+// the rate limit runs (server connectionTotalReleaseScript, EVALSHA or EVAL with
+// the counter as its one key): a DECR, and the counter deleted once it falls to
+// zero or below. False for any other command.
+func (self *testFailureRedis) applyReleaseWithLock(cmd redis.Cmder) bool {
+	scriptCmd, ok := cmd.(*redis.Cmd)
+	if !ok || (scriptCmd.Name() != "evalsha" && scriptCmd.Name() != "eval") {
+		return false
+	}
+	args := scriptCmd.Args()
+	if len(args) < 4 || fmt.Sprint(args[2]) != "1" {
+		return false
+	}
+	key := fmt.Sprint(args[3])
+	if !strings.Contains(key, "}total_") {
+		return false
+	}
+	self.keyCounts[key] -= 1
+	self.keyReleases[key] += 1
+	count := self.preloadTotalCount + self.keyCounts[key]
+	if count <= 0 {
+		delete(self.keyCounts, key)
+	}
+	scriptCmd.SetVal(count)
+	return true
 }
 
 // Answers commands together, after any hold.

@@ -44,6 +44,8 @@ func TestConnectionRateLimit(t *testing.T) {
 			}
 		}
 		window := server.NowUtc().Unix() / windowSeconds
+		windowEnd := time.Unix((window+1)*windowSeconds, 0)
+		windowComputedAt := server.NowUtc()
 
 		handlerId := server.NewId()
 		clientIp := "203.0.113.7"
@@ -85,8 +87,11 @@ func TestConnectionRateLimit(t *testing.T) {
 			burstCount, err := r.Get(ctx, burstKey).Int64()
 			connect.AssertEqual(t, nil, err)
 			connect.AssertEqual(t, int64(4), burstCount)
-			burstTtl := r.TTL(ctx, burstKey).Val()
+			// the burst counter expires at the end of the minute it counts,
+			// never a whole window past its last admission (owner, 2026-12-10)
+			burstTtl := r.PTTL(ctx, burstKey).Val()
 			connect.AssertEqual(t, true, 0 < burstTtl && burstTtl <= settings.BurstDuration)
+			connect.AssertEqual(t, true, burstTtl <= windowEnd.Sub(windowComputedAt)+time.Second)
 
 			totalCount, err := r.Get(ctx, totalKey).Int64()
 			connect.AssertEqual(t, nil, err)
@@ -95,31 +100,36 @@ func TestConnectionRateLimit(t *testing.T) {
 			connect.AssertEqual(t, true, 0 < totalTtl && totalTtl <= settings.TotalExpiration)
 		})
 
-		// disconnect must always be called, even for rate limited connections
-		for _, disconnect := range disconnects {
+		// disconnect must always be called, even for rate limited connections.
+		// While a connection is counted the counter keeps its ttl, and the
+		// release of the last one deletes it: the address hash in its name is
+		// kept only while the address has a connection (owner, 2026-12-10)
+		for _, disconnect := range disconnects[:len(disconnects)-1] {
 			disconnect()
 		}
 		server.Redis(ctx, func(r server.RedisClient) {
 			totalCount, err := r.Get(ctx, totalKey).Int64()
 			connect.AssertEqual(t, nil, err)
-			connect.AssertEqual(t, int64(0), totalCount)
+			connect.AssertEqual(t, int64(1), totalCount)
 			totalTtl := r.TTL(ctx, totalKey).Val()
 			connect.AssertEqual(t, true, 0 < totalTtl && totalTtl <= settings.TotalExpiration)
 		})
+		disconnects[len(disconnects)-1]()
+		server.Redis(ctx, func(r server.RedisClient) {
+			connect.AssertEqual(t, int64(0), r.Exists(ctx, totalKey).Val())
+		})
+		connect.AssertEqual(t, 24*time.Hour, DefaultConnectionRateLimitSettings().TotalExpiration)
+		connect.AssertEqual(t, 60*time.Second, DefaultConnectionRateLimitSettings().BurstDuration)
 
-		// a disconnect whose decr recreates an expired total key must not
-		// leave it without a ttl
+		// a disconnect whose decr recreates an expired total key leaves no
+		// key behind
 		_, disconnect = newRateLimit().Connect()
 		server.Redis(ctx, func(r server.RedisClient) {
 			r.Del(ctx, totalKey)
 		})
 		disconnect()
 		server.Redis(ctx, func(r server.RedisClient) {
-			totalCount, err := r.Get(ctx, totalKey).Int64()
-			connect.AssertEqual(t, nil, err)
-			connect.AssertEqual(t, int64(-1), totalCount)
-			totalTtl := r.TTL(ctx, totalKey).Val()
-			connect.AssertEqual(t, true, 0 < totalTtl && totalTtl <= settings.TotalExpiration)
+			connect.AssertEqual(t, int64(0), r.Exists(ctx, totalKey).Val())
 		})
 	})
 }

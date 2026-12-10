@@ -56,14 +56,15 @@ if old then local ok,value=pcall(cjson.decode,old);if ok and tonumber(value.unix
 redis.call('SET',KEYS[2],ARGV[4]);redis.call('PEXPIREAT',KEYS[2],accept);return 1
 `
 
-// The hash-only task context intentionally cannot produce a usage observation.
+// A task's session (hash-only, or deferred) intentionally cannot produce a
+// usage observation.
 //
 // The place of a use is its address's country only, never its city or region
 // (owner, 2026-12-10). Its one reader is the network's own sessions list
 // (GetNetworkSessionsPage), which the apps show as where a session was last
 // used, with the parts they have, and color by its country code.
 func (self *ClientSession) LastUsedObservation(now time.Time) *SessionLastUsed {
-	if self.clientAddressHash != nil {
+	if self.clientAddressHash != nil || self.deferred {
 		return nil
 	}
 	info := self.ClientInfo
@@ -83,7 +84,7 @@ func (self *ClientSession) LastUsedObservation(now time.Time) *SessionLastUsed {
 // Called after successful admission and after owned SQL connections are released.
 // A failed optional sample cannot convert valid authentication into a rejection.
 func (self *ClientSession) ObserveAuthenticatedUse() {
-	if self.ByJwt == nil || self.ByJwt.SessionId == nil || self.clientAddressHash != nil {
+	if self.ByJwt == nil || self.ByJwt.SessionId == nil || self.clientAddressHash != nil || self.deferred {
 		return
 	}
 	defer func() {
