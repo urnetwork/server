@@ -24,8 +24,8 @@ package model
 // it is excepted from mx-2's, evs-8's and gkm-10's ttls, its life being its hold's. While a hold placed after a
 // range began has not finished copying, AbuseHoldCopyPending keeps that range of a table the hold's network has
 // rows in from before the placement, so a stuck copy keeps its own ranges, never another's, and shows up as a
-// warning in the range's retirement, never as a lost row. When a hold ends, its parts move to a live hold of the
-// network placed after it, which they existed at the placement of; otherwise they go with it.
+// warning in the range's retirement, never as a lost row. When a hold ends, its parts move to a later, overlapping
+// live hold of the network whose placement they existed at. Otherwise they go with the expired hold.
 
 import (
 	"bytes"
@@ -283,7 +283,7 @@ type AbuseHoldSoftStateKey struct {
 // Where a copy reads the Redis soft state existing at placement: the network's repos, and each repo's lease fields
 // and its group's acks. A key that does not exist is left out, never an error.
 type AbuseHoldSoftStateSource interface {
-	NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id) ([]server.Id, error)
+	NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id, at time.Time) ([]server.Id, error)
 	RepoSoftState(ctx context.Context, repoId server.Id, at time.Time) ([]*AbuseHoldSoftStateKey, error)
 }
 
@@ -313,7 +313,7 @@ type holdCopyPart struct {
 }
 
 // The hold's parts' headers, in part order, and its highest part number, each read from its part's first bytes.
-func readHoldCopyParts(ctx context.Context, conn server.PgCanQuery, networkId server.Id, caseId server.Id, settings *AbuseHoldCopySettings) (parts []*holdCopyPart, maxPart int) {
+func readHoldCopyParts(ctx context.Context, conn server.PgCanQuery, networkId server.Id, caseId server.Id, settings *AbuseHoldCopySettings) (parts []*holdCopyPart, maxPart int, unreadable bool) {
 	result, err := conn.Query(
 		ctx,
 		`
@@ -334,7 +334,8 @@ func readHoldCopyParts(ctx context.Context, conn server.PgCanQuery, networkId se
 			maxPart = max(maxPart, part)
 			header, _, err := readHoldCopyPartHeader(prefix, settings)
 			if err != nil {
-				// a part no copy wrote is kept and read as nothing's progress
+				// A reserved part with no body is not a corrupt copy.
+				unreadable = unreadable || prefix != nil
 				continue
 			}
 			parts = append(parts, &holdCopyPart{part: part, header: header})
@@ -394,7 +395,7 @@ func RunAbuseHoldCopy(ctx context.Context, networkId server.Id, caseId server.Id
 	var parts []*holdCopyPart
 	var maxPart int
 	server.Db(ctx, func(conn server.PgConn) {
-		parts, maxPart = readHoldCopyParts(ctx, conn, networkId, caseId, settings)
+		parts, maxPart, _ = readHoldCopyParts(ctx, conn, networkId, caseId, settings)
 	})
 	softStateDone := false
 	placementLastPart := 0
@@ -818,67 +819,311 @@ func HoldCopyRegistered(table string) bool {
 	return holdCopyTableOf(table) != nil
 }
 
-// Moves an ending hold's parts to the live hold of its network placed after it with the latest expiry, in the
-// ending transaction: they existed at that hold's placement, so they are its to keep (§21.9's overlap). A soft
-// state part moves only to a hold whose scope covers its repo; rows are server rows, which every hold of the
-// network covers (plan-ABUSE-hold-format #1). What does not move goes with the hold.
-func moveLegalHoldCopiesInTx(ctx context.Context, tx server.PgTx, hold *LegalHold, now time.Time) {
-	var receiver *LegalHold
-	result, err := tx.Query(
-		ctx,
-		`
-			SELECT `+legalHoldColumns+`
-			FROM abuse_legal_hold
-			WHERE
-				abuse_legal_hold.network_id = $1 AND
-				abuse_legal_hold.case_id <> $2 AND
-				abuse_legal_hold.part = 0 AND
-				$3 < abuse_legal_hold.place_time AND
-				(abuse_legal_hold.expire_time IS NULL OR $4 < abuse_legal_hold.expire_time)
-			ORDER BY abuse_legal_hold.expire_time DESC NULLS FIRST, abuse_legal_hold.case_id
-			LIMIT 1
-			FOR UPDATE
-		`,
-		hold.NetworkId,
-		hold.CaseId,
-		hold.PlaceTime.UTC(),
-		now.UTC(),
-	)
-	server.WithPgResult(result, err, func() {
-		if result.Next() {
-			receiver = scanLegalHold(result)
-		}
-	})
-	if receiver == nil {
-		return
+// Pending copies keep their original owner when a required overlap or scope cannot yet be verified.
+var ErrLegalHoldCopyPending = errors.New("legal hold copy transfer pending")
+
+type legalHoldWindow struct {
+	caseId     server.Id
+	placeTime  *time.Time
+	expireTime *time.Time
+	scope      sidecar.HoldScope
+	scopeKnown bool
+}
+
+func (self *legalHoldWindow) known() bool {
+	return self.placeTime != nil && self.expireTime != nil && self.placeTime.Before(*self.expireTime)
+}
+
+func (self *legalHoldWindow) liveAt(now time.Time) bool {
+	return self.known() && !now.Before(*self.placeTime) && now.Before(*self.expireTime)
+}
+
+// A network's committed placements in order. Expired placements can still prove a continuous overlap until the
+// expiry pass has transferred the older copies. Prepare-only rows never contribute to the timeline.
+func readLegalHoldWindowsIn(ctx context.Context, query server.PgCanQuery, networkId server.Id) ([]*legalHoldWindow, error) {
+	rows, err := query.Query(ctx, `
+		SELECT case_id, place_time, expire_time, scope
+		FROM abuse_legal_hold
+		WHERE network_id = $1 AND part = 0
+		ORDER BY place_time, case_id
+		`, networkId)
+	if err != nil {
+		return nil, err
 	}
-	parts, _ := readHoldCopyParts(ctx, tx, hold.NetworkId, hold.CaseId, DefaultAbuseHoldCopySettings())
-	var receiverMaxPart int
-	server.Raise(tx.QueryRow(
-		ctx,
-		`SELECT COALESCE(MAX(part), 0) FROM abuse_legal_hold WHERE network_id = $1 AND case_id = $2`,
-		receiver.NetworkId,
-		receiver.CaseId,
-	).Scan(&receiverMaxPart))
-	for _, part := range parts {
-		if part.header.Kind == HoldCopyPartKindSoftState && part.header.RepoId != nil && !receiver.Scope.Covers(sidecar.Id(*part.header.RepoId)) {
+	defer rows.Close()
+	var windows []*legalHoldWindow
+	for rows.Next() {
+		window := &legalHoldWindow{}
+		var scope []byte
+		if err := rows.Scan(&window.caseId, &window.placeTime, &window.expireTime, &scope); err != nil {
+			return nil, err
+		}
+		window.scope, window.scopeKnown = decodeLegalHoldScope(scope)
+		windows = append(windows, window)
+	}
+	return windows, rows.Err()
+}
+
+// Choose the live successor with the latest expiry. Each step must start within the already established interval.
+// Server rows have network scope. For a repo's soft state every step must cover that repo.
+func coveringLegalHoldSuccessor(windows []*legalHoldWindow, donor *legalHoldWindow, repoId *server.Id, now time.Time) *legalHoldWindow {
+	if !donor.known() {
+		return nil
+	}
+	coveredUntil := *donor.expireTime
+	var successor *legalHoldWindow
+	for _, window := range windows {
+		if !window.known() || !donor.placeTime.Before(*window.placeTime) {
 			continue
 		}
-		receiverMaxPart += 1
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE abuse_legal_hold
-				SET case_id = $4, part = $5
-				WHERE network_id = $1 AND case_id = $2 AND part = $3
-			`,
-			hold.NetworkId,
-			hold.CaseId,
-			part.part,
-			receiver.CaseId,
-			receiverMaxPart,
-		))
+		if now.Before(*window.placeTime) || !window.placeTime.Before(coveredUntil) {
+			break
+		}
+		if repoId != nil && (!window.scopeKnown || !window.scope.Covers(sidecar.Id(*repoId))) {
+			continue
+		}
+		if coveredUntil.Before(*window.expireTime) ||
+			successor != nil && coveredUntil.Equal(*window.expireTime) && window.caseId.Cmp(successor.caseId) < 0 {
+			coveredUntil = *window.expireTime
+			successor = window
+		}
 	}
+	if successor == nil || !successor.liveAt(now) {
+		return nil
+	}
+	return successor
+}
+
+// Compute the latest possible coverage without treating incomplete times, unknown scopes, or equal placement times
+// as proof. A missing expiry keeps its existing unbounded retention treatment until the recorded terms resolve.
+func possibleLegalHoldCoverageUntil(windows []*legalHoldWindow, donor *legalHoldWindow, repoId *server.Id, now time.Time) time.Time {
+	if repoId != nil && donor.scopeKnown && !donor.scope.Covers(sidecar.Id(*repoId)) {
+		return time.Time{}
+	}
+	var start time.Time
+	if donor.placeTime != nil {
+		start = *donor.placeTime
+	}
+	if now.Before(start) {
+		return time.Time{}
+	}
+	if donor.expireTime == nil {
+		return legalHoldUnboundedTime
+	}
+	coveredUntil := *donor.expireTime
+	if !start.Before(coveredUntil) {
+		return time.Time{}
+	}
+	couldCover := func(window *legalHoldWindow) bool {
+		return window.caseId != donor.caseId && (repoId == nil || !window.scopeKnown || window.scope.Covers(sidecar.Id(*repoId)))
+	}
+	extend := func(window *legalHoldWindow) {
+		if window.expireTime == nil {
+			coveredUntil = legalHoldUnboundedTime
+		} else if coveredUntil.Before(*window.expireTime) {
+			coveredUntil = *window.expireTime
+		}
+	}
+	// Unknown placement can only make the result pending. Apply it before following dated intervals.
+	for _, window := range windows {
+		if window.placeTime == nil && couldCover(window) {
+			extend(window)
+		}
+	}
+	for _, window := range windows {
+		if window.placeTime == nil || window.placeTime.Before(start) || !couldCover(window) {
+			continue
+		}
+		if now.Before(*window.placeTime) || !window.placeTime.Before(coveredUntil) {
+			break
+		}
+		extend(window)
+	}
+	return coveredUntil
+}
+
+// Read only the bounded headers of covered copies. The grace deletion records the hosted head in them.
+func readHeldHostedCopiesIn(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (bool, error) {
+	if !server.SidecarMg5Linked() {
+		return false, nil
+	}
+	windows, err := readLegalHoldWindowsIn(ctx, query, networkId)
+	if err != nil {
+		return false, err
+	}
+	var relevant []server.Id
+	proven := map[server.Id]bool{}
+	for _, window := range windows {
+		if window.liveAt(now) || coveringLegalHoldSuccessor(windows, window, nil, now) != nil {
+			proven[window.caseId] = true
+			relevant = append(relevant, window.caseId)
+		} else if now.Before(possibleLegalHoldCoverageUntil(windows, window, nil, now)) {
+			relevant = append(relevant, window.caseId)
+		}
+	}
+	if len(relevant) == 0 {
+		return false, nil
+	}
+	settings := DefaultAbuseHoldCopySettings()
+	rows, err := query.Query(ctx, `
+		SELECT case_id, substring(copied_rows FROM 1 FOR $3)
+		FROM abuse_legal_hold
+		WHERE network_id = $1 AND case_id = ANY($2) AND 0 < part AND copied_rows IS NOT NULL
+		`, networkId, relevant, holdCopyPartPrefixByteCount+settings.PartHeaderMaxByteCount)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var custodyErr error
+	held := false
+	for rows.Next() {
+		var caseId server.Id
+		var prefix []byte
+		if err := rows.Scan(&caseId, &prefix); err != nil {
+			return false, err
+		}
+		header, _, err := readHoldCopyPartHeader(prefix, settings)
+		if err != nil {
+			custodyErr = err
+			continue
+		}
+		switch header.Kind {
+		case HoldCopyPartKindDeletion:
+			if header.Table == "" || header.RowCount <= 0 {
+				custodyErr = ErrHoldCopyPartInvalid
+			} else if header.Table == "network_acl_head" {
+				if proven[caseId] {
+					held = true
+				} else {
+					custodyErr = ErrLegalHoldCopyPending
+				}
+			}
+		case HoldCopyPartKindRows, HoldCopyPartKindSoftState, holdPlacementManifest:
+		default:
+			custodyErr = ErrHoldCopyPartInvalid
+		}
+		if held {
+			break
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if held {
+		return true, nil
+	}
+	return false, custodyErr
+}
+
+// A later expiry can still be evidence for an older copy. Keep the placement in that case until the older owner's
+// transfer runs or no live hold continues the interval.
+func isPendingLegalHoldBridge(windows []*legalHoldWindow, donor *legalHoldWindow, now time.Time) bool {
+	if !now.Before(possibleLegalHoldCoverageUntil(windows, donor, nil, now)) {
+		return false
+	}
+	for _, previous := range windows {
+		if previous.expireTime != nil && donor.placeTime.Before(*previous.expireTime) && previous.expireTime.Before(*donor.expireTime) &&
+			(previous.placeTime == nil || !donor.placeTime.Before(*previous.placeTime)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Transfer each copy using its own continuous scope. Plan all transfers before mutating any of the parts.
+func moveLegalHoldCopiesInTx(ctx context.Context, tx server.PgTx, hold *LegalHold, now time.Time) error {
+	windows, err := readLegalHoldWindowsIn(ctx, tx, hold.NetworkId)
+	if err != nil {
+		return err
+	}
+	var donor *legalHoldWindow
+	for _, window := range windows {
+		if window.caseId == hold.CaseId {
+			donor = window
+			break
+		}
+	}
+	if donor == nil {
+		return ErrLegalHoldCopyPending
+	}
+	if !donor.known() {
+		if now.Before(possibleLegalHoldCoverageUntil(windows, donor, nil, now)) {
+			return ErrLegalHoldCopyPending
+		}
+		return nil
+	}
+	if isPendingLegalHoldBridge(windows, donor, now) {
+		return ErrLegalHoldCopyPending
+	}
+	parts, _, unreadable := readHoldCopyParts(ctx, tx, hold.NetworkId, hold.CaseId, DefaultAbuseHoldCopySettings())
+	networkReceiver := coveringLegalHoldSuccessor(windows, donor, nil, now)
+	networkPossibleUntil := possibleLegalHoldCoverageUntil(windows, donor, nil, now)
+	if unreadable && now.Before(networkPossibleUntil) {
+		return ErrLegalHoldCopyPending
+	}
+	type transfer struct {
+		part   int
+		caseId server.Id
+	}
+	var transfers []transfer
+	for _, part := range parts {
+		receiver := networkReceiver
+		possibleUntil := networkPossibleUntil
+		switch part.header.Kind {
+		case HoldCopyPartKindSoftState:
+			repoId := part.header.RepoId
+			if repoId == nil {
+				if part.header.RowCount != 0 {
+					receiver = nil
+				}
+			} else if *repoId == (server.Id{}) {
+				receiver = nil
+			} else {
+				possibleUntil = possibleLegalHoldCoverageUntil(windows, donor, repoId, now)
+				receiver = nil
+				if donor.scopeKnown && donor.scope.Covers(sidecar.Id(*repoId)) {
+					receiver = coveringLegalHoldSuccessor(windows, donor, repoId, now)
+				}
+			}
+		case HoldCopyPartKindRows, HoldCopyPartKindDeletion:
+			if part.header.Table == "" || (part.header.Kind == HoldCopyPartKindDeletion && part.header.RowCount <= 0) {
+				receiver = nil
+			}
+		case holdPlacementManifest:
+		default:
+			receiver = nil
+		}
+		if now.Before(possibleUntil) && (receiver == nil || receiver.expireTime.Before(possibleUntil)) {
+			return ErrLegalHoldCopyPending
+		}
+		if receiver != nil {
+			transfers = append(transfers, transfer{part: part.part, caseId: receiver.caseId})
+		}
+	}
+	// Lock each receiver in a consistent order before allocating its appended part numbers.
+	receiverCases := map[server.Id]int{}
+	for _, transfer := range transfers {
+		receiverCases[transfer.caseId] = 0
+	}
+	for _, window := range windows {
+		if _, receives := receiverCases[window.caseId]; !receives {
+			continue
+		}
+		var lockedCase server.Id
+		server.Raise(tx.QueryRow(ctx, `SELECT case_id FROM abuse_legal_hold WHERE network_id = $1 AND case_id = $2 AND part = 0 FOR UPDATE`, hold.NetworkId, window.caseId).Scan(&lockedCase))
+		var maxPart int
+		server.Raise(tx.QueryRow(ctx, `SELECT COALESCE(MAX(part), 0) FROM abuse_legal_hold WHERE network_id = $1 AND case_id = $2`, hold.NetworkId, window.caseId).Scan(&maxPart))
+		receiverCases[window.caseId] = maxPart
+	}
+	for _, transfer := range transfers {
+		receiverCases[transfer.caseId] += 1
+		server.RaisePgResult(tx.Exec(ctx, `
+			UPDATE abuse_legal_hold SET case_id = $4, part = $5
+			WHERE network_id = $1 AND case_id = $2 AND part = $3
+			`, hold.NetworkId, hold.CaseId, transfer.part, transfer.caseId, receiverCases[transfer.caseId]))
+	}
+	return nil
 }
 
 func init() {

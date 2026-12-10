@@ -456,10 +456,11 @@ func (self *testAbuseProductionUnaskedPushHistory) PushHistory(ctx context.Conte
 // A sockets store whose listing does not read.
 type testAbuseProductionFailingSocketStore struct {
 	socketsservice.SocketStore
+	err error
 }
 
 func (self *testAbuseProductionFailingSocketStore) ListNames(ctx context.Context, networkId connect.Id, cursor string, count int) ([]*sidecar.SocketListName, string, error) {
-	return nil, "", errors.New("the sockets store is down")
+	return nil, "", self.err
 }
 
 // A network's leases on a sockets store on the test Redis, on a fake clock whose leases last an hour, so no real-time
@@ -722,11 +723,22 @@ func TestAbuseProductionCommunityReachesOnlyWhatUrnetworkHolds(t *testing.T) {
 			t.Errorf("sock-1 with no page: %+v", section)
 		}
 		checkReach(production)
-		restore := Testing_SetAbuseProductionSocketStore(&testAbuseProductionFailingSocketStore{})
+		backendCanary := world.capture.CanaryText("socket backend error")
+		backendEndpoint := "redis.private.invalid:6379"
+		restore := Testing_SetAbuseProductionSocketStore(&testAbuseProductionFailingSocketStore{
+			err: errors.New("dial " + backendEndpoint + ": " + backendCanary),
+		})
 		production = produce(now, DefaultAbuseProductionSettings())
 		restore()
-		if section := testProductionSection(t, production, "socket_registrations"); section.State != AbuseProductionStateUnavailable || !strings.Contains(section.Reason, "the sockets store is down") || len(section.Records) != 0 {
+		if section := testProductionSection(t, production, "socket_registrations"); section.State != AbuseProductionStateUnavailable || section.Reason != "the sockets store could not be read" || len(section.Records) != 0 {
 			t.Errorf("sock-1 with its store down: %+v", section)
+		}
+		productionBytes, err = json.Marshal(production)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(productionBytes, []byte(backendCanary)) || bytes.Contains(productionBytes, []byte(backendEndpoint)) {
+			t.Error("sockets backend details reached the production")
 		}
 		checkReach(production)
 	})
@@ -734,8 +746,8 @@ func TestAbuseProductionCommunityReachesOnlyWhatUrnetworkHolds(t *testing.T) {
 
 // A Community network in a downgrade's grace, its network_acl_head row standing, reads as a hosted network: its store's
 // sections ask their readers, the push history source among them, while sock-1 still lists its leases. A hold placed
-// in the grace keeps the hosted copies past the grace's end, its deletion having copied the head row into the hold as
-// it removed it, so they still read as hosted; from the hold's end they say no store held.
+// in the grace keeps the hosted copies past the grace's end. An overlapping hold keeps those copies through the
+// expiry pass's transfer, and a hold that starts at the last expiry leaves them out on either side of that pass.
 func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -773,7 +785,7 @@ func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 
 		// a hold placed in the grace, then the grace's end as its deletion's finish takes it
 		holdExpireTime := now.Add(90 * 24 * time.Hour)
-		testRetentionHold(t, ctx, world.networkId, now.Add(-time.Hour), holdExpireTime)
+		firstCase := testRetentionHold(t, ctx, world.networkId, now.Add(-time.Hour), holdExpireTime)
 		server.Tx(ctx, func(tx server.PgTx) {
 			copyHeldAclHeadBeforeRemovalInTx(ctx, tx, world.networkId, now)
 			removeNetworkAclHeadInTx(ctx, tx, world.networkId)
@@ -783,11 +795,122 @@ func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 		}
 		checkHosted(produce(now, DefaultAbuseProductionSettings()))
 
-		// from the hold's end URnetwork holds no store of the network
-		production := produce(holdExpireTime, DefaultAbuseProductionSettings())
-		for _, name := range testAbuseProductionStoreSections() {
-			if section := testProductionSection(t, production, name); section.State != AbuseProductionStateNoStoreHeld || len(section.Records) != 0 {
-				t.Errorf("%s at the hold's end: %+v", name, section)
+		newTestLegalHoldStore(t)
+		SetAbuseHoldSoftStateSource(NewAbuseHoldSoftStateSource(nil, nil))
+		checkPlacementUnavailable := func(at time.Time) {
+			t.Helper()
+			if _, inserted, err := PlaceLegalHold(ctx, &LegalHoldArgs{
+				NetworkId: world.networkId,
+				CaseId:    world.caseId,
+				Kind:      sidecar.HoldKindPreserve2703f,
+			}, at, nil); inserted || !errors.Is(err, ErrHoldPlacementSnapshotUnavailable) {
+				t.Fatalf("placing a hold with retained hosted copies: inserted %t, err %v", inserted, err)
+			}
+			if hold := GetLegalHold(ctx, world.networkId, world.caseId); hold != nil {
+				t.Fatal("placement acknowledged a hold without its hosted snapshot")
+			}
+			if headers, _ := testHoldSoftStateParts(t, ctx, world.networkId, world.caseId); len(headers) != 0 {
+				t.Fatal("placement wrote an empty hosted snapshot")
+			}
+		}
+		checkPlacementUnavailable(now.Add(time.Minute))
+
+		end := func(caseId server.Id, at time.Time, wantErr error) {
+			t.Helper()
+			var ended bool
+			var err error
+			server.Tx(ctx, func(tx server.PgTx) {
+				_, ended, err = EndLegalHoldInTx(ctx, tx, world.networkId, caseId, at)
+			})
+			if !errors.Is(err, wantErr) || ended != (wantErr == nil) {
+				t.Fatalf("ended %t, err %v, want %v", ended, err, wantErr)
+			}
+		}
+		checkNoStore := func(production *AbuseProduction) {
+			t.Helper()
+			for _, name := range testAbuseProductionStoreSections() {
+				if section := testProductionSection(t, production, name); section.State != AbuseProductionStateNoStoreHeld || len(section.Records) != 0 {
+					t.Errorf("%s after continuous coverage ended: %+v", name, section)
+				}
+			}
+		}
+
+		// Exercise overlapping holds already recorded before placement checked retained hosted copies.
+		laterExpireTime := holdExpireTime.Add(time.Hour)
+		laterCase := testRetentionHold(t, ctx, world.networkId, now.Add(time.Hour), laterExpireTime)
+		lastExpireTime := laterExpireTime.Add(time.Hour)
+		lastCase := testRetentionHold(t, ctx, world.networkId, laterExpireTime.Add(-time.Minute), lastExpireTime)
+		testRetentionHold(t, ctx, world.networkId, lastExpireTime, lastExpireTime.Add(time.Hour))
+		testRetentionHold(t, ctx, server.NewId(), now.Add(time.Hour), lastExpireTime.Add(time.Hour))
+		checkHosted(produce(holdExpireTime, DefaultAbuseProductionSettings()))
+		checkPlacementUnavailable(holdExpireTime)
+
+		// Two holds expire before the worker runs. Their windows still prove coverage by the last one.
+		checkHosted(produce(laterExpireTime, DefaultAbuseProductionSettings()))
+		checkPlacementUnavailable(laterExpireTime)
+		end(laterCase, laterExpireTime, ErrLegalHoldCopyPending)
+		checkHosted(produce(laterExpireTime, DefaultAbuseProductionSettings()))
+		end(firstCase, laterExpireTime, nil)
+		end(laterCase, laterExpireTime, nil)
+		checkHosted(produce(laterExpireTime, DefaultAbuseProductionSettings()))
+
+		checkNoStore(produce(lastExpireTime, DefaultAbuseProductionSettings()))
+		end(lastCase, lastExpireTime, nil)
+		checkNoStore(produce(lastExpireTime, DefaultAbuseProductionSettings()))
+	})
+}
+
+func TestAbuseProductionCommunityUnverifiedCustodyIsUnavailable(t *testing.T) {
+	requireLegalHoldTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		world := newTestProductionWorld(t, ctx)
+		sockets := newTestAbuseProductionSockets(t, ctx, world)
+		defer Testing_SetAbuseProductionSocketStore(sockets.store)()
+		SetAbuseProductionPushHistorySource(&testAbuseProductionUnaskedPushHistory{t: t})
+		defer SetAbuseProductionPushHistorySource(nil)
+		produce := testAbuseProductionRequest(t, ctx, world)
+		now := server.NowUtc()
+		caseId := testRetentionHold(t, ctx, world.networkId, now.Add(-time.Hour), now.Add(time.Hour))
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO abuse_legal_hold (network_id, case_id, part, copied_rows)
+				VALUES ($1, $2, 1, $3)`, world.networkId, caseId, []byte{holdCopyPartVersion}))
+		})
+		checkUnavailable := func(production *AbuseProduction) {
+			t.Helper()
+			for _, name := range testAbuseProductionStoreSections() {
+				if section := testProductionSection(t, production, name); section.State != AbuseProductionStateUnavailable ||
+					section.Reason != "the network's hosted storage custody could not be verified" || len(section.Records) != 0 {
+					t.Errorf("%s: %+v", name, section)
+				}
+			}
+			for _, name := range testAbuseProductionServerSections() {
+				if section := testProductionSection(t, production, name); section.State != AbuseProductionStateExported {
+					t.Errorf("%s: %+v", name, section)
+				}
+			}
+			if records := testAbuseProductionSocketRecords(t, production); len(records) != 3 {
+				t.Errorf("sock-1 lists %d leases", len(records))
+			}
+		}
+		checkUnavailable(produce(now, DefaultAbuseProductionSettings()))
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM abuse_legal_hold WHERE network_id = $1 AND case_id = $2 AND part = 1`, world.networkId, caseId))
+			server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE network_acl_head RENAME COLUMN has_document TO head_read_unavailable_for_test`))
+		})
+		checkUnavailable(produce(now, DefaultAbuseProductionSettings()))
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE transfer_balance RENAME COLUMN pro TO tier_read_unavailable_for_test`))
+		})
+		reach := readAbuseProductionReach(ctx, world.networkId, now)
+		for _, row := range AbuseProductionRows() {
+			if row.Name == "socket_registrations" {
+				section := exportAbuseProductionSection(ctx, row, world.networkId, reach, DefaultAbuseProductionSettings())
+				if section.State != AbuseProductionStateUnavailable || section.Reason != "the network's tier could not be verified" || len(section.Records) != 0 {
+					t.Errorf("sock-1 with unknown tier: %+v", section)
+				}
 			}
 		}
 	})

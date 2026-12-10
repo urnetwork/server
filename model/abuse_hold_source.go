@@ -29,7 +29,7 @@ func NewAbuseHoldSoftStateSource(host *sidecar.ServiceHost, settings *evsservice
 	return &abuseHoldSource{host: host, leaseLife: settings.LeaseLife}
 }
 
-func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id) ([]server.Id, error) {
+func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id, at time.Time) ([]server.Id, error) {
 	head, err := getNetworkAclHeadIn(ctx, tx, networkId)
 	if err != nil {
 		return nil, err
@@ -37,7 +37,10 @@ func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, ne
 	if head == nil && GetNetworkLogLocalSettings().CommunityLocal {
 		_, entitlement := loadNetworkTierWithConn(ctx, tx, networkId)
 		if entitlement.tier == NetworkTierFree {
-			// Outside a downgrade's grace, Community has no hosted repos to snapshot.
+			held, err := readHeldHostedCopiesIn(ctx, tx, networkId, at)
+			if err != nil || held {
+				return nil, ErrHoldPlacementSnapshotUnavailable
+			}
 			return nil, nil
 		}
 	}
