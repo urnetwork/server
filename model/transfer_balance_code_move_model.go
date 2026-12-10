@@ -363,6 +363,10 @@ func commitRedeemedBalanceMoveInTx(
 		// cannot happen under the row lock; the raise rolls the balance back
 		server.Raise(fmt.Errorf("balance move-redeemed: the code changed under its lock (%d rows); nothing was written", codeTag.RowsAffected()))
 	}
+	if move.Pro {
+		// a Pro balance in its window pays for the target: its downgrade's grace ends in this transaction
+		endPaidNetworkDowngradeGraceInTx(ctx, tx, move.ToNetworkId)
+	}
 
 	// the audit line, in the same transaction as the move
 	details, err := json.Marshal(&redeemedBalanceMoveAudit{

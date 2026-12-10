@@ -475,14 +475,18 @@ func getEnrolledClientPublicKeyInTx(ctx context.Context, tx server.PgTx, clientI
 //	          client being the network's, which a removal of the sponsor
 //	          leaves active (owner decision 83)
 //	genesis   a tagged or ephemeral enrollment before the network's base 1
-//	          answers no_genesis, so base 1's signer is never one (§7.9's who)
+//	          answers no_genesis, so base 1's signer is never one (§7.9's who);
+//	          on Community, a network whose log is in a local store
+//	          (NetworkLogLocal), none does: api holds no log to wait on, the
+//	          store's Genesis being the store's (§7.8's enroll row, D-TEAM-38)
 //	bundle    the request has no field for a key's #<bundle>: a bearer holding
 //	          "#", or a urn_ API key, is refused, its text never logged or
 //	          answered back (D-TEAM-22)
 //	admission a pre-approved key's enrollment may carry its device's own
 //	          SidecarAdmit, signed by the key's Delegation, which api appends
 //	          to the log before the mint (sidecar_admission_model.go,
-//	          TEAM-M2-16)
+//	          TEAM-M2-16); on Community it is refused 409 local_store, api
+//	          having no log to append it to, before anything is spent
 //
 // The client starts unadmitted (approval_state pending): admission is the
 // config repo's SidecarAdmit, never api's (§7.9). With an admission that
@@ -507,6 +511,9 @@ const (
 	NetworkEnrollCodeNoGenesis   = "no_genesis"
 	NetworkEnrollCodeRefused     = "refused"
 	NetworkEnrollCodeUnavailable = "unavailable"
+	// §7.8's Community enroll row (D-TEAM-38): an admission for a network
+	// whose log is in a local store, which api cannot append to
+	NetworkEnrollCodeLocalStore = ConfigLogCodeLocalStore
 )
 
 // Tunables of POST /network/enroll's request at the mint.
@@ -803,6 +810,20 @@ var networkEnrollHasGenesis = func(ctx context.Context, networkId server.Id) (bo
 	return tip != nil && 1 <= tip.GetVersion(), nil
 }
 
+// Whether the network's log is in a local store, Community's (NetworkLogLocal):
+// what lifts the genesis rule and refuses an admission. A test replaces it.
+var networkEnrollLogLocal = NetworkLogLocal
+
+// Replaces the enrollment's read of a local store, returning a restore
+// function. For tests.
+func Testing_SetNetworkEnrollLogLocal(logLocal func(ctx context.Context, networkId server.Id) (local bool, inGrace bool, err error)) func() {
+	previous := networkEnrollLogLocal
+	networkEnrollLogLocal = logLocal
+	return func() {
+		networkEnrollLogLocal = previous
+	}
+}
+
 // POST /network/enroll (§7.8): mints the sidecar's top-level client of the
 // key's network, as the key's creator, at clientAddress. Every refusal is a
 // *NetworkEnrollRefusal or a *QuotaRefusalError, and none holds the key's
@@ -846,7 +867,20 @@ func enrollNetworkClientWithSettings(
 	if !SidecarPreviewAllowed(key.networkId) {
 		return nil, newNetworkEnrollRefusal(http.StatusForbidden, NetworkEnrollCodeNotPreview, SidecarPreviewRefusedMessage)
 	}
-	if key.tagged || key.ephemeral {
+	// on Community (see the header) api holds no log of the network: it waits
+	// for no base 1, and takes no admission. Read only where either rule could
+	// apply, so a plain key's enrollment reads nothing more than before
+	local := false
+	if key.tagged || key.ephemeral || admission != nil {
+		local, _, err = networkEnrollLogLocal(ctx, key.networkId)
+		if err != nil {
+			return nil, newNetworkEnrollRefusal(http.StatusServiceUnavailable, NetworkEnrollCodeUnavailable, "The network's log is unavailable.")
+		}
+	}
+	if admission != nil && local {
+		return nil, newNetworkEnrollRefusal(http.StatusConflict, NetworkEnrollCodeLocalStore, "The network's log is held by its local store.")
+	}
+	if (key.tagged || key.ephemeral) && !local {
 		hasGenesis, err := networkEnrollHasGenesis(ctx, key.networkId)
 		if err != nil {
 			return nil, newNetworkEnrollRefusal(http.StatusServiceUnavailable, NetworkEnrollCodeUnavailable, "The network's log is unavailable.")

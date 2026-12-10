@@ -330,6 +330,20 @@ func sidecarMg2Migrations() []any {
 		sidecarMg2QuotaMigrations(),
 		sidecarMg2GraceWarningMigrations(),
 		[]any{
+			// A paid renewal keeps one hand-back receipt while its hosted log is paused.
+			newSqlMigration(`
+				SET LOCAL lock_timeout = '2s';
+				CREATE TABLE network_config_handback (
+					network_id uuid PRIMARY KEY REFERENCES network_acl_head(network_id) ON DELETE CASCADE,
+					handback_id uuid NOT NULL,
+					base_version bigint NOT NULL,
+					base_chain bytea NOT NULL,
+					request_sha256 bytea NULL,
+					config_version bigint NULL,
+					adopted_version bigint NULL,
+					adopted_chain bytea NULL
+				)
+			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),
 		},

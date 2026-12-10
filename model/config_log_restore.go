@@ -10,7 +10,9 @@ package model
 //	         them (the sequencer's rows-only log), and the head advances to the
 //	         verified tip with has_document, so a first policy document filed
 //	         after the dumps holds (§8.17). A head the store's log does not pass
-//	         through is reported and left, never moved down or across
+//	         through is reported and left, never moved down or across. Every
+//	         head, a downgrade's grace's included, which the contract gate's
+//	         GetNetworkAclHeads leaves out while Community's rules hold at api
 //	effects  ReapplyRemovalEffects: §7.10's effects for every entry in the
 //	         retained log whose admin event the restored rows do not hold, in
 //	         position order, idempotent (config_log_effects.go): the entries
@@ -48,7 +50,8 @@ type ConfigLogRestoreHead struct {
 
 // The heads step (see the file header), over the process's sequencer.
 func AdvanceAclHeadsAfterRestore(ctx context.Context, sequencer *ConfigLogSequencer) ([]*ConfigLogRestoreHead, error) {
-	heads, err := GetNetworkAclHeads(ctx)
+	// a grace's head too (getNetworkAclHeads)
+	heads, err := getNetworkAclHeads(ctx, false)
 	if err != nil {
 		return nil, err
 	}

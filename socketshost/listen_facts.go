@@ -34,6 +34,12 @@ func (self *HostDeps) SetGateApiSources(apiUrl string, bearer string, client *ht
 	if err != nil {
 		return err
 	}
+	// The tier fact beside api's local_store marker (storage-community-gates, D-ACL-26): the block holds no Postgres,
+	// so its quota's limits name the tier, read at each marker so a Quota filled after this reads too; none fails the
+	// load, as every marker did before.
+	projection.CommunityTier = func(ctx context.Context, networkId sidecar.Id) (bool, error) {
+		return model.AclGateCommunityTierOfQuota(ctx, self.Quota, networkId)
+	}
 	self.Source = projection
 	base := strings.TrimSuffix(apiUrl, "/") + model.TlsListenFactsPath
 	self.TlsListenFacts = socketsservice.TlsListenFactsFunc(func(ctx context.Context, networkId connect.Id) (*socketsservice.TlsListenFacts, error) {

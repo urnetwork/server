@@ -65,9 +65,19 @@ func loadSmtpEdgeConfig() (*smtpedgeservice.SmtpEdgeConfig, string, error) {
 
 // The send authorization source: api's signed projection at apiUrl on the block's own gate bearer, credential, over
 // §6.9's service TLS toward api (server.NewServiceHttpClient, sig-kem-edges: TLS 1.3, X25519MLKEM768 alone, an RSA or
-// P-384 chain), so an api or a middlebox without it answers no projection.
-func newSendAuthorizationSource(apiUrl string, credential string) (*sidecar.AclGateApiSource, error) {
-	return sidecar.NewAclGateApiSource(apiUrl, server.NewServiceHttpClient(), func() (string, error) { return credential, nil }, nil)
+// P-384 chain), so an api or a middlebox without it answers no projection. The tier fact beside api's local_store
+// marker (storage-community-gates, D-ACL-26) is the block's quota's, whose limits name the tier as its gate facts read
+// it (model.AclGateCommunityTierOfQuota): a Community network's load ends as a local store, and a marker for one on
+// another tier, or with no quota, fails the load, as every marker did before.
+func newSendAuthorizationSource(apiUrl string, credential string, quota sidecar.Quota) (*sidecar.AclGateApiSource, error) {
+	source, err := sidecar.NewAclGateApiSource(apiUrl, server.NewServiceHttpClient(), func() (string, error) { return credential, nil }, nil)
+	if err != nil {
+		return nil, err
+	}
+	source.CommunityTier = func(ctx context.Context, networkId sidecar.Id) (bool, error) {
+		return model.AclGateCommunityTierOfQuota(ctx, quota, networkId)
+	}
+	return source, nil
 }
 
 // The block's own deps: Quota over api's internal gate, the store and the AbuseGate on the block's Postgres
@@ -110,7 +120,7 @@ func blockDeps(ctx context.Context, settings *smtpedgehost.HostSettings, apiUrl 
 	deps.Facts = smtpedgehost.NewModelGateSource(settings.Config.Settings.Root, deps.Quota)
 	if credential, err := server.LoadInternalGateCredential(server.InternalGateCallerSmtpedge); err != nil {
 		glog.Errorf("[%s]no send authorization source: %v\n", hostService, err)
-	} else if source, err := newSendAuthorizationSource(apiUrl, credential); err != nil {
+	} else if source, err := newSendAuthorizationSource(apiUrl, credential, deps.Quota); err != nil {
 		glog.Errorf("[%s]no send authorization source: %v\n", hostService, err)
 	} else {
 		deps.Projection = source
