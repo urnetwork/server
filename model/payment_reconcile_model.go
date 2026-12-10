@@ -1436,7 +1436,12 @@ func EndReconciledEntitlementForNetworkPurchaseTokenInConn(connOwner server.PgCo
 //
 // A transaction a goodwill marker keeps past now (payment_goodwill_model.go)
 // is taken out of the scope first, so its window runs to its own end; a scope
-// of nothing but kept transactions ends nothing.
+// of nothing but kept transactions ends nothing. So does a Play purchase a
+// goodwill marker keeps past now: its scope is the purchase token.
+//
+// A make-good stacked after a window the end cuts short slides up to close the
+// gap the end left before it, in this transaction
+// (payment_make_good_slide_model.go).
 func endReconciledEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1446,6 +1451,9 @@ func endReconciledEntitlementInTx(
 	purchaseToken string,
 	now time.Time,
 ) []server.Id {
+	if purchaseToken != "" && paymentGoodwillKeepsPurchaseInTx(tx, ctx, market, networkId, purchaseToken, now) {
+		return nil
+	}
 	if transactionIds != nil {
 		kept := paymentGoodwillKeptTransactionIdsInTx(tx, ctx, market, networkId, transactionIds, now)
 		if 0 < len(kept) {
@@ -1461,6 +1469,8 @@ func endReconciledEntitlementInTx(
 			transactionIds = scope
 		}
 	}
+	// read before the end cuts the windows they were stacked after
+	makeGoodStackedAfter := makeGoodStackedAfterInTx(tx, ctx, networkId, market, transactionIds, purchaseToken, now)
 
 	// The period balances the ended renewals granted, matched by window end, and
 	// the running Pro cycle grant (pro_grant_cycle_model.go) of each network the
@@ -1673,6 +1683,11 @@ func endReconciledEntitlementInTx(
 	).Scan(&admitted, &endedNetworkIds))
 	if !admitted {
 		server.Raise(errTransferBalanceOwnershipBusy)
+	}
+	for _, endedNetworkId := range endedNetworkIds {
+		if stackedAfter, ok := makeGoodStackedAfter[endedNetworkId]; ok {
+			slideStackedMakeGoodsInTx(tx, ctx, endedNetworkId, stackedAfter, now)
+		}
 	}
 	return endedNetworkIds
 }

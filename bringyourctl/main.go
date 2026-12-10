@@ -125,6 +125,7 @@ Usage:
     bringyourctl payments reconcile [--dry-run] [--store=<store>]
     bringyourctl payments stripe-dunning [--send]
     bringyourctl payments goodwill --network_id=<network_id> --transaction_id=<transaction_id> --until=<until> --reason=<reason> [(--commit --expect=<digest>)]
+    bringyourctl payments goodwill --network_id=<network_id> --purchase_token=<purchase_token> --order_id=<order_id> --until=<until> --reason=<reason> [(--commit --expect=<digest>)]
     bringyourctl crypto list [--asset=<asset>] [--state=<state>] [--limit=<n>]
     bringyourctl crypto show --intent=<intent_id>
     bringyourctl crypto credit --intent=<intent_id> [--sanctions-cleared]
@@ -446,7 +447,9 @@ Options:
     --expect=<digest>  The digest the account-points backfill-blocks, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle or payments goodwill dry run printed; --commit and --apply refuse any other census.
     --network_ids_file=<path>  With reengagement suppress, the networks to suppress: one network id a line; blank lines and lines starting with # are skipped. With pro cycle-grant, the networks to grant: one network id a line; blank lines are skipped.
     --transaction_id=<transaction_id>  With payments goodwill, the App Store transaction id that paid the window the marker keeps.
-    --until=<until>  With payments goodwill, the time (RFC 3339) before which the window is never ended.
+    --purchase_token=<purchase_token>  With payments goodwill, the Google Play purchase token of the window the marker keeps.
+    --order_id=<order_id>  With payments goodwill, the Google Play order id (the GPA. id on the receipt) that paid the window the marker keeps.
+    --until=<until>  With payments goodwill, the time (RFC 3339) before which the window is never ended; for a Google Play purchase, at most the end of its open window.
     --after=<event_id>  With db scrub-network-create-secrets, scrub only the audit rows after this event id: a stopped --apply prints the last one it committed.
     --through=<event_id>  With db scrub-network-create-secrets, the newest audit event id in scope; the dry run defaults to the newest row and prints it, and --apply needs the one the dry run printed.
     --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default).
