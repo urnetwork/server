@@ -427,8 +427,9 @@ func TestGiftCryptoOrderUnlink(t *testing.T) {
 // friend's email that comes due while its code is void is withdrawn. When the
 // payment is credited again, the same codes are restored and redeem, both
 // years come back, and each withdrawn friend's email is owed again, once; one
-// sent before is not. A refunded order's codes are never restored: its credit
-// again fails, and its codes stay void.
+// sent before is not. A refunded order's invoice keeps its credit (a refunded
+// invoice is never uncredited, owner decision 3, 2026-12-10), its credit again
+// fails, and its codes stay void.
 func TestGiftCryptoOrphanAndRecredit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -476,11 +477,11 @@ func TestGiftCryptoOrphanAndRecredit(t *testing.T) {
 		)
 		connect.AssertEqual(t, err, nil)
 
-		// both credits were taken back; the paid order's unredeemed codes are
-		// void, its redeemed codes' years ended, and it stays paid
-		for _, paid := range []*giftCryptoTestOrder{kept, refunded} {
-			connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, paid.intent.IntentId).CreditedAt, (*time.Time)(nil))
-		}
+		// the kept order's credit was taken back, the refunded order's stays;
+		// the paid order's unredeemed codes are void, its redeemed codes'
+		// years ended, and it stays paid
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, kept.intent.IntentId).CreditedAt, (*time.Time)(nil))
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, refunded.intent.IntentId).CreditedAt != nil, true)
 		connect.AssertEqual(t, model.GetGiftOrder(ctx, kept.order.GiftOrderId).Status, model.GiftOrderStatusPaid)
 		connect.AssertEqual(t, giftCryptoTestVoided(ctx, kept.order.GiftOrderId), []bool{false, false, true, true})
 		for _, friendNetworkId := range friendNetworkIds {
@@ -548,7 +549,7 @@ func TestGiftCryptoOrphanAndRecredit(t *testing.T) {
 		connect.AssertEqual(t, credited, false)
 		connect.AssertEqual(t, err != nil, true)
 		connect.AssertEqual(t, strings.Contains(err.Error(), refunded.order.GiftOrderId.String()), false)
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, refunded.intent.IntentId).CreditedAt, (*time.Time)(nil))
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, refunded.intent.IntentId).RefundedAt != nil, true)
 		connect.AssertEqual(t, model.GetGiftOrder(ctx, refunded.order.GiftOrderId).Status, model.GiftOrderStatusRefunded)
 		connect.AssertEqual(t, giftCryptoTestVoided(ctx, refunded.order.GiftOrderId), []bool{true, true})
 		refundedCodes := model.GetGiftOrderCodes(ctx, refunded.order.GiftOrderId)

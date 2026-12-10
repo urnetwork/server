@@ -1422,17 +1422,24 @@ func SolanaMatchNoteNetworkIds(note string) []server.Id {
 // intents and the networks they paid for, once cutoff has passed since the
 // credit. An intent keeps no credit time of its own. A plan's credit wrote
 // its renewal with its own clock (start_time), so that is a plan's credit
-// time. A data pack's credit wrote nothing the intent can be joined to, so its
-// clock is the intent's created_at: a pack is credited only while its intent
-// is kept, and the sweep keeps an unpaid intent until its day-long quote's
-// expiry plus SolanaUniqueAmountHold (CleanupExpiredPaymentIntents). Its link
-// is kept at most unlink_after past the credit; a pack paid that late loses it
-// soon after its credit.
+// time. A data pack's clock is the intent's created_at, as the packs credited
+// before their balance carried the reference have nothing else the intent can
+// be joined to: a pack is credited only while its intent is kept, and the
+// sweep keeps an unpaid intent until its day-long quote's expiry plus
+// SolanaUniqueAmountHold (CleanupExpiredPaymentIntents). Its link is kept at
+// most unlink_after past the credit; a pack paid that late loses it soon after
+// its credit.
 //
 // For each intent, in one transaction:
-//   - a plan's renewal gets a fresh random transaction id. The renewal is
-//     keyed by the reference, or by the signature for the credits of
-//     2025-09-06 to 2025-09-09, and neither finds it after;
+//   - a plan's renewal gets the payment's unlink pointer as its transaction
+//     id (SolanaPaymentUnlinkedRenewalTransactionId), and a refund's markers
+//     of its window follow it. The renewal is keyed by the reference, or by
+//     the signature for the credits of 2025-09-06 to 2025-09-09, and neither
+//     finds it after: only the server, which keys the pointer, does, for a
+//     refund (crypto_payment_return_model.go);
+//   - a data pack's balance, which carries the reference as its purchase
+//     token (SolanaDataPackPurchaseToken), takes the payment's unlink pointer
+//     instead (SolanaDataPackUnlinkedPurchaseToken);
 //   - the intent loses its network and the evidence of its price tier (the
 //     network's countries), and its times are truncated to the day;
 //   - the reconciliation events about its payment (store solana, evidence
@@ -1500,6 +1507,7 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 		signatures := []string{}
 		for _, row := range rows {
 			// a plan's renewal; a data pack has none
+			unlinkedTransactionId := SolanaPaymentUnlinkedRenewalTransactionId(row.reference)
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -1511,7 +1519,20 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 				SubscriptionMarketSolana,
 				row.reference,
 				row.signature,
-				server.NewId().String(),
+				unlinkedTransactionId,
+			))
+			carryRefundedRenewalMarkersInTx(tx, ctx, SubscriptionMarketSolana, []string{row.reference, row.signature}, unlinkedTransactionId)
+			// a data pack's balance; a plan has none
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE transfer_balance
+					SET purchase_token = $3
+					WHERE network_id = $1 AND purchase_token = $2
+				`,
+				row.networkId,
+				SolanaDataPackPurchaseToken(row.reference),
+				SolanaDataPackUnlinkedPurchaseToken(row.reference),
 			))
 			references = append(references, row.reference)
 			signatures = append(signatures, row.signature)

@@ -1137,7 +1137,8 @@ func TestCryptoOperatorTools(t *testing.T) {
 		connect.AssertEqual(t, recorded, 1)
 		connect.AssertEqual(t, recordedToPayout, 1)
 
-		// a refund that would end nothing is refused, and not recorded
+		// a refund whose grant ran out ends nothing, and is recorded (owner
+		// decision 3, 2026-12-10; TestCryptoOperatorRefundAfterTheGrantEnded)
 		pack := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, StripeItemData1Tib, 3, 603)
 		packReceipt := cryptoDbReceipt(t, ctx, pack, "tx-operator-pack", pack.AmountAtomic, 4)
 		credited, err = cryptoCreditIntent(clientSession, pack, &cryptoCredit{usdNanoCents: pack.PriceUsdNanoCents, receipts: []model.CryptoPaymentReceiptKey{packReceipt.Key()}})
@@ -1145,14 +1146,10 @@ func TestCryptoOperatorTools(t *testing.T) {
 		connect.AssertEqual(t, credited, true)
 		pack = model.GetCryptoPaymentIntent(ctx, pack.IntentId)
 		cryptoDbExec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, *pack.BalanceId, server.NowUtc().Add(-time.Hour))
-		_, err = CryptoOperatorRefund(clientSession, pack.IntentId, payout)
-		connect.AssertEqual(t, errors.Is(err, errCryptoRefundEndedNothing), true)
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt, (*time.Time)(nil))
-		// an unlinked invoice is refused
-		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET unlinked_at = $2 WHERE intent_id = $1`, pack.IntentId, server.NowUtc())
-		_, err = CryptoOperatorRefund(clientSession, pack.IntentId, payout)
-		connect.AssertEqual(t, err != nil && strings.Contains(err.Error(), "the invoice is unlinked"), true)
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt, (*time.Time)(nil))
+		packRefund, err := CryptoOperatorRefund(clientSession, pack.IntentId, payout)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, packRefund.EndedNetworkIds, []server.Id(nil))
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt != nil, true)
 
 		// a voided invoice is never credited
 		_, err = CryptoOperatorCredit(clientSession, open.IntentId, false)
