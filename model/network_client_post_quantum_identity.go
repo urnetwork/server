@@ -244,6 +244,92 @@ func filterFindProviders2PostQuantumIdentity(providers []*FindProvidersProvider,
 	return filtered
 }
 
+// The draws of one request under strict post-quantum identity: each takes
+// only providers the platform lists, as the filter of the finished answer will
+// keep (applyFindProviders2PostQuantumIdentity), so that the payout diversity
+// rule draws from them alone and an answer is full when its pools hold enough
+// listed providers; unlisted ones drawn and filtered later would leave it
+// short, and could have kept a party's listed exit out. A request that is not
+// strict draws as its pools draw (a nil draws). The listings of a pool are
+// read once, all its unread providers in one pipelined read, and kept for the
+// request. A read that fails leaves the draws as they were, and the filter of
+// the answer then fails the request. Owned by one request, so not safe for
+// concurrent use.
+type findProviders2PostQuantumIdentityDraws struct {
+	ctx        context.Context
+	readListed func(context.Context, []server.Id) (map[server.Id]bool, error)
+	// each provider whose listing was read, and whether it is listed
+	listed map[server.Id]bool
+	// whether a read failed
+	unavailable bool
+}
+
+// The draws of a request: nil unless the request is strict
+// (findProviders2PostQuantumIdentityStrict).
+func newFindProviders2PostQuantumIdentityDraws(
+	ctx context.Context,
+	findProviders2 *FindProviders2Args,
+	started func() bool,
+	readListed func(context.Context, []server.Id) (map[server.Id]bool, error),
+) *findProviders2PostQuantumIdentityDraws {
+	if !findProviders2PostQuantumIdentityStrict(findProviders2, started) {
+		return nil
+	}
+	return &findProviders2PostQuantumIdentityDraws{
+		ctx:        ctx,
+		readListed: readListed,
+		listed:     map[server.Id]bool{},
+	}
+}
+
+// draw, taking only the listed providers of its candidates (see the type). A
+// nil draws returns draw as it is.
+func (self *findProviders2PostQuantumIdentityDraws) listedOnly(
+	draw func(map[server.Id]*ClientScore, int) []server.Id,
+) func(map[server.Id]*ClientScore, int) []server.Id {
+	if self == nil {
+		return draw
+	}
+	return func(candidates map[server.Id]*ClientScore, n int) []server.Id {
+		if !self.read(candidates) {
+			return draw(candidates, n)
+		}
+		listedCandidates := make(map[server.Id]*ClientScore, len(candidates))
+		for clientId, clientScore := range candidates {
+			if self.listed[clientId] {
+				listedCandidates[clientId] = clientScore
+			}
+		}
+		return draw(listedCandidates, n)
+	}
+}
+
+// Reads the listings of the candidates not read yet. False when a read failed,
+// this one or an earlier one.
+func (self *findProviders2PostQuantumIdentityDraws) read(candidates map[server.Id]*ClientScore) bool {
+	if self.unavailable {
+		return false
+	}
+	unread := []server.Id{}
+	for clientId := range candidates {
+		if _, ok := self.listed[clientId]; !ok {
+			unread = append(unread, clientId)
+		}
+	}
+	if len(unread) == 0 {
+		return true
+	}
+	listed, err := self.readListed(self.ctx, unread)
+	if err != nil {
+		self.unavailable = true
+		return false
+	}
+	for _, clientId := range unread {
+		self.listed[clientId] = listed[clientId]
+	}
+	return true
+}
+
 // Applies strict post-quantum identity to one answer: under strict, only the
 // listed providers stay and the answer says strict. A failed read of the
 // listings fails the request rather than answer unlisted providers.

@@ -6959,6 +6959,17 @@ func findProviders2Answer(
 		callerNetworkId = session.ByJwt.NetworkId
 	}
 	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, callerNetworkId, namedClientIds)
+	// under strict post-quantum identity every draw takes listed providers
+	// only, which the filter of the answer keeps (FindProviders2), so the
+	// rule draws from them alone
+	postQuantumIdentityDraws := newFindProviders2PostQuantumIdentityDraws(
+		session.Ctx,
+		findProviders2,
+		func() bool {
+			return PostQuantumIdentityStrictStarted(session.Ctx, time.Now())
+		},
+		ReadClientPostQuantumKeyListed,
+	)
 
 	// Named providers precede discovery results and still pass the common
 	// reliability, ARIN risk and URL security exclusions.
@@ -7732,12 +7743,12 @@ func findProviders2Answer(
 			drawPools.record(nativeClientScores, count, rankMode)
 			// every draw for the answer keeps the payout rule
 			// (provider_payout_diversity.go)
-			clientIds = payoutRule.draw(providers, nativeClientScores, count, func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+			clientIds = payoutRule.draw(providers, nativeClientScores, count, postQuantumIdentityDraws.listedOnly(func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
 				if rankMode == RankModeOnline {
 					return selectOnlineUniformly(candidateClientScores, n)
 				}
 				return selectProviders(candidateClientScores, rankMode, n)
-			})
+			}))
 
 			observation.enter("directory")
 			directory := locationDirectory()
@@ -7840,7 +7851,7 @@ func findProviders2Answer(
 					}
 					observation.enter("select")
 					drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnlineUniformly) {
+					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnlineUniformly)) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
@@ -7934,7 +7945,7 @@ func findProviders2Answer(
 						selectOther := func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
 							return selectProviders(candidateClientScores, otherRankMode, n)
 						}
-						for _, clientId := range payoutRule.draw(providers, borrowableClientScores, remainingCount(), selectOther) {
+						for _, clientId := range payoutRule.draw(providers, borrowableClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOther)) {
 							clientScore := otherClientScores[clientId]
 							borrow(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, false)
 						}
@@ -8005,7 +8016,7 @@ func findProviders2Answer(
 							}
 						}
 						drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-						for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnline) {
+						for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnline)) {
 							clientScore := onlineClientScores[clientId]
 							findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 							borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
