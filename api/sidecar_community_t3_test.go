@@ -47,12 +47,15 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/task"
 )
 
@@ -414,8 +417,8 @@ func communityT3RevOwed(t testing.TB, ctx context.Context, subjectId server.Id) 
 // FS-139's revocation clause at api: a device's signed SidecarRevoke, posted with its own token to POST
 // /network/remove-client {signed}, removes the other device at once. The removed client's token is refused by the
 // state check connect's transport runs and by api's routes, its proof key is gone so the exchange takes no proof of
-// it, its sidecar's binding answers sidecar_revoked, and the rev/ objects sockets and the edges read are owed. An
-// unpairing is refused in the 200 with its code and removes nothing.
+// it, and the socket authenticator voids a previously issued token using the rev/ object the removal wrote.
+// An unpairing is refused in the 200 with its code and leaves the client active.
 func TestCommunityRevocationRemovesTheClientAtOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -427,6 +430,32 @@ func TestCommunityRevocationRemovesTheClientAtOnce(t *testing.T) {
 		connect.AssertEqual(t, session.ValidateByJwtState(ctx, subjectByJwt, true), nil)
 		if _, err := model.ClientProofPublicKey(ctx, subject.clientId); err != nil {
 			t.Fatalf("the subject's proof key before: %v", err)
+		}
+		const issuer = "https://issuer.community.example"
+		t.Cleanup(oauth.Testing_SetIssuer(issuer))
+		t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
+		verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
+			Issuer: issuer,
+			Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,
+		})
+		server.Raise(err)
+		blobs := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
+		cluster, err := blobs.FirstCluster()
+		server.Raise(err)
+		t.Cleanup(model.InstallSidecarRevStore(model.NewSidecarRevStore(cluster, oauth.SignRevocation, nil)))
+		revocationSettings := sidecar.DefaultRevocationSettings()
+		revocationSettings.CacheTimeout = 0
+		checker := sidecar.NewRevocationChecker(blobs, verifier.VerifyRevocation, revocationSettings)
+		socketsAuth := sidecarhost.NewRevocationAuthenticatorWithVerifier("sockets", checker, verifier)
+		socketsToken, _, err := oauth.MintServiceToken(&oauth.MintServiceTokenArgs{
+			NetworkId: self.networkId,
+			ClientId:  subject.clientId,
+			SidecarId: &subject.sidecarId,
+			Audience:  "sockets",
+		})
+		server.Raise(err)
+		if _, err := socketsAuth.Authenticate(ctx, "sockets", socketsToken); err != nil {
+			t.Fatalf("sockets refused the live client: %v", err)
 		}
 
 		var refused model.RemoveNetworkClientResult
@@ -460,6 +489,9 @@ func TestCommunityRevocationRemovesTheClientAtOnce(t *testing.T) {
 		}
 		connect.AssertEqual(t, communityT3RevOwed(t, ctx, subject.sidecarId), true)
 		connect.AssertEqual(t, communityT3RevOwed(t, ctx, subject.clientId), true)
+		if _, err := socketsAuth.Authenticate(ctx, "sockets", socketsToken); !errors.Is(err, sidecar.ErrRevocationVoidsToken) {
+			t.Fatalf("sockets did not see the removal: %v", err)
+		}
 
 		// the signer's own device stands, and api kept the event alone
 		signerByJwt, err := session.ParseByJwt(ctx, signer.token)
