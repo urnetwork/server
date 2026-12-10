@@ -288,7 +288,7 @@ type SidecarIdentityView struct {
 	IdentityPublicKey []byte
 	IdentityAlg       string
 	Status            string
-	// The queried client's tag mark in a by-client lookup, when its owner row is present.
+	// The queried client's tag mark in a same-network lookup, when its owner row is present.
 	Tagged *bool
 	// The current binding's bytes: the newest generation's, or, from a client
 	// lookup, that client's.
@@ -404,8 +404,8 @@ func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarI
 	return view
 }
 
-// The identity a client of any generation is bound to, with that client's binding and tag mark. Reads are
-// authorized as in GetSidecarIdentity. A Community holder checks the tag mark before pairing (QD-1560).
+// The identity a client of any generation is bound to, with that client's binding. The client's own network can
+// also read its tag mark for Community pairing (QD-1560). Identity reads are authorized as in GetSidecarIdentity.
 func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, clientId server.Id) *SidecarIdentityView {
 	var view *SidecarIdentityView
 	server.Db(ctx, func(conn server.PgConn) {
@@ -425,13 +425,14 @@ func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, 
 					sidecar_identity.identity_alg,
 					sidecar_identity.status,
 					sidecar_identity_binding.signatures,
-					`+tagged+`
+					CASE WHEN sidecar_identity.network_id = $2 THEN `+tagged+` END
 				FROM sidecar_identity_binding
 				INNER JOIN sidecar_identity ON sidecar_identity.sidecar_id = sidecar_identity_binding.sidecar_id
 				`+ownerJoin+`
 				WHERE sidecar_identity_binding.client_id = $1
 			`,
 			clientId,
+			callerNetworkId,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {

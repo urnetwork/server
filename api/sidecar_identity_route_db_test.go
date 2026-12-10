@@ -223,6 +223,17 @@ func TestSidecarIdentityRoutesBindAndLookUp(t *testing.T) {
 		if w := stranger.serve(http.MethodGet, "/sidecar/identity/"+laptop.sidecarId.String(), strangerClient.authorization(), nil); w.Code != http.StatusNotFound {
 			t.Errorf("another network's sidecar: %d %s", w.Code, w.Body.String())
 		}
+		tb.Cleanup(model.Testing_SetNetworkBridgeShareOutboundCheck(func(context.Context, server.Id) (bool, error) { return true, nil }))
+		shareId := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(model.CreateNetworkBridgeShareInTx(ctx, tx, shareId, self.networkId, []byte("test targets"), 1))
+			server.Raise(model.AcceptNetworkBridgeShareInTx(ctx, tx, shareId, stranger.networkId, []byte("test aliases"), 1, model.NetworkBridgeShareAcceptStatusActive))
+		})
+		shared := map[string]any{}
+		stranger.call(t, http.MethodGet, "/sidecar/identity?client_id="+laptop.clientId.String(), strangerClient.authorization(), nil, http.StatusOK, &shared)
+		if _, hasTagged := shared["tagged"]; shared["sidecar_id"] != laptop.sidecarId.String() || shared["binding"] == nil || hasTagged {
+			tb.Errorf("shared identity response: %v", shared)
+		}
 	})
 }
 
