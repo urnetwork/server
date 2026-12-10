@@ -5332,6 +5332,134 @@
           "legendFormat": "{{service}} {{host}} / {{block}} / {{instance}}"
         }
       ]
+    },
+    {
+      "type": "row",
+      "title": "sign-in token keys (session/by_jwt_keyring.go, PQ plan G3: session/TOKEN-HS512.md)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "jwt verifications by algorithm and kid / s",
+      "description": "Tokens verified in full per second, by signing algorithm (HS512: a shared secret; ES256, ES384, ES512, RS512: classical keys), by what the verifying key is to the process (signing; listed; retired: no longer in jwt.yml, accepted until restart; unnamed: the token names no held key) and by the verifying key's kid. A token one process sees often counts about once per 10 minutes. Once HS512 signs, the classical series fall as the apps refresh, between 40% and 50% of a token's 30 day lifetime. A key's series is who its removal from jwt.yml signs out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 301
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (algorithm, key, kid) (rate(urnetwork_auth_jwt_key_verifications_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{algorithm}} / {{key}} / {{kid}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "classical tokens not swapped for HS512, by app / s",
+      "description": "Classical tokens (ECDSA, RSA) verified in full that their app has not swapped for an HS512 token, by age (past_half: past half the lifetime, the point by which the apps refresh; expired; no_expiry), by the app's version (its release day for the newest 62 days, else its month) and by platform, beside every token verified in full by algorithm. Expired and no-expiry tokens are never cached, so they count on every request; the others about once per 10 minutes per process. Long after HS512 signs, the first series are who the classical stop would sign out (PQ plan G3).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 301
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (algorithm, age, version, platform) (rate(urnetwork_auth_jwt_app_verifications_total{env=\"$env\",algorithm!=\"HS512\",age!=\"fresh\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "not swapped {{algorithm}} / {{age}} / {{version}} / {{platform}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (algorithm) (rate(urnetwork_auth_jwt_app_verifications_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "all {{algorithm}}"
+        }
+      ]
     }
   ]
 }

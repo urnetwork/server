@@ -418,7 +418,7 @@ func TestByJwtKid(t *testing.T) {
 		expectedKid, err := jwtKid(publicKey(signingKey))
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, kid, expectedKid)
-		_, ok := defaultByJwtKeyring.heldKeys().kidPublicKeys[kid]
+		_, ok := defaultByJwtKeyring.heldKeys().kidKeys[kid]
 		connect.AssertEqual(t, ok, true)
 
 		parsed, err := ParseByJwt(ctx, signed)

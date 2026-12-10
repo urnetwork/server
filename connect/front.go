@@ -198,7 +198,12 @@ func (self *frontRequestIdentifier) identify(r *http.Request, upstream nginx.Nam
 	if !ok {
 		return nginx.LimitIdentity{}, false
 	}
-	byJwt, err := self.parseByJwt(r.Context(), token, audience)
+	// the token is counted by the app its request declares
+	// (urnetwork_auth_jwt_app_verifications_total)
+	verificationCtx := session.WithVerificationClientInfo(r.Context(), func() session.ClientInfo {
+		return session.ClientInfoFromHeader(r.Header)
+	})
+	byJwt, err := self.parseByJwt(verificationCtx, token, audience)
 	if err != nil {
 		return nginx.LimitIdentity{}, false
 	}
