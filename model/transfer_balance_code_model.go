@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -569,6 +571,24 @@ func ClawbackBalanceCodesForPurchaseEventInTx(
 	stripeSessionId string,
 	now time.Time,
 ) (found bool, voidedCount int, endedNetworkIds []server.Id) {
+	found, clawback, endedNetworkIds := ClawbackBalanceCodesForPurchaseEventWithRecordInTx(tx, ctx, stripeSessionId, now)
+	if clawback != nil {
+		voidedCount = len(clawback.VoidedCodeIds)
+	}
+	return found, voidedCount, endedNetworkIds
+}
+
+// ClawbackBalanceCodesForPurchaseEventWithRecordInTx is
+// ClawbackBalanceCodesForPurchaseEventInTx with exactly what it voided and
+// ended (nil when found is false), which a dispute's clawback keeps so a won
+// dispute puts back the same (RestoreBalanceCodeClawbackInTx). A gift year is
+// not in the record: a gift order's own record (gift_code_void) restores it.
+func ClawbackBalanceCodesForPurchaseEventWithRecordInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	stripeSessionId string,
+	now time.Time,
+) (found bool, clawback *BalanceCodeClawback, endedNetworkIds []server.Id) {
 	type codeRow struct {
 		balanceCodeId   server.Id
 		redeemBalanceId *server.Id
@@ -596,9 +616,14 @@ func ClawbackBalanceCodesForPurchaseEventInTx(
 		}
 	})
 	if len(codeRows) == 0 {
-		return false, 0, nil
+		return false, nil, nil
 	}
 	found = true
+	clawback = &BalanceCodeClawback{
+		CutTime:       now,
+		VoidedCodeIds: []server.Id{},
+		EndedBalances: []*BalanceCodeClawbackBalance{},
+	}
 	balanceIds := []server.Id{}
 	giftCodeIds := []server.Id{}
 	giftNetworkIds := []server.Id{}
@@ -640,7 +665,7 @@ func ClawbackBalanceCodesForPurchaseEventInTx(
 				now,
 			))
 			if 0 < voidTag.RowsAffected() {
-				voidedCount += 1
+				clawback.VoidedCodeIds = append(clawback.VoidedCodeIds, row.balanceCodeId)
 				continue
 			}
 			// A concurrent redeem can introduce a key outside the complete set
@@ -661,30 +686,297 @@ func ClawbackBalanceCodesForPurchaseEventInTx(
 			server.Raise(errTransferBalanceOwnershipBusy)
 		}
 
-		// redeemed: end the granted balance while it is still active
-		endResult, endErr := tx.Query(
+		// redeemed: end the granted balance while it is still active, read
+		// first under its row lock so the record holds what it was
+		ended := &BalanceCodeClawbackBalance{
+			BalanceCodeId: row.balanceCodeId,
+			BalanceId:     *row.redeemBalanceId,
+		}
+		active := false
+		balanceResult, balanceErr := tx.Query(
+			ctx,
+			`
+                SELECT
+                    network_id,
+                    start_time,
+                    end_time,
+                    start_balance_byte_count,
+                    balance_byte_count,
+                    net_revenue_nano_cents,
+                    subsidy_net_revenue_nano_cents,
+                    pro
+                FROM transfer_balance
+                WHERE balance_id = $1
+                FOR UPDATE
+            `,
+			ended.BalanceId,
+		)
+		server.WithPgResult(balanceResult, balanceErr, func() {
+			if balanceResult.Next() {
+				server.Raise(balanceResult.Scan(
+					&ended.NetworkId,
+					&ended.StartTime,
+					&ended.EndTime,
+					&ended.StartBalanceByteCount,
+					&ended.BalanceByteCount,
+					&ended.NetRevenue,
+					&ended.SubsidyNetRevenue,
+					&ended.Pro,
+				))
+				active = now.Before(ended.EndTime)
+			}
+		})
+		if !active {
+			continue
+		}
+		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
                 UPDATE transfer_balance
                 SET end_time = $2
                 WHERE balance_id = $1 AND end_time > $2
-                RETURNING network_id
             `,
-			*row.redeemBalanceId,
+			ended.BalanceId,
 			now,
-		)
-		server.WithPgResult(endResult, endErr, func() {
-			for endResult.Next() {
-				var networkId server.Id
-				server.Raise(endResult.Scan(&networkId))
-				endedNetworkIds = append(endedNetworkIds, networkId)
-			}
-		})
+		))
+		endedNetworkIds = append(endedNetworkIds, ended.NetworkId)
+		if row.kind != BalanceCodeKindProGift {
+			clawback.EndedBalances = append(clawback.EndedBalances, ended)
+		}
 	}
 	if gifts != nil {
 		endedNetworkIds = append(endedNetworkIds, endGiftRenewalsInTx(tx, ctx, gifts, balanceIds, now)...)
 	}
 	return
+}
+
+// BalanceCodeClawback is exactly what one clawback of a checkout's balance
+// codes took (ClawbackBalanceCodesForPurchaseEventInTx): the unredeemed codes
+// it voided and the redeemed data codes' balances it ended, each balance with
+// what it was before the cut. A dispute's clawback keeps it with the
+// dispute's disputed event (payment_reconciliation_event details
+// "clawback"), so a won dispute puts back exactly these and nothing else
+// (RestoreBalanceCodeClawbackInTx). Stored as json.
+type BalanceCodeClawback struct {
+	// when the codes were voided and the balances ended: the codes'
+	// cancel_time and the balances' end_time
+	CutTime time.Time `json:"cut_time"`
+	// the unredeemed codes it voided
+	VoidedCodeIds []server.Id `json:"voided_code_ids"`
+	// the redeemed data codes' balances it ended
+	EndedBalances []*BalanceCodeClawbackBalance `json:"ended_balances"`
+}
+
+// One balance a clawback ended, as it was before the cut: enough to put its
+// end back, or to make it again when balance retention removed it after the
+// cut.
+type BalanceCodeClawbackBalance struct {
+	// the redeemed code that granted the balance
+	BalanceCodeId server.Id `json:"balance_code_id"`
+	BalanceId     server.Id `json:"balance_id"`
+	NetworkId     server.Id `json:"network_id"`
+	StartTime     time.Time `json:"start_time"`
+	// the end the clawback cut short
+	EndTime               time.Time `json:"end_time"`
+	StartBalanceByteCount ByteCount `json:"start_balance_byte_count"`
+	// what was left at the cut
+	BalanceByteCount  ByteCount `json:"balance_byte_count"`
+	NetRevenue        NanoCents `json:"net_revenue_nano_cents"`
+	SubsidyNetRevenue NanoCents `json:"subsidy_net_revenue_nano_cents"`
+	Pro               bool      `json:"pro"`
+}
+
+// What RestoreBalanceCodeClawbackInTx put back.
+type BalanceCodeClawbackRestoration struct {
+	// the voided codes that are live again
+	CodeIds []server.Id
+	// the ended balances whose end came back
+	BalanceIds []server.Id
+	// the ended balances that balance retention had removed, made again with
+	// what they held at the cut, by their new ids
+	RemadeBalanceIds []server.Id
+	// the networks whose balances came back, to refresh after commit
+	NetworkIds []server.Id
+}
+
+// Whether the restoration put anything back.
+func (self *BalanceCodeClawbackRestoration) Restored() bool {
+	return 0 < len(self.CodeIds) || 0 < len(self.BalanceIds) || 0 < len(self.RemadeBalanceIds)
+}
+
+// RestoreBalanceCodeClawbackInTx puts back exactly what a clawback took, for a
+// won dispute, in the caller's transaction (ReadCommitted, OptNoRetry: an
+// ownership refusal raises errTransferBalanceOwnershipBusy and must abort the
+// caller's ledger receipt, so the delivery is retried):
+//
+//   - a voided code is live again, when it is still void from that cut and
+//     still unredeemed;
+//   - an ended balance gets its end back, when its end is still the cut. The
+//     balances' networks are locked against deletion first (a deleted
+//     network's balance stays ended), and every balance comes back under one
+//     ownership admission, as RestoreDisputedStripeEntitlementInTx does for a
+//     subscription;
+//   - an ended balance that balance retention removed after the cut (an ended
+//     balance is removed a week after its end, and a dispute takes longer) is
+//     made again with what it held at the cut, under a new id, and its code
+//     points at it, so a later refund of the charge still ends it;
+//   - a balance whose end has passed by now is not put back: the window it
+//     paid for is over.
+//
+// A balance or code changed by anything since the cut is left as it is.
+func RestoreBalanceCodeClawbackInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	clawback *BalanceCodeClawback,
+	now time.Time,
+) *BalanceCodeClawbackRestoration {
+	restoration := &BalanceCodeClawbackRestoration{}
+	if clawback == nil {
+		return restoration
+	}
+
+	// the balances whose paid window is still running, on networks that are
+	// not deleted, locked in a consistent order
+	networkIds := []server.Id{}
+	for _, balance := range clawback.EndedBalances {
+		if now.Before(balance.EndTime) {
+			networkIds = append(networkIds, balance.NetworkId)
+		}
+	}
+	slices.SortFunc(networkIds, func(a server.Id, b server.Id) int {
+		return a.Cmp(b)
+	})
+	networkIds = slices.Compact(networkIds)
+	liveNetworkIds := map[server.Id]bool{}
+	for _, networkId := range networkIds {
+		if err := LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
+			if errors.Is(err, ErrPaymentNetworkNotFound) {
+				continue
+			}
+			server.Raise(err)
+		}
+		liveNetworkIds[networkId] = true
+	}
+	balances := []*BalanceCodeClawbackBalance{}
+	balanceIds := []server.Id{}
+	for _, balance := range clawback.EndedBalances {
+		if now.Before(balance.EndTime) && liveNetworkIds[balance.NetworkId] {
+			balances = append(balances, balance)
+			balanceIds = append(balanceIds, balance.BalanceId)
+		}
+	}
+	if 0 < len(balanceIds) {
+		slices.SortFunc(balanceIds, func(a server.Id, b server.Id) int {
+			return a.Cmp(b)
+		})
+		admitted, ownershipErr := tryTransferBalanceOwnershipInTx(ctx, tx, slices.Compact(balanceIds))
+		server.Raise(ownershipErr)
+		if !admitted {
+			server.Raise(errTransferBalanceOwnershipBusy)
+		}
+	}
+
+	restoredNetworkIds := []server.Id{}
+	for _, balance := range balances {
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+                UPDATE transfer_balance
+                SET end_time = $3
+                WHERE
+                    balance_id = $1 AND
+                    network_id = $2 AND
+                    end_time = $4
+            `,
+			balance.BalanceId,
+			balance.NetworkId,
+			balance.EndTime,
+			clawback.CutTime,
+		))
+		if tag.RowsAffected() == 1 {
+			restoration.BalanceIds = append(restoration.BalanceIds, balance.BalanceId)
+			restoredNetworkIds = append(restoredNetworkIds, balance.NetworkId)
+			continue
+		}
+		exists := false
+		server.Raise(tx.QueryRow(
+			ctx,
+			`SELECT EXISTS (SELECT 1 FROM transfer_balance WHERE balance_id = $1)`,
+			balance.BalanceId,
+		).Scan(&exists))
+		if exists {
+			// its end changed since the cut: not the clawback's to undo
+			continue
+		}
+		// removed by balance retention: made again under a new id, which is
+		// private until this transaction commits, so it needs no admission
+		// (as a redeem's new balance)
+		remadeBalanceId := server.NewId()
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+                INSERT INTO transfer_balance (
+                    balance_id,
+                    network_id,
+                    start_time,
+                    end_time,
+                    start_balance_byte_count,
+                    balance_byte_count,
+                    net_revenue_nano_cents,
+                    subsidy_net_revenue_nano_cents,
+                    pro
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            `,
+			remadeBalanceId,
+			balance.NetworkId,
+			balance.StartTime,
+			balance.EndTime,
+			balance.StartBalanceByteCount,
+			balance.BalanceByteCount,
+			balance.NetRevenue,
+			balance.SubsidyNetRevenue,
+			balance.Pro,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+                UPDATE transfer_balance_code
+                SET redeem_balance_id = $3
+                WHERE balance_code_id = $1 AND redeem_balance_id = $2
+            `,
+			balance.BalanceCodeId,
+			balance.BalanceId,
+			remadeBalanceId,
+		))
+		restoration.RemadeBalanceIds = append(restoration.RemadeBalanceIds, remadeBalanceId)
+		restoredNetworkIds = append(restoredNetworkIds, balance.NetworkId)
+	}
+
+	for _, balanceCodeId := range clawback.VoidedCodeIds {
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+                UPDATE transfer_balance_code
+                SET cancel_time = NULL
+                WHERE
+                    balance_code_id = $1 AND
+                    redeem_balance_id IS NULL AND
+                    cancel_time = $2
+            `,
+			balanceCodeId,
+			clawback.CutTime,
+		))
+		if tag.RowsAffected() == 1 {
+			restoration.CodeIds = append(restoration.CodeIds, balanceCodeId)
+		}
+	}
+
+	slices.SortFunc(restoredNetworkIds, func(a server.Id, b server.Id) int {
+		return a.Cmp(b)
+	})
+	restoration.NetworkIds = slices.Compact(restoredNetworkIds)
+	return restoration
 }
 
 // A code the network redeemed whose grant has not ended. A Pro gift code
