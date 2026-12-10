@@ -1260,7 +1260,8 @@ func EndReconciledEntitlementForNetworkPurchaseTokenInConn(connOwner server.PgCo
 //
 // A transaction a goodwill marker keeps past now (payment_goodwill_model.go)
 // is taken out of the scope first, so its window runs to its own end; a scope
-// of nothing but kept transactions ends nothing.
+// of nothing but kept transactions ends nothing. So does a Play purchase a
+// goodwill marker keeps past now: its scope is the purchase token.
 func endReconciledEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1270,6 +1271,9 @@ func endReconciledEntitlementInTx(
 	purchaseToken string,
 	now time.Time,
 ) []server.Id {
+	if purchaseToken != "" && paymentGoodwillKeepsPurchaseInTx(tx, ctx, market, networkId, purchaseToken, now) {
+		return nil
+	}
 	if transactionIds != nil {
 		kept := paymentGoodwillKeptTransactionIdsInTx(tx, ctx, market, networkId, transactionIds, now)
 		if 0 < len(kept) {

@@ -18,6 +18,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -251,8 +252,10 @@ func EndVoidedPlayDataPlanInConn(connOwner server.PgConn,
 // network-and-token-scoped end of the scheduled poll
 // (EndReconciledEntitlementForNetworkPurchaseTokenInConn): the network's other
 // purchases, make-goods and markets keep their windows. ended is false when no
-// window was open; the record is written either way. ErrPaymentNetworkNotFound
-// for a deleted network, which writes nothing.
+// window was open; the record is written either way. A purchase a goodwill
+// marker keeps (payment_goodwill_model.go) ends nothing, and its record says
+// so (ended false, goodwill true). ErrPaymentNetworkNotFound for a deleted
+// network, which writes nothing.
 //
 // Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 func EndVoidedPlayPurchaseInConn(connOwner server.PgConn,
@@ -273,7 +276,20 @@ func EndVoidedPlayPurchaseInConn(connOwner server.PgConn,
 			return
 		}
 		if !PlayOrderVoidedInTx(tx, ctx, []string{voidEvent.Evidence}) {
-			server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, voidEvent))
+			event := voidEvent
+			if paymentGoodwillKeepsPurchaseInTx(tx, ctx, SubscriptionMarketGoogle, &networkId, purchaseToken, now) {
+				// the end below keeps the windows: the record says so, in a copy,
+				// since the caller's details are shared with its other records
+				keptEvent := *voidEvent
+				keptEvent.Details = maps.Clone(voidEvent.Details)
+				if keptEvent.Details == nil {
+					keptEvent.Details = map[string]any{}
+				}
+				keptEvent.Details["ended"] = false
+				keptEvent.Details["goodwill"] = true
+				event = &keptEvent
+			}
+			server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, event))
 		}
 		ended = 0 < len(endReconciledEntitlementInTx(
 			tx,
