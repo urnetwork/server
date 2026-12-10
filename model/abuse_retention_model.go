@@ -214,6 +214,26 @@ const HoldCopyPartKindDeletion = "deletion"
 // deletion's transaction (QD-008's silent deferral): one part per hold and table that has rows, each after the
 // hold's highest part. Nothing for a network no hold covers at now. Writes no hint, admin event or notice.
 func copyHeldNetworkRowsBeforeRemovalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userIds []server.Id, now time.Time) {
+	copyHeldRowsBeforeRemovalInTx(ctx, tx, networkId, userIds, now, holdDeletionTables())
+}
+
+// Copies the network's network_acl_head row, which a downgrade grace's deletion is about to remove while the network
+// stays (storage-grace-delete; §21.9, owner decision 526), into every live hold of the network, in the deletion's
+// transaction, as a network's own deletion copies it: one part per hold, of kind deletion. Nothing for a network no
+// hold covers at now, or with no head.
+func copyHeldAclHeadBeforeRemovalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
+	tables := []*holdDeletionTable{}
+	for _, table := range holdDeletionTables() {
+		if table.table == "network_acl_head" {
+			tables = append(tables, table)
+		}
+	}
+	copyHeldRowsBeforeRemovalInTx(ctx, tx, networkId, nil, now, tables)
+}
+
+// Copies the rows of tables a removal is about to delete into every live hold of the network (see
+// copyHeldNetworkRowsBeforeRemovalInTx).
+func copyHeldRowsBeforeRemovalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userIds []server.Id, now time.Time, deletionTables []*holdDeletionTable) {
 	if !server.SidecarMg5Linked() {
 		return
 	}
@@ -247,7 +267,7 @@ func copyHeldNetworkRowsBeforeRemovalInTx(ctx context.Context, tx server.PgTx, n
 		lines [][]byte
 	}
 	tablesRows := []*tableRows{}
-	for _, table := range holdDeletionTables() {
+	for _, table := range deletionTables {
 		if !table.linked() {
 			continue
 		}

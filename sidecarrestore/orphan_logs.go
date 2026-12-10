@@ -37,11 +37,8 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
-	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -80,11 +77,6 @@ const (
 
 // The job that shreds an orphan log's repos and then deletes the log, in taskworker's sidecar job registry.
 const OrphanLogJobName = "sidecar_restore_orphan_log"
-
-// evs's once key for a repo's first shred pass, the one evsservice's evsShredTaskRequest builds: the job's name, the
-// repo's and the deletion's key ids, then pass 0. A shred the job queues coalesces with the ones evs's DELETE and its
-// reconciler queue, which TestOrphanLogJobMovesEachRepoToShreddingAndQueuesItsShred pins against the reconciler.
-const orphanShredOnceKeyFormat = "%s.%s.%s.0"
 
 var (
 	// Job args that name no orphaned log or no time: no run of them can succeed, and none touched anything.
@@ -223,105 +215,17 @@ func orphanLogJobRequest(incidentId server.Id, networkId server.Id, args []byte,
 	}
 }
 
-// §11.12's first shred pass of a repo shredding under deletionId, due at runAt, as evs queues it (shred.go): its
-// once key and args are evs's own, so a repeat runs once.
-func orphanShredRequest(repoId sidecar.Id, deletionId sidecar.Id, runAt time.Time) *sidecar.TaskRequest {
-	return &sidecar.TaskRequest{
-		Name:    evsservice.EvsShredTaskName,
-		OnceKey: fmt.Sprintf(orphanShredOnceKeyFormat, evsservice.EvsShredTaskName, sidecar.EvsKeyId(repoId), sidecar.EvsKeyId(deletionId)),
-		Args:    evsservice.EvsShredArgs(repoId, deletionId, false),
-		RunAt:   runAt,
-	}
-}
-
-// One repo an orphan's log names, as its clusters hold it.
-type orphanRepoRead struct {
-	// its metadata cluster, nil when it was never placed
-	cluster sidecar.BlobCluster
-	// repo/ and its ETag, nil when the repo was never placed or its create never wrote repo/
-	object *protocol.EvsRepoObject
-	etag   string
-	// why the path cannot take it, empty when it can
-	left string
-}
-
-// Whether the job moves it to shredding under the incident: active, or deleted under a RepoDelete of its own.
-func (self *orphanRepoRead) movable() bool {
-	if self.object == nil || self.left != "" {
-		return false
-	}
-	state := self.object.GetState()
-	return state == protocol.EvsRepoState_EVS_REPO_ACTIVE || state == protocol.EvsRepoState_EVS_REPO_DELETED
-}
-
-// Whether it is shredding or shredded under deletionId: moved by the job.
-func (self *orphanRepoRead) movedUnder(deletionId sidecar.Id) bool {
-	if self.object == nil {
-		return false
-	}
-	state := self.object.GetState()
-	if state != protocol.EvsRepoState_EVS_REPO_SHREDDING && state != protocol.EvsRepoState_EVS_REPO_SHREDDED {
-		return false
-	}
-	named, err := sidecar.IdFromBytes(self.object.GetDeletionId())
-	return err == nil && named == deletionId
-}
-
-// Whether nothing of it is left to shred: never placed, or shredded under any deletion.
-func (self *orphanRepoRead) shredded() bool {
-	return self.object == nil || self.object.GetState() == protocol.EvsRepoState_EVS_REPO_SHREDDED
-}
-
-// One repo the orphan's log names, from place/ on the first cluster and repo/ on its own.
-func readOrphanRepo(ctx context.Context, blobs sidecar.BlobStore, firstCluster sidecar.BlobCluster, networkId server.Id, repoId sidecar.Id) (*orphanRepoRead, error) {
-	place, err := sidecar.ReadEvsRepoPlace(ctx, firstCluster, repoId)
-	if errors.Is(err, sidecar.ErrEvsRepoNotPlaced) {
-		return &orphanRepoRead{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	cluster, err := blobs.Cluster(place.ClusterId)
-	if err != nil {
-		return nil, err
-	}
-	return rereadOrphanRepo(ctx, cluster, networkId, repoId)
-}
-
-// repo/ on the repo's cluster. The path cannot take a keying repo, which no transition takes to shredding, nor an
-// active or deleted one whose repo/ names another network.
-func rereadOrphanRepo(ctx context.Context, cluster sidecar.BlobCluster, networkId server.Id, repoId sidecar.Id) (*orphanRepoRead, error) {
-	object, etag, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
-	if errors.Is(err, sidecar.ErrEvsRepoNotFound) {
-		return &orphanRepoRead{cluster: cluster}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	read := &orphanRepoRead{cluster: cluster, object: object, etag: etag}
-	switch object.GetState() {
-	case protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED:
-		if len(object.GetNetworkId()) == 16 && sidecar.Id(object.GetNetworkId()) != sidecar.Id(networkId) {
-			read.left = "repo/ names another network"
-		}
-	case protocol.EvsRepoState_EVS_REPO_SHREDDING, protocol.EvsRepoState_EVS_REPO_SHREDDED:
-	default:
-		read.left = object.GetState().String()
-	}
-	return read, nil
-}
-
 // What becomes of one repo, its orphan-repo row's detail. It reads the same on every run of the step under the
 // incident, so a rerun after the job moved a repo lists nothing new.
-func orphanRepoDetail(read *orphanRepoRead, incidentId sidecar.Id, held bool, shredAt time.Time) string {
+func orphanRepoDetail(read *EvsRepoRead, incidentId sidecar.Id, held bool, shredAt time.Time) string {
 	switch {
-	case read.object == nil:
+	case read.Object == nil:
 		return orphanRepoNotPlaced
-	case read.left != "":
-		return orphanRepoOtherPrefix + read.left
-	case read.movable() && held:
+	case read.Left != "":
+		return orphanRepoOtherPrefix + read.Left
+	case read.Movable() && held:
 		return orphanRepoKept
-	case read.movable(), read.movedUnder(incidentId) && !held:
+	case read.Movable(), read.MovedUnder(incidentId) && !held:
 		return orphanRepoShreddingAtPrefix + shredAt.UTC().Format(time.RFC3339Nano)
 	}
 	return orphanRepoPast
@@ -401,19 +305,19 @@ func runOrphanLog(ctx context.Context, deps *OrphanLogDeps, settings *OrphanLogS
 	if err := incident.Append(&ListRow{Kind: ListKindOrphanLog, Table: "proj", RowId: networkId.String(), Detail: fmt.Sprintf("%d repos", len(repoIds))}); err != nil {
 		return err
 	}
-	reads := make([]*orphanRepoRead, 0, len(repoIds))
+	reads := make([]*EvsRepoRead, 0, len(repoIds))
 	held := ""
 	jobRepoIds := []server.Id{}
 	for _, repoId := range repoIds {
-		read, err := readOrphanRepo(ctx, deps.Blobs, firstCluster, networkId, repoId)
+		read, err := ReadPlacedRepo(ctx, deps.Blobs, firstCluster, networkId, repoId)
 		if err != nil {
 			return err
 		}
 		reads = append(reads, read)
-		if read.left != "" && held == "" {
-			held = orphanRepoOtherPrefix + read.left
+		if read.Left != "" && held == "" {
+			held = orphanRepoOtherPrefix + read.Left
 		}
-		if read.object != nil {
+		if read.Object != nil {
 			jobRepoIds = append(jobRepoIds, server.Id(repoId))
 		}
 	}
@@ -454,70 +358,6 @@ func runOrphanLog(ctx context.Context, deps *OrphanLogDeps, settings *OrphanLogS
 	})
 }
 
-// ctx for one write on cluster, issued to budget as P0 of kind at operation's price; ctx as it is with no budget.
-func issueOrphanP0(ctx context.Context, budget sidecar.WriteBudget, priceTable *evsservice.PriceTable, cluster sidecar.BlobCluster, kind sidecar.WriteP0Kind, operation evsservice.WriteOperation) (context.Context, error) {
-	if budget == nil {
-		return ctx, nil
-	}
-	price, err := priceTable.Price(operation)
-	if err != nil {
-		return nil, err
-	}
-	return budget.IssueP0(ctx, cluster.ClusterId(), kind, price), nil
-}
-
-// Moves one orphan's repo to shredding{incidentId, at} by If-Match while it is active or deleted, rereading repo/ on
-// each try, and answers repo/ as it then stands. A repo in any other state is answered as read, unchanged.
-func moveOrphanRepo(ctx context.Context, deps *OrphanLogDeps, settings *OrphanLogSettings, priceTable *evsservice.PriceTable, firstCluster sidecar.BlobCluster, incidentId sidecar.Id, networkId server.Id, repoId sidecar.Id, at time.Time) (*orphanRepoRead, error) {
-	read, err := readOrphanRepo(ctx, deps.Blobs, firstCluster, networkId, repoId)
-	if err != nil {
-		return nil, err
-	}
-	for attempt := 0; read.movable(); attempt += 1 {
-		next := proto.Clone(read.object).(*protocol.EvsRepoObject)
-		next.State = protocol.EvsRepoState_EVS_REPO_SHREDDING
-		next.DeletionId = incidentId.Bytes()
-		// shredding names no signer: nothing was signed for an orphan's repos (QD-813)
-		next.StateSigner = nil
-		// the shred's first step waits from it
-		next.StateMs = at.UnixMilli()
-		if err := sidecar.CheckEvsRepoTransition(read.object, next); err != nil {
-			return nil, err
-		}
-		nextBytes, err := sidecar.MarshalEvsRepoObject(next)
-		if err != nil {
-			return nil, err
-		}
-		writeCtx, err := issueOrphanP0(ctx, deps.Budget, priceTable, read.cluster, sidecar.WriteP0KindLifecycle, evsservice.WriteOperation{
-			Kind:            evsservice.WriteOperationOverwrite,
-			ObjectByteCount: int64(len(nextBytes)),
-			Count:           1,
-		})
-		if err != nil {
-			return nil, err
-		}
-		etag, err := read.cluster.PutIfMatch(writeCtx, sidecar.EvsRepoObjectKey(repoId), read.etag, nextBytes, nil)
-		var unknown *sidecar.BlobUnknownError
-		switch {
-		case err == nil:
-			return &orphanRepoRead{cluster: read.cluster, object: next, etag: etag}, nil
-		case errors.Is(err, sidecar.ErrBlobPrecondition), errors.As(err, &unknown):
-			// another write came first, or this one's answer was lost: the next read decides again
-			if settings.RepoTransitionRetryCount <= attempt {
-				return nil, fmt.Errorf("repo %s: repo/ kept moving under %d tries", repoId, attempt+1)
-			}
-		default:
-			return nil, err
-		}
-		// err here is the loop body's own, so the reread's error is checked where it is assigned
-		read, err = rereadOrphanRepo(ctx, read.cluster, networkId, repoId)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return read, nil
-}
-
 // One run of the job (see the file header). Before its time, or with the network's rows back, it changes nothing. It
 // is idempotent: a run after a crash finds what is left and does it.
 func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) error {
@@ -548,12 +388,12 @@ func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) erro
 	}
 	// every repo read before any moves, so one the path cannot take leaves them all as they are
 	for _, repoId := range jobArgs.RepoIds {
-		read, err := readOrphanRepo(ctx, deps.Blobs, firstCluster, jobArgs.NetworkId, sidecar.Id(repoId))
+		read, err := ReadPlacedRepo(ctx, deps.Blobs, firstCluster, jobArgs.NetworkId, sidecar.Id(repoId))
 		if err != nil {
 			return err
 		}
-		if read.left != "" {
-			return fmt.Errorf("%w: repo %s: %s", ErrOrphanRepoLeft, repoId, read.left)
+		if read.Left != "" {
+			return fmt.Errorf("%w: repo %s: %s", ErrOrphanRepoLeft, repoId, read.Left)
 		}
 	}
 	priceTable, err := evsservice.DefaultPriceTable(settings.PriceBlockByteCount)
@@ -563,18 +403,26 @@ func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) erro
 	incidentId := sidecar.Id(jobArgs.IncidentId)
 	shredding := false
 	for _, repoId := range jobArgs.RepoIds {
-		read, err := moveOrphanRepo(ctx, deps, settings, priceTable, firstCluster, incidentId, jobArgs.NetworkId, sidecar.Id(repoId), now)
+		read, err := ReadPlacedRepo(ctx, deps.Blobs, firstCluster, jobArgs.NetworkId, sidecar.Id(repoId))
+		if err != nil {
+			return err
+		}
+		read, err = MoveRepoToShreddingUnsigned(ctx, &RepoShredMove{
+			Budget:     deps.Budget,
+			PriceTable: priceTable,
+			RetryCount: settings.RepoTransitionRetryCount,
+		}, read, jobArgs.NetworkId, sidecar.Id(repoId), incidentId, now)
 		if err != nil {
 			return err
 		}
 		switch {
-		case read.left != "":
-			return fmt.Errorf("%w: repo %s: %s", ErrOrphanRepoLeft, repoId, read.left)
-		case read.shredded():
-		case read.movedUnder(incidentId):
+		case read.Left != "":
+			return fmt.Errorf("%w: repo %s: %s", ErrOrphanRepoLeft, repoId, read.Left)
+		case read.Shredded():
+		case read.MovedUnder(incidentId):
 			// moved now or by a run before, which may have ended before it queued the shred: queued again, it
 			// coalesces with one already queued
-			if err := deps.Tasks.Schedule(ctx, orphanShredRequest(sidecar.Id(repoId), incidentId, now)); err != nil {
+			if err := QueueRepoShred(ctx, deps.Tasks, sidecar.Id(repoId), incidentId, now); err != nil {
 				return err
 			}
 			shredding = true
@@ -594,34 +442,12 @@ func RunOrphanLogJob(ctx context.Context, deps *OrphanLogDeps, args []byte) erro
 		fmt.Sprintf("projrows/%s/", sidecar.Id(jobArgs.NetworkId)),
 		sidecar.ConfigEntryKeyPrefix(sidecar.Id(jobArgs.NetworkId)),
 	} {
-		if err := deleteOrphanPrefix(ctx, deps.Budget, deletePrice, firstCluster, prefix, settings.ListPageCount); err != nil {
+		how := &PrefixDelete{Budget: deps.Budget, Kind: sidecar.WriteP0KindLog, Price: deletePrice, PageCount: settings.ListPageCount}
+		if _, err := DeleteFirstClusterPrefix(ctx, how, firstCluster, prefix); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// Deletes every object under prefix on the first cluster, a page at a time, each delete P0 of kind log on budget when
-// there is one.
-func deleteOrphanPrefix(ctx context.Context, budget sidecar.WriteBudget, deletePrice int64, cluster sidecar.BlobCluster, prefix string, pageCount int) error {
-	for {
-		infos, _, err := cluster.List(ctx, prefix, "", pageCount)
-		if err != nil {
-			return err
-		}
-		if len(infos) == 0 {
-			return nil
-		}
-		for _, info := range infos {
-			deleteCtx := ctx
-			if budget != nil {
-				deleteCtx = budget.IssueP0(ctx, cluster.ClusterId(), sidecar.WriteP0KindLog, deletePrice)
-			}
-			if err := cluster.Delete(deleteCtx, info.Key); err != nil && !errors.Is(err, sidecar.ErrBlobNotFound) {
-				return err
-			}
-		}
-	}
 }
 
 // The ops step (see the file header): the script's work verified, then the orphan path.
