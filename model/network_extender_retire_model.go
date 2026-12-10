@@ -47,6 +47,12 @@ import (
 // (GetNetworkExtenderRecoveryProbeTargets), leave it alone: its identity comes
 // back only by activating again where it is reachable.
 
+// Testing_NetworkExtenderRetireBarrier, when set, runs inside the retirement's
+// transaction after the displaced addresses are deactivated and before the
+// identities' other addresses are read, as Testing_NetworkExtenderProbeBarrier
+// does in a probe's. Test only, and never set in production.
+var Testing_NetworkExtenderRetireBarrier func()
+
 // One address an activation retired.
 type NetworkExtenderRetirement struct {
 	ExtenderId server.Id
@@ -126,6 +132,10 @@ func RetireDisplacedNetworkExtenders(
 				extenderIds = append(extenderIds, extenderId)
 			}
 		})
+
+		if Testing_NetworkExtenderRetireBarrier != nil {
+			Testing_NetworkExtenderRetireBarrier()
+		}
 
 		// an extender holds one address per family, so each id is one address
 		for _, extenderId := range extenderIds {
