@@ -61,13 +61,21 @@ type SocketStoreSettings struct {
 	Store *socketsservice.SocketStoreSettings
 	// The longest one call may take when its caller gave no deadline: 2 s, the engine's StoreTimeout.
 	CallTimeout time.Duration
+	// How many fields one HSCAN of a network's listing asks for when the live names are walked (CountLiveNames,
+	// LiveTlsNames). Positive; 0 takes the default.
+	LiveNamesScanCount int
+	// The most live tls/ names LiveTlsNames answers for one network; past it, an error. Positive; 0 takes the
+	// default.
+	LiveNamesMaxCount int
 }
 
 // The defaults.
 func DefaultSocketStoreSettings() *SocketStoreSettings {
 	return &SocketStoreSettings{
-		Store:       socketsservice.DefaultSocketStoreSettings(),
-		CallTimeout: 2 * time.Second,
+		Store:              socketsservice.DefaultSocketStoreSettings(),
+		CallTimeout:        2 * time.Second,
+		LiveNamesScanCount: 256,
+		LiveNamesMaxCount:  10_000,
 	}
 }
 
@@ -167,6 +175,17 @@ func NewSocketStore(clock sidecar.Clock, settings *SocketStoreSettings) *SocketS
 	}
 	if settings == nil {
 		settings = DefaultSocketStoreSettings()
+	}
+	if settings.LiveNamesScanCount <= 0 || settings.LiveNamesMaxCount <= 0 {
+		filled := *settings
+		defaults := DefaultSocketStoreSettings()
+		if filled.LiveNamesScanCount <= 0 {
+			filled.LiveNamesScanCount = defaults.LiveNamesScanCount
+		}
+		if filled.LiveNamesMaxCount <= 0 {
+			filled.LiveNamesMaxCount = defaults.LiveNamesMaxCount
+		}
+		settings = &filled
 	}
 	return &SocketStore{
 		clock:    clock,
@@ -359,10 +378,10 @@ func socketRegistrationRecord(registration *sidecar.SocketRegistration) string {
 
 // Where m:<L>'s lease fields begin, by its field count: an m with 17.2.10's two lists has fourteen
 // registration fields, one from before has twelve, and either may carry the three lease fields or not; an
-// m the group script writes now carries store_genesis as a fifteenth registration field and always the
-// three lease fields, eighteen in all. A record of registration fields alone is never written with
-// store_genesis, so fifteen keeps meaning twelve and the lease's three. 0 for no lease, -1 for a count no
-// record has.
+// m the group script writes now carries store_genesis and the stated expiry as a fifteenth and sixteenth
+// registration field and always the three lease fields, nineteen in all, and one written before the stated
+// expiry eighteen. A record of registration fields alone is never written with store_genesis, so fifteen
+// keeps meaning twelve and the lease's three. 0 for no lease, -1 for a count no record has.
 func socketLeaseFieldIndex(fieldCount int) int {
 	switch fieldCount {
 	case 12, 14:
@@ -373,14 +392,26 @@ func socketLeaseFieldIndex(fieldCount int) int {
 		return 14
 	case 18:
 		return 15
+	case 19:
+		return 16
 	}
 	return -1
 }
 
-// The store_genesis field of an m, in hex, after acme and before the lease's three (DESIGN §9.8's
+// The store_genesis field of an m, in hex, after acme and before the stated expiry (DESIGN §9.8's
 // registration record, D-SOCK-17): empty for every name but evs/store.
 func socketStoreGenesisField(registration *sidecar.SocketRegistration) string {
 	return hex.EncodeToString(registration.StoreGenesis)
+}
+
+// The stated expiry field of an m, after store_genesis and before the lease's three: the expiry a tls/
+// registration states, SocketRegistration.GrantExpireMillis in decimal, which a Community ticket's grant end
+// reads (sock-1; D-TLS-16, QD-1576). Empty for none, as for every other name.
+func socketStatedExpireField(registration *sidecar.SocketRegistration) string {
+	if registration.GrantExpireMillis <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(registration.GrantExpireMillis, 10)
 }
 
 // What m:<L>'s last three fields hold: the listener's sidecar, the lease's position and its set
@@ -475,7 +506,7 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 	if registration.Claim, err = base64.StdEncoding.DecodeString(fields[11]); err != nil {
 		return nil, 0, malformed
 	}
-	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 {
+	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 || len(fields) == 19 {
 		if fields[12] != "" {
 			for _, nameHex := range strings.Split(fields[12], ",") {
 				name, err := hexText(nameHex)
@@ -503,12 +534,18 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 			}
 		}
 	}
-	if len(fields) == 18 {
+	if len(fields) == 18 || len(fields) == 19 {
 		if registration.StoreGenesis, err = hex.DecodeString(fields[14]); err != nil {
 			return nil, 0, malformed
 		}
 		if len(registration.StoreGenesis) == 0 {
 			registration.StoreGenesis = nil
+		}
+	}
+	if len(fields) == 19 && fields[15] != "" {
+		// the stated expiry, positive where written
+		if registration.GrantExpireMillis, err = strconv.ParseInt(fields[15], 10, 64); err != nil || registration.GrantExpireMillis <= 0 {
+			return nil, 0, malformed
 		}
 	}
 	reportMillis := int64(0)
@@ -822,6 +859,7 @@ func (self *SocketStore) ApplyPage(ctx context.Context, page *socketsservice.Soc
 					socketRegistrationRecord(registration), registration.Inflight,
 					hex.EncodeToString([]byte(registration.Protocol)), exclusive,
 					sidecarHex, setVersion, policyVersion, socketStoreGenesisField(registration),
+					socketStatedExpireField(registration),
 				},
 			})
 		}
@@ -1248,6 +1286,108 @@ func (self *SocketStore) ListNames(ctx context.Context, networkId connect.Id, cu
 	}
 	return names, nextCursor, nil
 }
+
+// A glob that matches the bytes of prefix and anything after them, as HSCAN's MATCH reads it.
+func socketMatchPrefix(prefix string) string {
+	var pattern strings.Builder
+	for _, b := range []byte(prefix) {
+		switch b {
+		case '*', '?', '[', ']', '\\':
+			pattern.WriteByte('\\')
+		}
+		pattern.WriteByte(b)
+	}
+	pattern.WriteByte('*')
+	return pattern.String()
+}
+
+// Calls each with the live edge names of the network's listing (sock-4) that begin prefix, from one HSCAN MATCH walk
+// of {sn_<network_id>}names to its end, LiveNamesScanCount fields a step, each name once: a name the scan returns
+// twice, as a hash that grows under it may, is called once. A token path, the sweep's claim and a lease ended at the
+// store's now are never called. An error from each ends the walk and is the walk's.
+func (self *SocketStore) eachLiveName(ctx context.Context, networkId connect.Id, prefix string, each func(name string) error) error {
+	nowMillis := self.clock.Now().UnixMilli()
+	match := socketMatchPrefix(prefix)
+	seen := map[string]bool{}
+	return self.redis(ctx, func(client server.RedisClient) error {
+		cursor := uint64(0)
+		for {
+			fieldValues, next, err := client.HScan(ctx, socketNamesKey(networkId), cursor, match, int64(self.settings.LiveNamesScanCount)).Result()
+			if err != nil {
+				return err
+			}
+			for index := 0; index+1 < len(fieldValues); index += 2 {
+				nameKey, value := fieldValues[index], fieldValues[index+1]
+				if nameKey == socketSweepClaimField || !strings.HasPrefix(nameKey, prefix) || seen[nameKey] {
+					continue
+				}
+				// kind;lease_ms;sealed, as the names script writes it: an edge name's kind is e
+				kind, rest, found := strings.Cut(value, ";")
+				if !found || kind != "e" {
+					continue
+				}
+				leaseText, _, found := strings.Cut(rest, ";")
+				if !found {
+					continue
+				}
+				leaseMillis, err := strconv.ParseInt(leaseText, 10, 64)
+				if err != nil || leaseMillis <= nowMillis {
+					continue
+				}
+				seen[nameKey] = true
+				if err := each(nameKey); err != nil {
+					return err
+				}
+			}
+			if next == 0 {
+				return nil
+			}
+			cursor = next
+		}
+	})
+}
+
+// See socketsservice.SocketStore: an HSCAN MATCH walk over sock-4 (D-TLS-16's and D-SOCK-19's tls_endpoints reading).
+func (self *SocketStore) CountLiveNames(ctx context.Context, networkId connect.Id, prefix string, exclude []string) (int, error) {
+	count := 0
+	err := self.eachLiveName(ctx, networkId, prefix, func(name string) error {
+		if !slices.Contains(exclude, name) {
+			count += 1
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// The network's listing holds more live tls/ names than LiveTlsNames takes.
+var ErrSocketStoreTooManyLiveNames = errors.New("socket store: too many live names")
+
+// The network's live tls/ names from its listing (sock-4), sorted, the system publish's included: what §21.6's
+// proactive check reads as a Community network's published hosts, every one open, in place of the publish grants no
+// server holds (D-ABUSE-9, D-TLS-16; its consumer is storage-community-names' published-names source). Plaintext, as
+// every tls/ name is. At most LiveNamesMaxCount: past it ErrSocketStoreTooManyLiveNames, so a reader never judges a
+// network on part of its names.
+func (self *SocketStore) LiveTlsNames(ctx context.Context, networkId connect.Id) ([]string, error) {
+	names := []string{}
+	err := self.eachLiveName(ctx, networkId, socketLiveTlsPrefix, func(name string) error {
+		if self.settings.LiveNamesMaxCount <= len(names) {
+			return ErrSocketStoreTooManyLiveNames
+		}
+		names = append(names, name)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// §9.4's tls/ namespace, as a name key begins.
+const socketLiveTlsPrefix = "tls/"
 
 // The listing's field that holds the sweep's claim, which no name key is.
 const socketSweepClaimField = "\x00"
