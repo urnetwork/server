@@ -2,6 +2,7 @@ package model
 
 import (
 	"math"
+	"time"
 
 	"github.com/urnetwork/server"
 )
@@ -26,8 +27,16 @@ import (
 // The feed sample an extender serves and a client's own directory are not
 // drawn here: a record names no network, so neither can tell one operator's
 // extenders from another's.
+//
+// The dns sets and the seed cohort also prefer stable extenders
+// (StableTimeout): an extender whose identity is new, was revoked within the
+// timeout, or whose address failed its latest uptime probe is taken only once
+// the stable extenders cannot fill the sample, and then the oldest identity
+// first (NetworkExtenderDnsAddress.Unstable). Like the network cap, stability
+// is a preference, never a reason to answer less.
 
-// ExtenderSampleSettings bound what one network holds of an extender sample.
+// ExtenderSampleSettings bound what one network holds of an extender sample,
+// and which extenders the dns sets and the seed cohort prefer.
 type ExtenderSampleSettings struct {
 	// The largest share of one sample one network holds while other networks
 	// can fill it, as a fraction of the sample's size: a network's quota is
@@ -35,12 +44,34 @@ type ExtenderSampleSettings struct {
 	// that holds most of the directory holds about a quarter of what a client
 	// is answered with. Non-positive takes no account of networks.
 	MaxNetworkShare float64
+	// How long an extender's identity must have been active, with no
+	// revocation, before the dns sets and the seed cohort take it ahead of the
+	// rest. A day, from Main on 2026-12-10: one provider network was making 59
+	// to 147 new identities an hour, each living about 70 minutes, and held
+	// three of the ten records one dns location answered. Of the extenders in
+	// the dns pool at 01:20Z, 3.6% were revoked within six hours; of those
+	// active with no revocation for 1, 3, 6, 12 and 24 hours, 1.5%, 0.66%,
+	// 0.40%, 0.29% and 0.14%, and no fewer for 48 or 72 hours, while a day
+	// still left 96% of the pool. Non-positive judges an extender by its
+	// latest uptime probe alone.
+	StableTimeout time.Duration
 }
 
 func DefaultExtenderSampleSettings() *ExtenderSampleSettings {
 	return &ExtenderSampleSettings{
 		MaxNetworkShare: 0.25,
+		StableTimeout:   24 * time.Hour,
 	}
+}
+
+// The latest time an extender's identity may have been created, or last
+// revoked, for the extender to be stable at now (StableTimeout): now itself
+// when the timeout is non-positive.
+func (self *ExtenderSampleSettings) StableBefore(now time.Time) time.Time {
+	if self.StableTimeout <= 0 {
+		return now
+	}
+	return now.Add(-self.StableTimeout)
 }
 
 // The most entries of one network a sample of sampleCount holds while other
