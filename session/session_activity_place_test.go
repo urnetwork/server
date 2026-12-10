@@ -1,11 +1,12 @@
 package session
 
-// The place a session's use keeps is its address's country only (owner,
-// 2026-12-10): a new use records no city or region, and the sessions list,
-// the observation's one reader, shows a use an earlier release recorded with
-// its country only.
+// A session's use keeps no place (owner, 2026-12-10): a new use records no
+// city, region, country or country code, and the sessions list, the
+// observation's one reader, shows a use an earlier release recorded with its
+// place without it, its location keys present and empty.
 
 import (
+	"encoding/json"
 	"net/netip"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
-func TestSessionUseKeepsTheCountryOnly(t *testing.T) {
+func TestSessionUseKeepsNoPlace(t *testing.T) {
 	server.UseIpOverrideForTest(t, netip.MustParseAddr("198.51.100.81"), server.IpInfo{
 		City:        "Pune",
 		Region:      "Maharashtra",
@@ -31,15 +32,30 @@ func TestSessionUseKeepsTheCountryOnly(t *testing.T) {
 		if observation == nil {
 			t.Fatal("no observation of the use")
 		}
-		if observation.City != "" || observation.Region != "" {
-			t.Fatalf("the use keeps city %q and region %q", observation.City, observation.Region)
+		if observation.City != "" || observation.Region != "" || observation.Country != "" || observation.CountryCode != "" {
+			t.Fatalf("the use keeps a place: %+v", observation)
 		}
-		if observation.Country != "India" || observation.CountryCode != "in" {
-			t.Fatalf("the use keeps country %q (%q), want India (in)", observation.Country, observation.CountryCode)
+		if observation.UnixTime != now.Unix() {
+			t.Fatalf("the use's time = %d, want %d", observation.UnixTime, now.Unix())
+		}
+		// as stored and listed, the location keys stay, empty, for the apps
+		// that read them
+		encoded, err := json.Marshal(observation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string]any
+		if err := json.Unmarshal(encoded, &keys); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"city", "region", "country", "country_code"} {
+			if value, ok := keys[key]; !ok || value != "" {
+				t.Fatalf("the use's %s = %#v, want an empty string", key, value)
+			}
 		}
 
-		// a use an earlier release recorded with its city and region is listed
-		// with its country only
+		// a use an earlier release recorded with its place is listed without
+		// it
 		actor := recoverySessionActor(t)
 		claims := sessionFixtureCredential(actor.ByJwt.NetworkId, now)
 		if _, err := RegisterNetworkSession(ctx, claims, "password", nil, false, now); err != nil {
@@ -60,10 +76,10 @@ func TestSessionUseKeepsTheCountryOnly(t *testing.T) {
 			if listed.LastUsed == nil {
 				t.Fatal("the session lists no use")
 			}
-			if listed.LastUsed.City != "" || listed.LastUsed.Region != "" {
-				t.Fatalf("the session lists its use in %q, %q", listed.LastUsed.City, listed.LastUsed.Region)
+			if listed.LastUsed.City != "" || listed.LastUsed.Region != "" || listed.LastUsed.Country != "" || listed.LastUsed.CountryCode != "" {
+				t.Fatalf("the session lists its use with a place: %+v", listed.LastUsed)
 			}
-			if listed.LastUsed.Country != "India" || listed.LastUsed.CountryCode != "in" || listed.LastUsed.DeviceType != "android" {
+			if listed.LastUsed.DeviceType != "android" || listed.LastUsed.AppVersion != "1.2.3" || listed.LastUsed.UnixTime != now.Unix() {
 				t.Fatalf("the session lists its use as %+v", listed.LastUsed)
 			}
 			return

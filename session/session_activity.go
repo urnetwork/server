@@ -59,10 +59,10 @@ redis.call('SET',KEYS[2],ARGV[4]);redis.call('PEXPIREAT',KEYS[2],accept);return 
 // A task's session (hash-only, or deferred) intentionally cannot produce a
 // usage observation.
 //
-// The place of a use is its address's country only, never its city or region
-// (owner, 2026-12-10). Its one reader is the network's own sessions list
-// (GetNetworkSessionsPage), which the apps show as where a session was last
-// used, with the parts they have, and color by its country code.
+// A use keeps no place: no city, region, country or country code is looked
+// up for its address (owner, 2026-12-10). Its one reader is the network's own
+// sessions list (GetNetworkSessionsPage), which shows the device and the time
+// of the last use.
 func (self *ClientSession) LastUsedObservation(now time.Time) *SessionLastUsed {
 	if self.clientAddressHash != nil || self.deferred {
 		return nil
@@ -71,14 +71,7 @@ func (self *ClientSession) LastUsedObservation(now time.Time) *SessionLastUsed {
 	if info.DeviceType == "" {
 		info = UnknownClientInfo()
 	}
-	observation := &SessionLastUsed{UnixTime: now.Unix(), DeviceType: info.DeviceType, AppVersion: info.AppVersion, Distribution: info.Distribution}
-	if ip, _, err := self.ParseClientIpPort(); err == nil {
-		if place, err := server.GetIpInfo(ip); err == nil && place != nil {
-			observation.Country = place.Country
-			observation.CountryCode = place.CountryCode
-		}
-	}
-	return observation
+	return &SessionLastUsed{UnixTime: now.Unix(), DeviceType: info.DeviceType, AppVersion: info.AppVersion, Distribution: info.Distribution}
 }
 
 // Called after successful admission and after owned SQL connections are released.
