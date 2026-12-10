@@ -3428,7 +3428,8 @@ func solanaDecidePaymentMatching(
 		// unknown reference. A late payment whose intent has merely EXPIRED but
 		// not yet been swept never lands here: the search ignores expires_at on
 		// purpose, so it still resolves and is credited -- late is not
-		// fraudulent.
+		// fraudulent. The sweep keeps an unpaid intent until its expiry plus
+		// its amount's hold (model.CleanupExpiredPaymentIntents).
 		//
 		// Try the exact unique amount; what does not match unambiguously is
 		// recorded with the account keys and memos the reference was searched

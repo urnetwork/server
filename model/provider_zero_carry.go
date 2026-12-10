@@ -41,9 +41,12 @@
 //     ProviderZeroCarryMaxCarriedByteCount bytes in all;
 //   - when the read stopped at its limit, no counted contract closed earlier
 //     in the window carried any byte, and the search for one reached the
-//     window's start within ProviderZeroCarryOlderSearchLimit contracts: a
-//     busy provider is judged on its whole day, not on its newest contracts
-//     alone, and one too busy to read whole makes no verdict; and
+//     window's start: within ProviderZeroCarryOlderSearchLimit contracts in
+//     the confirming read, or for a provider busier than that within
+//     WholeDaySearchLimit in a whole-day check of its own
+//     (readProviderZeroCarryWholeDay). A busy provider is judged on its whole
+//     day, not on its newest contracts alone, and one too busy for even the
+//     whole-day check makes no verdict; and
 //   - the URL probe measured it at least ProviderOnlineMinMeasuredUrlRuns
 //     times in the URL-success rule's own evidence, the general catalog's
 //     scored outcomes (providerOnlineUrlEvidenceSql, ProviderEgressHealthMaxAge),
@@ -76,6 +79,23 @@
 // carried bytes counts in the byte sum, and clears in the search past the
 // read limit, whatever its network's age, so the floor only ever withholds a
 // verdict.
+//
+// The whole-day check (owner 2026-12-10) changes no part of what makes a
+// verdict. Busy old builds on Main closed 12,700 to 16,000 contracts a day,
+// past the 3,000 the confirming read reaches, so every check of them ended
+// too busy to confirm and none was ever excluded. A provider whose
+// confirming read met the rule but whose search reached its bound is read
+// again alone, in one statement under the statement timeout: the same
+// confirming read, with its search reaching the window's start. The verdict
+// stands on that statement's own evidence, under the same contract and
+// network minimums and the same network age floor, so a busy provider is
+// excluded only on empty contracts from as many distinct client networks two
+// weeks old as any other provider; a day of contracts from fewer networks
+// excludes no one, however many contracts it holds. Any counted contract of
+// the day that carried a byte, from a network of any age, keeps the
+// provider, so a flood of empty contracts cannot frame a provider that
+// carried that day, and a day past the bound, or a statement past its
+// timeout, makes no verdict.
 //
 // Why these numbers (Main, 2026-11-08, read only):
 //
@@ -124,8 +144,10 @@
 // an index range on (destination_id, close_time) bounded by the window and
 // the read limit. Only the few that meet the rule on that read are read
 // again, with each counted contract's close evidence and, past the limit,
-// the rest of their day, before a verdict. transfer_contract is large, so
-// nothing here scans it.
+// the rest of their day up to a bound, before a verdict; the few busier than
+// that bound, a handful on Main, are read once more alone, the whole day, at
+// most WholeDayCheckLimit a run. transfer_contract is large, so nothing here
+// scans it.
 package model
 
 import (
@@ -152,9 +174,10 @@ const ProviderZeroCarryContractReadLimit = 1000
 // The most contracts the confirming read examines past its read limit, the
 // contracts closed earlier in the day than the oldest one read, when it
 // searches them for one that carried. A search that reaches the bound without
-// finding one makes no verdict: a contract that carried may lie past it, and
-// a provider that busy is not judged on part of its day
-// (ProviderZeroCarryEvidence.OlderCapped).
+// finding one makes no verdict on that read: a contract that carried may lie
+// past it, and a provider is not judged on part of its day
+// (ProviderZeroCarryEvidence.OlderCapped). Its whole day is read instead in a
+// check of its own (readProviderZeroCarryWholeDay).
 //
 // On Main on 2026-11-08, 14 of the 55 providers the evidence read found
 // zero-carry held more than the read limit in their windows. Their searches
@@ -195,12 +218,6 @@ const ProviderZeroCarryMaxCarriedByteCount ByteCount = 1024
 // How long a verdict holds unless it clears sooner.
 const ProviderZeroCarryVerdictLifetime = 72 * time.Hour
 
-// The bound on each of the judge's page and contract statements. On Main a
-// page of 5,000 providers takes about 0.15 s and twenty candidates' contracts
-// 0.03 to 0.2 s; a plan that stopped using its index would be cancelled here
-// rather than scan transfer_contract.
-const providerZeroCarryStatementTimeout = 10 * time.Second
-
 // The judge's bounds, replaceable in tests.
 type ProviderZeroCarrySettings struct {
 	// connected providers one run reads, in client id order
@@ -215,6 +232,32 @@ type ProviderZeroCarrySettings struct {
 	OlderSearchLimit int
 	// the most verdicts one run reads to clear
 	VerdictReadLimit int
+	// The bound on each of the judge's page and contract statements, past
+	// which the database cancels the statement. On Main a page of 5,000
+	// providers takes about 0.15 s and twenty candidates' contracts 0.03 to
+	// 0.2 s, and on 2026-12-10 one read-only statement read the whole days of
+	// the five candidates the confirming read capped, 12,000 to 15,000
+	// contracts each, with its other reads in about 9 s; a plan that stopped
+	// using its index is cancelled here rather than scan transfer_contract. A
+	// whole-day check past it makes no verdict; any other statement past it
+	// ends the run. Non-positive sets none, leaving the role's default.
+	StatementTimeout time.Duration
+	// The most contracts a whole-day check examines past its read limit
+	// (readProviderZeroCarryWholeDay): a check that reaches it without a
+	// carrying contract makes no verdict, as the confirming read's search
+	// does at OlderSearchLimit. Busy old builds on Main closed 12,700 to
+	// 16,000 contracts a day in December 2026, and the busiest of 6,237
+	// candidates on 2026-11-08 15,520, so the default is about twice the
+	// busiest day seen; at the confirming read's 0.23 ms a contract a check at
+	// the bound stays inside StatementTimeout. Non-positive makes no
+	// whole-day check: every capped candidate is deferred.
+	WholeDaySearchLimit int
+	// The most whole-day checks one run makes, in client id order; the rest
+	// are deferred to the provider's next turn in the pass. On Main the
+	// confirming read capped 48 checks in the day before 2026-12-10, a few
+	// per pass, and ten checks at StatementTimeout take at most 100 s of a
+	// run's five minutes. Non-positive defers every one.
+	WholeDayCheckLimit int
 }
 
 func DefaultProviderZeroCarrySettings() *ProviderZeroCarrySettings {
@@ -225,6 +268,9 @@ func DefaultProviderZeroCarrySettings() *ProviderZeroCarrySettings {
 		ContractReadLimit:     ProviderZeroCarryContractReadLimit,
 		OlderSearchLimit:      ProviderZeroCarryOlderSearchLimit,
 		VerdictReadLimit:      10000,
+		StatementTimeout:      10 * time.Second,
+		WholeDaySearchLimit:   30000,
+		WholeDayCheckLimit:    10,
 	}
 }
 
@@ -243,18 +289,68 @@ type ProviderZeroCarryEvidence struct {
 	// the confirming read only (providerZeroCarryConfirmationSql): the
 	// contracts that carried nothing and whose clients' close evidence shows
 	// them idle, which the counts above leave out; whether a counted contract
-	// closed before the oldest one read, in the window, carried any byte; and
+	// closed before the oldest one read, in the window, carried any byte;
 	// whether that search reached its bound without finding one, which makes
-	// no verdict either
-	IdleCount    int
-	OlderCarried bool
-	OlderCapped  bool
+	// no verdict either; and the contracts that search examined
+	IdleCount          int
+	OlderCarried       bool
+	OlderCapped        bool
+	OlderExaminedCount int
 }
 
 // Whether the evidence shows the provider carries nothing. The URL condition
 // is the candidate read's (providerZeroCarryPageSql).
 func (self ProviderZeroCarryEvidence) ZeroCarry() bool {
 	return self.countedZeroCarry() && !self.OlderCarried && !self.OlderCapped
+}
+
+// How a whole-day check (readProviderZeroCarryWholeDay) ended, for the
+// metrics and the log: a verdict, or why none.
+const (
+	ProviderZeroCarryWholeDayVerdict = "verdict"
+	// a counted contract closed earlier in the day carried bytes
+	ProviderZeroCarryWholeDayOlderCarried = "older_carried"
+	// with the sessions their clients reported idle left out, or contracts
+	// that closed since the confirming read, the counted contracts fell below
+	// the rule
+	ProviderZeroCarryWholeDayIdle = "idle"
+	// the search examined WholeDaySearchLimit contracts without finding one
+	// that carried: the day is too large to read whole
+	ProviderZeroCarryWholeDayCapped = "capped"
+	// the statement ran past StatementTimeout
+	ProviderZeroCarryWholeDayTimeout = "timeout"
+	// the run had made WholeDayCheckLimit checks; the provider waits for its
+	// next turn in the pass
+	ProviderZeroCarryWholeDayDeferred = "deferred"
+)
+
+// Every outcome, in label order.
+var ProviderZeroCarryWholeDayOutcomes = []string{
+	ProviderZeroCarryWholeDayVerdict,
+	ProviderZeroCarryWholeDayOlderCarried,
+	ProviderZeroCarryWholeDayIdle,
+	ProviderZeroCarryWholeDayCapped,
+	ProviderZeroCarryWholeDayTimeout,
+	ProviderZeroCarryWholeDayDeferred,
+}
+
+// The outcome of a whole-day check that read evidence, or whose statement
+// ran past its timeout (timedOut), in the confirming read's order: a carrying
+// contract first, then the rule, then the bound. A verdict exactly when the
+// evidence is zero-carry, under the same rule as any other verdict.
+func providerZeroCarryWholeDayOutcome(evidence ProviderZeroCarryEvidence, timedOut bool) string {
+	switch {
+	case timedOut:
+		return ProviderZeroCarryWholeDayTimeout
+	case evidence.OlderCarried:
+		return ProviderZeroCarryWholeDayOlderCarried
+	case !evidence.countedZeroCarry():
+		return ProviderZeroCarryWholeDayIdle
+	case evidence.OlderCapped:
+		return ProviderZeroCarryWholeDayCapped
+	default:
+		return ProviderZeroCarryWholeDayVerdict
+	}
 }
 
 // Whether the counted contracts read show the provider carries nothing,
@@ -570,9 +666,11 @@ func providerZeroCarryEvidenceSql() string {
 // one read, newest first and at most $6 of them, is searched for a counted
 // contract that carried any byte: the same index range, below the oldest row.
 // A zombie carried nothing anywhere, so the search reads the rest of its day,
-// a few hundred rows; one that reaches $6 without a carrying contract leaves
-// the provider unconfirmed. A tie on the oldest close time is left out of the
-// search, as close times hold microseconds.
+// a few hundred rows for most; one that reaches $6 without a carrying
+// contract leaves the provider unconfirmed on this read, and the whole-day
+// check runs this statement again for it alone with $6 its whole-day bound
+// (readProviderZeroCarryWholeDay). A tie on the oldest close time is left out
+// of the search, as close times hold microseconds.
 func providerZeroCarryConfirmationSql() string {
 	return `
 		SELECT
@@ -688,7 +786,8 @@ type ProviderZeroCarryJudgement struct {
 	CandidateCount int
 	EvaluatedCount int
 	ConfirmedCount int
-	// contracts read, by both reads
+	// contracts read and examined, by every read, the searches past the read
+	// limit and the whole-day checks included
 	ContractRowCount int
 	// the confirming read: counted contracts that carried nothing and its
 	// clients' close evidence showed idle; the candidates it kept from a
@@ -696,13 +795,16 @@ type ProviderZeroCarryJudgement struct {
 	// those it kept because with the idle sessions left out they fell below
 	// the rule (or contracts that closed between the two reads moved them);
 	// and those whose counted contracts met the rule but whose search past
-	// the read limit reached ProviderZeroCarryOlderSearchLimit without
-	// finding a carrying contract
+	// the read limit reached OlderSearchLimit without finding a carrying
+	// contract, each then checked on its whole day
 	IdleContractCount     int
 	KeptOlderCarriedCount int
 	KeptIdleCount         int
 	KeptCappedCount       int
-	// verdicts made, and cleared by reason
+	// how the whole-day checks of those capped candidates ended, by outcome
+	// (ProviderZeroCarryWholeDayOutcomes), one each
+	WholeDayCounts map[string]int
+	// verdicts made, the whole-day checks' included, and cleared by reason
 	Created int
 	Cleared map[string]int
 	// verdicts in force after the run, and those of connected providers by
@@ -719,8 +821,12 @@ func JudgeProviderZeroCarry(ctx context.Context, now time.Time, cursor server.Id
 	}
 	now = now.UTC()
 	judgement := &ProviderZeroCarryJudgement{
-		Cleared:       map[string]int{},
-		CountryCounts: map[string]int{},
+		WholeDayCounts: map[string]int{},
+		Cleared:        map[string]int{},
+		CountryCounts:  map[string]int{},
+	}
+	for _, outcome := range ProviderZeroCarryWholeDayOutcomes {
+		judgement.WholeDayCounts[outcome] = 0
 	}
 	for _, reason := range ProviderZeroCarryClearReasons {
 		judgement.Cleared[reason] = 0
@@ -730,7 +836,7 @@ func JudgeProviderZeroCarry(ctx context.Context, now time.Time, cursor server.Id
 		judgement.Cleared[reason] += count
 	}
 
-	page := readProviderZeroCarryPage(ctx, now, cursor, settings.PageSize)
+	page := readProviderZeroCarryPage(ctx, now, cursor, settings)
 	judgement.PageCount = len(page)
 	if len(page) < settings.PageSize {
 		judgement.PassComplete = true
@@ -771,12 +877,24 @@ func JudgeProviderZeroCarry(ctx context.Context, now time.Time, cursor server.Id
 	// that carried.
 	confirmed := readProviderZeroCarryEvidence(ctx, now, positives, settings, true)
 	verdicts := []*ProviderZeroCarryVerdict{}
+	verdictOf := func(candidate providerZeroCarryPageRow, evidence ProviderZeroCarryEvidence) *ProviderZeroCarryVerdict {
+		return &ProviderZeroCarryVerdict{
+			ClientId:         candidate.clientId,
+			CreateTime:       now,
+			ExpireTime:       now.Add(ProviderZeroCarryVerdictLifetime),
+			ClientVersion:    candidate.clientVersion,
+			ContractCount:    evidence.ContractCount,
+			NetworkCount:     evidence.NetworkCount,
+			CarriedByteCount: evidence.CarriedByteCount,
+		}
+	}
+	capped := []providerZeroCarryPageRow{}
 	for _, candidate := range positives {
 		confirmedEvidence, ok := confirmed[candidate.clientId]
 		if !ok {
 			continue
 		}
-		judgement.ContractRowCount += confirmedEvidence.RowCount
+		judgement.ContractRowCount += confirmedEvidence.RowCount + confirmedEvidence.OlderExaminedCount
 		judgement.IdleContractCount += confirmedEvidence.IdleCount
 		// a search that reached its bound counts as the reason only when the
 		// counted contracts alone would have made a verdict
@@ -787,17 +905,29 @@ func JudgeProviderZeroCarry(ctx context.Context, now time.Time, cursor server.Id
 			judgement.KeptIdleCount += 1
 		case confirmedEvidence.OlderCapped:
 			judgement.KeptCappedCount += 1
+			capped = append(capped, candidate)
 		}
 		if confirmedEvidence.ZeroCarry() {
-			verdicts = append(verdicts, &ProviderZeroCarryVerdict{
-				ClientId:         candidate.clientId,
-				CreateTime:       now,
-				ExpireTime:       now.Add(ProviderZeroCarryVerdictLifetime),
-				ClientVersion:    candidate.clientVersion,
-				ContractCount:    confirmedEvidence.ContractCount,
-				NetworkCount:     confirmedEvidence.NetworkCount,
-				CarriedByteCount: confirmedEvidence.CarriedByteCount,
-			})
+			verdicts = append(verdicts, verdictOf(candidate, confirmedEvidence))
+		}
+	}
+
+	// A candidate whose search reached its bound is read again alone, its
+	// whole day, and judged by the same rule on that statement's evidence:
+	// at most WholeDayCheckLimit a run, the rest deferred to their next turn.
+	checked := 0
+	for _, candidate := range capped {
+		if settings.WholeDaySearchLimit <= 0 || settings.WholeDayCheckLimit <= checked {
+			judgement.WholeDayCounts[ProviderZeroCarryWholeDayDeferred] += 1
+			continue
+		}
+		checked += 1
+		wholeDayEvidence, complete := readProviderZeroCarryWholeDay(ctx, now, candidate, settings)
+		judgement.ContractRowCount += wholeDayEvidence.RowCount + wholeDayEvidence.OlderExaminedCount
+		outcome := providerZeroCarryWholeDayOutcome(wholeDayEvidence, !complete)
+		judgement.WholeDayCounts[outcome] += 1
+		if outcome == ProviderZeroCarryWholeDayVerdict {
+			verdicts = append(verdicts, verdictOf(candidate, wholeDayEvidence))
 		}
 	}
 	judgement.Created = setProviderZeroCarryVerdicts(ctx, verdicts)
@@ -807,9 +937,10 @@ func JudgeProviderZeroCarry(ctx context.Context, now time.Time, cursor server.Id
 }
 
 // Runs read in a read-only transaction whose statements the database cancels
-// past providerZeroCarryStatementTimeout. The reads tolerate replication
-// delay: a verdict made on evidence a moment old is the same verdict.
-func providerZeroCarryRead(ctx context.Context, read func(server.PgCanQuery)) {
+// past statementTimeout (none when non-positive). The reads tolerate
+// replication delay: a verdict made on evidence a moment old is the same
+// verdict.
+func providerZeroCarryRead(ctx context.Context, statementTimeout time.Duration, read func(server.PgCanQuery)) {
 	server.ReplicaDb(ctx, func(conn server.PgConn) {
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		server.Raise(err)
@@ -818,19 +949,22 @@ func providerZeroCarryRead(ctx context.Context, read func(server.PgCanQuery)) {
 			defer cleanupCancel()
 			_ = tx.Rollback(cleanupCtx)
 		}()
-		// a local setting ends with the transaction, never leaking to the pool
-		server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = '%dms'`, providerZeroCarryStatementTimeout.Milliseconds())))
+		if 0 < statementTimeout {
+			// a local setting ends with the transaction, never leaking to the pool
+			server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = '%dms'`, max(statementTimeout.Milliseconds(), 1))))
+		}
 		read(tx)
 	})
 }
 
 // Reads one page of connected providers after cursor.
-func readProviderZeroCarryPage(ctx context.Context, now time.Time, cursor server.Id, pageSize int) []providerZeroCarryPageRow {
+func readProviderZeroCarryPage(ctx context.Context, now time.Time, cursor server.Id, settings *ProviderZeroCarrySettings) []providerZeroCarryPageRow {
 	page := []providerZeroCarryPageRow{}
+	pageSize := settings.PageSize
 	if pageSize <= 0 {
 		return page
 	}
-	providerZeroCarryRead(ctx, func(conn server.PgCanQuery) {
+	providerZeroCarryRead(ctx, settings.StatementTimeout, func(conn server.PgCanQuery) {
 		rows, err := conn.Query(
 			ctx,
 			providerZeroCarryPageSql(),
@@ -854,7 +988,8 @@ func readProviderZeroCarryPage(ctx context.Context, now time.Time, cursor server
 // Reads the evidence of every candidate: the evidence read
 // (providerZeroCarryEvidenceSql), EvidenceBatchSize at a time, or when
 // confirming the confirming read (providerZeroCarryConfirmationSql),
-// ConfirmationBatchSize at a time, which returns three columns more. A
+// ConfirmationBatchSize at a time, which returns three columns more. Every
+// statement is one of a read-only transaction (providerZeroCarryRead). A
 // candidate with no contract in its window has evidence of zero rows.
 func readProviderZeroCarryEvidence(
 	ctx context.Context,
@@ -878,7 +1013,7 @@ func readProviderZeroCarryEvidence(
 		query = providerZeroCarryConfirmationSql()
 	}
 	contractIdFloor := providerZeroCarryContractIdFloor(now.Add(-ProviderZeroCarryWindow))
-	providerZeroCarryRead(ctx, func(conn server.PgCanQuery) {
+	providerZeroCarryRead(ctx, settings.StatementTimeout, func(conn server.PgCanQuery) {
 		for start := 0; start < len(candidates); start += batchSize {
 			batch := candidates[start:min(start+batchSize, len(candidates))]
 			clientIds := make([]server.Id, 0, len(batch))
@@ -911,6 +1046,7 @@ func readProviderZeroCarryEvidence(
 					}
 					server.Raise(rows.Scan(dest...))
 					candidateEvidence.CarriedByteCount = ByteCount(carried)
+					candidateEvidence.OlderExaminedCount = olderExamined
 					// a search that examined its bound without a carrying
 					// contract may have stopped short of one
 					candidateEvidence.OlderCapped = confirming &&
@@ -922,6 +1058,45 @@ func readProviderZeroCarryEvidence(
 		}
 	})
 	return evidence
+}
+
+// The whole-day check of one candidate whose confirming read met the rule
+// but whose search past the read limit reached OlderSearchLimit: the
+// confirming read of that candidate alone, the same statement
+// (providerZeroCarryConfirmationSql) with its search bounded by
+// WholeDaySearchLimit instead, so it reaches the window's start for any day
+// under the bound. It examines at most the read limit and that bound, newest
+// first, through the candidate's range of
+// transfer_contract_destination_id_close_time, and runs as the one statement
+// of a read-only transaction of its own, so its snapshot lasts that
+// statement alone, under StatementTimeout. The evidence is that statement's
+// own: the counts and networks of the newest contracts, idle sessions left
+// out and only networks two weeks old counted, and the search of the rest of
+// the day. complete is false when the statement ran past its timeout, which
+// makes no verdict; any other failure raises, as the judge's other reads do.
+func readProviderZeroCarryWholeDay(
+	ctx context.Context,
+	now time.Time,
+	candidate providerZeroCarryPageRow,
+	settings *ProviderZeroCarrySettings,
+) (evidence ProviderZeroCarryEvidence, complete bool) {
+	wholeDaySettings := *settings
+	wholeDaySettings.ConfirmationBatchSize = 1
+	wholeDaySettings.OlderSearchLimit = settings.WholeDaySearchLimit
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				// a cancel of the run itself is no timeout: it ends the run
+				if err, ok := r.(error); ok && isPgStatementTimeout(err) && ctx.Err() == nil {
+					return
+				}
+				panic(r)
+			}
+		}()
+		evidence = readProviderZeroCarryEvidence(ctx, now, []providerZeroCarryPageRow{candidate}, &wholeDaySettings, true)[candidate.clientId]
+		complete = true
+	}()
+	return
 }
 
 // Stores the new verdicts. A provider's verdict replaces only one that has

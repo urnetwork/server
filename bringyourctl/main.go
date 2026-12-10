@@ -137,6 +137,7 @@ Usage:
     bringyourctl payins status
     bringyourctl payins approve-config
     bringyourctl payins release --week=<week> --coin=<coin>
+    bringyourctl payins settle --transfer=<transfer> (--sent=<txid> | --not-sent)
 		bringyourctl wallets sync-circle
     bringyourctl contracts repair-expiry-route-check
     bringyourctl contracts repair-expiry --private-stdin [--apply]
@@ -431,6 +432,9 @@ Options:
     --intent=<intent_id>  A crypto invoice id.
     --week=<week>    With payins release, the sweep's week: its Monday, as YYYY-MM-DD.
     --coin=<coin>    With payins release, a sweep coin: btc, eth, sol, tao, usdc, zec or xmr.
+    --transfer=<transfer>  With payins settle, a wallet send whose outcome is unknown, by the id payins status names.
+    --sent=<txid>    With payins settle, the transaction id the wallet shows for that send.
+    --not-sent       With payins settle, the wallet shows no such send: its amount goes with the next week's transfer.
     --sanctions-cleared  With crypto credit, credit an invoice whose payment the sanctions screen held as a match (sanctions_hold): only once the owner and counsel cleared it. With crypto return, record the return of such a payment: only once the owner and counsel cleared it.
     --signing-key-file=<path>  With crypto alchemy-webhook, the file the webhook's signing key is written to (mode 0600) when Alchemy returns it; it is never printed.
     --tx=<signature>  With crypto credit-usdc, the Solana transaction signature of the payment recorded unfulfilled (no_intent) that pays the invoice: owner's go only, for a memo-less payment whose amount is not the quote's.

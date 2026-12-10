@@ -906,7 +906,10 @@ func (self *solanaReconcileLookups) intentsQuotingPriceMicro(priceMicro int64, s
 // put through the webhook's own decision and acted on as the webhook acts: a
 // credit through the intent's one-shot (a linked crypto invoice's too), an
 // unfulfilled record for an operator, or nothing. A dry run writes nothing
-// but its would_credit events. complete = false when the budget ran out.
+// but its would_credit events. complete = false when the budget ran out. A
+// read that failed transiently is sent once more (paymentReconcileLegRpc); one
+// that fails anyway ends the leg with its error, which the Solana pass records
+// before its native SOL leg.
 func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketSolana
@@ -914,7 +917,7 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 	if !ok {
 		return true, nil
 	}
-	rpc := solanaChainRpcFor(rpcUrl)
+	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), nil)
 	references := solanaChainOpenReferences(
 		run.connOwner,
 		ctx,

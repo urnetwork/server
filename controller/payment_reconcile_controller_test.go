@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -308,8 +309,15 @@ func TestPaymentReconcileMalformedCredentialResourcesSkipAllStores(t *testing.T)
 // ----- stripe fake backend -----
 
 type stripeReconcileTestEnv struct {
-	// raw invoice objects the GET /v1/invoices listing serves, in its order
+	// raw invoice objects the GET /v1/invoices listing serves, in its order.
+	// As Stripe, the listing serves only the invoices created at or after its
+	// created[gte]; an invoice with no "created" counts as made when served.
 	listInvoices []map[string]any
+	// raw event objects the GET /v1/events listing serves, newest first: those
+	// of the listing's type created at or after its created[gte], as Stripe
+	// serves them, an event with no "created" counting as made when served
+	events            []map[string]any
+	eventListRequests atomic.Int64
 	// the listing's page size, which it serves after starting_after; 0 serves
 	// every invoice on one page
 	listPageSize int
@@ -392,6 +400,28 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 		checkoutSessionReads:    map[string]int{},
 	}
 
+	// as Stripe: the objects of a listing created at or after its
+	// created[gte], in the listing's order; an object with no "created"
+	// counts as made now. ok is false for a created[gte] that is no number.
+	createdSince := func(r *http.Request, objects []map[string]any) (since []map[string]any, ok bool) {
+		createdGte := r.URL.Query().Get("created[gte]")
+		if createdGte == "" {
+			return slices.Clone(objects), true
+		}
+		sinceUnix, err := strconv.ParseInt(createdGte, 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		since = []map[string]any{}
+		for _, object := range objects {
+			if created, ok := stripeTestUnixTime(object["created"]); ok && created < sinceUnix {
+				continue
+			}
+			since = append(since, object)
+		}
+		return since, true
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/invoices", func(w http.ResponseWriter, r *http.Request) {
 		env.listRequests.Add(1)
@@ -411,8 +441,12 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 			http.Error(w, "backend error", http.StatusInternalServerError)
 			return
 		}
+		invoices, ok := createdSince(r, env.listInvoices)
+		if !ok {
+			http.Error(w, "invalid created[gte]", http.StatusBadRequest)
+			return
+		}
 		// as Stripe: the page after starting_after, in the listing's order
-		invoices := env.listInvoices
 		if startingAfter := r.URL.Query().Get("starting_after"); startingAfter != "" {
 			index := slices.IndexFunc(invoices, func(invoice map[string]any) bool {
 				return invoice["id"] == startingAfter
@@ -535,6 +569,20 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 		env.disputeListRequests.Add(1)
 		listAfter(w, r, env.disputes)
 	})
+	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
+		env.eventListRequests.Add(1)
+		events, ok := createdSince(r, env.events)
+		if !ok {
+			http.Error(w, "invalid created[gte]", http.StatusBadRequest)
+			return
+		}
+		if eventType := r.URL.Query().Get("type"); eventType != "" {
+			events = slices.DeleteFunc(events, func(event map[string]any) bool {
+				return event["type"] != eventType
+			})
+		}
+		listAfter(w, r, events)
+	})
 	env.testServer = httptest.NewServer(mux)
 
 	prevBaseUrl := stripeApiBaseUrl
@@ -552,6 +600,21 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 	})
 
 	return env
+}
+
+// A Stripe object's unix time field as a test wrote it (an int, an int64 from
+// time.Unix, or a float64 decoded from json); ok is false when it is absent
+// or not a number.
+func stripeTestUnixTime(value any) (unix int64, ok bool) {
+	switch v := value.(type) {
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), true
+	}
+	return 0, false
 }
 
 // the expanded invoice shape BOTH legs read: stripeHandleInvoicePaid
@@ -772,6 +835,26 @@ type solanaReconcileTestEnv struct {
 	onChain map[string]bool
 
 	testServer *httptest.Server
+
+	stateLock sync.Mutex
+	// getSignatureStatuses calls still to answer with a 503
+	statusFailures int
+	// getSignatureStatuses calls that reached the fake
+	statusRequests int
+}
+
+// Answers the next count getSignatureStatuses calls with a 503.
+func (self *solanaReconcileTestEnv) failStatuses(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.statusFailures += count
+}
+
+// The getSignatureStatuses calls that reached the fake.
+func (self *solanaReconcileTestEnv) statusRequestCount() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.statusRequests
 }
 
 func newSolanaReconcileTestEnv(t testing.TB) *solanaReconcileTestEnv {
@@ -798,6 +881,20 @@ func newSolanaReconcileTestEnv(t testing.TB) *solanaReconcileTestEnv {
 		}
 		if request.Method != "getSignatureStatuses" || len(request.Params) == 0 {
 			http.Error(w, "unknown method", http.StatusBadRequest)
+			return
+		}
+		fail := false
+		func() {
+			env.stateLock.Lock()
+			defer env.stateLock.Unlock()
+			env.statusRequests += 1
+			if 0 < env.statusFailures {
+				env.statusFailures -= 1
+				fail = true
+			}
+		}()
+		if fail {
+			http.Error(w, "synthetic: service unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		signatures, _ := request.Params[0].([]any)
@@ -1184,8 +1281,10 @@ func TestStripeInvoiceCreditTimesAreUtc(t *testing.T) {
 // A paid invoice can outlive the network named by its subscription metadata.
 // The lifecycle lock must still refuse every ledger/credit write, but this
 // terminal business exception must not masquerade as a Stripe adapter error
-// that pins the whole store watermark. The one-hour overlap may audit the same
-// evidence again; idempotency remains the absence of any credit-side write.
+// that pins the whole store watermark. The one-hour overlap lists the invoice
+// again, which adds no credit-side write and no second record: the
+// disposition is written once per invoice. Before, every pass that listed it
+// wrote another.
 func TestPaymentReconcileStripeDeletedDestinationIsDurableNotStoreError(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -1241,8 +1340,12 @@ func TestPaymentReconcileStripeDeletedDestinationIsDurableNotStoreError(t *testi
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, second.Credited, 0)
 		connect.AssertEqual(t, second.Errors, 0)
+		// the overlap listed the invoice again (its credit was refused again)
+		// and recorded nothing more
+		connect.AssertEqual(t, second.StoreResults[model.SubscriptionMarketStripe].Examined, 1)
 		secondEvents := model.GetPaymentReconciliationEvents(ctx, second.RunId)
-		connect.AssertEqual(t, countReconcileEvents(secondEvents, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable), 1)
+		connect.AssertEqual(t, countReconcileEvents(secondEvents, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable), 0)
+		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable, invoiceId), 1)
 		_, credited = model.GetStripeInvoiceNetworkId(ctx, invoiceId)
 		connect.AssertEqual(t, credited, false)
 		renewals, balances = paymentGuardWriteCounts(ctx, invoiceId)
@@ -1274,7 +1377,9 @@ func TestPaymentReconcileStripeDeletedDestinationAuditFailurePinsWatermark(t *te
 			"active", false,
 		)
 
+		// a dry run appends its row, and a real run appends the disposition once
 		previousAdder := addPaymentReconciliationEvent
+		previousOnceAdder := addPaymentReconciliationEventOnce
 		failTerminalAppend := true
 		addPaymentReconciliationEvent = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) error {
 			if failTerminalAppend && event.Action == model.PaymentReconcileActionCreditUnfulfillable {
@@ -1282,7 +1387,16 @@ func TestPaymentReconcileStripeDeletedDestinationAuditFailurePinsWatermark(t *te
 			}
 			return model.AddPaymentReconciliationEventInConn(connOwner, ctx, event)
 		}
-		t.Cleanup(func() { addPaymentReconciliationEvent = previousAdder })
+		addPaymentReconciliationEventOnce = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) (bool, error) {
+			if failTerminalAppend && event.Action == model.PaymentReconcileActionCreditUnfulfillable {
+				return false, errors.New("synthetic terminal audit append failure")
+			}
+			return model.AddPaymentReconciliationEventOnceInConn(connOwner, ctx, event)
+		}
+		t.Cleanup(func() {
+			addPaymentReconciliationEvent = previousAdder
+			addPaymentReconciliationEventOnce = previousOnceAdder
+		})
 
 		dryRun, err := RunPaymentReconciliationWithOptions(
 			reconcileTestSession(t, ctx),

@@ -1375,8 +1375,9 @@ func TestCryptoScannerOrphansOnlyFromACaughtUpWallet(t *testing.T) {
 // Reconcile leg 2 ends a credit only on the word of a wallet that passed its
 // identity check, whose scanner is current and within max_lag_blocks of a
 // known network height, the final depth past the receipt; and never more
-// than cryptoReconcileMaxOrphansPerRun credits in one run (mmm/ZCASH-CONTRACT.md
-// §3.13.2). A wallet rebuilt or resyncing shows nothing, and must end nothing.
+// than PaymentReconcileSettings.CryptoMaxOrphansPerRun credits in one run
+// (mmm/ZCASH-CONTRACT.md §3.13.2). A wallet rebuilt or resyncing shows
+// nothing, and must end nothing.
 func TestCryptoReconcileOrphanNeedsATrustedWallet(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -1604,12 +1605,13 @@ func TestCryptoVoidHoldsPaymentsAndKeepsLinkedIntents(t *testing.T) {
 		connect.AssertEqual(t, usdcStatus.Status, CryptoPaymentStatusExpired)
 
 		// the cleanup keeps the expired Solana intent while its invoice links
-		// it, and sweeps it after the invoice's unlink
-		cryptoDbExec(ctx, `UPDATE solana_payment_intent SET expires_at = $2 WHERE payment_reference = $1`, usdc.Memo, server.NowUtc().Add(-48*time.Hour))
-		connect.AssertEqual(t, model.CleanupExpiredPaymentIntents(ctx, server.NowUtc().Add(-24*time.Hour)), nil)
+		// it, even past its amount's hold, and sweeps it after the invoice's
+		// unlink
+		cryptoDbExec(ctx, `UPDATE solana_payment_intent SET expires_at = $2 WHERE payment_reference = $1`, usdc.Memo, server.NowUtc().Add(-model.SolanaUniqueAmountHold-48*time.Hour))
+		connect.AssertEqual(t, model.CleanupExpiredPaymentIntents(ctx, server.NowUtc()), nil)
 		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, usdc.Memo) != nil, true)
 		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET unlinked_at = $2 WHERE intent_id = $1`, server.RequireParseId(usdc.IntentId), server.NowUtc())
-		connect.AssertEqual(t, model.CleanupExpiredPaymentIntents(ctx, server.NowUtc().Add(-24*time.Hour)), nil)
+		connect.AssertEqual(t, model.CleanupExpiredPaymentIntents(ctx, server.NowUtc()), nil)
 		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, usdc.Memo), (*model.SolanaPaymentIntent)(nil))
 
 		// a USDC data pack for the named network: the old status does not name it

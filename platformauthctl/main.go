@@ -1,7 +1,9 @@
 // Command platformauthctl makes the keys of the platform's post-quantum
 // server authentication (G2; connect PLATFORM-AUTH.md, server platformauth)
-// and issues server keys by hand. The owner runs it against their vault
-// checkout; nothing here deploys or publishes.
+// and issues the day's keys by hand: the fronts' server keys and the
+// key-history and extender directory signers (G6, G8), which the same root
+// certifies, so they need no key of their own here. The owner runs it against
+// their vault checkout; nothing here deploys or publishes.
 //
 // It never prints a private key or a secret. generate-root, generate-spare and
 // generate-wrap-secret write new files only: create-only (O_EXCL), mode 0600,

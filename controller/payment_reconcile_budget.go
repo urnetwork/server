@@ -19,10 +19,10 @@ package controller
 // continues there instead of starting again at the same place, so every store
 // object is reached within a few runs whatever the backlog:
 //
-//   - the Stripe invoice listing walks a pass over the paid invoices since the
-//     watermark, newest first, and resumes the pass where it stopped. The
-//     watermark advances to the pass's start once the pass is complete without
-//     an error;
+//   - the Stripe invoice listing walks a pass over the paid invoices made since
+//     the watermark, then the invoice.paid events since it, newest first, and
+//     resumes the pass where it stopped. The watermark advances to the pass's
+//     start once the pass is complete without an error;
 //   - the renewal legs (Stripe, Play) walk a cycle over the open renewals in a
 //     stable order, and a new cycle starts once one is complete.
 //
@@ -83,6 +83,14 @@ type PaymentReconcileSettings struct {
 	// forgotten two days after the lapse. A lapsed row can only be credited:
 	// the end direction acts only on a window that is still open. 90 days.
 	LapsedWindow time.Duration
+	// The most credited coin receipts one run of a coin takes as gone from the
+	// chain (cryptoReconcileVerify): their credits ended, or for a coin whose
+	// credits stand (Bitcoin) their receipts marked orphaned. Real reorgs past
+	// the final depth are near impossible; many receipts vanishing at once is
+	// a wallet that was rebuilt or lost its history, and acting on its word
+	// would be the outage, so more than this at once changes nothing and is an
+	// error for an operator. 3. Non-positive takes no receipt as gone.
+	CryptoMaxOrphansPerRun int
 	// How long after its start a run may still spend store calls. Past it every
 	// leg stops as if its budget had run out (budget_exhausted, deadline), so
 	// the run writes its checkpoints and heartbeat well inside its task's
@@ -143,6 +151,20 @@ type PaymentReconcileSettings struct {
 	// ones already processed are in the ledger: 120 days, Stripe's longest
 	// dispute window.
 	StripeDisputeLookback time.Duration
+	// The bounded retry of a paid Stripe invoice whose credit fails
+	// (stripeCreditErrorRetrySpent): each failure is an error that holds the
+	// store's watermark, so the next pass lists the invoice again, until it
+	// has failed in this many runs within StripeCreditErrorRetryLookback.
+	// The run that spends the last retry records the invoice once as
+	// credit_unfulfillable (credit_error), and the watermark moves past it.
+	// 24, about a day of hourly runs, as the App Store's unknown_to_store
+	// retry: a failure that clears within a day credits as usual. 1 or less
+	// records the first failure at once.
+	StripeCreditErrorRetryRuns int
+	// How far back the runs that spent the retry are counted: 7 days, so a
+	// failure seen again after a quiet week starts a new retry. Non-positive
+	// counts every earlier run.
+	StripeCreditErrorRetryLookback time.Duration
 }
 
 func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
@@ -151,7 +173,9 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		RenewalLegApiBudget: 2000,
 		RowLimit:            1000,
 		LapsedWindow:        90 * 24 * time.Hour,
-		RunTimeBudget:       20 * time.Minute,
+		// credits left the chain at once beyond this: a wallet to check
+		CryptoMaxOrphansPerRun: 3,
+		RunTimeBudget:          20 * time.Minute,
 		// the App Store keeps 180 days of notification history
 		AppleHistoryFirstLookback:   180 * 24 * time.Hour,
 		AppleHistoryOverlap:         24 * time.Hour,
@@ -163,6 +187,9 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		StoreRetryMaxDelay:          60 * time.Second,
 		RefundLookback:              30 * 24 * time.Hour,
 		StripeDisputeLookback:       120 * 24 * time.Hour,
+		// about a day of hourly runs
+		StripeCreditErrorRetryRuns:     24,
+		StripeCreditErrorRetryLookback: 7 * 24 * time.Hour,
 	}
 }
 
