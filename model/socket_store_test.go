@@ -10,7 +10,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -715,4 +717,326 @@ func TestSocketRegistrationRecordRoundTrips(t *testing.T) {
 	if _, _, err := socketParseRegistrationRecord("too;few", ""); err == nil {
 		t.Fatal("a malformed record parsed")
 	}
+}
+
+// §9.8's record with store_genesis (D-SOCK-17): eighteen fields with the lease's three, read back in Go; and every
+// older shape still reads, fifteen meaning twelve and the lease's three, never fourteen and store_genesis.
+func TestSocketStoreRecordCarriesStoreGenesis(t *testing.T) {
+	listenId := testSocketStoreId()
+	sidecarId := testSocketStoreId()
+	genesis := bytes.Repeat([]byte{0xa7}, 32)
+	registration := &sidecar.SocketRegistration{
+		Name:           sidecar.SocketStoreName,
+		ListenId:       &listenId,
+		Protocol:       sidecar.SocketStoreProtocol,
+		AppMode:        sidecar.SocketStoreAppModeIsland,
+		Weight:         100,
+		MaxStreams:     8,
+		Serving:        true,
+		Claim:          []byte("synthetic claim"),
+		StoreGenesis:   genesis,
+		CertifiedNames: []string{"a.example"},
+	}
+	lease := ";" + socketHexId(sidecarId) + ";7;3"
+	record := socketRegistrationRecord(registration) + ";" + socketStoreGenesisField(registration) + lease
+	if fieldCount := len(strings.Split(record, ";")); fieldCount != 18 {
+		t.Fatalf("a record of %d fields", fieldCount)
+	}
+	parsed, _, err := socketParseRegistrationRecord(record, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(parsed.StoreGenesis, genesis) || len(parsed.CertifiedNames) != 1 || parsed.AppMode != registration.AppMode {
+		t.Fatalf("parsed %+v", parsed)
+	}
+	if parsedSidecarId, policyVersion, setVersion, err := socketParseLeaseRecord(record); err != nil ||
+		parsedSidecarId == nil || *parsedSidecarId != sidecarId || policyVersion != 7 || setVersion != 3 {
+		t.Fatalf("the lease fields: %v %d %d %v", parsedSidecarId, policyVersion, setVersion, err)
+	}
+	// with no store_genesis, the field is empty and reads as nil
+	registration.StoreGenesis = nil
+	parsed, _, err = socketParseRegistrationRecord(socketRegistrationRecord(registration)+";"+lease, "")
+	if err != nil || parsed.StoreGenesis != nil {
+		t.Fatalf("no genesis: %+v %v", parsed, err)
+	}
+	// fifteen fields: twelve and the lease's three
+	twelve := strings.Join(strings.Split(socketRegistrationRecord(registration), ";")[:12], ";")
+	if parsedSidecarId, policyVersion, _, err := socketParseLeaseRecord(twelve + lease); err != nil ||
+		parsedSidecarId == nil || *parsedSidecarId != sidecarId || policyVersion != 7 {
+		t.Fatalf("a fifteen-field record: %v %v", parsedSidecarId, err)
+	}
+	if parsed, _, err := socketParseRegistrationRecord(twelve+lease, ""); err != nil || parsed.StoreGenesis != nil || parsed.CertifiedNames != nil {
+		t.Fatalf("a fifteen-field record: %+v %v", parsed, err)
+	}
+	if _, _, err := socketParseRegistrationRecord(record+";extra", ""); err == nil {
+		t.Fatal("a nineteen-field record parsed")
+	}
+}
+
+// What the group script writes for evs/store, read by Lua and Go alike: the stored m has eighteen fields; a Find naming
+// the holder is one script and picks it by the lease's sidecar, which the script's parse_m found past store_genesis;
+// and the listeners page and ListListeners both read the genesis back. An old seventeen-field m beside it still picks.
+func TestSocketStoreStoreFindIsOneScript(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		store := testSocketStore(clock, socketsservice.DefaultSocketStoreSettings())
+		networkId := testSocketStoreId()
+		holders := []connect.Id{}
+		geneses := map[connect.Id][]byte{}
+		for index := range 3 {
+			listenId := testSocketStoreId()
+			holder := testSocketStoreId()
+			genesis := bytes.Repeat([]byte{byte(index + 1)}, 32)
+			registration := &sidecar.SocketRegistration{
+				Name:         sidecar.SocketStoreName,
+				ListenId:     &listenId,
+				Protocol:     sidecar.SocketStoreProtocol,
+				AppMode:      sidecar.SocketStoreAppModeIsland,
+				Weight:       100,
+				MaxStreams:   8,
+				Serving:      true,
+				Claim:        []byte("synthetic claim"),
+				StoreGenesis: genesis,
+			}
+			if _, err := store.ApplyPage(ctx, &socketsservice.SocketStorePage{
+				NetworkId: networkId, ListenerClientId: holder, SetVersion: 1, PolicyVersion: 1, SidecarId: &holder,
+				Registrations: []*sidecar.SocketRegistration{registration},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			holders = append(holders, holder)
+			geneses[holder] = genesis
+		}
+		groupKeys := socketGroupKeys(networkId, []byte(sidecar.SocketStoreName))
+		server.Redis(ctx, func(client server.RedisClient) {
+			for _, holder := range holders {
+				m, err := client.HGet(ctx, groupKeys[0], "m:"+socketHexId(holder)).Result()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fieldCount := len(strings.Split(m, ";")); fieldCount != 18 {
+					t.Fatalf("a stored m of %d fields", fieldCount)
+				}
+			}
+			// the last holder's m as a seventeen-field m from before store_genesis
+			field := "m:" + socketHexId(holders[2])
+			m, err := client.HGet(ctx, groupKeys[0], field).Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := strings.Split(m, ";")
+			old := strings.Join(append(fields[:14:14], fields[15:]...), ";")
+			if err := client.HSet(ctx, groupKeys[0], field, old).Err(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		delete(geneses, holders[2])
+		for _, holder := range holders {
+			scripts := []string{}
+			store.scriptCallback = func(name string, keys []string) {
+				scripts = append(scripts, name)
+			}
+			named := holder
+			pick, err := store.Pick(ctx, &socketsservice.SocketStorePickRequest{
+				NetworkId:       networkId,
+				NameKey:         []byte(sidecar.SocketStoreName),
+				DialerClientId:  testSocketStoreId(),
+				DialerNetworkId: networkId,
+				HolderSidecarId: &named,
+			})
+			store.scriptCallback = nil
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(scripts) != 1 || scripts[0] != "pick" {
+				t.Fatalf("an evs/store Find ran %v", scripts)
+			}
+			if pick.Outcome != socketsservice.SocketPickFound || pick.Backup != nil || pick.Primary.Candidate.ListenerClientId != holder ||
+				pick.Primary.Candidate.SidecarId == nil || *pick.Primary.Candidate.SidecarId != holder ||
+				!bytes.Equal(pick.Primary.Registration.StoreGenesis, geneses[holder]) {
+				t.Fatalf("a named holder's pick: %+v", pick)
+			}
+		}
+		// every page to the end: a scan may stop with a cursor short of the group's last bucket once count is sampled,
+		// its m fields all given, and the next page then comes back empty
+		listed := map[connect.Id]bool{}
+		cursor := ""
+		for pageCount := 0; ; pageCount += 1 {
+			if 100 < pageCount {
+				t.Fatal("the pages never ended")
+			}
+			page, next, err := store.ListListenerPage(ctx, networkId, []byte(sidecar.SocketStoreName), cursor, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for index, listener := range page {
+				if 0 < index && page[index-1].Candidate.ListenerClientId.Cmp(listener.Candidate.ListenerClientId) >= 0 {
+					t.Fatal("a page out of order")
+				}
+				if listed[listener.Candidate.ListenerClientId] {
+					t.Fatal("a lease listed twice")
+				}
+				listed[listener.Candidate.ListenerClientId] = true
+				if !bytes.Equal(listener.Registration.StoreGenesis, geneses[listener.Candidate.ListenerClientId]) {
+					t.Fatal("a listed lease's store_genesis")
+				}
+			}
+			if next == "" {
+				break
+			}
+			cursor = next
+		}
+		if len(listed) != len(holders) {
+			t.Fatalf("%d listed of %d leases", len(listed), len(holders))
+		}
+		listeners, err := store.ListListeners(ctx, networkId, []byte(sidecar.SocketStoreName))
+		if err != nil || len(listeners) != 3 {
+			t.Fatalf("listeners %d %v", len(listeners), err)
+		}
+	})
+}
+
+// A listeners page bounds what one call examines: a group larger than count pages through its HSCAN batches by the
+// cursor, each lease once, a malformed cursor refused.
+func TestSocketStoreListenerPagesBatch(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		store := testSocketStore(clock, socketsservice.DefaultSocketStoreSettings())
+		networkId := testSocketStoreId()
+		registration := testSocketStoreRegistration()
+		want := map[connect.Id]bool{}
+		for range 7 {
+			listenerId := testSocketStoreId()
+			copied := *registration
+			listenId := testSocketStoreId()
+			copied.ListenId = &listenId
+			if _, err := store.ApplyPage(ctx, &socketsservice.SocketStorePage{
+				NetworkId: networkId, ListenerClientId: listenerId, SetVersion: 1, SidecarId: &listenerId,
+				Registrations: []*sidecar.SocketRegistration{&copied},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want[listenerId] = true
+		}
+		seen := map[connect.Id]bool{}
+		cursor := ""
+		for pageCount := 0; ; pageCount += 1 {
+			if 100 < pageCount {
+				t.Fatal("the pages never ended")
+			}
+			page, next, err := store.ListListenerPage(ctx, networkId, registration.NameKey(), cursor, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if 2 < len(page) {
+				t.Fatalf("a page of %d", len(page))
+			}
+			for _, listener := range page {
+				if seen[listener.Candidate.ListenerClientId] || !want[listener.Candidate.ListenerClientId] {
+					t.Fatal("a lease twice or another's")
+				}
+				seen[listener.Candidate.ListenerClientId] = true
+			}
+			if next == "" {
+				break
+			}
+			cursor = next
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("%d of %d leases listed", len(seen), len(want))
+		}
+		for _, bad := range []string{"x", "1", "1:zz", "-1:"} {
+			if _, _, err := store.ListListenerPage(ctx, networkId, registration.NameKey(), bad, 2); !errors.Is(err, socketsservice.ErrSocketStoreRequest) {
+				t.Fatalf("cursor %q: %v", bad, err)
+			}
+		}
+	})
+}
+
+// A group's hash is a hashtable, its m records longer than a listpack holds, and HSCAN gives it a bucket or a few a
+// call. At a count of one, a bucket holding two leases is a batch larger than its page: the next page scans that same
+// batch again past the last listener it gave, never the batch after it, so every lease lists, each once.
+func TestSocketStoreListenerPagesAHashtablesBatches(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		store := testSocketStore(clock, socketsservice.DefaultSocketStoreSettings())
+		networkId := testSocketStoreId()
+		registration := testSocketStoreRegistration()
+		want := map[connect.Id]bool{}
+		// two fields a lease, m and r, two hundred in a table of a few hundred buckets
+		for range 100 {
+			listenerId := testSocketStoreId()
+			copied := *registration
+			listenId := testSocketStoreId()
+			copied.ListenId = &listenId
+			if _, err := store.ApplyPage(ctx, &socketsservice.SocketStorePage{
+				NetworkId: networkId, ListenerClientId: listenerId, SetVersion: 1, SidecarId: &listenerId,
+				Registrations: []*sidecar.SocketRegistration{&copied},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want[listenerId] = true
+		}
+		groupKey := socketGroupKeys(networkId, registration.NameKey())[0]
+		server.Redis(ctx, func(client server.RedisClient) {
+			encoding, err := client.ObjectEncoding(ctx, groupKey).Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if encoding != "hashtable" {
+				t.Fatalf("the group's hash is a %s, not a hashtable", encoding)
+			}
+			// each lookup takes a step of an incremental rehash: settle any, so the scan's buckets hold still while
+			// the pages run, as nothing writes the group between them
+			absent := make([]string, 4096)
+			for index := range absent {
+				absent[index] = fmt.Sprintf("absent:%d", index)
+			}
+			if err := client.HMGet(ctx, groupKey, absent...).Err(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		seen := map[connect.Id]bool{}
+		// pages whose batch had more past them
+		resumedCount := 0
+		cursor := ""
+		for pageCount := 0; ; pageCount += 1 {
+			if 10000 < pageCount {
+				t.Fatal("the pages never ended")
+			}
+			page, next, err := store.ListListenerPage(ctx, networkId, registration.NameKey(), cursor, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if 1 < len(page) {
+				t.Fatalf("a page of %d", len(page))
+			}
+			for _, listener := range page {
+				if seen[listener.Candidate.ListenerClientId] || !want[listener.Candidate.ListenerClientId] {
+					t.Fatal("a lease twice or another's")
+				}
+				seen[listener.Candidate.ListenerClientId] = true
+			}
+			if next == "" {
+				break
+			}
+			if _, after, _ := strings.Cut(next, ":"); after != "" {
+				resumedCount += 1
+			}
+			cursor = next
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("%d of %d leases listed", len(seen), len(want))
+		}
+		// a hundred leases in a table of a few hundred buckets share one somewhere, all but surely
+		if resumedCount == 0 {
+			t.Fatal("no batch held more than its page")
+		}
+	})
 }
