@@ -653,14 +653,17 @@ func ScheduleCleanupExpiredPaymentIntents(clientSession *session.ClientSession, 
 	)
 }
 
+// CleanupExpiredPaymentIntents sweeps the unpaid Solana Pay intents whose
+// unique amount's hold has run out (model.CleanupExpiredPaymentIntents keeps
+// each until its expiry plus model.SolanaUniqueAmountHold, so a late payment
+// is still credited).
 func CleanupExpiredPaymentIntents(
 	cleanupExpiredPaymentIntents *CleanupExpiredPaymentIntentsArgs,
 	clientSession *session.ClientSession,
 ) (*CleanupExpiredPaymentIntentsResult, error) {
-	minTime := server.NowUtc().Add(-60 * time.Minute)
 	err := model.CleanupExpiredPaymentIntents(
 		clientSession.Ctx,
-		minTime,
+		server.NowUtc(),
 	)
 
 	return &CleanupExpiredPaymentIntentsResult{}, err

@@ -54,6 +54,61 @@ func TestProviderZeroCarryEvidenceRule(t *testing.T) {
 	}
 }
 
+// A whole-day check ends in a verdict exactly when its own evidence is
+// zero-carry, under the same rule: never past its timeout, never on fewer
+// networks or contracts than the rule's however many it read, never when
+// anything in the day carried, never when its search reached its bound. The
+// reasons follow the confirming read's order.
+func TestProviderZeroCarryWholeDayOutcome(t *testing.T) {
+	zombie := ProviderZeroCarryEvidence{RowCount: 1000, ContractCount: 1000, NetworkCount: 61, OlderExaminedCount: 15000}
+	for _, c := range []struct {
+		name     string
+		evidence ProviderZeroCarryEvidence
+		timedOut bool
+		want     string
+	}{
+		{"a busy zombie's whole day", zombie, false, ProviderZeroCarryWholeDayVerdict},
+		{"at the rule's minimums", ProviderZeroCarryEvidence{ContractCount: ProviderZeroCarryMinContracts, NetworkCount: ProviderZeroCarryMinNetworks, OlderExaminedCount: 15000}, false, ProviderZeroCarryWholeDayVerdict},
+		{"past its timeout", zombie, true, ProviderZeroCarryWholeDayTimeout},
+		{"many contracts from two networks", ProviderZeroCarryEvidence{RowCount: 1000, ContractCount: 1000, NetworkCount: ProviderZeroCarryMinNetworks - 1, OlderExaminedCount: 15000}, false, ProviderZeroCarryWholeDayIdle},
+		{"one contract short", ProviderZeroCarryEvidence{ContractCount: ProviderZeroCarryMinContracts - 1, NetworkCount: 40}, false, ProviderZeroCarryWholeDayIdle},
+		{"over the noise floor", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 61, CarriedByteCount: ProviderZeroCarryMaxCarriedByteCount + 1}, false, ProviderZeroCarryWholeDayIdle},
+		{"an older contract carried", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 61, OlderCarried: true}, false, ProviderZeroCarryWholeDayOlderCarried},
+		{"carried and under the rule", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 2, OlderCarried: true}, false, ProviderZeroCarryWholeDayOlderCarried},
+		{"past its bound", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 61, OlderCapped: true}, false, ProviderZeroCarryWholeDayCapped},
+		{"past its bound and under the rule", ProviderZeroCarryEvidence{ContractCount: 1000, NetworkCount: 2, OlderCapped: true}, false, ProviderZeroCarryWholeDayIdle},
+	} {
+		got := providerZeroCarryWholeDayOutcome(c.evidence, c.timedOut)
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+		if (got == ProviderZeroCarryWholeDayVerdict) != (!c.timedOut && c.evidence.ZeroCarry()) {
+			t.Errorf("%s: a verdict %t, but the evidence is zero-carry %t", c.name, got == ProviderZeroCarryWholeDayVerdict, c.evidence.ZeroCarry())
+		}
+	}
+	if len(ProviderZeroCarryWholeDayOutcomes) != 6 {
+		t.Fatalf("the outcomes are %v", ProviderZeroCarryWholeDayOutcomes)
+	}
+}
+
+// The whole-day check's defaults: its bound reaches past the busiest day seen
+// on Main, 16,000 contracts, and past the confirming read's, and it is the
+// same statement timeout as every other read.
+func TestProviderZeroCarryWholeDayDefaults(t *testing.T) {
+	settings := DefaultProviderZeroCarrySettings()
+	if settings.WholeDaySearchLimit < 16000 || settings.WholeDaySearchLimit <= settings.OlderSearchLimit {
+		t.Errorf("the whole-day bound is %d", settings.WholeDaySearchLimit)
+	}
+	if settings.WholeDayCheckLimit <= 0 || settings.StatementTimeout != 10*time.Second {
+		t.Errorf("the whole-day checks per run are %d and the statement timeout %s", settings.WholeDayCheckLimit, settings.StatementTimeout)
+	}
+	// a fresh instance on every call
+	settings.WholeDaySearchLimit = 1
+	if DefaultProviderZeroCarrySettings().WholeDaySearchLimit == 1 {
+		t.Error("the defaults share their state")
+	}
+}
+
 // The window's start, or the time the device reported its current app
 // version when that is later: a new build is judged only on what it carried.
 func TestProviderZeroCarryEvidenceFrom(t *testing.T) {

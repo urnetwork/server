@@ -43,6 +43,10 @@ import (
 // and the set changes only when the epoch turns, so most ticks upsert what
 // is already there. Only the open tier is sampled: a gated extender is in no
 // dns set, and a canary is pinned in its own region's sets alone (R1, R4).
+// The keyed order is of the stable extenders alone: one whose identity is new
+// or was revoked within a day, or whose address failed its latest uptime
+// probe, is answered only where the stable ones cannot fill a set
+// (sampleExtenderDnsRecordSets).
 //
 // One set is one change request. Route 53 refuses a whole request when its
 // values add up to more than 32,000 characters, counting each character of an
@@ -399,8 +403,27 @@ func publishExtenderDns(ctx context.Context, config *controller.ExtenderConfig) 
 		glog.Errorf("[extenderpublish]no root key, the dns partitions are unkeyed: %s\n", err)
 		secret = nil
 	}
-	addresses := model.GetActiveNetworkExtenderDnsAddresses(ctx)
 	now := server.NowUtc()
+	addresses := model.GetActiveNetworkExtenderDnsAddresses(ctx, newExtenderSampleSettings().StableBefore(now))
+	func() {
+		// how much of the open pool the sets draw from first
+		openExtenderIds := map[server.Id]bool{}
+		stableExtenderIds := map[server.Id]bool{}
+		for _, address := range addresses {
+			if address.DirectoryTier != connect.ExtenderDirectoryTierOpen || address.CanaryChannel != "" {
+				continue
+			}
+			openExtenderIds[address.ExtenderId] = true
+			if !address.Unstable {
+				stableExtenderIds[address.ExtenderId] = true
+			}
+		}
+		glog.Infof(
+			"[extenderpublish]dns pool: %d of %d open extenders stable\n",
+			len(stableExtenderIds),
+			len(openExtenderIds),
+		)
+	}()
 	desiredSets := sampleExtenderDnsRecordSets(
 		addresses,
 		extenderDnsSampleCount(config),
@@ -555,6 +578,54 @@ type extenderDnsPool struct {
 	ipVersion     int
 }
 
+// What each network holds of one location's sets, counted once per extender
+// whichever of the location's families answer it. The location's TXT set
+// carries one record per extender behind its A and AAAA sets, so a network's
+// share of what a client there is vouched for is its count of extenders, not
+// of addresses. A network holds at most the quota of one set
+// (model.ExtenderSampleSettings) while other networks can fill the sets; none
+// when the settings take no account of networks. Not safe for concurrent use.
+type extenderDnsLocationNetworks struct {
+	// non-positive is no quota
+	networkQuota       int
+	networkExtenderIds map[server.Id]map[server.Id]bool
+}
+
+// The networks of one location whose sets hold sampleCount addresses each.
+func newExtenderDnsLocationNetworks(sampleSettings *model.ExtenderSampleSettings, sampleCount int) *extenderDnsLocationNetworks {
+	networkQuota := 0
+	if 0 < sampleSettings.MaxNetworkShare {
+		networkQuota = sampleSettings.NetworkQuota(sampleCount)
+	}
+	return &extenderDnsLocationNetworks{
+		networkQuota:       networkQuota,
+		networkExtenderIds: map[server.Id]map[server.Id]bool{},
+	}
+}
+
+// Whether a set of the location may take an address of the extender under its
+// network's quota: the extender is already in one of the location's sets, or
+// its network holds fewer of the location's extenders than its quota.
+func (self *extenderDnsLocationNetworks) admits(networkId server.Id, extenderId server.Id) bool {
+	if self.networkQuota <= 0 {
+		return true
+	}
+	extenderIds := self.networkExtenderIds[networkId]
+	return extenderIds[extenderId] || len(extenderIds) < self.networkQuota
+}
+
+// Takes an address of the extender into one of the location's sets, which the
+// location admitted, or which is pinned or fills a set short of other
+// networks whatever its network holds.
+func (self *extenderDnsLocationNetworks) take(networkId server.Id, extenderId server.Id) {
+	extenderIds, ok := self.networkExtenderIds[networkId]
+	if !ok {
+		extenderIds = map[server.Id]bool{}
+		self.networkExtenderIds[networkId] = extenderIds
+	}
+	extenderIds[extenderId] = true
+}
+
 // The vantage of the default sets on the dns channel, which no continent
 // code can be.
 const extenderDnsDefaultVantage = "default"
@@ -589,13 +660,33 @@ func extenderDnsAddressKeyHex(address *model.NetworkExtenderDnsAddress) string {
 // through to A. A continent with no open address of a family is not desired
 // either; its set is deleted.
 //
+// The order above is of the stable addresses alone
+// (model.NetworkExtenderDnsAddress.Unstable): an address whose extender's
+// identity is new or was revoked within the stable timeout, or that failed its
+// latest uptime probe, is in no partition. Only when the ring runs out with the
+// set short are the unstable addresses taken, the location's own and then the
+// family's, each oldest identity first. On 2026-12-10 one provider network
+// made a new identity every minute or so, each living about 70 minutes, and
+// three of the ten records a location answered were its, all of them gone
+// before a client that cached them could use them. The partitions are cut
+// from the stable pool, so the churn of new identities moves no placement.
+//
 // No network holds more of a set than its quota while other networks can fill
 // it (model.ExtenderSampleSettings): the set is walked in the order above, an
 // address whose extender's network holds its quota is passed over, and the
 // walk goes on around the ring only as far as the set needs. When the ring
 // runs out with the set short, the addresses passed over fill it, in the same
-// order, so a set is never smaller than it was without the quota. A pinned
-// canary is taken whatever its network holds, and counts toward it.
+// order, so a set is never smaller than it was without the quota; the stable
+// addresses passed over fill it before any unstable address is taken. A
+// pinned canary is taken whatever its network holds, and counts toward it.
+//
+// The quota is of a location's extenders, not of one set's addresses: a
+// location's TXT set carries one record per extender behind its A and AAAA
+// sets, so a network may hold its quota of extenders across both families,
+// and an extender already in one family's set takes its address in the other
+// without counting again (extenderDnsLocationNetworks). Before, each family's
+// set held a network to its quota alone, so a network whose A and AAAA sets
+// were answered by different extenders held twice its quota of the records.
 //
 // Each country sample adds the sets of a country answered by sets of its own
 // (extenderDnsCountryRecordSets), after every location's, and changes none of
@@ -613,14 +704,21 @@ func sampleExtenderDnsRecordSets(
 		sampleCount = ExtenderDnsDefaultSampleCount
 	}
 	sampleSettings := newExtenderSampleSettings()
-	// the open pool's keys per family and continent, each key once, and the
-	// address of each key per family
+	// the open pool's stable keys per family and continent, each key once,
+	// and the address of each key per family
 	poolKeyHexes := map[extenderDnsPool][]string{}
 	keyIps := map[extenderDnsPool]map[string]string{}
+	// the open pool's unstable addresses per family and continent, oldest
+	// identity first
+	unstableIps := map[extenderDnsPool][]string{}
 	// the pinned canary addresses per family and region
 	canaryIps := map[extenderDnsPool][]string{}
-	// which extender an address belongs to, for the TXT set of its location
+	// which extender an address belongs to, for the TXT set of its location.
+	// Where extenders share an address, a stable one's claim wins over an
+	// unstable one's, so a set that took the address for a stable extender
+	// vouches for that extender
 	ipExtenderIds := map[string]server.Id{}
+	ipUnstable := map[string]bool{}
 	// the network of each extender, which a set holds a quota of
 	extenderNetworkIds := map[server.Id]server.Id{}
 	// the address of each family of every extender a set can answer, and
@@ -645,6 +743,7 @@ func sampleExtenderDnsRecordSets(
 		keyIps[pool][keyHex] = ip
 		poolKeyHexes[pool] = append(poolKeyHexes[pool], keyHex)
 	}
+	unstableAddresses := []*model.NetworkExtenderDnsAddress{}
 	for _, address := range addresses {
 		if address.DirectoryTier != connect.ExtenderDirectoryTierOpen {
 			// the gated tier is in no open channel (R1), a gated canary
@@ -652,7 +751,10 @@ func sampleExtenderDnsRecordSets(
 			continue
 		}
 		ip := address.Ip.String()
-		ipExtenderIds[ip] = address.ExtenderId
+		if _, claimed := ipExtenderIds[ip]; !claimed || !address.Unstable || ipUnstable[ip] {
+			ipExtenderIds[ip] = address.ExtenderId
+			ipUnstable[ip] = address.Unstable
+		}
 		extenderNetworkIds[address.ExtenderId] = address.NetworkId
 		keyHex := extenderDnsAddressKeyHex(address)
 		// an extender whose country has no continent -- unset, or a code the
@@ -671,6 +773,10 @@ func sampleExtenderDnsRecordSets(
 			continue
 		}
 		addExtenderIp(address.ExtenderId, address.IpVersion, ip)
+		if address.Unstable {
+			unstableAddresses = append(unstableAddresses, address)
+			continue
+		}
 		addPool(extenderDnsPool{ipVersion: address.IpVersion}, keyHex, ip)
 		if continentCode != "" {
 			addPool(extenderDnsPool{continentCode: continentCode, ipVersion: address.IpVersion}, keyHex, ip)
@@ -679,77 +785,120 @@ func sampleExtenderDnsRecordSets(
 	for pool := range poolKeyHexes {
 		slices.Sort(poolKeyHexes[pool])
 	}
+	slices.SortStableFunc(unstableAddresses, func(a *model.NetworkExtenderDnsAddress, b *model.NetworkExtenderDnsAddress) int {
+		if c := a.CreateTime.Compare(b.CreateTime); c != 0 {
+			return c
+		}
+		return strings.Compare(extenderDnsAddressKeyHex(a), extenderDnsAddressKeyHex(b))
+	})
+	for _, address := range unstableAddresses {
+		ip := address.Ip.String()
+		globalPool := extenderDnsPool{ipVersion: address.IpVersion}
+		unstableIps[globalPool] = append(unstableIps[globalPool], ip)
+		if continentCode := model.ContinentCodeForCountry(address.CountryCode); continentCode != "" {
+			continentPool := extenderDnsPool{continentCode: continentCode, ipVersion: address.IpVersion}
+			unstableIps[continentPool] = append(unstableIps[continentPool], ip)
+		}
+	}
+	// whether a pool has an address a set could hold at all
+	hasAddresses := func(pool extenderDnsPool, canaryPool extenderDnsPool) bool {
+		return 0 < len(poolKeyHexes[pool]) || 0 < len(unstableIps[pool]) || 0 < len(canaryIps[canaryPool])
+	}
+
+	// what each network holds of each location's sets, by vantage
+	locationNetworks := map[string]*extenderDnsLocationNetworks{}
+	locationNetworksOf := func(vantage []byte) *extenderDnsLocationNetworks {
+		networks, ok := locationNetworks[string(vantage)]
+		if !ok {
+			networks = newExtenderDnsLocationNetworks(sampleSettings, sampleCount)
+			locationNetworks[string(vantage)] = networks
+		}
+		return networks
+	}
 
 	// the set of one location and family
 	sample := func(vantage []byte, localPool extenderDnsPool, globalPool extenderDnsPool, canaryPool extenderDnsPool) []string {
 		ips := []string{}
 		sampler := sampleSettings.NewNetworkSampler(sampleCount)
+		networks := locationNetworksOf(vantage)
 		// every address offered once, in the order offered, and those passed
 		// over for their network's quota, in that order
 		offered := map[string]bool{}
 		passedIps := []string{}
-		ipNetworkId := func(ip string) server.Id {
-			return extenderNetworkIds[ipExtenderIds[ip]]
+		takeIp := func(ip string) {
+			extenderId := ipExtenderIds[ip]
+			networks.take(extenderNetworkIds[extenderId], extenderId)
+			ips = append(ips, ip)
 		}
 		take := func(ip string, pinned bool) {
 			if sampler.Full() || offered[ip] {
 				return
 			}
 			offered[ip] = true
-			networkId := ipNetworkId(ip)
-			if !pinned && !sampler.Admits(networkId) {
+			extenderId := ipExtenderIds[ip]
+			networkId := extenderNetworkIds[extenderId]
+			if !pinned && !(sampler.Admits(networkId) && networks.admits(networkId, extenderId)) {
 				passedIps = append(passedIps, ip)
 				return
 			}
 			sampler.Take(networkId)
-			ips = append(ips, ip)
+			takeIp(ip)
 		}
-		// the addresses passed over, in their order, once the walk is done
-		// with the set short
-		fill := func() []string {
+		// the addresses passed over, in their order, once a walk is done with
+		// the set short
+		fill := func() {
 			for _, ip := range passedIps {
-				if !sampler.TakeOver(ipNetworkId(ip)) {
+				if !sampler.TakeOver(extenderNetworkIds[ipExtenderIds[ip]]) {
 					break
 				}
-				ips = append(ips, ip)
+				takeIp(ip)
 			}
-			return ips
+			passedIps = []string{}
 		}
 		for _, ip := range canaryIps[canaryPool] {
 			take(ip, true)
 		}
-		// the location's own partition first
-		if localKeyHexes := poolKeyHexes[localPool]; 0 < len(localKeyHexes) {
-			members, _, _ := connect.ExtenderPartitionMembers(secret, connect.ExtenderChannelDns, vantage, localKeyHexes)
-			for _, keyHex := range connect.ExtenderPartitionOrder(secret, connect.ExtenderChannelDns, vantage, epoch, members) {
-				take(keyIps[localPool][keyHex], false)
+		// the stable addresses: the location's own partition first, then the
+		// location's partition of the global pool, and the ring after it, each
+		// in the epoch's order
+		func() {
+			if localKeyHexes := poolKeyHexes[localPool]; 0 < len(localKeyHexes) {
+				members, _, _ := connect.ExtenderPartitionMembers(secret, connect.ExtenderChannelDns, vantage, localKeyHexes)
+				for _, keyHex := range connect.ExtenderPartitionOrder(secret, connect.ExtenderChannelDns, vantage, epoch, members) {
+					take(keyIps[localPool][keyHex], false)
+				}
 			}
-		}
-		if sampler.Full() {
-			return ips
-		}
-		// then the location's partition of the global pool, and the ring
-		// after it, each in the epoch's order
-		globalKeyHexes := poolKeyHexes[globalPool]
-		if len(globalKeyHexes) == 0 {
-			return fill()
-		}
-		_, partition, partitionCount := connect.ExtenderPartitionMembers(secret, connect.ExtenderChannelDns, vantage, globalKeyHexes)
-		partitionKeyHexes := map[int][]string{}
-		for _, keyHex := range globalKeyHexes {
-			p := connect.ExtenderRecordPartition(secret, connect.ExtenderChannelDns, keyHex, partitionCount)
-			partitionKeyHexes[p] = append(partitionKeyHexes[p], keyHex)
-		}
-		for offset := range partitionCount {
-			if sampler.Full() {
-				break
+			globalKeyHexes := poolKeyHexes[globalPool]
+			if sampler.Full() || len(globalKeyHexes) == 0 {
+				return
 			}
-			members := partitionKeyHexes[(partition+offset)%partitionCount]
-			for _, keyHex := range connect.ExtenderPartitionOrder(secret, connect.ExtenderChannelDns, vantage, epoch, members) {
-				take(keyIps[globalPool][keyHex], false)
+			_, partition, partitionCount := connect.ExtenderPartitionMembers(secret, connect.ExtenderChannelDns, vantage, globalKeyHexes)
+			partitionKeyHexes := map[int][]string{}
+			for _, keyHex := range globalKeyHexes {
+				p := connect.ExtenderRecordPartition(secret, connect.ExtenderChannelDns, keyHex, partitionCount)
+				partitionKeyHexes[p] = append(partitionKeyHexes[p], keyHex)
 			}
+			for offset := range partitionCount {
+				if sampler.Full() {
+					break
+				}
+				members := partitionKeyHexes[(partition+offset)%partitionCount]
+				for _, keyHex := range connect.ExtenderPartitionOrder(secret, connect.ExtenderChannelDns, vantage, epoch, members) {
+					take(keyIps[globalPool][keyHex], false)
+				}
+			}
+		}()
+		fill()
+		// then, only while the set is short, the unstable addresses: the
+		// location's own and then the family's, oldest identity first
+		for _, ip := range unstableIps[localPool] {
+			take(ip, false)
 		}
-		return fill()
+		for _, ip := range unstableIps[globalPool] {
+			take(ip, false)
+		}
+		fill()
+		return ips
 	}
 
 	desiredSets := []*extenderDnsRecordSet{}
@@ -757,7 +906,7 @@ func sampleExtenderDnsRecordSets(
 		globalPool := extenderDnsPool{ipVersion: ipVersion}
 		for _, continentCode := range model.ContinentCodes {
 			continentPool := extenderDnsPool{continentCode: continentCode, ipVersion: ipVersion}
-			if len(poolKeyHexes[continentPool]) == 0 && len(canaryIps[continentPool]) == 0 {
+			if !hasAddresses(continentPool, continentPool) {
 				// no open address on this continent at all; the set is not
 				// desired and an existing one is deleted
 				continue
@@ -768,7 +917,7 @@ func sampleExtenderDnsRecordSets(
 				ips:           sample([]byte(continentCode), continentPool, globalPool, continentPool),
 			})
 		}
-		if len(poolKeyHexes[globalPool]) == 0 && len(canaryIps[globalPool]) == 0 {
+		if !hasAddresses(globalPool, globalPool) {
 			continue
 		}
 		desiredSets = append(desiredSets, &extenderDnsRecordSet{
@@ -866,7 +1015,7 @@ func sampleExtenderDnsRecordSets(
 			for _, ipVersion := range extenderDnsIpVersions {
 				globalPool := extenderDnsPool{ipVersion: ipVersion}
 				continentPool := extenderDnsPool{continentCode: continentCode, ipVersion: ipVersion}
-				if len(poolKeyHexes[globalPool]) == 0 && len(canaryIps[continentPool]) == 0 {
+				if !hasAddresses(globalPool, continentPool) {
 					continue
 				}
 				rankedSets = append(rankedSets, &extenderDnsRecordSet{
