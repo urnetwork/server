@@ -745,6 +745,13 @@ func TestListAbuseScanNamesTakesACommunityNetworksRegistrations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		secondRoot := testDnsRoot(t, ctx)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO dns_label (root, label, network_id, kind, state, state_time) VALUES ($1, $2, $3, $4, $5, now())
+			`, secondRoot, label, community, DnsLabelKindLabel, DnsLabelStateLive))
+		})
+		secondRoot = strings.TrimSuffix(secondRoot, ".")
 		testCommunityRegister(t, ctx, store, community, "tls/443/shop", "tls/8443/shop", "tls/443/@", sidecar.SocketSystemPublishName, "smtp/25/mx")
 		SetTlsPublishedNamesSource(func(ctx context.Context, networkId server.Id, now time.Time) ([]*TlsPublishedName, error) {
 			t.Errorf("the grants source was asked for %s, which has no log", networkId)
@@ -757,12 +764,13 @@ func TestListAbuseScanNamesTakesACommunityNetworksRegistrations(t *testing.T) {
 		SetTlsLiveNamesSource(liveNames)
 		defer SetTlsLiveNamesSource(nil)
 
-		settings := &AbuseScanSettings{PublishedPageCount: 2, PublishedNetworkBatchCount: 1, RecordBatchCount: 2}
+		settings := &AbuseScanSettings{PublishedPageCount: 1, PublishedNetworkBatchCount: 1, RecordBatchCount: 2}
+		roots := []string{testAbuseScanRoot, secondRoot}
 		scanned := func() map[string]server.Id {
 			names := map[string]server.Id{}
 			var cursor *AbuseScanNamesCursor
 			for range 100 {
-				page, next, err := ListAbuseScanNames(ctx, cursor, []string{testAbuseScanRoot}, now, settings)
+				page, next, err := ListAbuseScanNames(ctx, cursor, roots, now, settings)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -781,6 +789,9 @@ func TestListAbuseScanNamesTakesACommunityNetworksRegistrations(t *testing.T) {
 			"shop." + label + "." + testAbuseScanRoot:    community,
 			label + "." + testAbuseScanRoot:              community,
 			"mta-sts." + label + "." + testAbuseScanRoot: community,
+			"shop." + label + "." + secondRoot:           community,
+			label + "." + secondRoot:                     community,
+			"mta-sts." + label + "." + secondRoot:        community,
 		}
 		if got := scanned(); !maps.Equal(got, want) {
 			t.Fatalf("the scan looks up %v, want %v", got, want)

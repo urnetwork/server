@@ -18,8 +18,8 @@ package model
 // answered. A page ends at Limit names and its cursor is the last name it
 // gave, so a network's names may span pages and none is given twice. One
 // grant is served under each of the network's labels, aliases and custom
-// hosts, so its names share a host and port and the order and the cursor
-// take the label and alias too.
+// hosts. The order includes the full name because the same label may be
+// served under multiple roots.
 //
 // taskworker installs the source over its gate cache
 // (tls_published_names_served.go has the join; QD-770).
@@ -96,13 +96,15 @@ type TlsPublishedName struct {
 }
 
 // Where a page resumes: after this name, in (network, host, port, label,
-// alias) order.
+// alias, name) order. A cursor written before Name was added resumes before
+// the named entries with the same prefix, so it may revisit a name.
 type TlsPublishedNamesCursor struct {
 	NetworkId server.Id `json:"network_id"`
 	Host      string    `json:"host"`
 	Port      int       `json:"port"`
 	Label     string    `json:"label"`
 	Alias     string    `json:"alias"`
+	Name      string    `json:"name,omitempty"`
 }
 
 // A network's active publish grants at now, from its newest verified
@@ -162,6 +164,7 @@ func tlsPublishedNameCompare(a *TlsPublishedName, b *TlsPublishedName) int {
 		cmp.Compare(a.Port, b.Port),
 		cmp.Compare(a.Label, b.Label),
 		cmp.Compare(a.Alias, b.Alias),
+		cmp.Compare(a.Name, b.Name),
 	)
 }
 
@@ -272,6 +275,7 @@ type tlsPublishedNameKey struct {
 	port  int
 	label string
 	alias string
+	name  string
 }
 
 // One network's names at now (the file header): a network with a log, its
@@ -317,11 +321,11 @@ func tlsPublishedNamesOfNetwork(
 	granted := map[tlsPublishedNameKey]bool{}
 	for _, name := range names {
 		if name != nil && (name.ExpireTime.IsZero() || now.Before(name.ExpireTime)) {
-			granted[tlsPublishedNameKey{host: name.Host, port: name.Port, label: name.Label, alias: name.Alias}] = true
+			granted[tlsPublishedNameKey{host: name.Host, port: name.Port, label: name.Label, alias: name.Alias, name: name.Name}] = true
 		}
 	}
 	for _, name := range tlsLivePublishedNamesOf(ctx, network.networkId, liveNames) {
-		if !granted[tlsPublishedNameKey{host: name.Host, port: name.Port, label: name.Label, alias: name.Alias}] {
+		if !granted[tlsPublishedNameKey{host: name.Host, port: name.Port, label: name.Label, alias: name.Alias, name: name.Name}] {
 			names = append(names, name)
 		}
 	}
@@ -408,7 +412,7 @@ func ListTlsPublishedNamesWithSettings(
 					continue
 				}
 				if cursor != nil && cursor.NetworkId == networkId {
-					after := &TlsPublishedName{Host: cursor.Host, Port: cursor.Port, Label: cursor.Label, Alias: cursor.Alias}
+					after := &TlsPublishedName{Host: cursor.Host, Port: cursor.Port, Label: cursor.Label, Alias: cursor.Alias, Name: cursor.Name}
 					if tlsPublishedNameCompare(name, after) <= 0 {
 						continue
 					}
@@ -428,6 +432,7 @@ func ListTlsPublishedNamesWithSettings(
 						Port:      last.Port,
 						Label:     last.Label,
 						Alias:     last.Alias,
+						Name:      last.Name,
 					}, nil
 				}
 				names = append(names, name)
