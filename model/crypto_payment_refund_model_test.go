@@ -29,13 +29,20 @@ func TestCryptoRefundCodeRoundTrip(t *testing.T) {
 		bare,
 		strings.ToLower(bare),
 		strings.ReplaceAll(code, "-", " "),
+		"refund " + strings.ToLower(bare),
+		"\t" + strings.ReplaceAll(code, "-", "\u00a0") + "\r\n",
 	} {
 		parsed, ok := ParseCryptoRefundCode(typed)
 		if !ok || !bytes.Equal(parsed, secret) {
 			t.Fatalf("%q does not read back as its secret", typed)
 		}
 	}
-	for _, notACode := range []string{"", "REFUND-", code[:len(code)-1], code + "AB", "REFUND-11111111", strings.Repeat("0", 32)} {
+	// a bare code that happens to start with the prefix's letters reads too
+	lookalike, ok := ParseCryptoRefundCode("REFUND" + bare[6:])
+	if !ok || FormatCryptoRefundCode(lookalike) != CryptoRefundCodePrefix+strings.Join([]string{"REFU", "ND" + bare[6:8], bare[8:12], bare[12:16], bare[16:20], bare[20:24], bare[24:28], bare[28:32]}, "-") {
+		t.Fatal("a bare code that starts with REFUND does not read as itself")
+	}
+	for _, notACode := range []string{"", "REFUND-", code[:len(code)-1], code + "AB", "REFUND-11111111", strings.Repeat("0", 32), "REFUNX" + bare, "REFUND REFUND " + bare} {
 		if _, ok := ParseCryptoRefundCode(notACode); ok {
 			t.Fatalf("%q reads as a refund code", notACode)
 		}

@@ -82,12 +82,20 @@ func FormatCryptoRefundCode(secret []byte) string {
 }
 
 // ParseCryptoRefundCode is the secret of a refund code as a person may type
-// it: any case, with or without the prefix, its dashes and spaces. ok = false
-// for anything that cannot be one.
+// it: any case, with or without the prefix, its dashes and spaces, or with
+// spaces in place of the dashes. ok = false for anything that cannot be one.
 func ParseCryptoRefundCode(code string) (secret []byte, ok bool) {
-	text := strings.ToUpper(strings.TrimSpace(code))
-	text = strings.TrimPrefix(text, CryptoRefundCodePrefix)
-	text = strings.NewReplacer("-", "", " ", "", "\t", "").Replace(text)
+	text := strings.ReplaceAll(strings.Join(strings.Fields(strings.ToUpper(code)), ""), "-", "")
+	// the prefix, however it was set off from the code: only a text one
+	// prefix longer than a code, so a code that starts with its letters reads
+	prefix := strings.TrimSuffix(CryptoRefundCodePrefix, "-")
+	if len(text) == len(prefix)+cryptoRefundEncoding.EncodedLen(cryptoRefundSecretBytes) {
+		var found bool
+		text, found = strings.CutPrefix(text, prefix)
+		if !found {
+			return nil, false
+		}
+	}
 	decoded, err := cryptoRefundEncoding.DecodeString(text)
 	if err != nil || len(decoded) != cryptoRefundSecretBytes {
 		return nil, false
@@ -141,14 +149,23 @@ type CryptoUnlinkKeys struct {
 // CryptoInvoiceUnlinkKeys are a crypto invoice's keys: from its refund secret
 // (nil for an invoice made before refund codes).
 func CryptoInvoiceUnlinkKeys(intentId server.Id, secret []byte) *CryptoUnlinkKeys {
-	return &CryptoUnlinkKeys{paymentId: intentId.String(), secret: bytes.Clone(secret)}
+	return &CryptoUnlinkKeys{paymentId: intentId.String(), secret: cloneCryptoRefundSecret(secret)}
 }
 
 // SolanaPaymentUnlinkKeys are a payment of the old Solana Pay endpoints' keys,
 // by its reference: from its refund secret (nil for an intent made before
 // refund codes).
 func SolanaPaymentUnlinkKeys(reference string, secret []byte) *CryptoUnlinkKeys {
-	return &CryptoUnlinkKeys{paymentId: reference, secret: bytes.Clone(secret)}
+	return &CryptoUnlinkKeys{paymentId: reference, secret: cloneCryptoRefundSecret(secret)}
+}
+
+// A copy of a refund secret, nil for none: an empty secret is no secret, so
+// its keys are the old pointers and never an HMAC of nothing.
+func cloneCryptoRefundSecret(secret []byte) []byte {
+	if len(secret) == 0 {
+		return nil
+	}
+	return bytes.Clone(secret)
 }
 
 // Whether the keys come from a refund secret.
