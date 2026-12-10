@@ -968,12 +968,16 @@ func endAbuseHold(ctx context.Context, deps *AbuseHoldPassDeps, hold *model.Lega
 	step(AbuseHoldPassStepObjectDeleted, hold.CaseId)
 	var current *model.LegalHold
 	var ended bool
+	var endErr error
 	server.Tx(ctx, func(tx server.PgTx) {
-		current, ended = model.EndLegalHoldInTx(ctx, tx, hold.NetworkId, hold.CaseId, now)
+		current, ended, endErr = model.EndLegalHoldInTx(ctx, tx, hold.NetworkId, hold.CaseId, now)
 		if ended {
 			oweLegalHoldRecordInTx(ctx, tx, LegalHoldEventEnded, current)
 		}
 	})
+	if endErr != nil {
+		return endErr
+	}
 	if !ended && current != nil && current.Live(now) {
 		return deps.Store.Rewrite(ctx, current.Record())
 	}

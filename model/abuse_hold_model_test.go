@@ -504,7 +504,9 @@ func TestEndLegalHoldOnlyPastItsExpiry(t *testing.T) {
 		}
 		var ended bool
 		server.Tx(ctx, func(tx server.PgTx) {
-			_, ended = EndLegalHoldInTx(ctx, tx, networkId, caseId, testLegalHoldDay(89))
+			var err error
+			_, ended, err = EndLegalHoldInTx(ctx, tx, networkId, caseId, testLegalHoldDay(89))
+			server.Raise(err)
 		})
 		if ended || GetLegalHold(ctx, networkId, caseId) == nil {
 			t.Fatal("a live hold ended")
@@ -514,7 +516,9 @@ func TestEndLegalHoldOnlyPastItsExpiry(t *testing.T) {
 			t.Fatal("the hold is not listed at its expiry")
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
-			_, ended = EndLegalHoldInTx(ctx, tx, networkId, caseId, testLegalHoldDay(90))
+			var err error
+			_, ended, err = EndLegalHoldInTx(ctx, tx, networkId, caseId, testLegalHoldDay(90))
+			server.Raise(err)
 		})
 		if !ended || GetLegalHold(ctx, networkId, caseId) != nil {
 			t.Fatal("the hold did not end at its expiry")

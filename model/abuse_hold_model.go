@@ -265,23 +265,32 @@ func legalHoldScopeJson(scope sidecar.HoldScope) string {
 // The scope a column holds. Anything that does not read as "network" or a list of repo ids reads as the network,
 // the wider scope, since every doubt keeps data (plan-ABUSE-hold-format #1).
 func parseLegalHoldScope(raw []byte) sidecar.HoldScope {
+	scope, known := decodeLegalHoldScope(raw)
+	if !known {
+		return sidecar.HoldScopeNetwork()
+	}
+	return scope
+}
+
+// Whether durable placement terms establish a scope for transferring copied records.
+func decodeLegalHoldScope(raw []byte) (sidecar.HoldScope, bool) {
 	var value string
 	if err := json.Unmarshal(raw, &value); err == nil {
-		return sidecar.HoldScopeNetwork()
+		return sidecar.HoldScopeNetwork(), value == legalHoldScopeNetworkValue
 	}
 	var repoTexts []string
 	if err := json.Unmarshal(raw, &repoTexts); err != nil || len(repoTexts) == 0 {
-		return sidecar.HoldScopeNetwork()
+		return sidecar.HoldScope{}, false
 	}
 	repoIds := []sidecar.Id{}
 	for _, repoText := range repoTexts {
 		repoId, err := sidecar.ParseId(repoText)
 		if err != nil || repoId == (sidecar.Id{}) {
-			return sidecar.HoldScopeNetwork()
+			return sidecar.HoldScope{}, false
 		}
 		repoIds = append(repoIds, repoId)
 	}
-	return sidecar.HoldScopeRepos(repoIds...)
+	return sidecar.HoldScopeRepos(repoIds...), true
 }
 
 // Whether two scopes name the same repos in the same order, or are both the network.
@@ -1239,13 +1248,15 @@ func ListLiveLegalHolds(ctx context.Context, now time.Time, cursor LegalHoldCurs
 
 // Ends a hold past its expiry in the caller's transaction: its part 0 and every part of its copied rows go. Its
 // object must be gone first (AbuseHoldPass). ended is false when the hold is not there or not past its expiry at
-// now, as when a renewal or a restore moved it, so a pass that read it stale deletes nothing.
-func EndLegalHoldInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caseId server.Id, now time.Time) (hold *LegalHold, ended bool) {
+// now, as when a renewal or a restore moved it. A pending transfer preserves the hold's rows for a retry.
+func EndLegalHoldInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caseId server.Id, now time.Time) (hold *LegalHold, ended bool, err error) {
 	hold = getLegalHoldInTx(ctx, tx, networkId, caseId, true)
 	if hold == nil || hold.Live(now) {
-		return hold, false
+		return hold, false, nil
 	}
-	endLegalHoldCopiesInTx(ctx, tx, hold, now)
+	if err := endLegalHoldCopiesInTx(ctx, tx, hold, now); err != nil {
+		return hold, false, err
+	}
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -1255,12 +1266,12 @@ func EndLegalHoldInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 		networkId,
 		caseId,
 	))
-	return hold, true
+	return hold, true, nil
 }
 
 // What ending a hold does to its copied rows before its parts go. ABUSE-M5-15 moves them to another hold that
 // covers them; until then a hold has no parts above 0 and this does nothing.
-var endLegalHoldCopiesInTx = func(ctx context.Context, tx server.PgTx, hold *LegalHold, now time.Time) {}
+var endLegalHoldCopiesInTx = func(ctx context.Context, tx server.PgTx, hold *LegalHold, now time.Time) error { return nil }
 
 // ----- the gauge -----
 

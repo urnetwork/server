@@ -191,6 +191,9 @@ func issueEdgeChargeGrantInTx(ctx context.Context, tx server.PgTx, origin *EdgeO
 	if err != nil {
 		return dropped("its key is gone or its time is past"), false
 	}
+	if claims.VisitorPays != endpoint.visitorPaysText() {
+		return dropped("the endpoint's charge mode changed"), false
+	}
 	if server.Id(claims.UserId) != visitor.userId ||
 		server.Id(claims.NetworkId) != visitor.networkId ||
 		server.Id(claims.EndpointNetworkId) != origin.NetworkId ||

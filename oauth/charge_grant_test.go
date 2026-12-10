@@ -817,6 +817,34 @@ func TestChargeGrantDroppedWhenTheSiteStopsAsking(t *testing.T) {
 	})
 }
 
+func TestChargeGrantDroppedWhenTheSiteChangesMode(t *testing.T) {
+	if !server.SidecarMg5Linked() {
+		t.Skip("charge-grant rows require sidecar_pending")
+	}
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		installTestSignerKeys(t)
+		ask := protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK
+		required := protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED
+		accepted := true
+		for _, change := range []struct{ from, to protocol.AclVisitorPays }{{ask, required}, {required, ask}} {
+			site := newTestChargeSite(t, ctx, change.from)
+			code := site.consent(t, ctx, &accepted)
+			site.setVisitorPays(change.to)
+			response, err := testEdgeRedeem(ctx, site.origin, code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.ChargeGrant != "" || model.GetTlsSignIn(ctx, site.visitor.UserId, site.origin).AcceptCharge {
+				t.Errorf("the %v grant survived the change to %v", change.from, change.to)
+			}
+			if grants := model.ListTlsChargeGrants(ctx, site.visitor.UserId, site.visitor.NetworkId, server.NowUtc()); len(grants) != 0 {
+				t.Errorf("the %v grant was stored after the change to %v", change.from, change.to)
+			}
+		}
+	})
+}
+
 // The two routes answer a person about its own sign-ins alone: a client's token, an API key, a token an API key made
 // and an unsigned identity are refused 403; the listing is the caller's network's; a revoke names exactly one of a
 // grant and a site's origin.
