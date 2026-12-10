@@ -327,13 +327,15 @@ type payinSweepState struct {
 	UsdcPendingMicro int64                 `json:"usdc_pending_micro"`
 	Transfers        []*payinSweepTransfer `json:"transfers"`
 	// exchange deposits taken in already, by their id
-	CountedDeposits map[string]bool      `json:"counted_deposits"`
-	BatchedWeek     map[string]string    `json:"batched_week"`
-	LastSliceStart  map[string]time.Time `json:"last_slice_start"`
-	Slices          []*payinSweepSlice   `json:"slices"`
-	Sends           []*payinSweepSend    `json:"sends"`
-	ProceedsMicro   int64                `json:"proceeds_micro"`
-	UsdcPayinMicro  int64                `json:"usdc_payin_micro"`
+	CountedDeposits map[string]bool `json:"counted_deposits"`
+	// the week each batch last ran; for a wallet coin's transfer
+	// (key coin/transfer), its last period (payinSweepTransferPeriod)
+	BatchedWeek    map[string]string    `json:"batched_week"`
+	LastSliceStart map[string]time.Time `json:"last_slice_start"`
+	Slices         []*payinSweepSlice   `json:"slices"`
+	Sends          []*payinSweepSend    `json:"sends"`
+	ProceedsMicro  int64                `json:"proceeds_micro"`
+	UsdcPayinMicro int64                `json:"usdc_payin_micro"`
 	// USDC pay-ins that landed at the destination itself, micro-USDC
 	UsdcInPlaceMicro int64 `json:"usdc_in_place_micro"`
 	SentMicro        int64 `json:"sent_micro"`
@@ -1410,13 +1412,24 @@ func (self *payinSweepJob) walletPrice8(ctx context.Context, coin payinSweepCoin
 	return payinSweepPrice8(book.Bid)
 }
 
-// transfer journals, then sends, a wallet coin's week to its destination: the
-// week's pay-ins at the week's first run, and what the owner released. Live,
-// the week takes at most its allowance at the coin's price, never more than
-// the wallet can spend; the rest is held. Shadow records what it would send
-// and takes it as arrived. A send whose outcome is unknown stops the coin's
-// transfers until the wallet's history or an operator settles it; one the
-// wallet refused waits for the next week.
+// payinSweepTransferPeriod is when a wallet coin's transfer is next due: each
+// week, or each day for XMR. The XMR venue sits on the validator's host, so
+// sending it XMR daily keeps it holding about a day's pay-ins rather than a
+// week's (owner 2026-12-10: keep its balances minimal). Caps stay weekly.
+func payinSweepTransferPeriod(coin payinSweepCoin, now time.Time) string {
+	if coin.Name == "xmr" {
+		return now.UTC().Format("2006-01-02")
+	}
+	return payinSweepWeek(now)
+}
+
+// transfer journals, then sends, a wallet coin's pay-ins to its destination:
+// what waits at the first run of each period (a week, a day for XMR), and what
+// the owner released. Live, the week takes at most its allowance at the coin's
+// price, never more than the wallet can spend; the rest is held. Shadow
+// records what it would send and takes it as arrived. A send whose outcome is
+// unknown stops the coin's transfers until the wallet's history or an operator
+// settles it; one the wallet refused waits for the next period.
 func (self *payinSweepJob) transfer(ctx context.Context, coin payinSweepCoin, now time.Time) error {
 	week := payinSweepWeek(now)
 	self.settleUnknown(ctx, coin, now)
@@ -1426,18 +1439,19 @@ func (self *payinSweepJob) transfer(ctx context.Context, coin payinSweepCoin, no
 		return nil
 	}
 	key := coin.Name + "/transfer"
-	weekly := self.state.BatchedWeek[key] != week
-	if !weekly && !self.state.ReleaseNow[coin.Name] {
+	period := payinSweepTransferPeriod(coin, now)
+	due := self.state.BatchedWeek[key] != period
+	if !due && !self.state.ReleaseNow[coin.Name] {
 		return nil
 	}
 	pending := self.state.WalletBase8[coin.Name]
 	released := self.state.ReleasedBase8[coin.Name]
 	take := uint64(0)
-	if weekly {
+	if due {
 		take = pending
 	}
 	mark := func() {
-		self.state.BatchedWeek[key] = week
+		self.state.BatchedWeek[key] = period
 		delete(self.state.ReleaseNow, coin.Name)
 	}
 	wallet, to, note := self.walletLeg(coin)
@@ -1513,7 +1527,7 @@ func (self *payinSweepJob) transfer(ctx context.Context, coin payinSweepCoin, no
 	if err != nil {
 		var refused *errPayinSweepWalletRefused
 		if errors.As(err, &refused) {
-			// nothing left: the next week tries again with what waits
+			// nothing left: the next period tries again with what waits
 			transfer.Stage, transfer.Error, transfer.UpdatedAt = payinSweepTransferRefused, refused.Error(), now
 			self.state.WalletBase8[coin.Name] += take
 			self.state.ReleasedBase8[coin.Name] += released
