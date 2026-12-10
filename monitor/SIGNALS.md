@@ -22174,8 +22174,8 @@ every card gift order still pending that was made from 15 minutes to 21 days
 ago, at most 100 per run: the newest first, so a recent payment is reached at
 the next run even in a burst of open sessions, and 20 of the 100 for the oldest
 when more are pending. When Stripe reports a session paid and its charge kept
-whole (neither refunded nor disputed), the leg fulfils it through the
-webhook's own idempotent path (`stripeFulfillGiftCheckoutInConn`), so the
+whole (not refunded, and any dispute of it an inquiry or won), the leg
+fulfils it through the webhook's own idempotent path (`stripeFulfillGiftCheckoutInConn`), so the
 order, its codes, its delivery and its sales notice are made once, whichever of
 the two reports the session first. Its `credited` row has evidence the session
 and details `leg=gift_checkout` with the gift order. Either kind of repair
@@ -22183,13 +22183,17 @@ means a Stripe webhook delivery was lost, failed or rejected, or the endpoint
 is disabled: check the endpoint's deliveries for the same window. The gift
 leg's other records are not alarms. An expired session is a `checkout_expired`
 row, written once, after which the order is not read again; no probe reads
-those rows. A paid session whose charge was refunded or disputed before the
-order was fulfilled is a stripe `refunded` or `disputed` row (evidence the
-session, `leg=gift_checkout`, the charge), written once and never fulfilled:
-a dispute voids nothing of an order with no codes, so a fulfilment would make
-its codes live mid-dispute, and a refund the webhook missed would be given
-away. The order stays pending; a lost dispute still refunds it through its
-webhook, and an operator settles a won one. These rows also count on the
+those rows. A paid session whose charge was refunded, or whose dispute was
+lost, before the order was fulfilled is a stripe `refunded` row (evidence the
+session, `leg=gift_checkout`, the charge), written once and never fulfilled: a
+refund the webhook missed would be given away. The order stays pending; a lost
+dispute still refunds it through its webhook. A dispute that withdrew the
+funds and has not closed writes no row: a dispute voids nothing of an order
+with no codes, so a fulfilment would make its codes live mid-dispute, and the
+order is read again every run until the dispute closes. Its won close
+fulfils the order through the webhook (`stripeFulfillWonDisputeGiftCheckout`),
+past the 21-day window too. A `disputed` row an earlier server wrote for a
+session no longer settles it. These rows also count on the
 subscriptions dashboard's provider-confirmed terminal events. A session paid in
 another amount or currency goes through the webhook's mismatch record (store
 `gift`, §2.22 `payment-gift-mismatch`, with `leg=gift_checkout`), and the order

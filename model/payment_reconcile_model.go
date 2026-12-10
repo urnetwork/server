@@ -935,6 +935,44 @@ func DisputeEndedEntitlementInTx(tx server.PgTx, ctx context.Context, disputeId 
 	return
 }
 
+// The record of what a dispute's clawback of a checkout's balance codes took,
+// which its disputed event keeps (details "clawback",
+// ClawbackBalanceCodesForPurchaseEventWithRecordInTx); nil when it keeps none:
+// the dispute found no codes to claw back, or it was clawed back before the
+// record was kept.
+func GetDisputeBalanceCodeClawbackInTx(tx server.PgTx, ctx context.Context, disputeId string) (clawback *BalanceCodeClawback) {
+	result, err := tx.Query(
+		ctx,
+		`
+		SELECT details FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = $2
+		  AND evidence = $3
+		  AND NOT dry_run
+		ORDER BY event_time, event_id
+		`,
+		SubscriptionMarketStripe,
+		PaymentReconcileActionDisputed,
+		disputeId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var details *string
+			server.Raise(result.Scan(&details))
+			if details == nil || clawback != nil {
+				continue
+			}
+			var parsed struct {
+				Clawback *BalanceCodeClawback `json:"clawback"`
+			}
+			if json.Unmarshal([]byte(*details), &parsed) == nil && parsed.Clawback != nil {
+				clawback = parsed.Clawback
+			}
+		}
+	})
+	return
+}
+
 // Gives back the paid window a dispute's clawback cut: the invoice's renewal on the network, starting at startTime, and
 // the Pro balance it granted, matched by its cut window, get endTime. It returns
 // the restored renewal, or nil when the renewal is gone or isn't cut (a
