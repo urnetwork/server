@@ -17,6 +17,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/urnetwork/sidecar"
@@ -121,12 +122,15 @@ func sidecarSigningKeyStateKeys(state *sidecar.ConfigState) [][]byte {
 	if genesis := state.Genesis(); genesis != nil {
 		keys = append(keys, genesis.GetOwnerIdentityPublicKey())
 	}
+	// admission and Delegation rows hold the key's hash (D-TEAM-44, QD-1729), which the state resolves
 	rows := state.Rows()
 	for _, row := range rows.GetSidecars() {
-		keys = append(keys, row.GetIdentityPublicKey())
+		if sidecarId, err := sidecar.IdFromBytes(row.GetSidecarId()); err == nil {
+			keys = append(keys, state.IdentityKey(sidecarId))
+		}
 	}
 	for _, row := range rows.GetDelegations() {
-		keys = append(keys, row.GetPubkey())
+		keys = append(keys, state.DelegationKey(row.GetDelegationId()))
 	}
 	for _, row := range rows.GetRegisteredKeys() {
 		keys = append(keys, row.GetPublicKey())
@@ -154,4 +158,42 @@ func GetSidecarSigningKey(ctx context.Context, networkId server.Id, hash [bridge
 	}
 	sidecarSigningKeyKeep(cacheKey, publicKey)
 	return bytes.Clone(publicKey), nil
+}
+
+// api's look-up for its own verifiers (sidecar.ConfigSequencerSettings.SigningKeyFetcher; D-TEAM-44): a key of
+// networkId's sidecar_identity rows by its hash. A verifier the sequencer loads from a base's rows, once retention
+// took the entries before it, holds only the hashes the rows name, and the identity rows, never reaped, hold every
+// bound sidecar's key, so it finds those keys again here. It reads no verified state, since the sequencer asks it
+// while it holds the network, and a read keeps every key of the rows in the per-process cache, so a verifier's
+// load reads them once rather than once a key.
+type sidecarSigningKeyIdentityFetcher struct {
+	networkId server.Id
+}
+
+func (self sidecarSigningKeyIdentityFetcher) GetSigningKey(ctx context.Context, hash [bridge.SigningKeyHashSize]byte) ([]byte, error) {
+	cacheKey := sidecarSigningKeyCacheKey{networkId: self.networkId, hash: hash}
+	if publicKey := sidecarSigningKeyCached(cacheKey); publicKey != nil {
+		return publicKey, nil
+	}
+	var identityKeys [][]byte
+	if r := server.HandleError(func() {
+		identityKeys = sidecarSigningKeyIdentityRows(ctx, self.networkId)
+	}); r != nil {
+		return nil, fmt.Errorf("the identity rows of %s: %v", self.networkId, r)
+	}
+	var found []byte
+	for _, publicKey := range identityKeys {
+		if len(publicKey) == 0 {
+			continue
+		}
+		keyHash := bridge.SigningKeyHash(publicKey)
+		sidecarSigningKeyKeep(sidecarSigningKeyCacheKey{networkId: self.networkId, hash: keyHash}, publicKey)
+		if keyHash == hash {
+			found = publicKey
+		}
+	}
+	if found == nil {
+		return nil, sidecar.ErrSigningKeyUnknown
+	}
+	return bytes.Clone(found), nil
 }
