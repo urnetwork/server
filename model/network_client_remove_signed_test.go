@@ -114,12 +114,16 @@ func testRemoveSignedSign(t testing.TB, signerId server.Id, key *bridge.SigningS
 	if !ok {
 		t.Fatalf("no purpose for %s", signedType)
 	}
-	signedBytes, err := proto.Marshal(&bridge.Signed{
+	signed := &bridge.Signed{
 		Type:      uint32(signedType),
 		Body:      bodyBytes,
 		SignerId:  signerId.Bytes(),
 		Signature: key.Sign(purpose, signedType, bodyBytes),
-	})
+	}
+	if sidecar.SignedCarriesSignerKey(signedType) {
+		signed.PublicKey = key.PublicKey()
+	}
+	signedBytes, err := proto.Marshal(signed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +272,28 @@ func TestRemoveClientSignedRefusals(t *testing.T) {
 		ephemeral := newTestRemoveSignedDevice(t, ctx, owner, true)
 
 		valid := signer.sidecarRevoke(t, networkId, subject.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED)
+		for _, test := range []struct {
+			name   string
+			offset int
+		}{
+			{name: "a bad Ed25519 half", offset: 0},
+			{name: "a bad ML-DSA-65 half", offset: bridge.SigningSignatureSize - 1},
+		} {
+			var corrupted bridge.Signed
+			if err := proto.Unmarshal(valid, &corrupted); err != nil {
+				t.Fatal(err)
+			}
+			if len(corrupted.GetSignature()) != bridge.SigningSignatureSize {
+				t.Fatalf("signature length = %d, want %d", len(corrupted.GetSignature()), bridge.SigningSignatureSize)
+			}
+			corrupted.Signature[test.offset] ^= 1
+			corruptedBytes, err := proto.Marshal(&corrupted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireRemoveSignedRefused(t, test.name, &RemoveNetworkClientArgs{Signed: corruptedBytes}, signer.session, RemoveClientSignedCodeSignedInvalid)
+		}
+
 		withoutRule := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
 		requireRemoveSignedRefused(t, "the rule off", &RemoveNetworkClientArgs{Signed: valid}, signer.session, RemoveClientSignedCodeNotLocal)
 		withoutRule()

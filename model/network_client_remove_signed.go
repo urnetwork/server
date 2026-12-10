@@ -178,16 +178,6 @@ type removeClientSignedStatement struct {
 	memberId *server.Id
 }
 
-// The key algorithm a sidecar_identity row's identity_alg names for VerifySigned, false for one this server does not
-// verify.
-func removeClientSignedKeyAlg(identityAlg string) (bridge.SignedKeyAlg, bool) {
-	switch identityAlg {
-	case SidecarIdentityAlgEd25519:
-		return bridge.SignedKeyAlgEd25519, true
-	}
-	return 0, false
-}
-
 // Whether header names networkId.
 func removeClientSignedHeaderNames(header *bridge.StatementHeader, networkId server.Id) bool {
 	headerNetworkId, err := server.IdFromBytes(header.GetNetworkId())
@@ -250,15 +240,14 @@ func verifyRemoveClientSigned(signedBytes []byte, networkId server.Id, caller *r
 	if err != nil || len(signed.GetKeyId()) != 0 || signerId != caller.sidecarId {
 		return nil, RemoveClientSignedCodeSignedInvalid, "A signed removal is signed by the caller's own sidecar."
 	}
-	keyAlg, ok := removeClientSignedKeyAlg(caller.identityAlg)
-	if !ok {
+	if caller.identityAlg != SidecarIdentityAlgDouble {
 		return nil, RemoveClientSignedCodeSignedInvalid, "The caller's identity key is of an algorithm this server does not verify."
 	}
 	purpose, ok := sidecar.ConfigStatementPurpose(signedType)
 	if !ok {
 		return nil, RemoveClientSignedCodeSignedInvalid, "The statement's type has no purpose."
 	}
-	if err := bridge.VerifySigned(signed, purpose, signedType, keyAlg, caller.identityPublicKey); err != nil {
+	if err := bridge.VerifySigned(signed, purpose, signedType, bridge.SignedKeyAlgDouble, caller.identityPublicKey); err != nil {
 		return nil, RemoveClientSignedCodeSignedInvalid, "The removal does not verify under the caller's identity key."
 	}
 	statementId, err := sidecar.StatementId(signedBytes)

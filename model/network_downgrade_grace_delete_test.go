@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 )
@@ -225,13 +226,13 @@ func TestDowngradeGraceDeleteListsANetworksSidecarsByPage(t *testing.T) {
 				}
 				server.RaisePgResult(tx.Exec(ctx, `
 					INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-					VALUES ($1, $2, $3, 'ed25519', $4, $5)
-				`, sidecarId, networkId, make([]byte, 32), status, server.NowUtc()))
+					VALUES ($1, $2, $3, $4, $5, $6)
+				`, sidecarId, networkId, bridge.TestSigningKey(sidecarId.String()).PublicKey(), SidecarIdentityAlgDouble, status, server.NowUtc()))
 			}
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-				VALUES ($1, $2, $3, 'ed25519', 'active', $4)
-			`, server.NewId(), otherNetworkId, make([]byte, 32), server.NowUtc()))
+				VALUES ($1, $2, $3, $4, 'active', $5)
+			`, server.NewId(), otherNetworkId, bridge.TestSigningKey("another network's device").PublicKey(), SidecarIdentityAlgDouble, server.NowUtc()))
 		})
 		listed := []server.Id{}
 		var after *server.Id
