@@ -25,26 +25,31 @@ import (
 )
 
 // Whether any of the order ids was recorded voided (the file header). Reads
-// only real (non-dry-run) records.
+// only real (non-dry-run) records. A row is a record, no row is none: the read
+// never depends on a row coming back, so a transaction that answers this read
+// with no rows (the in-memory ledger of the sales notice tests) reads "not
+// voided" rather than failing the credit.
 func PlayOrderVoidedInTx(tx server.PgTx, ctx context.Context, orderIds []string) (voided bool) {
 	if len(orderIds) == 0 {
 		return false
 	}
-	server.Raise(tx.QueryRow(
+	result, err := tx.Query(
 		ctx,
 		`
-		SELECT EXISTS (
-			SELECT 1 FROM payment_reconciliation_event
-			WHERE store = $1
-			  AND action = $2
-			  AND evidence = ANY($3::varchar[])
-			  AND NOT dry_run
-		)
+		SELECT 1 FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = $2
+		  AND evidence = ANY($3::varchar[])
+		  AND NOT dry_run
+		LIMIT 1
 		`,
 		SubscriptionMarketGoogle,
 		PaymentReconcileActionRefunded,
 		orderIds,
-	).Scan(&voided))
+	)
+	server.WithPgResult(result, err, func() {
+		voided = result.Next()
+	})
 	return
 }
 
