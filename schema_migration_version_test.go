@@ -54,6 +54,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "network bans", sql: networkBanSchemaSql, version: NetworkBanSchemaMigrationVersion},
 		{name: "one-click unsubscribe", sql: emailUnsubscribeSchemaSql, version: EmailUnsubscribeSchemaMigrationVersion},
 		{name: "the fronts' post-quantum server keys", sql: platformAuthServerKeySchemaSql, version: PlatformAuthServerKeySchemaMigrationVersion},
+		{name: "confidential oauth clients' secret hash", sql: oauthClientSecretSchemaSql, version: OauthClientSecretSchemaMigrationVersion},
 		{name: "the weekly pay-in sweep", sql: payinSweepSchemaSql, version: PayinSweepSchemaMigrationVersion},
 	} {
 		registered := 0

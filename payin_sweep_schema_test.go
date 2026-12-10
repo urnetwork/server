@@ -18,8 +18,9 @@ func TestPayinSweepMigrationIsAppended(t *testing.T) {
 	if sqlMigration, ok := migrations[version-1].(*SqlMigration); !ok || sqlMigration.sql != payinSweepSchemaSql {
 		t.Fatalf("pay-in sweep migration version %d is not its position", version)
 	}
-	if version <= PlatformAuthServerKeySchemaMigrationVersion() {
-		t.Fatalf("pay-in sweep migration %d is not after the fronts' server key table's %d", version, PlatformAuthServerKeySchemaMigrationVersion())
+	if version <= OauthClientSecretSchemaMigrationVersion() || version <= PlatformAuthServerKeySchemaMigrationVersion() {
+		t.Fatalf("pay-in sweep migration %d is not after the oauth client secret column's %d and the fronts' server key table's %d",
+			version, OauthClientSecretSchemaMigrationVersion(), PlatformAuthServerKeySchemaMigrationVersion())
 	}
 }
 
