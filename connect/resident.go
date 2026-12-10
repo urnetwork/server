@@ -969,6 +969,13 @@ type Exchange struct {
 	// changes. Accepted exchange handshakes use it to avoid sleeping through a
 	// resident installation while retaining the poll timeout as a backstop.
 	residentChanges map[server.Id]chan struct{}
+	// resident id -> client id of each nomination in flight here, from before
+	// its reservation in Redis until its resident is published into
+	// `residents` or it is abandoned. A reader of the reservation can reach
+	// this exchange before the publication; only such a generation is worth
+	// an accepted handshake's wait (handleExchangeConnection). Nil until the
+	// first one.
+	residentNominations map[server.Id]server.Id
 
 	// The client's transports on this process (H1 and every QUIC carrier):
 	// client id -> connection id -> cancel func. A drain waits for these.
@@ -1285,6 +1292,14 @@ func (self *Exchange) nominateLocalResident(
 	self.residentWorkerLock.Unlock()
 	workerStarted := false
 	var abandonedNomination *model.NetworkClientResident
+	// the record a move arrival's reservation replaced, the moved resident's
+	// (MOVE.md §5.3): that resident still serves, so an abandoned arrival puts
+	// its record back, with the record's own expiry, instead of leaving the
+	// client with none, and the intent stays one a sibling can take over
+	var replacedRecord *model.ReplacedNetworkClientResident
+	// the generation in flight here, ended only after its cleanup below, so a
+	// handshake it wakes reads the record the cleanup left
+	var nominationInFlight *server.Id
 	defer func() {
 		if !workerStarted {
 			defer self.residentWorkers.Done()
@@ -1294,10 +1309,17 @@ func (self *Exchange) nominateLocalResident(
 				// the existing Redis TTL remains the unavailable-store backstop.
 				cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(admissionCtx), time.Second)
 				defer cleanupCancel()
-				if err := model.RemoveResidentForClientWithDeadline(cleanupCtx, clientId, abandonedNomination.ResidentId); err != nil {
+				if replacedRecord != nil {
+					if err := model.RestoreResidentForClientWithDeadline(cleanupCtx, clientId, abandonedNomination.ResidentId, replacedRecord); err != nil {
+						glog.V(1).Infof("[r]abandoned arrival restore = %s\n", err)
+					}
+				} else if err := model.RemoveResidentForClientWithDeadline(cleanupCtx, clientId, abandonedNomination.ResidentId); err != nil {
 					glog.V(1).Infof("[r]abandoned nomination cleanup = %s\n", err)
 				}
 			}
+		}
+		if nominationInFlight != nil {
+			self.endResidentNomination(clientId, *nominationInFlight)
 		}
 	}()
 
@@ -1347,16 +1369,31 @@ func (self *Exchange) nominateLocalResident(
 		ResidentBlock:         self.block,
 		ResidentInternalPorts: slices.Collect(maps.Keys(self.hostToServicePorts)),
 	}
+	// In flight before the reservation exists, so no reader of the
+	// reservation finds this generation neither installed nor in flight.
+	self.beginResidentNomination(clientId, residentId)
+	nominationInFlight = &residentId
 	// Cleanup also covers an ambiguous canceled Redis command whose write may
 	// already have succeeded. Generation comparison preserves replacements.
 	abandonedNomination = nomination
-	nominated := model.NominateResidentWithFormat(
-		admissionCtx,
-		residentIdToReplace,
-		nomination,
-		self.settings.ExchangeResidentTtl,
-		self.settings.residentRecordFormat(),
-	)
+	var nominated bool
+	if args.arrivedMoveId != (server.Id{}) {
+		nominated, replacedRecord = model.NominateResidentWithFormatReplacing(
+			admissionCtx,
+			residentIdToReplace,
+			nomination,
+			self.settings.ExchangeResidentTtl,
+			self.settings.residentRecordFormat(),
+		)
+	} else {
+		nominated = model.NominateResidentWithFormat(
+			admissionCtx,
+			residentIdToReplace,
+			nomination,
+			self.settings.ExchangeResidentTtl,
+			self.settings.residentRecordFormat(),
+		)
+	}
 	if !nominated {
 		if admissionCtx.Err() == nil {
 			abandonedNomination = nil
@@ -1708,7 +1745,13 @@ func (self *Exchange) matchResidentGeneration(
 ) (*Resident, exchangeResidentGeneration, <-chan struct{}) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	return self.matchResidentGenerationLocked(clientId, residentId)
+}
 
+func (self *Exchange) matchResidentGenerationLocked(
+	clientId server.Id,
+	residentId server.Id,
+) (*Resident, exchangeResidentGeneration, <-chan struct{}) {
 	resident := self.residents[clientId]
 	if resident == nil {
 		if self.residentChanges == nil {
@@ -1725,6 +1768,39 @@ func (self *Exchange) matchResidentGeneration(
 		return resident, exchangeResidentGenerationCurrent, nil
 	}
 	return resident, exchangeResidentGenerationChanged, nil
+}
+
+// The lookup of an accepted handshake: the generation, and whether that
+// generation is a nomination in flight here, read under one lock.
+func (self *Exchange) matchAcceptedResidentGeneration(
+	clientId server.Id,
+	residentId server.Id,
+) (*Resident, exchangeResidentGeneration, <-chan struct{}, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	resident, generation, residentChanged := self.matchResidentGenerationLocked(clientId, residentId)
+	_, nominating := self.residentNominations[residentId]
+	return resident, generation, residentChanged, nominating
+}
+
+// Marks a generation in flight here, before its reservation is written.
+func (self *Exchange) beginResidentNomination(clientId server.Id, residentId server.Id) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.residentNominations == nil {
+		self.residentNominations = map[server.Id]server.Id{}
+	}
+	self.residentNominations[residentId] = clientId
+}
+
+// Ends a generation's flight, published or abandoned, and wakes the client's
+// accepted handshakes: one that waits for an abandoned generation is refused
+// now instead of at ExchangeResidentWaitTimeout.
+func (self *Exchange) endResidentNomination(clientId server.Id, residentId server.Id) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	delete(self.residentNominations, residentId)
+	self.notifyResidentChangedLocked(clientId)
 }
 
 // Wakes every accepted handshake waiting for this client's resident map entry.
@@ -1763,7 +1839,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 	c := func() *Resident {
 		endTime := time.Now().Add(self.settings.ExchangeResidentWaitTimeout)
 		for {
-			resident, generation, residentChanged := self.matchResidentGeneration(
+			resident, generation, residentChanged, nominating := self.matchAcceptedResidentGeneration(
 				header.ClientId,
 				header.ResidentId,
 			)
@@ -1791,6 +1867,23 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				// the handshakes already waiting so they reach this check.
 				if self.refusesMissingResidents() {
 					drainRefusalsCounter.WithLabelValues(drainRefusalCarrierExchange).Inc()
+					return nil
+				}
+				// Only a nomination in flight here installs a generation (the
+				// model advertises it before the local map has it). Any other
+				// missing generation never arrives: its nomination was
+				// abandoned, its resident retired ahead of its record, or a
+				// previous process wrote it. Waiting for it would hold the
+				// dialer, often the client's only transport, for
+				// ExchangeResidentWaitTimeout before it nominates afresh.
+				if !nominating {
+					if glog.V(1) {
+						glog.Infof(
+							"[ecr]resident generation not in flight client=%s requested=%s\n",
+							header.ClientId,
+							header.ResidentId,
+						)
+					}
 					return nil
 				}
 				if afterMissing := self.afterResidentMissingForTest; afterMissing != nil {
@@ -4073,13 +4166,19 @@ func (self *ResidentTransport) runWithResidentLookup(
 		resident := lookup(self.ctx, self.clientId, self.instanceId, 0)
 		// A client arriving by a move takes over its resident here instead of
 		// forwarding to it (MOVE.md §5.3); then route to the local resident.
-		if resident != nil && self.exchange.takeOverMovedResident(
+		// A takeover that matched the intent but did not nominate (a sibling
+		// transport's reservation replaced the record first, or the admission
+		// failed) also routes by the record as it is now: forwarding to the
+		// moved resident the record no longer names would keep this transport
+		// from the sibling's resident, or from the intent once an abandoned
+		// sibling puts the moved resident's record back.
+		if resident != nil && self.exchange.takeOverMovedResidentOutcome(
 			self.ctx,
 			self.clientId,
 			self.instanceId,
 			resident,
 			self.admission.ProvideIntent,
-		) {
+		) != residentMoveTakeoverNone {
 			resident = lookup(self.ctx, self.clientId, self.instanceId, 0)
 		}
 		if resident != nil && 0 < len(resident.ResidentInternalPorts) {

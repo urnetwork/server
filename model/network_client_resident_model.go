@@ -53,6 +53,18 @@ func Testing_ResidentRecord(ctx context.Context, clientId server.Id) []byte {
 	return record
 }
 
+// The client's record expiry in Unix milliseconds as Redis holds it: -1 for a
+// record without one, -2 for no record.
+func Testing_ResidentRecordExpireTimeMillis(ctx context.Context, clientId server.Id) int64 {
+	var expireTimeMillis int64
+	server.Redis(ctx, func(r server.RedisClient) {
+		var err error
+		expireTimeMillis, err = r.Do(ctx, "pexpiretime", residentKey(clientId)).Int64()
+		server.Raise(err)
+	})
+	return expireTimeMillis
+}
+
 // Puts back the expiry of a record that cannot be read, only while the key
 // still holds the same bytes. ARGV[2] is the old expiry in Unix ms, or
 // "persist" for none. A past expiry deletes the key, as it would have expired.
@@ -151,6 +163,43 @@ func NominateResidentWithFormat(
 	ttl time.Duration,
 	format NetworkClientResidentFormat,
 ) (nominated bool) {
+	nominated, _ = nominateResident(ctx, residentIdToReplace, nomination, ttl, format, false)
+	return
+}
+
+// A record a nomination replaced, as it was: its exact bytes and its expiry.
+// A nomination abandoned after its replacement puts it back
+// (RestoreResidentForClientWithDeadline).
+type ReplacedNetworkClientResident struct {
+	ResidentBytes []byte
+	// the record's expiry in Unix milliseconds, -1 for a record without one
+	ExpireTimeMillis int64
+}
+
+// NominateResidentWithFormat that also returns the readable record it
+// replaced, nil when it set an absent key, replaced an unreadable one or
+// nominated nothing. The replaced record's expiry costs one more round trip
+// before the replacement, so only a caller that may have to undo the
+// replacement asks for it: a move arrival, whose replaced record is a resident
+// that still serves.
+func NominateResidentWithFormatReplacing(
+	ctx context.Context,
+	residentIdToReplace *server.Id,
+	nomination *NetworkClientResident,
+	ttl time.Duration,
+	format NetworkClientResidentFormat,
+) (bool, *ReplacedNetworkClientResident) {
+	return nominateResident(ctx, residentIdToReplace, nomination, ttl, format, true)
+}
+
+func nominateResident(
+	ctx context.Context,
+	residentIdToReplace *server.Id,
+	nomination *NetworkClientResident,
+	ttl time.Duration,
+	format NetworkClientResidentFormat,
+	captureReplaced bool,
+) (nominated bool, replaced *ReplacedNetworkClientResident) {
 	nominationBytes := encodeNetworkClientResident(format, nomination)
 
 	server.Redis(ctx, func(r server.RedisClient) {
@@ -158,6 +207,15 @@ func NominateResidentWithFormat(
 		cmd := r.Get(ctx, key)
 		residentBytes, _ := cmd.Bytes()
 		resident, _ := loadResident(residentBytes)
+		// The readable record's expiry, read before the replacement compares
+		// the same bytes: a renewal between the two reads only makes this
+		// earlier than the record's own, never later. -2 is unknown.
+		replacedExpireTimeMillis := int64(-2)
+		if captureReplaced && resident != nil {
+			if expireTimeMillis, err := r.Do(ctx, "pexpiretime", key).Int64(); err == nil {
+				replacedExpireTimeMillis = expireTimeMillis
+			}
+		}
 		var err error
 		if resident == nil {
 			if len(residentBytes) == 0 {
@@ -182,6 +240,12 @@ func NominateResidentWithFormat(
 		if err != nil {
 			glog.V(1).Infof("[ncrm]nominated=%t err=%v\n", nominated, err)
 		}
+		if nominated && resident != nil && replacedExpireTimeMillis != -2 {
+			replaced = &ReplacedNetworkClientResident{
+				ResidentBytes:    residentBytes,
+				ExpireTimeMillis: replacedExpireTimeMillis,
+			}
+		}
 	})
 	return
 }
@@ -199,6 +263,57 @@ func RemoveResidentForClient(
 		if resident != nil && resident.ResidentId == residentId {
 			server.RedisRemoveIfEqual(r, ctx, key, residentBytes)
 		}
+	})
+}
+
+// Puts back the record an abandoned nomination replaced, only while the key
+// still holds the abandoned generation's exact bytes: ARGV[1] those bytes,
+// ARGV[2] the replaced record, ARGV[3] its expiry in Unix ms, or "persist" for
+// none. A past expiry deletes the key, as the replaced record would have
+// expired by now.
+const residentRestoreReplacedScript = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2])
+if ARGV[3] == 'persist' then return 1 end
+redis.call('PEXPIREAT', KEYS[1], ARGV[3])
+return 1
+`
+
+// RestoreResidentForClientWithDeadline undoes an abandoned nomination that
+// replaced a record: while the record is still residentId's generation, the
+// replaced record is put back with its own expiry, so it never outlives what
+// it would have lived unreplaced. A record a later nomination wrote is left
+// alone, and an absent one is not revived, as
+// RemoveResidentForClientWithDeadline leaves them. Failure leaves the
+// abandoned record to its TTL.
+func RestoreResidentForClientWithDeadline(
+	ctx context.Context,
+	clientId server.Id,
+	residentId server.Id,
+	replaced *ReplacedNetworkClientResident,
+) error {
+	return server.RedisWithDeadline(ctx, func(r server.RedisClient) error {
+		key := residentKey(clientId)
+		residentBytes, err := r.Get(ctx, key).Bytes()
+		if err == server.RedisNil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		resident, err := loadResident(residentBytes)
+		if err != nil {
+			return err
+		}
+		if resident == nil || resident.ResidentId != residentId {
+			return nil
+		}
+		expireArg := "persist"
+		if replaced.ExpireTimeMillis != -1 {
+			expireArg = strconv.FormatInt(replaced.ExpireTimeMillis, 10)
+		}
+		// This conditional replacement declares exactly one Redis key.
+		return r.Eval(ctx, residentRestoreReplacedScript, []string{key}, residentBytes, replaced.ResidentBytes, expireArg).Err()
 	})
 }
 
