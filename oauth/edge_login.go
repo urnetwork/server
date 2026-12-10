@@ -25,10 +25,9 @@ package oauth
 //	           grant's terms itself: the endpoint's visitor_pays is what its
 //	           request states as ur_visitor_pays, ask or required and off where
 //	           it states none (§13.7's visitors-pay row; QD-1712), which the
-//	           code carries to its redemption, and its audience is members, the
-//	           closed reading, since the request states none. An endpoint a
-//	           grant answers never reads the statement, so Pro and Team are
-//	           unchanged
+//	           code carries to redemption alongside its local authority. Its
+//	           audience is members. Its ID token carries the membership, with
+//	           no network_name claim for the accounts or invited audiences.
 //	redirect   exactly that origin's /.well-known/ur/callback, so no open
 //	           redirect: no other uri, port, path or query
 //	visitor    signed in on ur.io (a team IdP where a team requires one, with
@@ -106,9 +105,8 @@ const (
 	// token, and oauth_authorization_code needs no column for them.
 	edgeAudienceScopePrefix = "edge_audience:"
 	edgeAcceptChargeScope   = "edge_accept_charge"
-	// a local network's code alone: the visitor_pays the front's request
-	// stated, ask or required, which its redemption reads again in place of
-	// a grant (the file header's community row)
+	// Only a local endpoint's code carries this scope. Its value is the
+	// front's visitor_pays, empty for off.
 	edgeVisitorPaysScopePrefix = "edge_visitor_pays:"
 )
 
@@ -637,8 +635,7 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 		if visitor.audience != EdgeAudienceMembers {
 			scopes = append(scopes, edgeAudienceScopePrefix+visitor.audience)
 		}
-		if endpoint.Local && endpoint.asksCharge() {
-			// no grant answers the redemption, so it reads the front's word from the code
+		if endpoint.Local {
 			scopes = append(scopes, edgeVisitorPaysScopePrefix+endpoint.visitorPaysText())
 		}
 		if acceptCharge {
@@ -667,10 +664,9 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 	return
 }
 
-// The audience an edge code was minted under, members where it names none,
-// whether its visitor accepted the charge, and the visitor_pays a local
-// network's front stated for it, "" for none.
-func edgeCodeConsent(scopes []string) (audience string, acceptCharge bool, statedVisitorPays string) {
+// The code's audience and charge consent. The local scope records which
+// authority supplied visitor_pays, including when its value is off.
+func edgeCodeConsent(scopes []string) (audience string, acceptCharge bool, statedVisitorPays string, local bool) {
 	audience = EdgeAudienceMembers
 	for _, scope := range scopes {
 		switch {
@@ -678,6 +674,7 @@ func edgeCodeConsent(scopes []string) (audience string, acceptCharge bool, state
 			audience = strings.TrimPrefix(scope, edgeAudienceScopePrefix)
 		case strings.HasPrefix(scope, edgeVisitorPaysScopePrefix):
 			statedVisitorPays = strings.TrimPrefix(scope, edgeVisitorPaysScopePrefix)
+			local = true
 		case scope == edgeAcceptChargeScope:
 			acceptCharge = true
 		}
@@ -715,8 +712,8 @@ type EdgeIdTokenClaims struct {
 // Redeems an edge login's code: the origin's grant still live, or a local
 // network's host still one of its names, and of the audience the code was
 // minted under, the code its own, its callback and PKCE verifier exact, once.
-// A local network's endpoint takes the visitor_pays its front stated, which
-// the code carried. Logs the login to api's service log alone, and remembers
+// A local network's endpoint takes the visitor_pays its front stated. A
+// change in policy source requires a fresh code. Logs the login to api's service log alone, and remembers
 // the sign-in where its consent applied.
 func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenResponse, error) {
 	origin, isOrigin, err := resolveEdgeOrigin(ctx, args.ClientId)
@@ -753,16 +750,15 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	if err != nil {
 		return nil, err
 	}
-	audience, acceptCharge, statedVisitorPays := edgeCodeConsent(code.Scopes)
+	audience, acceptCharge, statedVisitorPays, local := edgeCodeConsent(code.Scopes)
 	// an audience changed since the code: the visitor signs in again under the
 	// endpoint's audience now, never under the one it was admitted by
 	if audience != endpoint.audienceClass() {
 		return nil, fmt.Errorf("%w: the origin's audience changed after the authorization", ErrInvalidCode)
 	}
-	// a local network's endpoint pays as its front stated at the authorization,
-	// which the code carried, and one a grant answers keeps the grant's. A code
-	// minted under a grant, whose network has gone local since, carries no
-	// statement: it reads off, and its charge grant is dropped
+	if local != endpoint.Local {
+		return nil, fmt.Errorf("%w: the origin's policy source changed after the authorization", ErrInvalidCode)
+	}
 	endpoint, err = endpoint.withStatement(statedVisitorPays)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the code's visitor_pays", ErrInvalidCode)
@@ -791,7 +787,13 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	}
 	visitor.networkName = networkNameForNetwork(ctx, visitor.networkId)
 	settings := currentEdgeLoginSettings()
-	idToken, err := mintEdgeIdToken(edgeIdTokenArgsOf(origin.Origin, visitor, code.Nonce), now, settings)
+	tokenArgs := edgeIdTokenArgsOf(origin.Origin, visitor, code.Nonce)
+	if local {
+		// Accounts and invited fronts require this signed claim. The local
+		// authority verifies only membership, so the token carries no such claim.
+		tokenArgs.NetworkName = ""
+	}
+	idToken, err := mintEdgeIdToken(tokenArgs, now, settings)
 	if err != nil {
 		return nil, err
 	}
