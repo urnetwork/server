@@ -66,6 +66,7 @@ func testingFallenTeamNetwork(t testing.TB, ctx context.Context) (server.Id, tim
 	networkId := testingCreateTeamNetwork(t, ctx)
 	periodEnd := server.NowUtc().Add(-time.Hour).Add(-ProGrantGrace)
 	testingAddTeamGrant(t, ctx, networkId, periodEnd.AddDate(0, -1, 0), periodEnd)
+	testingGraceHostedLog(t, ctx, networkId)
 	connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, 4096), nil)
 	downgradeTime, fromTier, ok := NetworkDowngradeTime(ctx, networkId)
 	connect.AssertEqual(t, ok, true)
