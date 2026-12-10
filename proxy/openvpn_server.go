@@ -5,9 +5,13 @@ package proxy
 // and each client's tunnel goes into its proxy's hosted device through the
 // device's WireGuard receive path, so the device's source NAT rewrites the
 // tunnel address before any packet reaches a provider (ProxyDevice
-// SetReceiveForAddress, natRewriteEgress). The bridge carries no address of
-// its own to providers: it hands the device the session's random tunnel
-// address and the device does the rest, whatever NAT it holds.
+// SetReceiveForAddress). The bridge carries no address of its own to
+// providers: it hands the device the proxy's random tunnel address and the
+// device does the rest, whatever NAT it holds. With the privacy NAT (connect
+// tunnel_nat.go), SetReceiveForAddress maps that address to one of the
+// reserved list; the bridge draws its addresses outside the list
+// (proxy repo newOvpnTunnelAddrs), and one address per proxy, so a device
+// maps one address however often its client reconnects.
 //
 // The bridge runs only on a block that has the OpenVPN service port
 // (InternalOpenVpnPort, services.yml) and a vault with openvpn.yml. It tells
@@ -18,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -98,6 +103,9 @@ type openVpnServer struct {
 	settings           *ProxySettings
 	openVpnProxy       *proxy.OpenVpnProxy
 	fingerprints       []string
+	// the device of a proxy for its sessions: openVpnTunFactory on the
+	// manager; tests give a stand-in
+	tunFactory func(proxyId server.Id) func() (proxy.WgTun, error)
 
 	// the profiles of each proxy in its newest read
 	viewLock sync.Mutex
@@ -106,6 +114,7 @@ type openVpnServer struct {
 
 type openVpnProxyView struct {
 	readTime   time.Time
+	clientId   server.Id
 	profileIds []proxy.OpenVpnProfileId
 }
 
@@ -126,6 +135,28 @@ func NewOpenVpnServer(
 		glog.Infof("[ovpn]not serving openvpn: %s\n", err)
 		return nil
 	}
+	s, err := newOpenVpnServer(ctx, proxyDeviceManager, settings, config, func(ovpnSettings *proxy.OpenVpnProxySettings) {
+		ovpnSettings.FirewallMark = server.RequireFwMark()
+	})
+	if err != nil {
+		// a vault that does not hold together is an operator's to fix; the
+		// other ingresses go on
+		glog.Errorf("[ovpn]openvpn.yml does not hold together; not serving openvpn: %s\n", err)
+		return nil
+	}
+	go server.HandleError(s.run)
+	return s
+}
+
+// The bridge on the vault's trust, not yet serving. configure, if given,
+// changes the bridge's settings before it starts.
+func newOpenVpnServer(
+	ctx context.Context,
+	proxyDeviceManager *ProxyDeviceManager,
+	settings *ProxySettings,
+	config *model.OpenVpnVaultConfig,
+	configure func(*proxy.OpenVpnProxySettings),
+) (*openVpnServer, error) {
 	serverKeyPems := make([][]byte, 0, len(config.TlsCryptV2ServerKeys))
 	for _, keyPem := range config.TlsCryptV2ServerKeys {
 		serverKeyPems = append(serverKeyPems, []byte(keyPem))
@@ -137,10 +168,7 @@ func NewOpenVpnServer(
 		serverKeyPems...,
 	)
 	if err != nil {
-		// a vault that does not hold together is an operator's to fix; the
-		// other ingresses go on
-		glog.Errorf("[ovpn]openvpn.yml does not hold together; not serving openvpn: %s\n", err)
-		return nil
+		return nil, err
 	}
 
 	s := &openVpnServer{
@@ -149,6 +177,9 @@ func NewOpenVpnServer(
 		settings:           settings,
 		fingerprints:       fingerprints,
 		views:              map[server.Id]openVpnProxyView{},
+	}
+	s.tunFactory = func(proxyId server.Id) func() (proxy.WgTun, error) {
+		return openVpnTunFactory(proxyDeviceManager, proxyId)
 	}
 
 	ovpnSettings := proxy.DefaultOpenVpnProxySettings()
@@ -159,17 +190,27 @@ func NewOpenVpnServer(
 	// X25519MLKEM768 first, X25519 from a client without it, each counted in
 	// urnetwork_proxy_openvpn_key_exchanges
 	ovpnSettings.Tls13CipherSuite = config.PinnedTls13CipherSuite()
-	ovpnSettings.FirewallMark = server.RequireFwMark()
 	// silent, as the WireGuard device is: the bridge names no client in any
 	// line, and its counts are metrics
 	ovpnSettings.Log = connect.NewNoopLogger()
 	ovpnSettings.AuthorizeClient = s.authorizeClient
 	ovpnSettings.SessionEstablished = s.sessionEstablished
+	if configure != nil {
+		configure(ovpnSettings)
+	}
 	s.openVpnProxy = proxy.NewOpenVpnProxy(ctx, ovpnSettings)
 
-	go server.HandleError(s.run)
+	if proxyDeviceManager != nil {
+		// a removal of a proxy's client ends its sessions within seconds,
+		// with the removal notice that closes its device
+		removeHolder := proxyDeviceManager.addClientRemovedHolder(s)
+		go server.HandleError(func() {
+			<-ctx.Done()
+			removeHolder()
+		})
+	}
 	go server.HandleError(s.runMetrics)
-	return s
+	return s, nil
 }
 
 func (self *openVpnServer) run() {
@@ -226,7 +267,7 @@ func (self *openVpnServer) clientsOf(proxyClients []*model.ProxyClient, now time
 				ProfileId:         proxy.OpenVpnProfileId(profile.ProfileId.Bytes()),
 				CertificateSha256: profile.CertificateSha256,
 				ProxyKey:          proxyClient.ProxyId.String(),
-				Tun:               openVpnTunFactory(self.proxyDeviceManager, proxyClient.ProxyId),
+				Tun:               self.tunFactory(proxyClient.ProxyId),
 			}
 			if profile.ExpireTime != nil {
 				client.ExpireTime = *profile.ExpireTime
@@ -237,39 +278,53 @@ func (self *openVpnServer) clientsOf(proxyClients []*model.ProxyClient, now time
 	return clients
 }
 
+// The ids of the proxy's profiles a host serves at now.
+func openVpnProfileIdsOf(proxyClient *model.ProxyClient, now time.Time) []proxy.OpenVpnProfileId {
+	var profileIds []proxy.OpenVpnProfileId
+	for _, profile := range proxyClient.HostOpenVpnProfiles(now) {
+		profileIds = append(profileIds, proxy.OpenVpnProfileId(profile.ProfileId.Bytes()))
+	}
+	return profileIds
+}
+
+// Takes the reads of the proxies that are not older than the reads already
+// applied as each proxy's view, and returns them, with the profiles the views
+// held that the newer reads no longer list. A read that did not load the
+// profiles says nothing about them.
+func (self *openVpnServer) applyViews(proxyClients []*model.ProxyClient, now time.Time) (current []*model.ProxyClient, ended []proxy.OpenVpnProfileId) {
+	self.viewLock.Lock()
+	defer self.viewLock.Unlock()
+	for _, proxyClient := range proxyClients {
+		if proxyClient == nil || !proxyClient.OpenVpnProfilesLoaded() {
+			continue
+		}
+		readTime := proxyClient.WgPeersReadTime()
+		view := self.views[proxyClient.ProxyId]
+		if readTime.IsZero() || readTime.Before(view.readTime) {
+			// an older read than one already applied
+			continue
+		}
+		current = append(current, proxyClient)
+		profileIds := openVpnProfileIdsOf(proxyClient, now)
+		for _, profileId := range view.profileIds {
+			if !slices.Contains(profileIds, profileId) {
+				ended = append(ended, profileId)
+			}
+		}
+		self.views[proxyClient.ProxyId] = openVpnProxyView{
+			readTime:   readTime,
+			clientId:   proxyClient.ClientId,
+			profileIds: profileIds,
+		}
+	}
+	return
+}
+
 // A delivery of new and changed proxy clients: their profiles are added, and
 // the profiles a newer read no longer lists are revoked.
 func (self *openVpnServer) AddProxyClients(proxyClients ...*model.ProxyClient) error {
 	now := server.NowUtc()
-	var ended []proxy.OpenVpnProfileId
-	var current []*model.ProxyClient
-	func() {
-		self.viewLock.Lock()
-		defer self.viewLock.Unlock()
-		for _, proxyClient := range proxyClients {
-			// a read that did not load the profiles says nothing about them
-			if proxyClient == nil || !proxyClient.OpenVpnProfilesLoaded() {
-				continue
-			}
-			readTime := proxyClient.WgPeersReadTime()
-			view := self.views[proxyClient.ProxyId]
-			if readTime.IsZero() || readTime.Before(view.readTime) {
-				// an older read than one already applied
-				continue
-			}
-			current = append(current, proxyClient)
-			var profileIds []proxy.OpenVpnProfileId
-			for _, profile := range proxyClient.HostOpenVpnProfiles(now) {
-				profileIds = append(profileIds, proxy.OpenVpnProfileId(profile.ProfileId.Bytes()))
-			}
-			for _, profileId := range view.profileIds {
-				if !slices.Contains(profileIds, profileId) {
-					ended = append(ended, profileId)
-				}
-			}
-			self.views[proxyClient.ProxyId] = openVpnProxyView{readTime: readTime, profileIds: profileIds}
-		}
-	}()
+	current, ended := self.applyViews(proxyClients, now)
 	if clients := self.clientsOf(current, now); 0 < len(clients) {
 		self.openVpnProxy.AddClients(clients...)
 	}
@@ -279,17 +334,21 @@ func (self *openVpnServer) AddProxyClients(proxyClients ...*model.ProxyClient) e
 	return nil
 }
 
-// The full set of the block's proxy clients read at syncStartTime.
+// The full set of the block's proxy clients read at syncStartTime. A proxy
+// whose newer read a delivery already applied keeps that read: the sync does
+// not bring back a profile the delivery revoked.
 func (self *openVpnServer) SyncProxyClients(proxyClients []*model.ProxyClient, syncStartTime time.Time) {
 	now := server.NowUtc()
-	clients := self.clientsOf(proxyClients, now)
-	if len(clients) == 0 && 0 < self.openVpnProxy.ClientCount() {
+	if len(self.clientsOf(proxyClients, now)) == 0 && 0 < self.openVpnProxy.ClientCount() {
 		// as for the WireGuard peers: an empty full set with live profiles is
 		// more likely a sync issue than a mass revocation
 		glog.Infof("[ovpn]sync returned no profiles with %d held; skipping removals\n", self.openVpnProxy.ClientCount())
 		return
 	}
-	self.openVpnProxy.SyncClients(clients, syncStartTime)
+	current, _ := self.applyViews(proxyClients, now)
+	// a proxy left out (its read is older than one a delivery applied) had its
+	// profiles added after syncStartTime, by that delivery, and they stay
+	self.openVpnProxy.SyncClients(self.clientsOf(current, now), syncStartTime)
 	held := map[server.Id]bool{}
 	for _, proxyClient := range proxyClients {
 		if proxyClient != nil && proxyClient.OpenVpnProfilesLoaded() {
@@ -303,6 +362,61 @@ func (self *openVpnServer) SyncProxyClients(proxyClients []*model.ProxyClient, s
 			delete(self.views, proxyId)
 		}
 	}
+}
+
+// A removal of a client ends the sessions of its proxies (clientRemovedHolder),
+// with the notice that closes their devices: the client is told the proxy was
+// removed, and the proxies' profiles get no answer. Without it, a session whose
+// device had closed idle would serve on until the next full sync.
+//
+// Each proxy keeps its view, with no profiles and the removal as its read, so
+// a read from before the removal that arrives after it does not bring the
+// profiles back; the next full sync drops the view. A read stamps its time
+// before it queries (model GetProxyClientsSince), so a read stamped after now
+// saw the removal.
+func (self *openVpnServer) endRemovedClient(clientId server.Id) int {
+	now := server.NowUtc()
+	var proxyKeys []string
+	func() {
+		self.viewLock.Lock()
+		defer self.viewLock.Unlock()
+		for proxyId, view := range self.views {
+			if view.clientId != clientId {
+				continue
+			}
+			proxyKeys = append(proxyKeys, proxyId.String())
+			if view.readTime.Before(now) {
+				view.readTime = now
+			}
+			view.profileIds = nil
+			self.views[proxyId] = view
+		}
+	}()
+	if len(proxyKeys) == 0 {
+		return 0
+	}
+	return self.openVpnProxy.RemoveProxies(proxyKeys...)
+}
+
+// The clients of the proxies with sessions.
+func (self *openVpnServer) removedHeldClientIds() []server.Id {
+	proxyKeys := self.openVpnProxy.SessionProxyKeys()
+	if len(proxyKeys) == 0 {
+		return nil
+	}
+	self.viewLock.Lock()
+	defer self.viewLock.Unlock()
+	held := map[server.Id]bool{}
+	for _, proxyKey := range proxyKeys {
+		proxyId, err := server.ParseId(proxyKey)
+		if err != nil {
+			continue
+		}
+		if view, ok := self.views[proxyId]; ok && view.clientId != (server.Id{}) {
+			held[view.clientId] = true
+		}
+	}
+	return slices.Collect(maps.Keys(held))
 }
 
 // WatchProxyClients registers the bridge with the block's proxy client
@@ -380,7 +494,7 @@ func (self *openVpnServer) runMetrics() {
 
 // The device of a proxy for its OpenVPN sessions, as wgTunFactory opens it for
 // a WireGuard peer: one open at a time and a bounded cooldown after a failure.
-// A proxy that no longer exists ends the session (proxy.ErrOpenVpnClientGone).
+// A proxy that is gone for good ends the session (proxy.ErrOpenVpnClientGone).
 func openVpnTunFactory(opener wgProxyDeviceOpener, proxyId server.Id) func() (proxy.WgTun, error) {
 	var stateLock sync.Mutex
 	var opening bool
@@ -420,7 +534,9 @@ func openVpnTunFactory(opener wgProxyDeviceOpener, proxyId server.Id) func() (pr
 				err = fmt.Errorf("open proxy device: %v", r)
 			}
 		}
-		if errors.Is(err, errProxyDeviceNotFound) {
+		// a removed configuration, or a client no longer active: nothing brings
+		// either back (proxy_gone.go)
+		if proxyDeviceGone(err) {
 			err = errors.Join(proxy.ErrOpenVpnClientGone, err)
 		}
 		return

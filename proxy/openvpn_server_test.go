@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -74,7 +75,12 @@ func newOpenVpnTestServer(t testing.TB, pki *openVpnTestPki) *openVpnServer {
 	return &openVpnServer{
 		ctx:          ctx,
 		openVpnProxy: proxy.NewOpenVpnProxy(ctx, settings),
-		views:        map[server.Id]openVpnProxyView{},
+		tunFactory: func(proxyId server.Id) func() (proxy.WgTun, error) {
+			return func() (proxy.WgTun, error) {
+				return nil, errors.New("no device in this test")
+			}
+		},
+		views: map[server.Id]openVpnProxyView{},
 	}
 }
 
@@ -147,6 +153,83 @@ func TestOpenVpnServerFollowsDeliveries(t *testing.T) {
 	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
 	s.SyncProxyClients(nil, syncStart.Add(time.Second))
 	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
+
+	// a proxy that first comes in a full sync: a delivery that drops its
+	// profile revokes it
+	syncProxyId, synced := server.NewId(), server.NewId()
+	syncStart = syncStart.Add(2 * time.Second)
+	s.SyncProxyClients([]*model.ProxyClient{
+		proxyClient(proxyId, syncStart, openVpnTestProfileKey(second, nil)),
+		proxyClient(syncProxyId, syncStart, openVpnTestProfileKey(synced, nil)),
+	}, syncStart)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 2)
+	connect.AssertEqual(t, s.AddProxyClients(proxyClient(syncProxyId, syncStart.Add(time.Second))), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
+
+	// a full sync read before a delivery applied a revocation does not bring
+	// the revoked profile back
+	syncStart = syncStart.Add(2 * time.Second)
+	connect.AssertEqual(t, s.AddProxyClients(proxyClient(proxyId, syncStart.Add(time.Second))), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 0)
+	s.SyncProxyClients([]*model.ProxyClient{proxyClient(proxyId, syncStart, openVpnTestProfileKey(second, nil))}, syncStart)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 0)
+}
+
+// A removal of a proxy's client removes the profiles of its proxies, and only
+// theirs, and the bridge holds the clients of the proxies with sessions.
+func TestOpenVpnServerEndsRemovedClients(t *testing.T) {
+	pki := newOpenVpnTestPki(t)
+	s := newOpenVpnTestServer(t, pki)
+	clientId, otherClientId := server.NewId(), server.NewId()
+	proxyIds := []server.Id{server.NewId(), server.NewId()}
+	otherProxyId := server.NewId()
+	// well before the removal
+	readTime := server.NowUtc().Add(-time.Second)
+	proxyClient := func(proxyId server.Id, clientId server.Id, profiles ...*model.ProxyOpenVpnProfileKey) *model.ProxyClient {
+		return model.Testing_NewProxyClientWithOpenVpnProfiles(model.ProxyClient{ProxyId: proxyId, ClientId: clientId}, readTime, profiles...)
+	}
+	removedProfileIds := []server.Id{server.NewId(), server.NewId(), server.NewId()}
+	otherProfileId := server.NewId()
+	removedProxyClients := func() []*model.ProxyClient {
+		return []*model.ProxyClient{
+			proxyClient(proxyIds[0], clientId, openVpnTestProfileKey(removedProfileIds[0], nil)),
+			proxyClient(proxyIds[1], clientId, openVpnTestProfileKey(removedProfileIds[1], nil), openVpnTestProfileKey(removedProfileIds[2], nil)),
+		}
+	}
+	otherProxyClient := proxyClient(otherProxyId, otherClientId, openVpnTestProfileKey(otherProfileId, nil))
+	connect.AssertEqual(t, s.AddProxyClients(append(removedProxyClients(), otherProxyClient)...), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 4)
+	// no sessions: no client is held
+	connect.AssertEqual(t, len(s.removedHeldClientIds()), 0)
+
+	// no session ended, as none was open
+	connect.AssertEqual(t, s.endRemovedClient(server.NewId()), 0)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 4)
+	connect.AssertEqual(t, s.endRemovedClient(clientId), 0)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
+	viewProfileCounts := func() map[server.Id]int {
+		s.viewLock.Lock()
+		defer s.viewLock.Unlock()
+		counts := map[server.Id]int{}
+		for proxyId, view := range s.views {
+			counts[proxyId] = len(view.profileIds)
+		}
+		return counts
+	}
+	connect.AssertEqual(t, viewProfileCounts(), map[server.Id]int{proxyIds[0]: 0, proxyIds[1]: 0, otherProxyId: 1})
+
+	// a read from before the removal, delivered after it, does not bring the
+	// removed proxies' profiles back
+	connect.AssertEqual(t, s.AddProxyClients(removedProxyClients()...), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
+	s.SyncProxyClients(append(removedProxyClients(), otherProxyClient), readTime)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
+
+	// a full sync after the removal, which no longer lists them, drops their
+	// views
+	s.SyncProxyClients([]*model.ProxyClient{otherProxyClient}, server.NowUtc().Add(time.Second))
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
+	connect.AssertEqual(t, viewProfileCounts(), map[server.Id]int{otherProxyId: 1})
 }
 
 // The device of an OpenVPN session is a ProxyDevice with a NAT address: its
