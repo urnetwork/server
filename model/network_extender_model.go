@@ -577,7 +577,10 @@ func splitExtenderDnsPorts(dnsPorts string) []int {
 // active and neither would revoke -- leaving an extender with no address
 // marked active and no revocation ever published. Locking makes the second
 // transaction fail to serialize and run again on a snapshot that includes the
-// first, which is the only reading that can decide this correctly.
+// first, which is the only reading that can decide this correctly. A writer
+// that may lock several addresses of an extender locks the extender's row
+// first (lockNetworkExtenderInTx), so two of them queue there instead of each
+// holding one address and waiting for the other's.
 func getActiveNetworkExtenderAddressesInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -633,6 +636,27 @@ func getActiveNetworkExtenderAddressesInTx(
 		}
 	})
 	return addresses
+}
+
+// Locks one extender's row inside an open transaction, ahead of any of its
+// addresses. Every writer that locks more than one row of an extender takes
+// them in this order: the extender rows in extender id order, then their
+// addresses in family order. An activation upserts the extender before its
+// address, a probe for an address's return and a publish read the extender
+// FOR UPDATE before the addresses, and a probe's failure
+// (RecordNetworkExtenderProbeResult) and an activation's retirement of the
+// identities it displaced (RetireDisplacedNetworkExtenders) lock here first.
+// An extender that is gone locks nothing.
+func lockNetworkExtenderInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	extenderId server.Id,
+) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`SELECT 1 FROM network_extender WHERE extender_id = $1 FOR UPDATE`,
+		extenderId,
+	))
 }
 
 // Reads one extender inside an open transaction, or nil when it is gone.
@@ -1070,6 +1094,18 @@ func RecordNetworkExtenderProbeResult(
 			))
 			return
 		}
+
+		// The extender's row first, then its addresses: the order an
+		// activation, a probe for an address's return and a publish take them
+		// in (lockNetworkExtenderInTx). A failure may deactivate its address
+		// and then lock the extender's other addresses to decide the
+		// revocation, so two workers of one pass that failed the two families
+		// of one extender, each holding its own address first, each waited for
+		// the other's: PostgreSQL broke the cycle after deadlock_timeout and
+		// Tx ran the loser again (Main 2026-12-09, 9-16 an hour). Now the
+		// second waits for the extender's row. A success writes one row and
+		// waits for nothing while it holds it, so it takes no lock first.
+		lockNetworkExtenderInTx(ctx, tx, extenderId)
 
 		var consecutiveProbeFailures int
 		found := false
