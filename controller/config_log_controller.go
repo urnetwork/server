@@ -344,6 +344,8 @@ func NetworkConfigProjection(args *NetworkConfigProjectionArgs, clientSession *s
 
 // POST /network/config/adopt's body: a local store's log, each message verbatim (§7.9's upgrade and downgrade rows).
 type NetworkConfigAdoptArgs struct {
+	// The Owner device's verified hosted pin for an empty renewal hand-back.
+	Pin *NetworkConfigPinResult `json:"pin,omitempty"`
 	// The Signed Genesis; required for an upgrade's first migration.
 	Genesis []byte `json:"genesis,omitempty"`
 	// The entries from the retention point, or for a renewal's hand-back those past api's tip, each AuthEntry.
@@ -361,6 +363,13 @@ type NetworkConfigAdoptArgs struct {
 func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
 	if args == nil || (len(args.Entries) == 0 && len(args.Genesis) != 0) {
 		return nil, fmt.Errorf("%d An adoption carries its entries.", http.StatusBadRequest)
+	}
+	var verifiedPin *bridge.AuthPin
+	if args.Pin != nil {
+		if args.Pin.N == 0 || len(args.Pin.Chain) != sha256.Size {
+			return nil, fmt.Errorf("%d A hand-back pin carries a position and chain digest.", http.StatusBadRequest)
+		}
+		verifiedPin = &bridge.AuthPin{Version: args.Pin.N, Chain: args.Pin.Chain}
 	}
 	sequencer, err := model.CurrentConfigLogSequencer()
 	if err != nil {
@@ -388,6 +397,7 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 		return nil, configUnadmitted("an adoption comes from an untagged device that is not ephemeral")
 	}
 	pin, err := sequencer.Adopt(ctx, networkId, &model.ConfigLogAdoption{
+		Pin:          verifiedPin,
 		Genesis:      args.Genesis,
 		Entries:      args.Entries,
 		Rows:         args.Rows,

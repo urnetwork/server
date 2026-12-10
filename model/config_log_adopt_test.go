@@ -36,7 +36,7 @@ type configLogAdoptTest struct {
 	cacheWrites atomic.Int64
 }
 
-func newConfigLogAdoptTest(t *testing.T, source sidecar.BlobCluster, destination sidecar.BlobCluster) *configLogAdoptTest {
+func newConfigLogAdoptTest(t testing.TB, source sidecar.BlobCluster, destination sidecar.BlobCluster) *configLogAdoptTest {
 	t.Helper()
 	fixture, err := sidecartest.NewConfigLogAdoptFixture(t.Context(), source, sidecart3.ConfigLogAdoptApi())
 	if err != nil {
@@ -300,7 +300,7 @@ type configLogAdoptRenewalTest struct {
 	withGenesis bool
 }
 
-func newConfigLogAdoptRenewalTest(t *testing.T, newCluster func(t testing.TB) sidecar.BlobCluster, withGenesis bool) *configLogAdoptRenewalTest {
+func newConfigLogAdoptRenewalTest(t testing.TB, newCluster func(t testing.TB) sidecar.BlobCluster, withGenesis bool) *configLogAdoptRenewalTest {
 	t.Helper()
 	ctx := t.Context()
 	source := newCluster(t)

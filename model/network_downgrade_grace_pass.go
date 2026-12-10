@@ -366,16 +366,6 @@ func clearDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId serv
 	return ClearNetworkDowngradeGraceInTx(ctx, tx, networkId)
 }
 
-// What the pass clears for a network that paid again, in tx: when tx reads the network on pro or team at the source of
-// truth (loadNetworkTierWithConn, which sees tx's own writes, never the tier cache), its grace and warnings
-// (clearDowngradeGraceInTx). Answers whether tx reads the network paid, and whether it had a grace to clear.
-func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (paid bool, cleared bool) {
-	if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier == NetworkTierFree {
-		return false, false
-	}
-	return true, clearDowngradeGraceInTx(ctx, tx, networkId)
-}
-
 // Ends the network's grace in the transaction that records its payment (owner decision of 2026-12-08), so the gates
 // cover a network that pays again from that commit rather than from the pass's next run, up to an hour later:
 // GetNetworkAclHeads leaves a network out while its grace_end_time is set. Each writer of a balance that makes a
@@ -389,16 +379,21 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 // snapshot to retry. If the writer commits first, the payment reads and clears the new grace, retrying if it has an
 // older repeatable-read snapshot. After payment, the deletion's due check stops new repo moves, while any shreds
 // already started continue under their repo records (§20.7's renew row).
-//
-// Answers whether the payment ended a grace.
-func endPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (ended bool) {
+func endPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+}
+
+// Answers whether the transaction reads the network as paid, and whether it ended a grace. A payment inside a
+// grace records the hosted log's pin for the holder's hand-back in the same transaction that clears the grace.
+func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (paid, ended bool) {
 	if !server.SidecarMg2Linked() {
-		return false
+		return false, false
 	}
 	if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier == NetworkTierFree {
-		return false
+		return false, false
 	}
 	var inGrace bool
+	var graceEnd *time.Time
 	server.Raise(tx.QueryRow(
 		ctx,
 		`
@@ -406,10 +401,13 @@ func endPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, netwo
 			VALUES ($1)
 			ON CONFLICT (network_id) DO UPDATE
 			SET grace_end_time = network_quota_state.grace_end_time
-			RETURNING grace_end_time IS NOT NULL OR grace_kind IS NOT NULL OR grace_warned_lead_days IS NOT NULL
+			RETURNING grace_end_time IS NOT NULL OR grace_kind IS NOT NULL OR grace_warned_lead_days IS NOT NULL, grace_end_time
 		`,
 		networkId,
-	).Scan(&inGrace))
+	).Scan(&inGrace, &graceEnd))
+	if graceEnd != nil && server.NowUtc().Before(*graceEnd) && GetNetworkLogLocalSettings().CommunityLocal {
+		recordConfigLogHandbackInTx(ctx, tx, networkId)
+	}
 	ended = inGrace && clearDowngradeGraceInTx(ctx, tx, networkId)
 	if ended {
 		server.AddTxPostCommit(tx, "downgrade-grace:"+networkId.String(), func() any {
@@ -418,7 +416,7 @@ func endPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, netwo
 			return nil
 		})
 	}
-	return
+	return true, ended
 }
 
 // Records the shortest lead sent and its time, in tx.
@@ -467,7 +465,9 @@ func runDowngradeGraceStep(
 	downgradeTime, fromTier, fell := NetworkDowngradeTime(ctx, networkId)
 	if tierEntitlement.tier != NetworkTierFree || !fell {
 		server.Tx(ctx, func(tx server.PgTx) {
-			if clearDowngradeGraceInTx(ctx, tx, networkId) {
+			step = downgradeGraceStepResult{}
+			paid, ended := clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+			if ended || (!paid && !fell && clearDowngradeGraceInTx(ctx, tx, networkId)) {
 				step.cleared = 1
 				glog.Infof("[quota][grace]%s left its grace: tier %s\n", networkId, tierEntitlement.tier)
 			}

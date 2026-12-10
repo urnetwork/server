@@ -172,7 +172,7 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // balance making it pro or team clears its grace
 // (endPaidNetworkDowngradeGraceInTx). A Community network outside a grace has
 // no head row at all. With the rule off every head is here, as before.
-// The tick tasks skip a network by the same test (NetworkAclLogFrozenInGrace).
+// The tick tasks skip a network during grace and while a renewal awaits its hand-back.
 // §19.10's restore reads every head, a grace's included (getNetworkAclHeads).
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {
 	return getNetworkAclHeads(ctx, GetNetworkLogLocalSettings().CommunityLocal)
@@ -223,20 +223,12 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 // A network in a downgrade's grace as api's log reads it, on network_quota_state:
 // the grace pass has started its grace, grace_end_time set
 // (network_downgrade_grace_model.go). While Community's rules hold at api,
-// GetNetworkAclHeads leaves such a network out and the tick tasks append nothing
-// to its log (NetworkAclLogFrozenInGrace), the one test both read.
+// GetNetworkAclHeads leaves such a network out and the tick tasks skip it.
 const networkInDowngradeGraceSql = `network_quota_state.grace_end_time IS NOT NULL`
 
-// Whether api's copy of the network's log is frozen in a downgrade's grace, the
-// test GetNetworkAclHeads leaves a network out by: while Community's rules hold at
-// api (NetworkLogLocalSettings.CommunityLocal), the grace pass has started the
-// network's grace (networkInDowngradeGraceSql). api's log is frozen at its tip
-// through a grace (question storage-plan-gates-in-grace, QD-1546), so the tick
-// tasks append no tick to it (config_log_tick.go; owner decision of 2026-12-08).
-// False with no read where the rule is off or MG2 is not linked. A read that fails
-// answers an error.
+// The tick tasks skip the hosted copy through grace and until a renewal's hand-back completes.
 func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (frozen bool, returnErr error) {
-	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
+	if !configLogHandbackEnabled() {
 		return false, nil
 	}
 	if r := server.HandleError(func() {
@@ -248,13 +240,16 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 						SELECT 1
 						FROM network_quota_state
 						WHERE network_quota_state.network_id = $1 AND `+networkInDowngradeGraceSql+`
+					) OR EXISTS (
+						SELECT 1 FROM network_config_handback
+						WHERE network_id = $1 AND adopted_version IS NULL
 					)
 				`,
 				networkId,
 			).Scan(&frozen))
 		})
 	}); r != nil {
-		return false, fmt.Errorf("network_quota_state: the network's grace did not read: %v", r)
+		return false, fmt.Errorf("the network's grace or hand-back did not read: %v", r)
 	}
 	return frozen, nil
 }
