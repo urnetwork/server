@@ -28,18 +28,26 @@ import (
 type x402FakeChain struct {
 	states map[string]x402ChainState
 	errs   map[string]error
-	reads  []string
+	// the reads of a transaction that fail on the way (a 503 from the source)
+	// before it answers
+	transientFailures map[string]int
+	reads             []string
 }
 
 func newX402FakeChain() *x402FakeChain {
 	return &x402FakeChain{
-		states: map[string]x402ChainState{},
-		errs:   map[string]error{},
+		states:            map[string]x402ChainState{},
+		errs:              map[string]error{},
+		transientFailures: map[string]int{},
 	}
 }
 
 func (self *x402FakeChain) settlementState(_ context.Context, network string, transaction string) (x402ChainState, error) {
 	self.reads = append(self.reads, network+"/"+transaction)
+	if n := self.transientFailures[transaction]; 0 < n {
+		self.transientFailures[transaction] = n - 1
+		return "", &cryptoRpcStatusError{Method: "getSignatureStatuses", StatusCode: http.StatusServiceUnavailable}
+	}
 	if err, ok := self.errs[transaction]; ok {
 		return "", err
 	}
@@ -327,7 +335,8 @@ func TestX402ReconcileRetriesSettlementPendingTheChainCannotRead(t *testing.T) {
 
 	transaction := x402PendingTestTransaction(9)
 	x402PendingTestRecord(server.NewId(), x402PendingTestDataSku(), X402NetworkSolana, transaction)
-	chain.errs[transaction] = errors.New("getSignatureStatuses: http status 503")
+	// a JSON-RPC error: not sent again in the run
+	chain.errs[transaction] = &cryptoRpcError{Method: "getSignatureStatuses", Code: -32000, Message: "synthetic node error"}
 
 	_, err := reconcileX402(run, run.now)
 	connect.AssertEqual(t, err, nil)
@@ -345,6 +354,50 @@ func TestX402ReconcileRetriesSettlementPendingTheChainCannotRead(t *testing.T) {
 	connect.AssertEqual(t, grants.calls, 1)
 	connect.AssertEqual(t, table.count(model.PaymentReconcileActionCredited, transaction, false), 1)
 	connect.AssertEqual(t, len(table.unresolvedSettlementPending(ctx, 10)), 0)
+}
+
+// A chain read that failed on the way (a 503 from the source) is sent once
+// more after a short wait, as every chain read of the reconciliation, and the
+// settlement is granted on the retry's answer. One that fails on the way
+// twice is the event's error, and is read again by the next run.
+func TestX402ReconcileRetriesATransientChainReadOnce(t *testing.T) {
+	run := x402ReconcileTestRun(false)
+	clock := run.now.Add(-time.Hour)
+	table, grants, chain := installX402SettlementPendingFakes(t, &clock)
+	waits := []time.Duration{}
+	prevSleep := paymentReconcileRetrySleep
+	paymentReconcileRetrySleep = func(_ context.Context, d time.Duration) bool {
+		waits = append(waits, d)
+		return true
+	}
+	t.Cleanup(func() { paymentReconcileRetrySleep = prevSleep })
+
+	once := x402PendingTestTransaction(12)
+	x402PendingTestRecord(server.NewId(), x402PendingTestDataSku(), X402NetworkSolana, once)
+	chain.states[once] = x402ChainStateConfirmed
+	chain.transientFailures[once] = 1
+	twice := x402PendingTestTransaction(13)
+	x402PendingTestRecord(server.NewId(), x402PendingTestDataSku(), X402NetworkSolana, twice)
+	chain.states[twice] = x402ChainStateConfirmed
+	chain.transientFailures[twice] = 2
+
+	_, err := reconcileX402(run, run.now)
+	connect.AssertEqual(t, err, nil)
+	if n := table.count(model.PaymentReconcileActionCredited, once, false); n != 1 {
+		t.Fatalf("the settlement whose read failed once on the way has %d credited events, want 1", n)
+	}
+	connect.AssertEqual(t, len(waits), 2)
+	connect.AssertEqual(t, run.storeDetail(model.SubscriptionMarketX402)["retries"], 2)
+	connect.AssertEqual(t, table.count(model.PaymentReconcileActionCredited, twice, false), 0)
+	connect.AssertEqual(t, table.count(model.PaymentReconcileActionError, twice, false), 1)
+	connect.AssertEqual(t, run.storeResult(model.SubscriptionMarketX402).Errors, 1)
+	connect.AssertEqual(t, grants.calls, 1)
+
+	run = x402ReconcileTestRun(false)
+	_, err = reconcileX402(run, run.now)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, table.count(model.PaymentReconcileActionCredited, twice, false), 1)
+	connect.AssertEqual(t, grants.calls, 2)
 }
 
 // A settled payment whose grant failed and that the reconciler granted is

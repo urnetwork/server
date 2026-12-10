@@ -32,12 +32,16 @@ package controller
 //	    -> error (holds the watermark; read again next run, never handed to
 //	       support for it)
 //
+// A read that failed on the way (its transport, or a 5xx from the source) is
+// sent once more after a short wait first, as every chain read of the
+// reconciliation (payment_reconcile_retry.go, cryptoRpcTransientRead).
+//
 // It runs after the settled_not_granted retries, in the x402 store's one leg
-// and on its budget: each event read spends one call. A dry run reads the
-// chain too, and records would_credit for a grant and its other events as
-// dry_run rows, which resolve nothing. Every event names the transaction as
-// its evidence and leg settlement_pending in its details; none of it is
-// logged.
+// and on its budget: each event read spends one call, and a retry one more.
+// A dry run reads the chain too, and records would_credit for a grant and its
+// other events as dry_run rows, which resolve nothing. Every event names the
+// transaction as its evidence and leg settlement_pending in its details; none
+// of it is logged.
 
 import (
 	"context"
@@ -144,7 +148,10 @@ func reconcileX402SettlementPendingEvent(
 		return true
 	}
 
-	state, err := chain.settlementState(ctx, network, transaction)
+	// a read that failed on the way is sent once more
+	state, err := paymentReconcileStoreCall(run, store, func() (x402ChainState, error) {
+		return chain.settlementState(ctx, network, transaction)
+	})
 	if err != nil {
 		errorDetails := details()
 		errorDetails["error"] = err.Error()
