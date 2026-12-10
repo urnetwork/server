@@ -297,9 +297,17 @@ func DefaultSubscriptionMetricsSettings() *SubscriptionMetricsSettings {
 // The gamma rail of the uncredited payments: Pay with Gamma's charges.
 const SubscriptionMetricsRailGamma = "gamma"
 
+// The x402 rail of the uncredited payments: x402 settlements the purchase
+// could not grant (settled_not_granted, settlement_pending).
+const SubscriptionMetricsRailX402 = SubscriptionMarketX402
+
 // The closed rail label set of the uncredited payments: every crypto asset
-// (USDC on Solana is usdc_solana), and gamma.
-var subscriptionMetricsUncreditedRails = append(append([]string{}, CryptoAssets...), SubscriptionMetricsRailGamma)
+// (USDC on Solana is usdc_solana), gamma and x402.
+var subscriptionMetricsUncreditedRails = append(
+	append([]string{}, CryptoAssets...),
+	SubscriptionMetricsRailGamma,
+	SubscriptionMetricsRailX402,
+)
 
 // The rails of the uncredited payments, a new slice on every call.
 func SubscriptionMetricsUncreditedRails() []string {
@@ -320,7 +328,17 @@ func SubscriptionMetricsUncreditedRails() []string {
 //     block, or held for review), aged from when the scanner first saw it. A
 //     receipt the owner returned (returned) is not held;
 //   - gamma: a charge our spend took whose intent is neither credited nor
-//     voided, aged from the spend.
+//     voided, aged from the spend;
+//   - x402: a settle transaction whose grant failed (settled_not_granted) or
+//     that the facilitator broadcast and could not confirm
+//     (settlement_pending), that no resolving event of the reconciler's
+//     (PaymentReconcileSettledNotGrantedResolvingActions,
+//     PaymentReconcileSettlementPendingResolvingActions) resolves yet, aged
+//     from its first unresolved record. A pending one may not have moved the
+//     money: the reconciler grants it once the chain confirms it, resolves it
+//     when the chain fails it, and records it for support
+//     (credit_unfulfillable) once the chain has not shown it for its max age,
+//     which moves it to the unfulfillable count.
 //
 // Only rails and counts leave PostgreSQL.
 var subscriptionMetricsUncreditedQuery = `
@@ -343,6 +361,27 @@ WITH received AS (
       AND charge.resolved_at IS NOT NULL
       AND intent.credited_at IS NULL
       AND intent.voided_at IS NULL
+    UNION ALL
+    SELECT ` + subscriptionMetricsSqlList([]string{SubscriptionMetricsRailX402}) + `::text, min(event.event_time)
+    FROM payment_reconciliation_event event
+    WHERE event.store = ` + subscriptionMetricsSqlList([]string{SubscriptionMarketX402}) + `
+      AND event.action IN (` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettledNotGranted, PaymentReconcileActionSettlementPending}) + `)
+      AND event.evidence IS NOT NULL
+      AND NOT event.dry_run
+      AND NOT EXISTS (
+          SELECT 1
+          FROM payment_reconciliation_event resolved
+          WHERE resolved.store = event.store
+            AND resolved.evidence = event.evidence
+            AND NOT resolved.dry_run
+            AND (
+                (event.action = ` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettledNotGranted}) + `
+                 AND resolved.action IN (` + subscriptionMetricsSqlList(paymentReconcileSettledNotGrantedResolvingActions) + `))
+                OR (event.action = ` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettlementPending}) + `
+                    AND resolved.action IN (` + subscriptionMetricsSqlList(paymentReconcileSettlementPendingResolvingActions) + `))
+            )
+      )
+    GROUP BY event.evidence
 )
 SELECT rail,
        count(*)::bigint,
@@ -674,7 +713,11 @@ ORDER BY store, plan
 //     A credit made by hand outside the store's path (a manual grant) leaves
 //     the object counted until its last record leaves the window. The x402
 //     settlements and gift checkout sessions have no such ledger and count
-//     while recorded.
+//     while recorded. An x402 record is a settlement for a network that is
+//     gone or named nowhere, or a settlement_pending transaction the chain
+//     never showed within the reconciler's max age (reason
+//     settlement_unconfirmed), recorded once for support: it may have moved
+//     the money under another transaction.
 //
 // Every read of the event table is a range of its (store, action,
 // event_time) index inside the 30-day window, and the credit probes run once

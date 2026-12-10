@@ -293,7 +293,7 @@ var cryptoRpcReadMethods = map[string]bool{
 	"listtransactions":   true,
 	"listunspent":        true,
 	"z_listtransactions": true,
-	// Ethereum (Alchemy)
+	// Ethereum and Base (Alchemy)
 	"alchemy_getAssetTransfers": true,
 	"eth_chainId":               true,
 	"eth_getBlockByNumber":      true,
@@ -301,6 +301,7 @@ var cryptoRpcReadMethods = map[string]bool{
 	// Solana (Helius)
 	"getBlockTime":            true,
 	"getGenesisHash":          true,
+	"getSignatureStatuses":    true,
 	"getSignaturesForAddress": true,
 	"getSlot":                 true,
 	"getTokenAccountsByOwner": true,

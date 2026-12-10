@@ -163,8 +163,10 @@ func solanaReconcileCredentialsPresent() bool {
 
 var solanaReconcileHasCredentials = solanaReconcileCredentialsPresent
 
-// The x402 leg reads only our own settled_not_granted events and retries the
-// grant locally; it needs no store credentials, so it always runs.
+// The x402 leg reads only our own settled_not_granted and settlement_pending
+// events, retries the grant locally, and reads a pending settlement's
+// transaction through the crypto rails' chain sources (x402_chain.go); it
+// needs no store credentials, so it always runs.
 var x402ReconcileHasCredentials = func() bool {
 	return true
 }
@@ -3538,12 +3540,19 @@ func solanaStatusConfirmsPayment(statusErr any, confirmationStatus *string) bool
 // decision table (our settled_not_granted events -> action):
 //
 //	unresolved, settle tx already granted       -> already_credited (resolves)
-//	unresolved, not granted                     -> grant (idempotent on the settle tx) -> credited
+//	unresolved, not granted                     -> grant (idempotent on the settle tx) -> credited,
+//	                                               booked in Stripe
 //	unresolved, network deleted                 -> credit_unfulfillable (resolves)
 //	unresolved, grant fails otherwise           -> error (retried next run)
 //
 // There is no store to pull from: the facilitator already settled, so the
-// truth is our own record of the settle transaction (S9).
+// truth is our own record of the settle transaction (S9). Then our
+// settlement_pending events, whose transactions the chain decides
+// (payment_reconcile_x402_pending.go).
+//
+// The purchase books a payment in Stripe only once it granted it, so a grant
+// the reconciler makes is booked here, the same way (x402RecordStripePayment:
+// bookkeeping only, a failure logged and never propagated).
 
 var (
 	x402ListUnresolvedSettledNotGranted = func(connOwner server.PgConn, ctx context.Context, limit int) []*model.PaymentReconciliationEvent {
@@ -3593,19 +3602,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 			continue
 		}
 
-		err = func() error {
-			settleResponse := &X402SettleResponse{
-				Success:     true,
-				Transaction: transaction,
-				Network:     network,
-			}
-			netRevenue := model.UsdToNanoCents(sku.PriceUsd)
-			// the purchase's email is not kept with the event: no receipt
-			if sku.Pro {
-				return x402GrantProMonthFunc(run.connOwner, ctx, networkId, sku, netRevenue, settleResponse, nil)
-			}
-			return x402GrantDataFunc(run.connOwner, ctx, networkId, sku, netRevenue, settleResponse, nil)
-		}()
+		settleResponse := &X402SettleResponse{
+			Success:     true,
+			Transaction: transaction,
+			Network:     network,
+		}
+		err = x402ReconcileGrant(run, networkId, sku, settleResponse)
 		switch {
 		case errors.Is(err, model.ErrPaymentNetworkNotFound):
 			run.recordCreditUnfulfillable(store, transaction, "destination_deleted")
@@ -3616,9 +3618,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 			})
 		default:
 			run.record(store, model.PaymentReconcileActionCredited, &networkId, transaction, details)
+			x402ReconcileRecordStripePayment(ctx, sku, network, x402ReconcileAmount(event.Details, sku), settleResponse)
 		}
 	}
-	return true, nil
+
+	// the settlement_pending events, on the rest of the leg's budget
+	return reconcileX402SettlementPending(run), nil
 }
 
 // ----- monero and zcash (crypto_pay_*.go) -----
