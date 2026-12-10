@@ -266,18 +266,22 @@ var cryptoRpcReadMethods = map[string]bool{
 	// monero-wallet-rpc
 	"get_address":          true,
 	"get_address_index":    true,
+	"get_balance":          true,
 	"get_height":           true,
 	"get_transfer_by_txid": true,
 	"get_transfers":        true,
 	// monerod
 	"get_info": true,
 	// zecd, zebrad, and Bitcoin's JSON-RPC (Alchemy)
+	"getbalance":         true,
 	"getblock":           true,
 	"getblockchaininfo":  true,
 	"getblockcount":      true,
 	"getblockhash":       true,
 	"getrawtransaction":  true,
 	"gettransaction":     true,
+	"listtransactions":   true,
+	"listunspent":        true,
 	"z_listtransactions": true,
 	// Ethereum (Alchemy)
 	"alchemy_getAssetTransfers": true,

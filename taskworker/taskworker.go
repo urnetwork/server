@@ -277,6 +277,10 @@ func initTaskSchedule(ctx context.Context) {
 		// Pay with Gamma (controller/gamma_biller.go): the biller and the
 		// watcher, one chain
 		work.ScheduleGammaBiller(clientSession, tx)
+		// the weekly pay-in sweep (controller/payin_sweep.go): our crypto
+		// pay-ins sold for USDC and sent to the demand wallet; shadow unless
+		// payins.yml approves live
+		work.SchedulePayinSweep(clientSession, tx)
 		// lag.dev guest expiry and result retention (lag.dev/PLAN.md A2, A5)
 		work.ScheduleSweepLag(clientSession, tx)
 		// lag.dev drift tests: runs completed past their report wait, the
@@ -1008,6 +1012,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.GammaBiller,
 			work.GammaBillerPost,
+		),
+		// the weekly pay-in sweep (controller/payin_sweep.go)
+		task.NewTaskTargetWithPost(
+			work.PayinSweep,
+			work.PayinSweepPost,
 		),
 		// lag.dev/PLAN.md A2, A5
 		task.NewTaskTargetWithPost(
