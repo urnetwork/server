@@ -187,8 +187,10 @@ func reconcileX402SettlementPendingEvent(
 	case x402ChainStateFailed:
 		failedDetails := details()
 		failedDetails["reason"] = x402SettlementFailedOnChainReason
-		run.record(store, model.PaymentReconcileActionSettlementFailed, event.NetworkId, transaction, failedDetails)
-		return !run.dryRun
+		// a disposition that could not be written leaves the event open: the
+		// next run reads it again
+		recorded := run.record(store, model.PaymentReconcileActionSettlementFailed, event.NetworkId, transaction, failedDetails)
+		return recorded && !run.dryRun
 
 	case x402ChainStatePending:
 		return false
@@ -202,8 +204,10 @@ func reconcileX402SettlementPendingEvent(
 	supportDetails["reason"] = x402SettlementUnconfirmedReason
 	supportDetails["chain_state"] = string(state)
 	supportDetails["pending_since"] = event.EventTime.UTC().Format(time.RFC3339)
-	run.recordOnce(store, model.PaymentReconcileActionCreditUnfulfillable, event.NetworkId, transaction, supportDetails)
-	return !run.dryRun
+	// a support record that could not be written is a store error, and the
+	// event stays open for the next run to record
+	recorded := run.recordOnce(store, model.PaymentReconcileActionCreditUnfulfillable, event.NetworkId, transaction, supportDetails)
+	return recorded && !run.dryRun
 }
 
 // Grants an x402 settlement exactly as bought, through the grant X402Purchase
