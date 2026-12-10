@@ -402,7 +402,8 @@ func (self *payoutGroupReadFailureLog) failed(now time.Time, interval time.Durat
 // The network whose credential the caller of a find verified, beside a session
 // that names no caller (handlers.serveFindProviders2): the payout diversity
 // rule exempts its exits as it exempts an authenticated caller's (see the
-// file comment). Nothing else of the find reads it.
+// file comment), in legacy and in selector mode
+// (findProviders2PayoutCallerNetworkId). Nothing else of the find reads it.
 type findProviders2PayoutCallerContextKey struct{}
 
 // WithFindProviders2PayoutCaller returns ctx carrying the network the find's

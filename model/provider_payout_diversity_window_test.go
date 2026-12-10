@@ -339,3 +339,66 @@ func TestFindProviders2PayoutCallerIsAnsweredNoNetworkOnlyExit(t *testing.T) {
 		}
 	})
 }
+
+// Selector mode, which current connect windows send, knows the caller the
+// route verified as legacy mode does. A window asks by client id for the exits
+// it remembers, with its window destinations, so the rule holds those exits as
+// it holds any (TestFindProviders2PayoutRuleHoldsTheNamedExitsOfARequestWithAWindow):
+// three remembered exits of the caller's own network are each answered to the
+// caller verified for the rule, as to the caller the session names, and only
+// one of them to a find without a caller.
+func TestFindProviders2SelectorModeExemptsTheVerifiedCallersNamedOwnExits(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		locationId := server.NewId()
+		callerNetworkId := server.NewId()
+		ownClientIds := map[server.Id]bool{}
+		specs := []*ProviderSpec{}
+		scores := []*ClientScore{}
+		for range 3 {
+			score := payoutDiversityTestProvider(ctx, callerNetworkId)
+			ownClientIds[score.ClientId] = true
+			specs = append(specs, &ProviderSpec{ClientId: &score.ClientId})
+			scores = append(scores, score)
+		}
+		// the exit the window holds, of another party
+		windowScore := payoutDiversityTestProvider(ctx, server.NewId())
+		scores = append(scores, windowScore)
+		writePayoutDiversityTestPool(ctx, t, locationId, scores)
+
+		find := func(clientSession *session.ClientSession) (ownCount int) {
+			t.Helper()
+			args := &FindProviders2Args{
+				Specs:              specs,
+				WindowDestinations: [][]server.Id{{windowScore.ClientId}},
+				Select:             capabilityTestSelect("ipv4", "any", 1, 0, 0, 0),
+			}
+			result, err := FindProviders2(args, clientSession)
+			if err != nil || result == nil {
+				t.Fatalf("find providers: %v", err)
+			}
+			assertEgressTestNoRepeats(t, result.Providers)
+			for _, provider := range result.Providers {
+				if ownClientIds[provider.ClientId] {
+					ownCount += 1
+				}
+			}
+			return ownCount
+		}
+		// the public route's find, which names no caller
+		verified := testingCreateProviderSearchSession(ctx, nil)
+		verified.Ctx = WithFindProviders2PayoutCaller(verified.Ctx, callerNetworkId)
+		if ownCount := find(verified); ownCount != 3 {
+			t.Errorf("with the caller verified for the payout rule, the selector-mode answer holds %d of the 3 own exits it names, want 3", ownCount)
+		}
+		named := testingCreateProviderSearchSession(ctx, session.NewByJwt(callerNetworkId, server.NewId(), "payout-caller-selector", false, false))
+		if ownCount := find(named); ownCount != 3 {
+			t.Errorf("with the caller named, the selector-mode answer holds %d of the 3 own exits it names, want 3", ownCount)
+		}
+		if ownCount := find(testingCreateProviderSearchSession(ctx, nil)); ownCount != 1 {
+			t.Errorf("without the caller, the selector-mode answer holds %d of the 3 exits of its network it names, want 1", ownCount)
+		}
+	})
+}

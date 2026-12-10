@@ -759,14 +759,17 @@ func findProviders2WithSelect(
 	// Named providers precede discovery results, pass the common gates and
 	// carry the labels of the named-provider sets (§6.4).
 	namedClientIds := map[server.Id]bool{}
-	// at most MaxProvidersPerPayoutGroup exits of a party in the caller's
-	// window, kept by every draw of the answer as in legacy mode
-	// (provider_payout_diversity.go)
+	// the caller the session names, which the request filter reads, as in
+	// legacy mode
 	var callerNetworkId server.Id
 	if session.ByJwt != nil {
 		callerNetworkId = session.ByJwt.NetworkId
 	}
-	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, callerNetworkId, namedClientIds)
+	// at most MaxProvidersPerPayoutGroup exits of a party in the caller's
+	// window, kept by every draw of the answer as in legacy mode
+	// (provider_payout_diversity.go); the rule alone also knows a caller the
+	// route verified, as in legacy mode
+	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, findProviders2PayoutCallerNetworkId(session), namedClientIds)
 	appendSpecProviders := func(hardExcludedClientIds map[server.Id]bool) error {
 		answeredClientIds := []server.Id{}
 		for _, clientId := range specClientIds {
