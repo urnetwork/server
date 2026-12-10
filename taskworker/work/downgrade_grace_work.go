@@ -119,3 +119,23 @@ func DowngradeGracePassPost(
 	ScheduleDowngradeGracePass(clientSession, tx)
 	return nil
 }
+
+// QD-1549's detector, once a minute inside the spent pass (QuotaSpentPass, on the first page of each of its runs):
+// starts the grace of each network that fell to Community within model.DowngradeGraceSettings.DetectWindow and keeps
+// a hosted log, so the over-limit list names it within about a minute of its fall rather than at this pass's next run
+// (§20.7's downgrade row; model.StartFallenNetworkDowngradeGraces). A failure is logged and changes nothing for the
+// spent pass, and the hourly pass starts any grace the detector missed.
+func DetectDowngradeGraces(ctx context.Context, now time.Time) (result model.DowngradeGraceDetectResult) {
+	server.HandleError(func() {
+		var err error
+		result, err = model.StartFallenNetworkDowngradeGraces(ctx, now, model.DefaultDowngradeGraceSettings())
+		if err != nil {
+			glog.Infof("[quota][grace]detector did not run: %s\n", err)
+			return
+		}
+		if 0 < result.StartedCount {
+			glog.Infof("[quota][grace]detector started %d of %d fallen networks' graces\n", result.StartedCount, result.LookedCount)
+		}
+	})
+	return
+}

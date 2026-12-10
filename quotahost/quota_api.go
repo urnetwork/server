@@ -322,7 +322,8 @@ func DefaultQuotaApiSettings() *QuotaApiSettings {
 var ErrQuotaApiRefused = errors.New("quotahost: api refused an internal quota call")
 
 // api's internal quota surface over HTTP at apiUrl (its scheme and host, such as https://api.<root>), each
-// call carrying bearer, the host's own. client nil takes a client of its own; every call is bounded by the
+// call carrying bearer, the host's own. client nil takes a client of its own, held to §6.9's service TLS
+// (server.NewServiceHttpClient: X25519MLKEM768 alone, an RSA or P-384 chain); every call is bounded by the
 // ctx the Quota passes (QuotaSettings' timeouts). Safe for concurrent use.
 func NewHttpQuotaApi(apiUrl string, bearer string, client *http.Client, settings *QuotaApiSettings) (QuotaApiTransport, error) {
 	parsed, err := url.Parse(apiUrl)
@@ -333,7 +334,7 @@ func NewHttpQuotaApi(apiUrl string, bearer string, client *http.Client, settings
 		return nil, errors.New("quotahost: no bearer for api's internal surface")
 	}
 	if client == nil {
-		client = &http.Client{}
+		client = server.NewServiceHttpClient()
 	}
 	if settings == nil {
 		settings = DefaultQuotaApiSettings()
@@ -460,7 +461,9 @@ func (self *httpQuotaApi) ApplyUsageBatch(ctx context.Context, batch *sidecar.Us
 // The Quota a block's main hands its host when the block holds no Postgres: NewApiQuota over NewHttpQuotaApi at
 // apiUrl, on caller's bearer from the block's vault (server.LoadInternalGateCredential), with this process's own
 // Redis for CountRate and the reservations. An error says what is missing, never the bearer, and the block
-// then passes no Quota and stays not ready, failing closed. It runs until ctx ends or Drain.
+// then passes no Quota and stays not ready, failing closed. It runs until ctx ends or Drain. Its calls hold §6.9's
+// service TLS, NewHttpQuotaApi's own client's, an edge's as a service's: between URnetwork's own ends, sidecars,
+// edges and services, X25519MLKEM768 alone and an RSA or P-384 chain (D-PROTO-29).
 func NewBlockQuota(ctx context.Context, caller server.InternalGateCaller, apiUrl string, settings *QuotaSettings) (*HostQuota, error) {
 	if apiUrl == "" {
 		return nil, errors.New("quotahost: no api url for the internal quota surface")

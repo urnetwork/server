@@ -9,6 +9,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -41,12 +42,22 @@ func (self *testingGraceDeps) deps() *DowngradeGraceDeps {
 	}
 }
 
-// A Community network that fell from Pro an hour ago and keeps hosted bytes; answers its fall's time.
+// Gives the network a hosted log: a network_acl_head row at position 1, below any a test advances it to.
+func testingGraceHostedLog(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	chain := sha256.Sum256(append([]byte("hosted log "), networkId.Bytes()...))
+	advanced, err := AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, advanced, true)
+}
+
+// A Community network that fell from Pro an hour ago and keeps a hosted log and hosted bytes; answers its fall's time.
 func testingFallenNetwork(t testing.TB, ctx context.Context) (server.Id, time.Time) {
 	t.Helper()
 	networkId := testingSidecarLimitNetwork(t, ctx)
 	now := server.NowUtc()
 	testingAddProSubscriptionBalance(ctx, networkId, now.Add(-time.Hour).AddDate(0, -1, 0), now.Add(-time.Hour))
+	testingGraceHostedLog(t, ctx, networkId)
 	connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, 4096), nil)
 	downgradeTime, fromTier, ok := NetworkDowngradeTime(ctx, networkId)
 	connect.AssertEqual(t, ok, true)
@@ -299,6 +310,7 @@ func TestDowngradeGraceTierCacheMisreadIgnored(t *testing.T) {
 		paying := testingSidecarLimitNetwork(t, ctx)
 		testingAddProSubscriptionBalance(ctx, paying, now.Add(-time.Hour).AddDate(0, -1, 0), now.Add(-time.Hour))
 		testingAddProSubscriptionBalance(ctx, paying, now.Add(-time.Hour), now.Add(30*testGraceDay))
+		testingGraceHostedLog(t, ctx, paying)
 		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, paying, 4096), nil)
 		storeNetworkTier(ctx, paying, networkTierEntitlement{tier: NetworkTierFree, version: 1})
 
@@ -393,5 +405,139 @@ func TestDowngradeGracePassPages(t *testing.T) {
 			after = result.LastNetworkId
 		}
 		connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime != nil, true)
+	})
+}
+
+// Every candidate the pass would take at now, through its pages.
+func testingGraceCandidates(ctx context.Context) map[server.Id]bool {
+	found := map[server.Id]bool{}
+	var after *server.Id
+	for {
+		page := downgradeGraceCandidates(ctx, server.NowUtc(), after, 1000)
+		for _, networkId := range page {
+			found[networkId] = true
+		}
+		if len(page) < 1000 {
+			return found
+		}
+		after = &page[len(page)-1]
+	}
+}
+
+// §19.4: the pass takes a network that keeps a hosted log, a network_acl_head row. A fall with hosted bytes and no head
+// row is no candidate, and neither asks the market nor starts a grace, until its head row stands; a head row with no
+// hosted bytes starts one, since the grace's end deletes the log; and a grace whose head row is gone keeps its course,
+// as after a restore that brings the row back later.
+func TestDowngradeGraceStartsOnlyWithAHostedLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		now := server.NowUtc()
+		deps := &testingGraceDeps{reason: DowngradeGraceEndReasonUnknown, mode: server.SidecarDowngradeGraceObserve}
+
+		bytesOnly := testingSidecarLimitNetwork(t, ctx)
+		testingAddProSubscriptionBalance(ctx, bytesOnly, now.Add(-time.Hour).AddDate(0, -1, 0), now.Add(-time.Hour))
+		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, bytesOnly, 4096), nil)
+		connect.AssertEqual(t, testingGraceCandidates(ctx)[bytesOnly], false)
+		step := testingGraceStep(ctx, server.NowUtc(), bytesOnly, deps)
+		connect.AssertEqual(t, step.started, 0)
+		connect.AssertEqual(t, deps.reads, 0)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, bytesOnly).endTime == nil, true)
+		testingGraceHostedLog(t, ctx, bytesOnly)
+		connect.AssertEqual(t, testingGraceCandidates(ctx)[bytesOnly], true)
+		step = testingGraceStep(ctx, server.NowUtc(), bytesOnly, deps)
+		connect.AssertEqual(t, step.started, 1)
+
+		logOnly := testingSidecarLimitNetwork(t, ctx)
+		testingAddProSubscriptionBalance(ctx, logOnly, now.Add(-time.Hour).AddDate(0, -1, 0), now.Add(-time.Hour))
+		testingGraceHostedLog(t, ctx, logOnly)
+		downgradeTime, _, ok := NetworkDowngradeTime(ctx, logOnly)
+		connect.AssertEqual(t, ok, true)
+		connect.AssertEqual(t, testingGraceCandidates(ctx)[logOnly], true)
+		step = testingGraceStep(ctx, server.NowUtc(), logOnly, deps)
+		connect.AssertEqual(t, step.started, 1)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, logOnly).endTime.Equal(downgradeTime.Add(90*testGraceDay)), true)
+
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, logOnly))
+		})
+		connect.AssertEqual(t, testingGraceCandidates(ctx)[logOnly], true)
+		deps.reason = DowngradeGraceEndReasonCustomerCancel
+		testingGraceStep(ctx, server.NowUtc().Add(time.Hour), logOnly, deps)
+		row := testingGraceRow(t, ctx, logOnly)
+		connect.AssertEqual(t, row.kind, NetworkDowngradeGraceKindChosen)
+		connect.AssertEqual(t, row.endTime.Equal(downgradeTime.Add(30*testGraceDay)), true)
+	})
+}
+
+// QD-1549's detector, inside the 60 s spent pass: a network whose pro balance ended within DetectWindow and that keeps
+// a hosted log has its grace started at once, the lapse's end and the kind unknown, and once; a paying network, one
+// with no head row and a fall older than the window are not, the last left to the hourly pass; a run takes a page.
+func TestDowngradeGraceDetectorStartsAFallWithinAMinute(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		now := server.NowUtc()
+		settings := DefaultDowngradeGraceSettings()
+
+		fallen, downgradeTime := testingFallenNetwork(t, ctx)
+		paying := testingSidecarLimitNetwork(t, ctx)
+		testingAddProSubscriptionBalance(ctx, paying, now.Add(-time.Hour).AddDate(0, -1, 0), now.Add(-time.Hour))
+		testingAddProSubscriptionBalance(ctx, paying, now.Add(-time.Hour), now.Add(30*testGraceDay))
+		testingGraceHostedLog(t, ctx, paying)
+		noLog := testingSidecarLimitNetwork(t, ctx)
+		testingAddProSubscriptionBalance(ctx, noLog, now.Add(-time.Hour).AddDate(0, -1, 0), now.Add(-time.Hour))
+		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, noLog, 4096), nil)
+
+		result, err := StartFallenNetworkDowngradeGraces(ctx, server.NowUtc(), settings)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.StartedCount, 1)
+		row := testingGraceRow(t, ctx, fallen)
+		connect.AssertEqual(t, row.kind, "")
+		connect.AssertEqual(t, row.endTime.Equal(downgradeTime.Add(90*testGraceDay)), true)
+		// on the read-only list at once, read as a lapse
+		grace := NetworkDowngradeGraceOf(ctx, fallen)
+		connect.AssertEqual(t, grace != nil, true)
+		connect.AssertEqual(t, grace.EffectiveKind(), NetworkDowngradeGraceKindLapse)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, paying).endTime == nil, true)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, noLog).endTime == nil, true)
+
+		result, err = StartFallenNetworkDowngradeGraces(ctx, server.NowUtc(), settings)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.StartedCount, 0)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, fallen).endTime.Equal(downgradeTime.Add(90*testGraceDay)), true)
+
+		// the hourly pass reads the kind of the grace the detector started and keeps a lapse's end
+		deps := &testingGraceDeps{reason: "payment_failed", mode: server.SidecarDowngradeGraceObserve}
+		step := testingGraceStep(ctx, server.NowUtc(), fallen, deps)
+		connect.AssertEqual(t, step.started, 0)
+		connect.AssertEqual(t, step.kind, 1)
+		row = testingGraceRow(t, ctx, fallen)
+		connect.AssertEqual(t, row.kind, NetworkDowngradeGraceKindLapse)
+		connect.AssertEqual(t, row.endTime.Equal(downgradeTime.Add(90*testGraceDay)), true)
+
+		older, olderDowngradeTime := testingFallenNetwork(t, ctx)
+		narrow := DefaultDowngradeGraceSettings()
+		narrow.DetectWindow = 30 * time.Minute
+		result, err = StartFallenNetworkDowngradeGraces(ctx, server.NowUtc(), narrow)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.StartedCount, 0)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, older).endTime == nil, true)
+		step = testingGraceStep(ctx, server.NowUtc(), older, &testingGraceDeps{reason: DowngradeGraceEndReasonUnknown, mode: server.SidecarDowngradeGraceObserve})
+		connect.AssertEqual(t, step.started, 1)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, older).endTime.Equal(olderDowngradeTime.Add(90*testGraceDay)), true)
+
+		first, _ := testingFallenNetwork(t, ctx)
+		second, _ := testingFallenNetwork(t, ctx)
+		single := DefaultDowngradeGraceSettings()
+		single.DetectPageSize = 1
+		for range 2 {
+			result, err = StartFallenNetworkDowngradeGraces(ctx, server.NowUtc(), single)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.LookedCount, 1)
+			connect.AssertEqual(t, result.StartedCount, 1)
+		}
+		connect.AssertEqual(t, testingGraceRow(t, ctx, first).endTime != nil, true)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, second).endTime != nil, true)
 	})
 }

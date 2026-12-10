@@ -17,16 +17,18 @@ import (
 )
 
 // Taskworker's hourly downgrade grace pass (storage-grace-pass; DESIGN.md §19.4's downgrade grace, §20.7, §20.14,
-// D-OPS-23; owner decision 816's answers 7, 13 and 18; D-QUOTA-18 as QD-1680 adopted it). Over the networks that hold
-// an ended pro balance and none in window, read from the balances and never the tier cache, and the networks already
-// in a grace, it takes each in its own transaction:
+// D-OPS-23; owner decision 816's answers 7, 13 and 18; D-QUOTA-18 as QD-1680 adopted it). Over the networks that keep
+// a hosted log, a network_acl_head row, and hold an ended pro balance and none in window, read from the balances and
+// never the tier cache, and the networks already in a grace, it takes each in its own transaction:
 //
 //   - re-reads the tier (loadNetworkTierInConn) and the fall (NetworkDowngradeTime); a network that is no longer on
 //     Community, or that left no tier, has its grace cleared, both columns NULL and its warning rows gone. A payment
 //     clears the same in its own transaction (endPaidNetworkDowngradeGraceInTx) unless the grace has moved to its
 //     deletion, so this clear is left with those graces and with balances whose window opened with no write
 //   - starts the grace of a Community network that keeps a hosted store, its end written once: NetworkDowngradeTime
-//     plus LapseGrace, the lapse's, the kind unknown (StartNetworkDowngradeGraceInTx)
+//     plus LapseGrace, the lapse's, the kind unknown (StartNetworkDowngradeGraceInTx), only while its head row stands,
+//     read again in the step's transaction. QD-1549's detector starts the same grace within a minute of the fall
+//     (StartFallenNetworkDowngradeGraces, inside the 60 s spent pass), and this pass starts any it missed
 //   - reads the kind from the market (deps.ReadEndReason, outside any transaction) until KindReadMax past the fall,
 //     sets it once, chosen only for a reason in ChosenEndReasons, and moves a chosen downgrade's end to the fall plus
 //     ChosenGrace in that same transaction; with no reason by then the kind is set a lapse
@@ -72,6 +74,11 @@ type DowngradeGraceSettings struct {
 	WarningLateAfter time.Duration
 	// The most networks one run takes; a run that stops short names where the next starts.
 	PageSize int
+	// QD-1549's detector (StartFallenNetworkDowngradeGraces), run inside the 60 s spent pass: how far before now a pro
+	// balance's end may lie for the detector to start its network's grace, and the most networks one detector run
+	// takes. Past the window, or past a full page, the hourly pass starts the grace at its next run.
+	DetectWindow   time.Duration
+	DetectPageSize int
 }
 
 func DefaultDowngradeGraceSettings() *DowngradeGraceSettings {
@@ -82,6 +89,8 @@ func DefaultDowngradeGraceSettings() *DowngradeGraceSettings {
 		ChosenLeadDays:   []int{7, 1},
 		WarningLateAfter: 6 * time.Hour,
 		PageSize:         500,
+		DetectWindow:     2 * time.Hour,
+		DetectPageSize:   500,
 	}
 }
 
@@ -224,34 +233,52 @@ func RunDowngradeGracePass(
 	return result, nil
 }
 
-// The networks the pass looks at, from after: those that hold an ended pro balance and none in window at now (from
-// the balances, never the tier cache), and those already in a grace.
+// The networks the pass looks at, from after: those that keep a hosted log, a network_acl_head row, and hold an ended
+// pro balance and none in window at now (from the balances, never the tier cache), and those already in a grace (§19.4:
+// the pass "takes each network that keeps a hosted log"). Each side walks its own rows in network order from after, so
+// a network that never had a hosted log, however many balances it ended, costs the pass nothing.
 func downgradeGraceCandidates(ctx context.Context, now time.Time, after *server.Id, pageSize int) (networkIds []server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
 				SELECT network_id FROM (
-					SELECT DISTINCT ended.network_id
-					FROM transfer_balance ended
-					WHERE
-						ended.pro = true AND
-						ended.end_time <= $1 AND
-						NOT EXISTS (
-							SELECT 1
-							FROM transfer_balance current
-							WHERE
-								current.network_id = ended.network_id AND
-								current.pro = true AND
-								current.start_time <= $1 AND
-								$1 < current.end_time
-						)
+					(
+						SELECT head.network_id
+						FROM network_acl_head head
+						WHERE
+							($2::uuid IS NULL OR $2 < head.network_id) AND
+							EXISTS (
+								SELECT 1
+								FROM transfer_balance ended
+								WHERE
+									ended.network_id = head.network_id AND
+									ended.pro = true AND
+									ended.end_time <= $1
+							) AND
+							NOT EXISTS (
+								SELECT 1
+								FROM transfer_balance current
+								WHERE
+									current.network_id = head.network_id AND
+									current.pro = true AND
+									current.start_time <= $1 AND
+									$1 < current.end_time
+							)
+						ORDER BY head.network_id
+						LIMIT $3
+					)
 					UNION
-					SELECT network_id
-					FROM network_quota_state
-					WHERE grace_end_time IS NOT NULL
+					(
+						SELECT network_id
+						FROM network_quota_state
+						WHERE
+							grace_end_time IS NOT NULL AND
+							($2::uuid IS NULL OR $2 < network_id)
+						ORDER BY network_id
+						LIMIT $3
+					)
 				) candidate
-				WHERE $2::uuid IS NULL OR $2 < network_id
 				ORDER BY network_id
 				LIMIT $3
 			`,
@@ -458,10 +485,12 @@ func runDowngradeGraceStep(
 	readReasonOk := false
 	kindDeadline := downgradeTime.Add(settings.KindReadMax)
 	var peek downgradeGraceRow
+	peekHostedLog := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		peek = loadDowngradeGraceRowInTx(ctx, tx, networkId)
+		peekHostedLog = networkKeepsHostedLogInTx(ctx, tx, networkId)
 	})
-	if peek.kind == "" && now.Before(kindDeadline) && deps.ReadEndReason != nil && (peek.endTime != nil || 0 < peek.storedByteCount) {
+	if peek.kind == "" && now.Before(kindDeadline) && deps.ReadEndReason != nil && (peek.endTime != nil || peekHostedLog) {
 		reason, err := deps.ReadEndReason(ctx, networkId)
 		if err != nil {
 			glog.Infof("[quota][grace]%s end reason not read yet: %s\n", networkId, err)
@@ -480,14 +509,13 @@ func runDowngradeGraceStep(
 		}
 		row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
 		if row.endTime == nil {
-			if row.storedByteCount <= 0 {
-				// keeps no hosted store: nothing to hold or delete
+			if !networkKeepsHostedLogInTx(ctx, tx, networkId) {
+				// keeps no hosted log, no network_acl_head row: nothing to hold or delete
 				return
 			}
-			endTime := downgradeTime.Add(graceSettings.LapseGrace)
-			if StartNetworkDowngradeGraceInTx(ctx, tx, networkId, endTime) {
+			endTime, started := startDowngradeGraceInTx(ctx, tx, networkId, downgradeTime)
+			if started {
 				step.started = 1
-				glog.Infof("[quota][grace]%s grace started, ends %s\n", networkId, endTime.Format(time.RFC3339))
 			}
 			row.endTime = &endTime
 		}
@@ -633,6 +661,126 @@ func runDowngradeGraceStep(
 			step.queued = 1
 			step.state = downgradeGraceStateQueued
 		}
+	})
+	return
+}
+
+// Whether the network keeps a hosted log, a network_acl_head row, read in tx: what a grace holds and its end deletes
+// (§19.4), so a grace starts only while one stands. A grace already started stays its own record: a restore that
+// brings the head row back after the grace's row keeps the grace (D-OPS-23's site loss), and the deletion reads the
+// head again itself.
+func networkKeepsHostedLogInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (hostedLog bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1)`,
+		networkId,
+	).Scan(&hostedLog))
+	return
+}
+
+// Starts the network's grace in tx with a lapse's end, NetworkDowngradeTime plus LapseGrace, and the kind unknown:
+// written only while the end is NULL, so a rerun, or whichever of the pass and the detector comes second, keeps the
+// first end. Answers the end and whether this call wrote it.
+func startDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id, downgradeTime time.Time) (endTime time.Time, started bool) {
+	endTime = downgradeTime.Add(GetNetworkDowngradeGraceSettings().LapseGrace)
+	started = StartNetworkDowngradeGraceInTx(ctx, tx, networkId, endTime)
+	if started {
+		glog.Infof("[quota][grace]%s grace started, ends %s\n", networkId, endTime.Format(time.RFC3339))
+	}
+	return
+}
+
+// One detector run's counts.
+type DowngradeGraceDetectResult struct {
+	LookedCount  int
+	StartedCount int
+}
+
+// QD-1549's detector (question storage-plan-grace-detection, the owner's answer of 2026-12-01; §20.7's downgrade row,
+// where the over-limit list names a fallen network in its grace "within NetworkTierOf's cache"). Run inside the 60 s
+// spent pass, it starts the grace of each network whose pro balance ended within DetectWindow before now, that holds
+// none in window, keeps a hosted log and has no grace yet, as the hourly pass starts one: the end NetworkDowngradeTime
+// plus LapseGrace, the kind unknown and read as a lapse until the hourly pass reads the market within KindReadMax. It
+// writes nothing else, so it sends no warning and queues no deletion, whatever the mode; observe too writes the start,
+// which the read-only list needs. It reads the balances through their end_time index, never the tier cache, and each
+// network's fall, tier, row and head row again in its own transaction. A fall older than DetectWindow, or past a full
+// page, the hourly pass starts at its next run.
+func StartFallenNetworkDowngradeGraces(
+	ctx context.Context,
+	now time.Time,
+	settings *DowngradeGraceSettings,
+) (result DowngradeGraceDetectResult, returnErr error) {
+	if !server.SidecarMg2Linked() {
+		return result, ErrNetworkQuotaStateUnavailable
+	}
+	if settings == nil {
+		settings = DefaultDowngradeGraceSettings()
+	}
+	now = now.UTC()
+	networkIds := []server.Id{}
+	server.Db(ctx, func(conn server.PgConn) {
+		rows, err := conn.Query(
+			ctx,
+			`
+				SELECT DISTINCT ended.network_id
+				FROM transfer_balance ended
+				INNER JOIN network_acl_head head ON head.network_id = ended.network_id
+				LEFT JOIN network_quota_state state ON state.network_id = ended.network_id
+				WHERE
+					ended.pro = true AND
+					$2 < ended.end_time AND
+					ended.end_time <= $1 AND
+					state.grace_end_time IS NULL AND
+					NOT EXISTS (
+						SELECT 1
+						FROM transfer_balance current
+						WHERE
+							current.network_id = ended.network_id AND
+							current.pro = true AND
+							current.start_time <= $1 AND
+							$1 < current.end_time
+					)
+				ORDER BY ended.network_id
+				LIMIT $3
+			`,
+			now,
+			now.Add(-settings.DetectWindow),
+			max(settings.DetectPageSize, 1),
+		)
+		server.WithPgResult(rows, err, func() {
+			for rows.Next() {
+				var networkId server.Id
+				server.Raise(rows.Scan(&networkId))
+				networkIds = append(networkIds, networkId)
+			}
+		})
+	})
+	for _, networkId := range networkIds {
+		result.LookedCount += 1
+		if startFallenNetworkDowngradeGrace(ctx, networkId) {
+			result.StartedCount += 1
+		}
+	}
+	return
+}
+
+// The detector's start of one network's grace, its fall, tier, row and head row read again at the source of truth:
+// nothing for a network that left no tier, pays again, keeps no hosted log, or has a grace. Answers whether it started
+// one.
+func startFallenNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (started bool) {
+	downgradeTime, _, fell := NetworkDowngradeTime(ctx, networkId)
+	if !fell {
+		return false
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
+			return
+		}
+		row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
+		if row.endTime != nil || !networkKeepsHostedLogInTx(ctx, tx, networkId) {
+			return
+		}
+		_, started = startDowngradeGraceInTx(ctx, tx, networkId, downgradeTime)
 	})
 	return
 }

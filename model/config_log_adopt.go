@@ -169,7 +169,10 @@ func (self *ConfigLogSequencer) Adopt(ctx context.Context, networkId server.Id, 
 }
 
 // An upgrade's adoption whose Genesis is the store's and whose run ends at the store's tip: the same adoption again,
-// after a kill between its writes or a lost answer, which WriteRun completes once. nil for any other adoption.
+// after a kill between its writes or a lost answer, which WriteRun completes once. nil for any other adoption,
+// whatever its run: a renewal may carry api's own Genesis beside the entries past api's tip, which verify as no
+// handoff alone, so a run that is not a whole handoff is left to the grace's check and VerifyContinuation, never
+// refused here.
 func (self *ConfigLogSequencer) adoptRetry(ctx context.Context, networkId server.Id, tip *bridge.AuthPin, adoption *ConfigLogAdoption) (*sidecar.ConfigAdoptedRun, error) {
 	if len(adoption.Genesis) == 0 || len(adoption.Entries) == 0 {
 		return nil, nil
@@ -183,7 +186,7 @@ func (self *ConfigLogSequencer) adoptRetry(ctx context.Context, networkId server
 	}
 	run, err := self.Core().VerifyConfigHandoff(adoption.Genesis, adoption.Entries, adoption.Rows, adoption.ConfigPushes)
 	if err != nil {
-		return nil, configLogAdoptRefused(err)
+		return nil, nil
 	}
 	if adopted := run.Tip(); adopted.GetVersion() != tip.GetVersion() || !bytes.Equal(adopted.GetChain(), tip.GetChain()) {
 		return nil, nil

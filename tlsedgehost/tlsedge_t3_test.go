@@ -414,7 +414,7 @@ type t3EdgeDeviceCertificate struct {
 
 func newT3EdgeDeviceCertificate(t testing.TB, names []string, now time.Time) *t3EdgeDeviceCertificate {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

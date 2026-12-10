@@ -5,6 +5,8 @@ package oauth
 // for an outside relying party is RS256 by the kid's RSA key alone.
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
@@ -140,7 +142,7 @@ func TestPairTokenNeedsBothSignatures(t *testing.T) {
 func TestPairTokenWrongKidRefuses(t *testing.T) {
 	keys := installTestSignerKeys(t)
 	older := Testing_NewSignerKeyPair(SignerKeySetService)
-	t.Cleanup(Testing_SetSignerKeys(keys.service, older, keys.mcp, keys.admin, keys.id, keys.charge, keys.revocation))
+	t.Cleanup(Testing_SetSignerKeys(keys.service, older, keys.mcp, keys.admin, keys.id, keys.charge))
 	verifier := newTestServiceTokenVerifier(t)
 
 	claims := func() *ServiceTokenClaims {
@@ -177,7 +179,7 @@ func TestPairTokenWrongKidRefuses(t *testing.T) {
 		"an unlisted kid":              sign(unknown, unknown.Kid),
 		"no kid":                       sign(keys.service, nil),
 		"a kid that is no string":      sign(keys.service, 7),
-		"the svc- ES256 key's kid":     sign(keys.service, keys.revocation.Kid),
+		"another set's kid":            sign(keys.service, keys.admin.Kid),
 	} {
 		if _, err := verifier.Verify(token, "evs"); !errors.Is(err, ErrInvalidServiceToken) {
 			t.Errorf("%s: %v", name, err)
@@ -185,7 +187,7 @@ func TestPairTokenWrongKidRefuses(t *testing.T) {
 	}
 }
 
-// A verifier takes the pair's alg alone: ES256 under the svc- set's own ES256 key, PS256 alone and RS256 by the pair's
+// A verifier takes the pair's alg alone: the old ES256, PS256 alone and RS256 by the pair's
 // RSA key are each refused, and an mcp id token (RS256) is no access token while an access token is no id token.
 func TestPairTokenAlgAlone(t *testing.T) {
 	keys := installTestSignerKeys(t)
@@ -208,7 +210,7 @@ func TestPairTokenAlgAlone(t *testing.T) {
 		return signed
 	}
 	for name, token := range map[string]string{
-		"ES256 by the svc- ES256 key": signWith(gojwt.SigningMethodES256, keys.revocation.Kid, keys.revocation.PrivateKey),
+		"ES256 by a P-256 key":        signWith(gojwt.SigningMethodES256, keys.service.Kid, testEs256Key(t)),
 		"PS256 by the pair's RSA key": signWith(gojwt.SigningMethodPS256, keys.service.Kid, keys.service.RsaKey),
 		"RS256 by the pair's RSA key": signWith(gojwt.SigningMethodRS256, keys.service.Kid, keys.service.RsaKey),
 	} {
@@ -281,7 +283,7 @@ func TestPairIdTokenIsStandardRs256(t *testing.T) {
 func TestPairJwks(t *testing.T) {
 	keys := installTestSignerKeys(t)
 	jwks := PublicJwks(SignerKeySetService)
-	connect.AssertEqual(t, len(jwks.Keys), 2)
+	connect.AssertEqual(t, len(jwks.Keys), 1)
 	pair := jwks.Keys[0]
 	connect.AssertEqual(t, pair.Kid, keys.service.Kid)
 	connect.AssertEqual(t, pair.Kty, "RSA")
@@ -293,9 +295,6 @@ func TestPairJwks(t *testing.T) {
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, publicKey.Rsa.Equal(&keys.service.RsaKey.PublicKey), true)
 	connect.AssertEqual(t, publicKey.MlDsa.Equal(keys.service.MlDsaKey.PublicKey()), true)
-	// the svc- set's ES256 key, for rev/ objects until sig-token-verify
-	connect.AssertEqual(t, jwks.Keys[1].Kid, keys.revocation.Kid)
-	connect.AssertEqual(t, jwks.Keys[1].Alg, "ES256")
 
 	// another pair's ML-DSA key under this kid
 	swapped := *pair
@@ -338,13 +337,17 @@ func TestPairKeyFile(t *testing.T) {
 	connect.AssertEqual(t, loaded.RsaKey.Equal(key.RsaKey), true)
 	connect.AssertEqual(t, loaded.MlDsaKey.Equal(key.MlDsaKey), true)
 
+	// the chg- set takes pairs too now that sidecar's grant reader checks them
+	charged, err := parseSignerKey(&signerKeyConfig{Kid: "chg-" + strings.TrimPrefix(key.Kid, "adm-"), Alg: SignerAlgPair}, file)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, charged.Set, SignerKeySetCharge)
+
 	other := Testing_NewSignerKeyPair(SignerKeySetAdmin)
 	small, err := rsa.GenerateKey(rand.Reader, 2048)
 	connect.AssertEqual(t, err, nil)
 	mlDsa44, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	connect.AssertEqual(t, err, nil)
-	es256 := Testing_NewSignerKeyEs256(SignerKeySetAdmin)
-	es256Der, err := x509.MarshalPKCS8PrivateKey(es256.PrivateKey)
+	es256Der, err := x509.MarshalPKCS8PrivateKey(testEs256Key(t))
 	connect.AssertEqual(t, err, nil)
 	es256Pem := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: es256Der})
 
@@ -357,23 +360,27 @@ func TestPairKeyFile(t *testing.T) {
 		"an ML-DSA-44 key":           {&signerKeyConfig{Kid: key.Kid, Alg: SignerAlgPair}, testPairPem(t, key.RsaKey, mlDsa44)},
 		"the blocks swapped":         {&signerKeyConfig{Kid: key.Kid, Alg: SignerAlgPair}, testPairPem(t, key.MlDsaKey, key.RsaKey)},
 		"the RSA block alone":        {&signerKeyConfig{Kid: key.Kid, Alg: SignerAlgPair}, file[:strings.Index(string(file), "-----END PRIVATE KEY-----")+len("-----END PRIVATE KEY-----\n")]},
-		"an ES256 key in adm-":       {&signerKeyConfig{Kid: es256.Kid, Alg: signerAlgEs256}, es256Pem},
-		"a pair named ES256":         {&signerKeyConfig{Kid: key.Kid, Alg: signerAlgEs256}, file},
+		"an ES256 key in adm-":       {&signerKeyConfig{Kid: "adm-old", Alg: "ES256"}, es256Pem},
+		"a pair named ES256":         {&signerKeyConfig{Kid: key.Kid, Alg: "ES256"}, file},
 		"an alg no set takes":        {&signerKeyConfig{Kid: key.Kid, Alg: "PS256"}, file},
-		"a pair in the chg- set":     {&signerKeyConfig{Kid: "chg-" + strings.TrimPrefix(key.Kid, "adm-"), Alg: SignerAlgPair}, file},
-		"an ES256 key in the id set": {&signerKeyConfig{Kid: "id-" + strings.TrimPrefix(es256.Kid, "adm-"), Alg: signerAlgEs256}, es256Pem},
+		"an ES256 key in the id set": {&signerKeyConfig{Kid: "id-old", Alg: "ES256"}, es256Pem},
+		"an ES256 key in svc-":       {&signerKeyConfig{Kid: "svc-old", Alg: "ES256"}, es256Pem},
+		"an ES256 key in chg-":       {&signerKeyConfig{Kid: "chg-old", Alg: "ES256"}, es256Pem},
 	} {
 		if _, err := parseSignerKey(entry.config, entry.file); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
 	}
+}
 
-	// the svc- set takes an ES256 key beside its pair, for rev/ objects until sig-token-verify
-	revocation := Testing_NewSignerKeyEs256(SignerKeySetService)
-	revocationDer, err := x509.MarshalPKCS8PrivateKey(revocation.PrivateKey)
-	connect.AssertEqual(t, err, nil)
-	_, err = parseSignerKey(&signerKeyConfig{Kid: revocation.Kid, Alg: signerAlgEs256}, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: revocationDer}))
-	connect.AssertEqual(t, err, nil)
+// A P-256 key, for the old ES256 form every set now refuses.
+func testEs256Key(t testing.TB) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }
 
 // A 6 KB token passes through the test front: an HTTP server whose request header limit is the lb's 16 KiB header
