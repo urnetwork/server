@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1382,21 +1381,19 @@ type auditNetworkCreateWallet struct {
 	Blockchain string `json:"blockchain,omitempty"`
 }
 
-// The event details of a created network. The client address is the peppered
-// hash (server.ClientIpHash) and the port, never the raw ip:port: the hash
-// keeps the abuse-correlation value (same /29 or /56 bucket, same hash)
-// without holding the address. The rows are kept for
-// AuditNetworkEventExpiration (RemoveOldAuditNetworkEvents), longer than the
-// request, and backups keep them longer still. Rows written before the hash
-// were rewritten by migration_20260807_ScrubTaskAndAuditClientAddresses.
+// The event details of a created network: the sign-up request's allowlisted
+// fields, and no part of the client's address (owner, 2026-12-10: the audit
+// rows are cut to what the device lifecycle needs). The peppered hash of the
+// address and its port, which rows written before kept, had no reader; those
+// rows leave with AuditNetworkEventExpiration (RemoveOldAuditNetworkEvents).
+// Rows written before the hash were rewritten by
+// migration_20260807_ScrubTaskAndAuditClientAddresses.
 func auditNetworkCreateDetails(
 	networkCreate NetworkCreateArgs,
 	clientSession *session.ClientSession,
 ) string {
 	type Details struct {
-		NetworkCreate     auditNetworkCreateRequest `json:"network_create"`
-		ClientAddressHash string                    `json:"client_address_hash,omitempty"`
-		ClientPort        int                       `json:"client_port,omitempty"`
+		NetworkCreate auditNetworkCreateRequest `json:"network_create"`
 	}
 
 	details := Details{
@@ -1417,11 +1414,6 @@ func auditNetworkCreateDetails(
 			Blockchain: networkCreate.WalletAuth.Blockchain,
 		}
 	}
-	if clientAddressHash, clientPort, err := clientSession.ClientAddressHashPort(); err == nil {
-		details.ClientAddressHash = hex.EncodeToString(clientAddressHash[:])
-		details.ClientPort = clientPort
-	}
-
 	detailsJson, err := json.Marshal(details)
 	if err != nil {
 		panic(err)
