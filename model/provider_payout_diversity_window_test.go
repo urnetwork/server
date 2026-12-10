@@ -229,3 +229,56 @@ func TestFindProviders2PayoutRuleHoldsTheNamedExitsOfARequestWithAWindow(t *test
 		}
 	})
 }
+
+// A find over http whose caller's credential verified names no caller, but
+// hands the rule the caller's network (WithFindProviders2PayoutCaller): the
+// caller's own exits are no other party, so all three are answered beside one
+// exit of each other party. Without the verified caller its network is one
+// party like any, and one of its exits is answered.
+func TestFindProviders2PayoutRuleExemptsTheVerifiedCallersOwnExits(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		locationId := server.NewId()
+		callerNetworkId := server.NewId()
+		ownClientIds := map[server.Id]bool{}
+		scores := []*ClientScore{}
+		for range 3 {
+			score := payoutDiversityTestProvider(ctx, callerNetworkId)
+			ownClientIds[score.ClientId] = true
+			scores = append(scores, score)
+		}
+		for range 3 {
+			scores = append(scores, payoutDiversityTestProvider(ctx, server.NewId()))
+		}
+		writePayoutDiversityTestPool(ctx, t, locationId, scores)
+
+		find := func(verified bool) (ownCount int, total int) {
+			t.Helper()
+			args := &FindProviders2Args{Specs: []*ProviderSpec{{LocationId: &locationId}}}
+			// the public route's find, which names no caller
+			clientSession := testingCreateProviderSearchSession(ctx, nil)
+			if verified {
+				clientSession.Ctx = WithFindProviders2PayoutCaller(clientSession.Ctx, callerNetworkId)
+			}
+			result, err := FindProviders2(args, clientSession)
+			if err != nil || result == nil {
+				t.Fatalf("find providers: %v", err)
+			}
+			assertEgressTestNoRepeats(t, result.Providers)
+			for _, provider := range result.Providers {
+				if ownClientIds[provider.ClientId] {
+					ownCount += 1
+				}
+			}
+			return ownCount, len(result.Providers)
+		}
+		if ownCount, total := find(true); ownCount != 3 || total != 6 {
+			t.Errorf("with the caller verified, the answer holds %d of its 3 own exits of %d, want 3 of 6", ownCount, total)
+		}
+		if ownCount, total := find(false); ownCount != 1 || total != 4 {
+			t.Errorf("without the caller, the answer holds %d of its own exits of %d, want 1 of 4", ownCount, total)
+		}
+	})
+}

@@ -45,11 +45,13 @@
 // ip_remote_multi_client_recent_exits.go), which would otherwise bring back a
 // second exit of a party the window holds. An exit of the caller's own network
 // is the caller's own device, no other party, and neither counts nor is left
-// out. The caller
-// is known only where the request is authenticated: hosted devices
-// (localclient) and an exit_class request over http. The public route reads no
-// credential for any other find (handlers.serveFindProviders2), so there the
-// caller's own exits count as any party's: stricter, never looser.
+// out. The caller is known where its credential verifies: hosted devices
+// (localclient), an exit_class request over http, and any other find over
+// http that carries a credential, which the route reads for the Quality pool
+// and hands the rule the network of (handlers.serveFindProviders2,
+// WithFindProviders2PayoutCaller) while the find itself still names no
+// caller. A find without a credential, or with one that does not verify,
+// counts the caller's own exits as any party's: stricter, never looser.
 //
 // The groups are read from the database as the draws need them, bounded by
 // PayoutGroupWindowMaxCount and by PayoutGroupReadTimeout of read time. A read
@@ -395,6 +397,24 @@ func (self *payoutGroupReadFailureLog) failed(now time.Time, interval time.Durat
 	self.stateLock.Unlock()
 	glog.Warningf("[nclm]findproviders2 payout group reads fail: %d since the last notice, the last %s (%v); exits are grouped by the groups last read or by their network\n", failureCount, outcome, err)
 	return failureCount
+}
+
+// The network whose credential the caller of a find verified, beside a session
+// that names no caller (handlers.serveFindProviders2): the payout diversity
+// rule exempts its exits as it exempts an authenticated caller's (see the
+// file comment). Nothing else of the find reads it.
+type findProviders2PayoutCallerContextKey struct{}
+
+// WithFindProviders2PayoutCaller returns ctx carrying the network the find's
+// caller verified, for the payout diversity rule alone.
+func WithFindProviders2PayoutCaller(ctx context.Context, networkId server.Id) context.Context {
+	return context.WithValue(ctx, findProviders2PayoutCallerContextKey{}, networkId)
+}
+
+// The network the context says the find's caller verified, if any.
+func findProviders2PayoutCaller(ctx context.Context) (server.Id, bool) {
+	networkId, ok := ctx.Value(findProviders2PayoutCallerContextKey{}).(server.Id)
+	return networkId, ok && networkId != (server.Id{})
 }
 
 // Keeps, in answer order, every exempt provider (a named provider of a request

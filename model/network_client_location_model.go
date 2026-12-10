@@ -6957,6 +6957,9 @@ func findProviders2Answer(
 	var callerNetworkId server.Id
 	if session.ByJwt != nil {
 		callerNetworkId = session.ByJwt.NetworkId
+	} else if networkId, ok := findProviders2PayoutCaller(session.Ctx); ok {
+		// a caller the route verified for this rule alone
+		callerNetworkId = networkId
 	}
 	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, callerNetworkId, namedClientIds)
 	// under strict post-quantum identity every draw takes listed providers
