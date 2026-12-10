@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 // One sidecar's client on the routes: its token, ClientKey and identity key.
@@ -40,20 +41,19 @@ type sidecarRouteClient struct {
 	sidecarId   server.Id
 	token       string
 	clientKey   ed25519.PrivateKey
-	identityKey ed25519.PrivateKey
+	identityKey *bridge.SigningSeamKey
 	jti         int
 }
 
 // A strict_exp client of the fixture's network, as a sidecar's enrollment leaves one: marked,
 // unbound, with a fresh ClientKey and, unless identityKey is given, a fresh identity.
-func newSidecarRouteClient(t *testing.T, self *routeAccessDbFixture, sidecarId *server.Id, identityKey ed25519.PrivateKey) *sidecarRouteClient {
+func newSidecarRouteClient(t *testing.T, self *routeAccessDbFixture, sidecarId *server.Id, identityKey *bridge.SigningSeamKey) *sidecarRouteClient {
 	t.Helper()
 	result := self.mintMarked(t, self.root(), map[string]any{"admin_refused": true, "strict_exp": true}, nil)
 	_, clientKey, err := ed25519.GenerateKey(rand.Reader)
 	server.Raise(err)
 	if identityKey == nil {
-		_, identityKey, err = ed25519.GenerateKey(rand.Reader)
-		server.Raise(err)
+		identityKey = bridge.TestSigningKey(server.NewId().String())
 	}
 	client := &sidecarRouteClient{
 		fixture:     self,

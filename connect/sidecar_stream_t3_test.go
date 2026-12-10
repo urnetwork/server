@@ -8,7 +8,6 @@ package connect
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"io"
@@ -56,10 +55,14 @@ func newTestT3SidecarPair(t testing.TB, ctx context.Context, env *peerDiscoveryE
 		if err != nil {
 			t.Fatal(err)
 		}
+		identityKey, err := bridge.SigningKeyFromSeed(identitySeed)
+		if err != nil {
+			t.Fatal(err)
+		}
 		at := authority.AdmitSidecar(&sidecartest.FakeAuthorityAdmission{
 			SidecarId:         sidecarId,
 			MemberId:          sidecar.NewId(),
-			IdentityPublicKey: ed25519.NewKeyFromSeed(identitySeed).Public().(ed25519.PublicKey),
+			IdentityPublicKey: identityKey.PublicKey(),
 		})
 		chain := sha256.Sum256([]byte(name))
 		authority.SetPin(&bridge.AuthPin{Version: at, Chain: chain[:]})

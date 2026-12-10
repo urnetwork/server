@@ -859,17 +859,37 @@ func TestSocketStoreStoreFindIsOneScript(t *testing.T) {
 				t.Fatalf("a named holder's pick: %+v", pick)
 			}
 		}
-		page, cursor, err := store.ListListenerPage(ctx, networkId, []byte(sidecar.SocketStoreName), "", 10)
-		if err != nil || cursor != "" || len(page) != 3 {
-			t.Fatalf("the listeners page: %d %q %v", len(page), cursor, err)
+		// every page to the end: a scan may stop with a cursor short of the group's last bucket once count is sampled,
+		// its m fields all given, and the next page then comes back empty
+		listed := map[connect.Id]bool{}
+		cursor := ""
+		for pageCount := 0; ; pageCount += 1 {
+			if 100 < pageCount {
+				t.Fatal("the pages never ended")
+			}
+			page, next, err := store.ListListenerPage(ctx, networkId, []byte(sidecar.SocketStoreName), cursor, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for index, listener := range page {
+				if 0 < index && page[index-1].Candidate.ListenerClientId.Cmp(listener.Candidate.ListenerClientId) >= 0 {
+					t.Fatal("a page out of order")
+				}
+				if listed[listener.Candidate.ListenerClientId] {
+					t.Fatal("a lease listed twice")
+				}
+				listed[listener.Candidate.ListenerClientId] = true
+				if !bytes.Equal(listener.Registration.StoreGenesis, geneses[listener.Candidate.ListenerClientId]) {
+					t.Fatal("a listed lease's store_genesis")
+				}
+			}
+			if next == "" {
+				break
+			}
+			cursor = next
 		}
-		for index, listener := range page {
-			if 0 < index && page[index-1].Candidate.ListenerClientId.Cmp(listener.Candidate.ListenerClientId) >= 0 {
-				t.Fatal("a page out of order")
-			}
-			if !bytes.Equal(listener.Registration.StoreGenesis, geneses[listener.Candidate.ListenerClientId]) {
-				t.Fatal("a listed lease's store_genesis")
-			}
+		if len(listed) != len(holders) {
+			t.Fatalf("%d listed of %d leases", len(listed), len(holders))
 		}
 		listeners, err := store.ListListeners(ctx, networkId, []byte(sidecar.SocketStoreName))
 		if err != nil || len(listeners) != 3 {
@@ -878,8 +898,8 @@ func TestSocketStoreStoreFindIsOneScript(t *testing.T) {
 	})
 }
 
-// A listeners page bounds what one call examines: a group larger than count pages through a small hash's single
-// HSCAN batch by the cursor, each lease once, a malformed cursor refused.
+// A listeners page bounds what one call examines: a group larger than count pages through its HSCAN batches by the
+// cursor, each lease once, a malformed cursor refused.
 func TestSocketStoreListenerPagesBatch(t *testing.T) {
 	testEnv := server.DefaultTestEnv()
 	testEnv.Run(t, func(t testing.TB) {
@@ -933,6 +953,90 @@ func TestSocketStoreListenerPagesBatch(t *testing.T) {
 			if _, _, err := store.ListListenerPage(ctx, networkId, registration.NameKey(), bad, 2); !errors.Is(err, socketsservice.ErrSocketStoreRequest) {
 				t.Fatalf("cursor %q: %v", bad, err)
 			}
+		}
+	})
+}
+
+// A group's hash is a hashtable, its m records longer than a listpack holds, and HSCAN gives it a bucket or a few a
+// call. At a count of one, a bucket holding two leases is a batch larger than its page: the next page scans that same
+// batch again past the last listener it gave, never the batch after it, so every lease lists, each once.
+func TestSocketStoreListenerPagesAHashtablesBatches(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		store := testSocketStore(clock, socketsservice.DefaultSocketStoreSettings())
+		networkId := testSocketStoreId()
+		registration := testSocketStoreRegistration()
+		want := map[connect.Id]bool{}
+		// two fields a lease, m and r, two hundred in a table of a few hundred buckets
+		for range 100 {
+			listenerId := testSocketStoreId()
+			copied := *registration
+			listenId := testSocketStoreId()
+			copied.ListenId = &listenId
+			if _, err := store.ApplyPage(ctx, &socketsservice.SocketStorePage{
+				NetworkId: networkId, ListenerClientId: listenerId, SetVersion: 1, SidecarId: &listenerId,
+				Registrations: []*sidecar.SocketRegistration{&copied},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want[listenerId] = true
+		}
+		groupKey := socketGroupKeys(networkId, registration.NameKey())[0]
+		server.Redis(ctx, func(client server.RedisClient) {
+			encoding, err := client.ObjectEncoding(ctx, groupKey).Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if encoding != "hashtable" {
+				t.Fatalf("the group's hash is a %s, not a hashtable", encoding)
+			}
+			// each lookup takes a step of an incremental rehash: settle any, so the scan's buckets hold still while
+			// the pages run, as nothing writes the group between them
+			absent := make([]string, 4096)
+			for index := range absent {
+				absent[index] = fmt.Sprintf("absent:%d", index)
+			}
+			if err := client.HMGet(ctx, groupKey, absent...).Err(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		seen := map[connect.Id]bool{}
+		// pages whose batch had more past them
+		resumedCount := 0
+		cursor := ""
+		for pageCount := 0; ; pageCount += 1 {
+			if 10000 < pageCount {
+				t.Fatal("the pages never ended")
+			}
+			page, next, err := store.ListListenerPage(ctx, networkId, registration.NameKey(), cursor, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if 1 < len(page) {
+				t.Fatalf("a page of %d", len(page))
+			}
+			for _, listener := range page {
+				if seen[listener.Candidate.ListenerClientId] || !want[listener.Candidate.ListenerClientId] {
+					t.Fatal("a lease twice or another's")
+				}
+				seen[listener.Candidate.ListenerClientId] = true
+			}
+			if next == "" {
+				break
+			}
+			if _, after, _ := strings.Cut(next, ":"); after != "" {
+				resumedCount += 1
+			}
+			cursor = next
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("%d of %d leases listed", len(seen), len(want))
+		}
+		// a hundred leases in a table of a few hundred buckets share one somewhere, all but surely
+		if resumedCount == 0 {
+			t.Fatal("no batch held more than its page")
 		}
 	})
 }

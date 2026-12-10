@@ -7,7 +7,6 @@ package socketshost
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -45,7 +44,7 @@ func (self *t3World) storeRegistration(caller *t3Sidecar, mark string, storeGene
 	}
 	claim, err := proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 		Body:      body,
-		Signature: ed25519.Sign(caller.device.Key, bridge.SignedBytes(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body)),
+		Signature: socketsSeamKey(caller.device.Key).Sign(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body),
 		Type:      uint32(bridge.SignedType_SIGNED_SOCKET_REGISTRATION),
 	})
 	if err != nil {
