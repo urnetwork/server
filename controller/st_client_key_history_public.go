@@ -6,9 +6,15 @@
 // chain RPC. A consumer client has none of those and is not chain-aware.
 //
 // This read exists so an ordinary client can corroborate the identity key a
-// contract handed it against evidence the operator already signed. It signs
-// nothing at request time and touches no key material or RPC: every record it
-// returns was signed when it was stored. See connect/DESIGNNOTES3 §6.1.
+// contract handed it against evidence the operator already signed. Every
+// record it returns was signed when it was stored, and it touches no RPC. See
+// connect/DESIGNNOTES3 §6.1.
+//
+// A client with post quantum on also asks for the platform's post-quantum
+// attestation of the history's head (G6, connect PLATFORM-AUTH.md §11), which
+// the api's key-history signer makes for the answer (platform_signature.go):
+// one ML-DSA-87 signature, under a key a pinned platform root certified, over
+// the head's hash, which the hash chain extends to every generation.
 package controller
 
 import (
@@ -18,6 +24,9 @@ import (
 	"math"
 
 	"github.com/urfoundation/sn/protocol"
+
+	"github.com/urnetwork/connect"
+	connectprotocol "github.com/urnetwork/connect/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -59,6 +68,11 @@ func stClientKeyHistoryDomain() (protocol.ClientKeyHistoryDomain, bool) {
 
 type GetClientKeyHistoryArgs struct {
 	ClientId server.Id `json:"client_id"`
+	// The request asks for the post-quantum attestation of the head (the
+	// query's post_quantum=v1, connect ParsePlatformSignatureRequest), and
+	// names the key-history signer certificates the client holds.
+	PostQuantum                 bool                                                      `json:"-"`
+	HeldCertificateHashPrefixes [][connectprotocol.PlatformCertificateHashPrefixSize]byte `json:"-"`
 }
 
 // History is the ordered signed registrations, generation 1 first. Empty means
@@ -68,6 +82,9 @@ type GetClientKeyHistoryArgs struct {
 // an availability signal and a consumer must not confuse the two.
 type GetClientKeyHistoryResult struct {
 	History [][]byte `json:"history"`
+	// The post-quantum attestation of the head, when the request asked for it
+	// and the api's key-history signer made one; never for an empty history.
+	PostQuantum *connect.ClientKeyHistoryPostQuantum `json:"post_quantum,omitempty"`
 }
 
 // GetClientKeyHistory backs `GET /key/<client_id>/history`. Unauthenticated,
@@ -111,5 +128,9 @@ func GetClientKeyHistory(
 	for _, record := range records {
 		history = append(history, record.RegistrationBytes)
 	}
-	return &GetClientKeyHistoryResult{History: history}, nil
+	result := &GetClientKeyHistoryResult{History: history}
+	if args.PostQuantum {
+		result.PostQuantum = keyHistoryPostQuantum(domain, args.ClientId, records, args.HeldCertificateHashPrefixes)
+	}
+	return result, nil
 }

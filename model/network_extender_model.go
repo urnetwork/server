@@ -228,6 +228,15 @@ type NetworkExtenderDnsAddress struct {
 	CountryCode   string
 	DirectoryTier int
 	CanaryChannel string
+	// when the extender's identity was first activated, which a re-activation
+	// keeps: where the stable extenders cannot fill a sample, the oldest
+	// identity is taken first
+	CreateTime time.Time
+	// whether a sample takes this address only once the stable ones cannot
+	// fill it (ExtenderSampleSettings.StableTimeout): its extender's identity
+	// was created, or last revoked, after the reader's stableBefore, or the
+	// address failed its latest uptime probe (C3). The zero value is stable.
+	Unstable bool
 }
 
 // GetActiveNetworkExtenderForRecord loads what a record of one extender is
@@ -1311,7 +1320,16 @@ func GetActiveNetworkExtenderProbeTargets(ctx context.Context) []*NetworkExtende
 // this pool are a client's first contact, and the webrtc carrier signals
 // through an exchange connection a client in first contact does not have
 // (connect/EXTENDER.md S8).
-func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtenderDnsAddress {
+//
+// stableBefore is ExtenderSampleSettings.StableBefore at the time of the
+// draw. An address is Unstable when its extender's identity was created after
+// it, when a revocation of the identity was queued after it, or when the
+// address failed its latest uptime probe. Every revocation is queued as a
+// publish row (revokeNetworkExtenderInTx), so an identity withdrawn and back
+// within the window is caught; one revoked before the window and back within
+// it is judged by its age alone. The revocations are read through the
+// queue's publish time index, which bounds the read to the window's rows.
+func GetActiveNetworkExtenderDnsAddresses(ctx context.Context, stableBefore time.Time) []*NetworkExtenderDnsAddress {
 	addresses := []*NetworkExtenderDnsAddress{}
 
 	server.Db(ctx, func(conn server.PgConn) {
@@ -1327,7 +1345,13 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 				network_extender_address.ip,
 				network_extender.directory_tier,
 				COALESCE(network_extender.canary_channel, ''),
-				network_extender_address.carriers
+				network_extender_address.carriers,
+				network_extender.create_time,
+				(
+					$2 < network_extender.create_time OR
+					revocation.extender_id IS NOT NULL OR
+					0 < network_extender_address.consecutive_probe_failures
+				)
 			FROM network_extender
 			INNER JOIN network_extender_address ON
 				network_extender_address.extender_id = network_extender.extender_id AND
@@ -1337,10 +1361,21 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 				derived_location.node_id = network_extender.extender_id
 			LEFT JOIN location AS derived_country ON
 				derived_country.location_id = derived_location.country_location_id
+			LEFT JOIN (
+				SELECT DISTINCT extender_id
+				FROM network_extender_publish
+				WHERE
+					(published_time IS NULL OR $2 < published_time) AND
+					$2 < create_time AND
+					kind = $3
+			) AS revocation ON
+				revocation.extender_id = network_extender.extender_id
 			WHERE network_extender.active
 			ORDER BY network_extender.extender_id, network_extender_address.ip_version
 			`,
 			DerivedLocationNodeKindExtender,
+			stableBefore.UTC(),
+			NetworkExtenderPublishKindRevocation,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -1356,6 +1391,8 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 					&address.DirectoryTier,
 					&address.CanaryChannel,
 					&carriers,
+					&address.CreateTime,
+					&address.Unstable,
 				))
 				if !ExtenderAddressFirstContact(splitExtenderCarriers(carriers)) {
 					continue

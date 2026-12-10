@@ -96,14 +96,17 @@ func testExtenderDnsRealSigner(
 }
 
 // One dual-stack extender's rows, its key derived from its name so a run
-// places it where the last run did.
+// places it where the last run did. The extender is its own network, as in
+// testExtenderDnsAddresses.
 func testExtenderDnsDualStackAddresses(countryCode string, index int) []*model.NetworkExtenderDnsAddress {
 	extenderId := server.NewId()
+	networkId := server.NewId()
 	publicKey := testExtenderDnsKey(fmt.Sprintf("china-shaped/%s/%d", countryCode, index))
 	addresses := []*model.NetworkExtenderDnsAddress{}
 	for _, ipVersion := range extenderDnsIpVersions {
 		addresses = append(addresses, &model.NetworkExtenderDnsAddress{
 			ExtenderId:  extenderId,
+			NetworkId:   networkId,
 			PublicKey:   publicKey,
 			IpVersion:   ipVersion,
 			Ip:          netip.MustParseAddr(testExtenderDnsIp(ipVersion, index)),

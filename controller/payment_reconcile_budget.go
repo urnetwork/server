@@ -83,6 +83,14 @@ type PaymentReconcileSettings struct {
 	// forgotten two days after the lapse. A lapsed row can only be credited:
 	// the end direction acts only on a window that is still open. 90 days.
 	LapsedWindow time.Duration
+	// The most credited coin receipts one run of a coin takes as gone from the
+	// chain (cryptoReconcileVerify): their credits ended, or for a coin whose
+	// credits stand (Bitcoin) their receipts marked orphaned. Real reorgs past
+	// the final depth are near impossible; many receipts vanishing at once is
+	// a wallet that was rebuilt or lost its history, and acting on its word
+	// would be the outage, so more than this at once changes nothing and is an
+	// error for an operator. 3. Non-positive takes no receipt as gone.
+	CryptoMaxOrphansPerRun int
 	// How long after its start a run may still spend store calls. Past it every
 	// leg stops as if its budget had run out (budget_exhausted, deadline), so
 	// the run writes its checkpoints and heartbeat well inside its task's
@@ -183,7 +191,9 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		RenewalLegApiBudget: 2000,
 		RowLimit:            1000,
 		LapsedWindow:        90 * 24 * time.Hour,
-		RunTimeBudget:       20 * time.Minute,
+		// credits left the chain at once beyond this: a wallet to check
+		CryptoMaxOrphansPerRun: 3,
+		RunTimeBudget:          20 * time.Minute,
 		// the App Store keeps 180 days of notification history
 		AppleHistoryFirstLookback:   180 * 24 * time.Hour,
 		AppleHistoryOverlap:         24 * time.Hour,

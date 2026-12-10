@@ -205,3 +205,39 @@ func GetPlatformAuthHostKeyEnds(ctx context.Context, purpose int) map[string]tim
 	})
 	return hostEnds
 }
+
+// The certificates of host's keys of a purpose whose dates hold at, newest
+// first, at most limit: the extender directory signer's certificates a hello
+// hands to a client with post quantum on (G8), since a record signed under any
+// of them may still be valid. No seed is read.
+func GetPlatformAuthCertificates(ctx context.Context, host string, purpose int, at time.Time, limit int) [][]byte {
+	certificates := [][]byte{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT certificate
+				FROM platform_auth_server_key
+				WHERE
+					host = $1 AND
+					purpose = $2 AND
+					not_before <= $3 AND
+					$3 < not_after
+				ORDER BY not_before DESC
+				LIMIT $4
+			`,
+			host,
+			purpose,
+			at.UTC(),
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var certificate []byte
+				server.Raise(result.Scan(&certificate))
+				certificates = append(certificates, certificate)
+			}
+		})
+	})
+	return certificates
+}
