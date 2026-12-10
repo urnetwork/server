@@ -1,9 +1,10 @@
 package platformauth
 
-// The issuing job: one run issues the day's server keys and exits. A timer on
-// one host runs it daily, in IssueSettings' window, with the root mounted for
-// that run alone (connect PLATFORM-AUTH.md §7); the owner runs it by hand to
-// bootstrap or to replace a key, which the watch alerts on as unscheduled.
+// The issuing job: one run issues the day's server keys, and the day's
+// key-history and extender directory signer keys (G6, G8), and exits. A timer
+// on one host runs it daily, in IssueSettings' window, with the root mounted
+// for that run alone (connect PLATFORM-AUTH.md §7); the owner runs it by hand
+// to bootstrap or to replace a key, which the watch alerts on as unscheduled.
 
 import (
 	"context"
@@ -104,6 +105,11 @@ func runIssue(ctx context.Context, rootPath string, manual bool, settings *Issue
 		return err
 	}
 	issued, err := IssueServerKeys(ctx, loaded.root, wrapSecret, hosts, dependencies.issuerHost(), schedule, now, settings, dependencies.insert)
-	glog.Infof("[platformauth]issued %d of %d keys under root %x (%s)\n", len(issued), len(hosts), loaded.keyId[:8], schedule)
+	glog.Infof("[platformauth]issued %d of %d server keys under root %x (%s)\n", len(issued), len(hosts), loaded.keyId[:8], schedule)
+	if err != nil {
+		return err
+	}
+	signerIssued, err := IssueSignerKeys(ctx, loaded.root, wrapSecret, dependencies.issuerHost(), schedule, now, settings, dependencies.insert)
+	glog.Infof("[platformauth]issued %d of %d signer keys under root %x (%s)\n", len(signerIssued), len(SignerPurposes), loaded.keyId[:8], schedule)
 	return err
 }
