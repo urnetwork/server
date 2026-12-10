@@ -13,33 +13,44 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// How long the rendezvous holds the first writer to reach it for a second. Far
-// below the transactions' lock timeout (server.PgLockTimeout), which a writer
-// queued on the extender's row behind a held one must not reach.
-const extenderLockRendezvousWindow = 500 * time.Millisecond
+// Only a bound on a broken run: a writer that sees none of the rendezvous's
+// conditions this long fails the test instead of hanging it. The conditions
+// themselves are read from the database, never from a wait.
+const extenderLockRendezvousStuck = 60 * time.Second
+
+// How often a writer held in the rendezvous reads the database again.
+const extenderLockRendezvousPoll = 10 * time.Millisecond
 
 // Holds each writer that reaches it, after the writer deactivated its own
-// address and before it locks the extender's other addresses, until a second
-// writer is there too or the window passes, and counts how many were ever
-// there at once.
+// address and before it locks the extender's other addresses, until it can
+// tell the order the writers lock in, and counts how many were ever there at
+// once. It lets the writer go on when:
+//   - a second writer is there too. Both hold their own address, and each
+//     then waits for the other's: the deadlock PostgreSQL breaks after
+//     deadlock_timeout;
+//   - another backend of this database waits for a lock in a statement on an
+//     extender table. Here that is the other writer, queued on the extender's
+//     row, which it locks before anything else;
+//   - every other writer has returned, so no second one can come.
 //
-// Two writers that each lock their own address first both get there, each
-// holding the address the other then waits for: the deadlock PostgreSQL breaks
-// after deadlock_timeout. Two that take the extender's row first never do,
-// since the second still waits for that row.
+// What it decides on is what the database reports, so it decides the same
+// whatever the machine's load.
 type extenderLockRendezvous struct {
-	window    time.Duration
+	ctx       context.Context
 	stateLock sync.Mutex
 	inside    int
 	maxInside int
+	// writers started and not yet returned
+	running   int
+	stuck     bool
 	met       chan struct{}
 	metClosed bool
 }
 
-func newExtenderLockRendezvous(window time.Duration) *extenderLockRendezvous {
+func newExtenderLockRendezvous(ctx context.Context) *extenderLockRendezvous {
 	return &extenderLockRendezvous{
-		window: window,
-		met:    make(chan struct{}),
+		ctx: ctx,
+		met: make(chan struct{}),
 	}
 }
 
@@ -52,15 +63,37 @@ func (self *extenderLockRendezvous) arrive() {
 		close(self.met)
 	}
 	self.stateLock.Unlock()
+	defer func() {
+		self.stateLock.Lock()
+		self.inside -= 1
+		self.stateLock.Unlock()
+	}()
 
-	select {
-	case <-self.met:
-	case <-time.After(self.window):
+	stuckTime := time.Now().Add(extenderLockRendezvousStuck)
+	for {
+		select {
+		case <-self.met:
+			return
+		default:
+		}
+		self.stateLock.Lock()
+		alone := self.running <= 1
+		self.stateLock.Unlock()
+		if alone || testExtenderLockWaiting(self.ctx) {
+			return
+		}
+		if time.Now().After(stuckTime) {
+			self.stateLock.Lock()
+			self.stuck = true
+			self.stateLock.Unlock()
+			return
+		}
+		select {
+		case <-self.met:
+			return
+		case <-time.After(extenderLockRendezvousPoll):
+		}
 	}
-
-	self.stateLock.Lock()
-	self.inside -= 1
-	self.stateLock.Unlock()
 }
 
 // The most writers that were inside the rendezvous at once.
@@ -70,9 +103,19 @@ func (self *extenderLockRendezvous) maxInsideAtOnce() int {
 	return self.maxInside
 }
 
+// Whether a writer gave up on the rendezvous.
+func (self *extenderLockRendezvous) gaveUp() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.stuck
+}
+
 // Runs the writers on their own goroutines, released together, and fails the
 // test with whatever one of them raised.
-func runExtenderWritersAtOnce(t testing.TB, writers ...func()) {
+func (self *extenderLockRendezvous) runWritersAtOnce(t testing.TB, writers ...func()) {
+	self.stateLock.Lock()
+	self.running = len(writers)
+	self.stateLock.Unlock()
 	start := make(chan struct{})
 	raised := make([]any, len(writers))
 	var wait sync.WaitGroup
@@ -80,6 +123,11 @@ func runExtenderWritersAtOnce(t testing.TB, writers ...func()) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
+			defer func() {
+				self.stateLock.Lock()
+				self.running -= 1
+				self.stateLock.Unlock()
+			}()
 			defer func() {
 				raised[i] = recover()
 			}()
@@ -94,6 +142,28 @@ func runExtenderWritersAtOnce(t testing.TB, writers ...func()) {
 			t.Fatalf("writer %d raised: %v", i, r)
 		}
 	}
+}
+
+// Whether another backend of this database waits for a lock in a statement on
+// an extender table.
+func testExtenderLockWaiting(ctx context.Context) (waiting bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+			SELECT EXISTS (
+				SELECT 1
+				FROM pg_stat_activity
+				WHERE
+					datname = current_database() AND
+					pid != pg_backend_pid() AND
+					wait_event_type = 'Lock' AND
+					query LIKE '%network_extender%'
+			)
+			`,
+		).Scan(&waiting))
+	})
+	return
 }
 
 // The revocations queued for one extender.
@@ -144,14 +214,14 @@ func TestRecordNetworkExtenderProbeResultBothFamiliesAtOnceQueueOnTheExtender(t 
 			probe(6)
 		}
 
-		rendezvous := newExtenderLockRendezvous(extenderLockRendezvousWindow)
+		rendezvous := newExtenderLockRendezvous(ctx)
 		Testing_NetworkExtenderProbeBarrier = rendezvous.arrive
 		t.Cleanup(func() {
 			Testing_NetworkExtenderProbeBarrier = nil
 		})
 
 		outcomes := make([]*NetworkExtenderProbeOutcome, 2)
-		runExtenderWritersAtOnce(
+		rendezvous.runWritersAtOnce(
 			t,
 			func() { outcomes[0] = probe(4) },
 			func() { outcomes[1] = probe(6) },
@@ -159,6 +229,7 @@ func TestRecordNetworkExtenderProbeResultBothFamiliesAtOnceQueueOnTheExtender(t 
 		Testing_NetworkExtenderProbeBarrier = nil
 
 		// never both inside, each holding its own address
+		connect.AssertEqual(t, rendezvous.gaveUp(), false)
 		connect.AssertEqual(t, rendezvous.maxInsideAtOnce(), 1)
 
 		connect.AssertEqual(t, outcomes[0].AddressDeactivated, true)
@@ -218,7 +289,7 @@ func TestRetireDisplacedNetworkExtendersAndAProbeOfTheOtherFamilyQueueOnTheExten
 			networkId, []byte("extender-public-key-lockorder-new1"), 4, "192.0.2.43", 443, connect.ExtenderCarrierTcp,
 		), sign)
 
-		rendezvous := newExtenderLockRendezvous(extenderLockRendezvousWindow)
+		rendezvous := newExtenderLockRendezvous(ctx)
 		Testing_NetworkExtenderProbeBarrier = rendezvous.arrive
 		Testing_NetworkExtenderRetireBarrier = rendezvous.arrive
 		t.Cleanup(func() {
@@ -228,7 +299,7 @@ func TestRetireDisplacedNetworkExtendersAndAProbeOfTheOtherFamilyQueueOnTheExten
 
 		var retirements []*NetworkExtenderRetirement
 		var outcome *NetworkExtenderProbeOutcome
-		runExtenderWritersAtOnce(
+		rendezvous.runWritersAtOnce(
 			t,
 			func() {
 				retirements = RetireDisplacedNetworkExtenders(ctx, newer, 4, server.NowUtc(), testRevocationSigner())
@@ -239,6 +310,7 @@ func TestRetireDisplacedNetworkExtendersAndAProbeOfTheOtherFamilyQueueOnTheExten
 		Testing_NetworkExtenderRetireBarrier = nil
 
 		// never both inside, each holding one of the identity's addresses
+		connect.AssertEqual(t, rendezvous.gaveUp(), false)
 		connect.AssertEqual(t, rendezvous.maxInsideAtOnce(), 1)
 
 		connect.AssertEqual(t, len(retirements), 1)
