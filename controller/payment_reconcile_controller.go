@@ -3355,7 +3355,9 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 //
 //	receipt in review as short, its invoice now covered (a top-up arrived)
 //	    -> credit through the one credit (the scanner does this too; this is
-//	       the safety net)
+//	       the safety net), after the scanner's sanctions screen for a coin
+//	       whose senders the chain names: a hold is the scanner's hold, and
+//	       senders that cannot be read now wait for a later run
 //	credited receipt at final depth (or credited long ago and never final)
 //	    that the daemon no longer shows with the same output and amount,
 //	    from a wallet that passed its identity check, whose scanner is
@@ -3375,9 +3377,11 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 //	    receipts' -> error (ledger): an output the scanner missed, for example
 //	    beyond the Monero lookahead
 //
-// The first leg needs no daemon. The others run when the coin's vault file
-// is there; with none, credited receipts awaiting re-verification are an
-// error (they cannot be checked), and nothing else is to be done.
+// The first leg needs no daemon but to screen a coin whose senders the chain
+// names (without one, such a coin's review is left uncredited). The others
+// run when the coin's vault file is there; with none, credited receipts
+// awaiting re-verification are an error (they cannot be checked), and nothing
+// else is to be done.
 
 // A credited receipt not stamped final this long after the scanner last saw
 // it is re-checked anyway: a credited transaction that left the chain stops
@@ -3428,12 +3432,23 @@ func reconcileEthereum(run *paymentReconcileRun, since time.Time) (bool, error) 
 }
 
 func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) {
-	ctx := run.clientSession.Ctx
+	// the chain readers' own reads run on the run's session (cryptoWithSession)
+	ctx := cryptoWithSession(run.clientSession.Ctx, run.connOwner)
 	store := cryptoAssetMarket(asset)
 	config := cryptoPayConfigFunc()
 	policy := cryptoIntentPolicyFor(config, asset)
+	// the coin's chain source: leg 1's screen and leg 2's re-verification
+	// read it. Building it calls nothing
+	wallet, _, walletErr := cryptoWalletForAsset(config, asset)
 
-	// leg 1: receipts held as short whose invoice is now covered
+	// leg 1: receipts held as short whose invoice is now covered. A coin whose
+	// senders the chain names is screened first, as the scanner screens it
+	// (crypto_pay_screen.go): clean is credited; a match, or a sender that
+	// cannot be screened, is held for review instead (the scanner's hold);
+	// senders that cannot be read now, or no chain source to read them from,
+	// leave the invoice uncredited until a later run or scan. A dry run
+	// screens without holding, and records would_credit only for a clean one
+	screened := slices.Contains(cryptoPayScreenedAssets, asset)
 	review := model.ListCryptoPaymentReceiptsByStateInConn(
 		run.connOwner,
 		ctx,
@@ -3460,6 +3475,26 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 		view := cryptoEvaluateIntent(intent, receipts, policy, run.now)
 		if view.Action != cryptoIntentActionCredit {
 			continue
+		}
+		if screened {
+			if walletErr != nil {
+				// never credited unscreened
+				continue
+			}
+			// the screen reads the chain source: a store call of the run's
+			// budget, as each of leg 2's
+			if !run.spend(store) {
+				return false, nil
+			}
+			var outcome cryptoScreenOutcome
+			if run.dryRun {
+				outcome, _, _ = cryptoScreenReceipts(ctx, asset, wallet, view.CreditReceipts)
+			} else {
+				outcome = cryptoScreenCreditInConn(run.connOwner, ctx, asset, intentId, wallet, view.CreditReceipts)
+			}
+			if outcome != cryptoScreenClean {
+				continue
+			}
 		}
 		details := map[string]any{"intent_id": intentId.String(), "leg": "credit", "reason": "review_cleared"}
 		if run.dryRun {
@@ -3492,8 +3527,7 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 		run.now.Add(-cryptoReconcileStaleCredit),
 		run.runSettings().RowLimit,
 	)
-	wallet, _, err := cryptoWalletForAsset(config, asset)
-	if err != nil {
+	if walletErr != nil {
 		if len(toVerify) == 0 {
 			return true, nil
 		}
@@ -3561,7 +3595,9 @@ func cryptoReconcileVerify(
 	toVerify []*model.CryptoPaymentReceipt,
 	walletHeight int64,
 ) (complete bool) {
-	ctx := run.clientSession.Ctx
+	// a reader's own read of the pool (a present payment's addresses) runs on
+	// the run's session (cryptoWithSession), never a second connection
+	ctx := cryptoWithSession(run.clientSession.Ctx, run.connOwner)
 	assetConfig := config.Asset(asset)
 	byTx := map[string][]*model.CryptoPaymentReceipt{}
 	txIds := []string{}
