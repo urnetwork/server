@@ -243,10 +243,11 @@ func TestPriceTierDisplayKeepsTheStorefront(t *testing.T) {
 	connect.AssertEqual(t, display.Result().Estimate, false)
 }
 
-// The evidence a row keeps names the countries of the country signals, and a
-// connection signal's tier with no country; what a Stripe subscription keeps
-// names each signal's kind and tier once, without a country, and fits one
-// Stripe metadata value even with every kind in both tiers.
+// The evidence a row keeps names the countries of the signals no address
+// gave, and the tier alone of the request's address, the sign-up's and a
+// connection's; what a Stripe subscription keeps names each signal's kind and
+// tier once, without a country, and fits one Stripe metadata value even with
+// every kind in both tiers.
 func TestPriceTierEvidenceForTheRowAndForStripe(t *testing.T) {
 	priceTierTestTiers(t)
 	clientSession := solanaTestPaymentSession(server.NewId())
@@ -254,8 +255,8 @@ func TestPriceTierEvidenceForTheRowAndForStripe(t *testing.T) {
 	tier := ResolvePurchasePriceTier(clientSession, "PK")
 
 	connect.AssertEqual(t, tier.Evidence.rowJson(), `{"tier":"regional","source":"signals","claimed_country":"PK","signals":[`+
-		`{"kind":"ip","country":"IN","tier":"regional"},`+
-		`{"kind":"signup","country":"IN","tier":"regional"},`+
+		`{"kind":"ip","tier":"regional"},`+
+		`{"kind":"signup","tier":"regional"},`+
 		`{"kind":"connection","tier":"regional"}]}`)
 	connect.AssertEqual(t, tier.Evidence.stripe().metadataValue(), `{"tier":"regional","source":"signals","signals":["ip:regional","signup:regional","connection:regional"]}`)
 	connect.AssertEqual(t, (*PriceTierEvidence)(nil).rowJson(), "")
