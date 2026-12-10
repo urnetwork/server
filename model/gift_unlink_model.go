@@ -26,35 +26,40 @@ type giftOrderPaymentLink struct {
 	column string
 	// the purchase event base of the codes the payment made
 	purchaseEventBase func(intentId server.Id) string
-	// where an unlinked order's codes move: this, then a fresh random id
-	unlinkedPrefix string
+	// where an unlinked order's codes move
+	unlinkedBase func(intentId server.Id) string
 }
 
 var (
-	// a coin's invoice: codes crypto/<intent id>/gift/<n>
+	// a coin's invoice: codes crypto/<intent id>/gift/<n>, unlinked to a base
+	// of the invoice's unlink pointer, by which a refund of the invoice past
+	// the unlink finds the order (crypto_payment_return_model.go)
 	giftOrderCryptoLink = &giftOrderPaymentLink{
 		column:            "crypto_intent_id",
 		purchaseEventBase: CryptoPaymentPurchaseEventId,
-		unlinkedPrefix:    "crypto/unlinked/",
+		unlinkedBase:      CryptoPaymentUnlinkedGiftPurchaseEventBase,
 	}
-	// a Pay with Gamma intent: codes gamma/<intent id>/gift/<n>
+	// a Pay with Gamma intent: codes gamma/<intent id>/gift/<n>, unlinked to
+	// a fresh random base (Gamma is final sale: nothing refunds it)
 	giftOrderGammaLink = &giftOrderPaymentLink{
 		column:            "gamma_intent_id",
 		purchaseEventBase: GammaPaymentPurchaseEventId,
-		unlinkedPrefix:    "gamma/unlinked/",
+		unlinkedBase: func(intentId server.Id) string {
+			return "gamma/unlinked/" + server.NewId().String()
+		},
 	}
 )
 
 // unlinkGiftOrderPaymentInTx is the 30-day unlink of the gift order the
 // payment paid for, or was made for, in the caller's transaction: the order
 // forgets the payment's id, and its codes' purchase events, "<payment
-// base>/gift/<n>", become "<base>/gift/<n>" under a fresh random base (the
-// link's unlinked prefix and a new id), which the order takes as its own
-// purchase event base, so it still finds its codes (GetGiftOrderCodes); they
-// lose their purchase record and email. The codes are matched by their exact
-// purchase event ids, the unique key. An order never paid by it only forgets
-// the id. Then the order's facts go (unlinkGiftOrderFactsInTx). Nothing for a
-// payment no gift order names.
+// base>/gift/<n>", become "<base>/gift/<n>" under the link's unlinked base
+// (an invoice's unlink pointer, a fresh random id for Gamma), which the order
+// takes as its own purchase event base, so it still finds its codes
+// (GetGiftOrderCodes); they lose their purchase record and email. The codes
+// are matched by their exact purchase event ids, the unique key. An order
+// never paid by it only forgets the id. Then the order's facts go
+// (unlinkGiftOrderFactsInTx). Nothing for a payment no gift order names.
 func unlinkGiftOrderPaymentInTx(tx server.PgTx, ctx context.Context, link *giftOrderPaymentLink, intentId server.Id) {
 	var giftOrderId server.Id
 	var quantity int
@@ -94,7 +99,7 @@ func unlinkGiftOrderPaymentInTx(tx server.PgTx, ctx context.Context, link *giftO
 		unlinkGiftOrderFactsInTx(tx, ctx, giftOrderId)
 		return
 	}
-	unlinkedBase := link.unlinkedPrefix + server.NewId().String()
+	unlinkedBase := link.unlinkedBase(intentId)
 	fromIds := make([]string, 0, quantity)
 	toIds := make([]string, 0, quantity)
 	for n := 0; n < quantity; n += 1 {
