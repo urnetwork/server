@@ -2,6 +2,11 @@ GOBUILD=go build -trimpath
 
 .PHONY: all clean build test warp_build warp_build_image
 
+# BuildKit writes the digest of the image index it pushed here. A release
+# sets WARP_DOCKER_METADATA_FILE and checks that digest against the index the
+# registry then serves (build repo, all/release-checkpoints.zsh).
+WARP_DOCKER_METADATA_FILE ?= build/image-metadata.json
+
 all: clean build
 
 clean:
@@ -22,7 +27,7 @@ warp_build_image:
 	docker buildx build --progress=plain \
 		--platform linux/arm64/v8,linux/amd64 \
 		-t ${WARP_DOCKER_NAMESPACE}/${WARP_DOCKER_IMAGE}:${WARP_DOCKER_VERSION} \
-		--metadata-file build/image-metadata.json \
+		--metadata-file "$(WARP_DOCKER_METADATA_FILE)" \
 		--provenance=mode=max \
 		--sbom=true \
 		--no-cache \

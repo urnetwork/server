@@ -183,6 +183,46 @@ func TestRuntimeImageBuildPinsEpochAndRewritesLayers(t *testing.T) {
 	}
 }
 
+// Every release image build has BuildKit write the digest of the index it
+// pushed, to build/image-metadata.json or to the file a release names in
+// WARP_DOCKER_METADATA_FILE; the release checks that digest against the index
+// the registry then serves (build repo, all/release-checkpoints.zsh).
+func TestRuntimeImageBuildRecordsThePushedDigest(t *testing.T) {
+	cli, lock := loadRuntimePackageLock(t)
+	metadataFile := func(args []string) []string {
+		files := []string{}
+		for index, arg := range args {
+			if arg == "--metadata-file" && index+1 < len(args) {
+				files = append(files, args[index+1])
+			}
+			if file, ok := strings.CutPrefix(arg, "--metadata-file="); ok {
+				files = append(files, file)
+			}
+		}
+		return files
+	}
+	for role := range lock.Services {
+		args, err := captureRuntimeImageBuild(t, filepath.Join(cli, role), "1700000000")
+		if err != nil {
+			t.Fatalf("%s: %v", role, err)
+		}
+		if files := metadataFile(args); !slices.Equal(files, []string{"build/image-metadata.json"}) {
+			t.Fatalf("%s: metadata files %q, want build/image-metadata.json", role, files)
+		}
+	}
+	release := filepath.Join(t.TempDir(), "image-service.buildkit.json")
+	t.Setenv("WARP_DOCKER_METADATA_FILE", release)
+	for role := range lock.Services {
+		args, err := captureRuntimeImageBuild(t, filepath.Join(cli, role), "1700000000")
+		if err != nil {
+			t.Fatalf("%s: %v", role, err)
+		}
+		if files := metadataFile(args); !slices.Equal(files, []string{release}) {
+			t.Fatalf("%s: metadata files %q, want the release's %s", role, files, release)
+		}
+	}
+}
+
 // A missing or malformed caller override must fail before any image operation.
 func TestRuntimeImageRejectsInvalidEpochBeforeBuilder(t *testing.T) {
 	cli, lock := loadRuntimePackageLock(t)

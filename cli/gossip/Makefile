@@ -6,6 +6,11 @@ SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct)
 
 .PHONY: all clean build warp_build warp_build_image
 
+# BuildKit writes the digest of the image index it pushed here. A release
+# sets WARP_DOCKER_METADATA_FILE and checks that digest against the index the
+# registry then serves (build repo, all/release-checkpoints.zsh).
+WARP_DOCKER_METADATA_FILE ?= build/image-metadata.json
+
 all: clean build
 
 clean:
@@ -30,6 +35,7 @@ warp_build_image:
 		--build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
 	--platform linux/arm64/v8,linux/amd64 \
 	-t ${WARP_DOCKER_NAMESPACE}/${WARP_DOCKER_IMAGE}:${WARP_DOCKER_VERSION} \
+	--metadata-file "$(WARP_DOCKER_METADATA_FILE)" \
 	--no-cache \
 	--output type=image,push=true,rewrite-timestamp=true,unpack=false \
 	.
