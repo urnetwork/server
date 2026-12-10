@@ -99,6 +99,35 @@ func Testing_CreateNamedProvider(ctx context.Context, networkId server.Id, moder
 	return clientId
 }
 
+// The network_client row of each score's provider, as every provider has
+// one: its client id and the score's network, or a network of its own for a
+// score that names none. The payout diversity rule reads an exit's party from
+// this row (provider_payout_diversity.go), and holds an exit without one as
+// unverified, of which an answer takes one and a window two.
+func testingInsertNetworkClients(ctx context.Context, scores []*ClientScore) {
+	if len(scores) == 0 {
+		return
+	}
+	clientIds := make([]server.Id, 0, len(scores))
+	networkIds := make([]server.Id, 0, len(scores))
+	for _, score := range scores {
+		networkId := score.NetworkId
+		if networkId == (server.Id{}) {
+			networkId = server.NewId()
+		}
+		clientIds = append(clientIds, score.ClientId)
+		networkIds = append(networkIds, networkId)
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO network_client (client_id, network_id)
+			SELECT client_id, network_id
+			FROM unnest($1::uuid[], $2::uuid[]) AS provider (client_id, network_id)
+			ON CONFLICT (client_id) DO NOTHING
+		`, clientIds, networkIds))
+	})
+}
+
 // The connection facts of a reviewed subscriber, which the Quality guard
 // requires of a Quality native.
 func testingInsertSubscriberConnectionFacts(ctx context.Context, clientIds []server.Id) {
@@ -130,8 +159,9 @@ func testingInsertSubscriberConnectionFacts(ctx context.Context, clientIds []ser
 // the others' page, an empty one left out. Each payload's modern partition
 // document (FP2-MODERN.md) names the leading modern page by its checksum, so a
 // request that requires modern providers reads it. With the hard-exclusion set
-// ready.
+// ready, and each provider's network_client row (testingInsertNetworkClients).
 func testingPublishUnionLocation(ctx context.Context, locationId server.Id, modernScores []*ClientScore, otherScores []*ClientScore, ttl time.Duration) {
+	testingInsertNetworkClients(ctx, append(append([]*ClientScore{}, modernScores...), otherScores...))
 	encode := func(value any) []byte {
 		b := bytes.NewBuffer(nil)
 		server.Raise(gob.NewEncoder(b).Encode(value))
