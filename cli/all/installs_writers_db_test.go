@@ -300,7 +300,8 @@ type allWritersWorld struct {
 func newAllWritersWorld(tb testing.TB, ctx context.Context) *allWritersWorld {
 	tb.Helper()
 	self := &allWritersWorld{tb: tb, ctx: ctx}
-	self.closes = append(self.closes, oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService), oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)))
+	self.closes = append(self.closes, oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
+	var err error
 	self.verifier, err = oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://issuer.allwriters.example", Keys: oauth.PublicJwks(oauth.SignerKeySetService).Keys,
 	})

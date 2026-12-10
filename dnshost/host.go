@@ -49,7 +49,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -138,11 +137,11 @@ type HostSettings struct {
 
 // The seams a test replaces. nil takes the real one.
 type HostDeps struct {
-	// edge: the block's feed. nil is HTTP to ApiUrl.
+	// edge: the block's feed. nil is HTTP to ApiUrl over §6.9's service TLS (server.NewServiceHttpClient).
 	Feed dnsservice.DnsFeed
 	// edge: how probes reach the lb. nil dials TCP.
 	ProbeDialer dnsservice.DnsProbeDialer
-	// edge: where route probes go. nil posts to ApiUrl.
+	// edge: where route probes go. nil posts to ApiUrl, over the feed's service TLS.
 	RouteProbes dnsservice.DnsRouteProbeSink
 	// api: the store. nil is Store over host.Redis. Only a Store has <root>'s records written at start,
 	// since they go through model to Postgres, which a fake does not read.
@@ -578,7 +577,10 @@ func NewEdgeHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostS
 				return refuse(err)
 			}
 		}
-		client := &http.Client{}
+		// the dns API is one of URnetwork's services, so the edge's feed and route probes hold §6.9's service TLS
+		// toward it (D-PROTO-29, sig-kem-edges): TLS 1.3, X25519MLKEM768 alone and an RSA or P-384 chain, an API or
+		// a middlebox without them sent nothing, while the edge serves its local snapshot
+		client := server.NewServiceHttpClient()
 		var err error
 		if feed == nil {
 			if feed, err = dnsservice.NewDnsFeedHttp(settings.ApiUrl, bearer, client, settings.Dns); err != nil {

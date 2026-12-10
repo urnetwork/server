@@ -24,7 +24,6 @@ package api
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -55,13 +54,12 @@ import (
 type approvalScheduleDevice struct {
 	sidecarId sidecar.Id
 	memberId  sidecar.Id
-	key       ed25519.PrivateKey
+	key       *bridge.SigningSeamKey
 }
 
 func newApprovalScheduleDevice(label string, memberId sidecar.Id) approvalScheduleDevice {
-	seed := sha256.Sum256([]byte("approval schedule " + label))
 	idHash := sha256.Sum256([]byte("approval schedule id " + label))
-	return approvalScheduleDevice{sidecarId: sidecar.Id(idHash[:16]), memberId: memberId, key: ed25519.NewKeyFromSeed(seed[:])}
+	return approvalScheduleDevice{sidecarId: sidecar.Id(idHash[:16]), memberId: memberId, key: bridge.TestSigningKey("approval schedule " + label)}
 }
 
 // The gate's verified state for the schedule's network: a pin, the devices it admits, each approval-capable for its
@@ -90,7 +88,7 @@ func (self *approvalScheduleState) Forked() bool {
 func (self *approvalScheduleState) IdentityKey(sidecarId sidecar.Id) []byte {
 	for _, device := range self.devices {
 		if device.sidecarId == sidecarId {
-			return device.key.Public().(ed25519.PublicKey)
+			return device.key.PublicKey()
 		}
 	}
 	return nil
@@ -194,7 +192,7 @@ func approvalScheduleSigned(t testing.TB, device approvalScheduleDevice, signedT
 	encoded, err := proto.Marshal(&bridge.Signed{
 		Body:      bodyBytes,
 		SignerId:  device.sidecarId.Bytes(),
-		Signature: ed25519.Sign(device.key, bridge.SignedBytes(sidecar.ApprovalPurpose, signedType, bodyBytes)),
+		Signature: device.key.Sign(sidecar.ApprovalPurpose, signedType, bodyBytes),
 		Type:      uint32(signedType),
 	})
 	if err != nil {

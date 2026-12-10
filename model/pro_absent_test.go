@@ -53,13 +53,14 @@ func TestProAbsent(t *testing.T) {
 		connect.AssertEqual(t, true, 0 < c.MaxReferrals)
 		connect.AssertEqual(t, true, 1.0 <= c.SeekerDataMultiplier())
 
-		// the sidecar limits ship dark, with every tier's block read and its storage in GiB
+		// the sidecar limits ship dark, with every tier's block read and its storage in GiB: none
+		// hosted on Community, whose stores are local (§20.4; D-QUOTA-13; owner decision 816)
 		connect.AssertEqual(t, false, c.EnforceSidecarLimits)
 		connect.AssertEqual(t, true, 0 < c.EvsUnpaidReadRate)
 		for _, tier := range []NetworkTier{NetworkTierFree, NetworkTierPro, NetworkTierTeam} {
 			limits := &c.TierFor(tier).Sidecar
 			connect.AssertEqual(t, int64(0), limits.Limit("storage")%Gib)
-			connect.AssertEqual(t, true, 0 < limits.Limit("storage"))
+			connect.AssertEqual(t, tier != NetworkTierFree, 0 < limits.Limit("storage"))
 			connect.AssertEqual(t, true, 0 < limits.Limit("sidecar_clients"))
 			connect.AssertEqual(t, true, 0 < limits.Limit("config_admissions"))
 			connect.AssertEqual(t, true, 0 < limits.Limit("top_level_client_limit"))

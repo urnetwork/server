@@ -4,13 +4,17 @@ package taskworker
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/taskworker/work"
 )
 
 // A binary that links MG2 arms one run-once row for the spent pass and one per service debit shard,
@@ -37,5 +41,48 @@ func TestInitTasksArmsTheQuotaChains(t *testing.T) {
 				connect.AssertEqual(t, count(fmt.Sprintf(`["%s"]`, model.ServiceDebitFlushRunOnceKey(shard))), 1)
 			}
 		}
+	})
+}
+
+// QD-1549's downgrade grace detector runs in the spent pass, on the first page of each run: a network that fell from
+// Pro a minute ago and keeps a hosted log has its grace started by the spent pass alone, the lapse's end and the kind
+// unknown, with no hourly pass run; a run from a cursor starts nothing (storage-grace-pass).
+func TestQuotaSpentPassStartsADowngradeGrace(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+
+		networkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("gracedetect%s", networkId), server.NewId())
+		now := server.NowUtc()
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId:             networkId,
+			StartTime:             now.Add(-time.Minute).AddDate(0, -1, 0),
+			EndTime:               now.Add(-time.Minute),
+			StartBalanceByteCount: model.Tib,
+			BalanceByteCount:      model.Tib,
+			NetRevenue:            model.UsdToNanoCents(5),
+			Pro:                   true,
+		})
+		chain := sha256.Sum256(networkId.Bytes())
+		_, err := model.AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false)
+		connect.AssertEqual(t, err, nil)
+		downgradeTime, _, ok := model.NetworkDowngradeTime(ctx, networkId)
+		connect.AssertEqual(t, ok, true)
+
+		_, err = work.QuotaSpentPass(&work.QuotaSpentPassArgs{AfterNetworkId: &networkId}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		grace, err := model.GetNetworkDowngradeGrace(ctx, networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, grace == nil, true)
+
+		_, err = work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		grace, err = model.GetNetworkDowngradeGrace(ctx, networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, grace != nil, true)
+		connect.AssertEqual(t, grace.Kind, "")
+		connect.AssertEqual(t, grace.EndTime.Equal(downgradeTime.Add(model.GetNetworkDowngradeGraceSettings().LapseGrace)), true)
 	})
 }

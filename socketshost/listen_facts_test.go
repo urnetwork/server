@@ -5,7 +5,6 @@ package socketshost
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
@@ -183,7 +182,7 @@ func TestSocketBlockPublishesTlsAndSmtpToEdge(t *testing.T) {
 	}
 	smtp.Claim, err = proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 		Type: uint32(bridge.SignedType_SIGNED_SOCKET_REGISTRATION), Body: body,
-		Signature: ed25519.Sign(world.listener.device.Key, bridge.SignedBytes(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body)),
+		Signature: socketsSeamKey(world.listener.device.Key).Sign(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body),
 	})
 	if err != nil {
 		t.Fatal(err)

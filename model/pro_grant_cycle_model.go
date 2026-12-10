@@ -542,6 +542,8 @@ func grantProCycleInTx(tx server.PgTx, ctx context.Context, networkId server.Id,
 		proCycleSubsidyNetRevenue(state.periods, cycle),
 		GrantKindPro,
 	))
+	// paid again in its window: a downgrade's grace ends in this transaction
+	endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 	return true
 }
 

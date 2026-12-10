@@ -23,7 +23,9 @@ var proSidecarDesignTierLimits = []struct {
 	pro      int64
 	team     int64
 }{
-	{limitKey: "storage", free: 1 * Gib, pro: 20 * Gib, team: 200 * Gib},
+	// Community's hosted storage is 0, its stores local (§20.4; D-QUOTA-13; owner decision 816); Pro's and Team's as
+	// built, ahead of owner decision 911's numbers
+	{limitKey: "storage", free: 0, pro: 20 * Gib, team: 200 * Gib},
 	{limitKey: "sidecar_clients", free: 20, pro: 200, team: 2000},
 	{limitKey: "top_level_client_limit", free: 100, pro: 100, team: 100},
 	{limitKey: "dns_entries", free: 5, pro: 200, team: 2000},
