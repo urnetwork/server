@@ -1138,8 +1138,9 @@ var _ socketsservice.SocketListenersStore = (*SocketStore)(nil)
 
 // See socketsservice.SocketListenersStore (§9.6's listeners list; D-SOCK-21, D-SOCK-22). One script on the group's
 // slot: an HSCAN of the group's m: fields, count a call, each kept only while its lease in ix is live, sorted by
-// listener client id within the batch. The cursor is opaque to the caller: HSCAN's cursor with the last listener
-// this batch gave, so a batch larger than count, as a small hash's whole listpack is, still pages, and no lease of a
+// listener client id within the batch. The cursor is opaque to the caller: while a batch has more past the last
+// listener a page gave, that batch's own HSCAN cursor with that listener, and once it is spent the next batch's, so
+// a batch larger than count, as a hashtable bucket holding several leases can be, still pages, and no lease of a
 // batch shows twice; a lease written between pages may show or not, as the interface allows.
 func (self *SocketStore) ListListenerPage(ctx context.Context, networkId connect.Id, nameKey []byte, cursor string, count int) ([]*socketsservice.SocketStoreListener, string, error) {
 	if count <= 0 || len(nameKey) == 0 {
@@ -1185,7 +1186,9 @@ func (self *SocketStore) ListListenerPage(ctx context.Context, networkId connect
 		}
 		switch {
 		case values[1] != "":
-			nextCursor = values[0] + ":" + values[1]
+			// the batch has more past the last listener taken: the next page scans this batch again, as the next
+			// batch would leave the rest of this one out and drop its own leases below that listener
+			nextCursor = strconv.FormatUint(scanCursor, 10) + ":" + values[1]
 		case values[0] != "0":
 			nextCursor = values[0] + ":"
 		}

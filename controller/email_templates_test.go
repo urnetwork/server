@@ -143,6 +143,12 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{securitySignInNoticeSample(model.SecuritySignInChangeRequested), false},
 		{securitySignInNoticeSample(model.SecuritySignInChanged), false},
 		{&AuthPasswordSetTemplate{PasswordSetNotice: model.PasswordSetNotice{ChangeTime: &paymentFailedNextAttempt, Via: model.SecurityNoticeViaWeb}}, true},
+		// §19.4's downgrade grace warnings (FS-136): a lapse's three leads and a chosen downgrade's two, a Team's
+		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 30, HostedByteCount: int64(3 * model.Gib), DeletionTime: server.NowUtc().Add(30 * 24 * time.Hour), FromTier: "pro"}}, false},
+		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 7, HostedByteCount: int64(3 * model.Gib), DeletionTime: server.NowUtc().Add(7 * 24 * time.Hour), FromTier: "team"}}, false},
+		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 1, HostedByteCount: 1, DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
+		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 7, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(7 * 24 * time.Hour), FromTier: "pro"}}, false},
+		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 1, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
 		// the service reminders (service_reminders_controller.go)
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-16 * 24 * time.Hour), EndTime: server.NowUtc().Add(14 * 24 * time.Hour), Asset: model.SubscriptionMarketMonero}, true},
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-28 * 24 * time.Hour), EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Asset: model.SubscriptionMarketSolana}, true},

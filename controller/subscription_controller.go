@@ -931,6 +931,19 @@ type PlaySubscription struct {
 	// TestPurchase is present only on a license tester's purchase: no money
 	// moves for it, so it posts no sales notice
 	TestPurchase json.RawMessage `json:"testPurchase,omitempty"`
+	// CanceledStateContext says who canceled a canceled subscription: the
+	// user, the system (a billing problem), the developer, or a replacement
+	// (downgrade_grace_kind.go)
+	CanceledStateContext *PlayCanceledStateContext `json:"canceledStateContext,omitempty"`
+}
+
+// PlayCanceledStateContext is subscriptionsv2's canceledStateContext: exactly
+// one member is present.
+type PlayCanceledStateContext struct {
+	UserInitiatedCancellation      json.RawMessage `json:"userInitiatedCancellation,omitempty"`
+	SystemInitiatedCancellation    json.RawMessage `json:"systemInitiatedCancellation,omitempty"`
+	DeveloperInitiatedCancellation json.RawMessage `json:"developerInitiatedCancellation,omitempty"`
+	ReplacementCancellation        json.RawMessage `json:"replacementCancellation,omitempty"`
 }
 
 // PlayOutOfAppPurchaseContext names the expired subscription a

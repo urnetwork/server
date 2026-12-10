@@ -174,7 +174,8 @@ type AbuseNoticeGateClientArgs struct {
 	Bearer string
 	// nil: DefaultAbuseNoticeGateClientSettings.
 	Settings *AbuseNoticeGateClientSettings
-	// nil: a client of its own, which follows no redirect.
+	// nil: a client of its own, which follows no redirect and holds §6.9's service TLS toward api (sig-kem-edges;
+	// NewServiceHttpClient: X25519MLKEM768 alone, an RSA or P-384 chain).
 	HttpClient *http.Client
 }
 
@@ -216,12 +217,10 @@ func NewAbuseNoticeGateClient(args *AbuseNoticeGateClientArgs) (*AbuseNoticeGate
 	}
 	httpClient := args.HttpClient
 	if httpClient == nil {
-		httpClient = &http.Client{
-			Transport: &http.Transport{},
-			// a redirect is answered as the refusal it is, so the bearer goes to api's own url alone
-			CheckRedirect: func(request *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+		httpClient = NewServiceHttpClient()
+		// a redirect is answered as the refusal it is, so the bearer goes to api's own url alone
+		httpClient.CheckRedirect = func(request *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
 		}
 	}
 	return &AbuseNoticeGateClient{

@@ -1,0 +1,10 @@
+{{define "headline"}}{{.Subject}}{{end}}
+{{define "why"}}Sent to the billing contacts of a network whose {{.FromPlan}} plan
+ended while it still keeps hosted storage.{{end}}
+{{define "content"}}
+{{if .Chosen}}Your {{.FromPlan}} plan was canceled{{else}}Your {{.FromPlan}} plan ended{{end}}, and Community plans keep no hosted storage.
+Your network's hosted copies ({{.HostedSize}}) are deleted on {{.DeletionDay}}.
+
+The copies on your own devices are not touched. To keep the hosted copies,
+renew before then: https://ur.io/app/subscription
+{{end}}

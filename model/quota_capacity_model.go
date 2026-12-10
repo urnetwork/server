@@ -68,9 +68,23 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 // refusing on a limit only while it is true (§20.5; owner decision 520).
 func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.QuotaLimits {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
-	return &sidecar.QuotaLimits{
+	quotaLimits := &sidecar.QuotaLimits{
 		Tier:     string(tier),
 		Limits:   limits.Limits(),
 		Enforced: Pro().EnforceSidecarLimits,
 	}
+	if !server.SidecarMg2Linked() {
+		return quotaLimits
+	}
+	// the hosted count, §11.12's wizard's room (QD-1581), and a Community network's grace, from the snapshot with no
+	// Postgres read on a warm path (R-QUOTA-5)
+	quotaLimits.StoredByteCount = networkHostedStoredByteCountOf(ctx, networkId)
+	if tier == NetworkTierFree {
+		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil {
+			quotaLimits.GraceKind = grace.EffectiveKind()
+			endTime := grace.EndTime
+			quotaLimits.GraceEndTime = &endTime
+		}
+	}
+	return quotaLimits
 }

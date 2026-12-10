@@ -355,6 +355,10 @@ func initTaskSchedule(ctx context.Context) {
 		// downgrade holds over its tier's limits withheld, a renewal's release,
 		// and storage_over; not scheduled without MG2, MG5 and MG6
 		work.ScheduleApplyNetworkDowngrades(clientSession, tx)
+		// §19.4's downgrade grace pass, hourly: a fall to Community's grace
+		// started, its kind read, its warnings sent and its deletion queued as
+		// sidecar.yml's downgrade_grace mode allows; not scheduled without MG2
+		work.ScheduleDowngradeGracePass(clientSession, tx)
 		work.ScheduleRemoveOldAuditEvents(clientSession, tx)
 		work.ScheduleSweepProviderAuditEvents(clientSession, tx)
 		work.ScheduleRollupTransferAuditEvents(clientSession, tx)
@@ -1074,6 +1078,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.ApplyNetworkDowngrades,
 			work.ApplyNetworkDowngradesPost,
+		),
+		// §19.4's downgrade grace pass (model.RunDowngradeGracePass)
+		task.NewTaskTargetWithPost(
+			work.DowngradeGracePass,
+			work.DowngradeGracePassPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveOldAuditEvents,

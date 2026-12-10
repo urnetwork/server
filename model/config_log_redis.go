@@ -243,7 +243,9 @@ func NewConfigLogTeamHint(settings *ConfigLogHintSettings) func(ctx context.Cont
 // and §7.10's effects task, a recovery window's activation task with the
 // same cap on what it admits, and a restore's resumed marker in {acl_}r
 // (config_log_reseed_redis.go). What api's process builds
-// its sequencer with when it installs one (SetConfigLogSequencer).
+// its sequencer with when it installs one (SetConfigLogSequencer): every one
+// of these runs as a hook of sidecar's shared core (configLogCoreHooks), so
+// api's log and every Community holder's run one code path (D-TEAM-34).
 func NewApiConfigLogSettings() *ConfigLogSettings {
 	settings := DefaultConfigLogSettings()
 	settings.EntryCache = NewConfigLogRedisEntryCache(nil)
