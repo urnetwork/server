@@ -345,6 +345,17 @@ func TestProvidersList(t *testing.T) {
 				Verdict:     "verified",
 				ObservedAt:  server.NowUtc(),
 			})
+			// Every location list lists only modern supply (FP2-MODERN.md),
+			// so the probe measured each provider modern just now: a sealed
+			// post-quantum session that advertised resizable windows.
+			server.Raise(model.RecordProviderModernEvidence(ctx, clientId, model.ProviderModernEvidence{
+				E2eNegotiated:             true,
+				KeyExchange:               "X25519MLKEM768",
+				PostQuantum:               true,
+				WindowAdvertised:          true,
+				MaxReceiveWindowByteCount: 4 * 1024 * 1024,
+				ObservedAt:                server.NowUtc(),
+			}))
 
 			// Insert speed and latency test records directly to satisfy reliability requirements
 			// UpdateClientScores penalizes clients without these tests, causing them to be excluded.
