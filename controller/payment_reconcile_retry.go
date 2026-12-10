@@ -16,8 +16,16 @@ package controller
 // after a short wait:
 //   - transient: a 5xx answer from any store, or an App Store answer whose
 //     errorCode Apple documents as retryable (appleRetryableErrorCodes). A 4xx,
-//     rate limits included, a transport error and any other failure is never
-//     retried;
+//     rate limits included, a store API's transport error and any other
+//     failure is never retried;
+//   - a coin's daemon or chain source is read the same way (owner: "Retry
+//     once", read-only calls only): a read (cryptoRpcReadMethods) whose
+//     transport failed (refused, closed, reset, timed out) or that came back a
+//     5xx is transient (cryptoRpcTransientRead). That covers the crypto legs'
+//     daemon reads (the wallet check, the re-verification, the ledger). A
+//     JSON-RPC error and a 4xx are not, and a call that may change a daemon
+//     never is, so nothing that can move money or change a wallet is sent
+//     twice;
 //   - the wait is the settings' StoreRetryDelay plus a random part of
 //     StoreRetryJitter, so the retries of many calls don't land together;
 //   - the retry is a store call of its own: it spends one call of the leg's
@@ -58,9 +66,13 @@ var appleRetryableErrorCodes = map[int64]bool{
 }
 
 // Whether a store call's error is transient, worth its one retry (see the file
-// header): a 5xx answer from any store, or an App Store answer whose errorCode
-// Apple documents as retryable. Every other error is not.
+// header): a 5xx answer from any store, an App Store answer whose errorCode
+// Apple documents as retryable, or a daemon or chain read that failed on the
+// way (cryptoRpcTransientRead). Every other error is not.
 func paymentReconcileRetryable(store string, err error) bool {
+	if cryptoRpcTransientRead(err) {
+		return true
+	}
 	var statusErr *server.HttpStatusError
 	if !errors.As(err, &statusErr) {
 		return false

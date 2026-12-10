@@ -56,7 +56,9 @@ const (
 //     any other one unanswered as soon as it is accepted (monero-wallet-rpc's
 //     cap per address, which every relayed connection shares);
 //   - dropOpen makes the relay drop every open connection without a word to
-//     the client.
+//     the client;
+//   - failNext makes the relay fail a method's next requests, each on its own
+//     connection whether new or kept alive: unanswered, or with an HTTP status.
 type fakeRelayedDaemon struct {
 	t        testing.TB
 	auth     cryptoRpcAuth
@@ -71,6 +73,10 @@ type fakeRelayedDaemon struct {
 	accepted  int
 	refused   int
 	calls     map[string]int
+	// method -> how the relay fails its next requests, in order
+	failures map[string][]fakeRelayedFailure
+	// method -> its requests the relay failed (failNext)
+	failed map[string]int
 	// requests that went out on a dropped connection
 	lost int
 	// digest: requests authorized under a nonce their connection was never
@@ -90,6 +96,8 @@ func newFakeRelayedDaemon(t testing.TB, auth cryptoRpcAuth, maxConns int, answer
 		closed:   make(chan struct{}, 1),
 		open:     map[*fakeRelayedConn]bool{},
 		calls:    map[string]int{},
+		failures: map[string][]fakeRelayedFailure{},
+		failed:   map[string]int{},
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(daemon.serve))
 	server.Listener = &fakeRelayedListener{Listener: server.Listener, daemon: daemon}
@@ -166,9 +174,35 @@ func (self *fakeRelayedDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	var request struct {
+		Method string `json:"method"`
+	}
+	json.Unmarshal(body, &request)
 	self.stateLock.Lock()
 	drop := conn.drop
+	var failure *fakeRelayedFailure
+	if failures := self.failures[request.Method]; 0 < len(failures) {
+		failure = &failures[0]
+		self.failures[request.Method] = failures[1:]
+		self.failed[request.Method] += 1
+	}
 	self.stateLock.Unlock()
+	if failure != nil {
+		// the relay fails it before the daemon sees it
+		if failure.status == 0 {
+			self.lose(w, conn, failure.reset)
+			return
+		}
+		answer := failure.body
+		if answer == "" {
+			answer = "synthetic relay failure"
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(failure.status)
+		io.WriteString(w, answer)
+		return
+	}
 	if drop == fakeRelayLostClose || drop == fakeRelayLostReset {
 		self.lose(w, conn, drop == fakeRelayLostReset)
 		return
@@ -176,10 +210,6 @@ func (self *fakeRelayedDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	if !self.authorize(w, r, conn) {
 		return
 	}
-	var request struct {
-		Method string `json:"method"`
-	}
-	json.Unmarshal(body, &request)
 	self.stateLock.Lock()
 	self.calls[request.Method] += 1
 	answer, ok := self.answers[request.Method]
@@ -271,6 +301,22 @@ func (self *fakeRelayedDaemon) dropOpen(drop fakeRelayDrop) int {
 	return len(self.open)
 }
 
+// How the relay fails one request (failNext): status 0 loses its connection
+// unanswered, the client reading EOF (or with reset an RST); any other status
+// is answered with body, a text when body is empty.
+type fakeRelayedFailure struct {
+	status int
+	reset  bool
+	body   string
+}
+
+// Has the relay fail the next requests of method, one failure each, in order.
+func (self *fakeRelayedDaemon) failNext(method string, failures ...fakeRelayedFailure) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.failures[method] = append(self.failures[method], failures...)
+}
+
 // awaitOpen waits up to timeout until at most n connections are open, and
 // returns how many are.
 func (self *fakeRelayedDaemon) awaitOpen(n int, timeout time.Duration) int {
@@ -299,6 +345,8 @@ type fakeRelayedCounts struct {
 	lost          int
 	foreignNonces int
 	calls         map[string]int
+	// the requests the relay failed (failNext), by method
+	failed map[string]int
 }
 
 func (self *fakeRelayedDaemon) counts() *fakeRelayedCounts {
@@ -308,12 +356,17 @@ func (self *fakeRelayedDaemon) counts() *fakeRelayedCounts {
 	for method, count := range self.calls {
 		calls[method] = count
 	}
+	failed := map[string]int{}
+	for method, count := range self.failed {
+		failed[method] = count
+	}
 	return &fakeRelayedCounts{
 		accepted:      self.accepted,
 		refused:       self.refused,
 		lost:          self.lost,
 		foreignNonces: self.foreignNonces,
 		calls:         calls,
+		failed:        failed,
 	}
 }
 
@@ -325,11 +378,15 @@ func fakeRelayedAnswers(asset string) map[string]string {
 			"get_height":     `{"id":"0","jsonrpc":"2.0","result":{"height":2001}}`,
 			"create_address": `{"id":"0","jsonrpc":"2.0","result":{"address":"8` + strings.Repeat("a", 94) + `","address_index":12}}`,
 			"store":          `{"id":"0","jsonrpc":"2.0","result":{}}`,
+			// no transfers: monero-wallet-rpc leaves the empty lists out
+			"get_transfers": `{"id":"0","jsonrpc":"2.0","result":{}}`,
 		}
 	}
 	return map[string]string{
 		"getblockchaininfo":      `{"result":{"chain":"main","blocks":3000,"headers":3000},"error":null,"id":"0"}`,
 		"z_getaddressforaccount": `{"result":{"account":0,"diversifier_index":7,"receiver_types":["sapling","orchard"],"address":"u1synthetic"},"error":null,"id":"0"}`,
+		// no transactions
+		"z_listtransactions": `{"result":[],"error":null,"id":"0"}`,
 	}
 }
 
@@ -554,5 +611,80 @@ func TestCryptoRpcDroppedClientsFreeTheirConnections(t *testing.T) {
 			t.Errorf("%s: the run after %d dropped clients: %s", c.asset, maxConns, err)
 		}
 		connect.AssertEqual(t, daemon.counts().refused, 0)
+	}
+}
+
+// The payment reconciliation's one retry of a daemon call
+// (payment_reconcile_retry.go), through the wallets the reconcile builds and
+// a relay that fails the call's first request: a read lost unanswered on a new
+// connection (EOF, or a reset, which the client's own resend of a lost
+// kept-alive connection does not cover) or answered with a 5xx is sent once
+// more after one wait, and succeeds; the retry is one call of the budget. A
+// 4xx, a JSON-RPC error, and every failure of a call that may change the
+// daemon are sent once, with no wait. Before, every one of these failed at
+// once, each the run's store error.
+func TestPaymentReconcileRetriesOnlyTransientDaemonReads(t *testing.T) {
+	readIncoming := func(ctx context.Context, wallet cryptoWallet) error {
+		_, _, err := wallet.IncomingSince(ctx, 0)
+		return err
+	}
+	newAddress := func(ctx context.Context, wallet cryptoWallet) error {
+		_, _, err := wallet.NewAddress(ctx, cryptoPoolAddressLabel)
+		return err
+	}
+	cases := []struct {
+		asset   string
+		auth    cryptoRpcAuth
+		method  string
+		failure fakeRelayedFailure
+		call    func(context.Context, cryptoWallet) error
+		retried bool
+	}{
+		// lost unanswered on a new connection: EOF, or a reset
+		{model.CryptoAssetXmr, cryptoRpcAuthDigest, "get_height", fakeRelayedFailure{}, readIncoming, true},
+		{model.CryptoAssetXmr, cryptoRpcAuthDigest, "get_height", fakeRelayedFailure{reset: true}, readIncoming, true},
+		{model.CryptoAssetZec, cryptoRpcAuthBasic, "getblockchaininfo", fakeRelayedFailure{}, readIncoming, true},
+		{model.CryptoAssetZec, cryptoRpcAuthBasic, "getblockchaininfo", fakeRelayedFailure{reset: true}, readIncoming, true},
+		// a 5xx in place of an answer
+		{model.CryptoAssetXmr, cryptoRpcAuthDigest, "get_height", fakeRelayedFailure{status: http.StatusServiceUnavailable}, readIncoming, true},
+		{model.CryptoAssetZec, cryptoRpcAuthBasic, "getblockchaininfo", fakeRelayedFailure{status: http.StatusBadGateway}, readIncoming, true},
+		// a 4xx
+		{model.CryptoAssetXmr, cryptoRpcAuthDigest, "get_height", fakeRelayedFailure{status: http.StatusTooManyRequests}, readIncoming, false},
+		{model.CryptoAssetZec, cryptoRpcAuthBasic, "getblockchaininfo", fakeRelayedFailure{status: http.StatusForbidden}, readIncoming, false},
+		// a JSON-RPC error with a 500, as zecd answers one
+		{model.CryptoAssetZec, cryptoRpcAuthBasic, "getblockchaininfo", fakeRelayedFailure{
+			status: http.StatusInternalServerError,
+			body:   `{"result":null,"error":{"code":-28,"message":"synthetic warmup"},"id":"0"}`,
+		}, readIncoming, false},
+		// a call that may change the daemon, however it failed
+		{model.CryptoAssetXmr, cryptoRpcAuthDigest, "create_address", fakeRelayedFailure{}, newAddress, false},
+		{model.CryptoAssetXmr, cryptoRpcAuthDigest, "create_address", fakeRelayedFailure{status: http.StatusServiceUnavailable}, newAddress, false},
+		{model.CryptoAssetZec, cryptoRpcAuthBasic, "z_getaddressforaccount", fakeRelayedFailure{reset: true}, newAddress, false},
+		{model.CryptoAssetZec, cryptoRpcAuthBasic, "z_getaddressforaccount", fakeRelayedFailure{status: http.StatusBadGateway}, newAddress, false},
+	}
+	for _, c := range cases {
+		daemon := newFakeRelayedDaemon(t, c.auth, 0, fakeRelayedAnswers(c.asset))
+		wallet, _, err := cryptoWalletForAsset(cryptoRpcTestConfig(t, daemon, DefaultCryptoRpcSettings()), c.asset)
+		connect.AssertEqual(t, err, nil)
+		daemon.failNext(c.method, c.failure)
+		store := cryptoAssetMarket(c.asset)
+		waits := []time.Duration{}
+		run := paymentReconcileRetryTestRun(t, paymentReconcileRetryTestSettings(), store, 10, &waits)
+		connect.AssertEqual(t, run.spend(store), true)
+
+		_, err = paymentReconcileStoreCall(run, store, func() (bool, error) {
+			return true, c.call(run.clientSession.Ctx, wallet)
+		})
+		counts := daemon.counts()
+		connect.AssertEqual(t, counts.failed[c.method], 1)
+		if c.retried {
+			if err != nil || len(waits) != 1 || counts.calls[c.method] != 1 || run.budget != 8 {
+				t.Errorf("%s %s %+v: err %v, %d waits, %d answered, budget %d; want one wait and the retry answered", c.asset, c.method, c.failure, err, len(waits), counts.calls[c.method], run.budget)
+			}
+			continue
+		}
+		if err == nil || len(waits) != 0 || counts.calls[c.method] != 0 || run.budget != 9 {
+			t.Errorf("%s %s %+v: err %v, %d waits, %d answered, budget %d; want the first failure and no retry", c.asset, c.method, c.failure, err, len(waits), counts.calls[c.method], run.budget)
+		}
 	}
 }

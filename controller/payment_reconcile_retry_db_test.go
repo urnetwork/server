@@ -4,9 +4,10 @@ package controller
 // (payment_reconcile_retry.go), through the composed reconcile run: the Play
 // fake of play_webhook_test.go and the App Store fake of
 // payment_reconcile_controller_test.go answer a read with a transient failure
-// first. The run's waits are not slept (disableAllReconcileStores). Needs the
-// test database (server.DefaultTestEnv). Every network, token and transaction
-// is synthetic.
+// first, and the relayed wallet daemon of crypto_pay_rpc_test.go loses a read.
+// The run's waits are not slept (disableAllReconcileStores). Needs the test
+// database (server.DefaultTestEnv). Every network, token, address and
+// transaction is synthetic.
 
 import (
 	"context"
@@ -179,5 +180,86 @@ func TestPaymentReconcileRetriesAnAppStoreStatusReadThatFailedOnce(t *testing.T)
 		}
 		connect.AssertEqual(t, appleEnv.readCount(transactionId), 2)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+	})
+}
+
+// The ledger leg's first read of a wallet daemon (Monero's get_height, Zcash's
+// getblockchaininfo) lost unanswered by the relay in front of the daemon, on a
+// new connection, so the client's own resend of a read whose kept-alive
+// connection was gone does not cover it: the read fails with EOF. The run
+// sends it once more after its wait, and the leg reads the daemon's ledger
+// with no error event. A 4xx in its place is never sent again: one request,
+// the run's one error. Before, the EOF was the run's store error
+// ("get_height: transport: EOF", 8 in a day on Main).
+func TestPaymentReconcileRetriesADaemonReadTheRelayLost(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer disableAllReconcileStores(t)()
+		for _, c := range []struct {
+			asset          string
+			store          string
+			auth           cryptoRpcAuth
+			hasCredentials *func() bool
+			// the leg's first read, and its ledger read
+			read       string
+			ledgerRead string
+		}{
+			{
+				asset:          model.CryptoAssetXmr,
+				store:          model.SubscriptionMarketMonero,
+				auth:           cryptoRpcAuthDigest,
+				hasCredentials: &moneroReconcileHasCredentials,
+				read:           "get_height",
+				ledgerRead:     "get_transfers",
+			},
+			{
+				asset:          model.CryptoAssetZec,
+				store:          model.SubscriptionMarketZcash,
+				auth:           cryptoRpcAuthBasic,
+				hasCredentials: &zcashReconcileHasCredentials,
+				read:           "getblockchaininfo",
+				ledgerRead:     "z_listtransactions",
+			},
+		} {
+			daemon := newFakeRelayedDaemon(t, c.auth, 0, fakeRelayedAnswers(c.asset))
+			restoreConfig := setCryptoPayConfigForTest(cryptoRpcTestConfig(t, daemon, DefaultCryptoRpcSettings()))
+			*c.hasCredentials = func() bool { return true }
+			// the scanner is current, so the ledger leg reads the daemon
+			model.SetCryptoScanCursorSuccessInConn(nil, ctx, c.asset, 1000, 1000, 1000, 1000, server.NowUtc())
+			reconcile := func() (*PaymentReconcileStoreResult, []*model.PaymentReconciliationEvent) {
+				result, err := RunPaymentReconciliationWithOptions(
+					reconcileTestSession(t, ctx),
+					&PaymentReconcileRunOptions{Stores: []string{c.store}},
+				)
+				connect.AssertEqual(t, err, nil)
+				return result.StoreResults[c.store], model.GetPaymentReconciliationEvents(ctx, result.RunId)
+			}
+
+			// lost once, then answered
+			daemon.failNext(c.read, fakeRelayedFailure{})
+			storeResult, events := reconcile()
+			if storeResult.Errors != 0 {
+				t.Fatalf("%s: the run counted %d errors, want a read the relay lost answered on its one retry to be no failure", c.asset, storeResult.Errors)
+			}
+			connect.AssertEqual(t, countReconcileEvents(events, c.store, model.PaymentReconcileActionError), 0)
+			counts := daemon.counts()
+			connect.AssertEqual(t, counts.failed[c.read], 1)
+			connect.AssertEqual(t, counts.lost, 1)
+			connect.AssertEqual(t, counts.calls[c.read], 1)
+			connect.AssertEqual(t, counts.calls[c.ledgerRead], 1)
+
+			// a 4xx in its place: one request, the run's one error
+			daemon.failNext(c.read, fakeRelayedFailure{status: http.StatusTooManyRequests})
+			storeResult, events = reconcile()
+			connect.AssertEqual(t, storeResult.Errors, 1)
+			connect.AssertEqual(t, countReconcileEvents(events, c.store, model.PaymentReconcileActionError), 1)
+			counts = daemon.counts()
+			connect.AssertEqual(t, counts.failed[c.read], 2)
+			connect.AssertEqual(t, counts.calls[c.read], 1)
+			connect.AssertEqual(t, counts.calls[c.ledgerRead], 1)
+
+			restoreConfig()
+			*c.hasCredentials = func() bool { return false }
+		}
 	})
 }

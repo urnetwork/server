@@ -3511,8 +3511,17 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 	if 0 < len(toVerify) && !irreversible {
 		cursor := model.GetCryptoScanCursorInConn(run.connOwner, ctx, asset)
 		refused := ""
-		if err := cryptoCheckWallet(ctx, run.connOwner, asset, wallet); err != nil {
-			refused = "the wallet check failed: " + err.Error()
+		// the check reads the daemon (its network, a pool address): a store
+		// call of the leg's, and a read that failed transiently is sent once
+		// more (payment_reconcile_retry.go)
+		if !run.spend(store) {
+			return false, nil
+		}
+		_, checkErr := paymentReconcileStoreCall(run, store, func() (bool, error) {
+			return true, cryptoCheckWallet(ctx, run.connOwner, asset, wallet)
+		})
+		if checkErr != nil {
+			refused = "the wallet check failed: " + checkErr.Error()
 		} else if !cryptoCursorFresh(cursor, config, run.now) {
 			refused = "the scanner is not current"
 		} else if cursor.WalletHeight == nil || cursor.NetworkHeight == nil ||
@@ -3580,7 +3589,14 @@ func cryptoReconcileVerify(
 		if !run.spend(store) {
 			return false
 		}
-		walletReceipts, found, err := wallet.Transaction(ctx, txId)
+		// a read that failed transiently is sent once more
+		// (payment_reconcile_retry.go)
+		var walletReceipts []*cryptoWalletReceipt
+		found, err := paymentReconcileStoreCall(run, store, func() (bool, error) {
+			receipts, found, err := wallet.Transaction(ctx, txId)
+			walletReceipts = receipts
+			return found, err
+		})
 		if err != nil {
 			run.record(store, model.PaymentReconcileActionError, nil, txId, map[string]any{
 				"error": err.Error(),
@@ -3771,7 +3787,16 @@ func cryptoReconcileLedger(
 	if toHeight <= fromHeight {
 		return nil
 	}
-	walletReceipts, _, err := wallet.IncomingSince(ctx, uint64(fromHeight))
+	// a read that failed transiently is sent once more
+	// (payment_reconcile_retry.go): on 2026-12-09 a few of the Monero
+	// daemon's reads a day failed in transport (EOF, a reset), each one the
+	// run's store error
+	var walletReceipts []*cryptoWalletReceipt
+	_, err := paymentReconcileStoreCall(run, store, func() (uint64, error) {
+		receipts, walletHeight, err := wallet.IncomingSince(ctx, uint64(fromHeight))
+		walletReceipts = receipts
+		return walletHeight, err
+	})
 	if err != nil {
 		return err
 	}
