@@ -103,9 +103,10 @@ type GiftOrder struct {
 	TotalCents     int64
 	Rail           string
 	// set while pending (SetGiftOrderStripeSessionId, SetGiftOrderCryptoIntentId,
-	// SetGiftOrderGammaIntentIdInTx); a coin's invoice and a Gamma intent are
-	// unset again by the 30-day unlink, which keeps a coin's invoice that
-	// received a payment it was not credited for until the payment is resolved
+	// SetGiftOrderGammaIntentIdInTx); a coin's invoice is unset again by the
+	// unlink at its credit, or 30 days on when never credited (an invoice that
+	// received a payment it was not credited for is kept until the payment is
+	// resolved), and a Gamma intent by the 30-day unlink
 	StripeSessionId string
 	CryptoIntentId  *server.Id
 	GammaIntentId   *server.Id
@@ -932,8 +933,8 @@ func FulfillGiftOrderInTx(
 		)
 		// past the first write: never commit part of an order. A raised error
 		// never names the order: a coin's or Gamma's credit logs it beside its
-		// payment's id, and the 30-day unlink forgets which order a payment
-		// paid for
+		// payment's id, and the unlink forgets which order a payment paid
+		// for
 		server.Raise(createErr)
 		if !created {
 			server.Raise(fmt.Errorf("gift code %d: purchase event %s already has a code", n, balanceCode.PurchaseEventId))

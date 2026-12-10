@@ -22659,12 +22659,14 @@ here, per coin, with first-seen ages:
   Since 2026-11-13 the BTC, ETH, SOL and TAO scanners record a payment to any
   address an invoice was ever given, however old, so a payment to a long
   closed invoice lands here when the late-payment rules do not credit it;
-  `unlinked` is one the rules would credit, to an invoice past the 30-day
-  retention unlink, whose network (or gift order) the unlink forgot. Match it to
-  its support thread; credit one that covers what was bought with
-  `bringyourctl crypto credit` after review, or keep it for the customer's
-  request with a documented disposition. Crypto returns wait for the
-  customer's request (owner, 2026-11-11): never return or offer one
+  `unlinked` is one the rules would credit, to an invoice never credited and
+  made over 30 days ago, whose network (or gift order) the unlink forgot. A
+  credited invoice is unlinked at its credit (owner, 2026-12-10; the invoice
+  keeps only a refund hash), so a later payment to it reads `extra`, never
+  `unlinked`. Match it to its support thread; credit one that covers what was
+  bought with `bringyourctl crypto credit` after review, or keep it for the
+  customer's request with a documented disposition. Crypto returns wait for
+  the customer's request (owner, 2026-11-11): never return or offer one
   unprompted, and never credit on an address or amount match alone.
   A gift order's invoice is not unlinked while a payment it received is
   unresolved (owner, 2026-11-16): a receipt not yet credited (`seen`,
@@ -22673,14 +22675,14 @@ here, per coin, with first-seen ages:
   its order, so the scan or `bringyourctl crypto credit` (`credit-usdc` for
   USDC) credits it at any age and delivers the order's cards; past 30 days
   the order has lost its note, signature and friends' addresses to the gift
-  retention, so the buyer gets every card. Once it is credited, the usual
-  unlink follows 30 days after the credit; once its coins are returned,
-  record it with `bringyourctl crypto return` (void the invoice with
-  `bringyourctl crypto void` when the payment is given up), and the next
-  daily unlink forgets the order. A gift invoice therefore reads `unlinked`
-  only for a payment first seen after its unlink, which no tool credits.
-  Network invoices are unlinked at 30 days paid or not: one with a held
-  payment then reads `unlinked`, and is granted by hand.
+  retention, so the buyer gets every card. Its credit unlinks it from the
+  order; once its coins are returned instead, record it with
+  `bringyourctl crypto return` (void the invoice with `bringyourctl crypto
+  void` when the payment is given up), and the next hourly unlink forgets
+  the order. A gift invoice therefore reads `unlinked` only for a payment
+  first seen after its unlink, which no tool credits. Network invoices never
+  credited are unlinked at 30 days: one with a held payment then reads
+  `unlinked`, and is granted by hand.
 
 Findings are aggregated to kind, store/reason, count, and oldest/newest age;
 the orphan-renewal count is distinct deleted owners and its ages are renewal

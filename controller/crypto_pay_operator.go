@@ -271,16 +271,15 @@ var errCryptoCreditRefunded = errors.New("the invoice was refunded: its coins we
 
 // CryptoOperatorRefund refunds a credited invoice made before refund codes at
 // once, linked or unlinked, whether what it bought still runs or not: the
-// refund's plan
-// (CryptoOperatorPlanRefund), then its commit with the plan's own digest
-// (CryptoOperatorCommitRefund). It records the refund (with the address the
-// coins go to) as a reconciliation event, once: refunded_at is the one-shot
-// (mmm/ZCASH-CONTRACT.md §3.13.8). The coins themselves are sent by hand from
-// the cold wallet. A gift order's invoice refunds only its unredeemed codes
-// (decision 16), and the result's Gift says how much of what was received to
-// send back. A refusal is its first reason; nothing was written.
-// `bringyourctl crypto refund` runs the plan and the commit as a dry run and a
-// commit of its digest instead.
+// refund's plan (CryptoOperatorPlanRefund), then its commit with the plan's
+// own digest (CryptoOperatorCommitRefund). It records the refund (with the
+// address the coins go to) as a reconciliation event, once: refunded_at is the
+// one-shot (mmm/ZCASH-CONTRACT.md §3.13.8). The coins themselves are sent by
+// hand from the cold wallet. A gift order's invoice refunds only its
+// unredeemed codes (decision 16), and the result's Gift says how much of what
+// was received to send back. A refusal is its first reason; nothing was
+// written. `bringyourctl crypto refund` runs the plan and the commit as a dry
+// run and a commit of its digest instead.
 func CryptoOperatorRefund(clientSession *session.ClientSession, intentId server.Id, payoutAddress string) (*CryptoOperatorRefundResult, error) {
 	return cryptoOperatorRefund(clientSession, CryptoRefundTarget{IntentId: &intentId}, payoutAddress)
 }

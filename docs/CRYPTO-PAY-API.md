@@ -608,10 +608,25 @@ Kept for accounting, with no account link: the coin, the amount quoted and recei
 the price and tier, the rate sources, the transaction ids and addresses (the scanner still knows every address an
 invoice was given), and the day. Every accounting window (the pay-in sweep's weeks, the dashboards' days) is
 day-aligned, so the days lose nothing. Someone with database access could still correlate an amount and a day with
-a subscription record; the launch notes say so.
+a subscription record; the launch notes say so. The transaction ids and block heights, which the reconcile and the
+ledger check need, carry the chain's own times, and a credit lands within the scanner's delay of its payment reaching
+credit depth, so a reader who also reads the chain narrows that to minutes. A Coinbase address keeps the invoice id it was named with, which names
+no network. The sanctions screen keeps no record of its own: a hold is its receipts' state and reason (which stay, for
+the owner and counsel), and the senders it read are never stored.
+
+What still ties a credited payment to a person, and for how long:
+
+- a data code bought with an email, until it is redeemed or 30 days pass: its invoice keeps the code for the status
+  token, and the email that carries the code (its buyer's address and the code) stays in the outbox for its week
+  (`accountMessageRetention`). Neither names a network;
+- a refund by refund code: its event names the payment and its markers what it ended, written together, so a
+  refunded payment is tied again to what it bought, by its buyer's own claim;
+- backups and the write-ahead log keep the rows as they were before the credit, for their own retention.
 
 A credited payment that later leaves the chain keeps its credit, as every Bitcoin credit already does: nothing the
 server holds finds what it bought. The reconcile records it once for an operator and marks its receipt orphaned.
+The Solana reconcile leg re-verifies only a Solana Pay payment still linked (one an older build credited, until the
+unlink job runs): it finds what a payment bought only through the link.
 
 An invoice or Solana Pay intent made before refund codes (by a build before them, or an older api during the deploy)
 has no secret: an open one gets one at its next status, and one credited without is unlinked with the old pointers,

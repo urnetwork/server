@@ -1620,17 +1620,19 @@ var cryptoHeldReviewReasons = []string{
 	model.CryptoReviewReasonAmountUnmatched,
 	model.CryptoReviewReasonVoided,
 	model.CryptoReviewReasonExtra,
-	// a payment to an invoice the retention unlink passed, which no longer
-	// knows its network
+	// a payment to an invoice never credited that the unlink passed, which no
+	// longer knows its network
 	model.CryptoReviewReasonUnlinked,
 }
 
 // Whether an invoice's credit has nowhere to go: one delivered to a network,
-// past the retention unlink, which forgot the network
-// (RunCryptoPaymentUnlink), and a gift order's, whose order the unlink forgot
-// in the same way. A code invoice still delivers: its buyer reads the code
-// with the status token. A gift order's invoice that received a payment
-// before its unlink was due is kept linked until the payment is resolved
+// never credited and past the unlink of such an invoice, 30 days after it was
+// made, which forgot the network (RunCryptoPaymentUnlink), and a gift
+// order's, whose order the unlink forgot in the same way. A code invoice still
+// delivers: its buyer reads the code with the status token. A credited
+// invoice, unlinked at its credit, never asks: a later payment to it is
+// extra. A gift order's invoice that received a payment before its unlink was
+// due is kept linked until the payment is resolved
 // (model.UnlinkCryptoPaymentIntents), so it reaches this only with a payment
 // first seen after the unlink.
 func cryptoIntentUndeliverable(intent *model.CryptoPaymentIntent) bool {
@@ -1672,9 +1674,9 @@ func cryptoReceiptHeld(receipt *model.CryptoPaymentReceipt) bool {
 //	                          when anything arrived on time, late_underpaid otherwise)
 //	before the quote ends,    seen, with what remains to be sent
 //	short
-//	past the retention        what the rows above would credit is review/unlinked
-//	unlink, to a network      instead: the unlink forgot the network, so the credit
-//	                          has nowhere to go (a code invoice still credits; a gift
+//	never credited, past      what the rows above would credit is review/unlinked
+//	its 30-day unlink, to a   instead: the unlink forgot the network, so the credit
+//	network                   has nowhere to go (a code invoice still credits; a gift
 //	                          invoice with a payment is not unlinked until it is
 //	                          resolved, so only a payment after the unlink lands here)
 func cryptoEvaluateIntent(

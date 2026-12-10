@@ -399,9 +399,9 @@ func (self *giftOrderHiddenError) Unwrap() error {
 
 // giftHideOrderId is err without the gift order's id, for what a coin's or
 // Gamma's credit returns: its caller logs it beside the payment's id, and a
-// log line must never name both (the unlink forgets which order a payment
-// paid for: a coin's at its credit, Gamma's 30 days on). Whatever the credit raised is covered, a raise from
-// deep in the fulfilment included. nil for nil.
+// log line must never name both (the unlink forgets which order a payment paid
+// for: a coin's at its credit, Gamma's 30 days on). Whatever the credit raised
+// is covered, a raise from deep in the fulfilment included. nil for nil.
 func giftHideOrderId(err error, giftOrderId server.Id) error {
 	if err == nil {
 		return nil
