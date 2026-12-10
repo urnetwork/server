@@ -686,27 +686,59 @@ func (self *NetworkExtenderBlockedSource) BlockedKeys(keyHexes []string, country
 	return blocked
 }
 
+// Each table of the ledger is kept as long as its reader counts it, and no
+// longer: a row that names a client (an identity, with its vantage or its
+// country) is kept only for the window it is counted in, like the rate
+// limits (owner, 2026-12-10). The sweep that cuts them runs hourly
+// (taskworker RemoveOldExtenderLatencies), so a row is gone at most an hour
+// past its cut.
+
 // The policy reads releases over its client window
-// (connect.ExtenderReleaseClientWindow, 30 days, R3) and requests and block
-// reports over shorter ones, so a day past it no reader counts a row.
+// (connect.ExtenderReleaseClientWindow, 30 days, R3), so a day past it no
+// reader counts a release. A release keeps its identity and its country
+// together over that window: the per-country cap counts distinct identities
+// per record per country (ClientCount, Salmon's ten), and the epoch's
+// disclosures are read by identity (IssuedKeyHexes).
 const NetworkExtenderReleaseRetention = connect.ExtenderReleaseClientWindow + 24*time.Hour
+
+// Past a window's end a row is kept this much longer, for the clocks of the
+// api that counts it and the worker that cuts it.
+const networkExtenderLedgerRetentionMargin = time.Minute
+
+// A request (an identity and its vantage, an asn or an address prefix) is
+// counted over the request window (connect.ExtenderReleaseRequestWindow, an
+// hour), and kept no longer.
+const NetworkExtenderReleaseRequestRetention = connect.ExtenderReleaseRequestWindow + networkExtenderLedgerRetentionMargin
+
+// A block report (a client and its country) is counted over the blocked
+// state's report window (connect.DefaultExtenderBlockedStateSettings, a day,
+// which the release's blocked source reads with), and kept no longer.
+func NetworkExtenderBlockReportRetention() time.Duration {
+	return connect.DefaultExtenderBlockedStateSettings().ReportWindow + networkExtenderLedgerRetentionMargin
+}
 
 // Each ledger row is keyed by a time-ordered id (server.NewId), so its expired
 // rows are a range of the primary key; the request table has no index that
 // leads with its time.
-var networkExtenderReleaseRetentions = []*timeOrderedRetention{
-	newTimeOrderedRetention(RetentionTableNetworkExtenderReleaseRequest, "request_id", "request_time"),
-	newTimeOrderedRetention(RetentionTableNetworkExtenderRelease, "release_id", "release_time"),
-	newTimeOrderedRetention(RetentionTableNetworkExtenderBlockReport, "report_id", "report_time"),
-}
+var (
+	networkExtenderReleaseRequestRetention = newTimeOrderedRetention(RetentionTableNetworkExtenderReleaseRequest, "request_id", "request_time")
+	networkExtenderReleaseRowRetention     = newTimeOrderedRetention(RetentionTableNetworkExtenderRelease, "release_id", "release_time")
+	networkExtenderBlockReportRowRetention = newTimeOrderedRetention(RetentionTableNetworkExtenderBlockReport, "report_id", "report_time")
+)
 
-// Drops the release, request and report rows older than `minTime`, which the
-// extender latency sweep runs past the longest window the policy reads (the
-// client window, R3): oldest first, in bounded batches, each table for at most
-// retentionRunBudget.
-func RemoveExpiredNetworkExtenderReleases(ctx context.Context, minTime time.Time) (removedCount int64) {
-	for _, retention := range networkExtenderReleaseRetentions {
-		count, _ := retention.RemoveBefore(ctx, minTime, retentionBatchSize, time.Now().Add(retentionRunBudget))
+// Drops the request, release and report rows past their tables' retentions
+// from `now`, which the extender latency sweep runs hourly: oldest first, in
+// bounded batches, each table for at most retentionRunBudget.
+func RemoveExpiredNetworkExtenderReleases(ctx context.Context, now time.Time) (removedCount int64) {
+	for _, cut := range []struct {
+		retention *timeOrderedRetention
+		keep      time.Duration
+	}{
+		{networkExtenderReleaseRequestRetention, NetworkExtenderReleaseRequestRetention},
+		{networkExtenderReleaseRowRetention, NetworkExtenderReleaseRetention},
+		{networkExtenderBlockReportRowRetention, NetworkExtenderBlockReportRetention()},
+	} {
+		count, _ := cut.retention.RemoveBefore(ctx, now.Add(-cut.keep), retentionBatchSize, time.Now().Add(retentionRunBudget))
 		removedCount += count
 	}
 	return

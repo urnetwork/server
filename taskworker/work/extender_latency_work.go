@@ -52,7 +52,7 @@ func ScheduleRemoveOldExtenderLatencies(clientSession *session.ClientSession, tx
 }
 
 // Removes the attestations older than the latency report's retention, and the
-// gated tier's release ledger rows past the release policy's longest window.
+// gated tier's release ledger rows past their tables' windows.
 func RemoveOldExtenderLatencies(
 	_ *RemoveOldExtenderLatenciesArgs,
 	clientSession *session.ClientSession,
@@ -60,9 +60,9 @@ func RemoveOldExtenderLatencies(
 	now := server.NowUtc()
 	minCreateTime := now.Add(-controller.DefaultExtenderLatencyReportSettings().Retention)
 	removedCount := model.RemoveOldNetworkExtenderLatencies(clientSession.Ctx, minCreateTime)
-	// the gated tier's release ledger, past the release policy's longest window;
-	// its deleted rows are counted by table
-	model.RemoveExpiredNetworkExtenderReleases(clientSession.Ctx, now.Add(-model.NetworkExtenderReleaseRetention))
+	// the gated tier's release ledger, each table past the window its reader
+	// counts it in; its deleted rows are counted by table
+	model.RemoveExpiredNetworkExtenderReleases(clientSession.Ctx, now)
 	return &RemoveOldExtenderLatenciesResult{
 		RemovedCount: removedCount,
 	}, nil

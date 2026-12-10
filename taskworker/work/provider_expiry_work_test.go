@@ -72,9 +72,13 @@ func TestRemoveExpiredProviderEgressLocationsRemovesEndedChecksAndReservations(t
 	})
 }
 
-// The extender latency sweep also removes the release ledger past the release
-// policy's 30-day client window and a day of margin, and keeps the rows inside
-// it.
+// The extender latency sweep also removes each release ledger table past the
+// window its reader counts it in, and keeps the rows inside it: a request (an
+// identity and its vantage) past the policy's request window, an hour; a
+// block report (a client and its country) past the blocked state's report
+// window, a day; and a release past the 30-day client window and a day of
+// margin (owner, 2026-12-10: a client key is kept only for its short window,
+// like the rate limits).
 func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -82,13 +86,23 @@ func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 		type ledgerRow struct {
 			existsSql string
 			id        server.Id
+			age       time.Duration
 			keep      bool
 		}
 		rows := []ledgerRow{}
 		for _, age := range []struct {
-			duration time.Duration
-			keep     bool
-		}{{40 * 24 * time.Hour, false}, {29 * 24 * time.Hour, true}} {
+			duration    time.Duration
+			keepRequest bool
+			keepReport  bool
+			keepRelease bool
+		}{
+			{30 * time.Minute, true, true, true},
+			{2 * time.Hour, false, true, true},
+			{23 * time.Hour, false, true, true},
+			{25 * time.Hour, false, false, true},
+			{29 * 24 * time.Hour, false, false, true},
+			{40 * 24 * time.Hour, false, false, false},
+		} {
 			at := now.Add(-age.duration)
 			requestId, releaseId, reportId := accountExpiryTestIdAt(at), accountExpiryTestIdAt(at), accountExpiryTestIdAt(at)
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
@@ -106,9 +120,9 @@ func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 				`, reportId, server.NewId(), server.NewId(), at))
 			})
 			rows = append(rows,
-				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release_request WHERE request_id = $1)`, requestId, age.keep},
-				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release WHERE release_id = $1)`, releaseId, age.keep},
-				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_block_report WHERE report_id = $1)`, reportId, age.keep},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release_request WHERE request_id = $1)`, requestId, age.duration, age.keepRequest},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release WHERE release_id = $1)`, releaseId, age.duration, age.keepRelease},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_block_report WHERE report_id = $1)`, reportId, age.duration, age.keepReport},
 			)
 		}
 
@@ -119,7 +133,7 @@ func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 		}
 		for _, row := range rows {
 			if exists := providerExpiryTestExists(t, row.existsSql, row.id); exists != row.keep {
-				t.Fatalf("%s kept=%t, want kept=%t", row.existsSql, exists, row.keep)
+				t.Fatalf("%s for a row %s old: kept=%t, want kept=%t", row.existsSql, row.age, exists, row.keep)
 			}
 		}
 	})
