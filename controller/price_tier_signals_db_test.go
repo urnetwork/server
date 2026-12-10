@@ -66,15 +66,17 @@ func priceTierDbEvidence(t testing.TB, value string) *PriceTierEvidence {
 	return evidence
 }
 
-// The evidence of a network in country with a claim, as each row keeps it.
-func priceTierDbExpectedEvidence(tier string, claimedCountry string, country string) *PriceTierEvidence {
+// The evidence of a network with a claim, as each row keeps it: its address
+// and sign-up signals keep the tier their country resolves to, never the
+// country.
+func priceTierDbExpectedEvidence(tier string, claimedCountry string) *PriceTierEvidence {
 	return &PriceTierEvidence{
 		Tier:           tier,
 		Source:         PriceTierSourceSignals,
 		ClaimedCountry: claimedCountry,
 		Signals: []*PriceTierSignal{
-			priceTierTestSignal(PriceTierSignalIp, country, tier),
-			priceTierTestSignal(PriceTierSignalSignup, country, tier),
+			priceTierTestSignal(PriceTierSignalIp, "", tier),
+			priceTierTestSignal(PriceTierSignalSignup, "", tier),
 		},
 	}
 }
@@ -102,7 +104,7 @@ func TestCryptoPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, standard.Amount, "40.000301")
 		intent := model.GetCryptoPaymentIntent(ctx, server.RequireParseId(standard.IntentId))
 		connect.AssertEqual(t, intent.Tier, model.PriceTierStandard)
-		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN", "US"))
+		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN"))
 
 		regional, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetUsdcSolana, Plan: model.SolanaPlanYearly, StorefrontCountry: "US"}, regionalSession)
 		connect.AssertEqual(t, err, nil)
@@ -111,7 +113,7 @@ func TestCryptoPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, regional.PriceUsd, 4.0)
 		connect.AssertEqual(t, regional.Amount, "4.000302")
 		intent = model.GetCryptoPaymentIntent(ctx, server.RequireParseId(regional.IntentId))
-		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(priceTierTestRegional, "US", "IN"))
+		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(priceTierTestRegional, "US"))
 
 		quote, err := CryptoPaymentQuote(&CryptoPaymentQuoteArgs{Asset: model.CryptoAssetUsdcSolana, Plan: model.SolanaPlanYearly, StorefrontCountry: "IN"}, standardSession)
 		connect.AssertEqual(t, err, nil)
@@ -157,7 +159,7 @@ func TestSolanaPayPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, standard.Error, (*SolanaPaymentIntentError)(nil))
 		connect.AssertEqual(t, standard.Tier, model.PriceTierStandard)
 		connect.AssertEqual(t, standard.AmountUsd, 40.000401)
-		connect.AssertEqual(t, intentEvidence(standardReference), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN", "US"))
+		connect.AssertEqual(t, intentEvidence(standardReference), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN"))
 
 		regionalReference := cryptoNewSolanaReference()
 		regional, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{Reference: regionalReference, Plan: model.SolanaPlanYearly, StorefrontCountry: "US"}, regionalSession)
@@ -165,7 +167,7 @@ func TestSolanaPayPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, regional.Error, (*SolanaPaymentIntentError)(nil))
 		connect.AssertEqual(t, regional.Tier, priceTierTestRegional)
 		connect.AssertEqual(t, regional.AmountUsd, 4.000402)
-		connect.AssertEqual(t, intentEvidence(regionalReference), priceTierDbExpectedEvidence(priceTierTestRegional, "US", "IN"))
+		connect.AssertEqual(t, intentEvidence(regionalReference), priceTierDbExpectedEvidence(priceTierTestRegional, "US"))
 	})
 }
 
@@ -188,14 +190,14 @@ func TestGammaPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, standard.Tier, model.PriceTierStandard)
 		connect.AssertEqual(t, standard.AmountGamma, "40")
 		intent := model.GetGammaPaymentIntent(ctx, server.RequireParseId(standard.IntentId))
-		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN", "US"))
+		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN"))
 
 		regional := gammaDbIntent(t, regionalSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly, StorefrontCountry: "US"})
 		connect.AssertEqual(t, regional.Error == nil, true)
 		connect.AssertEqual(t, regional.Tier, priceTierTestRegional)
 		connect.AssertEqual(t, regional.AmountGamma, "4")
 		intent = model.GetGammaPaymentIntent(ctx, server.RequireParseId(regional.IntentId))
-		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(priceTierTestRegional, "US", "IN"))
+		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(priceTierTestRegional, "US"))
 
 		for _, c := range []struct {
 			clientSession *session.ClientSession

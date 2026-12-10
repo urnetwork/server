@@ -72,8 +72,8 @@ func TestPurchasePriceTierIgnoresTheClaimedCountry(t *testing.T) {
 	connect.AssertEqual(t, tier.Evidence.Source, PriceTierSourceSignals)
 	connect.AssertEqual(t, tier.Evidence.ClaimedCountry, "IN")
 	connect.AssertEqual(t, tier.Evidence.Signals, []*PriceTierSignal{
-		priceTierTestSignal(PriceTierSignalIp, "US", model.PriceTierStandard),
-		priceTierTestSignal(PriceTierSignalSignup, "US", model.PriceTierStandard),
+		priceTierTestSignal(PriceTierSignalIp, "", model.PriceTierStandard),
+		priceTierTestSignal(PriceTierSignalSignup, "", model.PriceTierStandard),
 	})
 	// an App Store storefront's alpha-3 claim alike
 	tier = ResolvePurchasePriceTier(clientSession, "IND")
@@ -107,8 +107,8 @@ func TestPurchasePriceTierRegionalOnlyWhenEverySignalAgrees(t *testing.T) {
 	connect.AssertEqual(t, tier.Source, PriceTierSourceSignals)
 	connect.AssertEqual(t, tier.Evidence.ClaimedCountry, "")
 	connect.AssertEqual(t, tier.Evidence.Signals, []*PriceTierSignal{
-		priceTierTestSignal(PriceTierSignalIp, "IN", priceTierTestRegional),
-		priceTierTestSignal(PriceTierSignalSignup, "IN", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalIp, "", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalSignup, "", priceTierTestRegional),
 		priceTierTestSignal(PriceTierSignalConnection, "", priceTierTestRegional),
 		priceTierTestSignal(PriceTierSignalBilling, "IN", priceTierTestRegional),
 		priceTierTestSignal(PriceTierSignalStore, "IN", priceTierTestRegional),
@@ -161,7 +161,44 @@ func TestPurchasePriceTierWithoutASignalIsTheDefault(t *testing.T) {
 	connect.AssertEqual(t, tier.Tier.Name, priceTierTestRegional)
 	connect.AssertEqual(t, tier.Result().Estimate, false)
 	connect.AssertEqual(t, tier.Evidence.Signals, []*PriceTierSignal{
-		priceTierTestSignal(PriceTierSignalSignup, "BR", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalSignup, "", priceTierTestRegional),
+	})
+}
+
+// The evidence a purchase keeps holds no country of an address: the
+// request's address and the sign-up's are kept as the tier their country
+// resolves to (owner, 2026-12-10: a client that does not provide keeps no
+// location), and the price is the same. The billing card's and the stores'
+// countries, which no address gave, stay.
+func TestPurchasePriceTierEvidenceKeepsNoAddressCountry(t *testing.T) {
+	priceTierTestTiers(t)
+	clientSession := solanaTestPaymentSession(server.NewId())
+
+	priceTierTestSignals(t, "BR", &model.NetworkCountrySignals{Signup: "IN", Billing: "AR", Stores: []string{"MX"}})
+	tier := ResolvePurchasePriceTier(clientSession, "")
+	connect.AssertEqual(t, tier.Tier.Name, priceTierTestRegional)
+	connect.AssertEqual(t, tier.Source, PriceTierSourceSignals)
+	row := tier.Evidence.rowJson()
+	for _, country := range []string{"BR", "IN"} {
+		if strings.Contains(row, `"`+country+`"`) {
+			t.Fatalf("the evidence keeps the address country %s: %s", country, row)
+		}
+	}
+	connect.AssertEqual(t, tier.Evidence.Signals, []*PriceTierSignal{
+		priceTierTestSignal(PriceTierSignalIp, "", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalSignup, "", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalBilling, "AR", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalStore, "MX", priceTierTestRegional),
+	})
+
+	// a standard address beside regional signals still prices standard
+	priceTierTestSignals(t, "US", &model.NetworkCountrySignals{Signup: "IN", Billing: "AR"})
+	tier = ResolvePurchasePriceTier(clientSession, "")
+	connect.AssertEqual(t, tier.Tier.Name, model.PriceTierStandard)
+	connect.AssertEqual(t, tier.Evidence.Signals, []*PriceTierSignal{
+		priceTierTestSignal(PriceTierSignalIp, "", model.PriceTierStandard),
+		priceTierTestSignal(PriceTierSignalSignup, "", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalBilling, "AR", priceTierTestRegional),
 	})
 }
 
@@ -182,7 +219,7 @@ func TestPurchasePriceTierWithoutANetworkReadsTheAddressOnly(t *testing.T) {
 	tier := ResolvePurchasePriceTier(clientSession, "US")
 	connect.AssertEqual(t, tier.Tier.Name, priceTierTestRegional)
 	connect.AssertEqual(t, tier.Evidence.Signals, []*PriceTierSignal{
-		priceTierTestSignal(PriceTierSignalIp, "BR", priceTierTestRegional),
+		priceTierTestSignal(PriceTierSignalIp, "", priceTierTestRegional),
 	})
 }
 

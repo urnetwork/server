@@ -49,9 +49,11 @@ import (
 
 // Where a price tier signal came from.
 const (
-	// the purchase request's address
+	// the purchase request's address: the tier its country resolves to, never
+	// the country
 	PriceTierSignalIp = "ip"
-	// the address the account signed up from (network_onboarding.country)
+	// the address the account signed up from (network_onboarding.country):
+	// the tier its country resolves to, never the country
 	PriceTierSignalSignup = "signup"
 	// a price tier the latest connection of one of the network's devices
 	// qualified for; it carries no country
@@ -71,8 +73,10 @@ const (
 type PriceTierSignal struct {
 	// one of the PriceTierSignal* values
 	Kind string `json:"kind"`
-	// upper-case ISO 3166-1 alpha-2; "" for a connection signal, which is a
-	// tier only
+	// upper-case ISO 3166-1 alpha-2; "" for a signal read from an address
+	// (ip, signup, connection), which is a tier only: a purchase keeps no
+	// country of an address (owner, 2026-12-10: a client that does not
+	// provide keeps no location)
 	Country string `json:"country,omitempty"`
 	// the tier the country resolved to when the purchase was priced, or for a
 	// connection signal the tier its connections qualified for
@@ -129,10 +133,10 @@ func ResolvePurchasePriceTier(clientSession *session.ClientSession, claimedCount
 	evidence := &PriceTierEvidence{
 		ClaimedCountry: model.CountryCodeFromStorefront(claimedCountry),
 	}
-	evidence.addSignal(PriceTierSignalIp, priceTierClientCountryFunc(clientSession))
+	evidence.addAddressSignal(PriceTierSignalIp, priceTierClientCountryFunc(clientSession))
 	if clientSession.ByJwt != nil {
 		countries := priceTierNetworkCountriesFunc(clientSession.Ctx, clientSession.ByJwt.NetworkId, priceTierSignalSettingsFunc())
-		evidence.addSignal(PriceTierSignalSignup, countries.Signup)
+		evidence.addAddressSignal(PriceTierSignalSignup, countries.Signup)
 		for _, tierName := range countries.ConnectionPriceTiers {
 			evidence.addTierSignal(PriceTierSignalConnection, tierName)
 		}
@@ -171,9 +175,21 @@ func (self *PriceTierEvidence) addSignal(kind string, country string) {
 	})
 }
 
+// addAddressSignal records the tier an address's country resolves to as a
+// signal of the kind, with no country: the request's address and the
+// sign-up's. A value that is not a country is no signal. The tier alone
+// decides (decidePriceTier), so the price is the same as with the country.
+func (self *PriceTierEvidence) addAddressSignal(kind string, country string) {
+	code := model.CountryCodeFromStorefront(country)
+	if !model.IsCountryCode(code) {
+		return
+	}
+	self.addTierSignal(kind, model.Pro().PriceTierForCountry(code).Name)
+}
+
 // addTierSignal records a tier as a signal of the kind, with no country: a
-// connection signal, whose tier the connect servers resolved from the
-// connection's address. An empty tier is no signal, and a signal is kept once.
+// signal read from an address, such as a connection signal, whose tier the
+// connect servers resolved from the connection's address. An empty tier is no signal, and a signal is kept once.
 // A tier pro.yml no longer names is a signal all the same, which only a
 // signal of the same name agrees with, so it never prices a cheaper tier by
 // itself (decidePriceTier).
