@@ -29,7 +29,21 @@ func NewAbuseHoldSoftStateSource(host *sidecar.ServiceHost, settings *evsservice
 	return &abuseHoldSource{host: host, leaseLife: settings.LeaseLife}
 }
 
-func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id) ([]server.Id, error) {
+func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id, at time.Time) ([]server.Id, error) {
+	head, err := getNetworkAclHeadIn(ctx, tx, networkId)
+	if err != nil {
+		return nil, err
+	}
+	if head == nil && GetNetworkLogLocalSettings().CommunityLocal {
+		_, entitlement := loadNetworkTierWithConn(ctx, tx, networkId)
+		if entitlement.tier == NetworkTierFree {
+			held, err := readHeldHostedCopiesIn(ctx, tx, networkId, at)
+			if err != nil || held {
+				return nil, ErrHoldPlacementSnapshotUnavailable
+			}
+			return nil, nil
+		}
+	}
 	if s.host == nil || s.host.Blobs == nil {
 		return nil, ErrHoldPlacementSnapshotUnavailable
 	}
@@ -39,10 +53,6 @@ func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, ne
 	}
 	// A placement does not reuse a process's cached projection. Verify the
 	// retained chain afresh and require the pin Postgres records for it.
-	head, err := getNetworkAclHeadIn(ctx, tx, networkId)
-	if err != nil {
-		return nil, err
-	}
 	sequencer := NewConfigLogSequencer(cluster, nil, nil)
 	state, err := sequencer.CaughtUpState(ctx, networkId)
 	if err != nil {
