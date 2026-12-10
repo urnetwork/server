@@ -28,7 +28,7 @@ func TestSendAuthorizationSourceHoldsServiceTls(t *testing.T) {
 	httpServer.TLS = &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256}}
 	httpServer.StartTLS()
 	defer httpServer.Close()
-	source, err := newSendAuthorizationSource(httpServer.URL, "smtpedge-bearer-secret")
+	source, err := newSendAuthorizationSource(httpServer.URL, "smtpedge-bearer-secret", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
