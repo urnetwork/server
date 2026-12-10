@@ -27,14 +27,12 @@ import (
 	"github.com/urnetwork/server/oauth"
 )
 
-// The test's issuer and svc- key in place of auth.yml's, and a verifier of that key, as the block's mounted jwks gives
-// it.
+// A synthetic issuer and svc- signing pair. The verifier gets the pair through the same JWKS format as the block.
 func installCommunityServiceTokenKeys(tb testing.TB) *oauth.ServiceTokenVerifier {
 	tb.Helper()
 	key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
-	revocationKey := oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)
 	tb.Cleanup(oauth.Testing_SetIssuer("https://auth.example"))
-	tb.Cleanup(oauth.Testing_SetSignerKeys(key, revocationKey))
+	tb.Cleanup(oauth.Testing_SetSignerKeys(key))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,
