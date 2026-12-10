@@ -150,6 +150,8 @@ func TestPaymentReconciliationWebhookAuditSqlContract(t *testing.T) {
 				{"valid webhook", "in_private_audit", map[string]any{"reason": "destination_unresolved", "leg": "webhook", "customer_email": "payer@example.invalid", "private": "synthetic-private-details"}, ""},
 				{"deleted credit", "in_private_audit", map[string]any{"reason": "destination_deleted", "leg": "credit"}, "payment-reconciliation-credit-unfulfillable"},
 				{"unresolved credit", "in_private_audit", map[string]any{"reason": "destination_unresolved", "leg": "credit"}, "payment-reconciliation-credit-unfulfillable"},
+				{"spent credit retry", "in_private_audit", map[string]any{"reason": "credit_error", "leg": "credit", "error": "synthetic-private-details"}, "payment-reconciliation-credit-unfulfillable"},
+				{"credit error webhook", "in_private_audit", map[string]any{"reason": "credit_error", "leg": "webhook"}, "payment-reconciliation-credit-unfulfillable-invalid"},
 				{"deleted webhook", "in_private_audit", map[string]any{"reason": "destination_deleted", "leg": "webhook"}, "payment-reconciliation-credit-unfulfillable-invalid"},
 				{"missing webhook evidence", nil, map[string]any{"reason": "destination_unresolved", "leg": "webhook"}, "payment-reconciliation-credit-unfulfillable-invalid"},
 				{"empty webhook evidence", "", map[string]any{"reason": "destination_unresolved", "leg": "webhook"}, "payment-reconciliation-credit-unfulfillable-invalid"},
