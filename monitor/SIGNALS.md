@@ -52392,3 +52392,81 @@ Classes:
   trust anchor, no validator, or a write, a report or the blocks' listing the
   block refused; while it lasts no other dns-canary incident clears. With no `dns_canary` block the
   canary reports itself configured off.
+
+## 34. Storage — the downgrade grace
+
+### 34.1 The downgrade grace pass's deletions, warnings and kinds
+
+Probe: `downgrade-grace`
+
+storage-grace-monitor (DESIGN.md §19.8's warn row for the grace, §19.4's
+downgrade grace, D-OPS-23; owner decision 816). Every 5 min, one Postgres
+aggregate over the graces taskworker's hourly `quota_downgrade_grace_pass`
+keeps in `network_quota_state` (`grace_kind`, `grace_end_time`,
+`grace_warned_lead_days`), at this watcher's clock, never the database's. For
+each row below it counts the late networks, names the lowest network id among
+them and says how far the furthest is past its line, beside the count of
+graces.
+
+It counts the graces of networks that hold no pro balance in window at that
+clock, as the pass finds its networks from the balances and never the tier
+cache: a network that paid again is out of its grace at once, before the pass
+clears its columns, so no row holds on a paying network.
+
+The rows warn only while the env's `sidecar.yml` reads `downgrade_grace: on`,
+read through server's loader as taskworker reads it for the pass. In `observe`
+and `warn`, and with no `downgrade_grace` block or a file that does not parse,
+which the loader reads as `observe`, the watcher reads no Postgres and every
+class reports healthy, so a finding opened under `on` clears when the mode goes
+back. Turned on straight after `observe`, which sends nothing, the warning row
+holds for every grace a day past its first mark, and the deletion row for every
+grace a day past its end, until the pass's next run sends each its first
+warning late and so moves its end; `warn` before `on` sends them first.
+
+Every tunable (the three lines, a lapse's grace, the leads, the two sustains,
+the cadence) is a field of `DowngradeGraceMonitorSettings`; the leads, the day
+a kind may stay unset and a lapse's grace are the pass's own
+(`model.DefaultDowngradeGraceSettings`,
+`model.DefaultNetworkDowngradeGraceSettings`). A limit below zero or a lead
+that is no positive count of days fails each run under `on` before Postgres is
+read.
+
+Classes:
+
+- `downgrade-grace-deletion-late` **WARN**, sustained 2 runs: a network still
+  in its grace a day past `grace_end_time`. §19.8's row is a network a day past
+  its end with a repo not yet shredding; Postgres holds no repo state, so the
+  row reads a grace that still stands as one not yet shredding. A grace's
+  columns are cleared only when its network pays again or its deletion is
+  done, so the row also holds for a network whose repos are all shredding a
+  day past its end, and while nothing queues the deletion every network at its
+  end stays here: it errs toward warning. The pass's gauge says why,
+  `urnetwork_downgrade_grace_overdue{reason}`: `warnings` (a lead unsent, or
+  the last lead's day not yet over), `mode` (taskworker reads a
+  `downgrade_grace` other than `on`) or `queue` (the deletion did not queue);
+  with none the deletion is queued, waits its metadata cluster's turn or is
+  shredding. Never delete by hand.
+- `downgrade-grace-warning-late` **WARN**, sustained 2 runs: a grace still owes
+  a warning a day past its mark, `grace_end_time` less the longest lead below
+  `grace_warned_lead_days` (30, 7 and 1 days for a lapse, 7 and 1 for a chosen
+  downgrade; a kind not set reads as a lapse). The pass moves the end when a
+  first warning goes late, so the mark moves with it; only a warning that does
+  not go holds this open. Read
+  `urnetwork_downgrade_grace_warnings_total{result}` and the account message
+  outbox: `no_recipient` is a network with no billing address. The deletion
+  waits for every lead, so a late warning delays it and loses nothing.
+- `downgrade-grace-kind-unknown` **WARN**, at one run: a grace whose kind is
+  still unset a day past its fall, §19.8's fall whose kind the market gave no
+  reason for in a day, read as a lapse. The fall is the grace's own: an unset
+  kind's end is still the one written at its start, the fall plus a lapse's
+  grace. The pass sets such a kind a lapse at its next run and keeps no mark of
+  why, so the finding lasts from the day's end to that run, about an hour at
+  most, and opens at one read; a watcher whose reads all miss that time does
+  not see the fall, and a kind the pass has already set a lapse for want of a
+  reason cannot be told from one the market gave. A finding that stands longer
+  is a pass that is not running or does not reach the network. A lapse is the
+  longer grace, so nothing is deleted sooner.
+- `downgrade-grace-unobservable` (visibility): Postgres did not answer, its
+  answer was not the aggregate's one row (ten columns: each class's count,
+  network and seconds, then the graces), or the env's sidecar.yml did not read.
+  While it lasts no other downgrade-grace finding clears.
