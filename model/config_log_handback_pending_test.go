@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -64,6 +65,32 @@ func TestConfigLogAdoptPaidRenewal(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		test := newConfigLogAdoptRenewalTest(t, testConfigLogCoreCluster, true)
 		payForConfigLogHandback(t, test)
+		world := test.fixture.World
+		holder := sidecartest.ConfigSequencerAdmission{
+			Core: sidecartest.NewConfigLogFixtureSequencer(world.Clock(), test.source, &sidecartest.ConfigLogMemoryControl{}, nil),
+		}
+		request := test.renewal(test.past)
+		want := test.held.Tip
+		for range 3 {
+			previous := want.GetVersion()
+			pin, err := world.PostFold(holder, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := holder.ReadConfigProjection(t.Context(), world.NetworkId(), previous)
+			if err != nil || len(page.Entries) != 1 {
+				t.Fatalf("the holder's added base: %v (%v)", page, err)
+			}
+			request.Entries = append(request.Entries, page.Entries...)
+			request.Rows = append(request.Rows, page.Rows...)
+			want = pin
+		}
+		holderState, err := holder.Core.State(t.Context(), world.NetworkId())
+		if err != nil || holderState.OnChain(test.adopted) {
+			t.Fatalf("the continuation did not retire the frozen non-base pin: %v", err)
+		}
+		request.ConfigPushes = world.ConfigPushes(0, holderState.Base().GetConfigVersion())
+
 		dropped := false
 		test.settings.Barrier = func(_ context.Context, step string, _ server.Id, _ uint64) error {
 			if step == "adopt.written" && !dropped {
@@ -72,7 +99,6 @@ func TestConfigLogAdoptPaidRenewal(t *testing.T) {
 			}
 			return nil
 		}
-		request := test.renewal(test.past)
 		wrong := *request
 		wrong.Pin = &bridge.AuthPin{Version: test.adopted.GetVersion() + 1, Chain: test.adopted.GetChain()}
 		if _, err := test.adopt(&wrong, test.caller()); err == nil {
@@ -88,19 +114,19 @@ func TestConfigLogAdoptPaidRenewal(t *testing.T) {
 		} else if status, code := configLogAdoptRefusal(err); status != http.StatusConflict || code != model.ConfigLogCodeAdopted {
 			t.Fatalf("the changed hand-back was refused as %v", err)
 		}
-		if pin, err := test.adopt(request, test.caller()); err != nil || !proto.Equal(pin, test.held.Tip) {
+		if pin, err := test.adopt(request, test.caller()); err != nil || !proto.Equal(pin, want) {
 			t.Fatalf("the exact retry in the same process returned %v (%v)", pin, err)
 		}
 		test.restart()
-		if pin, err := test.adopt(request, test.caller()); err != nil || !proto.Equal(pin, test.held.Tip) {
+		if pin, err := test.adopt(request, test.caller()); err != nil || !proto.Equal(pin, want) {
 			t.Fatalf("the retry after completion returned %v (%v)", pin, err)
 		}
 		if frozen, err := model.NetworkAclLogFrozenInGrace(t.Context(), test.networkId); err != nil || frozen {
 			t.Fatalf("the completed hand-back left ticks frozen: %v (%v)", frozen, err)
 		}
 		head, err := model.GetNetworkAclHead(t.Context(), test.networkId)
-		if err != nil || head == nil || !proto.Equal(&bridge.AuthPin{Version: head.Version, Chain: head.Chain}, test.held.Tip) {
-			t.Fatalf("the adopted head is %v (%v), want %v", head, err, test.held.Tip)
+		if err != nil || head == nil || !proto.Equal(&bridge.AuthPin{Version: head.Version, Chain: head.Chain}, want) {
+			t.Fatalf("the adopted head is %v (%v), want %v", head, err, want)
 		}
 	})
 }

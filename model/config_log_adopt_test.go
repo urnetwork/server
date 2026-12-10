@@ -290,6 +290,7 @@ func TestConfigLogAdoptKillThenRetry(t *testing.T) {
 // adopted the log at an upgrade, then the downgrade's holder continued it from api's tip on its own store.
 type configLogAdoptRenewalTest struct {
 	*configLogAdoptTest
+	source sidecar.BlobCluster
 	// api's tip after the upgrade
 	adopted *bridge.AuthPin
 	// the holder's log, read whole
@@ -304,7 +305,7 @@ func newConfigLogAdoptRenewalTest(t testing.TB, newCluster func(t testing.TB) si
 	t.Helper()
 	ctx := t.Context()
 	source := newCluster(t)
-	test := &configLogAdoptRenewalTest{configLogAdoptTest: newConfigLogAdoptTest(t, source, newCluster(t)), withGenesis: withGenesis}
+	test := &configLogAdoptRenewalTest{configLogAdoptTest: newConfigLogAdoptTest(t, source, newCluster(t)), source: source, withGenesis: withGenesis}
 	world := test.fixture.World
 	adopted, err := test.adopt(test.adoption(), test.caller())
 	if err != nil {

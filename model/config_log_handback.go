@@ -21,10 +21,11 @@ import (
 // The hosted head reserved at a payment inside grace, the one request allowed to continue it, and its receipt.
 // A retry can finish writing its immutable entries and return the same pin after the hosted log reopens.
 type configLogHandback struct {
-	id      server.Id
-	base    *bridge.AuthPin
-	request []byte
-	adopted *bridge.AuthPin
+	id            server.Id
+	base          *bridge.AuthPin
+	request       []byte
+	configVersion uint64
+	adopted       *bridge.AuthPin
 }
 
 func configLogHandbackEnabled() bool {
@@ -42,6 +43,7 @@ func recordConfigLogHandbackInTx(ctx context.Context, tx server.PgTx, networkId 
 			base_version = EXCLUDED.base_version,
 			base_chain = EXCLUDED.base_chain,
 			request_sha256 = NULL,
+			config_version = NULL,
 			adopted_version = NULL,
 			adopted_chain = NULL
 		WHERE network_config_handback.adopted_version IS NOT NULL
@@ -56,17 +58,20 @@ func readConfigLogHandback(ctx context.Context, networkId server.Id) (handback *
 		server.Db(ctx, func(conn server.PgConn) {
 			row := &configLogHandback{}
 			var baseVersion int64
-			var adoptedVersion *int64
+			var configVersion, adoptedVersion *int64
 			var baseChain, adoptedChain []byte
 			err := conn.QueryRow(ctx, `
-				SELECT handback_id, base_version, base_chain, request_sha256, adopted_version, adopted_chain
+				SELECT handback_id, base_version, base_chain, request_sha256, config_version, adopted_version, adopted_chain
 				FROM network_config_handback WHERE network_id = $1
-			`, networkId).Scan(&row.id, &baseVersion, &baseChain, &row.request, &adoptedVersion, &adoptedChain)
+			`, networkId).Scan(&row.id, &baseVersion, &baseChain, &row.request, &configVersion, &adoptedVersion, &adoptedChain)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return
 			}
 			server.Raise(err)
 			row.base = &bridge.AuthPin{Version: uint64(baseVersion), Chain: baseChain}
+			if configVersion != nil {
+				row.configVersion = uint64(*configVersion)
+			}
 			if adoptedVersion != nil {
 				row.adopted = &bridge.AuthPin{Version: uint64(*adoptedVersion), Chain: adoptedChain}
 			}
@@ -89,7 +94,7 @@ func configLogHandbackAppendCheck(ctx context.Context, networkId server.Id) erro
 
 // Claims a verified request before any write to the blob store. A concurrent matching retry may already have
 // completed it. A different receipt or request cannot claim the same hand-back.
-func claimConfigLogHandback(ctx context.Context, networkId server.Id, id server.Id, request []byte) (claimed bool, adopted *bridge.AuthPin, returnErr error) {
+func claimConfigLogHandback(ctx context.Context, networkId server.Id, id server.Id, request []byte, configVersion uint64) (claimed bool, adopted *bridge.AuthPin, returnErr error) {
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			claimed, adopted = false, nil
@@ -99,11 +104,11 @@ func claimConfigLogHandback(ctx context.Context, networkId server.Id, id server.
 			var version *int64
 			var chain []byte
 			err := tx.QueryRow(ctx, `
-				UPDATE network_config_handback SET request_sha256 = $3
+				UPDATE network_config_handback SET request_sha256 = $3, config_version = $4
 				WHERE network_id = $1 AND handback_id = $2
-					AND (request_sha256 IS NULL OR request_sha256 = $3)
+					AND (request_sha256 IS NULL OR (request_sha256 = $3 AND config_version = $4))
 				RETURNING adopted_version, adopted_chain
-			`, networkId, id, request).Scan(&version, &chain)
+			`, networkId, id, request, int64(configVersion)).Scan(&version, &chain)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return
 			}
@@ -200,6 +205,45 @@ func configLogHandbackUploader(state *sidecar.ConfigState, callerId sidecar.Id, 
 	return nil
 }
 
+// A new continuation starts at the exact hosted head. A claimed retry can start from its already-written prefix,
+// whose entry at the current verified tip must match the requested chain even if a fold retired its older pins.
+func configLogHandbackSuffix(log *sidecar.ConfigLog, handback *configLogHandback, adoption *ConfigLogAdoption) (entries, configPushes [][]byte, returnErr error) {
+	tip := log.Pin()
+	if handback.request == nil {
+		if !equalConfigLogHandbackPin(tip, handback.base) {
+			return nil, nil, configLogAdoptRefused(errors.New("api's log no longer stands at the frozen pin"))
+		}
+		return adoption.Entries, adoption.ConfigPushes, nil
+	}
+	if tip.GetVersion() < handback.base.GetVersion() {
+		return nil, nil, configLogAdoptRefused(errors.New("api's log is behind the frozen pin"))
+	}
+	written := tip.GetVersion() - handback.base.GetVersion()
+	if written > uint64(len(adoption.Entries)) {
+		return nil, nil, configLogAdoptRefused(errors.New("api's log advanced past the continuation"))
+	}
+	if written == 0 {
+		if !equalConfigLogHandbackPin(tip, handback.base) {
+			return nil, nil, configLogAdoptRefused(errors.New("api's log does not match the frozen pin"))
+		}
+	} else {
+		entry := &bridge.AuthEntry{}
+		if err := proto.Unmarshal(adoption.Entries[written-1], entry); err != nil {
+			return nil, nil, configLogAdoptRefused(err)
+		}
+		chain, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
+		if err != nil || entry.GetN() != tip.GetVersion() || !bytes.Equal(chain[:], tip.GetChain()) {
+			return nil, nil, configLogAdoptRefused(errors.New("api's log does not match the verified continuation"))
+		}
+	}
+	currentConfigVersion := log.State().Base().GetConfigVersion()
+	if currentConfigVersion > handback.configVersion || handback.configVersion-currentConfigVersion > uint64(len(adoption.ConfigPushes)) {
+		return nil, nil, configLogAdoptRefused(errors.New("api's config head does not match the verified continuation"))
+	}
+	remainingPushes := handback.configVersion - currentConfigVersion
+	return adoption.Entries[written:], adoption.ConfigPushes[uint64(len(adoption.ConfigPushes))-remainingPushes:], nil
+}
+
 func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, networkId server.Id, handback *configLogHandback, adoption *ConfigLogAdoption, caller *ConfigLogAdoptCaller) (*bridge.AuthPin, error) {
 	request := configLogHandbackDigest(adoption)
 	if handback.request != nil && !bytes.Equal(handback.request, request) {
@@ -231,8 +275,8 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 	var state *sidecar.ConfigState
 	pin := handback.base
 	err := verifyCore.WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
-		if log == nil || !log.State().OnChain(handback.base) {
-			return configLogAdoptRefused(errors.New("api's log does not contain the frozen pin"))
+		if log == nil || log.State().Base() == nil {
+			return configLogAdoptRefused(errors.New("api's log does not have a verified base"))
 		}
 		if empty {
 			if adoption.Pin == nil || !equalConfigLogHandbackPin(log.Pin(), handback.base) ||
@@ -247,8 +291,11 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 			first.GetN() != handback.base.GetVersion()+1 || !bytes.Equal(first.GetPrevChain(), handback.base.GetChain()) {
 			return configLogAdoptRefused(errors.New("the continuation must start at the frozen pin"))
 		}
-		var err error
-		run, err = log.VerifyContinuation(adoption.Entries, adoption.Rows, adoption.ConfigPushes)
+		entries, configPushes, err := configLogHandbackSuffix(log, handback, adoption)
+		if err != nil {
+			return err
+		}
+		run, err = log.VerifyContinuation(entries, adoption.Rows, configPushes)
 		if err != nil {
 			return configLogAdoptRefused(err)
 		}
@@ -275,7 +322,7 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 			return nil, configLogAdoptRefused(errors.New("a renewal returns api's own log"))
 		}
 	}
-	claimed, adopted, err := claimConfigLogHandback(ctx, networkId, handback.id, request)
+	claimed, adopted, err := claimConfigLogHandback(ctx, networkId, handback.id, request, state.Base().GetConfigVersion())
 	if err != nil {
 		return nil, configLogHandbackUnavailable(handback.base, err)
 	}

@@ -163,6 +163,7 @@ tables:
       adopted_version: api-7
       base_chain: api-7
       base_version: api-7
+      config_version: api-7
       handback_id: api-7
       network_id: api-7
       request_sha256: api-7

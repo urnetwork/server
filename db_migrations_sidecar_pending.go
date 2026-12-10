@@ -339,6 +339,7 @@ func sidecarMg2Migrations() []any {
 					base_version bigint NOT NULL,
 					base_chain bytea NOT NULL,
 					request_sha256 bytea NULL,
+					config_version bigint NULL,
 					adopted_version bigint NULL,
 					adopted_chain bytea NULL
 				)

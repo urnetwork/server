@@ -356,8 +356,8 @@ type NetworkConfigAdoptArgs struct {
 	ConfigPushes [][]byte `json:"config_pushes,omitempty"`
 }
 
-// POST /network/config/adopt: api takes the log from a local store, an upgrade's first migration or a renewal's
-// hand-back inside a grace, answering the adopted tip {n, A_n}. The caller is an untagged, lasting top-level client
+// POST /network/config/adopt: api takes the log from a local store during an upgrade or after payment in a grace,
+// answering the adopted tip {n, A_n}. The caller is an untagged, lasting top-level client
 // whose sidecar the run admits standing at its tip; an upgrade's Genesis names that sidecar, the network owner's,
 // as base 1's does (§7.9's who).
 func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
