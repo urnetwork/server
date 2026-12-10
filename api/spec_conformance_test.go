@@ -105,6 +105,8 @@ func registry() []specEndpoint {
 		{"POST", "/network/remove-client", rt(model.RemoveNetworkClientArgs{}), rt(model.RemoveNetworkClientResult{})},
 		{"GET", "/network/clients", nil, rt(model.NetworkClientsResult{})},
 		{"POST", "/network/proxy/wg-config", rt(model.ProxyWgConfigArgs{}), rt(model.ProxyWgConfigResult{})},
+		{"POST", "/network/proxy/openvpn-profile", rt(model.ProxyOpenVpnProfileArgs{}), rt(model.ProxyOpenVpnProfileResult{})},
+		{"POST", "/network/proxy/openvpn-profile/revoke", rt(model.ProxyOpenVpnRevokeArgs{}), rt(model.ProxyOpenVpnRevokeResult{})},
 		{"GET", "/network/client-exit", nil, rt(model.ClientExitResult{})},
 		{"POST", "/network/client-exit", rt(model.ClientExitArgs{}), rt(model.ClientExitResult{})},
 		{"POST", "/network/client-exit/rotate", rt(model.ClientExitRotateArgs{}), rt(model.ClientExitResult{})},
