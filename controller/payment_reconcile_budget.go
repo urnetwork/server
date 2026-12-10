@@ -19,10 +19,10 @@ package controller
 // continues there instead of starting again at the same place, so every store
 // object is reached within a few runs whatever the backlog:
 //
-//   - the Stripe invoice listing walks a pass over the paid invoices since the
-//     watermark, newest first, and resumes the pass where it stopped. The
-//     watermark advances to the pass's start once the pass is complete without
-//     an error;
+//   - the Stripe invoice listing walks a pass over the paid invoices made since
+//     the watermark, then the invoice.paid events since it, newest first, and
+//     resumes the pass where it stopped. The watermark advances to the pass's
+//     start once the pass is complete without an error;
 //   - the renewal legs (Stripe, Play) walk a cycle over the open renewals in a
 //     stable order, and a new cycle starts once one is complete.
 //
