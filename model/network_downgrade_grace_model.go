@@ -21,7 +21,8 @@ import (
 //	grace_kind      lapse or chosen, set once, within a day, from the market's reason
 //	                (SetNetworkDowngradeGraceKindInTx, only while it is NULL); NULL reads as a lapse
 //	cleared         both NULL once paying or upgrading lifts the network, or the deletion ran
-//	                (ClearNetworkDowngradeGraceInTx)
+//	                (ClearNetworkDowngradeGraceInTx): a payment's own transaction clears them
+//	                (endPaidNetworkDowngradeGraceInTx), the pass those it leaves
 //
 // The pass that writes them is storage-grace-pass's; this file holds the state and its readers. A Community network's
 // hosted storage is 0 and never over a limit (networkStorageLimitByteCount), so a grace is the one way its hosted store

@@ -22,7 +22,9 @@ import (
 // never the tier cache, and the networks already in a grace, it takes each in its own transaction:
 //
 //   - re-reads the tier (loadNetworkTierInConn) and the fall (NetworkDowngradeTime); a network that is no longer on
-//     Community, or that left no tier, has its grace cleared, both columns NULL and its warning rows gone
+//     Community, or that left no tier, has its grace cleared, both columns NULL and its warning rows gone. A payment
+//     clears the same in its own transaction (endPaidNetworkDowngradeGraceInTx). The pass also clears graces when
+//     a balance's window opens without a write
 //   - starts the grace of a Community network that keeps a hosted store, its end written once: NetworkDowngradeTime
 //     plus LapseGrace, the lapse's, the kind unknown (StartNetworkDowngradeGraceInTx), only while its head row stands,
 //     read again in the step's transaction. QD-1549's detector starts the same grace within a minute of the fall
@@ -364,6 +366,59 @@ func clearDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId serv
 	return ClearNetworkDowngradeGraceInTx(ctx, tx, networkId)
 }
 
+// Ends the network's grace in the transaction that records its payment (owner decision of 2026-12-08), so the gates
+// cover a network that pays again from that commit rather than from the pass's next run, up to an hour later:
+// GetNetworkAclHeads leaves a network out while its grace_end_time is set. Each writer of a balance that makes a
+// network pro or team calls it in its own transaction after its write: AddTransferBalanceInTx's Pro balances,
+// AddProTransferBalanceInTx, AddGrantTransferBalanceInTx's Pro grant, AddTeamGrantInTx, a gift's year, the Pro cycle
+// grant, a refund reversed or a dispute won restoring its window, a queued gift year re-based to now, and a redeemed Pro
+// balance moved to the network. For a balance whose window starts later, the pass clears the grace once it opens.
+//
+// Both the grace pass and detector lock this quota row after reading the tier in a repeatable-read transaction. A
+// payment writes that row even before the network's first grace, forcing a concurrent grace writer with an older
+// snapshot to retry. If the writer commits first, the payment reads and clears the new grace, retrying if it has an
+// older repeatable-read snapshot. After payment, the deletion's due check stops new repo moves, while any shreds
+// already started continue under their repo records (§20.7's renew row).
+func endPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+}
+
+// Answers whether the transaction reads the network as paid, and whether it ended a grace. A payment inside a
+// grace records the hosted log's pin for the holder's hand-back in the same transaction that clears the grace.
+func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (paid, ended bool) {
+	if !server.SidecarMg2Linked() {
+		return false, false
+	}
+	if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier == NetworkTierFree {
+		return false, false
+	}
+	var inGrace bool
+	var graceEnd *time.Time
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			INSERT INTO network_quota_state (network_id)
+			VALUES ($1)
+			ON CONFLICT (network_id) DO UPDATE
+			SET grace_end_time = network_quota_state.grace_end_time
+			RETURNING grace_end_time IS NOT NULL OR grace_kind IS NOT NULL OR grace_warned_lead_days IS NOT NULL, grace_end_time
+		`,
+		networkId,
+	).Scan(&inGrace, &graceEnd))
+	if graceEnd != nil && server.NowUtc().Before(*graceEnd) && GetNetworkLogLocalSettings().CommunityLocal {
+		recordConfigLogHandbackInTx(ctx, tx, networkId)
+	}
+	ended = inGrace && clearDowngradeGraceInTx(ctx, tx, networkId)
+	if ended {
+		server.AddTxPostCommit(tx, "downgrade-grace:"+networkId.String(), func() any {
+			networkDowngradeGraceSnapshotLocal.forget(networkId)
+			glog.Infof("[quota][grace]%s left its grace: paid again\n", networkId)
+			return nil
+		})
+	}
+	return true, ended
+}
+
 // Records the shortest lead sent and its time, in tx.
 func setDowngradeGraceWarnedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, leadDays int, sendTime time.Time) {
 	server.RaisePgResult(tx.Exec(
@@ -410,7 +465,9 @@ func runDowngradeGraceStep(
 	downgradeTime, fromTier, fell := NetworkDowngradeTime(ctx, networkId)
 	if tierEntitlement.tier != NetworkTierFree || !fell {
 		server.Tx(ctx, func(tx server.PgTx) {
-			if clearDowngradeGraceInTx(ctx, tx, networkId) {
+			step = downgradeGraceStepResult{}
+			paid, ended := clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+			if ended || (!paid && !fell && clearDowngradeGraceInTx(ctx, tx, networkId)) {
 				step.cleared = 1
 				glog.Infof("[quota][grace]%s left its grace: tier %s\n", networkId, tierEntitlement.tier)
 			}
@@ -438,9 +495,10 @@ func runDowngradeGraceStep(
 	}
 
 	server.Tx(ctx, func(tx server.PgTx) {
+		step = downgradeGraceStepResult{}
 		// read again in the step's transaction: the tier and the row
-		if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
-			if clearDowngradeGraceInTx(ctx, tx, networkId) {
+		if paid, cleared := clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId); paid {
+			if cleared {
 				step.cleared = 1
 			}
 			return
@@ -711,6 +769,7 @@ func startFallenNetworkDowngradeGrace(ctx context.Context, networkId server.Id) 
 		return false
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
+		started = false
 		if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
 			return
 		}

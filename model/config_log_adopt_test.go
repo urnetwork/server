@@ -36,7 +36,7 @@ type configLogAdoptTest struct {
 	cacheWrites atomic.Int64
 }
 
-func newConfigLogAdoptTest(t *testing.T, source sidecar.BlobCluster, destination sidecar.BlobCluster) *configLogAdoptTest {
+func newConfigLogAdoptTest(t testing.TB, source sidecar.BlobCluster, destination sidecar.BlobCluster) *configLogAdoptTest {
 	t.Helper()
 	fixture, err := sidecartest.NewConfigLogAdoptFixture(t.Context(), source, sidecart3.ConfigLogAdoptApi())
 	if err != nil {
@@ -290,6 +290,7 @@ func TestConfigLogAdoptKillThenRetry(t *testing.T) {
 // adopted the log at an upgrade, then the downgrade's holder continued it from api's tip on its own store.
 type configLogAdoptRenewalTest struct {
 	*configLogAdoptTest
+	source sidecar.BlobCluster
 	// api's tip after the upgrade
 	adopted *bridge.AuthPin
 	// the holder's log, read whole
@@ -300,11 +301,11 @@ type configLogAdoptRenewalTest struct {
 	withGenesis bool
 }
 
-func newConfigLogAdoptRenewalTest(t *testing.T, newCluster func(t testing.TB) sidecar.BlobCluster, withGenesis bool) *configLogAdoptRenewalTest {
+func newConfigLogAdoptRenewalTest(t testing.TB, newCluster func(t testing.TB) sidecar.BlobCluster, withGenesis bool) *configLogAdoptRenewalTest {
 	t.Helper()
 	ctx := t.Context()
 	source := newCluster(t)
-	test := &configLogAdoptRenewalTest{configLogAdoptTest: newConfigLogAdoptTest(t, source, newCluster(t)), withGenesis: withGenesis}
+	test := &configLogAdoptRenewalTest{configLogAdoptTest: newConfigLogAdoptTest(t, source, newCluster(t)), source: source, withGenesis: withGenesis}
 	world := test.fixture.World
 	adopted, err := test.adopt(test.adoption(), test.caller())
 	if err != nil {

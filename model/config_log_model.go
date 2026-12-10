@@ -814,6 +814,9 @@ func configLogCount(kind uint32, err error) {
 // checks since readers know no tier (§8.8, §20.5), and config_admissions, then
 // the limits and the append.
 func (self *ConfigLogSequencer) AppendStatement(ctx context.Context, networkId server.Id, signed []byte) (*bridge.AuthPin, error) {
+	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
 	pin, err := self.Core().AppendStatement(ctx, sidecar.Id(networkId), signed)
 	err = configLogCoreError(err)
 	configLogCount(bridge.AuthEntryKindStatement, err)
@@ -848,6 +851,9 @@ type ConfigLogBase struct {
 // entry; else the verdict at the tip and the walk of its config pushes, the
 // rows, then the entry, and for base 1 its genesis at position 0 after it.
 func (self *ConfigLogSequencer) AppendBase(ctx context.Context, networkId server.Id, base *ConfigLogBase) (*bridge.AuthPin, error) {
+	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
 	var coreBase *sidecar.ConfigLogBase
 	if base != nil {
 		coreBase = &sidecar.ConfigLogBase{SignedHeader: base.SignedHeader, Rows: base.Rows, Genesis: base.Genesis, ConfigPushes: base.ConfigPushes}
@@ -875,6 +881,9 @@ func (self *ConfigLogSequencer) AppendTick(ctx context.Context, networkId server
 // position an append tries, so against other instances' ticks too. A
 // non-positive interval spaces nothing.
 func (self *ConfigLogSequencer) AppendTickSpaced(ctx context.Context, networkId server.Id, tick *bridge.ApiTick, interval time.Duration) (*bridge.AuthPin, error) {
+	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
 	pin, err := self.Core().AppendTickSpaced(ctx, sidecar.Id(networkId), tick, interval)
 	err = configLogCoreError(err)
 	configLogCount(bridge.AuthEntryKindTick, err)

@@ -194,7 +194,8 @@ func TestQuotaOverLimitGraceLapseMailRoom(t *testing.T) {
 	})
 }
 
-// Paying lifts the grace from the list within the tier cache, its columns still set until the grace pass clears them.
+// Paying lifts the grace from the list within the tier cache, and the payment's own transaction clears its columns
+// (owner decision of 2026-12-08), where they once stood until the grace pass cleared them.
 func TestQuotaOverLimitGraceLiftedByRenewal(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -211,6 +212,9 @@ func TestQuotaOverLimitGraceLiftedByRenewal(t *testing.T) {
 
 		testingAddProSubscriptionBalance(ctx, networkId, now.Add(-time.Minute), now.Add(30*testGraceDay))
 		connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId), NetworkTierPro)
+		grace, err := GetNetworkDowngradeGrace(ctx, networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, grace == nil, true)
 		_, listed = testingOverLimit(t, ctx).GraceNetworks[connect.Id(networkId)]
 		connect.AssertEqual(t, listed, false)
 		// a Pro network's limits carry no grace either

@@ -276,7 +276,8 @@ func TestDowngradeGraceNoDeletionBeforeWarnings(t *testing.T) {
 	})
 }
 
-// Paying again clears both columns and the warnings.
+// Paying again clears both columns and the warnings, in the payment's own transaction (owner decision of 2026-12-08),
+// so the pass's next step finds nothing left to clear (network_downgrade_grace_payment_test.go has each writer).
 func TestDowngradeGracePaymentClears(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -288,12 +289,13 @@ func TestDowngradeGracePaymentClears(t *testing.T) {
 		connect.AssertEqual(t, testingGraceWarnedLead(t, ctx, networkId), 30)
 
 		testingAddProSubscriptionBalance(ctx, networkId, server.NowUtc().Add(-time.Minute), server.NowUtc().Add(30*testGraceDay))
-		step := testingGraceStep(ctx, end.Add(-29*testGraceDay), networkId, deps)
-		connect.AssertEqual(t, step.cleared, 1)
 		row := testingGraceRow(t, ctx, networkId)
 		connect.AssertEqual(t, row.kind, "")
 		connect.AssertEqual(t, row.endTime == nil, true)
 		connect.AssertEqual(t, testingGraceWarnedLead(t, ctx, networkId), 0)
+		step := testingGraceStep(ctx, end.Add(-29*testGraceDay), networkId, deps)
+		connect.AssertEqual(t, step, downgradeGraceStepResult{})
+		connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
 	})
 }
 
