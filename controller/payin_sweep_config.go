@@ -7,23 +7,24 @@ package controller
 // which is the demand USDC wallet's address from demand.yml. The code holds no
 // address, amount or key.
 //
+// Every field has a default that works, so an empty payins.yml runs the sweep
+// in shadow over every exchange coin (the owner's rule "Defaults that just
+// work"). The shadow week starts on its own: the first Monday 00:00 UTC at or
+// after the first run that reads the file, kept in the sweep's shadow state
+// (payinSweepResolveStart). Going live still takes the owner's approval of
+// the config as it then reads, its start included.
+//
 //	vault/<env>/payins.yml
 //	payins:
 //	  mode: shadow                  # shadow (the default) or live
 //	  approved_config_sha256: ""    # bringyourctl payins approve-config prints it
-//	  start: 2026-12-14T00:00:00Z   # pay-ins first seen before this are never swept
-//	  coins:
-//	    btc: {enabled: true}
-//	    eth: {enabled: true}
-//	    sol: {enabled: true}
-//	    tao: {enabled: true}
-//	    usdc: {enabled: true}
-//	    zec:
-//	      enabled: true
+//	  start: 2026-12-14T00:00:00Z   # optional: pay-ins first seen before this are never swept
+//	  coins:                        # optional: every exchange coin is on unless enabled: false
+//	    btc: {enabled: false}       # e.g. to leave BTC out
+//	    zec:                        # a wallet coin's block turns it on
 //	      coinbase_deposit_address: <our Coinbase ZEC deposit address>
 //	      wallet: {rpc_url: ..., user: ..., password: ...}   # the spending zecd
 //	    xmr:
-//	      enabled: true
 //	      wallet: {rpc_url: ..., user: ..., password: ...}   # the spending monero-wallet-rpc
 //	      venue:
 //	        asb:
@@ -47,6 +48,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -109,7 +111,9 @@ type payinSweepAsbYaml struct {
 }
 
 type payinSweepCoinYaml struct {
-	Enabled                bool               `yaml:"enabled"`
+	// absent: on, for an exchange coin, and for a wallet coin whose block is
+	// there
+	Enabled                *bool              `yaml:"enabled"`
 	CoinbaseDepositAddress string             `yaml:"coinbase_deposit_address"`
 	Wallet                 *payinSweepRpcYaml `yaml:"wallet"`
 	Venue                  *struct {
@@ -144,7 +148,10 @@ type payinSweepAsb struct {
 type payinSweepConfig struct {
 	Mode                 string
 	ApprovedConfigSha256 string
-	Start                time.Time
+	// zero until payinSweepResolveStart fills a start payins.yml does not name
+	Start time.Time
+	// the start is the one the sweep set at its first run
+	StartAutomatic bool
 	// the coins swept, by name
 	Enabled map[string]bool
 	// zec's Coinbase deposit address, the one place its sweep pays
@@ -161,12 +168,12 @@ type payinSweepConfig struct {
 
 // parsePayinSweepConfig reads payins.yml, the pay-ins key (nil when absent) and
 // demand.yml's USDC wallet. Unknown fields are refused, and every refusal names
-// the field, never its value.
+// the field, never its value. An empty payins.yml takes every default.
 func parsePayinSweepConfig(payinsRaw []byte, coinbaseRaw []byte, demandRaw []byte) (*payinSweepConfig, error) {
 	var y payinSweepYaml
 	decoder := yaml.NewDecoder(bytes.NewReader(payinsRaw))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&y); err != nil {
+	if err := decoder.Decode(&y); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s does not parse, or has a field it should not", payinSweepVaultResource)
 	}
 	p := y.Payins
@@ -180,17 +187,34 @@ func parsePayinSweepConfig(payinsRaw []byte, coinbaseRaw []byte, demandRaw []byt
 		return nil, fmt.Errorf("%s: payins.mode is neither shadow nor live", payinSweepVaultResource)
 	}
 	cfg.ApprovedConfigSha256 = strings.ToLower(strings.TrimSpace(p.ApprovedConfigSha256))
-	start, err := time.Parse(time.RFC3339, strings.TrimSpace(p.Start))
-	if err != nil {
-		return nil, fmt.Errorf("%s: payins.start is not an RFC 3339 time", payinSweepVaultResource)
+	// absent: the sweep sets it at its first run (payinSweepResolveStart)
+	if raw := strings.TrimSpace(p.Start); raw != "" {
+		start, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s: payins.start is not an RFC 3339 time", payinSweepVaultResource)
+		}
+		cfg.Start = start.UTC()
 	}
-	cfg.Start = start.UTC()
-	for name, coin := range p.Coins {
+	for name := range p.Coins {
 		if _, ok := payinSweepCoinNamed(name); !ok {
 			return nil, fmt.Errorf("%s: payins.coins.%s is not a coin the sweep knows", payinSweepVaultResource, name)
 		}
-		if coin == nil || !coin.Enabled {
+	}
+	var err error
+	for _, known := range payinSweepCoins {
+		name := known.Name
+		coin, present := p.Coins[name]
+		// an exchange coin is on unless its block turns it off; a wallet coin
+		// is on when its block is there, unless the block turns it off
+		on := !known.Wallet || present
+		if coin != nil && coin.Enabled != nil {
+			on = *coin.Enabled
+		}
+		if !on {
 			continue
+		}
+		if coin == nil {
+			coin = &payinSweepCoinYaml{}
 		}
 		cfg.Enabled[name] = true
 		rpc := func(field string, r *payinSweepRpcYaml) (*payinSweepRpc, error) {

@@ -8,6 +8,7 @@ package main
 //	payins status          what the config decides now, and each mode's state
 //	payins approve-config  the hash a live config needs in approved_config_sha256
 //	payins release         the owner's go for what a coin's week held over its cap
+//	payins settle          a wallet send whose outcome the wallet's history never showed
 
 import (
 	"context"
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/docopt/docopt-go"
 
@@ -39,13 +41,17 @@ func payinsCommand(opts docopt.Opts, out io.Writer) int {
 		return 0
 	}
 	if approve, _ := opts.Bool("approve-config"); approve {
-		hash, err := controller.PayinSweepApprovalHash()
+		approval, err := controller.GetPayinSweepApproval(ctx)
 		if err != nil {
 			fmt.Fprintf(out, "payins approve-config: %s\n", err)
 			return 1
 		}
-		fmt.Fprintln(out, hash)
-		fmt.Fprintln(out, "This hashes the start, the coins, the ZEC deposit address, the demand USDC wallet, the swap venue's addresses and the pay-ins key's name. Review them, then set payins.approved_config_sha256 to it; any change to them needs a new approval.")
+		fmt.Fprintln(out, approval.Hash)
+		start := approval.Start.Format(time.RFC3339)
+		if approval.StartAutomatic {
+			start += ", which the sweep set at its first run"
+		}
+		fmt.Fprintf(out, "This hashes the start (%s), the coins, the ZEC deposit address, the demand USDC wallet, the swap venue's addresses and the pay-ins key's name. Review them, then set payins.approved_config_sha256 to it; any change to them needs a new approval.\n", start)
 		return 0
 	}
 	if release, _ := opts.Bool("release"); release {
@@ -64,6 +70,22 @@ func payinsCommand(opts docopt.Opts, out io.Writer) int {
 		fmt.Fprintf(out, "released the %s week's %s held over its cap ($%d.%06d when held): the next run takes it uncapped\n", week, coin, micro/1_000_000, micro%1_000_000)
 		return 0
 	}
-	fmt.Fprintln(out, "payins: status, approve-config or release")
+	if settle, _ := opts.Bool("settle"); settle {
+		transferId, _ := opts.String("--transfer")
+		txId, _ := opts.String("--sent")
+		notSent, _ := opts.Bool("--not-sent")
+		transferId, txId = strings.TrimSpace(transferId), strings.TrimSpace(txId)
+		if err := controller.SettlePayinSweepTransfer(ctx, transferId, txId, notSent); err != nil {
+			fmt.Fprintf(out, "payins settle: %s\n", err)
+			return 1
+		}
+		if notSent {
+			fmt.Fprintf(out, "settled %s as never sent: its amount goes with the next week's transfer, and the coin's transfers run again\n", transferId)
+		} else {
+			fmt.Fprintf(out, "settled %s as sent in %s: the coin's transfers run again\n", transferId, txId)
+		}
+		return 0
+	}
+	fmt.Fprintln(out, "payins: status, approve-config, release or settle")
 	return 1
 }

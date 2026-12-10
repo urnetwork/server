@@ -4,8 +4,10 @@ package controller
 // approach, and the week's USDC goes to the demand USDC wallet.
 //
 //   - A pay-in is a credited receipt of the pay-in rail (crypto_payment_receipt
-//     in state credited), first seen at or after the config's start. Nothing
-//     else is sold: older balances and anything else the accounts hold stay.
+//     in state credited), first seen at or after the config's start: the one
+//     payins.yml names, else the first Monday 00:00 UTC at or after the
+//     sweep's first run. Nothing else is sold: older balances and anything
+//     else the accounts hold stay.
 //   - BTC, ETH, SOL and TAO are received into the exchange account and sold
 //     there. USDC pay-ins land at the rail's Solana Pay receiver: when that is
 //     the destination they are delivered in place; when it is one of the
@@ -23,7 +25,9 @@ package controller
 //     bid less a tolerance take the rest; what they leave waits for the next
 //     week.
 //   - The week's USDC goes out in one send keyed by the week, so an unknown
-//     outcome is looked up and never sent twice.
+//     outcome is looked up and never sent twice. A wallet coin's send whose
+//     outcome is unknown is looked up in the wallet's own history the same
+//     way, and settles itself when it shows.
 //   - Every write is journaled in the state, saved, before it is made: orders
 //     carry a UUIDv5 client order id from the slice, sends a key from the week.
 //   - Caps (owner 2026-12-10): the first full week from the start is the shadow
@@ -145,8 +149,19 @@ type payinSweepExchange interface {
 // A wallet the sweep spends from: the spending zecd, the spending
 // monero-wallet-rpc. Amounts are in units of 1e-8 of the coin.
 type payinSweepWallet interface {
+	// what one send can carry now, its network fee paid
 	Spendable(ctx context.Context) (uint64, error)
 	Send(ctx context.Context, to string, base8 uint64) (string, error)
+	// FindSend looks in the wallet's own history for a send of base8 units to
+	// to made at or after since: nil when the history shows none
+	FindSend(ctx context.Context, to string, base8 uint64, since time.Time) (*payinSweepWalletSend, error)
+}
+
+// What a wallet's history says of a send.
+type payinSweepWalletSend struct {
+	TxId string
+	// the wallet reports the send failed, so nothing left
+	Failed bool
 }
 
 // The rate source for a coin the exchange does not sell (XMR), in USD per coin.
@@ -248,8 +263,8 @@ const (
 	payinSweepTransferArrived = "arrived"
 	// the wallet refused the send: nothing was sent
 	payinSweepTransferRefused = "refused"
-	// a send whose outcome the wallet did not tell: never sent again; an
-	// operator settles it
+	// a send whose outcome the wallet did not tell: never sent again; the
+	// wallet's history settles it (settleUnknown), else an operator does
 	payinSweepTransferUnknown = "unknown"
 )
 
@@ -339,6 +354,9 @@ type payinSweepState struct {
 	ArrivedBase8 map[string]uint64 `json:"arrived_base8"`
 	// why a leg stopped for an operator, by coin
 	Stopped map[string]string `json:"stopped"`
+	// the shadow state's only: the start the sweep set at its first run, when
+	// payins.yml names none
+	AutoStart time.Time `json:"auto_start,omitzero"`
 }
 
 func newPayinSweepState(mode string, random func() float64) *payinSweepState {
@@ -413,6 +431,53 @@ func payinSweepShadowWeek(start time.Time) (time.Time, time.Time) {
 	return first, first.AddDate(0, 0, 7)
 }
 
+// payinSweepResolveStart gives a config that names no start the one the sweep
+// set at its first run: the first Monday 00:00 UTC at or after that run, kept
+// in the shadow state, so every run, the status and the approval read the
+// same start. A start payins.yml names is kept. With set false it only reads,
+// and before the sweep's first run the start stays unset.
+func payinSweepResolveStart(ctx context.Context, cfg *payinSweepConfig, store payinSweepStore, random func() float64, now time.Time, set bool) error {
+	if !cfg.Start.IsZero() {
+		return nil
+	}
+	for attempt := 0; attempt < 3; attempt += 1 {
+		raw, version := store.LoadState(ctx, model.PayinSweepModeShadow)
+		var state *payinSweepState
+		if raw != nil {
+			decoded, err := decodePayinSweepState(raw, model.PayinSweepModeShadow)
+			if err != nil {
+				return err
+			}
+			if !decoded.AutoStart.IsZero() {
+				cfg.Start, cfg.StartAutomatic = decoded.AutoStart.UTC(), true
+				return nil
+			}
+			state = decoded
+		}
+		if !set {
+			return nil
+		}
+		if state == nil {
+			state = newPayinSweepState(model.PayinSweepModeShadow, random)
+		}
+		start := payinSweepWeekStart(now)
+		if start.Before(now) {
+			start = start.AddDate(0, 0, 7)
+		}
+		state.AutoStart = start
+		encoded, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		if _, ok := store.SaveState(ctx, model.PayinSweepModeShadow, encoded, version); ok {
+			cfg.Start, cfg.StartAutomatic = start, true
+			store.AddEvent(ctx, model.PayinSweepModeShadow, now, "start_set", map[string]any{"start": start.Format(time.RFC3339), "shadow": true})
+			return nil
+		}
+	}
+	return errors.New("payin sweep: the shadow state kept changing while its start was set")
+}
+
 // payinSweepCryptoRandom is a float in [0, 1) from crypto/rand.
 func payinSweepCryptoRandom() float64 {
 	var b [8]byte
@@ -468,6 +533,9 @@ type payinSweepJob struct {
 func decidePayinSweepMode(cfg *payinSweepConfig, now time.Time) (mode string, refused string, waiting string) {
 	if cfg.Mode != model.PayinSweepModeLive {
 		return model.PayinSweepModeShadow, "", ""
+	}
+	if cfg.Start.IsZero() {
+		return "", "the start is not set yet: the sweep sets it at its first run, then approve the config", ""
 	}
 	if hash := cfg.approvalHash(); cfg.ApprovedConfigSha256 != hash {
 		return "", fmt.Sprintf("the config is not approved: its hash is %s; review it, then set approved_config_sha256 to it", hash), ""
@@ -1347,22 +1415,15 @@ func (self *payinSweepJob) walletPrice8(ctx context.Context, coin payinSweepCoin
 // the week takes at most its allowance at the coin's price, never more than
 // the wallet can spend; the rest is held. Shadow records what it would send
 // and takes it as arrived. A send whose outcome is unknown stops the coin's
-// transfers for an operator; one the wallet refused waits for the next week.
+// transfers until the wallet's history or an operator settles it; one the
+// wallet refused waits for the next week.
 func (self *payinSweepJob) transfer(ctx context.Context, coin payinSweepCoin, now time.Time) error {
 	week := payinSweepWeek(now)
+	self.settleUnknown(ctx, coin, now)
 	if reason, stopped := self.state.Stopped[coin.Name]; stopped {
 		// the status says so; what already reached the exchange still sells
 		glog.Warningf("[payinsweep]%s transfers stopped: %s\n", coin.Name, reason)
 		return nil
-	}
-	for _, transfer := range self.state.Transfers {
-		if transfer.Coin == coin.Name && transfer.Stage == payinSweepTransferSending {
-			// journaled, outcome unknown: never sent twice
-			transfer.Stage, transfer.UpdatedAt = payinSweepTransferUnknown, now
-			self.state.Stopped[coin.Name] = "the " + transfer.Id + " send's outcome is unknown; check the wallet, then settle it"
-			self.event(ctx, now, "transfer_unknown", map[string]any{"transfer": transfer.Id})
-			return nil
-		}
 	}
 	key := coin.Name + "/transfer"
 	weekly := self.state.BatchedWeek[key] != week
@@ -1460,13 +1521,90 @@ func (self *payinSweepJob) transfer(ctx context.Context, coin payinSweepCoin, no
 			self.event(ctx, now, "transfer_refused", map[string]any{"transfer": transfer.Id, "error": refused.Reason})
 			return nil
 		}
-		// unknown: the journaled send stays, and the next run stops the
-		// coin's transfers for an operator
+		// unknown: the journaled send stays, and the next run looks it up in
+		// the wallet's history, the coin's transfers stopped until it settles
 		return err
 	}
 	transfer.Stage, transfer.TxId, transfer.UpdatedAt = payinSweepTransferSent, txId, now
 	self.event(ctx, now, "transfer", map[string]any{"transfer": transfer.Id, "coin": coin.Name, "units": payinSweepDecimal(amount), "value_micro": value, "tx_id": txId})
 	return nil
+}
+
+// payinSweepUnknownStop is why a coin's transfers stop for a send whose
+// outcome is unknown, with the command that settles it.
+func payinSweepUnknownStop(transferId string) string {
+	return "the " + transferId + " send's outcome is unknown. Each run looks for it in the wallet's history and settles it when it shows. " +
+		"If it never shows, check the wallet, then run bringyourctl payins settle --transfer " + transferId + " with --sent and its transaction id, or --not-sent"
+}
+
+// settleUnknown settles a coin's journaled sends whose outcome is unknown
+// from the wallet's own history, never by sending again. A send of exactly
+// the amount to the destination since it was journaled is sent; one the
+// wallet reports failed is not, and its amount waits in the wallet again.
+// Until the history shows one or the other, the coin's transfers stay
+// stopped, and each run looks again.
+func (self *payinSweepJob) settleUnknown(ctx context.Context, coin payinSweepCoin, now time.Time) {
+	for _, transfer := range self.state.Transfers {
+		if transfer.Coin != coin.Name || (transfer.Stage != payinSweepTransferSending && transfer.Stage != payinSweepTransferUnknown) {
+			continue
+		}
+		if transfer.Stage == payinSweepTransferSending {
+			transfer.Stage, transfer.UpdatedAt = payinSweepTransferUnknown, now
+			self.state.Stopped[coin.Name] = payinSweepUnknownStop(transfer.Id)
+			self.event(ctx, now, "transfer_unknown", map[string]any{"transfer": transfer.Id})
+		}
+		wallet, _, _ := self.walletLeg(coin)
+		if wallet == nil {
+			continue
+		}
+		found, err := wallet.FindSend(ctx, transfer.To, transfer.Base8, transfer.CreatedAt)
+		if err != nil {
+			glog.Warningf("[payinsweep]%s history unread for the unknown send %s: %s\n", coin.Name, transfer.Id, err)
+			continue
+		}
+		if found == nil {
+			continue
+		}
+		settlePayinSweepTransfer(self.state, transfer, found.TxId, found.Failed, now)
+		self.event(ctx, now, "transfer_settled", map[string]any{"transfer": transfer.Id, "by": "wallet", "sent": !found.Failed, "tx_id": found.TxId})
+	}
+}
+
+// settlePayinSweepTransfer records an unknown send's outcome: sent, with its
+// transaction id, or never sent, its amount waiting in the wallet for the next
+// week's transfer, under that week's cap. A coin stopped for it runs again.
+func settlePayinSweepTransfer(state *payinSweepState, transfer *payinSweepTransfer, txId string, notSent bool, now time.Time) {
+	if notSent {
+		transfer.Stage, transfer.Error = payinSweepTransferRefused, "settled as never sent"
+		state.WalletBase8[transfer.Coin] += transfer.Base8
+	} else {
+		transfer.Stage, transfer.TxId = payinSweepTransferSent, txId
+	}
+	transfer.UpdatedAt = now
+	if state.Stopped[transfer.Coin] == payinSweepUnknownStop(transfer.Id) {
+		delete(state.Stopped, transfer.Coin)
+	}
+}
+
+// settlePayinSweepTransferById is an operator's settling of a send whose
+// outcome is unknown, from the wallet: sent with txId, or notSent. Only a
+// send a later run marked unknown settles, so no run is still making it.
+func settlePayinSweepTransferById(state *payinSweepState, transferId string, txId string, notSent bool, now time.Time) error {
+	txId = strings.TrimSpace(txId)
+	if (txId == "") != notSent {
+		return errors.New("settle a send as sent, with its transaction id, or as never sent")
+	}
+	for _, transfer := range state.Transfers {
+		if transfer.Id != transferId {
+			continue
+		}
+		if transfer.Stage != payinSweepTransferUnknown {
+			return fmt.Errorf("the %s send is %s, not unknown", transferId, transfer.Stage)
+		}
+		settlePayinSweepTransfer(state, transfer, txId, notSent, now)
+		return nil
+	}
+	return fmt.Errorf("the live sweep has no send %s", transferId)
 }
 
 // arrivals takes in, live, what reached the exchange: ZEC deposits to its
@@ -1647,6 +1785,9 @@ func (self *payinSweepJob) step(ctx context.Context, now time.Time) (active bool
 
 // runPayinSweep is one run of the sweep with its dependencies.
 func runPayinSweep(ctx context.Context, cfg *payinSweepConfig, settings *payinSweepSettings, deps payinSweepDeps, now time.Time) (*PayinSweepResult, error) {
+	if err := payinSweepResolveStart(ctx, cfg, deps.store, deps.random, now, true); err != nil {
+		return &PayinSweepResult{Configured: true, Interval: settings.IdleInterval}, err
+	}
 	mode, refused, waiting := decidePayinSweepMode(cfg, now)
 	result := &PayinSweepResult{Configured: true, Mode: mode, Refused: refused, Waiting: waiting, Interval: settings.IdleInterval}
 	if refused != "" {
