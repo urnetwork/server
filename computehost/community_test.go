@@ -232,10 +232,16 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		requireAnswer("paid before the gate reload", community, http.StatusServiceUnavailable, "unavailable", "")
 		awaitCommunityLoad(tb, gateLoads, sidecar.Id(community), "the failed hosted load")
 		requireAnswer("paid without a hosted Genesis", community, http.StatusServiceUnavailable, "unavailable", "")
+		if answer := hostCheckComputeTier(ctx, sidecar.Id(community), nil); answer != computeservice.ComputeAuthAllowed {
+			tb.Fatalf("the paid tier did not confirm hosted authorization: %v", answer)
+		}
 
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, balance.BalanceId, server.NowUtc().Add(-time.Minute)))
 		})
+		if answer := hostCheckComputeTier(ctx, sidecar.Id(community), nil); answer != computeservice.ComputeAuthUnknown {
+			tb.Fatalf("the lapsed tier confirmed hosted authorization: %v", answer)
+		}
 		requireAnswer("Community after the paid balance expires", community, http.StatusForbidden, "approval_refused", "community")
 
 		if server.SidecarMg6Linked() {

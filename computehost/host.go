@@ -16,8 +16,8 @@
 //   - Community's broker (D-CACL-9; owner decision 816): the gate cache's source answers a network local, with no
 //     proj/ read, where model's Community switch is on and the network's tier is free (hostLocalStore), and a caller
 //     there counts to the network's owner, network.admin_user_id, which a computeservice.ComputeOwnerCache keeps in
-//     memory over the block's Postgres (hostNetworkOwner). A Community caller confirms the current tier and the
-//     cached personal owner in one database snapshot. Pro and Team use the verified projection;
+//     memory over the block's Postgres (hostNetworkOwner). The tier must agree with the cached state before it is
+//     used. For Community the same database snapshot confirms the cached personal owner;
 //   - the block's own vault files for the areas that read their credentials there (HostDeps.SecretFile): the
 //     providers' adapters (PROV), K_P's signer (GAMMA) and the mTLS client to searchsigner (SRCH), each by its name
 //     alone, none read until its area asks;
@@ -459,7 +459,7 @@ func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 		owners.Close()
 		closeCache()
 	}
-	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, hostCheckCommunity, host.Clock), closeAll, nil
+	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, hostCheckComputeTier, host.Clock), closeAll, nil
 }
 
 // Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): only while
@@ -481,9 +481,16 @@ func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, retu
 	return tier == model.NetworkTierFree, nil
 }
 
-// Rechecks a local cache entry at authorization time. A failed projection load can leave that entry behind after an
-// upgrade. An in-place Team conversion can also leave the former payer warm in the owner cache.
-func hostCheckCommunity(ctx context.Context, networkId sidecar.Id, ownerId sidecar.Id) computeservice.ComputeAuthAnswer {
+// Checks the billing tier before the broker uses a cached local marker or hosted projection. For a local store,
+// the tier and the cached personal owner must both hold in the same database snapshot.
+func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOwner *sidecar.Id) computeservice.ComputeAuthAnswer {
+	if communityOwner == nil {
+		local, err := hostLocalStore(ctx, networkId)
+		if err != nil || local {
+			return computeservice.ComputeAuthUnknown
+		}
+		return computeservice.ComputeAuthAllowed
+	}
 	if !model.GetNetworkLogLocalSettings().CommunityLocal {
 		return computeservice.ComputeAuthUnknown
 	}
@@ -495,7 +502,7 @@ func hostCheckCommunity(ctx context.Context, networkId sidecar.Id, ownerId sidec
 				return
 			}
 			currentOwner, ok := hostPersonalNetworkOwner(ctx, tx, server.Id(networkId))
-			if !ok || currentOwner != server.Id(ownerId) {
+			if !ok || currentOwner != server.Id(*communityOwner) {
 				answer = computeservice.ComputeAuthDenied
 				return
 			}
