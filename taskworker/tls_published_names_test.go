@@ -12,16 +12,20 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/socketsservice"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -479,6 +483,92 @@ func TestTlsPublishedNamesSourceCarriesOpenRoutesAndVisitorPays(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("listed\n%v\nwant\n%v", got, want)
+		}
+	})
+}
+
+// Community's live names through the install (D-TLS-16, D-ABUSE-9; owner decision 816): the runtime's install puts in
+// the live-names source beside the grants one, over the sockets store, so a Community network, with a label and no
+// log, lists the tls/ name its device registers, every one open, and no other namespace's; once its lease ends it
+// lists nothing; and the runtime's end takes both sources away. Leases end on a fake clock.
+func TestTlsPublishedNamesSourceReadsACommunityNetworksLiveNames(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		if !server.SidecarMg2Linked() {
+			return
+		}
+		ctx := context.Background()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		store := model.NewSocketStore(clock, nil)
+		previousStore := tlsPublishedLiveNamesStore
+		tlsPublishedLiveNamesStore = func() tlsPublishedLiveNames {
+			return store
+		}
+		defer func() {
+			tlsPublishedLiveNamesStore = previousStore
+		}()
+
+		suffix := strings.ReplaceAll(server.NewId().String()[24:], "-", "")
+		root := "community" + suffix + ".example."
+		networkId := server.NewId()
+		tlsPublishedNamesTestLabel(ctx, root, "abcdefghij", networkId, model.DnsLabelKindLabel)
+		registrations := []*sidecar.SocketRegistration{}
+		for _, name := range []string{"smtp/25/mx", "tls/443/shop"} {
+			listenId := connect.Id(sidecar.NewId())
+			registrations = append(registrations, &sidecar.SocketRegistration{
+				Name:       name,
+				ListenId:   &listenId,
+				Protocol:   "tcp",
+				Weight:     100,
+				MaxStreams: 256,
+				Serving:    true,
+				Claim:      []byte("synthetic claim"),
+			})
+		}
+		clientId := connect.Id(sidecar.NewId())
+		applied, err := store.ApplyPage(ctx, &socketsservice.SocketStorePage{
+			NetworkId:        connect.Id(networkId),
+			ListenerClientId: clientId,
+			SetVersion:       1,
+			SidecarId:        &clientId,
+			Registrations:    registrations,
+		})
+		if err != nil || applied.Stale {
+			t.Fatalf("the registrations: %+v, %v", applied, err)
+		}
+
+		remove := installTlsPublishedNamesSourceWithSettings(newTlsPublishedNamesTestStates(), &tlsPublishedNamesSourceSettings{})
+		names, cursor, err := model.ListTlsPublishedNames(ctx, nil, server.NowUtc())
+		if err != nil || cursor != nil {
+			t.Fatalf("the list answered %v, %v", cursor, err)
+		}
+		got := []string{}
+		for _, name := range names {
+			if name.NetworkId != networkId {
+				t.Fatalf("a name of %s", name.NetworkId)
+			}
+			got = append(got, name.Name+" "+strconv.Itoa(name.Port)+" "+name.Audience.String()+" "+strconv.FormatBool(name.OpenRoutes))
+		}
+		want := []string{"shop.abcdefghij." + strings.TrimSuffix(root, ".") + " 443 ACL_AUDIENCE_PUBLIC true"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("listed\n%v\nwant\n%v", got, want)
+		}
+
+		clock.Advance(socketsservice.DefaultSocketStoreSettings().Lease)
+		if names, _, err := model.ListTlsPublishedNames(ctx, nil, server.NowUtc()); err != nil || len(names) != 0 {
+			t.Fatalf("once the lease ended the list answered %d names, %v", len(names), err)
+		}
+
+		remove()
+		if _, _, err := model.ListTlsPublishedNames(ctx, nil, server.NowUtc()); !errors.Is(err, model.ErrTlsPublishedNamesUnavailable) {
+			t.Fatalf("with the runtime ended: %v", err)
+		}
+		model.SetTlsPublishedNamesSource(func(ctx context.Context, networkId server.Id, now time.Time) ([]*model.TlsPublishedName, error) {
+			return nil, nil
+		})
+		defer model.SetTlsPublishedNamesSource(nil)
+		if _, _, err := model.ListTlsPublishedNames(ctx, nil, server.NowUtc()); !errors.Is(err, model.ErrTlsPublishedNamesUnavailable) {
+			t.Fatalf("a Community network with the runtime's live names removed: %v", err)
 		}
 	})
 }
