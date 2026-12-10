@@ -170,9 +170,8 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // enforcing its stale policy until then, the closed direction. A network that
 // pays again is here from its payment's commit: the transaction that writes the
 // balance making it pro or team clears its grace
-// (endPaidNetworkDowngradeGraceInTx), but for a grace that has moved to its
-// deletion, which stays until the pass's next run. A Community network outside a
-// grace has no head row at all. With the rule off every head is here, as before.
+// (endPaidNetworkDowngradeGraceInTx). A Community network outside a grace has
+// no head row at all. With the rule off every head is here, as before.
 // The tick tasks skip a network by the same test (NetworkAclLogFrozenInGrace).
 // §19.10's restore reads every head, a grace's included (getNetworkAclHeads).
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {

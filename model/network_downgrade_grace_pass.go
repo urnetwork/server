@@ -23,8 +23,8 @@ import (
 //
 //   - re-reads the tier (loadNetworkTierInConn) and the fall (NetworkDowngradeTime); a network that is no longer on
 //     Community, or that left no tier, has its grace cleared, both columns NULL and its warning rows gone. A payment
-//     clears the same in its own transaction (endPaidNetworkDowngradeGraceInTx) unless the grace has moved to its
-//     deletion, so this clear is left with those graces and with balances whose window opened with no write
+//     clears the same in its own transaction (endPaidNetworkDowngradeGraceInTx). The pass also clears graces when
+//     a balance's window opens without a write
 //   - starts the grace of a Community network that keeps a hosted store, its end written once: NetworkDowngradeTime
 //     plus LapseGrace, the lapse's, the kind unknown (StartNetworkDowngradeGraceInTx), only while its head row stands,
 //     read again in the step's transaction. QD-1549's detector starts the same grace within a minute of the fall
@@ -368,8 +368,7 @@ func clearDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId serv
 
 // What the pass clears for a network that paid again, in tx: when tx reads the network on pro or team at the source of
 // truth (loadNetworkTierWithConn, which sees tx's own writes, never the tier cache), its grace and warnings
-// (clearDowngradeGraceInTx). The pass's step and the payment paths (endPaidNetworkDowngradeGraceInTx) both clear
-// through it. Answers whether tx reads the network paid, and whether it had a grace to clear.
+// (clearDowngradeGraceInTx). Answers whether tx reads the network paid, and whether it had a grace to clear.
 func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (paid bool, cleared bool) {
 	if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier == NetworkTierFree {
 		return false, false
@@ -383,45 +382,41 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 // network pro or team calls it in its own transaction after its write: AddTransferBalanceInTx's Pro balances,
 // AddProTransferBalanceInTx, AddGrantTransferBalanceInTx's Pro grant, AddTeamGrantInTx, a gift's year, the Pro cycle
 // grant, a refund reversed or a dispute won restoring its window, a queued gift year re-based to now, and a redeemed Pro
-// balance moved to the network. It clears what the pass clears for a paid network, under the pass's rule that tx
-// reads the network paid (clearPaidNetworkDowngradeGraceInTx), so a balance whose window starts later ends nothing
-// yet, and the pass clears that grace at its first run once the window opens.
+// balance moved to the network. For a balance whose window starts later, the pass clears the grace once it opens.
 //
-// A grace that has moved to its deletion stays as it is: one due as storage-grace-delete reads it
-// (downgradeGraceRowDue: its kind set, its end passed, every warning given its lead). Its deletion stops at the tier
-// before its next repo move, an upgrade after the end keeping only the repos not yet moved to shredding (§20.7's renew
-// row), and the pass clears its grace at its next run, as it did before.
+// Both the grace pass and detector lock this quota row after reading the tier in a repeatable-read transaction. A
+// payment writes that row even before the network's first grace, forcing a concurrent grace writer with an older
+// snapshot to retry. If the writer commits first, the payment reads and clears the new grace, retrying if it has an
+// older repeatable-read snapshot. After payment, the deletion's due check stops new repo moves, while any shreds
+// already started continue under their repo records (§20.7's renew row).
 //
-// Most networks hold no grace, so a read that locks nothing answers for them; a grace's row is then locked as the pass
-// locks it. Nothing where MG2 is not linked. Answers whether it ended a grace.
+// Answers whether the payment ended a grace.
 func endPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (ended bool) {
 	if !server.SidecarMg2Linked() {
+		return false
+	}
+	if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier == NetworkTierFree {
 		return false
 	}
 	var inGrace bool
 	server.Raise(tx.QueryRow(
 		ctx,
 		`
-			SELECT EXISTS (
-				SELECT 1
-				FROM network_quota_state
-				WHERE
-					network_id = $1 AND
-					(grace_end_time IS NOT NULL OR grace_kind IS NOT NULL OR grace_warned_lead_days IS NOT NULL)
-			)
+			INSERT INTO network_quota_state (network_id)
+			VALUES ($1)
+			ON CONFLICT (network_id) DO UPDATE
+			SET grace_end_time = network_quota_state.grace_end_time
+			RETURNING grace_end_time IS NOT NULL OR grace_kind IS NOT NULL OR grace_warned_lead_days IS NOT NULL
 		`,
 		networkId,
 	).Scan(&inGrace))
-	if !inGrace {
-		return false
-	}
-	row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
-	if downgradeGraceRowDue(row, server.NowUtc(), DefaultDowngradeGraceSettings()) {
-		return false
-	}
-	_, ended = clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+	ended = inGrace && clearDowngradeGraceInTx(ctx, tx, networkId)
 	if ended {
-		glog.Infof("[quota][grace]%s left its grace: paid again\n", networkId)
+		server.AddTxPostCommit(tx, "downgrade-grace:"+networkId.String(), func() any {
+			networkDowngradeGraceSnapshotLocal.forget(networkId)
+			glog.Infof("[quota][grace]%s left its grace: paid again\n", networkId)
+			return nil
+		})
 	}
 	return
 }
@@ -500,6 +495,7 @@ func runDowngradeGraceStep(
 	}
 
 	server.Tx(ctx, func(tx server.PgTx) {
+		step = downgradeGraceStepResult{}
 		// read again in the step's transaction: the tier and the row
 		if paid, cleared := clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId); paid {
 			if cleared {
@@ -773,6 +769,7 @@ func startFallenNetworkDowngradeGrace(ctx context.Context, networkId server.Id) 
 		return false
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
+		started = false
 		if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
 			return
 		}

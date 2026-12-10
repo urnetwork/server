@@ -221,11 +221,9 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 	})
 }
 
-// A re-payment after the grace's deletion started changes nothing: a grace due as storage-grace-delete reads it, its
-// deletion queued by the pass in mode on, keeps its kind, end and warnings through the payment, and the network stays
-// out of the gates' heads with its head row standing. The deletion stops at the tier before its next move and does not
-// end, as before, and the pass's next run clears the grace as it always did. A Pro network and a lapsed Team alike.
-func TestDowngradeGracePaymentAfterItsDeletionStartedChangesNothing(t *testing.T) {
+// A payment clears a grace and restores its gate head even after the pass queued deletion. The deletion skips
+// repos it has yet to move and preserves the head, on Pro and Team alike.
+func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
@@ -251,7 +249,6 @@ func TestDowngradeGracePaymentAfterItsDeletionStartedChangesNothing(t *testing.T
 			due, err := CheckDowngradeGraceDeleteDue(ctx, networkId, downgradeTime, now, nil)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, due != nil, true)
-			before := testingGraceRow(t, ctx, networkId)
 			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), false)
 
 			server.Tx(ctx, func(tx server.PgTx) {
@@ -260,11 +257,11 @@ func TestDowngradeGracePaymentAfterItsDeletionStartedChangesNothing(t *testing.T
 			UpdateProNetwork(ctx, networkId)
 			connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId) != NetworkTierFree, true)
 
-			// the payment changed nothing of the grace, nor of the gates' heads
-			if after := testingGraceRowText(testingGraceRow(t, ctx, networkId)); after != testingGraceRowText(before) {
-				t.Fatalf("%s: the payment changed a grace its deletion had taken: %s, was %s", payment.name, after, testingGraceRowText(before))
+			row := testingGraceRow(t, ctx, networkId)
+			if row.kind != "" || row.endTime != nil || row.warnedLeadDays != nil || row.warnedTime != nil {
+				t.Fatalf("%s: the payment left a grace after deletion was queued: %+v", payment.name, row)
 			}
-			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), false)
+			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), true)
 			head, err := GetNetworkAclHead(ctx, networkId)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, head.Version, uint64(testGraceHeadVersion))
@@ -276,10 +273,56 @@ func TestDowngradeGracePaymentAfterItsDeletionStartedChangesNothing(t *testing.T
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, finished, false)
 
-			// the pass's next run clears the grace, as before
 			step = testingGraceStep(ctx, server.NowUtc(), networkId, deps)
-			connect.AssertEqual(t, step.cleared, 1)
+			connect.AssertEqual(t, step, downgradeGraceStepResult{})
 			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), true)
+		}
+	})
+}
+
+// A payment commits after the grace writer took its repeatable-read snapshot of a free network. The writer
+// must retry, including when a hosted network has never had a quota row.
+func TestDowngradeGracePaymentSerializesWithTheFirstGrace(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		payment := testingGracePayments()[0]
+		for _, hasQuotaRow := range []bool{false, true} {
+			networkId, fall := testingFallenNetwork(t, ctx)
+			if !hasQuotaRow {
+				server.Tx(ctx, func(tx server.PgTx) {
+					removeNetworkQuotaStateInTx(ctx, tx, networkId)
+				})
+			}
+			attempts := 0
+			started := false
+			server.Tx(ctx, func(tx server.PgTx) {
+				attempts += 1
+				if _, tier := loadNetworkTierWithConn(ctx, tx, networkId); tier.tier != NetworkTierFree {
+					return
+				}
+				if attempts == 1 {
+					// A separate transaction commits the payment while this one holds its free-tier snapshot.
+					paid := make(chan error, 1)
+					go func() {
+						paid <- server.HandleError(func() {
+							server.Tx(ctx, func(tx server.PgTx) {
+								payment.pay(ctx, tx, networkId, server.NowUtc())
+							})
+						})
+					}()
+					server.Raise(<-paid)
+				}
+				// Both the pass and detector lock the quota row before starting grace.
+				row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
+				if row.endTime == nil {
+					_, started = startDowngradeGraceInTx(ctx, tx, networkId, fall)
+				}
+			})
+			if attempts != 2 || started || !testingAclHeadListed(t, ctx, networkId) {
+				t.Fatalf("quota row present=%t: grace writer attempted %d times, started=%t", hasQuotaRow, attempts, started)
+			}
 		}
 	})
 }
