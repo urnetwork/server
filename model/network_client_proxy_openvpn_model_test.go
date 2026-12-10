@@ -590,7 +590,7 @@ func TestOpenVpnVaultFilesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.KeyExchange != OpenVpnKeyExchangeHybridOrX25519 || len(config.CurvePreferences()) != 2 || config.PinnedTls13CipherSuite() != 0 {
+	if config.PinnedTls13CipherSuite() != 0 {
 		t.Fatalf("config = %+v", config)
 	}
 	keyPems := [][]byte{}
@@ -611,7 +611,14 @@ func TestOpenVpnVaultFilesLoad(t *testing.T) {
 		t.Fatalf("the CA key is in the wrong file")
 	}
 
-	for _, bad := range []string{"key_exchange: x25519_only\n", "tls13_cipher_suite: TLS_AES_128_GCM_SHA256\n"} {
+	// the key exchange is locked, not a setting: a file that names one is
+	// refused, as is any setting the bridge does not have
+	for _, bad := range []string{
+		"key_exchange: hybrid_only\n",
+		"key_exchange: hybrid_or_x25519\n",
+		"tls13_cipher_suit: TLS_AES_256_GCM_SHA384\n",
+		"tls13_cipher_suite: TLS_AES_128_GCM_SHA256\n",
+	} {
 		func() {
 			defer server.Vault.PushSimpleResource("openvpn.yml", append(append([]byte{}, openVpnYml...), bad...))()
 			if _, err := LoadOpenVpnVaultConfig(); err == nil {

@@ -18,6 +18,7 @@ package model
 // WireGuard bridge.
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -154,10 +155,10 @@ type OpenVpnVaultConfig struct {
 	// The first wraps the keys of new profiles; every one unwraps, so a
 	// rotated key goes on working beside its successor.
 	TlsCryptV2ServerKeys []string `yaml:"tls_crypt_v2_server_keys"`
-	// hybrid_or_x25519 (the default): X25519MLKEM768 when the client has it,
-	// else X25519. hybrid_only: X25519MLKEM768 or no connection, which
-	// clients on OpenSSL before 3.5 cannot make. The owner's call.
-	KeyExchange string `yaml:"key_exchange"`
+	// The key exchange is not a setting: the bridge offers X25519MLKEM768
+	// first and accepts X25519 from a client without it, the owner's choice
+	// (2026-12-10), and urnetwork_proxy_openvpn_key_exchanges counts each
+	// (proxy DefaultOpenVpnProxySettings).
 	// Empty: any of TLS 1.3's suites. TLS_AES_256_GCM_SHA384: that suite
 	// alone, written into each profile and enforced, which a client that
 	// cannot set its suites (some router UIs) cannot meet.
@@ -175,11 +176,6 @@ const (
 	OpenVpnServerCertificateValidity = 5 * 365 * 24 * time.Hour
 )
 
-const (
-	OpenVpnKeyExchangeHybridOrX25519 = "hybrid_or_x25519"
-	OpenVpnKeyExchangeHybridOnly     = "hybrid_only"
-)
-
 // Reads openvpn.yml. A missing file is an error; nothing about OpenVPN works
 // without it.
 func LoadOpenVpnVaultConfig() (*OpenVpnVaultConfig, error) {
@@ -188,18 +184,15 @@ func LoadOpenVpnVaultConfig() (*OpenVpnVaultConfig, error) {
 		return nil, err
 	}
 	var config OpenVpnVaultConfig
-	if err := yaml.Unmarshal(configBytes, &config); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(configBytes))
+	// a setting the bridge does not have is refused, not ignored, so a file
+	// cannot seem to choose what is locked (the key exchange, for one)
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&config); err != nil {
 		return nil, fmt.Errorf("openvpn.yml does not parse: %w", err)
 	}
 	if config.CaCert == "" || len(config.TlsCryptV2ServerKeys) == 0 {
 		return nil, errors.New("openvpn.yml has no ca_cert or no tls_crypt_v2_server_keys")
-	}
-	switch config.KeyExchange {
-	case "":
-		config.KeyExchange = OpenVpnKeyExchangeHybridOrX25519
-	case OpenVpnKeyExchangeHybridOrX25519, OpenVpnKeyExchangeHybridOnly:
-	default:
-		return nil, fmt.Errorf("openvpn.yml key_exchange must be %s or %s", OpenVpnKeyExchangeHybridOrX25519, OpenVpnKeyExchangeHybridOnly)
 	}
 	switch config.Tls13CipherSuite {
 	case "", "TLS_AES_256_GCM_SHA384":
@@ -215,14 +208,6 @@ func openVpnVaultBytes(name string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not readable: %w", name, err)
 	}
 	return resource.BytesE()
-}
-
-// The key exchange groups of the config, in order.
-func (self *OpenVpnVaultConfig) CurvePreferences() []tls.CurveID {
-	if self.KeyExchange == OpenVpnKeyExchangeHybridOnly {
-		return []tls.CurveID{tls.X25519MLKEM768}
-	}
-	return []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
 }
 
 // The pinned TLS 1.3 suite, or 0.
@@ -945,7 +930,6 @@ func OpenVpnVaultFiles(
 		ServerCert:           string(serverCertPem),
 		ServerKey:            string(serverKeyPem),
 		TlsCryptV2ServerKeys: []string{string(tlsCryptV2ServerKeyPem)},
-		KeyExchange:          OpenVpnKeyExchangeHybridOrX25519,
 	})
 	if err != nil {
 		return nil, nil, err

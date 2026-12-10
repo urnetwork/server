@@ -155,7 +155,9 @@ func NewOpenVpnServer(
 	ovpnSettings.Certificate = certificate
 	ovpnSettings.ClientCas = clientCas
 	ovpnSettings.TlsCryptV2ServerKeys = serverKeys
-	ovpnSettings.CurvePreferences = config.CurvePreferences()
+	// the key exchange is the bridge's own (proxy DefaultOpenVpnProxySettings):
+	// X25519MLKEM768 first, X25519 from a client without it, each counted in
+	// urnetwork_proxy_openvpn_key_exchanges
 	ovpnSettings.Tls13CipherSuite = config.PinnedTls13CipherSuite()
 	ovpnSettings.FirewallMark = server.RequireFwMark()
 	// silent, as the WireGuard device is: the bridge names no client in any
