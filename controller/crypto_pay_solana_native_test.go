@@ -12,8 +12,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,6 +156,9 @@ func (self *fakeSolanaRpc) call(ctx context.Context, method string, params any, 
 		return self.answer(self.blockTime, result)
 	case "getGenesisHash":
 		return self.answer(self.genesis, result)
+	case "getTokenAccountsByOwner":
+		// no USDC token account: the receiver leg has no history to read
+		return self.answer(map[string]any{"context": map[string]any{"slot": 1}, "value": []any{}}, result)
 	}
 	return fmt.Errorf("unexpected method %s", method)
 }
@@ -485,7 +491,7 @@ type solanaChainLegTest struct {
 	events     []*model.PaymentReconciliationEvent
 }
 
-func newSolanaChainLegTest(t *testing.T) *solanaChainLegTest {
+func newSolanaChainLegTest(t testing.TB) *solanaChainLegTest {
 	test := &solanaChainLegTest{
 		rpc:     newFakeSolanaRpc(t),
 		handled: map[string]bool{},
@@ -678,4 +684,130 @@ func TestSolanaChainLegDecisions(t *testing.T) {
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, complete, true)
 	connect.AssertEqual(t, off.rpc.calls["getSignaturesForAddress"], 0)
+}
+
+// A Helius-like JSON-RPC endpoint over HTTP answering from a fake, so the chain
+// legs read through the real client (cryptoRpcClient) as on Main: a call the
+// fake answers is a JSON-RPC result, an error of the fake a JSON-RPC error,
+// and failNext answers a method's next calls with an HTTP status and a text
+// body instead, as a provider whose queue is full does.
+type solanaChainLegTestBridge struct {
+	rpc    solanaChainRpc
+	server *httptest.Server
+
+	stateLock sync.Mutex
+	// method -> the HTTP statuses its next calls are answered with, in order
+	failures map[string][]int
+	// method -> the calls that reached the endpoint
+	requests map[string]int
+}
+
+// Serves rpc until the test ends.
+func newSolanaChainLegTestBridge(t testing.TB, rpc solanaChainRpc) *solanaChainLegTestBridge {
+	bridge := &solanaChainLegTestBridge{
+		rpc:      rpc,
+		failures: map[string][]int{},
+		requests: map[string]int{},
+	}
+	bridge.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, "synthetic: not a JSON-RPC request", http.StatusBadRequest)
+			return
+		}
+		status := 0
+		func() {
+			bridge.stateLock.Lock()
+			defer bridge.stateLock.Unlock()
+			bridge.requests[request.Method] += 1
+			if failures := bridge.failures[request.Method]; 0 < len(failures) {
+				status = failures[0]
+				bridge.failures[request.Method] = failures[1:]
+			}
+		}()
+		if status != 0 {
+			http.Error(w, "synthetic: the queue is full", status)
+			return
+		}
+		var params []any
+		json.Unmarshal(request.Params, &params)
+		answer := map[string]any{"jsonrpc": "2.0", "id": "0"}
+		var result json.RawMessage
+		if err := bridge.rpc.call(r.Context(), request.Method, params, &result); err != nil {
+			answer["error"] = map[string]any{"code": -32000, "message": err.Error()}
+		} else {
+			answer["result"] = result
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(answer)
+	}))
+	t.Cleanup(bridge.server.Close)
+	return bridge
+}
+
+// Answers the next calls of method with the HTTP statuses, one each, in
+// order.
+func (self *solanaChainLegTestBridge) failNext(method string, statuses ...int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.failures[method] = append(self.failures[method], statuses...)
+}
+
+// The calls of method that reached the endpoint.
+func (self *solanaChainLegTestBridge) requestCount(method string) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.requests[method]
+}
+
+// The chain legs read the bridge through the real client from now on.
+func (self *solanaChainLegTestBridge) install(t testing.TB) {
+	previousRpcFor := solanaChainRpcFor
+	solanaChainRpcFor = func(rpcUrl string) solanaChainRpc {
+		return newCryptoRpcClient(self.server.URL, "", "", cryptoRpcAuthNone, "2.0", DefaultCryptoRpcSettings())
+	}
+	t.Cleanup(func() {
+		solanaChainRpcFor = previousRpcFor
+	})
+}
+
+// The reported shape: the chain leg's read of an open intent's reference is
+// answered with a 503, as a provider whose queue was full answers, and the
+// same read a moment later with the reference's transactions. The leg sends it
+// once more after one wait, reads the transaction and credits the lost
+// delivery, with no error event; the retry is one call of the budget. Before,
+// the 503 ended the leg with an error, and the Solana pass with it, before the
+// native SOL leg.
+func TestSolanaChainLegRetriesAReferenceReadThatFailedOnce(t *testing.T) {
+	test := newSolanaChainLegTest(t)
+	test.intent()
+	bridge := newSolanaChainLegTestBridge(t, test.rpc)
+	bridge.install(t)
+	bridge.failNext("getSignaturesForAddress", http.StatusServiceUnavailable)
+	waits := []time.Duration{}
+	previousSleep := paymentReconcileRetrySleep
+	paymentReconcileRetrySleep = func(ctx context.Context, d time.Duration) bool {
+		waits = append(waits, d)
+		return ctx.Err() == nil
+	}
+	t.Cleanup(func() {
+		paymentReconcileRetrySleep = previousSleep
+	})
+
+	run := solanaChainLegTestRun(false)
+	complete, err := reconcileSolanaChainReferences(run)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, complete, true)
+	connect.AssertEqual(t, test.credits, []string{fmt.Sprintf("%s %s %.3f", solanaFixtureUsdcReference, solanaFixtureUsdcSignature, solanaFixtureUsdcAmount)})
+	connect.AssertEqual(t, len(test.events), 1)
+	connect.AssertEqual(t, test.events[0].Action, model.PaymentReconcileActionCredited)
+	connect.AssertEqual(t, run.storeResult(model.SubscriptionMarketSolana).Errors, 0)
+	connect.AssertEqual(t, bridge.requestCount("getSignaturesForAddress"), 2)
+	connect.AssertEqual(t, len(waits), 1)
+	connect.AssertEqual(t, run.storeDetails[model.SubscriptionMarketSolana]["retries"], 1)
+	// the reference's read and its retry, and each transaction's read
+	connect.AssertEqual(t, run.budget, DefaultPaymentReconcileSettings().LegApiBudget-2-bridge.requestCount("getTransaction"))
 }
