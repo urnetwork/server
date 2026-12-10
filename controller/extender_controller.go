@@ -947,12 +947,40 @@ func extenderCarrierConnectMode(carrier string) (connect.ExtenderConnectMode, bo
 // while it has one, else the one it activated from (connect/GEOMAP.md §6,
 // NetworkExtender.RecordCountryCode): the same precedence a provider's
 // connection location follows.
+//
+// The record carries the directory signer's post-quantum proof of its body
+// beside the root signature (G8, connect PLATFORM-AUTH.md §12) when the
+// process has a directory signer with a key in date.
 func SignExtenderRecord(
 	config *ExtenderConfig,
 	rootPrivateKey ed25519.PrivateKey,
 	extender *model.NetworkExtender,
 	addresses []*model.NetworkExtenderAddress,
 	issueTime time.Time,
+) (*protocol.ExtenderRecord, []byte, error) {
+	return signExtenderRecord(config, rootPrivateKey, extender, addresses, issueTime, true)
+}
+
+// SignExtenderRecord without the post-quantum proof: for the dns TXT sets and
+// the seed bundles, whose size is bounded and shared by every client, and
+// which a proof of about 4.7 KB a record would crowd out (G8).
+func SignExtenderRecordWithoutPostQuantumProof(
+	config *ExtenderConfig,
+	rootPrivateKey ed25519.PrivateKey,
+	extender *model.NetworkExtender,
+	addresses []*model.NetworkExtenderAddress,
+	issueTime time.Time,
+) (*protocol.ExtenderRecord, []byte, error) {
+	return signExtenderRecord(config, rootPrivateKey, extender, addresses, issueTime, false)
+}
+
+func signExtenderRecord(
+	config *ExtenderConfig,
+	rootPrivateKey ed25519.PrivateKey,
+	extender *model.NetworkExtender,
+	addresses []*model.NetworkExtenderAddress,
+	issueTime time.Time,
+	postQuantum bool,
 ) (*protocol.ExtenderRecord, []byte, error) {
 	recordAddresses := []*protocol.ExtenderAddress{}
 	dnsPorts := []uint32{}
@@ -1045,6 +1073,9 @@ func SignExtenderRecord(
 	if err != nil {
 		return nil, nil, err
 	}
+	if postQuantum {
+		record.PostQuantumProof = extenderDirectoryProof(protocol.ExtenderDirectoryKindRecord, record.Body)
+	}
 	message, err := proto.Marshal(&protocol.ExtenderGossipMessage{
 		Message: &protocol.ExtenderGossipMessage_Record{Record: record},
 	})
@@ -1061,11 +1092,35 @@ func SignExtenderRecord(
 // keeps the newest of each and treats the key as active only while its record
 // is at least as new as its revocation (B5), so a re-activation after this
 // must issue a strictly newer record.
+//
+// The revocation carries the directory signer's post-quantum proof as a
+// record does (SignExtenderRecord).
 func SignExtenderRevocation(
 	config *ExtenderConfig,
 	rootPrivateKey ed25519.PrivateKey,
 	extender *model.NetworkExtender,
 	issueTime time.Time,
+) (*protocol.ExtenderRevocation, []byte, error) {
+	return signExtenderRevocation(config, rootPrivateKey, extender, issueTime, true)
+}
+
+// SignExtenderRevocation without the post-quantum proof, for the seed
+// bundles (SignExtenderRecordWithoutPostQuantumProof).
+func SignExtenderRevocationWithoutPostQuantumProof(
+	config *ExtenderConfig,
+	rootPrivateKey ed25519.PrivateKey,
+	extender *model.NetworkExtender,
+	issueTime time.Time,
+) (*protocol.ExtenderRevocation, []byte, error) {
+	return signExtenderRevocation(config, rootPrivateKey, extender, issueTime, false)
+}
+
+func signExtenderRevocation(
+	config *ExtenderConfig,
+	rootPrivateKey ed25519.PrivateKey,
+	extender *model.NetworkExtender,
+	issueTime time.Time,
+	postQuantum bool,
 ) (*protocol.ExtenderRevocation, []byte, error) {
 	revocation, err := connect.SignExtenderRevocation(rootPrivateKey, &protocol.ExtenderRevocationBody{
 		PublicKey:   extender.PublicKey,
@@ -1074,6 +1129,9 @@ func SignExtenderRevocation(
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	if postQuantum {
+		revocation.PostQuantumProof = extenderDirectoryProof(protocol.ExtenderDirectoryKindRevocation, revocation.Body)
 	}
 	message, err := proto.Marshal(&protocol.ExtenderGossipMessage{
 		Message: &protocol.ExtenderGossipMessage_Revocation{Revocation: revocation},

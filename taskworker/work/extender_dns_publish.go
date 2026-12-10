@@ -457,7 +457,8 @@ func newExtenderDnsRecordSigner(
 		if extender == nil {
 			return "", false
 		}
-		_, message, err := controller.SignExtenderRecord(
+		// no post-quantum proof: a TXT set's size is bounded (G8)
+		_, message, err := controller.SignExtenderRecordWithoutPostQuantumProof(
 			config,
 			rootPrivateKey,
 			extender,
