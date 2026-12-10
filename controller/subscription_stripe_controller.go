@@ -1253,8 +1253,8 @@ const stripeCreditWithheldReasonPaymentReversed = "payment_reversed"
 // the late credit (a delayed invoice.paid, or the reconciler's listing)
 // granted the whole window, and nothing ended it, because the refund was
 // already in the ledger. A partial refund credits: what the charge bought
-// stays paid for. The decision is made under the invoice's lock, which the
-// refund path takes too (model.LockStripeInvoiceInTx).
+// stays paid for. A refund processed after the credit commits reads the
+// credit in its own transaction and ends it (stripeHandleRefundInConn).
 func stripeCreditInvoicePaidInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1270,7 +1270,6 @@ func stripeCreditInvoicePaidInTx(
 	}
 
 	invoiceId := invoice.Id
-	model.LockStripeInvoiceInTx(tx, ctx, invoiceId)
 	if _, ok := model.GetStripeInvoiceNetworkIdInTx(tx, ctx, invoiceId); ok {
 		// a retry of an invoice that already credited -- absorb it
 		glog.Infof("[sub]invoice %s already credited; ignoring redelivery\n", invoiceId)
@@ -1797,12 +1796,14 @@ func stripeHandleRefund(
 // endedNetworkIds are the networks whose paid window or balance it ended.
 //
 // Whether an invoice's charge bought a credited window is read in the
-// clawback's transaction, under the invoice's lock, which the credit takes too
-// (model.LockStripeInvoiceInTx): a credit that commits first is ended here,
+// clawback's transaction: a credit that committed before it is ended here,
 // and one that comes after finds this refund in the ledger and is withheld
 // (stripeCreditInvoicePaidInTx). Before, the ledger was read before the
 // transaction, so a credit that committed in between was neither ended nor
-// withheld.
+// withheld. A credit whose transaction overlaps the clawback's can still miss
+// it, and be missed by it: the two are not locked against each other, since
+// a payment writer that finds its resource busy refuses and is retried rather
+// than wait inside its transaction (the transfer balance ownership).
 func stripeHandleRefundInConn(
 	connOwner server.PgConn,
 	clientSession *session.ClientSession,
@@ -1819,7 +1820,7 @@ func stripeHandleRefundInConn(
 	now := server.NowUtc()
 
 	// resolve what the charge bought BEFORE the clawback tx (store API reads);
-	// an invoice's credit is read in the tx, under its lock
+	// an invoice's credit is read in the tx
 	var ledgerNetworkId *server.Id
 	stripeSessionId := ""
 	if invoiceId == "" && paymentIntentId != "" {
@@ -1854,8 +1855,7 @@ func stripeHandleRefundInConn(
 
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 		if invoiceId != "" {
-			// what the invoice credited, under the lock its credit takes
-			model.LockStripeInvoiceInTx(tx, ctx, invoiceId)
+			// what the invoice credited, as of this transaction
 			if networkId, ok := model.GetStripeInvoiceNetworkIdInTx(tx, ctx, invoiceId); ok {
 				ledgerNetworkId = &networkId
 				eventNetworkId = ledgerNetworkId

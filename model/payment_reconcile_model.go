@@ -1571,8 +1571,8 @@ func GetStripeInvoiceNetworkIdInConn(connOwner server.PgConn,
 }
 
 // GetStripeInvoiceNetworkIdInTx is GetStripeInvoiceNetworkId in the caller's
-// transaction. Under LockStripeInvoiceInTx it reads every credit of the
-// invoice that committed before the lock was taken.
+// transaction: it reads every credit of the invoice that committed before the
+// read.
 func GetStripeInvoiceNetworkIdInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1603,27 +1603,6 @@ func getStripeInvoiceNetworkId(
 		}
 	})
 	return
-}
-
-// LockStripeInvoiceInTx serializes the decisions made about one Stripe
-// invoice's payment until the caller's transaction ends: its credit
-// (controller stripeCreditInvoicePaidInTx) and the refunds and disputes of its
-// charge (controller stripeHandleRefundInConn). Each reads the other's ledger
-// after the lock, so whichever comes second sees what the first committed: a
-// credit that committed first is ended by the refund, and a refund that
-// committed first withholds the credit. Without it, a refund that read the
-// stripe_invoice ledger before a concurrent credit committed recorded the
-// refund as unmatched, and the credit's window stayed open.
-func LockStripeInvoiceInTx(
-	tx server.PgTx,
-	ctx context.Context,
-	invoiceId string,
-) {
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
-		"stripe-invoice-payment/"+invoiceId,
-	))
 }
 
 // IsAppleTransactionCredited reads the apple_subscription_transaction credit

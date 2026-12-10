@@ -65,8 +65,8 @@ type StripeInvoiceReversal struct {
 // processed) and was not won since. The ledger row's event carries the
 // invoice and whether the refund was partial. nil when there is none: a
 // partial refund keeps what the charge bought paid for, and a won dispute
-// gave the money back. Under LockStripeInvoiceInTx it reads every refund of
-// the invoice that committed before the lock was taken.
+// gave the money back. It reads every refund of the invoice that committed
+// before the read.
 func GetStripeInvoiceReversalInTx(
 	tx server.PgTx,
 	ctx context.Context,

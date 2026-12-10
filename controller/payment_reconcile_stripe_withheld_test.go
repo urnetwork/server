@@ -181,9 +181,8 @@ func (*stripeRefundBeginTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Tr
 // credited, the credit committed the whole window, and the refund's
 // transaction recorded the refund as unmatched: the window for money that
 // went back stayed open, and nothing ended it. The refund reads the ledger in
-// its transaction, under the invoice's lock, which the credit takes too, so
-// whichever commits second sees the other. Here the credit commits at the
-// moment the refund begins its transaction.
+// its transaction. Here the credit commits at the moment the refund begins
+// its transaction.
 func TestStripeRefundEndsACreditThatCommittedBeforeItsClawback(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
