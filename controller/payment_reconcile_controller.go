@@ -1477,6 +1477,10 @@ func runPaymentReconciliation(
 //	invoice made before the watermark and paid since (its invoice.paid
 //	    event), not in the ledger                                              -> credit
 //	    (the same path; a Smart Retry, a bank debit, a manual payment)
+//	its payment refunded in full, or disputed with the funds withdrawn,
+//	    before the credit (refund_unmatched in the stripe_refund ledger)       -> nothing
+//	    the credit is withheld, recorded once (credit_withheld); a partial
+//	    refund credits
 //	deleted or unresolved destination                                         -> nothing
 //	    recorded once (credit_unfulfillable)
 //	any other credit failure                                                  -> error
@@ -1845,6 +1849,22 @@ func (self *paymentReconcileRun) reconcileStripeInvoice(invoice *StripeEventInvo
 			self.recordStripeCreditUnfulfillable(invoice.Id, map[string]any{"reason": "destination_deleted"})
 			return true
 		}
+		if reversal := model.GetStripeInvoiceReversalInConn(self.connOwner, ctx, invoice.Id); reversal != nil {
+			// the real credit is withheld: its payment went back before it
+			// (stripeCreditInvoicePaidInTx)
+			self.record(
+				store,
+				model.PaymentReconcileActionCreditWithheld,
+				&credit.networkId,
+				invoice.Id,
+				map[string]any{
+					"reason":   stripeCreditWithheldReasonPaymentReversed,
+					"reversal": reversal.ReversalId,
+					"charge":   reversal.ChargeId,
+				},
+			)
+			return true
+		}
 		self.record(
 			store,
 			model.PaymentReconcileActionWouldCredit,
@@ -1873,7 +1893,9 @@ func (self *paymentReconcileRun) reconcileStripeInvoice(invoice *StripeEventInvo
 			map[string]any{"total": invoice.Total},
 		)
 	}
-	// not credited and no error: a non-subscription invoice -- nothing to do
+	// not credited and no error: a non-subscription invoice, or a credit the
+	// credit path withheld and recorded (its payment went back) -- nothing to
+	// do
 	return true
 }
 

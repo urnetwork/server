@@ -1236,10 +1236,25 @@ func stripeCreditInvoicePaidInConn(connOwner server.PgConn,
 	return credited, nil
 }
 
+// The reason of a credit_withheld record: the invoice's payment was refunded
+// in full, or disputed with the funds withdrawn, before its credit.
+const stripeCreditWithheldReasonPaymentReversed = "payment_reversed"
+
 // stripeCreditInvoicePaidInTx is one attempt of the credit, in the caller's
 // ReadCommitted transaction: the stripe_invoice ledger gate, then the renewal
 // and the pro balance, then the sales notice of the new payment. The credit's
 // window and paid period come from stripeResolveInvoiceCredit.
+//
+// An invoice whose payment went back before its credit is not credited: a
+// refund that left none of its charge paid, or a dispute that withdrew the
+// funds and was not won, that the stripe_refund ledger recorded as unmatched
+// because nothing was credited yet (model.GetStripeInvoiceReversalInTx). Its
+// credit is withheld and recorded once for support (credit_withheld). Before,
+// the late credit (a delayed invoice.paid, or the reconciler's listing)
+// granted the whole window, and nothing ended it, because the refund was
+// already in the ledger. A partial refund credits: what the charge bought
+// stays paid for. The decision is made under the invoice's lock, which the
+// refund path takes too (model.LockStripeInvoiceInTx).
 func stripeCreditInvoicePaidInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1255,6 +1270,31 @@ func stripeCreditInvoicePaidInTx(
 	}
 
 	invoiceId := invoice.Id
+	model.LockStripeInvoiceInTx(tx, ctx, invoiceId)
+	if _, ok := model.GetStripeInvoiceNetworkIdInTx(tx, ctx, invoiceId); ok {
+		// a retry of an invoice that already credited -- absorb it
+		glog.Infof("[sub]invoice %s already credited; ignoring redelivery\n", invoiceId)
+		return false, nil
+	}
+	if reversal := model.GetStripeInvoiceReversalInTx(tx, ctx, invoiceId); reversal != nil {
+		// the money went back before the credit: nothing is granted, and
+		// support has the record once however many deliveries come
+		model.AddPaymentReconciliationEventOnceInTx(tx, ctx, &model.PaymentReconciliationEvent{
+			RunId:     server.NewId(),
+			Store:     model.SubscriptionMarketStripe,
+			NetworkId: &networkId,
+			Action:    model.PaymentReconcileActionCreditWithheld,
+			Evidence:  invoiceId,
+			Details: map[string]any{
+				"reason":   stripeCreditWithheldReasonPaymentReversed,
+				"reversal": reversal.ReversalId,
+				"charge":   reversal.ChargeId,
+			},
+		})
+		glog.Infof("[sub]invoice %s: its payment was refunded or disputed before its credit; not credited\n", invoiceId)
+		return false, nil
+	}
+
 	ledgerTag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -1333,6 +1373,8 @@ func stripeCreditInvoicePaidInTx(
 //	       (EndReconciledEntitlementForTransactions, market=stripe scoped to
 //	       that invoice -- the same shape the reconciler's end repair uses)
 //	charge carries an invoice we never credited        -> refund_unmatched event
+//	    (the invoice's credit, if it comes later, is withheld unless the
+//	    refund was partial: stripeCreditInvoicePaidInTx)
 //	no invoice: charge -> checkout session -> the balance-code ledger
 //	    (purchase_event_id = session id / session id per line)
 //	    unredeemed code -> void it (cancel_time); redeemed -> end the granted
@@ -1633,7 +1675,7 @@ func stripeHandleDisputeClosed(
 		eventNetworkId = &credit.networkId
 	}
 	// the dispute id alone is the key of its clawback
-	ledgerId := "won/" + dispute.Id
+	ledgerId := model.StripeRefundLedgerDisputeWonPrefix + dispute.Id
 	server.Tx(ctx, func(tx server.PgTx) {
 		handled = false
 		restored = nil
@@ -1753,6 +1795,14 @@ func stripeHandleRefund(
 // recorded only from the webhook (connOwner nil). handled is false when the
 // stripe_refund ledger already held refundId: nothing was done again.
 // endedNetworkIds are the networks whose paid window or balance it ended.
+//
+// Whether an invoice's charge bought a credited window is read in the
+// clawback's transaction, under the invoice's lock, which the credit takes too
+// (model.LockStripeInvoiceInTx): a credit that commits first is ended here,
+// and one that comes after finds this refund in the ledger and is withheld
+// (stripeCreditInvoicePaidInTx). Before, the ledger was read before the
+// transaction, so a credit that committed in between was neither ended nor
+// withheld.
 func stripeHandleRefundInConn(
 	connOwner server.PgConn,
 	clientSession *session.ClientSession,
@@ -1768,14 +1818,11 @@ func stripeHandleRefundInConn(
 	ctx := clientSession.Ctx
 	now := server.NowUtc()
 
-	// resolve what the charge bought BEFORE the clawback tx (store API reads)
+	// resolve what the charge bought BEFORE the clawback tx (store API reads);
+	// an invoice's credit is read in the tx, under its lock
 	var ledgerNetworkId *server.Id
 	stripeSessionId := ""
-	if invoiceId != "" {
-		if networkId, ok := model.GetStripeInvoiceNetworkIdInConn(connOwner, ctx, invoiceId); ok {
-			ledgerNetworkId = &networkId
-		}
-	} else if paymentIntentId != "" {
+	if invoiceId == "" && paymentIntentId != "" {
 		// a single-charge (data pack) purchase: the checkout session id keys
 		// the balance-code ledger
 		sessionId, err := stripeCheckoutSessionIdForPaymentIntent(ctx, paymentIntentId)
@@ -1806,6 +1853,14 @@ func stripeHandleRefundInConn(
 	endedNetworkIds = []server.Id{}
 
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
+		if invoiceId != "" {
+			// what the invoice credited, under the lock its credit takes
+			model.LockStripeInvoiceInTx(tx, ctx, invoiceId)
+			if networkId, ok := model.GetStripeInvoiceNetworkIdInTx(tx, ctx, invoiceId); ok {
+				ledgerNetworkId = &networkId
+				eventNetworkId = ledgerNetworkId
+			}
+		}
 		ledgerTag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -1841,9 +1896,11 @@ func stripeHandleRefundInConn(
 				details["ended"] = 0 < len(endedNetworkIds)
 			} else {
 				// the invoice never credited here -- nothing was granted,
-				// nothing to claw back
+				// nothing to claw back. A credit that comes later reads this
+				// refund and is withheld unless it was partial
+				// (stripeCreditInvoicePaidInTx)
 				eventAction = model.PaymentReconcileActionRefundUnmatched
-				details["reason"] = "invoice_not_credited"
+				details["reason"] = model.StripeRefundReasonInvoiceNotCredited
 			}
 		} else if stripeSessionId != "" && giftOrderId != nil {
 			// a gift order's charge: a refund voids its unredeemed codes by the

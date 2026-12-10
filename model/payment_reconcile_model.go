@@ -114,6 +114,15 @@ const (
 	// transaction; details say whether the paid window the refund ended came
 	// back, and if not, why.
 	PaymentReconcileActionRefundReversed = "refund_reversed"
+	// A paid Stripe invoice was not credited because its payment went back
+	// before its credit landed: the stripe_refund ledger holds a refund that
+	// left none of the charge paid, or a dispute that withdrew the funds and
+	// was not won, recorded as refund_unmatched (invoice_not_credited) because
+	// nothing was credited yet. Evidence is the invoice; network_id is the
+	// network the credit would have gone to, and details name the refund or
+	// dispute. Written once per invoice by the credit path, for the webhook and
+	// the reconciler alike (controller stripeCreditInvoicePaidInTx), for support.
+	PaymentReconcileActionCreditWithheld = "credit_withheld"
 )
 
 // PaymentReconcileStoreAll is the store label for run-level rows (heartbeat).
@@ -249,36 +258,47 @@ func AddPaymentReconciliationEventOnceInConn(connOwner server.PgConn,
 ) (added bool, err error) {
 	server.HandleError(func() {
 		server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-			added = false
-			result, queryErr := tx.Query(
-				ctx,
-				`
-				SELECT 1 FROM payment_reconciliation_event
-				WHERE store = $1
-				  AND action = $2
-				  AND evidence = $3
-				  AND NOT dry_run
-				LIMIT 1
-				`,
-				event.Store,
-				event.Action,
-				event.Evidence,
-			)
-			exists := false
-			server.WithPgResult(result, queryErr, func() {
-				exists = result.Next()
-			})
-			if exists {
-				return
-			}
-			server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, event))
-			added = true
+			added = AddPaymentReconciliationEventOnceInTx(tx, ctx, event)
 		})
 	}, func(handledErr error) {
 		added = false
 		err = handledErr
 	})
 	return
+}
+
+// AddPaymentReconciliationEventOnceInTx is AddPaymentReconciliationEventOnce
+// inside a caller-owned tx, so the event commits (or rolls back) with the
+// caller's writes. A failed statement raises and ends the caller's
+// transaction.
+func AddPaymentReconciliationEventOnceInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	event *PaymentReconciliationEvent,
+) (added bool) {
+	result, queryErr := tx.Query(
+		ctx,
+		`
+		SELECT 1 FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = $2
+		  AND evidence = $3
+		  AND NOT dry_run
+		LIMIT 1
+		`,
+		event.Store,
+		event.Action,
+		event.Evidence,
+	)
+	exists := false
+	server.WithPgResult(result, queryErr, func() {
+		exists = result.Next()
+	})
+	if exists {
+		return false
+	}
+	server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, event))
+	return true
 }
 
 // GetPaymentReconcileUnknownToStore reads the bounded-retry state of a store
@@ -1545,22 +1565,65 @@ func GetStripeInvoiceNetworkIdInConn(connOwner server.PgConn,
 	invoiceId string,
 ) (networkId server.Id, ok bool) {
 	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-			SELECT network_id FROM stripe_invoice
-			WHERE invoice_id = $1
-			`,
-			invoiceId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&networkId))
-				ok = true
-			}
-		})
+		networkId, ok = getStripeInvoiceNetworkId(ctx, conn, invoiceId)
 	})
 	return
+}
+
+// GetStripeInvoiceNetworkIdInTx is GetStripeInvoiceNetworkId in the caller's
+// transaction. Under LockStripeInvoiceInTx it reads every credit of the
+// invoice that committed before the lock was taken.
+func GetStripeInvoiceNetworkIdInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	invoiceId string,
+) (networkId server.Id, ok bool) {
+	return getStripeInvoiceNetworkId(ctx, tx, invoiceId)
+}
+
+// The stripe_invoice ledger row of the invoice, on a connection or in a
+// transaction.
+func getStripeInvoiceNetworkId(
+	ctx context.Context,
+	conn server.PgCanQuery,
+	invoiceId string,
+) (networkId server.Id, ok bool) {
+	result, err := conn.Query(
+		ctx,
+		`
+		SELECT network_id FROM stripe_invoice
+		WHERE invoice_id = $1
+		`,
+		invoiceId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&networkId))
+			ok = true
+		}
+	})
+	return
+}
+
+// LockStripeInvoiceInTx serializes the decisions made about one Stripe
+// invoice's payment until the caller's transaction ends: its credit
+// (controller stripeCreditInvoicePaidInTx) and the refunds and disputes of its
+// charge (controller stripeHandleRefundInConn). Each reads the other's ledger
+// after the lock, so whichever comes second sees what the first committed: a
+// credit that committed first is ended by the refund, and a refund that
+// committed first withholds the credit. Without it, a refund that read the
+// stripe_invoice ledger before a concurrent credit committed recorded the
+// refund as unmatched, and the credit's window stayed open.
+func LockStripeInvoiceInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	invoiceId string,
+) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"stripe-invoice-payment/"+invoiceId,
+	))
 }
 
 // IsAppleTransactionCredited reads the apple_subscription_transaction credit
