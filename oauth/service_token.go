@@ -18,7 +18,6 @@ package oauth
 // oauth-jwks-svc.json (§19.4), and loads nothing of auth.yml.
 
 import (
-	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,65 +209,47 @@ type PublicJwksDocument struct {
 // signs with them. Safe for concurrent use.
 type ServiceTokenVerifier struct {
 	issuer string
-	// the pairs, which service tokens are signed by
+	// the pairs, which service tokens and rev/ objects are signed by
 	keys map[string]*SignerPublicKey
-	// the ES256 keys, which rev/ objects alone are signed by until
-	// sig-token-verify (keys.go)
-	revocationKeys map[string]*ecdsa.PublicKey
-	now            func() time.Time
+	now  func() time.Time
 }
 
 // A verifier of document's keys. Each must be an svc- key whose kid is its
-// prefix and thumbprint, a pair or an ES256 key for rev/ objects; any other
-// refuses the whole document, so a mistaken mount verifies nothing rather than
-// another set's tokens.
+// prefix and thumbprint, and a PS256+ML-DSA-65 pair; any other, an ES256 key
+// among them, refuses the whole document, so a mistaken mount verifies nothing
+// rather than another set's tokens.
 func NewServiceTokenVerifier(document *PublicJwksDocument) (*ServiceTokenVerifier, error) {
 	if document == nil || document.Issuer == "" || strings.HasSuffix(document.Issuer, "/") {
 		return nil, errors.New("the jwks names no issuer")
 	}
 	keys := map[string]*SignerPublicKey{}
-	revocationKeys := map[string]*ecdsa.PublicKey{}
 	for _, jwk := range document.Keys {
 		if SignerKeySetOfKid(jwk.Kid) != SignerKeySetService {
 			return nil, fmt.Errorf("jwk %s is not an svc- key", jwk.Kid)
 		}
-		var thumbprint string
-		switch jwk.Alg {
-		case SignerAlgPair:
-			publicKey, err := jwk.PairPublicKey()
-			if err != nil {
-				return nil, err
-			}
-			thumbprint, err = SignerPairKid(publicKey.Rsa, publicKey.MlDsa)
-			if err != nil {
-				return nil, err
-			}
-			keys[jwk.Kid] = publicKey
-		case signerAlgEs256:
-			publicKey, err := jwk.PublicKey()
-			if err != nil {
-				return nil, err
-			}
-			thumbprint, err = SignerKid(publicKey)
-			if err != nil {
-				return nil, err
-			}
-			revocationKeys[jwk.Kid] = publicKey
-		default:
-			return nil, fmt.Errorf("jwk %s is neither %s nor ES256", jwk.Kid, SignerAlgPair)
+		if jwk.Alg != SignerAlgPair {
+			return nil, fmt.Errorf("jwk %s is no %s pair", jwk.Kid, SignerAlgPair)
 		}
+		publicKey, err := jwk.PairPublicKey()
+		if err != nil {
+			return nil, err
+		}
+		thumbprint, err := SignerPairKid(publicKey.Rsa, publicKey.MlDsa)
+		if err != nil {
+			return nil, err
+		}
+		keys[jwk.Kid] = publicKey
 		if jwk.Kid != SignerKeySetService.KidPrefix()+thumbprint {
 			return nil, fmt.Errorf("jwk %s is not its key's thumbprint", jwk.Kid)
 		}
 	}
-	if len(keys)+len(revocationKeys) == 0 {
+	if len(keys) == 0 {
 		return nil, errors.New("the jwks holds no key")
 	}
 	return &ServiceTokenVerifier{
-		issuer:         document.Issuer,
-		keys:           keys,
-		revocationKeys: revocationKeys,
-		now:            server.NowUtc,
+		issuer: document.Issuer,
+		keys:   keys,
+		now:    server.NowUtc,
 	}, nil
 }
 

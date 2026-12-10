@@ -160,7 +160,9 @@ func newPebbleServer(settings *PebbleSettings, logger *log.Logger) (*pebbleServe
 		}
 	}
 	memoryStore := db.NewMemoryStore()
-	authority := ca.New(logger, memoryStore, "", "ecdsa", 0, 1, map[string]ca.Profile{
+	// RSA roots and intermediates, as sidecartest's Pebble: Pebble's "ecdsa" is P-256, which a device's chain check
+	// refuses, and it offers no P-384 (sidecar D-TLS-17)
+	authority := ca.New(logger, memoryStore, "", "rsa", 0, 1, map[string]ca.Profile{
 		pebbleProfileTlsServer: {Description: "45 days, as LE's tlsserver", ValidityPeriod: uint64(settings.TlsServerValidity.Seconds())},
 		"default":              {Description: "Pebble's default"},
 	})

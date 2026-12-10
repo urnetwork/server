@@ -409,7 +409,8 @@ type PlatformClientSourceArgs struct {
 	Slot int
 	// The block's `edge` bearer, read once at start (LoadInternalGateCredential(InternalGateCallerEdge)).
 	Bearer string
-	// Carries every ask. nil: a client of its own with no proxy from the environment.
+	// Carries every ask. nil: a client of its own with no proxy from the environment, held to §6.9's service TLS
+	// (NewServiceHttpClient: X25519MLKEM768 alone, an RSA or P-384 chain).
 	HttpClient *http.Client
 	// nil: real time.
 	Clock sidecar.Clock
@@ -498,7 +499,7 @@ func NewPlatformClientSource(ctx context.Context, args *PlatformClientSourceArgs
 	}
 	httpClient := args.HttpClient
 	if httpClient == nil {
-		httpClient = &http.Client{Transport: &http.Transport{}}
+		httpClient = NewServiceHttpClient()
 	}
 	clock := args.Clock
 	if clock == nil {
@@ -838,11 +839,11 @@ func (self *PlatformClientSource) ClientSocketsToken(ctx context.Context, client
 
 // How an edge block's dialer sends its Finds (tlsedge's, mxedge's router's) to the sockets service at
 // socketsUrl: each Find on the sockets token of the first of the block's K clients, since a Find is the block's
-// own call, naming all K (§9.6). Carried by a transport of its own.
+// own call, naming all K (§9.6). Carried by a transport of its own, held to §6.9's service TLS.
 func (self *PlatformClientSource) SocketFindHttpArgs(socketsUrl string) *sidecar.SocketFindHttpArgs {
 	return &sidecar.SocketFindHttpArgs{
 		SocketsUrl: socketsUrl,
-		Transport:  &http.Transport{},
+		Transport:  NewServiceHttpTransport(nil),
 		Bearer: func(ctx context.Context) (string, error) {
 			return self.SocketsToken(ctx, 0)
 		},
@@ -851,11 +852,11 @@ func (self *PlatformClientSource) SocketFindHttpArgs(socketsUrl string) *sidecar
 
 // How an edge block's platform listener (smtpedge's ur/smtpedge) sends each client's registrations to the
 // sockets service at socketsUrl: each on that client's own sockets token, since a registration is the client's
-// own lease (§9.5). Carried by a transport of its own.
+// own lease (§9.5). Carried by a transport of its own, held to §6.9's service TLS.
 func (self *PlatformClientSource) SocketPlatformRegistrationsArgs(socketsUrl string) *sidecar.SocketPlatformRegistrationsArgs {
 	return &sidecar.SocketPlatformRegistrationsArgs{
 		SocketsUrl: socketsUrl,
-		Transport:  &http.Transport{},
+		Transport:  NewServiceHttpTransport(nil),
 		Bearer:     self.ClientSocketsToken,
 	}
 }

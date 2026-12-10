@@ -10,7 +10,9 @@ package model
 //	         them (the sequencer's rows-only log), and the head advances to the
 //	         verified tip with has_document, so a first policy document filed
 //	         after the dumps holds (§8.17). A head the store's log does not pass
-//	         through is reported and left, never moved down or across
+//	         through is reported and left, never moved down or across. Every
+//	         head, a downgrade's grace's included, which the contract gate's
+//	         GetNetworkAclHeads leaves out while Community's rules hold at api
 //	effects  ReapplyRemovalEffects: §7.10's effects for every entry in the
 //	         retained log whose admin event the restored rows do not hold, in
 //	         position order, idempotent (config_log_effects.go): the entries
@@ -48,7 +50,8 @@ type ConfigLogRestoreHead struct {
 
 // The heads step (see the file header), over the process's sequencer.
 func AdvanceAclHeadsAfterRestore(ctx context.Context, sequencer *ConfigLogSequencer) ([]*ConfigLogRestoreHead, error) {
-	heads, err := GetNetworkAclHeads(ctx)
+	// a grace's head too (getNetworkAclHeads)
+	heads, err := getNetworkAclHeads(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -84,42 +87,51 @@ var ErrConfigLogRestoreOffChain = errors.New("the restored network_acl_head is n
 
 // The verified tip of the network's log in the store and whether its rows hold
 // a document, nil with no log; ErrConfigLogRestoreOffChain when the log does
-// not pass through head where it could tell.
+// not pass through head where it could tell. The store is verified afresh,
+// from its first retained entry, by a core of its own, never from this
+// instance's memory, and only a log that verifies and passes through the tip
+// this instance held replaces what it holds: a misrouted or rolled-back store
+// leaves the verified state standing.
 func (self *ConfigLogSequencer) verifiedTip(ctx context.Context, networkId server.Id, head *bridge.AuthPin) (*bridge.AuthPin, bool, error) {
-	// the verified tip this instance held, then the store verified afresh by
-	// the core from its first retained entry, never from that memory
+	// the verified tip this instance holds, caught up to the store; a store
+	// whose next entry does not apply answers its error, the tip kept
 	var held *bridge.AuthPin
-	_ = self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
+	if err := self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
 		if log != nil {
 			held = log.Pin()
 		}
 		return nil
-	})
-	if err := self.Core().Forget(ctx, sidecar.Id(networkId)); err != nil {
+	}); err != nil {
 		return nil, false, configLogCoreReadError(err)
 	}
-	self.forgetSide(networkId)
-	state, err := self.CaughtUpState(ctx, networkId)
+	// a reader only, so no hooks: none runs on the core's read path
+	state, err := sidecar.NewConfigSequencer(self.cluster, self.coreSettings(), nil).State(ctx, sidecar.Id(networkId))
 	if err != nil {
-		return nil, false, err
+		return nil, false, configLogCoreReadError(err)
 	}
+	var pin *bridge.AuthPin
+	hasDocument := false
 	if state == nil {
 		if held != nil {
 			return nil, false, fmt.Errorf("%w: the verified log is absent", ErrConfigLogRestoreOffChain)
 		}
-		return nil, false, nil
+	} else {
+		pin = state.Pin()
+		if head.GetVersion() <= pin.GetVersion() && state.RetentionPoint() <= head.GetVersion() && !state.OnChain(head) {
+			return nil, false, fmt.Errorf("%w: at %d", ErrConfigLogRestoreOffChain, head.GetVersion())
+		}
+		if held != nil && (pin.GetVersion() < held.GetVersion() || (state.RetentionPoint() <= held.GetVersion() && !state.OnChain(held))) {
+			return nil, false, fmt.Errorf("%w: at the verified tip %d", ErrConfigLogRestoreOffChain, held.GetVersion())
+		}
+		if acl, err := state.Acl(); err == nil {
+			hasDocument = acl.HasDocument()
+		}
 	}
-	pin := state.Pin()
-	if head.GetVersion() <= pin.GetVersion() && state.RetentionPoint() <= head.GetVersion() && !state.OnChain(head) {
-		return nil, false, fmt.Errorf("%w: at %d", ErrConfigLogRestoreOffChain, head.GetVersion())
+	// the store's log, verified, replaces what this instance followed
+	if err := self.Core().Forget(ctx, sidecar.Id(networkId)); err != nil {
+		return nil, false, configLogCoreReadError(err)
 	}
-	if held != nil && (pin.GetVersion() < held.GetVersion() || (state.RetentionPoint() <= held.GetVersion() && !state.OnChain(held))) {
-		return nil, false, fmt.Errorf("%w: at the verified tip %d", ErrConfigLogRestoreOffChain, held.GetVersion())
-	}
-	hasDocument := false
-	if acl, err := state.Acl(); err == nil {
-		hasDocument = acl.HasDocument()
-	}
+	self.forgetSide(networkId)
 	return pin, hasDocument, nil
 }
 

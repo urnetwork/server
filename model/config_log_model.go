@@ -223,8 +223,10 @@ func (self *ConfigLogError) HttpErrorResultBody() any {
 }
 
 // The core's answer as api's: a cap's QuotaRefusal and the limiter's 429 as
-// themselves, a tick's spacing as ConfigLogTickSpacingError, a status the core
-// gives as a ConfigLogError with its cause, and anything else 503.
+// themselves, a status the core gives as a ConfigLogError with its cause, and
+// anything else 503. A tick's spacing stays the refusal it is, 403
+// config_refused at the tip, its cause api's ConfigLogTickSpacingError, so a
+// tick task reads both the refusal and when the next tick may go.
 func configLogCoreError(err error) error {
 	if err == nil {
 		return nil
@@ -237,17 +239,23 @@ func configLogCoreError(err error) error {
 	if errors.As(err, &limit) {
 		return limit
 	}
+	var cause error
 	spacing := &sidecar.ConfigSequencerTickSpacingError{}
 	if errors.As(err, &spacing) {
-		return &ConfigLogTickSpacingError{After: spacing.After}
+		cause = &ConfigLogTickSpacingError{After: spacing.After}
 	}
 	status := &sidecar.ConfigSequencerError{}
 	if errors.As(err, &status) {
-		cause := status.Err
+		if cause == nil {
+			cause = status.Err
+		}
 		if cause == nil {
 			cause = errors.New(status.Code)
 		}
 		return &ConfigLogError{Status: status.Status, Code: status.Code, Tip: status.Tip, Err: cause}
+	}
+	if cause != nil {
+		return &ConfigLogError{Status: http.StatusForbidden, Code: "config_refused", Err: cause}
 	}
 	return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 }
@@ -409,24 +417,36 @@ func newConfigLogSequencer(
 // The shared sequencer core this wrapper runs, with api's hooks.
 func (self *ConfigLogSequencer) Core() *sidecar.ConfigSequencer {
 	self.coreOnce.Do(func() {
-		coreSettings := sidecar.DefaultConfigSequencerSettings()
-		if 0 < self.settings.AppendAttemptCount {
-			coreSettings.AppendAttemptCount = self.settings.AppendAttemptCount
-		}
-		if 0 < self.settings.ReadPageCount {
-			coreSettings.ReadPageCount = self.settings.ReadPageCount
-		}
-		if 0 < self.settings.NetworkCount {
-			coreSettings.NetworkCount = self.settings.NetworkCount
-		}
-		if self.settings.Clock != nil {
-			coreSettings.Clock = self.settings.Clock
-		}
-		coreSettings.Verifier = self.verifierSettings()
-		coreSettings.Control = self.control
-		self.core = sidecar.NewConfigSequencer(self.cluster, coreSettings, self.coreHooks())
+		self.core = sidecar.NewConfigSequencer(self.cluster, self.coreSettings(), self.coreHooks())
 	})
 	return self.core
+}
+
+// The core's settings from this sequencer's: the counts settings set, its
+// clock, its verifiers' settings, the look-up of the keys their rows name by
+// hash and a holder's control files.
+func (self *ConfigLogSequencer) coreSettings() *sidecar.ConfigSequencerSettings {
+	coreSettings := sidecar.DefaultConfigSequencerSettings()
+	if 0 < self.settings.AppendAttemptCount {
+		coreSettings.AppendAttemptCount = self.settings.AppendAttemptCount
+	}
+	if 0 < self.settings.ReadPageCount {
+		coreSettings.ReadPageCount = self.settings.ReadPageCount
+	}
+	if 0 < self.settings.NetworkCount {
+		coreSettings.NetworkCount = self.settings.NetworkCount
+	}
+	if self.settings.Clock != nil {
+		coreSettings.Clock = self.settings.Clock
+	}
+	coreSettings.Verifier = self.verifierSettings()
+	// the keys a verifier's rows name by hash and no entry it applied carried, from the network's identity rows
+	// (D-TEAM-44)
+	coreSettings.SigningKeyFetcher = func(networkId sidecar.Id) sidecar.SigningKeyFetcher {
+		return sidecarSigningKeyIdentityFetcher{networkId: server.Id(networkId)}
+	}
+	coreSettings.Control = self.control
+	return coreSettings
 }
 
 // Spends every proj/ and projrows/ object this sequencer creates from budget,
@@ -794,6 +814,9 @@ func configLogCount(kind uint32, err error) {
 // checks since readers know no tier (§8.8, §20.5), and config_admissions, then
 // the limits and the append.
 func (self *ConfigLogSequencer) AppendStatement(ctx context.Context, networkId server.Id, signed []byte) (*bridge.AuthPin, error) {
+	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
 	pin, err := self.Core().AppendStatement(ctx, sidecar.Id(networkId), signed)
 	err = configLogCoreError(err)
 	configLogCount(bridge.AuthEntryKindStatement, err)
@@ -828,6 +851,9 @@ type ConfigLogBase struct {
 // entry; else the verdict at the tip and the walk of its config pushes, the
 // rows, then the entry, and for base 1 its genesis at position 0 after it.
 func (self *ConfigLogSequencer) AppendBase(ctx context.Context, networkId server.Id, base *ConfigLogBase) (*bridge.AuthPin, error) {
+	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
 	var coreBase *sidecar.ConfigLogBase
 	if base != nil {
 		coreBase = &sidecar.ConfigLogBase{SignedHeader: base.SignedHeader, Rows: base.Rows, Genesis: base.Genesis, ConfigPushes: base.ConfigPushes}
@@ -855,6 +881,9 @@ func (self *ConfigLogSequencer) AppendTick(ctx context.Context, networkId server
 // position an append tries, so against other instances' ticks too. A
 // non-positive interval spaces nothing.
 func (self *ConfigLogSequencer) AppendTickSpaced(ctx context.Context, networkId server.Id, tick *bridge.ApiTick, interval time.Duration) (*bridge.AuthPin, error) {
+	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
 	pin, err := self.Core().AppendTickSpaced(ctx, sidecar.Id(networkId), tick, interval)
 	err = configLogCoreError(err)
 	configLogCount(bridge.AuthEntryKindTick, err)
@@ -911,20 +940,23 @@ func (self *ConfigLogSequencer) Admitted(ctx context.Context, networkId server.I
 	return admitted, configLogCoreReadError(err)
 }
 
-// The identity key the network's verified state admits sidecarId under, nil
-// when it holds no live admission of it, revoked and parked rows included:
-// what api asks before it takes a restored sidecar's binding again (§5.6,
-// §19.10), so a binding re-registers only an identity key the log admits.
-func (self *ConfigLogSequencer) AdmittedIdentityKey(ctx context.Context, networkId server.Id, sidecarId sidecar.Id) ([]byte, error) {
+// Whether the network's verified state admits sidecarId under exactly
+// identityPublicKey: a live, unparked row whose identity_key_sha256 is that
+// key's hash (D-TEAM-44). What api asks before it takes a restored sidecar's
+// binding again (§5.6, §19.10), so a binding re-registers only an identity key
+// the log admits. The row holds the hash alone and the caller brings the key,
+// so the check needs no key look-up: a Postgres restore that lost the identity
+// row, the one place api kept the key, still finds the row that names it.
+func (self *ConfigLogSequencer) AdmitsIdentityKey(ctx context.Context, networkId server.Id, sidecarId sidecar.Id, identityPublicKey []byte) (bool, error) {
 	state, err := self.Core().State(ctx, sidecar.Id(networkId))
 	if err != nil || state == nil {
-		return nil, configLogCoreReadError(err)
+		return false, configLogCoreReadError(err)
 	}
 	row := state.SidecarRow(sidecarId)
-	if row == nil || row.GetRevokedAt() != 0 || row.GetParkedAt() != 0 || len(row.GetIdentityPublicKey()) == 0 {
-		return nil, nil
+	if row == nil || row.GetRevokedAt() != 0 || row.GetParkedAt() != 0 {
+		return false, nil
 	}
-	return bytes.Clone(row.GetIdentityPublicKey()), nil
+	return state.IdentityKeyMatches(sidecarId, identityPublicKey), nil
 }
 
 // This process's sequencers, in two slots (§19.4's writers that share a
