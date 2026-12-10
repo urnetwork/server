@@ -20,10 +20,8 @@ import (
 func installTestServiceTokenKeys(t *testing.T) *oauth.ServiceTokenVerifier {
 	t.Helper()
 	key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
-	// rev/ objects' key, until sig-token-verify
-	revocationKey := oauth.Testing_NewSignerKeyEs256(oauth.SignerKeySetService)
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.example"))
-	t.Cleanup(oauth.Testing_SetSignerKeys(key, revocationKey))
+	t.Cleanup(oauth.Testing_SetSignerKeys(key))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,

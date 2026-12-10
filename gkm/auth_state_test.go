@@ -105,7 +105,7 @@ func (self *authStateTestWorld) token(device *sidecartest.AdmissionDevice) strin
 // The device's ReaderKey upload under its token: the status.
 func (self *authStateTestWorld) uploadReaderKey(device *sidecartest.AdmissionDevice) int {
 	self.t.Helper()
-	signer := &hostTestDevice{sidecarId: device.SidecarId, privateKey: device.Key}
+	signer := hostTestDeviceOfAdmission(self.t, device)
 	now := self.net.Clock().Now()
 	signed, _, err := sidecar.NewGkmReaderKey(device.SidecarId, now, now.Add(6*24*time.Hour), signer.sign)
 	if err != nil {

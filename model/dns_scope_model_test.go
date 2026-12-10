@@ -309,10 +309,10 @@ func TestDnsKeyRecordRefusesAnUnknownScope(t *testing.T) {
 	})
 }
 
-// A P-256 SubjectPublicKeyInfo of a fresh key.
+// A P-384 SubjectPublicKeyInfo of a fresh key, as a mail host's key is (D-TLS-17), so the write reaches its scope.
 func testDnsScopeSpki(t testing.TB) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

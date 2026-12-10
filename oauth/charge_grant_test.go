@@ -206,8 +206,8 @@ func TestChargeGrantAnotherSetsKeyVerifiesNothing(t *testing.T) {
 		}
 		connect.AssertEqual(t, claims.VisitorPays, sidecar.TlsChargeVisitorPaysRequired)
 
-		// ES256 keys of the other sets, as a forger holding one would sign: their pairs sign no grant
-		others := []*SignerKey{Testing_NewSignerKeyEs256(SignerKeySetMcp), Testing_NewSignerKeyEs256(SignerKeySetAdmin), keys.revocation, Testing_NewSignerKeyEs256(SignerKeySetId)}
+		// the pairs of the other sets, as a forger holding one would sign
+		others := []*SignerKey{keys.mcp, keys.admin, keys.service, keys.id}
 		for _, other := range others {
 			// under its own kid, which the chg- set does not hold, and signed by it under the chg- key's kid
 			for _, kid := range []string{other.Kid, keys.charge.Kid} {
@@ -216,7 +216,7 @@ func TestChargeGrantAnotherSetsKeyVerifiesNothing(t *testing.T) {
 					t.Fatalf("a grant signed by %s under %s: %v", other.Kid, kid, err)
 				}
 			}
-			document, err := json.Marshal(&PublicJwksDocument{Issuer: testIssuer, Keys: []*Jwk{NewSignerJwk(other.Kid, signerAlgEs256, &other.PrivateKey.PublicKey)}})
+			document, err := json.Marshal(&PublicJwksDocument{Issuer: testIssuer, Keys: []*Jwk{NewSignerPairJwk(other.PairPublicKey())}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,12 +231,12 @@ func TestChargeGrantAnotherSetsKeyVerifiesNothing(t *testing.T) {
 // The key signs under its own chg- styled kid, which sidecar's signer requires, and the header then names kid.
 func testSignChargeGrantUnchecked(t testing.TB, claims *sidecar.TlsChargeGrantClaims, kid string, key *SignerKey) string {
 	t.Helper()
-	thumbprint, err := SignerKid(&key.PrivateKey.PublicKey)
+	thumbprint, err := SignerPairKid(&key.RsaKey.PublicKey, key.MlDsaKey.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
 	ownKid := SignerKeySetCharge.KidPrefix() + thumbprint
-	signed, err := sidecar.SignTlsChargeGrant(claims, ownKid, key.PrivateKey, nil)
+	signed, err := sidecar.SignTlsChargeGrant(claims, ownKid, chargeGrantPair(key), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
