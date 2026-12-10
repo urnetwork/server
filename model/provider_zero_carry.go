@@ -40,7 +40,9 @@
 //   - the counted contracts, from networks of any age, carried at most
 //     ProviderZeroCarryMaxCarriedByteCount bytes in all;
 //   - when the read stopped at its limit, no counted contract closed earlier
-//     in the window carried any byte, and the search for one reached the
+//     in the window carried ProviderZeroCarryMaxCarriedByteCount or more, nor
+//     any byte for a network under two weeks old
+//     (providerZeroCarryOlderCarriedSql), and the search for one reached the
 //     window's start: within ProviderZeroCarryOlderSearchLimit contracts in
 //     the confirming read, or for a provider busier than that within
 //     WholeDaySearchLimit in a whole-day check of its own
@@ -76,9 +78,10 @@
 // likes, but not ones that have existed for two weeks, so throwaway networks
 // cannot open the empty contracts that would frame a provider. Evidence that
 // a provider carries is taken from any network: a counted contract that
-// carried bytes counts in the byte sum, and clears in the search past the
-// read limit, whatever its network's age, so the floor only ever withholds a
-// verdict.
+// carried bytes counts in the byte sum whatever its network's age, and in the
+// search past the read limit one of a network under two weeks old clears with
+// any byte, where an older network's clears at the byte floor, so the age
+// floor only ever withholds a verdict.
 //
 // The whole-day check (owner 2026-12-10) changes no part of what makes a
 // verdict. Busy old builds on Main closed 12,700 to 16,000 contracts a day,
@@ -91,11 +94,11 @@
 // network minimums and the same network age floor, so a busy provider is
 // excluded only on empty contracts from as many distinct client networks two
 // weeks old as any other provider; a day of contracts from fewer networks
-// excludes no one, however many contracts it holds. Any counted contract of
-// the day that carried a byte, from a network of any age, keeps the
-// provider, so a flood of empty contracts cannot frame a provider that
-// carried that day, and a day past the bound, or a statement past its
-// timeout, makes no verdict.
+// excludes no one, however many contracts it holds. A counted contract
+// anywhere in the day that carried 1 KiB or more keeps the provider, and so
+// does any byte for a network under two weeks old, so a flood of empty
+// contracts cannot frame a provider that carried that day, and a day past
+// the bound, or a statement past its timeout, makes no verdict.
 //
 // Why these numbers (Main, 2026-11-08, read only):
 //
@@ -108,7 +111,12 @@
 //     broken provider. The zombies of small countries (np, ge, bw) have only
 //     three to eight client networks, so a larger quorum would keep them.
 //   - The floor is noise: a few zombies' contracts settle at 3 or 30 bytes.
-//     It is 45 times below the least an honest provider carried.
+//     It is 45 times below the least an honest provider carried. Since
+//     2026-12-10 the rest of the day past the read limit is held to the same
+//     floor, contract by contract (owner: "Same 1 KiB floor"), where any byte
+//     used to clear: an older network's contract under 1 KiB is noise there
+//     as in the sum, so a few noise contracts no longer keep a zombie whose
+//     day outgrows the read limit.
 //   - The URL condition is what a client cannot forge outside the countries
 //     the guard exempts: empty contracts from sybil networks never make a
 //     provider that passes the server's own probe zero-carry. In an exempt
@@ -212,7 +220,9 @@ const ProviderZeroCarryMinNetworks = 3
 // network with no row has no age and counts for nothing.
 const ProviderZeroCarryMinNetworkAge = providerEgressTlsPlaceMinNetworkAge
 
-// The most bytes the counted contracts may carry in all.
+// The most bytes the counted contracts may carry in all; past the read limit,
+// the least one counted contract of a network two weeks old must carry to
+// keep its provider (providerZeroCarryOlderCarriedSql).
 const ProviderZeroCarryMaxCarriedByteCount ByteCount = 1024
 
 // How long a verdict holds unless it clears sooner.
@@ -289,9 +299,11 @@ type ProviderZeroCarryEvidence struct {
 	// the confirming read only (providerZeroCarryConfirmationSql): the
 	// contracts that carried nothing and whose clients' close evidence shows
 	// them idle, which the counts above leave out; whether a counted contract
-	// closed before the oldest one read, in the window, carried any byte;
-	// whether that search reached its bound without finding one, which makes
-	// no verdict either; and the contracts that search examined
+	// closed before the oldest one read, in the window, keeps the provider
+	// (providerZeroCarryOlderCarriedSql: 1 KiB or more, or any byte for a
+	// young network); whether that search reached its bound without finding
+	// one, which makes no verdict either; and the contracts that search
+	// examined
 	IdleCount          int
 	OlderCarried       bool
 	OlderCapped        bool
@@ -308,7 +320,8 @@ func (self ProviderZeroCarryEvidence) ZeroCarry() bool {
 // metrics and the log: a verdict, or why none.
 const (
 	ProviderZeroCarryWholeDayVerdict = "verdict"
-	// a counted contract closed earlier in the day carried bytes
+	// a counted contract closed earlier in the day carried 1 KiB or more, or
+	// any byte for a network under two weeks old
 	ProviderZeroCarryWholeDayOlderCarried = "older_carried"
 	// with the sessions their clients reported idle left out, or contracts
 	// that closed since the confirming read, the counted contracts fell below
@@ -598,6 +611,21 @@ func providerZeroCarryIdleSql(alias string) string {
 					)`, alias, ContractPartySource)
 }
 
+// A counted contract of the row aliased alias, past the read limit, that
+// keeps its provider: one that carried ProviderZeroCarryMaxCarriedByteCount
+// or more, the floor the counted contracts' sum is held to (owner 2026-12-10:
+// "Same 1 KiB floor"), or any byte for a network under two weeks old or with
+// no row (providerZeroCarryAgedSql), as a carrying contract of any network
+// counts in that sum. A contract of an older network that carried less is
+// noise, as it is in the sum. The byte count is asked first, so the empty
+// contracts of a zombie's day never reach the prober or network lookups.
+func providerZeroCarryOlderCarriedSql(alias string) string {
+	return providerZeroCarryByteCountSql(alias) + ` > 0
+						AND ` + providerZeroCarryCountedSql(alias) + `
+						AND (` + providerZeroCarryByteCountSql(alias) + fmt.Sprintf(` >= %d`, ProviderZeroCarryMaxCarriedByteCount) + `
+							OR NOT ` + providerZeroCarryAgedSql(alias) + `)`
+}
+
 // The contract of the row aliased alias comes from a client network created
 // ProviderZeroCarryMinNetworkAge or more before the judgement, $3. A network
 // with no row is not. One network_pkey lookup per counted contract.
@@ -664,13 +692,14 @@ func providerZeroCarryEvidenceSql() string {
 // aged networks' contracts, as in the evidence read. When the read stops at
 // the limit, the rest of the window, the contracts closed before the oldest
 // one read, newest first and at most $6 of them, is searched for a counted
-// contract that carried any byte: the same index range, below the oldest row.
-// A zombie carried nothing anywhere, so the search reads the rest of its day,
-// a few hundred rows for most; one that reaches $6 without a carrying
-// contract leaves the provider unconfirmed on this read, and the whole-day
-// check runs this statement again for it alone with $6 its whole-day bound
-// (readProviderZeroCarryWholeDay). A tie on the oldest close time is left out
-// of the search, as close times hold microseconds.
+// contract that keeps the provider (providerZeroCarryOlderCarriedSql): the
+// same index range, below the oldest row. A zombie carried nothing past noise
+// anywhere, so the search reads the rest of its day, a few hundred rows for
+// most; one that reaches $6 without a carrying contract leaves the provider
+// unconfirmed on this read, and the whole-day check runs this statement again
+// for it alone with $6 its whole-day bound (readProviderZeroCarryWholeDay). A
+// tie on the oldest close time is left out of the search, as close times hold
+// microseconds.
 func providerZeroCarryConfirmationSql() string {
 	return `
 		SELECT
@@ -717,8 +746,7 @@ func providerZeroCarryConfirmationSql() string {
 				COALESCE(bool_or(older_contract.carried), false) AS carried,
 				count(*) AS examined
 			FROM (
-				SELECT ` + providerZeroCarryCountedSql("older") + `
-					AND ` + providerZeroCarryByteCountSql("older") + ` > 0 AS carried
+				SELECT ` + providerZeroCarryOlderCarriedSql("older") + ` AS carried
 				FROM transfer_contract AS older
 				WHERE $5 <= confirmed.row_count
 				AND ` + providerZeroCarryWindowSql("older") + `
@@ -791,7 +819,8 @@ type ProviderZeroCarryJudgement struct {
 	ContractRowCount int
 	// the confirming read: counted contracts that carried nothing and its
 	// clients' close evidence showed idle; the candidates it kept from a
-	// verdict because a contract closed before the read limit carried bytes;
+	// verdict because a contract closed before the read limit carried past
+	// the noise floor (providerZeroCarryOlderCarriedSql);
 	// those it kept because with the idle sessions left out they fell below
 	// the rule (or contracts that closed between the two reads moved them);
 	// and those whose counted contracts met the rule but whose search past
